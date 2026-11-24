@@ -69,6 +69,7 @@ from nexus._log_safe_url import log_endpoint
 from nexus.collection_errors import (
     chunk_key_refused_error_from_body,
     label_reserved_error_from_body,
+    retired_no_successor_error_from_body,
     superseded_write_error_from_body,
 )
 from nexus.db.client_identity import client_identity_headers
@@ -1454,6 +1455,12 @@ class RefreshableHttpStoreMixin:
                 superseded = None
             if superseded is not None:
                 raise superseded from failure
+            try:
+                retired = retired_no_successor_error_from_body(409, resp.json())
+            except Exception:  # noqa: BLE001 — an unreadable body is never this error; the generic 409 stands
+                retired = None
+            if retired is not None:  # RDR-229 R7: retired with no successor; typed so no retry ladder resends it
+                raise retired from failure
             try:
                 reserved = label_reserved_error_from_body(409, resp.json())
             except Exception:  # noqa: BLE001 — an unreadable body is never this error; the generic 409 stands
