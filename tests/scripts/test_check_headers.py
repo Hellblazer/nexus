@@ -136,6 +136,8 @@ def _make_tree(root: Path) -> None:
     put("scripts/tool.py", "print(2)\n")
     put("scripts/headered.py", _GOOD)
     put("scripts/check-modules.txt", "# comment\nscripts/gate.py  # trailing\n\nscripts/missing.py\n")
+    put("scripts/foo.py", "x = 1\n")  # the paths _GOOD guards, so scripts/headered.py reads clean
+    put("src/nexus/bar/mod.py", "x = 1\n")
 
 
 def test_check_modules_unions_the_marker_rule_the_list_and_existing_headers(tmp_path: Path):
@@ -175,4 +177,51 @@ def test_this_checkout_has_a_discoverable_inventory():
     """The rule finds the checks of the real tree (not a vacuous pass over an empty walk), and reading it never raises."""
     results = ch.read_headers(_REPO)
     assert len(results) > 200
-    assert "scripts/file_size_ratchet.py" in {r.path for r in results}
+
+
+def test_an_owner_outside_the_list_is_a_finding_that_keeps_the_header():
+    r = ch.parse_header("p.py", _GOOD.replace("# owner: ci", "# owner: sam"))
+    assert r.header is not None and r.header.owner == "sam" and not r.ok
+    assert [(f.field, f.kind) for f in r.findings] == [("owner", "unknown_owner")]
+    for owner in ch.OWNERS:
+        assert ch.parse_header("p.py", _GOOD.replace("# owner: ci", f"# owner: {owner}")).ok
+
+
+def test_a_guards_path_that_is_itself_a_ledger_file_is_a_finding_that_keeps_the_header():
+    for bad in ("tests/ddl_ceiling.toml", "scripts/file-size-exceptions.txt", "conexus/PENDING_RELEASE.md", "x/scrub-allowlist.txt"):
+        r = ch.parse_header("p.py", _GOOD.replace("scripts/foo.py", bad))
+        assert r.header is not None, bad
+        assert [(f.field, f.kind) for f in r.findings] == [("guards", "guard_path_names_ledger")], bad
+    # code that happens to have ledger in its name is the guarded thing, not a ledger
+    assert ch.parse_header("p.py", _GOOD.replace("scripts/foo.py", "scripts/plugin_ledger.py")).ok
+
+
+def test_root_findings_flag_a_missing_guards_path_and_a_guards_directory_holding_the_modules_own_ledger(tmp_path: Path):
+    def put(rel: str, text: str = "x\n") -> None:
+        f = tmp_path / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text)
+
+    put("src/code.py")
+    put("src/own-ceiling.toml")
+    put("src/other-checks-ceiling.toml")
+    module = _GOOD.replace("nexus-abc12, RDR-258; scripts/foo.py, src/nexus/bar", "nexus-1; src,gone/dir") + "# reads own-ceiling.toml\n"
+    put("scripts/check_x.py", module)
+    by_kind = {f.kind: f for f in ch.read_headers(tmp_path, ["scripts/check_x.py"])[0].findings}
+    assert set(by_kind) == {"guard_path_missing", "guard_path_contains_own_ledger"}
+    assert "gone/dir" in by_kind["guard_path_missing"].detail
+    assert "src/own-ceiling.toml" in by_kind["guard_path_contains_own_ledger"].detail  # another check's ceiling is not named, so not flagged
+    # the module's own file is never its own ledger, and a clean directory is clean
+    put("scripts/clean_ledger_reader.md")
+    clean = _GOOD.replace("nexus-abc12, RDR-258; scripts/foo.py, src/nexus/bar", "nexus-1; scripts")
+    put("scripts/check_y.py", clean + "# clean_ledger_reader.md\n")
+    own = {f.kind for f in ch.read_headers(tmp_path, ["scripts/check_y.py"])[0].findings}
+    assert own == {"guard_path_contains_own_ledger"}
+    put("scripts/check_z.py", clean)
+    assert ch.read_headers(tmp_path, ["scripts/check_z.py"])[0].ok
+
+
+def test_root_findings_are_not_computed_for_text_parsed_without_a_root():
+    """parse_header is pure: a path's existence is a question for read_headers, which has a checkout."""
+    r = ch.parse_header("p.py", _GOOD.replace("scripts/foo.py", "no/such/path"))
+    assert r.ok

@@ -14,7 +14,13 @@ rule and the owner vocabulary). The ``guards:`` paths name the guarded thing, ne
 allowlist file: the value report counts a guard catch when a fix touched those paths.
 
 No test and no gate fails on a missing or malformed header (RDR-258: a gate to police the gates would repeat Gap 2).
-This module only reads. :func:`parse_header` takes ``(path, text)`` and touches no file, so a report can run it over a
+This module only reads. Every problem it finds is a :class:`Finding` for the report to list, never a failure. Finding kinds:
+``missing``, ``duplicate`` and ``malformed`` (the header cannot be read, so ``header`` is None); and, with the header kept,
+``unknown_owner`` (not in :data:`OWNERS`), ``guard_path_names_ledger`` (a guards path is itself a ceiling, ledger,
+allowlist or exceptions file), and, when a root is given, ``guard_path_missing`` (a guards path is not in the tree) and
+``guard_path_contains_own_ledger`` (a guards directory holds a ceiling, ledger or allowlist file the module's own text
+names). The two ledger findings are heuristics from file names; a guards directory that merely holds some other check's
+ledger is not flagged, because the header alone cannot say whose it is. :func:`parse_header` takes ``(path, text)`` and touches no file, so a report can run it over a
 historical tree (``git show <sha>:<path>``). :func:`check_modules` and :func:`read_headers` walk a repo root. Nothing here
 imports a check module.
 
@@ -42,6 +48,10 @@ from typing import Iterable, Mapping
 FIELDS: tuple[str, ...] = ("owner", "guards", "class")
 #: The class values.
 CLASSES: frozenset[str] = frozenset({"U", "A"})
+#: The owner list (docs/agents/check-classes.md). An owner outside it is a non-gating ``unknown_owner`` finding.
+OWNERS: frozenset[str] = frozenset({"engine", "client", "plugin", "release", "ci", "test-harness", "docs", "windows"})
+#: Finding kinds that leave the header unreadable (``header`` is None).
+STRUCTURAL_KINDS: frozenset[str] = frozenset({"missing", "duplicate", "malformed"})
 #: The committed list of checks no marker finds, relative to the repo root.
 INVENTORY_LIST = "scripts/check-modules.txt"
 #: Pytest marks that make a test module a check module.
@@ -52,6 +62,8 @@ _COMMENT_OR_BLANK = re.compile(r"^\s*(?:#|//|$)")
 _OWNER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _PATH = re.compile(r"^[^\s,;]+$")
+#: A file name that is a check's own ceiling, ledger, allowlist or exceptions list: a guards path must not name one.
+_LEDGER_NAME = re.compile(r"(ceiling|allowlist|exceptions|ledger|pending_release)[^/]*\.(toml|txt|md|tsv|json)$", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -84,6 +96,7 @@ class HeaderResult:
 
     @property
     def ok(self) -> bool:
+        """True when the header reads and nothing is worth listing."""
         return self.header is not None and not self.findings
 
 
@@ -155,8 +168,40 @@ def parse_header(path: str, text: str) -> HeaderResult:
             ids, paths, problem = _parse_guards(value)
             if problem:
                 findings.append(Finding(path, fld, "malformed", problem))
-    header = Header(owner, ids, paths, klass) if not findings else None
-    return HeaderResult(path, header, tuple(findings))
+    if findings:
+        return HeaderResult(path, None, tuple(findings))
+    if owner not in OWNERS:
+        findings.append(Finding(path, "owner", "unknown_owner", f"owner {owner!r} is not in the owner list"))
+    for gp in paths:
+        if _LEDGER_NAME.search(gp.rsplit("/", 1)[-1]):
+            findings.append(Finding(path, "guards", "guard_path_names_ledger", f"{gp!r} looks like the check's own ledger, ceiling or allowlist"))
+    return HeaderResult(path, Header(owner, ids, paths, klass), tuple(findings))
+
+
+def root_findings(result: HeaderResult, text: str, root: str | Path) -> tuple[Finding, ...]:
+    """The findings that need a checkout: a guards path that is missing, or a guards directory holding the module's own ledger.
+
+    ``text`` is the module's own text. A guards directory is flagged when a file in it (to depth four) has a ledger-style
+    name that the module's text also names; a ceiling that belongs to another check is not flagged.
+    """
+    if result.header is None:
+        return ()
+    base = Path(root)
+    found: list[Finding] = []
+    for gp in result.header.guard_paths:
+        target = base / gp
+        if not target.exists():
+            found.append(Finding(result.path, "guards", "guard_path_missing", f"{gp!r} is not in the tree"))
+            continue
+        if not target.is_dir():
+            continue
+        for f in target.rglob("*"):
+            if f.is_file() and f.relative_to(base).as_posix() != result.path and len(f.relative_to(target).parts) <= 4 \
+                    and _LEDGER_NAME.search(f.name) and f.name in text:
+                found.append(Finding(result.path, "guards", "guard_path_contains_own_ledger",
+                                     f"{gp!r} holds {f.relative_to(base).as_posix()}, which the module names"))
+                break
+    return tuple(found)
 
 
 def _applies_check_mark(text: str) -> bool:
@@ -231,7 +276,9 @@ def read_headers(root: str | Path, paths: Iterable[str] | None = None) -> list[H
         if text is None:
             out.append(HeaderResult(rel, None, (Finding(rel, "owner", "missing", "file unreadable"),)))
             continue
-        out.append(parse_header(rel, text))
+        r = parse_header(rel, text)
+        extra = root_findings(r, text, base)
+        out.append(HeaderResult(r.path, r.header, r.findings + extra) if extra else r)
     return out
 
 
