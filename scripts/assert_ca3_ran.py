@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: ci
+# guards: nexus-f3yqd.2; tests/db/test_pg_provision_ca3_bundle.py,tests/db/test_pg_bundle_relocation.py
+# class: A
 """Assert a CA-3 run actually exercised the bundle (not vacuously all-skipped).
 
 Used by the ci.yml CA-3 jobs (linux matrix + macOS). Platform-conditional tests

@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: release
+# guards: nexus-2k66t.4.6; mcpb,src/nexus/_install
+# class: U
 """Pre-tag resolve gate for the Claude Desktop .mcpb bundle (nexus-2k66t.4.6).
 
 Resolve only, nothing installed: does the bundle's pyproject, with the staged

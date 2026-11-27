@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: release
+# guards: nexus-ujbz8, RDR-224; service/pom.xml
+# class: A
 """Published engine binaries must be under their size ceilings (nexus-ujbz8).
 
 ``sizes <engine-service-vX.Y.Z>``

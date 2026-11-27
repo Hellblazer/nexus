@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: release
+# guards: nexus-igea9; scripts/git-push-develop.sh
+# class: A
 """The push-time check gate of ``scripts/git-push-develop.sh`` (nexus-igea9, Sam 2026-11-22).
 
 Five develop reds in one day (a write-seam 422, the wire ledger, the cloud-leg routes, the plugin ledger, a size

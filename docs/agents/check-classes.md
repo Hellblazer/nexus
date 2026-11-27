@@ -1,0 +1,384 @@
+# Check headers and classes
+
+RDR-258 Phase 0 step 4. Every check that is not a product test opens with three comment lines, so the value report
+(`scripts/check_value_report.py`, Phase 0 step 2) can count what each check catches and who keeps it:
+
+```text
+# owner: <area that keeps it>
+# guards: <incident or bead id>[, <id>...]; <comma-separated paths of the guarded thing>
+# class: U | A
+```
+
+The three lines sit in the file's leading comment block, after the shebang and the SPDX line. A header is read by
+`scripts/check_headers.py`; a check without one is listed by the report as a finding and no test fails on it (a gate to
+police the gates would repeat the RDR's Gap 2).
+
+## The class test
+
+One test decides: what the check guards. A check that guards a failure a user can receive is **class U**. Every other
+check is **class A**. "A user" is anyone running the shipped product: the CLI, the MCP servers, the plugin text and hooks,
+the engine and its migrations, the installers, and the docs and web pages a user reads. U keeps blocking at least at the
+release boundaries (RDR-258 element (a)); A reports and is reviewed every two weeks.
+
+A rule of thumb used for the first pass: ask whether the diff the check refuses would be in something a user runs or
+reads. A defect in a migration, a hook, a shipped skill, a CLI help line or a documented install command is U. A rule
+about how tests, CI, release bookkeeping or repository text are written is A, even when it was born from an incident.
+Phase 0's report can move a check from A to U when it shows a product catch (RDR-258 Phase 0 step 3), and never from U to
+A for lack of a catch. 15 rows say `low confidence` in the Why column: a defensible call that Sam or the report may
+flip.
+
+## `owner`
+
+No CODEOWNERS file exists and sessions come and go, so `owner` names the area that keeps the check, from this closed
+list. Sam is the escalation for every area.
+
+| Owner | Keeps |
+| --- | --- |
+| `engine` | the Java engine under `service/`, its migrations, the wire contract, the native build |
+| `client` | `src/nexus`: the CLI, MCP servers, stores and clients |
+| `plugin` | `conexus/`, `sn/`, `prose-edit/`, `tool-spill/`, `mcpb/`: skills, agents, hooks, plugin text |
+| `release` | the release process, release gates and bookkeeping, the push script |
+| `ci` | workflows, runners, CI wiring and the vacuity floors on CI jobs |
+| `test-harness` | the test suite's own machinery: fixtures, e2e harnesses, isolation |
+| `docs` | the docs a user or a contributor reads, and the web pages |
+| `windows` | the native-Windows portability rules |
+
+## `guards`
+
+The incident or bead id the check answers, then `;`, then the paths of the guarded thing. The report counts a **guard
+catch** when a fix touched those paths, and not the check's own ceiling, ledger or allowlist files, so those files are never
+named. Where no bead id could be found the id is `commit-<sha>`, the commit that added the module; a CI run is written
+`ci-run-<id>` and a dated incident `incident-<date>`. Paths are comma-separated, repo-relative and exist in the tree.
+
+## The inventory and the parser
+
+`scripts/check_headers.py` reads a header from `(path, text)` and touches no file, so the report can run it against a
+historical tree (`git show <sha>:<path>`). `read_headers(root)` walks a checkout; `read_header_texts({path: text})` takes
+text. A missing, duplicate or malformed field comes back as a `Finding` that names the field. Which files are check modules:
+
+1. a `tests/` module that applies `pytest.mark.lint` or `pytest.mark.census` (the rule `scripts/meta_tests.py` uses);
+2. a path in `scripts/check-modules.txt`, the gates, ratchets and floors no marker finds;
+3. a file under `scripts/` or `tests/` that already has a `class:` line.
+
+A new check with a marker needs no list entry. A new gate script goes in `scripts/check-modules.txt` with its header, and a
+row here. The class is decided the same way: the one test above.
+
+## The push-time gate
+
+Each check of `scripts/push_check_gate.py` takes the class of the CI check it runs (RDR-258 Technical Design).
+
+| Push-gate check | Module | Class | Why |
+| --- | --- | --- | --- |
+| file-size | `scripts/file_size_ratchet.py` | A | hygiene ratchet |
+| changelog | `scripts/changelog_fold.py` | A | release bookkeeping; a ledger (Phase 4) |
+| context-budget | `scripts/context_budgets.py` | A | hygiene ceiling |
+| wire-ledger | `scripts/check_wire_contract_pairing.py` | U | RDR-258 table; Phase 2 |
+| cloud-leg | `tests/scripts/test_cloud_leg.py` | A | the cloud-leg route ledger (Phase 4) |
+| pg-cluster | `tests/test_integration_pg_cluster.py` | A | pins the test clusters' conf; a user never sees it |
+| plugin-ledger | `tests/test_plugin_release_drift_ledger.py` | A | release bookkeeping; a ledger (Phase 4) |
+| docs-readers | `scripts/select_docs_reader_tests.py` | A | selects which docs-reading tests must have run: test selection |
+| write-seam | `tests/db/test_write_seam_gate_integration.py` | U | drives the real engine write path; its failures are defects a user receives |
+
+pg-cluster and docs-readers are class A, so Phase 1 may demote them in a review batch. write-seam is class U and keeps
+refusing. Its vacuity floor, `scripts/assert_write_seam_ran.py`, is class A like every other vacuity floor (RDR-258
+table: apparatus): the floor guards that the gate ran, not a failure a user receives.
+
+## Calls to read twice
+
+- **Scrub gate (`scripts/scrub_check.py`): A, hygiene.** It scans every tracked text file, which includes files that
+  publish (`src/nexus` in the wheel, `conexus/`, `web/`). What it forbids is a personal home path, tailnet hostname, chat
+  link or session trailer. That is the maintainer's data in a public repository, not a failure a user receives; no user
+  behaviour depends on it. If a leak into the wheel counts as user-reachable, the class is U; the call is Sam's.
+- **`cli_runner_output_invariant`: A.** It forbids a test anti-pattern. **`tmp_root`: A.** It decides where pytest's
+  temp directory goes.
+- **Vacuity floors (`assert_*_ran`, `check_junit_floor`, `ci_junit_verdict`): A, apparatus**, per the RDR table. The
+  tests they floor are product tests and are not check modules.
+- **`z0o2p12_note_write`: U, and a product test.** It runs the note writer against the real engine and carries the `lint`
+  marker. The marker is a candidate to fix; the header class follows what it guards.
+- **Windows rules: U**, because the incident behind each was a crash or a wrong ACL on a Windows user's machine.
+- **Plugin text and docs a user reads: U** when the check keeps what they say true of the shipped product (a command exists,
+  a tool is listed, a path opens). Counts in prose, citations and repository-internal text are A.
+
+## Not inventoried
+
+- The 65 Java tests that walk source trees (`scripts/meta_tests.py` lists them as `java_meta_tests`). A header comment in
+  `service/` moves the gate jar's mtime check and starts engine CI, so they wait for a change that already touches
+  `service/`.
+- The product-level e2e gates and the release battery (`tests/e2e/*-gate.sh`, `cloud-leg.sh`, `release-battery.sh`,
+  `fresh-install-mvv.sh`): they drive the installed product, so they are product tests. `constraints-resolve-gate.sh` and
+  `release-preflight.sh` are listed because the RDR names their legs.
+- Inline checks in workflow YAML with no script (the `paths-filter` non-vacuity steps in `ci.yml`, the `actionlint` step).
+  There is no file to carry a header.
+- Test modules whose names say `guard`, `pin`, `parity` or `census` but carry no marker. The marker is the line between a
+  check and a behaviour test; a module that is a check and lacks the marker goes in `scripts/check-modules.txt`.
+
+## The table
+
+264 modules: 104 class U, 160 class A.
+
+| Module | Class | Owner | Why |
+| --- | --- | --- | --- |
+| `scripts/agent-worktree-preflight.sh` | A | release | stops a worktree agent on a stale or missing worktree: process |
+| `scripts/assert_bge_gates_ran.py` | A | ci | vacuity floor (RDR-258 table: A, apparatus); the Java gates it floors are product tests |
+| `scripts/assert_ca3_ran.py` | A | ci | vacuity floor (RDR-258 table: A, apparatus) for the PG bundle CA-3 jobs |
+| `scripts/assert_integration_affected_ran.py` | A | ci | vacuity floor (RDR-258 table: A, apparatus) for the affected-integration job |
+| `scripts/assert_integration_group_ran.py` | A | ci | vacuity floor (RDR-258 table: A, apparatus) for the Java integration group |
+| `scripts/assert_rehearsal_ran.py` | A | ci | vacuity floor (RDR-258 table: A, apparatus) for the schema-upgrade rehearsal |
+| `scripts/assert_rerank_inference_ran.py` | A | ci | vacuity floor (RDR-258 table: A, apparatus) for the cross-encoder inference tests |
+| `scripts/assert_write_seam_ran.py` | A | ci | vacuity floor (RDR-258 table: A, apparatus); the gate it floors is the class-U write-seam gate |
+| `scripts/audit_install_lock.py` | U | release | a shipped lock that carries known advisories reaches every user's install; low confidence (weekly notice, not a block) |
+| `scripts/changelog_fold.py` | A | release | RDR-258 table: A, process (changelog fragments); the ledger is changelog/unreleased and is not named in guards |
+| `scripts/check_dependency_drift.py` | U | client | a fresh resolution that breaks inside our bounds breaks an unpinned install; low confidence (weekly watch) |
+| `scripts/check_engine_cut_riders.py` | A | release | published engine binaries over a size ceiling: download size, no function lost; low confidence |
+| `scripts/check_engine_release_floor.py` | U | release | a release that pins a stale or unreleased engine leaves a user's client and engine mismatched |
+| `scripts/check_junit_floor.py` | A | ci | vacuity floor (RDR-258 table: A, apparatus) for the Windows conformance run |
+| `scripts/check_mcpb_resolve.py` | U | release | RDR-258 table: U; a bundle whose lock cannot resolve fails a Claude Desktop user's install |
+| `scripts/check_native_data_move_boot.py` | U | engine | a native engine that cannot boot the data-move changesets fails a user's start |
+| `scripts/check_native_embedded_resources.py` | U | engine | RDR-258 table: U; a missing resource ships in the native binary |
+| `scripts/check_plugin_only_eligibility.py` | A | release | eligibility gate for the plugin-only fast lane: release process |
+| `scripts/check_release_ci_evidence.py` | A | release | RDR-258 table: A, process (ci-evidence); the release itself has its own gates |
+| `scripts/check_release_holds.py` | U | release | refuses an engine release that carries a held one-way changeset into users' databases; low confidence |
+| `scripts/check_wire_contract_pairing.py` | U | engine | RDR-258 table: U; an undeclared both-halves change damaged 910 live documents and failed released clients for 34 hours |
+| `scripts/ci_gate_fan_in.py` | A | ci | pytest-gate's whole-run fan-in of the DDL and storage-touch ratchets: CI cost |
+| `scripts/ci_junit_verdict.py` | A | ci | reads junit counts so a run that ran nothing is red: vacuity guard |
+| `scripts/context_budgets.py` | A | plugin | RDR-258 table: A, hygiene (context budgets) |
+| `scripts/ddl_ratchet.py` | A | ci | RDR-258 table: A, cost (DDL and WAL ceilings) |
+| `scripts/engine_bundle_canary.py` | A | release | DDL ceiling drift when a new engine bundle is first exercised: CI cost |
+| `scripts/file_size_ratchet.py` | A | ci | RDR-258 table: A, hygiene (file-size ratchet) |
+| `scripts/git-push-develop.sh` | A | release | RDR-258 table: A, process (push script) |
+| `scripts/lib/bare_mvnw_lint_test.sh` | A | ci | no bare mvn call collides with the single-builder lease: build process |
+| `scripts/push_check_gate.py` | A | release | RDR-258 table: A, process (the push-time gate; each of its checks takes the class of the CI check it runs) |
+| `scripts/scrub_check.py` | A | release | RDR-258 table: A, hygiene; scans every tracked text file, but what it forbids is the maintainer's personal data in a public repo, not a failure a user receives (confirmed in Phase 0 step 4; see check-classes.md) |
+| `scripts/select_docs_reader_tests.py` | A | ci | the push gate's docs-readers check selects which docs-reading tests must have run: test selection, apparatus |
+| `scripts/sleep_ratchet.py` | A | test-harness | RDR-258 table: A, hygiene (sleep ratchet) |
+| `tests/_shard_collection.py` | A | ci | RDR-258 table: A, apparatus (shard partition) |
+| `tests/_storage_touch_fan_in.py` | A | ci | RDR-258 table: A, cost (storage-touch ratchet) |
+| `tests/db/test_http_t2_store_parity.py` | U | client | every Http T2 store must meet the frozen contract; a store that drifts fails a user's T2 call |
+| `tests/db/test_tuple_size_limits_parity.py` | U | engine | the tuple size limits must agree in engine and client; drift gives a user the wrong rejection |
+| `tests/db/test_write_seam_gate_integration.py` | U | engine | the write-seam gate drives the real engine write path; its failures (a 422, a dedup that does not collapse) are defects a user receives; push-gate write-seam takes this class |
+| `tests/e2e/constraints-resolve-gate.sh` | U | release | RDR-258 table: U (constraints resolve); the shipped lock must resolve on every supported target |
+| `tests/e2e/release-preflight.sh` | U | release | pre-tag legs, among them mineru-weights-published (RDR-258 table: U): PDF extraction fails for users without the weights |
+| `tests/hooks/test_audience_parity.py` | U | plugin | the settings helper copies installed on user boxes must stay equal |
+| `tests/hooks/test_nx_hook_shim.py` | U | plugin | behaviour of a shipped hook shim: an older CLI must not block a user's session |
+| `tests/hooks/test_t2_prefix_scan.py` | U | plugin | behaviour of a shipped hook function against the engine's T2 API |
+| `tests/lua_runtime/test_runtime_origin.py` | U | client | no run path takes script source from a caller: a security property of the shipped runtime |
+| `tests/scripts/test_changelog_fold.py` | A | release | tests of the changelog-fragment script: release bookkeeping |
+| `tests/scripts/test_ci_install_ripgrep.py` | A | ci | tests of a CI helper script |
+| `tests/scripts/test_ci_pyc_shm_lint.py` | A | ci | CI wiring pin for the lab-pool pytest job |
+| `tests/scripts/test_ci_shard_count_lint.py` | A | ci | CI shard count kept in four places |
+| `tests/scripts/test_cloud_leg.py` | A | release | offline plumbing tests of the pre-tag cloud leg harness |
+| `tests/scripts/test_cloud_leg_header_census.py` | A | release | coverage census of the cloud leg's header drive; the leg is the gate, this keeps it complete |
+| `tests/scripts/test_context_budgets.py` | A | plugin | tests of the context-size ceiling script: repo shape |
+| `tests/scripts/test_ddl_ratchet_wiring.py` | A | ci | the DDL ratchet is called where CI can see it: CI cost wiring |
+| `tests/scripts/test_e2e_python_resolver.py` | A | test-harness | e2e harness picks its interpreter |
+| `tests/scripts/test_engine_bundle_canary.py` | A | release | tests of the engine-bundle canary script's parse and exit logic |
+| `tests/scripts/test_file_size_ratchet.py` | A | test-harness | tests of the file-size ratchet: repo shape |
+| `tests/scripts/test_hook_harness_launcher_form.py` | A | test-harness | hook e2e harnesses read the launcher form |
+| `tests/scripts/test_list_data_effects.py` | A | release | tests of a release-notes tool |
+| `tests/scripts/test_release_skill_fast_lane.py` | A | release | the release skill's fast-lane section exists: process text |
+| `tests/scripts/test_scrub_check.py` | A | release | tests of the scrub gate; the gate guards repo files only (see the scrub row) |
+| `tests/scripts/test_select_affected_integration_tests.py` | A | ci | tests of the affected-integration selector |
+| `tests/scripts/test_sleep_ratchet.py` | A | test-harness | tests of the sleep ratchet: repo shape |
+| `tests/scripts/test_storage_touch_fan_in_wiring.py` | A | ci | tenant-saving ratchet wiring: CI tenant cost |
+| `tests/test_agents_md_board_convention.py` | A | docs | AGENTS.md text tracks an RDR code block: repo process text |
+| `tests/test_asks_eval_stubs.py` | A | plugin | eval fixture stubs grade runs: apparatus |
+| `tests/test_backup_omitted_notice_lint.py` | U | client | what nx backup says it omits must match the engine, or a user loses data they thought saved |
+| `tests/test_bare_install_has_no_torch_backend_flag.py` | U | docs | a page tells a user a command that breaks the install |
+| `tests/test_bivz3_15_note_writer_sweep.py` | U | client | every note writer takes the engine-floor check, so a user's write cannot hit a too-old engine |
+| `tests/test_bounded_subprocess_lint.py` | A | client | code-shape ratchet routing subprocess calls through one helper |
+| `tests/test_builtin_plan_operator_arg_census_lint.py` | U | plugin | a builtin plan with a wrong operator arg name fails for a user |
+| `tests/test_catalog_link_safety_single_source_lint.py` | U | client | one place composes a markdown link from catalog text: injection safety of shipped output |
+| `tests/test_cc_validation_plugin_install.py` | A | test-harness | cc-validation harness rule |
+| `tests/test_cc_validation_review_fixes.py` | A | test-harness | cc-validation harness verdict logic |
+| `tests/test_cc_validation_runner_automation_token.py` | A | test-harness | cc-validation runner environment |
+| `tests/test_cc_validation_scenario32_control.py` | A | test-harness | keeps a harness positive control from vanishing |
+| `tests/test_cc_validation_scenario35.py` | A | test-harness | cc-validation scenario verdict ladder |
+| `tests/test_changelog_chunk_inserter_lint.py` | U | engine | a SQL function that writes chunks outside the ownership guard damages a user's data |
+| `tests/test_changelog_data_effect_lint.py` | A | release | disclosure lint: a changeset's data effect must be written down for the deployer |
+| `tests/test_changelog_fragment_reads_lint.py` | A | release | a test must not read a changelog fragment the release deletes |
+| `tests/test_changelog_no_extension_guc_set_clause.py` | U | engine | a function-level extension GUC fails on a real deployment, not in tests |
+| `tests/test_changelog_rls_lint.py` | U | engine | migration DML that silently no-ops under FORCE RLS (the v0.1.33 cloud deploy) |
+| `tests/test_changelog_staged_batch_coupling_lint.py` | U | engine | staged migrations must land together or the deployed database breaks |
+| `tests/test_changelog_vectors005_nine_body_drift_lint.py` | U | engine | nine shipped function bodies must not drift apart |
+| `tests/test_changelog_vectors048_route_b_object_lint.py` | U | engine | shipped search functions must keep the same object predicate |
+| `tests/test_changelog_vectors049_rollback_lint.py` | U | engine | a shipped rollback must put back the definitions it replaced |
+| `tests/test_child_process_spawn_lint.py` | A | test-harness | test fixtures spawn children through one helper |
+| `tests/test_child_pytest_lease_isolation_lint.py` | A | test-harness | child pytest sessions isolated from the build lease |
+| `tests/test_chunk_metadata_read_lint.py` | U | engine | a read of a non-chunk metadata key returns another document's value to a user |
+| `tests/test_ci_host_probe.py` | A | ci | every pool job checks its host binaries first |
+| `tests/test_claude_credentials_single_source_lint.py` | A | test-harness | repo scripts keep credentials in one picker: harness hygiene |
+| `tests/test_cli_help_substrate_rot.py` | U | client | --help text names a retired store; a user reads it |
+| `tests/test_cli_reference_coverage.py` | U | docs | a command or option missing from the CLI reference (RDR-258 table: U) |
+| `tests/test_cli_registration.py` | U | client | a command file not registered is a command a user cannot run |
+| `tests/test_cli_runner_output_invariant.py` | A | test-harness | forbids a test anti-pattern (json.loads on CliRunner output); guards the tests, not a user |
+| `tests/test_collection_name_census_cross_roots.py` | A | client | code-shape census of raw collection-name parsing |
+| `tests/test_collection_name_census_shapes.py` | A | client | fixture tests of the collection-name census |
+| `tests/test_collection_name_parse_census.py` | A | client | code-shape census of raw collection-name parsing |
+| `tests/test_collection_upsert_harness_bodies.py` | A | test-harness | repo harnesses send model_version |
+| `tests/test_conexus_readme_counts.py` | A | plugin | README counts derived from what ships: repo hygiene |
+| `tests/test_conexus_serena_tool_names_lint.py` | U | plugin | plugin text names a Serena tool the user's session does not have |
+| `tests/test_constructor_baked_auth_clients_not_shared.py` | U | client | two stores sharing a client send the wrong credential at runtime |
+| `tests/test_ddl_uncounted_clusters_lint.py` | A | ci | DDL counter sees every test cluster: CI cost accounting |
+| `tests/test_dependency_bounds_lint.py` | U | client | an unbounded dependency resolved fresh to a breaking major and broke installs |
+| `tests/test_detached_spawn_cwd_lint.py` | U | client | a detached process that inherits a deleted worktree cwd dies on a user's box |
+| `tests/test_doc_skill_decay_lint.py` | A | docs | four mechanical doc and skill decay checks: repo hygiene |
+| `tests/test_docling_residual_lint.py` | A | client | a retired library's mentions stay out of the repo: hygiene |
+| `tests/test_docs_citation_rot.py` | A | docs | workflows cite policies that exist: citations in repo files |
+| `tests/test_docs_collection_builder_lint.py` | A | client | one place builds docs collection names: code-shape rule |
+| `tests/test_docs_rdr_attribution_rot.py` | A | docs | citations inside RDRs resolve |
+| `tests/test_docs_reference_rot.py` | A | docs | commit, bead and RDR citations in docs resolve (RDR-258 table: A, hygiene) |
+| `tests/test_docs_tuple_space_banner.py` | A | docs | a docs banner tracks whether a command ships: internal status text |
+| `tests/test_doctor_supplementary_check_docs.py` | U | docs | the CLI reference lists the checks doctor runs; a user reads it |
+| `tests/test_documented_install_interpreter_pin.py` | U | docs | the documented first-install command must run on a box whose default python is too new |
+| `tests/test_e2e_bash32_brace_expansion_lint.py` | A | test-harness | e2e shell scripts on macOS bash 3.2 |
+| `tests/test_e2e_cleanup_stops_aspect_worker_lint.py` | A | test-harness | gate teardown rule |
+| `tests/test_e2e_cleanup_stops_pg_lint.py` | A | test-harness | gate teardown rule |
+| `tests/test_e2e_gates_isolate_generation_root.py` | A | test-harness | e2e gate isolation |
+| `tests/test_e2e_gates_never_prompt.py` | A | test-harness | e2e gate never lets nx init prompt |
+| `tests/test_e2e_no_telemetry_lint.py` | A | test-harness | harnesses opt out of the install ping so install stats stay clean |
+| `tests/test_e2e_pdf_installs_carry_overrides.py` | A | test-harness | e2e harness install flags |
+| `tests/test_ec37o_bearer_transport_lint.py` | U | client | a bearer token must not follow a redirect: credential leak on a user's connection |
+| `tests/test_ec37o_credential_read_lint.py` | U | client | a stored credential goes only to its own origin |
+| `tests/test_engine_ready_log_line_lint.py` | A | test-harness | the substrate waits for a log line that must still exist |
+| `tests/test_engine_test_http_timeout_lint.py` | A | test-harness | engine test tree uses timeouts so a run cannot hang |
+| `tests/test_eval_corpus_lint.py` | A | plugin | eval corpus files parse |
+| `tests/test_external_engine_marker_allowlist.py` | A | test-harness | which tests may run against an external engine |
+| `tests/test_fence_key_is_a_file_hash_lint.py` | U | client | the fence key written with a document must be the file hash, or indexing records wrong state |
+| `tests/test_gate_jar_jlink_skip_lint.py` | A | ci | gate jar build skips an image nothing reads: build cost |
+| `tests/test_gate_record_tags_lint.py` | A | release | gate records carry the tags the phase-close rollup reads: process |
+| `tests/test_gate_release_props_restore_lint.py` | A | test-harness | gates put release.properties back byte for byte |
+| `tests/test_gc_audit_max_chashes_cross_pin_lint.py` | U | engine | a limit kept in three copies must agree or the GC audit misbehaves for a user |
+| `tests/test_hook_budgets_pinned_to_hooks_json.py` | U | plugin | a hook that outruns its timeout prints nothing to the user |
+| `tests/test_hook_drift_guard.py` | A | client | batch hooks are referenced only at their registration site: code-shape rule |
+| `tests/test_hooks_bare_exec_lint.py` | U | plugin | a bare-name spawn in a shipped hook runs a planted binary on Windows |
+| `tests/test_hooks_json_shape_lint.py` | U | plugin | every shipped hooks.json entry has a valid shape |
+| `tests/test_hooks_json_verb_release_floor.py` | U | plugin | hooks.json verbs must exist in the released wheel (the 7.58.0 release blocker) |
+| `tests/test_host_harness_scratch_scope_lint.py` | A | test-harness | host harnesses that store into a service are on a reviewed list |
+| `tests/test_http_token_store_single_owner.py` | A | client | lifecycle rule for one client class: code-shape |
+| `tests/test_http_vector_client_factory_lint.py` | U | client | a vector client built outside the factory skips the engine-version floor |
+| `tests/test_httpx_clients_share_the_ssl_context.py` | U | client | every client uses the process trust store, or a user behind a custom CA fails |
+| `tests/test_integration_jvm_spawn_recorded_lint.py` | A | test-harness | engine JVM spawns are recorded |
+| `tests/test_integration_pg_cluster.py` | A | test-harness | pins the throwaway-cluster conf the integration fixtures share (push gate pg-cluster) |
+| `tests/test_java_counter_tests_assume_lint.py` | A | ci | Java tests skip when the DDL counter is off |
+| `tests/test_java_sources_are_text.py` | A | engine | no NUL bytes in Java source: repo hygiene |
+| `tests/test_jvm_jar_launch_error_file_lint.py` | A | test-harness | every JVM launch redirects its crash report |
+| `tests/test_kmo9h_catalog_gate_census.py` | A | client | per-file census of a local catalog gate class; low confidence (it also pins behaviour) |
+| `tests/test_label_quoted_in_hints_lint.py` | U | client | a remedy hint a user pastes must quote a collection label |
+| `tests/test_lint_line_anchor.py` | A | test-harness | controls for a lint helper |
+| `tests/test_llm_surface_registry_lint.py` | U | client | every place text leaves the machine is registered: a privacy property |
+| `tests/test_log_call_message_kwarg_lint.py` | U | client | a log call with message= raises KeyError once structlog is configured |
+| `tests/test_marker_selection_coverage.py` | A | test-harness | every declared marker is wired to a run |
+| `tests/test_maven_cache_coverage_lint.py` | A | ci | Maven jobs restore their cache: CI cost |
+| `tests/test_mcp_servers_doc_coverage.py` | U | docs | every MCP tool appears in the docs a user reads |
+| `tests/test_mcp_tool_count_docs.py` | A | docs | tool counts in prose agree with the registry |
+| `tests/test_mcp_tool_description_length.py` | U | client | the harness cuts a tool description a user's model reads at 2048 characters |
+| `tests/test_mcp_tool_description_lint.py` | U | client | MCP tool description shape the model receives |
+| `tests/test_mcp_tool_failure_is_error.py` | U | client | a failing tool must answer isError with its text unchanged |
+| `tests/test_mcp_wire_shapes.py` | U | client | wire shape of every MCP tool as a client receives it |
+| `tests/test_migration_rehearsal_package_upgrade_env_allowlist_lint.py` | A | release | rehearsal harness forwards a timeout variable |
+| `tests/test_mineru_child_probe_isolation_lint.py` | A | test-harness | tests do not spawn the real MinerU probe |
+| `tests/test_mode_declarations_are_explicit.py` | A | test-harness | tests that name cloud embedders opt into the cloud fixture (RDR-258 table: A, apparatus) |
+| `tests/test_module_seam.py` | A | test-harness | a test's fake stays inside the module under test (RDR-258 table: A, apparatus) |
+| `tests/test_native_image_embedded_libs.py` | U | engine | the native binary embeds each platform library once; a wrong set ships to users (RDR-258: native embedded resources) |
+| `tests/test_native_truststore.py` | U | engine | the native engine's trust store omits roots we do not trust |
+| `tests/test_nexus_config_dir_setattr_lint.py` | A | test-harness | tests do not patch nexus_config_dir |
+| `tests/test_no_chash_truncation.py` | U | client | a truncated chunk id collides rows a user reads back |
+| `tests/test_no_duplicate_toplevel_defs_lint.py` | A | client | code-shape rule: one top-level binding per name |
+| `tests/test_no_git_config_global_writes_lint.py` | A | test-harness | a rehearsal script wrote git config --global on a dev box |
+| `tests/test_no_new_sqlite.py` | A | client | NO-SQLITE ratchet: an architecture rule, no user failure |
+| `tests/test_no_owner_only_mkdir_lint.py` | U | windows | mkdir(mode=0o700) makes a bad ACL on Windows user boxes |
+| `tests/test_no_repo_registry_resurrection.py` | A | client | deleted code stays deleted |
+| `tests/test_node_ids_carry_no_host_path.py` | A | ci | shard partition: node ids carry no host path |
+| `tests/test_nx_backup_pin.py` | U | client | only the nx backup verb may run a backup: no automatic backup on a user's data |
+| `tests/test_nx_bare_exec_lint.py` | U | windows | a bare nx or schtasks spawn runs a planted binary on Windows |
+| `tests/test_nx_init_autostart_collision_lint.py` | A | test-harness | harness nx init clobbers a developer's real autostart unit |
+| `tests/test_nx_required_option_callers_lint.py` | A | release | release gate scripts omitted a required option; low confidence |
+| `tests/test_operator_prompt_builder_lint.py` | A | client | code-shape rule for operator tools |
+| `tests/test_ort_init_gate_bound_lint.py` | U | engine | the engine's signal-deferral bound must sit under every stop grace, or a stop becomes SIGKILL |
+| `tests/test_parse_conformant_collection_name_caller_census.py` | A | client | code-shape census of one parser's callers |
+| `tests/test_pdf_stack_slim_import_lint.py` | U | client | a slim install must import without the PDF stack |
+| `tests/test_pending_release_reads_lint.py` | A | release | a test that reads the pending-release ledger also reads the changelog |
+| `tests/test_pfuns_guard_wiring.py` | A | test-harness | real-config-dir guard wiring |
+| `tests/test_pg_ctl_start.py` | A | test-harness | fixtures start pg_ctl through one helper |
+| `tests/test_pid_alive_single_probe_lint.py` | U | windows | os.kill(pid, 0) on Windows sends CTRL_C to a user's process |
+| `tests/test_pipefail_early_exit_consumer_lint.py` | A | test-harness | shell scripts under pipefail do not pipe into an early-exit consumer |
+| `tests/test_plan_audit_guidance_lint.py` | U | plugin | plugin text a user's planner reads must carry the termination contract |
+| `tests/test_plan_template_inline_var_lint.py` | U | plugin | an inline $var in a builtin plan is never substituted: the plan misbehaves for a user |
+| `tests/test_plugin_channel_retired.py` | A | release | a retired release channel stays retired: process |
+| `tests/test_plugin_docs_agree_with_their_sources.py` | U | plugin | plugin READMEs state what the shipped file does |
+| `tests/test_plugin_markdown_paths_lint.py` | U | plugin | plugin text names a path an agent can open |
+| `tests/test_plugin_release_drift_ledger.py` | A | release | RDR-258 table: A, process (plugin ledger); the ledger conexus/PENDING_RELEASE.md is not named in guards |
+| `tests/test_plugin_structure.py` | U | plugin | the plugin's structure, as Claude Code loads it |
+| `tests/test_plugin_text_operator_records_lint.py` | U | plugin | shipped plugin text names no record only the operator has |
+| `tests/test_privacy_policy_release_date.py` | U | docs | the published privacy policy must not keep a placeholder date |
+| `tests/test_private_file_lint.py` | U | windows | a 0o600 credential write restricts nothing on Windows |
+| `tests/test_private_handle_access_census.py` | A | client | production code must not reach into another object's private handle: code-shape |
+| `tests/test_procedure_front_doors_lint.py` | A | client | code-shape rule for two entry points |
+| `tests/test_process_group_killpg_lint.py` | A | client | group kills go through one helper; low confidence (leaks on a user box) |
+| `tests/test_ps_command_width_lint.py` | A | client | ps calls ask for unlimited width; low confidence |
+| `tests/test_ps_proc_sites_have_windows_branch_lint.py` | U | windows | a ps or /proc read with no Windows branch fails on a Windows user's box |
+| `tests/test_psql_subprocess_encoding_lint.py` | A | test-harness | text-mode psql calls in tests name an encoding |
+| `tests/test_q81g7_history_readers_are_public_qualified.py` | U | client | readers of the Liquibase tables name the schema, or a user's client reads the wrong one; low confidence |
+| `tests/test_rdr192_pins_not_integration_marked_lint.py` | A | test-harness | pins must run in a routine gate |
+| `tests/test_rdr223_ownerless_route_literals_lint.py` | A | test-harness | tests reach ownerless routes only with a reason |
+| `tests/test_rdr223_p33_dead_chunk_write_paths_gone.py` | A | client | deleted code stays deleted |
+| `tests/test_rdr229_gate_latch_never_deleted_lint.py` | U | engine | nothing in the product may update or delete the gate latch of a user's database |
+| `tests/test_rdr229_non_stranding_inventory.py` | A | test-harness | the non-stranding guard tests all still exist |
+| `tests/test_rdr229_p22_census.py` | A | client | census after parsers moved |
+| `tests/test_rdr229_p31_move_template_census.py` | U | engine | a registered data move that fails CHECK 23514 fails on a user's rows |
+| `tests/test_rdr229_p35b_continue_list.py` | U | engine | the list of gated changesets must match, or a user's rename waits wrongly; low confidence |
+| `tests/test_rdr229_p35b_rollbacks_restore_last_definer_lint.py` | U | engine | shipped rollbacks put back the last definer of each object |
+| `tests/test_rdr231_note_scheme_literals_lint.py` | A | client | note scheme spelled in one place: code-shape |
+| `tests/test_rdr237_extraction_method_vocabulary.py` | U | client | behaviour test: which extraction_method a user's document is stamped with |
+| `tests/test_rdr_close_postmortem_collection_lint.py` | U | plugin | a shipped RDR skill must archive to a subject collection; low confidence |
+| `tests/test_rdr_skill_status_literals_lint.py` | U | plugin | RDR skills write only valid status values; low confidence |
+| `tests/test_real_autostart_unit_guard.py` | A | test-harness | a test run must not change a developer's real autostart unit |
+| `tests/test_rehearsal_container_guard_lint.py` | A | release | rehearsal scripts refuse to run outside their container |
+| `tests/test_release_artifact_log_event_rot.py` | A | release | release-only procedures grep for events that still exist |
+| `tests/test_release_artifact_verb_rot.py` | A | release | the nx verbs that release-only artifacts (repo skills, e2e and release scripts) run must exist: release procedures, not a user surface |
+| `tests/test_release_battery_propagation_wait_summary.py` | A | release | release battery keeps its wait summary |
+| `tests/test_release_battery_refuses_moving_tree.py` | A | release | the battery refuses a tree a peer can move |
+| `tests/test_repo_only_references_lint.py` | U | plugin | text a user reads names no file only a checkout has |
+| `tests/test_retire_keys_no_trigger.py` | U | engine | the retire-keys routes have no automatic trigger: no automatic deletion of a user's data |
+| `tests/test_retired_command_callers_lint.py` | U | plugin | a shipped hook that calls a command which only refuses prints an error to a user |
+| `tests/test_review_agent_verdict_vocabulary_lint.py` | A | plugin | review agents share one verdict vocabulary: process; low confidence |
+| `tests/test_run_ladder_credentials.py` | A | test-harness | harness credential path |
+| `tests/test_scenario_wiring_lint.py` | A | test-harness | scenario journey layer cannot vanish |
+| `tests/test_sensitivity_include_literals_allowlist.py` | U | client | which code may read sensitive chunks: a privacy property |
+| `tests/test_sensitivity_scope.py` | U | client | behaviour of the sensitivity scope that hides sensitive chunks from a model |
+| `tests/test_service_ci_bytes_lint.py` | A | ci | two cuts that keep Service CI disk writes down |
+| `tests/test_service_identity_lint.py` | U | windows | os.getuid does not exist on Windows; a call outside the helper crashes there |
+| `tests/test_service_jooq_codegen_skip_behaviour.py` | A | ci | build-time codegen skip logic |
+| `tests/test_service_jooq_codegen_skip_lint.py` | A | ci | build-time codegen skip wiring |
+| `tests/test_service_start_uncontained.py` | U | windows | a detached start must not be job-contained or Windows kills it with the caller |
+| `tests/test_session_start_cold_start_allowance.py` | U | plugin | a SessionStart hook cancelled by a cold uv start prints nothing to a user |
+| `tests/test_shell_continuation_lint.py` | A | test-harness | a backslash continuation lands on a comment line in an e2e script |
+| `tests/test_shipped_procedures_lint.py` | U | client | shipped procedures parse and reach a built wheel |
+| `tests/test_shipped_text_names_no_retired_store.py` | U | docs | text a user reads names the storage nexus has |
+| `tests/test_skip_bound_lint.py` | A | test-harness | environment-keyed skips have a bound (non-vacuity) |
+| `tests/test_stale_dim_table_reference_lint.py` | A | engine | retired table names stay out of the repo |
+| `tests/test_storage_boundary_lint.py` | A | client | no storage opens outside the substrate: architecture rule |
+| `tests/test_structlog_event_names.py` | A | client | event-name style |
+| `tests/test_subprocess_text_encoding_lint.py` | U | client | a text-mode subprocess without an encoding fails to decode on a user's box; low confidence |
+| `tests/test_suite_lease_unguarded_lint.py` | A | ci | CI never opts out of the suite lease |
+| `tests/test_t2_domain_store_count_docs.py` | A | docs | a count in prose agrees with the facade |
+| `tests/test_t2_retention_and_signature_guidance.py` | U | plugin | model-facing plugin text about T2 stays accurate |
+| `tests/test_t3_singleton_leak_lint.py` | A | test-harness | fixtures that seed the T3 singleton un-seed it |
+| `tests/test_tables_lint.py` | A | client | closed-vocabulary tables are well formed: repo shape |
+| `tests/test_text_io_encoding_lint.py` | U | client | a text-mode file call without an encoding fails on a user's locale; low confidence |
+| `tests/test_thread_target_patch_lint.py` | A | test-harness | a test enters patches on its own thread |
+| `tests/test_tmp_root.py` | A | test-harness | decision of where pytest temp goes (RDR-258 names tmp_root as unclassed; it only moves test I/O) |
+| `tests/test_tuple_error_table_pin.py` | U | engine | the engine and client must agree on the 14 typed errors and statuses |
+| `tests/test_tuple_template_doc_paths_lint.py` | A | docs | template docs cite paths that exist |
+| `tests/test_tuple_watch_deletion_census.py` | A | client | deleted code stays deleted |
+| `tests/test_user_surface_verb_rot.py` | U | docs | every nx command a user is told to run exists (RDR-258 table: U) |
+| `tests/test_user_wording_lexicon.py` | U | plugin | wording a user reads names no internal id, person or branch |
+| `tests/test_vw594_fence_coverage_gate.py` | A | test-harness | test-isolation fence coverage |
+| `tests/test_walk_site_ratchet.py` | A | client | count of all_documents walk sites: a cost ratchet |
+| `tests/test_web_install_size_rows.py` | U | docs | the install sizes published on the web site match the install |
+| `tests/test_windows_kill_primitives_census.py` | U | windows | SIGKILL, killpg and getpgid do not exist on Windows |
+| `tests/test_windows_portability_lint.py` | U | windows | a POSIX-only import at module scope crashes a Windows client |
+| `tests/test_wire_contract_pairing_lint.py` | U | engine | both-halves wire change tripwire (RDR-258 table: U) |
+| `tests/test_workflow_run_pipefail_lint.py` | A | ci | workflow run blocks set pipefail |
+| `tests/test_z0o2p12_note_write.py` | U | client | product behaviour test of the note writer against the real engine; carries the lint marker |
+| `tests/test_z0o2p24_client_version_header.py` | A | client | clients name their version in a header: engine logging |

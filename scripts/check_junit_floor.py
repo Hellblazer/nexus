@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: ci
+# guards: nexus-moht0, RDR-224; .github/workflows/windows-pg-bundle-rehearsal.yml
+# class: A
 """Fail unless a pytest JUnit report shows a run that actually ran its tests.
 
 A gate that skips itself on a platform passes there having proved nothing

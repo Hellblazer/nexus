@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: ci
+# guards: nexus-c3rer; service/src/test/java/dev/nexus/service/SchemaUpgradeRehearsalIntegrationTest.java
+# class: A
 """Assert the schema-upgrade rehearsal actually ran (not vacuously skipped).
 
 nexus-c3rer (critique of nexus-4m6i0.6): ``SchemaUpgradeRehearsalIntegrationTest``

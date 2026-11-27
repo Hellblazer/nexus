@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: release
+# guards: nexus-jvhsw; .github/workflows/release.yml
+# class: A
 """Publish-time evidence gate: did the tagged commit actually pass CI? (nexus-jvhsw)
 
 ``.github/workflows/release.yml``'s ``publish`` job has zero ``needs:`` and no

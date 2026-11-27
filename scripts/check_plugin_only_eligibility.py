@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: release
+# guards: nexus-rbmja.1; conexus,scripts,src/nexus
+# class: A
 """Mechanical eligibility gate for the plugin-only fast lane (nexus-rbmja.1).
 
 Design of record: T2 nexus/design-plugin-only-fast-lane.md, "Eligibility".

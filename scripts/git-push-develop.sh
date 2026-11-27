@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: release
+# guards: nexus-9wxu6; scripts/push_check_gate.py
+# class: A
 #
 # Push the local integration branch only when every commit in the outbound
 # range is one the caller vouches for (nexus-9wxu6).

@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: release
+# guards: nexus-2k66t.4.5; src/nexus/_install/constraints.txt,uv.lock
+# class: U
 """Weekly vulnerability audit of the shipped install lock (nexus-2k66t.4.5).
 
 THE GAP this closes. Since nexus-2k66t.4.1 every install is pinned to

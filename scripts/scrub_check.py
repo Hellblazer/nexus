@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: release
+# guards: nexus-3ceda.7; src/nexus,conexus,docs,web
+# class: A
 """Scrub gate: no personal home paths, tailnet hostnames or chat links in committed files (nexus-3ceda.7).
 
     scrub_check.py check                              # exit 0 when clean, 10 otherwise

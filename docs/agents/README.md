@@ -19,5 +19,6 @@ Moved from AGENTS.md on 2026-10-14 (nexus-2ziaz). AGENTS.md is loaded into every
 | Cross-session board (thread fields) | [threads-board.md](threads-board.md) | `AGENTS.md` |
 | Plugin audiences (who a hook, rule or injected text is for) | [plugin-audiences.md](plugin-audiences.md) | [`tests/AGENTS.md`](../../tests/AGENTS.md) |
 | Plugin eval suite: run history, incident record and retired cases | [plugin-evals-history.md](plugin-evals-history.md) | [`conexus/evals/README.md`](../../conexus/evals/README.md) (the author guide, which ships) |
+| Check headers and classes (RDR-258 Phase 0): the owner, guards and class of every check module | [check-classes.md](check-classes.md) | `scripts/check_headers.py` |
 
 The `engine-release` skill and every document that cites the engine-service release rules treat [engine-service-release.md](engine-service-release.md) as the authority on wording conflicts.

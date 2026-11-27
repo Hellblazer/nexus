@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: ci
+# guards: nexus-zbwgb, RDR-160; service/src/test/java/dev/nexus/service/Bge768ParityTest.java,service/src/test/java/dev/nexus/service/vectors/Bge768BatchCompositionTest.java
+# class: A
 """Assert the bge-768 model-dependent Java gates actually ran (not skipped).
 
 nexus-zbwgb: ``Bge768ParityTest`` (the RDR-160 go/no-go parity gate) and

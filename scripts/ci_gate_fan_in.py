@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: ci
+# guards: commit-b03104f3; .github/workflows/ci.yml,tests
+# class: A
 """pytest-gate's whole-run checks, every one evaluated: one step, one verdict.
 
     python3 scripts/ci_gate_fan_in.py --reports-dir ddl-reports --suite python_unit --shards 6 \

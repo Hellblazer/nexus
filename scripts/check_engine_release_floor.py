@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: release
+# guards: nexus-i5c2u, RDR-231; src/nexus/engine_version.py,service/src/main
+# class: U
 """Blocking release-gate: is the engine this release pins current, both ways? (nexus-i5c2u)
 
 Root cause this closes: the release checklist's "Engine-freshness gate" was

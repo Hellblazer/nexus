@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# owner: ci
+# guards: nexus-c00dw; scripts,tests/e2e,conexus/skills,service
+# class: A
 # scripts/lib/bare_mvnw_lint_test.sh — repo-wide guard (bead nexus-c00dw):
 # every REAL ./mvnw or `mvn ` invocation in scripts/, tests/e2e/,
 # conexus/skills/, service/ (nexus-8qdpe; build output under target/ excluded) must be routed through the single-builder lease

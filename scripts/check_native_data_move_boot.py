@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: engine
+# guards: nexus-f3yqd.2.22, RDR-246; service/src/main/resources/db/changelog
+# class: U
 """Assertions on the NATIVE engine's boot log for the RDR-246 data-move code (nexus-f3yqd.2.22).
 
 The vendored ddl_utils and dml_utils changelogs use Liquibase ``sqlFile`` and ``createProcedure``

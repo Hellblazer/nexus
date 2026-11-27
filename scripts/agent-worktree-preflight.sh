@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: release
+# guards: nexus-5kwkf; docs/agents/worktrees.md
+# class: A
 #
 # Agent-worktree preflight (nexus-5kwkf). Worktree-dispatched agents run
 # this as their FIRST action, before any edit, and stop on any
