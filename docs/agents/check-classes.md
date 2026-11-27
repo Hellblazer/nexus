@@ -1,7 +1,7 @@
 # Check headers and classes
 
 RDR-258 Phase 0 step 4. Every check that is not a product test opens with three comment lines, so the value report
-(`scripts/check_value_report.py`, Phase 0 step 2) can count what each check catches and who keeps it:
+(RDR-258 Phase 0 step 2) can count what each check catches and who keeps it:
 
 ```text
 # owner: <area that keeps it>
