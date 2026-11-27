@@ -105,6 +105,8 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 
 - `conexus/skills/writing-nx-skills/promotion.md`: a hook target is live once it has its entry in "the project's plugin audience manifest" instead of a file inside the plugin, nexus-sby49.
 
+- `conexus/skills/upgrade/SKILL.md`: the upgrade skill says a collection rename is not refused before the engine restart and is refused for the length of one background move after it, instead of "refused until the restart"; text only, nexus-p2m1x.48.
+
 ## Deferred to the next client release
 
 - `conexus/skills/asks/SKILL.md`: the mediator passes `--user-words` instead of `--sam-words`; it needs a client that has `--user-words`, so it ships with the client release that adds it, nexus-sby49.
