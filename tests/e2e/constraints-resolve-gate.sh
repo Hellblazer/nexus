@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: release
+# guards: nexus-2k66t.4.4; src/nexus/_install
+# class: U
 # Constraints resolve gate (nexus-2k66t.4.4): the shipped dependency lock must
 # RESOLVE on every supported target, off-host.
 #

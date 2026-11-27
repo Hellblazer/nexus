@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: release
+# guards: nexus-3ceda.7; scripts/scrub_check.py
+# class: A
 """nexus-3ceda.7: the scrub gate fails a personal home path, tailnet hostname, chat link or session
 trailer in a tracked file unless the allowlist grandfathers it, and its ceilings only fall.
 

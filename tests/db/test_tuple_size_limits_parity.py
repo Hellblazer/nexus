@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: engine
+# guards: nexus-r7xao, RDR-205; service/src/main/java/dev/nexus/service/db
+# class: U
 """nexus-r7xao: one set of numbers, two copies, pinned equal.
 
 The RDR-205 tuple-space size limits (Sam's decision 2026-09-13 — the tuple

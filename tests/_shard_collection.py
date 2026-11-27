@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: ci
+# guards: nexus-bo5lv; .github/workflows/ci.yml
+# class: A
 """Every CI test shard must split the SAME collection (nexus-bo5lv).
 
 pytest-split's least_duration (nexus-zkr7q) sorts the ids and hands each test to the

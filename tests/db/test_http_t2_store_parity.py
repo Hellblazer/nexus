@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: client
+# guards: nexus-fjwxh, RDR-152; src/nexus/db
+# class: U
 """RDR-152 nexus-fjwxh / RDR-158 P2 nexus-jkzyq — T2 HTTP stores must satisfy the
 frozen T2 store contract.
 

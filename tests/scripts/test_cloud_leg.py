@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: release
+# guards: nexus-srl9e; tests/e2e/cloud-leg.sh,tests/e2e/lib
+# class: A
 """The pre-tag cloud leg (tests/e2e/cloud-leg.sh, lib/cloud_leg.py, lib/candidate_sandbox.sh, lib/cloud_leg_tap).
 
 Offline: no cloud, no engine, no wheel. The leg's end-to-end plumbing (a real engine, a real installed wheel, both

@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: release
+# guards: nexus-f7dwp; scripts/list_data_effects.py
+# class: A
 """scripts/list_data_effects.py — fixture-repo tests (nexus-f7dwp).
 
 Builds a small, wholly synthetic git repository under ``tmp_path`` (never

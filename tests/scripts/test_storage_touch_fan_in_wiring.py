@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: ci
+# guards: nexus-abcqb; scripts/ci_gate_fan_in.py,tests/_storage_touch_fan_in.py
+# class: A
 """nexus-abcqb: the tenant-saving ratchet is called where its verdict can reach CI.
 
 ``tests/_storage_touch_fan_in.py`` sums ``provisioned`` over every shard's

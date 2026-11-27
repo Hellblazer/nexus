@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: ci
+# guards: ci-run-43033435294; scripts/ci_install_ripgrep.sh
+# class: A
 """scripts/ci_install_ripgrep.sh: ripgrep for CI without depending on apt.
 
 On 2026-11-11 GitHub-hosted ubuntu-latest could not resolve the Ubuntu mirrors, so a bare

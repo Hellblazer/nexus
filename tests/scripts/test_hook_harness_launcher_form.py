@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: RDR-228; tests/e2e/hook-cli-skew,tests/e2e/hook-surface-shakeout
+# class: A
 """RDR-228 Phase 1: the two hook e2e harnesses read the launcher entry form.
 
 Every conexus hook entry became ``uv tool run ... python launch/nx_launch.py

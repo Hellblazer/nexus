@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-3ceda.11; scripts/sleep_ratchet.py
+# class: A
 """nexus-3ceda.11: the sleep-count ratchet fails a test tree with more ``time.sleep`` calls than its
 ceiling, fails a ceiling left far above the count, and ``update`` lowers the ceiling but refuses to
 raise it without ``--allow-raise``.

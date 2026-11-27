@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: plugin
+# guards: nexus-8fvp2, RDR-158; conexus/hooks/scripts,sn/hooks/scripts,src/nexus
+# class: U
 """``nexus.hooks.t2_prefix_scan.scan()`` over the engine's T2 HTTP API.
 
 nexus-8fvp2: T2 moved to Postgres (behind the engine's ``/v1/memory`` HTTP

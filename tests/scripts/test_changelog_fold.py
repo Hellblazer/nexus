@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: release
+# guards: nexus-3ceda.2; scripts/changelog_fold.py,CHANGELOG.md
+# class: A
 """nexus-3ceda.2: changelog fragments are checked for shape, a hand bullet under ``## [Unreleased]``
 is refused, and ``fold`` moves the fragments into ``[Unreleased]`` grouped by section, oldest first,
 then deletes them. The lint case checks this repo, so CI's lint bucket enforces the rule."""

@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: release
+# guards: nexus-rbmja.6; .claude/skills/release/SKILL.md
+# class: A
 """The release skill's "Plugin-only fast lane" section (nexus-rbmja.6).
 
 The section is the only place a reader learns how to cut a plugin-only release,

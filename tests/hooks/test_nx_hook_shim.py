@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-rcoze; conexus/hooks/scripts/nx_hook_shim.py,conexus/launch/nx_launch.py,src/nexus/_hook_runtime/entry.py
+# class: U
 """conexus/hooks/scripts/nx_hook_shim.py: an older CLI cannot block a session.
 
 The shim changes exactly one outcome, `nx-hook` exiting 2 with the fail-closed

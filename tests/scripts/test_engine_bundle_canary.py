@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: release
+# guards: commit-bd21aa9a; scripts/engine_bundle_canary.py,.github/workflows/engine-bundle-canary.yml
+# class: A
 """``scripts/engine_bundle_canary.py``: parse, compare and exit logic, plus the workflow that runs it.
 
 The script's pure core takes the pytest output and the ceiling file and returns an exit code and the

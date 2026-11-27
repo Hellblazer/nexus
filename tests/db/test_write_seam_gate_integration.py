@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: engine
+# guards: nexus-h29w1; src/nexus/db/http_vector_client.py,service/src/main/java/dev/nexus/service/http/VectorHandler.java
+# class: U
 """nexus-h29w1 — Behavioural cross-boundary write-seam CI gate.
 
 Audit finding F1: no single CI gate exercises BOTH halves of a write-seam diff.

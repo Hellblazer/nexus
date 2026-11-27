@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: ci
+# guards: nexus-ekp7w; scripts/ci_gate_fan_in.py,scripts/ddl_ratchet.py,service/pom.xml
+# class: A
 """nexus-ekp7w / nexus-2rhif: the DDL and bytes-written ratchet is called where its verdict can reach CI.
 
 ``scripts/ddl_ratchet.py`` sat unwired from 2026-10-19 until this lint: nothing in ``.github`` called it,

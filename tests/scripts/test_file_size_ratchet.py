@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-3ceda.1; scripts/file_size_ratchet.py
+# class: A
 """nexus-3ceda.1: the file-size and folder-shape ratchet fails growth past a cap or a ceiling, and
 ``update-exceptions`` lowers ceilings but refuses to raise or add one without ``--allow-raise``.
 
