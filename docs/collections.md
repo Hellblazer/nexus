@@ -167,7 +167,9 @@ because a plain label is a knowledge collection. Three things to know first:
   `distributed-systems-papers` makes `distributed-systems-papers` its
   subject, so a later write to `distributed-systems` no longer finds it and
   registers a second collection. Rename a subject's collection only to
-  change its subject.
+  change its subject. In the one-row rename, a `code`, `docs` or `rdr`
+  collection whose owner is already a tumbler segment (`1-15`) keeps it: a
+  slug from the new name never replaces it.
 - **The CLI guards compare the two names.** A minted `c<id>` label carries
   no type and no model, so the guards read neither from it: it compares its
   row's type with the new name's (a label with no type prefix is a
