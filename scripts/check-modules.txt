@@ -1,0 +1,44 @@
+# Check modules that no pytest marker finds: the gates, ratchets and vacuity floors RDR-258 Phase 0 step 4 headers
+# (nexus-2jomg.1). scripts/check_headers.py reads this list, one repo-relative path per line, '#' starts a comment.
+# Test modules that apply pytest.mark.lint or pytest.mark.census are found by the marker, not listed here.
+# Add a new gate, ratchet or floor here when it lands; docs/agents/check-classes.md says how to class it.
+scripts/agent-worktree-preflight.sh
+scripts/assert_bge_gates_ran.py
+scripts/assert_ca3_ran.py
+scripts/assert_integration_affected_ran.py
+scripts/assert_integration_group_ran.py
+scripts/assert_rehearsal_ran.py
+scripts/assert_rerank_inference_ran.py
+scripts/assert_write_seam_ran.py
+scripts/audit_install_lock.py
+scripts/changelog_fold.py
+scripts/check_dependency_drift.py
+scripts/check_engine_cut_riders.py
+scripts/check_engine_release_floor.py
+scripts/check_junit_floor.py
+scripts/check_mcpb_resolve.py
+scripts/check_native_data_move_boot.py
+scripts/check_native_embedded_resources.py
+scripts/check_plugin_only_eligibility.py
+scripts/check_release_ci_evidence.py
+scripts/check_release_holds.py
+scripts/check_wire_contract_pairing.py
+scripts/ci_gate_fan_in.py
+scripts/ci_junit_verdict.py
+scripts/context_budgets.py
+scripts/ddl_ratchet.py
+scripts/engine_bundle_canary.py
+scripts/file_size_ratchet.py
+scripts/git-push-develop.sh
+scripts/lib/bare_mvnw_lint_test.sh
+scripts/push_check_gate.py
+scripts/scrub_check.py
+scripts/select_docs_reader_tests.py
+scripts/sleep_ratchet.py
+tests/_shard_collection.py
+tests/_storage_touch_fan_in.py
+tests/db/test_write_seam_gate_integration.py
+tests/e2e/constraints-resolve-gate.sh
+tests/e2e/release-preflight.sh
+tests/test_plugin_release_drift_ledger.py
+tests/test_release_artifact_verb_rot.py
