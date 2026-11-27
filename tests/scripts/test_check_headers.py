@@ -188,7 +188,7 @@ def test_an_owner_outside_the_list_is_a_finding_that_keeps_the_header():
 
 
 def test_a_guards_path_that_is_itself_a_ledger_file_is_a_finding_that_keeps_the_header():
-    for bad in ("tests/ddl_ceiling.toml", "scripts/file-size-exceptions.txt", "conexus/PENDING_RELEASE.md", "x/scrub-allowlist.txt"):
+    for bad in ("tests/ddl_ceiling.toml", "scripts/file-size-exceptions.txt", "docs/release-ledger.md", "x/scrub-allowlist.txt"):
         r = ch.parse_header("p.py", _GOOD.replace("scripts/foo.py", bad))
         assert r.header is not None, bad
         assert [(f.field, f.kind) for f in r.findings] == [("guards", "guard_path_names_ledger")], bad
