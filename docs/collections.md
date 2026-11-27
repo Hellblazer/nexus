@@ -167,9 +167,7 @@ because a plain label is a knowledge collection. Three things to know first:
   `distributed-systems-papers` makes `distributed-systems-papers` its
   subject, so a later write to `distributed-systems` no longer finds it and
   registers a second collection. Rename a subject's collection only to
-  change its subject. In the one-row rename, a `code`, `docs` or `rdr`
-  collection whose owner is already a tumbler segment (`1-15`) keeps it: a
-  slug from the new name never replaces it.
+  change its subject.
 - **The CLI guards compare the two names.** A minted `c<id>` label carries
   no type and no model, so the guards read neither from it: it compares its
   row's type with the new name's (a label with no type prefix is a
@@ -188,7 +186,8 @@ because a plain label is a knowledge collection. Three things to know first:
   `--force-prefix-change` lets it through and switches off the model-token
   check, so use it only when the new name's type and model are right. A
   conformant four-segment name whose model token matches the row's model
-  passes without the flag, and sets the owner from its owner segment.
+  passes without the flag, and sets the owner from its owner segment
+  (subject to the first bullet's exception).
 - **What a rename does depends on the engine's gate 3 latch.** Before it, a
   rename rewrites every table that names the collection, gives the
   collection a new registry row and id, and leaves the old name as a
