@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: release
+# guards: nexus-rbmja.2, RDR-228; conexus/skills,conexus/agents,conexus/hooks
+# class: A
 """The PENDING_RELEASE drift-ledger parsers.
 
 Moved out of the anchored-tag cut script (nexus-rbmja.2), since retired

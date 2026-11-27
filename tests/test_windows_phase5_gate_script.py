@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: windows
+# guards: nexus-ijue9.16, RDR-224; tests/e2e
+# class: A
 """Shape pins for the RDR-224 Phase 5 gate (nexus-ijue9.16).
 
 The gate is hand-run inside a Windows guest, so CI cannot execute it. These

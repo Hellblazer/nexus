@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-sby49; conexus/agents,conexus/skills,conexus/resources
+# class: U
 """The agent markdown does not assume the user tracks work in beads (nexus-sby49 Phase 1).
 
 Agent, shared-protocol and orchestration-skill markdown has no hook point: it

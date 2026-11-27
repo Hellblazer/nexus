@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: engine
+# guards: nexus-0rxvg; service/src/main/resources/db/changelog
+# class: A
 """A ``<rollback>`` with a dollar-quoted body must carry splitStatements="false".
 
 WHY THIS EXISTS. ``staging-4-svc-grants``'s rollback was raw text — no ``<sql>``

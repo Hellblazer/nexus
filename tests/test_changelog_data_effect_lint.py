@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # owner: release
-# guards: nexus-f7dwp; scripts/data_effect_lint.py,conexus/PENDING_RELEASE.md,docs/tuple-space.md
+# guards: nexus-f7dwp; service/src/main/resources/db/changelog,scripts/data_effect_lint.py
 # class: A
 """nexus-f7dwp: DATA EFFECT disclosure lint for Liquibase changesets.
 

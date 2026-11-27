@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: test-harness
+# guards: nexus-pfuns; tests/e2e/local-service-gate.sh
+# class: A
 """The gate's isolation must not rest on one environment variable.
 
 nexus-pfuns follow-up. `local-service-gate.sh` pinned `NEXUS_CONFIG_DIR` per

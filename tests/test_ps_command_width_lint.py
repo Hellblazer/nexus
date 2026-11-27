@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # owner: client
 # guards: nexus-galkv.19; conexus/hooks/scripts,src/nexus
-# class: A
+# class: U
 """Every ``ps`` call that reads a command line asks for unlimited width.
 
 procps (Linux) truncates ``ps`` output to COLUMNS when stdout is a pipe unless

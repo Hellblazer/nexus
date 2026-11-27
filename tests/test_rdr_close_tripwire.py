@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: docs
+# guards: nexus-ax12z; docs/rdr
+# class: A
 """nexus-ax12z: rdr-close back-of-funnel tripwire.
 
 Front-of-funnel RDR lifecycle (create / gate / accept) is instrumented; the

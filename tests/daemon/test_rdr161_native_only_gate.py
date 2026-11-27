@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: RDR-161; src/nexus
+# class: A
 """RDR-161 inverse-grep gate — the EXPUNGED JVM dual-mode/install path stays gone.
 
 RDR-161 made the cosign-verified native binary the production launch artifact

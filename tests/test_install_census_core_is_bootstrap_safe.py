@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: client
+# guards: nexus-utpuw.10; src/nexus/_install
+# class: U
 """``_install/census_core.py`` must run with nexus absent.
 
 nexus-utpuw.10. Same claim, same enforcement, as

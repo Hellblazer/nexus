@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # owner: ci
-# guards: nexus-sz651; tests,scripts
+# guards: nexus-sz651; tests/_ddl_cluster_sites.py,tests/_engine_substrate.py,tests/_child_process.py
 # class: A
 """nexus-sz651: every Postgres cluster start site the scan finds in the test tree is either read by
 the DDL/bytes counter or listed in ``tests/ddl_uncounted_clusters.toml``.

@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-sby49.3; conexus/hooks
+# class: U
 """The audience manifest lint (nexus-sby49.3, plan section 5 item 1; T9; reworked in nexus-sby49.4).
 
 ``tests/plugin-audience.yaml`` declares who every hook registration, rule and injected constant is for: every user, or whoever

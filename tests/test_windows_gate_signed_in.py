@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: windows
+# guards: nexus-y3y8d; tests/e2e/windows-guest
+# class: A
 """The Windows gate's signed-in standard-user checkpoint (nexus-y3y8d): run-gate.sh --build-signed-in and
 --signed-in, driver/checkpoint.ps1, restore.ps1 -Resume, stduser.ps1 -Existing, and the hostcheck and end.ps1
 rules that hold Sam's one-checkpoint exception of 2026-11-13. Moved out of tests/test_windows_gate_driver.py (over

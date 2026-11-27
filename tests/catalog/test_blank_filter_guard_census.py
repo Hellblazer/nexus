@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-uwggq.1.9, RDR-241; src/nexus/catalog
+# class: U
 """RDR-241 (nexus-uwggq.1.9): closure census of the client's scoped-read and scoped-write routes.
 
 The engine reads a blank filter as absent, so every ``HttpCatalogClient`` method that sends a scoped request

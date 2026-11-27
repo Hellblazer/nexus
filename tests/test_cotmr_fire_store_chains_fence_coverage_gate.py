@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-cotmr, RDR-223; src/nexus
+# class: A
 """nexus-cotmr / nexus-tafjk: the ``fire_store_chains`` fence-coverage
 tripwire.
 

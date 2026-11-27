@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: engine
+# guards: nexus-p2m1x.17, RDR-229; service/src/main/resources/db/changelog
+# class: U
 """The ``catalog_collections_superseded_by_id_check`` changeset waits on the data D2's repair move could still violate.
 
 WHY THIS EXISTS (RDR-229 P3.1, nexus-p2m1x.17, linda's ruling 2026-11-21, item (e)). The CHECK

@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 # owner: docs
 # guards: nexus-2k66t.4.9; web/index.html,web/install.ps1,web/install.sh
-# class: U
+# class: A
 """The web/ copies of the default install sizes (nexus-2k66t.4.9): install.sh, install.ps1, index.html.
 
 Split from tests/test_install_size_rows.py so it lands WITH the web/ edits. Pages publishes web/ from

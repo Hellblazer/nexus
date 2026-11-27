@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # owner: client
 # guards: nexus-z0o2p.12, RDR-223; src/nexus
-# class: U
+# class: A
 """RDR-223 P2.2 (nexus-z0o2p.12): the note writer against the REAL engine.
 
 A note's pieces and its manifest go to the engine in ONE ``write_manifest_many`` request. Each test

@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-19svb, RDR-155; src/nexus,service/src/main/java
+# class: A
 """RDR-155 P4b deletion gate — nexus-19svb (P1 RED suite).
 
 The executable specification of the 7.0.0-wave P2 deletion set (client +

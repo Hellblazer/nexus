@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-0948s; tests/catalog
+# class: A
 """nexus-0948s: mechanized drift guard, FakeCatalogHandler vs the real Java.
 
 Both nexus-8y1tm reviewers (2026-07-04, critique record: T2

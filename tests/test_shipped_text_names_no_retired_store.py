@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # owner: docs
-# guards: nexus-pplwc, RDR-158; conexus,sn
+# guards: nexus-pplwc, RDR-158; conexus/skills,conexus/agents,conexus/commands,conexus/README.md,sn
 # class: U
 """Shipped text describes the storage nexus has, not the one it retired (nexus-pplwc).
 

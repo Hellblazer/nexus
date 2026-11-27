@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-7t3w1; tests/conftest.py
+# class: A
 """F34: the suite-wide fixture in tests/conftest.py that keeps every test from a real MinerU weight download is live.
 
 Removing ``_no_real_mineru_weights_fetch`` turns this red, so a dev box without the weights cannot start a

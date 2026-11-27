@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: client
+# guards: nexus-utpuw.10; src/nexus/_install
+# class: U
 """The Python and shell statements of holder attribution must agree.
 
 nexus-utpuw.10. The shell half already says this is coming -- census.sh's header

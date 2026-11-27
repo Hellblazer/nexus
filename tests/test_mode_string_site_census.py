@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-yx833, RDR-210; src/nexus
+# class: A
 """Census of the client sites that decide something from the engine's mode string
 (RDR-210 Technical Design 10, Gap 8, bead nexus-yx833).
 

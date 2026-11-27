@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: ci
+# guards: nexus-j23ni; tests/_tenant_pool.py
+# class: A
 """Storage-touch guard for the opt-in test tenant (nexus-j23ni).
 
 A test gets a minted tenant only when it asks for one (the ``t2_tenant`` /

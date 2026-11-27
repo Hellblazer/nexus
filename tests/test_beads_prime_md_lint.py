@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: docs
+# guards: nexus-cnzei.2; .beads
+# class: A
 """``.beads/PRIME.md`` overrides the beads plugin's bundled ``bd prime``
 output for this repo (nexus-cnzei.2 item 4).
 

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # owner: ci
 # guards: nexus-q99w4; docs
-# class: A
+# class: U
 """Select the test files that read the repo's own ``docs/`` tree (nexus-q99w4).
 
 ci.yml's doc-only fast lane skips the pytest shard matrix when a push

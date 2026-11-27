@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: test-harness
+# guards: nexus-q81g7; tests
+# class: A
 """nexus-q81g7: no test may reach a real service manager with a mutating verb.
 
 HOME does not isolate service managers (T2 ``project_home_does_not_isolate_launchd``,

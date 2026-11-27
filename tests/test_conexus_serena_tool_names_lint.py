@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # owner: plugin
-# guards: nexus-pplwc; conexus,scripts/sync_sn_serena_tools.py,sn
+# guards: nexus-pplwc; conexus/skills,conexus/agents,conexus/commands,sn/hooks/scripts/serena-tools.txt
 # class: U
 """conexus names only the Serena tools sn exposes in the claude-code context (nexus-pplwc).
 

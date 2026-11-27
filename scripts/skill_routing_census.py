@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# owner: plugin
+# guards: nexus-dg7i6.1; conexus/skills
+# class: A
 """Skill-routing census (bead nexus-dg7i6.1): which skills the model loads.
 
 Baseline instrument for the skill-routing epic (nexus-dg7i6). Reads Claude

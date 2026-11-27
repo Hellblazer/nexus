@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: ci
+# guards: nexus-hgzx4, RDR-210; service/native-boot-shapes-smoke.sh
+# class: A
 """nexus-hgzx4 (RDR-210 Phase 2 Step 2): pins on service/native-boot-shapes-smoke.sh.
 
 The script boots the native binary at the presence probe's edges (the cloud shape,

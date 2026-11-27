@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: release
+# guards: nexus-f7dwp; service/src/main/resources/db/changelog
+# class: A
 """Liquibase changeset DATA EFFECT disclosure classifier (nexus-f7dwp).
 
 THE GAP. A changeset that changes or deletes EXISTING rows (tuples-003-2's

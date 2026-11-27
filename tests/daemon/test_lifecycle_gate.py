@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: RDR-149; src/nexus/daemon
+# class: A
 """RDR-149 P6: the daemon-lifecycle standing gate, mechanically enforced.
 
 The standing gate (``src/nexus/daemon/AGENTS.md``) says any future lifecycle

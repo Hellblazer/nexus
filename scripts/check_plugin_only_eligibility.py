@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 # owner: release
-# guards: nexus-rbmja.1; conexus,scripts,src/nexus
+# guards: nexus-rbmja.1; src/nexus,service/src,pyproject.toml
 # class: A
 """Mechanical eligibility gate for the plugin-only fast lane (nexus-rbmja.1).
 

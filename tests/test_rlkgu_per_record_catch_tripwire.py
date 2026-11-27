@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: client
+# guards: nexus-rlkgu, RDR-223; src/nexus
+# class: A
 """nexus-rlkgu: per-record NexusError catch tripwire, mechanically enforced.
 
 Context (substantive-critic diagnosis, T1 3fe5e91c; nexus-hb10j
