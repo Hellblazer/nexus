@@ -25,7 +25,7 @@ reads. A defect in a migration, a hook, a shipped skill, a CLI help line or a do
 about how tests, CI, release bookkeeping or repository text are written is A, even when it was born from an incident. A
 rollback shape rule is A: no user runs a rollback. Phase 0's report can move a check from A to U when it shows a product catch (RDR-258 Phase 0 step 3), and never from U to
 A for lack of a catch. A correction of a class on the merits during a first review (a check that was classed wrong, not one
-that has caught nothing) goes to Sam. 11 rows say `low confidence` in the Why column: a defensible call that Sam or the report may
+that has caught nothing) goes to Sam. 20 rows say `low confidence` in the Why column: a defensible call that Sam or the report may
 flip.
 
 ## `owner`
@@ -139,9 +139,11 @@ batches: in report mode the floor would let the U gate skip-pass.
   version gates, the index-run, install, owner and collection-row censuses (product features), the RDR-232 coverage ledger,
   helper modules (`tests/_collection_name_census_*.py`, `tests/_nx_shell_lint.py`, `tests/_lint_line_anchor.py`), the shell
   self-tests of a gate (`tests/e2e/*_test.sh`), the SQL diagnostic lint in `tests/remediation/test_sql_lint.py`, and unit
-  tests of a check script's logic (`tests/scripts/test_ddl_ratchet.py`, `test_push_check_gate.py`, `test_ci_gate_fan_in.py`,
-  `test_check_engine_release_floor.py`; the script carries the header). Where a unit test of a check was named in review
-  (`tests/test_check_junit_floor.py`) it is listed.
+  tests of a check script's logic, which share the script's header (`tests/scripts/test_ddl_ratchet.py`,
+  `tests/scripts/test_push_check_gate.py`, `tests/scripts/test_ci_gate_fan_in.py`,
+  `tests/scripts/test_check_engine_release_floor.py`, `tests/test_mcpb_resolve_gate.py`, `tests/test_plugin_ledger.py` and
+  `tests/test_plugin_ledger_module.py`, among others). The one exception is `tests/test_check_junit_floor.py`, which is
+  listed because review named it.
 - Not swept: modules whose names say only `guard`, `pin` or `parity` and carry no marker (about 100). A check among them
   goes in `scripts/check-modules.txt` with a header and a row here.
 
@@ -184,11 +186,11 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `scripts/lib/bare_mvnw_lint_test.sh` | A | ci | no bare mvn call collides with the single-builder lease: build process |
 | `scripts/plugin_ledger.py` | A | release | the drift-ledger parser behind the plugin ledger check: release bookkeeping |
 | `scripts/push_check_gate.py` | A | release | RDR-258 table: A, process (the push-time gate; each of its checks takes the class of the CI check it runs) |
-| `scripts/rdr229_p31_move_template_census.py` | U | engine | the census of registered data moves: a move that fails the P3.1 CHECK fails on a user's rows |
-| `scripts/rdr229_p31_writer_census.py` | U | engine | the census of write sites that must set collection_id: a missed site writes a row the engine refuses |
-| `scripts/rdr229_p35b_reader_census.py` | U | engine | the census of SQL readers of a collection name column: a missed reader breaks after a rename |
-| `scripts/rdr229_p35c_i8_census.py` | U | engine | a write must store the locked registry row's current label, or a renamed collection reads wrong |
-| `scripts/rdr229_p35c_java_reader_census.py` | U | engine | the census of Java readers of a collection name column: a missed reader breaks after a rename |
+| `scripts/rdr229_p31_move_template_census.py` | U | engine | low confidence: ledger-freshness census (the failing role is: regenerate the TSV); U because it guards engine read and write sites; Sam rules on the merits |
+| `scripts/rdr229_p31_writer_census.py` | U | engine | low confidence: ledger-freshness census (the failing role is: regenerate the TSV); U because it guards engine read and write sites; Sam rules on the merits |
+| `scripts/rdr229_p35b_reader_census.py` | U | engine | low confidence: ledger-freshness census (the failing role is: regenerate the TSV); U because it guards engine read and write sites; Sam rules on the merits |
+| `scripts/rdr229_p35c_i8_census.py` | U | engine | low confidence: ledger-freshness census (the failing role is: regenerate the TSV); U because it guards engine read and write sites; Sam rules on the merits |
+| `scripts/rdr229_p35c_java_reader_census.py` | U | engine | low confidence: ledger-freshness census (the failing role is: regenerate the TSV); U because it guards engine read and write sites; Sam rules on the merits |
 | `scripts/scrub_check.py` | A | release | the premise 'guards nothing published' is false as worded (it scans src/nexus, conexus and web); A on the one class test: a home path or tailnet host is maintainer data, not a failure a user receives; Sam may flip it |
 | `scripts/select_docs_reader_tests.py` | U | ci | the push gate takes the class of the CI job it feeds, and the docs-readers job runs 8 class-U checks; the class-A tests inside it are demoted by removing them from this selection, not by demoting the job |
 | `scripts/skill_routing_census.py` | A | plugin | a measurement instrument for which skills the model loads; it gates nothing a user receives |
@@ -406,12 +408,12 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_rdr229_non_stranding_inventory.py` | A | test-harness | the non-stranding guard tests all still exist |
 | `tests/test_rdr229_p22_census.py` | A | client | census after parsers moved |
 | `tests/test_rdr229_p31_move_template_census.py` | U | engine | a registered data move that fails CHECK 23514 fails on a user's rows |
-| `tests/test_rdr229_p31_writer_census.py` | U | engine | the committed writer census is a fresh run of its script: a missed write site writes a row the engine refuses |
+| `tests/test_rdr229_p31_writer_census.py` | U | engine | low confidence: ledger-freshness census (the failing role is: regenerate the TSV); U because it guards engine read and write sites; Sam rules on the merits |
 | `tests/test_rdr229_p35b_continue_list.py` | U | engine | the list of gated changesets must match, or a user's rename waits wrongly; low confidence |
-| `tests/test_rdr229_p35b_reader_census.py` | U | engine | the committed reader census is a fresh run: a missed SQL reader breaks after a rename |
+| `tests/test_rdr229_p35b_reader_census.py` | U | engine | low confidence: ledger-freshness census (the failing role is: regenerate the TSV); U because it guards engine read and write sites; Sam rules on the merits |
 | `tests/test_rdr229_p35b_rollbacks_restore_last_definer_lint.py` | A | engine | no user runs these rollbacks (the module says so); a rollback-shape rule |
-| `tests/test_rdr229_p35c_i8_census.py` | U | engine | the stored-label census is a fresh run with no violation: a writer storing a stale label reads wrong after a rename |
-| `tests/test_rdr229_p35c_java_reader_census.py` | U | engine | the committed Java reader census is a fresh run: a missed reader breaks after a rename |
+| `tests/test_rdr229_p35c_i8_census.py` | U | engine | low confidence: ledger-freshness census (the failing role is: regenerate the TSV); U because it guards engine read and write sites; Sam rules on the merits |
+| `tests/test_rdr229_p35c_java_reader_census.py` | U | engine | low confidence: ledger-freshness census (the failing role is: regenerate the TSV); U because it guards engine read and write sites; Sam rules on the merits |
 | `tests/test_rdr231_note_scheme_literals_lint.py` | A | client | note scheme spelled in one place: code-shape |
 | `tests/test_rdr237_extraction_method_vocabulary.py` | A | client | the marked check scans src for a retired value; the other tests are product tests, outside the class system |
 | `tests/test_rdr_close_postmortem_collection_lint.py` | A | plugin | no error a user sees |

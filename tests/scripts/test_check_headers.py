@@ -170,7 +170,7 @@ def test_main_prints_findings_and_exits_zero(tmp_path: Path, capsys):
     assert ch.main([str(tmp_path)]) == 0
     out = capsys.readouterr().out
     assert "scripts/gate.py: owner missing" in out
-    assert out.strip().endswith("4 check modules, 3 without a complete header")
+    assert out.strip().endswith("4 check modules, 3 without a complete header, 0 with a finding")
 
 
 def test_this_checkout_has_a_discoverable_inventory():
@@ -225,3 +225,12 @@ def test_root_findings_are_not_computed_for_text_parsed_without_a_root():
     """parse_header is pure: a path's existence is a question for read_headers, which has a checkout."""
     r = ch.parse_header("p.py", _GOOD.replace("scripts/foo.py", "no/such/path"))
     assert r.ok
+
+
+def test_main_counts_a_non_structural_finding_as_a_finding_not_a_missing_header(tmp_path: Path, capsys):
+    _make_tree(tmp_path)
+    (tmp_path / "scripts" / "headered.py").write_text(_GOOD.replace("# owner: ci", "# owner: sam"))
+    assert ch.main([str(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert "scripts/headered.py: owner unknown_owner" in out
+    assert out.strip().endswith("4 check modules, 3 without a complete header, 1 with a finding")

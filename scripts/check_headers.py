@@ -294,14 +294,17 @@ def main(argv: list[str] | None = None) -> int:
     args = argv if argv is not None else sys.argv[1:]
     root = Path(args[0]) if args else Path(__file__).resolve().parents[1]
     results = read_headers(root)
-    bad = 0
+    unreadable = flagged = 0
     for r in results:
         if r.ok:
             continue
-        bad += 1
+        if r.header is None:
+            unreadable += 1
+        else:
+            flagged += 1
         for f in r.findings:
             print(f"{f.path}: {f.field} {f.kind}: {f.detail}")
-    print(f"{len(results)} check modules, {bad} without a complete header")
+    print(f"{len(results)} check modules, {unreadable} without a complete header, {flagged} with a finding")
     return 0
 
 
