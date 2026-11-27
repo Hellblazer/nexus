@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: engine
+# guards: nexus-p2m1x.24, RDR-229; service/src/main/resources/db/changelog
+# class: U
 """RDR-229 P3.5b (nexus-p2m1x.24): every vectors-077/078 rollback restores its object's last definer before P3.5b.
 
 WHY THIS EXISTS. P3.5b's changesets redefine about ninety functions, views and one trigger, each with a ``<rollback>`` that must

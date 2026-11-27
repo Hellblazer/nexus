@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-146xx.18, RDR-120; src/nexus
+# class: A
 """RDR-120 P0.A: storage-boundary lint — terminal shape (RDR-186 P4).
 
 AST-scan for direct storage opens outside the allowed substrate. Banlist:

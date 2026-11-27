@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: ci
+# guards: nexus-bnc56; service/pom.xml,service/src/build
+# class: A
 """Runs the REAL Ant logic of the jOOQ codegen skip (``service/pom.xml``, nexus-bnc56).
 
 ``tests/test_service_jooq_codegen_skip_lint.py`` reads the pom's XML shape. This file

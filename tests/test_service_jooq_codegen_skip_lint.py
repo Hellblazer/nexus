@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: ci
+# guards: nexus-bnc56; service/src,scripts/lib/gate-jar-cache.sh,service/pom.xml
+# class: A
 """Pins the jOOQ codegen skip wiring in ``service/pom.xml`` (nexus-bnc56).
 
 The two codegen executions each boot their own ``pgvector/pgvector:pg17`` container and

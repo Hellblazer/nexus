@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-q02nx.26, RDR-215; conexus/hooks/hooks.json
+# class: U
 """Every hooks.json entry has one of the declared shapes (RDR-215, nexus-q02nx.26).
 
 `tests/hooks/test_hooks_json_handlers_resolve.py` asks whether a declared

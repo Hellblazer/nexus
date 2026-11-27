@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: docs
+# guards: nexus-g7zgw.3, RDR-204; docs/rdr,service/src/main/resources/db/changelog
+# class: A
 """nexus-g7zgw.3: changeset citations in docs/rdr resolve, and an attribution
 of an identifier to a changeset or an RDR is backed by that artifact's text.
 

@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-z0idx; src/nexus
+# class: U
 """nexus-z0idx (+ extension sweep): repo-wide lint closing the whole class.
 
 ``_log.<level>(..., message=...)`` raises ``KeyError("Attempt to overwrite

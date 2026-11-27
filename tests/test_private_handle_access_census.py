@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: client
+# guards: nexus-cwtwx; src/nexus/catalog/orphan_backfill.py,src/nexus/commands/catalog.py,src/nexus/commands/catalog_cmds/orphan_backfill.py
+# class: A
 """No reaching into ANOTHER object's private client handle (nexus-cwtwx).
 
 THE BUG CLASS THIS FREEZES. Production code accesses ``._client`` /

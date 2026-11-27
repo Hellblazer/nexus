@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-tr1rj.5, RDR-237; src/nexus,docs,conexus
+# class: A
 """RDR-237 Phase 1 Step 3 (nexus-tr1rj.5): Docling is gone, and the repository says so.
 
 ``git grep -il docling`` may name only the files below, each with the reason it still does.

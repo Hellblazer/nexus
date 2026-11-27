@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-bivz3.14, RDR-231; src/nexus,scripts/spikes/spike_rdr096_multichunk_reassembly.py
+# class: A
 """RDR-231 (nexus-bivz3.14): nothing under ``src/nexus`` spells a note scheme except the definitions.
 
 A note's ``source_uri`` is ``nx-note://<collection>/<title>``, minted by ``aspect_readers.note_uri`` and

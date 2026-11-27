@@ -1,3 +1,6 @@
+# owner: test-harness
+# guards: commit-371d6299; tests/test_scenario_journeys.py,tests/conftest.py
+# class: A
 """Lint: the `scenario` journey layer cannot silently vanish (round-2 critique,
 T2 nexus/test-suite-compression-P2-reduced-round2-critique).
 

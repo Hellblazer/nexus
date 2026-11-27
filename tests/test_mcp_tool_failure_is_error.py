@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-6b6hq; src/nexus/mcp
+# class: U
 """A failing MCP tool answers ``isError: true`` with its text unchanged (nexus-6b6hq).
 
 Sam's ruling of 2026-10-24: every failure reaches an MCP client as

@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-q6nw0, RDR-237; src/nexus
+# class: U
 """RDR-237 (nexus-q6nw0 item 5): which ``extraction_method`` the ladder's rung 3 and the explicit
 extractor write.
 

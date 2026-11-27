@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: docs
+# guards: nexus-jndz0; .github/workflows,AGENTS.md
+# class: A
 """nexus-jndz0: policy citations in workflows/e2e scripts must resolve.
 
 Four CI workflows cited "CI Cost Discipline (CLAUDE.md)" as project policy

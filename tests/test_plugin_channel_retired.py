@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: release
+# guards: nexus-rbmja.8, RDR-197; scripts/plugin_channel.py,conexus/CHANGELOG.md,docs/rdr
+# class: A
 """The anchored plugin channel (RDR-197, plugin-vX.Y.Z-n cuts) is retired.
 
 Sam retired it on 2026-10-26 (nexus-rbmja.8); the plugin-only fast lane in

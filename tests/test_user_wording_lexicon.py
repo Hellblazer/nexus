@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-sby49.4; conexus/hooks/scripts/mailbox_drain.py,conexus/hooks/scripts/version_lockstep_hook.py,conexus/resources
+# class: U
 """Wording a user reads names no internal id, person or branch (nexus-sby49.4 group B, plan section 2 ledger).
 
 The behaviour leg (``tests/e2e/lib/plugin_behaviour.py``) holds the lexicon for what the hooks print. This file applies the

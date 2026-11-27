@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-7zup9; .github/workflows,conexus/evals,conexus/skills
+# class: A
 """nexus-7zup9 follow-up (wave code review [23363] High): every eval-corpus
 markdown file's YAML frontmatter must actually parse. Ten of nineteen
 grader files shipped with unquoted ``input_match`` regexes that PyYAML

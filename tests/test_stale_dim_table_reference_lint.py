@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: engine
+# guards: nexus-rmver, RDR-191; service/src/main/java,src/nexus,service/src/test/java
+# class: A
 """Bans the retired per-dim table names outside an explicit, reasoned allowlist.
 
 nexus-rmver dim-predicate audit (2026-08-14) found 26 stale (E-class)

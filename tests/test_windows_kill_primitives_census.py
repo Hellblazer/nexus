@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: windows
+# guards: nexus-34f7r; src/nexus
+# class: U
 """No bare ``signal.SIGKILL`` / ``os.killpg`` / ``os.getpgid`` outside guarded modules.
 
 nexus-34f7r. None of the three exists on Windows. A reference evaluates to

@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-r90ao; src/nexus/mcp
+# class: U
 """Wire-shape audit for every ``@mcp.tool()`` registration (nexus-r90ao).
 
 Root cause (T2 ``nexus/s4-structuredcontent-design-2026-08-22`` [23351],

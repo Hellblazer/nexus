@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: client
+# guards: nexus-rplay.14, RDR-211; src/nexus
+# class: A
 """RDR-211 nexus-rplay.14: the Monitor-driven ``nx tuple watch`` CLI loop,
 its SessionStart arming and the 30-minute re-arm rule were deleted
 outright (Sam's decision of 2026-09-16, T2 nexus_rdr/211-decision-channel-

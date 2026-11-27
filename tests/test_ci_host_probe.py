@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: ci
+# guards: labrun-owz; .github/workflows
+# class: A
 """Every pool-hosted CI job checks its host binaries first (labrun-owz).
 
 A pool host that lost a binary (uuidgen, from uuid-runtime) showed up as a red

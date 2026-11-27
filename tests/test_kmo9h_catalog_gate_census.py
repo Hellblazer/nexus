@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-kmo9h; src/nexus
+# class: A
 """nexus-kmo9h: completed census of the local ``Catalog.is_initialized``
 gate class (parts 1+2 of the f1itv/e9ru2 sweep) + behavior pins.
 

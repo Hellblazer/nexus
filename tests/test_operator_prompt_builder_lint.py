@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-5mft0.1, RDR-200; src/nexus/mcp
+# class: A
 """Lint guard: no ``operator_*`` MCP tool builds its prompt/schema
 inline at its dispatch site — RDR-200 Phase 0 (nexus-5mft0.1).
 

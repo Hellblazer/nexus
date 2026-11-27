@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: docs
+# guards: incident-2026-09-19; conexus/skills,conexus/agents,docs
+# class: A
 """Documentation and skill decay: four mechanical checks no existing lint runs.
 
 Four real defects found in one session (2026-09-19) motivated this module,

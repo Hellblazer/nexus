@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-x3m8e; src/nexus
+# class: A
 """No group signal is sent from ``src/nexus`` except by ``util/process_group.py``
 (nexus-x3m8e).
 

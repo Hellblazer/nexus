@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: ci
+# guards: nexus-bo5lv; tests/_shard_collection.py
+# class: A
 """No collected node id names a path of the machine that collected it.
 
 pytest-gate checks that every CI shard split the same collection, by count and by an

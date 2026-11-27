@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: engine
+# guards: nexus-o5xyx.1; service/src/main/java
+# class: U
 """The engine's SIGTERM-deferral bound must stay under every stop grace that ends in SIGKILL.
 
 nexus-o5xyx.1: ``OrtInitGate`` defers signal-driven exit until in-flight ONNX model init

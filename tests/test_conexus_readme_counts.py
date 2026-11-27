@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-pplwc; conexus/README.md,conexus/agents,conexus/registry.yaml
+# class: A
 """conexus/README.md's counts, and its core tool table, are derived from what ships (nexus-pplwc).
 
 7.95.0's README said 44 skills (39 ship) and, two paragraphs apart, 46 and 42 core tools, with a tool table that

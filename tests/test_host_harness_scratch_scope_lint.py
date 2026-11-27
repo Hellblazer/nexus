@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-8tnz2; scripts,src/nexus/mcp/core.py,tests/e2e/index-throughput-bench/run.sh
+# class: A
 """Repo-wide lint: every host-run harness that indexes or stores into a
 service is on an exact, reviewed allowlist naming WHY it is safe
 (nexus-8tnz2).

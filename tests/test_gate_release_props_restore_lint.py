@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: test-harness
+# guards: nexus-iws18; scripts/build-gate-jar.sh,scripts/lib/release-props-lease.sh,tests/e2e/local-service-gate.sh
+# class: A
 """Gates that stamp ``release.properties`` restore its pre-invocation BYTES,
 never ``git checkout`` it back to HEAD.
 

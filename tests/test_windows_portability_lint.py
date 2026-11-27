@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: windows
+# guards: RDR-120; src/nexus
+# class: U
 """Standing gate: no unguarded POSIX-only stdlib import at module scope.
 
 Cloud mode's whole client-side promise is that the box needs no native

@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: docs
+# guards: nexus-0miq7.7; docs/mcp-servers.md,src/nexus/mcp
+# class: U
 """nexus-0miq7.7: every registered ``@mcp.tool()`` name appears in
 docs/mcp-servers.md.
 

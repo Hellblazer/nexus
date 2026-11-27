@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-f9bgu.36, RDR-224; conexus/launch,conexus/hooks,src/nexus
+# class: U
 """No bare-name spawn and no ``shutil.which`` under ``conexus/hooks`` or
 ``conexus/launch`` (RDR-224 review finding A, nexus-f9bgu.36; RDR-228 added
 ``conexus/launch``, whose launcher starts every server and hook program).

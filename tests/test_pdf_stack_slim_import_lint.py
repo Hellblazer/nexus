@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: client
+# guards: nexus-2k66t.4.2; src/nexus
+# class: U
 """A slim install imports. nexus-2k66t.4.2.
 
 Search and store never use the PDF stack, and the slim install does not ship it.

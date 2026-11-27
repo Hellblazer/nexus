@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-pplwc; conexus/README.md,conexus/registry.yaml,sn/README.md
+# class: U
 """Plugin docs describe what the file they document does (nexus-pplwc).
 
 * sn/README.md said Context7 is pinned in ``.mcp.json``; the entry is the hosted HTTP endpoint with no version.

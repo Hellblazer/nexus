@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-oqh4s; .github/workflows,tests/e2e/migration-rehearsal/rehearse_package_upgrade.sh
+# class: A
 """No tracked script writes `git config --global` (nexus-oqh4s).
 
 THE INCIDENT. ``tests/e2e/migration-rehearsal/rehearse_package_upgrade.sh``

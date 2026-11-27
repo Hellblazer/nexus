@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-egv6q; src/nexus,tests/e2e/lib/commit_scope_audit.sh,conexus/commands/continuation.md
+# class: U
 """Plugin skill, command and agent markdown names plugin files by a path an
 agent can open.
 

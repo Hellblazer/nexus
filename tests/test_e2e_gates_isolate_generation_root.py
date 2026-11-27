@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: test-harness
+# guards: nexus-utpuw.18; tests/e2e
+# class: A
 """An e2e gate that installs must neutralise the ambient generation root.
 
 nexus-utpuw.18. Sibling of ``tests/test_e2e_gates_isolate_home.py``, and it

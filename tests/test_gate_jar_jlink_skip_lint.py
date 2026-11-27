@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: ci
+# guards: nexus-0a1hw; scripts/build-gate-jar.sh,service/pom.xml
+# class: A
 """The gate-jar build skips the jlink image (nexus-0a1hw).
 
 ``scripts/build-gate-jar.sh`` passes ``-Dnexus.jlink.skip=true`` so a gate-jar

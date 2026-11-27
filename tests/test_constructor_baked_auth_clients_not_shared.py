@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: RDR-198; src/nexus/db
+# class: U
 """RDR-198 guard: the two constructor-baked-auth stores must never share a client.
 
 WHY THIS EXISTS. Twelve of the fourteen httpx-backed stores build their

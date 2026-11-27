@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-z7ddd; src/nexus,scripts/reinstall-tool.sh,conexus/README.md
+# class: U
 """Text that reaches a user, or a user's model, names no file only a nexus checkout has (nexus-z7ddd).
 
 A user who installed ``conexus`` from PyPI and the plugin from the marketplace has no ``docs/``, ``tests/``,

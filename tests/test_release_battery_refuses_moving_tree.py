@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: release
+# guards: nexus-57cvk; docs/agents/worktrees.md
+# class: A
 
 """The release battery refuses a tree a peer can move underneath it (nexus-57cvk).
 

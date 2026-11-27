@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-50l6y; conexus/plans/builtin,src/nexus/plans/runner.py
+# class: U
 """nexus-50l6y: repo-wide census closing the operator-arg-name class.
 
 The 3 targeted tests in ``tests/test_builtin_plan_operator_arg_names.py``

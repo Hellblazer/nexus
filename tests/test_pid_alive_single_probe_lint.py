@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: windows
+# guards: nexus-f9bgu.25, RDR-224; src/nexus
+# class: U
 """Every ``os.kill(<pid>, 0)`` liveness probe in ``src/nexus`` lives in
 ``nexus.daemon.service_registry.pid_alive`` (RDR-224, nexus-f9bgu.25).
 

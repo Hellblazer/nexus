@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: test-harness
+# guards: nexus-vkpr3; tests/_lint_line_anchor.py
+# class: A
 """Non-vacuity and falsification controls for ``tests/_lint_line_anchor.
 py``'s ``resolve_anchor`` -- the shared content-addressed anchor
 primitive nexus-vkpr3 introduced so a lint exemption survives an

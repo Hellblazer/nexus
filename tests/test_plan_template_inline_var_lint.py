@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-y6ywo; conexus/plans/builtin,src/nexus/plans/runner.py
+# class: U
 """nexus-y6ywo: no inline ``$var``/``$stepN.field`` tokens in builtin plans.
 
 ``_resolve_value`` (src/nexus/plans/runner.py) substitutes a ``$var`` or

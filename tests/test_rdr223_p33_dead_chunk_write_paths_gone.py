@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-z0o2p.25, RDR-223; src/nexus
+# class: A
 """RDR-223 Phase 3 Step 2 (nexus-z0o2p.25): the dead chunk-write paths stay deleted.
 
 The engine refuses an ownerless chunk write from P3.2, and these paths wrote chunks through

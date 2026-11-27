@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: engine
+# guards: nexus-lhr6a; scripts/native_jar_listing.py,scripts/check_native_embedded_resources.py
+# class: U
 """nexus-lhr6a: the native binary must embed each platform's own native
 libraries exactly once, and nothing else.
 

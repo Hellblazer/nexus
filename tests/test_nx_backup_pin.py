@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-f3yqd.4; src/nexus/health.py,src/nexus/commands/backup_cmd.py,src/nexus/backup/cloud_export.py
+# class: U
 """Nothing but the ``nx backup`` verb runs a backup (nexus-f3yqd.4; Sam: NO automatic backup, ever).
 
 What the scan CATCHES, under ``src``, ``conexus``, ``sn``, ``scripts``, ``mcpb``, ``dt``, ``prose-edit``,

@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-wvyvn; tests/e2e/local-service-gate.sh,tests/e2e/migration-rehearsal
+# class: A
 """nexus-wvyvn: a gate script never lets ``nx init`` prompt.
 
 ``nx init`` asks whether to register the storage service as a login unit

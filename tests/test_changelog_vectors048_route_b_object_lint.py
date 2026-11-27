@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: engine
+# guards: nexus-6pfgb.41, RDR-236; service/src/main/resources/db/changelog
+# class: U
 """nexus-6pfgb.41 (RDR-236 Phase 3): the nine route (b) functions repeat the per-occurrence object.
 
 vectors-048-1 gives search_metadata_scoped_<dim>, search_aspect_scoped_<dim> and search_graph_hop_<dim> a manifest

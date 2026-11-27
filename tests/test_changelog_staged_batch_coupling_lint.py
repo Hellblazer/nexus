@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: engine
+# guards: nexus-o8dil.18, RDR-191; service/src/main/resources/db/changelog
+# class: U
 """RDR-191 Phase 4 repoint batch, Step A (bead nexus-o8dil.18, Deliverable 2)
 -- ONE directory-driven coupling lint over db/changelog-staged/, replacing
 tests/test_changelog_vectors004_grants_coupling_lint.py and

@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: release
+# guards: nexus-hczdo; conexus/CHANGELOG.md,conexus/PENDING_RELEASE.md
+# class: A
 """A test that reads the plugin's pending-release ledger also reads the plugin changelog.
 
 The release empties ``conexus/PENDING_RELEASE.md`` and moves its lines into

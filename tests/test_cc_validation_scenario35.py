@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-sby49.15, RDR-259; tests/cc-validation
+# class: A
 """nexus-sby49.15 (RDR-259 step 4): cc-validation scenario 35 and its verdict ladder.
 
 Scenario 35 runs a PreToolUse hook that answers allow (and no PermissionRequest hook) against an

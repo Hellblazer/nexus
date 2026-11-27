@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-cnzei.4, RDR-205; mcpb/manifest.json,mcpb/pyproject.toml,conexus/.claude-plugin
+# class: U
 import json
 import re
 import tomllib

@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
+# owner: test-harness
+# guards: nexus-8x4le, RDR-109; tests
+# class: A
 """RDR-109 Phase 1 lint: tests that reference cloud-mode embedder names
 must opt in to the ``cloud_mode`` fixture (or be in the exclusion list).
 

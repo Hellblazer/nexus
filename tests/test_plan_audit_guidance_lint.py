@@ -1,3 +1,6 @@
+# owner: plugin
+# guards: nexus-ll7zm; conexus/agents/architect-planner.md,conexus/agents/strategic-planner.md,conexus/commands/plan-audit.md
+# class: U
 """The plan-audit termination contract stays wired across surfaces (nexus-ll7zm).
 
 O(repo) meta-tests, hence the lint marker. The enforcement lives in the

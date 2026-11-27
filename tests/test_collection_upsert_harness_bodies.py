@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: RDR-229; scripts,service,src/nexus
+# class: A
 """Every repo harness that registers a collection sends ``model_version`` (RDR-229 P2.5 D1).
 
 Since D1 the engine answers 400 to ``POST /v1/catalog/collections/upsert`` when the request

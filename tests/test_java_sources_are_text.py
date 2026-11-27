@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: engine
+# guards: nexus-eeuyg; service/src
+# class: A
 """Every Java source under ``service/src`` is text: no raw NUL bytes.
 
 nexus-eeuyg: ``AspectRepository.java`` embedded a literal NUL inside a

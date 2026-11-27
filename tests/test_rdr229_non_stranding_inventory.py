@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-p2m1x.6, RDR-229; tests
+# class: A
 """The RDR-229 item 9 non-stranding guards are all still there (P2.1, nexus-p2m1x.6).
 
 Item 9: Phase 2 may repoint a reader off the name only after every migration source it serves has a test that

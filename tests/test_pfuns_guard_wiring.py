@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-pfuns, RDR-201; tests/conftest.py
+# class: A
 """The nexus-pfuns real-config-dir guard, end to end (nexus-ist38).
 
 ``tests/test_real_config_dir_guard_wiring.py`` already drives this guard

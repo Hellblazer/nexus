@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: client
+# guards: nexus-q81g7; src/nexus
+# class: U
 """nexus-q81g7: client readers of Liquibase's bookkeeping tables name the schema.
 
 The engine pins ``databasechangelog`` / ``databasechangeloglock`` to ``public``

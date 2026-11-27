@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: client
+# guards: nexus-t10nc, RDR-109; src/nexus,conexus/hooks/scripts/_audience.py
+# class: A
 
 """Ratchet: capture+timeout ``subprocess`` calls route through ``run_bounded``.
 

@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: engine
+# guards: nexus-qyx35, RDR-236; src/nexus
+# class: U
 """RDR-236 Phase 0 (nexus-qyx35): a row read of a non-CHUNK metadata key is a finding.
 
 A shared chunk row holds the last writer's value of every DOCUMENT, POSITION and LEGACY

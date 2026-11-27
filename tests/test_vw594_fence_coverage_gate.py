@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-vw594, RDR-149; src/nexus
+# class: A
 """nexus-vw594 F4: the RUNFENCE coverage tripwire, mechanically enforced.
 
 The investigation memo (T2 ``nx memory get -p nexus -t

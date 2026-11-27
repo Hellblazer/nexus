@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: RDR-240; src/nexus/procedures
+# class: U
 """The shipped procedures obey the runtime's own rules, and reach a built wheel (RDR-240 Technical Design 1 and 2).
 
 Every ``src/nexus/procedures/*.lua``:

@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: test-harness
+# guards: nexus-wl9pk, RDR-224; scripts/spikes,tests/e2e/lib
+# class: A
 """A gate's teardown stops the aspect worker before it stops the service.
 
 ``nx daemon service stop`` leaves the aspect-worker daemon running by design

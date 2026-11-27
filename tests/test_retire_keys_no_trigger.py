@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: engine
+# guards: nexus-6pfgb.43; src/nexus/commands/t3_cmds/retire_keys.py,src/nexus/db/http_vector_client.py,src/nexus/upgrade_ladder/rungs/retire_keys_sweep.py
+# class: U
 """The retire-keys routes have no automatic trigger (nexus-6pfgb.43): a census of every file that names them.
 
 Moved out of ``tests/test_retire_keys.py`` (its size ceiling) when the scan learned to read only git-tracked files."""

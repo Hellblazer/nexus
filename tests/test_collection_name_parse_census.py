@@ -1,18 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: client
+# guards: nexus-ft04v.20, RDR-204; src/nexus,tests/_collection_name_census_scan.py,tests/_collection_name_census_cross.py
+# class: A
 """Client census of raw collection-name parsing (RDR-204 Phase 3 item 1,
 nexus-ft04v.20). ACCEPTANCE SIGNAL 2 of 2.
 
-THE BUG CLASS THIS FREEZES. Collection identity (content type, model,
-lifecycle state) has moved to ``catalog_collections`` as the single source
-of truth (RDR-204 Phase 1/2). Client code that still reaches for the
-metadata by string-splitting the collection NAME reads a fact the row
-already carries, and drifts from the row the moment a name and its row
-disagree (the exact defect class RDR-204 exists to close). This gate does
-not fix a single site — Phase 3 items 2-5 (the funnel slices, nexus-ft04v.21
-through .23) do that, each lowering the pin here. This gate exists FIRST,
-pinned at the count measured BEFORE any of those slices land, so every
-later slice's acceptance is "the pin fell", not a claim nobody can check.
+THE BUG CLASS THIS FREEZES. Collection identity (content type, model, lifecycle state) has moved to ``catalog_collections`` as the single source of truth (RDR-204 Phase 1/2). Client code that still reaches for the metadata by string-splitting the collection NAME reads a fact the row already carries, and drifts from the row the moment a name and its row disagree (the exact defect class RDR-204 exists to close). This gate does not fix a single site — Phase 3 items 2-5 (the funnel slices, nexus-ft04v.21 through .23) do that, each lowering the pin here. This gate exists FIRST, pinned at the count measured BEFORE any of those slices land, so every later slice's acceptance is "the pin fell", not a claim nobody can check.
 
 FIVE PATTERN CLASSES (the pre-P1.1 definition, kept as history; RDR-229
 P1.1 below replaced the fifth class's two named functions with a derived

@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: engine
+# guards: nexus-z0o2p.24, RDR-223; service/src/main/resources/db/changelog,service/src/main/java/dev/nexus/service/vectors/OwnershipGuard.java
+# class: U
 """RDR-223 Phase 3 (nexus-z0o2p.24 follow-up): every SQL function that inserts into ``nexus.chunks`` is named.
 
 The ownership rule (RDR-223) covers the routes that write chunks through the handler's

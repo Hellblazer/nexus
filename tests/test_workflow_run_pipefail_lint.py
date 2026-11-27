@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: ci
+# guards: commit-19eb89cd; .github/workflows
+# class: A
 """Every piping ``run:`` block in a workflow must set pipefail.
 
 GitHub's default shell for a ``run:`` block on Linux is ``bash -e {0}``.

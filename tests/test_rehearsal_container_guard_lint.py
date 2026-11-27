@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: release
+# guards: nexus-oqh4s; tests/e2e/migration-rehearsal
+# class: A
 """Every migration-rehearsal rehearse*.sh refuses to run outside its
 container (nexus-oqh4s round 2).
 

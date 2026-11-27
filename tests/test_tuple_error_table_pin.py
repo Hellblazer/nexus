@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: engine
+# guards: nexus-0miq7.7, RDR-205; docs/tuple-space.md,service/src/main/java/dev/nexus/service/db
+# class: U
 """nexus-0miq7.7: one source for the fourteen RDR-205-family typed tuple-space errors.
 
 Three places name the fourteen ``TupleException`` subtypes and their HTTP

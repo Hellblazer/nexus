@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: RDR-240; src/nexus/mcp/core.py,src/nexus/commands/run_cmd.py
+# class: A
 """The two front doors of the procedure library call ``run_procedure`` and nothing else (RDR-240 Technical Design 3).
 
 ``procedure_run`` (the MCP tool, ``nexus/mcp/core.py``) and ``nx run`` (``nexus/commands/run_cmd.py``)

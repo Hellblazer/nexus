@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: client
+# guards: nexus-l2ku5; pyproject.toml,uv.lock
+# class: U
 """Every runtime dependency carries an upper bound (nexus-l2ku5 class, gap 3
 of T2 ``nexus/release-protocol-gap-audit-2026-08-14`` [22511]).
 

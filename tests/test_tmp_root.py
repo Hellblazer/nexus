@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-kyujr; tests/_tmp_root.py
+# class: A
 """Pytest basetemp and TMPDIR on tmpfs inside a lab-run grant (nexus-kyujr).
 
-The decision is driven with injected mount tables, free space and cgroup headroom,
-so no outcome depends on the box running it. The end-to-end tests run a real nested
-pytest (serial, xdist and a SIGKILLed one) against a directory standing in for
-``/dev/shm`` (``NX_TEST_TMP_SHM_DIR``), so they run on a laptop too.
+The decision is driven with injected mount tables, free space and cgroup headroom, so no outcome depends on the box running it. The end-to-end tests run a real nested pytest (serial, xdist and a SIGKILLed one) against a directory standing in for ``/dev/shm`` (``NX_TEST_TMP_SHM_DIR``), so they run on a laptop too.
 """
 from __future__ import annotations
 

@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-942h9; tests/_tenant_drop.py,tests/benchmarks,tests/db
+# class: A
 """Integration-marked test clusters share the substrate's root and conf (nexus-942h9).
 
 About 23 ``tests/db`` and ``tests/benchmarks`` files boot their own Postgres cluster

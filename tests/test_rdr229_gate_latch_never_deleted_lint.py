@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: engine
+# guards: nexus-p2m1x.22, RDR-229; service/src/main/java
+# class: U
 """RDR-229 P3.4 (nexus-p2m1x.22, linda 2026-11-22): nothing in the product updates, deletes or truncates nexus.rdr229_gate_latch.
 
 The gate 3 latch is written once, by CompletionCheck.insertLatch's ``INSERT ... ON CONFLICT DO NOTHING``, and never removed: once gate 3 has

@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: windows
+# guards: nexus-f9bgu.50, RDR-224; src/nexus
+# class: U
 """No library module makes a user directory with a bare ``mkdir(mode=0o700)``
 (RDR-224, nexus-f9bgu.50).
 

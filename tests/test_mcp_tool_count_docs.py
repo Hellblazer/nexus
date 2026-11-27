@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: docs
+# guards: nexus-ume6q; docs/mcp-servers.md
+# class: A
 """nexus-ume6q: the "47 core / 10 catalog" registered-tool counts, wherever
 they are written down, must agree with the live registry.
 

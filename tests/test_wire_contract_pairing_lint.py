@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: engine
+# guards: nexus-1vogq; scripts/check_wire_contract_pairing.py,src/nexus/catalog/http_catalog_client.py,service/src/main/java/dev/nexus/service/http
+# class: U
 """Both-halves wire-contract tripwire (nexus-1vogq).
 
 THE BUG CLASS this guards. ``498c92953`` changed the engine's manifest-write

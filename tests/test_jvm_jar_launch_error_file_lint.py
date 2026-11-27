@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-o5xyx.2; service,scripts,tests/db/_service_fixture.py
+# class: A
 """Every ``java ... -jar`` launch in src/, tests/, scripts/ and service/*.sh must
 redirect its hs_err report, and the flag must come BEFORE ``-jar``.
 

@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: windows
+# guards: nexus-9pc2f; src/nexus
+# class: U
 """A subprocess that starts something meant to outlive the call is never job-contained
 (nexus-9pc2f).
 

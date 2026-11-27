@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-p2m1x.28; src/nexus
+# class: A
 """nexus-p2m1x.28: ``src/nexus`` builds a ``docs__<corpus>`` name in one place only.
 
 A corpus-derived docs name is ``docs__<corpus>__<model>__v1``; a corpus shaped like a repo owner segment (``1-20``)

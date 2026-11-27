@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: test-harness
+# guards: nexus-wauo1.10, RDR-219; tests/cc-validation/runner.sh,tests/e2e/lib/claude_credentials.py
+# class: A
 """RDR-219 Phase 2 Step 1 (nexus-wauo1.10): `tests/cc-validation/runner.sh`
 launches its tmux server -- and so every pane under it, per the Phase 0
 spike's transport rule ("a tmux session takes its environment from the tmux

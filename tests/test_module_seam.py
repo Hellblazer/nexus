@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-hkafl; tests/_module_seam.py,tests/daemon/_children.py
+# class: A
 """A test's fake for a stdlib function must stay inside the module under test.
 
 nexus-hkafl: ``tests/test_vector_retry.py`` installed a blocking fake sleep with

@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-qsqc6; tests/_engine_substrate.py
+# class: A
 """No test-tree spawn of the engine JVM bypasses ``tests._child_process.popen_in_group`` (nexus-qsqc6).
 
 WHY. ``popen_in_group`` records every engine-JVM spawn (an argv with ``-jar`` on ``nexus-service*.jar``) via

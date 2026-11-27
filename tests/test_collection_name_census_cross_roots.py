@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: client
+# guards: nexus-p2m1x.5, RDR-229; src/nexus/mcp/core.py,src/nexus/catalog/collection_name.py,src/nexus/catalog/sensitivity_doctor.py
+# class: A
 """The client collection-name census derives parser roots across modules
 (RDR-229 P1.R fix round, nexus-p2m1x.5). Companion to
 ``tests/test_collection_name_parse_census.py``; the mechanism and its limits are

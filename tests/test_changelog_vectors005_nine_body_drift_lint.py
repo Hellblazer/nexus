@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: engine
+# guards: nexus-o8dil.18, RDR-191; service/src/main/resources/db/changelog
+# class: U
 """RDR-191 Phase 4 repoint batch, Step A (bead nexus-o8dil.18) -- the
 mechanical mitigation DECISION 2 (T2 nexus/rdr-191-repoint-batch-execution-
 plan-2026-08-13 [22445] section 1) requires in the SAME diff as the

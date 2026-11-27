@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-s6dei; pyproject.toml
+# class: A
 """nexus-s6dei: every pytest marker declared in pyproject.toml must be WIRED
 to a real invocation, not merely documented.
 

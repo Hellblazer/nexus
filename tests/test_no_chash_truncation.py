@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-p78a0, RDR-180; src/nexus
+# class: U
 """RDR-180 tripwire: NO new chash truncation (critic-chash-window M2).
 
 The [:32] chunk-id truncation was "retired" TWICE before the nexus-p78a0

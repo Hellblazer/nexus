@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: docs
+# guards: nexus-ume6q, RDR-205; src/nexus/db/t2/__init__.py,docs
+# class: A
 """nexus-ume6q: the T2 "nine domain stores" count, wherever prose states
 it, must agree with ``nexus.db.storage_mode.T2_FACADE_STORES`` -- the
 set ``T2Database.__init__`` validates at construction, and which
