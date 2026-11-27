@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # owner: docs
-# guards: nexus-tpuct; docs/exploration,docs/rdr,scripts/refresh_bead_id_manifest.py
+# guards: nexus-tpuct; docs/exploration,docs/rdr
 # class: A
 """nexus-tpuct: commit SHAs, bead ids and RDR ids cited in docs/ must resolve.
 
