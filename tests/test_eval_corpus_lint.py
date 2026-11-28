@@ -40,7 +40,9 @@ EVALS = REPO / "conexus" / "evals"
 
 
 def _frontmatter_files() -> list[Path]:
-    return sorted(p for p in EVALS.rglob("*.md") if p.name != "README.md")
+    # mocks/ holds the runner's stand-in tool answers, which are bare bodies, not prompts or graders.
+    return sorted(p for p in EVALS.rglob("*.md")
+                  if p.name != "README.md" and "mocks" not in p.relative_to(EVALS).parts)
 
 
 def test_eval_corpus_population_is_real():
