@@ -35,8 +35,12 @@
 # failing (WAL is host-dependent, these were measured on the pool) and still gates the DDL metrics.
 # Re-measuring: take the fan-in lines from develop's pytest-gate logs and set every python ceiling from them in one
 # commit, naming the runs in measured_on and below.
-# Once armed, a commit that adds a Liquibase changeset bumps migration_ddl_per_worker (tolerance 0) in the
-# same commit (tests/AGENTS.md says how; the failure message repeats it).
+# REPORT MODE (RDR-258 Phase 3, Sam 2026-11-28): the migration's two metrics rise with every Liquibase changeset, so each
+# has an alarm line, `alarm_line_<metric>` below. Up to its ceiling a metric is ok, above the ceiling and up to the alarm
+# line it reports (a ::warning:: and a value line, exit 0) and above the line it fails; its tolerance band is not used. A
+# commit that adds a changeset therefore no longer edits this file: the rise reports. Moving an alarm line is Sam's, in a
+# reviewed commit that says why; the ceiling (the baseline) is lowered when a commit lowers the number. The per-test
+# ratios (wal_bytes_per_test, ddl_per_test) have no alarm line and gate as before.
 #
 # HOW THE PYTHON NUMBERS WERE OBTAINED (armed 2026-10-20, nexus-ekp7w): three Linux CI fan-ins on develop with
 # the tenant pool on (its default since b5077eb4f), pool lab-6c18g, 6 shards x 4 workers, runs 39402256114
@@ -70,7 +74,9 @@ ddl_per_test = 1.013
 # (5569797d2a, the RDR-229 Phase 3 reland) read 13411126 at 2834 migration DDL, over the band by 53826 bytes; the
 # +1268193 bytes since 12143000 are Phase 3's ~150 additional DDL statements (P3.1's vectors-068..071 expand, dual-write
 # and stamp moves, P3.8's collections-001..003, P3.6's catalog-053, vectors-074) plus RDR-252's group-002-1.
-migration_wal_bytes_per_worker = 13411126
+# 13411126 -> 13999204 (2026-11-28, Sam, T2 nexus/sam-ruling-rdr258-phase3-baselines-2026-11-28): the baseline is the value measured on develop CI
+# 46123695176 (af01516d5b) at 2961 migration DDL, so the check stops reporting a standing rise; the alarm line below is unchanged.
+migration_wal_bytes_per_worker = 13999204
 # 2101 -> 2103 (2026-10-21): 62949fa41 (nexus-1579m, bounded expire-quarantine) added a Liquibase changeset
 # without the bump; CI 39617797428 at f9e267297 counted 2103 on every worker.
 # 2103 -> 2105 (2026-10-21): vectors-036-1 (nexus-3wh8d.22, drop of the retired pre-walk tables) adds two DDL
@@ -295,6 +301,11 @@ migration_wal_bytes_per_worker = 13411126
 # on the rebase of that branch onto develop 56c96da4a5 (gate jar rebuilt): ddl: migration=2961.
 migration_ddl_per_worker = 2961
 migration_ddl_per_worker_tolerance = 0.0
+# Sam's alarm lines (2026-11-28, RDR-258 Phase 3; T2 nexus/sam-ruling-rdr258-phase3-alarm-lines-2026-11-28): the baselines
+# above are where the migration stood (2961 DDL; 13999204 WAL bytes, both measured on CI 46123695176); a run fails only above
+# these. Between the baseline and the line the check reports.
+alarm_line_migration_ddl_per_worker = 3450
+alarm_line_migration_wal_bytes_per_worker = 15500000
 
 [java_main]
 bytes_tolerance = 0.05

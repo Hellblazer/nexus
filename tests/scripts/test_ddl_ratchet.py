@@ -107,7 +107,9 @@ def test_the_committed_ceiling_file_names_every_suite_and_metric() -> None:
     }
     for section, entry in committed.items():
         own = {f"{name}_tolerance" for name in shape[section]}
-        marker = {"measured_on"} if section == "python_unit" else set()
+        # RDR-258 Phase 3: the migration's two metrics carry an alarm line (test_ddl_report_mode.py pins the values)
+        alarms = {f"alarm_line_{n}" for n in ("migration_ddl_per_worker", "migration_wal_bytes_per_worker")}
+        marker = {"measured_on", *alarms} if section == "python_unit" else set()
         assert {"bytes_tolerance", "ddl_tolerance", *shape[section]} <= set(entry) <= {
             "bytes_tolerance", "ddl_tolerance", *shape[section], *own, *marker}, section
         assert all(isinstance(v, (int, float)) and v >= 0 for k, v in entry.items() if k.endswith("_tolerance")), section

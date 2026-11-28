@@ -21,7 +21,8 @@ this file's path.
 
 ``--advisory`` and ``--bytes-advisory`` belong to the DDL check alone, as they did in the step. The two
 ceiling flags point checks 1 and 2 at other ceiling files (the tests use them); CI leaves them off. ``--storage-touch-history`` and
-``--storage-touch-summary`` go to check 2 alone: the run history its delta and trend read, and the markdown file its report joins.
+``--storage-touch-summary`` go to check 2 alone: the run history its delta and trend read, and the markdown file its report joins. ``--ddl-history`` and
+``--ddl-summary`` do the same for check 1 (the migration's two alarm-line metrics, RDR-258 Phase 3).
 
 STANDARD LIBRARY ONLY, python3 >= 3.11 like the checks it runs: pytest-gate has no pytest installed.
 """
@@ -59,6 +60,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--storage-touch-ceilings", help="the storage-touch fan-in's --ceiling-file (default: its own)")
     parser.add_argument("--storage-touch-history", help="the storage-touch fan-in's --history: the last runs, for its delta and trend")
     parser.add_argument("--storage-touch-summary", help="the storage-touch fan-in's --summary: a markdown file its report is appended to")
+    parser.add_argument("--ddl-history", help="the DDL fan-in's --history: the last runs of the migration's two metrics, for their delta and trend")
+    parser.add_argument("--ddl-summary", help="the DDL fan-in's --summary: a markdown file its value lines are appended to")
     return parser.parse_args(argv)
 
 
@@ -77,6 +80,10 @@ def build_checks(args: argparse.Namespace) -> list[Check]:
         ddl.append("--advisory")
     if args.bytes_advisory:
         ddl.append("--bytes-advisory")
+    if args.ddl_history:
+        ddl += ["--history", args.ddl_history]
+    if args.ddl_summary:
+        ddl += ["--summary", args.ddl_summary]
     touch = [py, "-m", "tests._storage_touch_fan_in", args.reports_dir, "--suite", args.suite, "--shards", shards]
     if args.storage_touch_ceilings:
         touch += ["--ceiling-file", args.storage_touch_ceilings]

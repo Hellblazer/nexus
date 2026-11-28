@@ -22,8 +22,17 @@ truth for bytes written to disk, with the device delta (``cgroup_io`` ``wbytes``
 carries a tolerance band (``bytes_tolerance``, a fraction); DDL carries ``ddl_tolerance`` (default 0). A
 metric may override its band with its own
 ``<metric>_tolerance`` (the migration's DDL per worker is exactly the changelog's, so it keeps 0 beside
-a DDL-per-test ratio that moves a little with the test set; a commit that adds a Liquibase changeset
-bumps it in the same commit, once the ratchet is armed).
+a DDL-per-test ratio that moves a little with the test set).
+
+REPORT MODE (RDR-258 Phase 3, Sam 2026-11-28). The migration's two metrics rise by construction with every Liquibase
+changeset, so a section may give each an alarm line, ``alarm_line_<metric>`` (3450 DDL and 15,500,000 WAL bytes per worker
+over baselines of 2961 and about 13.4 million). A metric with an alarm line is ``ok`` up to its ceiling (the baseline),
+``report`` above it and up to the line (a ``::warning::``, exit 0) and ``fail`` (exit 10) above the line; its tolerance band
+is not used, so a commit that adds a changeset no longer edits the ceiling file. The line is Sam's: moving it is a reviewed
+commit. Every such metric prints ``ddl.<metric> value= baseline= vs_baseline= delta= trend(10)= alarm_line= verdict:`` on
+every run, a failing one included (``tests/_report_mode.py``). ``fan-in --history FILE --label L --summary FILE`` keeps the
+last ten runs of both metrics for the delta and the trend (CI carries the file in an ``actions/cache`` entry) and appends the
+lines to a markdown summary. The per-test ratios (``wal_bytes_per_test``, ``ddl_per_test``) have no alarm line and gate as before.
 
 A shard is not the run. CI splits the Python suite into shards of differing width and test count, so
 a single shard's bytes per test and DDL per test flap with its composition (a 15% heavier mix moved one
@@ -65,10 +74,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+
+# The report-mode helper lives in tests/ (stdlib only); `python3 scripts/x.py` has scripts/ on sys.path, not the repo root.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tests import _report_mode as rm  # noqa: E402
 
 SUITES = ("python_unit", "java_main", "java_integration")
 JAVA_SUITE = {"java_main": "main", "java_integration": "integration"}
@@ -333,9 +347,62 @@ def _fmt(value: float) -> str:
     return f"{value:.6g}"
 
 
+@dataclass(frozen=True)
+class ReportOptions:
+    """Where report mode keeps its trend (RDR-258 Phase 3): the last runs' values, the run's name in them, and a markdown
+    file the value lines join. All optional; with none the lines print with ``n/a`` trends."""
+    history: Path | None = None
+    label: str = ""
+    summary: Path | None = None
+
+
+def _alarm_key(name: str) -> str:
+    return f"alarm_line_{name}"
+
+
+def _alarm_problem(name: str, entry: dict) -> str | None:
+    """Why the alarm line of *name* cannot be used, or None when it is absent or sound: a positive integer (not a bool or a
+    float) not below the metric's baseline ceiling."""
+    key = _alarm_key(name)
+    if key not in entry:
+        return None
+    base = entry.get(name)
+    try:
+        rm.check_alarm(entry[key], key, floor=int(base) if _number(base) else None, floor_name=f"the baseline {name}")
+    except ValueError as exc:
+        return str(exc)
+    return None
+
+
+def _report_block(measured: Measurement, entry: dict, alarmed: list[str], verdicts: dict[str, str], opts: ReportOptions,
+                  note: list[str]) -> list[str]:
+    """The value lines of the alarmed metrics, one per metric, with the 10-run delta and trend; writes the history and the
+    summary. *note* collects a line when one of those two cannot be written (it never fails the check)."""
+    keys = tuple(alarmed)
+    values = {n: round(measured.metrics[n]) for n in keys}
+    runs = rm.with_run(rm.load_history(opts.history, keys), opts.label, **values)
+    lines = [
+        rm.report_line(f"ddl.{n}", n, values[n], round(entry[n]), entry[_alarm_key(n)], verdicts[n], runs) for n in keys
+    ]
+    blocks = "".join(rm.summary_markdown(f"DDL/WAL ratchet: {n}", [ln], n, runs) for n, ln in zip(keys, lines, strict=True))
+
+    class _Sink:
+        def write(self, text: str) -> None:
+            note.append(text.strip())
+
+    rm.record(opts.history, opts.summary, runs, blocks, _Sink(), tag="ddl ratchet")
+    return lines
+
+
 def compare(label: str, measured: Measurement, entry: dict, metric_names: tuple[str, ...], ceilings_name: str,
-            section: str, ungated: frozenset[str] = frozenset(), ungated_why: str = "") -> tuple[int, str]:
-    """``ungated`` metrics are compared and printed but never fail the run (``ungated_why`` says why)."""
+            section: str, ungated: frozenset[str] = frozenset(), ungated_why: str = "",
+            opts: ReportOptions = ReportOptions()) -> tuple[int, str]:
+    """``ungated`` metrics are compared and printed but never fail the run (``ungated_why`` says why).
+
+    A metric whose section has ``alarm_line_<metric>`` is in report mode (RDR-258 Phase 3): up to its ceiling the verdict
+    is ``ok``, above the ceiling and up to the line it is ``report`` (a ``::warning::``, exit 0), above the line it is
+    ``fail``; its tolerance band is not used. Every such metric prints a value line (``ddl.<metric> value= baseline=
+    ...``). A metric with no alarm line keeps the old rule: its ceiling plus its tolerance gates."""
     shown = " ".join(f"{k}={_fmt(v)}" for k, v in measured.metrics.items())
     head = f"ddl ratchet {label}: {shown} [{measured.extra}]"
     if measured.problems:
@@ -356,14 +423,35 @@ def compare(label: str, measured: Measurement, entry: dict, metric_names: tuple[
             unset.append(name)
         elif not _number(value) or value <= 0:
             return EXIT_NOT_COMPARABLE, head + f"\n  {section}.{name} must be a positive number or \"{MEASURE}\", got {value!r}"
+        if (why := _alarm_problem(name, entry)) is not None:
+            return EXIT_NOT_COMPARABLE, head + f"\n  {ceilings_name} [{section}] cannot use the alarm line ({why}); a ratchet that cannot be read passes nothing"
     over: list[str] = []
+    reported: list[str] = []
     notes: list[str] = []
+    verdicts: dict[str, str] = {}
+    alarmed: list[str] = []
     for name in metric_names:
         if entry[name] == MEASURE:
             continue
         tol = entry.get(f"{name}_tolerance", bytes_tol if _is_bytes(name) else ddl_tol)
-        limit = entry[name] * (1 + tol)
         value = measured.metrics[name]
+        alarm = entry.get(_alarm_key(name))
+        if alarm is not None:
+            verdict = rm.verdict(value, report_above=entry[name], fail_above=alarm)
+            demoted = False
+            if verdict == rm.FAIL and name in ungated:
+                notes.append(f"{name} {_fmt(value)} is above the alarm line {alarm}; NOT GATED: {ungated_why}")
+                verdict, demoted = rm.REPORT, True
+            elif verdict == rm.FAIL:
+                over.append(f"{name} {_fmt(value)} is above the alarm line {alarm} (baseline {_fmt(entry[name])}, +{_fmt(value - entry[name])})")
+            if verdict == rm.REPORT and not demoted:
+                reported.append(f"{name} {_fmt(value)} is {_fmt(value - entry[name])} above the baseline {_fmt(entry[name])} and within the alarm line {alarm}")
+            verdicts[name] = verdict
+            alarmed.append(name)
+            if value < entry[name] * (1 - tol):
+                notes.append(f"{name} {_fmt(value)} is below {_fmt(entry[name])}: lower the baseline in the commit that lowered it")
+            continue
+        limit = entry[name] * (1 + tol)
         if value > limit and name in ungated:
             notes.append(f"{name} {_fmt(value)} is above the ceiling {_fmt(entry[name])}"
                          + (f" (+{tol:.0%} band = {_fmt(limit)})" if tol else "") + f"; NOT GATED: {ungated_why}")
@@ -372,12 +460,24 @@ def compare(label: str, measured: Measurement, entry: dict, metric_names: tuple[
                         + (f" (+{tol:.0%} band = {_fmt(limit)})" if tol else ""))
         elif value < entry[name] * (1 - tol):
             notes.append(f"{name} {_fmt(value)} is below {_fmt(entry[name])}: lower the ceiling in the commit that lowered it")
+    lines: list[str] = []
+    if alarmed:
+        problems: list[str] = []
+        lines = _report_block(measured, entry, alarmed, verdicts, opts, problems)
+        notes.extend(problems)
+    head += "".join("\n" + ln for ln in lines) + "".join("\n" + rm.warning_line("ddl-ratchet", r) for r in reported)
     if over:
         hint = ". A change added writes or schema work to every run; remove it, or cut the same amount elsewhere."
+        alarmed_over = [o for o in over if "alarm line" in o]
         if any(o.startswith(("migration_ddl_per_worker ", "migration_ddl_per_fork ")) for o in over):
-            hint += (" The migration's DDL count is the changelog's: a commit that adds a Liquibase changeset "
-                     f"bumps the migration_ddl_* ceiling in {ceilings_name} in the same commit (raising a ceiling "
-                     "needs the reason in that commit's message).")
+            if any(o.startswith("migration_ddl_per_worker ") for o in alarmed_over):
+                hint += (" The migration's DDL count is the changelog's: a Liquibase changeset that raises it reports, "
+                         "and only a rise past the alarm line fails. The alarm line is Sam's: move it in a reviewed commit "
+                         f"that says why ({ceilings_name}).")
+            else:
+                hint += (" The migration's DDL count is the changelog's: a commit that adds a Liquibase changeset "
+                         f"bumps the migration_ddl_* ceiling in {ceilings_name} in the same commit (raising a ceiling "
+                         "needs the reason in that commit's message).")
         return EXIT_OVER, head + "\n  ABOVE: " + "; ".join(over) + hint
     if unset:
         snippet = "\n".join(f"  {n} = {_fmt(measured.metrics[n])}" for n in unset)
@@ -385,7 +485,8 @@ def compare(label: str, measured: Measurement, entry: dict, metric_names: tuple[
             f"\n  [{section}] in {ceilings_name} is still \"{MEASURE}\" for {', '.join(unset)}. "
             f"Set, once this is the full-run measurement:\n{snippet}"
         )
-    return EXIT_OK, head + "\n  within every ceiling." + ("".join(f"\n  note: {n}" for n in notes))
+    within = "within every ceiling." if not reported else "within every alarm line (above the baseline where reported)."
+    return EXIT_OK, head + f"\n  {within}" + ("".join(f"\n  note: {n}" for n in notes))
 
 
 def check(suite: str, report: Path, ceilings_path: Path = DEFAULT_CEILINGS, run: str | None = None) -> tuple[int, str]:
@@ -411,7 +512,7 @@ BYTES_ADVISORY_WHY = ("the shards ran on a hosted runner, and WAL bytes are host
 
 
 def check_fan_in(suite: str, reports: list[Path], shards: int, ceilings_path: Path = DEFAULT_CEILINGS,
-                 bytes_advisory: bool = False) -> tuple[int, str]:
+                 bytes_advisory: bool = False, opts: ReportOptions = ReportOptions()) -> tuple[int, str]:
     if suite != "python_unit":
         return EXIT_NOT_COMPARABLE, f"fan-in sums python shard reports; {suite!r} has none"
     try:
@@ -421,7 +522,7 @@ def check_fan_in(suite: str, reports: list[Path], shards: int, ceilings_path: Pa
         return EXIT_NOT_COMPARABLE, f"ddl ratchet {suite} fan-in: cannot read the measurement or ceiling ({exc!r})"
     ungated = frozenset(n for n in PYTHON_METRICS if _is_bytes(n)) if bytes_advisory else frozenset()
     return compare(f"{suite} fan-in", measured, entry, PYTHON_METRICS, ceilings_path.name, suite,
-                   ungated, BYTES_ADVISORY_WHY)
+                   ungated, BYTES_ADVISORY_WHY, opts)
 
 
 def measured_on(suite: str, path: Path = DEFAULT_CEILINGS) -> str | None:
@@ -466,6 +567,10 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument("--bytes-advisory", action="store_true",
                    help="the shards ran on a hosted runner: report a WAL metric above its ceiling without failing "
                         "(WAL is host-dependent; the ceilings were measured on the pool); the DDL metrics still gate")
+    f.add_argument("--history", type=Path, default=None,
+                   help=f"a JSON file of the last {rm.TREND_RUNS} runs of the alarmed metrics; read for the delta and trend, rewritten with this run")
+    f.add_argument("--label", default=os.environ.get("GITHUB_SHA", ""), help="this run's name in the history (default: $GITHUB_SHA)")
+    f.add_argument("--summary", type=Path, default=None, help="append the value lines as markdown to this file ($GITHUB_STEP_SUMMARY)")
     args = parser.parse_args(argv)
     if args.advisory:
         # Advisory means exit 0 whatever happens, a malformed report included: a report of the
@@ -486,7 +591,8 @@ def _run(args: argparse.Namespace) -> int:
             message += f"\n  ADVISORY: this would exit {code}; not enforced here."
             code = EXIT_OK
     else:
-        code, message = check_fan_in(args.suite, args.report, args.shards, args.ceilings, args.bytes_advisory)
+        code, message = check_fan_in(args.suite, args.report, args.shards, args.ceilings, args.bytes_advisory,
+                                     ReportOptions(args.history, args.label, args.summary))
         if args.advisory:
             message += _fan_in_advisory_note(code, args.suite, args.ceilings)
             code = EXIT_OK
