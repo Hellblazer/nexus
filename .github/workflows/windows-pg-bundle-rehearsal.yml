@@ -380,7 +380,10 @@ jobs:
     # Before adding a test file to the set, time it natively (scripts/windows_hand_test.py -- <file>
     # --durations=40) and count its spawns (about 70 ms each on native Windows); a spawn-heavy file goes in
     # git-guard-windows or a job of its own, as the git-guard routing tests did, not in this serial pytest.
-    timeout-minutes: 30
+    # The timeout also covers lab-run-win's slot wait, which counts against it: a CI leg waits up to 30
+    # minutes for a hand run holding the slot (2026-11-28, run 46165093272: 10 min of slot wait, then the
+    # set was cut off at 19:46). About 26 min of set plus that 30-minute wait, with margin.
+    timeout-minutes: 60
     defaults:
       run:
         shell: pwsh
