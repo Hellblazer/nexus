@@ -492,6 +492,11 @@ public final class AspectRepository {
 
     /**
      * Get an aspect record by doc_id (catalog tumbler).
+     *
+     * <p>doc_id is not unique in {@code document_aspects} (the key is tenant, collection,
+     * source_path), so a document can hold several rows. nexus-bocft: the answer is
+     * deterministic, the newest {@code extracted_at} first, then {@code source_path}, then the
+     * collection id as the last tiebreak. {@code nx enrich aspects-duplicates} keeps the same row.
      */
     public Optional<Map<String, Object>> getAspectByDocId(String tenant, String docId) {
         if (docId == null || docId.isBlank()) return Optional.empty();
@@ -514,6 +519,10 @@ public final class AspectRepository {
                     DOCUMENT_ASPECTS.DOC_ID)
                 .from(DOCUMENT_ASPECTS)
                 .where(DOCUMENT_ASPECTS.DOC_ID.eq(docId))
+                .orderBy(DOCUMENT_ASPECTS.EXTRACTED_AT.desc(),
+                         DOCUMENT_ASPECTS.SOURCE_PATH.asc(),
+                         DOCUMENT_ASPECTS.COLLECTION_ID.asc())
+                .limit(1)
                 .fetch();
             if (rows.isEmpty()) return Optional.empty();
             return Optional.of(recordToMap(rows.get(0)));
