@@ -7,6 +7,8 @@ not ``remote-run``, so an existing row reads as before and no migration runs. Pu
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 import click
 import pytest
 from click.testing import CliRunner
@@ -60,7 +62,98 @@ def test_may_stop_help_does_not_offer_the_alias_either() -> None:
     assert "remote-run" in out and "labrun" not in out, out
 
 
-def test_a_stored_labrun_row_reads_and_shows_under_the_new_name() -> None:
-    row = work.Work.of({"identity": "i1", "kind": "labrun", "ref": "chas:1:2", "state": "running"})
-    assert row.kind == "labrun", "the row reads as stored"
-    assert row.label() == "remote-run chas:1:2"
+# --- what a person reads, what a script reads, and what is stored ----------------------------------------------------------
+
+import json
+import sys
+
+from tests.test_identity_cmd import Box
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture
+def box(tmp_path: Path) -> Box:
+    return Box(tmp_path)
+
+
+@pytest.fixture
+def caller(box: Box, monkeypatch: pytest.MonkeyPatch) -> str:
+    """The process holds a running seat, so register/done/forget/run act for it."""
+    me = box.running_seat("alpha", 100)
+    monkeypatch.setattr(work, "caller_identity", lambda: me)
+    return me
+
+
+def _stored(box: Box, me: str) -> list[tuple[str, str]]:
+    return [(k, r) for (i, k, r) in box.engine.work if i == me]
+
+
+def test_register_with_remote_run_stores_labrun_and_every_line_says_remote_run(box: Box, caller: str) -> None:
+    out = box.run("work", "register", "--kind", "remote-run", "--ref", "r1")
+    assert out.exit_code == 0 and "remote-run r1" in out.output and "labrun" not in out.output, out.output
+    assert _stored(box, caller) == [("labrun", "r1")], "the engine's CHECK accepts the stored value only"
+    listing = box.run("work", "list")
+    assert "remote-run" in listing.output and "labrun" not in listing.output, listing.output
+    owners = box.run("work", "owners", "--kind", "remote-run", "--ref", "r1")
+    assert "remote-run r1:" in owners.output and "labrun" not in owners.output, owners.output
+    done = box.run("work", "done", "--kind", "remote-run", "--ref", "r1")
+    assert "done remote-run r1" in done.output and "labrun" not in done.output, done.output
+    gone = box.run("work", "forget", "--kind", "remote-run", "--ref", "r1")
+    assert "forgot remote-run r1" in gone.output and "labrun" not in gone.output, gone.output
+    again = box.run("work", "forget", "--kind", "remote-run", "--ref", "r1")
+    assert "had no remote-run r1" in again.output and "labrun" not in again.output, again.output
+    nothing = box.run("work", "done", "--kind", "remote-run", "--ref", "r2")
+    assert "has no remote-run r2" in nothing.output and "labrun" not in nothing.output, nothing.output
+
+
+def test_may_stop_names_the_kind_as_a_person_reads_it(box: Box, caller: str) -> None:
+    other = box.running_seat("beta", 200)
+    box.engine.put_work(other, "labrun", "r9", "running")
+    out = box.run("may-stop", "--kind", "remote-run", "--ref", "r9")
+    assert out.exit_code == 3 and "remote-run r9 is owned by" in out.output and "labrun" not in out.output, out.output
+
+
+def test_list_json_keeps_the_stored_kind_that_the_restart_script_matches(box: Box, caller: str) -> None:
+    box.run("work", "register", "--kind", "remote-run", "--ref", "r1")
+    report = json.loads(box.run("work", "list", "--json").output)
+    assert [(w["kind"], w["ref"]) for w in report["work"]] == [("labrun", "r1")], report
+
+
+def test_a_remote_run_row_still_blocks_the_restart_scripts_ready_gate(box: Box, caller: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """scripts/claude-restart-sessions reads ``list --json`` and blocks ready on its WORK_ENDS_WITH_SESSION kinds, which name the
+    stored ``labrun``. A row registered under the new name must still block: the script is fed the CLI's own JSON."""
+    import importlib.machinery
+    import importlib.util
+    import subprocess
+
+    box.run("work", "register", "--kind", "remote-run", "--ref", "pytest-full")
+    body = box.run("work", "list", "--json").output
+    loader = importlib.machinery.SourceFileLoader("claude_restart_sessions_remote_run", str(ROOT / "scripts" / "claude-restart-sessions"))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    crs = importlib.util.module_from_spec(spec)
+    loader.exec_module(crs)
+    monkeypatch.setattr(crs, "_nx_identity", lambda *a, **k: subprocess.CompletedProcess(a, 0, body, ""))
+    lines = crs.session_work({"sessionId": "sid-100"})
+    assert lines == ["labrun pytest-full"], lines
+    assert crs.blocking_work(lines) == ["labrun pytest-full"], "a running remote-run row is cut off by a restart"
+
+
+def test_the_labrun_alias_prints_exactly_one_stderr_line_and_stores_labrun(box: Box, caller: str) -> None:
+    out = box.run("work", "register", "--kind", "labrun", "--ref", "r1")
+    assert out.exit_code == 0, out.output
+    assert out.stderr.count(DEPRECATION) == 1 and out.stderr.strip().count("\n") == 0, out.stderr
+    assert "remote-run r1" in out.stdout and "labrun" not in out.stdout, "stdout is what it was, under the new name"
+    assert _stored(box, caller) == [("labrun", "r1")]
+
+
+def test_the_labrun_alias_on_run_prints_one_line_and_registers_the_row(box: Box, caller: str) -> None:
+    out = box.run("work", "run", "--kind", "labrun", "--ref", "r2", "--", sys.executable, "-c", "pass")
+    assert out.exit_code == 0, out.output
+    assert out.stderr.count(DEPRECATION) == 1, out.stderr
+    assert ("labrun", "r2") in [(k, r) for (_i, k, r) in box.engine.work], "the row was registered as labrun"
+
+
+def test_a_remote_run_run_prints_no_notice(box: Box, caller: str) -> None:
+    out = box.run("work", "run", "--kind", "remote-run", "--ref", "r3", "--", sys.executable, "-c", "pass")
+    assert out.exit_code == 0 and "Deprecated" not in out.stderr, out.stderr

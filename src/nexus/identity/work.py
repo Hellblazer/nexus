@@ -59,9 +59,16 @@ _log = structlog.get_logger(__name__)
 KINDS: tuple[str, ...] = ("watcher", "wait", "labrun", "worktree", "tmux", "agent")
 #: The stored value of a kind the CLI names differently (nexus-sby49): ``nx identity work --kind remote-run`` is the ``labrun``
 #: row the engine stores (its ``identity_work_kind_ck`` CHECK and its Java ``KINDS`` accept ``labrun`` and no ``remote-run``), so a
-#: row written before the rename reads unchanged and no migration runs. A row's ``label()`` shows the CLI name.
+#: row written before the rename reads unchanged and no migration runs. Text a person reads shows the CLI name (:func:`shown`);
+#: ``list --json`` keeps the stored value, which ``scripts/claude-restart-sessions`` matches.
 STORED_KIND: dict[str, str] = {"remote-run": "labrun"}
 CLI_KIND: dict[str, str] = {stored: cli for cli, stored in STORED_KIND.items()}
+
+
+def shown(kind: str) -> str:
+    """The name a person reads for a stored *kind*: ``remote-run`` for ``labrun``, any other kind as it is."""
+    return CLI_KIND.get(kind, kind)
+
 RUNNING = "running"
 DONE = "done"
 
@@ -105,9 +112,6 @@ class Work:
     @classmethod
     def of(cls, row: Mapping[str, Any]) -> "Work":
         return cls(str(row["identity"]), str(row["kind"]), str(row["ref"]), str(row["state"]), row.get("updated_at"))
-
-    def label(self) -> str:
-        return f"{CLI_KIND.get(self.kind, self.kind)} {self.ref}"
 
 
 # ── the calls ───────────────────────────────────────────────────────────────
@@ -656,7 +660,7 @@ _LABEL_SIGNALS: tuple[int, ...] = tuple(getattr(signal, n) for n in ("SIGTERM", 
 
 def _kind(kind: str) -> str:
     if kind not in KINDS:
-        raise IdentityCommandError(f"kind must be one of {', '.join(KINDS)}")
+        raise IdentityCommandError(f"kind must be one of {', '.join(shown(k) for k in KINDS)}")
     return kind
 
 
@@ -694,9 +698,9 @@ def register_lines(env: IdentityEnv, kind: str, ref: str, state: str = RUNNING, 
     if identity is None:
         return ["no identity is bound to this process: nothing registered"]
     if state == DONE and not any((w.kind, w.ref) == (kind, ref) for w in _call(of, env.client, identity)):
-        return [f"{identity} has no {kind} {ref}: nothing to mark done"]
+        return [f"{identity} has no {shown(kind)} {ref}: nothing to mark done"]
     row = _call(lambda: register(env.client, identity, kind, ref, state, probe=env))
-    return [f"{identity} {row.state} {row.kind} {row.ref}"]
+    return [f"{identity} {row.state} {shown(row.kind)} {row.ref}"]
 
 
 def forget_lines(env: IdentityEnv, kind: str, ref: str, *, who: Callable[[], str | None] | None = None) -> list[str]:
@@ -706,7 +710,7 @@ def forget_lines(env: IdentityEnv, kind: str, ref: str, *, who: Callable[[], str
     if identity is None:
         return ["no identity is bound to this process: nothing forgotten"]
     gone = _call(forget, env.client, identity, kind, ref)
-    return [f"{identity} forgot {kind} {ref}" if gone else f"{identity} had no {kind} {ref}"]
+    return [f"{identity} forgot {shown(kind)} {ref}" if gone else f"{identity} had no {shown(kind)} {ref}"]
 
 
 def _target(env: IdentityEnv, seat: str | None, session: str | None, who: Callable[[], str | None] | None) -> str:
@@ -774,12 +778,12 @@ def list_rows(env: IdentityEnv, seat: str | None = None, session: str | None = N
 
 def list_lines(report: Mapping[str, Any]) -> list[str]:
     head = f"{report['identity']}: {'alive' if report['alive'] else 'not alive'}"
-    reaped = [f"  closed  {r['kind']:<9} {r['ref']}  ({r['why']}; {r['closed']})" for r in report.get("reaped") or []]
+    reaped = [f"  closed  {shown(r['kind']):<9} {r['ref']}  ({r['why']}; {r['closed']})" for r in report.get("reaped") or []]
     rows = report["work"]
     if not rows:
         return [head + ", no work"] + reaped
     return [head] + reaped + [
-        f"  {r['state']:<7} {r['kind']:<9} {r['ref']}" + (f"  (stale: {_why_stale(report, r)})" if r["stale"] else "")
+        f"  {r['state']:<7} {shown(r['kind']):<9} {r['ref']}" + (f"  (stale: {_why_stale(report, r)})" if r["stale"] else "")
         for r in rows]
 
 
@@ -792,9 +796,9 @@ def owners_lines(env: IdentityEnv, kind: str, ref: str) -> list[str]:
     ref = norm_ref(kind, ref)
     rows = _call(owners, env.client, kind, ref)
     if not rows:
-        return [f"{kind} {ref}: unowned (no identity registered it)"]
+        return [f"{shown(kind)} {ref}: unowned (no identity registered it)"]
     alive = _alive_of(env)
-    lines = [f"{kind} {ref}:"]
+    lines = [f"{shown(kind)} {ref}:"]
     for w in rows:
         up = _call(alive, w.identity)
         note = "" if w.state != RUNNING else ("  (holder alive)" if up else "  (stale: holder not alive)")
@@ -815,13 +819,13 @@ def may_stop_lines(env: IdentityEnv, kind: str, ref: str, *, who: Callable[[], s
         named = "; ".join(f"{_label_of(env, w.identity)} (its holder is alive)" for w in live)
         unsure = ("" if me is not None else " This process holds no readable identity (none bound, or its token expired), "
                   "so it cannot tell whether it is the owner.")
-        raise OwnedByLiveIdentity(f"{kind} {ref} is owned by {named}: not stopping it.{unsure} The owner ends it, or ends its "
+        raise OwnedByLiveIdentity(f"{shown(kind)} {ref} is owned by {named}: not stopping it.{unsure} The owner ends it, or ends its "
                                   f"session first (`nx identity alive <seat>` says whether it runs).")
     rows = _call(owners, env.client, kind, ref)
     if not rows:
-        return [f"{kind} {ref}: unowned (no identity registered it)"]
+        return [f"{shown(kind)} {ref}: unowned (no identity registered it)"]
     stale = [w.identity for w in rows if w.state == RUNNING and w.identity != me]
-    return [f"{kind} {ref}: no live owner other than this process" + (f" (stale rows ignored: {', '.join(stale)})" if stale else "")]
+    return [f"{shown(kind)} {ref}: no live owner other than this process" + (f" (stale rows ignored: {', '.join(stale)})" if stale else "")]
 
 
 def run_command(env: IdentityEnv | Callable[[], IdentityEnv], kind: str, ref: str, argv: Sequence[str], *,
