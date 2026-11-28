@@ -90,4 +90,46 @@ class ChunkKeyCheckModeTest {
         assertThat(logOnly.observe("t", "code__capped__minilm-l6-v2-384__v1", "upsert-chunks",
             java.util.List.of(meta), 1, null, null)).isNull();
     }
+
+    /** A metadata map whose key iteration throws: forces observe's outer catch. */
+    private static final class ExplodingMeta extends java.util.LinkedHashMap<String, Object> {
+        @Override
+        public java.util.Set<String> keySet() {
+            throw new IllegalStateException("forced key iteration failure");
+        }
+    }
+
+    @Test
+    void aFailureOfTheCheckIsCounted_andBehavesIdenticallyInBothModes() {
+        // Today the check fails OPEN in both modes: the write proceeds (null), a warn in enforce, a debug in log-only.
+        // The counter is what an operator reads to see that enforce let something through unchecked.
+        for (ChunkKeyCheckMode mode : ChunkKeyCheckMode.values()) {
+            ChunkKeyAllowlistActivity.resetForTests();
+            var check = new ChunkKeyAllowlistCheck(new ChunkKeyCheckPolicy(mode));
+            assertThat(check.observe("t", "code__failed__minilm-l6-v2-384__v1", "upsert-chunks",
+                java.util.List.of(new ExplodingMeta(), new ExplodingMeta()), 2, null, null))
+                .as(mode.wire()).isNull();
+            assertThat(ChunkKeyAllowlistActivity.checkFailedTotal()).as(mode.wire()).isEqualTo(1);
+            assertThat(ChunkKeyAllowlistActivity.wouldRefuseTotal()).as(mode.wire()).isZero();
+            assertThat(ChunkKeyAllowlistActivity.refusedTotal()).as(mode.wire()).isZero();
+        }
+    }
+
+    @Test
+    void theCheckedCounterCountsRequestsTheCheckExamined_notBypassOrEmptyOnes() {
+        ChunkKeyAllowlistActivity.resetForTests();
+        var check = new ChunkKeyAllowlistCheck(new ChunkKeyCheckPolicy(ChunkKeyCheckMode.LOG_ONLY));
+        java.util.Map<String, Object> clean = java.util.Map.of("chunk_text_hash", "h");
+        java.util.Map<String, Object> bad = java.util.Map.of("title", "t");
+        check.observe("t", "code__checked__minilm-l6-v2-384__v1", "upsert-chunks", java.util.List.of(clean), 1, null, null);
+        check.observe("t", "code__checked__minilm-l6-v2-384__v1", "upsert-chunks", java.util.List.of(bad), 1, null, null);
+        check.observe("t", "code__checked__minilm-l6-v2-384__v1", "upsert-chunks", java.util.List.of(), 0, null, null);
+        check.observe("t", "code__checked__minilm-l6-v2-384__v1", "upsert-chunks", null, 0, null, null);
+        for (String prefix : ChunkKeyPlan.BYPASS_PREFIXES) {
+            check.observe("t", prefix + "code__checked__minilm-l6-v2-384__v1", "upsert-chunks", java.util.List.of(bad), 1,
+                null, null);
+        }
+        assertThat(ChunkKeyAllowlistActivity.checkedTotal()).as("two examined requests: one clean, one offending").isEqualTo(2);
+        assertThat(ChunkKeyAllowlistActivity.wouldRefuseTotal()).isEqualTo(1);
+    }
 }

@@ -268,7 +268,8 @@ boot completed.
    tests/e2e/cloud-client-path-gate.sh
    # an engine that carries the RDR-223 ownerless-write refusal reports its mode, and the plain
    # form then FAILS leg B3: name the live mode instead (log-only after the first deploy of that
-   # tag, enforce after the flip): NX_EXPECTED_OWNERLESS_WRITE_MODE=<mode> tests/e2e/cloud-client-path-gate.sh
+   # tag, enforce after the flip): NX_EXPECTED_OWNERLESS_WRITE_MODE=<mode> NX_EXPECTED_CHUNK_KEY_CHECK_MODE=<mode>
+   # tests/e2e/cloud-client-path-gate.sh   (the chunk-key twin applies to an engine from RDR-236 Step 2c on)
    ```
 
    from a cloud-mode box. Per nexus-bwulw precedent (three client features

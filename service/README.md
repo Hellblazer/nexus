@@ -104,6 +104,9 @@ pools (`PoolKeepAlive`, which does not load `PgSession`). A bad margin fails the
 cardinality router's threshold (nexus-tu8wp.6): a plain-search statement whose selected
 collections hold at most that many physical rows in the tenant runs exact instead of
 walking the shared HNSW index. A malformed value fails the service AT BOOT.
+`NX_CHUNK_KEY_CHECK_MODE` (RDR-236 Phase 4 Step 2c) is `enforce` or `log-only`, parsed the same way (unset or blank is
+`log-only`, any other value fails the boot): `enforce` answers 422 `chunk_metadata_key_refused` to a chunk write whose
+metadata names a key outside `chunk_text_hash` and `embedding_model` (see `docs/configuration.md`).
 `NX_OWNERLESS_WRITE_MODE` (RDR-223 Phase 3 Step 2) is `enforce` or `log-only`;
 **unset or blank means `log-only`**, so only an explicit `enforce` refuses a
 `/v1/vectors/upsert-chunks` write whose chashes have no live

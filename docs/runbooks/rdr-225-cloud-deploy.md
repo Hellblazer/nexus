@@ -510,7 +510,7 @@ The walk is one transaction, so a failure inside it leaves the old layout intact
    `--restart unless-stopped` loops, and each loop re-runs the copy and its WAL, which is why § 5.5 sets
    `--restart=no` (answer 2).
 3. Verify with `nx service probe` (live `/version`), then `NX_EXPECTED_OWNERLESS_WRITE_MODE=<the live mode>
-   tests/e2e/cloud-client-path-gate.sh`.
+   tests/e2e/cloud-client-path-gate.sh` (with `NX_EXPECTED_CHUNK_KEY_CHECK_MODE=<the live chunk-key mode>` as well, on an engine from RDR-236 Step 2c on).
 4. Record the failure text and the probes in T2, find the cause, and cut a new tag. Nothing about the data changed.
 
 Once P3.1 has run on this install, a flip back past it needs the P3.1 down-step first (`docs/runbooks/rdr-229-p31-rollback.md`).
@@ -559,7 +559,7 @@ recoverable from it.
    `NX_INSTALL_PING_TRUSTED_PROXIES` is rewritten. **Not the new tag.** The restored database is on the old layout, and
    the new tag would walk it again. The previous tag is PREV_TAG as read in § 2, expected `engine-service-v0.1.149`.
 6. Verify: `nx service probe` shows PREV_TAG; `public.databasechangelog` has no `vectors-030-1`; `nexus.chunks` is
-   `relkind = 'r'`; `NX_EXPECTED_OWNERLESS_WRITE_MODE=<the live mode> tests/e2e/cloud-client-path-gate.sh` is green.
+   `relkind = 'r'`; `NX_EXPECTED_OWNERLESS_WRITE_MODE=<the live mode> tests/e2e/cloud-client-path-gate.sh` is green (add `NX_EXPECTED_CHUNK_KEY_CHECK_MODE=<the live chunk-key mode>` on an engine from RDR-236 Step 2c on).
 7. If the floor-bumped client has already shipped, local installs are pinned to the abandoned tag. A tag cannot be
    moved (`docs/contributing.md` § Break-glass: tag retraction): a new engine tag and a new client are the way out. This
    is why § 2.7 recommends engine first, soak, then client.
@@ -606,6 +606,7 @@ that the data survived.
 
    ```bash
    NX_EXPECTED_OWNERLESS_WRITE_MODE=log-only tests/e2e/cloud-client-path-gate.sh
+   # an engine from RDR-236 Step 2c on also needs its twin: NX_EXPECTED_CHUNK_KEY_CHECK_MODE=log-only (or enforce)
    ```
 
    `log-only` is right only if § 2.6 read `log-only`; use the mode conexus reported. Run plain, it fails leg B3 on any

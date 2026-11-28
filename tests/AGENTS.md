@@ -361,7 +361,10 @@ A test that needs the engine
 in log-only mode sets `NX_OWNERLESS_WRITE_MODE=log-only` in the engine's environment; the substrate
 pins `enforce` itself (an unset or blank value is log-only on the engine) unless the caller's environment sets a non-blank
 one: a blank `NX_OWNERLESS_WRITE_MODE=` counts as unset there, as it does at the local launcher (the raw engine
-parses blank as log-only), so `tests/_engine_substrate.py` goes through `_pin_ownerless_write_mode`, not `setdefault`.
+parses blank as log-only), so `tests/_engine_substrate.py` goes through `_pin_ownerless_write_mode`, not `setdefault`. The same holds for
+`NX_CHUNK_KEY_CHECK_MODE` (RDR-236 Phase 4 Step 2c, `_pin_chunk_key_check_mode`): the substrate pins `enforce`, so a test
+must not write a key outside the CHUNK set through a route; a legacy-keyed row it needs is seeded by SQL
+(`tests/_chunk_seed.seed_chunks_direct`, which merges metadata, or `tests/upgrade/_substrate_sql.seed_chunk`).
 
 ## A fresh test host: what it needs, and what the suite provisions itself
 
