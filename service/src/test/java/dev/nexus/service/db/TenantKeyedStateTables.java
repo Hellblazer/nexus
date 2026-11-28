@@ -436,12 +436,14 @@ final class TenantKeyedStateTables {
             + "reset at each flush; not keyed by tenant");
         notKeyed.put("PciQueryRing.seen", "a single process-wide count of admit calls, for tests; "
             + "not keyed by tenant");
+        notKeyed.put("ChunkKeyAllowlistCheck.Refusal.keys", "the offending keys of one refused request, immutable and "
+            + "held only until its 422 is sent; the request's own text, never stored");
         notKeyed.put("PciQueryRing.writer", "the writer thread handle, set once at start; tenant-independent");
         notKeyed.put("PciQueryRingExpiry.tenants", "a supplier of the tenant list (the reaper's tenants and "
             + "request_ledger_tenants), re-read on every pass; the expiry keeps no copy");
         notKeyed.put("VectorHandler.queryRing", "the handle of the one query ring, bound once at boot; "
             + "the ring keeps no per-tenant state of its own beyond its short queue");
-        // CONFIG (16)
+        // CONFIG (19)
         for (String f : List.of(
             "Bge768Embedder.admissionGate",
             "ChunkReaper.Settings.floorExemptCollections",
@@ -452,9 +454,12 @@ final class TenantKeyedStateTables {
             "NexusService.chunksLeavesView",
             "NexusService.embedPosture",
             "NexusService.perCollectionIndexes",
+            "ChunkKeyCheckMode.envReader",
+            "ChunkKeyCheckPolicy.mode",
             "OwnerlessWriteMode.envReader",
             "OwnerlessWritePolicy.mode",
             "PgSession.scanBudget",
+            "StatusHandler.chunkKeyCheckPolicy",
             "StatusHandler.embedPosture",
             "StatusHandler.testTenantResetRoute",
             "VersionHandler.embedPosture",
@@ -462,7 +467,7 @@ final class TenantKeyedStateTables {
         )) {
             notKeyed.put(f, CONFIG);
         }
-        // COUNTER (47)
+        // COUNTER (48)
         for (String f : List.of(
             "Bge768Embedder.onnxInvocationCount",
             "CatalogRepository.vacuumInProgress",
@@ -470,6 +475,7 @@ final class TenantKeyedStateTables {
             "CceEmbedder.waitingBatches",
             "NexusService.consecutiveDataSweepFailures",
             "ChunkKeyAllowlistActivity.WOULD_REFUSE",
+            "ChunkKeyAllowlistActivity.REFUSED",
             "ChunkReaper.censusBackoffTotal",
             "ChunkReaper.censusTimedOutTotal",
             "ChunkReaper.failedPassesTotal",

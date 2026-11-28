@@ -4218,6 +4218,38 @@ class TestPdeathsigOrphanPrevention:
             _make_supervisor(config_dir, clock)._spawn_service()
             assert captured["env"][ssd_mod.OWNERLESS_WRITE_MODE_ENV] == "enforce", repr(blank)
 
+    def test_spawn_service_sets_the_chunk_key_check_mode_to_enforce_locally(
+        self, config_dir: Path, clock: _FakeClock, monkeypatch
+    ) -> None:
+        """RDR-236 Phase 4 Step 2c (nexus-6pfgb.66): the engine treats an UNSET NX_CHUNK_KEY_CHECK_MODE as
+        log-only, so the local launch path sets enforce explicitly, as it does for the ownerless-write
+        mode; an operator's own value is kept, and a blank one counts as unset."""
+        import nexus.daemon.storage_service_daemon as ssd_mod
+
+        captured: dict = {}
+
+        def _fake_popen(argv, **kw):
+            captured.update(kw)
+            return _FakeProc(pid=49205)
+
+        monkeypatch.setattr(ssd_mod, "_popen", _fake_popen)
+        monkeypatch.setattr(ssd_mod, "_allocate_free_port", lambda: 18080)
+
+        assert ssd_mod.CHUNK_KEY_CHECK_MODE_ENV == "NX_CHUNK_KEY_CHECK_MODE"
+        monkeypatch.delenv(ssd_mod.CHUNK_KEY_CHECK_MODE_ENV, raising=False)
+        _make_supervisor(config_dir, clock)._spawn_service()
+        assert captured["env"][ssd_mod.CHUNK_KEY_CHECK_MODE_ENV] == "enforce"
+
+        monkeypatch.setenv(ssd_mod.CHUNK_KEY_CHECK_MODE_ENV, "log-only")
+        _make_supervisor(config_dir, clock)._spawn_service()
+        assert captured["env"][ssd_mod.CHUNK_KEY_CHECK_MODE_ENV] == "log-only"
+
+        for blank in ("", "   "):
+            captured.clear()
+            monkeypatch.setenv(ssd_mod.CHUNK_KEY_CHECK_MODE_ENV, blank)
+            _make_supervisor(config_dir, clock)._spawn_service()
+            assert captured["env"][ssd_mod.CHUNK_KEY_CHECK_MODE_ENV] == "enforce", repr(blank)
+
     @pytest.mark.skipif(
         not __import__("sys").platform.startswith("linux"),
         reason="PR_SET_PDEATHSIG is Linux-only",

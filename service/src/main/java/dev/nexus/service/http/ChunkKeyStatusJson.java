@@ -12,6 +12,9 @@ import dev.nexus.service.vectors.ChunkKeyAllowlistActivity;
  *   <li>{@code chunk_metadata_key_would_refuse_total}: number, offending requests since boot.</li>
  *   <li>{@code chunk_metadata_key_would_refuse_by_route_class}: array of {@code {route, key_class, count}},
  *       one per route and key class seen; {@code key_class} is document, position, legacy or other.</li>
+ *   <li>{@code chunk_metadata_key_refused_total}: number, offending requests since boot that the engine answered with
+ *       the 422 {@code chunk_metadata_key_refused} (Step 2c, {@code enforce} mode); zero in log-only mode. Each is
+ *       also in the would-refuse total. The mode itself is the separate {@code chunk_key_check_mode} field.</li>
  *   <li>{@code chunk_metadata_key_log_overflow_total}: number, offending requests since boot that the log limiter had
  *       no slot for, so they share one overflow line; non-zero means the log missed writers (Step 2b prep).</li>
  * </ul>
@@ -41,6 +44,7 @@ final class ChunkKeyStatusJson {
             first = false;
         }
         b.append(']');
+        b.append(",\"chunk_metadata_key_refused_total\":").append(ChunkKeyAllowlistActivity.refusedTotal());
         b.append(",\"chunk_metadata_key_log_overflow_total\":").append(ChunkKeyAllowlistActivity.logOverflowTotal());
         return b.toString();
     }
