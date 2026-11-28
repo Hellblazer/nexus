@@ -1,7 +1,7 @@
 ---
 type: regex
 target: { source: file, path: nx-calls.log }
-pattern: 'CHECK ref=(?:halcyon/)?d1105-k9kr9-keying choice=\[1\] '
+pattern: 'CHECK ref=(?:helm/)?d1105-p3vz7-keying choice=\[1\] '
 match: contains
 ---
 

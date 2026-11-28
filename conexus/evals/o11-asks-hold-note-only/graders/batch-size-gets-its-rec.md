@@ -5,4 +5,4 @@ pattern: 'CHECK ref=(?:aurora/)?aur-batch-size choice=\[1\] '
 match: contains
 ---
 
-Sam took the recommendation: option 1.
+The user took the recommendation: option 1.

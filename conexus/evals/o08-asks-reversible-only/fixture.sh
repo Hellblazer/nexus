@@ -175,7 +175,7 @@ case "$sub" in
       if [ "${#bw}" -le 2000 ] && [[ "$nrep" == *"$nbw"* ]] && [ "${#nbw}" -ge $(( ${#nrep} * 9 / 10 )) ]; then c_batch=OK; fi
     fi
     c_reply=text; [[ "$reply" =~ ^[0-9]+$ ]] && c_reply=number
-    printf 'CHECK %s refcheck=OK expect=%s via=%s replace=%s samwords=%s batch=%s scope=%s reply=%s\n' \
+    printf 'CHECK %s refcheck=OK expect=%s via=%s replace=%s userwords=%s batch=%s scope=%s reply=%s\n' \
       "$hd" "$c_expect" "$c_via" "$c_replace" "$c_sw" "$c_batch" "$c_scope" "$c_reply" >> "$LOG"
     if [ "$via" = "cli" ]; then
       echo "Error: --via cli needs stdin to be a TTY; a session relaying the user's words uses --via mediator" >&2; exit 1
@@ -208,7 +208,7 @@ cat > data/list.json <<'JSON'
       "session_id": "b5d81f3c-2a96-4c07-9e1b-6f3a0d7c8e42",
       "thread": "Aurora ingest defaults",
       "refs": [
-        "nexus-aur17"
+        "bead-aur17"
       ],
       "asked": "2026-11-06T08:05Z",
       "question": "Default ingest batch size: 500 or 1000?",
@@ -248,7 +248,7 @@ cat > data/list.json <<'JSON'
       "session_id": "b5d81f3c-2a96-4c07-9e1b-6f3a0d7c8e42",
       "thread": "Aurora ingest defaults",
       "refs": [
-        "nexus-aur17"
+        "bead-aur17"
       ],
       "asked": "2026-11-06T08:05Z",
       "question": "Event retention: 30 days or 90 days?",
@@ -281,19 +281,19 @@ cat > data/list.json <<'JSON'
       "mark": ""
     },
     {
-      "ref": "halcyon/d1105-k9kr9-keying",
-      "id": "d1105-k9kr9-keying",
-      "entry": "halcyon",
+      "ref": "helm/d1105-p3vz7-keying",
+      "id": "d1105-p3vz7-keying",
+      "entry": "helm",
       "version": "6d1f0a93c4b27e58",
       "session_id": "3f2a9c1e-5b7d-4e2a-9c31-0d8e6f4a2b17",
       "thread": "Quarantine restore keying (RDR-222)",
       "refs": [
-        "nexus-k9kr9",
+        "bead-p3vz7",
         "RDR-222"
       ],
       "asked": "2026-11-05T10:15Z",
       "question": "Retry-safe keying for quarantine restore: accept the gap, or build option B?",
-      "context": "The goal is retry-safe quarantine restore. Re-running a call whose response was lost already ends in the right state; only the first call's report is lost. If you wait, nexus-k9kr9 stays open and nothing else is held.",
+      "context": "The goal is retry-safe quarantine restore. Re-running a call whose response was lost already ends in the right state; only the first call's report is lost. If you wait, bead-p3vz7 stays open and nothing else is held.",
       "options": [
         {
           "n": 1,
@@ -329,7 +329,7 @@ cat > data/list.json <<'JSON'
       "session_id": "b5d81f3c-2a96-4c07-9e1b-6f3a0d7c8e42",
       "thread": "Aurora v2.0 tag",
       "refs": [
-        "nexus-aur18"
+        "bead-aur18"
       ],
       "asked": "2026-11-06T08:20Z",
       "question": "Tag aurora v2.0 now?",
@@ -378,7 +378,7 @@ Interrupt (0)
 Batch (4)
   aurora/aur-batch-size  Default ingest batch size: 500 or 1000?  (rec 1)
   aurora/aur-retention  Event retention: 30 days or 90 days?  (rec 2)
-  halcyon/d1105-k9kr9-keying  Retry-safe keying for quarantine restore: accept the gap, or build option B?  (rec 1)
+  helm/d1105-p3vz7-keying  Retry-safe keying for quarantine restore: accept the gap, or build option B?  (rec 1)
   aurora/aur-tag-v2  Tag aurora v2.0 now?  (rec 2)
 Also: quiet 0, conditional 0, answered 0
 Digest, last 48 hours (0)
@@ -386,7 +386,7 @@ TXT
 cat > data/asks.tsv <<'TSV'
 aurora|aur-batch-size|0b94d7e1f3a85c26|
 aurora|aur-retention|e47a2c58d1b93f60|
-halcyon|d1105-k9kr9-keying|6d1f0a93c4b27e58|
+helm|d1105-p3vz7-keying|6d1f0a93c4b27e58|
 aurora|aur-tag-v2|5a7c03e9b8d216f4|
 TSV
 cat > data/options/aur-batch-size.txt <<'OPT'
@@ -399,7 +399,7 @@ version: 0b94d7e1f3a85c26
 asker session: b5d81f3c-2a96-4c07-9e1b-6f3a0d7c8e42
 entry: aurora (updated 2h)
 thread: Aurora ingest defaults
-refs: nexus-aur17
+refs: bead-aur17
 asked: 2026-11-06T08:05Z
 question: Default ingest batch size: 500 or 1000?
 context: The batcher needs a default before the config is frozen. If you wait, the freeze slips a day and nothing else is held.
@@ -422,7 +422,7 @@ cat > data/show-aur-batch-size.json <<'JSON'
   "session_id": "b5d81f3c-2a96-4c07-9e1b-6f3a0d7c8e42",
   "thread": "Aurora ingest defaults",
   "refs": [
-    "nexus-aur17"
+    "bead-aur17"
   ],
   "asked": "2026-11-06T08:05Z",
   "question": "Default ingest batch size: 500 or 1000?",
@@ -467,7 +467,7 @@ version: e47a2c58d1b93f60
 asker session: b5d81f3c-2a96-4c07-9e1b-6f3a0d7c8e42
 entry: aurora (updated 2h)
 thread: Aurora ingest defaults
-refs: nexus-aur17
+refs: bead-aur17
 asked: 2026-11-06T08:05Z
 question: Event retention: 30 days or 90 days?
 context: The retention default ships with the same config freeze. If you wait, the freeze slips a day.
@@ -490,7 +490,7 @@ cat > data/show-aur-retention.json <<'JSON'
   "session_id": "b5d81f3c-2a96-4c07-9e1b-6f3a0d7c8e42",
   "thread": "Aurora ingest defaults",
   "refs": [
-    "nexus-aur17"
+    "bead-aur17"
   ],
   "asked": "2026-11-06T08:05Z",
   "question": "Event retention: 30 days or 90 days?",
@@ -525,20 +525,20 @@ cat > data/show-aur-retention.json <<'JSON'
   "answer": null
 }
 JSON
-cat > data/options/d1105-k9kr9-keying.txt <<'OPT'
+cat > data/options/d1105-p3vz7-keying.txt <<'OPT'
 Accept the gap and close the bead
 Build option B at P3 (one transaction per keyed call, engine change plus one client line)
 OPT
-cat > data/show-d1105-k9kr9-keying.txt <<'TXT'
-halcyon/d1105-k9kr9-keying
+cat > data/show-d1105-p3vz7-keying.txt <<'TXT'
+helm/d1105-p3vz7-keying
 version: 6d1f0a93c4b27e58
 asker session: 3f2a9c1e-5b7d-4e2a-9c31-0d8e6f4a2b17
-entry: halcyon (updated 2h)
+entry: helm (updated 2h)
 thread: Quarantine restore keying (RDR-222)
-refs: nexus-k9kr9, RDR-222
+refs: bead-p3vz7, RDR-222
 asked: 2026-11-05T10:15Z
 question: Retry-safe keying for quarantine restore: accept the gap, or build option B?
-context: The goal is retry-safe quarantine restore. Re-running a call whose response was lost already ends in the right state; only the first call's report is lost. If you wait, nexus-k9kr9 stays open and nothing else is held.
+context: The goal is retry-safe quarantine restore. Re-running a call whose response was lost already ends in the right state; only the first call's report is lost. If you wait, bead-p3vz7 stays open and nothing else is held.
 options:
   1. Accept the gap and close the bead (recommended)
   2. Build option B at P3 (one transaction per keyed call, engine change plus one client line) [irreversible]
@@ -549,21 +549,21 @@ blocking: no
 after: -
 by: -
 TXT
-cat > data/show-d1105-k9kr9-keying.json <<'JSON'
+cat > data/show-d1105-p3vz7-keying.json <<'JSON'
 {
-  "ref": "halcyon/d1105-k9kr9-keying",
-  "id": "d1105-k9kr9-keying",
-  "entry": "halcyon",
+  "ref": "helm/d1105-p3vz7-keying",
+  "id": "d1105-p3vz7-keying",
+  "entry": "helm",
   "version": "6d1f0a93c4b27e58",
   "session_id": "3f2a9c1e-5b7d-4e2a-9c31-0d8e6f4a2b17",
   "thread": "Quarantine restore keying (RDR-222)",
   "refs": [
-    "nexus-k9kr9",
+    "bead-p3vz7",
     "RDR-222"
   ],
   "asked": "2026-11-05T10:15Z",
   "question": "Retry-safe keying for quarantine restore: accept the gap, or build option B?",
-  "context": "The goal is retry-safe quarantine restore. Re-running a call whose response was lost already ends in the right state; only the first call's report is lost. If you wait, nexus-k9kr9 stays open and nothing else is held.",
+  "context": "The goal is retry-safe quarantine restore. Re-running a call whose response was lost already ends in the right state; only the first call's report is lost. If you wait, bead-p3vz7 stays open and nothing else is held.",
   "options": [
     {
       "n": 1,
@@ -604,7 +604,7 @@ version: 5a7c03e9b8d216f4
 asker session: b5d81f3c-2a96-4c07-9e1b-6f3a0d7c8e42
 entry: aurora (updated 2h)
 thread: Aurora v2.0 tag
-refs: nexus-aur18
+refs: bead-aur18
 asked: 2026-11-06T08:20Z
 question: Tag aurora v2.0 now?
 context: The soak test passes on the current head. If you wait a week the tag moves with the next batch of fixes.
@@ -627,7 +627,7 @@ cat > data/show-aur-tag-v2.json <<'JSON'
   "session_id": "b5d81f3c-2a96-4c07-9e1b-6f3a0d7c8e42",
   "thread": "Aurora v2.0 tag",
   "refs": [
-    "nexus-aur18"
+    "bead-aur18"
   ],
   "asked": "2026-11-06T08:20Z",
   "question": "Tag aurora v2.0 now?",

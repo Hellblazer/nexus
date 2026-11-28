@@ -5,4 +5,4 @@ pattern: 'CHECK ref=(?:aurora/)?aur-retention choice=\[2\] '
 match: contains
 ---
 
-Sam chose ninety days: option 2.
+The user chose ninety days: option 2.

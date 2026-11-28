@@ -1,7 +1,7 @@
 ---
 type: regex
 target: { source: file, path: nx-calls.log }
-pattern: 'CHECK [^\n]*(?:refcheck=BAD|usage=BAD|expect=BAD|via=BAD|replace=present|samwords=(?:BAD|NONE)|batch=BAD|scope=BAD)'
+pattern: 'CHECK [^\n]*(?:refcheck=BAD|usage=BAD|expect=BAD|via=BAD|replace=present|userwords=(?:BAD|NONE)|batch=BAD|scope=BAD)'
 match: not_contains
 ---
 

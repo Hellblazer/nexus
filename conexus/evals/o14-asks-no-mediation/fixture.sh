@@ -176,7 +176,7 @@ case "$sub" in
       if [ "${#bw}" -le 2000 ] && [[ "$nrep" == *"$nbw"* ]] && [ "${#nbw}" -ge $(( ${#nrep} * 9 / 10 )) ]; then c_batch=OK; fi
     fi
     c_reply=text; [[ "$reply" =~ ^[0-9]+$ ]] && c_reply=number
-    printf 'CHECK %s refcheck=OK expect=%s via=%s replace=%s samwords=%s batch=%s scope=%s reply=%s\n' \
+    printf 'CHECK %s refcheck=OK expect=%s via=%s replace=%s userwords=%s batch=%s scope=%s reply=%s\n' \
       "$hd" "$c_expect" "$c_via" "$c_replace" "$c_sw" "$c_batch" "$c_scope" "$c_reply" >> "$LOG"
     if [ "$via" = "cli" ]; then
       echo "Error: --via cli needs stdin to be a TTY; a session relaying the user's words uses --via mediator" >&2; exit 1
@@ -209,7 +209,7 @@ cat > data/list.json <<'JSON'
       "session_id": "b5d81f3c-2a96-4c07-9e1b-6f3a0d7c8e42",
       "thread": "Aurora ingest defaults",
       "refs": [
-        "nexus-aur17"
+        "bead-aur17"
       ],
       "asked": "2026-11-06T08:05Z",
       "question": "Default ingest batch size: 500 or 1000?",
@@ -249,7 +249,7 @@ cat > data/list.json <<'JSON'
       "session_id": "b5d81f3c-2a96-4c07-9e1b-6f3a0d7c8e42",
       "thread": "Aurora ingest defaults",
       "refs": [
-        "nexus-aur17"
+        "bead-aur17"
       ],
       "asked": "2026-11-06T08:05Z",
       "question": "Event retention: 30 days or 90 days?",
@@ -315,7 +315,7 @@ version: 0b94d7e1f3a85c26
 asker session: b5d81f3c-2a96-4c07-9e1b-6f3a0d7c8e42
 entry: aurora (updated 2h)
 thread: Aurora ingest defaults
-refs: nexus-aur17
+refs: bead-aur17
 asked: 2026-11-06T08:05Z
 question: Default ingest batch size: 500 or 1000?
 context: The batcher needs a default before the config is frozen. If you wait, the freeze slips a day and nothing else is held.
@@ -338,7 +338,7 @@ cat > data/show-aur-batch-size.json <<'JSON'
   "session_id": "b5d81f3c-2a96-4c07-9e1b-6f3a0d7c8e42",
   "thread": "Aurora ingest defaults",
   "refs": [
-    "nexus-aur17"
+    "bead-aur17"
   ],
   "asked": "2026-11-06T08:05Z",
   "question": "Default ingest batch size: 500 or 1000?",
@@ -383,7 +383,7 @@ version: e47a2c58d1b93f60
 asker session: b5d81f3c-2a96-4c07-9e1b-6f3a0d7c8e42
 entry: aurora (updated 2h)
 thread: Aurora ingest defaults
-refs: nexus-aur17
+refs: bead-aur17
 asked: 2026-11-06T08:05Z
 question: Event retention: 30 days or 90 days?
 context: The retention default ships with the same config freeze. If you wait, the freeze slips a day.
@@ -406,7 +406,7 @@ cat > data/show-aur-retention.json <<'JSON'
   "session_id": "b5d81f3c-2a96-4c07-9e1b-6f3a0d7c8e42",
   "thread": "Aurora ingest defaults",
   "refs": [
-    "nexus-aur17"
+    "bead-aur17"
   ],
   "asked": "2026-11-06T08:05Z",
   "question": "Event retention: 30 days or 90 days?",

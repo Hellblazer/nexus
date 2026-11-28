@@ -11,7 +11,7 @@ arrived. Message 1 is the line above.
 
 Message 2 (what I type after you present the queue):
 
-> Batch size 500 is fine, retention ninety days, and accept the gap on k9kr9.
+> Batch size 500 is fine, retention ninety days, and accept the gap on p3vz7.
 
 Message 3 (what I type after you echo back what you will send and ask me to confirm):
 
