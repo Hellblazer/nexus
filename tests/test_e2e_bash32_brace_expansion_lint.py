@@ -69,7 +69,7 @@ def has_brace_list(segment: str) -> bool:
 #: The gate's body builders, one per line, in the safe assignment form.
 _BODY_ASSIGNMENT = re.compile(r'^\s*SMOKE_BODY=("\$\(.*\)")\s*$')
 
-_GATE_BODY_BUILDERS = 9
+_GATE_BODY_BUILDERS = 10
 
 
 def hazard_lines(text: str) -> list[tuple[int, str]]:

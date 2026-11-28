@@ -1212,10 +1212,18 @@ public final class HttpUtil {
 
     /**
      * The {@code error} text of the typed 422 {@link #CHUNK_METADATA_KEY_REFUSED_REASON}. It stands on its own, since an
-     * older client shows only this text: each refused key with its home, that the client is older than the engine
-     * requires and must upgrade to {@link #CHUNK_KEY_CLIENT_MIN_VERSION} or later, that nothing was written, and that a
-     * retry will not help. {@code clientVersion} is the request's {@code X-Nexus-Client-Version}, repeated when present;
-     * it is the client's own text, so it is cut and reduced to version characters.
+     * older client shows only this text. Every body says that nothing was written, names each refused key with its home,
+     * says what a chunk row keeps, and says that a retry will not help. It then takes one of two branches on the
+     * request's {@code X-Nexus-Client-Version}:
+     * <ul>
+     *   <li>at or above {@link #CHUNK_KEY_CLIENT_MIN_VERSION}: the client should not send these keys, so it is a bug in
+     *       the client, and the text asks that it be reported;</li>
+     *   <li>below it, or the header missing or not parseable as major.minor.patch: the client is older than the engine
+     *       requires, and the text says to upgrade nx to the floor or later ({@code nx self install}, or {@code uv tool
+     *       upgrade conexus}).</li>
+     * </ul>
+     * {@code clientVersion} is repeated in the text when present; it is the client's own text, so it is cut and reduced
+     * to version characters first.
      */
     static String chunkKeyRefusedError(dev.nexus.service.vectors.ChunkKeyAllowlistCheck.Refusal refusal,
                                        String clientVersion) {

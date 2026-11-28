@@ -545,11 +545,16 @@ class ChunkKeyEnforceTest extends AtomicWriteTestBase {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("collection", f.collection());
         body.put("ids", List.of(chash));
-        body.put("documents", List.of("cke-legacy-row-text-" + f.docId()));
+        String replacement = "cke-legacy-row-REPLACED-" + f.docId();
+        body.put("documents", List.of(replacement));
         body.put("metadatas", List.of(cleanMetadata(chash)));
+        assertThat(chunkText(f.collection(), chash)).as("non-vacuity: the stored text is not the replacement")
+            .isNotEqualTo(replacement);
         Resp r = send(vectors, "/v1/vectors/upsert-chunks", body);
 
         assertThat(r.status()).as("body: %s", r.body()).isEqualTo(200);
+        assertThat(chunkText(f.collection(), chash)).as("the incoming write landed: the row now holds its text")
+            .isEqualTo(replacement);
         assertThat(storedMetadata(f.collection(), chash)).containsEntry("title", "legacy-title");
         assertThat(ChunkKeyAllowlistActivity.refusedTotal()).isZero();
     }
