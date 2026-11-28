@@ -510,7 +510,10 @@ def machine_left_alone(monkeypatch, tmp_path):
     if os.name != "nt":
         return
 
-    def flip_only(generation, *, tools, bootstrap=False):
+    def flip_only(generation, *, tools, bootstrap=False, restoring=False):
+        # The signature of ``_windows_flip_and_path``: ``restoring`` is what ``restore_current_generation``
+        # passes. A fake without it raises TypeError there, ``_put_current_back`` swallows it ("never
+        # raises"), and current stays on the rebuilt generation: the product was right, this fake was not.
         gen_core.flip_current(generation, tools, platform=self_cmd._plat())
 
     monkeypatch.setattr(self_cmd, "_windows_flip_and_path", flip_only)
