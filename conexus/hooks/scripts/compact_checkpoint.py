@@ -238,9 +238,6 @@ _OUTPUT_CAP_BYTES = 64 * 1024
 
 _BOARD_PROJECT = "threads"
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-#: A nexus bead id: ``nexus-`` and five lowercase alphanumerics, optional ``.N`` suffix.
-#: Ordinary hyphenated words (ready-beads, auto-memory) are not ids.
-_BEAD_ID_RE = re.compile(r"\bnexus-[0-9a-z]{5}(?![0-9a-z])(?:\.\d{1,3})?")
 #: A ``bd list`` row: optional tree glyphs, a status glyph, then the bead id (any prefix).
 _BD_ROW_RE = re.compile(r"^[\s│├└─]*[○◐●✓❄]\s+([a-z][a-z0-9_]*(?:-[a-z0-9_]+)*-[0-9a-z]{2,}(?:\.\d+)*)\s")
 #: A bead id of any repo's prefix in a board ``ref:`` line (``nexus-v1929``, ``labrun-56v.1``).
@@ -1330,7 +1327,7 @@ def run_post(payload: dict) -> str:
     board_heading = re.search(rf"(?m)^## Threads board entry \({_BOARD_PROJECT}/(.+)\)$", existing)
     if board_heading and board_heading.group(1) != name:
         pointers.append(board_heading.group(1))
-    beads = set(_BEAD_ID_RE.findall(_in_progress_section(existing))) or set(_BEAD_ID_RE.findall(existing))
+    beads = _inflight_bead_ids(existing)
     pointers.extend(sorted(beads))
     if not any(p and p in summary for p in pointers):
         # INFO, not a warning: Desktop's summaries never name them, the model's text is not ours to
@@ -1338,6 +1335,18 @@ def run_post(payload: dict) -> str:
         _log("INFO", f"post: the compact summary for session {session_id} names none of its threads board "
                      f"title, its checkpoint path ({path}) or its in-flight beads; the checkpoint is the record")
     return "wrote stub" if stub else "appended summary"
+
+
+def _inflight_bead_ids(existing: str) -> "set[str]":
+    """The bead ids of any repo's prefix the checkpoint names: the ``bd list`` rows of its in-progress section, else the ids on
+    the board entry's ``ref:`` lines. Ordinary hyphenated words (ready-beads, auto-memory) are not ids: only a bd row and a
+    ``ref:`` line are read, so no prefix is assumed."""
+    rows = (_BD_ROW_RE.match(ln) for ln in _in_progress_section(existing).splitlines())
+    ids = {m.group(1) for m in rows if m}
+    if ids:
+        return ids
+    refs = "\n".join(ln for ln in existing.splitlines() if re.match(r"^\s*ref:", ln))
+    return {m.group(0) for m in _REF_ID_RE.finditer(refs)}
 
 
 def _in_progress_section(text: str) -> str:

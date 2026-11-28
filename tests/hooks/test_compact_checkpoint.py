@@ -1464,13 +1464,19 @@ class TestScript:
             assert done.returncode == 0 and done.stdout == "", (mode, done.stderr)
             assert "ModuleNotFoundError" in done.stderr or "ImportError" in done.stderr, done.stderr
 
-    @pytest.mark.parametrize("text", ["nexus-3lqxv", "nexus-6pfgb.27", "see nexus-0abcd, then", "(nexus-zz9yx)"])
-    def test_a_bead_id_matches(self, mod, text) -> None:
-        assert mod._BEAD_ID_RE.findall(text), text
+    @pytest.mark.parametrize("prefix", ["nexus-3lqxv", "nexus-6pfgb.27", "labrun-56v", "labrun-56v.1", "proj_x-0abcd"])
+    def test_an_in_flight_bead_id_of_any_prefix_is_recognised(self, mod, prefix) -> None:
+        """nexus-sby49: the pointer list no longer depends on the ``nexus-`` prefix: a bd row of the in-progress section
+        and a board ``ref:`` line give ids of any repo."""
+        row = f"### In-progress beads\n\n◐ {prefix} [P1] [task] - work\n\n### Uncommitted\n"
+        assert mod._inflight_bead_ids(row) == {prefix}
+        board = f"## Threads board entry (threads/s)\n\n## the work\nref: see {prefix}\nstate: x\n"
+        assert mod._inflight_bead_ids(board) == {prefix}
 
-    @pytest.mark.parametrize("text", ["ready-beads", "auto-memory", "nexus-abcdef", "nexus-abcd", "pre-compact", "nx-memory"])
+    @pytest.mark.parametrize("text", ["ready-beads", "auto-memory", "pre-compact", "nx-memory", "we fixed the read-path"])
     def test_an_ordinary_hyphenated_word_is_not_a_bead_id(self, mod, text) -> None:
-        assert mod._BEAD_ID_RE.findall(text) == [], text
+        assert mod._inflight_bead_ids(f"### In-progress beads\n\n{text}\n") == set(), text
+        assert mod._inflight_bead_ids(f"## Threads board entry (threads/s)\n\n{text}\nstate: {text}\n") == set(), text
 
     def test_never_exits_with_a_veto_code_or_prints_a_decision(self) -> None:
         text = SCRIPT.read_text(encoding="utf-8")
