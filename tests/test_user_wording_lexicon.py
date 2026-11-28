@@ -122,13 +122,13 @@ def _cli_hits(root: click.Group, excluded: dict[str, str] | None = None) -> tupl
     own = [("nx", root.help or ""), ("nx", root.epilog or "")] + [(f"nx {p.name}", getattr(p, "help", None) or "") for p in root.params]
     for where, text in own:
         examined += 1
-        found.extend(f"{where}: {h}" for h in hits(text))
+        found.extend(f"{where}: {h}" for h in hits(text) if h.lower() not in _CLI_VOCABULARY)
     for name, cmd in sorted(root.commands.items()):
         if name in excluded:
             continue
         for where, text in _help_texts(cmd, f"nx {name}"):
             examined += 1
-            found.extend(f"{where}: {h}" for h in hits(text))
+            found.extend(f"{where}: {h}" for h in hits(text) if h.lower() not in _CLI_VOCABULARY)
     return examined, found
 
 
@@ -258,7 +258,7 @@ def test_the_messages_and_the_hook_stanza_of_those_commands_name_no_person_branc
     for name in _FILES:
         for lineno, text in _runtime_strings(COMMANDS / name):
             examined += 1
-            found.extend(f"{name}:{lineno}: {h}" for h in hits(text))
+            found.extend(f"{name}:{lineno}: {h}" for h in hits(text) if h.lower() not in _CLI_VOCABULARY)
     assert examined >= 200, f"the scan saw {examined} strings"
     assert not found, "\n".join(found)
 
@@ -276,6 +276,7 @@ _LOG_METHODS = frozenset({"debug", "info", "warning", "warn", "error", "exceptio
 #: Lexicon terms the CLI's own runtime strings may carry, each with its reason.
 _CLI_VOCABULARY: dict[str, str] = {
     "bd": "`nx command-context` reports whether the beads tracker is installed; naming it there is the report",
+    "origin/develop": "`nx ci wait` documents its default branch (develop when the checkout has that remote branch); the ref is the behaviour",
     "labrun": "the deprecation notice of `nx identity work --kind labrun` spells the retired value for the user who still types it; "
               "it goes with the alias (nexus-sby49)",
 }

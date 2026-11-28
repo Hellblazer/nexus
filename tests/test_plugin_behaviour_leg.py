@@ -68,6 +68,50 @@ def test_the_lexicon_catches_what_a_user_must_never_see(text: str, hit: str) -> 
     assert leg.lexicon_hits(text) == [hit]
 
 
+@pytest.mark.parametrize("text,hit", [
+    # nexus-sby49: decision-record ids of every family, not only RDR
+    ("no mark is not proof (JDR-002)", "JDR-002"),
+    ("see RF-14 for the finding", "RF-14"),
+    # hosts and sessions the first lexicon missed
+    ("run it on gtr9", "gtr9"),
+    ("ask colophon", "colophon"),
+    ("baton said so", "baton"),
+    ("folio and marginalia", "folio"),
+    ("pyrrho owns it", "pyrrho"),
+    ("a vibes session", "vibes"),
+    # another repository's bead ids: a short lowercase word, a dash, three to five letters and digits that mix both
+    ("see labrun-56v", "labrun-56v"),
+    ("closed by proj-3k9x2", "proj-3k9x2"),
+    ("nexus-ct74m.2 is the child", "nexus-ct74m"),
+    # a lone develop, used as an instruction to push, merge or land somewhere
+    ("push it to develop", "push it to develop"),
+    ("then merge into develop", "merge into develop"),
+    ("run it against origin/develop", "origin/develop"),
+    ("land the fix on `develop`", "`develop`"),
+    ("the develop branch is releasable", "develop branch"),
+])
+def test_the_widened_lexicon_catches_the_ids_names_and_branch_instructions_it_used_to_miss(text: str, hit: str) -> None:
+    assert [h.lower() for h in leg.lexicon_hits(text)][:1] == [hit.lower()], leg.lexicon_hits(text)
+
+
+@pytest.mark.parametrize("text", [
+    # ordinary hyphenated words, hex runs, versions and model names are not bead ids
+    "a multi-step, well-known, auto-merge, read-only, built-in, open-source tool",
+    "sha-256, utf-8, pep-440, bge-768, x86-64, base-64, ipv4-mapped, a frontier-p50 and a latency-p95 column",
+    "voyage-code-3, claude-3-5-sonnet, gpt-4o, opus-4-5, python-3.12, ssh-ed25519",
+    "session a863b81d-7ff9-4c46-b912-2594a3ad16bd and 2026-11-28",
+    "t1-lease, t2-memory, phase-3a, step-2b, p0-posture, id-card, e2e-test",
+    "feature/exit-code and the pre-push, post-merge, anti-pattern, re-run",
+    # develop as a verb is not an instruction to push anywhere
+    "We develop skills here. To develop a plan, ask. Developers develop software; how to develop a skill",
+    "the developer agent develops against the spec",
+    # ordinary words that are also session names, as part of other words
+    "a batons-worth, folios, a colophonic note",
+])
+def test_the_widened_lexicon_leaves_ordinary_text_alone(text: str) -> None:
+    assert leg.lexicon_hits(text) == [], leg.lexicon_hits(text)
+
+
 @pytest.mark.parametrize("text", [
     "A sample of the halting problem, in a purchase order",
     "nexus-x is too short to be an id, and a nextbd or beads is no tracker command",
@@ -480,3 +524,56 @@ def test_a_private_config_probe_reports_what_a_hook_leaves_in_it(tmp_path) -> No
     assert out.leaked == ("logs",)
     clean = leg.Probe("p", "k", "plain", "P2", "script", [sys.executable, "-c", "pass"], {}, None, private_cfg=True)
     assert leg.run_probe(clean, env, tmp_path, 30).leaked == ()
+
+
+# --- the mailbox and board fixtures (nexus-sby49) --------------------------------------------------
+
+
+def _registration(suffix: str) -> dict:
+    hooks_json = json.loads((PLUGIN / "hooks" / "hooks.json").read_text(encoding="utf-8"))
+    return next(r for r in am.registrations(hooks_json) if r["key"].endswith(suffix))
+
+
+def test_the_throwaway_engine_serves_one_labelled_row_once_and_one_due_board_entry() -> None:
+    """The leg's two data-backed fixtures: with no engine the mailbox legend and the board reminder never print, so the lexicon
+    never read them."""
+    import urllib.request
+
+    engine = leg.legeng.LegEngine()
+    try:
+        def post(path: str, body: dict):
+            req = urllib.request.Request(engine.url + path, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+            return json.loads(urllib.request.urlopen(req, timeout=10).read())
+
+        rows = post("/v1/tuples/rd", {"keys_pattern": {"to": "leg-x"}})["tuples"]
+        assert len(rows) == 1 and rows[0]["sender_session"] != rows[0]["dims"]["from"]
+        claimed = post("/v1/tuples/in", {"keys_pattern": {"to": "leg-x"}, "claimant": "c"})
+        assert claimed["claim_id"] == "claim-" + rows[0]["id"]
+        assert post("/v1/tuples/in", {"keys_pattern": {"to": "leg-x"}, "claimant": "c"}) == {}, "a claimed row is not claimed twice"
+        post("/v1/tuples/ack", {"claim_id": claimed["claim_id"]})
+        assert post("/v1/tuples/rd", {"keys_pattern": {"to": "leg-x"}})["tuples"] == [], "an acked row is gone"
+        found = post("/v1/memory/search", {"query": "leg-plain", "project": "threads"})
+        assert len(found) == 1 and "session: leg-plain" in found[0]["content"] and "due: 2020-01-01" in found[0]["content"]
+        assert post("/v1/memory/search", {"query": "someone-else", "project": "threads"}) == []
+    finally:
+        engine.close()
+
+
+def test_the_leg_builds_the_mailbox_and_board_probes_only_with_an_engine(monkeypatch) -> None:
+    fx = leg.Fixture("plain", Path("/tmp/r"), Path("/tmp/h"), False)
+    mail, board = _registration("mailbox_drain.py"), _registration("nx-hook session-context")
+    monkeypatch.setattr(leg, "ENGINE_URL", "")
+    assert [s["name"] for s in leg._scenarios(mail, fx)] == ["prompt"]
+    assert [s["name"] for s in leg._scenarios(board, fx)] == ["startup"]
+    monkeypatch.setattr(leg, "ENGINE_URL", "http://127.0.0.1:1")
+    sc = {s["name"]: s for s in leg._scenarios(mail, fx)}["mailbox: a labelled sender"]
+    assert sc["env"] == {"NX_SERVICE_URL": "http://127.0.0.1:1"} and "JDR-" in sc["forbid"] and "A bracketed mark after from=" in sc["must"]
+    sc = {s["name"]: s for s in leg._scenarios(board, fx)}["board: a due thread"]
+    assert "Due on your threads board" in sc["must"] and sc["payload"]["hook_event_name"] == "SessionStart"
+
+
+def test_a_probe_carries_its_own_environment_into_the_run(tmp_path) -> None:
+    probe = leg.Probe("p", "k", "plain", "P2", "script",
+                      [sys.executable, "-c", "import os; print(os.environ['LEG_PROBE_ENV'])"], {}, None, env={"LEG_PROBE_ENV": "set"})
+    out = leg.run_probe(probe, child_env_with_tmpdir({"PATH": "/usr/bin:/bin"}, tmp_path), tmp_path, 30)
+    assert out.text.strip() == "set" or "set" in out.stdout
