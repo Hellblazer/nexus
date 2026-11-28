@@ -1434,9 +1434,14 @@ def _native_pdf(cat, owner, coll: str, name: str, key: str, texts: list[str]) ->
     chashes = [_chash(t) for t in texts]
     cat.write_manifest_many(
         [(doc, [{"chash": c, "position": i} for i, c in enumerate(chashes)])], collection=coll,
-        chunks=[{"chash": c, "text": t, "metadata": {"content_hash": key}, "embedding": _vec(700 + i).tolist()}
+        chunks=[{"chash": c, "text": t, "metadata": {}, "embedding": _vec(700 + i).tolist()}
                 for i, (c, t) in enumerate(zip(chashes, texts))],
         embedding_model=_MODEL)
+    # The legacy per-chunk content_hash a pre-RDR-236 indexer wrote is seeded by SQL (a repeat seed merges
+    # metadata): the engine refuses a key outside the CHUNK set on the route from Phase 4 Step 2c on, and this
+    # test is about an import meeting such rows.
+    seed_chunks_direct(coll, chashes, texts, [{"content_hash": key} for _ in texts],
+                       embeddings=[_vec(700 + i).tolist() for i in range(len(texts))])
     cat.begin_index_run(doc, key, "native-run", coll)
     cat.complete_index_run(doc, key, len(chashes))
     return doc
