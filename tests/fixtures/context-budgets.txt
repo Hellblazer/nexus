@@ -37,6 +37,7 @@ conexus/resources/agent-shared/ERROR_HANDLING.md 6560
 conexus/resources/agent-shared/MAINTENANCE.md 3573
 conexus/resources/agent-shared/README.md 2314
 conexus/resources/agent-shared/RELAY_TEMPLATE.md 7194
+conexus/resources/pdf-process/after-indexing.md 2260
 conexus/resources/rdr/README-TEMPLATE.md 312
 conexus/resources/rdr/REGISTER.md 3170
 conexus/resources/rdr/TEMPLATE.md 10394

@@ -74,14 +74,14 @@ src/nexus/commands/catalog_cmds/doctor.py 1948
 src/nexus/commands/catalog_cmds/integrity.py 1709
 src/nexus/commands/catalog_cmds/reconcile_stale.py 1514
 src/nexus/commands/collection.py 3031
-src/nexus/commands/command_context.py 1637
+src/nexus/commands/command_context.py 1600
 src/nexus/commands/daemon.py 2519
 src/nexus/commands/doctor.py 4817
 src/nexus/commands/dt.py 2484
 src/nexus/commands/enrich.py 4184
 src/nexus/commands/index.py 4299
 src/nexus/commands/rdr.py 4877
-src/nexus/commands/self_cmd.py 2507
+src/nexus/commands/self_cmd.py 2508
 src/nexus/commands/t3.py 1883
 src/nexus/commands/taxonomy_cmd.py 3713
 src/nexus/config.py 1973
@@ -122,7 +122,7 @@ tests/catalog/test_http_catalog_client.py 3276
 tests/catalog/test_manifest_write_many.py 1280
 tests/catalog/test_multi_batch_write.py 1193
 tests/catalog/test_recovery_bundle.py 1414
-tests/conftest.py 5730
+tests/conftest.py 5733
 tests/daemon/test_rdr149_lifecycle_conformance.py 3093
 tests/daemon/test_service_registry.py 1170
 tests/daemon/test_storage_service_daemon.py 5622
@@ -150,7 +150,7 @@ tests/hooks/test_nx_setup.py 2905
 tests/hooks/test_nx_setup_credentials_page.py 2057
 tests/hooks/test_rdr_verb.py 1124
 tests/hooks/test_stop_wake_guard.py 1116
-tests/hooks/test_version_lockstep_action.py 1793
+tests/hooks/test_version_lockstep_action.py 1827
 tests/hooks/test_version_lockstep_hook.py 1291
 tests/integration/test_rdr223_pdf_journey.py 1512
 tests/lua_runtime/test_verbs_transcripts.py 2642
@@ -184,7 +184,7 @@ tests/test_changelog_validate_precondition_lint.py 1689
 tests/test_chunk_batcher.py 1371
 tests/test_collection_cmd.py 1974
 tests/test_collection_registration.py 1296
-tests/test_command_context_command.py 2381
+tests/test_command_context_command.py 2296
 tests/test_commands_dt.py 3261
 tests/test_console_threads_asks.py 1140
 tests/test_continuation_envelope.py 1223
@@ -210,8 +210,8 @@ tests/test_indexer_concurrency.py 1147
 tests/test_indexer_e2e.py 1132
 tests/test_indexer_seam_b_cutover.py 1029
 tests/test_init_cmd.py 2042
-tests/test_install_generation_windows.py 1114
-tests/test_install_ps1.py 1173
+tests/test_install_generation_windows.py 1155
+tests/test_install_ps1.py 1198
 tests/test_install_sh.py 1042
 tests/test_integration_pg_cluster.py 1422
 tests/test_macos_guest_driver.py 1394
@@ -224,7 +224,7 @@ tests/test_mineru_child_dll_dirs.py 1246
 tests/test_mode_declarations_are_explicit.py 1621
 tests/test_nx_answer.py 5907
 tests/test_nx_answer_run_complete.py 1090
-tests/test_nx_bare_exec_lint.py 1175
+tests/test_nx_bare_exec_lint.py 1180
 tests/test_operator_dispatch.py 5731
 tests/test_operator_model_tiers.py 1259
 tests/test_pg_bundle_windows.py 1417
@@ -261,8 +261,8 @@ tests/test_scoring.py 1180
 tests/test_search_cmd.py 1514
 tests/test_search_engine.py 2734
 tests/test_search_per_collection_route.py 1496
-tests/test_self_install_bootstrap.py 1721
-tests/test_self_install_target_installer.py 1041
+tests/test_self_install_bootstrap.py 1751
+tests/test_self_install_target_installer.py 1044
 tests/test_sensitivity_canary.py 1635
 tests/test_service_jooq_codegen_skip_behaviour.py 1250
 tests/test_service_pg_upgrade.py 1355
