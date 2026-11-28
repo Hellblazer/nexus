@@ -18,6 +18,7 @@ from nexus.db.t3 import T3Database
 
 from tests import _signal_fence, _storage_touch_guard
 from tests._pytest_args import is_full_suite as _is_full_suite
+from tests._real_config_live_state import is_live_session_state
 
 # nexus-pfuns round 2: enables the `pytester` fixture (pytest's own
 # built-in sandbox-subprocess testing plugin) for
@@ -1929,6 +1930,9 @@ def _is_allowlisted_config_dir_path(rel_path: str) -> bool:
     if rel_path.startswith(_REAL_CONFIG_DIR_ALLOWLIST_PREFIXES):
         return True
     if _LIVE_SESSION_IDENTITY_FILE.fullmatch(rel_path):
+        return True
+    # identity/work-owners/ and auras/loaded-*: other live sessions' state (tests/_real_config_live_state.py)
+    if is_live_session_state(rel_path):
         return True
     # ``<basename>-<hash>.cache`` at the config root: the ripgrep line
     # caches. NOTHING WRITES THESE ANY MORE -- nexus-06aei deleted both the

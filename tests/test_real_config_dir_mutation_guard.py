@@ -380,3 +380,75 @@ class TestLiveSessionIdentityFilesAreAllowlisted:
             "xidentity/8275.1763560000123.token",
         ):
             assert not _is_allowlisted_config_dir_path(rel), rel
+
+
+_OWNER_HASH = "9a175c427422cc1e99464e877b0768b5934e5af66afc0d6e1ffb1de58f85ec58"
+
+
+class TestLiveSessionStateIsIgnoredButConfigIsNot:
+    """nexus-pfuns, 2026-11-28: ``meta_tests.py run`` and a develop push were refused over
+    ``identity/work-owners/<hash>.json`` appearing or vanishing mid-run. Every live session's
+    ``nx identity work register`` writes it, and a session ending removes it; no test does.
+    The same holds for ``auras/loaded-<pid>.<startedAt>.json``, which each live MCP server writes at
+    session start and removes at exit. Each case drives the guard's own diff on in-memory snapshots
+    (a planted add, modify and remove), and pairs it with a ``config.yml`` change that must still trip."""
+
+    LIVE_STATE = (
+        f"identity/work-owners/{_OWNER_HASH}.json",
+        f"identity/work-owners/{_OWNER_HASH}.8275.tmp",
+        "auras/loaded-8275.1795782918870.json",
+        "auras/loaded-8275.1795782918870.json.8275.0123456789abcdef0123456789abcdef.tmp",
+    )
+
+    def test_an_add_a_modify_and_a_remove_are_ignored(self) -> None:
+        for rel in self.LIVE_STATE:
+            assert _diff_config_dir_snapshots({}, {rel: (1, 10)}) == [], f"add {rel}"
+            assert _diff_config_dir_snapshots({rel: (1, 10)}, {rel: (2, 12)}) == [], f"modify {rel}"
+            assert _diff_config_dir_snapshots({rel: (1, 10)}, {}) == [], f"remove {rel}"
+
+    def test_a_config_change_in_the_same_run_still_trips(self) -> None:
+        for rel in self.LIVE_STATE:
+            before = {rel: (1, 10), "config.yml": (1, 100)}
+            after = {rel: (2, 12), "config.yml": (2, 101)}
+            assert _diff_config_dir_snapshots(before, after) == [("MODIFIED", "config.yml")], rel
+            assert _diff_config_dir_snapshots({}, {rel: (1, 10), "config.yml": (2, 5)}) == [("ADDED", "config.yml")], rel
+            assert _diff_config_dir_snapshots({rel: (1, 10), "config.yml": (1, 5)}, {}) == [
+                ("REMOVED", "config.yml")
+            ], rel
+
+    def test_the_exemption_is_as_narrow_as_the_writers_path_shape(self) -> None:
+        for rel in (
+            "identity/work-owners/",
+            "identity/work-owners/registry.json",
+            f"identity/work-owners/{_OWNER_HASH[:63]}.json",  # a short hash
+            f"identity/work-owners/{_OWNER_HASH.upper()}.json",
+            f"identity/work-owners/{_OWNER_HASH}.json.bak",
+            f"identity/work-owners/{_OWNER_HASH}.tmp",  # the tmp name carries the writer's pid
+            f"identity/work-owners/sub/{_OWNER_HASH}.json",
+            f"identity/{_OWNER_HASH}.json",
+            f"work-owners/{_OWNER_HASH}.json",
+            f"xidentity/work-owners/{_OWNER_HASH}.json",
+            "identity/registry.json",
+            "identity/delegated/alpha.json",
+            "auras/",
+            "auras/loaded-8275.json",
+            "auras/loaded-abc.123.json",
+            "auras/loaded-8275.1795782918870.json.bak",
+            "auras/loaded-8275.1795782918870.tmp",
+            "auras/other.json",
+            "auras/sub/loaded-8275.1795782918870.json",
+            "loaded-8275.1795782918870.json",
+        ):
+            assert not _is_allowlisted_config_dir_path(rel), rel
+
+    def test_nothing_else_this_tracks_became_ambient(self) -> None:
+        for rel in (
+            "config.yml",
+            "config.yml.lock",
+            "console.nexus.pid",
+            "ask-answer.lock",
+            "deferred_labeling.pid",
+            "aspect_validation.jsonl",
+            "install_ping.last",
+        ):
+            assert _diff_config_dir_snapshots({}, {rel: (1, 1)}) == [("ADDED", rel)], rel
