@@ -158,17 +158,19 @@ class TestEnsureDispatchers:
         self, tools: Path, generation: Path, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         gen_core.ensure_dispatchers(tools, generation, run=FakeShimUv(), platform=WIN)
-        monkeypatch.setattr(gen_core, "DISPATCH_VERSION", "2")
+        bumped = str(int(gen_core.DISPATCH_VERSION) + 1)
+        monkeypatch.setattr(gen_core, "DISPATCH_VERSION", bumped)
         uv = FakeShimUv()
         gen_core.ensure_dispatchers(tools, generation, run=uv, platform=WIN)
         assert "--reinstall" in uv.shim_installs[0]
-        assert (tools / "shim" / ".nx-dispatch-version").read_text().strip() == "2"
+        assert (tools / "shim" / ".nx-dispatch-version").read_text().strip() == bumped
 
     def test_a_running_dispatcher_is_renamed_aside_not_replaced_in_place(
         self, tools: Path, generation: Path, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         gen_core.ensure_dispatchers(tools, generation, run=FakeShimUv(), platform=WIN)
-        monkeypatch.setattr(gen_core, "DISPATCH_VERSION", "2")
+        bumped = str(int(gen_core.DISPATCH_VERSION) + 1)
+        monkeypatch.setattr(gen_core, "DISPATCH_VERSION", bumped)
         real_replace = os.replace
 
         def refuse_running(src, dst, *a, **k):
@@ -179,7 +181,7 @@ class TestEnsureDispatchers:
         setattr_in(monkeypatch, "nexus._install.dispatch_core", "os.replace", refuse_running)
         gen_core.ensure_dispatchers(tools, generation, run=FakeShimUv(), platform=WIN)
         monkeypatch.undo()
-        assert (_bin(tools) / "nx.exe").read_bytes().endswith(b"nxdispatch_nx-2-py3-none-any.whl")
+        assert (_bin(tools) / "nx.exe").read_bytes().endswith(f"nxdispatch_nx-{bumped}-py3-none-any.whl".encode())
         litter = [p.name for p in _bin(tools).iterdir() if p.name.startswith(".")]
         assert len(litter) == 1 and ".old." in litter[0], litter
 
@@ -460,7 +462,7 @@ class TestCtrlC:
 #: sha256 of ``_nx_dispatch.py`` by ``DISPATCH_VERSION``. An installed dispatcher carries a COPY of the
 #: source, so a changed source with an unchanged version leaves every installed dispatcher stale
 #: for ever: edit the source, bump ``DISPATCH_VERSION``, add the new hash here.
-_DISPATCH_SOURCE_HASHES = {"1": "f6751ee27b58b6b95a3966551608a573c90121204ed6f32e19e5434a0db12c51"}
+_DISPATCH_SOURCE_HASHES = {"1": "f6751ee27b58b6b95a3966551608a573c90121204ed6f32e19e5434a0db12c51", "2": "f2dfbcd2b9301625c8029bed72c4e2940c4fe7cd790c0ad0d871c07f2a01d164"}
 
 
 def test_the_dispatch_version_names_this_exact_source() -> None:

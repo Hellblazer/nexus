@@ -98,7 +98,7 @@ def main(argv=None, executable=None, popen=None):
         return EXIT_NOT_FOUND
     try:
         if popen is None:
-            import subprocess
+            import subprocess  # noqa: PLC0415 -- lazy: every nx call on PATH starts here, and a missing pointer never needs it
 
             child = subprocess.Popen([program] + argv[1:])
         else:

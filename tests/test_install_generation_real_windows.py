@@ -447,7 +447,7 @@ class TestRealDispatchers:
         child = subprocess.Popen([str(dispatcher), "sleep", str(ready)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
             settle(lambda: not ready.exists(), deadline=120.0, what="the demo launcher started")
-            monkeypatch.setattr(gen_core, "DISPATCH_VERSION", "2")  # a new version: every dispatcher is refreshed
+            monkeypatch.setattr(gen_core, "DISPATCH_VERSION", str(int(gen_core.DISPATCH_VERSION) + 1))  # a new version: every dispatcher is refreshed
             lines = gen_core.ensure_dispatchers(tools, gen, dist="nxdemo")
             assert any("dispatchers for nxdemo" in line for line in lines), lines
             assert child.poll() is None, "the running dispatcher kept running"

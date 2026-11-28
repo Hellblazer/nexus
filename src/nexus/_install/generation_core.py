@@ -890,7 +890,7 @@ def launcher_dir(generation: Path | str) -> Path:
 #: ``<tools>\shim``: the venv the dispatchers' launchers come from. DISPATCH_VERSION is bumped
 #: when ``_nx_dispatch.py`` changes in a way installed dispatchers must pick up.
 SHIM_VENV_NAME = "shim"
-DISPATCH_VERSION = "1"
+DISPATCH_VERSION = "2"
 _DISPATCH_VERSION_FILE = ".nx-dispatch-version"
 
 
