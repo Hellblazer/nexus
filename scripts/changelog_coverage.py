@@ -37,9 +37,10 @@ A commit that names no bead has no bead to match, so it is covered by the fragme
 edits a fragment (any file directly under ``changelog/unreleased/`` that ``changelog_fold.py`` folds; not ``README.md``, not a
 dotfile, not a deletion), or when another commit of the same range with the same conventional-commit scope (the ``(scope)`` of
 ``type(scope): ...``, compared exactly) does. A scopeless commit is covered only by its own fragment. Only a bead-less commit gives that
-cover (a commit that names a bead has its own bead's entry), and not one whose type is ``docs``, ``test``, ``style`` or ``chore``.
+cover (a commit that names a bead has its own bead's entry), and not one whose type is ``docs``, ``test``, ``style``, ``chore`` or ``revert``.
 A fragment touched elsewhere in the range covers nothing else, so an unrelated bead-less commit is still listed. The residual gap: a
-bead-less same-scope commit that only fixes a typo in a fragment still covers its scope, and nothing tells a typo from a new entry.
+bead-less same-scope commit that only fixes a typo in a fragment still covers its scope, and nothing tells a typo from a new entry (accepted by Sam,
+2026-11-28, for this report-only listing).
 
 **Exempt, and why.** A merge commit (it changes nothing of its own; the commits it brings are examined). A revert (``Revert "..."``:
 the change it undoes carries the entry). A release-preparation commit (subject ``chore(release)...``, ``release: ...`` or
@@ -93,9 +94,9 @@ def item_ids(text: str) -> list[str]:
 
 #: A conventional-commit subject: type ``feat`` and scope ``pdf`` in ``feat(pdf): ...`` or ``feat(pdf)!: ...``; the scope is optional.
 SCOPE = re.compile(r"^([A-Za-z]+)(?:\(([^()]+)\))?!?:")
-#: Types whose fragment work covers nothing for a bead-less commit: a docs, test, style or chore commit that edits a fragment is
-#: a typo fix or housekeeping, not an entry for the change a feature or fix commit carries.
-NO_CREDIT_TYPES: frozenset[str] = frozenset({"docs", "test", "style", "chore"})
+#: Types whose fragment work covers nothing for a bead-less commit: a docs, test, style, chore or lowercase revert commit that edits
+#: a fragment is a typo fix, housekeeping or an undo, not an entry for the change a feature or fix commit carries.
+NO_CREDIT_TYPES: frozenset[str] = frozenset({"docs", "test", "style", "chore", "revert"})
 EXEMPT_SUBJECT = re.compile(r'^(Revert "|chore\(release\)|release(\([^)]*\))?:)')
 #: A trailer line in the commit message: the author's statement that no behaviour changed.
 NO_CHANGELOG = re.compile(r"^Changelog:\s*none\b", re.IGNORECASE | re.MULTILINE)
@@ -297,8 +298,9 @@ def examine(repo: Path, base: str, head: str) -> tuple[list[str], int, int]:
         if not named:
             if c.sha in credit or scope(c) in scopes_with_entry:
                 continue
-            findings.append(f"{label}: changes shipped code ({touched[0]}) and names no bead, and neither it nor a same-scope commit "
-                            "in the range adds or edits a fragment (a commit with no scope is covered only by its own fragment)")
+            findings.append(f"{label}: changes shipped code ({touched[0]}) and names no bead, and no commit that can give cover (itself, or a same-scope commit "
+                            "in the range that names no bead and is not docs, test, style, chore or revert) adds or edits a fragment; "
+                            "a commit with no scope is covered only by its own fragment")
         elif not any(covered(b, stems, cites, range_cites) for b in named):
             want = " or ".join(f"{FRAGMENT_DIR}/{b}.md" for b in named)
             findings.append(f"{label}: changes shipped code ({touched[0]}) and has no fragment: add {want}, "
