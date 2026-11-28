@@ -140,6 +140,25 @@ class AspectUpsertReplacesSiblingsTest {
         assertThat(paths(d, COLL)).as("a refused write removes nothing").containsExactly("/papers/new-home.pdf");
     }
 
+    /**
+     * collection_id is nullable (vectors-068) and the rows written before RDR-229 are stamped by a data move that runs after
+     * boot, so a sibling can still carry only its label. The replace matches the label when the sibling's id is NULL.
+     * The row is made so as the superuser: the NOT VALID check (collection set, collection_id NULL) is dropped first, as it
+     * is not yet in force on the install this stands for.
+     */
+    @Test
+    void aSiblingNotYetStampedWithItsCollectionIdIsReplacedToo() throws Exception {
+        String d = doc("replace unstamped doc");
+        aspects.upsertAspect(TENANT, body(COLL, d, "unstamped-old.md", "2026-06-01T10:00:00.000000Z"));
+        try (Connection su = pg.createConnection(""); var st = su.createStatement()) {
+            st.execute("ALTER TABLE nexus.document_aspects DROP CONSTRAINT IF EXISTS document_aspects_collection_id_check");
+            assertThat(st.executeUpdate("UPDATE nexus.document_aspects SET collection_id = NULL WHERE doc_id = '" + d + "'"))
+                .as("the sibling is made a pre-stamp row").isEqualTo(1);
+        }
+        aspects.upsertAspect(TENANT, body(COLL, d, "stamped-new.md", "2026-06-02T10:00:00.000000Z"));
+        assertThat(paths(d, COLL)).as("the unstamped sibling is replaced").containsExactly("stamped-new.md");
+    }
+
     @Test
     void theImportVerbsKeepWhatTheyAreGiven() throws Exception {
         String d = doc("replace import doc");

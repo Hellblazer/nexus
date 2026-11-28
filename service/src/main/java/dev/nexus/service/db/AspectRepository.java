@@ -425,16 +425,23 @@ public final class AspectRepository {
         // WRITTEN row's, so an upsert whose doc_id named a trashed or alias document (AspectDocIdAttribution kept the
         // row's own doc_id) never deletes the other document's rows. A unique index waits for the existing duplicates
         // to be cleaned (nx enrich aspects-duplicates --apply). Same shape as CatalogMoves.moveAspects.
+        //
+        // The collection is matched by id, or by the label when the sibling's collection_id is NULL: that column is
+        // nullable, vectors-068 added it with a NOT VALID check, and the rows written before RDR-229 are stamped by the
+        // data move rdr229-stamp-document_aspects (vectors-070), which runs after boot and has no NOT NULL promotion
+        // behind it. Until it has run a sibling can still carry only its label, and an id-only match would leave it.
         String writtenDocId = result.get(0).get(DOCUMENT_ASPECTS.DOC_ID);
         if (writtenDocId != null && !writtenDocId.isBlank()) {
             int dropped = ctx.deleteFrom(DOCUMENT_ASPECTS)
                 .where(DOCUMENT_ASPECTS.TENANT_ID.eq(tenant)
-                    .and(DOCUMENT_ASPECTS.COLLECTION_ID.eq(collectionId))
+                    .and(DOCUMENT_ASPECTS.COLLECTION_ID.eq(collectionId)
+                        .or(DOCUMENT_ASPECTS.COLLECTION_ID.isNull().and(DOCUMENT_ASPECTS.COLLECTION.eq(collection))))
                     .and(DOCUMENT_ASPECTS.DOC_ID.eq(writtenDocId))
                     .and(DOCUMENT_ASPECTS.ID.ne(id)))
                 .execute();
             if (dropped > 0) {
-                log.info("event=aspect_upsert_replaced_siblings collection={} doc_id={} kept_source_path={} dropped={}",
+                // inside the transaction: DeadlockRetry reruns it, so on a retry this line repeats for one commit
+                log.info("event=aspect_upsert_replaced_siblings in_transaction_attempt=true collection={} doc_id={} kept_source_path={} dropped={}",
                     collection, writtenDocId, sourcePath, dropped);
             }
         }

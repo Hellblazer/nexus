@@ -8,7 +8,7 @@ The substrate scenarios live in ``test_enrich_aspects.py`` and ``test_aspect_per
 * ``keep_order`` orders by INSTANT. The engine returns ``extracted_at`` as fixed-width UTC text, so on the
   real substrate string order equals instant order and a revert to string order would pass; synthetic rows
   with mixed offsets and fraction widths are what pin it. VACUITY: with ``_stamp`` reverted to the raw
-  string, ``test_keep_order_is_by_instant_not_by_string`` fails on the offset and fraction cases, as do the tie and unparseable cases.
+  string, ``test_keep_order_is_by_instant_not_by_string`` fails on the offset, offset-east and fraction cases, as do the tie and unparseable cases.
 * ``complete_aspect`` removes the stray BEFORE the ack, and an ack that raises still leaves the sweep done.
   The engine now replaces siblings in its own upsert, so on the substrate the stray is gone whatever the
   client does; a stand-in store is the only way to see the client's bridge. VACUITY: with the sweep moved
@@ -66,8 +66,8 @@ def _paths(rows: list[Row]) -> list[str]:
         ("offset", [Row("old", "2026-11-28T10:00:00+00:00"), Row("new", "2026-11-28T09:00:00-05:00")], "new"),
         # no fraction vs fraction: "…:00Z" sorts AFTER "…:00.5Z" as text (Z > '.'), but .5 s is the later instant
         ("fraction", [Row("whole", "2026-11-28T10:00:00Z"), Row("half", "2026-11-28T10:00:00.5Z")], "half"),
-        # Z against +00:00 with a longer fraction
-        ("zulu", [Row("a", "2026-11-28T10:00:00.100000+00:00"), Row("b", "2026-11-28T10:00:00.2Z")], "b"),
+        # +01:00 against +00:00: 10:00+01:00 is 09:00Z, so 09:30Z is later, though "10:00..." sorts after "09:30..."
+        ("offset-east", [Row("a", "2026-11-28T10:00:00+01:00"), Row("b", "2026-11-28T09:30:00+00:00")], "b"),
     ],
     ids=lambda v: v if isinstance(v, str) else None,
 )
