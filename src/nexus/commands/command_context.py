@@ -440,7 +440,7 @@ def _git_visible_pdfs(root: Path) -> list[str] | None:
     ``.gitignore`` without a subprocess per directory."""
     try:
         proc = run_bounded(
-            ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.pdf"],
+            ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ":(icase)*.pdf"],
             timeout=_PREAMBLE_TIMEOUT,
         )
     except (OSError, subprocess.SubprocessError):

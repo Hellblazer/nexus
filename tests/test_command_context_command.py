@@ -990,8 +990,9 @@ def test_pdf_files_skip_git_ignored_directories(tmp_path: Path) -> None:
     (tmp_path / "build").mkdir()
     (tmp_path / "build" / "generated.pdf").touch()
     (tmp_path / "new.pdf").touch()
+    (tmp_path / "UPPER.PDF").touch()  # the suffix match is case-insensitive in git mode too
 
-    assert pdf_files_block(tmp_path) == ["### PDF Files in Current Directory", "new.pdf"]
+    assert pdf_files_block(tmp_path) == ["### PDF Files in Current Directory", "UPPER.PDF", "new.pdf"]
 
 
 def test_pdf_files_skip_in_a_directory_with_no_git(tmp_path: Path) -> None:
