@@ -1772,7 +1772,11 @@ The engine's route check takes the bypass prefixes (`taxonomy__`, `quarantine-`)
 from a source other than a string literal, because `CollectionParseGateTest`
 counts `"__"` literals down and never up (the generated key set carries no
 prefix; recorded on nexus-6pfgb.43).
-`catalog_ttl_stale` is deleted here.
+`catalog_ttl_stale` and its first-sign listing stay through 2c and are deleted in
+Step 3, after the sweep: 2c stops new stale row TTLs but leaves existing ones on
+every install the sweep has not reached, where the guard still holds notes
+(Sam's 2026-11-08 answer that the listing stays for unswept installs, T2 [39736];
+halcyon, 2026-11-28).
 
 #### Step 3: Sweep and constraints (mandatory, per tenant, measured precondition; vehicle 6pfgb.43; the manifest constraints and `nexus.frecency` by 6pfgb.42 in this cut or after it)
 
@@ -1854,6 +1858,9 @@ added NOT VALID and VALIDATEd through the two table-wide routes
 (concurrent writes allowed); the manifest and catalog CHECKs follow in
 6pfgb.42's and 6pfgb.44's own steps. A doctor row counts rows still
 carrying retired keys, not-applicable on a virgin box.
+Once an install's sweep has run, `catalog_ttl_stale`'s first sign can no
+longer fire there, and the guard, its first-sign listing (`backfill-meta`
+`--list-ttl-first-sign`) and their callers are deleted in this cut.
 
 ### Phase 5: External readers (conexus repository, after the engine cut carrying .25, .29 and .38's engine half is deployed and the .8 and .23 stamps and backfill-meta have run, before Phase 4 Step 1)
 
@@ -2256,3 +2263,4 @@ log mode, the CHECK is what covers direct SQL; neither alone does both.
   `/v1/admin/manifest-chunk-index-check/*`, and the labels_written CHECK as
   an operator step of the same shape whose add refuses on a counted violator.
 - 2026-11-24: wording to the tree at the 8.5.6 docs audit (nexus-856): the Prerequisite on the backfill's dry and live run stays unchecked and now notes that Phase 4 Step 0 and Step 1a have landed and the residue was accepted at the dry run; the read of the live `backfill-meta --apply` is still open. Phase 4 Step 2c (enforcement) and the deletion of `catalog_ttl_stale` have not landed, so status stays accepted.
+- 2026-11-28: grant 3, halcyon: the deletion of `catalog_ttl_stale` moves from Step 2c to Step 3, after the sweep, so notes on installs the sweep has not reached stay held (Sam's 2026-11-08 answer, T2 [39736]); Step 2c's client half is on feature/nexus-6pfgb.66-2c-client (nexus-6pfgb.66).
