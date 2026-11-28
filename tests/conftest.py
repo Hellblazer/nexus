@@ -18,7 +18,7 @@ from nexus.db.t3 import T3Database
 
 from tests import _signal_fence, _storage_touch_guard
 from tests._pytest_args import is_full_suite as _is_full_suite
-from tests._real_config_live_state import is_live_session_state
+from tests._real_config_live_state import EXEMPTION_HOMES, is_live_session_state
 
 # nexus-pfuns round 2: enables the `pytester` fixture (pytest's own
 # built-in sandbox-subprocess testing plugin) for
@@ -2154,9 +2154,8 @@ def _check_real_config_dir_mutations(session) -> None:
         f"{len(changed)} path(s) changed under the REAL ~/.config/nexus/ "
         f"during the session: {names}{suffix}\n"
         f"  A unit test wrote to the real config dir instead of an "
-        f"isolated tmp path (or a legitimate ambient writer needs adding "
-        f"to _REAL_CONFIG_DIR_ALLOWLIST_PREFIXES with a justifying "
-        f"comment). See tests/conftest.py "
+        f"isolated tmp path (or a legitimate ambient writer needs an exemption "
+        f"with a justifying comment, in {EXEMPTION_HOMES}). See tests/conftest.py "
         f"_check_real_config_dir_mutations.\n",
         flush=True,
     )

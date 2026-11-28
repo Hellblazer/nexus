@@ -30,13 +30,30 @@ could write by accident is still reported. ``tests/test_real_config_dir_mutation
     ``tmp_path`` directory, and the server path resolves through the isolated ``nexus_config_dir()``.
     Incident: the same class as the identity token files exempted for nexus-hczdo; found beside work-owners on
     2026-11-28 (sessions on this box wrote 14 of them on 11-27).
+
+``deferred_labeling.pid`` (exact name, config root).
+    Writer: ``_spawn_deferred_labeling`` (``src/nexus/commands/index.py:2652``; the write is at ``:2714``, name from
+    ``nexus.daemon.installer.DEFERRED_LABELING_PID_NAME``), which a real ``nx index repo`` runs after indexing. Any
+    session's post-commit hook starts one, so it is the fourth artifact of that dispatch beside the already-exempt
+    ``logs/index-``, ``locks/`` and ``context/``. Its pid is read only by ``nx uninstall``.
+    Why no test writes it: ``tests/test_deferred_labeling.py`` sets ``NEXUS_CONFIG_DIR`` to ``tmp_path`` and asserts the
+    file lands there; the writer resolves through ``nexus_config_dir()``.
+    Incident: a peer session rewrote it at 02:46 on 2026-11-28 (``logs/deferred_labeling.log``: "Relabeled 67/67
+    topics" against the real catalog, which no test does).
 """
 from __future__ import annotations
 
 import re
 
+#: Where an exemption can live. The guard's FAIL line prints this, so a reader adding one finds all three homes.
+EXEMPTION_HOMES = (
+    "_REAL_CONFIG_DIR_ALLOWLIST_PREFIXES and _LIVE_SESSION_IDENTITY_FILE (tests/conftest.py), "
+    "or LIVE_SESSION_STATE_FILE (tests/_real_config_live_state.py)"
+)
+
 LIVE_SESSION_STATE_FILE = re.compile(
-    r"identity/work-owners/[0-9a-f]{64}\.(?:json|[0-9]+\.tmp)"
+    r"deferred_labeling\.pid"
+    r"|identity/work-owners/[0-9a-f]{64}\.(?:json|[0-9]+\.tmp)"
     r"|auras/loaded-[0-9]+\.[0-9]+\.json(?:\.[0-9]+\.[0-9a-f]{32}\.tmp)?"
 )
 

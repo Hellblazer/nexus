@@ -398,6 +398,7 @@ class TestLiveSessionStateIsIgnoredButConfigIsNot:
         f"identity/work-owners/{_OWNER_HASH}.8275.tmp",
         "auras/loaded-8275.1795782918870.json",
         "auras/loaded-8275.1795782918870.json.8275.0123456789abcdef0123456789abcdef.tmp",
+        "deferred_labeling.pid",
     )
 
     def test_an_add_a_modify_and_a_remove_are_ignored(self) -> None:
@@ -438,17 +439,79 @@ class TestLiveSessionStateIsIgnoredButConfigIsNot:
             "auras/other.json",
             "auras/sub/loaded-8275.1795782918870.json",
             "loaded-8275.1795782918870.json",
+            # the tmp siblings: the writer's pid is digits, the aura suffix is exactly 32 lowercase hex
+            f"identity/work-owners/{_OWNER_HASH}.abc.tmp",
+            f"identity/work-owners/{_OWNER_HASH}..tmp",
+            f"identity/work-owners/{_OWNER_HASH}.8275.8275.tmp",
+            "auras/loaded-1.2.json.1." + "a" * 31 + ".tmp",
+            "auras/loaded-1.2.json.1." + "a" * 33 + ".tmp",
+            "auras/loaded-1.2.json.1." + "A" * 32 + ".tmp",
+            "auras/loaded-1.2.json.1." + "a" * 31 + "A.tmp",
+            "auras/loaded-1.2.json.abc." + "a" * 32 + ".tmp",
+            "auras/loaded-1.2.json.f1." + "a" * 32 + ".tmp",
+            "auras/loaded-1.2.json.1." + "g" * 32 + ".tmp",
+            "auras/loaded-1.2.json.1.tmp",
+            # deferred_labeling.pid is the one root-level name: no suffix, no directory, no sibling
+            "deferred_labeling.pid.bak",
+            "deferred_labeling.pid.1",
+            "deferred_labeling.log",
+            "logs/deferred_labeling.pid",
+            "sub/deferred_labeling.pid",
+            "xdeferred_labeling.pid",
         ):
             assert not _is_allowlisted_config_dir_path(rel), rel
 
+    #: Names weighed and kept visible (nexus-pfuns, 2026-11-28): writer, how often it changes, why it stays reported.
+    REJECTED = {
+        "config.yml": "the user's settings; a test that writes it has leaked, whoever else edits it",
+        "config.yml.lock": "taken only around a config.yml write (last mtime 09-28), so a change here means one happened",
+        "console.nexus.pid": "console.py:30, written when an operator starts or stops `nx console` (April and October "
+        "mtimes); not per session, and a test that starts a console unisolated is the leak to catch",
+        "ask-answer.lock": "ask.py:155 opens it O_CREAT and takes a flock, never writes or unlinks, so an existing "
+        "file's mtime and size never move; only a first-ever creation shows, and a test must not make it",
+        "aspect_validation.jsonl": "enrich.py:1574, an append-only outcomes log from `nx enrich`; no incident, and if "
+        "one comes it belongs in _APPEND_ONLY_REAL_CONFIG_LOGS (growth only), not in the allowlist",
+        "install_ping.last": "install_ping.py:82, rewritten about once a day by a real CLI; no incident",
+    }
+
     def test_nothing_else_this_tracks_became_ambient(self) -> None:
-        for rel in (
-            "config.yml",
-            "config.yml.lock",
-            "console.nexus.pid",
-            "ask-answer.lock",
-            "deferred_labeling.pid",
-            "aspect_validation.jsonl",
-            "install_ping.last",
-        ):
+        for rel, why in self.REJECTED.items():
+            assert why, rel
             assert _diff_config_dir_snapshots({}, {rel: (1, 1)}) == [("ADDED", rel)], rel
+
+    def test_the_paths_the_exemptions_cover_resolve_under_the_isolated_config_dir(self, tmp_path: Path) -> None:
+        """The shapes above can no longer trip the guard, so a test that reached the REAL files would pass
+        silently. With the suite's autouse fixtures active, the three writers' paths resolve under this test's
+        isolated config dir (nexus-pfuns)."""
+        import os
+
+        from nexus import config
+        from nexus.auras.loaded_state import state_dir
+        from nexus.daemon.installer import DEFERRED_LABELING_PID_NAME
+        from nexus.identity.work import OWNER_DIR_NAME, default_owner_dir
+
+        isolated = Path(os.environ["NEXUS_CONFIG_DIR"]).resolve()
+        real = Path.home().joinpath(".config", "nexus").resolve()
+        assert real not in (isolated, *isolated.parents)
+        assert tmp_path.resolve() in (isolated, *isolated.parents), "the config dir is this test's own tmp tree"
+        assert config.nexus_config_dir().resolve() == isolated
+        for p in (
+            default_owner_dir() / OWNER_DIR_NAME,
+            state_dir(config.nexus_config_dir()),
+            config.nexus_config_dir() / DEFERRED_LABELING_PID_NAME,
+        ):
+            p = p.resolve()
+            assert isolated in (p, *p.parents), p
+            assert real not in (p, *p.parents), p
+
+    def test_the_fail_message_names_every_place_an_exemption_lives(self) -> None:
+        from tests._real_config_live_state import EXEMPTION_HOMES
+
+        for home in (
+            "_REAL_CONFIG_DIR_ALLOWLIST_PREFIXES",
+            "_LIVE_SESSION_IDENTITY_FILE",
+            "tests/_real_config_live_state.py",
+        ):
+            assert home in EXEMPTION_HOMES, home
+        conftest_src = (Path(__file__).parent / "conftest.py").read_text(encoding="utf-8")
+        assert "in {EXEMPTION_HOMES}" in conftest_src, "the guard's FAIL text prints the homes"
