@@ -27,7 +27,6 @@ import click
 from nexus.beads_state import NO_BEADS_DATABASE_NOTE, failure_summary, is_no_beads_database
 from nexus.bounded_subprocess import run_bounded
 from nexus.commands.claude_md_language import detect_language
-from nexus.commands.commit_scope_block import commit_scope_audit_block
 from nexus.commands.preflight_doctor import nx_doctor_block
 from nexus.util.nx_argv import nx_argv
 
@@ -1536,6 +1535,7 @@ def continuation(args: tuple[str, ...]) -> None:
         title_topic = f"current branch {branch}"
 
     # ---- Compute output path ------------------------------------------------
+    from nexus.commands.commit_scope_block import commit_scope_audit_block  # noqa: PLC0415 — command-local import (the project's audit text)
     from nexus.session import resolve_explicit_session_id  # noqa: PLC0415 — command-local import (session)
 
     out_dir = _continuation_dir()

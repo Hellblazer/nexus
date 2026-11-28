@@ -7,6 +7,7 @@ value under its provenance label and never runs it. Pure functions and the setti
 """
 from __future__ import annotations
 
+import ast
 import json
 from pathlib import Path
 
@@ -60,14 +61,13 @@ def test_a_user_file_cannot_supply_the_command(src_user_settings, project_settin
     assert commit_scope_audit_block(project_settings_repo()) == []
 
 
-def test_the_block_shows_a_project_text_and_never_runs_it(pinned_home, project_settings_repo, monkeypatch) -> None:
-    import subprocess
+def test_the_block_shows_a_project_text_and_never_runs_it(pinned_home, project_settings_repo) -> None:
+    from nexus.commands import commit_scope_block
 
-    def refuse(*_a, **_k):
-        raise AssertionError("the plugin shows a project text and never runs it")
-
-    monkeypatch.setattr(subprocess, "run", refuse)
-    monkeypatch.setattr(subprocess, "Popen", refuse)
+    tree = ast.parse(Path(commit_scope_block.__file__).read_text(encoding="utf-8"))
+    imported = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+    imported |= {(n.module or "").split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
+    assert not imported & {"subprocess", "os", "shlex", "pty", "asyncio"}, "the block shows a project text; it has no way to run one"
     repo = project_settings_repo(commit_scope_audit="touch pwned #\x07")  # a control character makes the value invalid
     assert commit_scope_audit_block(repo) == []
     repo = project_settings_repo(commit_scope_audit="echo ok")
