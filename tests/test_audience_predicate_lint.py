@@ -47,6 +47,7 @@ SAFE_ANSWER: dict[str, object] = {
     "provenance_label": None,
     "clean_text": "",
     "integration_branch": None,
+    "release_tag_check": False,
     "note_problems": None,
     "advice_blocked": "empty",
     "remote_test_hosts": "empty",

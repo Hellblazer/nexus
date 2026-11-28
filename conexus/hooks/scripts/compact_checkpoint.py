@@ -125,11 +125,18 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 # The base unlanded work is measured against is the project's ``integration_branch`` setting (RDR-259 Decision 2). It only
 # names a branch, so a helper that cannot be imported gives none and the default order (origin/HEAD, main, master) answers.
+# Whether a board line's release tags are looked up on origin is the project's ``release_tag_check``; both only add, so a
+# helper that cannot be imported gives false and no tag is recognised or looked up.
 try:
-    from _audience import integration_branch as _integration_branch, note_problems as _note_problems
+    from _audience import (
+        integration_branch as _integration_branch, note_problems as _note_problems, release_tag_check as _release_tag_check,
+    )
 except BaseException:  # noqa: BLE001
     def _integration_branch(payload: object) -> "str | None":
         return None
+
+    def _release_tag_check(payload: object) -> bool:
+        return False
 
     def _note_problems(payload: object, problems: object) -> None:
         return None
@@ -1039,10 +1046,14 @@ def _gather(jobs: dict, deadline: float) -> tuple[dict, int]:
     return got, cut
 
 
-def _board_facts(board: str, cwd: str | None, deadline: float) -> tuple[list[str], list[str]]:
+def _board_facts(board: str, cwd: str | None, deadline: float, payload: object = None) -> tuple[list[str], list[str]]:
     """``(lines, unchecked)``: the board's ref, waiting_on, due and worktree lines checked against the facts."""
     sf = _session_facts
-    wanted = sf.board_wants(board)
+    try:
+        release_tags = _release_tag_check(payload) is True
+    except Exception:  # noqa: BLE001 -- the checkpoint is written whatever the settings say
+        release_tags = False
+    wanted = sf.board_wants(board, release_tags)
     git, bd, gh = _cli_lookup.resolve("git"), _cli_lookup.resolve("bd"), _cli_lookup.resolve("gh")
     runs = sorted(wanted.runs)
     prs = sorted(wanted.prs)
@@ -1059,7 +1070,7 @@ def _board_facts(board: str, cwd: str | None, deadline: float) -> tuple[list[str
         got, cut = _gather(jobs, deadline)
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
-    facts = sf.Facts()
+    facts = sf.Facts(release_tags=release_tags)
     for key, why_key in (("beads", "beads"), ("tags", "tags")):
         if key in got:
             value, why = got[key]
@@ -1143,7 +1154,7 @@ def _facts_sections(session_id: str, board: str, board_error: str | None, worktr
         else:
             pool = _pool(2)
             try:
-                jobs = {"board": pool.submit(_board_facts, board, cwd, deadline),
+                jobs = {"board": pool.submit(_board_facts, board, cwd, deadline, payload),
                         "trees": pool.submit(_worktree_lines, board, worktree, others, deadline, payload)}
                 got, _cut = _gather(jobs, deadline + 1.0)
             finally:

@@ -11,7 +11,7 @@
 #   audience  EVERY-USER       the product; fires always (a data gate only on the user's own content)
 #             SETTING:<key>    fires when the project's .nexus/project.json (tighten-only) or the user's conexus.json sets <key>:
 #                              subagent_git, telemetry, t1_nudge, advice_block, preflight, ci_wait, commit_scope_audit,
-#                              credential_helper, brief_questions
+#                              release_tag_check, credential_helper, brief_questions
 #             REMOVE           never
 #   gate      none | setting | data
 #   live      false = the rule's end state is not wired yet; the leg's allowlist may name only these rows (it is empty)
@@ -424,6 +424,7 @@ modules:
     predicates:
     - integration_branch
     - note_problems
+    - release_tag_check
   hooks/scripts/mailbox_drain.py:
     wrapper: none
     predicates: []
@@ -927,4 +928,11 @@ rules:
   gate: setting
   evidence: The continuation preamble names the project's commit-scope audit command under its label when commit_scope_audit is set; without it the command keeps the by-hand comparison
   target_state: an audit command only from the project's commit_scope_audit
+  phase: '3'
+- id: release-tag-check
+  module: hooks/scripts/compact_checkpoint.py
+  audience: SETTING:release_tag_check
+  gate: setting
+  evidence: The compaction checkpoint recognises release tags named on a board line and asks origin whether they exist only when release_tag_check is true; without it no tag is recognised and no ls-remote runs
+  target_state: tag recognition and the origin lookup only from the project's release_tag_check
   phase: '3'

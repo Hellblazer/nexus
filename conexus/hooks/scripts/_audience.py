@@ -110,6 +110,7 @@ SETTINGS: "dict[str, Setting]" = {
         Setting("preflight", "line", None, True, False, "project only", None, 160),
         Setting("ci_wait", "line", None, True, False, "project only", None, 200),
         Setting("commit_scope_audit", "line", None, True, False, "project only", None, 200),
+        Setting("release_tag_check", "bool", False, True, False, "project only", False),
         Setting("credential_helper", "line", None, True, False, "project only", None, 600),
         Setting("integration_branch", "branch", None, True, False, "project only", None, 100),
         Setting("telemetry", "bool", False, False, True, "user only", False),
@@ -817,7 +818,7 @@ def _combine(s: Settings, copies: "list[tuple[str, _FileRead]]", session: "_File
     if contributors:
         s.sources["advice_block"] = "+".join(contributors)
     if session is not None:
-        for key in ("preflight", "ci_wait", "commit_scope_audit", "credential_helper", "integration_branch"):
+        for key in ("preflight", "ci_wait", "commit_scope_audit", "release_tag_check", "credential_helper", "integration_branch"):
             if key in session.values:
                 s.values[key], s.sources[key] = session.values[key], "project"
     seen: "list[str]" = []
@@ -1079,6 +1080,15 @@ def project_text(payload: object, key: str) -> "str | None":
 def integration_branch(payload: object) -> "str | None":
     """The project's ``integration_branch``, or None (the caller falls back to ``origin/HEAD``, ``main``, ``master``)."""
     return project_text(payload, "integration_branch")
+
+
+def release_tag_check(payload: object) -> bool:
+    """The project's ``release_tag_check`` (default false): whether the compaction checkpoint recognises release tags named on a
+    board line and asks ``origin`` whether they exist. False on any error: the check only adds a lookup."""
+    try:
+        return read_settings(payload).values.get("release_tag_check") is True
+    except BaseException:  # noqa: BLE001
+        return False
 
 
 def project_brief_questions(payload: object) -> "list[str]":

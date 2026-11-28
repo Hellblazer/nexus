@@ -51,6 +51,7 @@ PREDICATES: dict[str, str] = {
     "provenance_label": "None",
     "clean_text": "''",
     "integration_branch": "None",
+    "release_tag_check": "False",
     "note_problems": "void",
     "advice_blocked": "frozenset()",
     "remote_test_hosts": "frozenset()",
@@ -72,6 +73,7 @@ SETTING_READERS: dict[str, tuple[str, ...]] = {
     "credential_helper": ("project_text",),
     "brief_questions": ("project_brief_questions",),
     "integration_branch": ("integration_branch",),
+    "release_tag_check": ("release_tag_check",),
 }
 #: The gates an audience may carry: ``SETTING:<key>`` is the ``setting`` gate; EVERY-USER is nothing or a gate on the user's own
 #: data (``.beads/``, an RDR directory, a board entry found).

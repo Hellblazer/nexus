@@ -82,10 +82,17 @@ def _chosen(text: str) -> str:
 def world(mod, env, monkeypatch):  # noqa: F811 -- pytest fixtures
     """A board this test sets, and resolvers that answer from dicts this test fills."""
     sf = mod._session_facts
-    state: dict = {"board": "", "beads": {}, "tags": {}, "runs": {}, "prs": {}, "table": [], "cwds": {}, "seen": []}
+    state: dict = {"board": "", "beads": {}, "tags": {}, "runs": {}, "prs": {}, "table": [], "cwds": {}, "seen": [],
+                   "release_tag_check": True, "tag_lookups": []}
+    monkeypatch.setattr(mod, "_release_tag_check", lambda _payload: state["release_tag_check"])
     monkeypatch.setattr(mod, "_board_entry", lambda *_a: (NAME, state["board"], "exact title", None))
     monkeypatch.setattr(sf, "resolve_beads", lambda ids, *_a: ({i: state["beads"][i] for i in ids if i in state["beads"]}, ""))
-    monkeypatch.setattr(sf, "resolve_tags", lambda tags, *_a: ({t: t in state["tags"] for t in tags}, ""))
+
+    def tags(wanted, *_a):
+        state["tag_lookups"].append(sorted(wanted))
+        return {t: t in state["tags"] for t in wanted}, ""
+
+    monkeypatch.setattr(sf, "resolve_tags", tags)
     monkeypatch.setattr(sf, "resolve_run", lambda repo, r, *_a: state["runs"].get(r))
 
     def pr(repo, number, *_a):
@@ -121,6 +128,16 @@ class TestCheckpointShowsEachSlip:
         # Two things on one line: each part is reported, no conclusion about the whole wait.
         assert "waiting_on engine-service-v0.1.190: the tag exists on origin\n" in text
         assert "waiting_on v8.2.2: the tag exists on origin\n" in text
+
+    def test_release_tags_are_not_recognised_or_looked_up_unless_the_project_asks(self, world) -> None:
+        """nexus-sby49: the engine and client tag recognisers are one project's release vocabulary; off by default."""
+        world["release_tag_check"] = False
+        world["board"] = "## Release\nref: nexus-ct74m\nwaiting_on: engine-service-v0.1.190, the 0.1.190 cut and conexus 8.2.2\n"
+        world["tags"] = {"engine-service-v0.1.190", "v8.2.2"}
+        text = world["write"]()
+        assert "the tag exists on origin" not in text
+        assert all(not lookup for lookup in world["tag_lookups"]), world["tag_lookups"]
+        assert "checked 0 ref/waiting_on line(s)" in text or "tag" not in _section(text, "Board checked against the facts")
 
     def test_a_wait_on_a_ci_run_that_finished(self, world) -> None:
         world["board"] = "## Push\nwaiting_on: CI run 43278647831 on develop\n"
@@ -367,9 +384,15 @@ class TestParsing:
         ("nexus-wt/tamsin-cancel is a path, not a bead", set(), set(), set(), set(), set()),
     ])
     def test_facts_named(self, sf, text, beads, engine, client, runs, prs) -> None:
-        w = sf.facts_named(text)
+        w = sf.facts_named(text, release_tags=True)
         assert set(w.beads) == beads and set(w.engine_tags) == engine
         assert set(w.client_tags) == client and set(w.runs) == runs and set(w.prs) == prs
+
+    @pytest.mark.parametrize("text", ["engine-service-v0.1.190", "bob's 0.1.190 cut", "engine 0.1.191", "conexus 8.2.2, tag v8.3.0"])
+    def test_facts_named_recognises_no_release_tag_by_default(self, sf, text) -> None:
+        w = sf.facts_named(text)
+        assert not w.engine_tags and not w.client_tags
+        assert not sf.board_wants(f"## T\nwaiting_on: {text}\n").engine_tags
 
     def test_a_due_date_is_due_from_local_midnight(self, sf) -> None:
         assert sf.parse_date("2026-11-20") == datetime(2026, 11, 20).astimezone()
