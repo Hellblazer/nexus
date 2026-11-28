@@ -27,6 +27,7 @@ from typing import Any
 import click
 import structlog
 
+from nexus.aspect_identity import AspectCoverage
 from nexus.catalog.membership import unknown_collection_message
 from nexus.doc_sensitivity import SensitivityUnknown
 from nexus.sensitivity import SensitiveDocumentRefused, bound_to
@@ -1991,10 +1992,9 @@ def _select_entries(
         # is an explicit decision recorded on a bead, never a side effect of an
         # unrelated fix — so both filters read from the same handle instead.
         with T2Database(default_db_path()) as db:  # boundary-allow: read-only T2 access, no WAL writer contention (RDR-128 P3)
-            existing_paths = {
-                r.source_path
-                for r in db.document_aspects.list_by_collection(collection)
-            }
+            # ONE batched read per collection; coverage is by doc_id (nexus-bocft).
+            existing_rows = db.document_aspects.list_by_collection(collection)
+            coverage = AspectCoverage(existing_rows)
             # nexus-kk4ut: query EVERY extractor_name this collection's rows
             # can carry, not just select_config's base config. A
             # knowledge__* document routed to general-prose-v1 at write
@@ -2017,16 +2017,16 @@ def _select_entries(
             # assumption breaks. If that test ever fires, --extractor-version
             # needs a per-extractor threshold (or a documented escape hatch)
             # before shipping the divergent config.
-            outdated_paths: set[str] = set()
+            outdated_rows: list = []
             if re_extract:
                 for name in eligible_extractor_names(collection):
-                    outdated_paths |= {
-                        r.source_path
-                        for r in db.document_aspects.list_by_extractor_version(
+                    outdated_rows.extend(
+                        db.document_aspects.list_by_extractor_version(
                             name, extractor_version,
                         )
-                    }
-        orphan_rows = len(existing_paths)
+                    )
+            outdated = AspectCoverage(outdated_rows)
+        orphan_rows = coverage.row_count
         if raw_empty:
             raise click.ClickException(unknown_collection_message(collection, orphan_rows=orphan_rows, row_label="aspect row"))
 
@@ -2036,8 +2036,8 @@ def _select_entries(
             # below any version).
             entries = [
                 e for e in entries
-                if _aspect_identity(e) in outdated_paths
-                or _aspect_identity(e) not in existing_paths
+                if outdated.covers(e, _aspect_identity(e))
+                or not coverage.covers(e, _aspect_identity(e))
             ]
         else:
             # nexus-ym9ey: gap-fill is the DEFAULT. Before this, a bare
@@ -2051,7 +2051,7 @@ def _select_entries(
             before = len(entries)
             entries = [
                 e for e in entries
-                if _aspect_identity(e) not in existing_paths
+                if not coverage.covers(e, _aspect_identity(e))
             ]
             skipped = before - len(entries)
             if skipped:
@@ -3915,11 +3915,8 @@ def aspects_list_cmd(
             )
         entries = cat.list_by_collection(collection)
         with T2Database(default_db_path()) as db:  # boundary-allow: read-only T2 access, no WAL writer contention (RDR-128 P3)
-            existing = {
-                r.source_path for r in db.document_aspects.list_by_collection(
-                    collection,
-                )
-            }
+            existing_rows = db.document_aspects.list_by_collection(collection)
+        coverage = AspectCoverage(existing_rows)
         if not entries:
             # Zero catalog rows means zero gaps by construction, and
             # "no missing aspects" for that is the vacuous pass the gate
@@ -3927,19 +3924,18 @@ def aspects_list_cmd(
             # reported full coverage while 54 of 58 rows had no aspect
             # record). Refuse, and still say what the aspect side holds,
             # since every one of those rows is an orphan of this name.
-            raise click.ClickException(unknown_collection_message(collection, orphan_rows=len(existing), row_label="aspect row"))
+            raise click.ClickException(unknown_collection_message(collection, orphan_rows=coverage.row_count, row_label="aspect row"))
         # THE SAME KEY THE GAP-FILL USES (nexus-bocft). This read
         # `e.file_path and e.file_path not in existing`, which is not a gap
         # test -- it is a gap test over the subset of entries that happen to
         # have a file_path, and for a knowledge collection that subset is
         # almost nothing. The number it printed was cited as evidence.
-        gaps = [e for e in entries if _aspect_identity(e) not in existing]
+        gaps = [e for e in entries if not coverage.covers(e, _aspect_identity(e))]
         # Aspect rows no current entry claims. A large count here is the
         # signature of an identity-era change (paths or hashes recorded
         # under an older registration rule) and is what explains "437 rows
         # but 407 gaps" -- the audit is not complete without it.
-        claimed = {_aspect_identity(e) for e in entries}
-        orphaned = sorted(p for p in existing if p not in claimed)
+        orphaned = coverage.orphans(existing_rows, entries, _aspect_identity)
         from nexus.sensitive_output import CliDocumentLines, entries_flagged, withhold_flagged_rows  # noqa: PLC0415 — deferred to avoid CLI startup cost
 
         # nexus-rfvyy.9 item 2: a flagged document is never extracted, so it is a gap; its title, path and identity
@@ -3950,7 +3946,7 @@ def aspects_list_cmd(
             click.echo(json.dumps({
                 "collection": collection,
                 "entries": len(entries),
-                "aspect_rows": len(existing),
+                "aspect_rows": coverage.row_count,
                 "gaps": withhold_flagged_rows([
                     {
                         "tumbler": str(e.tumbler),

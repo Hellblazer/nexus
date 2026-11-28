@@ -132,17 +132,19 @@ def _make_record(
     )
 
 
-def _register_entries(cat: Catalog, source_paths: list[str]) -> None:
+def _register_entries(cat: Catalog, source_paths: list[str]) -> dict[str, str]:
     """Register one paper-style entry per source_path under the
-    knowledge__delos physical collection."""
+    knowledge__delos physical collection. Returns {source_path: tumbler}."""
     owner = cat.register_owner("knowledge", "curator")
+    tumblers: dict[str, str] = {}
     for sp in source_paths:
-        cat.register(
+        tumblers[sp] = str(cat.register(
             owner, Path(sp).stem,
             content_type="paper",
             physical_collection="knowledge__delos",
             file_path=sp,
-        )
+        ))
+    return tumblers
 
 
 @pytest.fixture()
@@ -895,21 +897,25 @@ class TestReExtract:
         existing aspect row has model_version < v (or no row at all)
         are processed."""
         _, db_path, cat = env
-        _register_entries(cat, [
+        docs = _register_entries(cat, [
             "/papers/p1.pdf", "/papers/p2.pdf", "/papers/p3.pdf",
         ])
 
         # Pre-populate document_aspects: p1 at old version, p2 at new
-        # version, p3 has no row.
+        # version, p3 has no row. Each row names ITS entry's tumbler:
+        # coverage is by doc_id (nexus-bocft), so rows sharing one fixture
+        # doc_id would all be "the same document".
         from nexus.db.t2 import T2Database
         with T2Database(db_path) as db:
             db.document_aspects.upsert(_make_record(
                 source_path="/papers/p1.pdf",
                 model_version="claude-haiku-4-1",
+                doc_id=docs["/papers/p1.pdf"],
             ))
             db.document_aspects.upsert(_make_record(
                 source_path="/papers/p2.pdf",
                 model_version="claude-haiku-4-5-20251001",
+                doc_id=docs["/papers/p2.pdf"],
             ))
 
         re_extracted: list[str] = []
