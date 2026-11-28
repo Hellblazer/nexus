@@ -92,7 +92,13 @@ LEXICON_CS = re.compile(r"\b(?:Sam|Hal)\b")
 #: that MIX both (``labrun-56v``, ``proj-3k9x2``). The mix is what keeps ordinary hyphenated words (``read-only``, ``well-known``),
 #: hex runs and versions (``sha-256``, ``utf-8``), percentile names (``latency-p95``) and the segments of a UUID out; ``nexus-`` ids are matched by the older, wider
 #: alternative above it.
-_OTHER_BEAD_ID = (r"(?<![\w/.-])[a-z]{3,10}-(?!p\d{2}\b)(?=[a-z0-9]*\d)(?=[a-z0-9]*[a-z])[a-z0-9]{3,5}(?![\w-])")
+#: Not an id, by shape: a platform, architecture, runtime or model name before the dash (``linux-x64``, ``node-v18``, ``llama-70b``,
+#: ``lab-4c8g``, ``sec-2fa``, ``rdr-259a``), or after it a percentile (``p95``), a size (``70b``), a status class (``5xx``) or a
+#: cpu/memory class (``4c8g``).
+_NOT_AN_ID_WORD = (r"(?:linux|macos|darwin|windows|win|ubuntu|debian|alpine|android|ios|node|jdk|jre|python|java|cuda|llama|mistral|gemma"
+                   r"|qwen|phi|gpt|http|https|err|error|status|lab|sec|rdr|jdr)-")
+_OTHER_BEAD_ID = (r"(?<![\w/.-])(?!" + _NOT_AN_ID_WORD + r")[a-z]{3,10}-(?!p\d{2}\b)(?!\d+[bkmgt]b?\b)(?!\dxx\b)(?!\d[a-z]\d[a-z]\b)"
+                  r"(?=[a-z0-9]*\d)(?=[a-z0-9]*[a-z])[a-z0-9]{3,5}(?![\w-])")
 #: A lone ``develop`` used as an instruction: a branch to push, merge or land on, ``origin/develop``, a code-spelled `develop`, or
 #: "the develop branch". The verb ("we develop skills", "to develop a plan") is not one.
 _DEVELOP_INSTRUCTION = (
@@ -894,6 +900,7 @@ def run_leg(args: argparse.Namespace) -> int:
         print("PLUGIN BEHAVIOUR LEG UNVERIFIED -- every candidate scratch root sits inside a git repository; set TMPDIR elsewhere", file=sys.stderr)
         return 2
     work = Path(tempfile.mkdtemp(prefix="plugin-behaviour.", dir=root)).resolve()
+    engine = None  # the throwaway engine, once started; bound here so the finally below needs no locals() probe
     try:
         fixtures = make_fixtures(work)
         shim_dir = work / "shims"
@@ -956,7 +963,7 @@ def run_leg(args: argparse.Namespace) -> int:
         return 0
     finally:
         ENGINE_URL = ""
-        if "engine" in locals():
+        if engine is not None:
             engine.close()
         if args.keep:
             print(f"   kept {work}")
