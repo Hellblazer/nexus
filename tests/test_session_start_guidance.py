@@ -131,6 +131,12 @@ def test_guidance_imperative_under_byte_budget():
     )
 
 
+def test_the_review_gate_line_assumes_no_bead_tracker():
+    """nexus-sby49 D3: every user gets this line, and not every project tracks work in beads."""
+    assert "each finding is a blocker or a tracked follow-up" in GUIDANCE_IMPERATIVE
+    assert "or a bead" not in GUIDANCE_IMPERATIVE
+
+
 def test_routing_statement_within_first_500_bytes():
     """VERIFICATION 1: the routing statement, not a preamble, leads.
 

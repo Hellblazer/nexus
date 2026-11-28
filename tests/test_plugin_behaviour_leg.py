@@ -72,7 +72,7 @@ def test_the_lexicon_catches_what_a_user_must_never_see(text: str, hit: str) -> 
     "A sample of the halting problem, in a purchase order",
     "nexus-x is too short to be an id, and a nextbd or beads is no tracker command",
     "T1 survives compaction; a /clear, /resume or fresh restart",
-    "Ship when <X>; each finding is a blocker or a bead",
+    "Ship when <X>; each finding is a blocker or a tracked follow-up",
 ])
 def test_the_lexicon_leaves_ordinary_text_alone(text: str) -> None:
     assert leg.lexicon_hits(text) == []
