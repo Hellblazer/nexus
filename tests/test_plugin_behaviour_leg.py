@@ -98,7 +98,7 @@ def test_the_widened_lexicon_catches_the_ids_names_and_branch_instructions_it_us
     # ordinary hyphenated words, hex runs, versions and model names are not bead ids
     "a multi-step, well-known, auto-merge, read-only, built-in, open-source tool",
     "sha-256, utf-8, pep-440, bge-768, x86-64, base-64, ipv4-mapped, a frontier-p50 and a latency-p95 column",
-    "voyage-code-3, claude-3-5-sonnet, gpt-4o, opus-4-5, python-3.12, ssh-ed25519",
+    "code-llama-3, claude-3-5-sonnet, gpt-4o, opus-4-5, python-3.12, ssh-ed25519",
     "session a863b81d-7ff9-4c46-b912-2594a3ad16bd and 2026-11-28",
     "t1-lease, t2-memory, phase-3a, step-2b, p0-posture, id-card, e2e-test",
     "feature/exit-code and the pre-push, post-merge, anti-pattern, re-run",
