@@ -19,7 +19,7 @@ Three steps. Run the session-retro audits, write the handoff file, then emit one
 Any tripped threshold files a bead for its cause (`bd create`), never just a handoff note; the fix is a change to the behaviour that tripped it, and a new accounting check follows the review gate's rule on answering a finding.
 
 1. **Directive-diff (Gap 2)**: diff sent scope-updates vs each hand-back's addressed items; count `nx scratch` tag `crossed-resend`. >2 crossed-resends → bead.
-2. **Commit-pathspec (Gap 4)**: when the preamble above has a `### Commit-scope audit` section, run the command it names (the project's text, not this command's; fill its `<...>` parts); with no such section, compare `git diff --name-only <session-start-ref>..` against the intended pathspecs by hand. Any `!!! FOREIGN FILE(S)` from the audit command, or any file outside the pathspecs → bead.
+2. **Commit-pathspec (Gap 4)**: when the preamble above has a `### Commit-scope audit` section, run the command it names (the project's text, not this command's; fill its `<...>` parts); with no such section, compare `git diff --name-only <session-start-ref>..` against the intended pathspecs by hand. Any file the audit command reports as outside the intended scope, or any file outside the pathspecs → bead.
 
 ### Step 1: write the full handoff to `<Target file>`
 

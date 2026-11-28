@@ -38,7 +38,8 @@ def test_the_command_text_names_no_nexus_script_and_no_nexus_url() -> None:
 def test_the_command_text_keeps_the_by_hand_comparison_for_a_project_with_no_audit() -> None:
     text = CONTINUATION.read_text(encoding="utf-8")
     assert "git diff --name-only <session-start-ref>.." in text
-    assert "!!! FOREIGN FILE(S)" in text, "the audit's verdict line is still what a tripped threshold looks for"
+    assert "FOREIGN FILE" not in text, "that string is one project's script output, not plugin text"
+    assert "file the audit command reports as outside the intended scope" in text
 
 
 def test_the_block_prints_the_projects_command_under_its_label(pinned_home, project_settings_repo) -> None:
