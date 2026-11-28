@@ -167,7 +167,12 @@ def armed(repos) -> tuple[Path, Path]:
     files: dict[str, str] = {name: (REPO_ROOT / "scripts" / name).read_text() for name in REAL_SCRIPTS}
     files = {f"scripts/{name}": text for name, text in files.items()}
     files["docs/wire-contract-pending.md"] = EMPTY_LEDGER
-    files["src/nexus/__init__.py"] = ""                       # the size ratchet refuses a tree with no source or no test files
+    # RDR-258 Phase 3: the size and context ratchets import tests/_report_mode.py (stdlib only), and the size ratchet needs its
+    # alarm line in the exceptions file (a missing one is an error); a large one leaves these cases to their own subject.
+    files["tests/__init__.py"] = ""
+    files["tests/_report_mode.py"] = (REPO_ROOT / "tests" / "_report_mode.py").read_text()
+    files["scripts/file-size-exceptions.txt"] = "@alarm_excess_lines 1000000\n"
+    files["src/nexus/__init__.py"] = ""                    # the size ratchet refuses a tree with no source or no test files
     files["service/src/main/java/dev/nexus/service/Main.java"] = "class Main {}\n"
     files["tests/_engine_substrate.py"] = SUBSTRATE_STUB
     files["tests/test_integration_pg_cluster.py"] = CLUSTER_STUB

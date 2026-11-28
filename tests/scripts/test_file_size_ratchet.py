@@ -40,9 +40,10 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(fsr, "SOURCE_HARD_CAP", 15)
     monkeypatch.setattr(fsr, "TEST_CAP", 10)
     monkeypatch.setattr(fsr, "DIR_MODULE_CAP", 3)
-    monkeypatch.setattr(fsr, "SLACK_MIN", 3)
     _git(tmp_path, "init", "-q")
     (tmp_path / "scripts").mkdir()
+    # RDR-258 Phase 3: the alarm line is required (a missing one is an error); a large one leaves these cases to their own subject
+    (tmp_path / "scripts" / "file-size-exceptions.txt").write_text("@alarm_excess_lines 1000000\n")
     _write(tmp_path, "tests/test_seed.py", 1)  # check refuses a repo with no test tree
     return tmp_path
 
@@ -82,35 +83,6 @@ def test_untracked_file_is_not_counted(repo: Path) -> None:
     assert fsr.check(repo).errors == []
 
 
-def test_ceiling_holds_and_growth_past_it_fails(repo: Path) -> None:
-    _write(repo, "src/nexus/big.py", 20)
-    _track(repo)
-    (repo / fsr.SIZE_EXCEPTIONS).write_text("src/nexus/big.py 20\n")
-    assert fsr.check(repo).errors == []
-    _write(repo, "src/nexus/big.py", 21)
-    assert any("over its ceiling of 20" in e for e in fsr.check(repo).errors)
-
-
-def test_headroom_passes_and_stale_entries_fail(repo: Path) -> None:
-    _write(repo, "src/nexus/big.py", 18)
-    _write(repo, "src/nexus/small.py", 5)
-    _track(repo)
-    (repo / fsr.SIZE_EXCEPTIONS).write_text(
-        "src/nexus/big.py 20\nsrc/nexus/small.py 30\nsrc/nexus/gone.py 40\n"
-    )
-    f = fsr.check(repo)
-    joined = "\n".join(f.errors + f.notes)
-    assert "big.py" not in joined, (
-        "headroom within tolerance is the seeded norm, not a finding"
-    )
-    assert any("small.py: now within its cap" in e for e in f.errors), (
-        "a stale entry would let the file regrow to the old ceiling"
-    )
-    assert any(
-        "gone.py: listed with ceiling 40 but not a tracked" in e for e in f.errors
-    )
-
-
 def test_dir_cap_and_family_rule(repo: Path) -> None:
     for m in ("a", "b", "c", "d"):
         _write(repo, f"src/nexus/pkg/{m}.py", 1)
@@ -133,45 +105,22 @@ def test_private_module_prefix_is_not_a_family(repo: Path) -> None:
     assert fsr.check(repo).errors == []
 
 
-def test_update_lowers_and_drops_without_flag(repo: Path) -> None:
-    _write(repo, "src/nexus/big.py", 18)
-    _write(repo, "src/nexus/small.py", 5)
-    _track(repo)
-    (repo / fsr.SIZE_EXCEPTIONS).write_text(
-        "src/nexus/big.py 20\nsrc/nexus/small.py 30\n"
-    )
-    assert fsr.update_exceptions(repo, allow_raise=False) == []
-    assert fsr._read_pairs(repo / fsr.SIZE_EXCEPTIONS) == {"src/nexus/big.py": 20}, (
-        "an accepted ceiling is kept, not churned"
-    )
-    assert fsr.check(repo).notes == []
-    (repo / fsr.SIZE_EXCEPTIONS).write_text("src/nexus/big.py 30\n")  # past two slacks
-    assert fsr.update_exceptions(repo, allow_raise=False) == []
-    assert fsr._read_pairs(repo / fsr.SIZE_EXCEPTIONS) == {"src/nexus/big.py": 21}, (
-        "18 + 3"
-    )
-
-
-def test_update_refuses_raise_and_new_entries_without_flag(repo: Path) -> None:
+def test_update_refuses_new_entries_without_flag_and_writes_exact_sizes_with_it(repo: Path) -> None:
     _write(repo, "src/nexus/big.py", 22)
     _write(repo, "src/nexus/new.py", 16)
     for m in ("a", "b", "c", "d"):
         _write(repo, f"src/nexus/pkg/{m}.py", 1)
     _track(repo)
-    before = "src/nexus/big.py 20\n"
+    before = "@alarm_excess_lines 1000\nsrc/nexus/big.py 20\n"
     (repo / fsr.SIZE_EXCEPTIONS).write_text(before)
     refusals = "\n".join(fsr.update_exceptions(repo, allow_raise=False))
-    assert "big.py: raise 20 -> 22" in refusals
+    assert "big.py" not in refusals, "growth of a listed file is no refusal (RDR-258 Phase 3)"
     assert "new.py: new exception at 16 lines" in refusals
     assert "src/nexus/pkg/: new directory exception" in refusals
-    assert (repo / fsr.SIZE_EXCEPTIONS).read_text() == before, (
-        "a refused update writes nothing"
-    )
+    assert (repo / fsr.SIZE_EXCEPTIONS).read_text() == before, "a refused update writes nothing"
     assert fsr.update_exceptions(repo, allow_raise=True) == []
-    assert fsr._read_pairs(repo / fsr.SIZE_EXCEPTIONS) == {
-        "src/nexus/big.py": 25,
-        "src/nexus/new.py": 19,
-    }, "a raise or new entry is written at size plus one slack"
+    assert fsr._read_pairs(repo / fsr.SIZE_EXCEPTIONS) == {"src/nexus/big.py": 20, "src/nexus/new.py": 16}, "only the new entry is added"
+    assert fsr.read_alarm(repo) == 1000
     assert fsr.check(repo).errors == []
 
 
@@ -217,17 +166,6 @@ def test_tracked_but_deleted_file_is_skipped(repo: Path) -> None:
     assert fsr.check(repo).errors == []
 
 
-def test_slack_past_tolerance_fails(repo: Path) -> None:
-    _write(repo, "src/nexus/big.py", 16)
-    _track(repo)
-    (repo / fsr.SIZE_EXCEPTIONS).write_text("src/nexus/big.py 22\n")
-    assert fsr.check(repo).errors == [], (
-        "two slacks of SLACK_MIN (6 lines) are tolerated"
-    )
-    (repo / fsr.SIZE_EXCEPTIONS).write_text("src/nexus/big.py 23\n")
-    assert any("lower it in this commit" in e for e in fsr.check(repo).errors)
-
-
 def test_listed_directory_growth_warns_and_unlisted_fails(repo: Path) -> None:
     for m in ("a", "b", "c", "d", "e"):
         _write(repo, f"src/nexus/pkg/{m}.py", 1)
@@ -271,34 +209,7 @@ def test_update_refuses_family_and_dir_raise_and_writes_no_shape_file(
     )
     assert "family src/nexus/session: new family exception" in refusals
     assert (repo / fsr.SHAPE_EXCEPTIONS).read_text() == shape_before
-    assert not (repo / fsr.SIZE_EXCEPTIONS).exists()
-
-
-def test_update_keeps_a_grown_listed_directory_at_its_ceiling(repo: Path) -> None:
-    for m in ("a", "b", "c", "d", "e"):
-        _write(repo, f"src/nexus/pkg/{m}.py", 1)
-    _write(repo, "src/nexus/big.py", 16)
-    _track(repo)
-    (repo / fsr.SHAPE_EXCEPTIONS).write_text("dir src/nexus/pkg 4\n")
-    (repo / fsr.SIZE_EXCEPTIONS).write_text("src/nexus/big.py 20\n")
-    assert fsr.update_exceptions(repo, allow_raise=False) == []
-    assert fsr._read_shape(repo / fsr.SHAPE_EXCEPTIONS)[0] == {"src/nexus/pkg": 4}
-    assert fsr._read_pairs(repo / fsr.SIZE_EXCEPTIONS) == {"src/nexus/big.py": 20}
-    assert fsr.update_exceptions(repo, allow_raise=True) == []
-    assert fsr._read_shape(repo / fsr.SHAPE_EXCEPTIONS)[0] == {"src/nexus/pkg": 5}
-
-
-def test_slack_fraction_applies_to_large_files(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(fsr, "SOURCE_HARD_CAP", 100)
-    _write(repo, "src/nexus/big.py", 200)
-    _track(repo)
-    # slack is taken from the ceiling: 5% of 222 is 11, two of them reach 222 exactly
-    (repo / fsr.SIZE_EXCEPTIONS).write_text("src/nexus/big.py 222\n")
-    assert fsr.check(repo).errors == []
-    (repo / fsr.SIZE_EXCEPTIONS).write_text("src/nexus/big.py 223\n")
-    assert any("lower it in this commit" in e for e in fsr.check(repo).errors)
+    assert (repo / fsr.SIZE_EXCEPTIONS).read_text() == "@alarm_excess_lines 1000000\n", "a refused update writes nothing"
 
 
 def test_directory_exactly_at_the_cap_passes(repo: Path) -> None:
@@ -319,26 +230,6 @@ def test_update_seeds_at_the_hard_cap_not_the_soft_cap(repo: Path) -> None:
     _track(repo)
     assert fsr.update_exceptions(repo, allow_raise=False) == []
     assert fsr._read_pairs(repo / fsr.SIZE_EXCEPTIONS) == {}
-
-
-def test_seeded_ceilings_carry_headroom_so_a_small_growth_passes(repo: Path) -> None:
-    _write(repo, "src/nexus/big.py", 20)
-    _track(repo)
-    assert fsr.update_exceptions(repo, allow_raise=True) == []
-    assert fsr._read_pairs(repo / fsr.SIZE_EXCEPTIONS) == {"src/nexus/big.py": 23}
-    _write(repo, "src/nexus/big.py", 23)  # an ordinary edit
-    assert fsr.check(repo).errors == []
-    assert fsr.update_exceptions(repo, allow_raise=False) == [], (
-        "an accepted entry is no raise"
-    )
-    assert fsr._read_pairs(repo / fsr.SIZE_EXCEPTIONS) == {"src/nexus/big.py": 23}
-    _write(repo, "src/nexus/big.py", 24)
-    assert any("over its ceiling of 23" in e for e in fsr.check(repo).errors)
-
-
-def test_a_shrink_by_a_whole_headroom_passes_at_every_size() -> None:
-    for size in (1600, 2100, 5000, 20000):
-        assert fsr.accepted(size - fsr.slack_allowed(size), fsr.ceiling_for(size)), size
 
 
 def test_duplicate_entries_are_refused(repo: Path) -> None:

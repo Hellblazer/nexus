@@ -1445,6 +1445,7 @@ jobs:
           set -uo pipefail
           status=0
           python3 scripts/sleep_ratchet.py check --history ratchet-history/sleep.json --summary "$GITHUB_STEP_SUMMARY" || status=1
+          python3 scripts/file_size_ratchet.py check --history ratchet-history/file-size.json --summary "$GITHUB_STEP_SUMMARY" || status=1
           exit "$status"
 
       - name: Save the ratchet histories
