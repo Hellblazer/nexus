@@ -3,6 +3,9 @@
 package dev.nexus.service.db;
 
 import dev.nexus.service.PgContainerHelper;
+import org.jooq.DSLContext;
+import org.jooq.SQLDialect;
+import org.jooq.impl.DSL;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -15,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+import static dev.nexus.service.jooq.nexus.Tables.DOCUMENT_ASPECTS;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -150,9 +154,11 @@ class AspectUpsertReplacesSiblingsTest {
     void aSiblingNotYetStampedWithItsCollectionIdIsReplacedToo() throws Exception {
         String d = doc("replace unstamped doc");
         aspects.upsertAspect(TENANT, body(COLL, d, "unstamped-old.md", "2026-06-01T10:00:00.000000Z"));
-        try (Connection su = pg.createConnection(""); var st = su.createStatement()) {
-            st.execute("ALTER TABLE nexus.document_aspects DROP CONSTRAINT IF EXISTS document_aspects_collection_id_check");
-            assertThat(st.executeUpdate("UPDATE nexus.document_aspects SET collection_id = NULL WHERE doc_id = '" + d + "'"))
+        try (Connection su = pg.createConnection("")) {
+            DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
+            ctx.alterTable(DOCUMENT_ASPECTS).dropConstraintIfExists(DSL.name("document_aspects_collection_id_check")).execute();
+            assertThat(ctx.update(DOCUMENT_ASPECTS).set(DOCUMENT_ASPECTS.COLLECTION_ID, (Long) null)
+                    .where(DOCUMENT_ASPECTS.DOC_ID.eq(d)).execute())
                 .as("the sibling is made a pre-stamp row").isEqualTo(1);
         }
         aspects.upsertAspect(TENANT, body(COLL, d, "stamped-new.md", "2026-06-02T10:00:00.000000Z"));

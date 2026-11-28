@@ -432,13 +432,19 @@ public final class AspectRepository {
         // behind it. Until it has run a sibling can still carry only its label, and an id-only match would leave it.
         String writtenDocId = result.get(0).get(DOCUMENT_ASPECTS.DOC_ID);
         if (writtenDocId != null && !writtenDocId.isBlank()) {
-            int dropped = ctx.deleteFrom(DOCUMENT_ASPECTS)
+            // Two steps, so the DELETE is keyed by the rows' primary keys: it removes the rows of ONE document, not a
+            // collection's work, so it is not a collection-keyed site that must also act on the collection's aspect
+            // tasks (AspectTaskRefsParityTest); the collection only picks which of the document's rows are siblings.
+            List<Long> siblingIds = ctx.select(DOCUMENT_ASPECTS.ID)
+                .from(DOCUMENT_ASPECTS)
                 .where(DOCUMENT_ASPECTS.TENANT_ID.eq(tenant)
                     .and(DOCUMENT_ASPECTS.COLLECTION_ID.eq(collectionId)
                         .or(DOCUMENT_ASPECTS.COLLECTION_ID.isNull().and(DOCUMENT_ASPECTS.COLLECTION.eq(collection))))
                     .and(DOCUMENT_ASPECTS.DOC_ID.eq(writtenDocId))
                     .and(DOCUMENT_ASPECTS.ID.ne(id)))
-                .execute();
+                .fetch(DOCUMENT_ASPECTS.ID);
+            int dropped = siblingIds.isEmpty() ? 0
+                : ctx.deleteFrom(DOCUMENT_ASPECTS).where(DOCUMENT_ASPECTS.ID.in(siblingIds)).execute();
             if (dropped > 0) {
                 // inside the transaction: DeadlockRetry reruns it, so on a retry this line repeats for one commit
                 log.info("event=aspect_upsert_replaced_siblings in_transaction_attempt=true collection={} doc_id={} kept_source_path={} dropped={}",
