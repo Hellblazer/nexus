@@ -20,10 +20,11 @@ COMMANDS_DIR = Path(__file__).parent.parent / "src" / "nexus" / "commands"
 # service_note_uri_pairs.py is `nx daemon service note-uri-pairs`, pinned below and by
 # tests/test_service_note_uri_pairs.py; nexus-bivz3.28; preflight_doctor.py and claude_md_language.py are blocks of
 # `nx command-context nx-preflight`, split out of command_context.py to keep it under its size ceiling, GH #1689;
-# pdf_process_preamble.py holds the PDF list and subject blocks of `nx command-context pdf-process`)
+# pdf_process_preamble.py holds the PDF list and subject blocks of `nx command-context pdf-process`;
+# commit_scope_block.py is the project's commit-scope audit block of `nx command-context continuation`, nexus-sby49)
 _NOT_COMMANDS = {
     "_helpers.py", "_provision.py", "__init__.py", "__pycache__", "service_pg_upgrade.py", "service_note_uri_pairs.py",
-    "preflight_doctor.py", "claude_md_language.py", "pdf_process_preamble.py",
+    "preflight_doctor.py", "claude_md_language.py", "pdf_process_preamble.py", "commit_scope_block.py",
 }
 
 
