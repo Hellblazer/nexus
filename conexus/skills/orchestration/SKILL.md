@@ -115,23 +115,24 @@ A run that was disturbed (a peer deleted its temp directory, a process under it 
 
 The reviewers cannot dispatch and the developer does not commit unless its brief tells it to, so you drive the gate. Do not stop at the developer's return.
 
-1. **State the acceptance bar** in the relay's Context Notes before either reviewer runs: "Ship when <X>." X is the condition that ends the gate, never "no criticals" (unfalsifiable against an adversarial reviewer). Example: "Ship when the local-upgrade path cannot wedge and the migration walk is proven atomic; anything else becomes a bead."
-2. **Run both reviewers**; they catch different, non-overlapping classes. `code-review-expert`: line-level bugs, security, missing edge cases, convention violations. `substantive-critic`: unvalidated assumptions, silent scope reduction, vacuous test assertions, spec-vs-implementation drift. A clean code review never excuses skipping the critic. Brief the critic with the locked spec (RDR `## Decision`, plan, phase boundary).
+1. **State the acceptance bar** in the relay's Context Notes before either reviewer runs: "Ship when <X>." X is the condition that ends the gate, never "no criticals" (unfalsifiable). Example: "Ship when an upgrade cannot wedge an install."
+2. **Run both reviewers**; they catch different, non-overlapping classes. `code-review-expert`: line-level bugs, security, missing edge cases, convention violations. `substantive-critic`: unvalidated assumptions, silent scope reduction, vacuous test assertions, spec-vs-implementation drift. A clean code review never excuses skipping the critic.
 3. **Round 1 is a full review and reports everything**: recall is the reviewer's job, triage is yours. Triage each finding as a ship-blocker against the bar, or a bead. Never both, never undecided, never re-litigated by a later round.
 4. **Round 2 only if a ship-blocker was fixed**: ONE confirmation pass per reviewer (template below), never a second full review. Round 3+ needs the human to ask for it by name (§ Review Rounds).
-5. Test-only, comment-only and prose-only fixes do not re-enter review, EXCEPT a test change that weakens, removes or vacuates an assertion: that changes the gate itself and re-enters like a behavioral fix.
-6. **Commit only after both reviewers are clean**: explicit paths, never `git add -A`, bead reference, then close the bead. A new check, gate, census or lint pastes its first live run into its bead before close, with the counts it examined and skipped, so a pass over input it never examined is visible when it ships.
-7. `test-validator` follows when coverage needs verifying; it is not automatic after Ship.
+5. Test-only, comment-only and prose-only fixes do not re-enter review, EXCEPT a test change that weakens, removes or vacuates an assertion: that changes the gate and re-enters as a behavioral fix.
+6. **Answer a finding in the product, not with a new check.** A finding is answered by fixing the behaviour and adding a behaviour test of the product, never by a new check. A new accounting check (a check of the repository, not the product: a count, size, list or exact text of files) lands in report mode (it reports instead of blocking routine pushes; a numeric one fails only past its alarm line), with an owner, the incident it answers and, if it has a numeric value, an alarm line (the value past which it fails). Any new check, gate, census or lint pastes its first live run into its bead before close, with the counts it examined and skipped, so a pass over unexamined input shows.
+7. **Commit only after both reviewers are clean**: explicit paths, never `git add -A`, bead reference, then close the bead.
+8. `test-validator` follows when coverage needs verifying; not automatic after Ship.
 
-**Model.** `code-review-expert` defaults to sonnet; pass `model: "opus"` for cycle-level or architectural diffs. Briefing rigour beats model choice: a named-suspect sonnet review outperforms an unbriefed opus one.
+**Model.** `code-review-expert` defaults to sonnet; pass `model: "opus"` for cycle-level or architectural diffs.
 
 **First-pass reviewer brief.** Friendly relays return friendly reviews, so name what to suspect:
 
 - Suspect categories for the diff class: ordering/race for concurrency, lock scope for transactions, vacuity for tests, handshake/boundary shapes for APIs, silent fallback for error paths.
-- The locked spec, so the reviewer checks implementation against spec, not style.
+- The locked spec (RDR `## Decision`, plan, phase boundary), so both check implementation against spec, not style.
 - What was NOT changed on purpose, so scope creep is flagged instead of recommended.
 - Verification already run, so the reviewer checks claims instead of re-running suites.
-- Destroys, where the diff touches a path, a value a consumer derives something from, or a plan: any consumer that deletes something derived from what moved (a `rmtree` of a moved printed path's parent once wiped a laptop's `TMPDIR`); what the plan itself destroys, not only what it produces (a worktree plan listed its costs and not the accidental serialisation it removed); and a long walk or batch that emits no progress, which reads as hung and gets stacked with duplicates.
+- Destroys, where the diff touches a path, a value consumers derive from, or a plan: any consumer that deletes something derived from what moved (a `rmtree` of a moved printed path's parent once wiped a laptop's `TMPDIR`); what the plan destroys, not only what it produces (a plan that listed its costs and missed the accidental serialisation it removed); and a long walk or batch that emits no progress, which reads as hung and gets duplicated.
 - Every added or modified test rated CAN FAIL or CANNOT FAIL, with the concrete production edit that would turn it red.
 
 **Confirmation-pass brief.** It names the findings under confirmation and asks whether each is closed. It does not name new suspect categories or ask the reviewer to pressure-test, enumerate paths or find what was missed; those instructions manufacture findings on any artifact.
