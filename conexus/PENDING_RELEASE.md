@@ -47,11 +47,11 @@ it is until moved back deliberately.
 
 ONE PATH PER BULLET, on the bullet's FIRST line.
 
-- `conexus/hooks/scripts/_audience.py`: `show` labels a missing project file "(no checkout)" outside a git checkout, instead of "(no account home)", nexus-sby49; `telemetry_child_env` also drops `SSLKEYLOGFILE` and `OPENSSL_CONF` from the telemetry child's environment (a project's settings can set them; on Windows the first kills a process that makes a default TLS context), nexus-ec37o; a new project-only text key `commit_scope_audit` with its provenance label (`nx command-context continuation` prints it), nexus-sby49.
+- `conexus/hooks/scripts/_audience.py`: `show` labels a missing project file "(no checkout)" outside a git checkout, instead of "(no account home)", nexus-sby49; `telemetry_child_env` also drops `SSLKEYLOGFILE` and `OPENSSL_CONF` from the telemetry child's environment (a project's settings can set them; on Windows the first kills a process that makes a default TLS context), nexus-ec37o; a new project-only text key `commit_scope_audit` with its provenance label (`nx command-context continuation` prints it), nexus-sby49. A second project-only key, `release_tag_check` (boolean, default false), has its reader `release_tag_check`, nexus-sby49.
 
 - `conexus/commands/continuation.md`: Step 0's commit-pathspec audit no longer names nexus's own script or its GitHub link; it runs the command the preamble's `### Commit-scope audit` section names (the project's `commit_scope_audit` setting), else compares `git diff --name-only` by hand, nexus-sby49.
 
-- `conexus/hooks/audience.yaml`: declares the `commit_scope_audit` setting's reader module and rule, nexus-sby49.
+- `conexus/hooks/audience.yaml`: declares the `commit_scope_audit` setting's reader module and rule, nexus-sby49. It also declares the `release_tag_check` rule and adds that reader to `compact_checkpoint.py`'s predicates, nexus-sby49.
 
 - `conexus/hooks/scripts/_endpoint_resolve.py`: the bearer TLS context sets TLS 1.2 as an explicit floor (`minimum_version`), matching the CLI's `bearer_transport`; behaviour is unchanged (Python's client default is already TLS 1.2), the floor is now stated, nexus-ec37o. The module also drops `SSLKEYLOGFILE` and `OPENSSL_CONF` from the hook process's environment at import, before it builds a TLS context (nexus-ec37o).
 - `conexus/launch/nx_setup.py`: the `nx setup` check's tokenless `GET /version` takes the proxy and extra CA of `config.yml` (`_endpoint_resolve.bearer_opener`); the two requests that carry the token take no proxy, no redirect and the trust store with no environment in it, nexus-ec37o.
@@ -76,12 +76,12 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 
 - `conexus/launch/nx_launch.py`: drops `SSLKEYLOGFILE` and `OPENSSL_CONF` from the process environment before its first import (a project's settings can set them; OpenSSL reads the second when it starts and the first kills a Windows process), nexus-ec37o.
 
-- `conexus/hooks/scripts/mailbox_drain.py`: the ask-answer frame says "the user" instead of a person's name and fences the relayed words with `user-words` in place of `sam-words`; nonce, record-sourced words and one-option authorization are unchanged (RDR-259 S6, nexus-sby49). The script also drops `SSLKEYLOGFILE` and `OPENSSL_CONF` from its environment before its first import, nexus-ec37o.
+- `conexus/hooks/scripts/mailbox_drain.py`: the ask-answer frame says "the user" instead of a person's name and fences the relayed words with `user-words` in place of `sam-words`; nonce, record-sourced words and one-option authorization are unchanged (RDR-259 S6, nexus-sby49). The script also drops `SSLKEYLOGFILE` and `OPENSSL_CONF` from its environment before its first import, nexus-ec37o. The sender legend no longer cites a decision-record id (JDR-002), nexus-sby49.
 
 - `conexus/commands/pdf-process.md`: the command says what to do with a URL input (download into its own empty directory, read the metadata from the source, index with `--enrich`, make title, author and year agree with the source, set the identity with `nx catalog update --source-uri`), drops `--enrich` from the batch loop, and sends the agent to the after-indexing file only when the user asked for those steps; its preamble lists the real PDFs (no worktree copies, `.venv` or ignored directories) and the existing knowledge subjects with document counts, pdf-process-pipeline.
 - `conexus/resources/pdf-process/after-indexing.md`: new; the optional steps after indexing a PDF (aspects, citation links, related-work links, an integration note), read on demand by `/conexus:pdf-process`, pdf-process-pipeline.
 - `conexus/commands/nx-preflight.md`: the summary reads a check printed as SKIP (nx doctor outlasting its bound, nx not installed) as a WARN, GH #1689.
-- `conexus/hooks/scripts/compact_checkpoint.py`: a docstring only; it names the one-line placeholder the continuation's in-progress-beads subsection now carries where it used to say "bd unavailable or no results", GH #1689.
+- `conexus/hooks/scripts/compact_checkpoint.py`: a docstring only; it names the one-line placeholder the continuation's in-progress-beads subsection now carries where it used to say "bd unavailable or no results", GH #1689. It also reads in-flight bead ids of any repo prefix (the in-progress section's bd rows, else the board entry's `ref:` lines) instead of only `nexus-`, and takes the release-tag lookup from the new `release_tag_check` setting, nexus-sby49.
 - `prose-edit/skills/prose-edit/SKILL.md`: the rejections row says `--remove N` prints the renumbered list that is left and is run once, a stdin run takes "Yes, apply." as no pick, and the apply-question exception names a bare apply, nexus-scmcs.
 - `prose-edit/skills/prose-edit/markup-route.md`: a bare "Yes, apply." after a held query counts as No on the query, applies in the same turn (even when every edit is held), and leaves the voice-card question to step 13, nexus-scmcs.
 - `conexus/hooks/scripts/routing/subagent_git_write_requires_orchestrator.py`: the linked-worktree probe asks git for its git dir and common dir in one `rev-parse` instead of two, one process fewer per subagent Bash call that reaches it; a reply that is not exactly two lines fails closed as a failed call does (no bead; found diagnosing the Windows test set timeout, 2026-11-27).
@@ -91,8 +91,18 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `conexus/hooks/scripts/_cli_lookup.py`: the lookup reads `<tools>/current` as a pointer FILE (the Windows pointer since RedirectionGuard refuses a junction made without administrator rights), and falls back to `readlink` for the symlink or junction of an earlier install, nexus-f9bgu.47.
 - `conexus/hooks/scripts/version_lockstep_action.py`: `generation_install_present` accepts a pointer file naming an existing generation, as `current` is on Windows now, nexus-f9bgu.47.
 
+- `conexus/hooks/scripts/_session_facts.py`: board lines name release tags (`engine-service-vX.Y.Z`, a bare `0.1.N`, `conexus X.Y.Z`) as checkable facts only when the project sets `release_tag_check`; off, no tag is recognised and no origin lookup runs, nexus-sby49.
+
+- `conexus/hooks/scripts/routing/README.md`: the maintainer-facing README names no person and no bead id, nexus-sby49.
+
+- `conexus/skills/mailbox/SKILL.md`: the sender-claim rule and the `from` note drop the decision-record id (JDR-002), nexus-sby49.
+
+- `conexus/skills/orchestration/reference.md`: the implementer-brief git rule says "never a protected branch such as `main`" instead of naming `develop`, nexus-sby49.
+
+- `conexus/skills/writing-nx-skills/SKILL.md`: generic skill-authoring guidance only; the steps that need the nexus repository (its structure test, `registry.yaml`, the SessionStart text) moved to the repository's own `.claude/skills`, and the skill says "run your project's plugin-structure checks", nexus-sby49.
 
 ## Deferred to the next client release
 
 - `conexus/skills/asks/SKILL.md`: the mediator passes `--user-words` instead of `--sam-words`; it needs a client that has `--user-words`, so it ships with the client release that adds it, nexus-sby49.
 
+- `conexus/skills/orchestration/SKILL.md`: drops the JDR-001 citation, and registers a hand-run job with `nx identity work run --kind remote-run` (was `--kind labrun`); it needs a client that has `--kind remote-run`, so it ships with the client release that adds it. The old kind name stays a hidden alias on the client for that release and is removed in the second client release after the one that first ships `--kind remote-run`, nexus-sby49.
