@@ -9775,7 +9775,7 @@ def mailbox_send(
     seat, the send is refused, naming the name. A retired alias past its
     7-day grace is refused with "renamed to <new> on <date>". `from_address`, when given, must be an
     agent id, this server's own session id or its own identity (any other session id or identity is
-    refused; `from` is a claim, JDR-002). With no `from_address`, the sender
+    refused; `from` is a claim). With no `from_address`, the sender
     defaults to this MCP server's own current session, and is refused
     when that cannot be resolved. A missing or blank `body` is refused too.
     Each refusal writes nothing.

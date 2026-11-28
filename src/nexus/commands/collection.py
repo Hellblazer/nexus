@@ -2817,9 +2817,9 @@ def rewrite_metadata_cmd(
     source_path: str | None,
     dry_run: bool,
 ) -> None:
-    """Rewrite each chunk's metadata to the canonical schema (nexus-2my).
+    """Rewrite each chunk's metadata to the canonical schema.
 
-    Operationalises the nexus-40t metadata schema rationalisation on
+    Operationalises the metadata schema rationalisation on
     already-indexed corpora. Chunks ingested before 4.3.1 keep their
     pre-canonical metadata (cargo keys, flat git_*, oversized records)
     until this command is run; ``nx index repo --force`` is a silent no-op

@@ -2845,7 +2845,7 @@ def label_cmd(collection: str, relabel_all: bool) -> None:
     help=(
         "Apply ICF (Inverse Collection Frequency) weighting — suppresses "
         "ubiquitous hub topics before threshold + top-k ranking. Stored "
-        "similarity remains raw cosine (RF-8)."
+        "similarity remains raw cosine."
     ),
 )
 def project_cmd(
