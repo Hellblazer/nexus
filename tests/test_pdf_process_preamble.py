@@ -223,6 +223,18 @@ def test_knowledge_subjects_leave_out_the_placeholders_a_write_refuses(monkeypat
     assert pp._knowledge_subjects() == [("distributed-systems", 0)]
 
 
+def test_the_placeholder_filter_agrees_with_the_write_refusal() -> None:
+    """The preamble leaves out exactly the subjects `nx index pdf --collection` refuses."""
+    from nexus.corpus import PlaceholderCollectionError, _refuse_placeholder_subject  # noqa: PLC0415 — private name, test-local
+
+    for subject in sorted(PLACEHOLDER_SUBJECTS):
+        assert pp._is_placeholder_subject(subject)
+        with pytest.raises(PlaceholderCollectionError):
+            _refuse_placeholder_subject(subject)
+    assert not pp._is_placeholder_subject("distributed-systems")
+    _refuse_placeholder_subject("distributed-systems")  # does not raise
+
+
 def test_knowledge_subjects_block_is_bounded(monkeypatch) -> None:
     rows = [_row(f"c{i}", f"subject-{i:03d}") for i in range(pp._SUBJECTS_LISTED + 7)]
     _patch_sources(monkeypatch, _FakeT3(rows), _FakeCatalogReader({}))

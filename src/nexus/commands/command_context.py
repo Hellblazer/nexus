@@ -27,7 +27,6 @@ import click
 from nexus.beads_state import NO_BEADS_DATABASE_NOTE, failure_summary, is_no_beads_database
 from nexus.bounded_subprocess import run_bounded
 from nexus.commands.claude_md_language import detect_language
-from nexus.commands.pdf_process_preamble import knowledge_subjects_block, pdf_files_block
 from nexus.commands.preflight_doctor import nx_doctor_block
 from nexus.util.nx_argv import nx_argv
 
@@ -1205,6 +1204,8 @@ def pdf_process(args: tuple[str, ...]) -> None:
     Outputs: working directory, PDF files in cwd (bounded scan), existing
     knowledge subjects with document counts, and a tip.
     """
+    from nexus.commands.pdf_process_preamble import knowledge_subjects_block, pdf_files_block  # noqa: PLC0415 — command-local import (the preamble blocks live in their own module)
+
     cwd = Path.cwd()
     parts: list[str] = ["## Context", ""]
     parts.append(working_directory_block(cwd))

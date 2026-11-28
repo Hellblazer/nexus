@@ -143,14 +143,11 @@ _SUBJECTS_FALLBACK: str = (
 
 
 def _is_placeholder_subject(subject: str) -> bool:
-    """True for a subject ``nx index pdf --collection`` refuses to write to (default, test, ...)."""
-    from nexus.corpus import PlaceholderCollectionError, _refuse_placeholder_subject  # noqa: PLC0415 — command-local import (corpus)
+    """True for a subject ``nx index pdf --collection`` refuses to write to (default, test, ...): the
+    same set ``corpus._refuse_placeholder_subject`` checks a bare subject against."""
+    from nexus.corpus import PLACEHOLDER_SUBJECTS  # noqa: PLC0415 — command-local import (corpus)
 
-    try:
-        _refuse_placeholder_subject(subject)
-    except PlaceholderCollectionError:
-        return True
-    return False
+    return subject in PLACEHOLDER_SUBJECTS
 
 
 def _knowledge_subjects() -> list[tuple[str, int]]:
