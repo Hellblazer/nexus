@@ -10,7 +10,9 @@ and not assumed.
 from __future__ import annotations
 
 import subprocess
+import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -19,6 +21,7 @@ from click.testing import CliRunner
 import nexus.catalog.factory as catalog_factory
 import nexus.commands.pdf_process_preamble as pp
 import nexus.db as nexus_db
+from nexus.bounded_subprocess import run_bounded as real_run_bounded
 from nexus.cli import main
 from nexus.corpus import PLACEHOLDER_SUBJECTS
 from nexus.db.http_vector_client import HttpVectorClient, VectorServiceError
@@ -149,6 +152,36 @@ def test_pdf_files_git_skips_a_tracked_file_deleted_from_the_work_tree(tmp_path:
     assert len(lines) == 20
     assert "gone.pdf" not in lines
     assert lines[0] == "d/f00.pdf"
+
+
+def _a_git_ls_files_that_never_returns(argv, *, timeout, **kwargs):
+    """The real bounded runner, handed a child that outlives the timeout instead of `git ls-files`."""
+    return real_run_bounded([sys.executable, "-c", "import time; time.sleep(60)"], timeout=timeout, **kwargs)
+
+
+def test_a_git_ls_files_timeout_falls_through_to_the_bounded_walk(tmp_path: Path, monkeypatch) -> None:
+    """`git ls-files` outlasting its budget (a huge repo, a wedged index lock) must cost the budget, not the
+    command: the real `run_bounded` times the child out and the block still lists the PDFs, from the walk."""
+    _touch(tmp_path, "papers/a.pdf")
+    monkeypatch.setattr(pp, "_GIT_LS_TIMEOUT", 0.3)
+    monkeypatch.setattr(pp, "run_bounded", _a_git_ls_files_that_never_returns)
+
+    started = time.monotonic()
+    lines = pp.pdf_files_block(tmp_path)
+    elapsed = time.monotonic() - started
+
+    assert lines == [HEADER, "papers/a.pdf"]
+    assert elapsed < 0.3 + pp._PDF_WALK_DEADLINE_S + 3, f"the preamble took {elapsed:.1f}s"
+
+
+def test_a_git_ls_files_that_cannot_start_falls_through_to_the_walk(tmp_path: Path, monkeypatch) -> None:
+    def _no_git(*_a, **_kw):
+        raise FileNotFoundError("git")
+
+    _touch(tmp_path, "a.pdf")
+    monkeypatch.setattr(pp, "run_bounded", _no_git)
+
+    assert pp.pdf_files_block(tmp_path) == [HEADER, "a.pdf"]
 
 
 # -- Knowledge subjects -------------------------------------------------------------------------------------

@@ -75,7 +75,7 @@ src/nexus/commands/catalog_cmds/doctor.py 2002
 src/nexus/commands/catalog_cmds/integrity.py 1797
 src/nexus/commands/catalog_cmds/reconcile_stale.py 1613
 src/nexus/commands/collection.py 3096
-src/nexus/commands/command_context.py 1737
+src/nexus/commands/command_context.py 1700
 src/nexus/commands/daemon.py 2523
 src/nexus/commands/doctor.py 4950
 src/nexus/commands/dt.py 2596
@@ -185,7 +185,7 @@ tests/test_changelog_validate_precondition_lint.py 1737
 tests/test_chunk_batcher.py 1471
 tests/test_collection_cmd.py 2022
 tests/test_collection_registration.py 1313
-tests/test_command_context_command.py 2495
+tests/test_command_context_command.py 2410
 tests/test_commands_dt.py 3404
 tests/test_console_threads_asks.py 1240
 tests/test_continuation_envelope.py 1323
