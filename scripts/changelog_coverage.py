@@ -21,7 +21,7 @@ documentation, not code.
 
 **Names its bead** is what the repo already does: the commit subject ends ``(<bead-id>)`` (``nexus-3ceda.2``,
 ``nexus-clfse.2 step 1``), or ``(GH #1689)`` for a GitHub issue, whose fragment is ``gh-1689.md``. A commit whose subject names no bead falls back to the first bead id in its body; one with none at all
-is a finding ("names no bead"). **Covered** means the range holds an entry for the bead, in one of three ways:
+is a finding ("names no bead") unless it is covered as below. **Covered** means the range holds an entry for the bead, in one of three ways:
 
 * a fragment named ``<bead-id>.md`` or ``<bead-id>-<slug>.md`` (``nexus-abc`` matches ``nexus-abc.md`` and ``nexus-abc-cli.md``,
   never ``nexus-abc.1.md``), in ``<head>``'s tree or added in the range;
@@ -32,6 +32,12 @@ is a finding ("names no bead"). **Covered** means the range holds an entry for t
   ``nexus-sby49.3``). One entry for an epic's children is how the repo writes them: 8.5.9 shipped the plugin settings work
   (``nexus-sby49.3``, ``.4``, ``.20`` cited) with four commits on ``.8`` and ``.11``, described by those entries and cited by none.
   The cost is that an epic's entry covers every child commit in the range, so a child that deserved its own line is not listed.
+
+A commit that names no bead has no bead to match, so it is covered by the fragment work instead: when the commit itself adds or
+edits a fragment (any file directly under ``changelog/unreleased/`` that ``changelog_fold.py`` folds; not ``README.md``, not a
+dotfile, not a deletion), or when another commit of the same range with the same conventional-commit scope (the ``(scope)`` of
+``type(scope): ...``, compared exactly) does. A scopeless commit is covered only by its own fragment. A fragment touched elsewhere in
+the range covers nothing else, so an unrelated bead-less commit is still listed.
 
 **Exempt, and why.** A merge commit (it changes nothing of its own; the commits it brings are examined). A revert (``Revert "..."``:
 the change it undoes carries the entry). A release-preparation commit (subject ``chore(release)...``, ``release: ...`` or
@@ -82,6 +88,8 @@ BEAD = re.compile(r"\b(nexus-[a-z0-9]+(?:\.[0-9]+)*)\b|\b(?:GH|Closes|Fixes) #([
 def item_ids(text: str) -> list[str]:
     """The ids ``text`` names, in order: ``nexus-abc.1`` for a bead and ``gh-1689`` for ``GH #1689``."""
     return [bead or f"gh-{issue}" for bead, issue in BEAD.findall(text)]
+#: The conventional-commit scope: ``pdf`` in ``feat(pdf): ...`` or ``fix(pdf)!: ...``.
+SCOPE = re.compile(r"^[A-Za-z]+\(([^()]+)\)!?:")
 EXEMPT_SUBJECT = re.compile(r'^(Revert "|chore\(release\)|release(\([^)]*\))?:)')
 #: A trailer line in the commit message: the author's statement that no behaviour changed.
 NO_CHANGELOG = re.compile(r"^Changelog:\s*none\b", re.IGNORECASE | re.MULTILINE)
@@ -113,6 +121,18 @@ def beads(commit: Commit) -> list[str]:
     """The ids the commit names (beads, and GitHub issues as ``gh-N``): its subject's, else its body's, in order, without repeats."""
     found = item_ids(commit.subject) or item_ids(commit.body)
     return list(dict.fromkeys(found))
+
+
+def scope(commit: Commit) -> str | None:
+    """The ``(scope)`` of the commit subject's ``type(scope): ...``, or None when it has none."""
+    m = SCOPE.match(commit.subject)
+    return m.group(1) if m else None
+
+
+def is_fragment(path: str) -> bool:
+    """A file ``changelog_fold.py`` folds: directly under the fragment directory, not its README, not a dotfile."""
+    parent, _, name = path.rpartition("/")
+    return parent == FRAGMENT_DIR and name != "README.md" and not name.startswith(".")
 
 
 def has_fragment(bead: str, fragment_stems: set[str]) -> bool:
@@ -210,6 +230,18 @@ def fragment_stems(repo: Path, base: str, head: str) -> set[str]:
     return stems
 
 
+def fragment_touchers(repo: Path, base: str, head: str) -> set[str]:
+    """The commits of ``base..head`` that add or edit a fragment (a deletion, a release fold's removal, is not one)."""
+    out = _git(repo, "-c", "core.quotepath=false", "log", "--no-merges", "--no-renames", "--diff-filter=AM", "--name-only",
+               "--format=%x1e%H", f"{base}..{head}", "--", f"{FRAGMENT_DIR}/")
+    touchers: set[str] = set()
+    for record in out.split("\x1e")[1:]:
+        sha, _, tail = record.partition("\n")
+        if any(is_fragment(p.strip()) for p in tail.splitlines()):
+            touchers.add(sha.strip())
+    return touchers
+
+
 def cited_beads(repo: Path, base: str, head: str) -> tuple[set[str], set[str]]:
     """(the beads an entry cites, the beads an entry ADDED IN THE RANGE cites).
 
@@ -231,9 +263,12 @@ def examine(repo: Path, base: str, head: str) -> tuple[list[str], int, int]:
     range's merges are not commits here."""
     stems = fragment_stems(repo, base, head)
     cites, range_cites = cited_beads(repo, base, head)
+    touchers = fragment_touchers(repo, base, head)
+    all_commits = commits_in(repo, base, head)
+    scopes_with_entry = {scope(c) for c in all_commits if c.sha in touchers} - {None}
     findings: list[str] = []
     examined = prep = 0
-    for c in commits_in(repo, base, head):
+    for c in all_commits:
         if EXEMPT_SUBJECT.match(c.subject):
             prep += 1
             continue
@@ -246,7 +281,10 @@ def examine(repo: Path, base: str, head: str) -> tuple[list[str], int, int]:
         named = beads(c)
         label = f"{c.sha[:10]} {c.subject}"
         if not named:
-            findings.append(f"{label}: changes shipped code ({touched[0]}) and names no bead, so no fragment can name it")
+            if c.sha in touchers or scope(c) in scopes_with_entry:
+                continue
+            findings.append(f"{label}: changes shipped code ({touched[0]}) and names no bead, and neither it nor a same-scope commit "
+                            "in the range adds a fragment")
         elif not any(covered(b, stems, cites, range_cites) for b in named):
             want = " or ".join(f"{FRAGMENT_DIR}/{b}.md" for b in named)
             findings.append(f"{label}: changes shipped code ({touched[0]}) and has no fragment: add {want}, "
