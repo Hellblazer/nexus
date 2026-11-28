@@ -346,7 +346,7 @@ def test_a_bead_named_commit_that_adds_a_fragment_does_not_cover_a_beadless_same
     assert len(listed) == 1 and bare[:10] in listed[0]
 
 
-@pytest.mark.parametrize("kind", ["docs", "test", "style", "chore"])
+@pytest.mark.parametrize("kind", ["chore", "docs", "revert", "style", "test"])
 def test_a_docs_test_style_or_chore_commit_covers_neither_itself_nor_its_scope(repo: tuple[Path, str], kind: str) -> None:
     root, base = repo
     commit(root, f"{kind}(pdf): typo", src__nexus__a_dot_py="x = 1\n", changelog__unreleased__pdf_dash_pipeline_dot_md=FRAG)
