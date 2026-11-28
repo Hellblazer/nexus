@@ -68,6 +68,7 @@ import structlog
 # (pure helpers, no substrate) when memory_store died (nexus-i711w
 # Stage 2 sub-stage A3). Re-exported here for historical consumers
 # (tests import it from ``nexus.db.t2``).
+from nexus.aspect_identity import drop_stale_siblings, probe_before_write
 from nexus.db.t2.records import _sanitize_fts5
 
 if TYPE_CHECKING:
@@ -892,6 +893,12 @@ class T2Database:
             raise ValueError("complete_aspect: claim_id and claimant must be given together")
         record = AspectRecord(**record_fields)
         with self.RENAME_LOCK:
+            # nexus-bocft: doc_id is the identity, source_path is not. One indexed read
+            # before the write says whether this document already holds a row under a
+            # DIFFERENT source_path; only then does the sweep below read the collection.
+            has_stray = probe_before_write(
+                self.document_aspects, record.doc_id, record.collection, record.source_path,
+            )
             if claim_id is None:
                 upserted = self.document_aspects.upsert(record)
             else:
@@ -902,4 +909,6 @@ class T2Database:
                     record, claim_id=claim_id, claimant=claimant,
                 )
                 self.tuples.ack(claim_id, claimant)
+            if upserted and has_stray:
+                drop_stale_siblings(self.document_aspects, record)
         return upserted
