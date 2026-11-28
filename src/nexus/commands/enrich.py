@@ -4194,27 +4194,27 @@ def aspects_duplicates_cmd(collection: str, apply: bool, as_json: bool) -> None:
     prints each row it deletes.
     """
     from nexus.aspect_identity import plan_duplicates  # noqa: PLC0415 — command-local import
-    from nexus.commands._helpers import default_db_path  # noqa: PLC0415 — circular-dep avoidance; command-local import
-    from nexus.db.t2 import T2Database  # noqa: PLC0415 — circular-dep avoidance; command-local import
+    from nexus.mcp_infra import t2_index_write  # noqa: PLC0415 — deferred command-local import; avoids import-time cost for unrelated CLI commands
 
+    # Reads and deletes both go through t2_index_write: no T2Database construction site is added to this file
+    # (storage_boundary_lint counts them per file).
     groups = []
-    with T2Database(default_db_path()) as db:  # boundary-allow: read-only until --apply (the delete routes through t2_index_write)
-        collections = [collection] if collection else _catalog_collections(db)
-        for coll in collections:
-            rows: list = []
-            offset = 0
-            while True:
-                page = db.document_aspects.list_by_collection(coll, limit=300, offset=offset)
-                rows.extend(page)
-                if len(page) < 300:
-                    break
-                offset += 300
-            groups.extend(plan_duplicates(rows))
+    collections = [collection] if collection else _catalog_collections(None)
+    for coll in collections:
+        rows: list = []
+        offset = 0
+        while True:
+            page = t2_index_write(
+                lambda db, c=coll, o=offset: db.document_aspects.list_by_collection(c, limit=300, offset=o)
+            )
+            rows.extend(page)
+            if len(page) < 300:
+                break
+            offset += 300
+        groups.extend(plan_duplicates(rows))
 
     deleted: list[dict] = []
     if apply:
-        from nexus.mcp_infra import t2_index_write  # noqa: PLC0415 — deferred command-local import; avoids import-time cost for unrelated CLI commands
-
         for g in groups:
             for r in g.drop:
                 n = t2_index_write(
