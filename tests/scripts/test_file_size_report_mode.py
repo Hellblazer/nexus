@@ -184,6 +184,22 @@ def test_main_prints_the_value_line_on_every_run_and_exits_by_the_state(repo: Pa
     assert out.splitlines()[-1].startswith("file_size_ratchet: 1 errors")
 
 
+def test_the_soft_cap_warnings_come_before_the_value_line_and_the_report_block(repo: Path, capsys) -> None:
+    """The push gate shows the tail of the output (40 lines), and this repo prints about 100 soft-cap warnings: the part that
+    matters (the value line, the report block, the count line) must come after them."""
+    _write(repo, "src/nexus/big.py", 20)
+    _write(repo, "src/nexus/mid.py", 9)  # over the soft cap of 8: a warning
+    _track(repo)
+    _exceptions(repo, {"src/nexus/big.py": 20}, alarm=50)
+    _write(repo, "src/nexus/big.py", 24)
+    _code, out, _err = _main(repo, capsys=capsys)
+    lines = out.splitlines()
+    warning = next(i for i, ln in enumerate(lines) if ln.startswith("warning: src/nexus/mid.py"))
+    value = next(i for i, ln in enumerate(lines) if ln.startswith("file_size value="))
+    header = next(i for i, ln in enumerate(lines) if ln.startswith("FILE_SIZE_REPORT"))
+    assert warning < value < header < len(lines) - 1
+
+
 def test_the_history_and_the_summary(repo: Path, tmp_path: Path, capsys) -> None:
     _write(repo, "src/nexus/big.py", 20)
     _track(repo)

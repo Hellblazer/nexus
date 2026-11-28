@@ -12,11 +12,11 @@ read both) and removed on every exit path. The outbound diff selects the checks:
 ==============  ====================================================================  ===========================
 check           selected by                                                           runs
 ==============  ====================================================================  ===========================
-file-size       always                                                                scripts/file_size_ratchet.py check
+file-size       always                                                                scripts/file_size_ratchet.py check --report-exit
 changelog       always                                                                scripts/changelog_fold.py check
 changelog-      always (report only)                                                  scripts/changelog_coverage.py over the
 coverage                                                                              outbound range base..tip
-context-budget  always (under a second); a path context_budgets.py covers (.md           scripts/context_budgets.py check
+context-budget  always (under a second); a path context_budgets.py covers (.md           scripts/context_budgets.py check --report-exit
                 under <plugin>/skills|agents|commands|resources of conexus, sn,
                 prose-edit, tool-spill, its ceilings file, the script) is named
 wire-ledger     what check_wire_contract_pairing.py treats as wire (service/, the    scripts/check_wire_contract_pairing.py
@@ -47,6 +47,14 @@ ledger entry) prints ``PUSH_CHECK_REPORT wire-ledger ...`` with the script's out
 (``scripts/check_engine_release_pairing.py``) still block it. Only an exit 1 whose output carries the check's own finding header
 (``UNDECLARED (n)`` or ``STALE (n)`` at the start of a line) is a finding: any other exit 1 (a traceback from a crashed script), its exit
 2 ("could not read git"), a missing script, a timeout and a pass without its marker are refusals, as for every other check.
+
+file-size and context-budget are REPORT MODE with an alarm line (RDR-258 Phase 3, nexus-2jomg.4, Sam 2026-11-28: option B). Each runs
+with ``--report-exit``: every item (a listed file that grew, shrank or went stale, a context file that grew) is printed as a
+``PUSH_CHECK_REPORT`` block with the check's value line and the push goes on, ``PUSH_CHECKS_PASSED`` carrying ``reported=file-size`` or
+``reported=context-budget``. The push is refused (exit 10, no header) only for a total above the alarm line or a NEW file (an over-cap
+file with no exceptions entry, a context file with no entry). Same rule as the wire ledger: only an exit 1 whose output carries the
+check's own header (``FILE_SIZE_REPORT (n)`` or ``CONTEXT_BUDGET_REPORT (n)`` at the start of a line) is a report; a traceback's exit 1
+refuses. Both scripts import ``tests/_report_mode.py``, so it is a needed file (a tip without it is refused: the gate cannot load the context script, or finds the helper missing).
 
 A selected check whose script is missing from the tip, or whose run passes without the marker a real run prints (a
 vacuous pass), or a pytest check that skips any test (except the one named opt-in skip of the cloud-leg file), is a refusal,
@@ -160,6 +168,8 @@ CLUSTER_CONTENT = r"pg_data_tempdir\(|integration_pg_conf\(|apply_reloadable_thr
 CONTEXT_PLUGINS = ("conexus", "sn", "prose-edit", "tool-spill")
 CONTEXT_CEILINGS = "tests/fixtures/context-budgets.txt"
 CONTEXT_SCRIPT = "scripts/context_budgets.py"
+#: The stdlib-only report-mode helper both scripts import (RDR-258 Phase 3); a tip without it cannot run either check.
+REPORT_HELPER = "tests/_report_mode.py"
 LEDGER_MODE_SCRIPT = "scripts/ledger_mode.py"
 #: Findings a passing report-mode check relays, per check; the rest are a "+N more" line (the plugin ledger can list hundreds).
 MAX_REPORT_FINDINGS = 8
@@ -193,11 +203,16 @@ class Spec:
 
 
 SPECS: dict[str, Spec] = {s.name: s for s in (
-    Spec("file-size", "PUSH_REFUSED_FILE_SIZE", "run", ("scripts/file_size_ratchet.py",),
+    Spec("file-size", "PUSH_REFUSED_FILE_SIZE", "run", ("scripts/file_size_ratchet.py", REPORT_HELPER),
          "uv run python scripts/file_size_ratchet.py check",
-         "split the file, or lower the ceiling with `scripts/file_size_ratchet.py update-exceptions` (a raise needs "
-         "--allow-raise and the reason in the commit message)",
-         marker=r"file_size_ratchet: 0 errors"),
+         "split the file, or (a new over-cap file, which the check exists to refuse) record it with "
+         "`scripts/file_size_ratchet.py update-exceptions --allow-raise` and the reason in the commit message; a total above the alarm "
+         "line is Sam's to move",
+         marker=r"file_size_ratchet: 0 errors",
+         # The header scripts/file_size_ratchet.py prints before its items when it reports (check --report-exit exits 1 then).
+         report_header=r"^FILE_SIZE_REPORT \(\d+\)",
+         report_note="Reported, not refused: develop reports the growth of a listed file; only a total above the alarm line or a new "
+                     "over-cap file refuses (RDR-258 Phase 3)."),
     Spec("changelog", "PUSH_REFUSED_CHANGELOG", "run", ("scripts/changelog_fold.py", LEDGER_MODE_SCRIPT),
          "uv run python scripts/changelog_fold.py check",
          "fix the fragment under changelog/unreleased/ the report names (one fragment per bead, never CHANGELOG.md)",
@@ -213,11 +228,16 @@ SPECS: dict[str, Spec] = {s.name: s for s in (
          # range that examined no commit, which merge_only_ok lets pass when the range is merge commits only).
          marker=r"changelog_coverage: ok", report_marker=r"LEDGER-REPORT changelog-coverage:", ledger="changelog-coverage",
          default_mode="report", merge_only_ok=True),
-    Spec("context-budget", "PUSH_REFUSED_CONTEXT_BUDGET", "run", (CONTEXT_SCRIPT,),
+    Spec("context-budget", "PUSH_REFUSED_CONTEXT_BUDGET", "run", (CONTEXT_SCRIPT, REPORT_HELPER),
          "uv run python scripts/context_budgets.py check",
-         "cut the file or move detail into a file loaded on demand, or record a raise in tests/fixtures/context-budgets.txt with "
-         "`scripts/context_budgets.py update-exceptions --allow-raise` (the reason goes in the commit message)",
-         marker=r"context_budgets: [1-9]\d* files, \d+ bytes, 0 errors"),
+         "cut a file or move detail into one loaded on demand, or (a new context file, which the check exists to refuse) record it with "
+         "`scripts/context_budgets.py update-exceptions --allow-raise` (the reason goes in the commit message); a total above the "
+         "alarm line is Sam's to move",
+         marker=r"context_budgets: [1-9]\d* files, \d+ bytes, 0 errors",
+         # The header scripts/context_budgets.py prints before its items when it reports (check --report-exit exits 1 then).
+         report_header=r"^CONTEXT_BUDGET_REPORT \(\d+\)",
+         report_note="Reported, not refused: develop reports the growth of a listed context file; only a total above the alarm line "
+                     "or a new context file refuses (RDR-258 Phase 3)."),
     Spec("wire-ledger", "PUSH_REFUSED_WIRE_LEDGER", "run", ("scripts/check_wire_contract_pairing.py", LEDGER_PATH),
          "uv run python scripts/check_wire_contract_pairing.py",
          f"declare each flagged commit under `## Unshipped` in {LEDGER_PATH} (or move a shipped entry to `## Shipped`)",
@@ -459,13 +479,13 @@ def command_for(name: str, python: list[str], pytest_cmd: list[str], base: str =
         # repository's refs and objects). --mode is not passed: run_check pins it in the child's environment from the spec.
         return [*python, "scripts/changelog_coverage.py", "--base", base, "--head", tip]
     if name == "file-size":
-        return [*python, "scripts/file_size_ratchet.py", "check"]
+        return [*python, "scripts/file_size_ratchet.py", "check", "--report-exit"]
     if name == "changelog":
         return [*python, "scripts/changelog_fold.py", "check"]
     if name == "wire-ledger":
         return [*python, "scripts/check_wire_contract_pairing.py"]
     if name == "context-budget":
-        return [*python, "scripts/context_budgets.py", "check"]
+        return [*python, "scripts/context_budgets.py", "check", "--report-exit"]
     if name == "cloud-leg":
         return [*pytest_cmd, *PYTEST_BASE, "-m", FAST_MARKERS, "tests/scripts/test_cloud_leg.py"]
     if name == "plugin-ledger":

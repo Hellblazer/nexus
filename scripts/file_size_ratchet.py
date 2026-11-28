@@ -404,6 +404,12 @@ def main(argv: list[str] | None = None) -> int:
 
     f = check(root)
     out = sys.stdout
+    # The soft-cap warnings come first: the push gate shows the tail of this output, and the value line and the report block
+    # (the part that matters) must be in it.
+    for w in f.warnings:
+        out.write(f"warning: {w}\n")
+    for n in f.notes:
+        out.write(f"note: {n}\n")
     if f.alarm is not None:
         runs = rm.with_run(rm.load_history(args.history, HISTORY_KEYS), args.label, excess=f.value)
         line = rm.report_line("file_size", "excess", f.value, f.baseline, f.alarm, f.verdict, runs)
@@ -418,10 +424,6 @@ def main(argv: list[str] | None = None) -> int:
         out.write(f"{REPORT_HEADER} ({len(f.reports)}): every listed file that moved since the last review\n")
         for r in f.reports:
             out.write(f"  {r}\n")
-    for w in f.warnings:
-        out.write(f"warning: {w}\n")
-    for n in f.notes:
-        out.write(f"note: {n}\n")
     for e in f.errors:
         sys.stderr.write(f"error: {e}\n")
     out.write(f"file_size_ratchet: {len(f.errors)} errors, {len(f.warnings)} warnings, {len(f.notes)} notes, {len(f.reports)} reported\n")
