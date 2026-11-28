@@ -279,3 +279,60 @@ def test_a_range_of_only_release_preparation_warns_and_passes_in_report_mode_onl
 ])
 def test_release_preparation_subjects_are_exempt_and_lookalikes_are_not(subject: str, exempt: bool) -> None:
     assert bool(cc.EXEMPT_SUBJECT.match(subject)) is exempt
+
+
+def _listed(root: Path, base: str) -> list[str]:
+    done = run(root, base, "--mode", "report")
+    assert done.returncode == 0, done.stderr
+    return [ln for ln in done.stdout.splitlines() if ln.startswith("LEDGER-FINDING changelog-coverage: ")]
+
+
+FRAG = "### Fixed\n\n- x\n"
+
+
+def test_a_beadless_commit_that_adds_or_edits_a_fragment_itself_is_covered(repo: tuple[Path, str]) -> None:
+    root, base = repo
+    commit(root, "feat: add, no scope", src__nexus__a_dot_py="x = 1\n", changelog__unreleased__pdf_dash_pipeline_dot_md=FRAG)
+    commit(root, "fix: edit, no scope", src__nexus__b_dot_py="x = 1\n", changelog__unreleased__pdf_dash_pipeline_dot_md=FRAG + "- y\n")
+    assert _listed(root, base) == []
+
+
+def test_a_beadless_commit_is_covered_by_a_same_scope_commit_that_touches_a_fragment(repo: tuple[Path, str]) -> None:
+    root, base = repo
+    commit(root, "fix(pdf): later", src__nexus__a_dot_py="x = 1\n")
+    commit(root, "feat(pdf): the entry", src__nexus__b_dot_py="x = 1\n", changelog__unreleased__pdf_dash_pipeline_dot_md=FRAG)
+    assert _listed(root, base) == []
+
+
+def test_a_beadless_commit_of_another_scope_or_no_scope_is_still_listed(repo: tuple[Path, str]) -> None:
+    root, base = repo
+    commit(root, "feat(pdf): the entry", src__nexus__a_dot_py="x = 1\n", changelog__unreleased__pdf_dash_pipeline_dot_md=FRAG)
+    other = commit(root, "fix(pdf2): different scope", src__nexus__b_dot_py="x = 1\n")
+    bare = commit(root, "fix: no scope", src__nexus__c_dot_py="x = 1\n")
+    listed = _listed(root, base)
+    assert len(listed) == 2 and other[:10] in listed[0] and bare[:10] in listed[1]
+
+
+def test_a_scopeless_beadless_commit_is_covered_only_by_its_own_fragment(repo: tuple[Path, str]) -> None:
+    root, base = repo
+    commit(root, "fix: first, no fragment", src__nexus__a_dot_py="x = 1\n")
+    commit(root, "fix: second, with one", src__nexus__b_dot_py="x = 1\n", changelog__unreleased__x_dot_md=FRAG)
+    listed = _listed(root, base)
+    assert len(listed) == 1 and "first, no fragment" in listed[0]
+
+
+def test_a_commit_that_only_deletes_a_fragment_or_touches_the_readme_covers_nothing(repo: tuple[Path, str]) -> None:
+    root, base = repo
+    commit(root, "chore: seed", changelog__unreleased__old_dot_md=FRAG)
+    start = git(root, "rev-parse", "HEAD")
+    commit(root, "fix(pdf): the delete", src__nexus__a_dot_py="x = 1\n", changelog__unreleased__old_dot_md=None)
+    commit(root, "fix(pdf): the readme", src__nexus__b_dot_py="x = 1\n", changelog__unreleased__README_dot_md="changed\n")
+    assert len(_listed(root, start)) == 2
+
+
+def test_bead_named_commits_keep_bead_matching_whatever_the_scope_or_fragments_nearby(repo: tuple[Path, str]) -> None:
+    root, base = repo
+    commit(root, "feat(pdf): the entry", src__nexus__a_dot_py="x = 1\n", changelog__unreleased__pdf_dash_pipeline_dot_md=FRAG)
+    named = commit(root, "fix(pdf): named (nexus-qq1)", src__nexus__b_dot_py="x = 1\n")
+    listed = _listed(root, base)
+    assert len(listed) == 1 and named[:10] in listed[0] and "nexus-qq1" in listed[0]
