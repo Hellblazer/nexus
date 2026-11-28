@@ -2376,6 +2376,7 @@ jobs:
             tests/ddl_ceiling.toml
             tests/__init__.py
             tests/_storage_touch_fan_in.py
+            tests/_report_mode.py
             tests/storage_touch_ceiling.toml
             tests/_shard_collection.py
           sparse-checkout-cone-mode: false

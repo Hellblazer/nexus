@@ -1582,14 +1582,20 @@ def test_the_fan_in_module_needs_nothing_outside_the_standard_library() -> None:
 
     path = REPO_ROOT / "tests" / "_storage_touch_fan_in.py"
     imported = set()
+    from_tests = set()
     for node in ast.walk(ast.parse(path.read_text())):
         if isinstance(node, ast.Import):
             imported |= {a.name.split(".")[0] for a in node.names}
         elif isinstance(node, ast.ImportFrom):
             assert node.level == 0, "no relative import: the module runs as __main__"
             imported.add((node.module or "").split(".")[0])
+            if node.module == "tests":
+                from_tests |= {a.name for a in node.names}
     assert imported, "the scan saw no import"
-    assert imported <= set(sys.stdlib_module_names) | {"__future__"}, sorted(imported - set(sys.stdlib_module_names))
+    # the one sibling it may import is the report-mode helper, which is itself standard library only
+    # (tests/scripts/test_report_mode.py holds that), so the gate runner still needs no pytest
+    assert from_tests == {"_report_mode"}, from_tests
+    assert imported <= set(sys.stdlib_module_names) | {"__future__", "tests"}, sorted(imported - set(sys.stdlib_module_names))
     probe = (
         "import sys; sys.modules['pytest'] = None; sys.path.insert(0, sys.argv[1]); "
         "import tests._storage_touch_fan_in as m; assert callable(m.fan_in) and callable(m.main); "

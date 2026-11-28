@@ -20,6 +20,8 @@ import sys
 import tomllib
 from pathlib import Path
 
+from tests import _report_mode as rm
+
 REPORT_NAME = "nx-storage-touch-report.json"
 #: ``1`` asks the sweep-shape checks of a WHOLE run (some test provisioned, some
 #: test clean, some touch event): a scoped run of three provisioned tests has no
@@ -60,65 +62,41 @@ def _alarm_line(path: Path, suite: str, ceiling: object, tolerance: int) -> int 
     and its tolerance then gate, as before RDR-258 Phase 1). A count above ``ceiling + tolerance``: an alarm line below
     the baseline would fail a run the baseline admits. Raises ``ValueError`` on bool, float, a count below the limit."""
     alarm = tomllib.loads(path.read_text(encoding="utf-8"))[suite].get("alarm_line_tests")
-    if alarm is None:
-        return None
-    if isinstance(alarm, bool) or not isinstance(alarm, int) or alarm < 1:
-        raise ValueError(f"alarm_line_tests must be an integer >= 1, got {alarm!r}")
-    if isinstance(ceiling, int) and alarm < ceiling + tolerance:
-        raise ValueError(f"alarm_line_tests {alarm} is below provisioned_tests + tolerance_tests ({ceiling + tolerance})")
-    return alarm
+    floor = ceiling + tolerance if isinstance(ceiling, int) else None
+    return rm.check_alarm(alarm, "alarm_line_tests", floor=floor, floor_name="provisioned_tests + tolerance_tests")
 
 
-#: How many runs the trend spans, the current one included (RDR-258 Phase 1: "a 10-run trend").
-TREND_RUNS = 10
+#: The history rows carry the run's provisioned count and its test count (RDR-258 Phase 1); the generic parts are
+#: ``tests/_report_mode.py``.
+TREND_RUNS = rm.TREND_RUNS
+_HISTORY_KEYS = ("provisioned", "tests")
 
 
 def load_history(path: Path | None) -> list[dict]:
     """The recorded runs of ``path``, oldest first: ``{"label", "provisioned", "tests"}``. A missing, unreadable or
     malformed file is no history (the trend is reported as unknown), never a failure: history is advice."""
-    if path is None:
-        return []
-    try:
-        rows = json.loads(path.read_text(encoding="utf-8"))
-        return [
-            {"label": str(r["label"]), "provisioned": int(r["provisioned"]), "tests": int(r["tests"])}
-            for r in rows if not isinstance(r["provisioned"], bool)
-        ][-TREND_RUNS:]
-    except (OSError, ValueError, KeyError, TypeError):
-        return []
+    return rm.load_history(path, _HISTORY_KEYS)
 
 
 def with_run(history: list[dict], label: str, provisioned: int, tests: int) -> list[dict]:
     """*history* with this run last, at most :data:`TREND_RUNS` entries. A run already recorded under the same label
     (a re-run of one commit) is replaced, never counted twice."""
-    kept = [r for r in history if not (label and r["label"] == label)]
-    return [*kept, {"label": label, "provisioned": provisioned, "tests": tests}][-TREND_RUNS:]
-
-
-def _signed(n: int) -> str:
-    return f"{n:+d}"
+    return rm.with_run(history, label, provisioned=provisioned, tests=tests)
 
 
 def report_line(entry: dict, runs: list[dict]) -> str:
     """The one line every run prints: value, baseline, the change since the previous run, the trend over the recorded
     runs, the alarm line and the verdict (``ok``, ``report`` above the baseline and within the alarm line, ``fail``)."""
-    value, ceiling = entry["provisioned"], entry["ceiling"]
-    alarm, limit = entry.get("alarm_line"), entry["limit"]
-    verdict = "fail" if entry["status"] == "over" else ("report" if entry["status"] == "report" else "ok")
-    previous = runs[-2]["provisioned"] if len(runs) >= 2 else None
-    delta = _signed(value - previous) if previous is not None else "n/a"
-    trend = f"{_signed(value - runs[0]['provisioned'])} over {len(runs)} runs" if len(runs) >= 2 else "n/a (no earlier run recorded)"
-    base = _signed(value - ceiling) if isinstance(ceiling, int) else "n/a"
-    return (
-        f"storage_touch value={value} baseline={ceiling} vs_baseline={base} delta={delta} trend({TREND_RUNS})={trend} "
-        f"alarm_line={alarm if alarm is not None else limit} verdict: {verdict}"
+    alarm = entry.get("alarm_line")
+    verdict = rm.FAIL if entry["status"] == "over" else (rm.REPORT if entry["status"] == "report" else rm.OK)
+    return rm.report_line(
+        "storage_touch", "provisioned", entry["provisioned"], entry["ceiling"], alarm if alarm is not None else entry["limit"], verdict, runs
     )
 
 
 def summary_markdown(entry: dict, runs: list[dict]) -> str:
     """The job-summary block of one run: the report line and the recorded values, oldest first."""
-    values = ", ".join(str(r["provisioned"]) for r in runs) or "none"
-    return f"### storage-touch fan-in [{entry['suite']}]\n\n`{report_line(entry, runs)}`\n\nRecorded runs, oldest first: {values}\n"
+    return rm.summary_markdown(f"storage-touch fan-in [{entry['suite']}]", [report_line(entry, runs)], "provisioned", runs)
 
 
 def _read_fan_in_report(path: Path) -> tuple[dict | None, str | None]:
@@ -287,10 +265,11 @@ def main(argv: list[str] | None = None) -> int:
         runs = with_run(load_history(args.history), args.label, entry["provisioned"], entry["tests"])
         out.write(report_line(entry, runs) + "\n")
         if entry["status"] == "report":
-            out.write(
-                f"::warning title=storage-touch::provisioned={entry['provisioned']} is {entry['provisioned'] - entry['ceiling']} above the "
-                f"baseline {entry['ceiling']} and within the alarm line {entry['alarm_line']}: reported, not failed\n"
-            )
+            out.write(rm.warning_line(
+                "storage-touch",
+                f"provisioned={entry['provisioned']} is {entry['provisioned'] - entry['ceiling']} above the "
+                f"baseline {entry['ceiling']} and within the alarm line {entry['alarm_line']}: reported, not failed",
+            ) + "\n")
         _record(args, entry, runs, out)
     for problem in problems:
         out.write(problem + "\n")
@@ -300,18 +279,7 @@ def main(argv: list[str] | None = None) -> int:
 def _record(args: argparse.Namespace, entry: dict, runs: list[dict], out) -> None:
     """Write the history and the summary of this run. Neither can fail the check: they are advice, and a path that cannot
     be written is one line saying so."""
-    for path, text, what in ((args.history, json.dumps(runs, indent=1) + "\n", "history"), (args.summary, None, "summary")):
-        if path is None:
-            continue
-        try:
-            if what == "history":
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(text, encoding="utf-8")
-            else:
-                with path.open("a", encoding="utf-8") as fh:
-                    fh.write(summary_markdown(entry, runs))
-        except OSError as exc:
-            out.write(f"  storage-touch {what} not written to {path}: {type(exc).__name__}: {exc}\n")
+    rm.record(args.history, args.summary, runs, summary_markdown(entry, runs), out, tag="storage-touch")
 
 
 if __name__ == "__main__":

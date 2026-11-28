@@ -1,0 +1,3 @@
+### Changed
+
+- **The generic half of report mode is one stdlib-only module (RDR-258 Phase 3).** `tests/_report_mode.py` holds the verdict (`ok` to the baseline, `report` to the alarm line, `fail` past it), the fixed-format `<name> value= baseline= vs_baseline= delta= trend(10)= alarm_line= verdict:` line and its parser, the 10-run history (a re-run of one label replaces its entry, a corrupt file is no history), the `::warning::` line, the job-summary block and alarm-line validation. The storage-touch fan-in now imports it and prints exactly what it printed before; the sleep, DDL/WAL, file-size and context-budget ratchets take it in the commits that follow (nexus-2jomg.4).
