@@ -1421,6 +1421,39 @@ jobs:
             echo "no ledger report lines (block mode, or the ledger tests ran in the other group)"
           fi
 
+      # RDR-258 Phase 3 (nexus-2jomg.4, Sam 2026-11-28): the tree-derived ceilings are REPORT MODE. Each prints `<name> value=
+      # baseline= vs_baseline= delta= trend(10)= alarm_line= verdict:` on every run and fails only above its alarm line; the lint
+      # tests above gate the same lines. This one step prints the value lines to the job summary with a 10-run trend, on group 1
+      # only (the two groups read the same tree). The trend needs the earlier runs: each script keeps them in one small JSON file
+      # under ratchet-history/, which this cache carries from run to run (the newest `ratchet-history-*` entry restores, a push
+      # to develop saves a new one). A miss only means a trend reads "n/a" until runs accumulate. `always()`: a run that crossed
+      # a line still prints its value and is recorded. tests/scripts/test_ratchet_report_wiring.py keeps this wiring honest.
+      # The restore is always() too: the value-line step and the save run after a red lint step, so without it they would write a
+      # one-row history over the trend.
+      - name: Restore the ratchet histories
+        if: always() && matrix.group == 1
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v5
+        with:
+          path: ratchet-history
+          key: ratchet-history-${{ github.run_id }}
+          restore-keys: |
+            ratchet-history-
+
+      - name: Ratchet value lines (report mode)
+        if: always() && matrix.group == 1
+        run: |
+          set -uo pipefail
+          status=0
+          python3 scripts/sleep_ratchet.py check --history ratchet-history/sleep.json --summary "$GITHUB_STEP_SUMMARY" || status=1
+          exit "$status"
+
+      - name: Save the ratchet histories
+        if: always() && matrix.group == 1 && github.event_name == 'push' && hashFiles('ratchet-history/*.json') != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v5
+        with:
+          path: ratchet-history
+          key: ratchet-history-${{ github.run_id }}
+
   test-docs-readers:
     # nexus-q99w4 (Sam, 2026-10-05, option B): the doc-only fast lane skips
     # the shard matrix, but some tests read docs/ at assert time, so a

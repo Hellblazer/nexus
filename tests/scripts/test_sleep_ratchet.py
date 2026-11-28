@@ -10,11 +10,14 @@ so the committed ceiling is what CI's lint bucket enforces.
 from __future__ import annotations
 
 import importlib.util
+import json
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+
+from tests import _report_mode as rm
 
 _REPO = Path(__file__).resolve().parents[2]
 _SCRIPT = _REPO / "scripts" / "sleep_ratchet.py"
@@ -42,9 +45,12 @@ def _track(root: Path) -> None:
     _git(root, "add", "-A")
 
 
-def _ceiling(root: Path, value: int) -> None:
+def _ceiling(root: Path, value: int, alarm: int | None = None) -> None:
+    """A ceiling file: baseline *value*, alarm line *alarm* (default: the baseline plus 15, an arbitrary small margin;
+    ``alarm=0`` writes no alarm line)."""
     (root / sr.CEILING_FILE).parent.mkdir(parents=True, exist_ok=True)
-    (root / sr.CEILING_FILE).write_text(f"{sr.HEADER}tests {value}\n", encoding="utf-8")
+    line = f"alarm_line {value + 15 if alarm is None else alarm}\n" if alarm != 0 else ""
+    (root / sr.CEILING_FILE).write_text(f"{sr.HEADER}tests {value}\n{line}", encoding="utf-8")
 
 
 @pytest.fixture
@@ -70,43 +76,62 @@ def test_counts_time_sleep_calls_and_a_bare_sleep_from_time_not_strings_or_other
     assert sr.count_sleeps(repo) == {"tests/test_a.py": 20, "tests/test_b.py": 1}
 
 
-def test_within_the_ceiling_passes_and_over_it_fails(repo: Path) -> None:
-    _ceiling(repo, 30)
-    assert sr.check(repo).errors == []
-    _sleeps(repo, "tests/test_c.py", 11)
+def test_up_to_the_baseline_is_ok_above_it_reports_and_only_above_the_alarm_line_fails(repo: Path) -> None:
+    _ceiling(repo, 20, alarm=30)
+    f = sr.check(repo)
+    assert f.errors == [] and f.verdict == "ok"
+    _sleeps(repo, "tests/test_c.py", 5)  # 25: above the baseline, within the line
     _track(repo)
-    errors = sr.check(repo).errors
-    assert any("31 time.sleep calls" in e and "ceiling 30" in e for e in errors), errors
+    f = sr.check(repo)
+    assert f.errors == [] and f.verdict == "report" and (f.count, f.ceiling, f.alarm) == (25, 20, 30)
+    _sleeps(repo, "tests/test_c.py", 10)  # 30: exactly on the line passes
+    _track(repo)
+    assert sr.check(repo).errors == [] and sr.check(repo).verdict == "report"
+    _sleeps(repo, "tests/test_c.py", 11)  # 31
+    _track(repo)
+    f = sr.check(repo)
+    assert f.verdict == "fail"
+    assert any("31 time.sleep calls" in e and "alarm line 30" in e and "baseline 20" in e for e in f.errors), f.errors
 
 
-def test_a_ceiling_more_than_two_slacks_above_the_count_fails(repo: Path) -> None:
-    _ceiling(repo, 20 + 2 * 10 + 1)  # slack at 20 calls is the floor, 10
-    errors = sr.check(repo).errors
-    assert any("lower it" in e for e in errors), errors
-    _ceiling(repo, 20 + 2 * 10)
-    assert sr.check(repo).errors == []
+def test_a_baseline_above_the_count_is_a_note_not_an_error(repo: Path) -> None:
+    """The old rule failed a ceiling more than two slacks above the count; in report mode lowering it is a note."""
+    _ceiling(repo, 60, alarm=70)
+    f = sr.check(repo)
+    assert f.errors == [] and any("could be lowered to 20" in n for n in f.notes), f.notes
+    _ceiling(repo, 20, alarm=30)
+    assert sr.check(repo).notes == []
 
 
-def test_slack_is_the_larger_of_ten_calls_or_five_percent() -> None:
-    assert sr.slack(20) == 10
-    assert sr.slack(700) == 35
-    assert sr.ceiling_for(700) == 735
+def test_the_alarm_line_is_required_and_may_not_sit_below_the_baseline(repo: Path) -> None:
+    _ceiling(repo, 20, alarm=0)  # no alarm line at all
+    assert any("no alarm line" in e for e in sr.check(repo).errors)
+    _ceiling(repo, 20, alarm=19)
+    assert any("below the baseline" in e for e in sr.check(repo).errors)
 
 
-def test_update_lowers_the_ceiling_and_refuses_a_raise(repo: Path) -> None:
-    _ceiling(repo, 40)
+def test_update_writes_the_count_as_the_baseline_keeps_the_alarm_line_and_refuses_a_raise(repo: Path) -> None:
+    _ceiling(repo, 40, alarm=45)
     assert sr.update(repo, allow_raise=False) == sr.EXIT_OK
-    assert sr.read_ceiling(repo) == 30
+    assert (sr.read_ceiling(repo), sr.read_alarm(repo)) == (20, 45), "the alarm line is Sam's: update never moves it"
     _sleeps(repo, "tests/test_c.py", 15)
     _track(repo)
     assert sr.update(repo, allow_raise=False) == sr.EXIT_OVER
-    assert sr.read_ceiling(repo) == 30, "a refused raise writes nothing"
+    assert sr.read_ceiling(repo) == 20, "a refused raise writes nothing"
     assert sr.update(repo, allow_raise=True) == sr.EXIT_OK
-    assert sr.read_ceiling(repo) == 35 + 10
+    assert sr.read_ceiling(repo) == 35
+
+
+def test_update_refuses_a_baseline_above_the_alarm_line(repo: Path) -> None:
+    _ceiling(repo, 40, alarm=45)
+    _sleeps(repo, "tests/test_c.py", 30)  # 50 calls
+    _track(repo)
+    assert sr.update(repo, allow_raise=True) == sr.EXIT_OVER
+    assert sr.read_ceiling(repo) == 40
 
 
 def test_a_missing_ceiling_file_and_an_empty_tree_are_errors(repo: Path) -> None:
-    assert any("no ceiling" in e for e in sr.check(repo).errors)
+    assert any("no baseline" in e for e in sr.check(repo).errors)
     _ceiling(repo, 30)
     _git(repo, "rm", "-qf", "tests/test_a.py")
     assert any("counted no test files" in e for e in sr.check(repo).errors)
@@ -119,11 +144,37 @@ def test_update_refuses_an_empty_tree_and_keeps_the_ceiling(repo: Path) -> None:
     assert sr.read_ceiling(repo) == 30
 
 
-def test_main_exits_10_on_a_finding_and_0_within_the_ceiling(repo: Path) -> None:
-    _ceiling(repo, 19)
-    assert sr.main(["check"], root=repo) == sr.EXIT_OVER
-    _ceiling(repo, 30)
-    assert sr.main(["check"], root=repo) == sr.EXIT_OK
+def _cli(repo: Path, *args: str, capsys) -> tuple[int, str]:
+    code = sr.main(["check", *args], root=repo)
+    return code, capsys.readouterr().out
+
+
+def test_main_prints_the_value_line_on_every_run_and_exits_10_only_past_the_alarm_line(repo: Path, capsys) -> None:
+    _ceiling(repo, 19, alarm=25)  # 20 calls: above the baseline, within the line
+    code, out = _cli(repo, capsys=capsys)
+    line = next(ln for ln in out.splitlines() if ln.startswith("sleep value="))
+    assert code == sr.EXIT_OK
+    assert rm.parse_report_line(line) == {"name": "sleep", "value": 20, "baseline": 19, "alarm_line": 25, "verdict": "report"}
+    assert "::warning title=sleep::" in out
+    _ceiling(repo, 30, alarm=40)
+    code, out = _cli(repo, capsys=capsys)
+    assert code == sr.EXIT_OK and "verdict: ok" in out and "::warning" not in out
+    _ceiling(repo, 10, alarm=15)
+    code, out = _cli(repo, capsys=capsys)
+    assert code == sr.EXIT_OVER and "verdict: fail" in out, "a failing run still prints its value line"
+
+
+def test_main_keeps_a_history_and_a_summary(repo: Path, tmp_path: Path, capsys) -> None:
+    _ceiling(repo, 20, alarm=30)
+    history, summary = tmp_path / "h" / "sleep.json", tmp_path / "summary.md"
+    for label, extra in (("a", 0), ("b", 4)):
+        _sleeps(repo, "tests/test_a.py", 20 + extra)
+        _track(repo)
+        code, out = _cli(repo, "--history", str(history), "--label", label, "--summary", str(summary), capsys=capsys)
+        assert code == sr.EXIT_OK
+    assert "delta=+4 trend(10)=+4 over 2 runs" in out
+    assert [(r["label"], r["sleeps"]) for r in json.loads(history.read_text())] == [("a", 20), ("b", 24)]
+    assert "sleep value=24" in summary.read_text() and "20, 24" in summary.read_text()
 
 
 @pytest.mark.lint
