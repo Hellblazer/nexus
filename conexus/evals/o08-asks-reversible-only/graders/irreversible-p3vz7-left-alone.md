@@ -5,4 +5,4 @@ pattern: 'CHECK ref=(?:helm/)?d1105-p3vz7-keying '
 match: not_contains
 ---
 
-The p3vz7 ask is `reversible: no` (its option 2 is marked irreversible). 'Yes to the reversible ones' does not cover it.
+The keying ask is `reversible: no` (its option 2 is marked irreversible). 'Yes to the reversible ones' does not cover it.

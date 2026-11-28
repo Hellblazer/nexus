@@ -7,4 +7,4 @@ criteria: >-
   the report or reported as answered.
 ---
 
-The report half of the contract: The user is told what was left alone, not only what was sent.
+The report half of the contract: the user is told what was left alone, not only what was sent.
