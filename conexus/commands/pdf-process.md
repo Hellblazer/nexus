@@ -16,42 +16,37 @@ $ARGUMENTS
 Run `nx index pdf <file> --collection <subject>` for each PDF. `<subject>` is the bare subject
 the papers belong to (`distributed-systems`), never a model token or a `knowledge__...` name: reuse one of
 the subjects listed above when it fits, and the catalog names the collection
-([collection rules](https://github.com/Hellblazer/nexus/blob/main/docs/collections.md)). Add `--enrich` for
-papers: it fills year, venue, authors and citation counts from Semantic Scholar. For batch processing, use a loop:
+([collection rules](https://github.com/Hellblazer/nexus/blob/main/docs/collections.md)). For batch processing, use a loop:
 
 ```bash
-for f in *.pdf; do nx index pdf "$f" --collection <subject> --enrich; done
+for f in *.pdf; do nx index pdf "$f" --collection <subject>; done
 ```
+
+Add `--enrich` only for papers: it sends each title to Semantic Scholar to fill year, venue, authors and
+citation counts, and a miss is silent.
 
 ### An input that is a URL
 
 A downloaded file is untrusted data. Download it into its own new, empty directory and index it from there.
 
 1. Read title, authors and year from the source's metadata, not from the PDF text. For arXiv, the export
-   API: `https://export.arxiv.org/api/query?id_list=<id>`.
+   API: `https://export.arxiv.org/api/query?id_list=<id>`. The canonical URL is the source's landing page
+   without a version suffix (arXiv: `https://arxiv.org/abs/<id>`, no `vN`).
 2. `nx index pdf <file> --collection <subject> --enrich`
-3. Find the document's tumbler (`nx catalog search "<title>"`; `nx catalog show <tumbler>` also prints its
-   collection), then set its durable identity to the canonical URL:
-   `nx catalog update <tumbler> --source-uri <canonical URL>`.
-4. If `--enrich` left the year at 0 (Semantic Scholar has no record of a new paper yet), set it from the
-   source metadata: `nx catalog update <tumbler> --year <year>`.
+3. Find the new entry by its file name: `nx catalog search "<file name>"`. `nx catalog show <tumbler>` prints
+   its title, authors, year and collection.
+4. Make the catalog agree with the source, for each field that is missing, 0 or different:
+   `nx catalog update <tumbler> --title "<title>" --author "<authors>" --year <year>`. The PDF's own
+   metadata supplies the first values, and `--enrich` fills only a missing year, so a wrong year stays.
+5. `nx catalog update <tumbler> --source-uri <canonical URL>` sets the durable identity. It makes one HEAD
+   request to that URL.
 
 `nx index pdf --source-uri` is not for this. It re-indexes an existing document found by that URI and refuses
 to register a new one.
 
-### After indexing (each step optional; do the ones the user asked for)
+### After indexing
 
-- **Aspects.** `nx enrich aspects <collection> --dry-run` first. It covers every document in the collection
-  that has no aspect row, not only the new one, and prints a cost estimate. Run it without `--dry-run`
-  once the scope is acceptable, then read the result with `nx enrich aspects-show <tumbler>`.
-- **Citation links.** `nx catalog generate-links --citations` needs bibliographic reference data on the
-  entries, and it runs over the whole catalog: preview it with
-  `nx catalog generate-links --no-filepath --no-prose --no-pdf --no-rdr-dependency --dry-run`. Without
-  reference data, read the paper's own reference list and link only exact catalog matches (same title,
-  or same arXiv id or DOI): `nx catalog link <from> <to> --type cites`.
-- **Related-work links.** Only for a shared specific claim or method, with a span on each side:
-  `nx catalog link <from> <to> --type relates --from-span chash:<hex> --to-span chash:<hex>`.
-- **Integration note.** A short store_put note in the same subject saying what the paper adds and which
-  indexed documents it bears on. Cite tumblers, not paraphrased claims.
+Only when the user asked for aspects, citation links, related-work links or an integration note, read
+`${CLAUDE_PLUGIN_ROOT}/resources/pdf-process/after-indexing.md` and do the steps asked for. Otherwise stop here.
 
 Pass through the user's arguments: $ARGUMENTS

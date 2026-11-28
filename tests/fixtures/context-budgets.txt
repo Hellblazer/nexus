@@ -20,7 +20,7 @@ conexus/commands/debug.md 1743
 conexus/commands/devonthink-index.md 2058
 conexus/commands/implement.md 2375
 conexus/commands/nx-preflight.md 1215
-conexus/commands/pdf-process.md 3194
+conexus/commands/pdf-process.md 2572
 conexus/commands/plan-audit.md 1593
 conexus/commands/rdr-accept.md 1564
 conexus/commands/rdr-audit.md 4485
@@ -36,6 +36,7 @@ conexus/resources/agent-shared/ERROR_HANDLING.md 6668
 conexus/resources/agent-shared/MAINTENANCE.md 3825
 conexus/resources/agent-shared/README.md 2565
 conexus/resources/agent-shared/RELAY_TEMPLATE.md 7278
+conexus/resources/pdf-process/after-indexing.md 2516
 conexus/resources/rdr/README-TEMPLATE.md 568
 conexus/resources/rdr/REGISTER.md 3426
 conexus/resources/rdr/TEMPLATE.md 10839

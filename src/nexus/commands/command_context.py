@@ -18,7 +18,6 @@ from __future__ import annotations
 import os
 import re
 import subprocess
-import threading
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -28,6 +27,7 @@ import click
 from nexus.beads_state import NO_BEADS_DATABASE_NOTE, failure_summary, is_no_beads_database
 from nexus.bounded_subprocess import run_bounded
 from nexus.commands.claude_md_language import detect_language
+from nexus.commands.pdf_process_preamble import knowledge_subjects_block, pdf_files_block
 from nexus.commands.preflight_doctor import nx_doctor_block
 from nexus.util.nx_argv import nx_argv
 
@@ -418,93 +418,6 @@ def test_locations_block(root: Path) -> list[str]:
     if not found:
         return [header, "No test directories found"]
     return [header] + [f"- {d}" for d in found]
-
-
-#: Directories a PDF scan never enters: VCS metadata, dependency trees and the agent worktrees
-#: (each a full copy of the checkout, so their PDFs duplicate the real ones).
-_PDF_SCAN_SKIP_DIRS: frozenset[str] = frozenset({".git", ".venv", "venv", "node_modules", "__pycache__"})
-_PDF_SCAN_SKIP_PATHS: tuple[tuple[str, ...], ...] = ((".claude", "worktrees"),)
-_PDF_LIST_CAP: int = 20
-
-
-def _pdf_path_skipped(parts: tuple[str, ...]) -> bool:
-    """True when a relative path (as parts) sits under a skipped directory."""
-    if any(part in _PDF_SCAN_SKIP_DIRS for part in parts[:-1]):
-        return True
-    return any(parts[: len(skip)] == skip for skip in _PDF_SCAN_SKIP_PATHS)
-
-
-def _git_visible_pdfs(root: Path) -> list[str] | None:
-    """PDFs git would show under *root* (tracked, or untracked and not ignored), or ``None`` when
-    *root* is not in a git work tree or git failed.  One bounded ``git ls-files``: it honours
-    ``.gitignore`` without a subprocess per directory."""
-    try:
-        proc = run_bounded(
-            ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ":(icase)*.pdf"],
-            timeout=_PREAMBLE_TIMEOUT,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if proc.returncode != 0:
-        return None
-    return [p for p in (proc.stdout or "").split("\0") if p]
-
-
-def _walked_pdfs(root: Path) -> list[str]:
-    """Breadth-first scan of *root* for PDFs, shallowest first, stopping at the cap."""
-    found: list[str] = []
-    level = [root]
-    try:
-        while level and len(found) < _PDF_LIST_CAP:
-            nxt: list[Path] = []
-            for directory in level:
-                with os.scandir(directory) as it:
-                    entries = sorted(it, key=lambda e: e.name)
-                for entry in entries:
-                    rel_parts = (*directory.relative_to(root).parts, entry.name)
-                    if entry.is_dir(follow_symlinks=False):
-                        if not _pdf_path_skipped((*rel_parts, "")):
-                            nxt.append(directory / entry.name)
-                    elif entry.name.lower().endswith(".pdf") and not _pdf_path_skipped(rel_parts):
-                        found.append("/".join(rel_parts))
-                        if len(found) >= _PDF_LIST_CAP:
-                            return found
-            level = nxt
-    except OSError:
-        pass
-    return found
-
-
-def pdf_files_block(root: Path) -> list[str]:
-    """Return PDF files found under *root*, up to 20, shallowest first.
-
-    Skips ``.git``, ``.venv``, ``node_modules`` and ``.claude/worktrees`` (full copies of the
-    checkout), and, inside a git work tree, anything git ignores (one ``git ls-files``).  The
-    shallowest paths win the cap, so a file in the working directory is never hidden behind a
-    fixture tree.
-
-    Args:
-        root: The directory to scan.
-
-    Returns:
-        ``["### PDF Files in Current Directory", ...]`` with relative paths,
-        or a fallback when none found.
-    """
-    header = "### PDF Files in Current Directory"
-    listed = _git_visible_pdfs(root)
-    if listed is None:
-        pdfs = _walked_pdfs(root)
-    else:
-        kept = [
-            p for p in listed
-            if p.lower().endswith(".pdf")
-            and not _pdf_path_skipped(tuple(p.split("/")))
-            and (root / p).is_file()  # a tracked file deleted in the work tree is still listed by git
-        ]
-        pdfs = sorted(kept, key=lambda p: (p.count("/"), p))[:_PDF_LIST_CAP]
-    if not pdfs:
-        return [header, "No PDF files found"]
-    return [header] + pdfs
 
 
 def tool_check_block(tool: str, section_heading: str, fail_message: str) -> list[str]:
@@ -1282,70 +1195,6 @@ def knowledge_tidy(args: tuple[str, ...]) -> None:
         "All entries stored via store_put tool: collection='knowledge'",
     ])
     print("\n".join(parts))
-
-
-#: Seconds the subject listing may take before the preamble prints its fallback line.
-_SUBJECTS_TIMEOUT: float = 8.0
-#: Subjects printed, largest first; the rest are counted, not listed.
-_SUBJECTS_LISTED: int = 40
-_SUBJECTS_FALLBACK: str = "(could not list subjects here; `nx collection list` shows them, the OWNER column of the knowledge rows)"
-
-
-def _knowledge_subjects() -> list[tuple[str, int]]:
-    """``(subject, documents)`` for every live knowledge collection, largest first.
-
-    Reads what ``nx collection list`` reads: the vector listing's live rows (a row's
-    ``owner_id`` is its subject; a minted ``c<id>`` label is not) and the catalog's per-collection
-    document counts.  Raises on any failure; the caller owns the fallback.
-    """
-    from nexus.catalog.factory import make_catalog_reader  # noqa: PLC0415 — command-local import (catalog)
-    from nexus.db import make_t3  # noqa: PLC0415 — command-local import (db)
-    from nexus.db.http_vector_client import live_collection_rows  # noqa: PLC0415 — command-local import (http_vector_client)
-
-    rows = [
-        row for row in live_collection_rows(make_t3())
-        if isinstance(row, dict) and row.get("content_type") == "knowledge"
-    ]
-    reader = make_catalog_reader()
-    counts = reader.collection_doc_counts() if reader is not None else {}
-    docs: dict[str, int] = {}
-    for row in rows:
-        name = str(row.get("name", ""))
-        subject = str(row.get("owner_id") or name)
-        if subject:
-            docs[subject] = docs.get(subject, 0) + int(counts.get(name, 0))
-    return sorted(docs.items(), key=lambda kv: (-kv[1], kv[0]))
-
-
-def knowledge_subjects_block() -> list[str]:
-    """The "Existing Indexed Collections" section: bare subject names with document counts.
-
-    Bounded by ``_SUBJECTS_TIMEOUT`` (the read runs on a daemon thread) and by
-    ``_SUBJECTS_LISTED`` lines.  Any failure or timeout prints one fallback line; it never
-    raises.
-    """
-    header = "### Existing Indexed Collections"
-    box: list[list[tuple[str, int]]] = []
-
-    def _read() -> None:
-        try:
-            box.append(_knowledge_subjects())
-        except Exception:  # noqa: BLE001 — a preamble probe never aborts the command
-            pass
-
-    worker = threading.Thread(target=_read, name="pdf-process-subjects", daemon=True)
-    worker.start()
-    worker.join(_SUBJECTS_TIMEOUT)
-    if worker.is_alive() or not box:
-        return [header, "", _SUBJECTS_FALLBACK]
-    subjects = box[0]
-    if not subjects:
-        return [header, "", "(no knowledge subjects yet; the first `nx index pdf --collection <subject>` creates one)"]
-    lines = [header, "", "Knowledge subjects (reuse one when it fits):"]
-    lines += [f"- {name} ({n} documents)" for name, n in subjects[:_SUBJECTS_LISTED]]
-    if len(subjects) > _SUBJECTS_LISTED:
-        lines.append(f"- ... and {len(subjects) - _SUBJECTS_LISTED} more (`nx collection list`)")
-    return lines
 
 
 @command_context.command("pdf-process")
