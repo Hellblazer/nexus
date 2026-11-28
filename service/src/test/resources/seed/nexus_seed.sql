@@ -1,0 +1,703 @@
+-- SPDX-License-Identifier: AGPL-3.0-or-later
+--
+-- nexus_seed.sql -- the one head-schema seeding file for TEST SUBSTRATES (nexus-clfse.2).
+--
+-- TEST SUBSTRATE ONLY. This file is never loaded against production, a managed tenant's database, or any database whose
+-- rows a person depends on. It exists so that a gate, a probe or an engine test that needs a fixed state (a chunk with no
+-- owner, an orphan past its grace, a quarantine sibling, a deliberately contradictory registry row) builds it in ONE place,
+-- which breaks in the commit that changes the schema, instead of in a hand-kept INSERT that stays green until a release.
+--
+-- Follows the schema through changeset vectors-081-1 (the last include before the grants blocks of
+-- db.changelog-master.xml; the last definer of the quarantine functions called below is vectors-085-2, and of the
+-- reaper expiry vectors-086-2). The rule is that a changeset after that one which touches a table or function used here changes this
+-- file in the same commit; nothing checks the rule yet (see below).
+--
+-- ENFORCED, AND NOT ENFORCED.
+--   Enforced, by NexusSeedHelperTest on the migrated schema: each function's rows, ids and refusals; that the file defines only
+--   CREATE OR REPLACE FUNCTION pg_temp.nx_seed_*, each SECURITY INVOKER; that loading and calling it creates no persistent object
+--   (the tenant leaves of nx_seed_tenant excepted); the client-owned quarantine; the timeout restore, also on the exception path;
+--   the refusal of a seed into another tenant as nexus_svc. As nexus_svc only that refusal and nx_seed_collection are exercised;
+--   the other functions are exercised as the schema owner.
+--   NOT ENFORCED: that the changeset named above is still the last one. That pin is a comment until step 3's schema guard
+--   (nexus-clfse.2) derives the tail of db.changelog-master.xml and compares it; the test checks only the comment's format. Until then
+--   drift is caught only as a hard failure on the migrated schema: a seed the schema no longer accepts (a new NOT NULL column, a
+--   renamed column or function, a changed signature) raises in NexusSeedHelperTest. A change the schema accepts silently (a new
+--   nullable column this file leaves unset, a changed function body) is not caught.
+--
+-- HOW IT IS USED. The file defines only pg_temp.nx_seed_* functions, every one SECURITY INVOKER, and nothing else: no table, no
+-- type, no grant, no row. A session loads the file (psql -f, or one JDBC Statement.execute) and then calls the functions
+-- by their qualified names, pg_temp.nx_seed_...(). The functions live and die with that session. They need TEMP on the
+-- database (the owner has it; nexus_svc has it from PUBLIC). The caller must be the schema owner or nexus_svc with the tenant GUC
+-- (nexus.tenant) set, because the functions run as the caller and Row Level Security applies.
+--
+-- THE ONE DDL. nx_seed_tenant calls the engine's own nexus.create_tenant_partitions (the leaves a tenant's first token creates),
+-- because a chunk of a tenant that has no leaf is refused by tuple routing. nx_seed_collection calls it. This is persistent DDL, in test
+-- substrates only, the same as minting a tenant (accepted by halcyon, T2 nexus/clfse2-seed-helper-rulings-2026-11-27, amended); it runs
+-- in the caller's transaction, so a refused seed rolls the leaves back. No other function here does any DDL; NexusSeedHelperTest diffs
+-- pg_proc and pg_class around every other call.
+--
+-- CONTRACT OF EVERY FUNCTION.
+--   * It returns the number of rows it wrote (nx_seed_collection and nx_seed_invalid_collection return the collection_id), and
+--     RAISEs when that number is not the number asked for. There is no ON CONFLICT DO NOTHING: a duplicate or a mismatch raises,
+--     except where the conflict clause is the engine's own (nx_seed_chunks, see there).
+--   * A row that names a collection carries the registry's id beside the name (chunks_collection_id_check and its siblings,
+--     vectors-068), taken from the registry row in the same statement. The collection must be registered first.
+--   * Back-dating is a named, counted UPDATE (nx_seed_age_*), never a column of an insert. A NULL age raises (it would write NULL).
+--   * A quarantine is the engine's own work. nx_seed_quarantine ages the orphans if they are young, then calls
+--     nexus.gc_quarantine_orphans_bounded with the caller's back-dated stamp and asserts the moved count. It writes no quarantine
+--     metadata itself, so the rows read as client-owned (nexus.reaper_owns_quarantined_row is false). The engine function sets
+--     lock_timeout and statement_timeout with set_config(..., is_local => true), which would outlive the call inside the caller's
+--     transaction; nx_seed_quarantine puts both back to what they were.
+--   * A lifecycle that contradicts the name and a chroma:// source_uri are written only by the nx_seed_invalid_* functions; the plain
+--     functions refuse them. nx_seed_invalid_collection_owner sets an owner the name does not carry; the plain functions do not
+--     check owners at all.
+--   * A quarantine row exists only through nx_seed_quarantine: nx_seed_chunks refuses a collection whose lifecycle is quarantine and
+--     metadata carrying a key only the quarantine functions write.
+--   * A count asked for is required: the three counted functions (nx_seed_age_chunks, nx_seed_age_orphans, nx_seed_quarantine) take
+--     the expected count with no default, and a NULL one raises.
+--
+-- NOT HERE (deferred, no caller yet): topic_assignments, topic_links, taxonomy_meta, document_highlights, chunk_orphaned_at inserts
+-- (a row appears when a manifest row is deleted; nx_seed_age_orphans moves it), and the data_moves re-open of the mvv check (a ledger
+-- write, done on a stopped substrate by the check's own seed step).
+
+-- nx_seed_tenant(tenant) -> leaves created. Idempotent: a tenant whose leaves exist returns 0.
+CREATE OR REPLACE FUNCTION pg_temp.nx_seed_tenant(p_tenant text)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $nx$
+DECLARE
+    v_made  integer;
+    v_again integer;
+BEGIN
+    IF p_tenant IS NULL OR p_tenant = '' THEN
+        RAISE EXCEPTION 'nx_seed_tenant: a tenant is required';
+    END IF;
+    v_made := nexus.create_tenant_partitions('nexus.chunks'::regclass, p_tenant, true, true)
+            + nexus.create_tenant_partitions('nexus.taxonomy_centroids'::regclass, p_tenant, true, true);
+    v_again := nexus.create_tenant_partitions('nexus.chunks'::regclass, p_tenant, true, true)
+             + nexus.create_tenant_partitions('nexus.taxonomy_centroids'::regclass, p_tenant, true, true);
+    IF v_again <> 0 THEN
+        RAISE EXCEPTION 'nx_seed_tenant: tenant % still lacked % leaf(s) after they were created', p_tenant, v_again;
+    END IF;
+    RETURN v_made;
+END
+$nx$;
+
+-- nx_seed__collection: the shared body of nx_seed_collection and nx_seed_invalid_collection. Not for callers.
+CREATE OR REPLACE FUNCTION pg_temp.nx_seed__collection(
+    p_tenant text, p_name text, p_content_type text, p_owner_id text, p_model text, p_model_version text,
+    p_dimension integer, p_lifecycle_state text, p_coherent boolean)
+RETURNS bigint
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $nx$
+DECLARE
+    v_model_dim integer;
+    v_dim       integer;
+    v_row       nexus.catalog_collections%ROWTYPE;
+    v_id        bigint;
+    v_n         integer;
+BEGIN
+    IF p_tenant IS NULL OR p_tenant = '' OR p_name IS NULL OR p_name = '' THEN
+        RAISE EXCEPTION 'nx_seed_collection: a tenant and a name are required';
+    END IF;
+    SELECT m.dimension INTO v_model_dim FROM nexus.embedding_models m WHERE m.embedding_model = p_model;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'nx_seed_collection: model % is not in nexus.embedding_models', p_model;
+    END IF;
+    v_dim := COALESCE(p_dimension, v_model_dim);
+    IF v_dim <> v_model_dim THEN
+        RAISE EXCEPTION 'nx_seed_collection: dimension % given, but model % is % wide', v_dim, p_model, v_model_dim;
+    END IF;
+    IF p_lifecycle_state IS NULL OR p_lifecycle_state NOT IN ('live', 'quarantine', 'dormant', 'disputed') THEN
+        RAISE EXCEPTION 'nx_seed_collection: lifecycle_state % is not one of live, quarantine, dormant, disputed', p_lifecycle_state;
+    END IF;
+    IF p_coherent AND ((p_name LIKE 'quarantine-%') <> (p_lifecycle_state = 'quarantine')) THEN
+        RAISE EXCEPTION 'nx_seed_collection: lifecycle % contradicts the name % (a quarantine row is named quarantine-...; nx_seed_invalid_collection writes a contradiction on purpose)',
+            p_lifecycle_state, p_name;
+    END IF;
+
+    SELECT * INTO v_row FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant AND cc.name = p_name;
+    IF FOUND THEN
+        IF (v_row.content_type, v_row.owner_id, v_row.embedding_model, v_row.model_version, v_row.dimension, v_row.lifecycle_state)
+               IS DISTINCT FROM (p_content_type, p_owner_id, p_model, p_model_version, v_dim, p_lifecycle_state) THEN
+            RAISE EXCEPTION 'nx_seed_collection: (%, %) exists and differs: row has (%, %, %, %, %, %), asked for (%, %, %, %, %, %)',
+                p_tenant, p_name,
+                v_row.content_type, v_row.owner_id, v_row.embedding_model, v_row.model_version, v_row.dimension, v_row.lifecycle_state,
+                p_content_type, p_owner_id, p_model, p_model_version, v_dim, p_lifecycle_state;
+        END IF;
+        RETURN v_row.collection_id;
+    END IF;
+
+    PERFORM pg_temp.nx_seed_tenant(p_tenant);
+    INSERT INTO nexus.catalog_collections
+        (tenant_id, name, content_type, owner_id, embedding_model, model_version, dimension, lifecycle_state)
+    VALUES (p_tenant, p_name, p_content_type, p_owner_id, p_model, p_model_version, v_dim, p_lifecycle_state)
+    RETURNING collection_id INTO v_id;
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    IF v_n <> 1 OR v_id IS NULL THEN
+        RAISE EXCEPTION 'nx_seed_collection: wrote % row(s) for (%, %), wanted 1', v_n, p_tenant, p_name;
+    END IF;
+    RETURN v_id;
+END
+$nx$;
+
+-- nx_seed_collection(tenant, name, content_type, owner_id, model, model_version, dimension, lifecycle_state) -> collection_id.
+-- A repeat with the same attributes returns the existing id and writes nothing; a repeat with any other attribute raises.
+-- The lifecycle must agree with the name (quarantine-... <=> quarantine). dimension NULL means the model's.
+CREATE OR REPLACE FUNCTION pg_temp.nx_seed_collection(
+    p_tenant text, p_name text, p_content_type text, p_owner_id text, p_model text,
+    p_model_version text DEFAULT 'v1', p_dimension integer DEFAULT NULL, p_lifecycle_state text DEFAULT 'live')
+RETURNS bigint
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $nx$
+BEGIN
+    RETURN pg_temp.nx_seed__collection(p_tenant, p_name, p_content_type, p_owner_id, p_model, p_model_version,
+                                       p_dimension, p_lifecycle_state, true);
+END
+$nx$;
+
+-- nx_seed_document(tenant, tumbler, collection, title, deleted_at, source_uri) -> 1. Stamps physical_collection and
+-- physical_collection_id from the registry. A chroma:// source_uri is refused (nx_seed_invalid_source_uri writes one).
+CREATE OR REPLACE FUNCTION pg_temp.nx_seed_document(
+    p_tenant text, p_tumbler text, p_collection text, p_title text,
+    p_deleted_at timestamptz DEFAULT NULL, p_source_uri text DEFAULT NULL)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $nx$
+DECLARE
+    v_cid bigint;
+    v_n   integer;
+BEGIN
+    SELECT cc.collection_id INTO v_cid FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant AND cc.name = p_collection;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'nx_seed_document: collection % is not registered for tenant %', p_collection, p_tenant;
+    END IF;
+    IF p_source_uri LIKE 'chroma://%' THEN
+        RAISE EXCEPTION 'nx_seed_document: source_uri % is a chroma:// value; use nx_seed_invalid_source_uri to write one on purpose', p_source_uri;
+    END IF;
+    IF EXISTS (SELECT 1 FROM nexus.catalog_documents d WHERE d.tenant_id = p_tenant AND d.tumbler = p_tumbler) THEN
+        RAISE EXCEPTION 'nx_seed_document: document % already exists for tenant %', p_tumbler, p_tenant;
+    END IF;
+    INSERT INTO nexus.catalog_documents
+        (tenant_id, tumbler, title, physical_collection, physical_collection_id, deleted_at, source_uri)
+    VALUES (p_tenant, p_tumbler, p_title, p_collection, v_cid, p_deleted_at, COALESCE(p_source_uri, ''));
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    IF v_n <> 1 THEN
+        RAISE EXCEPTION 'nx_seed_document: wrote % row(s) for (%, %), wanted 1', v_n, p_tenant, p_tumbler;
+    END IF;
+    RETURN v_n;
+END
+$nx$;
+
+-- nx_seed_chunks(tenant, collection, chashes, texts, vectors, metadata) -> distinct chunks written.
+--   chashes   text[]   64 lowercase hex characters each (the chunk's natural id)
+--   texts     text[]   one per chash
+--   vectors   text[]   pgvector literals such as '[0.1,0.2,...]', one per chash, of the registered model's width; NULL means the
+--                      zero vector of that width. The width picks the column (384, 768 or 1024), the registered model and
+--                      collection_id come from the registry row.
+--   metadata  jsonb[]  one per chash; NULL means '{}'
+-- The conflict behaviour is the engine's store route (PgVectorRepository.upsertChunksInternal, ~1352-1390), on the head schema:
+-- duplicate chashes in one call collapse first-wins; the conflict target is the NAME key (tenant_id, collection, chash,
+-- embedding_model) until gate 3 holds on the install (a nexus.rdr229_gate_latch row 'gate3', read per call as the route does) and the
+-- ID key (tenant_id, collection_id, chash, embedding_model) from then on; a chash that exists has its text and vector replaced,
+-- collection_id set (and, on the id key, collection), its metadata merged (stored || incoming), retention reset to 'full' and
+-- last_written_at restamped. NOT modelled: the route's delete_keys (it strips named metadata keys before the merge), and the
+-- twin-key retry (a single session has no racing writer). The route's behaviour is pinned for THIS file by NexusSeedHelperTest
+-- (aRepeatWriteFollowsTheStoreRoute..., theConflictArmFollowsTheRoute...). tests/test_chunk_seed.py pins the Python helper
+-- tests/_chunk_seed.py, not this file; step 5 of nexus-clfse.2 re-points those parity tests at this file.
+-- It writes no manifest row (the chunk has no owner) and refuses a quarantine: a collection whose lifecycle is quarantine, and
+-- metadata with a key only the quarantine functions write (quarantined_at, quarantined_by, reaper_quarantined_at, origin_collection,
+-- origin_collection_id).
+CREATE OR REPLACE FUNCTION pg_temp.nx_seed_chunks(
+    p_tenant text, p_collection text, p_chashes text[], p_texts text[],
+    p_vectors text[] DEFAULT NULL, p_metadata jsonb[] DEFAULT NULL)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $nx$
+DECLARE
+    v_model text;
+    v_cid   bigint;
+    v_life  text;
+    v_dim   integer;
+    v_zero  text;
+    v_bad   integer;
+    v_want  integer;
+    v_n     integer;
+    v_byid  boolean;
+BEGIN
+    SELECT cc.embedding_model, cc.collection_id, cc.lifecycle_state INTO v_model, v_cid, v_life
+      FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant AND cc.name = p_collection;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'nx_seed_chunks: collection % is not registered for tenant %', p_collection, p_tenant;
+    END IF;
+    IF v_life = 'quarantine' THEN
+        RAISE EXCEPTION 'nx_seed_chunks: collection % has lifecycle quarantine; a quarantine is seeded only by nx_seed_quarantine', p_collection;
+    END IF;
+    SELECT m.dimension INTO v_dim FROM nexus.embedding_models m WHERE m.embedding_model = v_model;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'nx_seed_chunks: model % of collection % is not in nexus.embedding_models', v_model, p_collection;
+    END IF;
+    IF p_chashes IS NULL OR cardinality(p_chashes) = 0 THEN
+        RAISE EXCEPTION 'nx_seed_chunks: no chashes given';
+    END IF;
+    IF p_texts IS NULL OR cardinality(p_texts) <> cardinality(p_chashes)
+       OR (p_vectors IS NOT NULL AND cardinality(p_vectors) <> cardinality(p_chashes))
+       OR (p_metadata IS NOT NULL AND cardinality(p_metadata) <> cardinality(p_chashes)) THEN
+        RAISE EXCEPTION 'nx_seed_chunks: the arrays differ in length (chashes %, texts %, vectors %, metadata %)',
+            cardinality(p_chashes), cardinality(p_texts), cardinality(p_vectors), cardinality(p_metadata);
+    END IF;
+    SELECT count(*) INTO v_bad FROM unnest(p_chashes) h WHERE h IS NULL OR h !~ '^[0-9a-f]{64}$';
+    IF v_bad <> 0 THEN
+        RAISE EXCEPTION 'nx_seed_chunks: % chash value(s) are not 64 lowercase hex characters', v_bad;
+    END IF;
+    IF p_metadata IS NOT NULL AND EXISTS (
+           SELECT 1 FROM unnest(p_metadata) m
+            WHERE jsonb_exists_any(m, ARRAY['quarantined_at', 'quarantined_by', 'reaper_quarantined_at', 'origin_collection', 'origin_collection_id'])) THEN
+        RAISE EXCEPTION 'nx_seed_chunks: metadata carries a key reserved for quarantine (quarantined_at, quarantined_by, reaper_quarantined_at, origin_collection, origin_collection_id); only nx_seed_quarantine writes them';
+    END IF;
+    SELECT count(DISTINCT h) INTO v_want FROM unnest(p_chashes) h;
+    v_zero := '[' || repeat('0,', v_dim - 1) || '0]';
+    v_byid := EXISTS (SELECT 1 FROM nexus.rdr229_gate_latch l WHERE l.gate = 'gate3');
+
+    -- One statement text, two conflict targets: ON CONFLICT cannot take its arbiter from a variable. $1.. are the USING values below.
+    EXECUTE format($q$
+        WITH src AS (
+            SELECT DISTINCT ON (h.chash) h.chash, h.ord
+              FROM unnest($3) WITH ORDINALITY AS h(chash, ord)
+             ORDER BY h.chash, h.ord
+        )
+        INSERT INTO nexus.chunks
+            (tenant_id, collection, chash, chunk_text, embedding_384, embedding_768, embedding_1024, metadata, embedding_model, collection_id)
+        SELECT $1, $2, decode(s.chash, 'hex'), $4[s.ord],
+               CASE WHEN $9 = 384  THEN COALESCE($5[s.ord], $10)::nexus.vector(384)  END,
+               CASE WHEN $9 = 768  THEN COALESCE($5[s.ord], $10)::nexus.vector(768)  END,
+               CASE WHEN $9 = 1024 THEN COALESCE($5[s.ord], $10)::nexus.vector(1024) END,
+               COALESCE($6[s.ord], '{}'::jsonb), $7, $8
+          FROM src s
+        ON CONFLICT %s DO UPDATE SET
+            %s
+            chunk_text      = EXCLUDED.chunk_text,
+            embedding_384   = EXCLUDED.embedding_384,
+            embedding_768   = EXCLUDED.embedding_768,
+            embedding_1024  = EXCLUDED.embedding_1024,
+            collection_id   = EXCLUDED.collection_id,
+            metadata        = COALESCE(nexus.chunks.metadata, '{}'::jsonb) || EXCLUDED.metadata,
+            retention       = 'full',
+            last_written_at = now()$q$,
+        CASE WHEN v_byid THEN '(tenant_id, collection_id, chash, embedding_model)' ELSE '(tenant_id, collection, chash, embedding_model)' END,
+        CASE WHEN v_byid THEN 'collection = EXCLUDED.collection,' ELSE '' END)
+      USING p_tenant, p_collection, p_chashes, p_texts, p_vectors, p_metadata, v_model, v_cid, v_dim, v_zero;
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    IF v_n <> v_want THEN
+        RAISE EXCEPTION 'nx_seed_chunks: wrote % row(s) under (%, %), wanted %', v_n, p_tenant, p_collection, v_want;
+    END IF;
+    RETURN v_n;
+END
+$nx$;
+
+-- nx_seed_manifest(tenant, doc, collection, chashes, first_position) -> manifest rows written. The chunks must exist
+-- (fk_catalog_chunks_chunk) and the document must exist; chunk_index is the position. A position already taken raises.
+CREATE OR REPLACE FUNCTION pg_temp.nx_seed_manifest(
+    p_tenant text, p_doc text, p_collection text, p_chashes text[], p_first_position integer DEFAULT 0)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $nx$
+DECLARE
+    v_model text;
+    v_cid   bigint;
+    v_n     integer;
+    v_want  integer;
+    v_miss  integer;
+    v_taken integer[];
+BEGIN
+    SELECT cc.embedding_model, cc.collection_id INTO v_model, v_cid
+      FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant AND cc.name = p_collection;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'nx_seed_manifest: collection % is not registered for tenant %', p_collection, p_tenant;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM nexus.catalog_documents d WHERE d.tenant_id = p_tenant AND d.tumbler = p_doc) THEN
+        RAISE EXCEPTION 'nx_seed_manifest: document % does not exist for tenant %', p_doc, p_tenant;
+    END IF;
+    IF p_chashes IS NULL OR cardinality(p_chashes) = 0 OR p_first_position IS NULL OR p_first_position < 0 THEN
+        RAISE EXCEPTION 'nx_seed_manifest: chashes and a non-negative first position are required';
+    END IF;
+    v_want := cardinality(p_chashes);
+    SELECT count(*) INTO v_miss FROM unnest(p_chashes) h
+     WHERE h IS NULL OR h !~ '^[0-9a-f]{64}$'
+        OR NOT EXISTS (SELECT 1 FROM nexus.chunks c
+                        WHERE c.tenant_id = p_tenant AND c.collection = p_collection
+                          AND c.chash = decode(h, 'hex') AND c.embedding_model = v_model);
+    IF v_miss <> 0 THEN
+        RAISE EXCEPTION 'nx_seed_manifest: % chunk(s) of the list have no nexus.chunks row in (%, %)', v_miss, p_tenant, p_collection;
+    END IF;
+    SELECT array_agg(m.position ORDER BY m.position) INTO v_taken FROM nexus.catalog_document_chunks m
+     WHERE m.tenant_id = p_tenant AND m.doc_id = p_doc
+       AND m.position BETWEEN p_first_position AND p_first_position + v_want - 1;
+    IF v_taken IS NOT NULL THEN
+        RAISE EXCEPTION 'nx_seed_manifest: document % already has manifest position(s) %', p_doc, v_taken;
+    END IF;
+
+    INSERT INTO nexus.catalog_document_chunks
+        (tenant_id, doc_id, position, chash, chunk_index, collection, embedding_model, collection_id)
+    SELECT p_tenant, p_doc, p_first_position + (h.ord - 1)::integer, decode(h.chash, 'hex'),
+           p_first_position + (h.ord - 1)::integer, p_collection, v_model, v_cid
+      FROM unnest(p_chashes) WITH ORDINALITY AS h(chash, ord);
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    IF v_n <> v_want THEN
+        RAISE EXCEPTION 'nx_seed_manifest: wrote % row(s) for document %, wanted %', v_n, p_doc, v_want;
+    END IF;
+    RETURN v_n;
+END
+$nx$;
+
+-- nx_seed_topics(tenant, collection, labels) -> topics written. A label that already names a topic of the collection raises
+-- (nx_seed_centroids finds a topic by its label, so a label names one).
+CREATE OR REPLACE FUNCTION pg_temp.nx_seed_topics(p_tenant text, p_collection text, p_labels text[])
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $nx$
+DECLARE
+    v_cid   bigint;
+    v_n     integer;
+    v_dup   text[];
+BEGIN
+    SELECT cc.collection_id INTO v_cid FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant AND cc.name = p_collection;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'nx_seed_topics: collection % is not registered for tenant %', p_collection, p_tenant;
+    END IF;
+    IF p_labels IS NULL OR cardinality(p_labels) = 0 THEN
+        RAISE EXCEPTION 'nx_seed_topics: no labels given';
+    END IF;
+    SELECT array_agg(DISTINCT l) INTO v_dup FROM unnest(p_labels) l
+     WHERE l IS NULL OR EXISTS (SELECT 1 FROM nexus.topics t WHERE t.tenant_id = p_tenant AND t.collection = p_collection AND t.label = l)
+        OR (SELECT count(*) FROM unnest(p_labels) x WHERE x = l) > 1;
+    IF v_dup IS NOT NULL THEN
+        RAISE EXCEPTION 'nx_seed_topics: label(s) % are null, repeated, or already name a topic of (%, %)', v_dup, p_tenant, p_collection;
+    END IF;
+    INSERT INTO nexus.topics (tenant_id, label, collection, created_at, collection_id)
+    SELECT p_tenant, l, p_collection, now(), v_cid FROM unnest(p_labels) l;
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    IF v_n <> cardinality(p_labels) THEN
+        RAISE EXCEPTION 'nx_seed_topics: wrote % row(s) for (%, %), wanted %', v_n, p_tenant, p_collection, cardinality(p_labels);
+    END IF;
+    RETURN v_n;
+END
+$nx$;
+
+-- nx_seed_centroids(tenant, collection, labels, vectors) -> centroids written, one per label, for the topic of that label.
+-- vectors are pgvector literals of the registered model's width (NULL: the zero vector). A label that names no topic, or two, or
+-- a topic that already has a centroid under the model, raises.
+CREATE OR REPLACE FUNCTION pg_temp.nx_seed_centroids(
+    p_tenant text, p_collection text, p_labels text[], p_vectors text[] DEFAULT NULL)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $nx$
+DECLARE
+    v_model text;
+    v_cid   bigint;
+    v_dim   integer;
+    v_zero  text;
+    v_n     integer;
+    v_bad   text[];
+BEGIN
+    SELECT cc.embedding_model, cc.collection_id INTO v_model, v_cid
+      FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant AND cc.name = p_collection;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'nx_seed_centroids: collection % is not registered for tenant %', p_collection, p_tenant;
+    END IF;
+    SELECT m.dimension INTO v_dim FROM nexus.embedding_models m WHERE m.embedding_model = v_model;
+    IF p_labels IS NULL OR cardinality(p_labels) = 0
+       OR (p_vectors IS NOT NULL AND cardinality(p_vectors) <> cardinality(p_labels)) THEN
+        RAISE EXCEPTION 'nx_seed_centroids: labels are required and vectors, when given, match them one to one';
+    END IF;
+    SELECT array_agg(l) INTO v_bad FROM unnest(p_labels) l
+     WHERE (SELECT count(*) FROM nexus.topics t WHERE t.tenant_id = p_tenant AND t.collection = p_collection AND t.label = l) <> 1;
+    IF v_bad IS NOT NULL THEN
+        RAISE EXCEPTION 'nx_seed_centroids: label(s) % do not each name exactly one topic of (%, %)', v_bad, p_tenant, p_collection;
+    END IF;
+    SELECT array_agg(l) INTO v_bad FROM unnest(p_labels) l
+     WHERE EXISTS (SELECT 1 FROM nexus.taxonomy_centroids c JOIN nexus.topics t ON t.tenant_id = c.tenant_id AND t.id = c.topic_id
+                    WHERE t.tenant_id = p_tenant AND t.collection = p_collection AND t.label = l
+                      AND c.collection = p_collection AND c.embedding_model = v_model);
+    IF v_bad IS NOT NULL THEN
+        RAISE EXCEPTION 'nx_seed_centroids: topic(s) % already have a centroid under model %', v_bad, v_model;
+    END IF;
+    v_zero := '[' || repeat('0,', v_dim - 1) || '0]';
+
+    INSERT INTO nexus.taxonomy_centroids
+        (tenant_id, collection, topic_id, label, embedding_384, embedding_768, embedding_1024, embedding_model, collection_id)
+    SELECT p_tenant, p_collection, t.id, l.label,
+           CASE WHEN v_dim = 384  THEN COALESCE(p_vectors[l.ord], v_zero)::nexus.vector(384)  END,
+           CASE WHEN v_dim = 768  THEN COALESCE(p_vectors[l.ord], v_zero)::nexus.vector(768)  END,
+           CASE WHEN v_dim = 1024 THEN COALESCE(p_vectors[l.ord], v_zero)::nexus.vector(1024) END,
+           v_model, v_cid
+      FROM unnest(p_labels) WITH ORDINALITY AS l(label, ord)
+      JOIN nexus.topics t ON t.tenant_id = p_tenant AND t.collection = p_collection AND t.label = l.label;
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    IF v_n <> cardinality(p_labels) THEN
+        RAISE EXCEPTION 'nx_seed_centroids: wrote % row(s) for (%, %), wanted %', v_n, p_tenant, p_collection, cardinality(p_labels);
+    END IF;
+    RETURN v_n;
+END
+$nx$;
+
+-- nx_seed_aspects(tenant, collection, doc, source_path, source_uri, model_version, extractor_name) -> 1: one document_aspects
+-- row for an existing document. source_path is unique per collection; a repeat raises.
+CREATE OR REPLACE FUNCTION pg_temp.nx_seed_aspects(
+    p_tenant text, p_collection text, p_doc_id text, p_source_path text, p_source_uri text,
+    p_model_version text DEFAULT 'm', p_extractor_name text DEFAULT 'e')
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $nx$
+DECLARE
+    v_cid bigint;
+    v_n   integer;
+BEGIN
+    SELECT cc.collection_id INTO v_cid FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant AND cc.name = p_collection;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'nx_seed_aspects: collection % is not registered for tenant %', p_collection, p_tenant;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM nexus.catalog_documents d WHERE d.tenant_id = p_tenant AND d.tumbler = p_doc_id) THEN
+        RAISE EXCEPTION 'nx_seed_aspects: document % does not exist for tenant %', p_doc_id, p_tenant;
+    END IF;
+    IF EXISTS (SELECT 1 FROM nexus.document_aspects a WHERE a.tenant_id = p_tenant AND a.collection = p_collection AND a.source_path = p_source_path) THEN
+        RAISE EXCEPTION 'nx_seed_aspects: (%, %) already has an aspects row for source_path %', p_tenant, p_collection, p_source_path;
+    END IF;
+    INSERT INTO nexus.document_aspects
+        (tenant_id, collection, source_path, extracted_at, model_version, extractor_name, source_uri, doc_id, collection_id)
+    VALUES (p_tenant, p_collection, p_source_path, now(), p_model_version, p_extractor_name, p_source_uri, p_doc_id, v_cid);
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    IF v_n <> 1 THEN
+        RAISE EXCEPTION 'nx_seed_aspects: wrote % row(s) for (%, %), wanted 1', v_n, p_tenant, p_doc_id;
+    END IF;
+    RETURN v_n;
+END
+$nx$;
+
+-- nx_seed_age_chunks(tenant, collection, age, expected) -> chunks aged: sets last_written_at to now() - age on every chunk of the
+-- collection. expected is the row count asked for and is required (no default; NULL raises), as is the age. Zero rows always raises (an
+-- aging that moved nothing is vacuous). reapable(c) counts its grace from the later of last_written_at and chunk_orphaned_at, so an orphan with an
+-- orphaned_at record needs nx_seed_age_orphans too (nx_seed_quarantine does both).
+CREATE OR REPLACE FUNCTION pg_temp.nx_seed_age_chunks(
+    p_tenant text, p_collection text, p_age interval, p_expected integer)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $nx$
+DECLARE
+    v_n integer;
+BEGIN
+    IF p_age IS NULL THEN
+        RAISE EXCEPTION 'nx_seed_age_chunks: an age is required';
+    END IF;
+    IF p_expected IS NULL THEN
+        RAISE EXCEPTION 'nx_seed_age_chunks: the expected row count is required';
+    END IF;
+    UPDATE nexus.chunks c SET last_written_at = now() - p_age WHERE c.tenant_id = p_tenant AND c.collection = p_collection;
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    IF v_n = 0 THEN
+        RAISE EXCEPTION 'nx_seed_age_chunks: no rows in (%, %)', p_tenant, p_collection;
+    END IF;
+    IF v_n <> p_expected THEN
+        RAISE EXCEPTION 'nx_seed_age_chunks: expected % row(s) in (%, %), updated %', p_expected, p_tenant, p_collection, v_n;
+    END IF;
+    RETURN v_n;
+END
+$nx$;
+
+-- nx_seed_age_orphans(tenant, collection, age, expected) -> orphan records aged: sets chunk_orphaned_at.orphaned_at to now() - age.
+-- Same count and age rules as nx_seed_age_chunks (the expected count is required).
+CREATE OR REPLACE FUNCTION pg_temp.nx_seed_age_orphans(
+    p_tenant text, p_collection text, p_age interval, p_expected integer)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $nx$
+DECLARE
+    v_n integer;
+BEGIN
+    IF p_age IS NULL THEN
+        RAISE EXCEPTION 'nx_seed_age_orphans: an age is required';
+    END IF;
+    IF p_expected IS NULL THEN
+        RAISE EXCEPTION 'nx_seed_age_orphans: the expected row count is required';
+    END IF;
+    UPDATE nexus.chunk_orphaned_at o SET orphaned_at = now() - p_age WHERE o.tenant_id = p_tenant AND o.collection = p_collection;
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    IF v_n = 0 THEN
+        RAISE EXCEPTION 'nx_seed_age_orphans: no rows in (%, %)', p_tenant, p_collection;
+    END IF;
+    IF v_n <> p_expected THEN
+        RAISE EXCEPTION 'nx_seed_age_orphans: expected % row(s) in (%, %), updated %', p_expected, p_tenant, p_collection, v_n;
+    END IF;
+    RETURN v_n;
+END
+$nx$;
+
+-- nx_seed_age_document_deleted(tenant, tumbler, age) -> 1: moves a soft-deleted document's deleted_at back to now() - age. A document
+-- that is not deleted raises (seed it deleted with nx_seed_document(..., deleted_at)), and so does a NULL age (it would write a NULL
+-- deleted_at, which un-deletes the document).
+CREATE OR REPLACE FUNCTION pg_temp.nx_seed_age_document_deleted(p_tenant text, p_tumbler text, p_age interval)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $nx$
+DECLARE
+    v_deleted timestamptz;
+    v_n       integer;
+BEGIN
+    IF p_age IS NULL THEN
+        RAISE EXCEPTION 'nx_seed_age_document_deleted: an age is required';
+    END IF;
+    SELECT d.deleted_at INTO v_deleted FROM nexus.catalog_documents d WHERE d.tenant_id = p_tenant AND d.tumbler = p_tumbler;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'nx_seed_age_document_deleted: document % does not exist for tenant %', p_tumbler, p_tenant;
+    END IF;
+    IF v_deleted IS NULL THEN
+        RAISE EXCEPTION 'nx_seed_age_document_deleted: document % of tenant % is not deleted (deleted_at is NULL)', p_tumbler, p_tenant;
+    END IF;
+    UPDATE nexus.catalog_documents d SET deleted_at = now() - p_age
+     WHERE d.tenant_id = p_tenant AND d.tumbler = p_tumbler AND d.deleted_at IS NOT NULL;
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    IF v_n <> 1 THEN
+        RAISE EXCEPTION 'nx_seed_age_document_deleted: updated % row(s) for (%, %), wanted 1', v_n, p_tenant, p_tumbler;
+    END IF;
+    RETURN v_n;
+END
+$nx$;
+
+-- nx_seed_quarantine(tenant, collection, quarantine_collection, quarantined_at, expected) -> chunks moved.
+-- The engine's own quarantine, with the caller's back-dated stamp:
+--   1. the orphans of the collection (no manifest row) that are younger than the 30 day grace are aged to 40 days (last_written_at
+--      and chunk_orphaned_at), so reapable(c) holds; chunks with a manifest row are not touched and are not moved;
+--   2. nexus.gc_quarantine_orphans_bounded(dim, tenant, collection, quarantine_collection, <stamp>, 20, 100000) moves them,
+--      registers the sibling from the origin's attributes with lifecycle_state 'quarantine', and writes quarantined_at,
+--      origin_collection and origin_collection_id into the moved rows' metadata (and nothing else: no quarantined_by);
+--   3. the moved count must equal expected (required, no default; NULL raises) and nothing may remain reapable.
+-- The sibling's name must start with quarantine-. The stamp is the UTC ISO text the engine writes, to the second. The engine function
+-- sets lock_timeout and statement_timeout for its transaction; both are put back to what the session had.
+CREATE OR REPLACE FUNCTION pg_temp.nx_seed_quarantine(
+    p_tenant text, p_collection text, p_quarantine_collection text, p_quarantined_at timestamptz, p_expected bigint)
+RETURNS bigint
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $nx$
+DECLARE
+    v_model     text;
+    v_dim       integer;
+    v_lock_to   text;
+    v_stmt_to   text;
+    v_moved     bigint;
+    v_remaining bigint;
+BEGIN
+    IF p_quarantine_collection IS NULL OR p_quarantine_collection NOT LIKE 'quarantine-%' THEN
+        RAISE EXCEPTION 'nx_seed_quarantine: the sibling name % must start with quarantine-', p_quarantine_collection;
+    END IF;
+    IF p_quarantined_at IS NULL THEN
+        RAISE EXCEPTION 'nx_seed_quarantine: a quarantined_at is required';
+    END IF;
+    IF p_expected IS NULL THEN
+        RAISE EXCEPTION 'nx_seed_quarantine: the expected moved count is required';
+    END IF;
+    SELECT cc.embedding_model INTO v_model FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant AND cc.name = p_collection;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'nx_seed_quarantine: origin collection % is not registered for tenant %', p_collection, p_tenant;
+    END IF;
+    SELECT m.dimension INTO v_dim FROM nexus.embedding_models m WHERE m.embedding_model = v_model;
+
+    UPDATE nexus.chunks c SET last_written_at = now() - interval '40 days'
+     WHERE c.tenant_id = p_tenant AND c.collection = p_collection AND c.last_written_at > now() - interval '31 days'
+       AND NOT EXISTS (SELECT 1 FROM nexus.catalog_document_chunks m
+                        WHERE m.tenant_id = c.tenant_id AND m.collection = c.collection AND m.chash = c.chash);
+    UPDATE nexus.chunk_orphaned_at o SET orphaned_at = now() - interval '40 days'
+     WHERE o.tenant_id = p_tenant AND o.collection = p_collection AND o.orphaned_at > now() - interval '31 days';
+
+    v_lock_to := current_setting('lock_timeout');
+    v_stmt_to := current_setting('statement_timeout');
+    SELECT g.moved, g.remaining INTO v_moved, v_remaining
+      FROM nexus.gc_quarantine_orphans_bounded(
+               v_dim, p_tenant, p_collection, p_quarantine_collection,
+               to_char(p_quarantined_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), 20, 100000) g;
+    PERFORM set_config('lock_timeout', v_lock_to, true);
+    PERFORM set_config('statement_timeout', v_stmt_to, true);
+
+    IF v_moved IS NULL OR v_moved = 0 THEN
+        RAISE EXCEPTION 'nx_seed_quarantine: the engine moved no chunk of (%, %): none is an orphan past its grace', p_tenant, p_collection;
+    END IF;
+    IF v_moved <> p_expected THEN
+        RAISE EXCEPTION 'nx_seed_quarantine: expected % chunk(s) moved from (%, %), the engine moved %', p_expected, p_tenant, p_collection, v_moved;
+    END IF;
+    IF v_remaining <> 0 THEN
+        RAISE EXCEPTION 'nx_seed_quarantine: % reapable chunk(s) remain in (%, %) after the sweep', v_remaining, p_tenant, p_collection;
+    END IF;
+    RETURN v_moved;
+END
+$nx$;
+
+-- nx_seed_invalid_collection(tenant, name, content_type, owner_id, model, model_version, lifecycle_state) -> collection_id.
+-- A registry row whose lifecycle_state may contradict its name (a quarantine-named row that says live, a plain name that says
+-- quarantine), for the checks that assert the engine reads the column, not the name. Same repeat/mismatch rules as nx_seed_collection.
+CREATE OR REPLACE FUNCTION pg_temp.nx_seed_invalid_collection(
+    p_tenant text, p_name text, p_content_type text, p_owner_id text, p_model text, p_model_version text, p_lifecycle_state text)
+RETURNS bigint
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $nx$
+BEGIN
+    RETURN pg_temp.nx_seed__collection(p_tenant, p_name, p_content_type, p_owner_id, p_model, p_model_version,
+                                       NULL, p_lifecycle_state, false);
+END
+$nx$;
+
+-- nx_seed_invalid_collection_owner(tenant, name, owner_id) -> 1: sets a registry row's owner_id to one its name does not carry
+-- (the shape catalog-044 left on production rows).
+CREATE OR REPLACE FUNCTION pg_temp.nx_seed_invalid_collection_owner(p_tenant text, p_name text, p_owner_id text)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $nx$
+DECLARE
+    v_n integer;
+BEGIN
+    IF p_owner_id IS NULL OR p_owner_id = '' THEN
+        RAISE EXCEPTION 'nx_seed_invalid_collection_owner: an owner_id is required (the column is NOT NULL and non-empty)';
+    END IF;
+    UPDATE nexus.catalog_collections cc SET owner_id = p_owner_id WHERE cc.tenant_id = p_tenant AND cc.name = p_name;
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    IF v_n <> 1 THEN
+        RAISE EXCEPTION 'nx_seed_invalid_collection_owner: no registry row (%, %): updated % row(s), wanted 1', p_tenant, p_name, v_n;
+    END IF;
+    RETURN v_n;
+END
+$nx$;
+
+-- nx_seed_invalid_source_uri(tenant, tumbler, source_uri) -> 1: sets a document's source_uri to exactly the given value, which may
+-- be a chroma:// one that no client call writes (the residue shape of a file-routed collection).
+CREATE OR REPLACE FUNCTION pg_temp.nx_seed_invalid_source_uri(p_tenant text, p_tumbler text, p_source_uri text)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $nx$
+DECLARE
+    v_n integer;
+BEGIN
+    IF p_source_uri IS NULL THEN
+        RAISE EXCEPTION 'nx_seed_invalid_source_uri: a source_uri is required';
+    END IF;
+    UPDATE nexus.catalog_documents d SET source_uri = p_source_uri WHERE d.tenant_id = p_tenant AND d.tumbler = p_tumbler;
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    IF v_n <> 1 THEN
+        RAISE EXCEPTION 'nx_seed_invalid_source_uri: no document (%, %): updated % row(s), wanted 1', p_tenant, p_tumbler, v_n;
+    END IF;
+    RETURN v_n;
+END
+$nx$;
