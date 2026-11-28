@@ -216,6 +216,13 @@ export NX_ALLOW_PROD_WRITE="cloud-client-path-gate: deliberate post-deploy MVV w
 #       carries the refusal. Unset, an engine that reports a mode FAILS the
 #       gate (a live mode nobody asserted); an engine that reports none
 #       (before P3.2) reports B3 NOT RUN and the final sentinel line says so.
+#   NX_EXPECTED_CHUNK_KEY_CHECK_MODE=log-only tests/e2e/cloud-client-path-gate.sh
+#       the same for the chunk-metadata allow-list's mode (RDR-236 Phase 4 Step 2c; nexus-6pfgb.66): /v1/status
+#       through the edge must report that `chunk_key_check_mode`, `log-only` until the flip redeploy and `enforce`
+#       after it. conexus wires NX_CHUNK_KEY_CHECK_MODE; a mis-wired deploy would refuse every chunk write that
+#       names a key outside the CHUNK set. Unset, an engine that reports a mode FAILS the gate (a live mode nobody
+#       asserted); an engine that reports none (before Step 2c) reports B3b NOT RUN and the final sentinel line
+#       says so.
 #   NX_EXPECTED_SEARCH_PER_COLLECTION_ROUTE=served tests/e2e/cloud-client-path-gate.sh
 #       asserts leg L sees the per-collection search route SERVED (nexus-tu8wp.3):
 #       set it for the run after engine-service-v0.1.147's deploy, where an old
@@ -241,6 +248,13 @@ NX_EXPECTED_OWNERLESS_WRITE_MODE="${NX_EXPECTED_OWNERLESS_WRITE_MODE:-}"
 case "$NX_EXPECTED_OWNERLESS_WRITE_MODE" in
     ""|log-only|enforce) ;;
     *) echo "FATAL: NX_EXPECTED_OWNERLESS_WRITE_MODE=$NX_EXPECTED_OWNERLESS_WRITE_MODE is not one of: (unset), log-only, enforce." >&2; exit 2 ;;
+esac
+
+# RDR-236 Phase 4 Step 2c (nexus-6pfgb.66): the optional live-mode assertion for the chunk-key allow-list (leg B3b).
+NX_EXPECTED_CHUNK_KEY_CHECK_MODE="${NX_EXPECTED_CHUNK_KEY_CHECK_MODE:-}"
+case "$NX_EXPECTED_CHUNK_KEY_CHECK_MODE" in
+    ""|log-only|enforce) ;;
+    *) echo "FATAL: NX_EXPECTED_CHUNK_KEY_CHECK_MODE=$NX_EXPECTED_CHUNK_KEY_CHECK_MODE is not one of: (unset), log-only, enforce." >&2; exit 2 ;;
 esac
 
 # nexus-tu8wp.3: the optional assertion on leg L (the per-collection search route).
@@ -349,6 +363,44 @@ except Exception:
     return 3
 }
 B3_NOT_RUN=0
+
+# Leg B3b (RDR-236 Phase 4 Step 2c, nexus-6pfgb.66): the twin of _ownerless_mode_verdict for the chunk-key
+# allow-list's mode, `chunk_key_check_mode` on /v1/status. Same contract: 0 = asserted and holds, 1 = violation,
+# 3 = not run (the engine reports no such field, or the box is an engine before Step 2c). Unset NX_EXPECTED_CHUNK_KEY_CHECK_MODE
+# with an engine that reports a mode is a violation, so a live mode nobody asserted never reads as a clean pass.
+# tests/e2e/cloud_client_path_gate_b3_test.sh sources this function from the real script.
+_chunk_key_mode_verdict() {
+    local body="$1" expected="${2:-}" observed
+    observed="$(printf '%s' "$body" | "$E2E_PYTHON" -c "
+import json, sys
+try:
+    doc = json.load(sys.stdin)
+    if not isinstance(doc, dict) or 'embedding_mode' not in doc:
+        raise ValueError('not a status body')
+    print(doc.get('chunk_key_check_mode') or '')
+except Exception:
+    print('@@UNREADABLE@@')
+")"
+    if [ "$observed" = "@@UNREADABLE@@" ]; then
+        echo "B3b: /v1/status through the edge returned no readable status body (a curl failure, or an edge 401/403/502/WAF page), so the live chunk-key check mode could not be read; this is a failure whether or not NX_EXPECTED_CHUNK_KEY_CHECK_MODE is set"
+        return 1
+    fi
+    if [ -n "$expected" ]; then
+        if [ "$observed" = "$expected" ]; then
+            echo "ok [B3b]: /v1/status reports chunk_key_check_mode=$observed (expected $expected)"
+            return 0
+        fi
+        echo "B3b: /v1/status reports chunk_key_check_mode='${observed:-(absent)}', expected '$expected' — the deployed engine predates the chunk-key refusal, or conexus wired NX_CHUNK_KEY_CHECK_MODE to another value (a mis-wired deploy enforces and refuses every chunk write that names a key outside the CHUNK set)"
+        return 1
+    fi
+    if [ -n "$observed" ]; then
+        echo "B3b: /v1/status reports chunk_key_check_mode='$observed' but NX_EXPECTED_CHUNK_KEY_CHECK_MODE is unset, so the live mode was not asserted — re-run with NX_EXPECTED_CHUNK_KEY_CHECK_MODE=log-only (before the flip) or enforce (after it)"
+        return 1
+    fi
+    echo "NOT RUN [B3b]: NX_EXPECTED_CHUNK_KEY_CHECK_MODE is unset and /v1/status reports no chunk_key_check_mode (an engine before RDR-236 Phase 4 Step 2c, or an edge that strips the field), so the live mode was not asserted"
+    return 3
+}
+B3B_NOT_RUN=0
 
 # Leg J's compare logic (nexus-wbfpw.50): the engine reaper's liveness read from the
 # `reaper` object of /v1/status through the edge. Takes the status body and, for the
@@ -1016,6 +1068,14 @@ else
         3) echo "  $B3_LINE"; B3_NOT_RUN=1 ;;
         *) _leg_fail "$B3_LINE" ;;
     esac
+    # B3b: the same status body, the chunk-key allow-list's mode.
+    B3B_RC=0
+    B3B_LINE="$(_chunk_key_mode_verdict "$STATUS_BODY" "$NX_EXPECTED_CHUNK_KEY_CHECK_MODE")" || B3B_RC=$?
+    case "$B3B_RC" in
+        0) echo "  $B3B_LINE" ;;
+        3) echo "  $B3B_LINE"; B3B_NOT_RUN=1 ;;
+        *) _leg_fail "$B3B_LINE" ;;
+    esac
 fi
 
 # ── Legs C+D: real client code through the live config ───────────────────
@@ -1679,6 +1739,9 @@ fi
 PASS_NOTE=""
 if [ "$B3_NOT_RUN" = 1 ]; then
     PASS_NOTE="ownerless-write mode NOT asserted: B3 not run"
+fi
+if [ "$B3B_NOT_RUN" = 1 ]; then
+    PASS_NOTE="${PASS_NOTE:+$PASS_NOTE; }chunk-key check mode NOT asserted: B3b not run"
 fi
 if [ "$L_ROUTE_NOT_SERVED" = 1 ]; then
     PASS_NOTE="${PASS_NOTE:+$PASS_NOTE; }per-collection route NOT served: L saw the old engine's JSON 404"

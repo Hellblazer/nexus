@@ -384,6 +384,46 @@ check_wiring() {
 }
 check_wiring "B3 return 3 sets B3_NOT_RUN" '3\) echo "  \$B3_LINE"; B3_NOT_RUN=1'
 check_wiring "B3 violation is a leg failure" '\*\) _leg_fail "\$B3_LINE"'
+check_wiring "B3b return 3 sets B3B_NOT_RUN" '3\) echo "  \$B3B_LINE"; B3B_NOT_RUN=1'
+check_wiring "B3b violation is a leg failure" '\*\) _leg_fail "\$B3B_LINE"'
+check_wiring "B3b is judged on the status body leg B fetched" 'B3B_LINE="\$\(_chunk_key_mode_verdict "\$STATUS_BODY" "\$NX_EXPECTED_CHUNK_KEY_CHECK_MODE"\)"'
+check_wiring "the PASSED line carries the unasserted chunk-key mode note" 'PASS_NOTE="\$\{PASS_NOTE:\+\$PASS_NOTE; \}chunk-key check mode NOT asserted: B3b not run"'
+# Leg B3b (RDR-236 Phase 4 Step 2c, nexus-6pfgb.66): the chunk-key allow-list's mode, the twin of B3.
+sed -n '/^_chunk_key_mode_verdict() {/,/^}/p' "$GATE" > "$TMP/ckfn.sh"
+if [ "$(head -n 1 "$TMP/ckfn.sh")" != '_chunk_key_mode_verdict() {' ] || [ "$(tail -n 1 "$TMP/ckfn.sh")" != '}' ]; then
+  echo "[FAIL] _chunk_key_mode_verdict not found or not closed in $GATE (extracted $(wc -l < "$TMP/ckfn.sh") lines)"
+  echo "$NAME: $PASS passed, $((FAIL + 1)) failed"
+  exit 1
+fi
+run_ck() {
+  local label="$1" want_rc="$2" want_text="$3" body="$4" expected="$5" out rc
+  # shellcheck disable=SC1091
+  out="$(source "$TMP/ckfn.sh"; _chunk_key_mode_verdict "$body" "$expected")"
+  rc=$?
+  if [ "$rc" = "$want_rc" ] && [[ "$out" == *"$want_text"* ]]; then
+    PASS=$((PASS + 1)); echo "[ok]   $label"
+  else
+    FAIL=$((FAIL + 1)); echo "[FAIL] $label: want rc=$want_rc text='$want_text', got rc=$rc"
+    printf '%s\n' "$out" | sed 's/^/         /'
+  fi
+}
+CK_LOG='{"embedding_mode":"voyage","chunk_key_check_mode":"log-only"}'
+CK_ENF='{"embedding_mode":"voyage","chunk_key_check_mode":"enforce"}'
+CK_OLD='{"embedding_mode":"voyage","ownerless_write_mode":"enforce"}'
+run_ck "B3b: expected log-only, engine log-only -> ok (0)" 0 "ok [B3b]" "$CK_LOG" log-only
+run_ck "B3b: expected enforce, engine enforce -> ok (0)" 0 "ok [B3b]" "$CK_ENF" enforce
+run_ck "B3b: expected log-only, engine enforce -> violation (1): the dangerous mis-wire" \
+  1 "reports chunk_key_check_mode='enforce', expected 'log-only'" "$CK_ENF" log-only
+run_ck "B3b: expected enforce, engine log-only -> violation (1)" \
+  1 "reports chunk_key_check_mode='log-only', expected 'enforce'" "$CK_LOG" enforce
+run_ck "B3b: expected set, engine reports no chunk-key mode -> violation (1)" 1 "(absent)" "$CK_OLD" enforce
+run_ck "B3b: expected set, status body unreadable -> violation (1)" 1 "no readable status body" "" enforce
+run_ck "B3b: expected UNSET, engine reports a mode -> violation (1), names the knob" \
+  1 "NX_EXPECTED_CHUNK_KEY_CHECK_MODE is unset" "$CK_LOG" ""
+run_ck "B3b: expected UNSET, engine reports no chunk-key mode -> not run (3)" 3 "NOT RUN [B3b]" "$CK_OLD" ""
+run_ck "B3b: expected UNSET, status body empty (curl failed) -> violation (1), never not-run" \
+  1 "no readable status body" "" ""
+
 check_wiring "J is judged on the status body leg B fetched" 'J_LINE="\$\(_reaper_status_verdict "\$STATUS_BODY"\)"'
 check_wiring "O is judged on the status body leg B fetched" 'O_LINE="\$\(_reranker_status_verdict "\$STATUS_BODY"\)"'
 check_wiring "J violation is a leg failure" '_leg_fail "\$J_LINE"'

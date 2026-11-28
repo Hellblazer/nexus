@@ -467,6 +467,7 @@ def test_the_engine_starts_from_the_extracted_archive_with_the_four_dlls_beside_
     assert env["NX_SERVICE_PORT"] == "55002"
     assert env["NX_ONNX_MODEL_DIR"] == str(tmp_path / "models")
     assert env["NX_OWNERLESS_WRITE_MODE"] == "enforce"
+    assert env["NX_CHUNK_KEY_CHECK_MODE"] == "enforce"
     assert env["NX_DB_USER"] and env["NX_DB_PASS"]
 
 

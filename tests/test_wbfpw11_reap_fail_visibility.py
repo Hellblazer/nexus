@@ -93,7 +93,7 @@ def test_a_stranded_superseded_chunk_is_hidden_from_search_and_counted(
             [(tumbler, [{"chash": v2_chash, "position": 0}])],
             collection=collection, sweep=False,
             chunks=[{"chash": v2_chash, "text": v2,
-                     "metadata": {"indexed_at": datetime.now(UTC).isoformat()}}],
+                     "metadata": {}}],
         )
     finally:
         writer.close()
@@ -167,7 +167,7 @@ def test_chunks_with_a_live_owner_stay_visible_on_every_write_path(t2_service_en
             collection=collection,
             sweep=True,
             chunks=[{"chash": ch[k], "text": texts[k],
-                     "metadata": {"indexed_at": datetime.now(UTC).isoformat()}} for k in keys],
+                     "metadata": {}} for k in keys],
         )
     rows["combined write, carried over"] = (collection, ch["B"], texts["B"])
     rows["combined write, new"] = (collection, ch["C"], texts["C"])

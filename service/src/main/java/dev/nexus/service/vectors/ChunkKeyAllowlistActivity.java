@@ -28,12 +28,14 @@ import java.util.concurrent.atomic.LongAdder;
  * distinct writer while the limiter has room. Past its 10,000 keys, new writers share one overflow line, so the log
  * is a sample, not a proof that no writer was missed.
  *
- * <p>JVM-wide, never keyed by tenant, and reset only by tests; a tenant reset does not touch it. Step 2a is log mode
- * only, so nothing counts a refusal here; Step 2c adds that field when it adds the 422.
+ * <p>JVM-wide, never keyed by tenant, and reset only by tests; a tenant reset does not touch it. Step 2c (ENFORCE
+ * mode) keeps counting every offending request as would-refuse and adds {@link #refusedTotal}, the requests it
+ * answered with the 422; in log mode that count stays zero.
  */
 public final class ChunkKeyAllowlistActivity {
 
     private static final AtomicLong WOULD_REFUSE = new AtomicLong();
+    private static final AtomicLong REFUSED = new AtomicLong();
     private static final ConcurrentHashMap<String, LongAdder> BY_ROUTE_CLASS = new ConcurrentHashMap<>();
     private static final LongAdder LOG_OVERFLOW = new LongAdder();
 
@@ -53,6 +55,16 @@ public final class ChunkKeyAllowlistActivity {
         WOULD_REFUSE.incrementAndGet();
         offending.values().stream().distinct().forEach(c ->
             BY_ROUTE_CLASS.computeIfAbsent(route + "|" + c.wire(), k -> new LongAdder()).increment());
+    }
+
+    /** Count one offending request the engine refused (ENFORCE mode); it was also counted by {@link #recordWouldRefuse}. */
+    static void recordRefused() {
+        REFUSED.incrementAndGet();
+    }
+
+    /** @return client chunk-metadata writes the engine answered with the 422 since boot (ENFORCE mode only). */
+    public static long refusedTotal() {
+        return REFUSED.get();
     }
 
     /** @return client chunk-metadata writes that named a key outside the allow-list since boot. */
@@ -88,6 +100,7 @@ public final class ChunkKeyAllowlistActivity {
     /** Test-only reset: production code never calls this. */
     public static void resetForTests() {
         WOULD_REFUSE.set(0);
+        REFUSED.set(0);
         BY_ROUTE_CLASS.clear();
         LOG_OVERFLOW.reset();
     }

@@ -199,33 +199,34 @@ def _conflict_both(tenant: str, ids, docs, metas, vecs) -> None:
 
 
 def test_helper_rows_equal_the_routes_on_a_conflict_write(t2_service_env: str) -> None:
+    # Metadata keys are the two CHUNK keys: the engine refuses any other (RDR-236 Phase 4 Step 2c, enforce mode).
     a, b = _chash("parity a"), _chash("parity b")
     _seed_both([a, b], ["parity a v1", "parity b v1"],
-               [{"title": "a", "n": 1, "keep": "x"}, {}], [_vec(0.5), _vec(0.25)])
+               [{"chunk_text_hash": "ha", "embedding_model": "keep-model"}, {}], [_vec(0.5), _vec(0.25)])
     first = _dump(t2_service_env, _SEED)
     assert first == _dump(t2_service_env, _ROUTE), "the seed is the same in both"
     # A first write is pinned against literals, since the route cannot be the oracle for it any more.
     row_a = [r for r in first if r["chunk_text"] == "parity a v1"][0]
-    assert row_a["metadata"] == {"title": "a", "n": 1, "keep": "x"}
+    assert row_a["metadata"] == {"chunk_text_hash": "ha", "embedding_model": "keep-model"}
     assert row_a["retention"] == "full"
 
     # Conflict on `a`: text and vector replaced, metadata merged, `b` untouched.
-    _conflict_both(t2_service_env, [a], ["parity a v2"], [{"title": "a2", "extra": True}], [_vec(0.75)])
+    _conflict_both(t2_service_env, [a], ["parity a v2"], [{"chunk_text_hash": "ha2"}], [_vec(0.75)])
     second = _dump(t2_service_env, _ROUTE)
     assert second != first, "non-vacuity: the conflict write changed something"
     assert second == _dump(t2_service_env, _SEED), "conflict write"
     [row_a] = [r for r in second if r["chunk_text"] == "parity a v2"]
-    assert row_a["metadata"] == {"title": "a2", "n": 1, "keep": "x", "extra": True}
+    assert row_a["metadata"] == {"chunk_text_hash": "ha2", "embedding_model": "keep-model"}
 
 
 def test_duplicate_ids_in_one_call_collapse_first_wins_like_the_route(t2_service_env: str) -> None:
     a = _chash("dup a")
     _seed_both([a], ["dup seed"], [{}], [_vec(0.5)])
-    _conflict_both(t2_service_env, [a, a], ["dup first", "dup second"], [{"w": 1}, {"w": 2}], [_vec(0.5), _vec(0.25)])
+    _conflict_both(t2_service_env, [a, a], ["dup first", "dup second"], [{"embedding_model": "w1"}, {"embedding_model": "w2"}], [_vec(0.5), _vec(0.25)])
     seeded = _dump(t2_service_env, _SEED)
     assert seeded == _dump(t2_service_env, _ROUTE)
     assert [r["chunk_text"] for r in seeded] == ["dup first"]
-    assert seeded[0]["metadata"] == {"w": 1}
+    assert seeded[0]["metadata"] == {"embedding_model": "w1"}
 
 
 def test_a_reseed_restamps_last_written_at_like_the_route(t2_service_env: str) -> None:

@@ -448,7 +448,7 @@ dg_write_chunk() {
   doc="$("$E2E_PYTHON" -c "import json;print(json.load(open('$DG_DIR/resp.json'))['tumbler'])")"
   text="dual embedder gate probe $DG_UID $fam pass $pass"
   chash="$("$E2E_PYTHON" -c "import hashlib;print(hashlib.sha256(b'$text').hexdigest())")"
-  body="$("$E2E_PYTHON" -c "import json;print(json.dumps({'collection':'$coll','docs':[{'doc_id':'$doc','rows':[{'position':0,'chash':'$chash'}]}],'chunks':[{'chash':'$chash','text':'$text','metadata':{'source':'gate-dual'}}]}))")"
+  body="$("$E2E_PYTHON" -c "import json;print(json.dumps({'collection':'$coll','docs':[{'doc_id':'$doc','rows':[{'position':0,'chash':'$chash'}]}],'chunks':[{'chash':'$chash','text':'$text','metadata':{}}]}))")"
   dg_request POST /v1/catalog/manifest/write_many "$body"
   dg_expect_200 "POST /v1/catalog/manifest/write_many ($fam pass $pass)"
   dg_check "write one $fam chunk in pass $pass -> chunks_written==1" "d.get('chunks_written')==1"
@@ -742,7 +742,7 @@ dg_mvv_seed() {
     [ -n "$doc" ] || dg_fail "register mvv theme document $i returned no tumbler"
     chash="$("$E2E_PYTHON" -c "import hashlib, sys;print(hashlib.sha256(sys.argv[1].encode()).hexdigest())" "$text")"
     docs_json="$docs_json$("$E2E_PYTHON" -c "import json, sys;print(json.dumps({'doc_id':sys.argv[1],'rows':[{'position':0,'chash':sys.argv[2]}]}))" "$doc" "$chash")"$'\n'
-    chunks_json="$chunks_json$("$E2E_PYTHON" -c "import json, sys;print(json.dumps({'chash':sys.argv[1],'text':sys.argv[2],'metadata':{'source':'gate-mvv','chunk_text_hash':sys.argv[1]}}))" "$chash" "$text")"$'\n'
+    chunks_json="$chunks_json$("$E2E_PYTHON" -c "import json, sys;print(json.dumps({'chash':sys.argv[1],'text':sys.argv[2],'metadata':{'chunk_text_hash':sys.argv[1]}}))" "$chash" "$text")"$'\n'
     DG_MVV_TUMBLERS="$DG_MVV_TUMBLERS $doc"
     if [ -z "$DG_MVV_RANK_TEXT" ]; then DG_MVV_RANK_TEXT="$text"; DG_MVV_RANK_CHASH="$chash"; fi
     DG_MVV_CHASHES="$DG_MVV_CHASHES $chash"
