@@ -322,7 +322,7 @@ def test_a_scopeless_beadless_commit_is_covered_only_by_its_own_fragment(repo: t
 
 
 def test_a_commit_that_only_deletes_a_fragment_or_touches_the_readme_covers_nothing(repo: tuple[Path, str]) -> None:
-    root, base = repo
+    root, _ = repo
     commit(root, "chore: seed", changelog__unreleased__old_dot_md=FRAG)
     start = git(root, "rev-parse", "HEAD")
     commit(root, "fix(pdf): the delete", src__nexus__a_dot_py="x = 1\n", changelog__unreleased__old_dot_md=None)
@@ -336,3 +336,43 @@ def test_bead_named_commits_keep_bead_matching_whatever_the_scope_or_fragments_n
     named = commit(root, "fix(pdf): named (nexus-qq1)", src__nexus__b_dot_py="x = 1\n")
     listed = _listed(root, base)
     assert len(listed) == 1 and named[:10] in listed[0] and "nexus-qq1" in listed[0]
+
+
+def test_a_bead_named_commit_that_adds_a_fragment_does_not_cover_a_beadless_same_scope_commit(repo: tuple[Path, str]) -> None:
+    root, base = repo
+    commit(root, "feat(ci): x (nexus-x)", src__nexus__a_dot_py="x = 1\n", changelog__unreleased__nexus_dash_x_dot_md=FRAG)
+    bare = commit(root, "fix(ci): y", src__nexus__b_dot_py="x = 1\n")
+    listed = _listed(root, base)
+    assert len(listed) == 1 and bare[:10] in listed[0]
+
+
+@pytest.mark.parametrize("kind", ["docs", "test", "style", "chore"])
+def test_a_docs_test_style_or_chore_commit_covers_neither_itself_nor_its_scope(repo: tuple[Path, str], kind: str) -> None:
+    root, base = repo
+    commit(root, f"{kind}(pdf): typo", src__nexus__a_dot_py="x = 1\n", changelog__unreleased__pdf_dash_pipeline_dot_md=FRAG)
+    feat = commit(root, "feat(pdf): z", src__nexus__b_dot_py="x = 1\n")
+    listed = _listed(root, base)
+    assert len(listed) == 2 and feat[:10] in listed[1], listed
+
+
+@pytest.mark.parametrize("subject, want_scope, want_type", [
+    ("fix(pdf): a", "pdf", "fix"),
+    ("fix(pdf)!: a", "pdf", "fix"),
+    ("fix: a", None, "fix"),
+    ("docs(x/y): a", "x/y", "docs"),
+    ("fix(a(b)): a", None, None),
+    ("Merge branch 'x' into y", None, None),
+    ('Revert "fix(pdf): a"', None, None),
+])
+def test_the_commit_type_and_scope_parse(subject: str, want_scope: str | None, want_type: str | None) -> None:
+    c = cc.Commit("0" * 40, subject, "", ())
+    assert cc.scope(c) == want_scope and cc.commit_type(c) == want_type
+
+
+def test_a_dotfile_or_a_nested_file_under_the_fragment_directory_covers_nothing(repo: tuple[Path, str]) -> None:
+    root, base = repo
+    commit(root, "fix(pdf): dotfile", src__nexus__a_dot_py="x = 1\n", **{"changelog__unreleased__.DS_Store": "x"})
+    commit(root, "fix(pdf): nested", src__nexus__b_dot_py="x = 1\n", changelog__unreleased__sub__a_dot_md=FRAG)
+    assert len(_listed(root, base)) == 2
+    assert not cc.is_fragment("changelog/unreleased/.DS_Store") and not cc.is_fragment("changelog/unreleased/sub/a.md")
+    assert not cc.is_fragment("changelog/unreleased/README.md") and cc.is_fragment("changelog/unreleased/a.md")

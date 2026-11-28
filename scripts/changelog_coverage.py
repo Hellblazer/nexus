@@ -36,8 +36,10 @@ is a finding ("names no bead") unless it is covered as below. **Covered** means 
 A commit that names no bead has no bead to match, so it is covered by the fragment work instead: when the commit itself adds or
 edits a fragment (any file directly under ``changelog/unreleased/`` that ``changelog_fold.py`` folds; not ``README.md``, not a
 dotfile, not a deletion), or when another commit of the same range with the same conventional-commit scope (the ``(scope)`` of
-``type(scope): ...``, compared exactly) does. A scopeless commit is covered only by its own fragment. A fragment touched elsewhere in
-the range covers nothing else, so an unrelated bead-less commit is still listed.
+``type(scope): ...``, compared exactly) does. A scopeless commit is covered only by its own fragment. Only a bead-less commit gives that
+cover (a commit that names a bead has its own bead's entry), and not one whose type is ``docs``, ``test``, ``style`` or ``chore``.
+A fragment touched elsewhere in the range covers nothing else, so an unrelated bead-less commit is still listed. The residual gap: a
+bead-less same-scope commit that only fixes a typo in a fragment still covers its scope, and nothing tells a typo from a new entry.
 
 **Exempt, and why.** A merge commit (it changes nothing of its own; the commits it brings are examined). A revert (``Revert "..."``:
 the change it undoes carries the entry). A release-preparation commit (subject ``chore(release)...``, ``release: ...`` or
@@ -88,8 +90,12 @@ BEAD = re.compile(r"\b(nexus-[a-z0-9]+(?:\.[0-9]+)*)\b|\b(?:GH|Closes|Fixes) #([
 def item_ids(text: str) -> list[str]:
     """The ids ``text`` names, in order: ``nexus-abc.1`` for a bead and ``gh-1689`` for ``GH #1689``."""
     return [bead or f"gh-{issue}" for bead, issue in BEAD.findall(text)]
-#: The conventional-commit scope: ``pdf`` in ``feat(pdf): ...`` or ``fix(pdf)!: ...``.
-SCOPE = re.compile(r"^[A-Za-z]+\(([^()]+)\)!?:")
+
+#: A conventional-commit subject: type ``feat`` and scope ``pdf`` in ``feat(pdf): ...`` or ``feat(pdf)!: ...``; the scope is optional.
+SCOPE = re.compile(r"^([A-Za-z]+)(?:\(([^()]+)\))?!?:")
+#: Types whose fragment work covers nothing for a bead-less commit: a docs, test, style or chore commit that edits a fragment is
+#: a typo fix or housekeeping, not an entry for the change a feature or fix commit carries.
+NO_CREDIT_TYPES: frozenset[str] = frozenset({"docs", "test", "style", "chore"})
 EXEMPT_SUBJECT = re.compile(r'^(Revert "|chore\(release\)|release(\([^)]*\))?:)')
 #: A trailer line in the commit message: the author's statement that no behaviour changed.
 NO_CHANGELOG = re.compile(r"^Changelog:\s*none\b", re.IGNORECASE | re.MULTILINE)
@@ -125,6 +131,12 @@ def beads(commit: Commit) -> list[str]:
 
 def scope(commit: Commit) -> str | None:
     """The ``(scope)`` of the commit subject's ``type(scope): ...``, or None when it has none."""
+    m = SCOPE.match(commit.subject)
+    return m.group(2) if m else None
+
+
+def commit_type(commit: Commit) -> str | None:
+    """The ``type`` of the commit subject's ``type(scope): ...`` or ``type: ...``, or None for any other subject."""
     m = SCOPE.match(commit.subject)
     return m.group(1) if m else None
 
@@ -265,7 +277,9 @@ def examine(repo: Path, base: str, head: str) -> tuple[list[str], int, int]:
     cites, range_cites = cited_beads(repo, base, head)
     touchers = fragment_touchers(repo, base, head)
     all_commits = commits_in(repo, base, head)
-    scopes_with_entry = {scope(c) for c in all_commits if c.sha in touchers} - {None}
+    # Only a bead-less commit of a type that carries an entry gives credit: a bead-named commit's fragment is its own bead's.
+    credit = {c.sha for c in all_commits if c.sha in touchers and not beads(c) and commit_type(c) not in NO_CREDIT_TYPES}
+    scopes_with_entry = {scope(c) for c in all_commits if c.sha in credit} - {None}
     findings: list[str] = []
     examined = prep = 0
     for c in all_commits:
@@ -281,10 +295,10 @@ def examine(repo: Path, base: str, head: str) -> tuple[list[str], int, int]:
         named = beads(c)
         label = f"{c.sha[:10]} {c.subject}"
         if not named:
-            if c.sha in touchers or scope(c) in scopes_with_entry:
+            if c.sha in credit or scope(c) in scopes_with_entry:
                 continue
             findings.append(f"{label}: changes shipped code ({touched[0]}) and names no bead, and neither it nor a same-scope commit "
-                            "in the range adds a fragment")
+                            "in the range adds or edits a fragment (a commit with no scope is covered only by its own fragment)")
         elif not any(covered(b, stems, cites, range_cites) for b in named):
             want = " or ".join(f"{FRAGMENT_DIR}/{b}.md" for b in named)
             findings.append(f"{label}: changes shipped code ({touched[0]}) and has no fragment: add {want}, "
