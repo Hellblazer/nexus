@@ -18,6 +18,9 @@ real identity. This module holds the rules that follow from that:
   entry.
 * :func:`drop_stale_siblings` -- after a successful upsert, the rows the same
   document holds under another ``source_path`` are removed.
+* :func:`plan_duplicates` -- the read-only census of duplicates that already
+  exist, and which row to keep (newest ``extracted_at``, then ``source_path``:
+  the order ``AspectRepository.getAspectByDocId`` returns them in).
 
 No Liquibase uniqueness constraint backs this yet: that waits for the existing
 duplicates to be cleaned (``nx enrich aspects-duplicates --apply``).
@@ -25,6 +28,8 @@ duplicates to be cleaned (``nx enrich aspects-duplicates --apply``).
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any
 
 import structlog
@@ -79,6 +84,54 @@ class AspectCoverage:
             elif str(r.source_path) not in claimed:
                 out.append(str(r.source_path))
         return sorted(out)
+
+
+def _stamp(row: Any) -> tuple[float, str]:
+    """Sort key: ``extracted_at`` as an instant (an unparseable value sorts oldest)."""
+    raw = str(getattr(row, "extracted_at", "") or "")
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return (dt.timestamp(), raw)
+    except ValueError:
+        return (float("-inf"), raw)
+
+
+def keep_order(rows: Iterable[Any]) -> list[Any]:
+    """*rows* of one document, the one to keep first: newest ``extracted_at``,
+    then ``source_path`` ascending (the engine's ``get_by_doc_id`` order)."""
+    ordered = sorted(rows, key=lambda r: str(r.source_path))
+    return sorted(ordered, key=lambda r: _stamp(r)[0], reverse=True)
+
+
+@dataclass(frozen=True)
+class DuplicateGroup:
+    """One document that holds more than one row in a collection."""
+
+    collection: str
+    doc_id: str
+    keep: Any
+    drop: tuple[Any, ...]
+
+
+def plan_duplicates(rows: Iterable[Any]) -> list[DuplicateGroup]:
+    """Every ``doc_id`` with more than one row in *rows* (one collection), sorted by ``doc_id``."""
+    by_doc: dict[str, list[Any]] = {}
+    for r in rows:
+        if d := _doc_id(r):
+            by_doc.setdefault(d, []).append(r)
+    out = []
+    for d in sorted(by_doc):
+        group = by_doc[d]
+        if len(group) < 2:
+            continue
+        ordered = keep_order(group)
+        out.append(DuplicateGroup(
+            collection=str(ordered[0].collection), doc_id=d,
+            keep=ordered[0], drop=tuple(ordered[1:]),
+        ))
+    return out
 
 
 def probe_before_write(store: Any, doc_id: str, collection: str, source_path: str) -> bool:

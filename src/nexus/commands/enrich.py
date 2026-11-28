@@ -4160,6 +4160,99 @@ def aspects_backfill_uri_cmd(collection: str, apply: bool, as_json: bool) -> Non
         click.echo("Dry run — re-run with --apply to write.")
 
 
+def _duplicate_row(r) -> dict:
+    return {
+        "source_path": r.source_path, "extracted_at": r.extracted_at,
+        "model_version": r.model_version, "extractor_name": r.extractor_name,
+        "confidence": r.confidence,
+    }
+
+
+@enrich.command(name="aspects-duplicates")
+@click.option(
+    "--collection", default="",
+    help="Check one collection. Default: every collection the catalog's live documents live in.",
+)
+@click.option(
+    "--apply", is_flag=True,
+    help="Delete every duplicate row but the one reported as kept (default: report only).",
+)
+@click.option(
+    "--json", "as_json", is_flag=True,
+    help="Emit JSON instead of the human-readable report.",
+)
+def aspects_duplicates_cmd(collection: str, apply: bool, as_json: bool) -> None:
+    """List documents that hold more than one aspect row, and which row is kept.
+
+    ``document_aspects`` is keyed on ``(collection, source_path)``, and writers
+    used to choose different ``source_path`` values for one document (chunk
+    hash, title, file path), so a document could hold several rows. ``doc_id``
+    is its identity: the row kept is the newest ``extracted_at``, then the
+    smallest ``source_path`` (the order ``get_by_doc_id`` returns).
+
+    Read-only without ``--apply``. Nothing runs this for you; ``--apply``
+    prints each row it deletes.
+    """
+    from nexus.aspect_identity import plan_duplicates  # noqa: PLC0415 — command-local import
+    from nexus.commands._helpers import default_db_path  # noqa: PLC0415 — circular-dep avoidance; command-local import
+    from nexus.db.t2 import T2Database  # noqa: PLC0415 — circular-dep avoidance; command-local import
+
+    groups = []
+    with T2Database(default_db_path()) as db:  # boundary-allow: read-only until --apply (the delete routes through t2_index_write)
+        collections = [collection] if collection else _catalog_collections(db)
+        for coll in collections:
+            rows: list = []
+            offset = 0
+            while True:
+                page = db.document_aspects.list_by_collection(coll, limit=300, offset=offset)
+                rows.extend(page)
+                if len(page) < 300:
+                    break
+                offset += 300
+            groups.extend(plan_duplicates(rows))
+
+    deleted: list[dict] = []
+    if apply:
+        from nexus.mcp_infra import t2_index_write  # noqa: PLC0415 — deferred command-local import; avoids import-time cost for unrelated CLI commands
+
+        for g in groups:
+            for r in g.drop:
+                n = t2_index_write(
+                    lambda db, c=g.collection, sp=r.source_path: db.document_aspects.delete(c, sp)
+                )
+                if n:
+                    deleted.append({"collection": g.collection, "doc_id": g.doc_id, "source_path": r.source_path})
+                    if not as_json:
+                        click.echo(f"Deleted {g.collection} {g.doc_id} {r.source_path}")
+
+    if as_json:
+        click.echo(json.dumps({
+            "applied": apply,
+            "duplicates": [
+                {
+                    "collection": g.collection, "doc_id": g.doc_id,
+                    "keep": _duplicate_row(g.keep), "drop": [_duplicate_row(r) for r in g.drop],
+                }
+                for g in groups
+            ],
+            "deleted": deleted,
+        }, indent=2, default=str))
+        return
+
+    if not groups:
+        click.echo("No documents hold more than one aspect row.")
+        return
+    if not apply:
+        click.echo(f"{len(groups)} document(s) hold more than one aspect row:")
+        for g in groups:
+            click.echo(f"  {g.collection}  {g.doc_id}  keep {g.keep.source_path} ({g.keep.extracted_at})")
+            for r in g.drop:
+                click.echo(f"      drop {r.source_path} ({r.extracted_at})")
+        click.echo("Report only — re-run with --apply to delete the dropped rows.")
+        return
+    click.echo(f"Deleted {len(deleted)} duplicate aspect row(s) from {len(groups)} document(s).")
+
+
 def _catalog_collections(db) -> list[str]:
     """Collection names the catalog's live documents live in, sorted.
 
