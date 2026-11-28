@@ -254,7 +254,7 @@ _TRIGGER_RE = re.compile(r"(?m)^- trigger: (.{1,32})$")
 #: Subsections of the continuation output that are not kept: the same-event SessionStart
 #: group (session_context.py) already injects ready beads and memory titles, and
 #: MEMORY.md is loaded.
-_OMIT_SECTIONS = ("### Ready beads", "### nx memory", "### Feedback memories")
+_OMIT_SECTIONS = ("### Ready beads", "### nx memory", "### Feedback memories", "### Commit-scope audit")
 #: Kept subsections, in file order after the board entry. A hard cut takes the tail.
 _KEEP_ORDER = ("### In-progress beads", "### Uncommitted", "### Open PRs", "### Recent commits")
 _STUB_BODY = "[no pre-compaction checkpoint for this compaction]"

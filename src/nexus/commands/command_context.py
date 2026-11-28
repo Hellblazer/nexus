@@ -1555,16 +1555,17 @@ def continuation(args: tuple[str, ...]) -> None:
     print(f"**Topic:** {title_topic}")
     print("")
 
-    # ---- The project's commit-scope audit (only when its settings name one) --
-    for line in commit_scope_audit_block(cwd):
-        print(line)
-
     # ---- Working state ------------------------------------------------------
     print("## Working state")
     print("")
     for line in _git_working_state(cwd):
         print(line)
     print("")
+
+    # ---- The project's commit-scope audit (only when its settings name one) --
+    # After the working state: the compaction checkpoint keeps the lines before the first ``###`` heading first.
+    for line in commit_scope_audit_block(cwd):
+        print(line)
 
     # ---- Uncommitted --------------------------------------------------------
     for line in _git_uncommitted_block(cwd):

@@ -97,3 +97,56 @@ def test_a_nexus_session_gets_the_command_in_the_continuation_preamble(pinned_ho
     text = "\n".join(commit_scope_audit_block(ROOT))
     command = json.loads(PROJECT_FILE.read_text(encoding="utf-8"))["commit_scope_audit"]
     assert f"`{command}`" in text
+
+
+# --- the compaction checkpoint shapes this output (nexus-sby49, fix round 1) ----------------------------------------------
+
+
+def _real_continuation_output(project, monkeypatch) -> str:
+    """The text ``nx command-context continuation`` prints in *project*, with the toolchain stubbed so it is fast."""
+    import subprocess
+
+    from click.testing import CliRunner
+
+    from nexus.cli import main
+    from nexus.commands import command_context as cc
+    from tests._module_seam import setattr_in
+
+    def check_output(cmd, *a, **k):  # noqa: ANN001
+        text = " ".join(str(c) for c in cmd)
+        if "git" in text and "branch" in text:
+            return "feature-x\n"
+        if "git" in text and "log" in text:
+            return "abc1234 feat: a commit\n"
+        return ""
+
+    setattr_in(monkeypatch, cc, "subprocess.check_output", check_output)
+    setattr_in(monkeypatch, cc, "subprocess.run", lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, 0, stdout="", stderr=""))
+    monkeypatch.chdir(project)
+    return CliRunner().invoke(main, ["command-context", "continuation"]).output
+
+
+def _checkpoint_module():
+    import importlib.util
+
+    path = ROOT / "conexus" / "hooks" / "scripts" / "compact_checkpoint.py"
+    spec = importlib.util.spec_from_file_location("compact_checkpoint_shape_under_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_checkpoint_keeps_the_working_state_lines_first_when_the_block_is_present(
+        pinned_home, project_settings_repo, monkeypatch) -> None:
+    """``_shape_state`` splits on ``### `` and keeps the lines before the first heading (cwd, branch, HEAD) first. The block's
+    own heading must neither push them to the tail nor ride into the checkpoint, which is not a handoff."""
+    project = project_settings_repo(commit_scope_audit=COMMAND)
+    out = _real_continuation_output(project, monkeypatch)
+    assert "### Commit-scope audit" in out and "- **cwd:**" in out, out
+    shaped = _checkpoint_module()._shape_state(out)
+    assert shaped.splitlines()[0].startswith("- **cwd:**"), shaped[:200]
+    assert shaped.index("- **branch:**") < shaped.index("### "), "the branch line stays in the preamble"
+    assert "Commit-scope audit" not in shaped
+    plain = _real_continuation_output(project_settings_repo(), monkeypatch)
+    assert "Commit-scope audit" not in plain
+    assert _checkpoint_module()._shape_state(plain).splitlines()[0].startswith("- **cwd:**")
