@@ -4,9 +4,10 @@ This is the run history, the incident record and the design rationale for the
 conexus eval suite (`conexus/evals/`). It does not ship with the plugin. The
 author-facing guide is `conexus/evals/README.md`.
 
-The text below is the previous README, moved here unchanged on 2026-11-28 (plugin-evals
-audit). Its status section is superseded by the 2026-11-28 sample run recorded in the
-guide; its run table and later sections are kept as the record.
+The text below is the previous README, moved here on 2026-11-28 (plugin-evals audit). It is
+not the old file verbatim: it is the README as it stood after that day's edits to its status
+and running sections, before the trim. Its status section is superseded by the 2026-11-28
+sample run recorded in the author guide; its run table and later sections are the record.
 
 # Skill-triggering eval suite (nexus-7zup9)
 
@@ -338,6 +339,8 @@ claude plugin eval \
   so do not use it on a machine that holds one. `Agent` needs no grant (a01
   dispatched both reviewers with none). `mcp__*` is refused; name each
   server.
+  [Annotation 2026-11-28: the corpus now ships mocks/nexus/ (nx_answer and mailbox_send
+  stand-ins), so the no-mocks paragraph above no longer describes the suite. Kept as the record.]
 - **Pass `--output-dir` outside the worktree.** Without it the results land
   in `conexus/evals/results/`.
 - **Granting Bash needs a sandbox backend** (bubblewrap and socat on
@@ -479,3 +482,9 @@ authored against the documented format only, never against a live run:
    which the harness may discover by convention alone — but if explicit
    declaration turns out to be required, add it once the field's real
    shape is confirmed.
+
+## Case provenance
+
+- o13-asks-asker-stale: nexus-wc4jj.10 (RDR-245 Step 5), the asker's stale-answer rule.
+- n02-query-absorption-single-fact: nexus-7zup9 and the retired `query` skill guard; the case now looks up `batch` in the aurora scaffold (2026-11-28).
+- o06 to o14: nexus-wc4jj.8 and nexus-wc4jj.16 (RDR-245 S3), the asks mediator.

@@ -89,7 +89,7 @@ claude plugin eval \
 A grader must be able to fail.
 
 - A `tool_used` grader with `max: 0` must also set `min: 0`. `min` defaults to 1, so
-  `max: 0` alone can never be satisfied. the repository's corpus lint test enforces this.
+  `max: 0` alone can never be satisfied. The repository's corpus lint test enforces this.
 - A `max: 0` guard on a tool the runner does not start passes whatever the model does.
   The plugin's MCP servers start only when they have a stand-in in `mocks/` (the
   default `--mocks record` skips servers with none). n02 guards `nx_answer`, which is on
@@ -111,15 +111,21 @@ gets a control before it merges.
 4. For an outcome case, add `case.yaml` and `fixture.sh`. The fixture must write fixed
    content and fixed commit dates, with no network. `test_scaffold_is_deterministic`
    builds it twice and requires the same commit.
-5. Add the graders. For a regex, add its controls. For an `llm` grader, write criteria
-   that a reviewer can apply to the output alone.
+5. Add the graders. An `llm` grader sees only the last message unless its frontmatter sets
+   `focus: trace` or `focus: files`, so it cannot judge a tool call from the default setting.
+   Use `tool_used` to check whether a call happened. The Edit and Write counters do not see
+   a change made through Bash (a `sed -i`, a heredoc or a redirect), so an edit guard also
+   needs a Bash grader on the command text. For a regex, add its controls, and write
+   criteria for an `llm` grader that a reviewer can apply to the output alone.
 6. Run the two eval lint test files in the repository with `-m lint`.
    Then run the case once with `--runs 1` to see it execute, and `--runs 3` before you
    trust its score.
 
-Do not put a nexus bead id, an RDR number, a personal name or a session name in a
-prompt, grader or fixture. The suite ships to every plugin user. If a case needs a
-reason in the record, put it in the commit message or in the plugin-evals history record (repository docs, not shipped).
+Do not put a real bead id or RDR number, a personal name or a session name in a prompt,
+grader or fixture. The suite ships to every plugin user. An RDR number inside a fixture is
+fictional content (the project the fixture builds has its own RDRs) and is fine. If a case
+needs a reason in the record, put it in the commit message or in the plugin-evals history
+record (repository docs, not shipped).
 
 The history of runs, the retired cases and the design rationale are in
 the plugin-evals history record in the repository docs (not shipped).
