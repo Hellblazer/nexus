@@ -27,6 +27,7 @@ CI_YML = REPO / ".github" / "workflows" / "ci.yml"
 RATCHETS: dict[str, tuple[str, str]] = {
     "scripts/sleep_ratchet.py": ("sleep", "sleep.json"),
     "scripts/file_size_ratchet.py": ("file_size", "file-size.json"),
+    "scripts/context_budgets.py": ("context_budget", "context.json"),
 }
 RESTORE, RUN, SAVE = "Restore the ratchet histories", "Ratchet value lines (report mode)", "Save the ratchet histories"
 

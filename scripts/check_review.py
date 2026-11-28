@@ -102,8 +102,17 @@ RDR_FIGURE = {"accounting_runs_max": 122, "other_runs": 286, "accounting_runs": 
 DISPOSITIONS = ("delete", "retire-early", "keep")
 RECORD_MARK = "<!-- check-review-record:json -->"
 #: Numeric report-mode checks have no marker to find; a module listed here (or passed as --numeric) that carries an
-#: ``alarm_line`` key is one. Phase 3 adds its ceilings here.
-NUMERIC_MODULES = ("tests/_storage_touch_fan_in.py",)
+#: alarm-line key is one. Phase 3 (nexus-2jomg.4) added its four ceilings: sleep, DDL/WAL, file-size and context budgets.
+NUMERIC_MODULES = (
+    "tests/_storage_touch_fan_in.py", "scripts/sleep_ratchet.py", "scripts/ddl_ratchet.py", "scripts/file_size_ratchet.py",
+    "scripts/context_budgets.py",
+)
+#: The alarm keys a module may carry: ``alarm_line`` in any compound (``alarm_line_tests``, ``alarm_line_migration_ddl_per_worker``),
+#: and the two total-line keys of the file-size exceptions and the context ceilings files (written ``@alarm_...`` there).
+ALARM_KEYS = ("alarm_line", "alarm_excess_lines", "alarm_total_bytes")
+#: A module that prints several value lines is reviewed on one of them: the DDL fan-in's migration DDL (the other, the WAL bytes,
+#: is on the same fan-in's summary, not in a second review row).
+NUMERIC_VALUE_KEYS = {"scripts/ddl_ratchet.py": "migration_ddl_per_worker"}
 #: What steps 1 to 4 of Phase 1 demote, named as the red-run report names them.
 STEPS_1_4 = frozenset({"storage-touch ratchet", "docs_reference_rot", "mode-declarations census", "module_seam"})
 #: Checks another phase owns, by exact check name or module stem (a pattern would catch ``ddl`` in ``middleware``).
@@ -292,12 +301,18 @@ def module_level_lint(text: str) -> bool:
     return tree is not None and any(isinstance(n, ast.Attribute) and n.attr in ("lint", "census") for m in _module_marks(tree) for n in ast.walk(m))
 
 
+def _alarm_key(name: str) -> bool:
+    """True for an alarm key (``ALARM_KEYS``, a leading ``@`` allowed) written as one bare word."""
+    bare = name.lstrip("@")
+    return bool(re.fullmatch(r"\w+", bare)) and any(k in bare for k in ALARM_KEYS)
+
+
 def has_alarm_line(path: str, text: str) -> bool:
-    """True when the module carries an ``alarm_line`` key or identifier: a toml key, or a python name, attribute, argument or
-    short string (a docstring that names it does not count)."""
+    """True when the module carries an alarm key or identifier (``ALARM_KEYS``): a toml key, or a python name, attribute, argument
+    or short string (a docstring that names it does not count)."""
     if path.endswith(".toml"):
         def walk(d: Any) -> bool:
-            return isinstance(d, dict) and any("alarm_line" in k or walk(v) for k, v in d.items())
+            return isinstance(d, dict) and any(_alarm_key(k) or walk(v) for k, v in d.items())
         try:
             return walk(tomllib.loads(text))
         except tomllib.TOMLDecodeError:
@@ -309,7 +324,7 @@ def has_alarm_line(path: str, text: str) -> bool:
         name = n.id if isinstance(n, ast.Name) else n.attr if isinstance(n, ast.Attribute) else n.arg if isinstance(n, ast.arg) \
             else n.name if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) else n.value if isinstance(n, ast.Constant) and isinstance(n.value, str) \
             else ""
-        if "alarm_line" in name and re.fullmatch(r"\w+", name):
+        if _alarm_key(name):
             return True
     return False
 
@@ -597,7 +612,9 @@ def evaluate(ctx: Ctx, mod: Module) -> tuple[Row, list[Row]]:
     guards = header.guard_paths if header else ()
     if header is not None and header.klass == "U":
         finding("class: U header on a class_a-marked check: the mark and the class disagree, so it is never due")
-    name_key = next((k for s in ctx.snaps for k in s.values if k in name), "") if mod.numeric else ""
+    wanted = NUMERIC_VALUE_KEYS.get(mod.path, "")
+    name_key = (wanted if any(wanted in s.values for s in ctx.snaps) else next((k for s in ctx.snaps for k in s.values if k in name), "")) \
+        if mod.numeric else ""
 
     def usable(s: Snap) -> bool:
         return name_key in s.values if mod.numeric else s.has_items and s.examined(mod.path) >= 1

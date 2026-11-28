@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""nexus-3ceda.12: every plugin skill, agent and command file has a byte ceiling that only falls.
+"""nexus-3ceda.12: every plugin skill, agent and command file has a byte baseline; RDR-258 Phase 3 made the check report
+mode (tests/scripts/test_context_budgets_report_mode.py pins the verdicts), so what is pinned here is scope, parsing and the
+new-file rule.
 
 Unit cases run the script on a throwaway git repo; the lint case checks this repo, which is how
 CI's lint bucket enforces the table.
@@ -47,8 +49,10 @@ def _track(root: Path) -> None:
     subprocess.run(["git", "-C", str(root), "add", "--", "conexus", "sn", "prose-edit", "tool-spill"], check=True)
 
 
-def _ceil(root: Path, text: str) -> None:
-    (root / cb.CEILINGS).write_text(text)
+def _ceil(root: Path, text: str, alarm: int | None = 10_000_000) -> None:
+    """A ceilings file; RDR-258 Phase 3 requires its alarm line (``alarm=None`` writes none)."""
+    head = f"@alarm_total_bytes {alarm}\n" if alarm is not None else ""
+    (root / cb.CEILINGS).write_text(head + text)
 
 
 _EXACT = (
@@ -76,73 +80,19 @@ def test_crlf_checkout_measures_like_lf(repo: Path) -> None:
 
 def test_exact_ceilings_pass(repo: Path) -> None:
     _ceil(repo, _EXACT)
-    assert cb.check(repo) == []
-
-
-def test_growth_past_a_ceiling_fails(repo: Path) -> None:
-    _ceil(repo, _EXACT)
-    _write(repo, "conexus/agents/dev.md", 2001)
-    assert any("dev.md: 2001 bytes, over its ceiling of 2000" in e for e in cb.check(repo))
+    assert cb.check(repo).errors == []
 
 
 def test_a_file_with_no_ceiling_fails(repo: Path) -> None:
     _ceil(repo, _EXACT)
     _write(repo, "conexus/skills/b/SKILL.md", 10)
     _track(repo)
-    assert any("skills/b/SKILL.md: 10 bytes and no ceiling" in e for e in cb.check(repo))
-
-
-def test_slack_within_two_headrooms_passes_and_past_it_fails(repo: Path) -> None:
-    _ceil(repo, _EXACT.replace("sn/commands/c.md 500", "sn/commands/c.md 1012"))  # 2 x 256
-    assert cb.check(repo) == []
-    _ceil(repo, _EXACT.replace("sn/commands/c.md 500", "sn/commands/c.md 1013"))
-    assert any("lower it in this commit" in e for e in cb.check(repo))
-
-
-def test_slack_fraction_applies_to_large_files(repo: Path) -> None:
-    _write(repo, "conexus/agents/dev.md", 20000)  # slack from the ceiling: 5% of 22222 is 1111
-    _ceil(repo, _EXACT.replace("dev.md 2000", "dev.md 22222"))
-    assert cb.check(repo) == []
-    _ceil(repo, _EXACT.replace("dev.md 2000", "dev.md 22223"))
-    assert any("lower it in this commit" in e for e in cb.check(repo))
-
-
-def test_seeded_ceilings_carry_headroom_so_a_small_growth_passes(repo: Path) -> None:
-    assert cb.update_exceptions(repo, allow_raise=True) == []
-    assert cb.read_ceilings(repo / cb.CEILINGS)["conexus/agents/dev.md"] == 2256
-    _write(repo, "conexus/agents/dev.md", 2200)  # a 200-byte edit
-    assert cb.check(repo) == []
-    assert cb.update_exceptions(repo, allow_raise=False) == [], "an accepted entry is no raise"
-    assert cb.read_ceilings(repo / cb.CEILINGS)["conexus/agents/dev.md"] == 2256, "and is not rewritten"
-    _write(repo, "conexus/agents/dev.md", 2257)
-    assert any("over its ceiling of 2256" in e for e in cb.check(repo))
-
-
-def test_a_stale_entry_fails(repo: Path) -> None:
-    _ceil(repo, _EXACT + "conexus/skills/gone/SKILL.md 10\n")
-    assert any("gone/SKILL.md: listed but not a tracked context file" in e for e in cb.check(repo))
+    assert any("skills/b/SKILL.md: 10 bytes and no entry" in e for e in cb.check(repo).errors)
 
 
 def test_counting_nothing_is_an_error(tmp_path: Path) -> None:
     subprocess.run(["git", "-C", str(tmp_path), "init", "-q"], check=True)
-    assert any("counted no skill" in e for e in cb.check(tmp_path))
-
-
-def test_update_lowers_without_flag_and_refuses_raise_and_new(repo: Path) -> None:
-    _ceil(repo, _EXACT.replace("dev.md 2000", "dev.md 5000"))
-    assert cb.update_exceptions(repo, allow_raise=False) == []
-    assert cb.read_ceilings(repo / cb.CEILINGS)["conexus/agents/dev.md"] == 2256  # size + headroom
-    _write(repo, "conexus/agents/dev.md", 2300)
-    _write(repo, "conexus/skills/b/SKILL.md", 10)
-    _track(repo)
-    before = (repo / cb.CEILINGS).read_text()
-    refusals = "\n".join(cb.update_exceptions(repo, allow_raise=False))
-    assert "dev.md: raise 2256 -> 2300" in refusals
-    assert "skills/b/SKILL.md: new entry at 10 bytes" in refusals
-    assert (repo / cb.CEILINGS).read_text() == before, "a refused update writes nothing"
-    assert cb.update_exceptions(repo, allow_raise=True) == []
-    assert cb.read_ceilings(repo / cb.CEILINGS)["conexus/agents/dev.md"] == 2556
-    assert cb.check(repo) == []
+    assert any("counted no skill" in e for e in cb.check(tmp_path).errors)
 
 
 def test_the_ceilings_file_is_fast_lane_eligible() -> None:
@@ -159,11 +109,6 @@ def test_the_ceilings_file_is_fast_lane_eligible() -> None:
     assert elig.classify(elig.Change("M", "scripts/context-budgets.txt", "100644", "100644"), "b", "h", _REPO)[1]
 
 
-def test_a_shrink_by_a_whole_headroom_passes_at_every_size(repo: Path) -> None:
-    for size in (500, 5140, 20000, 60000):
-        assert cb.accepted(size - cb.slack_allowed(size), cb.ceiling_for(size)), size
-
-
 def test_malformed_and_duplicate_lines_are_refused(repo: Path) -> None:
     _ceil(repo, "conexus/agents/dev.md lots\n")
     with pytest.raises(SystemExit, match="expected '<path> <bytes>'"):
@@ -177,10 +122,14 @@ def test_main_exit_codes(repo: Path) -> None:
     _ceil(repo, _EXACT)
     assert cb.main(["--root", str(repo), "check"]) == cb.EXIT_OK
     _write(repo, "sn/commands/c.md", 501)
-    assert cb.main(["--root", str(repo), "check"]) == cb.EXIT_OVER
+    assert cb.main(["--root", str(repo), "check"]) == cb.EXIT_OK, "growth of a listed file is a report, not a failure"
+    assert cb.main(["--root", str(repo), "check", "--report-exit"]) == cb.EXIT_REPORT
+    _write(repo, "conexus/skills/b/SKILL.md", 10)
+    _track(repo)
+    assert cb.main(["--root", str(repo), "check"]) == cb.EXIT_OVER, "a new context file with no entry fails"
     assert cb.main(["--root", str(repo), "update-exceptions"]) == cb.EXIT_OVER
     assert cb.main(["--root", str(repo), "update-exceptions", "--allow-raise"]) == cb.EXIT_OK
-    assert cb.check(repo) == []
+    assert cb.check(repo).errors == []
     assert b"\r\n" not in (repo / cb.CEILINGS).read_bytes()
 
 
@@ -190,5 +139,5 @@ def test_repo_context_files_are_within_their_ceilings() -> None:
     # Non-vacuity: the globs must reach the skills, agents and commands trees.
     for kind in ("conexus/skills/", "conexus/agents/", "conexus/commands/", "conexus/resources/", "prose-edit/"):
         assert any(p.startswith(kind) for p in sizes), kind
-    errors = cb.check(_REPO)
+    errors = cb.check(_REPO).errors
     assert errors == [], "\n".join(errors)

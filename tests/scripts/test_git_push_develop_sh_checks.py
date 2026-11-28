@@ -120,7 +120,8 @@ def test_filler(i):
 STUB_PLUGIN_ALWAYS_SKIPS = STUB_PLUGIN_LEDGER.replace(
     '        if os.environ.get("NX_REQUIRE_PLUGIN_DRIFT_CHECK") == "1":\n            raise AssertionError("NX_REQUIRE_PLUGIN_DRIFT_CHECK=1 but this checkout has NO tags, so drift is UNKNOWN")\n', "")
 
-CEILINGS = "conexus/skills/catalog/SKILL.md 264\nconexus/skills/nexus/SKILL.md 8804\n"
+# RDR-258 Phase 3: each entry is the file's size at the last review (the stand-in tree's own), and the alarm line is large.
+CEILINGS = "@alarm_total_bytes 1000000\nconexus/skills/catalog/SKILL.md 8\nconexus/skills/nexus/SKILL.md 8600\n"
 
 
 # Spelled in two pieces: tests/test_integration_pg_cluster.py's census counts every `pg_data_tempdir(` call in any test file
@@ -697,8 +698,12 @@ PENDING_CATALOG = "# Pending\n- conexus/skills/catalog/SKILL.md\n"
 
 
 def _nexus_skill_over_its_ceiling(work: Path) -> str:
-    """The nexus skill at 8810 bytes against its 8804 ceiling, declared in the pending ledger: only the budget is red."""
-    return _commit_paths(work, "skill grows", {NEXUS_SKILL: "n" * 8809 + "\n", "conexus/PENDING_RELEASE.md": PENDING_NEXUS})
+    """The nexus skill at 8810 bytes, 210 past its baseline, with the alarm line at 8700 (RDR-258 Phase 3: only a total above the
+    line fails; the stand-in's own line is a million), declared in the pending ledger: only the budget is red."""
+    return _commit_paths(work, "skill grows", {
+        NEXUS_SKILL: "n" * 8809 + "\n", "conexus/PENDING_RELEASE.md": PENDING_NEXUS,
+        "tests/fixtures/context-budgets.txt": CEILINGS.replace("1000000", "8700"),
+    })
 
 
 def test_replay_context_budget_a_skill_over_its_ceiling_is_refused(armed, fake_nx) -> None:
@@ -710,7 +715,7 @@ def test_replay_context_budget_a_skill_over_its_ceiling_is_refused(armed, fake_n
     proc = _push(work, fake_nx, sha)
     assert proc.returncode == 14, proc.stdout + proc.stderr
     assert "PUSH_REFUSED_CONTEXT_BUDGET" in proc.stdout and "PUSH_REFUSED_PLUGIN_LEDGER" not in proc.stdout
-    assert NEXUS_SKILL in proc.stdout and "8810" in proc.stdout and "8804" in proc.stdout
+    assert NEXUS_SKILL in proc.stdout and "total 8818 bytes is above the alarm line 8700" in proc.stdout
     assert "reproduce: uv run python scripts/context_budgets.py check" in proc.stdout
     assert "--skip-context-budget '<reason>'" in proc.stdout
     assert _git("rev-parse", "refs/heads/develop", cwd=origin) == before
@@ -721,7 +726,7 @@ def test_the_context_budget_check_runs_for_the_ceilings_file_and_passes_when_wit
     ok = _push(work, fake_nx, _commit_paths(work, "skill edit", {NEXUS_SKILL: "n" * 8700 + "\n", "conexus/PENDING_RELEASE.md": PENDING_NEXUS}))
     assert ok.returncode == 0, ok.stdout + ok.stderr
     assert "context-budget(" in ok.stderr
-    lowered = _commit_paths(work, "lower the ceiling", {"tests/fixtures/context-budgets.txt": "conexus/skills/catalog/SKILL.md 264\nconexus/skills/nexus/SKILL.md 100\n"})
+    lowered = _commit_paths(work, "lower the line", {"tests/fixtures/context-budgets.txt": CEILINGS.replace("1000000", "100")})
     refused = _push(work, fake_nx, lowered)
     assert refused.returncode == 14 and "PUSH_REFUSED_CONTEXT_BUDGET" in refused.stdout, "a ceilings-file-only diff selects it"
 
@@ -842,7 +847,7 @@ def test_a_tree_already_over_a_ceiling_is_caught_on_a_push_that_touches_nothing_
     assert _push(work, fake_nx, "--skip-context-budget", "raise approved", over).returncode == 0
     proc = _push(work, fake_nx, _commit_paths(work, "readme", {"README.md": "hello\n"}))
     assert proc.returncode == 14, proc.stdout + proc.stderr
-    assert "PUSH_REFUSED_CONTEXT_BUDGET" in proc.stdout and "selected by always" in proc.stdout and "8810" in proc.stdout
+    assert "PUSH_REFUSED_CONTEXT_BUDGET" in proc.stdout and "selected by always" in proc.stdout and "8818 bytes" in proc.stdout
 
 
 def test_a_push_that_deletes_the_context_budget_script_is_refused_as_a_missing_check(armed, fake_nx) -> None:

@@ -397,6 +397,14 @@ hand_path = "python3 scripts/file_size_ratchet.py check"
 reason = "Report mode (RDR-258 Phase 3): the step only prints the value line and the trend to CI's job summary; the lint bucket's own test gates the same alarm line and the new-file rule, and the push gate runs the check on every push."
 
 [[excluded]]
+script = "scripts/context_budgets.py"
+ci_workflow = "ci.yml"
+ci_job = "test-lint"
+ci_step = "Ratchet value lines (report mode)"
+hand_path = "python3 scripts/context_budgets.py check"
+reason = "Report mode (RDR-258 Phase 3): the step only prints the value line and the trend to CI's job summary; the lint bucket's own test gates the same alarm line and the new-file rule, and the push gate runs the check on every push."
+
+[[excluded]]
 script = "scripts/changelog_fold.py"
 ci_workflow = "ci.yml"
 ci_job = "test-docs-readers"
