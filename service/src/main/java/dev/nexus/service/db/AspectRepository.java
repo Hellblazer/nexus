@@ -351,6 +351,7 @@ public final class AspectRepository {
         OffsetDateTime extractedAtTs = v.extractedAt();
         // RDR-254: a doc_id naming a trashed or alias document never replaces the row's doc_id (AspectDocIdAttribution).
         Field<String> docIdOnConflict = AspectDocIdAttribution.onConflict(ctx, tenant, docId, EX_DOC_ID_COALESCE);
+        Long collectionId = CollectionIds.require(ctx, tenant, collection);   // RDR-229 P3.1: read after the registration above
         var insert = ctx.insertInto(DOCUMENT_ASPECTS,
                 DOCUMENT_ASPECTS.TENANT_ID,
                 DOCUMENT_ASPECTS.COLLECTION,
@@ -390,7 +391,7 @@ public final class AspectRepository {
                 NoteUri.canonical(nne((String) body.get("source_uri"))),
                 jsonbOrNull((String) body.get("salient_sentences")),
                 docId,
-                CollectionIds.require(ctx, tenant, collection));   // RDR-229 P3.1: read after the registration above
+                collectionId);
         final boolean byId1 = ck().byId();
         var result = TwinKeyUpsert.run(ctx, "document_aspects", byId1 ? TwinKeyUpsert.Arbiter.ID_KEY : TwinKeyUpsert.Arbiter.NAME_KEY,
             c -> { Field<?>[] key = byId1 ? ASPECT_ID_KEY : ASPECT_NAME_KEY; return insert
@@ -413,9 +414,31 @@ public final class AspectRepository {
             // other two writers already use.
             .set(DOCUMENT_ASPECTS.DOC_ID,                 docIdOnConflict)
             .set(DOCUMENT_ASPECTS.COLLECTION_ID,          EX_COLLECTION_ID)
-            .returning(DOCUMENT_ASPECTS.ID)
+            .returning(DOCUMENT_ASPECTS.ID, DOCUMENT_ASPECTS.DOC_ID)
             .fetch(); });
-        return result.isEmpty() ? -1L : result.get(0).get(DOCUMENT_ASPECTS.ID);
+        if (result.isEmpty()) return -1L;
+        long id = result.get(0).get(DOCUMENT_ASPECTS.ID);
+        // nexus-bocft: doc_id is the identity of an aspect row, source_path only its upsert key, and writers
+        // choose different source_paths for one document (chunk hash, title, a new path after a re-index). The row
+        // just written REPLACES the document's other rows in this collection, in this transaction: the live write
+        // only, never the import verbs (a fidelity copy keeps what it was given). The doc_id compared is the
+        // WRITTEN row's, so an upsert whose doc_id named a trashed or alias document (AspectDocIdAttribution kept the
+        // row's own doc_id) never deletes the other document's rows. A unique index waits for the existing duplicates
+        // to be cleaned (nx enrich aspects-duplicates --apply). Same shape as CatalogMoves.moveAspects.
+        String writtenDocId = result.get(0).get(DOCUMENT_ASPECTS.DOC_ID);
+        if (writtenDocId != null && !writtenDocId.isBlank()) {
+            int dropped = ctx.deleteFrom(DOCUMENT_ASPECTS)
+                .where(DOCUMENT_ASPECTS.TENANT_ID.eq(tenant)
+                    .and(DOCUMENT_ASPECTS.COLLECTION_ID.eq(collectionId))
+                    .and(DOCUMENT_ASPECTS.DOC_ID.eq(writtenDocId))
+                    .and(DOCUMENT_ASPECTS.ID.ne(id)))
+                .execute();
+            if (dropped > 0) {
+                log.info("event=aspect_upsert_replaced_siblings collection={} doc_id={} kept_source_path={} dropped={}",
+                    collection, writtenDocId, sourcePath, dropped);
+            }
+        }
+        return id;
     }
 
     /** The aspect-extraction queue's subspace (the literal {@code aspects} template, RDR-235 E3). */

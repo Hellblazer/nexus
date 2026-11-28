@@ -20,7 +20,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * nexus-bocft: {@code document_aspects.doc_id} is not unique (the key is tenant, collection, source_path), so a
  * document can hold several rows, and {@link AspectRepository#getAspectByDocId} had no {@code ORDER BY}: which row a
  * reader saw was arbitrary. It now returns the newest {@code extracted_at}, then the smallest {@code source_path}
- * ({@code nx enrich aspects-duplicates} keeps the same row). Real Postgres.
+ * ({@code nx enrich aspects-duplicates} keeps the same row). Real Postgres. The duplicates are planted with the import
+ * verb, because the live upsert no longer leaves any.
  *
  * <p>The rows go in oldest-first and the tie-break loser before the winner, so heap order (what an unordered SELECT
  * returns) is the WRONG answer: the test fails on the old query.
@@ -82,7 +83,8 @@ class AspectDocIdOrderTest {
         return repo.registerDocument(TENANT, "1.1", f);
     }
 
-    private void upsert(String docId, String sourcePath, String extractedAt) throws Exception {
+    /** Planted with the import verb: the live upsert replaces a document's other rows (nexus-bocft), a fidelity import does not. */
+    private void plant(String docId, String sourcePath, String extractedAt) throws Exception {
         Map<String, Object> b = new LinkedHashMap<>();
         b.put("collection", COLL);
         b.put("source_path", sourcePath);
@@ -92,7 +94,7 @@ class AspectDocIdOrderTest {
         b.put("extracted_at", extractedAt);
         b.put("model_version", "v1");
         b.put("extractor_name", "test");
-        aspects.upsertAspect(TENANT, b);
+        aspects.importAspect(TENANT, b);
     }
 
     private Object pick(String docId) {
@@ -102,9 +104,9 @@ class AspectDocIdOrderTest {
     @Test
     void getAspectByDocIdIsDeterministicNewestExtractedAtThenSourcePath() throws Exception {
         String d = doc("order doc");
-        upsert(d, "m-old.pdf", "2026-06-01T10:00:00.000000Z");
-        upsert(d, "b-new.pdf", "2026-06-02T12:00:00.000000Z");
-        upsert(d, "a-new.pdf", "2026-06-02T12:00:00.000000Z");
+        plant(d, "m-old.pdf", "2026-06-01T10:00:00.000000Z");
+        plant(d, "b-new.pdf", "2026-06-02T12:00:00.000000Z");
+        plant(d, "a-new.pdf", "2026-06-02T12:00:00.000000Z");
         List<Map<String, Object>> rows = db.aspects(TENANT);
         assertThat(rows).as("the document holds three rows").hasSize(3);
 
@@ -114,7 +116,7 @@ class AspectDocIdOrderTest {
         }
 
         // A newer extraction under a LATER-sorting path takes over: the order is by time first.
-        upsert(d, "z-newest.pdf", "2026-06-03T09:00:00.000000Z");
+        plant(d, "z-newest.pdf", "2026-06-03T09:00:00.000000Z");
         assertThat(pick(d)).isEqualTo("z-newest.pdf");
 
         // An unknown document is still absent, not an error.
