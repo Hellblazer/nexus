@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Read and check ``conexus/hooks/audience.yaml`` (nexus-sby49.3, plan section 5 item 1; reworked in nexus-sby49.4).
+"""Read and check ``tests/plugin-audience.yaml`` (nexus-sby49.3, plan section 5 item 1; reworked in nexus-sby49.4).
 
 The manifest says, for every hook registration, every module that carries a rule or text, and every injected constant,
 WHO it is for and what gates it. Nothing is gated on who the user is. An item is ``EVERY-USER`` (the product: it fires always,

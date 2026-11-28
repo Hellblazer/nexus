@@ -40,7 +40,7 @@ leg = _load()
 
 @pytest.fixture(scope="module")
 def manifest() -> dict:
-    return am.load_manifest(PLUGIN / "hooks" / "audience.yaml")
+    return am.load_manifest(ROOT / "tests" / "plugin-audience.yaml")
 
 
 # --- the lexicon -------------------------------------------------------------------------------
@@ -390,11 +390,23 @@ def test_the_leg_fails_when_a_project_loses_its_strict_guard(tmp_path) -> None:
     assert "P2/user-strict/" in proc.stdout
 
 
-def test_a_plugin_with_no_manifest_is_unverified(tmp_path) -> None:
+def test_a_run_with_no_manifest_is_unverified(tmp_path) -> None:
     (tmp_path / "hooks").mkdir()
     (tmp_path / "hooks" / "hooks.json").write_text('{"hooks": {}}')
-    proc = subprocess.run([sys.executable, str(LEG), "run", "--plugin", str(tmp_path)], capture_output=True, text=True, timeout=60, cwd=str(ROOT))
-    assert proc.returncode == 2 and "UNVERIFIED" in proc.stdout and "audience.yaml" in proc.stdout
+    proc = subprocess.run([sys.executable, str(LEG), "run", "--plugin", str(tmp_path), "--manifest", str(tmp_path / "none.yaml")],
+                          capture_output=True, text=True, timeout=60, cwd=str(ROOT))
+    assert proc.returncode == 2 and "UNVERIFIED" in proc.stdout and "audience manifest" in proc.stdout
+
+
+def test_the_manifest_and_the_routing_readme_are_not_in_the_shipped_plugin() -> None:
+    """nexus-sby49 D8: maintainer-only files stay in the repository and out of the plugin the marketplace serves. No shipped hook
+    reads the manifest (only tests do), so nothing under conexus/ may carry either file again."""
+    assert not (PLUGIN / "hooks" / "audience.yaml").exists() and not (PLUGIN / "hooks" / "scripts" / "routing" / "README.md").exists()
+    assert (ROOT / "tests" / "plugin-audience.yaml").is_file() and (ROOT / "docs" / "plugin-routing-hooks.md").is_file()
+    readers = sorted({p.relative_to(ROOT).as_posix() for base in ("conexus", "src/nexus") for p in (ROOT / base).rglob("*.py")
+                      for ln in p.read_text(encoding="utf-8").splitlines()
+                      if "audience.yaml" in ln and not ln.lstrip().startswith("#")})
+    assert readers == [], f"a shipped module reads the manifest: {readers}"
 
 
 # --- Phase 3's expectations (nexus-sby49.4) ----------------------------------------------------------------------

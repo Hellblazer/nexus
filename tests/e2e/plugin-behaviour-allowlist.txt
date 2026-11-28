@@ -4,7 +4,7 @@
 #
 #   row <TAB> hit <TAB> until: phase-N | D<n> <TAB> reason
 #
-# row    a manifest row that is not live yet (conexus/hooks/audience.yaml, live: false): a registration key, a constant id
+# row    a manifest row that is not live yet (tests/plugin-audience.yaml, live: false): a registration key, a constant id
 #        (<module path>:<NAME>) or a rule id. Nothing else may be allowlisted, so a rule that is live cannot hide here.
 # hit    the lexicon term the plain fixture's output carries (a user's output must carry none), exactly as it appears.
 # until  the condition that ends the entry. An entry past it fails the leg, and so does an entry that matched nothing.

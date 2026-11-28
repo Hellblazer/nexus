@@ -47,11 +47,9 @@ it is until moved back deliberately.
 
 ONE PATH PER BULLET, on the bullet's FIRST line.
 
-- `conexus/hooks/scripts/_audience.py`: `show` labels a missing project file "(no checkout)" outside a git checkout, instead of "(no account home)", nexus-sby49; `telemetry_child_env` also drops `SSLKEYLOGFILE` and `OPENSSL_CONF` from the telemetry child's environment (a project's settings can set them; on Windows the first kills a process that makes a default TLS context), nexus-ec37o; a new project-only text key `commit_scope_audit` with its provenance label (`nx command-context continuation` prints it), nexus-sby49. A second project-only key, `release_tag_check` (boolean, default false), has its reader `release_tag_check`, nexus-sby49.
+- `conexus/hooks/scripts/_audience.py`: `show` labels a missing project file "(no checkout)" outside a git checkout, instead of "(no account home)", nexus-sby49; `telemetry_child_env` also drops `SSLKEYLOGFILE` and `OPENSSL_CONF` from the telemetry child's environment (a project's settings can set them; on Windows the first kills a process that makes a default TLS context), nexus-ec37o; a new project-only text key `commit_scope_audit` with its provenance label (inert in the plugin alone: only the client's `nx command-context continuation` prints it), nexus-sby49. A second project-only key, `release_tag_check` (boolean, default false), has its reader `release_tag_check`, nexus-sby49.
 
-- `conexus/commands/continuation.md`: Step 0's commit-pathspec audit no longer names nexus's own script or its GitHub link; it runs the command the preamble's `### Commit-scope audit` section names (the project's `commit_scope_audit` setting), else compares `git diff --name-only` by hand, nexus-sby49.
-
-- `conexus/hooks/audience.yaml`: declares the `commit_scope_audit` setting's reader module and rule, nexus-sby49. It also declares the `release_tag_check` rule and adds that reader to `compact_checkpoint.py`'s predicates, nexus-sby49.
+- `conexus/hooks/audience.yaml`: removed from the plugin. The audience manifest is maintainer-only and no shipped hook reads it, so it lives in the source repository now (nexus-sby49).
 
 - `conexus/hooks/scripts/_endpoint_resolve.py`: the bearer TLS context sets TLS 1.2 as an explicit floor (`minimum_version`), matching the CLI's `bearer_transport`; behaviour is unchanged (Python's client default is already TLS 1.2), the floor is now stated, nexus-ec37o. The module also drops `SSLKEYLOGFILE` and `OPENSSL_CONF` from the hook process's environment at import, before it builds a TLS context (nexus-ec37o).
 - `conexus/launch/nx_setup.py`: the `nx setup` check's tokenless `GET /version` takes the proxy and extra CA of `config.yml` (`_endpoint_resolve.bearer_opener`); the two requests that carry the token take no proxy, no redirect and the trust store with no environment in it, nexus-ec37o.
@@ -93,7 +91,7 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 
 - `conexus/hooks/scripts/_session_facts.py`: board lines name release tags (`engine-service-vX.Y.Z`, a bare `0.1.N`, `conexus X.Y.Z`) as checkable facts only when the project sets `release_tag_check`; off, no tag is recognised and no origin lookup runs, nexus-sby49.
 
-- `conexus/hooks/scripts/routing/README.md`: the maintainer-facing README names no person and no bead id, nexus-sby49.
+- `conexus/hooks/scripts/routing/README.md`: removed from the plugin. The maintainer-facing README (it named a person and bead ids) moved to the source repository's docs (nexus-sby49).
 
 - `conexus/skills/mailbox/SKILL.md`: the sender-claim rule and the `from` note drop the decision-record id (JDR-002), nexus-sby49.
 
@@ -101,8 +99,12 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 
 - `conexus/skills/writing-nx-skills/SKILL.md`: generic skill-authoring guidance only; the steps that need the nexus repository (its structure test, `registry.yaml`, the SessionStart text) moved to the repository's own `.claude/skills`, and the skill says "run your project's plugin-structure checks", nexus-sby49.
 
+- `conexus/skills/orchestration/SKILL.md`: drops the JDR-001 citation from the notification rule, nexus-sby49.
+
 ## Deferred to the next client release
 
 - `conexus/skills/asks/SKILL.md`: the mediator passes `--user-words` instead of `--sam-words`; it needs a client that has `--user-words`, so it ships with the client release that adds it, nexus-sby49.
 
-- `conexus/skills/orchestration/SKILL.md`: drops the JDR-001 citation, and registers a hand-run job with `nx identity work run --kind remote-run` (was `--kind labrun`); it needs a client that has `--kind remote-run`, so it ships with the client release that adds it. The old kind name stays a hidden alias on the client for that release and is removed in the second client release after the one that first ships `--kind remote-run`, nexus-sby49.
+- `conexus/commands/continuation.md`: Step 0's commit-pathspec audit no longer names nexus's own script or its GitHub link; it runs the command the preamble's `### Commit-scope audit` section names (the project's `commit_scope_audit` setting), else compares `git diff --name-only` by hand. That section is printed by the client's `nx command-context continuation`, so this ships with the client release that adds it, nexus-sby49.
+
+- `conexus/skills/orchestration/SKILL.md`: registers a hand-run job with `nx identity work run --kind remote-run` (was `--kind labrun`); it needs a client that has `--kind remote-run`, so this line ships with the client release that adds it. The old kind name stays a hidden alias on the client and is removed in the second client release after the one that first ships `--kind remote-run`, nexus-sby49.

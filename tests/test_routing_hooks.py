@@ -34,7 +34,7 @@ PROJECT_ROOT = pathlib.Path(__file__).parent.parent
 #: cleanup step A4 and was deleted at step A5.
 LIB_PATH = PROJECT_ROOT / "conexus" / "hooks" / "scripts" / "routing" / "_lib.py"
 REGISTRY_PATH = PROJECT_ROOT / "conexus" / "hooks" / "scripts" / "routing" / "registry.yaml"
-README_PATH = PROJECT_ROOT / "conexus" / "hooks" / "scripts" / "routing" / "README.md"
+README_PATH = PROJECT_ROOT / "docs" / "plugin-routing-hooks.md"
 
 
 @pytest.fixture(autouse=True)
@@ -139,7 +139,7 @@ def test_readme_template_deny_example_does_not_hand_over_the_escape():
         "regressed"
     )
     assert _ROUTING_ALLOW_OWNERSHIP_PHRASE in text, (
-        f"routing/README.md's authoring template does not carry the phrase "
+        f"docs/plugin-routing-hooks.md's authoring template does not carry the phrase "
         f"{_ROUTING_ALLOW_OWNERSHIP_PHRASE!r} -- a new routing hook authored "
         f"by copying this template would offer the `# routing-allow:` "
         f"escape as the gated subagent's own move, exactly the wording "
@@ -174,7 +174,7 @@ def test_live_hook_deny_wording_matches_the_readme_template(hook_path) -> None:
     assert _ROUTING_ALLOW_OWNERSHIP_PHRASE in hook_text, (
         f"{hook_path.name} offers the `# routing-allow:` escape but its deny "
         f"message no longer carries {_ROUTING_ALLOW_OWNERSHIP_PHRASE!r} -- "
-        f"it has diverged from routing/README.md's authoring template"
+        f"it has diverged from docs/plugin-routing-hooks.md's authoring template"
     )
 
 

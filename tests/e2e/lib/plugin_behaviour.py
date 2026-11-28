@@ -77,6 +77,9 @@ from plugin_behaviour_labels import PROJECT_SETTINGS, USER_SETTINGS  # noqa: E40
 
 HARNESS = REPO / "tests" / "hooks" / "audience_harness.py"
 DEFAULT_ALLOWLIST = REPO / "tests" / "e2e" / "plugin-behaviour-allowlist.txt"
+#: The audience manifest lives in the source repository, not in the plugin (it is not shipped): the leg judges a plugin directory
+#: (a checkout's, or an installed one) against the repository's own manifest.
+DEFAULT_MANIFEST = REPO / "tests" / "plugin-audience.yaml"
 SEAM_ENV = "NX_TEST_ACCOUNT_HOME"
 NX_PROGRAMS = ("nx", "nx-hook", "nx-mcp", "nx-mcp-catalog", "nx-session-end-launcher")
 
@@ -858,9 +861,9 @@ def evaluate(outcomes: list[Outcome], manifest: dict, repo: Path) -> tuple[list[
 
 def run_leg(args: argparse.Namespace) -> int:
     plugin = Path(args.plugin).resolve()
-    manifest_path = plugin / "hooks" / "audience.yaml"
+    manifest_path = Path(args.manifest) if getattr(args, "manifest", "") else DEFAULT_MANIFEST
     if not manifest_path.is_file():
-        print(f"PLUGIN BEHAVIOUR LEG UNVERIFIED -- {plugin} has no hooks/audience.yaml; a plugin with hooks and no manifest is not a pass")
+        print(f"PLUGIN BEHAVIOUR LEG UNVERIFIED -- no audience manifest at {manifest_path}; a plugin with hooks and no manifest is not a pass")
         return 2
     try:
         manifest = am.load_manifest(manifest_path)
@@ -969,6 +972,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--posture", choices=("P0", "P2", "both"), default="both")
     run.add_argument("--nx", choices=("checkout", "installed"), default="checkout")
     run.add_argument("--allowlist", default=str(DEFAULT_ALLOWLIST))
+    run.add_argument("--manifest", default="", help="the audience manifest (default: tests/plugin-audience.yaml)")
     run.add_argument("--account", choices=("auto", "real", "harness"), default="auto")
     run.add_argument("--only", default="")
     run.add_argument("--jobs", type=int, default=int(os.environ.get("NX_GATE_JOBS", "4")))

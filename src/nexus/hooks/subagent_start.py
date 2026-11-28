@@ -175,7 +175,7 @@ _RELAY = (
     "blocks for the caller to use.\n"
 )
 
-#: One constant per row of the Orchestration table, each declared in ``conexus/hooks/audience.yaml``. Every reader gets the
+#: One constant per row of the Orchestration table, each declared in ``tests/plugin-audience.yaml``. Every reader gets the
 #: head, Completion, Inbox and Search scope rows; the Git row goes where the full guard runs (``subagent_git`` strict).
 _ORCH_HEAD = (
     "\n## Orchestration (Required)\n\n"
@@ -310,7 +310,7 @@ def _phase_gate(payload: dict) -> str:
 
 #: The four questions behind the review fix rounds that opened on a brief that stated WHAT to change and left one of these
 #: open; a reviewer then asked it. The development skill's Pre-Dispatch section carries the same list for the brief's author.
-#: One constant per question, each declared in ``conexus/hooks/audience.yaml``; every implementer dispatch gets them, and
+#: One constant per question, each declared in ``tests/plugin-audience.yaml``; every implementer dispatch gets them, and
 #: a project's ``brief_questions`` setting adds its own. They are numbered when the block is assembled.
 _BRIEF_CHECK_HEAD = (
     "\n## Brief check (if you change code)\n\n"

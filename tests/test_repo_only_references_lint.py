@@ -779,7 +779,6 @@ def test_the_plugin_markdown_census_covers_all_four_plugins_and_skips_only_the_l
     for d in _PLUGIN_DIRS:
         assert any(f.startswith(d + "/") for f in files), d
     assert "conexus/resources/agent-shared/MAINTENANCE.md" in files
-    assert "conexus/hooks/scripts/routing/README.md" in files
     assert "prose-edit/README.md" in files
     assert "conexus/evals/README.md" in files
     assert not any(f.startswith("conexus/evals/") and f != "conexus/evals/README.md" for f in files)

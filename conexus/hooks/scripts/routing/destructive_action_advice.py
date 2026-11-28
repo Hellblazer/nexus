@@ -823,7 +823,7 @@ class Row(NamedTuple):
     predicate: Callable[[Ctx], bool]
     advice: str
     hints: tuple[str, ...] | None = None  # cheap gate for Bash: one must occur in the command
-    #: Who the row fires for, in ``conexus/hooks/audience.yaml``'s vocabulary: every row, for every user.
+    #: Who the row fires for, in ``tests/plugin-audience.yaml``'s vocabulary: every row, for every user.
     audience: str = "EVERY-USER"
 
 

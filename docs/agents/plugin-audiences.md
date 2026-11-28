@@ -30,7 +30,7 @@ Invariants, each of which is a test:
 4. **Failure goes in the safe direction.** `guard_mode()` answers strict on any error, so a broken helper restores the full guard; a project file that cannot be read gives the strict reading, and so does a user file that cannot be read (a user writes `conexus.json` to change something, and the likeliest change is `strict`). The readers that loosen or add nothing answer their default: `telemetry_enabled()` False, `advice_blocked()` and `remote_test_hosts()` the empty set, `project_text()` None, `project_brief_questions()` the empty list; `t1_nudge_enabled()` answers True (it adds a reminder). A missing passwd entry is "no user settings", not an error.
 5. **Nothing asks who the user is.** There is no maintainer flag, no repo-is-nexus test and no person's name in the plugin's behaviour; a test asserts the helper has none.
 
-## Declaring a rule: `conexus/hooks/audience.yaml`
+## Declaring a rule: `tests/plugin-audience.yaml`
 
 Every `hooks.json` registration, every module that carries text or reads a setting, every injected constant and every rule that is not a constant has an entry, with `audience` (`EVERY-USER`, `SETTING:<key>` or `REMOVE`), `gate` (`none`, `setting` or `data`), `evidence` (the ledger row, the incident or the decision of record), `target_state` and `phase`. A registration is keyed on event plus argv: 23 registrations, 23 distinct argv; auto-approve is registered on PreToolUse only (8.5.8).
 

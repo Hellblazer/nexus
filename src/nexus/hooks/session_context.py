@@ -265,7 +265,7 @@ def _render_ready_beads(
 #: 2026-11-01 found 0 T1 writes in ~45 dispatches across 9 sessions, with the
 #: only top-level mention one capability line deep in this block.
 #:
-#: One constant per line, each declared in ``conexus/hooks/audience.yaml``. Every session gets all three: the heading, the
+#: One constant per line, each declared in ``tests/plugin-audience.yaml``. Every session gets all three: the heading, the
 #: dispatch protocol sentence and the lifetime line.
 _T1_HEADING: str = "## T1: the working layer this session shares with its subagents"
 _T1_DISPATCH_PROTOCOL: str = (
