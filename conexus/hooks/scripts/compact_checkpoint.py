@@ -1349,15 +1349,16 @@ def run_post(payload: dict) -> str:
 
 
 def _inflight_bead_ids(existing: str) -> "set[str]":
-    """The bead ids of any repo's prefix the checkpoint names: the ``bd list`` rows of its in-progress section, else the ids on
-    the board entry's ``ref:`` lines. Ordinary hyphenated words (ready-beads, auto-memory) are not ids: only a bd row and a
-    ``ref:`` line are read, so no prefix is assumed."""
+    """The bead ids of any repo's prefix the checkpoint names: the ``bd list`` rows of its in-progress section (exact), else the
+    ids on the board entry's ``ref:`` lines. A ``ref:`` line is free text, so there an id must have a digit in its suffix, as
+    bd's base-36 ids do (``labrun-56v``, ``nexus-6pfgb.27``): ``long-running``, ``client-side`` and ``read-only`` are not ids.
+    An id made only of letters is read from a bd row alone. No prefix is assumed."""
     rows = (_BD_ROW_RE.match(ln) for ln in _in_progress_section(existing).splitlines())
     ids = {m.group(1) for m in rows if m}
     if ids:
         return ids
     refs = "\n".join(ln for ln in existing.splitlines() if re.match(r"^\s*ref:", ln))
-    return {m.group(0) for m in _REF_ID_RE.finditer(refs)}
+    return {m.group(0) for m in _REF_ID_RE.finditer(refs) if re.search(r"\d", m.group(0).rsplit("-", 1)[-1].split(".", 1)[0])}
 
 
 def _in_progress_section(text: str) -> str:

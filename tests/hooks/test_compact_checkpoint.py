@@ -1473,10 +1473,20 @@ class TestScript:
         board = f"## Threads board entry (threads/s)\n\n## the work\nref: see {prefix}\nstate: x\n"
         assert mod._inflight_bead_ids(board) == {prefix}
 
-    @pytest.mark.parametrize("text", ["ready-beads", "auto-memory", "pre-compact", "nx-memory", "we fixed the read-path"])
+    @pytest.mark.parametrize("text", ["ready-beads", "auto-memory", "pre-compact", "nx-memory", "we fixed the read-path",
+                                      "long-running", "client-side", "read-only", "well-known", "wait-on"])
     def test_an_ordinary_hyphenated_word_is_not_a_bead_id(self, mod, text) -> None:
+        """The words sit ON a ``ref:`` line, the one place a prefix-free pattern reads, so the test can fail."""
         assert mod._inflight_bead_ids(f"### In-progress beads\n\n{text}\n") == set(), text
-        assert mod._inflight_bead_ids(f"## Threads board entry (threads/s)\n\n{text}\nstate: {text}\n") == set(), text
+        assert mod._inflight_bead_ids(f"## Threads board entry (threads/s)\n\n## the work\nref: {text}\nstate: {text}\n") == set(), text
+        mixed = f"## Threads board entry (threads/s)\n\n## the work\nref: {text}, labrun-56v.1 and a {text} fix\n"
+        assert mod._inflight_bead_ids(mixed) == {"labrun-56v.1"}, text
+
+    def test_a_letters_only_ref_id_is_not_read_and_bd_rows_win(self, mod) -> None:
+        text = ("### In-progress beads\n\n(no rows)\n\n## Threads board entry (threads/s)\n\n## w\nref: nexus-szyun\n")
+        assert mod._inflight_bead_ids(text) == set(), "a bare letters-only suffix is not an id without a bd row"
+        rows = "### In-progress beads\n\n◐ nexus-v1929 [P1] [task] - w\n\n## w\nref: nexus-szyun and read-only\n"
+        assert mod._inflight_bead_ids(rows) == {"nexus-v1929"}, "bd rows win and are exact"
 
     def test_never_exits_with_a_veto_code_or_prints_a_decision(self) -> None:
         text = SCRIPT.read_text(encoding="utf-8")
