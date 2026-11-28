@@ -20,7 +20,7 @@ conexus/commands/debug.md 1743
 conexus/commands/devonthink-index.md 2058
 conexus/commands/implement.md 2375
 conexus/commands/nx-preflight.md 1215
-conexus/commands/pdf-process.md 822
+conexus/commands/pdf-process.md 3194
 conexus/commands/plan-audit.md 1593
 conexus/commands/rdr-accept.md 1564
 conexus/commands/rdr-audit.md 4485
