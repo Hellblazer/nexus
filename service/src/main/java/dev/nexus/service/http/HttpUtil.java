@@ -1201,10 +1201,11 @@ public final class HttpUtil {
      *  (RDR-236 Phase 4 Step 2c, nexus-6pfgb.66). Part of the wire contract: clients key on it. */
     static final String CHUNK_METADATA_KEY_REFUSED_REASON = "chunk_metadata_key_refused";
 
-    /** The first client release that writes chunk metadata with the CHUNK keys only (RDR-236 Step 1). The 422 prose of
-     *  {@link #CHUNK_METADATA_KEY_REFUSED_REASON} tells an older client to upgrade to it, because a client at 8.5.8 or
-     *  older shows that text and nothing else of the body. */
-    static final String CHUNK_KEY_CLIENT_MIN_VERSION = "8.5.9";
+    /** The first client release that writes chunk metadata with the CHUNK keys only (RDR-236 Step 1, first in nx 8.0.0). The
+     *  422 prose of {@link #CHUNK_METADATA_KEY_REFUSED_REASON} tells an older client to upgrade to it, because a client
+     *  that old shows that text and nothing else of the body. A client at or above it that is still refused has a bug,
+     *  and the prose says so instead. */
+    static final String CHUNK_KEY_CLIENT_MIN_VERSION = "8.0.0";
 
     /** Longest client version the 422 prose repeats. */
     private static final int CLIENT_VERSION_PROSE_MAX = 40;
@@ -1242,9 +1243,31 @@ public final class HttpUtil {
         if (!v.isEmpty()) {
             b.append(" (version ").append(v).append(')');
         }
-        b.append(" is older than this engine requires: upgrade nx to ").append(CHUNK_KEY_CLIENT_MIN_VERSION)
-            .append(" or later (uv tool upgrade conexus, or your installer). Retrying the same request will not help: it is refused every time.");
+        if (atOrAboveClientFloor(v)) {
+            b.append(" should not send these keys: this is a bug in that client, please report it.");
+        } else {
+            b.append(" is older than this engine requires: upgrade nx to ").append(CHUNK_KEY_CLIENT_MIN_VERSION)
+                .append(" or later (nx self install, or uv tool upgrade conexus).");
+        }
+        b.append(" Retrying the same request will not help: it is refused every time.");
         return b.toString();
+    }
+
+    /** True when {@code version} (already reduced to version characters) parses as major.minor.patch at or above {@link #CHUNK_KEY_CLIENT_MIN_VERSION}. */
+    private static boolean atOrAboveClientFloor(String version) {
+        var m = java.util.regex.Pattern.compile("^(\\d+)\\.(\\d+)\\.(\\d+)").matcher(version);
+        var f = java.util.regex.Pattern.compile("^(\\d+)\\.(\\d+)\\.(\\d+)").matcher(CHUNK_KEY_CLIENT_MIN_VERSION);
+        if (!m.find() || !f.find()) {
+            return false;
+        }
+        for (int i = 1; i <= 3; i++) {
+            int have = Integer.parseInt(m.group(i).length() > 9 ? "999999999" : m.group(i));
+            int need = Integer.parseInt(f.group(i));
+            if (have != need) {
+                return have > need;
+            }
+        }
+        return true;
     }
 
     /**

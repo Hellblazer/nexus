@@ -36,6 +36,8 @@ public final class ChunkKeyAllowlistActivity {
 
     private static final AtomicLong WOULD_REFUSE = new AtomicLong();
     private static final AtomicLong REFUSED = new AtomicLong();
+    private static final AtomicLong CHECKED = new AtomicLong();
+    private static final AtomicLong CHECK_FAILED = new AtomicLong();
     private static final ConcurrentHashMap<String, LongAdder> BY_ROUTE_CLASS = new ConcurrentHashMap<>();
     private static final LongAdder LOG_OVERFLOW = new LongAdder();
 
@@ -60,6 +62,26 @@ public final class ChunkKeyAllowlistActivity {
     /** Count one offending request the engine refused (ENFORCE mode); it was also counted by {@link #recordWouldRefuse}. */
     static void recordRefused() {
         REFUSED.incrementAndGet();
+    }
+
+    /** Count one request the check examined (a non-bypass request that carried metadata), offending or not. */
+    static void recordChecked() {
+        CHECKED.incrementAndGet();
+    }
+
+    /** @return requests the check examined since boot: the denominator of the would-refuse and refused counts. */
+    public static long checkedTotal() {
+        return CHECKED.get();
+    }
+
+    /** Count one request whose check threw (it was let through unexamined; see {@link ChunkKeyAllowlistCheck}). */
+    static void recordCheckFailed() {
+        CHECK_FAILED.incrementAndGet();
+    }
+
+    /** @return requests whose check failed inside the engine since boot; non-zero means enforce let some through. */
+    public static long checkFailedTotal() {
+        return CHECK_FAILED.get();
     }
 
     /** @return client chunk-metadata writes the engine answered with the 422 since boot (ENFORCE mode only). */
@@ -101,6 +123,8 @@ public final class ChunkKeyAllowlistActivity {
     public static void resetForTests() {
         WOULD_REFUSE.set(0);
         REFUSED.set(0);
+        CHECKED.set(0);
+        CHECK_FAILED.set(0);
         BY_ROUTE_CLASS.clear();
         LOG_OVERFLOW.reset();
     }

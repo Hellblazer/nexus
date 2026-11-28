@@ -32,7 +32,7 @@ def test_step_6_1_asserts_the_live_ownerless_mode_in_both_postures() -> None:
 
 def test_the_relay_text_asks_for_the_image_smoke_with_the_production_mode() -> None:
     assert "image-smoke.sh" in SKILL
-    assert "production `NX_OWNERLESS_WRITE_MODE` value" in SKILL
+    assert "production `NX_OWNERLESS_WRITE_MODE` and `NX_CHUNK_KEY_CHECK_MODE` values" in SKILL
 
 
 def test_the_size_ceilings_are_named_as_blocking_at_promotion() -> None:

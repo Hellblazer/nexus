@@ -52,6 +52,8 @@ class ChunkKeyCheckModeServiceTest {
     PostgreSQLContainer<?> pg;
     HikariDataSource svcDs;
     NexusService service;
+    /** The mode the service booted with from the environment seam, read before any test's reset() runs. */
+    ChunkKeyCheckMode bootedMode;
     HttpClient http;
     PgVectorRepository repo;
 
@@ -79,6 +81,7 @@ class ChunkKeyCheckModeServiceTest {
         } finally {
             ChunkKeyCheckMode.setEnvReaderForTests(null);
         }
+        bootedMode = service.chunkKeyCheckPolicy().mode();
         service.start();
         http = TestHttp.client();
         http.send(TestHttp.request("http://127.0.0.1:" + service.getPort() + "/v1/catalog/collections/list")
@@ -153,7 +156,9 @@ class ChunkKeyCheckModeServiceTest {
 
     @Test
     void anEnforceEnvironmentBootsEnforce_andStatusReportsTheModeAndTheRefusals() throws Exception {
-        // the @BeforeAll boot read enforce from the environment seam; reset() re-set the same value
+        // the @BeforeAll boot read enforce from the environment seam; reset() has since set the policy again, so the
+        // assertion that can fail is on the mode captured straight after construction
+        assertThat(bootedMode).isEqualTo(ChunkKeyCheckMode.ENFORCE);
         assertThat(service.chunkKeyCheckPolicy().mode()).isEqualTo(ChunkKeyCheckMode.ENFORCE);
         assertThat(status().get("chunk_key_check_mode")).isEqualTo("enforce");
 
@@ -164,6 +169,8 @@ class ChunkKeyCheckModeServiceTest {
         var s = status();
         assertThat(((Number) s.get("chunk_metadata_key_refused_total")).longValue()).isEqualTo(1);
         assertThat(((Number) s.get("chunk_metadata_key_would_refuse_total")).longValue()).isEqualTo(1);
+        assertThat(((Number) s.get("chunk_metadata_key_checked_total")).longValue()).isEqualTo(1);
+        assertThat(((Number) s.get("chunk_metadata_key_check_failed_total")).longValue()).isZero();
     }
 
     @Test

@@ -57,7 +57,9 @@ live estate.
 `ownerless_writes_would_refuse_total`. The counters are since-boot: a redeploy resets them,
 so read them and the log together. The live mode is asserted, not assumed:
 `NX_EXPECTED_OWNERLESS_WRITE_MODE=log-only tests/e2e/cloud-client-path-gate.sh` after the
-first deploy and `=enforce` after the flip (the `engine-release` skill, Step 6.1).
+first deploy and `=enforce` after the flip (the `engine-release` skill, Step 6.1). An engine from RDR-236 Step 2c on
+also reports `chunk_key_check_mode`, and the same gate asserts it with `NX_EXPECTED_CHUNK_KEY_CHECK_MODE` (leg B3b); it is
+a separate knob with its own flip.
 
 ## Who is affected (measured 2026-10-01)
 

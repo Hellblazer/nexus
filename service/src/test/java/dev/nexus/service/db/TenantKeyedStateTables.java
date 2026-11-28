@@ -443,7 +443,7 @@ final class TenantKeyedStateTables {
             + "request_ledger_tenants), re-read on every pass; the expiry keeps no copy");
         notKeyed.put("VectorHandler.queryRing", "the handle of the one query ring, bound once at boot; "
             + "the ring keeps no per-tenant state of its own beyond its short queue");
-        // CONFIG (19)
+        // CONFIG (20)
         for (String f : List.of(
             "Bge768Embedder.admissionGate",
             "ChunkReaper.Settings.floorExemptCollections",
@@ -454,6 +454,7 @@ final class TenantKeyedStateTables {
             "NexusService.chunksLeavesView",
             "NexusService.embedPosture",
             "NexusService.perCollectionIndexes",
+            "ChunkKeyAllowlistCheck.faultForTests",
             "ChunkKeyCheckMode.envReader",
             "ChunkKeyCheckPolicy.mode",
             "OwnerlessWriteMode.envReader",
@@ -467,7 +468,7 @@ final class TenantKeyedStateTables {
         )) {
             notKeyed.put(f, CONFIG);
         }
-        // COUNTER (48)
+        // COUNTER (50)
         for (String f : List.of(
             "Bge768Embedder.onnxInvocationCount",
             "CatalogRepository.vacuumInProgress",
@@ -476,6 +477,8 @@ final class TenantKeyedStateTables {
             "NexusService.consecutiveDataSweepFailures",
             "ChunkKeyAllowlistActivity.WOULD_REFUSE",
             "ChunkKeyAllowlistActivity.REFUSED",
+            "ChunkKeyAllowlistActivity.CHECKED",
+            "ChunkKeyAllowlistActivity.CHECK_FAILED",
             "ChunkReaper.censusBackoffTotal",
             "ChunkReaper.censusTimedOutTotal",
             "ChunkReaper.failedPassesTotal",
