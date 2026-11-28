@@ -817,14 +817,32 @@ Companion to `aspects-show` at the collection level (preview / audit shape) inst
 
 **`--missing` refuses a collection the catalog does not know (nexus-ngpx0).** A bare subject name (e.g. `knowledge__dt-papers` written where the physical four-segment collection name belongs) returns zero catalog rows and therefore zero gaps; reporting "no missing aspects" for that state is a vacuous pass, not a real audit — measured on a collection where 54 of 58 rows had no aspect record. `--missing` now raises naming the collection and pointing at `nx collection list` for the physical name instead.
 
-**`--missing` uses the gap-fill's own key (7.21.0, nexus-bocft).** A catalog entry is matched to `document_aspects.source_path` by `file_path or title` — the identity the store hook mints and the identity `nx enrich aspects` bills by. Before 7.21.0 the audit keyed on `file_path` alone and so silently dropped every title-only note: on a 416-entry knowledge collection with 10 file-path entries it reported 1 gap where the gap-fill would dispatch 407. The audit also reports **orphaned aspect rows** — rows in T2 that no current catalog entry claims (identities recorded under an earlier registration rule); a large count there is why "437 rows but 407 gaps" can both be true, and those rows never cover a gap. `--json` emits `{collection, entries, aspect_rows, gaps: [{tumbler, title, file_path, identity}], orphaned_aspect_rows: [...]}`.
+**`--missing` uses the gap-fill's own key (nexus-bocft).** A catalog entry is covered when its tumbler already has an aspect row under ANY `source_path`: `document_aspects.doc_id` is the row's identity, and the queue worker, `nx enrich aspects` and a re-index each pick a different `source_path` for one document (chunk hash for an MCP-stored note, `file_path or title`, the new path). The `file_path or title` match survives only for a legacy row that carries no `doc_id`. Before 7.21.0 the audit keyed on `file_path` alone and silently dropped every title-only note (416 entries, 10 with a file path: 1 gap reported, 407 dispatched); before this change the gap-fill matched on `source_path` alone, so a note the worker had already extracted under its chunk hash was extracted and paid for again, and a second row written (four notes in one live collection, 2026-11-28). The read is one `list_by_collection` per collection, never a call per entry. The audit also reports **orphaned aspect rows**: rows whose `doc_id` no current catalog entry has (or, for a row with no `doc_id`, whose `source_path` no entry claims). `--json` emits `{collection, entries, aspect_rows, gaps: [{tumbler, title, file_path, identity}], orphaned_aspect_rows: [...]}`.
 
 | Flag | Description |
 |------|-------------|
 | `--collection NAME` (required) | T3 collection to inspect (e.g. `knowledge__delos`) |
 | `--limit N` | Maximum rows to display (default: 20; use 0 for unlimited) |
-| `--missing` | Flip output: list catalog rows with NO aspect record, keyed by `file_path or title` (the gap-fill's key), plus any orphaned aspect rows no current entry claims |
+| `--missing` | Flip output: list catalog rows with NO aspect record (matched by `doc_id`, the gap-fill's key), plus any orphaned aspect rows no current entry claims |
 | `--json` | Emit JSON array instead of human-readable form |
+
+### nx enrich aspects-duplicates
+
+List documents that hold more than one aspect row, and which row is kept. Report only by default.
+
+```
+nx enrich aspects-duplicates
+nx enrich aspects-duplicates --collection knowledge__delos --json
+nx enrich aspects-duplicates --collection knowledge__delos --apply
+```
+
+`document_aspects` is keyed `(collection, source_path)`, and writers used to choose different `source_path` values for one document, so a document could hold several rows. Since nexus-bocft every persist through `complete_aspect` (the queue worker, `nx enrich aspects`, a re-index) deletes a document's rows under any other `source_path` after a stored write; this verb cleans what was written before. The row kept is the newest `extracted_at` (compared as an instant), then the smallest `source_path`: the row `get_by_doc_id` returns on an engine that carries the ordering fix. `--apply` deletes the others, prints each row it deleted, and is never run for you: no boot-time or implicit migration. A uniqueness constraint on `doc_id` waits for the existing duplicates to be cleaned.
+
+| Flag | Description |
+|------|-------------|
+| `--collection NAME` | Check one collection. Default: every collection the catalog's live documents live in |
+| `--apply` | Delete every duplicate row but the one reported as kept |
+| `--json` | Emit `{applied, duplicates: [{collection, doc_id, keep, drop: [...]}], deleted: [...]}` |
 
 ### nx enrich aspects-backfill-uri
 
