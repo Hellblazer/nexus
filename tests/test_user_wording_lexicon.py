@@ -276,6 +276,8 @@ _LOG_METHODS = frozenset({"debug", "info", "warning", "warn", "error", "exceptio
 #: Lexicon terms the CLI's own runtime strings may carry, each with its reason.
 _CLI_VOCABULARY: dict[str, str] = {
     "bd": "`nx command-context` reports whether the beads tracker is installed; naming it there is the report",
+    "labrun": "the deprecation notice of `nx identity work --kind labrun` spells the retired value for the user who still types it; "
+              "it goes with the alias (nexus-sby49)",
 }
 #: Wording a hook's text keeps although it names a person. Empty since RDR-259 S6: the ask-answer frame says "the user"
 #: and fences the words with ``user-words``.
@@ -490,9 +492,9 @@ _PROCESS_VOCABULARY: dict[str, str] = {
     "orchestrator": "the role that dispatches agents and reads their hand-backs, a process term",
 }
 
-#: Literals a user types or reads that the lexicon would flag: the `nx doctor` row label and a `--kind` value. Removed
-#: from a line before the scan; renaming either is a product change, not wording.
-_PRODUCT_LITERALS = ("RDR-229 completion", "--kind labrun")
+#: Literals a user types or reads that the lexicon would flag: the `nx doctor` row label. Removed from a line before the
+#: scan; renaming it is a product change, not wording.
+_PRODUCT_LITERALS = ("RDR-229 completion",)
 
 
 def _skill_files() -> list[Path]:

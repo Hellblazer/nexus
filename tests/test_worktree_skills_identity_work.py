@@ -60,7 +60,7 @@ def test_the_runner_prune_asks_may_stop_before_it_removes() -> None:
 def test_the_hand_run_guide_launches_labrun_and_watcher_through_work_run() -> None:
     """r1 item 8 (critic S1): a labrun or watcher row exists only when the run is launched through the wrapper."""
     guide = (DOCS / "test-running.md").read_text(encoding="utf-8")
-    assert "nx identity work run --kind labrun --ref <label> -- lab-remote" in guide
+    assert "nx identity work run --kind remote-run --ref <label> -- lab-remote" in guide
     assert "nx identity work run --kind watcher --ref <label> --" in guide
 
 
@@ -98,7 +98,7 @@ def test_the_rdr_and_the_cli_reference_name_the_registrars_the_agent_kind_and_th
         assert "work-owners" in flat and "12 hours" in flat and "current holder" in flat, "the three stale witnesses"
     assert "kind=watcher|wait|labrun|worktree|tmux|agent" in rdr
     cli = " ".join(ref.split())
-    assert "`wait`, `watcher`, `labrun` or `agent` row" in cli and "restart-ready-rounds.jsonl" in cli
+    assert "`wait`, `watcher`, `remote-run` or `agent` row" in cli and "restart-ready-rounds.jsonl" in cli
     assert "never a stale row" not in cli and "neither does a `wait` row" not in cli, "the two false sentences are gone"
     assert "can be counted" not in " ".join(rdr.split()), "the RDR says what the journal records and no more"
     assert "per-session gate decisions" in " ".join(rdr.split())

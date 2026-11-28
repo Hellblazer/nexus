@@ -57,6 +57,11 @@ from nexus.identity.ops import IdentityCommandError, IdentityEnv, find, is_alive
 _log = structlog.get_logger(__name__)
 
 KINDS: tuple[str, ...] = ("watcher", "wait", "labrun", "worktree", "tmux", "agent")
+#: The stored value of a kind the CLI names differently (nexus-sby49): ``nx identity work --kind remote-run`` is the ``labrun``
+#: row the engine stores (its ``identity_work_kind_ck`` CHECK and its Java ``KINDS`` accept ``labrun`` and no ``remote-run``), so a
+#: row written before the rename reads unchanged and no migration runs. A row's ``label()`` shows the CLI name.
+STORED_KIND: dict[str, str] = {"remote-run": "labrun"}
+CLI_KIND: dict[str, str] = {stored: cli for cli, stored in STORED_KIND.items()}
 RUNNING = "running"
 DONE = "done"
 
@@ -102,7 +107,7 @@ class Work:
         return cls(str(row["identity"]), str(row["kind"]), str(row["ref"]), str(row["state"]), row.get("updated_at"))
 
     def label(self) -> str:
-        return f"{self.kind} {self.ref}"
+        return f"{CLI_KIND.get(self.kind, self.kind)} {self.ref}"
 
 
 # ── the calls ───────────────────────────────────────────────────────────────
