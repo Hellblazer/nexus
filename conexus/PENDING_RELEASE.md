@@ -101,6 +101,10 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 
 - `conexus/skills/orchestration/SKILL.md`: drops the JDR-001 citation from the notification rule, nexus-sby49.
 
+- `conexus/hooks/scripts/routing/registry.yaml`: a comment only; it points at the audience manifest kept in the source repository, nexus-sby49.
+
+- `conexus/skills/writing-nx-skills/promotion.md`: a hook target is live once it has its entry in "the project's plugin audience manifest" instead of a file inside the plugin, nexus-sby49.
+
 ## Deferred to the next client release
 
 - `conexus/skills/asks/SKILL.md`: the mediator passes `--user-words` instead of `--sam-words`; it needs a client that has `--user-words`, so it ships with the client release that adds it, nexus-sby49.
