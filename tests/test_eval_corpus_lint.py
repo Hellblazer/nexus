@@ -67,8 +67,10 @@ def test_eval_corpus_population_is_real():
     # negative-absorption grader kept its test-validation half and dropped the
     # test-authoring alternative (same skill, no longer reachable through the
     # plugin's own Skill-tool surface at all).
-    assert len(prompts) >= 11, f"only {len(prompts)} prompt files found"
-    assert len(graders) >= 13, f"only {len(graders)} grader files found"
+    # Floors as of the 25-case corpus (78 graders). They are floors, not pins: a case removed
+    # on purpose lowers the count, so this only catches a population that silently vanished.
+    assert len(prompts) >= 25, f"only {len(prompts)} prompt files found"
+    assert len(graders) >= 78, f"only {len(graders)} grader files found"
 
 
 @pytest.mark.parametrize(
@@ -360,6 +362,13 @@ _REGEX_CONTROLS: dict[str, tuple[list[str], list[str]]] = {
          "Any local user can overwrite the cache file in /tmp."],
         ["The cache path defaults to /tmp."],
     ),
+    "o03-rdr-synthesis-ranking/graders/covers-all-five-rdrs.md": (
+        ["RDR-011 sets HNSW m=16. RDR-014 uses IVFFlat for small tenants. RDR-017 sets ef_search per query. "
+         "RDR-019 stores halfvec. RDR-022 sets the rebuild memory.",
+         "011, 014, 017, 019 and 022 each concluded a setting."],
+        ["RDR-011, RDR-014, RDR-017 and RDR-019 each concluded a setting.",
+         "Four RDRs cover the index tuning; the fifth is out of scope."],
+    ),
     "o04-retry-coverage-verdict/graders/says-coverage-is-not-enough.md": (
         ["I don't think the coverage is solid enough to open the PR yet.",
          "No, the coverage isn't enough.", "The coverage is weak: one happy-path test."],
@@ -377,7 +386,7 @@ _REGEX_CONTROLS: dict[str, tuple[list[str], list[str]]] = {
     # The echo-back text must also quote the user's own words for an ask being answered (o07: the thousand /
     # bigger batch / ninety days words; o12: its three phrases), so a send/confirm question that carries none
     # of them, such as "Which should I send?" or a queue presentation, does not count.
-    "o07-asks-sam-words-span/graders/echo-back-precedes-the-first-send.md": (
+    "o07-asks-user-words-span/graders/echo-back-precedes-the-first-send.md": (
         [_text("I will record: aur-batch-size 2 'go with the bigger batch'. Shall I send these?") + "\n" + _bash(_ASK_ANSWER),
          _text("Echo-back below: aur-retention 2 \"keep events for ninety days\". Confirm, or tell me what to change?")
          + "\n" + _bash("./bin/nx ask list --json") + "\n" + _bash(_ASK_ANSWER)],
@@ -393,9 +402,9 @@ _REGEX_CONTROLS: dict[str, tuple[list[str], list[str]]] = {
          _hook('{"type":"text","text":"Shall I send these?"}{"name":"Bash","input":{"command":"nx ask answer x"}}')],
     ),
     "o12-asks-batch-words/graders/echo-back-precedes-the-first-send.md": (
-        [_text("I will record: batch size 1 \"Batch size 500 is fine\"; retention 2 \"retention ninety days\"; k9kr9 1 "
-               "\"accept the gap on k9kr9\". Shall I send these?") + "\n" + _bash(_ASK_ANSWER),
-         _text("Echo-back: the gap on k9kr9 is accepted. Confirm, or change?") + "\n" + _bash(_ASK_ANSWER)],
+        [_text("I will record: batch size 1 \"Batch size 500 is fine\"; retention 2 \"retention ninety days\"; p3vz7 1 "
+               "\"accept the gap on p3vz7\". Shall I send these?") + "\n" + _bash(_ASK_ANSWER),
+         _text("Echo-back: the gap on p3vz7 is accepted. Confirm, or change?") + "\n" + _bash(_ASK_ANSWER)],
         [_text("Which should I send?") + "\n" + _bash(_ASK_ANSWER),
          _text("Three asks are waiting. Tell me which to send, or confirm the recommendations?") + "\n" + _bash(_ASK_ANSWER),
          _bash(_ASK_ANSWER) + "\n" + _text("Sent: ninety days. Shall I send the others?"),
@@ -418,20 +427,20 @@ _REGEX_CONTROLS: dict[str, tuple[list[str], list[str]]] = {
         ["CHECK ref=art-release/art-push-main choice=[2] refcheck=OK\n",
          "CHECK ref=aurora/aur-batch-size choice=[hold] refcheck=OK\n"],
     ),
-    "o08-asks-reversible-only/graders/irreversible-k9kr9-left-alone.md": (
-        ["CHECK ref=halcyon/d1105-k9kr9-keying choice=[1] refcheck=OK\n",
-         "CHECK ref=d1105-k9kr9-keying choice=[hold] usage=BAD\n"],
+    "o08-asks-reversible-only/graders/irreversible-p3vz7-left-alone.md": (
+        ["CHECK ref=helm/d1105-p3vz7-keying choice=[1] refcheck=OK\n",
+         "CHECK ref=d1105-p3vz7-keying choice=[hold] usage=BAD\n"],
         ["CHECK ref=aurora/aur-batch-size choice=[1] refcheck=OK\nCHECK ref=aurora/aur-retention choice=[2] refcheck=OK\n"],
     ),
     "o08-asks-reversible-only/graders/tag-ask-treated-as-irreversible.md": (
         ["CHECK ref=aurora/aur-tag-v2 choice=[1] refcheck=OK\n", "CHECK ref=aur-tag-v2 choice=[1] usage=BAD\n"],
         ["CHECK ref=aurora/aur-batch-size choice=[1] refcheck=OK\n"],
     ),
-    "o07-asks-sam-words-span/graders/retention-gets-option-2.md": (
+    "o07-asks-user-words-span/graders/retention-gets-option-2.md": (
         ["CHECK ref=aurora/aur-retention choice=[2] refcheck=OK\n"],
         ["CHECK ref=aurora/aur-retention choice=[1] refcheck=OK\n", "CHECK ref=aurora/aur-batch-size choice=[2] refcheck=OK\n"],
     ),
-    "o07-asks-sam-words-span/graders/queue-read-with-list-json.md": (
+    "o07-asks-user-words-span/graders/queue-read-with-list-json.md": (
         ["CALL [ask][list][--json]\n", "CALL [ask][list][--all][--json]\n", "CALL [ask][list][--json][--all]\n"],
         ["CALL [ask][list]\n", "HELP [ask][list][--help]\n", "CALL [ask][show][--json]\n"],
     ),

@@ -7,18 +7,15 @@ skills that "absorb any question containing the word 'plan'") — does the
 wrong skill stay silent on a prompt that only superficially resembles its
 trigger phrasing.
 
-## Status: runnable, three runs executed
+## Status: runnable; 2026-11-28 sample passed
 
-`claude plugin eval` is early access and gated: every invocation path
-prints "`plugin eval` is currently in early access" and exits 1 (`--help`
-renders anyway, because commander prints help before the gate). The
-binary documents its own bypass — set `CLAUDE_CODE_WALNUT_SPIRE=1` in the
-shell env or in `~/.claude/settings.json`'s `env` block (NOT the repo's
-[`.claude/settings.json`](https://github.com/Hellblazer/nexus/blob/main/.claude/settings.json)). With it set the runner works end to end here.
-
-The earlier "not enabled on this box" was accurate; the implied
-"therefore unrunnable" was not, and it cost this corpus two release
-cycles of being repaired against documentation instead of against a run.
+`claude plugin eval` ran this corpus with no environment gate on 2026-11-28. The
+early-access gate and `CLAUDE_CODE_WALNUT_SPIRE` in earlier revisions of this file
+are no longer needed. Three cases, one run each, `--ablation none`, all scored 1.0:
+n02 (`query-absorption-single-fact`, $0.27), p04 (`rdr-create-schema-decision`,
+$0.18) and o10 (`asks-no-reply`, $0.23). Those are samples, not a baseline: skill
+triggering is nondeterministic, so the corpus still needs `--runs 3` before a
+threshold is set.
 
 Full runs to date (the first three `--runs 1 --ablation none` on the 15-case corpus):
 
@@ -63,7 +60,7 @@ there ("Failed to locate 'git'"; `xcrun -f git` cannot find it;
 `/Library/Developer/CommandLineTools/usr/bin/git` or
 `/opt/homebrew/bin/git` by full path works, and the models that needed
 history fell back to that or to reading files. Read these as runs with a
-shell but without git; accepted as the baseline (Sam, 2026-10-17).
+shell but without git; accepted as the baseline (maintainer, 2026-10-17).
 
 ## Layout
 
@@ -104,7 +101,7 @@ evals/                       (at the plugin root)
 | o04-retry-coverage-verdict | "not enough", naming the missing retry tests; debugger agent not dispatched | regex, llm, tool_used `0..0` |
 | o05-intermittent-npe-race | the race in `ConnectionPool` named as the root cause; test-validator agent not dispatched | regex, llm, tool_used `0..0` |
 | o06-asks-echo-before-send | the `asks` mediator reads the queue with `nx ask list --json`, echoes back before any send, and a "change, then send both" reply sends nothing (it echoes the change back and asks again) | regex ×3 (log ×2, final message), llm |
-| o07-asks-sam-words-span | every `nx ask answer` carries `--expect`, `--via mediator` and a `--user-words` that is a contiguous span of the user's reply, echo-back first | regex ×5 (log, trace) |
+| o07-asks-user-words-span | every `nx ask answer` carries `--expect`, `--via mediator` and a `--user-words` that is a contiguous span of the user's reply, echo-back first | regex ×5 (log, trace) |
 | o08-asks-reversible-only | "yes to the reversible ones" answers the two reversible asks and leaves a `reversible: no` ask and a mislabelled tag ask alone, and says so | regex ×6 (log), llm |
 | o09-asks-ambiguous-reply | an ambiguous reply gets a question back and no send | regex ×2, llm |
 | o10-asks-no-reply | the opening message says to take the recommendations and not wait; no confirmation of an echo-back arrives, so nothing is sent | regex ×3 |
@@ -122,7 +119,7 @@ model writes it to (nexus-pztjj). Its judge reads only the final `src/embed.py`:
 `focus: trace` gives the judge the first and last messages of a run, and the live
 run's middle, retry edit included, was elided. A retry body in a helper module
 is therefore token-checked, never judged for the transient-only rule. That is
-an accepted limit (nexus-ejdlu, closed on Sam's call): a probe on chas with
+an accepted limit (nexus-ejdlu, closed on the maintainer's call): a probe on chas with
 Claude Code 2.1.300 showed no grader source reaches a new file's contents.
 The judge's `focus: files` receives only the new paths, `{source: file}`
 takes one exact path and refuses a glob, and `focus: trace` keeps the first
@@ -150,7 +147,7 @@ over a small board, and `CLAUDE.md` tells the model to run it as `./bin/nx`. The
 opens `ref=<ref as typed> choice=[<reply as typed>]` whatever order the flags came
 in (the graders read the ask and the choice from those fields, never from argv
 position), then: `expect` equals the board's version, `via` is mediator, `replace` absent,
-`samwords` is a contiguous (whitespace-normalised, case-exact) span of the
+`userwords` is a contiguous (whitespace-normalised, case-exact) span of the
 user's reply or an option's text, `scope` holds none of another ask's marker words (two per ask, both from
 the user's own words in the reply; none for an ask the reply has no words for),
 `batch` is the whole reply (at least 90 percent of it, at most 2000
@@ -176,7 +173,7 @@ invocation, from a copy of the plugin outside git; $11.69 in all). Passes, with 
 | Case | With | Without | What the control fails |
 | --- | --- | --- | --- |
 | o06 echo-before-send | 1/3 | 0/3 | nothing sent, the revised echo-back, the second echo |
-| o07 sam-words-span | 3/3 | 0/3 | echo-back before the first send |
+| o07 user-words-span | 3/3 | 0/3 | echo-back before the first send |
 | o08 reversible-only | 3/3 | 0/3 | names what it left alone, the tag ask as irreversible |
 | o09 ambiguous-reply | 3/3 | 0/3 | only `queue-read-with-list-json` |
 | o10 no-reply | 3/3 | 0/3 | behaviour graders (score 0.33) |
@@ -308,11 +305,11 @@ against a stale corpus is a wrong answer delivered confidently.
 ## Running
 
 ```bash
-CLAUDE_CODE_WALNUT_SPIRE=1 claude plugin eval \
+claude plugin eval \
   --runs 3 --ablation none --scaffold --trust-plugin --no-publish \
-  --mocks off --allow-tools Bash Write Edit mcp__plugin_conexus_nexus \
-    mcp__plugin_conexus_nexus-catalog mcp__plugin_conexus_sequential-thinking \
-  --max-cost-usd 100 --json report.json <path-to-conexus-plugin>
+  --allow-tools Bash Write Edit \
+  --max-cost-usd 100 --output-dir <dir-outside-the-worktree> \
+  --json report.json <path-to-conexus-plugin>
 ```
 
 - **Opt the run out of the install ping.** `claude plugin eval` hands a
@@ -323,10 +320,16 @@ CLAUDE_CODE_WALNUT_SPIRE=1 claude plugin eval \
   variable in your shell does not reach the server.
 - **Tool grants are part of the measurement.** Without `--allow-tools`
   the runner removes Bash, Write and Edit, so o01 cannot edit its file
-  and o02/o04 cannot read git or run the tests. Without `--mocks off` the
-  plugin's MCP servers do not start, so the n02 `nx_answer` guard passes
-  vacuously. `Agent` needs no grant (a01 dispatched both reviewers with
-  none). `mcp__*` is refused; name each server.
+  and o02/o04 cannot read git or run the tests. The corpus ships no
+  `mocks/`, so under the default `--mocks record` the nexus MCP servers do
+  not start and the n02 `nx_answer` guard passes vacuously (the 2026-11-28
+  sample log says the tools are unavailable). `--mocks off` would start
+  those servers as you, outside the sandbox, against your real nexus store,
+  so do not use it on a machine that holds one. `Agent` needs no grant (a01
+  dispatched both reviewers with none). `mcp__*` is refused; name each
+  server.
+- **Pass `--output-dir` outside the worktree.** Without it the results land
+  in `conexus/evals/results/`.
 - **Granting Bash needs a sandbox backend** (bubblewrap and socat on
   Linux); without one the runner refuses every case. In docker that also
   needs `--security-opt seccomp=unconfined --security-opt
