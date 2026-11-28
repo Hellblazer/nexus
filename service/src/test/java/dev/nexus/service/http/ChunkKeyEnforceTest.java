@@ -34,7 +34,6 @@ import java.util.Map;
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENTS;
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENT_CHUNKS;
 import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
-import static dev.nexus.service.jooq.nexus.Tables.REQUEST_LEDGER;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -51,6 +50,7 @@ class ChunkKeyEnforceTest extends AtomicWriteTestBase {
     private static final String EVENT = "chunk_metadata_key_would_refuse";
 
     private CatalogHandler catalog;
+    private ChunkKeyAllowlistCheck check;
     private VectorHandler vectors;
     private ChunkKeyCheckPolicy policy;
     private ListAppender<ILoggingEvent> appender;
@@ -59,7 +59,7 @@ class ChunkKeyEnforceTest extends AtomicWriteTestBase {
     @BeforeAll
     void wireHandlers() {
         policy = new ChunkKeyCheckPolicy(ChunkKeyCheckMode.ENFORCE);
-        var check = new ChunkKeyAllowlistCheck(policy);
+        check = new ChunkKeyAllowlistCheck(policy);
         catalog = new CatalogHandler(repo, svc, null, check);
         var vectorRepo = new PgVectorRepository(tenantScope, embedder, embedder);
         vectors = new VectorHandler(null, vectorRepo, null, new OwnerlessWritePolicy(OwnerlessWriteMode.ENFORCE),
@@ -156,20 +156,13 @@ class ChunkKeyEnforceTest extends AtomicWriteTestBase {
         }
     }
 
-    private long ledgerRows() throws Exception {
-        try (Connection su = pg.createConnection("")) {
-            su.setAutoCommit(true);
-            return DSL.using(su, SQLDialect.POSTGRES).fetchCount(REQUEST_LEDGER);
-        }
-    }
-
     /**
      * Everything a refused request must leave untouched, read from the database and the embedder: the tenant's chunk
-     * rows (every collection), manifest rows, the full content of every catalog document row, the request ledger, and
-     * the embed calls. A refusal is all-or-nothing, so the whole tenant is compared, not one collection.
+     * rows (every collection), manifest rows, the full content of every catalog document row, and the embed calls. The
+     * five chunk routes make no request-ledger claim (only the keyed sweeps do), so there is no ledger row to compare. A refusal is all-or-nothing, so the whole tenant is compared, not one collection.
      */
     private record Effects(long chunks, long manifestRows, List<String> manifestOfDoc, List<String> documents,
-                           long ledger, int embedCalls) { }
+                           int embedCalls) { }
 
     private Effects effects(Fx f) throws Exception {
         try (Connection su = pg.createConnection("")) {
@@ -179,7 +172,7 @@ class ChunkKeyEnforceTest extends AtomicWriteTestBase {
             long manifest = dsl.fetchCount(CATALOG_DOCUMENT_CHUNKS, CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(TENANT));
             List<String> docs = dsl.selectFrom(CATALOG_DOCUMENTS).where(CATALOG_DOCUMENTS.TENANT_ID.eq(TENANT))
                 .orderBy(CATALOG_DOCUMENTS.TUMBLER).fetch().map(Object::toString);
-            return new Effects(chunks, manifest, manifestChashes(f.docId()), docs, ledgerRows(), embedder.calls.get());
+            return new Effects(chunks, manifest, manifestChashes(f.docId()), docs, embedder.calls.get());
         }
     }
 
@@ -209,7 +202,7 @@ class ChunkKeyEnforceTest extends AtomicWriteTestBase {
         assertThat(error).contains("title").contains("page_number").contains("doc_id").contains("zz_unknown_key")
             .contains("catalog").contains("manifest").contains("chunk_text_hash").contains("embedding_model")
             .as("the prose stands on its own: the version the request carried, the upgrade and that a retry will not help")
-            .contains("7.99.0").contains("8.5.9").containsIgnoringCase("upgrade").contains("will not help");
+            .contains("7.99.0").contains("8.0.0").containsIgnoringCase("upgrade").contains("will not help");
     }
 
     // ── write_many, append, append_many ──────────────────────────────────────────────────────────────
@@ -461,6 +454,104 @@ class ChunkKeyEnforceTest extends AtomicWriteTestBase {
         Resp r = send(vectors, "/v1/vectors/upsert-chunks", upsert);
         assertThat(r.status()).as(r.body()).isEqualTo(400);
         assertThat(effects(f)).isEqualTo(before);
+    }
+
+    // ── the counters and the log line ───────────────────────────────────────────────────────────────────
+
+    @Test
+    void theCheckedCounterCountsEveryExaminedRequest_theRefusedOneOnlyTheRefusals() throws Exception {
+        Fx f = fixture("cke-count");
+        String text = "cke-count-text-" + f.docId();
+        assertThat(send(catalog, "/v1/catalog/manifest/write_many", writeManyBody(f, text, cleanMetadata(ch(text)))).status())
+            .isEqualTo(200);
+        assertThat(ChunkKeyAllowlistActivity.checkedTotal()).isEqualTo(1);
+        assertThat(ChunkKeyAllowlistActivity.refusedTotal()).isZero();
+
+        String t2 = "cke-count-bad-" + f.docId();
+        assertThat(send(catalog, "/v1/catalog/manifest/write_many", writeManyBody(f, t2, offendingMetadata(ch(t2)))).status())
+            .isEqualTo(422);
+        assertThat(ChunkKeyAllowlistActivity.checkedTotal()).isEqualTo(2);
+        assertThat(ChunkKeyAllowlistActivity.refusedTotal()).isEqualTo(1);
+
+        // a bypass-prefix collection is not examined
+        for (String prefix : dev.nexus.service.vectors.ChunkKeyPlan.BYPASS_PREFIXES) {
+            String bypass = prefix + "code" + "_".repeat(2) + "ckecount" + "_".repeat(2) + "minilm-l6-v2-384" + "_".repeat(2) + "v1";
+            registerCollection(bypass);
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("collection", bypass);
+            body.put("ids", List.of(ch("cke-count-bypass-" + prefix)));
+            body.put("metadatas", List.of(offendingMetadata("x")));
+            send(vectors, "/v1/vectors/update-metadata", body);
+        }
+        assertThat(ChunkKeyAllowlistActivity.checkedTotal()).as("bypass collections are not examined").isEqualTo(2);
+    }
+
+    @Test
+    void theLogLineSaysItWasRefusedOnlyInEnforce_andTheLogOnlyLineIsUnchanged() throws Exception {
+        Fx f = fixture("cke-logfield");
+        String t1 = "cke-logfield-1-" + f.docId();
+        send(catalog, "/v1/catalog/manifest/write_many", writeManyBody(f, t1, offendingMetadata(ch(t1))));
+        assertThat(lines()).hasSize(1);
+        assertThat(lines().get(0)).contains("refused=true").contains("event=chunk_metadata_key_would_refuse");
+
+        policy.set(ChunkKeyCheckMode.LOG_ONLY);
+        Fx g = fixture("cke-logfield2");
+        String t2 = "cke-logfield-2-" + g.docId();
+        send(catalog, "/v1/catalog/manifest/write_many", writeManyBody(g, t2, offendingMetadata(ch(t2))));
+        assertThat(lines()).hasSize(2);
+        assertThat(lines().get(1)).doesNotContain("refused=").doesNotContain("mode=")
+            .endsWith("suppressed_since_last=0");
+    }
+
+    // ── an internal error of the check fails OPEN and is counted (Sam, T2 nexus [50250]) ─────────────────
+
+    @Test
+    void anInternalErrorOfTheCheckInEnforceLetsTheWriteThrough_countsItAndRefusesNothing() throws Exception {
+        Fx f = fixture("cke-failopen");
+        String text = "cke-failopen-text-" + f.docId();
+        String chash = ch(text);
+        check.setFaultForTests(() -> { throw new IllegalStateException("forced internal error"); });
+        try {
+            Resp r = send(catalog, "/v1/catalog/manifest/write_many", writeManyBody(f, text, offendingMetadata(chash)));
+
+            assertThat(r.status()).as("fail open: the write proceeds, body: %s", r.body()).isEqualTo(200);
+            assertThat(chunkExists(f.collection(), chash)).as("the row was written").isTrue();
+            assertThat(ChunkKeyAllowlistActivity.checkFailedTotal()).isEqualTo(1);
+            assertThat(ChunkKeyAllowlistActivity.refusedTotal()).isZero();
+            assertThat(ChunkKeyAllowlistActivity.checkedTotal()).as("a failed check examined nothing").isZero();
+        } finally {
+            check.setFaultForTests(null);
+        }
+    }
+
+    // ── Step 3 pin: a legacy-keyed row already stored is not made unwritable by enforce ───────────────────
+
+    @Test
+    void aChunkRowThatAlreadyStoresALegacyKeyStillTakesACleanWrite_andKeepsItsLegacyKey() throws Exception {
+        // The Step 3 sweep removes legacy keys from stored rows; until it runs, such rows exist. Enforce inspects the
+        // INCOMING keys only, so a clean write to one is accepted and the stored legacy key is left as it was.
+        Fx f = fixture("cke-legacy-row");
+        String chash = seedOwned(f, "cke-legacy-row");
+        try (Connection su = pg.createConnection("")) {
+            su.setAutoCommit(true);
+            Map<String, Object> stored = storedMetadata(f.collection(), chash);
+            stored.put("title", "legacy-title");
+            DSL.using(su, SQLDialect.POSTGRES).update(CHUNKS).set(CHUNKS.METADATA, org.jooq.JSONB.valueOf(JSON.writeValueAsString(stored)))
+                .where(CHUNKS.TENANT_ID.eq(TENANT)).and(CHUNKS.COLLECTION.eq(f.collection()))
+                .and(CHUNKS.CHASH.eq(HexFormat.of().parseHex(chash))).execute();
+        }
+        assertThat(storedMetadata(f.collection(), chash)).as("non-vacuity: the legacy key is on the row").containsKey("title");
+
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("collection", f.collection());
+        body.put("ids", List.of(chash));
+        body.put("documents", List.of("cke-legacy-row-text-" + f.docId()));
+        body.put("metadatas", List.of(cleanMetadata(chash)));
+        Resp r = send(vectors, "/v1/vectors/upsert-chunks", body);
+
+        assertThat(r.status()).as("body: %s", r.body()).isEqualTo(200);
+        assertThat(storedMetadata(f.collection(), chash)).containsEntry("title", "legacy-title");
+        assertThat(ChunkKeyAllowlistActivity.refusedTotal()).isZero();
     }
 
     // ── what is not refused ──────────────────────────────────────────────────────────────────────────
