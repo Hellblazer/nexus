@@ -794,16 +794,13 @@ What each key does:
   command, whose retro audit runs it in place of a by-hand `git diff
   --name-only` comparison; without the key the by-hand comparison stays. The
   plugin prints it as written, leaves its `<...>` parts for the model to fill,
-  and never runs it. It replaces the continuation text that named nexus's own
-  audit script and its GitHub link (nexus-sby49).
+  and never runs it.
 - `release_tag_check`: whether the compaction checkpoint recognises release
   tags on a thread's `ref:` and `waiting_on:` lines (`engine-service-vX.Y.Z`,
-  `engine X.Y.Z`, a bare `0.1.N`, `conexus X.Y.Z`, `tag vX.Y.Z`) and asks
-  `origin` with one `ls-remote --tags` call whether they exist. Off by
-  default: with it off no tag is recognised and no `ls-remote` runs. It is an
-  on/off key and not a pattern, because a pattern a repository supplies would
-  be a regular expression the hook compiles and runs on every compaction
-  (nexus-sby49).
+  `engine X.Y.Z`, `X.Y.Z cut`, a bare `0.1.N`, and `conexus X.Y.Z`,
+  `tag vX.Y.Z` or `release vX.Y.Z`) and asks `origin` with one `ls-remote
+  --tags` call whether they exist. Off by default: with it off no tag is
+  recognised and no `ls-remote` runs.
 - `credential_helper`: text the credential guard adds after its fixed
   refusal, naming the project's safe way to use a credential.
 - `integration_branch`: the branch the compaction checkpoint measures "not
@@ -1025,8 +1022,9 @@ outranked (a project's `seatbelt` under a user's `strict`) is not a problem;
   that contributed, joined by `+`), plus each file's own value where it
   differs from the effective one;
 - every settings text as the hooks will print it, under the label the
-  Provenance table gives it (`preflight`, `ci_wait`, `credential_helper` and
-  the project's `brief_questions` with source `project`; the user's
+  Provenance table gives it (`preflight`, `ci_wait`, `commit_scope_audit`,
+  `credential_helper` and the project's `brief_questions` with source
+  `project`; the user's
   `brief_questions` with source `user`), so a user sees every instruction a
   file feeds to dispatched agents;
 - every problem, as in Decision 4;
@@ -2197,5 +2195,4 @@ each machine where he wants strict and telemetry; delete
 - 2026-11-26: post-gate fix round (scope cuts and seven fixes, Sams ruling `nexus/sam-ruling-rdr-259-scope-and-fixes-2026-11-26`); fix check `nexus_rdr/259-fix-check-e4db84c2c7e3` PASS; S1-S6 decided as recommended (`nexus/sam-ruling-rdr-259-s1-s6-2026-11-26`).
 - 2026-11-27: Amended 2026-11-27 to match the reviewed code (grant 3), nexus-sby49.18. The HEAD read is one `cat-file --batch` process and the index check walks its entries in path order; the problem notice is a UserPromptSubmit hook on a session's first prompt (records 60 and 61) and reads HEAD; a user file that is a link is followed; `credential_helper` is one line; `show` lists `project (cwd checkout)` and no legacy marker; `check` does not count environment problems; no legacy window exists, because Sam pulled Stage 4 into 8.5.9 (ruling 2026-11-26); the lint exempts the name in `RETIRED_USER_FILES`; `_engine_endpoint` is deleted; the staged-deletion trade is stated in Decision 1. Three Decisions changed in intent after acceptance, each with its authority: Decision 7, Stage 4 and Gap 6 (no compatibility window; Sam's ruling of 2026-11-26, T2 `nexus/sam-ruling-rdr259-stage4-in-859-2026-11-26`); Decision 5 (`check` does not count environment problems; the implementer's decision, reviewed in the nexus-sby49.18 gate); Decision 4's user-file link row (a link is followed, a dangling link or a non-regular target still reads strict, the project file keeps its `lstat` refusal; Sam's decision of 2026-11-27, T2 `nexus/sam-ruling-rdr259-close-2026-11-27`).
 - 2026-11-27: Corrected 2026-11-27 for close: measured assumptions cited, intent changes listed with their authority, the Windows clause per Sam's ruling (nexus-sby49).
-- 2026-11-28: Amended 2026-11-28 to match the reviewed code (grant 3), nexus-sby49: the settings table gains `commit_scope_audit` (project-only text, 200 bytes, shown under a provenance label in the `nx command-context continuation` preamble and never run), the same shape as `ci_wait`. halcyon chose this option A for Sam, so continuation.md no longer names nexus's own audit script.
-- 2026-11-28: Amended 2026-11-28 to match the reviewed code (grant 3), nexus-sby49, per Sam's ruling of 2026-11-28 (T2 `nexus/sam-ruling-plugin-leak-audit-2026-11-28`, [50203]): the settings table gains `release_tag_check` (project-only boolean, default false). The release-tag recognisers and the `ls-remote` lookup in the compaction checkpoint were nexus's own release vocabulary running for every user; they now run only where a project turns the key on.
+- 2026-11-28: Amended 2026-11-28 to match the reviewed code (grant 3), nexus-sby49. The settings table gains `commit_scope_audit` (project-only text, 200 bytes, printed under its provenance label in the `nx command-context continuation` preamble and never run; the `ci_wait` shape), halcyon's option A, decided 2026-11-28 17:07 and recorded in the comments of bead nexus-sby49. It also gains `release_tag_check` (project-only boolean, default false; the compaction checkpoint's release-tag recognisers and origin lookup run only where it is true), halcyon's reversible call of 2026-11-28 recorded in T2 `nexus/sam-ruling-plugin-leak-audit-2026-11-28` [50203].
