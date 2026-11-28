@@ -1040,10 +1040,10 @@ def test_knowledge_subjects_are_owner_names_with_document_counts(monkeypatch) ->
         {"name": "knowledge__distributed-systems__bge-768__v1", "content_type": "knowledge",
          "owner_id": "distributed-systems", "lifecycle_state": "live"},
         {"name": "c427", "content_type": "knowledge", "owner_id": "windows-testing", "lifecycle_state": "live"},
-        {"name": "code__1-1__voyage-code-3__v1", "content_type": "code", "owner_id": "1-1", "lifecycle_state": "live"},
+        {"name": "code__1-1__bge-768__v1", "content_type": "code", "owner_id": "1-1", "lifecycle_state": "live"},
         {"name": "c9", "content_type": "knowledge", "owner_id": "retired", "lifecycle_state": "quarantine"},
     ]
-    counts = {"c402": 12, "knowledge__distributed-systems__bge-768__v1": 3, "c427": 40, "code__1-1__voyage-code-3__v1": 900}
+    counts = {"c402": 12, "knowledge__distributed-systems__bge-768__v1": 3, "c427": 40, "code__1-1__bge-768__v1": 900}
     _patch_subject_sources(monkeypatch, rows, _FakeCatalogReader(counts))
 
     assert cc._knowledge_subjects() == [("windows-testing", 40), ("distributed-systems", 15)]
