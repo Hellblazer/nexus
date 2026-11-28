@@ -154,9 +154,8 @@ def _raise_if_t1_isolated_requested() -> None:
         raise T1IsolatedLegRetiredError(
             "NX_T1_ISOLATED is retired: the isolated/ephemeral in-process "
             "T1 leg (the InMemoryVectorClient backing it selected) was "
-            "deleted outright (nexus-4lkmz, Hal determination 2026-07-28 — "
-            "\"T1 exists in PG only. The need for an isolated, ephemeral T1 "
-            "has been eliminated.\"). There is no opt-out; unset "
+            "deleted outright: T1 exists in PG only, and the need for an "
+            "isolated, ephemeral T1 has been eliminated. There is no opt-out; unset "
             "NX_T1_ISOLATED and retry.\n\n"
             "If T1 is unavailable for this process: start the storage "
             "service (`nx daemon service start`), then confirm a session "

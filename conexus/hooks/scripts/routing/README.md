@@ -1,6 +1,6 @@
 # Routing Hooks (RDR-121, RDR-125)
 
-PreToolUse hooks that enforce soft guidance Hal repeatedly types as
+PreToolUse hooks that enforce soft guidance the maintainer repeatedly typed as
 feedback. Each hook is a Python-native script that imports ``_lib`` and
 either allows the tool call to proceed or denies it with a redirect
 message naming the preferred invocation.
@@ -14,12 +14,12 @@ redirect to commands or skills that nx ships. sn's `grep_for_symbols_redirects_t
 worked example: it lived under `sn/hooks/scripts/routing/` because it
 redirected to Serena MCP tools that sn ships. Its registration was
 removed at a69bea883 (it silently blocked bash greps on code files) and
-the orphaned script, vendored framework, and registry were deleted at
-nexus-jbt5x, so today only nx ships routing rules.
+the orphaned script, vendored framework, and registry were deleted, so
+today only nx ships routing rules.
 
 The framework (`_lib.py` + `_interpreter.py`) is canonical in nx
 and is vendored into any plugin that ships a routing rule; with no
-vendored copy left, the byte-equality guard (`test_routing_lib_drift.py`, in the nexus repo's tests)
+vendored copy left, the byte-equality guard (`test_routing_lib_drift.py`, in the plugin's source repository)
 went with sn's copy and should return with the next vendoring. See RDR-125 § A2 / A3 for why vendoring is the
 chosen mechanism (hook scripts run system python with no `conexus`
 venv on `sys.path`; the clean import path is blocked by the stdlib-
@@ -38,11 +38,11 @@ The 4-hook cap on PreToolUse:Bash from RDR-121 § Performance
 Expectations is an **aggregate across all installed plugins**, not a
 per-plugin count -- Claude Code merges hook registrations and fires
 them sequentially. Current count (the review-coverage push gate,
-`git_add_all_redirects_to_explicit_paths`, was deleted 2026-08-22 —
-Sam's decision, see the file's former history; the bd-close review
-gate and the phase-review close gate were deleted at cleanup steps A2
-and A3, nexus-0r1uz; the subagent git-state integrity check, nexus-i93tz,
-was added and removed again, by Sam's decision of 2026-10-25):
+`git_add_all_redirects_to_explicit_paths`, was deleted 2026-08-22 by
+the maintainer's decision; the bd-close review gate and the phase-review
+close gate were deleted at cleanup steps A2 and A3; the subagent
+git-state integrity check was added and removed again, by the
+maintainer's decision of 2026-10-25):
 
 | Plugin | Routing rules | Other PreToolUse:Bash | Subtotal |
 |--------|----|----|----|
@@ -50,20 +50,20 @@ was added and removed again, by Sam's decision of 2026-10-25):
 | sn | 0 | 0 | 0 |
 | **Aggregate** | | | **3** |
 
-**The subagent git-write guard is frozen** (Sam, 2026-10-25, nexus-i93tz). The
+**The subagent git-write guard is frozen** (maintainer, 2026-10-25). The
 integrity check that used to back it is gone, so the guard is the only line,
 and it changes only for a real incident. Routes it does not cover are known
 and accepted, and are not to be patched with more spellings: raw writes into
 `.git/config` and `.git/hooks`; index, ref and HEAD writers reached through
 plumbing; verbs held in `$VAR`; decode-then-exec; and writing a script and
 then running it. The guard's own KNOWN LIMITS docstring carries the same list.
-Sam lifted the freeze once, for six named fixes (2026-11-25, nexus-5y47c): the admission module
+The maintainer lifted the freeze once, for six named fixes (2026-11-25): the admission module
 `_git_admit.py` adds passes (read-only git and verb words in text, chained writes
 in a worktree git proves, a plain fetch, a detached worktree outside every repo, a
 scratch repository, a push of the worktree's own branch) and never removes a
 denial; the freeze otherwise stands.
 
-**`destructive_action_advice` is one hook, not eight** (nexus-qo7ie.36). It is a
+**`destructive_action_advice` is one hook, not eight**. It is a
 table: each `Row` in the script's `ROWS` names a rule (and where that rule comes
 from), the tools it watches, a predicate over the call, and the advice text.
 It runs in ADVISE mode: it never denies, it returns the rule and the safe

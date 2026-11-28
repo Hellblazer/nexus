@@ -3494,8 +3494,8 @@ def _check_t2_schema_applied() -> list[HealthResult]:
             ok=True,
             detail=(
                 f"pre-migration SQLite file present at {db_path} — a relic: "
-                "nothing reads it and there is no path back to it (Hal, "
-                "2026-08-29); T2 is Postgres in every mode since RDR-158 P4. "
+                "nothing reads it and there is no path back to it; "
+                "T2 is Postgres in every mode. "
                 "Delete it when convenient."
             ),
         ))
@@ -7863,7 +7863,7 @@ def _check_catalog_legacy_file(*, config_dir: Path | None = None) -> list[Health
             detail=(
                 f"{legacy} is a pre-migration relic ({st.st_size} bytes, last "
                 f"written {mtime}). Nothing reads it and there is no path back "
-                "to it (Hal, 2026-08-29); the authoritative catalog is Postgres."
+                "to it; the authoritative catalog is Postgres."
             ),
             fix_suggestions=[
                 "Nothing to restore or recover from this file. Use `nx catalog "
