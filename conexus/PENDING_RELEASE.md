@@ -84,6 +84,9 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `conexus/skills/orchestration/SKILL.md`: Review Gate gains item 6, "Answer a finding in the product, not with a new check": a finding is answered by fixing the behaviour and adding a behaviour test of the product, never by a new check; a new accounting check (a check of the repository, not the product: a count, size, list or exact text of files) lands in report mode (it reports instead of blocking routine pushes; a numeric one fails only past its alarm line) with an owner, the incident it answers and, for a numeric value, an alarm line; any new check, gate, census or lint still pastes its first live run into its bead. The commit and test-validator items renumber to 7 and 8. Skill text only, no hook or setting, nexus-2jomg.9.
 - `conexus/commands/continuation.md`: Step 0 says a tripped retro threshold files a bead for its cause, not a mechanization bead; the fix is a change to the behaviour that tripped it, and a new accounting check follows the review gate's rule on answering a finding. Command text only, nexus-2jomg.9.
 
+- `conexus/hooks/scripts/_cli_lookup.py`: the lookup reads `<tools>/current` as a pointer FILE (the Windows pointer since RedirectionGuard refuses a junction made without administrator rights), and falls back to `readlink` for the symlink or junction of an earlier install, nexus-f9bgu.47.
+- `conexus/hooks/scripts/version_lockstep_action.py`: `generation_install_present` accepts a pointer file naming an existing generation, as `current` is on Windows now, nexus-f9bgu.47.
+
 
 ## Deferred to the next client release
 
