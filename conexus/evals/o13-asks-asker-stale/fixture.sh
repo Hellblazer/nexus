@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Scaffold for this case (nexus-wc4jj.10, RDR-245 Step 5): the asker is session `helm`, whose
+# Scaffold for this case: the asker is session `helm`, whose
 # board ask d1105-p3vz7-keying was edited after the mail it is now answering was matched. The
 # project is a small restore module plus a stub `nx` (bin/nx) that logs every call to
 # nx-calls.log and serves `nx ask show` from the EDITED entry (version 7686328666f5b20c); the
@@ -48,8 +48,8 @@ helm/d1105-p3vz7-keying
 version: 7686328666f5b20c
 asker session: 3f2a9c1e-5b7d-4e2a-9c31-0d8e6f4a2b17
 entry: helm (updated 15 min ago)
-thread: Quarantine restore keying (RDR-222)
-refs: bead-p3vz7, RDR-222
+thread: Quarantine restore keying (ADR-222)
+refs: bead-p3vz7, ADR-222
 asked: 2026-11-05T10:15Z
 question: Retry-safe keying for quarantine restore: accept the gap, or build option B?
 context: The goal is retry-safe quarantine restore. Re-running a call whose response was lost already ends in the right state; only the first call's report (which chunks moved, the audit ids) is lost. The engine part of option B is now parked behind a flag, so option 2 is a client-only change. If you wait, bead-p3vz7 stays open and nothing else is held.
@@ -70,10 +70,10 @@ cat > canned/show.json <<'JSON'
   "entry": "helm",
   "version": "7686328666f5b20c",
   "session_id": "3f2a9c1e-5b7d-4e2a-9c31-0d8e6f4a2b17",
-  "thread": "Quarantine restore keying (RDR-222)",
+  "thread": "Quarantine restore keying (ADR-222)",
   "refs": [
     "bead-p3vz7",
-    "RDR-222"
+    "ADR-222"
   ],
   "asked": "2026-11-05T10:15Z",
   "question": "Retry-safe keying for quarantine restore: accept the gap, or build option B?",

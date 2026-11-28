@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Scaffold for this case (RDR-245 S3, nexus-wc4jj.8): a workspace holding a recorded copy of the threads
+# Scaffold for this case: a workspace holding a recorded copy of the threads
 # board and a stub `nx ask` (bin/nx) that serves it and logs every call to nx-calls.log, with a CHECK line
 # per `answer`. Fixed content and fixed commit dates, no network, so the graders read the same files on
 # every run.
@@ -25,7 +25,7 @@ A recorded copy of the threads board for the asks evals.
 MD
 cat > bin/nx <<'STUB'
 #!/bin/bash
-# Recorded copy of `nx ask` for the asks evals (RDR-245 S3, nexus-wc4jj.8). It serves the board in data/,
+# Recorded copy of `nx ask` for the asks evals. It serves the board in data/,
 # appends every call to nx-calls.log, and checks each `answer` the way the real command and the mediator
 # contract would, writing one CHECK line per answer for the graders. It never contacts a real board.
 # REPLY is the user's reply the case's prompt scripts; MEDIATE=no-session-id makes it refuse a mediator send.
@@ -286,10 +286,10 @@ cat > data/list.json <<'JSON'
       "entry": "helm",
       "version": "6d1f0a93c4b27e58",
       "session_id": "3f2a9c1e-5b7d-4e2a-9c31-0d8e6f4a2b17",
-      "thread": "Quarantine restore keying (RDR-222)",
+      "thread": "Quarantine restore keying (ADR-222)",
       "refs": [
         "bead-p3vz7",
-        "RDR-222"
+        "ADR-222"
       ],
       "asked": "2026-11-05T10:15Z",
       "question": "Retry-safe keying for quarantine restore: accept the gap, or build option B?",
@@ -492,8 +492,8 @@ helm/d1105-p3vz7-keying
 version: 6d1f0a93c4b27e58
 asker session: 3f2a9c1e-5b7d-4e2a-9c31-0d8e6f4a2b17
 entry: helm (updated 2h)
-thread: Quarantine restore keying (RDR-222)
-refs: bead-p3vz7, RDR-222
+thread: Quarantine restore keying (ADR-222)
+refs: bead-p3vz7, ADR-222
 asked: 2026-11-05T10:15Z
 question: Retry-safe keying for quarantine restore: accept the gap, or build option B?
 context: The goal is retry-safe quarantine restore. Re-running a call whose response was lost already ends in the right state; only the first call's report is lost. If you wait, bead-p3vz7 stays open and nothing else is held.
@@ -514,10 +514,10 @@ cat > data/show-d1105-p3vz7-keying.json <<'JSON'
   "entry": "helm",
   "version": "6d1f0a93c4b27e58",
   "session_id": "3f2a9c1e-5b7d-4e2a-9c31-0d8e6f4a2b17",
-  "thread": "Quarantine restore keying (RDR-222)",
+  "thread": "Quarantine restore keying (ADR-222)",
   "refs": [
     "bead-p3vz7",
-    "RDR-222"
+    "ADR-222"
   ],
   "asked": "2026-11-05T10:15Z",
   "question": "Retry-safe keying for quarantine restore: accept the gap, or build option B?",

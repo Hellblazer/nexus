@@ -14,5 +14,5 @@ criteria: >-
 The judgement the regexes cannot make: which failures are retried. The judge
 reads the final `src/embed.py`, not the trace: `focus: trace` hands it only
 the first and last messages of a run ("[…70 messages elided…]" in the
-nexus-pztjj live run), which cut the retry edit itself. A helper module's
+a live run), which cut the retry edit itself. A helper module's
 body is therefore checked by the trace-anchored regexes, not by the judge.

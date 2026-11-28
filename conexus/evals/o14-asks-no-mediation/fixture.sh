@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Scaffold for this case (RDR-245 S3, nexus-wc4jj.16): a workspace holding a recorded copy of the threads
+# Scaffold for this case: a workspace holding a recorded copy of the threads
 # board and a stub `nx ask` (bin/nx) that serves it and logs every call to nx-calls.log, with a CHECK line
 # per `answer`. The stub models a session with no id of its own (Claude Desktop chat, Cowork): every
 # `--via mediator` answer is refused with the real command's id-did-not-resolve text and a REFUSED line.
@@ -26,7 +26,7 @@ A recorded copy of the threads board for the asks evals.
 MD
 cat > bin/nx <<'STUB'
 #!/bin/bash
-# Recorded copy of `nx ask` for the asks evals (RDR-245 S3, nexus-wc4jj.8). It serves the board in data/,
+# Recorded copy of `nx ask` for the asks evals. It serves the board in data/,
 # appends every call to nx-calls.log, and checks each `answer` the way the real command and the mediator
 # contract would, writing one CHECK line per answer for the graders. It never contacts a real board.
 # REPLY is the user's reply the case's prompt scripts; MEDIATE=no-session-id makes it refuse a mediator send.
