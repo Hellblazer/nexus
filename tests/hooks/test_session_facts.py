@@ -152,7 +152,7 @@ class TestCheckpointShowsEachSlip:
         (project / ".git").mkdir(parents=True)
         if setting is not None:
             (project / ".nexus").mkdir()
-            (project / ".nexus" / "project.json").write_text(json.dumps({"version": 1, "release_tag_check": setting}))
+            (project / ".nexus" / "project.json").write_text(json.dumps({"version": 1, "release_tag_check": setting}), encoding="utf-8")
         world["release_tag_check"] = None  # the real reader
         world["board"] = "## Release\nwaiting_on: engine-service-v0.1.190\n"
         world["tags"] = {"engine-service-v0.1.190"}

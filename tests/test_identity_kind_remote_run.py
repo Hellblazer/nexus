@@ -116,7 +116,7 @@ def test_may_stop_names_the_kind_as_a_person_reads_it(box: Box, caller: str) -> 
 
 def test_list_json_keeps_the_stored_kind_that_the_restart_script_matches(box: Box, caller: str) -> None:
     box.run("work", "register", "--kind", "remote-run", "--ref", "r1")
-    report = json.loads(box.run("work", "list", "--json").output)
+    report = json.loads(box.run("work", "list", "--json").stdout)
     assert [(w["kind"], w["ref"]) for w in report["work"]] == [("labrun", "r1")], report
 
 
@@ -128,7 +128,7 @@ def test_a_remote_run_row_still_blocks_the_restart_scripts_ready_gate(box: Box, 
     import subprocess
 
     box.run("work", "register", "--kind", "remote-run", "--ref", "pytest-full")
-    body = box.run("work", "list", "--json").output
+    body = box.run("work", "list", "--json").stdout
     loader = importlib.machinery.SourceFileLoader("claude_restart_sessions_remote_run", str(ROOT / "scripts" / "claude-restart-sessions"))
     spec = importlib.util.spec_from_loader(loader.name, loader)
     crs = importlib.util.module_from_spec(spec)
