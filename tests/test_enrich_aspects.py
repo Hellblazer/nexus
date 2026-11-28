@@ -675,7 +675,10 @@ class TestDefaultExtraction:
 
         def fake_extract(content, source_path, collection, **_kw):
             extracted_calls.append(source_path)
-            return _make_record(source_path=source_path)
+            # The real extractor builds a record with NO doc_id; the verb stamps the
+            # catalog entry's tumbler. A shared fixture doc_id would make the two entries
+            # one document, and one row per doc_id (nexus-bocft) would leave one.
+            return _make_record(source_path=source_path, doc_id="")
 
         monkeypatch.setattr(
             "nexus.aspect_extractor.extract_aspects", fake_extract,
@@ -766,8 +769,9 @@ class TestDefaultExtraction:
 
         monkeypatch.setattr(
             "nexus.aspect_extractor.extract_aspects",
+            # No doc_id, as the real extractor builds it: the verb stamps each entry's tumbler.
             lambda content, source_path, collection, **_kw: _make_record(
-                source_path=source_path,
+                source_path=source_path, doc_id="",
             ),
         )
 
