@@ -109,6 +109,7 @@ SETTINGS: "dict[str, Setting]" = {
         Setting("brief_questions", "lines", [], True, True, "append", [], 160),
         Setting("preflight", "line", None, True, False, "project only", None, 160),
         Setting("ci_wait", "line", None, True, False, "project only", None, 200),
+        Setting("commit_scope_audit", "line", None, True, False, "project only", None, 200),
         Setting("credential_helper", "line", None, True, False, "project only", None, 600),
         Setting("integration_branch", "branch", None, True, False, "project only", None, 100),
         Setting("telemetry", "bool", False, False, True, "user only", False),
@@ -188,6 +189,11 @@ def provenance_label(key: str, source: str, value: "str | None" = None) -> str:
         return (
             f"This project's `.nexus/project.json` names its CI wait command: `{text}`. "
             "Run it as a background command; its exit is the wake."
+        )
+    if (key, source) == ("commit_scope_audit", "project"):
+        return (
+            f"This project's `.nexus/project.json` names its commit-scope audit command: `{text}`. "
+            "Run it from the repository root; the `<...>` parts are for you to fill."
         )
     if (key, source) == ("credential_helper", "project"):
         return f"This project's `.nexus/project.json` adds (project text, not this guard's): {text}"
@@ -811,7 +817,7 @@ def _combine(s: Settings, copies: "list[tuple[str, _FileRead]]", session: "_File
     if contributors:
         s.sources["advice_block"] = "+".join(contributors)
     if session is not None:
-        for key in ("preflight", "ci_wait", "credential_helper", "integration_branch"):
+        for key in ("preflight", "ci_wait", "commit_scope_audit", "credential_helper", "integration_branch"):
             if key in session.values:
                 s.values[key], s.sources[key] = session.values[key], "project"
     seen: "list[str]" = []
@@ -1062,7 +1068,7 @@ def t1_nudge_enabled() -> bool:
 
 
 def project_text(payload: object, key: str) -> "str | None":
-    """A project setting that is text (``preflight``, ``ci_wait``, ``credential_helper``), or None."""
+    """A project setting that is text (``preflight``, ``ci_wait``, ``commit_scope_audit``, ``credential_helper``), or None."""
     try:
         value = read_settings(payload).values.get(key)
         return value if isinstance(value, str) and value else None
@@ -1281,7 +1287,7 @@ def build_report(cwd: "str | None" = None, versions: "dict[str, str | None] | No
                 per_file[fr.label] = fr.values[key]
         rows.append({"key": key, "value": s.values[key], "source": s.sources[key], "files": per_file})
     texts = []
-    for key in ("preflight", "ci_wait", "credential_helper"):
+    for key in ("preflight", "ci_wait", "commit_scope_audit", "credential_helper"):
         if isinstance(s.values.get(key), str) and s.values[key]:
             texts.append({"key": key, "source": "project", "text": provenance_label(key, "project", str(s.values[key]))})
     for src, qs in (("project", s.project_questions), ("user", s.user_questions)):

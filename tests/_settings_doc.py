@@ -25,7 +25,10 @@ ID_HEADER = ("Id",)
 
 #: Text a key's row adds to what its kind and limit say. The kind and the limit come from SETTINGS; these are the rules the
 #: reader applies beyond them.
-_NOTES: "dict[str, str]" = {"ci_wait": "; may contain the literal `<sha>`"}
+_NOTES: "dict[str, str]" = {
+    "ci_wait": "; may contain the literal `<sha>`",
+    "commit_scope_audit": "; may contain `<...>` placeholders",
+}
 
 
 def _code(value: object) -> str:

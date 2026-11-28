@@ -342,10 +342,6 @@ _ALLOWED: dict[str, list[Site]] = {
             )
         ),
     ],
-    "conexus/commands/continuation.md": [
-        Site("tests/e2e/lib/commit_scope_audit.sh", "when the project has", "a guarded conditional: the script runs only in a project that has it; any other project takes the by-hand branch on the same line"),
-        Site("tests/e2e/lib/commit_scope_audit.sh", "<session-start-ref>..", "the command for the branch the conditional names; reached only when the project has the script"),
-    ],
 }
 
 #: The two release ledgers name repo paths on purpose: one is the changelog of what changed, the other the list of

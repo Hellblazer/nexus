@@ -1,0 +1,3 @@
+### Changed
+
+- **The continuation command no longer names nexus's own audit script.** `/conexus:continuation` Step 0 told every user to look for `tests/e2e/lib/commit_scope_audit.sh` and linked it on GitHub. A project now names its own commit-scope audit command in the new `commit_scope_audit` key of its tracked `.nexus/project.json` (project only, one line, at most 200 bytes; documented in `docs/settings.md`). `nx command-context continuation` prints it under its provenance label in a `### Commit-scope audit` section, and the plugin never runs it. A project with no such key keeps the by-hand `git diff --name-only` comparison. nexus's own `.nexus/project.json` sets the key to its script (nexus-sby49).

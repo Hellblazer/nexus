@@ -10,8 +10,8 @@
 #
 #   audience  EVERY-USER       the product; fires always (a data gate only on the user's own content)
 #             SETTING:<key>    fires when the project's .nexus/project.json (tighten-only) or the user's conexus.json sets <key>:
-#                              subagent_git, telemetry, t1_nudge, advice_block, preflight, ci_wait, credential_helper,
-#                              brief_questions
+#                              subagent_git, telemetry, t1_nudge, advice_block, preflight, ci_wait, commit_scope_audit,
+#                              credential_helper, brief_questions
 #             REMOVE           never
 #   gate      none | setting | data
 #   live      false = the rule's end state is not wired yet; the leg's allowlist may name only these rows (it is empty)
@@ -414,6 +414,11 @@ modules:
   hooks/scripts/version_lockstep_action.py:
     wrapper: none
     predicates: []
+  nexus.commands.commit_scope_block:
+    wrapper: local_try
+    predicates:
+    - project_text
+    - provenance_label
   hooks/scripts/compact_checkpoint.py:
     wrapper: local_try
     predicates:
@@ -915,4 +920,11 @@ rules:
   gate: setting
   evidence: The credential guard's deny names the project's helper when credential_helper is set; otherwise it says ask your operator
   target_state: a named helper only from the project's credential_helper
+  phase: '3'
+- id: commit-scope-audit
+  module: nexus.commands.commit_scope_block
+  audience: SETTING:commit_scope_audit
+  gate: setting
+  evidence: The continuation preamble names the project's commit-scope audit command under its label when commit_scope_audit is set; without it the command keeps the by-hand comparison
+  target_state: an audit command only from the project's commit_scope_audit
   phase: '3'

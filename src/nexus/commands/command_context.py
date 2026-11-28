@@ -27,6 +27,7 @@ import click
 from nexus.beads_state import NO_BEADS_DATABASE_NOTE, failure_summary, is_no_beads_database
 from nexus.bounded_subprocess import run_bounded
 from nexus.commands.claude_md_language import detect_language
+from nexus.commands.commit_scope_block import commit_scope_audit_block
 from nexus.commands.preflight_doctor import nx_doctor_block
 from nexus.util.nx_argv import nx_argv
 
@@ -1553,6 +1554,10 @@ def continuation(args: tuple[str, ...]) -> None:
     print("")
     print(f"**Topic:** {title_topic}")
     print("")
+
+    # ---- The project's commit-scope audit (only when its settings name one) --
+    for line in commit_scope_audit_block(cwd):
+        print(line)
 
     # ---- Working state ------------------------------------------------------
     print("## Working state")

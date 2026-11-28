@@ -2294,3 +2294,29 @@ def test_a_prune_failure_never_fails_the_command(tmp_path: Path, monkeypatch, st
     monkeypatch.chdir(tmp_path)
     result = CliRunner().invoke(main, ["command-context", "continuation"])
     assert result.exit_code == 0, result.output
+
+
+def test_continuation_prints_the_projects_commit_scope_audit_under_its_label(
+    monkeypatch, stub_continuation_subprocess, src_user_settings, project_settings_repo
+) -> None:
+    """nexus-sby49: the command comes from the project's tracked settings, under the provenance label."""
+    from nexus.cli import main
+
+    src_user_settings()
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    repo = project_settings_repo(commit_scope_audit="bash tools/audit.sh <session-start-ref>.. <intended pathspecs...>")
+    monkeypatch.chdir(repo)
+    out = CliRunner().invoke(main, ["command-context", "continuation"]).output
+    assert "names its commit-scope audit command: `bash tools/audit.sh <session-start-ref>.. <intended pathspecs...>`" in out
+
+
+def test_continuation_prints_no_commit_scope_audit_when_the_project_sets_none(
+    monkeypatch, stub_continuation_subprocess, src_user_settings, project_settings_repo
+) -> None:
+    from nexus.cli import main
+
+    src_user_settings()
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    monkeypatch.chdir(project_settings_repo())
+    out = CliRunner().invoke(main, ["command-context", "continuation"]).output
+    assert "commit-scope audit" not in out

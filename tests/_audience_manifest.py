@@ -68,6 +68,7 @@ SETTING_READERS: dict[str, tuple[str, ...]] = {
     "advice_block": ("advice_blocked",),
     "preflight": ("project_text",),
     "ci_wait": ("project_text",),
+    "commit_scope_audit": ("project_text",),
     "credential_helper": ("project_text",),
     "brief_questions": ("project_brief_questions",),
     "integration_branch": ("integration_branch",),

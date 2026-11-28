@@ -586,8 +586,8 @@ does not depend on the worktree's base:
 - The *session root* is the checkout at or above `CLAUDE_PROJECT_DIR`, which
   stays at the primary for a worktree subagent (Research 10), or at or above
   the payload `cwd` when that variable is absent or outside a repository.
-- The text and list keys (`preflight`, `ci_wait`, `credential_helper`,
-  `integration_branch`, `brief_questions`) come from the session root's
+- The text and list keys (`preflight`, `ci_wait`, `commit_scope_audit`,
+  `credential_helper`, `integration_branch`, `brief_questions`) come from the session root's
   working-tree file, printed under their provenance labels (Decision 2). A
   subagent that edits the file can change them, as it can change the
   project's `CLAUDE.md`; that is outside the threat model (Decision 9), and
@@ -751,6 +751,7 @@ hooks on a P0 machine cannot import `nexus.tables`.
 | `brief_questions` | list of strings, each one line of at most 160 bytes of UTF-8; at most 3 added in total across both files | `[]` | yes | yes | append: project's, then user's, exact duplicates dropped |
 | `preflight` | one line, at most 160 bytes of UTF-8 | none | yes | no | project only |
 | `ci_wait` | one line, at most 200 bytes of UTF-8; may contain the literal `<sha>` | none | yes | no | project only |
+| `commit_scope_audit` | one line, at most 200 bytes of UTF-8; may contain `<...>` placeholders | none | yes | no | project only |
 | `credential_helper` | one line, at most 600 bytes of UTF-8 | none | yes | no | project only |
 | `integration_branch` | a branch name (no whitespace, no `..`, no leading `-`), at most 100 bytes | none | yes | no | project only |
 | `telemetry` | boolean | `false` | no | yes | user only |
@@ -786,6 +787,14 @@ What each key does:
   wait on CI (Decision 12 on why only the command stays in the plugin). The
   plugin prints it as written; a literal `<sha>` in it is left for the model
   to fill with the commit it pushed, and nothing substitutes it.
+- `commit_scope_audit`: the command a project uses to check that a session's
+  commits touched only the files it meant to. `nx command-context
+  continuation` prints it under its label in the preamble of the continuation
+  command, whose retro audit runs it in place of a by-hand `git diff
+  --name-only` comparison; without the key the by-hand comparison stays. The
+  plugin prints it as written, leaves its `<...>` parts for the model to fill,
+  and never runs it. It replaces the continuation text that named nexus's own
+  audit script and its GitHub link (nexus-sby49).
 - `credential_helper`: text the credential guard adds after its fixed
   refusal, naming the project's safe way to use a credential.
 - `integration_branch`: the branch the compaction checkpoint measures "not
@@ -819,6 +828,7 @@ labels, fixed in the plugin, are:
 | `brief_questions`, project | "This project's `.nexus/project.json` adds these questions:" followed by the list |
 | `brief_questions`, user | "Your `conexus.json` adds these questions:" followed by the list |
 | `ci_wait`, project | "This project's `.nexus/project.json` names its CI wait command: `<ci_wait>`. Run it as a background command; its exit is the wake." |
+| `commit_scope_audit`, project | in the `nx command-context continuation` preamble, under `### Commit-scope audit`: "This project's `.nexus/project.json` names its commit-scope audit command: `<commit_scope_audit>`. Run it from the repository root; the `<...>` parts are for you to fill." |
 | `credential_helper`, project | inside the credential guard's deny, after its fixed refusal and on a line of its own: "This project's `.nexus/project.json` adds (project text, not this guard's): <credential_helper>" |
 
 Before any of these is printed, the value is cleaned: control characters
@@ -898,8 +908,8 @@ Per key:
 - `brief_questions`: append, generic questions first, then the project's,
   then the user's; capped at 3 added questions in total (Decision 2, byte
   budget), extra ones reported and dropped.
-- `preflight`, `ci_wait`, `credential_helper`, `integration_branch`: project
-  only. They are facts about the project. In the user file they are reported
+- `preflight`, `ci_wait`, `commit_scope_audit`, `credential_helper`,
+  `integration_branch`: project only. They are facts about the project. In the user file they are reported
   and ignored.
 - `telemetry`, `t1_nudge`: user only. `telemetry` is a loosening (data
   leaves), so a project can never set it. `t1_nudge` is a cost preference of the user's.
@@ -1076,7 +1086,7 @@ settings` is a long-lived public command; Sam's decision S5.
 | --- | --- |
 | 8.5.7 user, no files | Guard stays the seatbelt. Keeps, now without nexus ids: the search-scope row, the four brief questions, the dispatch sentence, the T1 nudge for built-in agents. Loses: the SubagentStart Git row, which 8.5.7 shows to every user (`subagent_start.py:155-156` at v8.5.7, record 38) and which now appears only with `strict` (ruling 3); and telemetry (it stops unless they set `telemetry: true`; it only ever went to their own engine). Auto-approve still approves every allowlisted tool with no prompt (ruling 4; the D2 prompt never shipped), and a user's own `ask` rule for a conexus tool is expected to prompt where 8.5.7's PermissionRequest answer overrode it (Decision 9; shown for a project-scope rule, record 33, and for both scopes with a conexus MCP tool by the early release's spike, records 51 and 52); a `deny` rule already held, since a PermissionRequest hook "can't approve what a deny rule refuses" (Research 6). The compaction count is measured against their default branch instead of `origin/develop`. |
 | Sam | The flag file has no effect from this release. To keep today's behaviour outside nexus he writes `conexus.json` with `subagent_git: strict` and `telemetry: true` on each machine where he wants them; his `remote-test-hosts` file stays as it is. Deleting `maintainer-profile` is his to do; `show` reports it as retired. |
-| nexus checkout | `.nexus/project.json` sets `subagent_git: strict`, `preflight`, `ci_wait`, `credential_helper`, `integration_branch: develop` and the local-and-cloud brief question. `.nexus/dev-process.json` is deleted. The 8.5.7 helper does read it (`_audience.py:46-48` at v8.5.7, record 38), but it also reads the Phase 1 marker, which nexus keeps, so an 8.5.7 plugin still gives nexus the full guard. |
+| nexus checkout | `.nexus/project.json` sets `subagent_git: strict`, `preflight`, `ci_wait`, `commit_scope_audit`, `credential_helper`, `integration_branch: develop` and the local-and-cloud brief question. `.nexus/dev-process.json` is deleted. The 8.5.7 helper does read it (`_audience.py:46-48` at v8.5.7, record 38), but it also reads the Phase 1 marker, which nexus keeps, so an 8.5.7 plugin still gives nexus the full guard. |
 | Old plugin (8.5.7) with a new nexus checkout | 8.5.7 reads the Phase 1 marker `scripts/agent-worktree-preflight.sh`, which stays (it is nexus's preflight), so nexus keeps the full guard. A user repository's new `project.json` is ignored by the old plugin. |
 | New plugin with an old checkout (an older nexus branch, a bisect) | No `project.json`, so the checkout reads as plain: the seatbelt. Neither legacy marker (`.nexus/dev-process.json`, `scripts/agent-worktree-preflight.sh`) is read, there is no compatibility window, and `show` does not mention them. The markers exist only in nexus's own checkouts, which carry `project.json` now. (Sam, 2026-11-26: Stage 4 ships with Stages 1 to 3 in 8.5.9, not two client releases later; T2 `nexus/sam-ruling-rdr259-stage4-in-859-2026-11-26`.) |
 | Old nx with new plugin, or the reverse | A normal state, not a short window: a plugin can update before its CLI (`nx_hook_shim.py:5-6`), RDR-143's lockstep arrives only at the next session, and it skips editable installs, where the skew can last indefinitely (record 36). During it the plugin's command hooks (the guard, the Stop guard, advice, credential) follow the settings, and the nx-side hooks (auto-approve, SubagentStart, SubagentStop, the SessionStart context) follow the installed CLI's release, which for 8.5.7 means ungated texts and a PermissionRequest answer. So the first-prompt notice names `nx settings show` only when the installed nx has it (Decision 4), `show` prints both versions and warns when they differ (Decision 5), and the auto-approve fix is made on both sides so either one closes it (Decision 9). No state is written that either side misreads. |
@@ -2178,3 +2188,4 @@ each machine where he wants strict and telemetry; delete
 - 2026-11-26: post-gate fix round (scope cuts and seven fixes, Sams ruling `nexus/sam-ruling-rdr-259-scope-and-fixes-2026-11-26`); fix check `nexus_rdr/259-fix-check-e4db84c2c7e3` PASS; S1-S6 decided as recommended (`nexus/sam-ruling-rdr-259-s1-s6-2026-11-26`).
 - 2026-11-27: Amended 2026-11-27 to match the reviewed code (grant 3), nexus-sby49.18. The HEAD read is one `cat-file --batch` process and the index check walks its entries in path order; the problem notice is a UserPromptSubmit hook on a session's first prompt (records 60 and 61) and reads HEAD; a user file that is a link is followed; `credential_helper` is one line; `show` lists `project (cwd checkout)` and no legacy marker; `check` does not count environment problems; no legacy window exists, because Sam pulled Stage 4 into 8.5.9 (ruling 2026-11-26); the lint exempts the name in `RETIRED_USER_FILES`; `_engine_endpoint` is deleted; the staged-deletion trade is stated in Decision 1. Three Decisions changed in intent after acceptance, each with its authority: Decision 7, Stage 4 and Gap 6 (no compatibility window; Sam's ruling of 2026-11-26, T2 `nexus/sam-ruling-rdr259-stage4-in-859-2026-11-26`); Decision 5 (`check` does not count environment problems; the implementer's decision, reviewed in the nexus-sby49.18 gate); Decision 4's user-file link row (a link is followed, a dangling link or a non-regular target still reads strict, the project file keeps its `lstat` refusal; Sam's decision of 2026-11-27, T2 `nexus/sam-ruling-rdr259-close-2026-11-27`).
 - 2026-11-27: Corrected 2026-11-27 for close: measured assumptions cited, intent changes listed with their authority, the Windows clause per Sam's ruling (nexus-sby49).
+- 2026-11-28: Amended 2026-11-28 to match the reviewed code (grant 3), nexus-sby49: the settings table gains `commit_scope_audit` (project-only text, 200 bytes, shown under a provenance label in the `nx command-context continuation` preamble and never run), the same shape as `ci_wait`. halcyon chose this option A for Sam, so continuation.md no longer names nexus's own audit script.
