@@ -84,7 +84,10 @@ def world(mod, env, monkeypatch):  # noqa: F811 -- pytest fixtures
     sf = mod._session_facts
     state: dict = {"board": "", "beads": {}, "tags": {}, "runs": {}, "prs": {}, "table": [], "cwds": {}, "seen": [],
                    "release_tag_check": True, "tag_lookups": []}
-    monkeypatch.setattr(mod, "_release_tag_check", lambda _payload: state["release_tag_check"])
+    real_reader = mod._release_tag_check
+    # ``release_tag_check`` None means the REAL reader runs, against whatever ``.nexus/project.json`` the payload's cwd has.
+    monkeypatch.setattr(mod, "_release_tag_check",
+                        lambda payload: real_reader(payload) if state["release_tag_check"] is None else state["release_tag_check"])
     monkeypatch.setattr(mod, "_board_entry", lambda *_a: (NAME, state["board"], "exact title", None))
     monkeypatch.setattr(sf, "resolve_beads", lambda ids, *_a: ({i: state["beads"][i] for i in ids if i in state["beads"]}, ""))
 
@@ -137,7 +140,27 @@ class TestCheckpointShowsEachSlip:
         text = world["write"]()
         assert "the tag exists on origin" not in text
         assert all(not lookup for lookup in world["tag_lookups"]), world["tag_lookups"]
-        assert "checked 0 ref/waiting_on line(s)" in text or "tag" not in _section(text, "Board checked against the facts")
+        assert world["tag_lookups"], "the tag job was still submitted, with nothing in it"
+
+    @pytest.mark.parametrize(("setting", "on"), [(True, True), (False, False), (None, False)], ids=["on", "false", "absent"])
+    def test_the_real_reader_turns_the_release_tag_lookup_on_from_the_projects_own_file(
+            self, world, plugin_account, tmp_path, monkeypatch, setting, on) -> None:
+        """nexus-sby49: no seam on the reader. A real ``.nexus/project.json`` in a session root, read by the plugin's real
+        ``release_tag_check`` through ``_facts_sections`` and ``_board_facts``'s payload, decides whether a tag is looked up."""
+        monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)  # the session root comes from the payload's cwd
+        project = tmp_path / "project"
+        (project / ".git").mkdir(parents=True)
+        if setting is not None:
+            (project / ".nexus").mkdir()
+            (project / ".nexus" / "project.json").write_text(json.dumps({"version": 1, "release_tag_check": setting}))
+        world["release_tag_check"] = None  # the real reader
+        world["board"] = "## Release\nwaiting_on: engine-service-v0.1.190\n"
+        world["tags"] = {"engine-service-v0.1.190"}
+        text = world["write"](cwd=str(project))
+        said = "waiting_on engine-service-v0.1.190: the tag exists on origin" in text
+        looked_up = [lookup for lookup in world["tag_lookups"] if lookup]
+        assert said is on, text
+        assert (looked_up == [["engine-service-v0.1.190"]]) is on and (looked_up == [] or on), world["tag_lookups"]
 
     def test_a_wait_on_a_ci_run_that_finished(self, world) -> None:
         world["board"] = "## Push\nwaiting_on: CI run 43278647831 on develop\n"
