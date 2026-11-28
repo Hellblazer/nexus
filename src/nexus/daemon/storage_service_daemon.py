@@ -155,6 +155,10 @@ _set_pdeathsig_preexec = _pdeathsig.set_pdeathsig_preexec
 #: The engine setting that decides whether an ownerless chunk write is refused or only logged
 #: (RDR-223 Phase 3 Step 2). An unset value means log-only on the engine; the local launch sets enforce.
 OWNERLESS_WRITE_MODE_ENV = "NX_OWNERLESS_WRITE_MODE"
+#: RDR-236 Phase 4 Step 2c (nexus-6pfgb.66): the engine's chunk-metadata allow-list mode, the same
+#: shape as the ownerless-write mode: unset or blank is log-only on the engine, ``enforce`` refuses
+#: a chunk write that names a key outside the CHUNK set with the typed 422 ``chunk_metadata_key_refused``.
+CHUNK_KEY_CHECK_MODE_ENV = "NX_CHUNK_KEY_CHECK_MODE"
 
 
 class HealthProbe(Enum):
@@ -1658,6 +1662,13 @@ class StorageServiceSupervisor:
         # would hand a local install a silently log-only engine.
         if not env.get(OWNERLESS_WRITE_MODE_ENV, "").strip():
             env[OWNERLESS_WRITE_MODE_ENV] = "enforce"
+        # RDR-236 Phase 4 Step 2c (nexus-6pfgb.66): the same posture for the chunk-metadata allow-list. The
+        # engine treats an UNSET (or blank) NX_CHUNK_KEY_CHECK_MODE as log-only so a managed engine's first
+        # run against real traffic refuses nothing until its would-refuse log has been read; a LOCAL install
+        # runs the engine this client was built and gated with, so it enforces. An operator's own non-blank
+        # value wins (a log-only run sets it).
+        if not env.get(CHUNK_KEY_CHECK_MODE_ENV, "").strip():
+            env[CHUNK_KEY_CHECK_MODE_ENV] = "enforce"
 
         # nexus-ogccs: pass the provisioner's resolved onnx_models root
         # explicitly so supervisor and engine agree by construction. The

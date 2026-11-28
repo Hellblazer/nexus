@@ -122,6 +122,17 @@ public final class StatusHandler implements HttpHandler {
     private final Supplier<ChunksLeafBloat> chunksLeafBloat;           // nullable — key omitted
 
     private volatile Supplier<EmbedPosture> embedPosture;              // nullable — keys omitted
+    private volatile dev.nexus.service.vectors.ChunkKeyCheckPolicy chunkKeyCheckPolicy;   // nullable — key omitted
+
+    /**
+     * RDR-236 Phase 4 Step 2c (bead nexus-6pfgb.66), [additive]: bind the chunk-key allow-list's mode policy, so
+     * {@code chunk_key_check_mode} is reported. Unbound omits the key; a client reads that as "cannot tell". A
+     * setter, like {@link #embedPosture}, because the handler already has more constructor tiers than it needs.
+     */
+    public StatusHandler chunkKeyCheckPolicy(dev.nexus.service.vectors.ChunkKeyCheckPolicy policy) {
+        this.chunkKeyCheckPolicy = policy;
+        return this;
+    }
 
     /**
      * RDR-210 Phase 2 Step 4 (bead nexus-un7vj), [additive]: bind the boot posture ({@link EmbedPosture}:
@@ -657,6 +668,12 @@ public final class StatusHandler implements HttpHandler {
         // counts by route and class only: this route has no tenant scope, so no key name or client text goes here
         // (the per-key and per-client detail is in the log line). ChunkKeyStatusJson names the shapes.
         body.append(ChunkKeyStatusJson.fields());
+        // RDR-236 Phase 4 Step 2c (bead nexus-6pfgb.66), [additive]: the mode this process runs, the twin of
+        // ownerless_write_mode ("log-only" or "enforce"). Absent = an engine, or a wiring, that predates it.
+        var chunkKeyPolicy = chunkKeyCheckPolicy;
+        if (chunkKeyPolicy != null) {
+            body.append(",\"chunk_key_check_mode\":").append(HttpUtil.jsonString(chunkKeyPolicy.mode().wire()));
+        }
 
         // nexus-0bl77, [additive]: always present; true only when the test-only tenant reset route is registered.
         body.append(",\"test_tenant_reset_route\":").append(testTenantResetRoute);

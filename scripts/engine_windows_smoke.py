@@ -403,7 +403,7 @@ def engine_env(
         NX_DB_URL=db_url, NX_DB_USER=db_user, NX_DB_PASS="smoke", NX_SERVICE_PORT=str(port),
         NX_SERVICE_TOKEN=TOKEN, NX_EMBED_MODE="onnx", NX_ONNX_MODEL_DIR=str(model_root),
         # as service/native-smoke.sh: the posture the local launch ships
-        NX_OWNERLESS_WRITE_MODE="enforce",
+        NX_OWNERLESS_WRITE_MODE="enforce", NX_CHUNK_KEY_CHECK_MODE="enforce",
     )
     if ort_native_root is not None:
         # nexus-8ool4: a per-run native-library cache, so the leg proves THIS binary extracts and loads it

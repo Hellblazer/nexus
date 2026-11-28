@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import UTC, datetime
 from unittest.mock import patch
 
 import pytest
@@ -495,7 +494,7 @@ def _strand_a_superseded_chunk(client: HttpVectorClient, subject: str, title: st
             [(tumbler, [{"chash": v2_chash, "position": 0}])],
             collection=collection, sweep=False,
             chunks=[{"chash": v2_chash, "text": v2,
-                     "metadata": {"indexed_at": datetime.now(UTC).isoformat()}}],
+                     "metadata": {}}],
         )
     finally:
         writer.close()

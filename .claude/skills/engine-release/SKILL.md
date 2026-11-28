@@ -535,6 +535,10 @@ The flip from `log-only` to `enforce` is its own bead, nexus-z0o2p.40, and it FO
 NX_EXPECTED_OWNERLESS_WRITE_MODE=log-only tests/e2e/cloud-client-path-gate.sh   # after the FIRST deploy
 NX_EXPECTED_OWNERLESS_WRITE_MODE=enforce  tests/e2e/cloud-client-path-gate.sh   # after the flip redeploy
 tests/e2e/cloud-client-path-gate.sh                                             # ONLY an engine from before the refusal (no ownerless_write_mode in /v1/status)
+# a cut that carries the chunk-key allow-list's mode (RDR-236 Phase 4 Step 2c, nexus-6pfgb.66) also asserts it (leg B3b): the
+# same two postures, `log-only` until the flip redeploy of NX_CHUNK_KEY_CHECK_MODE, `enforce` after it. Plain, B3b FAILS on any
+# engine that reports `chunk_key_check_mode`, so a run carries both variables:
+NX_EXPECTED_OWNERLESS_WRITE_MODE=<mode> NX_EXPECTED_CHUNK_KEY_CHECK_MODE=<mode> tests/e2e/cloud-client-path-gate.sh
 ```
 
 The mode assertion (leg B3) reads `ownerless_write_mode` from `/v1/status` through the public edge. Nothing else in this repo reads the live mode, and conexus wires the knob, so without it a mis-wired parameter enforces on the first deploy and refuses every legacy write from the hosts before anyone looks. Unset, an engine that reports a mode FAILS the gate (a live mode nobody asserted), and so does an unreadable `/v1/status` body (a curl failure, an edge 401/403/502 or a WAF page: a body without `embedding_mode` is not a status body), whether or not the variable is set; an engine that reports none prints `NOT RUN [B3]` and the final sentinel then reads `... violations=0 (ownerless-write mode NOT asserted: B3 not run)`: that is a skipped check, not a passed one, so a cut that carries the refusal always sets the variable.

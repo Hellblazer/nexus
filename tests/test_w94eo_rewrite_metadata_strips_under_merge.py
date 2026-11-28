@@ -29,15 +29,21 @@ def _seed(t3) -> str:
         content_type="markdown", chunk_text_hash=chash,
         embedding_model="bge-base-en-v15-768",
     )
+    # A pre-canonical key, written the way an old client wrote it. Seeded by SQL: the engine's update-metadata
+    # route refuses it from RDR-236 Phase 4 Step 2c on.
+    meta[_LEGACY] = "markdown"
     # Substrate SQL with the engine's real embedding: the engine refuses an
     # ownerless upsert-chunks write from RDR-223 Phase 3 on.
     seed_chunks_direct(_COLLECTION, [chash], [_TEXT], [meta], embed=True)
-    # A pre-canonical key, written the way an old client wrote it.
-    t3.update_chunks(_COLLECTION, [chash], [{_LEGACY: "markdown"}])
     # RDR-192 Step 5 (nexus-wbfpw.10): get()/getWhere is a live-visibility
     # gated read; a raw upsert with no catalog manifest has no live owner.
     give_chunks_a_live_owner(_COLLECTION, [chash])
     return chash
+
+
+def _seed_extra(chash: str, extra: dict) -> None:
+    """Merge *extra* into the stored row by SQL (a repeat seed MERGES metadata, stored || incoming)."""
+    seed_chunks_direct(_COLLECTION, [chash], [_TEXT], [extra], embed=True)
 
 
 def _stored(t3, chash: str) -> dict:
@@ -67,7 +73,8 @@ def test_rewrite_metadata_keeps_bib_fields_and_strips_every_other_legacy_key(t2_
     Step 3 sweep (nexus-6pfgb.43), which runs after the backfill; the legacy key still goes."""
     t3 = make_t3()
     chash = _seed(t3)
-    t3.update_chunks(_COLLECTION, [chash], [{"bib_year": 0}])
+    # Seeded by SQL beside the legacy key (the engine's routes refuse bib_year from Step 2c on).
+    _seed_extra(chash, {"bib_year": 0})
     assert _stored(t3, chash).get("bib_year") == 0  # non-vacuity
 
     assert _rewrite_collection_metadata(t3, _COLLECTION)[0] == 1

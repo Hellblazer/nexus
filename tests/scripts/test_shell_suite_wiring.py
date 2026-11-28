@@ -264,7 +264,9 @@ SUITES = [
     # prints the body head: 24 N2 cases (13 more), so 32 verdict cases, 4 wiring checks and 7 negatives, 193 in all.
     # nexus-uwggq.2.8: leg A's /version contract moves into _version_contract_verdict: 11 cases (all true, each of the
     # three RDR-241 route flags absent, false and the string "true", the older steps flag) and 2 wiring checks, 220 in all.
-    _Suite("tests/e2e/cloud_client_path_gate_b3_test.sh", 220),
+    # nexus-6pfgb.66 (RDR-236 Phase 4 Step 2c): leg B3b (the chunk-key allow-list's mode, the twin of B3): 9 verdict
+    # cases over _chunk_key_mode_verdict and 4 wiring checks, 236 in all (the suite measured 223 before them).
+    _Suite("tests/e2e/cloud_client_path_gate_b3_test.sh", 236),
     # nexus-u67ow: lib/python.sh, the one-interpreter resolver the e2e harness uses in place of a
     # bare python3 (hellmini's is 3.9.6). Stub interpreters on a PATH of their own; 37 measured.
     _Suite("tests/e2e/lib/python_test.sh", 37),
