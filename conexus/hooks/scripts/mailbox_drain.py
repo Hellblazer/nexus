@@ -1067,7 +1067,7 @@ _SENDER_LEGEND = (
     "engine recorded no session for it (a CI post, a dropped token, an old row, or a writer that left the "
     "session header off); [agent mail, sent under session S] mail that claims to come from a subagent, "
     "sent under that session. A mark is a lead to check, not a verdict; no "
-    "mark is not proof of the sender either (JDR-002).)\n"
+    "mark is not proof of the sender either.)\n"
 )
 
 #: The marks a rendered from= line can carry (tuple_sender.case_word), for _labelled().

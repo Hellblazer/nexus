@@ -2296,7 +2296,8 @@ class TestSenderLabel:
         out = res.stdout
         assert out.count(self._LEGEND) == 1, out
         assert out.index("honest first") < out.index(self._LEGEND) < out.index("forged second"), out
-        assert "JDR-002" in out
+        assert "JDR-" not in out, "the legend cites no decision record a user cannot open"
+        assert "not proof of the sender either" in out
 
     _LEGEND = "A bracketed mark after from= says what the engine could not confirm"
 
