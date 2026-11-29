@@ -9,10 +9,12 @@ Three rows, so the figure that matters is never buried in a sentence about anoth
   role cannot read it (``pg_monitor``), which is not a warning either.
 * ``Storage: free space``: usable bytes on the filesystem of the database's data directory, exact, read only where the
   engine is told that directory (``NX_PG_DATA_DIR``, the disk preflight's contract). **Warns when usable space is under
-  a floor computed from the same body**: twice the largest relation's index bytes plus the WAL directory's bytes
+  a floor computed from the same body**: twice the largest index of any listed relation plus the WAL directory's bytes
   (:data:`FLOOR_FACTOR`), and never under :data:`MIN_FLOOR_BYTES` (1 GiB). The shape is an index rebuild's temporary peak
   (the new index beside the old, plus the WAL it writes); Sam's ruling for RDR-229 P3.4 is 2x that peak (about 9 GB for
-  the 4.3 GB it measured). Where the WAL size is not available the floor is twice the index bytes alone, and the row
+  the 4.3 GB it measured). It is an estimate from current sizes, not a measured peak: the largest index (the new one is
+  built beside it) plus the WAL directory as it stands now, idle. It is a lower bound when a changeset builds many
+  indexes at once (their builds add up) or writes more WAL than the directory holds now. Where the WAL size is not available the floor is twice the index bytes alone, and the row
   says so; where relation sizes are not available it is the minimum, and the row says so. When ``pg_wal`` is on another
   filesystem the engine reports that volume too; its floor is twice the WAL bytes, and the data volume's is twice the
   index bytes. Usable space above the filesystem's total is impossible and warns. Where the engine is not told the data
@@ -21,7 +23,8 @@ Three rows, so the figure that matters is never buried in a sentence about anoth
 One row, ``Storage``, replaces the three when the route cannot be read, and it never warns on that: the engine predates the
 route (404: "not available on this engine"), the credential is not accepted at all (401: the route needs the operator
 (root) token), or the engine cannot be reached. A credential that is accepted and refused for this route (403: a tenant
-token) gets no row at all: a tenant cannot act on it. A body that is present and cannot be read warns, as the other
+token) gets no row in the default local sweep, because a tenant cannot act on it; under ``--verbose`` it gets the one row
+saying the storage view needs the operator (root) token. A body that is present and cannot be read warns, as the other
 engine rows do: a clean row for a figure that was not read would be worse than a yellow one.
 
 When it reads. This is the one doctor row that calls an authenticated route, so the default sweep reads it only where the
@@ -53,7 +56,7 @@ ADMIN_ROUTE = "GET /v1/admin/storage"
 #: (``Storage service health`` is another row).
 STORAGE_LABELS = frozenset({LABEL, LABEL_DATABASES, LABEL_WAL, LABEL_FREE})
 
-#: The free-space floor is this many times (largest relation's index bytes + WAL bytes): Sam's 2x ruling for the P3.4
+#: The free-space floor is this many times (largest index's bytes + WAL bytes): Sam's 2x ruling for the P3.4
 #: peak (T2 nexus/sam-ruling-rdr229-p34-disk-headroom-2026-11-22).
 FLOOR_FACTOR = 2
 #: The floor is never lower than this: a box under it cannot take any maintenance.
@@ -106,7 +109,12 @@ def check_storage(fetch: Callable[[], dict | None] | None = None, *, local: bool
     except TokenAdminAuthError as exc:
         status = getattr(getattr(exc, "response", None), "status_code", None)
         if status == 403:
-            return []   # a credential the engine accepts and this route refuses (a tenant's): nothing it can do about it
+            # A credential the engine accepts and this route refuses (a tenant's). The default local sweep stays quiet: a
+            # tenant cannot act on it. Under --verbose the operator asked, so say what the view needs.
+            if not verbose:
+                return []
+            return _one(f"not available with this credential: {ADMIN_ROUTE} answered 403; the storage view needs the "
+                        "operator (root) token (`nx config set service_token <root token>` or NX_SERVICE_TOKEN)")
         return _one(f"not available with this credential: {ADMIN_ROUTE} answered {status or 401}; it needs the operator "
                     "(root) token (`nx config set service_token <root token>` or NX_SERVICE_TOKEN)")
     except (httpx.HTTPError, OSError, ValueError, RuntimeError) as exc:
@@ -167,11 +175,12 @@ def _wal_row(wal: dict) -> HealthResult:
 
 
 def _top_index_bytes(relations: object) -> int | None:
-    """The largest relation's index bytes, or None when relation sizes were not given."""
+    """The largest index bytes of any listed relation (the table that is biggest in total is not always the one with the
+    biggest indexes), or None when relation sizes were not given."""
     if not (isinstance(relations, dict) and relations.get("available") is True and isinstance(relations.get("rows"), list)):
         return None
-    top = next((r for r in relations["rows"] if isinstance(r, dict) and _bytes(r.get("total_bytes")) is not None), None)
-    return None if top is None else _bytes(top.get("index_bytes"))
+    indexes = [i for r in relations["rows"] if isinstance(r, dict) and (i := _bytes(r.get("index_bytes"))) is not None]
+    return max(indexes, default=None)
 
 
 def _floor(index_bytes: int | None, wal_bytes: int | None, *, index: bool = True, wal: bool = True) -> tuple[int, str]:
@@ -184,7 +193,7 @@ def _floor(index_bytes: int | None, wal_bytes: int | None, *, index: bool = True
         return floor, f"the {_human(MIN_FLOOR_BYTES)} minimum, because the sizes it is computed from are not available"
     parts = []
     if have_index:
-        parts.append(f"{_human(index_bytes)} of the largest relation's indexes")
+        parts.append(f"{_human(index_bytes)} of the largest index")
     if have_wal:
         parts.append(f"{_human(wal_bytes)} of WAL")
     basis = f"{FLOOR_FACTOR} x ({' + '.join(parts)})"
@@ -218,6 +227,11 @@ def _free_row(free: dict, relations: object = None, wal: dict | None = None) -> 
     elif usable < data_floor:
         problems.append(f"{figure}: under the floor of {_human(data_floor)} ({data_basis})")
     detail = figure + f"; floor {_human(data_floor)} ({data_basis})" if not problems else problems[0]
+    wal_reason = free.get("wal_volume_reason")
+    if not separate_wal and isinstance(wal_reason, str) and wal_reason:
+        # pg_wal's own filesystem could not be read: the data volume's figure stands, and the WAL volume is said to be
+        # unavailable (information, not a warning: it is a part that could not be read, as the WAL row's reason is)
+        detail += f"; WAL volume not available: {wal_reason}"
     if separate_wal:
         v_total, v_usable = _bytes(volume.get("total_bytes")), _bytes(volume.get("usable_bytes"))
         if v_total is None or v_usable is None or v_total == 0:

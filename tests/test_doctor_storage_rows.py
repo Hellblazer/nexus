@@ -7,7 +7,8 @@ The warning is the free-space row alone: usable space under a floor computed fro
 relation's index bytes + the WAL bytes) and never under 1 GiB (Sam's 2x ruling for the P3.4 peak). A figure the engine
 cannot give (WAL without ``pg_monitor``, free space with no ``NX_PG_DATA_DIR``) is said plainly and never warns; an
 engine without the route (404) is "not available on this engine", never an error. The route is read on every sweep in
-local mode and, in cloud mode, only under ``--verbose``; a 403 (a tenant's token) gives no row.
+local mode and, in cloud mode, only under ``--verbose``; a 403 (a tenant's token) gives no row by default and, under
+``--verbose``, one row saying the storage view needs the operator (root) token.
 """
 from __future__ import annotations
 
@@ -99,7 +100,7 @@ def test_wal_without_pg_monitor_is_said_plainly_and_does_not_warn() -> None:
 def test_the_free_space_row_gives_usable_total_percentage_path_and_the_floor() -> None:
     r = _rows(_BODY)[LABEL_FREE]
     assert r.detail == ("40.0 GiB usable of 100.0 GiB (40.0% free) on /var/lib/postgresql/16/main; floor 6.1 GiB "
-                        "(2 x (3.0 GiB of the largest relation's indexes + 48.0 MiB of WAL))")
+                        "(2 x (3.0 GiB of the largest index + 48.0 MiB of WAL))")
 
 
 def test_free_space_unavailable_is_said_plainly_and_does_not_warn() -> None:
@@ -129,6 +130,25 @@ def _relations(index_bytes: int) -> dict:
 
 def _wal(n: int) -> dict:
     return {"available": True, "bytes": n, "segments": max(1, n // (16 * 1024**2))}
+
+
+def test_the_floor_uses_the_largest_index_of_any_listed_relation_not_the_top_relations() -> None:
+    # the table that is biggest in total (9 GiB, 3 GiB of indexes) is not the one with the biggest index
+    relations = _relations(3 * GiB)
+    relations["rows"].append({"schema": "nexus", "name": "topics_idx_heavy", "kind": "table",
+                              "table_bytes": GiB, "index_bytes": 5 * GiB, "total_bytes": 6 * GiB})
+    r = _rows(_body(free_space=_free(100 * GiB, 5 * GiB), relations=relations, wal=_wal(0)))[LABEL_FREE]
+    assert r.warn is True
+    assert "under the floor of 10.0 GiB (2 x (5.0 GiB of the largest index + 0 B of WAL))" in r.detail
+
+
+def test_a_wal_volume_that_could_not_be_read_keeps_the_data_volumes_figure_and_says_so_without_warning() -> None:
+    reason = "the filesystem of /d/pg_wal could not be read: IOException"
+    r = _rows(_body(free_space=_free(100 * GiB, 40 * GiB, wal_volume_reason=reason), relations=_relations(3 * GiB),
+                    wal=_wal(48 * 1024**2)))[LABEL_FREE]
+    assert _plain(r)
+    assert "40.0 GiB usable of 100.0 GiB (40.0% free) on /d" in r.detail
+    assert f"WAL volume not available: {reason}" in r.detail
 
 
 def test_the_floor_is_twice_the_peak_with_a_one_gib_minimum() -> None:
@@ -168,14 +188,14 @@ def test_the_row_shows_the_example_in_words() -> None:
     r = _rows(_body(free_space=_free(100 * GiB, 5 * GiB), relations=_relations(3 * GiB), wal=_wal(int(1.4 * GiB))))[LABEL_FREE]
     assert r.warn is True
     assert ("5.0 GiB usable of 100.0 GiB (5.0% free) on /d: under the floor of 8.8 GiB "
-            "(2 x (3.0 GiB of the largest relation's indexes + 1.4 GiB of WAL))") == r.detail
+            "(2 x (3.0 GiB of the largest index + 1.4 GiB of WAL))") == r.detail
 
 
 def test_with_wal_unavailable_the_floor_is_twice_the_index_bytes_and_the_row_says_so() -> None:
     wal = {"available": False, "reason": "needs pg_monitor"}
     r = _rows(_body(free_space=_free(100 * GiB, 5 * GiB), relations=_relations(3 * GiB), wal=wal))[LABEL_FREE]
     assert r.warn is True
-    assert "under the floor of 6.0 GiB (2 x (3.0 GiB of the largest relation's indexes), WAL size not available)" in r.detail
+    assert "under the floor of 6.0 GiB (2 x (3.0 GiB of the largest index), WAL size not available)" in r.detail
 
 
 def test_with_relations_unavailable_the_floor_is_twice_the_wal_and_the_row_says_so() -> None:
@@ -206,7 +226,7 @@ def test_a_wal_volume_on_its_own_filesystem_is_held_to_twice_the_wal_and_the_dat
     r = _rows(_body(free_space=_free(100 * GiB, 40 * GiB, wal_volume=volume), relations=_relations(3 * GiB),
                     wal=_wal(int(1.5 * GiB))))[LABEL_FREE]
     assert r.warn is True
-    assert "floor 6.0 GiB (2 x (3.0 GiB of the largest relation's indexes))" in r.detail, "WAL is not added to the data volume"
+    assert "floor 6.0 GiB (2 x (3.0 GiB of the largest index))" in r.detail, "WAL is not added to the data volume"
     assert "WAL volume /wal: 2.0 GiB usable of 50.0 GiB: under the floor of 3.0 GiB (2 x (1.5 GiB of WAL))" in r.detail
     ok = _rows(_body(free_space=_free(100 * GiB, 40 * GiB, wal_volume={**volume, "usable_bytes": 20 * GiB}),
                      relations=_relations(3 * GiB), wal=_wal(int(1.5 * GiB))))[LABEL_FREE]
@@ -245,9 +265,17 @@ def test_an_unaccepted_credential_names_the_operator_token_and_does_not_warn() -
     assert "answered 401" in r.detail and "operator (root) token" in r.detail
 
 
-def test_a_credential_the_route_refuses_gives_no_row_at_all() -> None:
-    # 403: a tenant token. A tenant cannot act on "set the root token", so there is nothing to say.
+def test_a_credential_the_route_refuses_gives_no_row_in_the_default_sweep() -> None:
+    # 403: a tenant token. A tenant cannot act on "set the root token", so the default sweep has nothing to say.
     assert check_storage(_refuse(403)) == []
+    assert check_storage(_refuse(403), local=False, verbose=False) == []
+
+
+def test_a_credential_the_route_refuses_gets_one_row_under_verbose_saying_it_needs_the_operator_token() -> None:
+    for local in (True, False):
+        (r,) = check_storage(_refuse(403), local=local, verbose=True)
+        assert _is_not_available(r, "not available with this credential"), local
+        assert "answered 403" in r.detail and "operator (root) token" in r.detail, local
 
 
 @pytest.mark.parametrize("exc", [httpx.ConnectError("down"), OSError("no route"), RuntimeError("no service"),

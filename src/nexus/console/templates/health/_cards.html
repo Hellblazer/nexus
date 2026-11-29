@@ -86,7 +86,7 @@
   </article>
 
   {# nexus-6np86: disk headroom, the `Storage` rows of `nx doctor` (database total, WAL, free space; the free-space
-     row warns under 2x the largest relation's indexes plus the WAL, at least 1 GiB). One row `Storage` stands for a view
+     row warns under 2x the largest index plus the WAL, at least 1 GiB). One row `Storage` stands for a view
      this engine cannot give. A row with no figure ("not available") is neutral, not a pass; the card is green only when
      a row carries a figure and none warns, amber on a warning, and plain otherwise. Cloud mode reads the route only
      under `nx doctor --verbose`, so the card is empty there. #}
