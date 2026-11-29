@@ -2415,14 +2415,14 @@ def _pin_ownerless_write_mode(env: dict[str, str]) -> None:
 
 
 def _pin_chunk_key_check_mode(env: dict[str, str]) -> None:
-    """RDR-236 Phase 4 Step 2c (nexus-6pfgb.66): an UNSET NX_CHUNK_KEY_CHECK_MODE is log-only on the
-    engine, but the suite pins the posture the local launch ships (enforce) so every substrate-backed
-    test sees the typed 422 ``chunk_metadata_key_refused``. An explicit value in the caller's
-    environment (a log-only census run) wins; an EMPTY or blank value counts as unset, as in
-    ``_pin_ownerless_write_mode`` and the local launcher, because the engine parses blank as log-only.
+    """RDR-236 Phase 4 Step 2c (nexus-6pfgb.66): the suite runs the posture the local launch ships, log-only,
+    set explicitly so it does not hang on the engine's own default. Enforce is opt-in: an explicit value in
+    the caller's environment wins (a refusal run sets it). Tests that seed legacy-shaped rows through a
+    checked route keep working under log-only. An EMPTY or blank value counts as unset, as in
+    ``_pin_ownerless_write_mode`` and the local launcher.
     """
     if not env.get("NX_CHUNK_KEY_CHECK_MODE", "").strip():
-        env["NX_CHUNK_KEY_CHECK_MODE"] = "enforce"
+        env["NX_CHUNK_KEY_CHECK_MODE"] = "log-only"
 
 
 def _jar_ready_reason(jar: Path) -> str | None:

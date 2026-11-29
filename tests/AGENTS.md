@@ -362,8 +362,11 @@ in log-only mode sets `NX_OWNERLESS_WRITE_MODE=log-only` in the engine's environ
 pins `enforce` itself (an unset or blank value is log-only on the engine) unless the caller's environment sets a non-blank
 one: a blank `NX_OWNERLESS_WRITE_MODE=` counts as unset there, as it does at the local launcher (the raw engine
 parses blank as log-only), so `tests/_engine_substrate.py` goes through `_pin_ownerless_write_mode`, not `setdefault`. The same holds for
-`NX_CHUNK_KEY_CHECK_MODE` (RDR-236 Phase 4 Step 2c, `_pin_chunk_key_check_mode`): the substrate pins `enforce`, so a test
-must not write a key outside the CHUNK set through a route; a legacy-keyed row it needs is seeded by SQL
+`NX_CHUNK_KEY_CHECK_MODE` (RDR-236 Phase 4 Step 2c, `_pin_chunk_key_check_mode`): the substrate pins `log-only` (an unset or blank
+value; 0.1.205 / 8.5.10 run log-only everywhere, local launches included), so a write of a key outside the CHUNK set is accepted and
+counted. Enforce is opt-in: a test that needs the refusal runs an engine whose environment carries `NX_CHUNK_KEY_CHECK_MODE=enforce`
+(no substrate-backed test does today: the refusal tests fake the engine's 422, and `scripts/chunk_key_enforcement_smoke.py` and
+`tests/e2e/local-service-gate.sh` run their own engine). A legacy-keyed row a test needs can still be seeded by SQL
 (`tests/_chunk_seed.seed_chunks_direct`, which merges metadata, or `tests/upgrade/_substrate_sql.seed_chunk`).
 
 ## A fresh test host: what it needs, and what the suite provisions itself

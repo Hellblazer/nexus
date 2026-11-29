@@ -906,17 +906,18 @@ if [ -z "${NEXUS_GATE_NO_VECTOR_SMOKE:-}" ]; then
   fi
 
   # RDR-236 P4 Step 2c (nexus-6pfgb.66): the chunk-key allow-list's NEGATIVE leg, the twin of the one above.
-  # The local launch sets NX_CHUNK_KEY_CHECK_MODE=enforce, so an owned chash written with a key outside the CHUNK set
-  # (here `title`, a catalog-document key) is refused 422 chunk_metadata_key_refused naming the key and its home.
-  # NX_CHUNK_KEY_CHECK_MODE=log-only (the engine inherits it) accepts the write and /v1/status counts it, as a delta.
+  # The local launch runs NX_CHUNK_KEY_CHECK_MODE=log-only (the 0.1.205 / 8.5.10 posture), so an owned chash written
+  # with a key outside the CHUNK set (here `title`, a catalog-document key) is accepted and /v1/status counts it, as a
+  # delta. NX_CHUNK_KEY_CHECK_MODE=enforce (the engine inherits it) is the opt-in leg: the write is refused 422
+  # chunk_metadata_key_refused naming the key and its home.
   SMOKE_CK_BEFORE=-1
-  if [ "${NX_CHUNK_KEY_CHECK_MODE:-enforce}" = "log-only" ]; then
+  if [ "${NX_CHUNK_KEY_CHECK_MODE:-log-only}" = "log-only" ]; then
     smoke_request GET /v1/status
     SMOKE_CK_BEFORE="$("$E2E_PYTHON" -c "import json;print(int(json.load(open('$SMOKE_DIR/resp.json')).get('chunk_metadata_key_would_refuse_total',-1)))" 2>/dev/null)" || SMOKE_CK_BEFORE=-1
   fi
   SMOKE_BODY="$("$E2E_PYTHON" -c "import json;print(json.dumps({'collection':'$SMOKE_VEC_COLLECTION','ids':['$SMOKE_CHASH'],'documents':['$SMOKE_CHUNK_TEXT'],'metadatas':[{'title':'gate-smoke-key'}]}))")"
   smoke_request POST /v1/vectors/upsert-chunks "$SMOKE_BODY"
-  if [ "${NX_CHUNK_KEY_CHECK_MODE:-enforce}" = "log-only" ]; then
+  if [ "${NX_CHUNK_KEY_CHECK_MODE:-log-only}" = "log-only" ]; then
     [ "$SMOKE_CODE" = "200" ] || smoke_fail "POST /v1/vectors/upsert-chunks (key outside the CHUNK set, log-only) want 200"
     smoke_request GET /v1/status
     smoke_check "GET /v1/status -> log-only counted the chunk-key write (counter +1 over the write)" \

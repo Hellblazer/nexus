@@ -1662,13 +1662,12 @@ class StorageServiceSupervisor:
         # would hand a local install a silently log-only engine.
         if not env.get(OWNERLESS_WRITE_MODE_ENV, "").strip():
             env[OWNERLESS_WRITE_MODE_ENV] = "enforce"
-        # RDR-236 Phase 4 Step 2c (nexus-6pfgb.66): the same posture for the chunk-metadata allow-list. The
-        # engine treats an UNSET (or blank) NX_CHUNK_KEY_CHECK_MODE as log-only so a managed engine's first
-        # run against real traffic refuses nothing until its would-refuse log has been read; a LOCAL install
-        # runs the engine this client was built and gated with, so it enforces. An operator's own non-blank
-        # value wins (a log-only run sets it).
+        # RDR-236 Phase 4 Step 2c (nexus-6pfgb.66): the chunk-metadata allow-list runs log-only on a local
+        # launch (the 0.1.205 / 8.5.10 release posture, as on the managed service), set explicitly so the
+        # posture does not hang on the engine's own default. Enforce is opt-in: an operator's own non-blank
+        # value passes through. A blank value is "unset", not a choice. The enforce default flips later.
         if not env.get(CHUNK_KEY_CHECK_MODE_ENV, "").strip():
-            env[CHUNK_KEY_CHECK_MODE_ENV] = "enforce"
+            env[CHUNK_KEY_CHECK_MODE_ENV] = "log-only"
 
         # nexus-ogccs: pass the provisioner's resolved onnx_models root
         # explicitly so supervisor and engine agree by construction. The
