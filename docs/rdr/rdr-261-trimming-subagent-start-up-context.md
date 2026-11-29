@@ -127,7 +127,10 @@ settled it on 2026-11-29 (T2 `nexus/sam-ruling-rdr260-261-triggers-and-omit-2026
 item 4, option 1): when a project sets no `subagent_rules`, the SubagentStart
 hook injects the project's own CLAUDE.md and AGENTS.md to the `omitClaudeMd`
 agents, so other plugin users lose nothing, and nexus gets the saving through
-its rules file (research 15).
+its rules file (research 15). He then confirmed that the fallback also
+carries the user's own ~/.claude/CLAUDE.md (T2
+`nexus/sam-ruling-rdr261-c1-user-file-2026-11-29`, research 16), so other
+plugin users lose nothing and save nothing; only nexus saves.
 
 ### Technical Environment
 
@@ -295,16 +298,15 @@ files, `conexus/evals/` and its README at develop `cf57a36f81`.
    `.nexus/project.json` under a new key, `subagent_rules`. The file copies the
    rules a reviewer applies from AGENTS.md, from ~/.claude/CLAUDE.md and (if
    Phase 0 needs it) from MEMORY.md; each rule names its source.
-3. **A fallback for every other project (Sam's ruling, research 15)**: when
-   the key is unset, the hook injects into the same five agent types the
-   project's own CLAUDE.md and AGENTS.md, read from the checkout's root. A
-   project with no setting gives its reviewers the project text they get
-   today, and the saving reaches only a project that opts in, as AGENTS.md
-   line 83 requires. For those projects the hook injects the same project
-   bytes the harness dropped, so their saving on project files is zero: only
-   nexus, or another project that sets `subagent_rules`, saves. The ruling
-   names the project's files; whether the fallback also carries the user's
-   ~/.claude/CLAUDE.md is item 0 of "For Sam at accept".
+3. **A fallback for every other project (Sam's rulings, research 15 and
+   16)**: when the key is unset, the hook injects into the same five agent
+   types the project's own CLAUDE.md and AGENTS.md, read from the checkout's
+   root, and the user's own ~/.claude/CLAUDE.md. A project with no setting
+   gives its reviewers the instruction text they get today, as AGENTS.md
+   line 83 requires of a plugin behaviour change. For those projects the hook
+   injects the same bytes the harness dropped, so their saving on instruction
+   files is zero, and their only saving is the body cuts. Only nexus, or
+   another project that sets `subagent_rules`, saves on instruction files.
 4. **Agent bodies cut to 8,192 bytes or less**, all ten agents, by moving the
    protocol text that is truly shared into one block the hook injects and
    keeping the role text and the agent-specific protocol in each body.
@@ -342,19 +344,28 @@ Orchestration table:
 if _bare(agent_type) in _OMIT_CLAUDE_MD_TYPES:
     path = _project_text(data, "subagent_rules")
     parts.append(_subagent_rules_section(checkout, path) if path
-                 else _project_instructions_section(checkout))
+                 else _instruction_files_section(checkout, account_home))
 ```
 
 `_subagent_rules_section` returns the file's text after its provenance label
 (`provenance_label`, RDR-259 Decision 2). A missing or unreadable file gives
 one line naming the path and the reason. A file over 8,192 bytes is not
-injected; the line says how large it is. `_project_instructions_section`
-(Sam's ruling) injects the checkout's `CLAUDE.md` and `AGENTS.md`, each after
-a line naming it; when one is a symlink to the other, as in nexus, or both
-resolve to the same file, it is injected once. A missing file is skipped
-without a line. It stops at 65,536 bytes in all and says so. It does not
-expand a CLAUDE.md's `@` imports, which Claude Code does (a known gap, Risks).
-Every other agent type gets neither section.
+injected; the line says how large it is. `_instruction_files_section`
+(Sam's rulings) injects, in this order, the checkout's `CLAUDE.md`, its
+`AGENTS.md`, and the user's `CLAUDE.md`, each after a line naming it. The
+user's file is `.claude/CLAUDE.md` under the account home that `_audience`
+already resolves (its `_ACCOUNT_HOME_OVERRIDE` seam is how tests move it), or
+`$CLAUDE_CONFIG_DIR/CLAUDE.md` when that variable is set (where Claude Code
+reads it from is inferred, not read; Phase 0 Step 4 checks it). Files that
+resolve to the same path, as nexus's CLAUDE.md symlink to AGENTS.md does, are
+injected once. A missing file is skipped without a line. The section stops
+at 65,536 bytes in all and says so; the order puts the project's files, the
+ones a diff is checked against, ahead of the user's. In nexus's shape the
+three files are 47.7 KB (AGENTS.md 25.8 KB once, ~/.claude/CLAUDE.md 21.9 KB,
+research 6), under the cap; the cap is reached only by a project whose
+CLAUDE.md and AGENTS.md are separate and large. It does not expand a
+CLAUDE.md's `@` imports, which Claude Code does (a known gap, Risks). Every
+other agent type gets neither section.
 
 **The protocol block.** A new constant, `_AGENT_PROTOCOL`, about 1.5 KB,
 injected for every `conexus:` agent type. It carries only text that is the
@@ -405,7 +416,7 @@ already enforces. They do not drop a check.
 
 **Audience declarations.** `tests/plugin-audience.yaml` gains the setting
 (header list and a `SETTING:subagent_rules` entry for the rules section), an
-`EVERY-USER` entry with gate `data` for the project-instructions section, an
+`EVERY-USER` entry with gate `data` for the instruction-files section, an
 `EVERY-USER` entry for `_AGENT_PROTOCOL`, and the module's predicate list
 gains any reader the sections call. `docs/settings.md` gains the row, printed
 by `uv run python -m tests._settings_doc`.
@@ -430,8 +441,8 @@ expectation is in Validation, Performance Expectations.
 `omitClaudeMd` is the only switch that removes CLAUDE.md from a subagent; the
 hook can add text but cannot remove any (research 4). A rules file named by
 the project keeps nexus's rules out of plugin text, as RDR-259 requires, and
-lets any project do the same. The project-instructions fallback (Sam's
-ruling) makes the change opt-in for every other project, which is what AGENTS.md line 83 asks of a
+lets any project do the same. The instruction-files fallback (Sam's
+rulings) makes the change opt-in for every other project, which is what AGENTS.md line 83 asks of a
 plugin behaviour change. Putting the shared protocol in the hook replaces up
 to ten copies with one and uses a channel that is already in every first turn.
 
@@ -505,11 +516,13 @@ that is CLAUDE.md under another name.
 - Negative: the change spans the plugin and the PyPI package, so it waits for
   a conexus release (Sam's).
 - Neutral for every project with no setting: the hook carries the project's
-  CLAUDE.md and AGENTS.md instead of the harness, so those projects save
-  nothing on project files; only nexus, or a project that sets
-  `subagent_rules`, saves. Their saving is the body cuts, plus the user
-  file's bytes if item 0 leaves the user file out.
-- Negative for those projects: the hook's copy has no `@` imports.
+  CLAUDE.md and AGENTS.md and the user's CLAUDE.md instead of the harness, so
+  those projects lose nothing and save nothing on instruction files. Their
+  only saving is the body cuts. Only nexus, or a project that sets
+  `subagent_rules`, saves on instruction files.
+- Negative for those projects: the hook's copy has no `@` imports, and a
+  project whose CLAUDE.md and AGENTS.md together pass the cap loses the
+  user's file first.
 
 ### Risks and Mitigations
 
@@ -558,7 +571,7 @@ that is CLAUDE.md under another name.
   - the first session after a plugin update, while the old CLI is still
     running (RDR-143);
   - the hook's `_audience` import fails and `project_text` falls back to
-    `None` (the module's existing fallback): the project-instructions
+    `None` (the module's existing fallback): the instruction-files
     section still runs, because with no setting read it is the branch taken.
   In each, the five agents run with neither CLAUDE.md nor the rules. This is
   the exposure the frontmatter adds, and it is why rollback of the frontmatter
@@ -568,7 +581,7 @@ that is CLAUDE.md under another name.
 
 ### Prerequisites
 
-- [ ] Sam accepts this RDR and answers item 0; the epic and one
+- [ ] Sam accepts this RDR; the epic and one
   child bead per phase are created at accept (ruling item 5).
 - [ ] Phase 0 is done and its outcome is recorded.
 - [ ] The 25-case before-run exists (done: research 5); the five agent-outcome
@@ -620,7 +633,10 @@ directory.
 For each run, record from the subagent transcript: which instruction files
 arrive (user CLAUDE.md, AGENTS.md, AutoMem, `.claude/rules/*`,
 `~/.claude/rules/*`, nested `tests/CLAUDE.md` after a read), the skill
-listing, and the first-turn tokens.
+listing, and the first-turn tokens. Also record which path the user's
+CLAUDE.md came from, and repeat variant (a) once with `CLAUDE_CONFIG_DIR`
+pointing at a scratch directory, so the fallback reads the user's file from
+the same place Claude Code does.
 
 #### Step 5: Prove the eval path
 
@@ -671,7 +687,7 @@ reporting.
 #### Step 2: The sections
 
 `_OMIT_CLAUDE_MD_TYPES` and the bare-name match, `_subagent_rules_section`,
-`_project_instructions_section`, and the section in `run()`,
+`_instruction_files_section`, and the section in `run()`,
 resolving paths against the dispatch's checkout.
 
 #### Step 3: The protocol block
@@ -746,8 +762,9 @@ what an older client does).
 After the release is installed, set `subagent_rules` in nexus's
 `.nexus/project.json` (one commit, no release). An older reader would report
 the key as unknown, which is why it waits for the install. Between the
-install and this commit the project-instructions fallback covers nexus's
-reviewers with AGENTS.md (through the CLAUDE.md symlink).
+install and this commit the instruction-files fallback covers nexus's
+reviewers with AGENTS.md (through the CLAUDE.md symlink) and the user's
+CLAUDE.md.
 
 #### Activation Step 3: Read three transcripts
 
@@ -770,8 +787,8 @@ Rollback, by half:
   and ship a plugin release. This is the only rollback that gives the five
   agents CLAUDE.md back, so it is a release, not a commit.
 - **Rules file**: remove the `subagent_rules` key; one commit, no release,
-  effective at the next dispatch. The project-instructions fallback then
-  injects AGENTS.md, so this is safe alone.
+  effective at the next dispatch. The instruction-files fallback then
+  injects AGENTS.md and the user's CLAUDE.md, so this is safe alone.
 - **Body cuts and protocol block**: revert the commits; conexus release.
 
 ### New Dependencies
@@ -786,19 +803,28 @@ None.
 - **Scenario**: the same payload dispatched into a linked worktree whose
   branch has a different rules file from the main checkout. — **Verify**: the
   worktree's file is injected.
-- **Scenario** (Sam's ruling): a plain repo with no setting, whose CLAUDE.md
-  and AGENTS.md each carry a distinct marker line; payload
+- **Scenario** (Sam's rulings): a plain repo with no setting, whose CLAUDE.md
+  and AGENTS.md each carry a distinct marker line, and a test account (set
+  through the `_ACCOUNT_HOME_OVERRIDE` fixture seam, never `HOME`, per
+  tests/AGENTS.md) whose `.claude/CLAUDE.md` carries a third; payload
   `agent_type: conexus:code-review-expert`. — **Verify**: no rules section;
-  the output carries both markers, each after its file's naming line. The
-  same with `conexus:developer`: neither marker (that agent keeps the
-  harness's CLAUDE.md).
+  the output carries all three markers, each after its file's naming line,
+  project files before the user's. The same with `conexus:developer`: no
+  marker (that agent keeps the harness's CLAUDE.md).
+- **Scenario**: the same, with `CLAUDE_CONFIG_DIR` set (by `monkeypatch`) to
+  a temporary directory whose `CLAUDE.md` carries a fourth marker. —
+  **Verify**: the fourth marker reaches the reviewer and the account-home
+  file's marker does not.
+- **Scenario**: a repo with a rules file set and the same test account. —
+  **Verify**: the rules section only; none of the three markers.
 - **Scenario**: a repo whose CLAUDE.md is a symlink to AGENTS.md (nexus's
   shape) and no setting. — **Verify**: the text appears once.
 - **Scenario**: a repo with only AGENTS.md, and one with neither. —
   **Verify**: the first injects AGENTS.md; the second injects nothing and no
   error line.
-- **Scenario**: project files over 65,536 bytes together. —
-  **Verify**: the text stops at the cap and the line says so.
+- **Scenario**: project files over 65,536 bytes together, with the test
+  account's file present. — **Verify**: the text stops at the cap and the
+  line says so; the user's marker is the part left out.
 - **Scenario**: key set, file missing. — **Verify**: one line naming the path
   and "missing"; no traceback.
 - **Scenario**: file over 8,192 bytes. — **Verify**: not injected; the line
@@ -898,12 +924,10 @@ cases because the 25 cannot fail on a broken body (research 8, 11); Sam
 confirms the addition (item 3). The plan named Skill removal for reviewers;
 it is not in Sam's rulings, so it is an option, not a decision. Sam's item 7
 put the rules file in "nexus names" terms and did not settle plugin users
-outside nexus; his later ruling (research 15) did, and the design follows it.
-The draft's claim that "a project with no key sees only the protocol block
-change" was false (round 1 critique, C1); the project-instructions fallback
-replaces it. The ruling says other plugin users "lose nothing", but it names
-only the project's files, and `omitClaudeMd` also drops the user's
-~/.claude/CLAUDE.md; item 0 asks Sam which he meant. No other contradiction
+outside nexus; his later rulings (research 15 and 16) did, and the design
+follows them. The draft's claim that "a project with no key sees only the
+protocol block change" was false (round 1 critique, C1); the
+instruction-files fallback replaces it. No other contradiction
 found between the research, the
 rulings and the design.
 
@@ -952,10 +976,10 @@ transcripts are Activation Step 3's exit. Neither is deferred.
   nothing on project files. Phase 1 is safe alone.
 - **Secret/credential lifecycle**: N/A. The rules file is tracked text; the
   path check stops it from reading a file outside the repository. The
-  project-instructions fallback reads files Claude Code also reads, as the
-  same user.
-- **Memory management**: N/A (rules file at most 8 KB; project
-  instructions at most 64 KB).
+  instruction-files fallback reads the files Claude Code would have read, as
+  the same user.
+- **Memory management**: N/A (rules file at most 8 KB; instruction files
+  at most 64 KiB, 47.7 KB in nexus's shape).
 
 ### Proportionality
 
@@ -968,18 +992,6 @@ file.
 
 ## For Sam at accept
 
-0. **The user's ~/.claude/CLAUDE.md in the fallback.** Decided already
-   (research 15): with no `subagent_rules`, the hook injects the project's
-   own CLAUDE.md and AGENTS.md to the five agents. The ruling's words name
-   only the project's files, and `omitClaudeMd` also drops the user's
-   ~/.claude/CLAUDE.md, so as written a plugin user's five agents lose their
-   personal rules, which is not "lose nothing". Options: (a) the fallback
-   also injects the user's ~/.claude/CLAUDE.md, so a project with no setting
-   saves nothing on instruction files; (b) project files only, as written,
-   so a plugin user's five agents save the user file's bytes and lose its
-   rules. Recommendation: (a), because it is what "lose nothing" requires.
-   This document is written for (b), the ruling's literal text; (a) adds the
-   user file to `_project_instructions_section` and to its test.
 1. **The skill listing (not in your rulings).** The listing is 34,958 B in
    the probe. Disallowing the Skill tool removes it: code-review-expert's
    first turn went from 55,859 to 46,611 tokens (about 9k), and with
@@ -1008,7 +1020,7 @@ file.
 - A user-level rules key.
 - Trimming AGENTS.md or ~/.claude/CLAUDE.md themselves.
 - Code-writing agents' CLAUDE.md.
-- Expanding `@` imports in the project-instructions fallback.
+- Expanding `@` imports in the instruction-files fallback.
 
 ## References
 
@@ -1018,8 +1030,9 @@ file.
 - T2 `nexus/conexus-evals-baseline-2026-11-29`
 - T2 `nexus/process-effectiveness-audit-2026-11-29`
 - T2 `nexus/sam-ruling-rdr260-261-triggers-and-omit-2026-11-29` (item 4)
+- T2 `nexus/sam-ruling-rdr261-c1-user-file-2026-11-29`
 - T2 `nexus_rdr/261-gate-critique-2026-11-29-r1`
-- T2 `nexus_rdr/261-research-1` to `261-research-15`
+- T2 `nexus_rdr/261-research-1` to `261-research-16`
 - `src/nexus/hooks/subagent_start.py`, `src/nexus/hooks/_audience.py`,
   `conexus/hooks/scripts/_audience.py`, `conexus/hooks/scripts/version_lockstep_action.py`,
   `conexus/launch/nx_launch.py`
@@ -1162,5 +1175,6 @@ gain a one-line pointer in the rules file.
   Sam's rulings 5, 7 and 8).
 - 2026-11-29: Gate round 1 BLOCKED (3 Critical, 8 Significant;
   `nexus_rdr/261-gate-critique-2026-11-29-r1`).
-- 2026-11-29: Fix round 1. Sam decided C1 (project-instructions fallback,
-  `nexus/sam-ruling-rdr260-261-triggers-and-omit-2026-11-29` item 4).
+- 2026-11-29: Fix round 1. Sam decided C1 (instruction-files fallback,
+  `nexus/sam-ruling-rdr260-261-triggers-and-omit-2026-11-29` item 4, with
+  the user's file per `nexus/sam-ruling-rdr261-c1-user-file-2026-11-29`).
