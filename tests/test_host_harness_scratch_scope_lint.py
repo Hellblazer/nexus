@@ -179,6 +179,16 @@ ALLOWLIST: dict[str, tuple[int, str]] = {
         "NX_LOCAL: capture refuses anything but a local loopback engine; probes are reads or refused writes; "
         "two of the four matches are prose and a probe definition",
     ),
+    # nexus-6pfgb.66: RDR-236 Phase 4 Step 2c's per-client-kind smoke. Every child it spawns runs under child_env: an
+    # allowlisted environment with NX_LOCAL=1 pinned, an empty NEXUS_CONFIG_DIR and NX_SERVICE_URL fixed to the loopback
+    # engine the operator started for it, which require_loopback and a child-side endpoint probe verify before the first
+    # write. It has no cloud path, so it cannot reach the production tenant. Nine matches: six docstring lines naming the
+    # kinds, the MCP child's import and call, and the stdin note text of the store-put kind.
+    "scripts/chunk_key_enforcement_smoke.py": (
+        9,
+        "NX_LOCAL+SANDBOX: child_env pins NX_LOCAL=1 and an empty NEXUS_CONFIG_DIR, the endpoint is a loopback engine "
+        "the operator started (require_loopback plus a child-side probe), no cloud path exists",
+    ),
     # nexus-cnzei.5: imports nexus.mcp.core only to read each tool's
     # signature and schema for the committed wire snapshot; it calls no tool
     # and writes nothing, so it touches no tenant.
