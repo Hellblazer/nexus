@@ -569,14 +569,17 @@ triggers:
   x.py`, `uv run x.py`, `make`, `npm run`) is the named gap;
 - git's own command-running forms that row A cannot see: `rebase
   --exec`/`-x`, `bisect run`, `submodule foreach`, `difftool --extcmd`/`-x`,
-  and the like, where the command is an argument to an ordinary verb. Each
-  form has one home. A `-c` value that runs a command (`-c alias.*=!...`,
-  `-c core.sshCommand`, `-c core.fsmonitor`, `-c diff.external`, `-c
-  core.pager`, `-c core.editor`, `-c sequence.editor`), `--upload-pack` and
-  `--receive-pack`, `log --output` and `grep -O` belong to row A's per-flag
-  allowlist, which denies them when the target is the primary; they are not
-  row C. The gap that follows: from a linked worktree, such a `-c` value or
-  flag whose command names the primary is not read;
+  and the like, where the command is an argument to an ordinary verb; and,
+  when the target is not the primary, the command-running `-c` values
+  (`-c alias.*=!...`, `-c core.sshCommand`, `-c core.fsmonitor`, `-c
+  diff.external`, `-c core.pager`, `-c core.editor`, `-c sequence.editor`)
+  and `--upload-pack`/`--receive-pack`, whose value names a git word and the
+  primary's path. Each case has one home. When the target is the primary,
+  those `-c` values and flags, and `log --output` and `grep -O`, are row A's:
+  its per-flag allowlist denies them. When the target is a linked worktree or
+  elsewhere, row A cannot see them, so they are row C's, under the same
+  condition as any hidden text (a git word plus the primary's path). A
+  worktree-local alias whose value does not name the primary passes;
 - `ssh` to a loopback name (`localhost`, `127.0.0.0/8`, `::1`, the machine's
   own host name and its `.local` form) whose remote command holds a git word
   and the primary's path. It runs on this machine; it is read as hidden text
@@ -935,8 +938,11 @@ verb added to a table without a case fails it.
   `PY=/usr/bin/python3; $PY -c 'print(1)'`, `grep git AGENTS.md`, `which
   git`, and `ssh localhost 'git -C /tmp/scratch status'` (no primary path).
   From a linked worktree, `rebase --exec` whose command names the primary
-  denies; from the primary, `git -c alias.x='!sh' x` denies as row A, not
-  row C.
+  denies, and so does `git -C <wt> -c alias.x='!git -C <primary> commit -m
+  x' x` (row C: row A cannot see a `-c` value when the target is the
+  worktree); from the same cwd, `git -C <wt> -c alias.st='!git status' st`, a
+  worktree-local alias that does not name the primary, is allowed. From the
+  primary, `git -c alias.x='!sh' x` denies as row A, not row C.
 - **Deny, failure paths**: a resolver that raises; a resolver that hangs
   past the spawn timeout and past the total budget (the hook still answers
   inside 5 seconds, on Windows too); an `_git_target` import that fails; an
@@ -1146,7 +1152,10 @@ Sam then ruled on the three row C triggers the critiques added (T2
 7. Git's own command-running forms: one home per form. Row C keeps only the
    forms row A cannot see (`rebase --exec`, `bisect run`, `submodule
    foreach` and the like); the `-c` values and flags row A's per-flag
-   allowlist denies are row A's alone.
+   allowlist denies are row A's when the target is the primary. When the
+   target is not the primary, row A cannot see them, so by the same rule
+   they are row C's, denied when the value names git, gh or hub and the
+   primary's path. That reads the ruling as written and drops no cover.
 8. Loopback ssh: denied when the remote text names git, gh or hub and the
    primary's path; ssh-config aliases to this machine stay a named gap.
 
@@ -1323,3 +1332,8 @@ temporary log.
   3) applied and recorded as Decided at accept items 6 to 8; the gate's
   Significant 7 answered: the soak oracle runs inside the existing PreToolUse
   guard under `target` only, with no PostToolUse registration.
+- 2026-11-29: Row C takes the command-running `-c` values and
+  `--upload-pack`/`--receive-pack` when the target is not the primary (row A
+  cannot see them there), under the git-word-plus-primary-path condition;
+  the gap line is removed, with a deny case for a worktree alias naming the
+  primary and an allow case for a worktree-local alias.
