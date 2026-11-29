@@ -14,6 +14,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.testcontainers.containers.PostgreSQLContainer;
 
 import java.net.http.HttpClient;
@@ -24,8 +26,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * nexus-6np86: {@code GET /v1/admin/storage} when the engine's database role is NOT a member of {@code pg_monitor}.
- * {@code pg_ls_waldir()} and {@code SHOW data_directory} are refused to such a role, and the route must report them as
- * unavailable with the reason and a 200, not fail: database and relation sizes need no privilege and are still given.
+ * {@code pg_ls_waldir()} is refused to such a role, and the route must report WAL as unavailable with the reason and a
+ * 200, not fail: database and relation sizes need no privilege and are still given.
  *
  * <p>The role is a test-local service role ({@code bootstrapServiceRole}: the same table grants as {@code nexus_svc}, none
  * of its role memberships), so this is the real refusal from the real server, not a stub. The precondition is asserted,
@@ -34,6 +36,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class StorageRouteWithoutMonitorTest {
 
+    private static final Logger log = LoggerFactory.getLogger(StorageRouteWithoutMonitorTest.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String ROOT = "tok-root-storage-nomonitor-0123456789ab";
     private static final String SVC_ROLE = "svc_storage_nomonitor_test";
@@ -64,7 +67,8 @@ class StorageRouteWithoutMonitorTest {
         cfg.setMaximumPoolSize(3);
         cfg.setAutoCommit(true);
         ds = new HikariDataSource(cfg);
-        service = new NexusService(0, ROOT, ds);
+        // the engine is told no data directory, so free space is unavailable for that reason, not a privilege one
+        service = new NexusService(0, ROOT, ds, null, null, null, null, null, null, key -> null, () -> false);
         service.start();
     }
 
@@ -76,23 +80,23 @@ class StorageRouteWithoutMonitorTest {
     }
 
     @Test
-    void aRoleWithoutPgMonitorReadsWalAndFreeSpaceAsUnavailable_andStillAnswers200() throws Exception {
+    void aRoleWithoutPgMonitorReadsWalAsUnavailable_andStillAnswers200() throws Exception {
         var b = TestHttp.request("http://127.0.0.1:" + service.getPort() + dev.nexus.service.http.StorageHandler.PATH)
             .header("Authorization", "Bearer " + ROOT);
         HttpResponse<String> resp = http.send(b.GET().build(), HttpResponse.BodyHandlers.ofString());
         assertThat(resp.statusCode()).as(resp.body()).isEqualTo(200);
         JsonNode body = MAPPER.readTree(resp.body());
-        System.out.println("admin storage without pg_monitor: " + body.toPrettyString());
+        log.info("admin storage without pg_monitor: {}", body.toPrettyString());
 
         JsonNode wal = body.path("wal");
         assertThat(wal.path("available").asBoolean()).isFalse();
         assertThat(wal.path("reason").asText()).contains("pg_monitor").contains("GRANT pg_monitor");
         assertThat(wal.has("bytes")).as("no figure when the read was refused").isFalse();
 
+        // free space no longer reads the database at all: it follows NX_PG_DATA_DIR, which this engine was not given
         JsonNode free = body.path("free_space");
         assertThat(free.path("available").asBoolean()).isFalse();
-        assertThat(free.path("reason").asText()).contains("pg_monitor");
-        assertThat(free.has("path")).as("the data directory path is itself a pg_monitor read").isFalse();
+        assertThat(free.path("reason").asText()).contains("NX_PG_DATA_DIR").doesNotContain("pg_monitor");
 
         // what needs no privilege is still served
         assertThat(body.path("databases")).isNotEmpty();

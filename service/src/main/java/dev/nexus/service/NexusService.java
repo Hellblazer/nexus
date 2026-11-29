@@ -785,7 +785,7 @@ public final class NexusService {
         // /v1/admin/storage — database sizes, the largest relations, the WAL directory and the data directory's free
         // space (nexus-6np86). Operator (root token) only, checked in the handler, behind the auth filter.
         var storageCtx = server.createContext(dev.nexus.service.http.StorageHandler.PATH,
-                new dev.nexus.service.http.StorageHandler(new dev.nexus.service.db.StorageReport(tenantScope)));
+                new dev.nexus.service.http.StorageHandler(new dev.nexus.service.db.StorageReport(tenantScope, env))); // env: NX_PG_DATA_DIR, the data directory the engine is told about
         storageCtx.getFilters().addAll(authFilter);
 
         // /v1/schema/chash-conformance — whether the two poison tables' chash width CHECKs are validated, read from

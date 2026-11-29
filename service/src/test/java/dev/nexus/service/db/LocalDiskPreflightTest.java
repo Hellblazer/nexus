@@ -53,4 +53,18 @@ class LocalDiskPreflightTest {
         assertThat(LocalDiskPreflight.requiredBytes(1)).isEqualTo(3);     // 2.2 rounds up, never down
         assertThat(LocalDiskPreflight.requiredBytes(100_000_000_000L)).isEqualTo(220_000_000_000L);
     }
+
+    @Test
+    void resolveDataDirNamesWhyNoFilesystemWasFound(@TempDir Path tmp) throws IOException {
+        assertThat(LocalDiskPreflight.resolveDataDir(null).problem()).isEqualTo(LocalDiskPreflight.Problem.UNSET);
+        assertThat(LocalDiskPreflight.resolveDataDir(" ").problem()).isEqualTo(LocalDiskPreflight.Problem.UNSET);
+        var gone = LocalDiskPreflight.resolveDataDir(tmp.resolve("gone").toString());
+        assertThat(gone.problem()).isEqualTo(LocalDiskPreflight.Problem.NOT_A_DIRECTORY);
+        assertThat(gone.detail()).isEqualTo(tmp.resolve("gone").toString());
+        assertThat(gone.resolved()).isFalse();
+        var ok = LocalDiskPreflight.resolveDataDir("  " + tmp + "  ");
+        assertThat(ok.resolved()).as("a padded value is stripped, as the preflight always did").isTrue();
+        assertThat(ok.store()).isEqualTo(Files.getFileStore(tmp));
+        assertThat(ok.problem()).isNull();
+    }
 }

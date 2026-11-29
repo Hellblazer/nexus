@@ -11,13 +11,17 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.nio.file.FileStore;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Function;
-import java.util.function.UnaryOperator;
+import java.util.function.LongSupplier;
 
 /**
  * nexus-6np86: the storage figures behind {@code GET /v1/admin/storage}, so disk headroom is readable from the engine
@@ -26,27 +30,37 @@ import java.util.function.UnaryOperator;
  *
  * <ul>
  *   <li><b>databases</b>: {@code pg_database_size} of every database the engine's role may connect to (template
- *       databases and a database the role cannot connect to are left out: the size function refuses them);</li>
+ *       databases and a database the role cannot connect to are left out: the size function refuses them). Read under
+ *       the same bounds as the relations; a read that fails (a database dropped mid-read twice running, a lock or
+ *       statement bound) is an empty list with a reason, never an error;</li>
  *   <li><b>relations</b>: the {@value #RELATION_LIMIT} largest ordinary tables and materialized views of the product
  *       schemas {@code nexus} and {@code t1}, each with {@code pg_relation_size} (the heap's main fork),
  *       {@code pg_indexes_size} and {@code pg_total_relation_size} (heap, TOAST, free-space and visibility maps and
  *       indexes, so total is at least table plus index and the rest is TOAST and the maps). A partitioned table holds
- *       no storage; its partitions are the rows;</li>
- *   <li><b>wal</b>: the sum of {@code pg_ls_waldir()}. That function and {@code SHOW data_directory} need
- *       {@code pg_monitor}; {@code nexus_svc} holds it as a NOINHERIT member, so the read switches to it for its own
- *       transaction ({@code set_config('role', 'pg_monitor', true)}, the supported path of grants-004's decision of
- *       record) and the switch ends with the transaction, so it never reaches the pool. A role that is not a member
- *       reads WAL as unavailable, with the reason, never as an error;</li>
- *   <li><b>free space</b>: {@link java.nio.file.FileStore} of {@code SHOW data_directory}, exact, when that path is
- *       visible to the engine process (the engine on the database host: a local install, and the production host).
- *       When it is not, free space is unavailable with the reason. There is no estimate and no cloud API here (Sam's
- *       scope ruling): an unavailable figure is not a guess. {@code pg_wal} may be a symlink to another volume; the
- *       figure is the data directory's filesystem.</li>
+ *       no storage; its partitions are the rows. Every such relation is listed from the catalog (no lock), and the sizes
+ *       are read {@value #BATCH_SIZE} relations to a transaction, so the locks one read holds at once stay bounded
+ *       however many leaf partitions a large store has (one statement over all of them could exhaust the lock table).
+ *       The catalog's page counts are not used to pre-select: {@code relpages} is 0 until a VACUUM or ANALYZE, so a
+ *       freshly loaded table would be invisible to them. The whole read has a {@value #TOTAL_BOUND_MS} ms budget;
+ *       past it the part is unavailable;</li>
+ *   <li><b>wal</b>: the sum of {@code pg_ls_waldir()}. That function needs {@code pg_monitor}; {@code nexus_svc} holds
+ *       it as a NOINHERIT member, so the read switches to it for its own transaction
+ *       ({@code set_config('role', 'pg_monitor', true)}, the supported path of grants-004's decision of record) and the
+ *       switch ends with the transaction, so it never reaches the pool. A role that is not a member reads WAL as
+ *       unavailable, with the reason, never as an error; so does output that cannot be parsed;</li>
+ *   <li><b>free space</b>: the {@link java.nio.file.FileStore} of the directory {@value LocalDiskPreflight#DATA_DIR_ENV}
+ *       names, exact, by {@link LocalDiskPreflight}'s contract: the engine reads free space only from a data directory
+ *       it is explicitly told about, because the database may be managed, remote, or in another container, and
+ *       guessing locality from a path that happens to exist (what {@code SHOW data_directory} would give) is the
+ *       alternative that contract rejected. Unset, or naming nothing the engine can see, is unavailable with the reason.
+ *       When {@code <dir>/pg_wal} lives on another filesystem (a symlink to a WAL volume) that filesystem is reported
+ *       too, as {@link FreeSpace#walVolume()}. There is no estimate and no cloud API here (Sam's scope ruling).</li>
  * </ul>
  *
  * <p>Relation sizes open each relation with an ACCESS SHARE lock, so a non-concurrent REINDEX (ACCESS EXCLUSIVE) makes
  * the read wait: the relations read runs under a short {@code lock_timeout} and a statement bound, and a wait that runs
- * out reports relations as unavailable, because disk is tightest exactly while an index rebuild holds its peak.
+ * out (55P03), a statement that runs long (57014) or a lock table that is full (53200) reports relations as
+ * unavailable, because disk is tightest exactly while an index rebuild holds its peak.
  */
 public final class StorageReport {
 
@@ -54,6 +68,10 @@ public final class StorageReport {
 
     /** How many relations the report lists. */
     public static final int RELATION_LIMIT = 20;
+    /** How many relations one sizing transaction opens: its locks (a relation, its indexes and its TOAST table each) are released at its commit. */
+    public static final int BATCH_SIZE = 25;
+    /** The relations read's whole budget across its batches (milliseconds). */
+    public static final long TOTAL_BOUND_MS = 30_000L;
     /** The schemas whose relations are listed: the engine's own. */
     public static final List<String> SCHEMAS = List.of("nexus", "t1");
     /** The built-in role that grants {@code pg_ls_waldir()} and {@code data_directory}. */
@@ -67,6 +85,8 @@ public final class StorageReport {
     private static final String PERMISSION_DENIED = "42501";
     private static final String LOCK_NOT_AVAILABLE = "55P03";
     private static final String QUERY_CANCELED = "57014";
+    private static final String OUT_OF_SHARED_MEMORY = "53200";
+    private static final String UNDEFINED_DATABASE = "3D000";
 
     /** A database and its size; {@code current} marks the one the engine is connected to. */
     public record Database(String name, long sizeBytes, boolean current) {}
@@ -80,27 +100,49 @@ public final class StorageReport {
     /** The WAL directory: {@code bytes} and {@code segments} when available, else the reason. */
     public record Wal(boolean available, String reason, Long bytes, Integer segments) {}
 
-    /** The data directory's filesystem, exact: {@code path}, {@code totalBytes}, {@code usableBytes} (to this process), {@code freeBytes}; else the reason. {@code path} is the data directory when known. */
-    public record FreeSpace(boolean available, String reason, String path, Long totalBytes, Long usableBytes, Long freeBytes) {}
+    /** One filesystem's exact figures in bytes. */
+    public record Volume(String path, long totalBytes, long usableBytes, long freeBytes) {}
 
-    /** The whole report. */
-    public record Snapshot(List<Database> databases, Relations relations, Wal wal, FreeSpace freeSpace) {}
+    /**
+     * The data directory's filesystem, exact: {@code path}, {@code totalBytes}, {@code usableBytes} (to this process),
+     * {@code freeBytes}; else the reason. {@code path} is the directory {@value LocalDiskPreflight#DATA_DIR_ENV} names,
+     * when it is set. {@code walVolume} is the filesystem of {@code <path>/pg_wal} when that is a different one, else null.
+     */
+    public record FreeSpace(boolean available, String reason, String path, Long totalBytes, Long usableBytes, Long freeBytes,
+                            Volume walVolume) {}
+
+    /** The whole report; {@code databasesReason} is non-null only when {@code databases} could not be read. */
+    public record Snapshot(List<Database> databases, String databasesReason, Relations relations, Wal wal, FreeSpace freeSpace) {}
+
+    /** A filesystem lookup that may fail with an I/O error: {@link Files#getFileStore} in production. */
+    @FunctionalInterface
+    interface StoreLookup {
+        FileStore of(Path path) throws IOException;
+    }
 
     private final TenantScope scope;
-    private final UnaryOperator<String> dataDirectoryView;
+    private final Function<String, String> env;
+    private final LongSupplier nanoClock;
 
+    /** Production: the engine's own environment. */
     public StorageReport(TenantScope scope) {
-        this(scope, UnaryOperator.identity());
+        this(scope, System::getenv);
     }
 
     /**
-     * @param dataDirectoryView maps the path {@code SHOW data_directory} answers to the path this process reads: the
-     *                          identity in production. A test seam, for a database whose data directory lives in a
-     *                          container (the engine cannot see it) or a directory the test makes visible.
+     * @param env where {@value LocalDiskPreflight#DATA_DIR_ENV} is read from: {@code System::getenv} in production. A
+     *            seam so a test points the report at a directory it owns, or leaves it unset, without touching the
+     *            process environment.
      */
-    public StorageReport(TenantScope scope, UnaryOperator<String> dataDirectoryView) {
+    public StorageReport(TenantScope scope, Function<String, String> env) {
+        this(scope, env, System::nanoTime);
+    }
+
+    /** @param nanoClock the clock the relations read's {@value #TOTAL_BOUND_MS} ms budget is measured on: {@code System::nanoTime}; a test's fake moves it. */
+    public StorageReport(TenantScope scope, Function<String, String> env, LongSupplier nanoClock) {
         this.scope = scope;
-        this.dataDirectoryView = dataDirectoryView;
+        this.env = env;
+        this.nanoClock = nanoClock;
     }
 
     /**
@@ -109,106 +151,208 @@ public final class StorageReport {
      * route can answer it as retryable.
      */
     public Snapshot read(String tenant) {
-        List<Database> databases = databases(tenant);
+        String[] databasesReason = new String[1];
+        List<Database> databases = databases(tenant, databasesReason);
         Relations relations = relations(tenant);
         Wal wal = wal(tenant);
-        FreeSpace freeSpace = freeSpace(tenant);
-        return new Snapshot(databases, relations, wal, freeSpace);
+        FreeSpace freeSpace = freeSpaceOf(env.apply(LocalDiskPreflight.DATA_DIR_ENV), Files::getFileStore);
+        return new Snapshot(databases, databasesReason[0], relations, wal, freeSpace);
     }
 
     // ── databases ────────────────────────────────────────────────────────────
 
-    private List<Database> databases(String tenant) {
-        return scope.withTenant(tenant, ctx -> {
-            String current = ctx.fetchValue(DSL.function(DSL.name("pg_catalog", "current_database"), String.class));
-            Field<Object> oid = DSL.field(DSL.name("d", "oid"));
-            Field<String> name = DSL.field(DSL.name("d", "datname"), SQLDataType.VARCHAR);
-            Field<Long> size = DSL.function(DSL.name("pg_catalog", "pg_database_size"), SQLDataType.BIGINT, oid);
-            Field<Boolean> mayConnect = DSL.function(DSL.name("pg_catalog", "has_database_privilege"),
-                SQLDataType.BOOLEAN, oid, DSL.inline("CONNECT"));
-            var out = new ArrayList<Database>();
-            for (var row : ctx.select(name, size)
-                    .from(DSL.table(DSL.name("pg_catalog", "pg_database")).as("d"))
-                    .where(DSL.field(DSL.name("d", "datallowconn"), SQLDataType.BOOLEAN).isTrue())
-                    .and(DSL.field(DSL.name("d", "datistemplate"), SQLDataType.BOOLEAN).isFalse())
-                    .and(DSL.condition(mayConnect))
-                    .orderBy(size.desc(), name)
-                    .fetch()) {
-                out.add(new Database(row.value1(), row.value2() == null ? 0L : row.value2(), row.value1().equals(current)));
+    /** Reads the database sizes; {@code reasonOut[0]} is set, and the list is empty, when the read could not be made. */
+    private List<Database> databases(String tenant, String[] reasonOut) {
+        DataAccessException last = null;
+        // A database dropped between the catalog scan and its size read makes pg_database_size fail (3D000): the next
+        // statement no longer lists it, so one retry settles that race.
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                return readDatabases(tenant);
+            } catch (DataAccessException e) {
+                if (!UNDEFINED_DATABASE.equals(sqlState(e))) {
+                    reasonOut[0] = databasesUnreadable(e);
+                    return List.of();
+                }
+                last = e;
             }
-            return List.copyOf(out);
-        });
+        }
+        reasonOut[0] = databasesUnreadable(last);
+        return List.of();
+    }
+
+    /** Why the database sizes are unavailable, from the SQLSTATE; an error with no SQLSTATE propagates. */
+    static String databasesUnreadable(DataAccessException e) {
+        String state = sqlState(e);
+        if (state == null) {
+            throw e;
+        }
+        log.warn("event=admin_storage_databases_unread sqlstate={}", state);
+        return switch (state) {
+            case LOCK_NOT_AVAILABLE -> "a lock outlasted the " + LOCK_BOUND_MS + " ms bound, so database sizes could not be read now";
+            case QUERY_CANCELED -> "the database size read outlasted its " + STATEMENT_BOUND_MS + " ms bound";
+            case UNDEFINED_DATABASE -> "a database was dropped while its size was read, twice running";
+            default -> "database sizes could not be read (SQLSTATE " + state + "); see the engine log";
+        };
+    }
+
+    private List<Database> readDatabases(String tenant) {
+        return scope.withTenant(tenant,
+            g -> g.set("statement_timeout", STATEMENT_BOUND_MS).set("lock_timeout", LOCK_BOUND_MS),
+            ctx -> {
+                String current = ctx.fetchValue(DSL.function(DSL.name("pg_catalog", "current_database"), String.class));
+                Field<Object> oid = DSL.field(DSL.name("d", "oid"));
+                Field<String> name = DSL.field(DSL.name("d", "datname"), SQLDataType.VARCHAR);
+                Field<Long> size = DSL.function(DSL.name("pg_catalog", "pg_database_size"), SQLDataType.BIGINT, oid);
+                Field<Boolean> mayConnect = DSL.function(DSL.name("pg_catalog", "has_database_privilege"),
+                    SQLDataType.BOOLEAN, oid, DSL.inline("CONNECT"));
+                var out = new ArrayList<Database>();
+                for (var row : ctx.select(name, size)
+                        .from(DSL.table(DSL.name("pg_catalog", "pg_database")).as("d"))
+                        .where(DSL.field(DSL.name("d", "datallowconn"), SQLDataType.BOOLEAN).isTrue())
+                        .and(DSL.field(DSL.name("d", "datistemplate"), SQLDataType.BOOLEAN).isFalse())
+                        .and(DSL.condition(mayConnect))
+                        .orderBy(size.desc(), name)
+                        .fetch()) {
+                    out.add(new Database(row.value1(), row.value2() == null ? 0L : row.value2(), row.value1().equals(current)));
+                }
+                return List.copyOf(out);
+            });
     }
 
     // ── relations ────────────────────────────────────────────────────────────
 
+    /** A relation the catalog lists, before its size is read. */
+    private record Listed(long oid, String schema, String name, String kind) {}
+
     private Relations relations(String tenant) {
+        long deadline = nanoClock.getAsLong() + TOTAL_BOUND_MS * 1_000_000L;
         try {
-            return scope.withTenant(tenant,
+            // Step 1, catalog only (no relation lock): every ordinary table and materialized view of the product schemas.
+            List<Listed> listed = scope.withTenant(tenant,
                 g -> g.set("statement_timeout", STATEMENT_BOUND_MS).set("lock_timeout", LOCK_BOUND_MS),
                 ctx -> {
-                    Field<Object> oid = DSL.field(DSL.name("c", "oid"));
-                    Field<String> schema = DSL.field(DSL.name("ns", "nspname"), SQLDataType.VARCHAR);
+                    Field<String> schemaName = DSL.field(DSL.name("ns", "nspname"), SQLDataType.VARCHAR);
+                    Field<String> relKind = DSL.field(DSL.name("c", "relkind")).cast(SQLDataType.VARCHAR);
+                    Field<Long> oid = DSL.field(DSL.name("c", "oid")).cast(SQLDataType.BIGINT);
                     Field<String> name = DSL.field(DSL.name("c", "relname"), SQLDataType.VARCHAR);
-                    Field<String> kind = DSL.field(DSL.name("c", "relkind")).cast(SQLDataType.VARCHAR);
-                    Field<Long> heap = DSL.function(DSL.name("pg_catalog", "pg_relation_size"), SQLDataType.BIGINT, oid);
-                    Field<Long> indexes = DSL.function(DSL.name("pg_catalog", "pg_indexes_size"), SQLDataType.BIGINT, oid);
-                    Field<Long> total = DSL.function(DSL.name("pg_catalog", "pg_total_relation_size"), SQLDataType.BIGINT, oid);
-                    var rows = new ArrayList<Relation>();
-                    for (var r : ctx.select(schema, name, kind, heap, indexes, total)
+                    var out = new ArrayList<Listed>();
+                    for (var r : ctx.select(oid, schemaName, name, relKind)
                             .from(DSL.table(DSL.name("pg_catalog", "pg_class")).as("c"))
                             .join(DSL.table(DSL.name("pg_catalog", "pg_namespace")).as("ns"))
                             .on(DSL.field(DSL.name("ns", "oid")).eq(DSL.field(DSL.name("c", "relnamespace"))))
-                            .where(schema.in(SCHEMAS))
-                            .and(kind.in("r", "m"))
-                            .orderBy(total.desc(), name)
-                            .limit(RELATION_LIMIT)
+                            .where(schemaName.in(SCHEMAS))
+                            .and(relKind.in("r", "m"))
                             .fetch()) {
-                        if (r.value6() == null) {
-                            continue;   // the relation went away between the catalog read and the size
-                        }
-                        rows.add(new Relation(r.value1(), r.value2(), r.value3(),
-                            nz(r.value4()), nz(r.value5()), r.value6()));
+                        out.add(new Listed(r.value1(), r.value2(), r.value3(), r.value4()));
                     }
-                    return new Relations(true, null, List.copyOf(rows));
+                    return out;
                 });
+
+            // Step 2: the exact sizes, a batch to a transaction. At least one batch always runs; the budget is checked
+            // before each later one, because a read that cannot finish in time is "not now", never a partial list.
+            var rows = new ArrayList<Relation>();
+            for (int from = 0; from < listed.size(); from += BATCH_SIZE) {
+                if (from > 0 && nanoClock.getAsLong() > deadline) {
+                    log.warn("event=admin_storage_relations_unread reason=budget bound_ms={} sized={} of={}",
+                        TOTAL_BOUND_MS, from, listed.size());
+                    return new Relations(false, "sizing " + listed.size() + " relations outlasted the " + TOTAL_BOUND_MS
+                        + " ms budget (" + from + " done), so relation sizes could not be read now", List.of());
+                }
+                rows.addAll(sizeBatch(tenant, listed.subList(from, Math.min(listed.size(), from + BATCH_SIZE))));
+            }
+            rows.sort(Comparator.comparingLong(Relation::totalBytes).reversed().thenComparing(Relation::name));
+            return new Relations(true, null, List.copyOf(rows.subList(0, Math.min(RELATION_LIMIT, rows.size()))));
         } catch (DataAccessException e) {
-            String state = sqlState(e);
-            if (LOCK_NOT_AVAILABLE.equals(state)) {
-                log.warn("event=admin_storage_relations_unread reason=lock_wait bound_ms={}", LOCK_BOUND_MS);
-                return new Relations(false, "a lock held on a relation (a REINDEX or DDL) outlasted the "
-                    + LOCK_BOUND_MS + " ms bound, so relation sizes could not be read now", List.of());
-            }
-            if (QUERY_CANCELED.equals(state)) {
-                log.warn("event=admin_storage_relations_unread reason=statement_timeout bound_ms={}", STATEMENT_BOUND_MS);
-                return new Relations(false, "the relation size read outlasted its " + STATEMENT_BOUND_MS + " ms bound", List.of());
-            }
-            throw e;
+            return unreadableRelations(e);
         }
+    }
+
+    /** The sizes of one batch, in one transaction under the lock and statement bounds. */
+    private List<Relation> sizeBatch(String tenant, List<Listed> batch) {
+        Map<Long, Listed> byOid = new HashMap<>();
+        for (Listed l : batch) {
+            byOid.put(l.oid(), l);
+        }
+        return scope.withTenant(tenant,
+            g -> g.set("statement_timeout", STATEMENT_BOUND_MS).set("lock_timeout", LOCK_BOUND_MS),
+            ctx -> {
+                Field<Object> rawOid = DSL.field(DSL.name("c", "oid"));
+                Field<Long> oid = rawOid.cast(SQLDataType.BIGINT);
+                Field<Long> heap = DSL.function(DSL.name("pg_catalog", "pg_relation_size"), SQLDataType.BIGINT, rawOid);
+                Field<Long> indexes = DSL.function(DSL.name("pg_catalog", "pg_indexes_size"), SQLDataType.BIGINT, rawOid);
+                Field<Long> total = DSL.function(DSL.name("pg_catalog", "pg_total_relation_size"), SQLDataType.BIGINT, rawOid);
+                var rows = new ArrayList<Relation>();
+                for (var r : ctx.select(oid, heap, indexes, total)
+                        .from(DSL.table(DSL.name("pg_catalog", "pg_class")).as("c"))
+                        .where(oid.in(byOid.keySet()))
+                        .fetch()) {
+                    if (r.value4() == null) {
+                        continue;   // the relation went away between the catalog read and the size
+                    }
+                    Listed l = byOid.get(r.value1());
+                    rows.add(new Relation(l.schema(), l.name(), l.kind(), nz(r.value2()), nz(r.value3()), r.value4()));
+                }
+                return rows;
+            });
+    }
+
+    /** The relations part for a read that failed with a SQLSTATE that means "not now"; any other failure propagates. */
+    static Relations unreadableRelations(DataAccessException e) {
+        String state = sqlState(e);
+        if (LOCK_NOT_AVAILABLE.equals(state)) {
+            log.warn("event=admin_storage_relations_unread reason=lock_wait bound_ms={}", LOCK_BOUND_MS);
+            return new Relations(false, "a lock held on a relation (a REINDEX or DDL) outlasted the "
+                + LOCK_BOUND_MS + " ms bound, so relation sizes could not be read now", List.of());
+        }
+        if (QUERY_CANCELED.equals(state)) {
+            log.warn("event=admin_storage_relations_unread reason=statement_timeout bound_ms={}", STATEMENT_BOUND_MS);
+            return new Relations(false, "the relation size read outlasted its " + STATEMENT_BOUND_MS + " ms bound", List.of());
+        }
+        if (OUT_OF_SHARED_MEMORY.equals(state)) {
+            log.warn("event=admin_storage_relations_unread reason=lock_table_full");
+            return new Relations(false, "the database's lock table is full (out of shared memory, SQLSTATE 53200), "
+                + "so relation sizes could not be read now; raise max_locks_per_transaction", List.of());
+        }
+        throw e;
     }
 
     // ── wal ──────────────────────────────────────────────────────────────────
 
     private Wal wal(String tenant) {
+        List<String> records;
         try {
-            long[] total = asMonitor(tenant, ctx -> {
+            records = asMonitor(tenant, ctx -> {
                 // pg_ls_waldir() is a set-returning function over (name, size, modification). jOOQ has no typed table form
-                // for a built-in function, so each row is read as its record text, "(name,size,\"modification\")": the
-                // name is hex and the size a digit string, so the first two commas delimit them.
+                // for a built-in function, so each row is read as its record text, "(name,size,\"modification\")"; the
+                // text is parsed after the transaction, so a row that does not parse is a part that is unavailable, not
+                // an error that escapes the read.
                 Field<String> row = DSL.function(DSL.name("pg_catalog", "pg_ls_waldir"), Object.class)
                     .cast(SQLDataType.VARCHAR);
-                long bytes = 0;
-                long segments = 0;
+                var out = new ArrayList<String>();
                 for (var r : ctx.select(row).fetch()) {
-                    bytes += walSize(r.value1());
-                    segments++;
+                    out.add(r.value1());
                 }
-                return new long[] {bytes, segments};
+                return out;
             });
-            return new Wal(true, null, total[0], (int) total[1]);
         } catch (DataAccessException e) {
             return new Wal(false, unavailableReason(e, "WAL size (pg_ls_waldir)"), null, null);
         }
+        return walOf(records);
+    }
+
+    /** The WAL directory's size from the {@code pg_ls_waldir()} record texts; a row that does not parse is unavailable, with the reason. */
+    static Wal walOf(List<String> records) {
+        long bytes = 0;
+        try {
+            for (String record : records) {
+                bytes += walSize(record);
+            }
+        } catch (IllegalStateException e) {
+            log.warn("event=admin_storage_wal_unparsed error={}", e.getMessage());
+            return new Wal(false, "the WAL size could not be read: " + e.getMessage(), null, null);
+        }
+        return new Wal(true, null, bytes, records.size());
     }
 
     /** The size field of one {@code pg_ls_waldir()} record's text; package-visible for the unit test. */
@@ -220,45 +364,55 @@ public final class StorageReport {
         if (parts.length < 3) {
             throw new IllegalStateException("pg_ls_waldir() row has fewer than three fields: " + record);
         }
-        return Long.parseLong(parts[1].trim());
+        try {
+            return Long.parseLong(parts[1].trim());
+        } catch (NumberFormatException e) {
+            throw new IllegalStateException("pg_ls_waldir() row has a size that is not a number: " + record, e);
+        }
     }
 
     // ── free space ───────────────────────────────────────────────────────────
 
-    private FreeSpace freeSpace(String tenant) {
-        String dataDirectory;
-        try {
-            dataDirectory = asMonitor(tenant, ctx ->
-                ctx.fetchValue(DSL.function(DSL.name("pg_catalog", "current_setting"), String.class, DSL.val("data_directory"))));
-        } catch (DataAccessException e) {
-            return new FreeSpace(false, unavailableReason(e, "the data directory path (SHOW data_directory)"), null, null, null, null);
-        }
-        return freeSpaceOf(dataDirectory, dataDirectoryView);
-    }
-
     /**
-     * The filesystem figures of {@code dataDirectory} as this process sees them, or the reason it cannot. Exact: the
-     * numbers are the {@link java.nio.file.FileStore}'s own. A path that does not exist here is the engine not being on
-     * the database host (or in another mount namespace); a path that exists but is another host's is not detectable
-     * from here, and the figures would then be that filesystem's.
+     * The filesystem figures of the directory {@code dataDir} (the value of {@value LocalDiskPreflight#DATA_DIR_ENV}) names,
+     * or the reason it cannot. Exact: the numbers are the {@link java.nio.file.FileStore}'s own, resolved by
+     * {@link LocalDiskPreflight#resolveDataDir}, the contract the disk preflight reads the same variable by. When
+     * {@code <dir>/pg_wal} is a directory on another filesystem, that filesystem is the {@code walVolume}.
      */
-    static FreeSpace freeSpaceOf(String dataDirectory, UnaryOperator<String> view) {
-        if (dataDirectory == null || dataDirectory.isBlank()) {
-            return new FreeSpace(false, "the database reports no data directory", null, null, null, null);
+    static FreeSpace freeSpaceOf(String dataDir, StoreLookup stores) {
+        LocalDiskPreflight.DataDir dir = LocalDiskPreflight.resolveDataDir(dataDir);
+        String env = LocalDiskPreflight.DATA_DIR_ENV;
+        if (!dir.resolved()) {
+            return switch (dir.problem()) {
+                case UNSET -> new FreeSpace(false, env + " is unset: the engine is not told where Postgres's data directory "
+                    + "is, so it does not read the disk (a managed or remote database, or an engine in a container). To read "
+                    + "free space, set " + env + " to the data directory's path as the engine sees it; an engine in a container "
+                    + "also needs that directory bind-mounted, read-only is enough",
+                    null, null, null, null, null);
+                case NOT_A_DIRECTORY -> new FreeSpace(false, env + " names " + dir.detail() + ", which the engine process "
+                    + "cannot see as a directory (an engine in a container needs the data directory bind-mounted, "
+                    + "read-only is enough)", dir.detail(), null, null, null, null);
+                case UNREADABLE -> new FreeSpace(false, "the filesystem of " + dir.path() + " (" + env + ") could not be read: "
+                    + dir.detail(), dir.path().toString(), null, null, null, null);
+            };
         }
-        Path path = Path.of(view.apply(dataDirectory));
+        String path = dir.path().toString();
         try {
-            if (!Files.exists(path)) {
-                return new FreeSpace(false, "the data directory " + dataDirectory + " is not visible to the engine process"
-                    + " (the engine is not on the database host, or runs in another mount namespace)",
-                    dataDirectory, null, null, null);
+            FileStore store = dir.store();
+            Volume wal = null;
+            Path walDir = dir.path().resolve("pg_wal");
+            if (Files.isDirectory(walDir)) {
+                FileStore walStore = stores.of(walDir);
+                if (!walStore.equals(store)) {
+                    wal = new Volume(walDir.toString(), walStore.getTotalSpace(), walStore.getUsableSpace(),
+                        walStore.getUnallocatedSpace());
+                }
             }
-            var store = Files.getFileStore(path);
-            return new FreeSpace(true, null, dataDirectory, store.getTotalSpace(), store.getUsableSpace(),
-                store.getUnallocatedSpace());
+            return new FreeSpace(true, null, path, store.getTotalSpace(), store.getUsableSpace(),
+                store.getUnallocatedSpace(), wal);
         } catch (IOException | SecurityException e) {
-            return new FreeSpace(false, "the filesystem of " + dataDirectory + " could not be read: " + e.getClass().getSimpleName(),
-                dataDirectory, null, null, null);
+            return new FreeSpace(false, "the filesystem of " + path + " (" + env + ") could not be read: "
+                + e.getClass().getSimpleName(), path, null, null, null, null);
         }
     }
 

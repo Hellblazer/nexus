@@ -33,16 +33,19 @@ import java.util.Map;
  * <p><b>Body</b> ({@code *_bytes} are integers):
  * <pre>
  * { "read_at": ISO-8601 UTC, to the second,
- *   "databases": [ {"name", "size_bytes", "current"} ],               largest first
+ *   "databases": [ {"name", "size_bytes", "current"} ],               largest first; empty when unreadable
+ *   "databases_reason": "...",                                         only when "databases" could not be read
  *   "relations": { "available": true, "limit": 20, "schemas": ["nexus","t1"],
  *                  "rows": [ {"schema","name","kind","table_bytes","index_bytes","total_bytes"} ] }
  *               | { "available": false, "reason": "..." },
  *   "wal":        { "available": true, "bytes", "segments" } | { "available": false, "reason": "..." },
- *   "free_space": { "available": true, "exact": true, "path", "total_bytes", "usable_bytes", "free_bytes" }
- *               | { "available": false, "reason": "...", "path": data directory, when known } }
+ *   "free_space": { "available": true, "exact": true, "path", "total_bytes", "usable_bytes", "free_bytes",
+ *                   "wal_volume": {"path","total_bytes","usable_bytes","free_bytes"} }   wal_volume only when pg_wal is on another filesystem
+ *               | { "available": false, "reason": "...", "path": the NX_PG_DATA_DIR value, when set } }
  * </pre>
  * A part the deployment cannot give is {@code available: false} with the reason and a 200, never an error: the WAL read
- * needs {@code pg_monitor}, and free space needs the engine on the database host. An older engine answers 404.
+ * needs {@code pg_monitor}, and free space needs {@code NX_PG_DATA_DIR} set to a data directory the engine process can
+ * see (an engine in a container needs it bind-mounted). An older engine answers 404.
  */
 public final class StorageHandler implements HttpHandler {
 
@@ -106,6 +109,9 @@ public final class StorageHandler implements HttpHandler {
             databases.add(row);
         }
         body.put("databases", databases);
+        if (snapshot.databasesReason() != null) {
+            body.put("databases_reason", snapshot.databasesReason());
+        }
         body.put("relations", relations(snapshot.relations()));
         body.put("wal", wal(snapshot.wal()));
         body.put("free_space", freeSpace(snapshot.freeSpace()));
@@ -157,6 +163,14 @@ public final class StorageHandler implements HttpHandler {
             out.put("total_bytes", f.totalBytes());
             out.put("usable_bytes", f.usableBytes());
             out.put("free_bytes", f.freeBytes());
+            if (f.walVolume() != null) {
+                var wal = new LinkedHashMap<String, Object>();
+                wal.put("path", f.walVolume().path());
+                wal.put("total_bytes", f.walVolume().totalBytes());
+                wal.put("usable_bytes", f.walVolume().usableBytes());
+                wal.put("free_bytes", f.walVolume().freeBytes());
+                out.put("wal_volume", wal);
+            }
         } else {
             out.put("reason", f.reason());
             if (f.path() != null) {

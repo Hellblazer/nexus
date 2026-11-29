@@ -12,6 +12,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.nio.file.FileStore;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -73,29 +74,63 @@ public final class LocalDiskPreflight {
         return dataDirFreeBytes(System.getenv(DATA_DIR_ENV));
     }
 
+    /** Why {@link #resolveDataDir} found no filesystem. */
+    public enum Problem { UNSET, NOT_A_DIRECTORY, UNREADABLE }
+
+    /**
+     * The filesystem of the data directory {@value #DATA_DIR_ENV} names: {@code store} when it resolved, else
+     * {@code problem} with {@code detail} (the path, or the I/O error). Shared by the disk preflight and the
+     * admin storage view ({@link StorageReport}), so both read the same contract for what counts as local.
+     */
+    public record DataDir(Path path, FileStore store, Problem problem, String detail) {
+        public boolean resolved() {
+            return store != null;
+        }
+    }
+
+    /**
+     * Resolves {@code dataDir} (the value of {@value #DATA_DIR_ENV}) to its {@link FileStore}: unset or blank is
+     * {@link Problem#UNSET}, a path that is not a directory this process can see is {@link Problem#NOT_A_DIRECTORY}, a
+     * filesystem that cannot be read is {@link Problem#UNREADABLE}. Nothing is logged here.
+     */
+    public static DataDir resolveDataDir(String dataDir) {
+        if (dataDir == null || dataDir.isBlank()) {
+            return new DataDir(null, null, Problem.UNSET, null);
+        }
+        Path dir = Path.of(dataDir.strip());
+        if (!Files.isDirectory(dir)) {
+            return new DataDir(dir, null, Problem.NOT_A_DIRECTORY, dir.toString());
+        }
+        try {
+            return new DataDir(dir, Files.getFileStore(dir), null, null);
+        } catch (IOException | SecurityException e) {
+            return new DataDir(dir, null, Problem.UNREADABLE, e.toString());
+        }
+    }
+
     /**
      * Usable bytes on the filesystem holding {@code dataDir}, or empty (with a logged reason) when the value is
      * unset or blank, or names a path that is not a directory this process can see.
      */
     public static OptionalLong dataDirFreeBytes(String dataDir) {
-        if (dataDir == null || dataDir.isBlank()) {
-            log.info("event=disk_preflight_skipped reason=\"{} is unset: Postgres is not known to share this "
-                + "host's filesystem (managed or remote database); disk headroom is not checked here\"",
-                DATA_DIR_ENV);
-            return OptionalLong.empty();
+        DataDir resolved = resolveDataDir(dataDir);
+        if (resolved.problem() == null) {
+            try {
+                return OptionalLong.of(resolved.store().getUsableSpace());
+            } catch (IOException e) {
+                log.warn("event=disk_preflight_skipped reason=\"free space of {} is unreadable: {}\"", resolved.path(), e.toString());
+                return OptionalLong.empty();
+            }
         }
-        Path dir = Path.of(dataDir.strip());
-        if (!Files.isDirectory(dir)) {
-            log.info("event=disk_preflight_skipped reason=\"{} names a path the engine cannot see as a "
-                + "directory: {}\"", DATA_DIR_ENV, dir);
-            return OptionalLong.empty();
+        switch (resolved.problem()) {
+            case UNSET -> log.info("event=disk_preflight_skipped reason=\"{} is unset: Postgres is not known to share this "
+                + "host's filesystem (managed or remote database); disk headroom is not checked here\"", DATA_DIR_ENV);
+            case NOT_A_DIRECTORY -> log.info("event=disk_preflight_skipped reason=\"{} names a path the engine cannot see as a "
+                + "directory: {}\"", DATA_DIR_ENV, resolved.path());
+            case UNREADABLE -> log.warn("event=disk_preflight_skipped reason=\"free space of {} is unreadable: {}\"",
+                resolved.path(), resolved.detail());
         }
-        try {
-            return OptionalLong.of(Files.getFileStore(dir).getUsableSpace());
-        } catch (IOException e) {
-            log.warn("event=disk_preflight_skipped reason=\"free space of {} is unreadable: {}\"", dir, e.toString());
-            return OptionalLong.empty();
-        }
+        return OptionalLong.empty();
     }
 
     /** {@code ceil(total * 2.2)}. */
