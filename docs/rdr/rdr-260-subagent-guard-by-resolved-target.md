@@ -535,10 +535,9 @@ argv. A trigger without one is not row C. Ruling 4 names `bash -c`, `sh
 as the command word; the shell, runner and expansion bullets below carry
 those, spelled out for each shell and runner. The interpreter trigger
 extends ruling 4 (Decided at accept, item 5). The unrecognised-wrapper,
-git-command-running and loopback-ssh bullets are not on ruling 4's list and
-were not among the five decided items; they came from the round-1 and round-2
-critiques as other spellings of the same hidden git, and they carry ruling
-4's git-word qualifier and its primary-only scope. The triggers:
+git-command-running and loopback-ssh bullets came from the round-1 and
+round-2 critiques; Sam ruled on each (Decided at accept, items 6 to 8). The
+triggers:
 
 - a command word that is or contains an expansion (`$G status`,
   `"${GIT}" commit`, `$(which git)`, a backtick), unless the hook resolves the
@@ -553,26 +552,37 @@ critiques as other spellings of the same hidden git, and they carry ruling
   -c`, `flock ... -c`, and any wrapper the seatbelt skips (`nohup`,
   `timeout`, `sudo`, `nice`, `exec`, `command`, `env`) around one of these;
 - an unrecognised command word, one that is not git, gh, hub, a shell, a
-  runner, an interpreter or a wrapper the seatbelt knows, whose argv holds a
-  standalone git word or a path ending `/git` (`caffeinate git commit`,
-  `setsid git commit`, `uv run git commit`, `direnv exec . git commit`). The
-  seatbelt's wrapper list is a fixed set; this bullet covers the wrappers it
-  does not name, without listing them;
+  runner, an interpreter or a wrapper the seatbelt knows, that would exec a
+  git word in command position: its first word that is not an option or an
+  assignment, or the word after `run`, `exec` or `--`, is `git`, `gh`, `hub`
+  or a path ending `/git`, `/gh`, `/hub` (`caffeinate git commit`, `setsid
+  git commit`, `uv run git commit`, `direnv exec . git commit`). A git word
+  elsewhere in the argv is an argument, not a command, so `grep git
+  AGENTS.md` and `which git` are readable and pass. The seatbelt's wrapper
+  list is a fixed set; this bullet covers the wrappers it does not name,
+  without listing them;
 - an interpreter given inline program text that holds a git word
   (`python`/`python3`, `node`, `perl`, `ruby` with `-c`/`-e`, or fed by a pipe
   or heredoc). This catches a `subprocess.run(["git", ...])`; it also
   re-creates, in the primary only, the false denial of a python heredoc that
   merely mentions git (R3). A script on disk run by an interpreter (`python
   x.py`, `uv run x.py`, `make`, `npm run`) is the named gap;
-- git's own command-running forms, which are git by definition: a `-c
-  alias.*=!...` or a `!` alias, `rebase --exec`/`-x`, `bisect run`,
-  `submodule foreach`, `--upload-pack`/`--receive-pack`, `-c core.sshCommand`,
-  `-c core.fsmonitor`, `-c diff.external`, `-c core.pager`, `-c core.editor`,
-  `-c sequence.editor`;
+- git's own command-running forms that row A cannot see: `rebase
+  --exec`/`-x`, `bisect run`, `submodule foreach`, `difftool --extcmd`/`-x`,
+  and the like, where the command is an argument to an ordinary verb. Each
+  form has one home. A `-c` value that runs a command (`-c alias.*=!...`,
+  `-c core.sshCommand`, `-c core.fsmonitor`, `-c diff.external`, `-c
+  core.pager`, `-c core.editor`, `-c sequence.editor`), `--upload-pack` and
+  `--receive-pack`, `log --output` and `grep -O` belong to row A's per-flag
+  allowlist, which denies them when the target is the primary; they are not
+  row C. The gap that follows: from a linked worktree, such a `-c` value or
+  flag whose command names the primary is not read;
 - `ssh` to a loopback name (`localhost`, `127.0.0.0/8`, `::1`, the machine's
-  own host name and its `.local` form) whose remote command holds a git word.
-  It runs on this machine; it is read as hidden text whose outer directory
-  is the account home.
+  own host name and its `.local` form) whose remote command holds a git word
+  and the primary's path. It runs on this machine; it is read as hidden text
+  whose outer directory is the account home, so it denies through the
+  primary-path check below. An alias in `~/.ssh/config` that maps to this
+  machine is a named gap.
 
 Row C denies when the outer command's target set (the payload cwd as moved by
 any `cd`, `-C` and the rest) includes the primary, or when the hidden text
@@ -673,8 +683,9 @@ step could not be read. No message is longer than 400 bytes.
   `hooks/scripts/routing/_git_target.py` (wrapper, predicates, `not_injected`
   for its constants of 40 characters or more, each deny message declared
   `injected`); the Git row's changed text and evidence line (Decision 4); and
-  the Phase 2 oracle's registration (Phase 2 Step 2). The PreToolUse Bash
-  registration itself does not change.
+  the Phase 2 oracle's predicate (Phase 2 Step 2), which runs inside the
+  existing PreToolUse guard only under `target`. No hook registration is
+  added or changed.
 
 #### Decision 3: What `strict` means after the soak
 
@@ -885,8 +896,9 @@ verb added to a table without a case fails it.
   `GIT_DIR=`, `--git-dir=<common>` with `--work-tree=<wt>`, and an
   unresolvable `-C "$(...)"`; and each exec-bearing global, prefix and flag on
   an allowlisted verb (`git -c core.fsmonitor=x status`, `git log
-  --output=f`, `git grep -O x`, `git -c diff.external=x diff`, `PAGER=x
-  git log`), with abbreviations (`git diff --ext-d`, `git log --out=f`);
+  --output=f`, `git grep -O x`, `git -c diff.external=x diff`, `git -c
+  alias.x='!sh' x`, `git fetch --upload-pack=x`, `PAGER=x git log`), with
+  abbreviations (`git diff --ext-d`, `git log --out=f`);
   `--git-dir=<worktree gitdir> --work-tree=<primary> commit` from a linked
   worktree; `cd <primary>/no/such/dir; git commit` (classified by the nearest
   existing ancestor); `cd X || return; git commit` with X the primary's
@@ -915,12 +927,16 @@ verb added to a table without a case fails it.
 - **Deny, row C**: from the primary cwd, `bash -c 'git status'`, `eval`, `|
   sh`, `xargs git`, `find -exec git`, `$G commit`, `python3 -c
   'import subprocess; subprocess.run(["git","commit"])'`, `git rebase
-  --exec`, `git -c alias.x='!sh' x`, `ssh localhost 'cd <primary> && git
-  commit'`, `caffeinate git commit`, `setsid git commit`, `uv run git
+  --exec`, `git bisect run x`, `git submodule foreach x`, `ssh localhost 'cd
+  <primary> && git commit'`, `caffeinate git commit`, `setsid git commit`, `uv run git
   commit`; from a linked worktree, `bash -c 'git -C <primary> commit'` and
   the same with the primary's `~/`, real-path and Windows spellings. Allow,
   row C's qualifier: from the primary cwd, `bash -c 'ls -la'`, `xargs wc -l`,
-  `PY=/usr/bin/python3; $PY -c 'print(1)'`.
+  `PY=/usr/bin/python3; $PY -c 'print(1)'`, `grep git AGENTS.md`, `which
+  git`, and `ssh localhost 'git -C /tmp/scratch status'` (no primary path).
+  From a linked worktree, `rebase --exec` whose command names the primary
+  denies; from the primary, `git -c alias.x='!sh' x` denies as row A, not
+  row C.
 - **Deny, failure paths**: a resolver that raises; a resolver that hangs
   past the spawn timeout and past the total budget (the hook still answers
   inside 5 seconds, on Windows too); an `_git_target` import that fails; an
@@ -995,15 +1011,23 @@ After the release is installed, one commit sets `.nexus/project.json`
 Comparing target against strict would measure regressions against strict,
 not safety. The soak's oracle watches the primary instead. For each subagent
 Bash call under `target` whose text has a git, gh or hub word or a row C
-trigger, the PreToolUse hook records a snapshot of the primary: HEAD, a hash
-of `.git/index`, a hash of `git status --porcelain`, the stash list, the
-worktree list, a hash of `for-each-ref`, and a hash of the common
-`.git/config`. A PostToolUse hook on Bash,
-registered for the soak and declared `SETTING:subagent_git` in the audience
-manifest, takes the same snapshot after the call and writes a line to the
-routing log when any part changed. A change can come from the main session
-or a peer at the same moment, so each line is a candidate, classified by
-hand. The old scan's verdict is logged beside it, for reference only.
+trigger, the existing PreToolUse guard takes a snapshot of the primary: HEAD,
+a hash of `.git/index`, a hash of `git status --porcelain`, the stash list,
+the worktree list, a hash of `for-each-ref`, and a hash of the common
+`.git/config`. It compares the snapshot with the one stored by the previous
+such call in the session and writes a line to the routing log when any part
+changed, naming the previous call's command as the candidate; then it
+stores the new snapshot beside the routing log. There is no PostToolUse
+registration: a new entry in `conexus/hooks/hooks.json` would start a
+process after every Bash call for every plugin user, and nexus's own
+`.claude/settings.json` may not register hooks (nexus-3h0u6). The oracle runs
+only when the effective mode is `target`, which only nexus sets, so it costs
+other plugin users nothing. Its cost under `target` is about seven git
+spawns per git-bearing subagent call; it runs after the verdict, outside the
+3-second budget, with its own 1-second cap, and it never denies or raises.
+A change can come from the main session or a peer between two calls, so each
+line is a candidate, classified by hand. The old scan's verdict is logged
+beside it, for reference only.
 
 #### Step 3: The hand sample
 
@@ -1038,10 +1062,10 @@ Delete the proximity scan and the strict-only paths of
 `subagent_git_write_requires_orchestrator.py`, `_git_admit.py`, the gh and
 hub matchers (`_gh_match`, `_first_hub_command`, their constants), the
 remote-host carve-out (`remote_test_hosts` and its file's documentation),
-the Phase 2 oracle and its PostToolUse registration, and their tests;
+the Phase 2 oracle and its snapshot file, and their tests;
 `strict` runs the target rule (Decision 3); update `docs/settings.md`, the
 validator text, `forced_strict_clause`, and the audience manifest
-(`_git_admit.py`, the oracle registration and the `remote_test_hosts`
+(`_git_admit.py`, the oracle predicate and the `remote_test_hosts`
 predicate leave it).
 
 #### Step 3: Review and push
@@ -1112,6 +1136,19 @@ still Sam's, after the gate.
    (submodule and LFS writes), row G (gh and hub verbs not on the read-only
    list, from the primary) and row C's interpreter trigger are part of the
    rule.
+
+Sam then ruled on the three row C triggers the critiques added (T2
+`nexus/sam-ruling-rdr260-261-triggers-and-omit-2026-11-29`, items 1 to 3):
+
+6. Unknown wrappers: the positional form only. Row C denies an unknown
+   wrapper that would exec git, gh or hub in command position, primary
+   target only; `grep git` and `which git` pass.
+7. Git's own command-running forms: one home per form. Row C keeps only the
+   forms row A cannot see (`rebase --exec`, `bisect run`, `submodule
+   foreach` and the like); the `-c` values and flags row A's per-flag
+   allowlist denies are row A's alone.
+8. Loopback ssh: denied when the remote text names git, gh or hub and the
+   primary's path; ssh-config aliases to this machine stay a named gap.
 
 ## Test Plan
 
@@ -1280,3 +1317,9 @@ temporary log.
   Proportionality written; research records `260-research-1` to `-5`
   added; Phase 1 steps renumbered from 1 and Phase 3 given steps, to the
   template's heading grammar.
+- 2026-11-29: Gate round 1 — PASSED (0 Critical, 8 Significant, 0 ship-blocker(s)); blob ade5a8f0ba40; critique nexus_rdr/260-gate-critique-2026-11-29-r1.
+- 2026-11-29: Sam's rulings on the three critique-added row C triggers
+  (T2 `nexus/sam-ruling-rdr260-261-triggers-and-omit-2026-11-29`, items 1 to
+  3) applied and recorded as Decided at accept items 6 to 8; the gate's
+  Significant 7 answered: the soak oracle runs inside the existing PreToolUse
+  guard under `target` only, with no PostToolUse registration.
