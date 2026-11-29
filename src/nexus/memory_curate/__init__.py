@@ -635,16 +635,17 @@ def repo_toplevel(cwd: Path) -> Path:
 
 
 def closed_rdr_numbers(root: Path) -> set[str]:
-    """Numbers (no leading zeros) of the RDRs under *root* whose frontmatter status is ``closed``."""
-    rdr_dir = _rdr_dir(root)
+    """Numbers (no leading zeros) of the RDRs under *root* whose frontmatter status is ``closed``.
+
+    Any file carrying the number counts, so a closed ``rdr-017-y.md`` closes RDR 17 even beside a draft
+    ``RDR-017-x.md`` (a lowercase duplicate always behaved so). A ``kind: companion`` file never closes an RDR."""
     out: set[str] = set()
-    try:
-        files = rdr_files(rdr_dir)
-    except OSError:
-        return out
-    for p in files:
+    for p in rdr_files(_rdr_dir(root)):
         number = rdr_number(p.stem)
-        if number and frontmatter_value(read_text(p), "status") == "closed":
+        if not number:
+            continue
+        text = read_text(p)
+        if frontmatter_value(text, "kind") != "companion" and frontmatter_value(text, "status") == "closed":
             out.add(number)
     return out
 
@@ -655,17 +656,19 @@ def closed_phase_numbers(root: Path) -> dict[str, set[str]]:
     The marker is the one the phase-review-gate close step writes and rdr-222 and rdr-227 already
     carry: ``### Phase 3 (CLOSED, 2026-11-06)``, ``### Phase 0 (SHIPPED, ...)``,
     ``#### Phase 4: Measure ... — done 2026-10-09``. Prose that says a phase closed is not read.
+
+    Any file carrying the number counts, as in :func:`closed_rdr_numbers`, and a ``kind: companion`` file is
+    not read.
     """
     out: dict[str, set[str]] = {}
-    try:
-        files = rdr_files(_rdr_dir(root))
-    except OSError:
-        return out
-    for p in files:
+    for p in rdr_files(_rdr_dir(root)):
         number = rdr_number(p.stem)
         if not number:
             continue
-        for line in read_text(p).splitlines():
+        text = read_text(p)
+        if frontmatter_value(text, "kind") == "companion":
+            continue
+        for line in text.splitlines():
             h = _PHASE_HEADING.match(line)
             if h and _PHASE_CLOSED_MARK.search(h.group(2)):
                 out.setdefault(number, set()).add(h.group(1).lower())

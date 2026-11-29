@@ -68,11 +68,7 @@ def open_phase_reason(scope: gr.Scope, root: Path) -> str | None:
     if scope.phase is not None and _all_closed([scope.phase], closed_phase_numbers(root).get(number, set())):
         return None
     rdr_dir = _rdr_dir(root)
-    try:
-        found = any(rdr_number(p.stem) == number for p in rdr_files(rdr_dir))
-    except OSError:
-        found = False
-    if not found:
+    if not any(rdr_number(p.stem) == number for p in rdr_files(rdr_dir)):
         # Not a heading problem: no file was read at all, so say where the search looked and for what.
         return (f"RDR-{scope.rdr:03d} is not closed: no RDR file matched {RDR_FILE_PATTERN} "
                 f"(prefix in any case) with number {scope.rdr} in {rdr_dir}; read under {root}. "
