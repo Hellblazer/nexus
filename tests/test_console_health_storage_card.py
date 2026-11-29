@@ -63,11 +63,44 @@ def test_a_low_headroom_warning_marks_the_card_warn(panel) -> None:
     assert "warn" in opening and "ok" not in opening.replace("health-card", "")
 
 
-def test_the_single_row_for_a_view_the_engine_cannot_give_is_shown_without_a_warning(panel) -> None:
+def test_the_single_row_for_a_view_the_engine_cannot_give_is_shown_without_a_warning_or_a_green_check(panel) -> None:
     html = panel([HealthResult(label=LABEL, ok=True, detail="not available on this engine (it predates the storage view)")])
     card = _card(html)
     assert "not available on this engine" in card
     assert "&#x26A0;" not in card
+    assert "&#x2713;" not in card, "no figure was read, so no green check"
+    assert "&ndash;" in card
+    opening = html[html.rindex("<article", 0, html.index("<header>Storage</header>")):html.index("<header>Storage</header>")]
+    assert "ok" not in opening.replace("health-card", "") and "warn" not in opening
+
+
+def test_an_unavailable_figure_among_real_ones_is_neutral_and_the_figures_keep_their_checks(panel) -> None:
+    card = _card(panel([
+        HealthResult(label=LABEL_DATABASES, ok=True, detail="1 database, 12.0 GiB in all"),
+        HealthResult(label=LABEL_WAL, ok=True, detail="not available: WAL size (pg_ls_waldir) needs the pg_monitor role"),
+        HealthResult(label=LABEL_FREE, ok=True, detail="not available: NX_PG_DATA_DIR is unset"),
+    ]))
+    assert card.count("&#x2713;") == 1, "only the row that carries a figure is a check"
+    assert card.count("&ndash;") == 2
+
+
+def test_the_existing_storage_service_health_row_stays_out_of_the_card(panel) -> None:
+    """``Storage service health`` (the supervisor probe) starts with "Storage" but is not a disk-headroom row."""
+    html = panel([
+        HealthResult(label="Storage service health", ok=False, detail="supervisor exited with code 2"),
+        HealthResult(label=LABEL_DATABASES, ok=True, detail="1 database, 12.0 GiB in all"),
+    ])
+    card = _card(html)
+    assert "supervisor exited with code 2" not in card
+    assert "1 database, 12.0 GiB in all" in card
+    assert 'class="health-card ok"' in html[html.rindex("<article", 0, html.index("<header>Storage</header>")):], \
+        "the failing probe row must not turn the disk card amber"
+
+
+def test_a_card_with_no_rows_in_cloud_mode_says_where_the_figures_are(panel, monkeypatch) -> None:
+    monkeypatch.setattr("nexus.health.run_health_checks", lambda *a, **kw: ([], False))
+    resp = TestClient(create_app()).get("/health/refresh")
+    assert "nx doctor --verbose" in _card(resp.text)
 
 
 def test_no_storage_rows_at_all_shows_a_dash_not_a_clean_card(panel) -> None:

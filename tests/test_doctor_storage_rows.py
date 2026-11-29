@@ -349,8 +349,8 @@ def test_the_sweep_in_cloud_mode_makes_no_storage_request(monkeypatch: pytest.Mo
     monkeypatch.setattr(health, "_row_stepper", stepper)
     monkeypatch.setattr(health, "_check_storage", fake_check)
     monkeypatch.setattr("nexus.config.is_local_mode", lambda: False)
-    health.run_health_checks(verbose=False)
-    health.run_health_checks(verbose=True)
+    health.run_health_checks(engine_status=None, verbose=False)
+    health.run_health_checks(engine_status=None, verbose=True)
     assert seen == [(False, False), (False, True)]
 
 
