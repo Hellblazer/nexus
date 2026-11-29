@@ -306,6 +306,38 @@ def test_dt_is_an_explicit_skip_without_a_uuid_with_a_true_reason_and_the_consol
 
 # ── fixtures and steps ───────────────────────────────────────────────────────
 
+#: Characters one chunk holds on a local bge-768 engine (512-token window) for this fixture's text, measured on
+#: 2026-11-29 (184,938 chars -> 351 chunks, 1,553,198 -> 2,941: 527 and 528). The token window, not the 512-token
+#: chunk size, cuts these chunks: the fixture's hex words are about a token a character.
+_BGE_CHARS_PER_CHUNK = 527
+
+#: Chunks a 2-core local engine embeds per second, worst case. The live run measured 5/s (0.20 s per chunk, 2026-11-29);
+#: this is 2.5 times slower than that, so a slower box or a noisy neighbour still finishes inside the step's timeout.
+_WORST_CASE_CHUNKS_PER_S = 2
+
+
+def test_the_oversize_fixture_crosses_the_per_write_cap_and_finishes_inside_the_step_timeout(tmp_path: Path) -> None:
+    """The step must write more than one request's chunks (``min_chunks``), and must also be embedded inside
+    ``RUN_TIMEOUT_S`` on a small local engine. The 420-section default made 2,941 chunks, which is 590 s at the
+    measured 5/s and 1,470 s at the worst-case 2/s: the step timed out live (nexus-6pfgb.66, run r2)."""
+    text = smoke.big_markdown("tag1")
+    floor = smoke.MAX_RECORDS_PER_WRITE + 1
+    ceiling = smoke.RUN_TIMEOUT_S * _WORST_CASE_CHUNKS_PER_S // 2  # half the timeout at the worst-case rate
+    estimate = -(-len(text) // _BGE_CHARS_PER_CHUNK)
+    assert floor < estimate <= ceiling, f"~{estimate} chunks; the step needs more than {floor - 1} and at most {ceiling}"
+    # Anchor the estimate on the indexer's own chunker and bge window when the engine's tokenizer is on this box.
+    from nexus.embed_window import window_for_collection  # noqa: PLC0415
+    from nexus.md_chunker import SemanticMarkdownChunker  # noqa: PLC0415
+
+    try:
+        window = window_for_collection("code__1-1__bge-base-en-v15-768__v1", "bge-base-en-v15-768")
+    except Exception:  # noqa: BLE001 — no tokenizer file here: the estimate above is the whole check on this box
+        window = None
+    if window is not None:
+        real = len(SemanticMarkdownChunker(token_window=window).chunk(text, {}))
+        assert floor < real <= ceiling, f"{real} chunks with the real bge tokenizer"
+        assert abs(real - estimate) <= estimate * 0.05, f"estimate {estimate} drifted from the real {real}"
+
 
 def test_the_fixture_repos_markdown_and_pdf_are_real(tmp_path: Path) -> None:
     repo = smoke.make_fixture_repo(tmp_path, "tag1")
@@ -315,7 +347,7 @@ def test_the_fixture_repos_markdown_and_pdf_are_real(tmp_path: Path) -> None:
     assert subprocess.run(["git", "-C", str(big), "ls-files"], capture_output=True, text=True, check=True).stdout.split() == ["big.md"]
     text = (big / "big.md").read_text(encoding="utf-8")
     sections = re.findall(r"^## Section \d{4}$", text, flags=re.M)
-    assert len(sections) == 420 > smoke.MAX_RECORDS_PER_WRITE, "more sections than one request carries chunks"
+    assert len(sections) == 50, "the default fixture is 50 sections; its chunk count is pinned by the sizing test below"
     assert len({m for m in re.findall(r"s0007w\d{3}\w{6}", text)}) == 230, "sections differ from each other"
     assert all(len(s) > 1500 for s in text.split("\n## ")[1:]), "each section is about a chunk"
     assert smoke.make_markdown_file(tmp_path, "t").read_text(encoding="utf-8").count("\n## ") == 2

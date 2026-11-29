@@ -401,9 +401,15 @@ def make_fixture_repo(root: Path, tag: str) -> Path:
     return repo
 
 
-def big_markdown(tag: str, sections: int = 420) -> str:
-    """Markdown with *sections* sections of about 1,800 characters each, every one different: one chunk each at the
-    default 512-token chunk size, so well over the 300 chunks one request carries."""
+def big_markdown(tag: str, sections: int = 50) -> str:
+    """Markdown with *sections* sections of about 3,700 characters each (230 distinct words), every one different.
+
+    On a local bge-768 engine the embedding window, not the 512-token chunk size, cuts the chunks: about 527
+    characters each, so a section is about 7 chunks and the default 50 sections are about 351. That is over the
+    301 chunks the step demands (one more than a request carries at the cloud's cap of 300; a local bge client
+    splits writes at 16, so there it is many requests). It is also small enough to embed inside ``RUN_TIMEOUT_S``
+    on a 2-core engine at about 5 chunks a second (~70 s); the 420-section default made 2,941 chunks and timed
+    out (nexus-6pfgb.66). The sizing test in tests/test_chunk_key_smoke_script.py pins both bounds."""
     out = [f"# Chunk-key smoke oversize document {tag}\n"]
     for i in range(sections):
         body = " ".join(f"s{i:04d}w{j:03d}{hashlib.sha1(f'{tag}{i}{j}'.encode()).hexdigest()[:6]}" for j in range(230))
@@ -537,7 +543,7 @@ def main(argv: Sequence[str] | None = None, environ: dict[str, str] | None = Non
     ap.add_argument("--dt-uuid", action="append", default=[], metavar="UUID", help="a DEVONthink record to index (repeatable)")
     ap.add_argument("--accept-unproven", action="append", default=[], metavar="KIND",
                     help="accept that KIND (dt-index, index-repo-oversize) was not run; without it the run exits 4")
-    ap.add_argument("--skip-oversize", action="store_true", help="skip the multi-request write (the 420-section fixture)")
+    ap.add_argument("--skip-oversize", action="store_true", help="skip the multi-request write (the 50-section, ~350-chunk fixture)")
     ap.add_argument("--plan", action="store_true", help="build the fixtures and print the commands; contact nothing, prove nothing")
     ap.add_argument("--keep", action="store_true", help="keep the temp directory")
     args = ap.parse_args(argv)
