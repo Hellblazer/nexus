@@ -314,6 +314,9 @@ class Rdr229P37LabelReservedTest {
         try (var pre = new Rdr229RenameEngine().gate3(false)) {
             pre.boot();
             Rdr229RenameRestartPrecondition.awaitStampMovesComplete(pre);
+            // gate 2 holds, so the id-unique-index pass is building now; the hand drop below is DDL on tables it indexes, which production runs
+            // only once its indexes are VALID. Stopped first, or an ALTER can deadlock with its CREATE INDEX CONCURRENTLY (CI run 46287843834).
+            pre.stopIdUniquePass();
             String tenant = "p37-lr-pre";
             pre.newTenant(tenant);
             String a = coll("p37lrprea", 1);

@@ -195,6 +195,28 @@ final class Rdr229RenameEngine implements AutoCloseable {
         }, 200, 200, java.util.concurrent.TimeUnit.MILLISECONDS);
     }
 
+    /**
+     * Stops the id-unique-index pass for the rest of this boot and waits for a tick in flight to end, so no {@code CREATE INDEX CONCURRENTLY} of
+     * the pass is running when this returns and none starts later. A test that runs DDL by hand on a table the pass indexes (the drop move's
+     * {@code ALTER TABLE ... DROP CONSTRAINT}, which production runs only after the pass's indexes are all VALID) calls this first: the ALTER
+     * takes its snapshot, then waits for ACCESS EXCLUSIVE behind the build's SHARE UPDATE EXCLUSIVE, and the build then waits for that snapshot
+     * (ShareLock on the ALTER's virtual transaction), a deadlock PostgreSQL ends by killing one of them (develop Service CI run 46287843834).
+     * {@link #restart} starts the pass again.
+     */
+    void stopIdUniquePass() throws InterruptedException {
+        if (idPassTicker != null) {
+            idPassTicker.shutdown();
+            if (!idPassTicker.awaitTermination(2, java.util.concurrent.TimeUnit.MINUTES)) {
+                throw new AssertionError("the id-unique-index pass's tick did not end within 2 minutes");
+            }
+            idPassTicker = null;
+        }
+        if (idPass != null) {
+            idPass.close();
+            idPass = null;
+        }
+    }
+
     private dev.nexus.service.vectors.LeafIndexPass leafPass;
 
     /** The in-process gate-3 signal the engine's readers read, now. */
