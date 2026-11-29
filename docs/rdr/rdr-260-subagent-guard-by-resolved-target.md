@@ -443,7 +443,7 @@ surface than they did, and applies only to the primary; in a linked worktree,
   seatbelt row makes `target` a deny-superset of `seatbelt`, so a project's
   `target` cannot loosen a user's seatbelt (Gap 5). A Phase 1 test checks
   the superset over the whole suite. The state rows firing in linked
-  worktrees goes beyond ruling 2 (For Sam at accept, item 3).
+  worktrees refines ruling 2 (Decided at accept, item 3).
 - B2. Other writes to shared config: any `git config` write that lands in
   the common `.git/config` (every write without `--worktree`, and a
   `--worktree` write when `extensions.worktreeConfig` is off, since git then
@@ -454,8 +454,7 @@ surface than they did, and applies only to the primary; in a linked worktree,
   to the common config). Config reads are allowed.
 - B3. `worktree remove`, `move`, `lock`, `unlock`, `prune` and `repair`.
   `repair` rewrites other worktrees' links. Own-tree removal and
-  `lock`/`unlock` go beyond ruling 3's wording (For Sam at accept, items 1
-  and 2).
+  `lock`/`unlock` extend ruling 3 (Decided at accept, items 1 and 2).
 - B4. Deleting, moving or force-setting a branch that is checked out in
   another worktree: `branch -d/-D/-m/-M/-f`, `checkout -B`, `switch -C`,
   `update-ref` naming it. The hook reads `git worktree list --porcelain` to
@@ -467,8 +466,8 @@ surface than they did, and applies only to the primary; in a linked worktree,
   <src>:<dst>` (or any fetch with a `<src>:<dst>` refspec), whose destination
   is a branch checked out in another worktree; the hook reads the
   destination from the refspec. A self-refspec whose destination is not
-  checked out anywhere is allowed outside the primary. The force-set forms go
-  beyond ruling 3's wording (For Sam at accept, item 4).
+  checked out anywhere is allowed outside the primary. The force-set forms
+  extend ruling 3 (Decided at accept, item 4).
 - Scope of refs not checked out: tags (`tag`, `tag -f`, `tag -d`) and
   branches no worktree has checked out (`branch -f`, `branch -d`) are shared
   refs, but moving them does not touch any checkout's index or tree, so they
@@ -485,8 +484,7 @@ surface than they did, and applies only to the primary; in a linked worktree,
   (they write `.git/modules` and the common config), and `lfs
   install|uninstall|prune|migrate` (hooks, config, the shared LFS store,
   history). `lfs fetch`, `pull` and `checkout` are allowed outside the
-  primary. B6, B7 and row G go beyond ruling 3's literal list (For Sam at
-  accept, item 5).
+  primary. B6, B7 and row G extend ruling 3 (Decided at accept, item 5).
 
 **Outside the guard: writes that are not git.** `rm`, `cp`, `mv`, `sed -i`,
 a redirect, or Claude Code's Edit and Write tools aimed at files in the
@@ -497,7 +495,15 @@ rule 3 (no edits in the primary) holds there by guidance only.
 row C to hidden text that names git, so every trigger below requires a
 **git word**: a standalone word `git`, `gh` or `hub` (or a path ending
 `/git`, `/gh`, `/hub`, with or without `.exe`) in the hidden text or the
-argv. A trigger without one is not row C. The triggers:
+argv. A trigger without one is not row C. Ruling 4 names `bash -c`, `sh
+-c`, `eval`, a pipe into `sh`, `xargs git`, `find -exec git` and a variable
+as the command word; the shell, runner and expansion bullets below carry
+those, spelled out for each shell and runner. The interpreter trigger
+extends ruling 4 (Decided at accept, item 5). The unrecognised-wrapper,
+git-command-running and loopback-ssh bullets are not on ruling 4's list and
+were not among the five decided items; they came from the round-1 and round-2
+critiques as other spellings of the same hidden git, and they carry ruling
+4's git-word qualifier and its primary-only scope. The triggers:
 
 - a command word that is or contains an expansion (`$G status`,
   `"${GIT}" commit`, `$(which git)`, a backtick), unless the hook resolves the
@@ -554,7 +560,7 @@ cherry-pick, a non-force push of the worktree's own branch, fetch, `worktree
 add` and gh's local movers, in a linked worktree, unless a B row fires. B1
 does fire there: its state rows deny `reset --hard`, `checkout -- <path>`,
 `restore`, `clean` and the rest when the worktree has something to lose
-(For Sam at accept, item 3). Also allowed: any command in a repository that
+(Decided at accept, item 3). Also allowed: any command in a repository that
 is not the session repository, beyond the seatbelt rows, and `ssh` to
 another host. The `remote-test-hosts` file and its carve-out retire;
 `_git_admit.py`'s shapes are not needed.
@@ -799,7 +805,8 @@ earns the guard.
 
 ### Prerequisites
 
-- [ ] Sam accepts this RDR, with his choices on "For Sam at accept".
+- [ ] Sam accepts this RDR (the five extensions are already decided; see
+  "Decided at accept").
 - [ ] At accept, the epic and phase beads below are created (Sam's ruling 5).
 
 ### Minimum Viable Validation
@@ -1036,48 +1043,27 @@ Each bead's description carries its phase's done-when, word for word.
 
 None. stdlib only.
 
-## For Sam at accept
+## Decided at accept
 
-Ruling 3 listed the shared-state rows: the seatbelt rows, shared config
-writes, "removing or moving another worktree", "deleting or moving a ref
-checked out elsewhere", stash pop/drop/clear, and gc/prune/maintenance. The
-draft goes further in five places. Each is listed with its options; the
-draft's text is option (a) until Sam chooses.
+Sam chose to keep all five places where the draft goes beyond the letter of
+rulings 2, 3 and 4 (T2 `nexus/sam-ruling-rdr260-for-sam-at-accept-2026-11-29`).
+They extend rulings 3 and 4, and refine ruling 2, of T2
+`nexus/sam-ruling-process-fixes-2026-11-29`. Accepting the RDR itself is
+still Sam's, after the gate.
 
-1. **B3 denies removing the agent's own worktree.**
-   (a) Keep: the caller harvests the worktree and removes it; an agent that
-   removes its own tree can lose unharvested commits.
-   (b) Revert to ruling 3: B3 names only other worktrees.
-2. **B3 denies `worktree lock` and `unlock`.**
-   (a) Keep: a lock left by an agent blocks the caller's `prune` and
-   `remove`.
-   (b) Revert to ruling 3: lock and unlock are allowed.
-3. **B1's state rows fire in linked worktrees.** `reset --hard`, `checkout
-   -- <path>`, `restore`, `clean` and the other seatbelt state rows deny in an
-   agent's own worktree when it has something to lose. Ruling 2 says the
-   rule protects the primary and shared state only.
-   (a) Keep: `target` stays a deny-superset of `seatbelt`, so a project's
-   `target` cannot loosen a user's seatbelt, which RDR-259's tighten-only
-   order requires.
-   (b) Revert to ruling 2: the state rows run in the primary only (row A
-   already covers them there). Then a project's `target` loosens a user's
-   `seatbelt` in a worktree, and RDR-259's order needs an exception written
-   for this key.
-4. **B4 denies force-setting a branch checked out elsewhere** (`branch -f`,
+1. B3 denies removing the agent's own worktree: the caller harvests a
+   worktree and removes it.
+2. B3 denies `worktree lock` and `unlock`: a lock left by an agent blocks the
+   caller's `prune` and `remove`.
+3. B1's seatbelt state rows fire in linked worktrees, so `target` stays a
+   deny-superset of `seatbelt` and RDR-259's tighten-only order holds.
+4. B4 denies force-setting a branch checked out elsewhere (`branch -f`,
    `checkout -B`, `switch -C`, `update-ref`, `worktree add -B`/`-f`, a
    self-refspec push or fetch onto it), not only deleting or moving it.
-   (a) Keep: force-setting moves the other worktree's branch under its HEAD,
-   which leaves that worktree's index and tree out of step with its branch.
-   (b) Revert to ruling 3: only delete and move forms.
-5. **Rows B6, B7 and G, and row C's interpreter trigger.** Notes, replace and
-   `update-ref --stdin` (B6); submodule and LFS writes (B7); gh and hub verbs
-   in the primary (G); interpreter inline text that names git (row C). None
-   is on ruling 3's or ruling 4's literal list.
-   (a) Keep all four: each reaches shared state or the primary by a path the
-   listed rows do not cover; row G replaces protection the strict guard has
-   today (nexus-0l6zh).
-   (b) Revert to the literal lists: drop B6, B7 and the interpreter trigger,
-   and keep G only for the HEAD-movers nexus-0l6zh denies today.
+5. B6 (notes, replace, `update-ref --stdin`, `symbolic-ref` writes), B7
+   (submodule and LFS writes), row G (gh and hub verbs not on the read-only
+   list, from the primary) and row C's interpreter trigger are part of the
+   rule.
 
 ## Test Plan
 
@@ -1203,3 +1189,7 @@ To be completed at gate.
   and loops, and the payload-cwd spike; the named row C gaps; "For Sam at
   accept" grows to five items; the 600-line bound is dropped for the
   per-file caps. No round 3 is planned; both critique records go to Sam.
+- 2026-11-29: Sam kept all five extensions (T2
+  `nexus/sam-ruling-rdr260-for-sam-at-accept-2026-11-29`); "For Sam at
+  accept" became "Decided at accept", and row C states which triggers are
+  ruling 4's, which Sam decided, and which came from the critiques.
