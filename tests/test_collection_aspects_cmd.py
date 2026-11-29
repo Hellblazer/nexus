@@ -15,6 +15,7 @@ import pytest
 from click.testing import CliRunner
 
 from nexus.cli import main
+from tests._structlog_recorder import patch_log
 
 pytestmark = pytest.mark.t2_tenant
 
@@ -132,11 +133,7 @@ def test_enable_prints_the_tenant_wide_cost_notice_at_execution_time(runner: Cli
 def test_enable_emits_a_structured_log_event(runner: CliRunner, monkeypatch: pytest.MonkeyPatch) -> None:
     import nexus.commands.collection as collection_mod
 
-    calls: list[tuple[str, dict]] = []
-    monkeypatch.setattr(
-        collection_mod._log, "info",
-        lambda event, **kw: calls.append((event, kw)),
-    )
+    calls = patch_log(monkeypatch, collection_mod).infos
 
     _register("docs__l46pu-cli-logged")
     result = runner.invoke(main, ["collection", "aspects", "docs__l46pu-cli-logged", "--enable", "--yes"])

@@ -26,6 +26,7 @@ import nexus.search_engine as se
 from nexus.db.http_vector_client import PerCollectionEnvelopeError, VectorServiceError
 from nexus.errors import SearchEmbeddingProfileMismatchError
 from nexus.search_engine import LexicalLegUnavailableError, SearchDiagnostics, search_cross_corpus
+from tests._structlog_recorder import patch_log
 
 pytestmark = pytest.mark.usefixtures("named_collection_rows")  # RDR-229 P2.9: prefix-named fixtures get a catalog row
 
@@ -463,8 +464,7 @@ class TestRouteFailureFallsBackByStatus:
         engine.fail_when = lambda body: (code, {"error": "nope"}, headers)
         clock = [0.0]
         monkeypatch.setattr(hvc, "_monotonic", lambda: clock[0])
-        warnings = []
-        monkeypatch.setattr(hvc._log, "warning", lambda event, **kw: warnings.append((event, kw)))
+        rec = patch_log(monkeypatch, hvc)
 
         results = _search(engine, cols, n=5)
 
@@ -472,7 +472,7 @@ class TestRouteFailureFallsBackByStatus:
         assert engine.paths().count(_ROUTE) == 1
         assert _SEARCH in engine.paths()
         # A WARNING that names the status.
-        assert [kw["status"] for e, kw in warnings if "route_unavailable" in e] == [code]
+        assert [kw["status"] for e, kw in rec.warnings if "route_unavailable" in e] == [code]
         # Remembered for exactly the window.
         _search(engine, cols)
         assert engine.paths().count(_ROUTE) == 1, "the memo must skip the route"
@@ -519,9 +519,8 @@ class TestRouteFailureFallsBackByStatus:
         engine = _FakeEngine(monkeypatch, {c: _rows("r", 2, 0.2) for c in cols}, route=False)
         clock = [0.0]
         monkeypatch.setattr(hvc, "_monotonic", lambda: clock[0])
-        warnings, debugs = [], []
-        monkeypatch.setattr(hvc._log, "warning", lambda event, **kw: warnings.append((event, kw)))
-        monkeypatch.setattr(hvc._log, "debug", lambda event, **kw: debugs.append((event, kw)))
+        rec = patch_log(monkeypatch, hvc)
+        warnings, debugs = rec.warnings, rec.debugs
 
         _search(engine, cols)
         assert len(warnings) == 1 and warnings[0][1]["status"] == 404
@@ -771,8 +770,7 @@ class TestMalformedEnvelopeIsRefused:
         cols = _cols("code", _BGE, 2)
         engine = _FakeEngine(monkeypatch, {c: _rows("r", 2, 0.2) for c in cols})
         engine.skipped = {cols[1]}
-        events = []
-        monkeypatch.setattr(hvc._log, "warning", lambda event, **kw: events.append((event, kw)))
+        events = patch_log(monkeypatch, hvc).warnings
         engine.client.search_per_collection("q", cols, per_collection_k=5, limit=300, sensitivity="include")
         assert events and events[0][0] == "vector_read_skipped_unregistered_collections"
         assert events[0][1]["skipped"] == [cols[1]]
@@ -816,8 +814,7 @@ class TestErrorKindMapping:
         engine = _FakeEngine(monkeypatch, {c: _rows(c[:7], 3, 0.2) for c in cols})
         # Deliberately a text with no "dim" in it: the kind alone must classify.
         engine.errors[cols[0]] = ("dimension_mismatch", "embedder width disagrees")
-        warnings = []
-        monkeypatch.setattr(se._log, "warning", lambda event, **kw: warnings.append((event, kw)))
+        warnings = patch_log(monkeypatch, se).warnings
         diags: list[SearchDiagnostics] = []
         results = _search(engine, cols, diagnostics_out=diags)
         assert {r.collection for r in results} == {cols[1], cols[2]}

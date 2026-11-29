@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._structlog_recorder import patch_log
+
 
 # ── concurrency resolution ───────────────────────────────────────────────────
 
@@ -1120,11 +1122,7 @@ class TestFailureDrainWarning:
 
         # Tiny drain threshold so the sibling is "still running" when we sample.
         monkeypatch.setattr(iu, "_FAILURE_DRAIN_TIMEOUT_S", 0.02)
-        warnings: list[tuple[str, dict]] = []
-        monkeypatch.setattr(
-            iu._log, "warning",
-            lambda event, **kw: warnings.append((event, kw)),
-        )
+        warnings = patch_log(monkeypatch, iu).warnings
 
         started = threading.Event()
 

@@ -478,13 +478,21 @@ class TestHungManagerIsKilledAtTheBound:
         monkeypatch.setattr(installer, "_MANAGER_ACTION_TIMEOUT_S", 0.2)
 
         warnings: list[tuple[str, dict]] = []
-        orig_warning = installer._log.warning
+        real_log = installer._log
 
-        def _capture_warning(event, **kw):
-            warnings.append((event, kw))
-            return orig_warning(event, **kw)
+        class _TeeLog:
+            """Records ``warning`` and forwards every call to the real logger.
+            Replaces the module's ``_log``; a method patched onto the structlog
+            lazy proxy would stay pinned on it after the undo."""
 
-        monkeypatch.setattr(installer._log, "warning", _capture_warning)
+            def warning(self, event, **kw):
+                warnings.append((event, kw))
+                return real_log.warning(event, **kw)
+
+            def __getattr__(self, name):
+                return getattr(real_log, name)
+
+        monkeypatch.setattr(installer, "_log", _TeeLog())
 
         start = time.monotonic()
         result = installer.install_autostart(tier="service", force=True)
