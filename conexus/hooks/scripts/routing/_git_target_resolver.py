@@ -188,13 +188,15 @@ class GitResolver:
         norm = os.path.normcase(anc)
         if self.common is not None and _inside(norm, self.common):
             return "primary"
-        done = self.rev_parse(anc, "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir", step="classify " + anc)
+        # No --show-toplevel: it exits 128 ("must be run in a work tree") in a bare repository and in a repository's own .git
+        # directory, which are classified by their git dir all the same. Dubious ownership and the rest still fail closed.
+        done = self.rev_parse(anc, "--path-format=absolute", "--git-dir", "--git-common-dir", step="classify " + anc)
         if done is None:
             return "elsewhere"
         lines = done.stdout.splitlines()
-        if len(lines) < 3:
+        if len(lines) < 2:
             return "elsewhere"
-        git_dir, common = _real(lines[1].strip()), _real(lines[2].strip())
+        git_dir, common = _real(lines[0].strip()), _real(lines[1].strip())
         if self.common is None:
             return "repo"
         if common != self.common:

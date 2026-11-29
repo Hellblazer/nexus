@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 from dataclasses import dataclass, field
 
 import _user_git_seatbelt as _sb
@@ -26,6 +27,13 @@ _OP_RE = re.compile(r"\&\&|\|\||;;|\|\&|[;\&|()]")
 AND = "&" * 2
 #: Key in the assignment table that says HOME was assigned in this command (never a variable name).
 HOME_MARK = "\0HOME"
+#: HOME assigned anywhere in the text: a prefix (`HOME=x cd`), `env HOME=x sh -c '...'`, an export, a nested body.
+HOME_ASSIGN_RE = re.compile(r"(?<![\w])HOME=")
+#: A command that can make a link anywhere in the text, so a path it names may not be on disk yet: ln (busybox, xargs, find
+#: -exec, a shell string), cp -s, a language's symlink call, PowerShell and cmd's link makers.
+LINKS_RE = re.compile(
+    r"(?<![\w.\-])ln(?![\w\-])|symlink|symbolic|mklink|junction|new-item|(?<![\w.\-])cp\s+(?:-\S*s\S*|--symbolic-link)", re.I,
+)
 _LEADING = frozenset({"then", "do", "else", "elif", "!", "{", "if", "while", "until", "time", "}", "fi", "done", "esac", "in"})
 _LOOP_OPEN = frozenset({"for", "while", "until", "select"})
 _ASSIGN = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\+?=(.*)$", re.S)
@@ -81,6 +89,9 @@ class Parsed:
     has_dir_change: bool
     assigns: list[tuple[str, str]]  # every VAR=value seen, in order (prefix, standalone, export)
     text_has_heredoc: bool = False
+    home_reassigned: bool = False  # HOME= appears anywhere in the text (prefix, env, export, a nested body)
+    makes_links: bool = False  # the text makes a link anywhere (ln, symlink, mklink, cp -s, ...), nested bodies included
+    all_bodies: list = field(default_factory=list)  # every heredoc and here-string body of the whole command
 
 
 @dataclass
@@ -301,7 +312,7 @@ def _head(words: list[str]) -> tuple[int, dict[str, str], list[str], "str | None
     return i, assigns, wrappers, chdir, split
 
 
-def _cd_target(args: list[str], base: "str | None", assigns: dict[str, str], cdpath: bool) -> "str | None":
+def _cd_target(args: list[str], base: "str | None", assigns: dict[str, str], cdpath: bool, raw_exists: bool = False) -> "str | None":
     """The directory ``cd <args>`` reaches from *base*, or None when it cannot be named."""
     physical = False
     rest: list[str] = []
@@ -328,6 +339,8 @@ def _cd_target(args: list[str], base: "str | None", assigns: dict[str, str], cdp
         if cdpath:
             return None
         target = os.path.join(base, target)  # type: ignore[arg-type]
+    if raw_exists and not os.path.lexists(target):  # a link this command makes is not on disk yet; `X/..` is read as written
+        return None
     if physical:
         target = os.path.realpath(target)
     return os.path.normpath(target)
@@ -350,7 +363,10 @@ def parse(command: str, cwd: str) -> Parsed:
     bodies = _heredoc_bodies(command)
     out.text_has_heredoc = bool(bodies)
     cdpath = "CDPATH" in os.environ
+    out.home_reassigned = HOME_ASSIGN_RE.search(command) is not None
+    out.makes_links = LINKS_RE.search(command) is not None
     _parse_text(command, frozenset({cwd or None}), out, bodies, 0, False, cdpath)
+    out.all_bodies = list(bodies) + [h for c in out.cmds for h in c.here_strings]
     return out
 
 
@@ -435,7 +451,7 @@ def _interpret(
     and_fail: frozenset = frozenset()
     stack: list[tuple[frozenset, frozenset, str]] = []
     cond_stack: list[tuple[frozenset, frozenset]] = []
-    known: dict[str, str] = {}
+    known: dict[str, str] = {HOME_MARK: "1"} if out.home_reassigned else {}
     cdpath = cdpath_env
     last_op = ";"
     ci = 0
@@ -500,9 +516,17 @@ def _interpret(
         eff_run = frozenset({None}) if (in_region and changes_dir) else run
         if idx_head < len(words) and has_expansion(head_word):
             literal = expand(head_word, known)
+            parts: "list[str] | None" = None
             if literal is not None and " " not in literal:
-                words = [*words[:idx_head], literal, *words[idx_head + 1:]]
-                head_word = literal
+                parts = [literal]
+            elif literal is not None:  # `G='git -C /p'; $G commit`: the variable holds a command and its options
+                try:
+                    parts = shlex.split(literal)
+                except ValueError:
+                    parts = None
+            if parts:
+                words = [*words[:idx_head], *parts, *words[idx_head + 1:]]
+                head_word = parts[0]
                 base = os.path.basename(head_word.replace("\\", "/")).lower()
         cmd = Cmd(words, idx_head, assigns, wrappers, tuple(sorted(eff_run, key=lambda d: (d is None, d or ""))),
                   region=in_region, piped_in=last_op in ("|", "|&"), env_chdir=env_chdir, env_split=env_split, sub=sub,
@@ -553,7 +577,7 @@ def _interpret(
         if in_region and base in ("cd", "pushd", "popd"):
             c_ok = c_fail = run | frozenset({None})
         elif base in ("cd", "pushd"):
-            c_ok = frozenset(_cd_target(words[idx_head + 1:], d, known, cdpath) for d in run)
+            c_ok = frozenset(_cd_target(words[idx_head + 1:], d, known, cdpath, out.makes_links) for d in run)
             c_fail = run
         elif base == "popd":
             c_ok, c_fail = frozenset({None}), run

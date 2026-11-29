@@ -78,10 +78,9 @@ class Ctx:
         for name, value in parsed.assigns:
             self.assigned.setdefault(name, []).append(value)
         self.git_cmds = [(c, g) for c in parsed.cmds if (g := P.git_call(c)) is not None]
-        # A command that makes a link (ln, mklink, a PowerShell SymbolicLink or Junction) can name it in the same breath.
-        self.makes_links = any(c.name in ("ln", "mklink", "mklink.exe", "junction", "junction.exe", "new-item") for c in parsed.cmds) or (
-            re.search(r"mklink|symboliclink|junction|new-item", command, re.I) is not None
-        )
+        # A command that makes a link (ln, symlink, mklink, cp -s, a language's symlink call, a PowerShell link) anywhere in its text,
+        # nested bodies included, can name the link in the same breath.
+        self.makes_links = parsed.makes_links or any(c.name in ("ln", "mklink", "mklink.exe", "junction", "junction.exe", "new-item") for c in parsed.cmds)
 
 
 def _deny(row: str, target: str, reason: str, text: str) -> Verdict:
@@ -116,6 +115,25 @@ class Target(NamedTuple):
     label: str
 
 
+def _raw_path(base: "str | None", path: str, known: dict[str, str]) -> "str | None":
+    """*path* joined to *base* as written, ``..`` and all: the path the kernel is handed, before anything normalises it."""
+    p = P.expand(path, known)
+    if p is None or P.drive_relative(p):
+        return None
+    p = _native(p)
+    if P._is_abs(p):
+        return p
+    return None if base is None else os.path.join(base, p)
+
+
+def _missing_link_target(ctx: "Ctx", base: "str | None", path: str, known: dict[str, str]) -> bool:
+    """True when the command may make a link and *path* (as written) is not on disk yet, so it cannot be placed."""
+    if not ctx.makes_links:
+        return False
+    raw = _raw_path(base, path, known)
+    return raw is None or not os.path.lexists(raw)
+
+
 def _join_physical(base: "str | None", path: str, known: dict[str, str]) -> "str | None":
     """*path* as the kernel walks it: relative to *base* (itself a real path), with every symlink resolved before the ``..``
     that follows it. ``git -C``, ``env -C`` and ``--git-dir`` chdir this way; ``cd`` without ``-P`` does not."""
@@ -141,18 +159,24 @@ def targets_of(ctx: Ctx, cmd: P.Cmd, call: "P.GitCall | None") -> list[Target]:
     for base in cmd.dirs:
         lex: "str | None" = base
         phys: "str | None" = os.path.realpath(base) if base else None
+        unplaced = False
         if cmd.env_chdir is not None:
+            unplaced = unplaced or _missing_link_target(ctx, lex, cmd.env_chdir, cmd.known)
             lex, phys = _join(lex, cmd.env_chdir, cmd.known), _join_physical(phys, cmd.env_chdir, cmd.known)
         gitdirs: list[str] = []
         trees: list[str] = []
         if call is not None:
             for p in call.dash_c:
+                unplaced = unplaced or _missing_link_target(ctx, lex, p, cmd.known)
                 lex, phys = _join(lex, p, cmd.known), _join_physical(phys, p, cmd.known)
             gitdirs = list(call.git_dirs)
             trees = list(call.work_trees)
         for name, bucket in (("GIT_DIR", gitdirs), ("GIT_WORK_TREE", trees)):
             for v in ctx.assigned.get(name, []):
                 bucket.append(v)
+        if unplaced:
+            out.append(_unresolved(ctx, "a path the command may link into place"))
+            continue
         first = _classify(ctx, lex, gitdirs, trees, cmd, _join)
         second = first if (phys == lex and not gitdirs and not trees) else _classify(ctx, phys, gitdirs, trees, cmd, _join_physical)
         out.append(first if _RANK[first.cls] <= _RANK[second.cls] else second)
@@ -175,14 +199,14 @@ def _classify(ctx: Ctx, d: "str | None", gitdirs: list[str], trees: list[str], c
         p = join(d, g, cmd.known)
         if p is None:
             return _unresolved(ctx, "an unresolved git dir")
-        if ctx.makes_links and not os.path.lexists(p):
+        if _missing_link_target(ctx, d, g, cmd.known):
             return _unresolved(ctx, "a git dir the command may link into place")
         classes.append((res.classify_gitdir(p), p))
     for w in trees:
         p = join(d, w, cmd.known)
         if p is None:
             return _unresolved(ctx, "an unresolved work tree")
-        if ctx.makes_links and not os.path.lexists(p):
+        if _missing_link_target(ctx, d, w, cmd.known):
             return _unresolved(ctx, "a work tree the command may link into place")
         classes.append((res.classify(p), p))
     for want in ("primary", "worktree", "repo"):

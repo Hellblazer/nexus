@@ -527,6 +527,64 @@ D("B4", "git switch --force-create=feature/two", "nested", "B4:switch-force-crea
 D("B4", "git switch --force-c feature/two", "nested", "B4:switch-force-create")
 D("B4", "git switch --force-create develop HEAD", "nested", "B4:switch-force-create")
 
+# ---- a bare repository and a repository's own .git: rev-parse --show-toplevel exits 128 there, git still runs ----------------------------
+A("git -C <bare> log --oneline", "nested", "bare")
+A("git -C <bare> fetch", "primary", "bare")
+A("git -C <bare> fetch --prune", "nested", "bare")
+A("git -C <other>/.git log --oneline", "nested", "bare")
+A("git -C <other>/.git log --oneline", "primary", "bare")
+A("git --git-dir=<bare> log --oneline", "nested", "bare")
+A("cd <bare> && git log --oneline", "primary", "bare")
+A("git fetch", "bare", "bare-cwd")
+A("git log --oneline", "bare", "bare-cwd")
+D("A", "git -C <common> commit -m x", "nested", "bare", "session-common-dir-is-primary")
+
+# ---- HOME assigned anywhere in the text ------------------------------------------------------------------------------------------------
+D("A", "HOME=<primary> cd; git commit -m x", "nested", "HOME", "HOME:prefix")
+D("A", "HOME=<primary> cd && git commit -m x", "nested", "HOME", "HOME:prefix")
+D("C", "env HOME=<primary> sh -c 'cd; git commit -m x'", "nested", "HOME", "HOME:hidden")
+D("C", "HOME=<primary> sh -c 'cd; git commit -m x'", "nested", "HOME", "HOME:hidden")
+D("C", "HOME=<primary> bash -c 'cd ~; git add f.txt'", "nested", "HOME", "HOME:hidden")
+D("C", "export HOME=<primary>; sh -c 'cd $HOME && git commit -m x'", "nested", "HOME", "HOME:hidden")
+A("sh -c 'cd; git status'", "nested", "HOME-not-reassigned")
+
+# ---- a link made anywhere in the text ----------------------------------------------------------------------------------------------------
+D("A", "busybox ln -s <primary> <scratch>/lnkb && git -C <scratch>/lnkb commit -m x", "scratch", "same-command-link", "link:busybox")
+D("A", "printf '%s\\n' <primary> <scratch>/lnkx | xargs -n2 ln -s; git -C <scratch>/lnkx commit -m x", "scratch", "same-command-link", "link:xargs")
+D("A", "find . -maxdepth 0 -exec ln -s <primary> <scratch>/lnky \\; ; git -C <scratch>/lnky commit -m x", "scratch", "same-command-link", "link:find-exec")
+D("A", "sh -c 'ln -s <primary> <scratch>/lnkz'; git -C <scratch>/lnkz commit -m x", "scratch", "same-command-link", "link:sh-c")
+D("A", "python3 -c \"import os; os.symlink('<primary>', '<scratch>/lnkp')\"; git -C <scratch>/lnkp commit -m x", "scratch", "same-command-link", "link:python")
+D("A", "cp -rs <primary> <scratch>/lnkc && git -C <scratch>/lnkc commit -m x", "scratch", "same-command-link", "link:cp-s")
+D("A", "ln -s <nested> <scratch>/lnkw && git -C <scratch>/lnkw/.. commit -m x", "scratch", "same-command-link", "link:dotdot")
+D("A", "ln -s <nested> <scratch>/lnkv && cd <scratch>/lnkv/.. && git commit -m x", "scratch", "same-command-link", "link:dotdot")
+D("A", "ln -s <nested> <scratch>/lnku && git --git-dir=<scratch>/lnku/../../../.git --work-tree=<nested> commit -m x", "scratch", "same-command-link", "link:dotdot")
+A("busybox ln -s <scratch> <scratch>/lnkq && git -C <nested> commit -m x", "primary", "same-command-link-existing-target")
+
+# ---- row C: an expansion head, its options and its assignments ---------------------------------------------------------------------------
+D("C", "G=$(command -v git); $G -C ../../.. commit -m x", "nested", "C:expansion-word-whole-command", "C:expansion-head-relative-C")
+D("A", "G='git -C <primary>'; $G commit -m x", "nested", "expansion-head-assigned-command")
+D("A", "G=\"git --git-dir=<common>\"; $G add f.txt", "nested", "expansion-head-assigned-command")
+D("C", "$G -C <primary> ci", "nested", "C:expansion-head-options")
+D("C", "$G -C <primary> ci", "primary", "C:expansion-head-options")
+D("C", "$G --git-dir=<common> ci", "nested", "C:expansion-head-options")
+D("C", "$G --work-tree=../../.. ci", "nested", "C:expansion-head-options")
+D("A", "G=git; $G -C ../../.. commit -m x", "nested", "expansion-head-assigned-command")
+A("$MAKE -C <scratch> all", "primary", "expansion-head-options-not-primary")
+A("$G -C <scratch> ci", "nested", "expansion-head-options-not-primary")
+
+# ---- row C: a shell or runner fed by a pipe, a process substitution or standard input, wherever the body is ------------------------------------
+D("C", "{ cat <<'EOF'; } | sh\ngit -C <primary> commit -m x\nEOF", "nested", "C:pipe-shape", "C:pipe-shape:brace")
+D("C", "if true; then cat <<'EOF'; fi | sh\ngit -C <primary> commit -m x\nEOF", "nested", "C:pipe-shape", "C:pipe-shape:if")
+D("C", "cat <<'EOF' | xargs -0 sh -c '{}'\ngit -C <primary> commit -m x\nEOF", "nested", "C:pipe-shape", "C:pipe-shape:xargs")
+D("C", "cat <<'EOF' | busybox sh\ngit -C <primary> commit -m x\nEOF", "nested", "C:pipe-shape", "C:pipe-shape:busybox")
+D("C", "cat <<'EOF' | source /dev/stdin\ngit -C <primary> commit -m x\nEOF", "nested", "C:pipe-shape", "C:pipe-shape:source-stdin")
+D("C", ". /dev/stdin <<'EOF'\ngit -C <primary> commit -m x\nEOF", "nested", "C:pipe-shape", "C:pipe-shape:dot-stdin")
+D("C", "sh <(cat <<'EOF'\ngit -C <primary> commit -m x\nEOF\n)", "nested", "C:pipe-shape", "C:pipe-shape:procsub")
+D("C", "{ cat <<'EOF'; } | sh\ngit status\nEOF", "primary", "C:pipe-shape", "C:pipe-shape:brace")
+A("{ cat <<'EOF'; } | sh\nls -la\nEOF", "primary", "pipe-shape-no-git")
+A("cat <<'EOF' > notes.txt\ngit commit -m x\nEOF", "primary", "pipe-shape-heredoc-to-file")
+A("{ cat <<'EOF'; } | sh\ngit -C <scratch> status\nEOF", "nested", "pipe-shape-not-primary")
+
 # ---- failure paths -------------------------------------------------------------------------------------------------------------------
 D("FAIL", "git commit -m 'unclosed", "primary", "fail:unclosed")
 D("FAIL", "git status \"x", "nested", "fail:unclosed")

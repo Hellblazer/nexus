@@ -88,6 +88,10 @@ REQUIRED |= {t for t in ("cwd", "other-repo", "scratch-repo", "push-own", "pytho
                          "main-session", "reader", "hidden-no-git", "expansion-resolved", "W-outside", "exec-away", "env-safe",
                          "loop-no-cd", "runner-arg-not-command", "function-no-cd", "case-no-cd", "wrapper-quoted", "ssh-loopback-no-path", "fail-allowed")}
 REQUIRED |= {"escape:" + r for r in ("A", "G", "W", "E", "B1", "B2", "B3", "B4", "B5", "B6", "B7", "C", "FAIL")}
+REQUIRED |= {"bare", "bare-cwd", "session-common-dir-is-primary", "HOME:prefix", "HOME:hidden", "HOME-not-reassigned", "link:busybox", "link:xargs",
+             "link:find-exec", "link:sh-c", "link:python", "link:cp-s", "link:dotdot", "C:expansion-head-relative-C", "expansion-head-assigned-command",
+             "C:expansion-head-options", "expansion-head-options-not-primary", "pipe-shape-no-git", "pipe-shape-heredoc-to-file", "pipe-shape-not-primary"}
+REQUIRED |= {"C:pipe-shape:" + t for t in ("brace", "if", "xargs", "busybox", "source-stdin", "dot-stdin", "procsub")}
 REQUIRED |= {"escape-never", "escape-ruled", "C:pipe-heredoc", "C:pipe-here-string", "C:expansion-word-whole-command", "B4:switch-force-create",
              "physical:-C", "physical:env-C", "physical:--git-dir", "physical:--work-tree", "HOME", "same-command-link", "fail:dubious", "cd-hint",
              "pipe-heredoc-no-git", "pipe-heredoc-not-primary", "physical-picks-the-worktree", "same-command-link-existing-target"}
@@ -123,12 +127,12 @@ class World:
         self.subs = {
             "<primary>": sp(p), "<nested>": sp(layout.nested), "<sibling>": sp(layout.sibling), "<holder>": sp(layout.holder),
             "<other>": sp(layout.other), "<scratch>": sp(layout.scratch), "<link>": sp(layout.link), "<common>": sp(layout.common),
-            "<linknested>": sp(layout.link_nested),
+            "<linknested>": sp(layout.link_nested), "<bare>": sp(layout.bare),
             "<primary-win>": str(p), "<primary-fwd>": p.as_posix(),
             "<primary-msys>": ("/" + p.drive[0].lower() + p.as_posix()[2:]) if p.drive else str(p),
         }
         self.cwds = {"primary": p, "nested": layout.nested, "sibling": layout.sibling, "holder": layout.holder, "other": layout.other,
-                     "scratch": layout.scratch}
+                     "scratch": layout.scratch, "bare": layout.bare}
         self.empty_path = root / "empty-path"
         self.empty_path.mkdir()
         self.hang_path = root / "hang-path"

@@ -29,6 +29,7 @@ class Layout(NamedTuple):
     link: pathlib.Path  # a symlink to the primary
     common: pathlib.Path  # the primary's .git
     link_nested: pathlib.Path  # a symlink to the nested worktree
+    bare: pathlib.Path  # a bare repository (``git rev-parse --show-toplevel`` exits 128 in it)
 
 
 def git(cwd: "os.PathLike[str] | str", *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -78,12 +79,14 @@ def build(root: pathlib.Path, settings: "dict | None" = None) -> Layout:
         link.symlink_to(primary, target_is_directory=True)
     except (OSError, NotImplementedError):  # no symlink privilege: the cases that need it are skipped by name
         link = root / "no_link"
+    bare = root / "bare.git"
+    git(root, "clone", "-q", "--bare", os.fspath(other), os.fspath(bare))
     link_nested = root / "link_to_nested"
     try:
         link_nested.symlink_to(nested, target_is_directory=True)
     except (OSError, NotImplementedError):
         link_nested = root / "no_link_nested"
-    return Layout(root, primary, nested, sibling, primary / ".claude" / "worktrees", other, scratch, link, primary / ".git", link_nested)
+    return Layout(root, primary, nested, sibling, primary / ".claude" / "worktrees", other, scratch, link, primary / ".git", link_nested, bare)
 
 
 def state(repo: pathlib.Path) -> dict[str, str]:

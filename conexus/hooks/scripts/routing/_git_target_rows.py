@@ -191,10 +191,18 @@ def _hidden(text: str, whole: str) -> bool:
     return P.has_git_word_hidden(text) or (P.has_expansion(text) and P.has_git_word(whole))
 
 
-def _c_cmd(cmd: P.Cmd, whole: str, call: "P.GitCall | None") -> list[Trigger]:
+_EXP = "a command word that is an expansion"
+_EXP_OPT = "an expansion head with git options"
+_OPTION_WORDS = frozenset({"-C", "--git-dir", "--work-tree"})
+_STDIN_WORDS = frozenset({"-", "/dev/stdin"})
+
+
+def _c_cmd(cmd: P.Cmd, whole: str, call: "P.GitCall | None", bodies: str = "") -> list[Trigger]:
     out: list[Trigger] = []
     name = cmd.name.removesuffix(".exe")
     args = cmd.args
+    if name == "busybox" and args and os.path.basename(args[0]).lower() in (T.SHELLS | {"xargs", "find", "eval", "source", "."}):
+        name, args = os.path.basename(args[0]).lower(), args[1:]  # `busybox sh` is sh
     if cmd.env_split is not None and _hidden(cmd.env_split, whole):
         out.append(Trigger(cmd, "env -S", cmd.env_split, False))
     if cmd.head >= len(cmd.words):
@@ -207,17 +215,26 @@ def _c_cmd(cmd: P.Cmd, whole: str, call: "P.GitCall | None") -> list[Trigger]:
     if P.has_expansion(head):
         # Every argument, not the first: `$G -C <primary> commit` names its verb after the options. The text read for the
         # primary's path is the whole simple command.
+        # The text read for the primary's path has the values the command knows put in (`G='git -C /p'; $G commit`).
+        text = " ".join((P.expand(w, cmd.known) or w) for w in cmd.words)
         if P.has_git_word(whole) or any(a in T.GIT_BUILTINS for a in args) or any(head.lower().startswith(p) for p in {"git", "gh", "hub"}):
-            out.append(Trigger(cmd, "a command word that is an expansion", " ".join(cmd.words), False))
+            out.append(Trigger(cmd, _EXP, text, False))
+        elif any(a in _OPTION_WORDS or a.startswith(("--git-dir=", "--work-tree=")) for a in args):
+            out.append(Trigger(cmd, _EXP_OPT, text, False))
         return out
-    stdin_text = "\n".join(cmd.heredocs + cmd.here_strings + cmd.pipe_feed) + (("\n" + whole) if cmd.piped_in else "")
+    # What a shell or interpreter reads from standard input: its own heredocs, every heredoc and here-string body of the
+    # command when it is fed (a pipe, a process substitution, /dev/stdin), and the words of the command when a pipe feeds it.
+    subst_arg = any(a.startswith(P.SUBST) for a in args)
+    fed = cmd.piped_in or bool(cmd.heredocs or cmd.here_strings) or subst_arg or any(a in _STDIN_WORDS for a in args)
+    stdin_text = "\n".join(cmd.heredocs + cmd.here_strings + cmd.pipe_feed + ([bodies] if fed and bodies else [])) + (
+        ("\n" + whole) if (cmd.piped_in or subst_arg) else "")
     if name in T.SHELLS:
         dash_c = next((i for i, a in enumerate(args) if a.startswith("-") and not a.startswith("--") and "c" in a[1:]), None)
         if dash_c is not None:
             text = args[dash_c + 1] if dash_c + 1 < len(args) else ""
             if _hidden(text, whole):
                 out.append(Trigger(cmd, name + " -c", text, False))
-        elif not [a for a in args if not a.startswith("-")] and stdin_text and _hidden(stdin_text, whole):
+        elif not [a for a in args if not a.startswith("-") and a not in _STDIN_WORDS and not a.startswith(P.SUBST)] and stdin_text and _hidden(stdin_text, whole):
             out.append(Trigger(cmd, name + " fed text", stdin_text, False))
         return out
     if name in ("eval", "trap"):
@@ -226,8 +243,8 @@ def _c_cmd(cmd: P.Cmd, whole: str, call: "P.GitCall | None") -> list[Trigger]:
             out.append(Trigger(cmd, name, text, False))
         return out
     if name in ("source", "."):
-        if args and P.has_expansion(args[0]) and P.has_git_word(whole):
-            out.append(Trigger(cmd, "source of a computed path", args[0], False))
+        if args and (P.has_expansion(args[0]) or args[0] in _STDIN_WORDS) and (P.has_git_word(whole) or _hidden(stdin_text, whole)):
+            out.append(Trigger(cmd, "source of a computed path or standard input", stdin_text or args[0], False))
         return out
     key = "python" if _PY.match(name) else name
     if key in _INLINE_FLAGS:
@@ -257,8 +274,11 @@ def _c_cmd(cmd: P.Cmd, whole: str, call: "P.GitCall | None") -> list[Trigger]:
                 out.append(Trigger(cmd, "ssh to this machine", remote, True))
         return out
     if name in ("xargs", "parallel"):
-        if _runs_git(_after_options(args, _XARGS_VALUED if name == "xargs" else _PARALLEL_VALUED)):
+        run = _after_options(args, _XARGS_VALUED if name == "xargs" else _PARALLEL_VALUED)
+        if _runs_git(run):
             out.append(Trigger(cmd, name, " ".join(args), False))
+        elif run and os.path.basename(run[0]).lower() in T.SHELLS and cmd.piped_in and bodies and _hidden(bodies, whole):
+            out.append(Trigger(cmd, name + " " + run[0] + " fed by a pipe", bodies, False))  # `... | xargs sh -c '{}'`, the lines come from a heredoc
         return out
     if name in ("watch", "script", "su", "flock"):
         text = " ".join(args)
@@ -363,9 +383,10 @@ def _git_exec(cmd: P.Cmd, call: P.GitCall) -> list[Trigger]:
 
 def c_triggers(parsed: P.Parsed) -> list[Trigger]:
     whole = " ".join(" ".join(c.words) for c in parsed.cmds)
+    bodies = "\n".join(parsed.all_bodies)
     out: list[Trigger] = []
     for cmd in parsed.cmds:
-        out.extend(_c_cmd(cmd, whole, P.git_call(cmd)))
+        out.extend(_c_cmd(cmd, whole, P.git_call(cmd), bodies))
     return out
 
 
@@ -400,11 +421,30 @@ def names_primary(ctx: "G.Ctx", text: str) -> bool:
     return False
 
 
+_HOME_USE_RE = re.compile(r"(?:^|[;&|(\s])cd\s*(?:$|[;&|)]|~)|(?<![\w.])~(?:/|\s|$)|\$\{?HOME\b")
+
+
+def _uses_home(text: str) -> bool:
+    return _HOME_USE_RE.search(text) is not None
+
+
 def row_c(ctx: "G.Ctx", triggers: list[Trigger]) -> "G.Verdict | None":
     if not ctx.session:
         return None
     for tr in triggers:
         outer = [t for t in G.targets_of(ctx, tr.cmd, None) if t.cls == "primary"]
+        if tr.kind in (_EXP, _EXP_OPT):
+            # The rest of an expansion-headed command read as git's own: its -C, --git-dir and --work-tree are classified.
+            call = P._split_git(tr.cmd.args)
+            if call.dash_c or call.git_dirs or call.work_trees:
+                named = [t for t in G.targets_of(ctx, tr.cmd, call) if t.cls == "primary"]
+                if named:
+                    return G._deny("C", named[0].label, tr.kind, G._text("C", what=tr.kind, target=named[0].label))
+            if tr.kind == _EXP_OPT and not names_primary(ctx, tr.text):
+                continue
+        if ctx.parsed.home_reassigned and _uses_home(tr.text) and not tr.needs_path:
+            # HOME is assigned somewhere in the command, so a bare `cd`, `~` or `$HOME` in hidden text may reach the primary.
+            return G._deny("C", ctx.res.primary or "", tr.kind, G._text("C", what=tr.kind, target=ctx.res.primary))
         if tr.needs_path:
             # An expansion in the hidden text (`ssh localhost "cd $PWD && git commit"`) may spell the primary: read as naming it.
             if names_primary(ctx, tr.text) or (P.has_expansion(tr.text) and P.has_git_word(tr.text)):

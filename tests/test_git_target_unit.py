@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import time
+import warnings
 
 import pytest
 
@@ -48,11 +49,11 @@ class World:
         self.subs = {
             "<primary>": sp(p), "<nested>": sp(layout.nested), "<sibling>": sp(layout.sibling), "<holder>": sp(layout.holder),
             "<other>": sp(layout.other), "<scratch>": sp(layout.scratch), "<link>": sp(layout.link), "<common>": sp(layout.common),
-            "<linknested>": sp(layout.link_nested),
+            "<linknested>": sp(layout.link_nested), "<bare>": sp(layout.bare),
             "<primary-win>": str(p), "<primary-fwd>": p.as_posix(), "<primary-msys>": str(p),
         }
         self.cwds = {"primary": p, "nested": layout.nested, "sibling": layout.sibling, "holder": layout.holder, "other": layout.other,
-                     "scratch": layout.scratch}
+                     "scratch": layout.scratch, "bare": layout.bare}
 
     def expand(self, text: str) -> str:
         for k, v in self.subs.items():
@@ -105,6 +106,8 @@ def test_each_directory_classifies_by_gits_own_answer_not_by_a_path_prefix(world
     assert res.classify(str(L.holder)) == "primary"
     assert res.classify(str(L.other)) == "elsewhere"
     assert res.classify(str(L.scratch)) == "elsewhere"
+    assert res.classify(str(L.bare)) == "elsewhere", "a bare repository: rev-parse --show-toplevel exits 128 there, its git dir says elsewhere"
+    assert res.classify(str(L.other / ".git")) == "elsewhere", "another repository's own .git directory"
     assert res.classify(str(L.common / "hooks")) == "primary"
     assert res.classify(str(L.common / "worktrees" / "one")) == "primary"
     assert res.classify(str(L.nested / "no" / "such" / "dir")) == "worktree"
@@ -379,12 +382,15 @@ def test_a_deny_through_the_hook_with_a_non_ascii_path_is_at_most_400_bytes(tmp_
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update({"CLAUDE_PROJECT_DIR": str(layout.primary), "NX_HOOK_PYTHON": sys.executable, "PYTHONIOENCODING": "utf-8"})
     sp = (lambda q: q.as_posix()) if WINDOWS else str
+    assert len("\u4e2d" * 66) <= 70 < len(("\u4e2d" * 66).encode("utf-8")), "the case must fit the old cut by characters and not by bytes"
     seen = {}
     for label, cmd, cwd in (
         ("A", "git commit -m x", layout.primary),
         ("A", f"git -C {sp(layout.primary)} commit -m x", layout.nested),
         ("C", f"bash -c 'git -C {sp(layout.primary)} status'", layout.nested),
         ("B", "git stash pop", layout.nested),
+        # 66 characters (a character-counting cut leaves it alone) of 3 bytes each (198 bytes): the cut must be by bytes
+        ("A", "git " + "\u4e2d" * 66, layout.primary),
     ):
         payload = {"tool_name": "Bash", "tool_input": {"command": cmd}, "agent_id": "a1", "agent_type": "w", "cwd": str(cwd)}
         done = subprocess.run([sys.executable, str(HARNESS), home, str(GUARD)], input=json.dumps(payload), capture_output=True,
@@ -394,6 +400,8 @@ def test_a_deny_through_the_hook_with_a_non_ascii_path_is_at_most_400_bytes(tmp_
         seen[label] = max(seen.get(label, 0), len(reason.encode("utf-8")))
         assert len(reason.encode("utf-8")) <= 400, (cmd, len(reason.encode("utf-8")), reason)
         assert "violation, not a workaround" in reason
+        if "\u4e2d" in cmd:
+            assert "..." in reason, "the 198-byte verb was not cut: only a byte count would cut it"
     assert set(seen) == {"A", "B", "C"}
 
 
@@ -580,27 +588,47 @@ def _p95(xs: list[float]) -> float:
 
 def test_the_hook_answers_inside_the_latency_ceiling_and_the_windows_start_up_leaves_the_rule_its_budget(tmp_path, capsys) -> None:
     """Runs the hook as a subprocess over an allow case that needs no git (the start-up) and over allow cases that do (the
-    rule), under target. The figures print with ``-s``; the derived Windows budget is 4 s less the start-up p95, floor 1.5 s."""
-    layout = R.build(tmp_path / "repos", settings={"subagent_git": "target"})
-    home = plain_home(tmp_path / "home")
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env.update({"CLAUDE_PROJECT_DIR": str(layout.primary), "NX_HOOK_PYTHON": sys.executable})
-
-    def timed(cmd: str, cwd: pathlib.Path) -> float:
-        payload = {"tool_name": "Bash", "tool_input": {"command": cmd}, "agent_id": "a1", "agent_type": "w", "cwd": str(cwd)}
-        t0 = time.perf_counter()
-        done = subprocess.run([sys.executable, str(HARNESS), home, str(GUARD)], input=json.dumps(payload), capture_output=True,
-                              text=True, encoding="utf-8", timeout=30, env=env, cwd=str(layout.scratch))
-        assert done.returncode == 0, done.stderr
-        return time.perf_counter() - t0
-
-    start_up = [timed("ls -la", layout.nested) for _ in range(15)]
-    nested = layout.nested.as_posix() if WINDOWS else str(layout.nested)
-    rule = [timed(c, layout.primary) for c in ("git status --short", "git log --oneline -3", f"git -C {nested} add f.txt && git -C {nested} commit -m x") * 4]
-    ceiling = 0.4 if not WINDOWS else 1.0  # the RDR's figures, printed; the assertion below is a looser fence for a loaded CI host
+    rule), under target AND under the seatbelt in a repository with a tracked project file (the HEAD-ask cost). The figures
+    print with ``-s``; a p95 over the RDR's ceiling WARNS (it is a fact for the reviewer), over twice the ceiling it fails (a
+    loaded CI host is not a regression). The derived Windows budget is 4 s less the start-up p95, floor 1.5 s."""
+    ceiling = 0.4 if not WINDOWS else 1.0
     out = sys.stdout.write
+    results: dict[str, float] = {}
+    start_up: list[float] = []
+    for label, settings in (("target", {"subagent_git": "target"}), ("seatbelt, tracked project file", {"preflight": "true"})):
+        layout = R.build(tmp_path / label.split(",")[0] / "repos", settings=settings)
+        home = plain_home(tmp_path / label.split(",")[0] / "home")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update({"CLAUDE_PROJECT_DIR": str(layout.primary), "NX_HOOK_PYTHON": sys.executable})
+
+        def timed(cmd: str, cwd: pathlib.Path) -> float:
+            payload = {"tool_name": "Bash", "tool_input": {"command": cmd}, "agent_id": "a1", "agent_type": "w", "cwd": str(cwd)}
+            t0 = time.perf_counter()
+            done = subprocess.run([sys.executable, str(HARNESS), home, str(GUARD)], input=json.dumps(payload), capture_output=True,
+                                  text=True, encoding="utf-8", timeout=30, env=env, cwd=str(layout.scratch))
+            assert done.returncode == 0, done.stderr
+            return time.perf_counter() - t0
+
+        if not start_up:
+            start_up = [timed("ls -la", layout.nested) for _ in range(15)]
+        nested = layout.nested.as_posix() if WINDOWS else str(layout.nested)
+        rule = [timed(c, layout.primary) for c in ("git status --short", "git log --oneline -3", f"git -C {nested} add f.txt && git -C {nested} commit -m x") * 4]
+        results[label] = _p95(rule)
     with capsys.disabled():
-        out(f"\nhook start-up p95 {_p95(start_up) * 1000:.0f} ms; rule p95 {_p95(rule) * 1000:.0f} ms (ceiling {ceiling * 1000:.0f} ms); "
-            f"Windows budget would be {RS.windows_budget(_p95(start_up)):.2f} s\n")
-    assert _p95(rule) <= 2 * ceiling
+        out(f"\nhook start-up p95 {_p95(start_up) * 1000:.0f} ms; "
+            + "; ".join(f"{k} p95 {v * 1000:.0f} ms" for k, v in results.items())
+            + f" (ceiling {ceiling * 1000:.0f} ms); Windows budget would be {RS.windows_budget(_p95(start_up)):.2f} s\n")
+    for label, p95 in results.items():
+        if p95 > ceiling:
+            warnings.warn(f"RDR-260 latency: {label} p95 {p95 * 1000:.0f} ms is over the {ceiling * 1000:.0f} ms ceiling", stacklevel=1)
+        assert p95 <= 2 * ceiling, (label, p95)
     assert RS.windows_budget(_p95(start_up)) >= RS.WINDOWS_BUDGET_FLOOR_S
+
+
+def test_the_stop_comparison_leaves_the_hooks_own_timeout_a_margin() -> None:
+    """The SubagentStop comparison runs before the nudge verb and takes ``AT_STOP_S``; hooks.json gives the stop hook 10 s."""
+    hooks = json.loads((PROJECT_ROOT / "conexus" / "hooks" / "hooks.json").read_text(encoding="utf-8"))
+    entries = [h for e in hooks["hooks"]["SubagentStop"] for h in e["hooks"]]
+    timeout = min(int(h["timeout"]) for h in entries)
+    assert O.AT_STOP_S + 3.0 <= timeout, f"AT_STOP_S {O.AT_STOP_S} leaves under 3 s of the stop hook's {timeout} s for the nudge verb"
+    assert O.MAX_S <= 1.0, "the PreToolUse oracle keeps the RDR's one second"
