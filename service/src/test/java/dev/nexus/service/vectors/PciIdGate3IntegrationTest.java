@@ -502,6 +502,19 @@ class PciIdGate3IntegrationTest extends PciIdIndexSupport {
             r.reconcileOnce();
             assertThat(validNameIndexed(tenant)).isEmpty();
             assertThat(validIdIndexed(tenant)).containsExactly(id);
+            // The leaf size rule must stay quiet in the pass below: the HeldWrite holds any REINDEX CONCURRENTLY open, and its
+            // leaf_size REINDEX of the leaf's own HNSW index sorts ahead of the id index's (largest first). It reads the leaf's
+            // row estimate, max(n_live_tup, reltuples); at the true 220 rows the leaf's own index is over 1.5x the reference a
+            // row, at 300 it is not. An autoanalyze after the delete (80 rows, over the leaf's threshold of 56) moves the
+            // estimate to 220 on its own clock, which is what failed CI run 46260756388. So the estimate is pinned at 300 here.
+            var leafTable = DSL.table(DSL.name(leaf(tenant).schema(), leaf(tenant).name()));
+            asSuperuser(su -> {
+                su.connection(c -> {
+                    dev.nexus.service.PgContainerHelper.setTableStorageParams(c, leafTable, java.util.Map.of("autovacuum_enabled", "false"));
+                    dev.nexus.service.PgContainerHelper.analyzeTable(c, leafTable);
+                });
+                return null;
+            });
             deleteRows(tenant, name("idreindex"), 80);           // deletes since build: the id index is a REINDEX candidate
             PciReconciler restarted = reconciler(reindexSettings());
 
