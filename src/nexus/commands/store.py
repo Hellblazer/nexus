@@ -1145,7 +1145,7 @@ def export_cmd(
         if output and not out_dir.exists():
             out_dir.mkdir(parents=True, exist_ok=True)
         from nexus.collection_errors import RetiredNoSuccessorError  # noqa: PLC0415 — deferred: CLI startup cost
-        from nexus.db.retired_rows import RetiredSkips  # noqa: PLC0415 — deferred: CLI startup cost
+        from nexus.db.engine_errors.retired_rows import RetiredSkips  # noqa: PLC0415 — deferred: CLI startup cost
 
         # RDR-229 R7: the engine refuses a by-label read of a retired collection that has no live successor. The
         # listing cannot say which rows those are, so the export decides: it is reported below, never an ERROR line.

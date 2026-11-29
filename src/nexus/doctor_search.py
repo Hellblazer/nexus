@@ -53,7 +53,7 @@ from typing import Any, Callable
 import click
 
 from nexus.collection_errors import RetiredNoSuccessorError
-from nexus.db.retired_rows import RetiredSkips
+from nexus.db.engine_errors.retired_rows import RetiredSkips
 
 _CHASH_SHAPE = re.compile(r"chash:[0-9a-f]{64}(:\d+-\d+)?")
 

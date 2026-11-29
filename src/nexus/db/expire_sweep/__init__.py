@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from nexus.collection_errors import RetiredNoSuccessorError
-from nexus.db.retired_rows import RetiredSkips
+from nexus.db.engine_errors.retired_rows import RetiredSkips
 
 if TYPE_CHECKING:
     from nexus.db.http_vector_client import HttpVectorClient
