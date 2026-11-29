@@ -489,15 +489,36 @@ def test_failed_to_lint_refuses_even_beside_a_clean_pass_line(tmp_path: Path, mo
 
 
 def test_a_config_only_push_lints_all_of_src_and_refuses_when_an_unchanged_file_breaks_the_new_rules(tmp_path: Path, real_uvx: str) -> None:
-    """A push that adds a rule and touches no src file: CI lints all of src/ under it, so the gate does too (files=("src/",))."""
+    """A push that adds a rule and touches no src file: CI lints all of src/ under it, so the gate does too, and names the path it changed."""
     new_rules = '[tool.ruff.lint]\nselect = ["PLC0415", "T20"]\n'
     tree = _ruff_tree(tmp_path, {"src/nexus/untouched.py": "print('x')\n", "src/nexus/other.py": CLEAN_MODULE}, pyproject=new_rules)
-    outcome = gate.run_check(RUFF, tree, [sys.executable], [sys.executable], files=gate.RUFF_ALL_OF_SRC)
+    outcome = gate.run_check(RUFF, tree, [sys.executable], [sys.executable], files=(*gate.RUFF_ALL_OF_SRC, "pyproject.toml"))
     assert not outcome.ok and "src/nexus/untouched.py:1:" in outcome.detail and "T201" in outcome.detail, outcome.detail
-    assert "all of src/" in outcome.detail
+    assert "all of src/ (pyproject.toml changed)" in outcome.detail, outcome.detail
     ok_tree = _ruff_tree(tmp_path / "ok", {"src/nexus/other.py": CLEAN_MODULE}, pyproject=new_rules)
-    ok = gate.run_check(RUFF, ok_tree, [sys.executable], [sys.executable], files=gate.RUFF_ALL_OF_SRC)
-    assert ok.ok and "linted all of src/" in ok.note, ok.note
+    ok = gate.run_check(RUFF, ok_tree, [sys.executable], [sys.executable], files=(*gate.RUFF_ALL_OF_SRC, "pyproject.toml"))
+    assert ok.ok and ok.note.endswith("linted all of src/, all clean (pyproject.toml changed)"), ok.note
+
+
+@pytest.mark.parametrize(("config", "named", "not_named"), [
+    (("pyproject.toml",), "(pyproject.toml changed)", ".github/workflows/ci.yml"),
+    ((".github/workflows/ci.yml",), "(.github/workflows/ci.yml changed)", "pyproject.toml"),
+    (("pyproject.toml", ".github/workflows/ci.yml"), "(pyproject.toml and .github/workflows/ci.yml changed)", None),
+], ids=["pyproject only", "ci.yml only", "both"])
+def test_the_config_only_note_and_refusal_name_only_the_config_paths_the_push_changed(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: tuple[str, ...], named: str, not_named: str | None) -> None:
+    """The notes say which of the two paths changed: pyproject.toml, ci.yml, or both. A fake uvx stands in for ruff (no network)."""
+    _fake_uvx(tmp_path, monkeypatch, 'echo "All checks passed!"\n')
+    tree = _ruff_tree(tmp_path, {"src/nexus/mod.py": CLEAN_MODULE})
+    ok = gate.run_check(RUFF, tree, [sys.executable], [sys.executable], files=(*gate.RUFF_ALL_OF_SRC, *config))
+    assert ok.ok and ok.note.endswith(f"linted all of src/, all clean {named}"), ok.note
+    if not_named:
+        assert not_named not in ok.note
+    (tmp_path / "bin" / "uvx").write_text('#!/bin/sh\necho "src/nexus/mod.py:1:1: T201 `print` found"; echo "Found 1 error."; exit 1\n')
+    red = gate.run_check(RUFF, tree, [sys.executable], [sys.executable], files=(*gate.RUFF_ALL_OF_SRC, *config))
+    assert not red.ok and f"all of src/ {named}" in red.detail, red.detail
+    if not_named:
+        assert not_named not in red.detail
 
 
 def test_the_ruff_version_is_the_one_ci_pins_not_a_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

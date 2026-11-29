@@ -199,6 +199,8 @@ RUFF_FAILED_TO_LINT = re.compile(r"^warning: Failed to lint ", re.M)
 RUFF_NO_FILES = re.compile(r"^warning: No Python files found", re.M)
 #: A push that changes the ruff config (pyproject.toml) or the pin (ci.yml) changes what CI lints under: it lints all of src/, as CI does.
 RUFF_CONFIG_PATHS = ("pyproject.toml", RUFF_WORKFLOW)
+#: The files a config-only (or config-and-src) push hands the ruff check: ``src/`` as a whole, then the config paths the push changed,
+#: which the notes and refusals name (they are not ruff targets).
 RUFF_ALL_OF_SRC = ("src/",)
 
 
@@ -643,7 +645,10 @@ def _run_ruff(spec: Spec, tree: Path, files: list[str], started: float) -> Outco
     pin, problem = ruff_pin(tree)
     if pin is None:
         return refuse(problem)
-    whole = tuple(files) == RUFF_ALL_OF_SRC
+    whole = RUFF_ALL_OF_SRC[0] in files
+    changed_config = [f for f in files if f in RUFF_CONFIG_PATHS]
+    targets = list(RUFF_ALL_OF_SRC) if whole else list(files)
+    via = f" ({' and '.join(changed_config)} changed)" if changed_config else ""
     if not files:
         return Outcome(spec.name, True, "", time.monotonic() - started,
                        note="ruff examined nothing: every changed src .py file is deleted at the tip, so there is nothing to lint")
@@ -652,8 +657,8 @@ def _run_ruff(spec: Spec, tree: Path, files: list[str], started: float) -> Outco
     if uvx is None:
         return refuse("uvx is not on PATH, so ruff could not run: a ruff that cannot run refuses, it never passes. Install uv "
                       "(https://docs.astral.sh/uv/), or override on the record")
-    command = [uvx, f"ruff@{pin}", "check", "--no-cache", "--output-format", "concise", "--force-exclude", "--", *files]
-    shown = f"cd <the tip's tree> && uvx ruff@{pin} check --force-exclude -- {' '.join(files[:6])}{' ...' if len(files) > 6 else ''}"
+    command = [uvx, f"ruff@{pin}", "check", "--no-cache", "--output-format", "concise", "--force-exclude", "--", *targets]
+    shown = f"cd <the tip's tree> && uvx ruff@{pin} check --force-exclude -- {' '.join(targets[:6])}{' ...' if len(targets) > 6 else ''}"
     try:
         returncode, out = _run_child(command, tree, env)
     except subprocess.TimeoutExpired as exc:
@@ -661,7 +666,7 @@ def _run_ruff(spec: Spec, tree: Path, files: list[str], started: float) -> Outco
     except OSError as exc:
         return refuse(f"ruff could not start: {exc}; a ruff that cannot run refuses, it never passes")
     if returncode == 1 and RUFF_FINDING.search(out):
-        what = "all of src/ (the ruff config or pin changed)" if whole else f"{len(files)} changed src file(s)"
+        what = f"all of src/{via}" if whole else f"{len(files)} changed src file(s)"
         return refuse(f"{_excerpt(out)}\n  ({what} linted with ruff {pin}, the version ci.yml pins; {shown})")
     if returncode != 0:
         return refuse(f"ruff crashed or could not reach a verdict (exit {returncode}, no finding count): a crash refuses, it never "
@@ -681,11 +686,10 @@ def _run_ruff(spec: Spec, tree: Path, files: list[str], started: float) -> Outco
                             f"{'src/' if whole else 'every changed src file'}, as CI's `ruff check src/` would")
     if whole:
         return Outcome(spec.name, True, "", time.monotonic() - started,
-                       note=f"ruff {pin} (ci.yml's pin) linted all of src/, all clean (the push changes the ruff config or the pin: "
-                            f"{', '.join(RUFF_CONFIG_PATHS)})")
-    listed = ", ".join(files[:5]) + (f", +{len(files) - 5} more" if len(files) > 5 else "")
+                       note=f"ruff {pin} (ci.yml's pin) linted all of src/, all clean{via}")
+    listed = ", ".join(targets[:5]) + (f", +{len(targets) - 5} more" if len(targets) > 5 else "")
     return Outcome(spec.name, True, "", time.monotonic() - started,
-                   note=f"ruff {pin} (ci.yml's pin) linted {len(files)} changed src file(s), all clean: {listed}")
+                   note=f"ruff {pin} (ci.yml's pin) linted {len(targets)} changed src file(s), all clean: {listed}")
 
 
 def run_check(spec: Spec, tree: Path, python: list[str], pytest_cmd: list[str], ledger_reason: str = "", base: str = "",
@@ -1009,7 +1013,8 @@ def run_gate(repo: Path, base: str, tip: str, proofs: list[Path], skips: dict[st
         specs = {n: SPECS[n] for n in selected}
         # What ruff lints: the changed src .py files the tip still has (a deleted one is selected but has nothing to lint).
         # A change to the ruff config or the pin lints all of src/, as CI does, whatever else changed.
-        ruff_files = (RUFF_ALL_OF_SRC if any(p in RUFF_CONFIG_PATHS for p in paths) else
+        changed_config = tuple(c for c in RUFF_CONFIG_PATHS if c in paths)
+        ruff_files = ((*RUFF_ALL_OF_SRC, *changed_config) if changed_config else
                       tuple(sorted(p for p in paths if ruff_path(p) and has_in_tree(repo, tip, p))))
 
         def one(name: str) -> Outcome:

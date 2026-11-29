@@ -109,5 +109,6 @@ def test_a_push_that_only_changes_the_ruff_rules_lints_all_of_src_and_refuses_on
     sha = _commit_paths(work, "add T20", {"pyproject.toml": RUFF_PYPROJECT.replace('["PLC0415"]', '["PLC0415", "T20"]')})
     proc = _push(work, fake_nx, "--skip-write-seam", "the leg is not under test", sha)
     assert proc.returncode == 14 and "PUSH_REFUSED_RUFF" in proc.stdout, proc.stdout + proc.stderr
-    assert "selected by pyproject.toml" in proc.stdout and "src/nexus/prints.py:1:" in proc.stdout and "all of src/" in proc.stdout
+    assert "selected by pyproject.toml" in proc.stdout and "src/nexus/prints.py:1:" in proc.stdout and "all of src/ (pyproject.toml changed)" in proc.stdout
+    assert "pyproject.toml and .github/workflows/ci.yml changed" not in proc.stdout
     assert _git("rev-parse", "refs/heads/develop", cwd=origin) == before
