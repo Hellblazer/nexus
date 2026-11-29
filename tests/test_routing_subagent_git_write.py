@@ -4006,7 +4006,11 @@ def test_hostile_gh_and_exemption_inputs_are_scanned_in_linear_time(hostile, mus
     out, elapsed = _timed_verdict(hostile, shared_repo)
     denied = out.get("permissionDecision") == "deny"
     assert denied == must_deny, f"{hostile[:60]!r}: denied={denied}, wanted {must_deny}"
-    assert elapsed < max(5 * baseline + 0.5, 2.0) and elapsed < 3.0, (
+    # Both timings include the hook's own process start, which under xdist on native Windows can
+    # take over a second on its own (2026-11-28: a 1.10s small run, then 3.07s, failing a flat 3.0s
+    # cap). So the absolute cap bounds the scan's own cost, beyond that start; a quadratic scan of a
+    # 24 kB command still costs far more than 2.5s, and the relative bound is unchanged.
+    assert elapsed < max(5 * baseline + 0.5, 2.0) and elapsed - baseline < 2.5, (
         f"scan of a {len(hostile)}-byte command took {elapsed:.2f}s (small run {baseline:.2f}s)"
     )
 
