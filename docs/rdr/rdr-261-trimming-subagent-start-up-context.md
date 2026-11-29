@@ -2,12 +2,12 @@
 title: "Trimming subagent start-up context: nexus-only agent copies without CLAUDE.md, a project-named rules file, and agent bodies cut to their role"
 id: RDR-261
 type: Technical Debt
-status: draft
+status: accepted
 priority: medium
 author: Hal Hildebrand
 reviewed-by: self
 created: 2026-11-29
-accepted_date:
+accepted_date: 2026-11-29
 related_issues: []
 related: [RDR-143, RDR-258, RDR-259, RDR-260]
 ---
