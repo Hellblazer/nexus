@@ -622,17 +622,18 @@ REEMBED_PROBES = {
 #: RDR-229 R7 (nexus-p2m1x.25): the 27 read routes that refuse a label-addressed read of a retired collection with no live successor. The leg
 #: cannot make that tombstone (it would delete a collection's successor in the cloud), so the probe is the one request it CAN send to each route: a
 #: read that names a label no registry row has. The route boundary must let that through to the handler (the guard refuses only a retired label), so
-#: the probe asserts the route answers, is not a 405, and carries neither retired reason. A refusal for the right cause (a retired label) is
+#: the probe asserts the route answers, is not a 405, and carries neither retired reason. A route that names several collections takes the
+#: label in `collections` (a list), as CollectionRouteCensus.many() sends it; the others take `collection`, `source_collection` for chunk_grounded. A refusal for the right cause (a retired label) is
 #: pinned by RetiredLabelReadersTest, the engine's own gate. Each entry is (verb, path, collection field, extra payload or query).
 _R7_READS: tuple[tuple[str, str, str, dict[str, object]], ...] = (
-    ("POST", "/v1/vectors/search", "collection", {"query": "r7"}),
-    ("POST", "/v1/vectors/query", "collection", {"query": "r7"}),
-    ("POST", "/v1/vectors/search-per-collection", "collection", {"query": "r7", "limit": 5, "per_collection_k": 5}),
-    ("POST", "/v1/vectors/hybrid-search", "collection", {"query": "r7"}),
-    ("POST", "/v1/vectors/search-metadata-scoped", "collection", {"query": "r7"}),
+    ("POST", "/v1/vectors/search", "collections", {"query": "r7"}),
+    ("POST", "/v1/vectors/query", "collections", {"query": "r7"}),
+    ("POST", "/v1/vectors/search-per-collection", "collections", {"query": "r7", "limit": 5, "per_collection_k": 5}),
+    ("POST", "/v1/vectors/hybrid-search", "collections", {"query": "r7"}),
+    ("POST", "/v1/vectors/search-metadata-scoped", "collections", {"query": "r7"}),
     ("POST", "/v1/vectors/search-topic-scoped", "collection", {"query": "r7", "topic": "r7"}),
-    ("POST", "/v1/vectors/search-graph-hop", "collection", {"query": "r7", "seeds": ["1.1.1"]}),
-    ("POST", "/v1/vectors/search-aspect-scoped", "collection", {"query": "r7"}),
+    ("POST", "/v1/vectors/search-graph-hop", "collections", {"query": "r7", "seeds": ["1.1.1"]}),
+    ("POST", "/v1/vectors/search-aspect-scoped", "collections", {"query": "r7"}),
     ("POST", "/v1/vectors/get", "collection", {}),
     ("POST", "/v1/vectors/get-all-metadata", "collection", {}),
     ("POST", "/v1/vectors/store-get", "collection", {}),
@@ -640,7 +641,7 @@ _R7_READS: tuple[tuple[str, str, str, dict[str, object]], ...] = (
     ("POST", "/v1/vectors/store-list", "collection", {}),
     ("GET", "/v1/taxonomy/topics", "collection", {}),
     ("GET", "/v1/taxonomy/topics/unreviewed", "collection", {}),
-    ("GET", "/v1/taxonomy/topics/resolve", "collection", {}),
+    ("GET", "/v1/taxonomy/topics/resolve", "collection", {"label": "r7"}),
     ("GET", "/v1/taxonomy/top_topics", "collection", {}),
     ("GET", "/v1/taxonomy/chunk_grounded", "source_collection", {"doc_id": "0" * 63 + "1"}),
     ("GET", "/v1/taxonomy/audit", "collection", {}),
@@ -649,7 +650,7 @@ _R7_READS: tuple[tuple[str, str, str, dict[str, object]], ...] = (
     ("POST", "/v1/taxonomy/assignments/unassigned", "collection", {}),
     ("POST", "/v1/taxonomy/centroids/query", "collection", {"embedding": [0.1]}),
     ("GET", "/v1/taxonomy/centroids/by_collection", "collection", {}),
-    ("GET", "/v1/aspects/get", "collection", {}),
+    ("GET", "/v1/aspects/get", "collection", {"source_path": "r7.md"}),
     ("GET", "/v1/aspects/list_by_collection", "collection", {}),
     ("GET", "/v1/catalog/resolve_span", "collection", {"span_chash": "0" * 63 + "1"}),
 )
@@ -661,22 +662,23 @@ from nexus.db.t2._refreshable_client import RefreshableHttpStoreMixin as _Wire
 retired = {"collection_superseded", "retired_no_successor"}
 cat = _get_catalog()
 label = "@label@-r7-read-probe"
-fields = {"@field@": label, **@extra@}
+fields = {"@field@": [label] if "@field@" == "collections" else label, **@extra@}
 try:
     if "@verb@" == "POST":
         _Wire._post(cat, "@path@", fields, idempotent=False, mutates=False)
     else:
         _Wire._get(cat, "@path@", params=fields)
-    status = 200
 except httpx.HTTPStatusError as exc:
     status = exc.response.status_code
     try:
         body = exc.response.json()
     except ValueError:
         body = None
-    reason = body.get("reason") if isinstance(body, dict) else None
+    # an engine that serves the route answers an unknown label with a JSON object (the typed 4xx); a body that is not one is the edge or a
+    # route the engine does not have, and is no reading of this route
+    assert isinstance(body, dict) and body, f"@verb@ @path@ answered {status} with no JSON object body: {exc.response.text[:200]!r}"
     assert status != 405, f"@verb@ @path@ is not served: 405"
-    assert reason not in retired, f"@path@ refused a label no row has as retired: {body!r}"
+    assert body.get("reason") not in retired, f"@path@ refused a label no row has as retired: {body!r}"
 print("@verb@ @path@ reached, no retired refusal")
 """
 
