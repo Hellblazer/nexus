@@ -59,7 +59,7 @@ from nexus.db.gateway_backoff import (
 from nexus.db.client_identity import client_identity_headers
 from nexus.db.expire_sweep import ExpireIncompleteError, ExpireReport, RetiredNote, sweep_expired  # noqa: F401 — the report types are re-exported: callers import them from here
 from nexus.collection_errors import RetiredNoSuccessorError, chunk_key_refused_error_from_body, retired_no_successor_error_from_body, superseded_write_error_from_body
-from nexus.db.vector_errors import VectorServiceError  # noqa: F401 — defined in a leaf module so collection_errors can subclass it; re-exported here
+from nexus.db.engine_errors.vector_errors import VectorServiceError  # noqa: F401 — defined in a leaf module so collection_errors can subclass it; re-exported here
 from nexus.db.engine_reasons import (
     QUARANTINE_RESTORE_BUSY_REASON,
     RENAME_BUSY_REASON,
