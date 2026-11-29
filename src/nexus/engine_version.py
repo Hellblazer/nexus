@@ -757,7 +757,12 @@ from __future__ import annotations
 #: native Liquibase reflection metadata), RDR-167 Phase 1's correlation id,
 #: request_failed line and log-sink escaping, and RDR-134's topic coverage.
 #: Paired: the cloud deploy follows the client tag.
-REQUIRED_ENGINE_VERSION: tuple[int, int, int] = (0, 1, 204)
+#: 0.1.205 (conexus 8.5.10): pairs with engine-service-v0.1.205. It carries
+#: RDR-236 Phase 4 Step 2c, the chunk-metadata key allowlist (nexus-6pfgb.66):
+#: log-only by default on managed and local launches, enforce opt-in by
+#: NX_CHUNK_KEY_CHECK_MODE. Not additive (abdbfc579a), so the pin rises with it
+#: and the deploy pairs with this release.
+REQUIRED_ENGINE_VERSION: tuple[int, int, int] = (0, 1, 205)
 
 #: nexus-5uoxu: the first engine version whose telemetry trim honors the
 #: ``dry_run`` field (the 3-arg ``trimSearchTelemetry`` overload, re-landed
