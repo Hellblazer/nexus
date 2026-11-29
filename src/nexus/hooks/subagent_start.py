@@ -232,7 +232,7 @@ _AGENT_PROTOCOL = (
 )
 
 #: One constant per row of the Orchestration table, each declared in ``tests/plugin-audience.yaml``. Every reader gets the
-#: head, Completion, Inbox and Search scope rows; the Git row goes where the full guard runs (``subagent_git`` strict).
+#: head, Completion, Inbox and Search scope rows; the Git row goes where the target rule or the full guard runs (``subagent_git`` target or strict).
 _ORCH_HEAD = (
     "\n## Orchestration (Required)\n\n"
     "| Directive | Rule |\n"
@@ -251,8 +251,9 @@ _ORCH_INBOX = (
 )
 
 _ORCH_GIT = (
-    "| Git | Shared tree: NEVER git add/commit (a hook enforces this; linked worktrees "
-    "exempt). Hand back diffs+paths; orchestrator commits pathspec-limited |\n"
+    "| Git | The primary checkout is read-only for agents and shared state (stash, other worktrees' "
+    "branches, config) is off limits; a hook enforces both. In a worktree your caller also works "
+    "in, hand back diffs+paths unless your brief says to commit. |\n"
 )
 
 _ORCH_SEARCH_SCOPE = (
@@ -264,9 +265,9 @@ _ORCH_SEARCH_SCOPE = (
 
 def _orchestration(payload: dict) -> str:
     """The Orchestration table for this dispatch: the head, Completion, Inbox and Search scope for everyone, and the Git row
-    where the project or the user turned the full subagent git guard on (``subagent_git`` strict)."""
+    where the project or the user turned the target rule or the full subagent git guard on (``subagent_git`` target or strict)."""
     rows = [_ORCH_HEAD, _ORCH_COMPLETION, _ORCH_INBOX]
-    if _guard_mode(payload, head=True) == "strict":  # as the guard answers: a repository strict only at HEAD gets the row too
+    if _guard_mode(payload, head=True) in ("target", "strict"):  # as the guard answers: a repository strict only at HEAD gets the row too
         rows.append(_ORCH_GIT)
     rows.append(_ORCH_SEARCH_SCOPE)
     return "".join(rows)

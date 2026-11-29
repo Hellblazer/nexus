@@ -149,6 +149,9 @@ def main(argv: list[str]) -> None:
     import _audience  # noqa: PLC0415 -- after the sys.path insert
 
     _audience._ACCOUNT_HOME_OVERRIDE = home
+    # The tests of the old proximity scan (kept through RDR-260's soak) ask for it alone: strict otherwise runs the target rule too.
+    if os.environ.get("NX_TEST_STRICT_LEGACY_ONLY") == "1":
+        _audience.TARGET_IN_STRICT_OVERRIDE = False
     # The seam lives in this process. A script's reexec_if_needed() would execv into another interpreter when resolve() names
     # one that differs (a CI runner's thin venv beside uv's python), and the new process has no seam: the real account's flag
     # decides. The marker is the script's own "already re-exec'd" switch.

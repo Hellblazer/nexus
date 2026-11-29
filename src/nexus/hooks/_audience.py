@@ -45,6 +45,11 @@ from typing import Mapping, NamedTuple
 #: In-process test seam. ``None`` reads the real account home; a path replaces it.
 _ACCOUNT_HOME_OVERRIDE: "str | os.PathLike[str] | None" = None
 
+#: In-process test seam (RDR-260). ``subagent_git`` strict runs the old proximity scan AND the target rule during the soak;
+#: ``False`` here runs the old scan alone, so the tests of the old scan keep testing it. Never read from the environment;
+#: ``tests/hooks/audience_harness.py`` sets it. Phase 3 deletes the scan and this seam with it.
+TARGET_IN_STRICT_OVERRIDE: "bool | None" = None
+
 #: Relative to the checkout root.
 PROJECT_FILE_PARTS: tuple[str, ...] = (".nexus", "project.json")
 
@@ -59,7 +64,10 @@ USER_FILE_PARTS: tuple[str, ...] = (".config", "nexus", "conexus.json")
 REMOTE_HOSTS_PARTS: tuple[str, ...] = (".config", "nexus", "remote-test-hosts")
 
 STRICT = "strict"
+TARGET = "target"
 SEATBELT = "seatbelt"
+#: ``subagent_git`` values from the loosest to the strictest (RDR-260): the strictest of the files wins.
+GUARD_RANK: "dict[str, int]" = {SEATBELT: 0, TARGET: 1, STRICT: 2}
 
 #: A settings file over this is not read (a FIFO or a huge file must not stall a hook).
 MAX_FILE_BYTES = 64 * 1024
@@ -524,10 +532,10 @@ def _validate(
             else:
                 add(key, "version must be an integer of 1 or more, got " + _value_text(value), "version 1")
         elif spec.kind == "enum":
-            if value in (STRICT, SEATBELT) and isinstance(value, str):
+            if value in (STRICT, TARGET, SEATBELT) and isinstance(value, str):
                 values[key] = value
             else:
-                add(key, 'must be "strict" or "seatbelt", got ' + _value_text(value), "strict", True)
+                add(key, 'must be "strict", "target" or "seatbelt", got ' + _value_text(value), "strict", True)
                 values[key] = STRICT
                 forced = True
         elif spec.kind == "ids":
@@ -838,14 +846,14 @@ def _combine(s: Settings, copies: "list[tuple[str, _FileRead]]", session: "_File
     explicit_seatbelt = ""
     for source, fr in copies:
         value = fr.values.get("subagent_git")
-        if value == STRICT:
-            if s.values["subagent_git"] != STRICT:
-                s.values["subagent_git"], s.sources["subagent_git"] = STRICT, source
-            if not fr.forced:
+        if value in (STRICT, TARGET):
+            if GUARD_RANK[str(value)] > GUARD_RANK[str(s.values["subagent_git"])]:
+                s.values["subagent_git"], s.sources["subagent_git"] = value, source
+            if value == STRICT and not fr.forced:
                 s.explicit_strict = True
         elif value == SEATBELT and not explicit_seatbelt:
             explicit_seatbelt = source
-    if s.values["subagent_git"] != STRICT and explicit_seatbelt:
+    if s.values["subagent_git"] == SEATBELT and explicit_seatbelt:
         s.sources["subagent_git"] = explicit_seatbelt
     rows: "list[str]" = []
     contributors: "list[str]" = []
@@ -967,12 +975,14 @@ def user_settings() -> "dict[str, object]":
 
 
 def guard_mode(payload: object, head: bool = False) -> str:
-    """``"strict"`` when the project or the user asks for the full subagent git guard, else ``"seatbelt"``. Strict on any error.
+    """The strictest ``subagent_git`` of the files: ``"strict"`` (the full guard), ``"target"`` (the resolved-target rule,
+    RDR-260) or ``"seatbelt"``. Strict on any error.
 
     Pass ``head=True`` only where the answer depends on it (see ``read_settings``): the default reads no ``HEAD``.
     """
     try:
-        return STRICT if read_settings(payload, head=head).values["subagent_git"] == STRICT else SEATBELT
+        value = read_settings(payload, head=head).values["subagent_git"]
+        return str(value) if value in GUARD_RANK else STRICT
     except BaseException:  # noqa: BLE001 -- a tightening reader answers strict
         return STRICT
 
@@ -1363,7 +1373,7 @@ def build_report(cwd: "str | None" = None, versions: "dict[str, str | None] | No
         if head_copy:
             head_differs = (session.raw if session else None) != s.head.raw
             wt = session.values if session else {}
-            if s.head.values.get("subagent_git") == STRICT and wt.get("subagent_git") != STRICT:
+            if GUARD_RANK.get(str(s.head.values.get("subagent_git")), 0) > GUARD_RANK.get(str(wt.get("subagent_git")), 0):
                 loosened.append("subagent_git")
             if set(map(str, s.head.values.get("advice_block") or [])) - set(map(str, wt.get("advice_block") or [])):  # type: ignore[call-overload]
                 loosened.append("advice_block")

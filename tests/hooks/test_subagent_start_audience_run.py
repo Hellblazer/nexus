@@ -45,14 +45,14 @@ class TestOrchestrationRowsBySetting:
         ctx = _context()
         assert "| Directive | Rule |" in ctx
         assert "| Git |" not in ctx
-        assert "NEVER git add/commit" not in ctx
+        assert "The primary checkout is read-only for agents" not in ctx
         assert "| Search scope |" in ctx
 
     def test_a_project_with_the_strict_setting_gets_the_guard_row(self, project_strict_repo: Path) -> None:
         ctx = _context(payload={**json.loads(STDIN_PAYLOAD), "cwd": str(project_strict_repo)})
         assert "| Git |" in ctx
-        assert "NEVER git add/commit" in ctx
-        assert "orchestrator commits pathspec-limited" in ctx
+        assert "The primary checkout is read-only for agents" in ctx
+        assert "hand back diffs+paths unless your brief says to commit" in ctx
         assert "| Search scope |" in ctx
 
     def test_a_repository_strict_only_at_head_gets_the_guard_row_the_guard_denies_for(self, tmp_path: Path) -> None:
@@ -63,7 +63,7 @@ class TestOrchestrationRowsBySetting:
         repo = init_repo(tmp_path / "r", {".nexus/project.json": json.dumps({"version": 1, "subagent_git": "strict"})})
         write_project_settings(repo, subagent_git="seatbelt")
         ctx = _context(payload={**json.loads(STDIN_PAYLOAD), "cwd": str(repo)})
-        assert "| Git |" in ctx and "NEVER git add/commit" in ctx
+        assert "| Git |" in ctx and "The primary checkout is read-only for agents" in ctx
 
     def test_a_plain_repository_gets_no_guard_row_from_the_head_read(self, tmp_path: Path) -> None:
         from tests.hooks.git_shim import init_repo
@@ -74,7 +74,7 @@ class TestOrchestrationRowsBySetting:
 
     def test_a_user_with_the_strict_setting_gets_the_guard_row_in_any_project(self, tmp_path: Path) -> None:
         ctx = _context(account_home=_strict_home(tmp_path))
-        assert "NEVER git add/commit" in ctx
+        assert "The primary checkout is read-only for agents" in ctx
         assert "| Search scope |" in ctx
 
     def test_the_relay_bead_field_takes_a_tracking_id(self) -> None:

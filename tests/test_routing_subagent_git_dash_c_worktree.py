@@ -66,6 +66,7 @@ def _isolate_log(tmp_path, monkeypatch):
     monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path / "isolated-nexus-config"))
     monkeypatch.delenv("NX_SERVICE_URL", raising=False)
     monkeypatch.delenv("NX_REMOTE_TEST_HOSTS", raising=False)
+    monkeypatch.setenv("NX_TEST_STRICT_LEGACY_ONLY", "1")  # RDR-260: these test the old scan alone
     monkeypatch.setenv("NX_DROPPED_WRITES_LOG_PATH", str(tmp_path / "dropped_writes.jsonl"))
 
 

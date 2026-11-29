@@ -634,6 +634,7 @@ import functools
 import re
 import shlex
 import subprocess
+import time
 from collections.abc import Callable
 from typing import Any, NamedTuple
 
@@ -685,6 +686,8 @@ except BaseException:  # noqa: BLE001
     _git_admit = None
 
 RULE_NAME = "subagent_git_write_requires_orchestrator"
+#: The hook's start, for the single deadline the ``target`` rule and its oracle share (RDR-260).
+_T0 = time.monotonic()
 
 #: Index/history writers. These are a HYGIENE concern: ``git add`` mutates
 #: only the index and destroys nothing, ``git commit`` makes history the
@@ -4685,6 +4688,37 @@ def _user_mode(payload: dict[str, Any], command: str) -> None:
     )
 
 
+_GIT_TRIGGER_RE = re.compile(
+    r"(?<![\w.\-])(?:[^\s'\"`;|&()<>=]*/)?(?:git|gh|hub)(?:\.exe)?(?![\w.\-/])|(?:^|[;&|(\s])\$\{?\w+\}?\s+[a-z][a-z-]+",
+    re.I,
+)
+
+
+def _git_trigger(command: str) -> bool:
+    """Text only: a git, gh or hub word, or an expansion as a command word (the shapes of a hidden command)."""
+    return _GIT_TRIGGER_RE.search(command) is not None
+
+
+def _target_gate(payload: dict[str, Any], command: str, mode: str) -> None:
+    """The target rule (RDR-260): inside this guard's own handler, because ``run_hook(fail_closed=False)`` would allow on a
+    crash. An import error or any exception denies a command that has a git word, as the rule's own failure path does."""
+    try:
+        import _git_target_gate  # noqa: PLC0415 -- lazy: an import error is caught here
+        legacy = (lambda: any((_scan_command(command, _normalize_for_primary_scan(command))[0:2]))) if mode == "target" else None
+        _git_target_gate.gate(payload, command, mode, _lib, _T0, legacy, (lambda: _forced_strict_clause(payload, head=True)) if mode == "strict" else None)
+    except SystemExit:
+        raise
+    except BaseException as exc:  # noqa: BLE001
+        _note_hook_error(payload, f"target rule raised {type(exc).__name__}")
+        if _GIT_TRIGGER_RE.search(command):
+            _lib.deny(
+                "The guard could not read this command's state (an error in the rule), so a git command in it is denied. "
+                "Spell it plainly, as its own command, with its target as a literal path, and run it again. "
+                "Hiding a denied command behind a symlink, script file or wrapper is a violation, not a workaround.",
+                summary="subagent git command denied: the target rule failed.",
+            )
+
+
 def body(payload: dict[str, Any]) -> None:
     agent_id = str(payload.get("agent_id") or "")
 
@@ -4695,20 +4729,25 @@ def body(payload: dict[str, Any]) -> None:
     if not command:
         _lib.pass_through()
 
-    # Everything below is the full rule, run only when the project or the user set ``subagent_git`` to
-    # strict. Otherwise the short seatbelt answers: it denies or passes and never falls through, unless
-    # the seatbelt module could not be imported.
-    if _guard_mode(payload) != "strict" and _user_git_seatbelt is not None:
+    # ``subagent_git``: seatbelt (a short deny list, the default), target (the resolved-target rule, RDR-260) or strict (the
+    # proximity scan below AND the target rule). The seatbelt module missing runs the full scan for everyone.
+    mode = _guard_mode(payload)
+    if mode == "seatbelt" and _user_git_seatbelt is not None:
         _user_mode(payload, command)  # a deny exits; a return means the seatbelt passes the command
-        # RDR-259 Decision 1: the committed project settings file can say strict where the working tree does not. Ask
-        # HEAD only when the answer can change: the strict scan would deny this command. Any other call (nearly all of
-        # them) never starts the read, and a repository with no settings file starts no process at all.
-        if _remote_test_host_command(command) is not None:
+        # RDR-259 Decision 1: the committed project settings file can say target or strict where the working tree does not.
+        # Ask HEAD only when the answer can change what runs: the text has a git, gh or hub word or a hidden-command shape.
+        # Any other call (nearly all of them) never starts the read, and a repository with no settings file starts no process.
+        if not _git_trigger(command):
             _lib.pass_through()
-        _spliced, _primary, _relaxed, _view = _scan_command(command, _normalize_for_primary_scan(command))
-        if not _spliced and _primary is None:
+        mode = _guard_mode(payload, head=True)
+        if mode == "seatbelt":
             _lib.pass_through()
-        if _guard_mode(payload, head=True) != "strict":
+    elif mode == "target" and _git_trigger(command):
+        mode = _guard_mode(payload, head=True)  # the committed copy may say strict
+    legacy_alone = mode == "strict" and getattr(sys.modules.get("_audience"), "TARGET_IN_STRICT_OVERRIDE", None) is False
+    if mode in ("target", "strict") and not legacy_alone:
+        _target_gate(payload, command, mode)  # a deny exits; a return means the rule found nothing
+        if mode == "target":
             _lib.pass_through()
 
     # The chas carve-out (nexus-yc7fs): one ssh command whose git runs on the
