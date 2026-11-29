@@ -314,3 +314,68 @@ def seed_chunks_direct(
             f"seed_chunks_direct: psql failed ({proc.returncode}) for tenant {tenant!r} "
             f"collection {collection!r}:\n{proc.stderr}"
         )
+
+
+def merge_chunk_metadata_direct(
+    collection: str,
+    ids: Sequence[str],
+    metadatas: Sequence[dict[str, Any]],
+    *,
+    tenant: str | None = None,
+) -> None:
+    """Merge *metadatas* into the metadata of rows that already exist, by SQL, never the route.
+
+    The statement ``/v1/vectors/update-metadata`` runs (``metadata = stored || incoming``, ``last_written_at``
+    untouched) without the engine's chunk-key check (RDR-236 Phase 4 Step 2c, nexus-6pfgb.66): a test that
+    needs a row shaped the way an older client or another writer left it (keys outside the CHUNK set) cannot
+    send those keys through a route that refuses them under ``NX_CHUNK_KEY_CHECK_MODE=enforce``. Unlike
+    :func:`seed_chunks_direct` it leaves the row's text, vector and ``retention`` alone, so it can dress a
+    row a real write made. Every id must name an existing row of the ambient tenant's *collection*;
+    a miss raises, so a stale id cannot pass as a no-op.
+    """
+    if not ids:
+        return
+    if len(metadatas) != len(ids):
+        raise ValueError(f"{len(ids)} ids but {len(metadatas)} metadatas")
+    for chash in ids:
+        if len(chash) != 64 or any(c not in "0123456789abcdef" for c in chash):
+            raise ValueError(f"chunk id {chash!r} is not a 64-char lowercase hex chash")
+    ambient = ambient_tenant()
+    if tenant is not None and tenant != ambient:
+        raise ValueError(f"tenant={tenant!r} but NX_SERVICE_TOKEN is bound to {ambient!r}")
+    tenant = ambient
+    first_wins: dict[str, dict[str, Any]] = {}
+    for chash, meta in zip(ids, metadatas, strict=True):
+        first_wins.setdefault(chash, meta)
+    distinct = list(first_wins)
+    values = ",\n".join(
+        f"(decode({_lit(chash)}, 'hex'), {_lit(json.dumps(meta))}::jsonb)" for chash, meta in first_wins.items()
+    )
+    script = (
+        "BEGIN;\n"
+        f"SELECT set_config('nexus.tenant', {_lit(tenant)}, true);\n"
+        "WITH u AS (UPDATE nexus.chunks c SET metadata = COALESCE(c.metadata, '{}'::jsonb) || v.m\n"
+        f"  FROM (VALUES {values}) AS v(chash, m)\n"
+        f"  WHERE c.tenant_id = {_lit(tenant)} AND c.collection = {_lit(collection)} AND c.chash = v.chash\n"
+        "  RETURNING 1)\n"
+        "SELECT 'merged=' || count(*) FROM u;\n"
+        "COMMIT;\n"
+    )
+    state = _pg_state()
+    proc = subprocess.run(
+        [str(Path(state["pg_bin"]) / "psql"), "-h", "127.0.0.1", "-p", str(state["pg_port"]),
+         "-U", "nexus_svc", "-d", state["pg_dbname"], "-v", "ON_ERROR_STOP=1", "-A", "-t", "-q", "-f", "-"],
+        input=script, capture_output=True, text=True, encoding="utf-8", timeout=130,
+        env={**os.environ, "PGCLIENTENCODING": "UTF8"},
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"merge_chunk_metadata_direct: psql failed ({proc.returncode}) for tenant {tenant!r} "
+            f"collection {collection!r}:\n{proc.stderr}"
+        )
+    merged = next((ln for ln in proc.stdout.splitlines() if ln.startswith("merged=")), "")
+    if merged != f"merged={len(distinct)}":
+        raise RuntimeError(
+            f"merge_chunk_metadata_direct: {merged or 'no count'} for {len(distinct)} distinct ids in "
+            f"collection {collection!r} of tenant {tenant!r}: a row is missing"
+        )

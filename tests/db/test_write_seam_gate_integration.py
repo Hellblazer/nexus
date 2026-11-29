@@ -542,7 +542,11 @@ def test_on_conflict_idempotency(
     # First write: RDR-223 P3.1 seeds the 5 rows (owned, v1 metadata) instead of
     # sending them through upsert-chunks, which refuses an ownerless first write.
     ids, docs = _make_chunks(5, prefix="conflict_gate")
-    metas_v1 = [{"version": "v1", "index": i} for i in range(5)]
+    # RDR-236 Phase 4 Step 2c (nexus-6pfgb.66): the engine's chunk-key check admits the CHUNK keys only from a
+    # route, so the metadata that changes between the writes is embedding_model: absent from the seeded
+    # rows (substrate SQL), named by the re-upsert.
+    model = "bge-base-en-v15-768"
+    metas_v1 = [{"chunk_text_hash": chash} for chash in ids]
     _seed_owned_chunks(pg_instance, coll, ids, metadatas=metas_v1)
 
     # Confirm all 5 are present
@@ -550,7 +554,9 @@ def test_on_conflict_idempotency(
     assert found_after_first == set(ids), "First upsert did not store all 5 chunks"
 
     # Re-upsert same chash ids with updated metadata
-    metas_v2 = [{"version": "v2", "index": i} for i in range(5)]
+    seeded = client.get_by_id(coll, ids[0], sensitivity="include")
+    assert seeded is not None and "embedding_model" not in seeded, "the seed lacks the key the re-upsert names"
+    metas_v2 = [{"chunk_text_hash": chash, "embedding_model": model} for chash in ids]
     client.upsert_chunks(coll, ids, docs, metadatas=metas_v2)
 
     # Count must still be exactly 5 (no duplicates created)
@@ -560,7 +566,7 @@ def test_on_conflict_idempotency(
         "ON CONFLICT DO UPDATE produced a duplicate instead of updating the row."
     )
 
-    # Metadata refresh: the stored chunk must now carry v2 metadata. The rows
+    # Metadata refresh: the stored chunk must now carry the v2 metadata. The rows
     # are owned (seeded above), so get_by_id (live(c)-gated) sees them.
     entry = client.get_by_id(coll, ids[0], sensitivity="include")
     assert entry is not None, "get_by_id returned None for a just-upserted chunk"
@@ -571,12 +577,12 @@ def test_on_conflict_idempotency(
     # S2 (nexus-h29w1 critic): assert the metadata was actually UPDATED, not
     # merely left intact. get_by_id returns a FLAT dict (id + content + all
     # metadata fields top-level — see http_vector_client.get_by_id docstring),
-    # so the version key is top-level, not nested under "metadata". Without
+    # so the embedding_model key is top-level, not nested under "metadata". Without
     # this, ON CONFLICT DO NOTHING would satisfy the test identically to
     # DO UPDATE — the assertion below is what proves the UPDATE branch fired.
-    assert entry.get("version") == "v2", (
-        "ON CONFLICT did not refresh metadata: expected version='v2' after "
-        f"re-upsert, got {entry.get('version')!r}. The DO UPDATE SET metadata "
+    assert entry.get("embedding_model") == model, (
+        f"ON CONFLICT did not refresh metadata: expected embedding_model={model!r} after "
+        f"re-upsert, got {entry.get('embedding_model')!r}. The DO UPDATE SET metadata "
         "branch did not fire (or behaved as DO NOTHING)."
     )
 

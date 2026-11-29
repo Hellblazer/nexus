@@ -34,7 +34,7 @@ import pytest
 
 from nexus.catalog.http_catalog_client import HttpCatalogClient
 from nexus.db import http_vector_client as hvc
-from tests._chunk_seed import seed_chunks_direct
+from tests._chunk_seed import merge_chunk_metadata_direct, seed_chunks_direct
 
 pytestmark = [pytest.mark.integration]
 
@@ -494,8 +494,8 @@ def test_forced_reindex_keeps_other_writers_keys_and_names_no_delete_key(
     every = [_sha(x) for x in lines]
     _index(path, marker)
 
-    # Another writer's key on every row.
-    hvc.HttpVectorClient().update_chunks(_COLLECTION, every, [{"bib_year": 2020} for _ in every])
+    # Another writer's key on every row, seeded by SQL: the route refuses a key outside the CHUNK set under enforce.
+    merge_chunk_metadata_direct(_COLLECTION, every, [{"bib_year": 2020} for _ in every])
     before = _stored_metadata(_COLLECTION, every)
     assert all(m["bib_year"] == 2020 for m in before.values())
 

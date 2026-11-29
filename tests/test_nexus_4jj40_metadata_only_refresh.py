@@ -9,7 +9,9 @@ Before this round, ``CombinedWriteService.writeManyCombined`` OMITTED an
 "already have identical text" chash from its resolved map entirely (original
 nexus-kl2z6 design: "no chunks_<dim> write at all") -- so a plain re-index
 whose ONLY change is chunk metadata (e.g. RDR-200 Phase 1c's
-``section_type`` reclassification, this bead's own defect 4) never landed,
+``section_type`` reclassification, this bead's own defect 4; the test now
+changes the CHUNK key ``embedding_model`` instead, because section_type left
+the chunk row at RDR-236 Phase 4 Step 1) never landed,
 even with ``nx index repo --force``. This test proves the fix through the
 REAL client -> HTTP -> engine round trip, mirroring
 ``tests/test_rdr191_gc_serverside_prune.py``'s substrate pattern
@@ -63,22 +65,30 @@ def test_combined_write_metadata_only_change_lands_via_real_client(
         physical_collection=coll_name, chunk_count=1,
     ))
 
-    # Call 1: brand-new chash, initial metadata (section_type unset).
+    # RDR-236 Phase 4 Step 2c (nexus-6pfgb.66): the engine's chunk-key check
+    # admits the CHUNK keys only (section_type is the manifest row's since
+    # Step 1), so the metadata that changes between the two calls is the CHUNK
+    # key embedding_model: absent on call 1, present on call 2. The engine
+    # branch under test is the same.
+    model = "bge-base-en-v15-768"
+
+    # Call 1: brand-new chash, initial metadata (embedding_model unset).
     cat.write_manifest_many(
         [(doc_a, [{"chash": chash, "position": 0}])],
         collection=coll_name,
-        chunks=[{"chash": chash, "text": stable_text, "metadata": {"section_type": ""}}],
+        chunks=[{"chash": chash, "text": stable_text, "metadata": {"chunk_text_hash": chash}}],
         force_re_embed=False,
     )
     meta1 = db.get_collection(coll_name).get_all_metadata()
     idx1 = meta1["ids"].index(chash)
-    assert meta1["metadatas"][idx1].get("section_type") == "", (
+    assert meta1["metadatas"][idx1].get("chunk_text_hash") == chash
+    assert "embedding_model" not in meta1["metadatas"][idx1], (
         "call 1: initial metadata must be stored as sent"
     )
 
     # Call 2: SAME chash, SAME text, DIFFERENT metadata (simulates a
-    # reclassification-only reindex -- e.g. this bead's section_type
-    # rule changing its mind about an already-indexed chunk). Before
+    # metadata-only reindex -- e.g. a classification rule changing its
+    # mind about an already-indexed chunk). Before
     # nexus-4jj40 round 5, this chash would have been OMITTED from the
     # engine's resolved map entirely (identical text -> "already have
     # identical text" skip, no write of any kind) and the new metadata
@@ -86,12 +96,15 @@ def test_combined_write_metadata_only_change_lands_via_real_client(
     cat.write_manifest_many(
         [(doc_b, [{"chash": chash, "position": 0}])],
         collection=coll_name,
-        chunks=[{"chash": chash, "text": stable_text, "metadata": {"section_type": "imports"}}],
+        chunks=[{
+            "chash": chash, "text": stable_text,
+            "metadata": {"chunk_text_hash": chash, "embedding_model": model},
+        }],
         force_re_embed=False,
     )
     meta2 = db.get_collection(coll_name).get_all_metadata()
     idx2 = meta2["ids"].index(chash)
-    assert meta2["metadatas"][idx2].get("section_type") == "imports", (
+    assert meta2["metadatas"][idx2].get("embedding_model") == model, (
         "call 2: the new metadata must have landed despite the embed skip -- "
         "this is the exact gap nexus-4jj40 round 5 closes"
     )

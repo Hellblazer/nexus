@@ -56,13 +56,14 @@ def _texts(label: str, start: int, n: int) -> list[str]:
 
 
 def _batch(label: str, start: int, n: int) -> tuple[list[dict], list[dict]]:
-    """``n`` chunks at positions ``start..start+n-1``; the chunk text is its own identity."""
+    """``n`` chunks at positions ``start..start+n-1``; the chunk text is its own identity.
+
+    The position is the manifest row's and the label is in the text, so the chunk row names no key of its
+    own: the engine's chunk-key check (``NX_CHUNK_KEY_CHECK_MODE=enforce``) refuses any beyond the CHUNK set.
+    """
     texts = _texts(label, start, n)
     rows = [{"chash": _chash(t), "position": start + i} for i, t in enumerate(texts)]
-    chunks = [
-        {"chash": _chash(t), "text": t, "metadata": {"position": start + i, "label": label}}
-        for i, t in enumerate(texts)
-    ]
+    chunks = [{"chash": _chash(t), "text": t, "metadata": {}} for t in texts]
     return rows, chunks
 
 

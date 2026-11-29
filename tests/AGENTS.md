@@ -366,8 +366,13 @@ parses blank as log-only), so `tests/_engine_substrate.py` goes through `_pin_ow
 value; 0.1.205 / 8.5.10 run log-only everywhere, local launches included), so a write of a key outside the CHUNK set is accepted and
 counted. Enforce is opt-in: a test that needs the refusal runs an engine whose environment carries `NX_CHUNK_KEY_CHECK_MODE=enforce`
 (no substrate-backed test does today: the refusal tests fake the engine's 422, and `scripts/chunk_key_enforcement_smoke.py` and
-`tests/e2e/local-service-gate.sh` run their own engine). A legacy-keyed row a test needs can still be seeded by SQL
-(`tests/_chunk_seed.seed_chunks_direct`, which merges metadata, or `tests/upgrade/_substrate_sql.seed_chunk`).
+`tests/e2e/local-service-gate.sh` run their own engine). A legacy-keyed row a test needs is seeded by SQL, never through a
+route that refuses the key under enforce: `tests/_chunk_seed.seed_chunks_direct` (a new row; merges metadata),
+`tests/_chunk_seed.merge_chunk_metadata_direct` (dresses a row a real write made, text and vector untouched;
+`tests/_legacy_note_rows.stamp_legacy_note_rows` goes through it) or `tests/upgrade/_substrate_sql.seed_chunk`. The
+chunk metadata a test writes through a route names `chunk_text_hash` and `embedding_model` only. A dated fact, not a guarantee
+(the substrate pins log-only and no CI leg runs enforce): on 2026-11-29 (nexus-6pfgb.66) a hand sweep of the `integration` marker set under
+`NX_CHUNK_KEY_CHECK_MODE=enforce` passed (1405 passed, 145 skipped, the skips unexamined).
 
 ## A fresh test host: what it needs, and what the suite provisions itself
 
