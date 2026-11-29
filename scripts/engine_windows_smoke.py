@@ -631,7 +631,12 @@ def run(
             env=pg_env, out=ctl_out,
         )
         if rc != 0:
-            raise SmokeError(f"pg_ctl start failed ({rc}); see {work / 'postgres.log'}")
+            # The work directory is removed on the way out and the runner empties RUNNER_TEMP, so a
+            # path is no evidence: print what PostgreSQL and pg_ctl said (run 46231411150 had only the path).
+            raise SmokeError(
+                f"pg_ctl start failed ({rc}) on port {pg_port}; postgres.log tail:\n{_tail(work / 'postgres.log', 2000)}"
+                f"\npg_ctl output:\n{_tail(ctl_out, 1000)}"
+            )
         pg_started = True
         rc, out = runner.capture(
             [tool("createdb"), "-h", "127.0.0.1", "-p", str(pg_port), "-U", user, DB_NAME], env=pg_env

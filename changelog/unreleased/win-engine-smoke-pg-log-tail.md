@@ -1,0 +1,1 @@
+- The Windows engine smoke prints the tail of postgres.log and pg_ctl output when PostgreSQL fails to start, instead of a path to a work directory that is already removed.

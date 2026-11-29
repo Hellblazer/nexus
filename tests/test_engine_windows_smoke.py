@@ -478,6 +478,35 @@ def test_a_bad_engine_archive_fails_before_anything_starts(tmp_path: Path) -> No
     assert launcher.started == []
 
 
+class _PgCtlStartFails(FakeRunner):
+    """pg_ctl start writes its server log and its own output, then exits 1, as a postgres that cannot bind does."""
+
+    def to_file(self, argv, *, env, out):  # noqa: ANN001
+        self.calls.append(list(argv))
+        if argv[-1] == "start":
+            Path(argv[argv.index("-l") + 1]).write_text(
+                'LOG:  could not bind IPv4 address "127.0.0.1": Address already in use\n'
+                "FATAL:  could not create any TCP/IP sockets\n", encoding="utf-8")
+            Path(out).write_text("waiting for server to start.... stopped waiting\npg_ctl: could not start server\n",
+                                 encoding="utf-8")
+            return 1
+        return 0
+
+
+def test_a_failed_pg_ctl_start_reports_what_postgres_said(tmp_path: Path) -> None:
+    # Run 46231411150 printed only the log's path, and the work directory and RUNNER_TEMP were gone
+    # before anyone could read it. The failure itself carries the log and pg_ctl's output.
+    launcher = FakeLauncher()
+    with pytest.raises(es.SmokeError) as exc:
+        _run(tmp_path, windows=True, launcher=launcher, runner=_PgCtlStartFails())
+    text = str(exc.value)
+    assert text.startswith("pg_ctl start failed (1) on port 55001")
+    assert "could not create any TCP/IP sockets" in text
+    assert "pg_ctl: could not start server" in text
+    assert launcher.started == [], "the engine must not start without postgres"
+    assert not list((tmp_path / "work").iterdir()), "the work directory is still removed"
+
+
 def test_a_wrong_changeset_count_fails_and_still_stops_everything(tmp_path: Path) -> None:
     launcher = FakeLauncher()
     runner = _ListingRunner(launcher)
