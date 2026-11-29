@@ -200,6 +200,7 @@ def _find_offenders(scan_dir: Path, self_file: Path) -> list[tuple[Path, int, st
     return offenders
 
 
+@pytest.mark.class_a
 def test_no_json_loads_on_result_output() -> None:
     """Every CliRunner-based test that JSON-parses the result must use
     ``result.stdout`` (clean), not ``result.output`` (stdout + stderr

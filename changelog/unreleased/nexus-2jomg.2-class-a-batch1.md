@@ -1,0 +1,3 @@
+### Changed
+
+- **Three class-A bookkeeping checks report instead of failing develop (RDR-258 Phase 1 step 7, batch 1, Sam 2026-11-29).** The CliRunner `result.output` JSON-parse scan, the TMPDIR-override scan in `tests/test_tmp_root.py` and the client-version-header call-site census are re-marked `lint` plus `class_a`, so they leave the default loop and the blocking `test-lint` job and run in the advisory `test-class-a-report` job and its nightly twin, each with its own `--require` floor. A finding is a warning, never a develop red. The scans' own self-tests and the client-version wire-driver behaviour tests keep blocking.

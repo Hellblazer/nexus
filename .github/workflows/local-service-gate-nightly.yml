@@ -617,6 +617,9 @@ jobs:
             --require tests/test_module_seam=2 \
             --min-tests 1 \
             --require "tests/test_mode_declarations_are_explicit::test_the_mode_census_runs_in_a_lint_run_over_the_full_collection=1" \
+            --require "tests/test_cli_runner_output_invariant::test_no_json_loads_on_result_output=1" \
+            --require "tests/test_tmp_root::TestChildEnvWithTmpdir::test_every_tmpdir_override_in_the_tests_goes_through_the_helper_or_is_exempt_with_a_reason=1" \
+            --require "tests/test_z0o2p24_client_version_header::test_every_http_call_site_is_a_sender_or_a_named_non_sender=1" \
             --items-out class-a-items-nightly.json \
             -- uv run pytest -m class_a -q -p no:cacheprovider
 
