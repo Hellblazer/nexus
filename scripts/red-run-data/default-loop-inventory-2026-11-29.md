@@ -39,7 +39,7 @@ Live rows only (deleted rows excluded). "Candidates" counts class-A rows marked 
 
 ## First batch (proposed, Sam decides)
 
-Three checks: the CliRunner output invariant (`tests/test_cli_runner_output_invariant.py`, 27 reds; its three sibling self-tests of the scan are neither marked nor red, so not rows, and move with it), the TMPDIR-override scan (`test_every_tmpdir_override_in_the_tests_goes_through_the_helper_or_is_exempt_with_a_reason`, that method only, 20 reds), and the client-version call-site census (`test_every_http_call_site_is_a_sender_or_a_named_non_sender`, 7 reds).
+Three checks: the CliRunner output invariant (`tests/test_cli_runner_output_invariant.py`, 27 reds; its three sibling tripwire self-tests of the scan are neither marked nor red, so not rows; they stay blocking in test-lint as the detector's kill-control), the TMPDIR-override scan (`test_every_tmpdir_override_in_the_tests_goes_through_the_helper_or_is_exempt_with_a_reason`, that method only, 20 reds), and the client-version call-site census (`test_every_http_call_site_is_a_sender_or_a_named_non_sender`, 7 reds).
 
 Out of the first batch, with the reason (the figures are from the review of fc86875ecc, T2 nexus/critique-fc86875ecc-nexus-2jomg.1-2026-11-29):
 - **The flock allowlist** (`tests/daemon/test_lifecycle_gate.py`, 18 reds): the daemon-lifecycle standing gate; 9 of its 18 reds were fixed in `src/`, so the Phase 0 step 3 hand check of them is not done; it runs on the Windows set, which a re-mark does not move.
