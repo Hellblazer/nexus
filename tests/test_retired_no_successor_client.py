@@ -97,7 +97,7 @@ def test_a_collection_superseded_409_with_a_successor_is_still_the_write_error()
     with patch.object(hv, "_resolve_endpoint", return_value=("http://engine", None)), \
          patch.object(hv, "_request", side_effect=_urllib_409(WITH_SUCCESSOR)), \
          pytest.raises(SupersededCollectionWriteError) as raised:
-        hv._post("/v1/vectors/upsert-chunks", {"collection": NAME})
+        hv._post("/v1/vectors/store-delete", {"collection": NAME})
     assert raised.value.successor == "docs__papers__bge-base-en-v15-768__v2"
 
 
