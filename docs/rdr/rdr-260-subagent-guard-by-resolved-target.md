@@ -2,12 +2,12 @@
 title: "The subagent git guard decides by resolved target: protect the primary checkout and shared state, allow the rest"
 id: RDR-260
 type: Architecture
-status: draft
+status: accepted
 priority: high
 author: Hal Hildebrand
 reviewed-by: self
 created: 2026-11-28
-accepted_date:
+accepted_date: 2026-11-29
 related_issues: [nexus-3c92m, nexus-5y47c, nexus-s88vq, nexus-sby49, nexus-0l6zh]
 related: [RDR-184, RDR-259, RDR-258]
 ---
