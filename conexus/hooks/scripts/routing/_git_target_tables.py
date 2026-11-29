@@ -3,7 +3,7 @@
 
 Data and the one matcher over it, nothing else: git's built-in command names, gh's subcommands, the read-only
 allowlist of row A (closed per verb and per flag), the write-bearing flags of row W, the environment variables of row
-E and the word sets row C reads. ``tests/test_git_target_tables.py`` prints every table and holds it to the case table.
+E and the word sets row C reads. ``tests/test_git_target_unit.py`` prints every table, and ``tests/test_git_target_rule.py`` holds the case table to them.
 
 The read-only allowlist starts from the read forms of RDR-260 and the replay of the denied commands the process audit
 sampled (RDR-260 Investigation 2). A flag must match exactly: git accepts an unambiguous abbreviation (``--ext-d`` for

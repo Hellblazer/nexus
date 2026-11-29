@@ -35,6 +35,9 @@ except BaseException:  # noqa: BLE001 -- no helper, no oracle
 FORMAT = 1
 #: The oracle uses what is left before the hook's deadline, at most this long, and skips below the floor.
 MAX_S = 1.0
+#: The SubagentStop comparison has the stop hook's own 10-second registration timeout, not the PreToolUse guard's 5: five git spawns
+#: at about 250 ms each on native Windows do not fit in one second, so it takes this much (the nudge verb that follows is quick).
+AT_STOP_S = 4.0
 FLOOR_S = 0.2
 DIRNAME = "git-oracle"
 
@@ -164,7 +167,7 @@ def at_stop(payload: dict) -> None:
         import _git_target_resolver as RS  # noqa: PLC0415
 
         cwd = str(payload.get("cwd") or "")
-        res = RS.GitResolver([os.environ.get("CLAUDE_PROJECT_DIR", ""), cwd], RS.Budget(MAX_S))
+        res = RS.GitResolver([os.environ.get("CLAUDE_PROJECT_DIR", ""), cwd], RS.Budget(AT_STOP_S))
         if not res.has_session or res.primary is None:
             return
 

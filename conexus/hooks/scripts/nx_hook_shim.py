@@ -85,7 +85,7 @@ def _compare_primary_at_stop(payload: bytes) -> None:
     snapshot the guard stored on the session's last git call. It runs only under ``subagent_git`` target (the oracle reads the
     setting), never denies and never raises; the stop hook's outcome is the verb's, as before."""
     try:
-        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "routing"))
+        sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "routing"))  # appended: never ahead of the stdlib or the CLI's modules
         import _git_target_oracle  # noqa: PLC0415 -- lazy: only a SubagentStop that reaches here pays for it
 
         _git_target_oracle.at_stop(json.loads(payload.decode("utf-8", errors="replace")))

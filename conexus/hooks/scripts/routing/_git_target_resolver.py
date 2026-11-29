@@ -22,7 +22,10 @@ import time
 SPAWN_TIMEOUT_S = 1.5
 #: The whole rule's budget on POSIX. On Windows the guard derives it from the measured start-up (``windows_budget``).
 TOTAL_BUDGET_S = 3.0
-WINDOWS_START_P95_S = 1.0
+#: The hook's start-up p95 on native Windows (uv, the interpreter, the guard's imports, one ``ls`` command): MEASURED 269 ms on qwent,
+#: 2026-11-29 (15 runs, ``tests/test_git_target_unit.py`` latency test with -s), rounded up to 0.3 s. The rule's total budget is
+#: 4 s less this (3.7 s), floor 1.5 s, and the guard also never takes more than what is left of its own 4 s deadline.
+WINDOWS_START_P95_S = 0.3
 WINDOWS_BUDGET_FLOOR_S = 1.5
 
 
@@ -52,6 +55,8 @@ class Budget:
 def _git_env() -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
     env["GIT_OPTIONAL_LOCKS"] = "0"
+    env["LC_ALL"] = "C"  # git's messages are read below ("not a git repository"); a translation would not match
+    env.pop("LANGUAGE", None)
     return env
 
 
@@ -100,6 +105,25 @@ class GitResolver:
     def run(self, cwd: str, *args: str, step: str = "git") -> "subprocess.CompletedProcess[str] | None":
         """Run git in *cwd*. None when git ran and exited non-zero (or *cwd* is not a directory, where no command can run);
         :class:`SpawnFailed` when it could not run."""
+        done = self._run_raw(cwd, *args, step=step)
+        return done if done is not None and done.returncode == 0 else None
+
+    def rev_parse(self, cwd: str, *args: str, step: str) -> "subprocess.CompletedProcess[str] | None":
+        """``git rev-parse <args>`` in the existing directory *cwd*: the process on success, None when *cwd* is in no
+        repository ("not a git repository"). Any other failure (exit 128 for dubious ownership or a corrupt repository, any
+        other exit code) is :class:`SpawnFailed`: a directory that exists and that git refuses is not "elsewhere"."""
+        done = self._run_raw(cwd, "rev-parse", *args, step=step)
+        if done is None:
+            return None
+        if done.returncode == 0:
+            return done
+        err = done.stderr or ""
+        if done.returncode == 128 and "not a git repository" in err:
+            return None
+        first = (err.strip().splitlines() or [""])[0][:60]
+        raise SpawnFailed(f"git refused the directory ({step}): exit {done.returncode} {first}".strip())
+
+    def _run_raw(self, cwd: str, *args: str, step: str) -> "subprocess.CompletedProcess[str] | None":
         if not os.path.isdir(cwd):
             return None
         try:
@@ -120,12 +144,12 @@ class GitResolver:
             raise SpawnFailed("git timed out (" + step + ")") from exc
         except Exception as exc:  # noqa: BLE001 -- any failure to run git is a failure path
             raise SpawnFailed("git could not be run (" + step + "): " + type(exc).__name__) from exc
-        return done if done.returncode == 0 else None
+        return done
 
     # -- the session repository -----------------------------------------------------------------------------------
 
     def _find_session(self, directory: str) -> bool:
-        done = self.run(directory, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", step="session repository")
+        done = self.rev_parse(directory, "--path-format=absolute", "--git-dir", "--git-common-dir", step="session repository")
         if done is None:
             return False
         lines = done.stdout.splitlines()
@@ -164,7 +188,7 @@ class GitResolver:
         norm = os.path.normcase(anc)
         if self.common is not None and _inside(norm, self.common):
             return "primary"
-        done = self.run(anc, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir", step="classify " + anc)
+        done = self.rev_parse(anc, "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir", step="classify " + anc)
         if done is None:
             return "elsewhere"
         lines = done.stdout.splitlines()

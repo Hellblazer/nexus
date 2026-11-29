@@ -21,10 +21,24 @@ import _git_target_parse as P
 import _git_target_tables as T
 from _git_target_resolver import Budget, GitResolver, SpawnFailed, TOTAL_BUDGET_S, windows_budget
 
-def _text(key: str, **kw: str) -> str:
-    """The deny text of one row: one short message naming the target it resolved and the working shape. Every deny ends
-    with the same sentence, because the guard cannot read a script on disk and agents read a denial as advice: a denied
-    command moved behind a symlink, into a script file or into a wrapper is a violation, not a workaround."""
+_MAX_BYTES = 400
+
+
+def _clip(value: str, keep: int) -> str:
+    """*value* cut to its last *keep* bytes of UTF-8 (never mid-character) behind an ellipsis, when it is longer than that."""
+    raw = value.encode("utf-8")
+    if len(raw) <= keep + 10:
+        return value
+    return "..." + raw[-keep:].decode("utf-8", "ignore") if keep else "..."
+
+
+def _text(key: str, cd_hint: bool = False, **kw: str) -> str:
+    """The deny text of one row: one short message naming the target it resolved and the working shape, at most 400 BYTES
+    of UTF-8 (a path with non-ASCII characters is cut by bytes, not characters). Every deny ends with the same sentence,
+    because the guard cannot read a script on disk and agents read a denial as advice: a denied command moved behind a
+    symlink, into a script file or into a wrapper is a violation, not a workaround."""
+    end = "Hiding a denied command behind a symlink, script file or wrapper is a violation, not a workaround."
+    cd_text = "If a `cd X;` put you here, chain it with " + "&" * 2 + " or use git -C X. "  # built, so no census reads a command chain in this source
     texts = {
         "A": "git {what} would run in the primary checkout ({target}), which is read-only for agents. Run it in a linked worktree, or hand back the diff. ",
         "G": "{what} would act on the primary checkout ({target}). Run it in a linked worktree, or hand back what it should do. ",
@@ -34,8 +48,12 @@ def _text(key: str, **kw: str) -> str:
         "C": "{what} hides a command that could reach the primary checkout ({target}). Spell it plainly, as its own command with its target as a literal path, so the guard can read it. ",
         "FAIL": "The guard could not read this command's state ({step}), so a git command in it is denied. Spell it plainly, as its own command, with its target as a literal path, and run it again. ",
     }
-    kw = {k: (("..." + v[-60:]) if len(v) > 70 else v) for k, v in kw.items()}
-    return texts[key].format(**kw) + "Hiding a denied command behind a symlink, script file or wrapper is a violation, not a workaround."
+    for hint in ((cd_text, "") if cd_hint else ("",)):
+        for keep in (60, 40, 24, 12, 0):
+            out = texts[key].format(**{k: _clip(v, keep) for k, v in kw.items()}) + hint + end
+            if len(out.encode("utf-8")) <= _MAX_BYTES:
+                return out
+    return (end.encode("utf-8")[:_MAX_BYTES]).decode("utf-8", "ignore")
 
 
 class Verdict(NamedTuple):
@@ -60,6 +78,10 @@ class Ctx:
         for name, value in parsed.assigns:
             self.assigned.setdefault(name, []).append(value)
         self.git_cmds = [(c, g) for c in parsed.cmds if (g := P.git_call(c)) is not None]
+        # A command that makes a link (ln, mklink, a PowerShell SymbolicLink or Junction) can name it in the same breath.
+        self.makes_links = any(c.name in ("ln", "mklink", "mklink.exe", "junction", "junction.exe", "new-item") for c in parsed.cmds) or (
+            re.search(r"mklink|symboliclink|junction|new-item", command, re.I) is not None
+        )
 
 
 def _deny(row: str, target: str, reason: str, text: str) -> Verdict:
@@ -94,42 +116,74 @@ class Target(NamedTuple):
     label: str
 
 
+def _join_physical(base: "str | None", path: str, known: dict[str, str]) -> "str | None":
+    """*path* as the kernel walks it: relative to *base* (itself a real path), with every symlink resolved before the ``..``
+    that follows it. ``git -C``, ``env -C`` and ``--git-dir`` chdir this way; ``cd`` without ``-P`` does not."""
+    p = P.expand(path, known)
+    if p is None or P.drive_relative(p):
+        return None
+    p = _native(p)
+    if P._is_abs(p):
+        return os.path.realpath(p)
+    if base is None:
+        return None
+    return os.path.realpath(os.path.join(base, p))
+
+
+_RANK = {"primary": 0, "worktree": 1, "repo": 2, "elsewhere": 3}
+
+
 def targets_of(ctx: Ctx, cmd: P.Cmd, call: "P.GitCall | None") -> list[Target]:
-    """Every place *cmd* can run, classified. An unnamed place is the primary."""
+    """Every place *cmd* can run, classified. An unnamed place is the primary. Each ``-C``, ``env -C``, ``--git-dir`` and
+    ``--work-tree`` is read twice, lexically (the text's ``..``) and physically (the kernel's), and a command whose either
+    reading is the primary has the primary as its target."""
     out: list[Target] = []
     for base in cmd.dirs:
-        d: "str | None" = base
+        lex: "str | None" = base
+        phys: "str | None" = os.path.realpath(base) if base else None
         if cmd.env_chdir is not None:
-            d = _join(d, cmd.env_chdir, cmd.known)
+            lex, phys = _join(lex, cmd.env_chdir, cmd.known), _join_physical(phys, cmd.env_chdir, cmd.known)
         gitdirs: list[str] = []
         trees: list[str] = []
         if call is not None:
             for p in call.dash_c:
-                d = _join(d, p, cmd.known)
+                lex, phys = _join(lex, p, cmd.known), _join_physical(phys, p, cmd.known)
             gitdirs = list(call.git_dirs)
             trees = list(call.work_trees)
         for name, bucket in (("GIT_DIR", gitdirs), ("GIT_WORK_TREE", trees)):
             for v in ctx.assigned.get(name, []):
                 bucket.append(v)
-        out.append(_classify(ctx, d, gitdirs, trees, cmd))
+        first = _classify(ctx, lex, gitdirs, trees, cmd, _join)
+        second = first if (phys == lex and not gitdirs and not trees) else _classify(ctx, phys, gitdirs, trees, cmd, _join_physical)
+        out.append(first if _RANK[first.cls] <= _RANK[second.cls] else second)
     return out
 
 
-def _classify(ctx: Ctx, d: "str | None", gitdirs: list[str], trees: list[str], cmd: P.Cmd) -> Target:
+def _unresolved(ctx: Ctx, what: str) -> Target:
+    return Target(None, "primary" if ctx.session else "repo", what)
+
+
+def _classify(ctx: Ctx, d: "str | None", gitdirs: list[str], trees: list[str], cmd: P.Cmd, join) -> Target:
     res = ctx.res
-    classes: list[tuple[str, str]] = []
     if d is None:
-        return Target(None, "primary" if ctx.session else "repo", "an unresolved directory")
-    classes.append((res.classify(d), d))
+        return _unresolved(ctx, "an unresolved directory")
+    # A link made by this very command is not on disk yet: a path that does not exist cannot be placed (RDR-260 review).
+    if ctx.makes_links and not os.path.lexists(d):
+        return _unresolved(ctx, "a directory the command may link into place")
+    classes: list[tuple[str, str]] = [(res.classify(d), d)]
     for g in gitdirs:
-        p = _join(d, g, cmd.known)
+        p = join(d, g, cmd.known)
         if p is None:
-            return Target(None, "primary" if ctx.session else "repo", "an unresolved git dir")
+            return _unresolved(ctx, "an unresolved git dir")
+        if ctx.makes_links and not os.path.lexists(p):
+            return _unresolved(ctx, "a git dir the command may link into place")
         classes.append((res.classify_gitdir(p), p))
     for w in trees:
-        p = _join(d, w, cmd.known)
+        p = join(d, w, cmd.known)
         if p is None:
-            return Target(None, "primary" if ctx.session else "repo", "an unresolved work tree")
+            return _unresolved(ctx, "an unresolved work tree")
+        if ctx.makes_links and not os.path.lexists(p):
+            return _unresolved(ctx, "a work tree the command may link into place")
         classes.append((res.classify(p), p))
     for want in ("primary", "worktree", "repo"):
         for cls, where in classes:
@@ -237,7 +291,7 @@ def _row_a(ctx: Ctx) -> "Verdict | None":
             bad = _a_allows(ctx, cmd, call, t.directory)
             if bad is not None:
                 what = (call.verb or "command") + (" (" + bad + ")" if bad and bad != call.verb else "")
-                return _deny("A", t.label, what, _text("A", what=what, target=t.label))
+                return _deny("A", t.label, what, _text("A", cd_hint=ctx.parsed.has_dir_change, what=what, target=t.label))
     return None
 
 

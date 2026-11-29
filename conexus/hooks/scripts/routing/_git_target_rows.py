@@ -110,6 +110,14 @@ def _b_cmd(ctx: "G.Ctx", cmd: P.Cmd, call: P.GitCall, t: "G.Target") -> "G.Verdi
                 name = args[i + 1]
             elif a.startswith(flag) and len(a) > 2 and not a.startswith("--"):
                 name = a[2:]
+            elif verb == "switch" and a.startswith("--force-c") and "--force-create".startswith(a.split("=", 1)[0]):
+                # the long form of -C, and git's unique abbreviations of it (--force-c, --force-cr, ...)
+                if "=" in a:
+                    name = a.split("=", 1)[1]
+                elif i + 1 < len(args):
+                    name = args[i + 1]
+                else:
+                    continue
             else:
                 continue
             hit = _elsewhere_names(ctx, t, [name])
@@ -197,11 +205,12 @@ def _c_cmd(cmd: P.Cmd, whole: str, call: "P.GitCall | None") -> list[Trigger]:
             out.extend(_git_exec(cmd, call))
         return out
     if P.has_expansion(head):
-        nxt = next((a for a in args if not a.startswith("-")), "")
-        if P.has_git_word(whole) or nxt in T.GIT_BUILTINS or any(head.lower().startswith(p) for p in {"git", "gh", "hub"}):
-            out.append(Trigger(cmd, "a command word that is an expansion", head, False))
+        # Every argument, not the first: `$G -C <primary> commit` names its verb after the options. The text read for the
+        # primary's path is the whole simple command.
+        if P.has_git_word(whole) or any(a in T.GIT_BUILTINS for a in args) or any(head.lower().startswith(p) for p in {"git", "gh", "hub"}):
+            out.append(Trigger(cmd, "a command word that is an expansion", " ".join(cmd.words), False))
         return out
-    stdin_text = "\n".join(cmd.heredocs + cmd.here_strings) + (("\n" + whole) if cmd.piped_in else "")
+    stdin_text = "\n".join(cmd.heredocs + cmd.here_strings + cmd.pipe_feed) + (("\n" + whole) if cmd.piped_in else "")
     if name in T.SHELLS:
         dash_c = next((i for i, a in enumerate(args) if a.startswith("-") and not a.startswith("--") and "c" in a[1:]), None)
         if dash_c is not None:

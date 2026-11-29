@@ -4688,15 +4688,15 @@ def _user_mode(payload: dict[str, Any], command: str) -> None:
     )
 
 
-_GIT_TRIGGER_RE = re.compile(
-    r"(?<![\w.\-])(?:[^\s'\"`;|&()<>=]*/)?(?:git|gh|hub)(?:\.exe)?(?![\w.\-/])|(?:^|[;&|(\s])\$\{?\w+\}?\s+[a-z][a-z-]+",
-    re.I,
-)
-
-
 def _git_trigger(command: str) -> bool:
-    """Text only: a git, gh or hub word, or an expansion as a command word (the shapes of a hidden command)."""
-    return _GIT_TRIGGER_RE.search(command) is not None
+    """Does *command* have the text of a git, gh or hub command (RDR-260: ``_git_target_gate.trigger``). The rule's own module
+    is imported inside this handler; one that cannot be imported answers yes for any command naming git."""
+    try:
+        import _git_target_gate  # noqa: PLC0415
+
+        return _git_target_gate.trigger(command)
+    except BaseException:  # noqa: BLE001
+        return re.search(r"\b(?:git|gh|hub)\b", command, re.I) is not None
 
 
 def _target_gate(payload: dict[str, Any], command: str, mode: str) -> None:
@@ -4710,7 +4710,7 @@ def _target_gate(payload: dict[str, Any], command: str, mode: str) -> None:
         raise
     except BaseException as exc:  # noqa: BLE001
         _note_hook_error(payload, f"target rule raised {type(exc).__name__}")
-        if _GIT_TRIGGER_RE.search(command):
+        if re.search(r"\b(?:git|gh|hub)\b", command, re.I):
             _lib.deny(
                 "The guard could not read this command's state (an error in the rule), so a git command in it is denied. "
                 "Spell it plainly, as its own command, with its target as a literal path, and run it again. "

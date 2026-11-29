@@ -27,6 +27,7 @@ from tests import _git_target_replay as REPLAY
 from tests.hooks.audience_harness import plain_home, write_user_settings
 
 import _git_target as G  # noqa: E402 -- the cases module puts the routing directory on sys.path
+import _git_target_gate as GATE  # noqa: E402
 import _git_target_oracle as O  # noqa: E402
 import _git_target_resolver as RS  # noqa: E402
 import _git_target_tables as T  # noqa: E402
@@ -47,6 +48,7 @@ class World:
         self.subs = {
             "<primary>": sp(p), "<nested>": sp(layout.nested), "<sibling>": sp(layout.sibling), "<holder>": sp(layout.holder),
             "<other>": sp(layout.other), "<scratch>": sp(layout.scratch), "<link>": sp(layout.link), "<common>": sp(layout.common),
+            "<linknested>": sp(layout.link_nested),
             "<primary-win>": str(p), "<primary-fwd>": p.as_posix(), "<primary-msys>": str(p),
         }
         self.cwds = {"primary": p, "nested": layout.nested, "sibling": layout.sibling, "holder": layout.holder, "other": layout.other,
@@ -118,15 +120,15 @@ def test_each_directory_classifies_by_gits_own_answer_not_by_a_path_prefix(world
 
 
 class _Raises(RS.GitResolver):
-    def run(self, cwd, *args, step="git"):
+    def _run_raw(self, cwd, *args, step):
         raise RS.SpawnFailed("git could not be run (" + step + ")")
 
 
 class _Slow(RS.GitResolver):
-    def run(self, cwd, *args, step="git"):
+    def _run_raw(self, cwd, *args, step):
         time.sleep(0.15)
         self.budget.spawn_timeout(step)
-        return super().run(cwd, *args, step=step)
+        return super()._run_raw(cwd, *args, step=step)
 
 
 def test_a_resolver_that_raises_denies_a_command_with_a_git_word(world: World) -> None:
@@ -175,6 +177,7 @@ def test_the_windows_budget_is_four_seconds_less_the_startup_with_a_floor() -> N
     assert RS.windows_budget(1.0) == 3.0
     assert RS.windows_budget(0.5) == 3.5
     assert RS.windows_budget(3.9) == 1.5
+    assert RS.windows_budget() == pytest.approx(3.7), "the default is the measured Windows start-up (269 ms on qwent), rounded up"
 
 
 def test_an_import_error_of_the_rule_denies_a_git_command_and_allows_the_rest(tmp_path: pathlib.Path) -> None:
@@ -203,21 +206,58 @@ def test_an_import_error_of_the_rule_denies_a_git_command_and_allows_the_rest(tm
 # ---- the subset laws -------------------------------------------------------------------------------------------------------------
 
 
-def test_seatbelt_denials_are_a_subset_of_target_denials(world: World) -> None:
-    examined = denied_by_seatbelt = 0
+@pytest.fixture
+def target_guard(world: World, monkeypatch):
+    """The real guard module, run in process under a project that says ``target`` (``body`` is what the hook runs)."""
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(world.layout.primary))
+    monkeypatch.setenv("NX_HOOK_PYTHON", sys.executable)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    mod = _guard_module()
+    import _audience as aud  # noqa: PLC0415
+
+    monkeypatch.setattr(aud, "_ACCOUNT_HOME_OVERRIDE", plain_home(world.layout.root / "home"))
+    return mod
+
+
+def _denies(c: C.Case) -> bool:
+    """Does the case table expect a deny (an ``escape-ruled`` case allows while the escape ruling is on)."""
+    return bool(c.row) and not ("escape-ruled" in c.tags and GATE.ESCAPE_OVERRIDES_OTHER_ROWS)
+
+
+def test_seatbelt_denials_are_a_subset_of_the_gates_denials_with_and_without_the_escape(world: World, target_guard, capsys) -> None:
+    """Driven through the guard's ``body`` (the gate, escape and all), not ``verdict``: every command the seatbelt denies is
+    denied under target, and still denied when it carries a ``# routing-allow:`` comment, because the seatbelt has no escape."""
+    primary = str(world.layout.primary)
+    pool = [(world.expand(c.cmd), str(world.cwds[c.cwd])) for c in _applicable() if not any(t.startswith("escape") for t in c.tags)]
+    pool += [(cmd.replace("{repo}", primary), primary) for cmds in CAT.DENIED.values() for cmd in cmds]
+    denied = escaped = 0
+    for cmd, cwd in pool:
+        if SB.decide(cmd, cwd) is None:
+            continue
+        denied += 1
+        assert _inproc(target_guard, cmd, cwd, capsys) == "deny", f"the seatbelt denies {cmd!r} and the gate allows it"
+        with_escape = cmd + C._ESC
+        if SB.decide(with_escape, cwd) is not None:
+            escaped += 1
+            assert _inproc(target_guard, with_escape, cwd, capsys) == "deny", f"the gate lets an escape past a seatbelt deny: {cmd!r}"
+    assert len(pool) > 700 and denied > 40 and escaped > 40, (len(pool), denied, escaped)
+
+
+@pytest.mark.parametrize("ruling", [True, False])
+def test_both_escape_rulings_are_pinned_for_every_row_the_switch_governs(world: World, target_guard, capsys, monkeypatch, ruling: bool) -> None:
+    """Sam's ruling on the escape for rows other than B1 and FAIL is pending: with the switch on, each such row allows an
+    escaped command, with it off each denies. B1 and FAIL deny either way."""
+    monkeypatch.setattr(GATE, "ESCAPE_OVERRIDES_OTHER_ROWS", ruling)
+    seen: set[str] = set()
     for c in _applicable():
-        cmd, cwd = world.expand(c.cmd), str(world.cwds[c.cwd])
-        examined += 1
-        if SB.decide(cmd, cwd) is not None:
-            denied_by_seatbelt += 1
-            assert G.verdict(cmd, cwd) is not None, f"the seatbelt denies {cmd!r} from {c.cwd} and target allows it"
-    for fam, cmds in CAT.DENIED.items():
-        for cmd in cmds:
-            cmd = cmd.replace("{repo}", str(world.layout.primary))
-            if SB.decide(cmd, str(world.layout.primary)) is not None:
-                denied_by_seatbelt += 1
-                assert G.verdict(cmd, str(world.layout.primary)) is not None, f"{fam}: {cmd!r}"
-    assert examined > 450 and denied_by_seatbelt > 40, (examined, denied_by_seatbelt)
+        if not any(t.startswith("escape:") for t in c.tags):
+            continue
+        row = c.row
+        seen.add(str(row))
+        got = _inproc(target_guard, world.expand(c.cmd), str(world.cwds[c.cwd]), capsys)
+        want = "allow" if (ruling and "escape-ruled" in c.tags) else "deny"
+        assert got == want, f"{c.cmd!r} ({row}) with the escape ruling {ruling}: {got}, expected {want}"
+    assert seen == {"A", "G", "W", "E", "B1", "B2", "B3", "B4", "B5", "B6", "B7", "C", "FAIL"}, seen
 
 
 @pytest.fixture(scope="module")
@@ -240,6 +280,7 @@ def _guard_module():
 def _inproc(mod, cmd: str, cwd: str, capsys) -> str:
     payload = {"tool_name": "Bash", "tool_input": {"command": cmd}, "agent_id": "a1", "agent_type": "w", "cwd": cwd}
     capsys.readouterr()
+    mod._T0 = time.monotonic()  # the hook's deadline runs from its start; an in-process call starts one per command
     try:
         mod.body(payload)
     except SystemExit:
@@ -262,7 +303,7 @@ def test_target_denials_are_a_subset_of_strict_denials(strict_world: World, monk
     monkeypatch.setattr(aud, "_ACCOUNT_HOME_OVERRIDE", home)
     examined = 0
     for c in _applicable():
-        if not c.row:
+        if not _denies(c):
             continue
         cmd, cwd = strict_world.expand(c.cmd), str(strict_world.cwds[c.cwd])
         examined += 1
@@ -312,6 +353,81 @@ def test_the_replay_of_the_denied_command_classes(world: World) -> None:
     assert not wrong, wrong
     assert len(REPLAY.REPLAY) >= 60
     assert sum(1 for _c, _w, r in REPLAY.REPLAY if r is None) >= 40, "most denied commands were not aimed at the primary (R1)"
+
+
+# ---- the deny text is at most 400 BYTES -----------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("char", ["a", "\u00e9", "\u4e2d", "\U0001f600"])
+@pytest.mark.parametrize("key", ["A", "G", "W", "E", "B", "C", "FAIL"])
+def test_the_deny_text_is_cut_by_bytes_never_by_characters(key: str, char: str) -> None:
+    long = char * 300
+    kw = {"A": {"what": long, "target": long}, "G": {"what": long, "target": long}, "W": {"what": long, "path": long}, "E": {"name": long},
+          "B": {"what": long, "why": long}, "C": {"what": long, "target": long}, "FAIL": {"step": long}}[key]
+    for hint in (False, True):
+        text = G._text(key, cd_hint=hint, **kw)
+        raw = text.encode("utf-8")
+        assert len(raw) <= 400, (key, char, hint, len(raw))
+        assert raw.decode("utf-8") == text, "never cut inside a character"
+        assert "violation, not a workaround" in text
+
+
+def test_a_deny_through_the_hook_with_a_non_ascii_path_is_at_most_400_bytes(tmp_path: pathlib.Path) -> None:
+    root = tmp_path / ("\u00fcn\u00efc\u00f6d\u00e9-" * 5)  # short enough for native Windows MAX_PATH once the nested worktree is under it
+    layout = R.build(root, settings={"subagent_git": "target"})
+    home = plain_home(tmp_path / "home")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update({"CLAUDE_PROJECT_DIR": str(layout.primary), "NX_HOOK_PYTHON": sys.executable, "PYTHONIOENCODING": "utf-8"})
+    sp = (lambda q: q.as_posix()) if WINDOWS else str
+    seen = {}
+    for label, cmd, cwd in (
+        ("A", "git commit -m x", layout.primary),
+        ("A", f"git -C {sp(layout.primary)} commit -m x", layout.nested),
+        ("C", f"bash -c 'git -C {sp(layout.primary)} status'", layout.nested),
+        ("B", "git stash pop", layout.nested),
+    ):
+        payload = {"tool_name": "Bash", "tool_input": {"command": cmd}, "agent_id": "a1", "agent_type": "w", "cwd": str(cwd)}
+        done = subprocess.run([sys.executable, str(HARNESS), home, str(GUARD)], input=json.dumps(payload), capture_output=True,
+                              encoding="utf-8", timeout=30, env=env, cwd=str(layout.scratch))
+        assert done.returncode == 0, done.stderr
+        reason = json.loads(done.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+        seen[label] = max(seen.get(label, 0), len(reason.encode("utf-8")))
+        assert len(reason.encode("utf-8")) <= 400, (cmd, len(reason.encode("utf-8")), reason)
+        assert "violation, not a workaround" in reason
+    assert set(seen) == {"A", "B", "C"}
+
+
+# ---- the seatbelt's state rows run on the rule's budgeted git, and its function is put back --------------------------------------------
+
+
+class _Recording(RS.GitResolver):
+    steps: list[str]
+
+    def run(self, cwd, *args, step="git"):
+        self.steps.append(step)
+        return super().run(cwd, *args, step=step)
+
+
+def test_the_seatbelts_decide_calls_the_patched_run_git_and_it_is_restored(world: World) -> None:
+    original = SB._run_git
+    res = _Recording([str(world.layout.primary)], RS.Budget(3.0))
+    res.steps = []
+    v = G.verdict("git reset --hard", str(world.layout.nested), None, resolver=res)
+    assert v is not None and v.row == "B1"
+    assert "seatbelt state" in res.steps, "the seatbelt's decide no longer reaches the rule's budgeted git through _run_git: " + str(res.steps)
+    assert SB._run_git is original, "the seatbelt's own function was not put back"
+
+
+def test_the_seatbelts_function_is_put_back_when_decide_raises(world: World, monkeypatch) -> None:
+    original = SB._run_git
+
+    def boom(command, cwd):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(SB, "decide", boom)
+    v = G.verdict("git status", str(world.layout.nested))
+    assert v is not None and v.row == "FAIL"
+    assert SB._run_git is original
 
 
 # ---- the tables ---------------------------------------------------------------------------------------------------------------------

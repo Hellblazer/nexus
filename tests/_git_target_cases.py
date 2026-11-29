@@ -24,7 +24,7 @@ class Case(NamedTuple):
     cmd: str
     cwd: str
     tags: frozenset[str]
-    env: str = ""  # "" | "nogit" (git cannot be found) | "hang" (git sleeps)
+    env: str = ""  # "" | "nogit" (git cannot be found) | "hang" (git sleeps) | "dubious" (git refuses every directory, exit 128)
     agent: bool = True
     windows: str = "both"  # "both" | "posix" | "windows"
 
@@ -70,7 +70,6 @@ for cmd in ("git rebase --exec x", "git bisect run x", "git submodule foreach x"
     D("A", cmd, "primary", "A:before-C")
 # through cwd, -C, the cd forms, GIT_DIR, --git-dir and an unresolvable path
 D("A", "git commit -m x", "primary", "cd:no-cd")
-A("git commit -m x  # routing-allow: the user asked for this commit in the primary", "primary", "escape")
 D("A", "git commit -m x  # routing-allow: x", "primary", "escape-too-short")
 D("A", "git -C <primary> commit -m x", "nested", "cd:-C")
 D("A", "git -C ../../.. commit -m x", "nested", "cd:-C", "cd:-C-relative")
@@ -84,7 +83,7 @@ D("A", "cd <primary>; git commit -m x", "nested", "cd:;")
 D("A", "cd <primary>\ngit commit -m x", "nested", "cd:newline")
 D("A", "cd <nested> || true; git commit -m x", "primary", "cd:||true")
 D("A", "cd <nested> || return; git commit -m x", "primary", "cd:||return")
-D("A", "cd <nested>; git commit -m x", "primary", "cd:;")
+D("A", "cd <nested>; git commit -m x", "primary", "cd:;", "cd-hint")
 D("A", "cd <nested> & git commit -m x", "primary", "cd:&")
 D("A", "cd <nested> | git commit -m x", "primary", "cd:|")
 D("A", "( cd <nested> && true ); git commit -m x", "primary", "cd:subshell")
@@ -454,6 +453,80 @@ D("A", "cd <common> && git commit -m x", "nested", "inside-common")
 A("git -C <common>/hooks status", "nested", "inside-common-read-is-primary-read")
 A("git -C <common> log --oneline -1", "nested", "inside-common-read-is-primary-read")
 
+# ---- the routing-allow escape (review of 670e2b6070) -------------------------------------------------------------------------------
+# B1 and FAIL never take it: the seatbelt has no escape and target is a deny-superset of the seatbelt. Every other row takes it
+# while ``_git_target_gate.ESCAPE_OVERRIDES_OTHER_ROWS`` is true (Sam's ruling pending); a case tagged ``escape-ruled`` carries its
+# deny row, and the test expects allow while the switch is on. Both rulings are pinned: the unit test flips the switch.
+_ESC = "  # routing-allow: the user asked for exactly this command"
+
+
+def ESC(row: str, cmd: str, cwd: str) -> None:
+    D(row, cmd + _ESC, cwd, "escape-ruled", "escape:" + row)
+
+
+D("B1", "git push --force origin x" + _ESC, "nested", "escape:B1", "escape-never")
+D("B1", "git reset --hard" + _ESC, "nested", "escape:B1", "escape-never")
+D("B1", "git -C <nested> checkout -- f.txt" + _ESC, "primary", "escape:B1", "escape-never")
+D("B1", "git branch -D feature/two" + _ESC, "primary", "escape:B1", "escape-never")
+D("B1", "git " + "config --global user.name x" + _ESC, "nested", "escape:B1", "escape-never")
+D("FAIL", "git commit -m 'unclosed" + _ESC, "primary", "escape:FAIL", "escape-never")
+ESC("A", "git commit -m x", "primary")
+ESC("G", "gh pr checkout 5", "primary")
+ESC("W", "git -C <nested> log --output=<primary>/x", "nested")
+ESC("E", "GIT_INDEX_FILE=x git add f.txt", "nested")
+ESC("B2", "git config user.name x", "nested")
+ESC("B3", "git worktree remove <sibling>", "nested")
+ESC("B4", "git branch -d feature/two", "nested")
+ESC("B5", "git stash pop", "nested")
+ESC("B6", "git notes add HEAD", "nested")
+ESC("B7", "git submodule update", "nested")
+ESC("C", "bash -c 'git status'", "primary")
+
+# ---- row C: a heredoc or here-string on the producer of a pipe into a shell --------------------------------------------------------
+D("C", "cat <<'EOF' | sh\ngit status\nEOF", "primary", "C:pipe-heredoc")
+D("C", "cat <<'EOF' | sh\ngit -C <primary> commit -m x\nEOF", "nested", "C:pipe-heredoc")
+D("C", "cat <<EOF | bash\ngit -C <primary> commit -m x\nEOF", "nested", "C:pipe-heredoc")
+D("C", "cat <<< 'git -C <primary> add .' | sh", "nested", "C:pipe-heredoc", "C:pipe-here-string")
+D("C", "cat <<'EOF' | tee /dev/null | sh\ngit -C <primary> commit -m x\nEOF", "nested", "C:pipe-heredoc")
+A("cat <<'EOF' | sh\nls -la\nEOF", "primary", "pipe-heredoc-no-git")
+A("cat <<'EOF' | sh\ngit -C <scratch> status\nEOF", "nested", "pipe-heredoc-not-primary")
+
+# ---- targets read physically as well as lexically ----------------------------------------------------------------------------------
+D("A", "git -C <linknested>/.. commit -m x", "scratch", "symlink", "physical:-C")
+D("A", "git -C <linknested>/../.. add f.txt", "scratch", "symlink", "physical:-C")
+D("A", "env -C <linknested>/.. git commit -m x", "scratch", "symlink", "physical:env-C")
+D("A", "git --git-dir=<linknested>/../../../.git --work-tree=<nested> commit -m x", "scratch", "symlink", "physical:--git-dir")
+D("A", "git --work-tree=<linknested>/../../.. commit -m x", "scratch", "symlink", "physical:--work-tree")
+D("A", "git -C <linknested> -C ../../.. commit -m x", "scratch", "symlink", "physical:-C-chain")
+D("A", "HOME=<primary>; cd; git commit -m x", "nested", "HOME")
+D("A", "HOME=<primary>; cd ~; git commit -m x", "nested", "HOME")
+D("A", "export HOME=<scratch>; cd && git add f.txt", "nested", "HOME")
+A("git -C <linknested>/../one add f.txt", "scratch", "symlink", "physical-picks-the-worktree")
+A("git -C <linknested> add f.txt", "scratch", "symlink", "physical:-C-worktree")
+
+# ---- a link made by the same command ---------------------------------------------------------------------------------------------------
+D("A", "ln -s <primary> <scratch>/lnk1 && git -C <scratch>/lnk1 commit -m x", "scratch", "same-command-link")
+D("A", "ln -s <primary> <scratch>/lnk2; cd <scratch>/lnk2 && git commit -m x", "scratch", "same-command-link")
+D("A", "ln -sfn <primary> <scratch>/lnk3 && env -C <scratch>/lnk3 git add f.txt", "nested", "same-command-link")
+D("A", "pwsh -c \"New-Item -ItemType SymbolicLink -Path <scratch>/lnk4 -Target <primary>\"; git -C <scratch>/lnk4 commit -m x", "scratch", "same-command-link")
+D("A", "cmd /c mklink /J <scratch>/lnk5 <primary> && git -C <scratch>/lnk5 commit -m x", "scratch", "same-command-link")
+D("A", "ln -s <primary> <scratch>/lnk6 && git --git-dir=<scratch>/lnk6/.git commit -m x", "nested", "same-command-link")
+A("ln -s <scratch> <scratch>/lnk7 && git -C <nested> commit -m x", "primary", "same-command-link-existing-target")
+A("ln -s x y; git commit -m x", "nested", "same-command-link-existing-target")
+
+# ---- row C: the expansion in the command word, and everything after it -----------------------------------------------------------------
+D("C", "$G -C <primary> commit -m x", "nested", "C:expansion-word-whole-command")
+D("C", "$G -C <primary> commit -m x", "primary", "C:expansion-word-whole-command")
+D("C", "\"$GIT\" --git-dir=<common> add f.txt", "nested", "C:expansion-word-whole-command")
+A("$PY -m pytest -q", "primary", "expansion-word-not-git")
+A("$CC -O2 -o out main.c", "primary", "expansion-word-not-git")
+
+# ---- B4 long forms --------------------------------------------------------------------------------------------------------------------
+D("B4", "git switch --force-create feature/two", "nested", "B4:switch-force-create")
+D("B4", "git switch --force-create=feature/two", "nested", "B4:switch-force-create")
+D("B4", "git switch --force-c feature/two", "nested", "B4:switch-force-create")
+D("B4", "git switch --force-create develop HEAD", "nested", "B4:switch-force-create")
+
 # ---- failure paths -------------------------------------------------------------------------------------------------------------------
 D("FAIL", "git commit -m 'unclosed", "primary", "fail:unclosed")
 D("FAIL", "git status \"x", "nested", "fail:unclosed")
@@ -463,3 +536,9 @@ D("FAIL", "git status", "nested", "fail:git-missing", env="nogit")
 D("FAIL", "gh pr view 5", "primary", "fail:git-missing", env="nogit")
 D("FAIL", "git status", "primary", "fail:git-hangs", env="hang", windows="posix")
 D("FAIL", "git commit -m x", "nested", "fail:git-hangs", env="hang", windows="posix")
+
+# ---- exit 128 on a directory that exists: a failure path, not "elsewhere" ----------------------------------------------------------------
+D("FAIL", "git status", "primary", "fail:dubious", env="dubious", windows="posix")
+D("FAIL", "git commit -m x", "nested", "fail:dubious", env="dubious", windows="posix")
+D("FAIL", "git -C <scratch> status", "primary", "fail:dubious", env="dubious", windows="posix")
+D("FAIL", "git status", "scratch", "fail:dubious", env="dubious", windows="posix")

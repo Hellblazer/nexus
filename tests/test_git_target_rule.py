@@ -23,6 +23,7 @@ import pytest
 
 from tests import _git_target_cases as C
 import _git_target as _GT  # noqa: E402 -- the cases module puts the routing directory on sys.path
+import _git_target_gate as _GATE  # noqa: E402
 from tests import _git_target_repos as R
 from tests.hooks.audience_harness import plain_home
 
@@ -86,6 +87,10 @@ REQUIRED |= {"fail:" + t for t in ("unclosed", "later-line", "git-missing", "git
 REQUIRED |= {t for t in ("cwd", "other-repo", "scratch-repo", "push-own", "python-heredoc", "hidden-away", "ssh-other", "gh-worktree",
                          "main-session", "reader", "hidden-no-git", "expansion-resolved", "W-outside", "exec-away", "env-safe",
                          "loop-no-cd", "runner-arg-not-command", "function-no-cd", "case-no-cd", "wrapper-quoted", "ssh-loopback-no-path", "fail-allowed")}
+REQUIRED |= {"escape:" + r for r in ("A", "G", "W", "E", "B1", "B2", "B3", "B4", "B5", "B6", "B7", "C", "FAIL")}
+REQUIRED |= {"escape-never", "escape-ruled", "C:pipe-heredoc", "C:pipe-here-string", "C:expansion-word-whole-command", "B4:switch-force-create",
+             "physical:-C", "physical:env-C", "physical:--git-dir", "physical:--work-tree", "HOME", "same-command-link", "fail:dubious", "cd-hint",
+             "pipe-heredoc-no-git", "pipe-heredoc-not-primary", "physical-picks-the-worktree", "same-command-link-existing-target"}
 REQUIRED |= {f"gh-read:{a} {b}" for a, b in sorted(_GT._GH_READ)}
 REQUIRED |= {"G:gh pr", "G:gh co", "G:gh repo", "G:gh issue", "G:gh api", "G:gh alias", "G:hub checkout", "G:hub sync", "G:cd"}
 
@@ -93,7 +98,12 @@ REQUIRED |= {"G:gh pr", "G:gh co", "G:gh repo", "G:gh issue", "G:gh api", "G:gh 
 if WINDOWS:
     # A hung git needs a stub executable the Windows lookup (a real .exe only) cannot take, and a symlink needs a privilege; the
     # injected-resolver tests (tests/test_git_target_unit.py) cover a git that hangs on every platform.
-    REQUIRED -= {"fail:git-hangs", "symlink"}
+    REQUIRED -= {"fail:git-hangs", "symlink", "fail:dubious", "physical:-C", "physical:env-C", "physical:--git-dir", "physical:--work-tree", "physical-picks-the-worktree"}
+
+
+def _expected(c: C.Case) -> "str | None":
+    """The expected row. An ``escape-ruled`` case denies, unless Sam's ruling (the module's one switch) lets the escape pass it."""
+    return None if "escape-ruled" in c.tags and _GATE.ESCAPE_OVERRIDES_OTHER_ROWS else c.row
 
 
 def _case_id(i: int, c: C.Case) -> str:
@@ -113,6 +123,7 @@ class World:
         self.subs = {
             "<primary>": sp(p), "<nested>": sp(layout.nested), "<sibling>": sp(layout.sibling), "<holder>": sp(layout.holder),
             "<other>": sp(layout.other), "<scratch>": sp(layout.scratch), "<link>": sp(layout.link), "<common>": sp(layout.common),
+            "<linknested>": sp(layout.link_nested),
             "<primary-win>": str(p), "<primary-fwd>": p.as_posix(),
             "<primary-msys>": ("/" + p.drive[0].lower() + p.as_posix()[2:]) if p.drive else str(p),
         }
@@ -125,6 +136,13 @@ class World:
         stub = self.hang_path / "git"
         stub.write_text("#!/bin/sh\nsleep 30\n", encoding="utf-8")
         stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+        # a git that refuses every directory the way a repository owned by another user is refused (exit 128, and not "not a
+        # git repository")
+        self.dubious_path = root / "dubious-path"
+        self.dubious_path.mkdir()
+        refuse = self.dubious_path / "git"
+        refuse.write_text("#!/bin/sh\necho 'fatal: detected dubious ownership in repository at /x' >&2\nexit 128\n", encoding="utf-8")
+        refuse.chmod(refuse.stat().st_mode | stat.S_IEXEC)
 
     def expand(self, text: str) -> str:
         for k, v in self.subs.items():
@@ -149,6 +167,8 @@ class World:
             env["PATH"] = str(self.empty_path)
         elif case.env == "hang":
             env["PATH"] = str(self.hang_path) + os.pathsep + env.get("PATH", "")
+        elif case.env == "dubious":
+            env["PATH"] = str(self.dubious_path) + os.pathsep + env.get("PATH", "")
         elif case.env == "cdpath":
             env["CDPATH"] = "/tmp"
         return env
@@ -188,10 +208,13 @@ def world(tmp_path_factory: pytest.TempPathFactory):
 @pytest.mark.parametrize("case", PARAMS)
 def test_the_case_table_through_the_hook(world: World, case: C.Case) -> None:
     row, text, took = world.run(case)
-    assert row == case.row, f"{case.cmd!r} from {case.cwd}: expected {case.row or 'allow'}, got {row or 'allow'} ({text[:200]})"
+    expected = _expected(case)
+    assert row == expected, f"{case.cmd!r} from {case.cwd}: expected {expected or 'allow'}, got {row or 'allow'} ({text[:200]})"
     if row is not None:
         assert len(text.encode()) <= 400, f"the deny text is over 400 bytes ({len(text.encode())})"
         assert "violation, not a workaround" in text
+    if "cd-hint" in case.tags:
+        assert "git -C" in text and "&&" in text, "a deny reached through `cd X;` says how to write it so it can be read"
     if case.env == "hang":
         assert took < 5.0, f"the hook took {took:.1f} s: a hung git must end inside the 5-second registration timeout"
 

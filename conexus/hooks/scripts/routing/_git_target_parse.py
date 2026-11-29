@@ -24,6 +24,8 @@ from _git_target_tables import GIT_BUILTINS, GIT_GLOBAL_OPTIONS, GLOBAL_VALUED, 
 _OP_RE = re.compile(r"\&\&|\|\||;;|\|\&|[;\&|()]")
 #: The "and" operator, built so no user-facing-string census reads a command chain in this module's source.
 AND = "&" * 2
+#: Key in the assignment table that says HOME was assigned in this command (never a variable name).
+HOME_MARK = "\0HOME"
 _LEADING = frozenset({"then", "do", "else", "elif", "!", "{", "if", "while", "until", "time", "}", "fi", "done", "esac", "in"})
 _LOOP_OPEN = frozenset({"for", "while", "until", "select"})
 _ASSIGN = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\+?=(.*)$", re.S)
@@ -62,6 +64,7 @@ class Cmd:
     sub: bool = False
     known: dict = field(default_factory=dict)
     redirs: list = field(default_factory=list)
+    pipe_feed: list = field(default_factory=list)  # heredoc and here-string bodies of the earlier commands of its pipeline
 
     @property
     def name(self) -> str:
@@ -127,7 +130,7 @@ def expand(word: str, known: dict[str, str]) -> "str | None":
             return known[name]
         if name == "CLAUDE_PROJECT_DIR" and os.environ.get("CLAUDE_PROJECT_DIR"):
             return os.environ["CLAUDE_PROJECT_DIR"]
-        if name == "HOME":
+        if name == "HOME" and HOME_MARK not in known:
             return os.path.expanduser("~")
         raise KeyError(name)
 
@@ -138,6 +141,8 @@ def expand(word: str, known: dict[str, str]) -> "str | None":
     if "$" in out or any(c in out for c in "*?[{"):
         return None
     if out.startswith("~"):
+        if HOME_MARK in known:
+            return None
         if out == "~" or out.startswith("~/"):
             home = os.path.expanduser("~")
             if home == "~":
@@ -311,7 +316,7 @@ def _cd_target(args: list[str], base: "str | None", assigns: dict[str, str], cdp
             skipping = False
     if not rest:
         home = os.path.expanduser("~")
-        return None if home == "~" else home
+        return None if home == "~" or HOME_MARK in assigns else home
     if len(rest) != 1:
         return None
     target = expand(rest[0], assigns)
@@ -436,6 +441,7 @@ def _interpret(
     ci = 0
     n = len(events)
     body_queue = list(bodies)
+    pipe_acc: list[str] = []
     for idx, (kind, val) in enumerate(events):
         if kind == "op":
             op = val  # type: ignore[assignment]
@@ -507,6 +513,11 @@ def _interpret(
                 cmd.heredocs.append(body_queue.pop(0))
             elif op == "<<<":
                 cmd.here_strings.append(operand)
+        if cmd.piped_in:
+            cmd.pipe_feed = list(pipe_acc)
+        else:
+            pipe_acc = []
+        pipe_acc = pipe_acc + cmd.heredocs + cmd.here_strings
         out.cmds.append(cmd)
         seen_dirs.update(eff_run)
         # Assignments and exports.
@@ -518,6 +529,8 @@ def _interpret(
                     pairs.append((m.group(1), m.group(2)))
                     out.assigns.append((m.group(1), m.group(2)))
             for name, value in pairs:
+                if name == "HOME":
+                    known[HOME_MARK] = "1"  # a reassigned HOME: a bare cd and a ~ no longer name the account's home
                 lit = expand(value, known)
                 if lit is not None:
                     known[name] = lit
