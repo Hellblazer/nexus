@@ -39,7 +39,7 @@ import click
 import structlog
 
 from nexus.collection_errors import RetiredNoSuccessorError
-from nexus.db.retired_rows import RetiredSkips
+from nexus.db.engine_errors.retired_rows import RetiredSkips
 
 _log = structlog.get_logger(__name__)
 
@@ -49,7 +49,7 @@ def _bypass_free_listing(t3: Any) -> list[dict]:
 
     A collection the engine refuses to read as retired with no live successor (RDR-229 R7) is NOT filtered here: the
     listing cannot tell (its ``superseded_by`` is label text, and a tombstone with a live successor is still served), so
-    each check reads and skips what the read refuses, through :class:`~nexus.db.retired_rows.RetiredSkips`, and carries
+    each check reads and skips what the read refuses, through :class:`~nexus.db.engine_errors.retired_rows.RetiredSkips`, and carries
     the names as ``retired_skipped``."""
     from nexus.db.rows.lifecycle import bypasses_canonical_schema  # noqa: PLC0415 — command-local import (nexus.db.rows.lifecycle)
 

@@ -12349,7 +12349,7 @@ def _check_pdf_stub_metadata() -> list[HealthResult]:
     try:
         from nexus.db import make_t3  # noqa: PLC0415 — deferred to avoid circular import
         from nexus.db.limits import MAX_QUERY_RESULTS  # noqa: PLC0415 — deferred, matches make_t3
-        from nexus.db.retired_rows import RetiredSkips  # noqa: PLC0415 — deferred, matches make_t3
+        from nexus.db.engine_errors.retired_rows import RetiredSkips  # noqa: PLC0415 — deferred, matches make_t3
         t3 = make_t3()
         # RDR-229 P2.9: the row's own content_type picks the collections, never the name; a quarantine sibling is left out by its state.
         listing = list(t3.list_collections())

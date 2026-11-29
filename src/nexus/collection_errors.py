@@ -9,7 +9,7 @@ from __future__ import annotations
 import shlex
 from typing import Any
 
-from nexus.db.vector_errors import VectorServiceError
+from nexus.db.engine_errors.vector_errors import VectorServiceError
 
 
 class SupersededCollectionWriteError(RuntimeError):
@@ -136,7 +136,7 @@ class RetiredNoSuccessorError(VectorServiceError):
     under the label, so nothing can be read from or written to it; the way out is to use a live collection. Never
     retried.
 
-    It IS a :class:`~nexus.db.vector_errors.VectorServiceError` with ``code`` 409, ``reason`` ``collection_superseded``
+    It IS a :class:`~nexus.db.engine_errors.vector_errors.VectorServiceError` with ``code`` 409, ``reason`` ``collection_superseded``
     and the engine's body as ``engine_body``, exactly what the generic 409 raised before this type existed, so every
     handler written for the engine's 409 (a degrade path, a "collection unreadable" skip) recovers as it did. Only the
     message is specific. Catch it BEFORE ``VectorServiceError`` where it deserves its own treatment. Exposes ``name`` and

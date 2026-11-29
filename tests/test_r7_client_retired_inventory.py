@@ -37,7 +37,7 @@ from nexus.commands.collection import _reembed_job_error
 from nexus.commands.enrich import aspects_backfill_uri_cmd
 from nexus.commands.store import expire_cmd, export_cmd
 from nexus.db.http_vector_client import HttpVectorClient, VectorServiceError
-from nexus.db.retired_rows import RetiredSkips
+from nexus.db.engine_errors.retired_rows import RetiredSkips
 from nexus.db.t2._refreshable_client import _RetiredNoSuccessorHttpError
 from nexus.db.t2.http_document_aspects_store import _raise_fenced_refusal
 from nexus.db.t2.http_taxonomy_store import HttpTaxonomyStore
