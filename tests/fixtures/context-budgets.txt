@@ -86,8 +86,8 @@ conexus/skills/substantive-critique/SKILL.md 4659
 conexus/skills/tumbler-footnotes/SKILL.md 4159
 conexus/skills/upgrade/SKILL.md 12005
 conexus/skills/why-was-this-written/SKILL.md 4166
-conexus/skills/writing-nx-skills/SKILL.md 6333
-conexus/skills/writing-nx-skills/promotion.md 5652
+conexus/skills/writing-nx-skills/SKILL.md 6032
+conexus/skills/writing-nx-skills/promotion.md 5637
 prose-edit/agents/line-editor.md 11875
 prose-edit/skills/prose-cut/SKILL.md 10317
 prose-edit/skills/prose-edit/SKILL.md 39879
