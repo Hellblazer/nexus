@@ -102,7 +102,7 @@ CLAUDE.md, SubagentStart, settings, audience, lockstep.
 | Prior RDR | Relationship | What it means for this one |
 | --- | --- | --- |
 | RDR-259 (closed) | Origin | It made `.nexus/project.json` the place a project turns on plugin behaviour, with the rule that a hook's text reaches every user unless a setting turns it on. The rules file is two new project settings in its table (`_audience.SETTINGS`, in both copies of `_audience.py`), declared in `tests/plugin-audience.yaml`. Its rationale still holds and binds this design. |
-| RDR-258 (accepted) | Precedent | Its rule (h): a new accounting check (ratchet, ceiling, census, text pin) lands in report mode with an owner. This RDR adds one check that fails instead, the drift test on the generated agent copies, on Sam's ruling (research 17); it is named as such where it is specified. |
+| RDR-258 (accepted) | Precedent | Its rule (h): a new accounting check (ratchet, ceiling, census, text pin) lands in report mode with an owner. This RDR adds one check that fails instead, the drift test on the generated agent copies, under Sam's narrowing of rule (h) for that test (T2 `nexus/sam-ruling-rdr261-scope-agentsmd-drift-2026-11-29`, item 3; research 19); it is named as such where it is specified. |
 | RDR-260 (draft, unpushed, branch `feature/git-guard-target-rule-rdr`) | Adjacent draft | The subagent git guard by resolved target. No shared code. The process-fixes plan has its fix 1.1 and this RDR's body cuts in one plugin release; see Activation Step 1. |
 | RDR-215 | Precedent | It ported the SubagentStart hook to Python; the module docstring's "move, do not rewrite" rule governs any edit to its classification regexes. |
 | RDR-143 | Precedent | The plugin and CLI version lockstep. An upgrade takes effect the next session (research 10), so the first session after an update runs the new agent files against the old hook. |
@@ -146,6 +146,21 @@ read-only agents in its own `.claude/agents/`, with `omitClaudeMd` set, built
 by a script from the plugin files and held to them by a test that fails on
 drift; nexus's dispatch guidance uses the copies; the SubagentStart hook
 injects nexus's rules file to them; and there is no CLAUDE.md fallback.
+
+On this design Sam then decided three more points (T2
+`nexus/sam-ruling-rdr261-scope-agentsmd-drift-2026-11-29`, each option (a);
+research 19):
+
+1. The agent-body cuts and the shared `_AGENT_PROTOCOL` block ship in the
+   plugin to every user; `omitClaudeMd` goes only in nexus's generated
+   `.claude/agents/nexus-*` copies.
+2. The AGENTS.md hot-rule line naming the `nexus-*` agents is approved as
+   part of this RDR; accepting the RDR covers that AGENTS.md edit, which
+   lands in the nexus commit after the release is installed.
+3. The drift test on the generated copies fails CI, not report mode: it
+   compares the agent text nexus's reviewers run, not a counted quantity, and
+   needs no re-baselining. This is a narrowing of RDR-258 rule (h), cited to
+   that record.
 
 ### Technical Environment
 
@@ -334,7 +349,8 @@ the Claude Code hooks reference, and a reading of `conexus/agents/*.md`,
    `conexus/agents/`. For other plugin users, every agent still loads their
    CLAUDE.md; the plugin is unchanged for them except for the body cuts and
    the protocol block (items 4 and 5), which are product changes for every
-   user and are validated by the eval cases.
+   user and are validated by the eval cases (Sam's ruling, research 19,
+   item 1).
 2. **nexus keeps generated copies of the five read-only agents** in its own
    `.claude/agents/`, named `nexus-code-review-expert`,
    `nexus-substantive-critic`, `nexus-deep-analyst`,
@@ -391,17 +407,22 @@ when any copy on disk differs from its output, when a copy is missing, when
 `subagent_rules_agents` in `.nexus/project.json` does not name exactly the five
 generated agents. It is file-only and runs in the default loop, so a plugin
 edit to one of the five source files fails develop until the copies are
-regenerated. It fails rather than reports, against RDR-258 rule (h), because
-Sam's ruling asks for a test that fails on drift (research 17); its owner is
-this RDR's epic, and the incident it answers is a copy that silently falls
-behind the plugin agent it was built from.
+regenerated. It fails CI rather than reporting. That is a narrowing of
+RDR-258 rule (h) that Sam made for this test (T2
+`nexus/sam-ruling-rdr261-scope-agentsmd-drift-2026-11-29`, item 3; research
+19): it compares the agent text nexus's reviewers run, not a counted quantity,
+and needs no re-baselining. Its owner is this RDR's epic, and the incident it
+answers is a copy that silently falls behind the plugin agent it was built
+from.
 
 **How nexus dispatches the copies.** AGENTS.md (nexus's own file) gains one
 hot-rule line: in this repository, dispatch the read-only roles as
 `nexus-code-review-expert`, `nexus-substantive-critic`, `nexus-deep-analyst`,
 `nexus-codebase-deep-analyzer` and `nexus-test-validator`, generated copies of
 the conexus agents that start without CLAUDE.md and get the rules file
-instead (RDR-261). The plugin's orchestration skill keeps choosing the role
+instead (RDR-261). Sam approved this line as part of the RDR (research 19,
+item 2); it lands in Activation Step 2's commit. The plugin's orchestration
+skill keeps choosing the role
 (which reviewer, when, with which brief); the nexus line only says which copy
 of that role to start, so it adds no routing rule against the plugin's
 guidance precedence. The plugin text names no nexus agent (AGENTS.md hot rule
@@ -1048,8 +1069,9 @@ it is not in Sam's rulings, so it is an option, not a decision. Sam's item 7
 named the read-only conexus agents; his later ruling (research 17) moved the
 key to nexus's copies of them, which this design follows; the two earlier
 fallback rulings (research 15, 16) are superseded and the fallback is gone.
-The drift test fails instead of reporting, against RDR-258 rule (h); Sam's
-ruling asks for it, and the design says so where it specifies the test. No
+The drift test fails instead of reporting, which RDR-258 rule (h) would not
+allow; Sam narrowed rule (h) for this test (research 19), and the design cites
+that ruling where it specifies the test. No
 other contradiction found between the research, the rulings and the design.
 
 ### Assumption Verification
@@ -1133,8 +1155,6 @@ the rules file and a companion note once Activation Step 2 creates the file.
 4. **The release vehicle.** Recommended: one conexus release carrying RDR-260
    phase 1.1 and this RDR's Phases 1 and 2. Alternative: Phase 1 first, and
    Phase 2 after it. The nexus commit follows either.
-5. **Beads.** Per item 5, the epic and one bead per phase (0 to 3) are created
-   at accept.
 
 ## Out of Scope
 
@@ -1156,7 +1176,9 @@ the rules file and a companion note once Activation Step 2 creates the file.
 - T2 `nexus/conexus-evals-baseline-2026-11-29`
 - T2 `nexus/process-effectiveness-audit-2026-11-29`
 - T2 `nexus_rdr/261-gate-critique-2026-11-29-r1`, `-r2`
-- T2 `nexus_rdr/261-research-1` to `261-research-18`
+- T2 `nexus/sam-ruling-rdr261-scope-agentsmd-drift-2026-11-29` (scope, the
+  AGENTS.md line, the drift test)
+- T2 `nexus_rdr/261-research-1` to `261-research-19`
 - code.claude.com/docs/en/hooks.md, "JSON output" (the 10,000-character cap)
 - `src/nexus/hooks/subagent_start.py`, `src/nexus/hooks/_audience.py`,
   `conexus/hooks/scripts/_audience.py`, `conexus/hooks/hooks.json`,
@@ -1313,3 +1335,6 @@ path-scoped" gain a one-line pointer in the rules file.
 - 2026-11-29: Rework. Sam re-ruled C1 as nexus-only generated copies
   (`nexus/sam-ruling-rdr261-c1-nexus-only-copies-2026-11-29`), superseding the
   fallback; round 2's significants taken.
+- 2026-11-29: Sam decided the plugin scope, the AGENTS.md line and the drift
+  test's failing mode (`nexus/sam-ruling-rdr261-scope-agentsmd-drift-2026-11-29`);
+  "For Sam at accept" keeps the four open items.
