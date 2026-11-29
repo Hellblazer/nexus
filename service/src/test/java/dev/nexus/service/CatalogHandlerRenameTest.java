@@ -391,6 +391,56 @@ class CatalogHandlerRenameTest {
         }
     }
 
+    /**
+     * RDR-229 R7 (nexus-p2m1x.25): the zero-rows branch of a supersede names what the source was retired to by asking
+     * {@code CollectionSuccessor}, found by id, not by printing the row's {@code superseded_by} text. The race is forced as in
+     * {@link #post_supersede_concurrentHardDelete_returns404NotAFalseConflict}: a lock on the source row, then the retirement committed
+     * while the request's UPDATE waits. {@code retireTo} is the label the rival retirement writes, {@code successorId} the id it
+     * names (a null id is the row's own id: a successor that was deleted).
+     */
+    private String supersedeLosingARaceToARetirement(String old, String target, String retireTo, String successorLabel) throws Exception {
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(1);
+        try (Connection lockConn = pg.createConnection("")) {
+            lockConn.setAutoCommit(false);
+            var jooq = DSL.using(lockConn, SQLDialect.POSTGRES);
+            jooq.selectOne().from(CATALOG_COLLECTIONS).where(CATALOG_COLLECTIONS.NAME.eq(old)).forUpdate().fetch();
+            var future = pool.submit(() -> post("/v1/catalog/collections/supersede",
+                "{\"name\":\"" + old + "\",\"superseded_by\":\"" + target + "\"}"));
+            Thread.sleep(300);   // the request's guard reads complete; its UPDATE now waits on the lock above
+            jooq.update(CATALOG_COLLECTIONS)
+                .set(CATALOG_COLLECTIONS.SUPERSEDED_BY, retireTo)
+                .set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, successorLabel == null
+                    ? CATALOG_COLLECTIONS.COLLECTION_ID
+                    : dev.nexus.service.db.CollectionIds.idOf(TENANT, successorLabel))
+                .where(CATALOG_COLLECTIONS.NAME.eq(old)).execute();
+            lockConn.commit();
+            var resp = future.get(10, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(resp.statusCode()).as(resp.body()).isEqualTo(409);
+            return mapper.readValue(resp.body(), MAP_T).get("error").toString();
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void post_supersede_losingARaceToARetirementWithALiveSuccessor_409NamesThatSuccessor() throws Exception {
+        seedCollections("hsup__r7race-old", "hsup__r7race-new", "hsup__r7race-rival");
+        String error = supersedeLosingARaceToARetirement("hsup__r7race-old", "hsup__r7race-new",
+            "hsup__r7race-rival", "hsup__r7race-rival");
+        assertThat(error).isEqualTo("collection hsup__r7race-old was superseded to hsup__r7race-rival concurrently; "
+            + "refusing to chain a second supersede to hsup__r7race-new");
+    }
+
+    @Test
+    void post_supersede_losingARaceToARetirementWithNoLiveSuccessor_409SaysItHasNoneAndPrintsNoDeadLabel() throws Exception {
+        seedCollections("hsup__r7none-old", "hsup__r7none-new");
+        String dead = "hsup__r7none-deleted";
+        String error = supersedeLosingARaceToARetirement("hsup__r7none-old", "hsup__r7none-new", dead, null);
+        assertThat(error).isEqualTo("collection hsup__r7none-old was retired and names no live successor concurrently; "
+            + "refusing to chain a second supersede to hsup__r7none-new");
+        assertThat(error).doesNotContain(dead);
+    }
+
     @Test
     void post_supersede_alreadySupersededToDifferentTarget_returns409() throws Exception {
         // nexus-g8z8n guard 2: a second supersession rewrote the chain unaudited.
