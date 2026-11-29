@@ -262,6 +262,41 @@ feature/git-guard-...` and `git -C <path containing /git/nexus/> ...` with
 RDR does not rely on that check: dispatches without isolation do not get it,
 and its behaviour is not ours to pin.
 
+#### Research records
+
+The load-bearing evidence, as recorded in T2 (`nexus_rdr/260-research-N`).
+"Verified" here means measured or read at its source; where the measurement
+was someone else's, the entry says so.
+
+- **✅ Verified** (spike) — Strict-guard denials in the 9.85 days after
+  v8.5.0: 1,699 (473 before); the pre-8.5.9 and 8.5.9 breakdowns in R1; the
+  primary-or-unknown share is 4% before 8.5.9 and 2% on it. Measured by the
+  audit over every transcript, not re-run by this RDR's author.
+  *Source: T2 `nexus/process-effectiveness-audit-2026-11-29`; record
+  `260-research-1`.*
+- **✅ Verified** (spike) — The seeded resample of 100 of 1,683 denials puts
+  the primary at 1 to 2%, with one real primary write (`git checkout -q
+  --detach`); the 16-denial gap to the audit's count is unexplained.
+  *Source: T2 `nexus/process-fixes-plan-2026-11-29`, fix 1, and the planner's
+  T1 note; record `260-research-2`.*
+- **✅ Verified** (spike) — On git 2.53.0, `-c core.fsmonitor`, `-c
+  diff.external`, `log --output` and `grep --open-files-in-pager` run a
+  command or write a file through read verbs, so row A's allowlist is per
+  verb and per flag. Run by the round-1 critic, not re-run by this RDR's
+  author. *Source: T2 `nexus/critique-8dd289712d-none-2026-11-29-r1`; record
+  `260-research-3`.*
+- **✅ Verified** (source search) — The seatbelt passes a command it cannot
+  tokenize (`_tokens` returns None on a `shlex` `ValueError`, and `_scan`
+  then returns no hit), and its `_split_commands` drops the separator between
+  commands. *Source: `conexus/hooks/scripts/routing/_user_git_seatbelt.py`
+  lines 176-184, 392-399 and 695-697; record `260-research-4`.*
+- **✅ Verified** (source search) — The guard's registration times out at 5
+  seconds, it runs under `run_hook(fail_closed=False)` so a crash allows, and
+  the seatbelt's per-spawn git timeout (`_GIT_TIMEOUT`) is also 5 seconds,
+  the whole hook's budget. *Source: `conexus/hooks/hooks.json` line 316,
+  `subagent_git_write_requires_orchestrator.py` line 4863,
+  `_user_git_seatbelt.py`; record `260-research-5`.*
+
 ### Critical Assumptions
 
 - [ ] A2.1 The payload's `agent_id` is present exactly for subagent calls.
@@ -287,7 +322,7 @@ and its behaviour is not ours to pin.
   subagent and for the main session, after an earlier Bash call ran `cd`
   (Claude Code carries a main session's `cd` to the next call and resets a
   subagent's; the rule depends on the payload saying which).
-  — **Status**: Unverified — **Method**: Spike (Phase 1 Step 0, before any
+  — **Status**: Unverified — **Method**: Spike (Phase 1 Step 1, before any
   implementation code)
 
 ## Proposed Solution
@@ -825,12 +860,12 @@ Test first. Every test drives the hook as a subprocess with a real payload
 against real repositories, except the injected-resolver tests, which call
 `verdict` with a resolver that raises or sleeps.
 
-#### Step 0: Spikes
+#### Step 1: Spikes
 
 A2.2 and A2.5 against real repositories, results on the Phase 1 bead before
 any implementation code.
 
-#### Step 1: Tests, from one case table
+#### Step 2: Tests, from one case table
 
 All deny and allow cases live in one table (command, cwd, expected verdict,
 expected row), and the tests are generated from it. A non-vacuity test fails
@@ -923,7 +958,7 @@ verb added to a table without a case fails it.
   seatbelt for a `git` word and starts no process for `ls`; the docs table
   test; the amended Git row under target and strict, none under seatbelt.
 
-#### Step 2: Implementation
+#### Step 3: Implementation
 
 `routing/_git_target.py`; `body()` dispatches `target` to it after the
 seatbelt rows and `strict` to the old scan and then to it; the `SETTINGS`
@@ -931,13 +966,13 @@ third value in both copies; the HEAD-ask trigger; `docs/settings.md`; the
 Git row (Decision 4); the audience manifest entries; the Phase 2 oracle code,
 off unless the mode is `target`; `changelog/unreleased/<bead-id>.md`.
 
-#### Step 3: Review and push
+#### Step 4: Review and push
 
 code-review-expert and substantive-critic with a "Ship when" line, then
 test-validator. Before each push, `uv run scripts/windows_hand_test.py
 --check`, and the listed tests (or `--set`) on native Windows (rule 14).
 
-**Done when**: the Step 1 table runs green on macOS and native Windows with
+**Done when**: the Step 2 table runs green on macOS and native Windows with
 the non-vacuity test passing; the hook's latency over the table's allow cases
 is at most 400 ms at p95 on macOS and 1,000 ms on native Windows, under
 `target` and under `seatbelt` in a repository with a tracked project file
@@ -990,6 +1025,15 @@ found here stops the phase: fix, add its case to the table, and restart the
 
 ### Phase 3: Delete the proximity scan
 
+#### Step 1: Tests first
+
+Make the Phase 1 table run under `strict` as well as `target`. Before the
+deletion its deny cases pass under `strict` (strict runs both rules) and its
+allow cases fail there, because the old scan still denies them; that red is
+what Step 2 turns green.
+
+#### Step 2: Delete
+
 Delete the proximity scan and the strict-only paths of
 `subagent_git_write_requires_orchestrator.py`, `_git_admit.py`, the gh and
 hub matchers (`_gh_match`, `_first_hub_command`, their constants), the
@@ -998,8 +1042,12 @@ the Phase 2 oracle and its PostToolUse registration, and their tests;
 `strict` runs the target rule (Decision 3); update `docs/settings.md`, the
 validator text, `forced_strict_clause`, and the audience manifest
 (`_git_admit.py`, the oracle registration and the `remote_test_hosts`
-predicate leave it). Test first: the Phase 1 table runs under `strict` as
-well as `target` and passes unchanged.
+predicate leave it).
+
+#### Step 3: Review and push
+
+Both reviewers and test-validator; `uv run scripts/windows_hand_test.py
+--check` and the listed tests on native Windows before the push (rule 14).
 
 **Done when**: every remaining file under `conexus/hooks/scripts/routing/`
 is under the 1,500-line source cap and every routing test file under the
@@ -1121,7 +1169,33 @@ Windows) and records the current guard beside it.
 
 ### Contradiction Check
 
-To be completed at gate.
+Six tensions were checked. Each is resolved in the text; none is open.
+
+1. Ruling 2 says the rule protects the primary and shared state only, yet
+   B1's state rows fire in linked worktrees. Resolved by Sam's choice
+   (Decided at accept, item 3): it refines ruling 2 so that RDR-259's
+   tighten-only order holds.
+2. Ruling 4 allows hidden git away from the primary, yet the failure-path
+   rule denies any command with a git word that the hook could not read,
+   from any cwd. Ruling 4 is about hidden text the hook has read and can
+   place; a command it failed to read is not known to be away from the
+   primary (the nested-worktree `cd ../../..` case shows why), so the two
+   apply to different inputs.
+3. RDR-259 says safety keys fail toward the protection, yet after Phase 3 a
+   forced strict is weaker than today's. Decision 3 states the loosening;
+   the forced value is still the strictest rule that then exists.
+4. R3 counts the python-heredoc false denial as a cost, yet row C's
+   interpreter trigger brings it back. It comes back in the primary only,
+   where a `subprocess.run(["git", ...])` is the cheapest hidden write, and
+   Sam kept the trigger (Decided at accept, item 5).
+5. Gap 5 says plugin users are unchanged, yet the HEAD-ask trigger fires on
+   more commands. What changes is cost, not verdicts: one `git cat-file` per
+   git, gh or hub command, and only in a repository whose index names a
+   project file (Decision 2). Phase 1 measures it.
+6. Round 4 (nexus-3c92m) ruled out structural parsing, and this RDR parses
+   structure. Decision Rationale and R4 give the narrower reason: parsing
+   here finds only the target, and in the primary the rule allowlists and
+   fails closed, so the round 1 to 9 bypasses deny.
 
 ### Assumption Verification
 
@@ -1132,13 +1206,13 @@ before implementation code lands; A2.1 and A2.4 are verified by source.
 
 | API Call | Library | Verification |
 | --- | --- | --- |
-| `git rev-parse --path-format=absolute --show-toplevel --git-dir --git-common-dir` | git | Spike (Phase 1 Step 0) |
+| `git rev-parse --path-format=absolute --show-toplevel --git-dir --git-common-dir` | git | Spike (Phase 1 Step 1) |
 | `git worktree list --porcelain` | git | Spike (Phase 1) |
 | `shlex.shlex(punctuation_chars=True)` | Python stdlib | Source Search (seatbelt) |
 
 ### Scope Verification
 
-The Minimum Viable Validation is part of Phase 1 Step 1's table, in scope.
+The Minimum Viable Validation is part of Phase 1 Step 2's table, in scope.
 
 ### Cross-Cutting Concerns
 
@@ -1153,7 +1227,16 @@ The Minimum Viable Validation is part of Phase 1 Step 1's table, in scope.
 
 ### Proportionality
 
-To be completed at gate.
+The RDR is long for one hook, about 1,250 lines. Most of the length is the
+rule itself (the target table, rows A, G, B1 to B7 and C, the failure
+paths) and the Phase 1 case table that pins it. That is where the previous
+design lost nine review rounds in nexus-3c92m, and both critique rounds here
+found their defects in exactly those sections, so they stay. Three sections
+could be trimmed before locking without losing intent: R5 (the harness's own
+worktree check, which the rule does not use); the Test Plan scenarios, which
+repeat cases already in the Phase 1 table and are kept only as a readable
+spine; and the Day 2 Operations table, which covers one setting and one
+temporary log.
 
 ## References
 
@@ -1193,3 +1276,7 @@ To be completed at gate.
   `nexus/sam-ruling-rdr260-for-sam-at-accept-2026-11-29`); "For Sam at
   accept" became "Decided at accept", and row C states which triggers are
   ruling 4's, which Sam decided, and which came from the critiques.
+- 2026-11-29: Gate Layer 1 stop answered: Contradiction Check and
+  Proportionality written; research records `260-research-1` to `-5`
+  added; Phase 1 steps renumbered from 1 and Phase 3 given steps, to the
+  template's heading grammar.
