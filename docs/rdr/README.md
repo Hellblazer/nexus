@@ -274,6 +274,7 @@ An RDR (Research-Design-Review) is a short document that records a technical dec
 | [RDR-256](rdr-256-index-agent-sessions-as-a-searchable-corpus.md) | Index agent sessions as a searchable, expandable corpus | Feature | Accepted | 2026-11-21 |
 | [RDR-258](rdr-258-test-apparatus-costs-more-than-it-protects.md) | The test apparatus costs more than it protects: repo-accounting checks report instead of fail, gates retire on evidence, tests check behaviour | Architecture | Accepted | 2026-11-23 |
 | [RDR-259](rdr-259-conexus-project-and-user-settings.md) | conexus project and user settings: replacing the person-keyed audience model | Architecture | Closed | 2026-11-25 |
+| [RDR-261](rdr-261-trimming-subagent-start-up-context.md) | Trimming subagent start-up context: omitClaudeMd on read-only agents, a project-named rules file, and agent bodies cut to their role | Technical Debt | Draft | 2026-11-29 |
 
 > RDR-216 is unused on `develop`: drafted, gated BLOCKED, then abandoned 2026-09-19 without landing. Its measurements survive in T2 as `nexus_rdr/216-research-1` through `-19` and in `nexus/manticore-auto-chunking-analysis-2026-09-19`; the record itself never merged.
 
