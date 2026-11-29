@@ -451,6 +451,20 @@ can redirect the index, the object store or the exec path, or run a command
 dangerous ones. `GIT_DIR` and `GIT_WORK_TREE` are read as targets instead
 (the classification above), not denied by this rule.
 
+**Write-bearing flags, for every target.** Some flags make git itself write
+a file at a path the command names: `--output` (on `log`, `diff`, `show`
+and the other diff-family verbs), `-o`/`--output-directory` on
+`format-patch`, and any other flag the allowlist table marks write-bearing.
+From any cwd and whatever the target, such a flag denies when its path
+argument resolves inside the primary's tree. The path is resolved and
+classified the same way as a target (relative to the directory the command
+runs in, a nonexistent path by its nearest existing ancestor, a nested
+linked worktree not counting as the primary), and an unresolvable path
+counts as the primary. So `git -C <wt> log --output=<primary>/x` denies,
+and `git -C <wt> log --output=/tmp/scratch/x` passes. `grep -O` and `-p` /
+`--paginate` start a pager rather than write to a path, so they stay row A's
+only.
+
 **(G) gh and hub aimed at the primary.** A target is the primary and the
 command is a `gh` or `hub` verb not on their read-only allowlists. gh's:
 `pr view|list|diff|checks|status`, `issue view|list|status`,
@@ -524,7 +538,9 @@ surface than they did, and applies only to the primary; in a linked worktree,
 **Outside the guard: writes that are not git.** `rm`, `cp`, `mv`, `sed -i`,
 a redirect, or Claude Code's Edit and Write tools aimed at files in the
 primary are not git commands and this guard does not read them. Worktree
-rule 3 (no edits in the primary) holds there by guidance only.
+rule 3 (no edits in the primary) holds there by guidance only. A file git
+itself writes into the primary through a write-bearing flag is a git write,
+and the write-bearing flag rule above covers it.
 
 **(C) Hidden commands that could reach the primary.** Sam's ruling 4 scopes
 row C to hidden text that names git, so every trigger below requires a
@@ -575,7 +591,8 @@ triggers:
   diff.external`, `-c core.pager`, `-c core.editor`, `-c sequence.editor`)
   and `--upload-pack`/`--receive-pack`, whose value names a git word and the
   primary's path. Each case has one home. When the target is the primary,
-  those `-c` values and flags, and `log --output` and `grep -O`, are row A's:
+  those `-c` values and flags, and `grep -O`, are row A's (`log --output`
+  is covered from every cwd by the write-bearing flag rule):
   its per-flag allowlist denies them. When the target is a linked worktree or
   elsewhere, row A cannot see them, so they are row C's, under the same
   condition as any hidden text (a git word plus the primary's path). A
@@ -886,8 +903,9 @@ expected row), and the tests are generated from it. A non-vacuity test fails
 unless the table has at least one deny case for every row id (A, G, B1 to
 B7, C, FAIL), for every verb and flag form each B row lists, every `cd` form
 in Decision 1's table, every exec-bearing flag and prefix in row A, every
-non-benign `GIT_*`/`GH_*` variable the row names, every row C trigger, and
-every failure path; at least one allow case for every verb on the read-only
+non-benign `GIT_*`/`GH_*` variable the row names, every flag the allowlist
+marks write-bearing (from a linked worktree, with a path in the primary),
+every row C trigger, and every failure path; at least one allow case for every verb on the read-only
 allowlist (run in the primary) and for every false-denial class below; and
 unless the number of executed cases equals the table's length with zero
 skipped. The test reads the verb lists from the module's own tables, so a
@@ -914,6 +932,12 @@ verb added to a table without a case fails it.
   `GIT_SSH_COMMAND=x git fetch`, `GH_PAGER=x gh pr view`, and `export
   GIT_EXTERNAL_DIFF=x; git diff`. Allow: `GIT_TERMINAL_PROMPT=0 git fetch`,
   `GIT_AUTHOR_NAME=a git commit` in a linked worktree.
+- **Deny, write-bearing flags, for every target**: from a linked worktree
+  cwd, `git -C <wt> log --output=<primary>/x`, `git -C <wt> format-patch -o
+  <primary>/patches HEAD~1`, and `git -C <wt> log --output="$(pwd)/../x"`
+  (unresolvable, so it counts as the primary). Allow: `git -C <wt> log
+  --output=/tmp/scratch/x` and `--output=<wt>/x` (inside the nested worktree,
+  which is not the primary).
 - **Deny, row G**: `gh pr checkout`, `gh co`, `gh repo sync`, `gh pr merge
   -d`, `gh issue develop -c`, `gh api -X POST`, a gh alias, `hub checkout`,
   `hub sync`, from the primary cwd and through `cd`.
@@ -1337,3 +1361,7 @@ temporary log.
   cannot see them there), under the git-word-plus-primary-path condition;
   the gap line is removed, with a deny case for a worktree alias naming the
   primary and an allow case for a worktree-local alias.
+- 2026-11-29: Write-bearing flags (`--output`, `format-patch -o` /
+  `--output-directory`, and any flag the allowlist marks write-bearing) deny
+  from any cwd when their path resolves inside the primary's tree,
+  unresolvable counting as the primary; deny and allow cases added.
