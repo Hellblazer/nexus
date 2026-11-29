@@ -22,6 +22,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests._module_seam import setattr_in
+from tests._tmp_root import child_env_with_tmpdir
 
 _SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "chunk_key_enforcement_smoke.py"
 _spec = importlib.util.spec_from_file_location("chunk_key_enforcement_smoke", _SCRIPT)
@@ -69,8 +70,8 @@ def test_a_token_is_required(tmp_path: Path) -> None:
 
 
 def test_the_child_env_is_an_allowlist(tmp_path: Path) -> None:
-    base = {
-        "PATH": "/bin", "HOME": "/h", "LANG": "en_US", "LC_ALL": "C", "LC_CTYPE": "x", "TMPDIR": "/t", "VIRTUAL_ENV": "/v",
+    base = child_env_with_tmpdir({
+        "PATH": "/bin", "HOME": "/h", "LANG": "en_US", "LC_ALL": "C", "LC_CTYPE": "x", "VIRTUAL_ENV": "/v",
         "UV_CACHE_DIR": "/u", "UV_PROJECT_ENVIRONMENT": "/p",
         # none of these may pass
         "NX_SERVICE_URL": "https://api.conexus-nexus.com", "NX_SERVICE_HOST": "h", "NX_SERVICE_PORT": "1",
@@ -78,7 +79,7 @@ def test_the_child_env_is_an_allowlist(tmp_path: Path) -> None:
         "NX_MINT_TOKEN": "m", "NX_MINT_URL": "u", "VOYAGE_API_KEY": "v", "NX_VOYAGE_API_KEY": "v2", "NX_LOCAL": "0",
         "NX_EMBED_PROFILE": "voyage", "NX_STORAGE_BACKEND_VECTORS": "chroma",
         "ANTHROPIC_API_KEY": "a", "AWS_SECRET_ACCESS_KEY": "s", "KEEP_ME_NOT": "1",
-    }
+    }, "/t")  # the caller's TMPDIR, set through the tmp-root helper like every other test's TMPDIR
     env = smoke.child_env(base, "http://127.0.0.1:5", "tok", tmp_path)
     allowed = {"PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "VIRTUAL_ENV", "UV_CACHE_DIR", "UV_PROJECT_ENVIRONMENT"}
     pinned = {"NX_SERVICE_URL", "NX_SERVICE_TOKEN", "NEXUS_CONFIG_DIR", "NX_ALLOW_PROD_WRITE", "NX_LOCAL"}
@@ -87,7 +88,7 @@ def test_the_child_env_is_an_allowlist(tmp_path: Path) -> None:
     assert env["NX_LOCAL"] == "1"
     assert env["NX_SERVICE_URL"] == "http://127.0.0.1:5" and env["NX_SERVICE_TOKEN"] == "tok"
     assert env["NEXUS_CONFIG_DIR"] == str(tmp_path)
-    assert env["PATH"] == "/bin" and env["UV_CACHE_DIR"] == "/u"
+    assert env["PATH"] == "/bin" and env["UV_CACHE_DIR"] == "/u" and env["TMPDIR"] == "/t"
     assert "chunk-key-enforcement-smoke" in env["NX_ALLOW_PROD_WRITE"]
 
 
