@@ -748,6 +748,15 @@ Add `owner`, `guards`, `class` to every check module; class the modules strand
 C did not class; confirm the scrub gate's class; class the push gate's
 pg-cluster, docs-readers and write-seam checks.
 
+The step also classes the default-loop censuses, pins and ledger tests (Sam,
+2026-11-29, T2 `nexus/sam-ruling-process-fixes-2026-11-29`, ruling 6). The
+inventory is every test in a file that carries `pytest.mark.census` plus every
+default-loop test that step 2's report lists as a red and labels accounting.
+Each gets the class of element (a), by what it guards. A test the label took for
+accounting that is a product behaviour test, such as one that failed only through
+the storage-touch guard, is listed as such and has no class. The inventory is
+committed beside the report data, and no test moves in this step.
+
 #### Step 5: First report
 
 Run the report over the baseline window and write: the Day-2 baselines (the
@@ -828,6 +837,21 @@ review's pace. With the 286 other red runs of the baseline window held
 constant, that means about 122 accounting red runs per sixty days or fewer,
 against 501 (258-research-1; inferred, not read: the other categories do not
 move).
+
+A batch may move class-A tests from the default loop into the class_a report job
+(`test-class-a-report`), from the inventory Phase 0 step 4 commits (Sam,
+2026-11-29, T2 `nexus/sam-ruling-process-fixes-2026-11-29`, ruling 6). That job
+selects `-m class_a`, and `class_a` always sits beside `lint`, so a default-loop
+test gets there by re-marking: its `census` mark, or no mark, becomes `lint` plus
+`class_a`, on the test or the file. The job's selector is not widened. This is the
+smaller change: one marker edit per test, with no change to `ci.yml`'s selectors,
+`addopts` or pytest-gate, and `scripts/meta_tests.py` already runs
+`(lint or census) and not class_a`. A wider selector would not demote anything,
+because the shards deselect `lint` and not `census`, so the test would keep
+blocking there. The batch's commit adds each moved check's `--require` floor to
+the job and its nightly twin. A census that reads `session.items` is not
+re-marked: under `-m lint` it sees only the lint bucket. Each batch stays Sam's
+decision, as above, and Phase 6 still decides the end state.
 
 ### Phase 2: Wire pairing blocks at the release boundaries. Sam decides the engine-release change and the develop demotion; the implementer prepares both without him.
 
@@ -1159,3 +1183,4 @@ split into its own RDR at accept if Sam prefers.
 - 2026-11-27: Accepted by Sam (T2 `nexus/sam-ruling-rdr258-accept-2026-11-27`), on round 4's PASS (`nexus_rdr/258-gate-latest`). Round 3's planning blocker is disposed by Phase 1 step 7 (4cd68e5d09); round 4's 7 Significant residuals are discover-at-implementation and are carried to their phase beads under epic nexus-2jomg.
 - 2026-11-27: Amended on Sam's word (T2 `nexus/sam-ruling-rdr258-retire-by-default-and-half-pins-2026-11-27`): rule (b) and Phase 1 step 5 make retirement the default (a class-A check with no guard catch in 60 days is deleted unless the review keeps it with a written reason); Phase 6 deletes at least half of the about 386 repository pins, the list approved by Sam in one batch.
 - 2026-11-28: Phase 4 step 2 text amended to match the reviewed code and Sam's ruling of 2026-11-28 (T2 `nexus/sam-ruling-rdr258-phase4-step2-2026-11-28`): the develop listing of missing fragments (report only), the merge-only pass and its suite-pinned rule, `--skip-changelog-coverage`, and the release PR's coverage step in report mode. Wording only.
+- 2026-11-29: Amended on Sam's word (T2 `nexus/sam-ruling-process-fixes-2026-11-29`, ruling 6): Phase 0 step 4 also classes the default-loop censuses, pins and ledger tests (the census-marked files plus the default-loop accounting reds of the Phase 0 report), and Phase 1 step 7's batches may move the class-A ones into the class_a report job by re-marking them `lint` plus `class_a`. Each batch stays Sam's; Phase 6 decides the end state. Wording only.
