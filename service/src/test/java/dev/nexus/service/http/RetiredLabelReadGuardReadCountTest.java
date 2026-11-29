@@ -100,6 +100,43 @@ class RetiredLabelReadGuardReadCountTest extends AtomicWriteTestBase {
     }
 
     @Test
+    void labelsTheBoundaryResolvedFromIds_areNotReadAgain() throws Exception {
+        // cold labels the request named by id: the boundary has read their rows already, so the guard reads nothing for them
+        List<String> labels = List.of(liveLabel(), liveLabel(), liveLabel());
+        var rows = CollectionSelectorFilter.registryRows(new CollectionRegistry(), new TenantScope(counting()));
+        connections.set(0);
+
+        assertThat(RetiredLabelReadGuard.refusal(rows, TENANT, Set.copyOf(labels), labels)).isEmpty();
+        assertThat(connections.get()).as("every label was resolved by id: no registry read").isZero();
+    }
+
+    @Test
+    void onlyTheLabelsNotResolvedFromIds_areRead_andARetiredOneAmongThemIsRefused() throws Exception {
+        String byId = retiredNoSuccessor();   // named by id in this request: skipped here, whatever its row says
+        String cold = retiredNoSuccessor();
+        var rows = CollectionSelectorFilter.registryRows(new CollectionRegistry(), new TenantScope(counting()));
+        connections.set(0);
+
+        var skipped = RetiredLabelReadGuard.refusal(rows, TENANT, Set.of(byId), List.of(byId));
+        assertThat(skipped).as("a label resolved from an id is not judged again").isEmpty();
+        assertThat(connections.get()).isZero();
+
+        var refusal = RetiredLabelReadGuard.refusal(rows, TENANT, Set.of(byId), List.of(byId, cold));
+        assertThat(refusal).isPresent();
+        assertThat(refusal.get()).contains("\"collection\":\"" + cold + "\"").doesNotContain(byId);
+    }
+
+    @Test
+    void aLabelInAQueryStringIsPercentDecoded_aKeyToo() {
+        var route = CollectionSelectors.ROUTES.get("/v1/taxonomy/topics");
+        assertThat(RetiredLabelReadGuard.labelsInQuery(route, "collection=retired+ten%2F10&limit=5"))
+            .containsExactly("retired ten/10");
+        assertThat(RetiredLabelReadGuard.labelsInQuery(route, "%63ollection=a%20b&collection=c%C3%BC"))
+            .as("an encoded key is the key; a repeated key counts each value").containsExactly("a b", "c\u00fc");
+        assertThat(RetiredLabelReadGuard.labelsInQuery(route, "other=x")).isEmpty();
+    }
+
+    @Test
     void labelsTheCacheHoldsCostNoRead() throws Exception {
         String a = liveLabel();
         String b = liveLabel();

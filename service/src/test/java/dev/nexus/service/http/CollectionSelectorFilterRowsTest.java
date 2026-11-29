@@ -67,6 +67,7 @@ class CollectionSelectorFilterRowsTest {
         byId.put(5L, row(5, "live-five", ""));
         byId.put(7L, row(7, "retired-seven", "successor-nine"));
         byId.put(8L, row(8, "retired-eight", "successor-gone"));
+        byId.put(10L, row(10, "retired ten/10", "successor-gone"));   // a label that only travels percent-encoded in a query
         byId.put(6L, row(99, "liar", ""));       // the registry answers id 6 with the row of id 99
         successors.put(7L, new CollectionSuccessor.Successor(9, "successor-nine"));
 
@@ -216,6 +217,17 @@ class CollectionSelectorFilterRowsTest {
     }
 
     // ---- R7: a read by LABEL of a retired row with no live successor ------------------------------------------------------------
+
+    @Test
+    void r7_aRetiredLabelSentPercentEncodedInTheQueryIsRefused() throws Exception {
+        int before = handlerCalls;
+        Resp r = get("/v1/taxonomy/topics?collection=" + enc("retired ten/10"));
+        assertThat(r.status()).as(r.body()).isEqualTo(409);
+        assertThat(r.json().path("reason").asText()).isEqualTo("retired_no_successor");
+        assertThat(r.json().path("collection").asText()).isEqualTo("retired ten/10");
+        assertThat(r.json().path("collection_id").asLong()).isEqualTo(10);
+        assertThat(handlerCalls).as("the handler never ran").isEqualTo(before);
+    }
 
     @Test
     void r7_aLabelOfARetiredRowWithNoSuccessorIsRefusedOnAReadRoute_andAWriteRouteAndOtherLabelsAreNot() throws Exception {
