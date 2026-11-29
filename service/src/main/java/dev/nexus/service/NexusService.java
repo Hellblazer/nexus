@@ -782,6 +782,12 @@ public final class NexusService {
                         () -> { var v = chunksLeavesCanary; return v == null ? null : v.get(); }));
         chunksLeavesCtx.getFilters().addAll(authFilter);
 
+        // /v1/admin/storage — database sizes, the largest relations, the WAL directory and the data directory's free
+        // space (nexus-6np86). Operator (root token) only, checked in the handler, behind the auth filter.
+        var storageCtx = server.createContext(dev.nexus.service.http.StorageHandler.PATH,
+                new dev.nexus.service.http.StorageHandler(new dev.nexus.service.db.StorageReport(tenantScope)));
+        storageCtx.getFilters().addAll(authFilter);
+
         // /v1/schema/chash-conformance — whether the two poison tables' chash width CHECKs are validated, read from
         // pg_constraint in one catalog statement (nexus-f3yqd), for nx doctor's chash row. Any authenticated token reads it
         // (a managed user's doctor holds a tenant data token); only the root token sees the partition counts, which would
