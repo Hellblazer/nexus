@@ -129,7 +129,7 @@ import click
 import structlog
 
 from nexus.collection_errors import RetiredNoSuccessorError
-from nexus.db.retired_rows import RetiredSkips
+from nexus.db.engine_errors.retired_rows import RetiredSkips
 from nexus.doctor_embeddings import default_seed, window_offsets
 
 _log = structlog.get_logger(__name__)
