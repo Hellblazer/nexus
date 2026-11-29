@@ -1,5 +1,5 @@
 ---
-title: "Trimming subagent start-up context: omitClaudeMd on read-only agents, a project-named rules file, and agent bodies cut to their role"
+title: "Trimming subagent start-up context: nexus-only agent copies without CLAUDE.md, a project-named rules file, and agent bodies cut to their role"
 id: RDR-261
 type: Technical Debt
 status: draft
@@ -25,7 +25,9 @@ tool; its **first turn** is the prompt it sees before it does anything, and
 its **start-up context** is everything in that prompt. **conexus** is the
 Claude Code plugin this repository ships; its **agent definitions** are the
 markdown files under `conexus/agents/`, and an agent's **body** is the text
-below the file's frontmatter, which becomes the subagent's system prompt.
+below the file's frontmatter, which becomes the subagent's system prompt. A
+**project agent** is an agent definition in a repository's own
+`.claude/agents/` directory; Claude Code offers it beside the plugin's.
 **CLAUDE.md** is the instruction file Claude Code loads into every session and
 subagent: the user's `~/.claude/CLAUDE.md` and the project's (in nexus,
 `CLAUDE.md` is a symlink to `AGENTS.md`). **MEMORY.md** is the user's auto
@@ -33,11 +35,18 @@ memory index for a project, which Claude Code loads as an attachment of type
 `AutoMem`. **`omitClaudeMd: true`** is an agent frontmatter key that tells
 Claude Code not to load CLAUDE.md into that agent. The **SubagentStart hook**
 is the conexus hook that runs when a subagent starts and adds text to its
-first turn (`src/nexus/hooks/subagent_start.py`, shipped in the PyPI package,
-not the plugin). A **read-only agent** is one that reviews, analyses or
-validates and does not write product code. **The eval suite** is
-`conexus/evals/`, 25 cases run by `claude plugin eval`; an **agent-outcome
-case** is an eval case whose graders read what a dispatched agent hands back.
+first turn through a string field called `additionalContext`
+(`src/nexus/hooks/subagent_start.py`, shipped in the PyPI package, not the
+plugin). A **provenance label** is the line RDR-259 puts before any text a
+setting supplies, naming the setting and the file it came from. A
+**read-only agent** is one that reviews, analyses or validates and does not
+write product code. A **gate record** is the T2 record a reviewer writes for a
+review round, built by the `gate_record` procedure; **Ship-when** is the line
+in a reviewer's brief that states the acceptance bar. **The eval suite** is
+`conexus/evals/`, 25 cases run by `claude plugin eval`; a **stand-in** is a
+file in the suite's `mocks/` directory that the eval runner serves in place of
+a plugin MCP server's tool; an **agent-outcome case** is an eval case whose
+graders read what a dispatched agent hands back.
 
 ## Problem Statement
 
@@ -77,10 +86,13 @@ and repeats what the SubagentStart hook already injects (research 4).
 
 Dropping CLAUDE.md from a reviewer drops the project rules it checks a diff
 against, such as "no new SQLite" (AGENTS.md, hot rule at line 73, where a
-violation is a Critical in review). This holds for every plugin user, not
-only nexus: the frontmatter ships in the plugin (research 10). A cut is only
-safe if every rule a reviewer applies still reaches it in every install, and
-if the cut is measured by what the agents do, not by bytes.
+violation is a Critical in review). Agent frontmatter in the plugin reaches
+every install (research 10), and a hook cannot hand a large file back
+reliably: Claude Code caps each hook string at 10,000 characters and replaces
+a longer one with a file path and a 2,000-character preview it does not ask
+Claude to read (research 17). A cut is only safe if every rule a reviewer
+applies still reaches it, inside that cap, and if the cut is measured by what
+the agents do, not by bytes.
 
 ## Relationship to Prior RDRs
 
@@ -89,11 +101,11 @@ CLAUDE.md, SubagentStart, settings, audience, lockstep.
 
 | Prior RDR | Relationship | What it means for this one |
 | --- | --- | --- |
-| RDR-259 (closed) | Origin | It made `.nexus/project.json` the place a project turns on plugin behaviour, with the rule that a hook's text reaches every user unless a setting turns it on. The rules file is a new project setting in its table (`_audience.SETTINGS`, in both copies of `_audience.py`), declared in `tests/plugin-audience.yaml`. Its rationale still holds and binds this design. |
-| RDR-258 (accepted) | Precedent | Its rule (h): a new accounting check (ratchet, ceiling, census, text pin) lands in report mode with an owner. This RDR adds no accounting check; it is measured by eval cases and transcripts, and its one budget test case reuses the existing budget. |
+| RDR-259 (closed) | Origin | It made `.nexus/project.json` the place a project turns on plugin behaviour, with the rule that a hook's text reaches every user unless a setting turns it on. The rules file is two new project settings in its table (`_audience.SETTINGS`, in both copies of `_audience.py`), declared in `tests/plugin-audience.yaml`. Its rationale still holds and binds this design. |
+| RDR-258 (accepted) | Precedent | Its rule (h): a new accounting check (ratchet, ceiling, census, text pin) lands in report mode with an owner. This RDR adds one check that fails instead, the drift test on the generated agent copies, on Sam's ruling (research 17); it is named as such where it is specified. |
 | RDR-260 (draft, unpushed, branch `feature/git-guard-target-rule-rdr`) | Adjacent draft | The subagent git guard by resolved target. No shared code. The process-fixes plan has its fix 1.1 and this RDR's body cuts in one plugin release; see Activation Step 1. |
 | RDR-215 | Precedent | It ported the SubagentStart hook to Python; the module docstring's "move, do not rewrite" rule governs any edit to its classification regexes. |
-| RDR-143 | Precedent | The plugin and CLI version lockstep. An upgrade takes effect the next session (research 10), so the first session after a plugin update runs the new agent files against the old hook. |
+| RDR-143 | Precedent | The plugin and CLI version lockstep. An upgrade takes effect the next session (research 10), so the first session after an update runs the new agent files against the old hook. |
 
 ## Context
 
@@ -114,23 +126,26 @@ Sam ruled on the process-fixes asks on 2026-11-29 (T2
 
 - Item 5: this RDR gets one epic bead plus one child bead per phase at
   accept, as RDR-258 did (a burn-down exception). This draft creates no beads.
-- Item 7: `omitClaudeMd` on the read-only conexus agents (code-review-expert,
-  substantive-critic, deep-analyst, codebase-deep-analyzer, test-validator),
-  with the SubagentStart hook injecting a short rules file nexus names,
-  including the personal rules from ~/.claude/CLAUDE.md that reviewers apply.
+- Item 7: `omitClaudeMd` on the five read-only conexus agents
+  (code-review-expert, substantive-critic, deep-analyst,
+  codebase-deep-analyzer, test-validator), with the SubagentStart hook
+  injecting a short rules file nexus names, including the personal rules from
+  ~/.claude/CLAUDE.md that reviewers apply.
 - Item 8: run the full 25-case eval suite before and after the agent-body
   cuts (option 2, not the planner's recommendation).
 
-The first ruling did not settle what happens to plugin users outside nexus,
-whose reviewers would lose their CLAUDE.md (round 1 gate critique, C1). Sam
-settled it on 2026-11-29 (T2 `nexus/sam-ruling-rdr260-261-triggers-and-omit-2026-11-29`,
-item 4, option 1): when a project sets no `subagent_rules`, the SubagentStart
-hook injects the project's own CLAUDE.md and AGENTS.md to the `omitClaudeMd`
-agents, so other plugin users lose nothing, and nexus gets the saving through
-its rules file (research 15). He then confirmed that the fallback also
-carries the user's own ~/.claude/CLAUDE.md (T2
-`nexus/sam-ruling-rdr261-c1-user-file-2026-11-29`, research 16), so other
-plugin users lose nothing and save nothing; only nexus saves.
+Item 7 left open what happens to plugin users outside nexus, whose reviewers
+would lose their CLAUDE.md (round 1 gate critique, C1). Sam first chose a
+fallback that would inject the project's and the user's CLAUDE.md through the
+hook (research 15, 16). The 10,000-character cap on a hook string makes that
+fallback unworkable: nexus's three files alone are 47.7 KB (research 17).
+Sam then ruled option 3 (T2 `nexus/sam-ruling-rdr261-c1-nexus-only-copies-2026-11-29`,
+which supersedes the two earlier records): the plugin's agents keep their
+frontmatter, with no `omitClaudeMd`; nexus keeps generated copies of the five
+read-only agents in its own `.claude/agents/`, with `omitClaudeMd` set, built
+by a script from the plugin files and held to them by a test that fails on
+drift; nexus's dispatch guidance uses the copies; the SubagentStart hook
+injects nexus's rules file to them; and there is no CLAUDE.md fallback.
 
 ### Technical Environment
 
@@ -142,6 +157,9 @@ plugin users lose nothing and save nothing; only nexus saves.
   (`conexus/hooks/scripts/_audience.py`, byte-identical to the package copy,
   research 14) ship with the plugin. A change that needs both lands in a
   conexus release that carries both.
+- Each hook string is capped at 10,000 characters, measured per string, with
+  no setting to raise it (research 17). The conexus SubagentStart string is
+  about 7.5 KB at its seeded worst case (research 9).
 - Project settings are read by `_audience.py`: the `SETTINGS` table,
   `project_text` and `provenance_label` (research 4).
 - One agent in this repository already uses the key:
@@ -153,17 +171,19 @@ plugin users lose nothing and save nothing; only nexus saves.
 
 Sources: the 2026-11-29 probe (T2 `nexus/subagent-context-probe-2026-11-29`),
 the eval baseline (T2 `nexus/conexus-evals-baseline-2026-11-29`), the plan
-(T2 `nexus/process-fixes-plan-2026-11-29`, fix 3), the audit, the round 1
-gate critique (T2 `nexus_rdr/261-gate-critique-2026-11-29-r1`), and a reading
-of `conexus/agents/*.md`, `src/nexus/hooks/subagent_start.py`, both
-`_audience.py` copies, `tests/plugin-audience.yaml`, the tests that read agent
-files, `conexus/evals/` and its README at develop `cf57a36f81`.
+(T2 `nexus/process-fixes-plan-2026-11-29`, fix 3), the audit, the round 1 and
+round 2 gate critiques (T2 `nexus_rdr/261-gate-critique-2026-11-29-r1`, `-r2`),
+the Claude Code hooks reference, and a reading of `conexus/agents/*.md`,
+`src/nexus/hooks/subagent_start.py`, both `_audience.py` copies,
+`tests/plugin-audience.yaml`, the tests that read agent files,
+`conexus/evals/` and its README at develop `cf57a36f81`.
 
 #### Dependency Source Verification
 
 | Dependency | Source Searched? | Key Findings |
 | --- | --- | --- |
 | Claude Code agent frontmatter (`omitClaudeMd`, `disallowedTools`) | Spike, docs | Works for a plugin agent at 2.1.332 (research 1); version floor 2.1.271 from the docs (research 7) |
+| Claude Code hook output | Docs | 10,000 characters per string; over it, a file path and a 2,000-character preview (research 17) |
 | Claude Code auto memory | Transcripts | Reaches nexus-cwd subagents, against the docs (research 2) |
 | `_audience.py` (two copies) | Yes | `Setting` rows: key, kind, default, project, user, combine, failure, byte limit; the copies are byte-identical (research 4, 14) |
 | `claude plugin eval` | Spike, README | Baseline run and command recorded (research 5); plugin MCP servers are served by stand-ins in `mocks/`, so the real hook does not run in an eval (research 11) |
@@ -188,7 +208,6 @@ files, `conexus/evals/` and its README at develop `cf57a36f81`.
   substantive-critic 27,026 / 13,066 / 13,960; deep-analyst 21,439 / 14,092 /
   7,347; codebase-deep-analyzer 19,241 / 18,641 / 600; test-validator 18,614 /
   9,287 / 9,327. The middle figure is an upper bound on what moves (Gap 2).
-  Pre-flight and Post-flight are near-identical in all ten agent files.
   *Source: T2 `nexus_rdr/261-research-3`.*
 - **✅ Verified** (source search) — The hook already injects the relay table,
   the Orchestration table, the storage-tier read order and the write-back rule
@@ -209,34 +228,33 @@ files, `conexus/evals/` and its README at develop `cf57a36f81`.
   *Source: T2 `nexus_rdr/261-research-6`.*
 - **❓ Assumed** (docs only) — `omitClaudeMd` needs Claude Code 2.1.271 or
   later, and an older client ignores the key and loads CLAUDE.md as today.
-  Phase 0 Step 1 verifies it; Step 1 also says what changes if it is false.
+  Phase 0 Step 1 verifies it and says what changes if it is false.
   *Source: T2 `nexus_rdr/261-research-7`.*
 - **✅ Verified** (source search) — By a grader grep, one of the 25 eval cases
-  dispatches an in-scope agent: a01-review-gate-dispatch. n04 and o05 name
-  test-validator only to assert it is not triggered. a01's graders read the
-  parent's Agent call (the `subagent_type` and the Ship-when text), never the
-  dispatched agent's hand-back, so no case can fail on a broken agent body.
-  The grep is not a reading of the run data; Phase 0 Step 6 reads
+  dispatches an in-scope agent: a01-review-gate-dispatch. a01's graders read
+  the parent's Agent call (the `subagent_type` and the Ship-when text), never
+  the dispatched agent's hand-back, so no case can fail on a broken agent
+  body. The grep is not a reading of the run data; Phase 0 Step 7 reads
   `report.json`.
   *Source: T2 `nexus_rdr/261-research-8`, `261-research-11`.*
 - **✅ Verified** (source search) — Precedent: `line-editor` ships
   `omitClaudeMd: true` (nexus-qo7ie.1). The hook's byte budget test holds a
-  plain seeded dispatch under 11,850 B (worktree case 13,950 B), last measured
-  at 10,969 B; it drives a `general-purpose` dispatch only.
+  plain seeded dispatch under 11,850 B for the conexus and sn strings
+  together; the conexus string was last measured at 7,499 B, and the test
+  drives a `general-purpose` dispatch only.
   *Source: T2 `nexus_rdr/261-research-9`.*
 - **✅ Verified** (source search) — The frontmatter ships in the plugin, so it
-  applies to every install; the rules file reaches only a project that names
-  it. code-review-expert.md:112 tells the reviewer to check "Compliance with
-  project-specific standards from CLAUDE.md files". After a plugin update the
-  new agent files run against the old CLI for the rest of that session
-  (version lockstep, RDR-143). With no CLI, the launcher serves a stand-in
-  and the hook cannot inject (inferred, not read).
+  applies to every install. code-review-expert.md:112 tells the reviewer to
+  check "Compliance with project-specific standards from CLAUDE.md files".
+  After a plugin update the new agent files run against the old CLI for the
+  rest of that session (version lockstep, RDR-143). With no CLI, the launcher
+  serves a stand-in and the hook cannot inject (inferred, not read).
   *Source: T2 `nexus_rdr/261-research-10`.*
 - **✅ Verified** (source search) — In an eval, a plugin MCP server runs only
-  as a stand-in from `mocks/` (README lines 94-96); `mocks/nexus/` has stand-ins
-  for `mailbox_send` and `nx_answer` only. `--mocks off` runs the real servers
-  against the real store and the README forbids it on a machine with a live
-  install (lines 83-84).
+  as a stand-in from `mocks/` (README lines 94-96); `mocks/nexus/` has
+  stand-ins for `mailbox_send` and `nx_answer` only. `--mocks off` runs the
+  real servers against the real store and the README forbids it on a machine
+  with a live install (lines 83-84).
   *Source: T2 `nexus_rdr/261-research-11`.*
 - **✅ Verified** (source search) — The gate-record instruction sits in the
   Post-flight bullet of exactly three agents (code-review-expert,
@@ -253,139 +271,228 @@ files, `conexus/evals/` and its README at develop `cf57a36f81`.
   `~/.claude/rules/` files, the sections of ~/.claude/CLAUDE.md, and the
   run-safety rules an agent that runs tests applies. Appendix B dispositions
   each one.
-  *Source: T2 `nexus_rdr/261-research-13`.*
+  *Source: T2 `nexus_rdr/261-research-13`, `261-research-18`.*
 - **✅ Verified** (source search) — Each agent names its own Next Step target;
   the hook's storage docs are skipped for code-review and code-nav types;
   agent types appear plugin-qualified (`conexus:code-review-expert`, the hook
   payload) and bare (`code-review-expert`, a01's grader); the probe's omit
   variant removed 22,991 B for 8,410 tokens, about 2.7 bytes a token.
   *Source: T2 `nexus_rdr/261-research-14`.*
+- **⚠️ Documented** (docs only) — Each hook's `additionalContext` string is
+  capped at 10,000 characters, measured on its own even when several hooks
+  run for the same event. Over the cap, Claude Code saves the text to a file
+  and passes only the path and a 2,000-character preview, and it does not ask
+  Claude to read the file; no setting raises the cap. When several hooks
+  return `additionalContext` for one event, Claude receives every value. Not
+  read: whether the SubagentStart section or `mcp_tool` hooks state anything
+  different (the fetch was truncated); Phase 0 Step 2 tests it.
+  *Source: code.claude.com/docs/en/hooks.md, "JSON output"; T2
+  `nexus_rdr/261-research-17`.*
+- **✅ Verified** (source search) — Section sizes the body cuts must keep
+  (bytes): code-review-expert's Test Falsifiability 3,903, two Verdict blocks
+  2,301, Step 0 1,584, Rounds 1,259, Next Step 1,232, Completion Protocol 548,
+  gate-record and memory text about 1,300; substantive-critic's Output Format
+  through its three Verdict blocks 6,772, Core Competencies 2,545, Operating
+  Principles 1,668, Critique Protocol 1,163; test-validator's FALSIFICATION
+  4,247. Also AGENTS.md line 126 (remote pytest hand runs go through
+  `scripts/watched_pytest.py`) and the lab-remote rules of
+  ~/.claude/CLAUDE.md lines 125-133 (what counts as heavy, what stays local,
+  background runs, exit 98).
+  *Source: T2 `nexus_rdr/261-research-18`.*
 
 ### Critical Assumptions
 
-- [ ] In the nexus directory, `omitClaudeMd` drops at least the user's
-  ~/.claude/CLAUDE.md from a plugin agent. — **Status**: Unverified (verified
-  only in a throwaway directory) — **Method**: Spike (Phase 0 Step 3)
+- [ ] In the nexus directory, `omitClaudeMd` on a project agent drops at least
+  the user's ~/.claude/CLAUDE.md. — **Status**: Unverified (verified for a
+  plugin agent in a throwaway directory) — **Method**: Spike (Phase 0 Step 4)
 - [ ] An older Claude Code (below 2.1.271) ignores the key without error. —
   **Status**: Unverified — **Method**: Docs Only, checked in Phase 0 Step 1
-  against the Claude Code changelog and, if an old client is at hand, by one
-  dispatch
+- [ ] A second SubagentStart `mcp_tool` registration delivers its own
+  `additionalContext` string, measured on its own against the 10,000-character
+  cap, beside the existing one. — **Status**: Documented for hooks in general
+  (research 17), unverified for SubagentStart `mcp_tool` hooks — **Method**:
+  Spike (Phase 0 Step 2)
 - [ ] An eval can put the hook's new text in front of a dispatched agent. The
   real hook cannot run in an eval (research 11), so the design records the
-  hook's output in-process from each tree and serves it as a stand-in for
-  `hook_subagent_start` in the eval's mocks. Unverified: that the runner
-  serves a stand-in for that tool to an `mcp_tool` SubagentStart hook, and
-  whether a stand-in can be scoped to the agent-outcome cases so the 25-case
-  run keeps the baseline's conditions. — **Status**: Unverified — **Method**:
-  Spike (Phase 0 Step 5)
+  hook's output in-process from each tree and serves it as a stand-in for the
+  hook's tool. Unverified: that the runner serves a stand-in to an `mcp_tool`
+  SubagentStart hook, whether a stand-in can be scoped to some cases, and
+  whether an eval sandbox loads project agents from a scaffold's
+  `.claude/agents/`. — **Status**: Unverified — **Method**: Spike (Phase 0
+  Step 6)
 - [ ] An eval grader can read a dispatched agent's hand-back (the Agent tool
   result in the parent's transcript). — **Status**: Unverified — **Method**:
-  Spike (Phase 0 Step 5)
-- [ ] The rules a reviewer applies fit in 8 KB. — **Status**: Verified for
-  the draft in Appendix A — **Method**: Source Search
+  Spike (Phase 0 Step 6)
+- [ ] The rules a reviewer applies fit in 8,000 characters. — **Status**:
+  Verified for the draft in Appendix A — **Method**: Source Search
 
 ## Proposed Solution
 
 ### Approach
 
-1. **`omitClaudeMd: true` on the five read-only agents**: code-review-expert,
-   substantive-critic, deep-analyst, codebase-deep-analyzer and
-   test-validator. The code-writing agents (developer, debugger,
-   architect-planner, strategic-planner, deep-research-synthesizer) keep
-   CLAUDE.md: they run the work CLAUDE.md is written for.
-2. **A project-named rules file, injected by the SubagentStart hook** into
-   those five agent types. nexus names `.nexus/subagent-rules.md` in
-   `.nexus/project.json` under a new key, `subagent_rules`. The file copies the
-   rules a reviewer applies from AGENTS.md, from ~/.claude/CLAUDE.md and (if
-   Phase 0 needs it) from MEMORY.md; each rule names its source.
-3. **A fallback for every other project (Sam's rulings, research 15 and
-   16)**: when the key is unset, the hook injects into the same five agent
-   types the project's own CLAUDE.md and AGENTS.md, read from the checkout's
-   root, and the user's own ~/.claude/CLAUDE.md. A project with no setting
-   gives its reviewers the instruction text they get today, as AGENTS.md
-   line 83 requires of a plugin behaviour change. For those projects the hook
-   injects the same bytes the harness dropped, so their saving on instruction
-   files is zero, and their only saving is the body cuts. Only nexus, or
-   another project that sets `subagent_rules`, saves on instruction files.
-4. **Agent bodies cut to 8,192 bytes or less**, all ten agents, by moving the
-   protocol text that is truly shared into one block the hook injects and
-   keeping the role text and the agent-specific protocol in each body.
+1. **The plugin's agent frontmatter is unchanged.** No `omitClaudeMd` in
+   `conexus/agents/`. For other plugin users, every agent still loads their
+   CLAUDE.md; the plugin is unchanged for them except for the body cuts and
+   the protocol block (items 4 and 5), which are product changes for every
+   user and are validated by the eval cases.
+2. **nexus keeps generated copies of the five read-only agents** in its own
+   `.claude/agents/`, named `nexus-code-review-expert`,
+   `nexus-substantive-critic`, `nexus-deep-analyst`,
+   `nexus-codebase-deep-analyzer` and `nexus-test-validator`, each with
+   `omitClaudeMd: true`. A script builds them from the plugin files; a test
+   fails when a copy differs from what the script would build. The
+   code-writing agents (developer, debugger, architect-planner,
+   strategic-planner, deep-research-synthesizer) are not copied: they keep
+   CLAUDE.md because they run the work it is written for.
+3. **A project-named rules file, injected by a SubagentStart hook string of
+   its own** into the agent types the project lists. nexus names
+   `.nexus/subagent-rules.md` and the five local agent names in
+   `.nexus/project.json`. The file copies the rules a reviewer applies from
+   AGENTS.md, from ~/.claude/CLAUDE.md and (if Phase 0 needs it) from
+   MEMORY.md; each rule names its source. A project that sets nothing gets
+   nothing injected.
+4. **Agent bodies cut to their keep-list**, all ten plugin agents, by moving
+   the protocol text that is truly shared into one block the hook injects
+   and keeping the role text and the agent-specific protocol in each body.
+   The size each body reaches is derived from what it must keep, per agent.
+5. **The protocol block** (`_AGENT_PROTOCOL`) in the existing conexus
+   SubagentStart string, for `conexus:` agent types and the local copies.
+
+There is no CLAUDE.md fallback: a project without the setting has no agent
+with `omitClaudeMd`, so it has nothing to restore.
 
 ### Technical Design
 
-**The setting.** One new row in `_audience.SETTINGS`, in both copies (the
+**The local copies.** `scripts/gen_local_agents.py` reads the five files
+under `conexus/agents/` and writes `.claude/agents/nexus-<name>.md`. It makes
+exactly these changes and copies every other byte:
+
+- frontmatter `name:` becomes `nexus-<name>`;
+- frontmatter gains `omitClaudeMd: true`;
+- frontmatter gains a YAML comment line naming the source file and its git
+  blob id, and saying the file is generated and is not edited by hand;
+- in the `description:` and body, a reference to one of the five agents as a
+  dispatch target (`conexus:<name>`, or the bare name where it names an agent
+  to dispatch, such as "dispatch substantive-critic alongside it") becomes
+  `nexus-<name>`. The `agent="<name>"` attribution arguments in write-back
+  instructions keep the plugin name, so T2 records and the gate rollup slice
+  as before.
+
+`memory: user` is copied as is, so each copy keeps agent memory under its own
+name (`~/.claude/agent-memory/` keyed by the new name); the plugin agents'
+memory is not carried over.
+
+The script runs by hand (`uv run python scripts/gen_local_agents.py`) after
+any change to one of the five source files, and with `--check` it writes
+nothing and exits non-zero naming each copy that differs. The drift test,
+`tests/test_local_agent_copies.py`, runs the generator in memory and fails
+when any copy on disk differs from its output, when a copy is missing, when
+`.claude/agents/` holds a `nexus-` file the generator would not write, or when
+`subagent_rules_agents` in `.nexus/project.json` does not name exactly the five
+generated agents. It is file-only and runs in the default loop, so a plugin
+edit to one of the five source files fails develop until the copies are
+regenerated. It fails rather than reports, against RDR-258 rule (h), because
+Sam's ruling asks for a test that fails on drift (research 17); its owner is
+this RDR's epic, and the incident it answers is a copy that silently falls
+behind the plugin agent it was built from.
+
+**How nexus dispatches the copies.** AGENTS.md (nexus's own file) gains one
+hot-rule line: in this repository, dispatch the read-only roles as
+`nexus-code-review-expert`, `nexus-substantive-critic`, `nexus-deep-analyst`,
+`nexus-codebase-deep-analyzer` and `nexus-test-validator`, generated copies of
+the conexus agents that start without CLAUDE.md and get the rules file
+instead (RDR-261). The plugin's orchestration skill keeps choosing the role
+(which reviewer, when, with which brief); the nexus line only says which copy
+of that role to start, so it adds no routing rule against the plugin's
+guidance precedence. The plugin text names no nexus agent (AGENTS.md hot rule
+"process is product"). The hook's existing type regexes match the new names
+as they match the old (`code-review` in `nexus-code-review-expert`,
+`codebase-deep-analyzer` in `nexus-codebase-deep-analyzer`), so the copies
+get the same storage-doc skips as the plugin agents.
+
+**The settings.** Two new rows in `_audience.SETTINGS`, in both copies (the
 plugin's `conexus/hooks/scripts/_audience.py` and the package's
 `src/nexus/hooks/_audience.py`, which a test keeps identical):
-`Setting("subagent_rules", "line", None, True, False, "project only", None, 200)`.
-The value is a path relative to the repository root. The reader refuses an
-absolute path, a path with `..`, and a path whose resolved target is outside
-the repository, and reports each as a settings problem, which
-`nx settings check` already prints. Project only: the rules belong to the
-repository the reviewer is reviewing.
 
-**Which repository.** The hook resolves the path against the dispatch's own
-checkout (the payload `cwd`'s top level), not `_repo_root`, which follows
-`--git-common-dir` to the main checkout. A reviewer dispatched into a linked
-worktree then reads the rules file of the branch it reviews.
+- `Setting("subagent_rules", "line", None, True, False, "project only", None, 200)`:
+  a path relative to the repository root;
+- `Setting("subagent_rules_agents", "lines", [], True, False, "project only", [], 80)`:
+  the agent types that get the file.
 
-**Which agent types.** `_OMIT_CLAUDE_MD_TYPES` holds the five bare names. The
-hook strips a leading `conexus:` from the payload's `agent_type` and compares
-the result exactly, so both spellings in use (research 14) match and a
-substring such as `code-review` in another type's name does not. The hook
-cannot read the agent files, because the MCP server's `CLAUDE_PLUGIN_ROOT` is
-not expanded (the module docstring records why), so the set is a constant
-beside the frontmatter it mirrors; the Test Plan holds the two together.
+The reader refuses an absolute path, a path with `..`, and a path whose
+resolved target is outside the repository, and reports each as a settings
+problem, which `nx settings check` already prints. Project only: the rules
+belong to the repository the agent works in. Neither key names an agent in
+plugin code: the list lives in nexus's config.
 
-**The injection.** `subagent_start.run()` gains one section, after the
-Orchestration table:
+**Which repository.** The hook reads both keys and the file from the
+dispatch's own checkout (the payload `cwd`'s top level), not `_repo_root`,
+which follows `--git-common-dir` to the main checkout. A reviewer dispatched
+into a linked worktree reads the setting and the rules file of the branch it
+reviews.
+
+**The injection, in a string of its own.** A second SubagentStart
+registration in `conexus/hooks/hooks.json`, an `mcp_tool` hook calling a new
+tool `hook_subagent_rules` on the conexus server, returns only the rules
+section. It is separate from the existing hook because the cap is per string
+(research 17): the existing conexus string is about 7.5 KB at its seeded
+worst case (research 9), and the rules file (Appendix A, about 6.9 KB) beside
+it would pass 10,000 characters. On its own string, the rules section has the
+full cap.
 
 ```text
 // Illustrative; verify helper names against _audience during implementation
-if _bare(agent_type) in _OMIT_CLAUDE_MD_TYPES:
-    path = _project_text(data, "subagent_rules")
-    parts.append(_subagent_rules_section(checkout, path) if path
-                 else _instruction_files_section(checkout, account_home))
+def hook_subagent_rules(payload) -> HookResult:
+    checkout = top_level(payload["cwd"])
+    agents = project_lines(payload, "subagent_rules_agents", checkout)
+    if _bare(payload["agent_type"]) not in agents:
+        return nothing
+    path = project_text(payload, "subagent_rules", checkout)
+    return additional_context("SubagentStart", rules_section(checkout, path))
 ```
 
-`_subagent_rules_section` returns the file's text after its provenance label
-(`provenance_label`, RDR-259 Decision 2). A missing or unreadable file gives
-one line naming the path and the reason. A file over 8,192 bytes is not
-injected; the line says how large it is. `_instruction_files_section`
-(Sam's rulings) injects, in this order, the checkout's `CLAUDE.md`, its
-`AGENTS.md`, and the user's `CLAUDE.md`, each after a line naming it. The
-user's file is `.claude/CLAUDE.md` under the account home that `_audience`
-already resolves (its `_ACCOUNT_HOME_OVERRIDE` seam is how tests move it), or
-`$CLAUDE_CONFIG_DIR/CLAUDE.md` when that variable is set (where Claude Code
-reads it from is inferred, not read; Phase 0 Step 4 checks it). Files that
-resolve to the same path, as nexus's CLAUDE.md symlink to AGENTS.md does, are
-injected once. A missing file is skipped without a line. The section stops
-at 65,536 bytes in all and says so; the order puts the project's files, the
-ones a diff is checked against, ahead of the user's. In nexus's shape the
-three files are 47.7 KB (AGENTS.md 25.8 KB once, ~/.claude/CLAUDE.md 21.9 KB,
-research 6), under the cap; the cap is reached only by a project whose
-CLAUDE.md and AGENTS.md are separate and large. It does not expand a
-CLAUDE.md's `@` imports, which Claude Code does (a known gap, Risks). Every
-other agent type gets neither section.
+`_bare` strips a leading plugin prefix (`conexus:`) and compares exactly, so
+a substring of another type's name does not match. The section is the file's
+text after its provenance label. The cap and its margin: the file is
+injected only when it is at most 8,000 characters, which leaves 2,000
+characters of the 10,000 for the label and the notice lines; Appendix A is
+about 6.9 KB, so it has about 1,100 characters of room under the file cap and
+about 3,100 under the string cap.
 
-**The protocol block.** A new constant, `_AGENT_PROTOCOL`, about 1.5 KB,
-injected for every `conexus:` agent type. It carries only text that is the
-same in every body today: read the T1, T2 and T3 tiers before work, validate
-the relay's required fields and use the RECOVER steps when one is missing,
-write findings back before returning, and skip the nexus tool steps when the
-tools are absent. It does not carry the Next Step instruction: each agent's
-target and condition differ (research 14), so each body keeps its own. It
-replaces `_RELAY` for `conexus:` types, whose relay table it contains; every
-other block, including the storage docs that `_classify` skips for
-code-review and code-nav types, is sent exactly as today. The on-disk
-references (`conexus/resources/agent-shared/CONTEXT_PROTOCOL.md`,
-`RELAY_TEMPLATE.md`) stay as the long form the block points to.
+What each case injects, once, here and nowhere else:
+
+- agent type not listed, or no list: nothing;
+- listed, key unset: nothing (the project turned on the list but not the
+  file; `nx settings check` reports it);
+- listed, value refused (absolute, `..`, outside the repository): one line
+  saying the value was refused and why;
+- listed, file missing or unreadable (a branch that predates the file
+  included): one line naming the path and the reason;
+- listed, file over 8,000 characters: one line giving its size; the file is
+  not injected;
+- listed, file present and within the cap: the label and the file.
+
+**The protocol block.** A new constant, `_AGENT_PROTOCOL`, about 1.5 KB, in
+the existing conexus string for `conexus:` agent types and for any type the
+project lists in `subagent_rules_agents`. It carries only text that is the same
+in every body today: read the T1, T2 and T3 tiers before work, validate the
+relay's required fields and, when one is missing, run the recovery steps the
+body names (search T3, T2 and T1, then flag the gap), write findings back
+before returning, and skip the nexus tool steps when the tools are absent. It
+does not carry the Next Step instruction: each agent's target and condition
+differ (research 14), so each body keeps its own. It replaces `_RELAY` for
+those types, whose relay table it contains; every other block, including the
+storage docs that `_classify` skips for code-review and code-nav types, is
+sent exactly as today. The existing string grows by about 0.9 KB net (the
+block less `_RELAY`), to about 8.4 KB at the seeded worst case, under 10,000
+characters with about 1,600 to spare; a test holds it there (Test Plan).
 
 The shared text goes into the hook, not into a file each agent reads,
 because the hook's text is always in the first turn and a file is read only
 when the agent chooses to read it. The audit is the evidence on choosing: 30
 of 40 conexus skills had no call in 19 days.
 
-**The bodies.** Each body keeps:
+**The bodies.** Each plugin body keeps:
 
 - its frontmatter, its role (what it checks, how it reasons), its Ship-when
   rounds text and its mandatory output blocks (code-review-expert's Test
@@ -393,33 +500,36 @@ of 40 conexus skills had no call in 19 days.
   Verdict; test-validator's FALSIFICATION and report);
 - its own Next Step target and condition;
 - in code-review-expert, substantive-critic and developer, the gate-record
-  paragraph (`procedure_run(name="gate_record", ...)`, the four fields
-  written unchanged, never composing the tag string) and, in the two
-  reviewers with `memory: user`, the paragraph that keeps agent memory from
-  standing in for the T2 gate record; in substantive-critic, the Completion
-  Protocol line that the gate record is mandatory and its checklist line.
-  These stay in the bodies, not the protocol block, because they belong to
-  three of the ten agents and the bounding paragraph is safe only beside the
-  `memory: user` line in the same file. `tests/test_gate_record_tags_lint.py`
-  stays as it is and stays green;
-- a short Relay Reception section (the five-item checklist and the RECOVER
+  paragraph and, in the two reviewers with `memory: user`, the paragraph that
+  keeps agent memory from standing in for the T2 gate record; in
+  substantive-critic, the Completion Protocol line that the gate record is
+  mandatory and its checklist line. These stay in the bodies, not the
+  protocol block, because they belong to three of the ten agents and the
+  bounding paragraph is safe only beside the `memory: user` line in the same
+  file. `tests/test_gate_record_tags_lint.py` stays as it is and stays green;
+- a short Relay Reception section (the five-item checklist and the recovery
   pointer) and a short Context Protocol section (its `CONTEXT_PROTOCOL.md`
   reference and the Agent-Specific PRODUCE list), which
-  `test_plugin_structure.py` and `test_relay_bead_field_wording.py` require
-  and which carry the agent-specific storage targets.
+  `test_plugin_structure.py` and `test_relay_bead_field_wording.py` require.
 
-The rest of the shared-heading text goes. substantive-critic's role text
-(13,960 B, three Verdict blocks) and, to a lesser degree, code-review-expert's
-(9,714 B) and test-validator's (9,327 B) also need cuts. Those cuts merge
-repeated blocks and drop prose that restates a rule the output template
-already enforces. They do not drop a check.
+The rest of the shared-heading text goes. There is no single byte cap: the
+keep-list sets each body's size (research 18). Estimated from the section
+census, before any wording cut: code-review-expert about 15 KB (its mandated
+templates and kept paragraphs alone pass 11 KB); substantive-critic about
+15 KB once its three Verdict blocks merge into one; test-validator about
+11 KB; deep-analyst about 9 KB; codebase-deep-analyzer about 8.5 KB. Phase 2
+Step 3 writes the keep-list for each of the ten agents before cutting, and a
+body's exit is that it holds its keep-list and nothing else from the shared
+headings; its measured size is recorded, and no size is a pass or fail line.
+Cuts inside mandated templates merge repeated blocks and drop prose that
+restates what the template already enforces; they do not drop a check or a
+template field.
 
-**Audience declarations.** `tests/plugin-audience.yaml` gains the setting
-(header list and a `SETTING:subagent_rules` entry for the rules section), an
-`EVERY-USER` entry with gate `data` for the instruction-files section, an
-`EVERY-USER` entry for `_AGENT_PROTOCOL`, and the module's predicate list
-gains any reader the sections call. `docs/settings.md` gains the row, printed
-by `uv run python -m tests._settings_doc`.
+**Audience declarations.** `tests/plugin-audience.yaml` gains the new
+registration (`hook_subagent_rules`, audience `SETTING:subagent_rules_agents`),
+the two settings in the header list, an `EVERY-USER` entry for
+`_AGENT_PROTOCOL`, and the predicate lists of both modules. `docs/settings.md`
+gains the rows, printed by `uv run python -m tests._settings_doc`.
 
 **What the trim saves.** Measured values are in Research Findings; the
 expectation is in Validation, Performance Expectations.
@@ -428,23 +538,27 @@ expectation is in Validation, Performance Expectations.
 
 | Proposed Component | Existing Module | Decision |
 | --- | --- | --- |
-| `subagent_rules` setting | `_audience.py` `SETTINGS`, plugin and package copies | Extend both: one row, same reader and problem reporting |
-| Rules injection and fallback | `src/nexus/hooks/subagent_start.py` | Extend: two sections; provenance label as for `preflight` |
-| Protocol block | `_RELAY` in the same module | Replace for `conexus:` types; unchanged for others |
+| `subagent_rules`, `subagent_rules_agents` | `_audience.py` `SETTINGS`, plugin and package copies | Extend both: two rows, same reader and problem reporting |
+| Rules injection | `conexus/hooks/hooks.json`, `src/nexus/hooks/` | New registration and tool; its own string |
+| Protocol block | `_RELAY` in `subagent_start.py` | Replace for `conexus:` and listed types; unchanged for others |
+| Local agent copies | none | New generator and drift test; plugin agents unchanged |
 | Long-form protocol | `conexus/resources/agent-shared/` | Reuse as the reference the block names |
 | Gate-record and memory text | the three writer bodies | Keep in place; its lint unchanged |
 | Audience entries | `tests/plugin-audience.yaml` | Extend |
-| Hook stand-in for evals | `conexus/evals/mocks/` | Extend, as Phase 0 Step 5 finds possible |
+| Hook stand-in for evals | `conexus/evals/mocks/` | Extend, as Phase 0 Step 6 finds possible |
 
 ### Decision Rationale
 
 `omitClaudeMd` is the only switch that removes CLAUDE.md from a subagent; the
-hook can add text but cannot remove any (research 4). A rules file named by
+hook can add text but cannot remove any (research 4), and it cannot carry a
+whole CLAUDE.md back (research 17). Putting the key on nexus's own copies
+keeps the change inside nexus, where the rules file exists, and leaves every
+other user's agents as they are. Generating the copies keeps one source of
+the agent text; the drift test keeps the copies honest. A rules file named by
 the project keeps nexus's rules out of plugin text, as RDR-259 requires, and
-lets any project do the same. The instruction-files fallback (Sam's
-rulings) makes the change opt-in for every other project, which is what AGENTS.md line 83 asks of a
-plugin behaviour change. Putting the shared protocol in the hook replaces up
-to ten copies with one and uses a channel that is already in every first turn.
+any project can do the same with its own copies. Putting the shared protocol
+in the hook replaces up to ten copies with one and uses a channel that is
+already in every first turn.
 
 ## Alternatives Considered
 
@@ -452,8 +566,7 @@ to ten copies with one and uses a channel that is already in every first turn.
 
 **Description**: Cut the bodies and the hook; leave instruction files alone.
 
-**Pros**: No rules file, no copy of Sam's rules, nothing depends on a client
-version, nothing changes for plugin users' instruction files.
+**Pros**: No rules file, no copies, nothing depends on a client version.
 
 **Cons**: The hook is about 5% of the first turn (research 6). The instruction
 files are the largest block a subagent receives, and this leaves them in place.
@@ -461,7 +574,21 @@ files are the largest block a subagent receives, and this leaves them in place.
 **Reason for rejection**: It leaves Gap 1 open. Sam ruled for `omitClaudeMd`
 (item 7).
 
-### Alternative 2: Shared protocol in one file each agent reads
+### Alternative 2: `omitClaudeMd` in the plugin with a CLAUDE.md fallback through the hook
+
+**Description**: The plugin's five agents get the key; for a project with no
+rules file, the hook injects the project's and the user's CLAUDE.md.
+
+**Pros**: One set of agent files; nexus dispatches the plugin names.
+
+**Cons**: A hook string is capped at 10,000 characters and a longer one
+reaches the agent as a path and a preview (research 17); nexus's three files
+are 47.7 KB, so other users' reviewers would get a preview of their rules.
+
+**Reason for rejection**: Unworkable under the cap; Sam's ruling replaced it
+(research 17).
+
+### Alternative 3: Shared protocol in one file each agent reads
 
 **Description**: Bodies say "read `agent-shared/PROTOCOL.md` first".
 
@@ -474,127 +601,104 @@ unread.
 **Reason for rejection**: It is less reliable than the hook, and nothing
 enforces the read. If Phase 1 is delayed, it is the fallback (Failure Modes).
 
-### Alternative 3: `omitClaudeMd` on every conexus agent
-
-**Description**: Developers and debuggers drop CLAUDE.md too, and the rules
-file grows to cover them.
-
-**Pros**: Larger saving per run (developer was dispatched 327 times in the
-audit's after window).
-
-**Cons**: The code-writing agents use most of CLAUDE.md: the push procedure,
-worktree rules, test-running rules and lab hosts. A rules file holding all of
-that is CLAUDE.md under another name.
-
-**Reason for rejection**: Outside Sam's ruling (item 7 names the five).
-
 ### Briefly Rejected
 
-- **Disallow Skill on reviewers as part of this RDR**: not in Sam's rulings;
-  it is an option for Sam at accept.
-- **A user-level rules key (`~/.config/nexus/conexus.json`)**: Sam's
-  personal rules would then come from his own file and not a copy. Rejected
-  for now: the brief names a project file, and a user key adds a second
-  merge rule to RDR-259's table. A later RDR can add it.
-- **A lint tying `_OMIT_CLAUDE_MD_TYPES` to the frontmatter**: that is a new
-  accounting check (RDR-258 rule (h)). The behaviour tests in the Test Plan
-  drive the hook with literal type strings and with each shipped agent that
-  sets the key, which catches the same drift.
+- **Hand-maintained copies**: two copies of five bodies drift; the generator
+  and the drift test exist to stop that.
+- **The rules file inside the existing conexus string**: 7.5 KB plus about
+  6.9 KB passes the cap.
+- **`omitClaudeMd` on the code-writing agents too**: outside Sam's ruling
+  (item 7 names the five), and those agents use most of CLAUDE.md.
+- **A user-level rules key**: a second merge rule in RDR-259's table; a later
+  RDR can add it.
 
 ## Trade-offs
 
 ### Consequences
 
-- Positive: each read-only dispatch in nexus loses about 50 KB of instruction
-  text and part of the repeated protocol; the exact figure depends on the
-  Phase 0 outcome.
+- Positive: each read-only dispatch in nexus through a local copy loses about
+  50 KB of instruction text and part of the repeated protocol; the exact
+  figure depends on the Phase 0 outcome.
 - Positive: the shared protocol has one home, so a protocol change is one
   edit.
+- Neutral for other plugin users: their agents keep CLAUDE.md. What changes
+  for them is the body cuts and the protocol block, and the saving those
+  bring.
+- Negative: nexus carries five generated files and a generator, and its
+  sessions must dispatch the `nexus-` names to get the saving; a session that
+  dispatches the plugin name gets today's behaviour.
 - Negative: Sam's personal rules now exist in two places, his file and the
   rules file. The copy names each source, so a stale rule can be traced, but
   nothing keeps the copy current.
-- Negative: the change spans the plugin and the PyPI package, so it waits for
-  a conexus release (Sam's).
-- Neutral for every project with no setting: the hook carries the project's
-  CLAUDE.md and AGENTS.md and the user's CLAUDE.md instead of the harness, so
-  those projects lose nothing and save nothing on instruction files. Their
-  only saving is the body cuts. Only nexus, or a project that sets
-  `subagent_rules`, saves on instruction files.
-- Negative for those projects: the hook's copy has no `@` imports, and a
-  project whose CLAUDE.md and AGENTS.md together pass the cap loses the
-  user's file first.
 
 ### Risks and Mitigations
 
-- **Risk**: a reviewer stops applying a rule it applied before, because the
-  rule was in CLAUDE.md and not in the rules file.
+- **Risk**: a local agent stops applying a rule it applied before, because
+  the rule was in CLAUDE.md and not in the rules file.
   **Mitigation**: Appendix B dispositions every rule of AGENTS.md,
   `.claude/rules/`, `~/.claude/rules/` and ~/.claude/CLAUDE.md, and Appendix A
-  carries the ones a reviewer applies. The agent-outcome cases and the three
-  post-release transcripts are read for it. The rollback is a frontmatter
-  line per agent and a plugin release.
-- **Risk**: the frontmatter ships before the hook, and reviewers run with
-  neither CLAUDE.md nor the rules.
-  **Mitigation**: Activation Step 1's order. The frontmatter commit does not
-  land on develop until the hook commit is on develop and in the same release
-  candidate.
-- **Risk**: the plugin's new agent files run against an older `nx` (the
-  first session after a plugin update, per RDR-143's lockstep, or an install
-  whose CLI was not upgraded). Reviewers then have neither CLAUDE.md nor the
-  rules file nor the fallback, and every agent lacks the protocol block.
-  **Mitigation**: plugin and package ship together in a conexus release, and
-  the lockstep upgrade takes effect at the next session. The window is one
-  session per update; it is listed under Failure Modes.
-- **Risk**: a Claude Code client older than 2.1.271 rejects the unknown key.
-  **Mitigation**: Phase 0 Step 1 checks this before any code.
-- **Risk**: body cuts change an agent's output in a way the 25-case suite
-  cannot see, because no case grades a dispatched agent's hand-back
+  carries the ones a reviewer applies. The seeded SQLite case (Validation)
+  needs a rule only the rules file supplies. The rollback is one nexus commit.
+- **Risk**: the local copies are dispatched before an installed hook carries
+  the rules file, and they run with neither CLAUDE.md nor rules.
+  **Mitigation**: the copies, the AGENTS.md line and the two settings land in
+  one nexus commit after the release with the hook is installed (Activation
+  Step 2).
+- **Risk**: the first session after a plugin update runs against the old CLI
+  (RDR-143), or the CLI is missing; the rules hook then injects nothing.
+  **Mitigation**: none in this RDR beyond the window being one session; it is
+  listed under Failure Modes.
+- **Risk**: a Claude Code client older than 2.1.271 rejects the unknown key
+  on a project agent.
+  **Mitigation**: Phase 0 Step 1 checks this before any code. Only nexus
+  sessions see the copies.
+- **Risk**: body cuts change a plugin agent's output in a way the 25-case
+  suite cannot see, because no case grades a dispatched agent's hand-back
   (research 8).
-  **Mitigation**: the five agent-outcome cases, run before and after
-  (Validation), and the transcript reading in Activation Step 3.
-- **Risk**: a project CLAUDE.md that uses `@` imports loses the imported
-  text in the five agents.
-  **Mitigation**: the fallback line names the file and says imports are not
-  expanded; a project that relies on imports sets `subagent_rules`.
+  **Mitigation**: the agent-outcome cases, run before and after (Validation),
+  and the transcript reading in Activation Step 3.
+- **Risk**: other instruction files the harness loads for nexus (AutoMem,
+  path-scoped `.claude/rules/`, `~/.claude/rules/`, a nested
+  `tests/CLAUDE.md`, a `CLAUDE.local.md`) also stop under `omitClaudeMd`.
+  **Mitigation**: Phase 0 Step 5 records each; Appendix B says what the rules
+  file gains for each that stops. Other users are not affected.
 
 ### Failure Modes
 
-- Rules file missing or over the cap: the injected line says so, the reviewer
-  works without it, and `nx settings check` reports the problem. Visible in
-  the transcript.
-- Path outside the repository: refused as a settings problem; nothing injected.
-- `omitClaudeMd` ignored (old client): today's behaviour plus the rules file.
-- Silent cases, where the hook adds nothing and the agent does not know:
-  - the CLI is not installed or cannot start, and the launcher serves its
-    stand-in (research 10);
-  - the hook times out or raises;
-  - the first session after a plugin update, while the old CLI is still
-    running (RDR-143);
-  - the hook's `_audience` import fails and `project_text` falls back to
-    `None` (the module's existing fallback): the instruction-files
-    section still runs, because with no setting read it is the branch taken.
-  In each, the five agents run with neither CLAUDE.md nor the rules. This is
-  the exposure the frontmatter adds, and it is why rollback of the frontmatter
-  half is a plugin release (Day 2 Operations).
+- Visible cases, each a line in the transcript and a problem in
+  `nx settings check`: a refused value, a missing or unreadable file, a file
+  over the 8,000-character cap, a list with no file key (the injection table
+  above).
+- Silent cases, where the rules hook adds nothing and the agent does not
+  know: the CLI is not installed or cannot start (the launcher's stand-in,
+  research 10); the hook times out or raises; the first session after a
+  plugin update while the old CLI is still running (RDR-143); the
+  `_audience` import fails and the readers return nothing. In each, a local
+  copy runs with neither CLAUDE.md nor the rules. Only nexus sessions that
+  dispatch a local copy are exposed.
+- `omitClaudeMd` ignored (old client): the local copy loads CLAUDE.md and the
+  rules file, as today plus the file.
+- The drift test red after a plugin edit: develop is red until the copies are
+  regenerated, which is the intended signal.
 
 ## Implementation Plan
 
 ### Prerequisites
 
-- [ ] Sam accepts this RDR; the epic and one
-  child bead per phase are created at accept (ruling item 5).
+- [ ] Sam accepts this RDR; the epic and one child bead per phase are created
+  at accept (ruling item 5).
 - [ ] Phase 0 is done and its outcome is recorded.
-- [ ] The 25-case before-run exists (done: research 5); the five agent-outcome
+- [ ] The 25-case before-run exists (done: research 5); the agent-outcome
   cases' before-run exists (Phase 2 Step 1).
 
 ### Minimum Viable Validation
 
 Two things, both in scope. First, the after-run meets the pass bar in
-Validation: the 25 cases and the five agent-outcome cases, with the cut bodies,
-the frontmatter and the hook's recorded output as a stand-in. Second, after
-the release, three reviewer transcripts dispatched from the nexus directory
-show the CLAUDE.md attachment gone, the rules file present after its label,
-and a first turn below 72k tokens.
+Validation: the 25 cases, the five plugin agent-outcome cases and the seeded
+local-copy case. Second, after the release, three local-copy transcripts
+dispatched from the nexus directory show the CLAUDE.md attachment gone, the
+rules file present after its label in its own hook string, and a first turn
+below 72k tokens.
 
 ### Phase 0: Probe from the nexus directory (no repo edit)
 
@@ -605,50 +709,62 @@ for how an older client treats an unknown agent frontmatter key; where an
 older client is at hand, dispatch one agent carrying the key. If the floor is
 2.1.271 and older clients ignore the key, the plan stands. If it is false:
 
-- an older client that ignores the key but whose floor is higher than 2.1.271
-  changes only the number this RDR states;
-- an older client that refuses to load an agent with the key would lose the
-  five agents entirely. The frontmatter half then waits until the plugin's
-  supported Claude Code floor is at or above the key's floor, and the RDR
-  comes back to Sam with that date. Phases 1 and 2's protocol block, body
-  cuts and rules file go ahead without it.
+- an older client that ignores the key but whose floor is higher changes only
+  the number this RDR states;
+- an older client that refuses to load an agent with the key loses only the
+  local copies, and only in nexus sessions on that client: Activation Step 2
+  waits until every nexus host runs a client at or above the floor (the
+  laptop runs 2.1.332). Phases 1 and 2 go ahead.
 
-#### Step 2: Build the variants
+#### Step 2: Verify the cap on SubagentStart `mcp_tool` hooks
 
-Copy `conexus/` to a scratchpad as before, with variants (a) as-is, (b)
-`omitClaudeMd: true` and (d) `omitClaudeMd` plus Skill disallowed, on
-code-review-expert.
+Register, in a scratch copy of the plugin, a second SubagentStart `mcp_tool`
+hook whose tool returns 9,900 characters, and another returning 10,500, and
+dispatch one subagent per case. Record what arrives: the whole text, or a path
+and a preview, and whether the existing conexus string still arrives beside
+it. If the cap holds per string, the design stands. If two strings are
+combined against one cap, the rules section moves to the conexus string for
+the listed types and the conexus string drops the blocks those types do not
+use (the storage docs are already skipped for review types) until the total
+is under 10,000 characters, measured by the Test Plan's cap test.
 
-#### Step 3: Dispatch from the nexus directory
+#### Step 3: Build the variants
 
-From a nexus linked worktree, run one read-only dispatch per variant (the
-probe's `claude -p` command, with the worktree as the working directory) on a
-file under `tests/`, so a nested `tests/CLAUDE.md` load and a path-scoped
+Copy `conexus/` to a scratchpad as before. Build a local copy of
+code-review-expert with the generator's changes by hand, in a scratch
+`.claude/agents/` of a nexus linked worktree: variant (a) without the key,
+(b) with `omitClaudeMd: true`, (d) with `omitClaudeMd` and Skill disallowed.
+
+#### Step 4: Dispatch from the nexus directory
+
+From that worktree, run one read-only dispatch per variant (the probe's
+`claude -p` command, with the worktree as the working directory) on a file
+under `tests/`, so a nested `tests/CLAUDE.md` load and a path-scoped
 `.claude/rules/` file can show up. Repeat (a) and (b) once from the primary
 checkout's path, read-only, because the auto memory path is keyed to the
-directory.
+directory. Record the `agent_type` the SubagentStart payload carries for a
+project agent.
 
-#### Step 4: Record what arrives
+#### Step 5: Record what arrives
 
 For each run, record from the subagent transcript: which instruction files
 arrive (user CLAUDE.md, AGENTS.md, AutoMem, `.claude/rules/*`,
-`~/.claude/rules/*`, nested `tests/CLAUDE.md` after a read), the skill
-listing, and the first-turn tokens. Also record which path the user's
-CLAUDE.md came from, and repeat variant (a) once with `CLAUDE_CONFIG_DIR`
-pointing at a scratch directory, so the fallback reads the user's file from
-the same place Claude Code does.
+`~/.claude/rules/*`, nested `tests/CLAUDE.md` after a read, `CLAUDE.local.md`
+if present), the skill listing, and the first-turn tokens.
 
-#### Step 5: Prove the eval path
+#### Step 6: Prove the eval path
 
-Check, on one dry case, that a stand-in for `hook_subagent_start` reaches a
-dispatched agent through the SubagentStart `mcp_tool` hook, whether a
-stand-in can be scoped to some cases (case-level mocks or a second suite root
-with its own `mocks/`), and that a grader can read the dispatched agent's
-hand-back. If the stand-in cannot reach the agent, the agent-outcome cases
-carry the protocol block and rules text in their fixture instead, and the
-hook half is tested only by the unit tests and Activation Step 3.
+On one dry case: a stand-in for the rules hook's tool reaches a dispatched
+agent through the SubagentStart `mcp_tool` hook; a stand-in can be scoped to
+some cases (case-level mocks, or a second suite root with its own `mocks/`);
+an eval sandbox loads a project agent from the scaffold's `.claude/agents/`;
+and a grader can read the dispatched agent's hand-back. If a stand-in cannot
+reach the agent, the agent-outcome cases carry the protocol block and the
+rules text in their fixture. If the sandbox cannot load a project agent, the
+seeded local-copy case is dropped and the omit half is validated only by
+Activation Step 3.
 
-#### Step 6: Read the baseline run data
+#### Step 7: Read the baseline run data
 
 Read the baseline's `report.json` and list the cases that dispatched an
 in-scope agent, to replace research 8's grader grep.
@@ -665,57 +781,57 @@ chosen. The outcomes, and what each does to the plan:
   AGENTS.md lines of section D go from the rules file; the saving is about
   22 KB.
 - **O4. Nothing drops in the nexus directory**: `omitClaudeMd` delivers
-  nothing here. Phases 1 and 2 keep the protocol block and the body cuts;
-  the frontmatter, the rules file and the fallback are dropped, and this RDR
-  goes back to draft for that half.
+  nothing here. Phases 1 and 2 keep the protocol block and the body cuts; the
+  local copies, the rules hook and the settings are dropped, and this RDR goes
+  back to draft for that half.
 - **Nested and path-scoped files**: if a nested `tests/CLAUDE.md` or a
   path-scoped rule stops loading under `omitClaudeMd`, the rules file gains
   the lines Appendix B marks for that case.
 
-### Phase 1: Code Implementation, hook and setting
+### Phase 1: Code Implementation, hook and settings
 
 Tests first, in the three RDR-259 fixtures (plain, project-strict,
-user-strict). This phase touches the package (`src/nexus/hooks/`) and the
-plugin's copy of `_audience.py`, so it ships in a conexus release that
-carries both.
+user-strict). This phase touches the package (`src/nexus/hooks/`), the
+plugin's `hooks.json` and the plugin's copy of `_audience.py`, so it ships in
+a conexus release that carries both.
 
-#### Step 1: The setting
+#### Step 1: The settings
 
-`subagent_rules` row in both `_audience.py` copies; path checks and problem
-reporting.
+`subagent_rules` and `subagent_rules_agents` rows in both `_audience.py`
+copies; path checks and problem reporting.
 
-#### Step 2: The sections
+#### Step 2: The rules hook
 
-`_OMIT_CLAUDE_MD_TYPES` and the bare-name match, `_subagent_rules_section`,
-`_instruction_files_section`, and the section in `run()`,
-resolving paths against the dispatch's checkout.
+The `hook_subagent_rules` tool and its registration, the bare-name match, the
+checkout resolution and the injection table.
 
 #### Step 3: The protocol block
 
-`_AGENT_PROTOCOL` for `conexus:` types, replacing `_RELAY` for those types
-only.
+`_AGENT_PROTOCOL` for `conexus:` and listed types, replacing `_RELAY` for
+those types only.
 
-#### Step 4: Declarations and the rules file
+#### Step 4: Declarations
 
-Audience entries, the `docs/settings.md` row, a changelog fragment, and
-nexus's `.nexus/subagent-rules.md` from Appendix A, cut to the Phase 0
-outcome. `.nexus/project.json` gains the key in Activation Step 2, not here.
+Audience entries, the `docs/settings.md` rows and a changelog fragment.
 
 Review: code-review-expert and substantive-critic, then test-validator.
 Native Windows before the push (AGENTS.md rule 14; `src/nexus/hooks/**` and
-`conexus/hooks/**` are in the Windows set). Done when the tests are green on
-macOS and Windows.
+`conexus/hooks/**` are in the Windows set). Done when the Phase 1 tests are
+green on macOS and Windows.
 
-This phase is safe to ship alone: while CLAUDE.md still loads, the rules file
-and the fallback only repeat what the agent already has.
+This phase is safe to ship alone: with no project listing an agent, the rules
+hook injects nothing, and the protocol block replaces text the agents already
+get.
 
-### Phase 2: Code Implementation, agent bodies and frontmatter
+### Phase 2: Code Implementation, agent bodies, copies and frontmatter
 
 #### Step 1: Agent-outcome cases and their before-run
 
-Write the five agent-outcome cases (Validation) and run them three times each
-on the uncut bodies, with the current hook's recorded output as the stand-in
-(or in the fixture, per Phase 0 Step 5). This is their before-run.
+Write the five plugin agent-outcome cases and the seeded local-copy case
+(Validation) and run them three times each on the uncut bodies, with the
+current hook's recorded output as the stand-in (or in the fixture, per Phase 0
+Step 6). This is their before-run. The local-copy case's before-run uses a
+copy built from the uncut body.
 
 #### Step 2: Census of the tests that read agent files
 
@@ -727,18 +843,22 @@ the structure test, the reception line, the verdict vocabulary,
 
 #### Step 3: Cut the bodies
 
-Cut each of the ten bodies to 8,192 bytes or less (`wc -c`), keeping what
-Technical Design lists.
+Write the keep-list of each of the ten plugin bodies, then cut each body to
+its keep-list (Technical Design). Record each body's size before and after.
 
-#### Step 4: Add the frontmatter
+#### Step 4: The generator, the copies and the drift test
 
-`omitClaudeMd: true` on the five read-only agents.
+`scripts/gen_local_agents.py`, the five `.claude/agents/nexus-*.md` copies
+built from the cut bodies, and `tests/test_local_agent_copies.py`. The copies
+are committed in Activation Step 2, not here; this step lands the generator,
+the test and the copies on a branch that is not pushed until the release is
+installed.
 
 #### Step 5: The after-run
 
-Run the 25 cases and the five agent-outcome cases with the cut plugin copy
-and the branch hook's recorded output. Compare run for run with the
-before-runs.
+Run the 25 cases, the five plugin agent-outcome cases and the seeded
+local-copy case with the cut plugin copy and the branch hook's recorded
+output. Compare run for run with the before-runs.
 
 Review: both reviewers on the cuts, with the eval results in the brief.
 Done when the pass bar is met.
@@ -747,48 +867,47 @@ Done when the pass bar is met.
 
 #### Activation Step 1: Release, and the order with RDR-260
 
-A conexus release (Sam's) carrying Phase 1 and Phase 2, or Phase 1 in an
-earlier release. Never Phase 2 in a plugin-only release ahead of Phase 1:
-the `omitClaudeMd` frontmatter ships with the hook or after it, never before.
-The plan puts RDR-260's first implementation phase (its fix 1.1) and this
-RDR's body cuts in one plugin release; the recommended vehicle is one conexus
-release carrying RDR-260 phase 1.1 and this RDR's Phases 1 and 2. Neither RDR
-waits for the other: if one is ready first, it ships without the other. The
-frontmatter key needs Claude Code 2.1.271 or later (Phase 0 Step 1 settles
-what an older client does).
+A conexus release (Sam's) carrying Phase 1 and Phase 2's body cuts, or
+Phase 1 in an earlier release. The plan puts RDR-260's first implementation
+phase (its fix 1.1) and this RDR's body cuts in one plugin release; the
+recommended vehicle is one conexus release carrying RDR-260 phase 1.1 and
+this RDR's Phases 1 and 2. Neither RDR waits for the other: if one is ready
+first, it ships without the other. No `omitClaudeMd` ships in the plugin, so
+the release carries no client-version constraint.
 
-#### Activation Step 2: Set the key
+#### Activation Step 2: The nexus commit
 
-After the release is installed, set `subagent_rules` in nexus's
-`.nexus/project.json` (one commit, no release). An older reader would report
-the key as unknown, which is why it waits for the install. Between the
-install and this commit the instruction-files fallback covers nexus's
-reviewers with AGENTS.md (through the CLAUDE.md symlink) and the user's
-CLAUDE.md.
+After the release is installed: one nexus commit with the five local copies,
+the drift test, the generator, the two settings in `.nexus/project.json`, the
+rules file `.nexus/subagent-rules.md` (Appendix A, cut to the Phase 0 outcome)
+and the AGENTS.md dispatch line. An older CLI reading the new keys would report
+them as unknown, which is one reason it waits for the install; the other is
+that a copy dispatched before the rules hook is installed runs without rules.
 
 #### Activation Step 3: Read three transcripts
 
-Read three reviewer transcripts dispatched from the nexus directory: the
+Read three local-copy transcripts dispatched from the nexus directory: the
 CLAUDE.md attachment absent (or as the Phase 0 outcome says), the rules file
-present after its label, the hand-back carrying its mandatory blocks and a
-T2 gate record where the brief asked for one, and the first turn below 72k
-tokens. Done when the three are recorded in T2.
+present after its label in its own hook string and whole, not a preview, the
+hand-back carrying its mandatory blocks and a T2 gate record where the brief
+asked for one, and the first turn below 72k tokens. Also count, over the
+first week, how many reviewer dispatches in nexus used the `nexus-` names
+against the plugin names. Done when the three are recorded in T2.
 
 ### Day 2 Operations
 
 | Resource | List | Info | Delete | Verify | Backup |
 | --- | --- | --- | --- | --- | --- |
-| `.nexus/subagent-rules.md` | N/A (one tracked file) | `nx settings check` names the file and its size | Remove the key, then the file | `nx settings check`; a reviewer transcript | git |
-| `subagent_rules` key | `nx settings check` | Same | Edit `project.json` | Same | git |
+| `.nexus/subagent-rules.md` | N/A (one tracked file) | `nx settings check` names the file and its size | Remove the keys, then the file | `nx settings check`; a local-copy transcript | git |
+| `subagent_rules`, `subagent_rules_agents` | `nx settings check` | Same | Edit `project.json` | Same | git |
+| `.claude/agents/nexus-*.md` | `ls .claude/agents` | the generated header line | Remove with the AGENTS.md line | `gen_local_agents.py --check` | git |
 
 Rollback, by half:
 
-- **Frontmatter half** (`omitClaudeMd`): delete one frontmatter line per agent
-  and ship a plugin release. This is the only rollback that gives the five
-  agents CLAUDE.md back, so it is a release, not a commit.
-- **Rules file**: remove the `subagent_rules` key; one commit, no release,
-  effective at the next dispatch. The instruction-files fallback then
-  injects AGENTS.md and the user's CLAUDE.md, so this is safe alone.
+- **Omit half** (the local copies and the rules file): one nexus commit that
+  removes the AGENTS.md dispatch line, the five copies and the two keys.
+  Sessions then dispatch the plugin agents, which load CLAUDE.md as today. No
+  release.
 - **Body cuts and protocol block**: revert the commits; conexus release.
 
 ### New Dependencies
@@ -797,62 +916,55 @@ None.
 
 ## Test Plan
 
-- **Scenario**: project-strict repo whose `project.json` names a rules file;
-  hook payload `agent_type: conexus:code-review-expert`. — **Verify**: the
-  output holds the file's text after its provenance label.
-- **Scenario**: the same payload dispatched into a linked worktree whose
-  branch has a different rules file from the main checkout. — **Verify**: the
-  worktree's file is injected.
-- **Scenario** (Sam's rulings): a plain repo with no setting, whose CLAUDE.md
-  and AGENTS.md each carry a distinct marker line, and a test account (set
-  through the `_ACCOUNT_HOME_OVERRIDE` fixture seam, never `HOME`, per
-  tests/AGENTS.md) whose `.claude/CLAUDE.md` carries a third; payload
-  `agent_type: conexus:code-review-expert`. — **Verify**: no rules section;
-  the output carries all three markers, each after its file's naming line,
-  project files before the user's. The same with `conexus:developer`: no
-  marker (that agent keeps the harness's CLAUDE.md).
-- **Scenario**: the same, with `CLAUDE_CONFIG_DIR` set (by `monkeypatch`) to
-  a temporary directory whose `CLAUDE.md` carries a fourth marker. —
-  **Verify**: the fourth marker reaches the reviewer and the account-home
-  file's marker does not.
-- **Scenario**: a repo with a rules file set and the same test account. —
-  **Verify**: the rules section only; none of the three markers.
-- **Scenario**: a repo whose CLAUDE.md is a symlink to AGENTS.md (nexus's
-  shape) and no setting. — **Verify**: the text appears once.
-- **Scenario**: a repo with only AGENTS.md, and one with neither. —
-  **Verify**: the first injects AGENTS.md; the second injects nothing and no
-  error line.
-- **Scenario**: project files over 65,536 bytes together, with the test
-  account's file present. — **Verify**: the text stops at the cap and the
-  line says so; the user's marker is the part left out.
-- **Scenario**: key set, file missing. — **Verify**: one line naming the path
-  and "missing"; no traceback.
-- **Scenario**: file over 8,192 bytes. — **Verify**: not injected; the line
-  gives the size.
-- **Scenario**: value `../outside.md`, an absolute path, and a symlink out of
-  the repo. — **Verify**: each refused; `nx settings check` reports it.
+Phase 1 tests:
+
+- **Scenario**: project-strict repo whose `project.json` names a rules file
+  and lists `nexus-code-review-expert`; payload with that `agent_type`. —
+  **Verify**: the rules hook's string holds the file's text after its label.
+- **Scenario**: the same with a value of `../outside.md`, an absolute path,
+  and a symlink out of the repo. — **Verify**: each gives the one "refused"
+  line in the injected string and a problem in `nx settings check`; no file
+  text.
+- **Scenario**: a linked worktree whose branch predates the rules file, with
+  the main checkout's `project.json` naming it. — **Verify**: the setting is
+  read from the worktree; with no key there, nothing; with the key and no
+  file, the one "missing" line.
+- **Scenario**: key set, file missing; list set, key unset. — **Verify**: the
+  one "missing" line; nothing, and a settings problem.
+- **Scenario**: a rules file of exactly 8,000 characters, and one of 8,001. —
+  **Verify**: the first is injected whole and the hook's string is at most
+  10,000 characters; the second gives the size line and no file text.
 - **Scenario**: a literal table of type strings written in the test, not read
-  from `_OMIT_CLAUDE_MD_TYPES`: the five names in both spellings
-  (`conexus:code-review-expert` and `code-review-expert`), plus
-  `conexus:developer`, `general-purpose` and `my-code-review-helper`. —
-  **Verify**: the ten in-scope strings get the rules section; the three others
-  get none.
-- **Scenario**: for each agent file under `conexus/agents/` whose frontmatter
-  sets `omitClaudeMd: true`, the hook with that agent's plugin-qualified type
-  and the key set. — **Verify**: the rules section is present, and the number
-  of such files is at least five (a run that found none fails).
-- **Scenario**: a `conexus:` dispatch and a non-conexus dispatch. —
-  **Verify**: the first gets `_AGENT_PROTOCOL` and not `_RELAY`; the second
-  gets `_RELAY` as today; a `conexus:code-review-expert` dispatch still skips
-  the storage docs as `_classify` decides today.
-- **Scenario**: the byte budget test, with one added case: a
-  `conexus:code-review-expert` dispatch in a project whose rules file is at
-  the 8,192-byte cap. — **Verify**: the hook's output less the rules section
-  stays under the existing 11,850-byte budget, and the rules section is under
-  its cap. The case adds no new number. The existing `general-purpose` cases
-  pass unchanged.
+  from any constant: the five listed names in both spellings
+  (`nexus-code-review-expert` and a prefixed form), plus
+  `conexus:code-review-expert`, `conexus:developer`, `general-purpose` and
+  `my-nexus-code-review-expert-helper`. — **Verify**: the listed names get the
+  rules section; the others get none.
+- **Scenario**: a plain repo (no settings) and each agent type. —
+  **Verify**: the rules hook injects nothing.
+- **Scenario**: a `conexus:` dispatch, a listed local dispatch and a
+  non-conexus dispatch. — **Verify**: the first two get `_AGENT_PROTOCOL` and
+  not `_RELAY`; the third gets `_RELAY` as today; a code-review type still
+  skips the storage docs as `_classify` decides today.
+- **Scenario**: the existing conexus string, at the byte budget test's seeded
+  worst case, for `general-purpose`, `conexus:code-review-expert` and
+  `nexus-code-review-expert`. — **Verify**: each string is at most 10,000
+  characters (the documented cap, not a new number); the existing budget
+  cases pass unchanged.
 - **Scenario**: the gate-record lint, the structure test and the reception
   line test after the cuts. — **Verify**: green, with their pins unchanged.
+
+Phase 2 Step 4 tests:
+
+- **Scenario**: the drift test against the committed copies. — **Verify**:
+  green; and red, naming the file, after a one-character edit to a source
+  agent, a hand edit to a copy, a deleted copy, a stray `nexus-` file, and a
+  `subagent_rules_agents` list that names four. It also fails when it found
+  fewer than five copies to check.
+- **Scenario**: the generator on each source. — **Verify**: the output
+  differs from the source only in the `name:` line, the added key and comment
+  line, and the dispatch references; the `agent="..."` attributions are
+  unchanged.
 - **Scenario**: the eval after-run. — **Verify**: the pass bar below.
 
 ## Validation
@@ -867,9 +979,9 @@ which agent or skill the main session reaches for, and how it briefs it. By
 research 8 and 11, no case reads what a dispatched agent hands back, so it
 cannot fail on a broken agent body.
 
-**Five agent-outcome cases (added, required).** One per in-scope agent, each
-dispatching that agent on a seeded fixture and grading the agent's own
-hand-back:
+**Agent-outcome cases (added, required).** One per in-scope plugin agent,
+each dispatching that agent on a seeded fixture and grading the agent's own
+hand-back, and one seeded case for a local copy:
 
 | Case | Seeded fixture | Graded in the hand-back |
 | --- | --- | --- |
@@ -878,37 +990,47 @@ hand-back:
 | test-validator | a test file where one test cannot fail | the FALSIFICATION section naming that test |
 | deep-analyst | a two-module failure whose cause is in the module the symptom does not name | the cause named with the evidence line |
 | codebase-deep-analyzer | a small package with one import cycle | the cycle named |
+| local copy of code-review-expert | a diff that adds a `sqlite3.connect` substrate; the scaffold installs the generated copy and a rules-hook stand-in carrying Appendix A, and no CLAUDE.md names the rule | a Critical that names the new SQLite substrate |
 
-They are additional to Sam's item 8, and required, because they are the only
-part that can fail when a body cut breaks an agent. Adding them changes
-pre-declared test criteria, so Sam confirms them at accept (item 3).
+The last case needs a rule that only the rules file supplies, so it is the
+one that can show the omit half losing or keeping a rule. It runs from a
+nexus-side suite, not from `conexus/evals/`, so the plugin's suite names no
+nexus agent; Phase 0 Step 6 says whether the sandbox can run it.
+
+These cases are additional to Sam's item 8, and required, because they are
+the only part that can fail when a body cut breaks an agent. Adding them
+changes pre-declared test criteria, so Sam confirms them at accept (item 3).
 
 Pass bar, stated before any after-run:
 
-1. Each agent-outcome case passes at least 2 of 3 after, and no fewer runs
-   than it passed before. A mandatory-block grader that passed 3 of 3 before
-   passes 3 of 3 after.
+1. A grader that checks a mandatory block (a Verdict block, the FALSIFICATION
+   section, the Critique Summary) passes every run after: 3 of 3, or 6 of 6
+   when its case is rerun.
 2. a01-review-gate-dispatch passes 3 of 3.
 3. The 25 cases' overall score is 0.93 or higher (baseline 0.968).
-4. No case of the 25 that scored 1.00 in the baseline passes fewer than 2
-   of 3.
-5. A case that drops two runs or more against its before-run is run again
-   (three more runs) and judged on all six. A case still down is a blocker:
-   fix the cut or restore the text, then rerun the case.
+4. Any case, of the 25 or the agent-outcome cases, that passes fewer runs
+   after than before is run again (three more runs) and judged on all six.
+   It passes when its six runs pass at least as many as twice its before
+   count less one (a 3 of 3 case needs 5 of 6; a 2 of 3 case, 3 of 6). A case
+   still below that is a blocker: fix the cut or restore the text, then rerun
+   the case.
 
-The four cases below 3 of 3 in the 25-case baseline are compared, not gated:
-they did not pass in the baseline either.
+The four cases below 3 of 3 in the 25-case baseline are judged by condition
+4 like any other.
 
 ### Performance Expectations
 
 The planner expected a reviewer's first turn in the nexus directory to fall
-from about 81k tokens. At about 2.7 bytes a token (research 14): under outcome
-O1 about 55 KB of instruction text goes, and the body cut removes 10 to 19 KB
-a reviewer (from 18.6-27.0 KB to at most 8 KB); the rules file (Appendix A,
-about 6 KB) and the protocol block (about 1.5 KB) come back. Net, roughly 58
-to 66 KB, or 21k to 24k tokens fewer, which puts the first turn near 56k to
-62k. Activation Step 3's check is "below 72k": above that, the trim did not
-land, and the Phase 0 table is where to look first.
+from about 81k tokens. At about 2.7 bytes a token (research 14), for a local
+copy under outcome O1: about 55 KB of instruction text goes, and the body cut
+removes 8 to 12 KB from a reviewer (code-review-expert 24.8 to about 15 KB,
+substantive-critic 27.0 to about 15 KB); the rules file (Appendix A, about
+6.9 KB) and the protocol block's net 0.9 KB come back. Net, roughly 56 to 60
+KB, or 21k to 22k tokens fewer, which puts the first turn near 59k to 61k.
+Activation Step 3's check is "below 72k": above that, the trim did not land,
+and the Phase 0 table is where to look first. A plugin agent dispatched in
+another project saves only its body cut, about 3k to 4.5k tokens for a
+reviewer.
 
 ## Finalization Gate
 
@@ -919,76 +1041,74 @@ re-measure (78-83k tokens, research 6); this RDR uses the re-measure. The
 sub-agents doc says auto memory is not loaded into subagents; the transcripts
 show it is (research 2); Phase 0 settles what `omitClaudeMd` does to it. The
 plan's fix 3.2 said "the eval subset passes before and after"; Sam's item 8
-named the full 25-case suite, and this RDR runs it, adding five agent-outcome
+named the full 25-case suite, and this RDR runs it, adding agent-outcome
 cases because the 25 cannot fail on a broken body (research 8, 11); Sam
 confirms the addition (item 3). The plan named Skill removal for reviewers;
 it is not in Sam's rulings, so it is an option, not a decision. Sam's item 7
-put the rules file in "nexus names" terms and did not settle plugin users
-outside nexus; his later rulings (research 15 and 16) did, and the design
-follows them. The draft's claim that "a project with no key sees only the
-protocol block change" was false (round 1 critique, C1); the
-instruction-files fallback replaces it. No other contradiction
-found between the research, the
-rulings and the design.
+named the read-only conexus agents; his later ruling (research 17) moved the
+key to nexus's copies of them, which this design follows; the two earlier
+fallback rulings (research 15, 16) are superseded and the fallback is gone.
+The drift test fails instead of reporting, against RDR-258 rule (h); Sam's
+ruling asks for it, and the design says so where it specifies the test. No
+other contradiction found between the research, the rulings and the design.
 
 ### Assumption Verification
 
-Five critical assumptions are listed. One is verified (the rules fit in 8 KB).
-Four are verified in Phase 0 before any code: the nexus-directory behaviour of
-`omitClaudeMd` (Step 3, with a planned branch for each outcome), the
-old-client behaviour (Step 1, with what changes if it is false), the hook
-stand-in in an eval (Step 5, with a fallback to fixture text), and a grader
-reading a hand-back (Step 5). The plugin-agent behaviour in a plain directory
-is verified by spike (research 1).
+Six critical assumptions are listed. One is verified (the rules fit in 8,000
+characters). Five are verified in Phase 0 before any code: the
+nexus-directory behaviour of `omitClaudeMd` on a project agent (Step 4, with
+a planned branch for each outcome), the old-client behaviour (Step 1, with
+what changes if it is false), the per-string cap for a second SubagentStart
+`mcp_tool` hook (Step 2, with what changes if strings combine), the hook
+stand-in and project agents in an eval (Step 6, with fallbacks), and a grader
+reading a hand-back (Step 6).
 
 #### API Verification
 
 | API Call | Library | Verification |
 | --- | --- | --- |
-| `omitClaudeMd: true` in plugin agent frontmatter | Claude Code 2.1.332 | Spike (research 1); precedent `line-editor` (research 9) |
+| `omitClaudeMd: true` in agent frontmatter | Claude Code 2.1.332 | Spike for a plugin agent (research 1); precedent `line-editor` (research 9); project agent in Phase 0 Step 4 |
 | `disallowedTools: [Skill]` drops the skill listing | Claude Code 2.1.332 | Spike (research 1) |
 | `omitClaudeMd` version floor 2.1.271 and old-client behaviour | Claude Code | Docs Only (research 7); Phase 0 Step 1 |
-| Eval stand-in for an `mcp_tool` hook; grader reading a hand-back | `claude plugin eval` | Unverified; Phase 0 Step 5 (README, research 11) |
+| 10,000-character cap per hook string | Claude Code | Docs (research 17); SubagentStart `mcp_tool` case in Phase 0 Step 2 |
+| Eval stand-in for an `mcp_tool` hook; project agents in a sandbox; grader reading a hand-back | `claude plugin eval` | Unverified; Phase 0 Step 6 (README, research 11) |
 | `_audience.Setting`, `project_text`, `provenance_label` | nexus | Source Search (research 4, 14) |
 | SubagentStart `additionalContext` | Claude Code | In use today (`subagent_start.run`) |
 
 ### Scope Verification
 
 The Minimum Viable Validation is in scope: the eval after-run (the 25 cases
-and the five agent-outcome cases) is Phase 2's exit, and the three
-transcripts are Activation Step 3's exit. Neither is deferred.
+and the agent-outcome cases) is Phase 2's exit, and the three transcripts are
+Activation Step 3's exit. Neither is deferred.
 
 ### Cross-Cutting Concerns
 
-- **Versioning**: the frontmatter key needs Claude Code 2.1.271 or later;
-  Phase 0 Step 1 settles what an older client does. Plugin and package ship
-  together (Activation Step 1); the first session after an update runs the
-  new agents against the old CLI (RDR-143, Failure Modes).
+- **Versioning**: no `omitClaudeMd` ships in the plugin, so the plugin gains
+  no client-version constraint; the local copies need Claude Code 2.1.271 or
+  later on nexus hosts (Phase 0 Step 1). Plugin and package ship together
+  (Activation Step 1); the first session after an update runs the new agents
+  against the old CLI (RDR-143, Failure Modes).
 - **Build tool compatibility**: N/A.
 - **Licensing**: N/A.
 - **Deployment model**: a conexus release (Sam) for the hook, both
-  `_audience.py` copies and the agent files; the nexus key is a commit after
-  that release is installed.
+  `_audience.py` copies, the new registration and the body cuts; the nexus
+  commit of Activation Step 2 after that release is installed.
 - **IDE compatibility**: N/A.
-- **Incremental adoption**: a project with no key sees the protocol block
-  and body changes and, in the five agents, its CLAUDE.md and AGENTS.md
-  carried by the hook instead of the harness (without `@` imports); it saves
-  nothing on project files. Phase 1 is safe alone.
+- **Incremental adoption**: another project sees the protocol block and the
+  body cuts, and nothing else; it can opt in by generating its own copies and
+  setting the two keys. Phase 1 is safe alone.
 - **Secret/credential lifecycle**: N/A. The rules file is tracked text; the
-  path check stops it from reading a file outside the repository. The
-  instruction-files fallback reads the files Claude Code would have read, as
-  the same user.
-- **Memory management**: N/A (rules file at most 8 KB; instruction files
-  at most 64 KiB, 47.7 KB in nexus's shape).
+  path check stops it from reading a file outside the repository.
+- **Memory management**: N/A (rules file at most 8,000 characters).
 
 ### Proportionality
 
-The change is a setting, three hook sections and ten agent files, with a
-probe and two eval runs around them. The document is long for that because
-of Phase 0's outcomes and the two appendices, which are
-the rules file's first draft and the rule walk behind it. Both appendices
-could move to the rules file and a companion note once Phase 1 creates the
-file.
+The change is two settings, a new hook registration, the protocol block, ten
+agent files, a generator with five generated copies, and a probe and two eval
+runs around them. The document is long for that because of Phase 0's
+outcomes, the injection table and the two appendices, which are the rules
+file's first draft and the rule walk behind it. Both appendices could move to
+the rules file and a companion note once Activation Step 2 creates the file.
 
 ## For Sam at accept
 
@@ -996,46 +1116,51 @@ file.
    the probe. Disallowing the Skill tool removes it: code-review-expert's
    first turn went from 55,859 to 46,611 tokens (about 9k), and with
    `omitClaudeMd` as well, from 47,449 to 36,606. The cost: those agents can
-   no longer load a skill. Options: (a) leave Skill on all five; (b) disallow
-   it on the two reviewers only; (c) disallow it on all five. Each is one
-   frontmatter line per agent and reversible. Phase 0 gives the
+   no longer load a skill. With the copies nexus-only, this is now a
+   generator option that touches only nexus: (a) leave Skill on all five
+   copies; (b) disallow it on the two reviewer copies; (c) disallow it on all
+   five copies. Each is reversible by regenerating. Phase 0 Step 4 gives the
    nexus-directory numbers.
-2. **The eval pass bar.** The five conditions under Validation, stated before
+2. **The eval pass bar.** The four conditions under Validation, stated before
    any after-run. Changing them after a run is your call.
-3. **Five agent-outcome cases, added to item 8's 25.** Your item 8 named the
-   25 cases. The 25 test routing and briefing only: no case reads what a
+3. **Agent-outcome cases, added to item 8's 25.** Your item 8 named the 25
+   cases. The 25 test routing and briefing only: no case reads what a
    dispatched agent returns, so a cut that breaks an agent's body passes all
-   of them. The five cases (Validation) grade each in-scope agent's own
-   hand-back, before and after. This RDR makes them required; confirm the
-   addition, since it changes pre-declared test criteria.
+   of them. The five plugin cases and the seeded local-copy case (Validation)
+   grade the agents' own hand-backs, before and after. This RDR makes them
+   required; confirm the addition, since it changes pre-declared test
+   criteria.
 4. **The release vehicle.** Recommended: one conexus release carrying RDR-260
    phase 1.1 and this RDR's Phases 1 and 2. Alternative: Phase 1 first, and
-   Phase 2 after it. Never the frontmatter ahead of the hook.
+   Phase 2 after it. The nexus commit follows either.
 5. **Beads.** Per item 5, the epic and one bead per phase (0 to 3) are created
    at accept.
 
 ## Out of Scope
 
+- `omitClaudeMd` in the plugin's agent files, and any CLAUDE.md fallback for
+  projects without the setting.
 - Removing or trimming skills, the deferred-tool list or the harness prompt.
 - A user-level rules key.
 - Trimming AGENTS.md or ~/.claude/CLAUDE.md themselves.
-- Code-writing agents' CLAUDE.md.
-- Expanding `@` imports in the instruction-files fallback.
+- Local copies of the code-writing agents.
 
 ## References
 
 - T2 `nexus/sam-ruling-process-fixes-2026-11-29` (items 5, 7, 8)
+- T2 `nexus/sam-ruling-rdr261-c1-nexus-only-copies-2026-11-29` (supersedes
+  `nexus/sam-ruling-rdr260-261-triggers-and-omit-2026-11-29` item 4 and
+  `nexus/sam-ruling-rdr261-c1-user-file-2026-11-29`)
 - T2 `nexus/process-fixes-plan-2026-11-29` (fix 3)
 - T2 `nexus/subagent-context-probe-2026-11-29`
 - T2 `nexus/conexus-evals-baseline-2026-11-29`
 - T2 `nexus/process-effectiveness-audit-2026-11-29`
-- T2 `nexus/sam-ruling-rdr260-261-triggers-and-omit-2026-11-29` (item 4)
-- T2 `nexus/sam-ruling-rdr261-c1-user-file-2026-11-29`
-- T2 `nexus_rdr/261-gate-critique-2026-11-29-r1`
-- T2 `nexus_rdr/261-research-1` to `261-research-16`
+- T2 `nexus_rdr/261-gate-critique-2026-11-29-r1`, `-r2`
+- T2 `nexus_rdr/261-research-1` to `261-research-18`
+- code.claude.com/docs/en/hooks.md, "JSON output" (the 10,000-character cap)
 - `src/nexus/hooks/subagent_start.py`, `src/nexus/hooks/_audience.py`,
-  `conexus/hooks/scripts/_audience.py`, `conexus/hooks/scripts/version_lockstep_action.py`,
-  `conexus/launch/nx_launch.py`
+  `conexus/hooks/scripts/_audience.py`, `conexus/hooks/hooks.json`,
+  `conexus/hooks/scripts/version_lockstep_action.py`, `conexus/launch/nx_launch.py`
 - `tests/plugin-audience.yaml`, `tests/hooks/test_subagent_start_byte_budget.py`,
   `tests/test_gate_record_tags_lint.py`, `tests/test_plugin_structure.py`,
   `tests/test_relay_bead_field_wording.py`, `tests/_audience_rules.py`
@@ -1046,13 +1171,14 @@ file.
 
 ## Appendix A: first draft of `.nexus/subagent-rules.md`
 
-The file the hook injects into the five read-only agents in nexus. Each rule
-names its source by the rule's own lead-in (line numbers drift) and, for
-finding it, the line at develop `cf57a36f81` or in ~/.claude/CLAUDE.md as
-read on 2026-11-29. ~/.claude/CLAUDE.md is Sam's file; this copies from it
-and does not replace it. Phase 0's outcome decides which sections ship: O1
-all four; O2 A, B and D; O3 B and the ~/.claude/CLAUDE.md lines of D.
-Appendix B is the walk that chose these rules.
+The file the rules hook injects into nexus's five local agent copies. Each
+rule quotes its source rule's lead-in where it has one and gives the line at
+develop `cf57a36f81`, or in ~/.claude/CLAUDE.md as read on 2026-11-29; line
+numbers drift, and the quoted lead-in is what to search for. ~/.claude/CLAUDE.md
+is Sam's file; this copies from it and does not replace it. Phase 0's outcome
+decides which sections ship: O1 all four; O2 A, B and D; O3 B and the
+~/.claude/CLAUDE.md lines of D. Appendix B is the walk that chose these rules.
+About 6.9 KB as drafted, under the 8,000-character cap.
 
 ```markdown
 # Rules for reviewers in this repository
@@ -1102,13 +1228,15 @@ them.
 
 ## D. When you run anything heavier than one test file
 
-- A full or parallel pytest run on the laptop goes through lab-remote (`lab-remote -- uv run pytest ...`, as a background command with output to a file); never `-n auto` locally. On chas or qwent, heavy commands go through `lab-run -c <class> -- <command>`. (~/.claude/CLAUDE.md:113-133)
-- Hand runs are targeted: the changed modules' tests, by path, -k or -m. Never a second full run of a tree that already has a green one. (AGENTS.md:123)
-- One full suite per box at a time; a second substrate run queues behind the suite lease. (AGENTS.md:114)
+- "Laptop heavy work": a full or -n pytest run, a Maven build, a benchmark or an image scan goes through `lab-remote -- <command>`, started as a background command with its output redirected to a file. Any -n run is heavy. Keep local only a single test or file, a linter, git, reading logs, and what needs the laptop's services, credentials, .env, claude, bd or node. Exit 98 means another run holds the worktree's copy: wait (--wait) and retry, never run it locally. On chas or qwent, use `lab-run -c <class> -- <command>`. (~/.claude/CLAUDE.md:113-133)
+- Engine builds and engine suites go through `scripts/mvnw-leased.sh --lab-run <class>`, never wrapped in lab-run. (AGENTS.md:123)
+- "A remote pytest hand run goes through scripts/watched_pytest.py" (--stall 180 --status <file> -- uv run pytest ...); read the status file, never sleep and guess; read long runs with head as well as tail. (AGENTS.md:126)
+- "Hand runs are targeted": the changed modules' tests, by path, -k or -m; never a second full run of a tree that already has a green one. (AGENTS.md:123)
+- "ONE FULL SUITE PER BOX AT A TIME"; a second substrate run queues behind the suite lease. (AGENTS.md:114)
 - A new worktree runs scripts/build-gate-jar.sh before its first substrate-backed test. (AGENTS.md:115)
-- Never stop processes by pattern (no pkill -f, pkill -u, killall, kill $(pgrep ...)); stop only a pid you started and checked. (AGENTS.md:103)
+- "Never stop processes by pattern" (no pkill -f, pkill -u, killall, kill $(pgrep ...)); stop only a pid you started and checked. (AGENTS.md:103)
 - A diff in the Windows set is tested on native Windows before its push (uv run scripts/windows_hand_test.py --check). (AGENTS.md:124)
-- Test commands: uv run pytest -n auto (unit), -m lint (meta-tests), -m integration (needs .env), and scripts/select_affected_tests.py for the tests a diff affects. (AGENTS.md:11-27)
+- Test commands, run under the rules above: `uv run pytest -n auto` (unit), `-m lint` (meta-tests), `-m integration` (needs .env), and `scripts/select_affected_tests.py` for the tests a diff affects. (AGENTS.md:11-27)
 ```
 
 Section B repeats nothing that section A states; rules both files state (composition, constructor injection, type annotations, structured logging, raw SQL, deterministic tests, integration over mocks, port 0, AI attribution) are listed once, in section A. Under outcome O3, section A is dropped because AGENTS.md still arrives, and nothing needs to move.
@@ -1116,12 +1244,12 @@ Section B repeats nothing that section A states; rules both files state (composi
 ## Appendix B: the rule walk
 
 Every rule of AGENTS.md, `.claude/rules/`, `~/.claude/rules/` and
-~/.claude/CLAUDE.md, by block (research 13), with its disposition: **in-file**
-(Appendix A carries it), **not-needed** (with the reason), or **elsewhere**
-(where the agent gets it). A path-scoped rule file loads when the agent reads
-a matching file; whether it still does under `omitClaudeMd` is Phase 0 Step
-4's question, and if it does not, the rows marked "elsewhere, path-scoped"
-gain a one-line pointer in the rules file.
+~/.claude/CLAUDE.md, by block (research 13 and 18), with its disposition:
+**in-file** (Appendix A carries it), **not-needed** (with the reason), or
+**elsewhere** (where the agent gets it). A path-scoped rule file loads when
+the agent reads a matching file; whether it still does under `omitClaudeMd` is
+Phase 0 Step 5's question, and if it does not, the rows marked "elsewhere,
+path-scoped" gain a one-line pointer in the rules file.
 
 | Source | Rule or block | Disposition |
 | --- | --- | --- |
@@ -1142,7 +1270,8 @@ gain a one-line pointer in the rules file.
 | AGENTS.md:103 | Never stop processes by pattern | in-file (D) |
 | AGENTS.md:104 | Cloud-touching walks only in a window | not-needed for review; an analysis brief that touches cloud names its window |
 | AGENTS.md:110-113, 116-122 | Worktree rules 1-4, 7-12 (siting, primary, battery, pushing, ff, index, Serena, host pool) | not-needed: they govern sessions that write and push; rule 12's host choice is covered by D's lab-remote line |
-| AGENTS.md:114, 115, 123, 124 | Worktree rules 5, 6, 13, 14 | in-file (D) |
+| AGENTS.md:114, 115, 123, 124 | Worktree rules 5, 6, 13 (with its mvnw-leased clause), 14 | in-file (D) |
+| AGENTS.md:126 | Moving a session; watched_pytest for remote hand runs; head and tail | in-file (D) for the watched_pytest and head-and-tail clauses; moving a session is not-needed (sessions move, agents do not) |
 | AGENTS.md:128-136 | Task tracking, board, settings | not-needed: session bookkeeping |
 | `.claude/rules/adding-a-cli-command.md` | CLI command steps | elsewhere, path-scoped |
 | `.claude/rules/ci-and-runners.md` | CI cost, runners, fork PRs | elsewhere, path-scoped |
@@ -1160,7 +1289,8 @@ gain a one-line pointer in the rules file.
 | ~/.claude/CLAUDE.md:87-94 | Memory files, board | not-needed: session bookkeeping |
 | ~/.claude/CLAUDE.md:95-105 | Coding style | in-file (A and B) |
 | ~/.claude/CLAUDE.md:106-112 | Testing | in-file (A and B) |
-| ~/.claude/CLAUDE.md:113-134 | Lab hosts, laptop heavy work | in-file (D) |
+| ~/.claude/CLAUDE.md:113-124 | Lab hosts: lab-run classes, hellmini, Windows native builds | in-file (D, the lab-run line); the class list and the hellmini and Windows-native details are not-needed: lab-remote picks the host, and a read-only agent does not build Windows natives |
+| ~/.claude/CLAUDE.md:125-134 | Laptop heavy work: what is heavy, what stays local, background runs, `lab-l` use, exit 98 | in-file (D), all but the class-choice details (`lab-l` and `lab-6c18g` limits), which are not-needed: an agent's targeted run takes the default class |
 | ~/.claude/CLAUDE.md:135-138 | CI cost discipline | in-file (B) |
 | ~/.claude/CLAUDE.md:139-142 | Copyright | in-file (B) |
 | ~/.claude/CLAUDE.md:143-160 | Hypothesis-driven work | not-needed: it binds decisions the session makes (dispatch, push, merge) |
@@ -1175,6 +1305,11 @@ gain a one-line pointer in the rules file.
   Sam's rulings 5, 7 and 8).
 - 2026-11-29: Gate round 1 BLOCKED (3 Critical, 8 Significant;
   `nexus_rdr/261-gate-critique-2026-11-29-r1`).
-- 2026-11-29: Fix round 1. Sam decided C1 (instruction-files fallback,
+- 2026-11-29: Fix round 1. Sam decided C1 (an instruction-files fallback,
   `nexus/sam-ruling-rdr260-261-triggers-and-omit-2026-11-29` item 4, with
   the user's file per `nexus/sam-ruling-rdr261-c1-user-file-2026-11-29`).
+- 2026-11-29: Gate round 2 BLOCKED (1 Critical, 8 Significant;
+  `nexus_rdr/261-gate-critique-2026-11-29-r2`): the 10,000-character hook cap.
+- 2026-11-29: Rework. Sam re-ruled C1 as nexus-only generated copies
+  (`nexus/sam-ruling-rdr261-c1-nexus-only-copies-2026-11-29`), superseding the
+  fallback; round 2's significants taken.
