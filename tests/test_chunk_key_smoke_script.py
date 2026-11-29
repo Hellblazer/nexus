@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
@@ -74,17 +75,34 @@ def test_the_child_env_is_an_allowlist(tmp_path: Path) -> None:
         # none of these may pass
         "NX_SERVICE_URL": "https://api.conexus-nexus.com", "NX_SERVICE_HOST": "h", "NX_SERVICE_PORT": "1",
         "NX_SERVICE_TOKEN": "old", "NEXUS_CONFIG_DIR": "/real", "NX_CONFIG_DIR": "/real2", "NX_ALLOW_PROD_WRITE": "x",
-        "NX_MINT_TOKEN": "m", "NX_MINT_URL": "u", "VOYAGE_API_KEY": "v", "NX_VOYAGE_API_KEY": "v2", "NX_LOCAL": "1",
+        "NX_MINT_TOKEN": "m", "NX_MINT_URL": "u", "VOYAGE_API_KEY": "v", "NX_VOYAGE_API_KEY": "v2", "NX_LOCAL": "0",
+        "NX_EMBED_PROFILE": "voyage", "NX_STORAGE_BACKEND_VECTORS": "chroma",
         "ANTHROPIC_API_KEY": "a", "AWS_SECRET_ACCESS_KEY": "s", "KEEP_ME_NOT": "1",
     }
     env = smoke.child_env(base, "http://127.0.0.1:5", "tok", tmp_path)
     allowed = {"PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "VIRTUAL_ENV", "UV_CACHE_DIR", "UV_PROJECT_ENVIRONMENT"}
-    pinned = {"NX_SERVICE_URL", "NX_SERVICE_TOKEN", "NEXUS_CONFIG_DIR", "NX_ALLOW_PROD_WRITE"}
+    pinned = {"NX_SERVICE_URL", "NX_SERVICE_TOKEN", "NEXUS_CONFIG_DIR", "NX_ALLOW_PROD_WRITE", "NX_LOCAL"}
     assert set(env) == allowed | pinned
+    # the endpoint is a loopback engine the operator started, so a child is a local install whatever the caller exports
+    assert env["NX_LOCAL"] == "1"
     assert env["NX_SERVICE_URL"] == "http://127.0.0.1:5" and env["NX_SERVICE_TOKEN"] == "tok"
     assert env["NEXUS_CONFIG_DIR"] == str(tmp_path)
     assert env["PATH"] == "/bin" and env["UV_CACHE_DIR"] == "/u"
     assert "chunk-key-enforcement-smoke" in env["NX_ALLOW_PROD_WRITE"]
+
+
+def test_a_child_names_collections_for_the_local_bge_engine_it_is_pointed_at(tmp_path: Path) -> None:
+    """The first live run (2026-11-29) failed store-put with HTTP 422: with NX_SERVICE_URL set and NX_LOCAL scrubbed the
+    client is in service/cloud mode and mints ``voyage-context-3``, which a local bge engine refuses. Resolve the write
+    model in a real child with the env the ``nx`` children get; the caller's shell has no say in the answer."""
+    config_dir = tmp_path / "cfg"
+    config_dir.mkdir()
+    caller = {"PATH": os.environ.get("PATH", ""), "HOME": os.environ.get("HOME", ""), "NX_LOCAL": "0"}
+    env = smoke.child_env(caller, "http://127.0.0.1:5", "tok", config_dir)
+    code = "from nexus.corpus import effective_embedding_model_for_writes as f; print(f('knowledge'))"
+    proc = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=120, check=False)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "bge-base-en-v15-768"
 
 
 def test_the_endpoint_probe_must_resolve_to_the_given_loopback_url() -> None:

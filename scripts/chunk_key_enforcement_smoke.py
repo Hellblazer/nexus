@@ -97,8 +97,9 @@ ROUTES: tuple[str, ...] = (
 #: Chunks one request carries at most (``QUOTAS.MAX_RECORDS_PER_WRITE``): a file with more is written as several.
 MAX_RECORDS_PER_WRITE = 300
 
-#: The environment a child inherits from the caller, and nothing else: no NX_MINT_*, VOYAGE_*, NX_LOCAL,
-#: NX_CONFIG_DIR or any other setting that could move a child off the loopback engine or onto another credential.
+#: The environment a child inherits from the caller, and nothing else: no NX_MINT_*, VOYAGE_*, NX_CONFIG_DIR or
+#: any other setting that could move a child off the loopback engine or onto another credential. NX_LOCAL is not
+#: inherited either; ``child_env`` pins it (the engine under test is a loopback one, so a child is a local install).
 ENV_ALLOW_EXACT: frozenset[str] = frozenset({"PATH", "HOME", "LANG", "TMPDIR", "VIRTUAL_ENV"})
 ENV_ALLOW_PREFIXES: tuple[str, ...] = ("LC_", "UV_")
 
@@ -219,10 +220,16 @@ def child_env(base: dict[str, str], url: str, token: str, config_dir: Path) -> d
     """The environment of every child, from an allowlist: the caller's PATH, HOME, LANG, LC_*, TMPDIR, VIRTUAL_ENV and
     UV_* and nothing else, plus the one loopback engine, an empty config dir and the write opt-in
     (see ``PROD_WRITE_REASON`` for why that one is safe). Whatever else the caller's shell exports, a service
-    URL, a mint token, a Voyage key, NX_LOCAL, does not reach a child."""
+    URL, a mint token, a Voyage key, NX_LOCAL, does not reach a child.
+
+    ``NX_LOCAL=1`` is pinned, not inherited: ``require_loopback`` has already fixed the endpoint to a loopback engine
+    the operator started, which is a local install, and without it a client with a service URL and no ``NX_LOCAL`` is
+    in service/cloud mode and mints ``voyage-context-3``, which a local bge engine refuses (HTTP 422). With it, and the
+    empty config dir below recording no Voyage choice or key, the client mints the same bge model the engine seeds
+    (``config.local_embed_profile``); a loopback engine on Voyage fails loudly with that same 422."""
     env = {k: v for k, v in base.items() if k in ENV_ALLOW_EXACT or k.startswith(ENV_ALLOW_PREFIXES)}
     env.update({
-        "NX_SERVICE_URL": url, "NX_SERVICE_TOKEN": token, "NEXUS_CONFIG_DIR": str(config_dir),
+        "NX_SERVICE_URL": url, "NX_SERVICE_TOKEN": token, "NEXUS_CONFIG_DIR": str(config_dir), "NX_LOCAL": "1",
         # Safe only because NX_SERVICE_URL above is the loopback URL require_loopback checked and the endpoint probe
         # re-checks in a child before anything is written.
         "NX_ALLOW_PROD_WRITE": PROD_WRITE_REASON,
