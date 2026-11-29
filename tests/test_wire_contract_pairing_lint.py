@@ -636,3 +636,51 @@ def test_develop_ci_reports_and_only_a_pull_request_into_main_blocks() -> None:
     assert jobs["release-ledger-gate"]["if"] == "github.event_name == 'pull_request' && github.base_ref == 'main'"
     # pytest-gate still needs test-lint, and fails on it unless skipped on a docs-only diff.
     assert "test-lint" in jobs["pytest-gate"]["needs"]
+
+
+_COLLECTION_SELECTORS = _REPO_ROOT / "service/src/main/java/dev/nexus/service/http/CollectionSelectors.java"
+_LEDGER_ROUTE = re.compile(r"`(?:GET|POST) (/v1/[A-Za-z0-9_\-/]+)`")
+
+
+def _engine_refused_routes() -> set[str]:
+    """The paths in ``CollectionSelectors.RETIRED_LABEL_REFUSED``, read from the Java source."""
+    match = re.search(r"RETIRED_LABEL_REFUSED\s*=\s*java\.util\.Set\.of\((.*?)\);", _COLLECTION_SELECTORS.read_text(), re.S)
+    assert match, "CollectionSelectors no longer declares RETIRED_LABEL_REFUSED as a Set.of(...)"
+    return set(re.findall(r'"(/v1/[^"]+)"', match.group(1)))
+
+
+def _ledger_refused_routes(note: str) -> set[str]:
+    """The backticked ``VERB /v1/...`` routes the label-read entry lists between its RETIRED_LABEL_REFUSED mention and
+    its description of the body. A bare path (no verb) is not read, so the form ``cloud_leg._ROUTE_RE`` reads is the form checked."""
+    head, sep, rest = note.partition("`CollectionSelectors.RETIRED_LABEL_REFUSED`")
+    assert sep, "the entry no longer cites CollectionSelectors.RETIRED_LABEL_REFUSED"
+    listed, sep, _ = rest.partition("The body is")
+    assert sep, "the entry no longer says 'The body is' after its route list"
+    return set(_LEDGER_ROUTE.findall(listed))
+
+
+def _label_read_entry_note() -> str:
+    ledger = wctp.parse_ledger(_LEDGER)
+    notes = [e.note for e in [*ledger.unshipped.values(), *ledger.shipped.values()] if "RETIRED_LABEL_REFUSED" in e.note]
+    assert len(notes) == 1, f"expected one ledger entry citing RETIRED_LABEL_REFUSED, found {len(notes)}"
+    return notes[0]
+
+
+def test_the_label_read_entry_names_exactly_the_routes_the_engine_refuses() -> None:
+    """RDR-229 R7 (nexus-p2m1x.25): the ledger line lists the routes the engine refuses by label, and a route dropped from
+    either side turns this red. Before it, only test_live_repo_ledger_is_clean could notice, and it is red while an entry's
+    sha is a placeholder."""
+    engine = _engine_refused_routes()
+    assert len(engine) >= 20, f"the engine set is {len(engine)} routes: the read of the Java source is vacuous"
+    assert _ledger_refused_routes(_label_read_entry_note()) == engine
+
+
+def test_the_route_comparison_sees_a_dropped_route_and_a_bare_path() -> None:
+    """Non-vacuity of the comparison above: an entry that drops a route, or writes one without its verb, differs from the engine's set."""
+    note = _label_read_entry_note()
+    full = _ledger_refused_routes(note)
+    some = sorted(full)[0]
+    verb_form = re.search(rf"`((?:GET|POST) {re.escape(some)})`", note)
+    assert verb_form
+    assert _ledger_refused_routes(note.replace(f"`{verb_form.group(1)}`", "", 1)) == full - {some}
+    assert _ledger_refused_routes(note.replace(f"`{verb_form.group(1)}`", f"`{some}`", 1)) == full - {some}
