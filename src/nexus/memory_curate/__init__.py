@@ -53,6 +53,7 @@ from nexus._hook_runtime.memory_scan import (
 )
 from nexus.memory_curate.sessions import SessionStarts, repo_session_starts, unscanned_note  # noqa: F401 — re-exported: the session listing lives in its own module
 from nexus.tables.audit_tags import audit_tags_of, is_audit_title, split_tags
+from nexus.util.rdr_files import rdr_files, rdr_number
 
 #: A pair of memory files is a likely near-duplicate when the Jaccard overlap of their name and
 #: description tokens is at least this. Deterministic, no model, no weights.
@@ -638,13 +639,13 @@ def closed_rdr_numbers(root: Path) -> set[str]:
     rdr_dir = _rdr_dir(root)
     out: set[str] = set()
     try:
-        files = sorted(rdr_dir.glob("rdr-*.md"))
+        files = rdr_files(rdr_dir)
     except OSError:
         return out
     for p in files:
-        m = re.match(r"^rdr-0*(\d+)(?:-|$)", p.stem)
-        if m and frontmatter_value(read_text(p), "status") == "closed":
-            out.add(m.group(1))
+        number = rdr_number(p.stem)
+        if number and frontmatter_value(read_text(p), "status") == "closed":
+            out.add(number)
     return out
 
 
@@ -657,17 +658,17 @@ def closed_phase_numbers(root: Path) -> dict[str, set[str]]:
     """
     out: dict[str, set[str]] = {}
     try:
-        files = sorted(_rdr_dir(root).glob("rdr-*.md"))
+        files = rdr_files(_rdr_dir(root))
     except OSError:
         return out
     for p in files:
-        m = re.match(r"^rdr-0*(\d+)(?:-|$)", p.stem)
-        if not m:
+        number = rdr_number(p.stem)
+        if not number:
             continue
         for line in read_text(p).splitlines():
             h = _PHASE_HEADING.match(line)
             if h and _PHASE_CLOSED_MARK.search(h.group(2)):
-                out.setdefault(m.group(1), set()).add(h.group(1).lower())
+                out.setdefault(number, set()).add(h.group(1).lower())
     return out
 
 
