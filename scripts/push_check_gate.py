@@ -27,12 +27,21 @@ pg-cluster      the throwaway-cluster setup: tests/_engine_substrate.py,        
                 _tenant_drop.py, _child_process.py, _ddl_cluster_sites.py,            (-m "not slow": the integration marker
                 _tmp_root.py, that test file, or any changed tests/ .py that          is not excluded; no engine needed)
                 names pg_data_tempdir( / integration_pg_conf( / THROWAWAY_FSYNC_CONF
+ruff            a .py file under src/ (CI's ruff job lints src/ and nothing else)     uvx ruff@<the pin in ci.yml> check over the
+                                                                                      changed src .py files the tip still has
 plugin-ledger   conexus/, sn/, tool-spill/, prose-edit/, marketplace.json             tests/test_plugin_release_drift_ledger.py
                                                                                       (NX_REQUIRE_PLUGIN_DRIFT_CHECK=1: a tagless
                                                                                       tree fails instead of skipping)
 docs-readers    docs/ (heavy: a PROOF, never a live run)                             proof of scripts/select_docs_reader_tests.py
 write-seam      ci.yml's write-seam-gate path filter (heavy: a PROOF)                 proof of the write-seam pytest
 ==============  ====================================================================  ===========================
+
+ruff (Sam, 2026-11-28; the develop red on 608cd7f0fe was a PLC0415 at src/nexus/_install/_nx_dispatch.py:101 that only CI's ruff job caught) ENFORCES:
+any ruff finding refuses. It lints the changed ``src/**/*.py`` files the tip's tree still has, from inside that tree, so the pushed
+pyproject ``[tool.ruff]`` applies (``--force-exclude`` keeps its excludes), with the ruff version CI pins: read from the tip's
+``.github/workflows/ci.yml`` (``uvx ruff@X.Y.Z check src/``), and a tip with no such line is a refusal, not a guess. tests/ and scripts/
+stay out, as in CI. A ruff CRASH refuses too, and says so: a missing uvx, a ruff that cannot fetch or start, a bad config (exit 2), and any
+nonzero exit without a finding. A diff that only deletes src files passes with a ``PUSH_CHECK_NOTE ruff examined nothing`` line.
 
 A heavy leg needs ``--proof <status file>``: the JSON ``scripts/watched_pytest.py --status`` writes, which now carries the
 tree sha it ran on (``tree``), whether the checkout was clean (``tree_dirty``) and pytest's summary line. A proof counts
@@ -175,6 +184,10 @@ LEDGER_MODE_SCRIPT = "scripts/ledger_mode.py"
 MAX_REPORT_FINDINGS = 8
 MAX_REPORT_LINES = 40
 MAX_REPORT_CHARS = 3500
+#: ruff: CI's ruff job (ci.yml, job ``lint``) runs ``uvx ruff@<pin> check src/``; the pin is read from the tip's copy of that file.
+RUFF_WORKFLOW = ".github/workflows/ci.yml"
+RUFF_PIN = re.compile(r"\buvx\s+ruff@(\d+\.\d+\.\d+)\s+check\s+src/")
+RUFF_FINDING = re.compile(r"^Found \d+ errors?\.", re.M)
 
 
 @dataclass(frozen=True)
@@ -251,6 +264,11 @@ SPECS: dict[str, Spec] = {s.name: s for s in (
          # Collected 2026-11-22: 102 tests, 101 pass and 1 is the opt-in real run (NX_CLOUDLEG_REAL_RUN), the one skip allowed.
          min_passed=80, skip_ok="NX_CLOUDLEG_REAL_RUN", ledger="cloud-leg-routes",
          default_mode="report"),
+    Spec("ruff", "PUSH_REFUSED_RUFF", "run", (RUFF_WORKFLOW,),
+         "uvx ruff@<the pin in .github/workflows/ci.yml> check <the changed src .py files>   (CI runs it over all of src/)",
+         "fix the finding, or give a deliberate lazy import or blind except a justified per-line `# noqa: <code> -- reason` "
+         "(the [tool.ruff] config in pyproject.toml is the pushed one)",
+         marker=r"All checks passed!"),
     Spec("plugin-ledger", "PUSH_REFUSED_PLUGIN_LEDGER", "run", ("tests/test_plugin_release_drift_ledger.py", LEDGER_MODE_SCRIPT),
          "uv run pytest -o addopts= -m 'not integration and not slow' tests/test_plugin_release_drift_ledger.py",
          "add every changed plugin file to conexus/PENDING_RELEASE.md (one path per bullet), or drop a shipped entry",
@@ -272,7 +290,7 @@ SPECS: dict[str, Spec] = {s.name: s for s in (
 REPORT_TOKEN = "PUSH_CHECK_REPORT"
 GATE_ERROR_TOKEN = "PUSH_REFUSED_CHECK_GATE_ERROR"
 _GATE_ERROR_ESCAPE = "  override, on the record: --skip-check-gate '<reason>'"
-ORDER = ("file-size", "changelog", "changelog-coverage", "wire-ledger", "context-budget", "cloud-leg", "plugin-ledger", "pg-cluster", "docs-readers", "write-seam")
+ORDER = ("file-size", "changelog", "changelog-coverage", "wire-ledger", "context-budget", "ruff", "cloud-leg", "plugin-ledger", "pg-cluster", "docs-readers", "write-seam")
 SKIPPABLE = (*ORDER, "check-gate")
 
 
@@ -290,6 +308,11 @@ def cluster_path(path: str) -> bool:
     return path in CLUSTER_PATHS
 
 
+def ruff_path(path: str) -> bool:
+    """A Python file under ``src/``: what CI's ruff job lints (``ruff check src/``), so tests/ and scripts/ stay out."""
+    return path.startswith("src/") and path.endswith(".py")
+
+
 def select(paths: set[str], is_wire: Callable[[str], bool], is_context: Callable[[str], bool],
            is_cluster: Callable[[str], bool] = cluster_path) -> dict[str, str]:
     """The checks the outbound *paths* reach, each with the path that selected it (or ``always``)."""
@@ -302,6 +325,8 @@ def select(paths: set[str], is_wire: Callable[[str], bool], is_context: Callable
     # touches a plugin file. A path the check covers is still named.
     chosen["context-budget"] = first(is_context) or "always"
 
+    if (hit := first(ruff_path)) is not None:
+        chosen["ruff"] = hit
     if (hit := first(lambda p: p == LEDGER_PATH or is_wire(p))) is not None:
         chosen["wire-ledger"] = hit
     if (hit := first(lambda p: p.startswith("docs/"))) is not None:
@@ -581,13 +606,69 @@ def ledger_mode_for(spec: Spec, ledger_reason: str = "") -> tuple[str, str]:
     return (ledger_mode.REPORT, "flag") if ledger_reason else (spec.default_mode, "default")
 
 
+def ruff_pin(tree: Path) -> tuple[str | None, str]:
+    """(version, "") that the tip's ci.yml pins for its ruff job, else (None, why not): no such line, or lines that disagree."""
+    try:
+        text = (tree / RUFF_WORKFLOW).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return None, f"cannot read the tip's {RUFF_WORKFLOW}: {exc}"
+    pins = sorted(set(RUFF_PIN.findall(text)))
+    if len(pins) != 1:
+        return None, (f"the tip's {RUFF_WORKFLOW} must carry exactly one `uvx ruff@X.Y.Z check src/` pin (CI's ruff job), found "
+                      f"{len(pins)}{': ' + ', '.join(pins) if pins else ''}; with no pin there is no CI ruff to match")
+    return pins[0], ""
+
+
+def _run_ruff(spec: Spec, tree: Path, files: list[str], started: float) -> Outcome:
+    """The ruff check: *files* (the changed src .py files the tip still has) linted from inside the tip's tree with CI's pinned
+    ruff. Any finding refuses, and so does a crash, which the detail says in words (a ruff that did not reach a verdict is
+    not a green one)."""
+    def refuse(detail: str) -> Outcome:
+        return Outcome(spec.name, False, detail, time.monotonic() - started)
+
+    pin, problem = ruff_pin(tree)
+    if pin is None:
+        return refuse(problem)
+    if not files:
+        return Outcome(spec.name, True, "", time.monotonic() - started,
+                       note="ruff examined nothing: every changed src .py file is deleted at the tip, so there is nothing to lint")
+    env = _env()
+    uvx = shutil.which("uvx", path=env.get("PATH"))
+    if uvx is None:
+        return refuse("uvx is not on PATH, so ruff could not run: a ruff that cannot run refuses, it never passes. Install uv "
+                      "(https://docs.astral.sh/uv/), or override on the record")
+    command = [uvx, f"ruff@{pin}", "check", "--no-cache", "--output-format", "concise", "--force-exclude", "--", *files]
+    shown = f"cd <the tip's tree> && uvx ruff@{pin} check --force-exclude -- {' '.join(files[:6])}{' ...' if len(files) > 6 else ''}"
+    try:
+        returncode, out = _run_child(command, tree, env)
+    except subprocess.TimeoutExpired as exc:
+        return refuse(f"ruff ran past {exc.timeout:.0f}s and was stopped; a ruff that did not finish refuses (only this check was stopped)")
+    except OSError as exc:
+        return refuse(f"ruff could not start: {exc}; a ruff that cannot run refuses, it never passes")
+    if returncode == 1 and RUFF_FINDING.search(out):
+        return refuse(f"{_excerpt(out)}\n  ({len(files)} changed src file(s) linted with ruff {pin}, the version ci.yml pins; {shown})")
+    if returncode != 0:
+        return refuse(f"ruff crashed or could not reach a verdict (exit {returncode}, no finding count): a crash refuses, it never "
+                      f"passes. A bad pyproject [tool.ruff], a ruff that could not be fetched (uvx needs the network the first time) "
+                      f"or a ruff bug all look like this. Last lines:\n{_excerpt(out)}\n  ({shown})")
+    if not re.search(spec.marker, out):
+        return refuse(f"exit 0 but its output has no /{spec.marker}/: a pass that examined nothing is vacuous, not green. "
+                      f"Last lines:\n{_excerpt(out)}")
+    listed = ", ".join(files[:5]) + (f", +{len(files) - 5} more" if len(files) > 5 else "")
+    return Outcome(spec.name, True, "", time.monotonic() - started,
+                   note=f"ruff {pin} (ci.yml's pin) linted {len(files)} changed src file(s), all clean: {listed}")
+
+
 def run_check(spec: Spec, tree: Path, python: list[str], pytest_cmd: list[str], ledger_reason: str = "", base: str = "",
-              tip: str = "") -> Outcome:
+              tip: str = "", files: tuple[str, ...] = ()) -> Outcome:
+    """*files* are the paths a path-driven check examines (ruff's changed src files); the others ignore them."""
     started = time.monotonic()
     missing = [n for n in spec.needs if not (tree / n).exists()]
     if missing:
         return Outcome(spec.name, False, f"the tip's tree has no {', '.join(missing)}: a selected check that is missing is a "
                        "refusal, not a skip", time.monotonic() - started)
+    if spec.name == "ruff":
+        return _run_ruff(spec, tree, list(files), started)
     env = _env()
     env["PYTHONPATH"] = os.pathsep.join(p for p in (str(tree / "src"), env.get("PYTHONPATH", "")) if p)
     env["NX_TEST_T2_SUBSTRATE"] = "none"
@@ -897,9 +978,11 @@ def run_gate(repo: Path, base: str, tip: str, proofs: list[Path], skips: dict[st
         if any(SPECS[n].min_passed and n not in skips for n in runnable):
             pytest_cmd = pytest_python(repo, python)
         specs = {n: SPECS[n] for n in selected}
+        # What ruff lints: the changed src .py files the tip still has (a deleted one is selected but has nothing to lint).
+        ruff_files = tuple(sorted(p for p in paths if ruff_path(p) and has_in_tree(repo, tip, p)))
 
         def one(name: str) -> Outcome:
-            return run_check(specs[name], tree, [python], pytest_cmd, ledger_report, base, tip)
+            return run_check(specs[name], tree, [python], pytest_cmd, ledger_report, base, tip, ruff_files)
 
         outcomes: dict[str, Outcome] = {}
         live = [n for n in runnable if n not in skips]

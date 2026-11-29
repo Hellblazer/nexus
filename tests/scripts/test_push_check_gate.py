@@ -40,7 +40,7 @@ def _ctx(path: str) -> bool:
 # ── selection ───────────────────────────────────────────────────────────────
 
 def test_a_diff_that_touches_nothing_selectable_still_selects_the_always_on_checks() -> None:
-    assert list(gate.select({"README.md", "src/nexus/cli.py"}, _wire, _ctx)) == ["file-size", "changelog", "changelog-coverage", "context-budget"]
+    assert list(gate.select({"README.md", "tests/test_cli.py", "scripts/x.py"}, _wire, _ctx)) == ["file-size", "changelog", "changelog-coverage", "context-budget"]
 
 
 def test_an_empty_diff_selects_the_always_on_checks_too() -> None:
@@ -49,7 +49,7 @@ def test_an_empty_diff_selects_the_always_on_checks_too() -> None:
 
 @pytest.mark.parametrize(("path", "extra"), [
     ("service/src/main/java/A.java", ["wire-ledger"]),
-    ("src/nexus/db/http_thing_client.py", ["wire-ledger"]),
+    ("src/nexus/db/http_thing_client.py", ["wire-ledger", "ruff"]),
     ("docs/wire-contract-pending.md", ["wire-ledger", "cloud-leg", "docs-readers"]),
     ("docs/catalog.md", ["cloud-leg", "docs-readers"]),
     ("conexus/skills/x/SKILL.md", ["plugin-ledger"]),
@@ -70,8 +70,14 @@ def test_an_empty_diff_selects_the_always_on_checks_too() -> None:
     ("tool-spill/a.py", ["plugin-ledger"]),
     ("prose-edit/b.md", ["plugin-ledger"]),
     (".claude-plugin/marketplace.json", ["plugin-ledger"]),
-    ("src/nexus/catalog/http_catalog_client.py", ["wire-ledger", "write-seam"]),
-    ("src/nexus/corpus.py", ["write-seam"]),
+    ("src/nexus/catalog/http_catalog_client.py", ["wire-ledger", "ruff", "write-seam"]),
+    ("src/nexus/corpus.py", ["ruff", "write-seam"]),
+    ("src/nexus/cli.py", ["ruff"]),
+    ("src/nexus/_install/_nx_dispatch.py", ["ruff"]),
+    ("src/nexus/data/readme.md", []),
+    ("tests/test_x_ruff.py", []),
+    ("scripts/helper.py", []),
+    ("service/src/main/python/x.py", ["wire-ledger"]),
     ("service/src/main/resources/db/changelog/x.xml", ["wire-ledger", "write-seam"]),
 ])
 def test_each_path_class_selects_its_checks(path: str, extra: list[str]) -> None:
@@ -90,10 +96,10 @@ def test_the_context_budget_is_always_on_and_names_the_path_that_reached_it(path
 
 
 def test_selection_follows_the_fixed_order() -> None:
-    chosen = gate.select({"conexus/skills/a.md", "docs/a.md", "service/b.java", "pyproject.toml"}, _wire, _ctx)
-    chosen = gate.select({"conexus/skills/a.md", "docs/a.md", "service/b.java", "pyproject.toml", "tests/_engine_substrate.py"}, _wire, _ctx)
-    assert list(chosen) == ["file-size", "changelog", "changelog-coverage", "wire-ledger", "context-budget", "cloud-leg", "plugin-ledger", "pg-cluster",
-                            "docs-readers", "write-seam"]
+    chosen = gate.select({"conexus/skills/a.md", "docs/a.md", "service/b.java", "pyproject.toml", "tests/_engine_substrate.py", "src/nexus/a.py"},
+                         _wire, _ctx)
+    assert list(chosen) == ["file-size", "changelog", "changelog-coverage", "wire-ledger", "context-budget", "ruff", "cloud-leg", "plugin-ledger",
+                            "pg-cluster", "docs-readers", "write-seam"]
 
 
 def test_the_write_seam_paths_are_ci_ymls_own_filter() -> None:
@@ -365,6 +371,159 @@ def test_the_printed_proof_commands_call_python3_because_a_pool_host_has_no_bare
     """Found by running the printed docs-readers command on a pool host (WSL): `sh: 1: python: not found`."""
     text = gate.proof_commands(leg, _files(leg), "a" * 40)
     assert "python3 scripts/watched_pytest.py --status" in text and " python scripts/" not in text
+
+
+# ── ruff (Sam, 2026-11-28: the develop red on 608cd7f0fe was a PLC0415 only CI's ruff job caught) ─────────────────────
+
+RUFF = gate.SPECS["ruff"]
+LAZY_IMPORT = "def run():\n    import json\n    return json.dumps({})\n"          # PLC0415, with no noqa
+CLEAN_MODULE = "import json\n\n\ndef run() -> str:\n    return json.dumps({})\n"
+LAZY_IMPORT_NOQA = "def run():\n    import json  # noqa: PLC0415 -- deliberate: startup cost\n    return json.dumps({})\n"
+CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+PUSHED_PYPROJECT = '[tool.ruff]\ntarget-version = "py312"\n\n[tool.ruff.lint]\nselect = ["PLC0415"]\n'
+
+
+def _ruff_tree(tmp_path: Path, files: dict[str, str], *, workflow: str | None = None, pyproject: str = PUSHED_PYPROJECT) -> Path:
+    """A tip's tree: ci.yml (the real one unless *workflow* says otherwise), a pyproject.toml, and *files*."""
+    tree = tmp_path / "tree"
+    for name, text in {".github/workflows/ci.yml": CI_WORKFLOW.read_text(encoding="utf-8") if workflow is None else workflow,
+                       "pyproject.toml": pyproject, **files}.items():
+        (tree / name).parent.mkdir(parents=True, exist_ok=True)
+        (tree / name).write_text(text, encoding="utf-8")
+    return tree
+
+
+def _ruff(tree: Path, *files: str):  # noqa: ANN202 -- a gate.Outcome
+    return gate.run_check(RUFF, tree, [sys.executable], [sys.executable], files=files)
+
+
+def _fake_uvx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str) -> Path:
+    """A uvx that logs its arguments and runs *body*, first on PATH."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    log = tmp_path / "uvx.log"
+    _fake_tool(bindir / "uvx", f'echo "$@" >> {log}\n{body}')
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}")
+    return log
+
+
+@pytest.mark.parametrize("path", ["README.md", "tests/test_x.py", "scripts/x.py", "service/x.py", "docs/a.md", "src/nexus/data/x.json", "srcx/a.py"])
+def test_a_diff_with_no_src_python_file_does_not_select_ruff(path: str) -> None:
+    """CI's ruff job lints src/ and nothing else, so tests/ and scripts/ stay outside, and so does anything that is not .py."""
+    assert "ruff" not in gate.select({path}, _wire, _ctx)
+
+
+def test_a_src_python_file_selects_ruff_and_names_it() -> None:
+    chosen = gate.select({"README.md", "src/nexus/b.py", "src/nexus/a.py"}, _wire, _ctx)
+    assert chosen["ruff"] == "src/nexus/a.py"
+
+
+def test_ruff_is_overridable_by_name_like_every_other_check() -> None:
+    assert gate.parse_skip("ruff=a reason") == ("ruff", "a reason")
+
+
+def test_a_planted_lazy_import_in_a_changed_src_file_refuses_with_real_ruff(tmp_path: Path) -> None:
+    """The red of 608cd7f0fe: PLC0415 with no noqa. Real ruff, the version ci.yml pins, the pushed pyproject's config."""
+    tree = _ruff_tree(tmp_path, {"src/nexus/mod.py": LAZY_IMPORT})
+    outcome = _ruff(tree, "src/nexus/mod.py")
+    assert not outcome.ok
+    assert "src/nexus/mod.py:2:" in outcome.detail and "PLC0415" in outcome.detail and "Found 1 error" in outcome.detail, outcome.detail
+    assert "crash" not in outcome.detail, "a finding is not a crash"
+
+
+def test_a_clean_src_diff_passes_and_says_what_it_linted_with_real_ruff(tmp_path: Path) -> None:
+    tree = _ruff_tree(tmp_path, {"src/nexus/mod.py": CLEAN_MODULE, "src/nexus/noqa.py": LAZY_IMPORT_NOQA})
+    outcome = _ruff(tree, "src/nexus/mod.py", "src/nexus/noqa.py")
+    assert outcome.ok and not outcome.reported, outcome.detail
+    assert "linted 2 changed src file(s)" in outcome.note and "src/nexus/mod.py" in outcome.note, outcome.note
+    pin, _ = gate.ruff_pin(tree)
+    assert pin and f"ruff {pin}" in outcome.note
+
+
+def test_only_the_changed_files_are_linted_not_the_rest_of_src(tmp_path: Path) -> None:
+    """A violation in a file the push did not touch is not this push's red: CI's job sees it, this gate lints the diff."""
+    tree = _ruff_tree(tmp_path, {"src/nexus/mod.py": CLEAN_MODULE, "src/nexus/other.py": LAZY_IMPORT})
+    assert _ruff(tree, "src/nexus/mod.py").ok
+
+
+def test_the_pushed_pyproject_config_is_the_one_that_applies(tmp_path: Path) -> None:
+    """Ruff runs from inside the tip's tree, so a pyproject that does not select PLC0415 does not flag it."""
+    other = '[tool.ruff.lint]\nselect = ["T20"]\n'
+    assert _ruff(_ruff_tree(tmp_path / "a", {"src/nexus/mod.py": LAZY_IMPORT}, pyproject=other), "src/nexus/mod.py").ok
+    assert not _ruff(_ruff_tree(tmp_path / "b", {"src/nexus/mod.py": LAZY_IMPORT}), "src/nexus/mod.py").ok
+
+
+def test_a_file_the_pushed_config_excludes_is_not_linted(tmp_path: Path) -> None:
+    """--force-exclude: naming a file on the command line does not bypass [tool.ruff] extend-exclude, as `ruff check src/` would not."""
+    config = '[tool.ruff]\nextend-exclude = ["src/nexus/skipped.py"]\n\n[tool.ruff.lint]\nselect = ["PLC0415"]\n'
+    assert _ruff(_ruff_tree(tmp_path, {"src/nexus/skipped.py": LAZY_IMPORT}, pyproject=config), "src/nexus/skipped.py").ok
+
+
+def test_the_ruff_version_is_the_one_ci_pins_not_a_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Parity with the workflow: the pin comes from the tip's ci.yml, and the real ci.yml's pin is the one the gate reads."""
+    in_repo = re.findall(r"uvx ruff@(\d+\.\d+\.\d+) check src/", CI_WORKFLOW.read_text(encoding="utf-8"))
+    assert len(in_repo) == 1, "ci.yml's ruff job moved: the gate and CI must name one ruff"
+    assert gate.ruff_pin(REPO_ROOT) == (in_repo[0], "")
+    log = _fake_uvx(tmp_path, monkeypatch, 'echo "All checks passed!"\n')
+    tree = _ruff_tree(tmp_path, {"src/nexus/mod.py": CLEAN_MODULE}, workflow="      - run: uvx ruff@9.8.7 check src/\n")
+    assert _ruff(tree, "src/nexus/mod.py").ok
+    argv = log.read_text().split()
+    assert argv[0] == "ruff@9.8.7" and argv[1] == "check" and "--force-exclude" in argv and argv[-1] == "src/nexus/mod.py", argv
+
+
+@pytest.mark.parametrize("workflow", ["name: ci\n", "run: uvx ruff@0.15.18 check src/\nrun: uvx ruff@0.15.19 check src/\n", "run: ruff check src/\n"],
+                         ids=["no ruff", "two pins", "unpinned"])
+def test_a_tip_whose_ci_names_no_single_ruff_pin_is_refused(tmp_path: Path, workflow: str) -> None:
+    outcome = _ruff(_ruff_tree(tmp_path, {"src/nexus/mod.py": CLEAN_MODULE}, workflow=workflow), "src/nexus/mod.py")
+    assert not outcome.ok and "exactly one" in outcome.detail, outcome.detail
+
+
+def test_a_tip_with_no_ci_workflow_is_refused_not_skipped(tmp_path: Path) -> None:
+    tree = _ruff_tree(tmp_path, {"src/nexus/mod.py": CLEAN_MODULE})
+    (tree / ".github" / "workflows" / "ci.yml").unlink()
+    outcome = _ruff(tree, "src/nexus/mod.py")
+    assert not outcome.ok and "refusal, not a skip" in outcome.detail
+
+
+@pytest.mark.parametrize(("body", "words"), [
+    ('echo "ruff failed"; echo "  Cause: Failed to parse pyproject.toml"; exit 2\n', "ruff failed"),
+    ('echo "error: Failed to fetch: https://pypi.org/simple/ruff/"; exit 2\n', "Failed to fetch"),
+    ("kill -9 $$\n", "exit -9"),
+    ('echo "no verdict here"; exit 1\n', "no verdict here"),
+], ids=["bad config", "no network", "killed", "exit 1 with no finding count"])
+def test_a_ruff_crash_refuses_and_the_message_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str, words: str) -> None:
+    _fake_uvx(tmp_path, monkeypatch, body)
+    outcome = _ruff(_ruff_tree(tmp_path, {"src/nexus/mod.py": CLEAN_MODULE}), "src/nexus/mod.py")
+    assert not outcome.ok
+    assert "a crash refuses, it never passes" in outcome.detail and words in outcome.detail, outcome.detail
+
+
+def test_a_missing_uvx_refuses_and_says_a_ruff_that_cannot_run_never_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    empty = tmp_path / "emptybin"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    outcome = _ruff(_ruff_tree(tmp_path, {"src/nexus/mod.py": CLEAN_MODULE}), "src/nexus/mod.py")
+    assert not outcome.ok and "uvx is not on PATH" in outcome.detail and "never passes" in outcome.detail
+
+
+def test_exit_zero_without_ruffs_pass_line_is_vacuous_not_green(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_uvx(tmp_path, monkeypatch, "exit 0\n")
+    outcome = _ruff(_ruff_tree(tmp_path, {"src/nexus/mod.py": CLEAN_MODULE}), "src/nexus/mod.py")
+    assert not outcome.ok and "vacuous" in outcome.detail
+
+
+def test_a_diff_that_only_deletes_src_files_passes_with_an_examined_nothing_note(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    log = _fake_uvx(tmp_path, monkeypatch, "exit 3\n")
+    outcome = _ruff(_ruff_tree(tmp_path, {}))
+    assert outcome.ok and "ruff examined nothing" in outcome.note
+    assert not log.exists(), "with nothing to lint, ruff is not started"
+
+
+def test_a_ruff_that_runs_past_the_timeout_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_uvx(tmp_path, monkeypatch, "sleep 30\n")
+    monkeypatch.setenv("NX_PUSH_CHECK_TIMEOUT_S", "1")
+    outcome = _ruff(_ruff_tree(tmp_path, {"src/nexus/mod.py": CLEAN_MODULE}), "src/nexus/mod.py")
+    assert not outcome.ok and "ran past 1s" in outcome.detail
 
 
 # ── the throwaway-cluster conf census (halcyon, after the develop red on 2776c549e3) ──

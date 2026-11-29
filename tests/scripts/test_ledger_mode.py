@@ -305,7 +305,7 @@ def test_the_relay_of_a_report_is_capped_with_a_more_line(tmp_path: Path, monkey
     repo, base, tip = _gate_sh_repo(tmp_path)
     many = ["LEDGER-FINDING plugin-ledger: finding %d" % i for i in range(gate.MAX_REPORT_FINDINGS + 5)]
     summary = "LEDGER-REPORT plugin-ledger: %d finding(s), 99 item(s) examined (mode=report)" % len(many)
-    monkeypatch.setattr(gate, "run_check", lambda spec, tree, py, pc, reason="", base="", tip="": gate.Outcome(
+    monkeypatch.setattr(gate, "run_check", lambda spec, tree, py, pc, reason="", base="", tip="", files=(): gate.Outcome(
                         spec.name, True, "", 0.1, [*many, summary] if spec.name == "changelog" else [], reported=spec.name == "changelog"))
     code, out, err = _run_gate(repo, base, tip, tmp_path, ledger_report="r")
     shown = [ln for ln in err.splitlines() if "LEDGER-FINDING plugin-ledger" in ln]
@@ -318,7 +318,7 @@ def test_run_gate_prints_the_examined_nothing_note_of_a_passing_check(tmp_path: 
     """A check that passed by examining nothing (changelog-coverage on a merge-only range) is named loudly on stderr, and the push goes on."""
     repo, base, tip = _gate_sh_repo(tmp_path)
     note = "changelog-coverage examined nothing: 2 merge commit(s), no fragment check ran"
-    monkeypatch.setattr(gate, "run_check", lambda spec, tree, py, pc, reason="", base="", tip="": gate.Outcome(
+    monkeypatch.setattr(gate, "run_check", lambda spec, tree, py, pc, reason="", base="", tip="", files=(): gate.Outcome(
         spec.name, True, "", 0.1, note=note if spec.name == "changelog-coverage" else ""))
     code, out, err = _run_gate(repo, base, tip, tmp_path)
     assert code == 0 and f"PUSH_CHECK_NOTE {note}" in err, err

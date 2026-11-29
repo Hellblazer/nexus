@@ -23,6 +23,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -120,6 +121,11 @@ def test_filler(i):
 STUB_PLUGIN_ALWAYS_SKIPS = STUB_PLUGIN_LEDGER.replace(
     '        if os.environ.get("NX_REQUIRE_PLUGIN_DRIFT_CHECK") == "1":\n            raise AssertionError("NX_REQUIRE_PLUGIN_DRIFT_CHECK=1 but this checkout has NO tags, so drift is UNKNOWN")\n', "")
 
+# The ruff check reads the pin from the tip's ci.yml; the stand-in holds the pin line of the real ci.yml, so a bump there is followed here.
+RUFF_PIN = re.search(r"uvx ruff@(\d+\.\d+\.\d+) check src/", (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")).group(1)
+RUFF_CI_STUB = f"jobs:\n  lint:\n    steps:\n      - run: uvx ruff@{RUFF_PIN} check src/\n"
+RUFF_PYPROJECT = '[tool.ruff]\ntarget-version = "py312"\n\n[tool.ruff.lint]\nselect = ["PLC0415"]\n'
+LAZY_IMPORT = "def run():\n    import json\n    return json.dumps({})\n"
 # RDR-258 Phase 3: each entry is the file's size at the last review (the stand-in tree's own), and the alarm line is large.
 CEILINGS = "@alarm_total_bytes 1000000\nconexus/skills/catalog/SKILL.md 8\nconexus/skills/nexus/SKILL.md 8600\n"
 
@@ -175,6 +181,8 @@ def armed(repos) -> tuple[Path, Path]:
     files["scripts/file-size-exceptions.txt"] = "@alarm_excess_lines 1000000\n"
     files["src/nexus/__init__.py"] = ""                    # the size ratchet refuses a tree with no source or no test files
     files["service/src/main/java/dev/nexus/service/Main.java"] = "class Main {}\n"
+    files[".github/workflows/ci.yml"] = RUFF_CI_STUB                 # the ruff job: the check reads its pin from the tip's copy
+    files["pyproject.toml"] = RUFF_PYPROJECT
     files["tests/_engine_substrate.py"] = SUBSTRATE_STUB
     files["tests/test_integration_pg_cluster.py"] = CLUSTER_STUB
     files["CHANGELOG.md"] = "# Changelog\n\n## [Unreleased]\n\n## [1.0.0]\n"
@@ -193,11 +201,26 @@ def armed(repos) -> tuple[Path, Path]:
     return origin, work
 
 
+def _path_with_uvx(work: Path, nx_dir: Path) -> str:
+    """The record helper's PATH (the stand-in nx first, no directory holding a real nx) plus a directory holding only uvx: the
+    ruff check runs `uvx ruff@<pin>`, and uv lives beside nx on a developer's box, so the helper's filter would hide it."""
+    uvx = shutil.which("uvx")
+    path = f"{nx_dir}{os.pathsep}{_rec._clean_path()}"
+    if uvx is None:
+        return path
+    bindir = work.parent / "uvx-bin"
+    bindir.mkdir(exist_ok=True)
+    for tool in ("uvx", "uv"):                       # uvx execs the uv beside it
+        if not (bindir / tool).exists() and (Path(uvx).parent / tool).exists():
+            (bindir / tool).symlink_to(Path(uvx).parent / tool)
+    return f"{path}{os.pathsep}{bindir}"
+
+
 def _push(work: Path, fake: tuple[Path, Path], *argv: str, env: dict | None = None) -> subprocess.CompletedProcess:
     nx_dir, log = fake
     tmp = work.parent / "gate-tmp"
     tmp.mkdir(exist_ok=True)
-    merged = {"NX_PUSH_CHECK_PYTHON": sys.executable, "TMPDIR": str(tmp), **(env or {})}
+    merged = {"NX_PUSH_CHECK_PYTHON": sys.executable, "TMPDIR": str(tmp), "PATH": _path_with_uvx(work, nx_dir), **(env or {})}
     return _rec._run(work, *argv, nx_dir=nx_dir, log=log, env=merged)
 
 
@@ -899,3 +922,42 @@ def test_pg_cluster_can_be_skipped_by_flag_on_the_record(armed, fake_nx) -> None
     assert proc.returncode == 0 and "PUSH_CHECK_SKIPPED pg-cluster reason=census updated in the next push" in proc.stdout.splitlines()
     (record,) = _records(fake_nx[1])
     assert _opt(record, "--skip") == ["pg-cluster=census updated in the next push"]
+
+
+# ── ruff: the develop red on 608cd7f0fe, a PLC0415 only CI's ruff job caught (Sam, 2026-11-28) ──
+
+def test_a_lazy_import_in_a_pushed_src_file_is_refused_by_the_push_with_real_ruff(armed, fake_nx) -> None:
+    origin, work = armed
+    before = _git("rev-parse", "refs/heads/develop", cwd=origin)
+    sha = _commit_paths(work, "a lazy import", {"src/nexus/lazy.py": LAZY_IMPORT})
+    proc = _push(work, fake_nx, sha)
+    assert proc.returncode == 14, proc.stdout + proc.stderr
+    assert "PUSH_REFUSED_RUFF ruff is red" in proc.stdout and "selected by src/nexus/lazy.py" in proc.stdout
+    assert "src/nexus/lazy.py:2:" in proc.stdout and "PLC0415" in proc.stdout and f"ruff {RUFF_PIN}" in proc.stdout
+    assert "--skip-ruff '<reason>'" in proc.stdout
+    assert _git("rev-parse", "refs/heads/develop", cwd=origin) == before
+
+
+def test_a_clean_src_push_runs_ruff_and_names_the_files_it_linted(armed, fake_nx) -> None:
+    origin, work = armed
+    sha = _commit_paths(work, "clean", {"src/nexus/clean.py": "import json\n\nX = json.dumps({})\n", "README.md": "x\n"})
+    ok = _push(work, fake_nx, sha)
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+    assert "ruff(" in ok.stderr and f"PUSH_CHECK_NOTE ruff {RUFF_PIN}" in ok.stderr
+    assert "linted 1 changed src file(s)" in ok.stderr and "src/nexus/clean.py" in ok.stderr
+    assert _git("rev-parse", "refs/heads/develop", cwd=origin) == sha
+
+
+def test_a_push_with_no_src_python_does_not_run_ruff(armed, fake_nx) -> None:
+    _origin, work = armed
+    ok = _push(work, fake_nx, _commit_paths(work, "tests only", {"tests/test_z.py": LAZY_IMPORT}))
+    assert ok.returncode == 0 and "ruff(" not in ok.stderr, ok.stdout + ok.stderr
+
+
+def test_ruff_can_be_skipped_by_flag_on_the_record(armed, fake_nx) -> None:
+    _origin, work = armed
+    sha = _commit_paths(work, "a lazy import", {"src/nexus/lazy.py": LAZY_IMPORT})
+    proc = _push(work, fake_nx, "--skip-ruff", "noqa lands in the next push", sha)
+    assert proc.returncode == 0 and "PUSH_CHECK_SKIPPED ruff reason=noqa lands in the next push" in proc.stdout.splitlines()
+    (record,) = _records(fake_nx[1])
+    assert _opt(record, "--skip") == ["ruff=noqa lands in the next push"]

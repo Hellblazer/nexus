@@ -71,7 +71,7 @@
 #     --proof <file>              A scripts/watched_pytest.py --status file proving a heavy check leg green on this tip's
 #                                 tree (see "Check gate" below). Repeatable; each is checked, none is a skip.
 #     --skip-<check> <reason>     Override ONE check of the check gate, on the record. <check> is file-size, changelog,
-#                                 changelog-coverage, context-budget, wire-ledger, cloud-leg, plugin-ledger, pg-cluster, docs-readers, write-seam, or
+#                                 changelog-coverage, context-budget, ruff, wire-ledger, cloud-leg, plugin-ledger, pg-cluster, docs-readers, write-seam, or
 #                                 check-gate (the whole gate, for a gate that cannot start). Flags only, with no
 #                                 environment twin: an exported variable from an earlier session overrides nothing.
 #     --ledger-report <reason>    Run the changelog, changelog-coverage, cloud-leg and plugin-ledger checks in report mode (RDR-258 Phase 4): a
@@ -480,7 +480,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     --source | --remote | --branch | --allowed-paths | --allowed-paths-from \
       | --skip-scope-audit | --skip-lock | --batch-minutes | --tenant-check | --skip-scrub | --red-fix \
-      | --proof | --skip-file-size | --skip-changelog | --skip-changelog-coverage | --skip-context-budget | --skip-wire-ledger | --skip-cloud-leg \
+      | --proof | --skip-file-size | --skip-changelog | --skip-changelog-coverage | --skip-context-budget | --skip-ruff | --skip-wire-ledger | --skip-cloud-leg \
       | --skip-plugin-ledger | --skip-pg-cluster | --skip-docs-readers | --skip-write-seam | --skip-check-gate \
       | --ledger-report) ;;
     *) _usage_refuse "unknown flag $_name" ;;
@@ -507,7 +507,7 @@ while [[ $# -gt 0 ]]; do
       _check_proofs+=("$_val")
       _echo_flags+=("$_name" "$_val")
       ;;
-    --skip-file-size | --skip-changelog | --skip-changelog-coverage | --skip-context-budget | --skip-wire-ledger | --skip-cloud-leg \
+    --skip-file-size | --skip-changelog | --skip-changelog-coverage | --skip-context-budget | --skip-ruff | --skip-wire-ledger | --skip-cloud-leg \
       | --skip-plugin-ledger | --skip-pg-cluster | --skip-docs-readers | --skip-write-seam | --skip-check-gate)
       _skip_key="${_name#--skip-}"
       _skip_key="$(printf '%s' "${_skip_key//-/_}" | tr '[:lower:]' '[:upper:]')"
@@ -1001,7 +1001,7 @@ if [[ "$branch" == "develop" ]]; then
     _check_args=(--repo "$_scrub_root" --base "refs/remotes/$remote/$branch" --tip "$tip" --workdir "$_check_workdir" --python "$_check_py")
     for _check_proof in "${_check_proofs[@]+"${_check_proofs[@]}"}"; do _check_args+=(--proof "$_check_proof"); done
     [[ -z "${_CHECK_LEDGER_REPORT:-}" ]] || _check_args+=(--ledger-report "$_CHECK_LEDGER_REPORT")
-    for _check_name in file-size changelog changelog-coverage context-budget wire-ledger cloud-leg plugin-ledger pg-cluster docs-readers write-seam; do
+    for _check_name in file-size changelog changelog-coverage context-budget ruff wire-ledger cloud-leg plugin-ledger pg-cluster docs-readers write-seam; do
       _check_var="_CHECK_SKIP_$(printf '%s' "${_check_name//-/_}" | tr '[:lower:]' '[:upper:]')"
       [[ -z "${!_check_var:-}" ]] || _check_args+=(--skip "$_check_name=${!_check_var}")
     done
