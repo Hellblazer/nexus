@@ -89,7 +89,7 @@ def _assert_actionable(text: str) -> None:
     for bad in _FORBIDDEN:
         assert bad not in text, f"{bad!r} in: {text}"
     assert "will not help" in text or "refused the same way" in text
-    assert "upgrade nx" in text.lower() and "report this message" in text.lower()
+    assert "if the nx client is older than the engine, upgrade it" in text.lower() and "report this message" in text.lower()
 
 
 def test_put_note_words_a_key_refusal_without_the_retry_safe_tail(monkeypatch) -> None:

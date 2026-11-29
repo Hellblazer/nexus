@@ -148,7 +148,7 @@ def test_a_real_refused_run_names_the_keys_once_in_the_summary_and_promises_no_r
     assert warning.count("'title'") == 1, "four files refused for one key name it once"
     assert "the catalog document" in warning
     assert "refused the same way" in warning
-    assert "Upgrade nx if it is older than the engine; otherwise report this message" in warning
+    assert "If the nx client is older than the engine, upgrade it; otherwise report this message" in warning
     for bad in ("retried automatically", "zero chunks landed", "nothing was indexed", "WARNING line", "Nothing was written"):
         assert bad not in warning and bad not in error
     assert "refused the same way" in error

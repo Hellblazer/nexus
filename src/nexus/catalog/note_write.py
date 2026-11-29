@@ -1076,7 +1076,7 @@ def failure_message(outcome: PutNoteOutcome, *, subject: str, check: str = "") -
                                           version unchanged, metadata-refresh qualifier, retry is safe
     NOT_LANDED, engine refused the        could not store; the keys refused, each with where its value
     chunk keys (``key_refused``)          lives instead; the engine reported the request refused, a retry
-                                          is refused the same way, upgrade nx or report it. No "retry is
+                                          is refused the same way, upgrade the nx client or report it. No "retry is
                                           safe" and no claim about what the request left behind (the
                                           engine has not shown that yet)
     UNCERTAIN, in flight                  could not confirm it landed; nothing rolled back; may already

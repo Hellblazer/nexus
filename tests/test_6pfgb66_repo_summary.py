@@ -34,7 +34,7 @@ def test_the_report_names_paths_keys_and_homes() -> None:
     assert "a.py, b.py, c.py" in warning
     assert "'title' (DOCUMENT, belongs in: the catalog document)" in warning
     assert "'line_start' (POSITION, belongs in: the manifest row)" in warning
-    assert "3 file(s) refused by the engine" in error and "Upgrade nx" in error
+    assert "3 file(s) refused by the engine" in error and "If the nx client is older than the engine, upgrade it" in error
 
 
 def test_the_report_caps_keys_and_paths() -> None:

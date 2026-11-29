@@ -461,7 +461,7 @@ def test_the_message_lists_at_most_ten_keys_then_says_how_many_more() -> None:
 def test_the_message_tells_the_reader_what_to_do_and_claims_nothing_about_what_was_written() -> None:
     text = str(chunk_key_refused_error_from_body(422, _engine_body()))
     assert "retrying will not help" in text
-    assert "Upgrade nx if it is older than the engine; otherwise report this message" in text
+    assert "If the nx client is older than the engine, upgrade it; otherwise report this message" in text
     assert "The engine reported this request refused" in text
     lowered = text.lower()
     for claim in ("nothing was written", "no chunk was left", "zero chunks landed", "rolled back"):

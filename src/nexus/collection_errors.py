@@ -189,7 +189,7 @@ class ChunkMetadataKeyRefusedError(RuntimeError):
             body += f"\n{refused_chunks} of {requested_count} chunks in the request carried one."
         super().__init__(
             body + "\nThe engine reported this request refused. Repeating it is refused the same way, so retrying will not help. "
-            "Upgrade nx if it is older than the engine; otherwise report this message.")
+            "If the nx client is older than the engine, upgrade it; otherwise report this message.")
 
 
 def find_chunk_key_refusal(exc: BaseException) -> ChunkMetadataKeyRefusedError | None:
@@ -285,10 +285,10 @@ def chunk_key_refusal_report(stats: Mapping[str, Any], total_files: int) -> tupl
         f"does not carry: {named}.\n"
         + ("The refused keys:\n" + "\n".join(lines) + "\n" if lines else "")
         + "The engine reported these requests refused. A re-run is refused the same way, so it "
-        "does not fix these files. Upgrade nx if it is older than the engine; otherwise report this message."
+        "does not fix these files. If the nx client is older than the engine, upgrade it; otherwise report this message."
     )
     error = (
         f"{count} file(s) refused by the engine for their chunk metadata keys; a re-run is refused the same way. "
-        "Upgrade nx if it is older than the engine; otherwise report the Warning above."
+        "If the nx client is older than the engine, upgrade it; otherwise report the Warning above."
     )
     return warning, error
