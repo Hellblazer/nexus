@@ -300,8 +300,8 @@
 #                               red's owner nor the pusher of one of its suspects
 #                               (--red-fix '<reason>' pushes past it, on the record)
 #  14  PUSH_REFUSED_<CHECK>    a check the outbound diff selects is red against the tip's tree, or a heavy leg has no
-#                               proof (PUSH_REFUSED_FILE_SIZE, _CHANGELOG, _CHANGELOG_COVERAGE, PUSH_REFUSED_CONTEXT_BUDGET, _WIRE_LEDGER,
-#                               _CLOUD_LEG, _PLUGIN_LEDGER, _DOCS_READERS, _WRITE_SEAM), each with the command to reproduce it
+#                               proof (PUSH_REFUSED_FILE_SIZE, _CHANGELOG, _CHANGELOG_COVERAGE, PUSH_REFUSED_CONTEXT_BUDGET, PUSH_REFUSED_RUFF, _WIRE_LEDGER,
+#                               _CLOUD_LEG, _PLUGIN_LEDGER, PUSH_REFUSED_PG_CLUSTER, _DOCS_READERS, _WRITE_SEAM), each with the command to reproduce it
 #  15  PUSH_REFUSED_CHECK_GATE_ERROR
 #                               the check gate could not run (no usable Python, a temp directory it could not make, a
 #                               worktree it could not add); --skip-check-gate '<reason>' pushes past it, on the record
@@ -445,7 +445,7 @@ _flag_allowed_given=0
 _check_proofs=()        # --proof files, in order
 # The check skips are set by their flags and by nothing else (no NX_PUSH_SKIP_<CHECK> twin: Sam's ruling asked for flags), so a
 # same-named variable inherited from the environment is dropped before the flags are read.
-for _skip_key in FILE_SIZE CHANGELOG CHANGELOG_COVERAGE CONTEXT_BUDGET WIRE_LEDGER CLOUD_LEG PLUGIN_LEDGER PG_CLUSTER DOCS_READERS WRITE_SEAM CHECK_GATE; do
+for _skip_key in FILE_SIZE CHANGELOG CHANGELOG_COVERAGE CONTEXT_BUDGET RUFF WIRE_LEDGER CLOUD_LEG PLUGIN_LEDGER PG_CLUSTER DOCS_READERS WRITE_SEAM CHECK_GATE; do
   unset "_CHECK_SKIP_${_skip_key}"
 done
 # --ledger-report (RDR-258 Phase 4) is a flag and nothing else, for the same reason: a variable inherited from an earlier session

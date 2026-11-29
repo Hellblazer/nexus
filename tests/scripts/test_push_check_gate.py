@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -74,6 +75,8 @@ def test_an_empty_diff_selects_the_always_on_checks_too() -> None:
     ("src/nexus/corpus.py", ["ruff", "write-seam"]),
     ("src/nexus/cli.py", ["ruff"]),
     ("src/nexus/_install/_nx_dispatch.py", ["ruff"]),
+    ("pyproject.toml", ["ruff", "write-seam"]),
+    (".github/workflows/ci.yml", ["ruff", "write-seam"]),
     ("src/nexus/data/readme.md", []),
     ("tests/test_x_ruff.py", []),
     ("scripts/helper.py", []),
@@ -397,6 +400,15 @@ def _ruff(tree: Path, *files: str):  # noqa: ANN202 -- a gate.Outcome
     return gate.run_check(RUFF, tree, [sys.executable], [sys.executable], files=files)
 
 
+@pytest.fixture()
+def real_uvx() -> str:
+    """The tests that run real ruff need uvx, as CI's ruff job does: say so, rather than fail on assertion text."""
+    found = shutil.which("uvx")
+    if found is None:
+        pytest.fail("uvx is required (CI's ruff job uses it): install uv, https://docs.astral.sh/uv/")
+    return found
+
+
 def _fake_uvx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str) -> Path:
     """A uvx that logs its arguments and runs *body*, first on PATH."""
     bindir = tmp_path / "bin"
@@ -422,7 +434,7 @@ def test_ruff_is_overridable_by_name_like_every_other_check() -> None:
     assert gate.parse_skip("ruff=a reason") == ("ruff", "a reason")
 
 
-def test_a_planted_lazy_import_in_a_changed_src_file_refuses_with_real_ruff(tmp_path: Path) -> None:
+def test_a_planted_lazy_import_in_a_changed_src_file_refuses_with_real_ruff(tmp_path: Path, real_uvx: str) -> None:
     """The red of 608cd7f0fe: PLC0415 with no noqa. Real ruff, the version ci.yml pins, the pushed pyproject's config."""
     tree = _ruff_tree(tmp_path, {"src/nexus/mod.py": LAZY_IMPORT})
     outcome = _ruff(tree, "src/nexus/mod.py")
@@ -431,7 +443,7 @@ def test_a_planted_lazy_import_in_a_changed_src_file_refuses_with_real_ruff(tmp_
     assert "crash" not in outcome.detail, "a finding is not a crash"
 
 
-def test_a_clean_src_diff_passes_and_says_what_it_linted_with_real_ruff(tmp_path: Path) -> None:
+def test_a_clean_src_diff_passes_and_says_what_it_linted_with_real_ruff(tmp_path: Path, real_uvx: str) -> None:
     tree = _ruff_tree(tmp_path, {"src/nexus/mod.py": CLEAN_MODULE, "src/nexus/noqa.py": LAZY_IMPORT_NOQA})
     outcome = _ruff(tree, "src/nexus/mod.py", "src/nexus/noqa.py")
     assert outcome.ok and not outcome.reported, outcome.detail
@@ -440,23 +452,52 @@ def test_a_clean_src_diff_passes_and_says_what_it_linted_with_real_ruff(tmp_path
     assert pin and f"ruff {pin}" in outcome.note
 
 
-def test_only_the_changed_files_are_linted_not_the_rest_of_src(tmp_path: Path) -> None:
+def test_only_the_changed_files_are_linted_not_the_rest_of_src(tmp_path: Path, real_uvx: str) -> None:
     """A violation in a file the push did not touch is not this push's red: CI's job sees it, this gate lints the diff."""
     tree = _ruff_tree(tmp_path, {"src/nexus/mod.py": CLEAN_MODULE, "src/nexus/other.py": LAZY_IMPORT})
     assert _ruff(tree, "src/nexus/mod.py").ok
 
 
-def test_the_pushed_pyproject_config_is_the_one_that_applies(tmp_path: Path) -> None:
+def test_the_pushed_pyproject_config_is_the_one_that_applies(tmp_path: Path, real_uvx: str) -> None:
     """Ruff runs from inside the tip's tree, so a pyproject that does not select PLC0415 does not flag it."""
     other = '[tool.ruff.lint]\nselect = ["T20"]\n'
     assert _ruff(_ruff_tree(tmp_path / "a", {"src/nexus/mod.py": LAZY_IMPORT}, pyproject=other), "src/nexus/mod.py").ok
     assert not _ruff(_ruff_tree(tmp_path / "b", {"src/nexus/mod.py": LAZY_IMPORT}), "src/nexus/mod.py").ok
 
 
-def test_a_file_the_pushed_config_excludes_is_not_linted(tmp_path: Path) -> None:
+def test_a_file_the_pushed_config_excludes_is_not_linted(tmp_path: Path, real_uvx: str) -> None:
     """--force-exclude: naming a file on the command line does not bypass [tool.ruff] extend-exclude, as `ruff check src/` would not."""
     config = '[tool.ruff]\nextend-exclude = ["src/nexus/skipped.py"]\n\n[tool.ruff.lint]\nselect = ["PLC0415"]\n'
-    assert _ruff(_ruff_tree(tmp_path, {"src/nexus/skipped.py": LAZY_IMPORT}, pyproject=config), "src/nexus/skipped.py").ok
+    outcome = _ruff(_ruff_tree(tmp_path, {"src/nexus/skipped.py": LAZY_IMPORT}, pyproject=config), "src/nexus/skipped.py")
+    assert outcome.ok
+    # ruff prints `warning: No Python files found` and `All checks passed!`: the note must not claim the file was linted.
+    assert "linted nothing" in outcome.note and "excludes" in outcome.note and "all clean" not in outcome.note, outcome.note
+
+
+def test_a_dangling_symlink_named_py_is_refused_though_ruff_exits_zero_with_all_checks_passed(tmp_path: Path, real_uvx: str) -> None:
+    """Real ruff: `warning: Failed to lint src/nexus/dangling.py` and still rc 0 with `All checks passed!`: it linted nothing."""
+    tree = _ruff_tree(tmp_path, {"src/nexus/mod.py": CLEAN_MODULE})
+    (tree / "src" / "nexus" / "dangling.py").symlink_to(tmp_path / "no-such-target.py")
+    outcome = _ruff(tree, "src/nexus/mod.py", "src/nexus/dangling.py")
+    assert not outcome.ok and "Failed to lint" in outcome.detail and "dangling.py" in outcome.detail, outcome.detail
+
+
+def test_failed_to_lint_refuses_even_beside_a_clean_pass_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_uvx(tmp_path, monkeypatch, 'echo "warning: Failed to lint src/nexus/x.py: No such file"; echo "All checks passed!"\n')
+    outcome = _ruff(_ruff_tree(tmp_path, {"src/nexus/mod.py": CLEAN_MODULE}), "src/nexus/mod.py")
+    assert not outcome.ok and "Failed to lint" in outcome.detail
+
+
+def test_a_config_only_push_lints_all_of_src_and_refuses_when_an_unchanged_file_breaks_the_new_rules(tmp_path: Path, real_uvx: str) -> None:
+    """A push that adds a rule and touches no src file: CI lints all of src/ under it, so the gate does too (files=("src/",))."""
+    new_rules = '[tool.ruff.lint]\nselect = ["PLC0415", "T20"]\n'
+    tree = _ruff_tree(tmp_path, {"src/nexus/untouched.py": "print('x')\n", "src/nexus/other.py": CLEAN_MODULE}, pyproject=new_rules)
+    outcome = gate.run_check(RUFF, tree, [sys.executable], [sys.executable], files=gate.RUFF_ALL_OF_SRC)
+    assert not outcome.ok and "src/nexus/untouched.py:1:" in outcome.detail and "T201" in outcome.detail, outcome.detail
+    assert "all of src/" in outcome.detail
+    ok_tree = _ruff_tree(tmp_path / "ok", {"src/nexus/other.py": CLEAN_MODULE}, pyproject=new_rules)
+    ok = gate.run_check(RUFF, ok_tree, [sys.executable], [sys.executable], files=gate.RUFF_ALL_OF_SRC)
+    assert ok.ok and "linted all of src/" in ok.note, ok.note
 
 
 def test_the_ruff_version_is_the_one_ci_pins_not_a_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -207,7 +207,9 @@ def _path_with_uvx(work: Path, nx_dir: Path) -> str:
     uvx = shutil.which("uvx")
     path = f"{nx_dir}{os.pathsep}{_rec._clean_path()}"
     if uvx is None:
-        return path
+        # Every push here may select the ruff check (any src .py, pyproject.toml or ci.yml), which runs uvx: say what is missing
+        # instead of letting a push refuse on ruff and a test fail on the text of that refusal.
+        pytest.fail("uvx is required (CI's ruff job uses it): install uv, https://docs.astral.sh/uv/")
     bindir = work.parent / "uvx-bin"
     bindir.mkdir(exist_ok=True)
     for tool in ("uvx", "uv"):                       # uvx execs the uv beside it
@@ -922,42 +924,3 @@ def test_pg_cluster_can_be_skipped_by_flag_on_the_record(armed, fake_nx) -> None
     assert proc.returncode == 0 and "PUSH_CHECK_SKIPPED pg-cluster reason=census updated in the next push" in proc.stdout.splitlines()
     (record,) = _records(fake_nx[1])
     assert _opt(record, "--skip") == ["pg-cluster=census updated in the next push"]
-
-
-# ── ruff: the develop red on 608cd7f0fe, a PLC0415 only CI's ruff job caught (Sam, 2026-11-28) ──
-
-def test_a_lazy_import_in_a_pushed_src_file_is_refused_by_the_push_with_real_ruff(armed, fake_nx) -> None:
-    origin, work = armed
-    before = _git("rev-parse", "refs/heads/develop", cwd=origin)
-    sha = _commit_paths(work, "a lazy import", {"src/nexus/lazy.py": LAZY_IMPORT})
-    proc = _push(work, fake_nx, sha)
-    assert proc.returncode == 14, proc.stdout + proc.stderr
-    assert "PUSH_REFUSED_RUFF ruff is red" in proc.stdout and "selected by src/nexus/lazy.py" in proc.stdout
-    assert "src/nexus/lazy.py:2:" in proc.stdout and "PLC0415" in proc.stdout and f"ruff {RUFF_PIN}" in proc.stdout
-    assert "--skip-ruff '<reason>'" in proc.stdout
-    assert _git("rev-parse", "refs/heads/develop", cwd=origin) == before
-
-
-def test_a_clean_src_push_runs_ruff_and_names_the_files_it_linted(armed, fake_nx) -> None:
-    origin, work = armed
-    sha = _commit_paths(work, "clean", {"src/nexus/clean.py": "import json\n\nX = json.dumps({})\n", "README.md": "x\n"})
-    ok = _push(work, fake_nx, sha)
-    assert ok.returncode == 0, ok.stdout + ok.stderr
-    assert "ruff(" in ok.stderr and f"PUSH_CHECK_NOTE ruff {RUFF_PIN}" in ok.stderr
-    assert "linted 1 changed src file(s)" in ok.stderr and "src/nexus/clean.py" in ok.stderr
-    assert _git("rev-parse", "refs/heads/develop", cwd=origin) == sha
-
-
-def test_a_push_with_no_src_python_does_not_run_ruff(armed, fake_nx) -> None:
-    _origin, work = armed
-    ok = _push(work, fake_nx, _commit_paths(work, "tests only", {"tests/test_z.py": LAZY_IMPORT}))
-    assert ok.returncode == 0 and "ruff(" not in ok.stderr, ok.stdout + ok.stderr
-
-
-def test_ruff_can_be_skipped_by_flag_on_the_record(armed, fake_nx) -> None:
-    _origin, work = armed
-    sha = _commit_paths(work, "a lazy import", {"src/nexus/lazy.py": LAZY_IMPORT})
-    proc = _push(work, fake_nx, "--skip-ruff", "noqa lands in the next push", sha)
-    assert proc.returncode == 0 and "PUSH_CHECK_SKIPPED ruff reason=noqa lands in the next push" in proc.stdout.splitlines()
-    (record,) = _records(fake_nx[1])
-    assert _opt(record, "--skip") == ["ruff=noqa lands in the next push"]

@@ -27,8 +27,9 @@ pg-cluster      the throwaway-cluster setup: tests/_engine_substrate.py,        
                 _tenant_drop.py, _child_process.py, _ddl_cluster_sites.py,            (-m "not slow": the integration marker
                 _tmp_root.py, that test file, or any changed tests/ .py that          is not excluded; no engine needed)
                 names pg_data_tempdir( / integration_pg_conf( / THROWAWAY_FSYNC_CONF
-ruff            a .py file under src/ (CI's ruff job lints src/ and nothing else)     uvx ruff@<the pin in ci.yml> check over the
-                                                                                      changed src .py files the tip still has
+ruff            a .py file under src/ (CI's ruff job lints src/ and nothing else),   uvx ruff@<the pin in ci.yml> check over the
+                or pyproject.toml / .github/workflows/ci.yml (the config and pin)     changed src .py files the tip still has, or
+                                                                                      all of src/ when the config or the pin changed
 plugin-ledger   conexus/, sn/, tool-spill/, prose-edit/, marketplace.json             tests/test_plugin_release_drift_ledger.py
                                                                                       (NX_REQUIRE_PLUGIN_DRIFT_CHECK=1: a tagless
                                                                                       tree fails instead of skipping)
@@ -42,6 +43,10 @@ pyproject ``[tool.ruff]`` applies (``--force-exclude`` keeps its excludes), with
 ``.github/workflows/ci.yml`` (``uvx ruff@X.Y.Z check src/``), and a tip with no such line is a refusal, not a guess. tests/ and scripts/
 stay out, as in CI. A ruff CRASH refuses too, and says so: a missing uvx, a ruff that cannot fetch or start, a bad config (exit 2), and any
 nonzero exit without a finding. A diff that only deletes src files passes with a ``PUSH_CHECK_NOTE ruff examined nothing`` line.
+A push that changes ``pyproject.toml`` or ``.github/workflows/ci.yml`` (the rules and the pin) selects ruff even with no src file, and then
+lints all of ``src/`` as CI does, because CI lints all of it under the new rules. Ruff prints ``All checks passed!`` and exits 0 after
+``warning: Failed to lint <file>`` (a dangling symlink named ``*.py``): that refuses. After ``warning: No Python files found`` (every named
+file excluded by the pushed config) it passes, and the note says the config excluded them, never that they were linted.
 
 A heavy leg needs ``--proof <status file>``: the JSON ``scripts/watched_pytest.py --status`` writes, which now carries the
 tree sha it ran on (``tree``), whether the checkout was clean (``tree_dirty``) and pytest's summary line. A proof counts
@@ -188,6 +193,13 @@ MAX_REPORT_CHARS = 3500
 RUFF_WORKFLOW = ".github/workflows/ci.yml"
 RUFF_PIN = re.compile(r"\buvx\s+ruff@(\d+\.\d+\.\d+)\s+check\s+src/")
 RUFF_FINDING = re.compile(r"^Found \d+ errors?\.", re.M)
+#: What ruff reports with exit 0 and "All checks passed!" when it did NOT lint what it was given: a file it could not read (a dangling
+#: symlink named *.py) and a file list the pushed config excludes entirely.
+RUFF_FAILED_TO_LINT = re.compile(r"^warning: Failed to lint ", re.M)
+RUFF_NO_FILES = re.compile(r"^warning: No Python files found", re.M)
+#: A push that changes the ruff config (pyproject.toml) or the pin (ci.yml) changes what CI lints under: it lints all of src/, as CI does.
+RUFF_CONFIG_PATHS = ("pyproject.toml", RUFF_WORKFLOW)
+RUFF_ALL_OF_SRC = ("src/",)
 
 
 @dataclass(frozen=True)
@@ -309,8 +321,10 @@ def cluster_path(path: str) -> bool:
 
 
 def ruff_path(path: str) -> bool:
-    """A Python file under ``src/``: what CI's ruff job lints (``ruff check src/``), so tests/ and scripts/ stay out."""
-    return path.startswith("src/") and path.endswith(".py")
+    """What selects ruff: a Python file under ``src/`` (what CI's ruff job lints, ``ruff check src/``, so tests/ and scripts/ stay out),
+    or the config and the pin it lints by (``pyproject.toml``, ``.github/workflows/ci.yml``): a change there moves what CI finds in
+    src files the push did not touch."""
+    return (path.startswith("src/") and path.endswith(".py")) or path in RUFF_CONFIG_PATHS
 
 
 def select(paths: set[str], is_wire: Callable[[str], bool], is_context: Callable[[str], bool],
@@ -629,6 +643,7 @@ def _run_ruff(spec: Spec, tree: Path, files: list[str], started: float) -> Outco
     pin, problem = ruff_pin(tree)
     if pin is None:
         return refuse(problem)
+    whole = tuple(files) == RUFF_ALL_OF_SRC
     if not files:
         return Outcome(spec.name, True, "", time.monotonic() - started,
                        note="ruff examined nothing: every changed src .py file is deleted at the tip, so there is nothing to lint")
@@ -646,7 +661,8 @@ def _run_ruff(spec: Spec, tree: Path, files: list[str], started: float) -> Outco
     except OSError as exc:
         return refuse(f"ruff could not start: {exc}; a ruff that cannot run refuses, it never passes")
     if returncode == 1 and RUFF_FINDING.search(out):
-        return refuse(f"{_excerpt(out)}\n  ({len(files)} changed src file(s) linted with ruff {pin}, the version ci.yml pins; {shown})")
+        what = "all of src/ (the ruff config or pin changed)" if whole else f"{len(files)} changed src file(s)"
+        return refuse(f"{_excerpt(out)}\n  ({what} linted with ruff {pin}, the version ci.yml pins; {shown})")
     if returncode != 0:
         return refuse(f"ruff crashed or could not reach a verdict (exit {returncode}, no finding count): a crash refuses, it never "
                       f"passes. A bad pyproject [tool.ruff], a ruff that could not be fetched (uvx needs the network the first time) "
@@ -654,6 +670,19 @@ def _run_ruff(spec: Spec, tree: Path, files: list[str], started: float) -> Outco
     if not re.search(spec.marker, out):
         return refuse(f"exit 0 but its output has no /{spec.marker}/: a pass that examined nothing is vacuous, not green. "
                       f"Last lines:\n{_excerpt(out)}")
+    if RUFF_FAILED_TO_LINT.search(out):
+        return refuse("ruff printed `warning: Failed to lint` and still exited 0 with `All checks passed!`: a file it could not read "
+                      "(a dangling symlink named *.py, or a file it could not open) was not linted, so the pass is vacuous for it "
+                      f"and refuses. Last lines:\n{_excerpt(out)}\n  ({shown})")
+    if RUFF_NO_FILES.search(out):
+        # Exit 0 with "All checks passed!" is how ruff says every named file is excluded by the pushed [tool.ruff] config.
+        return Outcome(spec.name, True, "", time.monotonic() - started,
+                       note=f"ruff {pin} (ci.yml's pin) linted nothing: the pushed [tool.ruff] config excludes "
+                            f"{'src/' if whole else 'every changed src file'}, as CI's `ruff check src/` would")
+    if whole:
+        return Outcome(spec.name, True, "", time.monotonic() - started,
+                       note=f"ruff {pin} (ci.yml's pin) linted all of src/, all clean (the push changes the ruff config or the pin: "
+                            f"{', '.join(RUFF_CONFIG_PATHS)})")
     listed = ", ".join(files[:5]) + (f", +{len(files) - 5} more" if len(files) > 5 else "")
     return Outcome(spec.name, True, "", time.monotonic() - started,
                    note=f"ruff {pin} (ci.yml's pin) linted {len(files)} changed src file(s), all clean: {listed}")
@@ -979,7 +1008,9 @@ def run_gate(repo: Path, base: str, tip: str, proofs: list[Path], skips: dict[st
             pytest_cmd = pytest_python(repo, python)
         specs = {n: SPECS[n] for n in selected}
         # What ruff lints: the changed src .py files the tip still has (a deleted one is selected but has nothing to lint).
-        ruff_files = tuple(sorted(p for p in paths if ruff_path(p) and has_in_tree(repo, tip, p)))
+        # A change to the ruff config or the pin lints all of src/, as CI does, whatever else changed.
+        ruff_files = (RUFF_ALL_OF_SRC if any(p in RUFF_CONFIG_PATHS for p in paths) else
+                      tuple(sorted(p for p in paths if ruff_path(p) and has_in_tree(repo, tip, p))))
 
         def one(name: str) -> Outcome:
             return run_check(specs[name], tree, [python], pytest_cmd, ledger_report, base, tip, ruff_files)
