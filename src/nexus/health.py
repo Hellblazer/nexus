@@ -4764,12 +4764,13 @@ def _check_recall_canary(engine_status: object = _ENGINE_STATUS_UNSET) -> list[H
     return check_recall_canary(engine_status)
 
 
-def _check_storage() -> list[HealthResult]:
+def _check_storage(*, local: bool = True, verbose: bool = False) -> list[HealthResult]:
     """Disk headroom (nexus-6np86): ``nexus.storage_health.check_storage``, which reads the engine's operator-only
-    ``GET /v1/admin/storage``. Named ``_check_*`` here for the same reason as :func:`_check_data_moves`."""
+    ``GET /v1/admin/storage``: in local mode (the CLI's token is the operator's) on every sweep, in cloud mode only under
+    ``--verbose``. Named ``_check_*`` here for the same reason as :func:`_check_data_moves`."""
     from nexus.storage_health import check_storage  # noqa: PLC0415 — deferred: that module imports this one
 
-    return check_storage()
+    return check_storage(local=local, verbose=verbose)
 
 
 def _check_collection_tuples(engine_status: object = None) -> list[HealthResult]:
@@ -13355,7 +13356,9 @@ def run_health_checks(
     block together. Left unset, the row fetches its own.
 
     ``verbose``: ``nx doctor --verbose``. The "Chunks leaf bloat" row then names the leaves it counts, read from the
-    engine's operator-only admin route (nexus-i827c). Off, the sweep reads no admin route.
+    engine's operator-only admin route (nexus-i827c). Off, that row reads no admin route. The "Storage" rows (nexus-6np86)
+    read ``GET /v1/admin/storage`` on every sweep in local mode, where the CLI's token is the install's operator token,
+    and in cloud mode only under this flag.
 
     ``progress``: a :class:`nexus.progress.step_report.StepReporter` (nexus-mjmjl);
     each check runs as one of its steps. ``None`` runs them plainly.
@@ -13518,7 +13521,7 @@ def run_health_checks(
     results.extend(_step("_check_per_collection_indexes", lambda: _check_per_collection_indexes(engine_status)))  # nexus-43ulx.24
     results.extend(_step("_check_chunks_leaf_bloat", lambda: _check_chunks_leaf_bloat(engine_status, verbose=verbose)))  # nexus-dxsjc, nexus-i827c
     results.extend(_step("_check_recall_canary", lambda: _check_recall_canary(engine_status)))  # nexus-4lnn1.1.10 (RDR-230)
-    results.extend(_step("_check_storage", lambda: _check_storage()))  # nexus-6np86: database, WAL and free space, from GET /v1/admin/storage
+    results.extend(_step("_check_storage", lambda: _check_storage(local=_local, verbose=verbose)))  # nexus-6np86: database, WAL and free space, from GET /v1/admin/storage; cloud mode only under --verbose
     results.extend(_step("_check_reranker", lambda: _check_reranker(engine_status)))  # nexus-yuh4a
     results.extend(_step("_check_embedding_family", lambda: _check_embedding_family()))  # nexus-wypwq
     results.extend(_step("_check_prose_index_recall", lambda: _check_prose_index_recall(_collections)))  # nexus-qqoak
