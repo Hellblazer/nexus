@@ -7,6 +7,7 @@ real files in a tmp repository.
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -122,3 +123,56 @@ def test_load_all_tiers_loads_the_plans_directory_of_an_rdr_file_in_either_case(
     monkeypatch.setattr(loader, "_load_tier", record)
     loader.load_all_tiers(plugin_root=plugin_root, repo_root=repo_root, library=None)  # type: ignore[arg-type]
     assert (rdr / name, "rdr-017-x") in seen
+
+
+def test_only_the_prefix_is_case_insensitive_the_suffix_stays_md(tmp_path: Path) -> None:
+    rdr = tmp_path / "docs" / "rdr"
+    rdr.mkdir(parents=True)
+    for n in ("RDR-017-x.MD", "RDR-018-y.Md", "RDR-019-z.md"):
+        (rdr / n).write_text("x")
+    assert [p.name for p in rdr_files(rdr)] == ["RDR-019-z.md"]
+
+
+def test_rdr_files_is_empty_for_a_missing_directory_or_a_file(tmp_path: Path) -> None:
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "rdr").write_text("not a directory")
+    assert rdr_files(tmp_path / "docs" / "rdr") == []
+    assert rdr_files(tmp_path / "no-such-dir") == []
+    # the readers above it degrade the same way, as they did with Path.glob
+    assert mc.closed_rdr_numbers(tmp_path) == set() and mc.closed_phase_numbers(tmp_path) == {}
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions and a non-root user")
+def test_rdr_files_is_empty_for_an_unreadable_directory(tmp_path: Path) -> None:
+    rdr = tmp_path / "docs" / "rdr"
+    rdr.mkdir(parents=True)
+    (rdr / "rdr-017-x.md").write_text("x")
+    rdr.chmod(0)
+    try:
+        assert rdr_files(rdr) == []
+    finally:
+        rdr.chmod(0o700)
+
+
+def test_any_file_carrying_the_number_counts_so_a_closed_duplicate_closes_a_draft(tmp_path: Path) -> None:
+    """Pinned behaviour (a lowercase duplicate always did this): the number is the key, not the file."""
+    rdr = tmp_path / "docs" / "rdr"
+    rdr.mkdir(parents=True)
+    (rdr / "RDR-017-x.md").write_text("---\nstatus: draft\n---\n#### Phase 2: open\n")
+    (rdr / "rdr-017-y.md").write_text("---\nstatus: closed\n---\n#### Phase 1 (CLOSED, 2026-11-29)\n")
+    assert mc.closed_rdr_numbers(tmp_path) == {"17"}
+    assert mc.closed_phase_numbers(tmp_path) == {"17": {"1"}}
+    assert gt.open_phase_reason(_scope("1"), tmp_path) is None
+    assert gt.open_phase_reason(_scope("2"), tmp_path) is None  # RDR 17 reads as closed through the duplicate
+
+
+def test_a_companion_file_never_closes_an_rdr(tmp_path: Path) -> None:
+    rdr = tmp_path / "docs" / "rdr"
+    rdr.mkdir(parents=True)
+    (rdr / "rdr-017-x.md").write_text("---\nstatus: draft\n---\n#### Phase 2: open\n")
+    (rdr / "RDR-017-handoff.md").write_text(
+        "---\nid: companion-note\nkind: companion\nstatus: closed\n---\n#### Phase 1 (CLOSED, 2026-11-29)\n")
+    assert mc.closed_rdr_numbers(tmp_path) == set()
+    assert mc.closed_phase_numbers(tmp_path) == {}
+    reason = gt.open_phase_reason(_scope("1"), tmp_path)
+    assert reason is not None and "phase 1 carries no close marker" in reason

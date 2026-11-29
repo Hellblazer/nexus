@@ -66,7 +66,6 @@ _log = logging.getLogger(__name__)
 _RDR_FRONTMATTER = re.compile(
     r"\A---\s*\n(.*?)\n---\s*\n", re.DOTALL,
 )
-_RDR_SLUG_RE = re.compile(r"^rdr-(.+)\.md$", re.IGNORECASE)
 
 
 # ── Scope-path mismatch helper ─────────────────────────────────────────────
@@ -189,10 +188,7 @@ def load_all_tiers(
     rdr_dir = repo_root / "docs" / "rdr"
     if rdr_dir.exists():
         for rdr_md in rdr_files(rdr_dir):
-            slug_match = _RDR_SLUG_RE.match(rdr_md.name)
-            if not slug_match:
-                continue
-            slug = slug_match.group(1)
+            slug = rdr_md.stem[len("rdr-"):]
             status = _rdr_status(rdr_md)
             if status not in ("accepted", "closed"):
                 _log.info(
@@ -296,9 +292,6 @@ def ci_validate_plan_tree(
     rdr_dir = repo_root / "docs" / "rdr"
     if rdr_dir.exists():
         for rdr_md in rdr_files(rdr_dir):
-            slug_match = _RDR_SLUG_RE.match(rdr_md.name)
-            if not slug_match:
-                continue
             status = _rdr_status(rdr_md)
             if status not in ("accepted", "closed"):
                 continue
