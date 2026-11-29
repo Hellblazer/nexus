@@ -372,7 +372,7 @@ route that refuses the key under enforce: `tests/_chunk_seed.seed_chunks_direct`
 `tests/_legacy_note_rows.stamp_legacy_note_rows` goes through it) or `tests/upgrade/_substrate_sql.seed_chunk`. The
 chunk metadata a test writes through a route names `chunk_text_hash` and `embedding_model` only. A dated fact, not a guarantee
 (the substrate pins log-only and no CI leg runs enforce): on 2026-11-29 (nexus-6pfgb.66) a hand sweep of the `integration` marker set under
-`NX_CHUNK_KEY_CHECK_MODE=enforce` passed (1405 passed, 145 skipped, the skips unexamined).
+`NX_CHUNK_KEY_CHECK_MODE=enforce` gave 1 failed, 1405 passed, 145 skipped (the skips unexamined); the one failure, the write-seam ON CONFLICT test, was fixed and passed on its rerun.
 
 ## A fresh test host: what it needs, and what the suite provisions itself
 
