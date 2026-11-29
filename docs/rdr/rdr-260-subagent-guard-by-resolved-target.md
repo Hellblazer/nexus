@@ -8,7 +8,7 @@ author: Hal Hildebrand
 reviewed-by: self
 created: 2026-11-28
 accepted_date:
-related_issues: [nexus-3c92m, nexus-5y47c, nexus-s88vq, nexus-sby49]
+related_issues: [nexus-3c92m, nexus-5y47c, nexus-s88vq, nexus-sby49, nexus-0l6zh]
 related: [RDR-184, RDR-259, RDR-258]
 ---
 
@@ -32,22 +32,23 @@ directory whose `.git` is a real directory; every `git worktree add` makes a
 config. In nexus the primary keeps `develop` checked out and no session edits
 it (AGENTS.md, worktree rule 3). **Shared state** is what every checkout of a
 repository reads: refs, `refs/stash`, the common `.git/config`, the worktree
-list, and the object store's reachability. The guard's three modes come from
-the `subagent_git` setting (RDR-259): **seatbelt**, the default, denies a short
-list of unrecoverable forms; **strict** runs the full rule; this RDR adds
-**target**.
+list, submodule and LFS storage, and the object store's reachability. **gh**
+is GitHub's command-line client and **hub** an older git wrapper; both can
+move a checkout's HEAD. The guard's modes come from the `subagent_git`
+setting (RDR-259): **seatbelt**, the default, denies a short list of
+unrecoverable forms; **strict** runs the full rule; this RDR adds **target**.
 
 ## Problem Statement
 
 The strict guard denies about 170 subagent git commands a day in nexus, and
 almost none of them were aimed at the primary checkout or at shared state.
-It costs more than it catches (Research 1, Research 2). The cause is its
-design: since nexus-3c92m round 4 (2026-08-20) it does not read command
-structure at all. It denies whenever the text `git` appears and a write-verb
-word appears anywhere after it, and then admits a fixed set of shapes. The
-question it answers is "does this text look like a git write", when the
-question that matters is "will this command change the primary's tree,
-index or HEAD, or state every checkout shares".
+It costs more than it catches (R1, R2, R3). The cause is its design: since
+nexus-3c92m round 4 (2026-08-20) it does not read command structure at all.
+It denies whenever the text `git` appears and a write-verb word appears
+anywhere after it, and then admits a fixed set of shapes. The question it
+answers is "does this text look like a git write", when the question that
+matters is "will this command change the primary's tree, index or HEAD, or
+state every checkout shares".
 
 ### Enumerated gaps to close
 
@@ -55,37 +56,38 @@ index or HEAD, or state every checkout shares".
 
 A commit in a linked worktree, `git log -- scripts/git-push-develop.sh`, a
 python heredoc whose regex mentions `git`, and `git -C "$W" add f` after
-`W=<worktree>` are all denied. In the 9.85 days after v8.5.0, 96% of strict
-denials were not aimed at the primary (Research 1). Each denial is one wasted
+`W=<worktree>` are all denied. In the 9.85 days after v8.5.0, 96% or more of
+strict denials were not aimed at the primary (R1). Each denial is one wasted
 round trip plus about 2.7 KB of deny text, and agents loop: 115 agents hit the
 guard 4 or more times in the 11-04 to 11-25 window, and at least 20 final
-reports stopped uncommitted or blocked (Research 2).
+reports stopped uncommitted or blocked (R2).
 
 #### Gap 2: The strict rule's growth is unbounded
 
 The guard is 4,863 lines plus `_git_admit.py` at 1,281, with at least 6,280
 lines of tests, 47 commits to `routing/` since 11-09 and its own Windows CI
-job (Research 1). Each false-denial fix adds an admitted shape to
-`_git_admit.py`; each admitted shape is a new place a bypass can hide, which
-is what drove nine review rounds in nexus-3c92m (Research 3). Neither
-direction converges.
+job (R3). Each false-denial fix adds an admitted shape to `_git_admit.py`;
+each admitted shape is a new place a bypass can hide, which is what drove
+nine review rounds in nexus-3c92m (R4). Neither direction converges.
 
-#### Gap 3: Shared-state writes are protected only by accident
+#### Gap 3: The shared-state and HEAD-mover rules live inside the code being deleted
 
-The proximity scan denies `stash pop` and `worktree remove` because their
-words are on its verb list, not because it knows they reach other
-checkouts. It admits a literal `git -C <linked worktree> ...` without asking
-whether the command deletes a branch another worktree has checked out, or
-writes the common config. A rule keyed on the target has to name the
-shared-state writes explicitly, or a worktree becomes a way around it.
+Today's strict guard does protect shared state from a linked worktree: its
+config rules and side-effect rules (`_config_hit`, `_sidefx_hit`) still run
+on a command the literal `git -C <linked worktree>` carve-out admits, and
+the nexus-0l6zh rules deny gh and hub commands that move HEAD. All three live
+in the proximity-scan module this RDR deletes. A rule keyed on the target has
+to carry each of them as a named row, or deleting the scan deletes the
+protection with it.
 
 #### Gap 4: Hidden git cannot be read and must still not reach the primary
 
-`bash -c '...'`, `eval`, a pipe into `sh`, `xargs git` and a variable as the
-command word carry git text the hook cannot resolve. The strict scan denies
-these by accident of text; a target rule must deny them deliberately when
-they could reach the primary, and say how to spell the command so it can be
-read.
+`bash -c '...'`, `eval`, a pipe into `sh`, `xargs git`, a variable as the
+command word, an interpreter's inline program, and git's own command-running
+options (`rebase --exec`, a `!` alias, `-c core.fsmonitor=...`) carry
+commands the hook cannot resolve. A target rule must deny them deliberately
+when they could reach the primary, and say how to spell the command so it
+can be read.
 
 #### Gap 5: Changing the rule must not change plugin users
 
@@ -103,9 +105,9 @@ in the guard's docstring and T2 `nexus/3c92m-code-review-round4-2026-08-20`.
 
 | Prior RDR | Relationship | What it means for this one |
 | --- | --- | --- |
-| RDR-184 (closed 2026-07-22) | Origin | Gap 4 there: "the git index is a shared mutable singleton"; one agent's staged files were swept into the orchestrator's whole-index commit. Its Decision 4 says agents in a shared tree never `git add`/`git commit` and hand back diffs. That rationale still holds for the primary, which every session shares. It does not hold for a linked worktree, which has its own index. This RDR keeps the rule mechanical in the primary and leaves it to guidance in a session's own worktree (Sam's ruling 2). |
-| nexus-3c92m round 4 (2026-08-20, Hal/coordinator ruling recorded in the guard docstring) | Reversed | Ruling: "three rounds of add-a-case is the signal to change the design"; the guard stopped parsing structure and scans raw text, accepting false positives as cheap. This RDR reverses it, with evidence and a narrower reason below (Decision Rationale). |
-| RDR-259 (closed 2026-11-27) | Precedent, amended | Created the `subagent_git` key with `seatbelt` < `strict`, strictest wins, and the failure table (Decision 4) that reads any unknown value as strict. This RDR adds `target` between them and, after the soak, changes what `strict` means. RDR-259 Decision 2's `remote-test-hosts` file retires. |
+| RDR-184 (closed 2026-07-22) | Origin | Gap 4 there: "the git index is a shared mutable singleton"; one agent's staged files were swept into the orchestrator's whole-index commit. Its Decision 4 says agents in a shared tree never `git add`/`git commit` and hand back diffs. That rationale still holds for the primary, which every session shares. In a linked worktree it holds only where the main session and its subagents share that worktree. This RDR keeps the rule mechanical in the primary and leaves it to guidance in a session's own worktree (Sam's ruling 2), delivered by an amended SubagentStart Git row (Decision 4). |
+| nexus-3c92m round 4 (2026-08-20, Hal/coordinator ruling recorded in the guard docstring) | Reversed | Ruling: "three rounds of add-a-case is the signal to change the design"; the guard stopped parsing structure and scans raw text, accepting false positives as cheap. This RDR reverses it, with evidence and a narrower reason (Decision Rationale). |
+| RDR-259 (closed 2026-11-27) | Precedent, amended | Created the `subagent_git` key with `seatbelt` < `strict`, strictest wins, and the failure table (Decision 4) that reads any unknown value as strict. This RDR adds `target` between them and, after the soak, changes what `strict` means, which loosens a forced strict (Decision 3). RDR-259 Decision 2's `remote-test-hosts` file retires. |
 | RDR-258 (accepted) | Precedent | Its argument that an apparatus must protect more than it costs, judged on measured trips, is the frame here; its one-epic, one-bead-per-phase layout is the bead layout here (Sam's ruling 5). |
 
 ## Context
@@ -123,35 +125,47 @@ raw-text scan, and rounds 5 to 9 closed bypasses in the scan itself
 word, chained expansions). Since then the false denials have been answered by
 admitting shapes: read-only exemptions (nexus-7mgnd), the literal
 `git -C <linked worktree>` shape (2026-11-18), the remote test host carve-out
-(nexus-yc7fs), and 8.5.9's removal of the "linked worktree from the primary
-cwd" message (nexus-5y47c).
+(nexus-yc7fs), gh and hub HEAD-movers (nexus-0l6zh), and 8.5.9's removal of
+the "linked worktree from the primary cwd" message (nexus-5y47c).
 
 RDR-259 made the full rule opt-in: only `.nexus/project.json`'s
 `subagent_git: "strict"` turns it on, so the cost now falls on nexus alone.
-On 2026-11-29 an audit (Research 1) measured that cost, a planner sampled it
-again (Research 1), and Sam ruled on five questions (T2
+On 2026-11-29 an audit (R1) measured that cost, a planner sampled it again
+(R1), and Sam ruled on five questions (T2
 `nexus/sam-ruling-process-fixes-2026-11-29`, items 1 to 5).
 
 ### Technical Environment
 
 - Command hooks are stdlib-only Python 3.12 scripts run by `uv run`; they
   must work without nx installed (RDR-259 Terms).
-- `_user_git_seatbelt.py` (728 lines) already has a command-position
-  tokenizer: `shlex` in `punctuation_chars` mode, unquoted newlines read as
-  `;`, heredoc bodies and comments dropped, `$(...)` and backticks read
-  recursively, wrappers (`env`, `command`, `exec`, `nohup`, `sudo`, `nice`,
-  `timeout`) and `VAR=x` prefixes skipped, git global options skipped, and
-  `-C` read as the target.
+- The guard's registration has a 5-second timeout (`conexus/hooks/hooks.json`,
+  the `subagent_git_write_requires_orchestrator.py` entry). The guard runs
+  under `run_hook(fail_closed=False)`: a crash in the hook allows the command
+  (module docstring, about line 617), and `_admission` already wraps itself to
+  deny on its own exceptions (about line 4633).
+- `_user_git_seatbelt.py` (728 lines) has a command-position tokenizer:
+  `shlex` in `punctuation_chars` mode, unquoted newlines read as `;`, heredoc
+  bodies and comments dropped, `$(...)` and backticks read recursively,
+  wrappers and `VAR=x` prefixes skipped, git global options skipped, `-C`
+  read as the target. Two properties matter here. Its `_split_commands`
+  discards which separator joined two commands (`&&`, `;`, `||`, `|` and `&`
+  all become a plain break). And a `shlex` failure, such as an unclosed
+  quote, returns None, which passes the command (about line 183).
 - `_audience.py` exists twice, `conexus/hooks/scripts/_audience.py` (the
   plugin's hooks) and `src/nexus/hooks/_audience.py` (the wheel's), each with
   the `SETTINGS` table and `guard_mode`, which answers strict on any error.
+  Under a working-tree mode below strict the guard asks the committed
+  (`HEAD`) copy of the project file only when the strict scan would deny the
+  command (`body()`, about line 4703; RDR-259 Decision 1).
 - The SubagentStart Git row (`_ORCH_GIT` in `src/nexus/hooks/subagent_start.py`)
-  is shown only under strict and is declared `SETTING:subagent_git` in
-  `tests/plugin-audience.yaml`, the audience manifest whose lint fails on an
-  undeclared registration or text constant.
-- Plugin hooks reach a session only through a plugin release; sessions load
-  `~/.claude/plugins/cache/.../conexus/<version>`.
-- `conexus/hooks/**` is in the native Windows set (AGENTS.md rule 14).
+  is shown only under strict, reads "Shared tree: NEVER git add/commit (a hook
+  enforces this; linked worktrees exempt)", and is declared
+  `SETTING:subagent_git` in `tests/plugin-audience.yaml`, the audience
+  manifest whose lint fails on an undeclared registration or text constant.
+- Plugin hooks reach a session only through a plugin release; the wheel's
+  hooks only through a conexus PyPI release.
+- `conexus/hooks/**` and `src/nexus/hooks/**` are in the native Windows set
+  (AGENTS.md rule 14).
 
 ## Research Findings
 
@@ -163,24 +177,28 @@ again (Research 1), and Sam ruled on five questions (T2
    "after" is v8.5.0 (2026-11-19T10:29Z) to 2026-11-29T07:00Z, 9.85 days;
    "before" is the same length ending at v8.5.0.
 2. **Planner resample, 2026-11-29** (T2 `nexus/process-fixes-plan-2026-11-29`,
-   seed 20261129): 100 of the 1,683 after-window guard denials, the cwd
-   recovered from the transcript, `W=...; git -C $W` hand-resolved.
+   seed 20261129): 100 of 1,683 after-window guard denials, the cwd recovered
+   from the transcript, `W=...; git -C $W` hand-resolved.
 3. **Denial analysis, 2026-11-25** (T2 `nexus/analysis-subagent-git-guard-denials-2026-11-25`,
    nexus-5y47c): 2,199 denials from 2026-11-04 to 11-25, classified by hand.
 4. **nexus-3c92m review history**: the guard docstring (lines 52-330) and T2
    `nexus/3c92m-code-review-round4-2026-08-20`.
-5. **Source reading**: `subagent_git_write_requires_orchestrator.py` `body()`
-   (mode dispatch at about line 4700), `_user_git_seatbelt.py` module
-   docstring, `_audience.py` `guard_mode` and `forced_strict_clause`,
-   `tests/plugin-audience.yaml`, `docs/settings.md`, `.nexus/project.json`.
+5. **Source reading**: the guard's `body()` and nexus-0l6zh notes (about lines
+   481-500 and 917-990), `_user_git_seatbelt.py`, `_audience.py`,
+   `tests/plugin-audience.yaml`, `docs/settings.md`, `conexus/hooks/hooks.json`.
+6. **Round-1 critique** (T2 `nexus/critique-8dd289712d-none-2026-11-29-r1`),
+   which verified on git 2.53.0 that `-c core.fsmonitor=...`, `log --output`,
+   `grep --open-files-in-pager` and `-c diff.external=...` run commands or
+   write files through verbs a verb-only allowlist would pass.
 
 #### Dependency Source Verification
 
 | Dependency | Source Searched? | Key Findings |
 | --- | --- | --- |
 | Claude Code hook payload | Docs and existing source | `agent_id` present only for subagent calls; the guard already relies on it (`body()`, about line 4689). |
-| `git rev-parse --git-common-dir` | Docs | Prints the common `.git` directory; for a non-bare repository the primary is its parent. `--path-format=absolute` (git 2.31+) avoids relative output. Bare repositories have no primary; a submodule's `.git` is a file. Phase 1 pins both cases with tests. |
-| Python `shlex` (POSIX mode) | Source (seatbelt's own tests) | Removes quotes and backslash escapes the way bash does outside double quotes, so `git com"mit"` and `git che\ckout` tokenize to `commit` and `checkout`. In double quotes it escapes only `"` and `\`, a smaller set than bash; the Windows path cases are tested, not assumed. |
+| `git rev-parse` | Docs | `--git-common-dir` prints the common `.git` directory; for a non-bare repository the primary is its parent. `--path-format=absolute` (git 2.31+) avoids relative output. `--git-dir` equals the common dir only in the primary. Bare repositories have no primary; a submodule's `.git` is a file. A2.2 and A2.5 are spikes. |
+| Python `shlex` (POSIX mode) | Source (seatbelt) | Removes quotes and backslash escapes the way bash does outside double quotes. Raises `ValueError` on an unclosed quote. |
+| git command-running options | Critique, verified on git 2.53.0 | `-c core.fsmonitor`, `-c diff.external`, `log --output`, `grep --open-files-in-pager` run a command or write a file through a read verb. |
 
 ### Key Discoveries
 
@@ -192,20 +210,28 @@ elsewhere 208, tmp or scratch repositories 26, no git at all 11, and git
 writes aimed at the primary or at an unknown target 61 (4%). On 8.5.9 (260
 denials in 1.8 days, about 147 a day against about 178 before it): linked
 worktree writes 134, linked worktree reads 99, primary-or-unknown writes 4
-(2%). The resample of 100 found linked worktree writes 39, read-only git 56
-(39 in worktrees, 15 in the primary, 2 in tmp), other repositories or remote
-hosts 2, a scratch-repository init 1, and primary writes 2: one real
-(`git checkout -q --detach` from the primary cwd) and one
-`git -C <primary> worktree add`. The audit's 4% is an upper bound, since it
-counted "unknown" with the primary; the resample puts it at 1 to 2%.
+(2%); the other 23 of the 260 are not broken out in the audit record. The
+resample of 100 found linked worktree writes 39, read-only git 56 (39 in
+worktrees, 15 in the primary, 2 in tmp), other repositories or remote hosts
+2, a scratch-repository init 1, and primary writes 2: one real (`git checkout
+-q --detach` from the primary cwd) and one `git -C <primary> worktree add`.
+
+Count reconciliation. 1,439 + 260 = 1,699, the audit's total. The resample
+drew from 1,683, sixteen fewer; the two figures come from separate extraction
+passes over the same transcripts, and the planner's record does not say which
+sixteen its pass left out. The 4% is an upper bound, since it counts
+"unknown" with the primary; the resample puts the primary at 1 to 2%. No
+threshold in this RDR rests on the difference.
 
 **R2. The real catches are a small, nameable class.** (Verified, 11-25
-analysis.) Of 2,199 denials, 56 (2.5%) were agent-chosen writes in the
-primary: mostly reviewers running `git checkout -q --detach origin/feature/...`
-in the primary cwd, `git add` in the primary, and unrequested `git push`.
-None was shown to have destroyed work. 53% were over-matches on read-only git
-or non-git text; 28.5% were agents in a caller-assigned worktree denied
-because of cwd or exact shape.
+analysis.) Of 2,199 denials in that earlier window, 56 (2.5%) were
+agent-chosen writes in the primary: mostly reviewers running `git checkout -q
+--detach origin/feature/...` in the primary cwd, `git add` in the primary,
+and unrequested `git push`. None was shown to have destroyed work. 53% were
+over-matches on read-only git or non-git text; 28.5% were agents in a
+caller-assigned worktree denied because of cwd or exact shape. R1 and R2
+cover different windows and classifiers, so their percentages are not
+compared.
 
 **R3. The guard's cost.** (Verified, audit.) 4,863 + 1,281 + 728 lines of
 guard, at least 6,280 lines of tests, 47 commits to `routing/` since 11-09,
@@ -220,20 +246,21 @@ past a deny list: a newline instead of `&&`, a pipe into `sh`, `com"mit"`,
 `che\ckout`, a 160-character window padded with `-c` flags, `g${x}it`. Every
 one is a bypass of a rule of the form "deny when I can see a write". Round 4's
 conclusion, that a parser enumerating write shapes is always one construct
-behind, is correct for that form. It does not apply to an allowlist: a rule
-that denies everything in the primary except commands it can read and prove
-read-only fails closed on every construct it does not understand. Structure
-is then parsed only to find where the command runs, and a target it cannot
-resolve is treated as the primary.
+behind, is correct for that form. It does not apply to an allowlist that is
+closed per verb and per flag, and that fails closed on every construct,
+flag, exception or timeout it does not understand. Structure is then parsed
+only to find where the command runs, and a target it cannot resolve is
+treated as the primary. The critique's finding that read verbs can run
+commands through flags and `-c` (Investigation 6) is why the allowlist must
+be per flag, not per verb.
 
 **R5. The harness has its own worktree check.** (Verified this session, source
 not located in this repository or the plugin cache.) For an agent dispatched
 with `isolation: "worktree"`, Claude Code refused `git switch -c
 feature/git-guard-...` and `git -C <path containing /git/nexus/> ...` with
-"names git more than once in a single command". It counts the word, so a
-branch name or path containing `git` trips it. This RDR does not rely on that
-check: dispatches without isolation do not get it, and its behaviour is not
-ours to pin.
+"names git more than once in a single command". It counts the word. This
+RDR does not rely on that check: dispatches without isolation do not get it,
+and its behaviour is not ours to pin.
 
 ### Critical Assumptions
 
@@ -242,63 +269,140 @@ ours to pin.
 - [ ] A2.2 The parent of `git rev-parse --path-format=absolute --git-common-dir`
   is the primary's top level for every non-bare repository, including when
   run from a linked worktree. — **Status**: Unverified — **Method**: Spike
-  (Phase 1 tests run it against a real primary, two linked worktrees, a bare
-  repository and a submodule)
-- [ ] A2.3 The seatbelt tokenizer resolves the verb and the `-C`, `cd`,
-  `VAR=`, `--git-dir`/`--work-tree` and `GIT_DIR`/`GIT_WORK_TREE` targets of
-  every plain command in the resample's replay set. — **Status**: Unverified
-  — **Method**: Spike (the replay fixture in Phase 1)
+- [ ] A2.3 The tokenizer and the new separator-preserving split resolve the
+  verb, flags and target of every plain command in the replay fixture.
+  — **Status**: Unverified — **Method**: Spike (the replay fixture, Phase 1)
 - [ ] A2.4 A plugin older than Phase 1 reads `subagent_git: "target"` as
-  strict and reports a problem, so a project file that names `target` is
-  safe under an old plugin. — **Status**: Verified — **Method**: Source
+  strict and reports a problem. — **Status**: Verified — **Method**: Source
   Search (RDR-259 Decision 4: "`subagent_git` present with any other value or
   type: strict")
+- [ ] A2.5 Run in an exact target directory, `git rev-parse --show-toplevel
+  --git-dir --git-common-dir` classifies it correctly as primary, linked
+  worktree or neither in each of these cases: a linked worktree nested inside
+  the primary's directory (nexus's `.claude/worktrees/*`), a plain directory
+  inside the primary that holds worktrees, a directory outside the payload
+  cwd and the session root, a `--git-dir`/`GIT_DIR` pointing at the common
+  dir with `--work-tree` pointing at a worktree, and the reverse.
+  — **Status**: Unverified — **Method**: Spike (Phase 1 Step 0, before any
+  implementation code)
 
 ## Proposed Solution
 
 ### Approach
 
 Add a third `subagent_git` value, `target`, ordered `seatbelt` < `target` <
-`strict`. Under `target` the guard resolves where each git command will run
-and what it writes, and denies only what reaches the primary or shared
-state. nexus switches it on in `.nexus/project.json`; plugin users keep the
-seatbelt. After a two-week soak in nexus the proximity scan and
-`_git_admit.py` are deleted and `strict` comes to mean the target rule.
+`strict`. Under `target` the guard resolves where each git, gh or hub
+command will run and what it writes, and denies only what reaches the primary
+or shared state. nexus switches it on in `.nexus/project.json`; plugin users
+keep the seatbelt. During the soak `strict` runs the old scan and the target
+rule together, denying when either does. After a two-week soak the proximity
+scan and `_git_admit.py` are deleted and `strict` comes to mean the target
+rule.
 
 ### Technical Design
 
 #### Decision 1: The rule
 
 The guard reads only subagent calls; the main session is never denied (no
-`agent_id`). For each git command in command position, it computes the
-**target set**: every directory the command could run git in. Sources, in
-order: the payload cwd; a `cd X` or `pushd X` before it joined by `&&` (the
-target is X); a `cd X` joined by `;`, `||` or a newline (both X and the
-previous directory, since the `cd` may fail); `-C <path>` (relative to the
-directory before it); `--git-dir`, `--work-tree`; `GIT_DIR=` and
-`GIT_WORK_TREE=` prefixes or `export`s earlier in the same command; and a
-literal `VAR=/abs/path` assignment earlier in the same command when the path
-is written as `$VAR` or `"$VAR"`. A path the hook cannot resolve to a literal
-(a substitution, `~user`, a variable set in an earlier tool call) is treated
-as the primary. The **session repository** is the repository of the payload
-cwd; its primary is the parent of its common directory (A2.2).
+`agent_id`).
 
-A command is denied when any of these holds, and allowed otherwise.
+**The session repository.** The repository whose primary the rule protects is
+the one containing the session root (`CLAUDE_PROJECT_DIR`, which RDR-259's
+reader already uses), or, when that is not a repository, the one containing
+the payload cwd. When neither is a repository, rows A and C protect nothing
+and B and the seatbelt rows still run against every target that resolves into
+a repository.
 
-**(A) Primary, not read-only.** A target is the session repository's primary
-and the git verb is not on the closed read-only allowlist. The allowlist
-names verbs and, where a verb has write forms, the read forms only: `status`,
-`diff`, `log`, `show`, `blame`, `grep`, `rev-parse`, `rev-list`, `ls-files`,
-`ls-tree`, `cat-file`, `merge-base`, `describe`, `shortlog`, `name-rev`,
-`for-each-ref`, `show-ref`, `check-ignore`, `branch` with no argument or only
-list flags (`--list`, `-a`, `-r`, `-v`, `-vv`, `--contains`, `--merged`,
-`--no-merged`, `--show-current`), `tag` with `-l`/`--list` or no argument,
-`stash list` and `stash show`, `worktree list`, `remote` with no argument,
-`-v`, `show` or `get-url`, and `config` with `--get`, `--get-all`,
-`--get-regexp`, `--list`/`-l` or `--show-origin`. The table lives in one
-module constant and is pinned by a test that lists it. A verb token that
-holds an expansion, a quote the tokenizer could not close, or anything not
-on the table is not read-only.
+**Classifying a target.** Each target directory is classified by running
+`git rev-parse --path-format=absolute --show-toplevel --git-dir
+--git-common-dir` with that exact directory as cwd and every `GIT_*`
+variable removed from the spawn's environment. It is **the primary** when its
+common dir is the session repository's common dir and its git dir equals that
+common dir. It is **a linked worktree** of the session repository when the
+common dir matches and the git dir is under `<common>/worktrees/`. It is
+**elsewhere** otherwise. Path prefixes are never compared: nexus's linked
+worktrees under `.claude/worktrees/` sit inside the primary's directory, and
+a directory there that is not itself a worktree (`.claude/worktrees` itself)
+is the primary (A2.5). A `--git-dir` or `GIT_DIR` target is classified by the
+git dir it names: equal to the common dir means the primary, whatever
+`--work-tree` says, because the index and HEAD live there.
+
+**The target set.** For each command in command position, the guard computes
+every directory it could run in. This needs a new split that keeps the
+separator between commands; the seatbelt's `_split_commands` throws it away,
+so this is new code in `_git_target.py`, built on the seatbelt's tokens.
+
+| Form | Target set |
+| --- | --- |
+| no `cd` | the payload cwd |
+| `cd X && cmd` | X |
+| `cd X; cmd`, `cd X` then newline, `cd X \|\| true; cmd` | X and the directory before it (the `cd` may fail) |
+| `cd X \|\| exit [n]; cmd`, `cd X \|\| return` | X |
+| `cd X & cmd`, `cd X \| cmd` | the directory before it (the `cd` runs in a subshell) |
+| `( cd X && cmd )`, `{ cd X && cmd; }` | X inside; the outer directory after the group |
+| `if cd X; then cmd` | X |
+| `cd X && cd Y && cmd` | Y resolved against X |
+| `cd` alone, `cd ~` | the account home |
+| `cd -`, `cd "$OLDPWD"` | unresolvable |
+| `cd -P X`, `cd -L X`, `cd -- X` | X |
+| `pushd X && cmd`; `popd` | X; unresolvable after `popd` |
+| relative `cd x` when `CDPATH` is set in the hook's environment or assigned in the command | unresolvable |
+| `-C <path>` (each one, applied in order) | the path, relative to the directory before it |
+| `--git-dir`, `--work-tree`, `GIT_DIR=`, `GIT_WORK_TREE=` (prefix or earlier `export`) | the named git dir or work tree |
+| `$VAR` or `"$VAR"` after a literal `VAR=/abs/path` earlier in the same command | the path |
+| any other expansion, `~user`, a substitution | unresolvable |
+
+An **unresolvable** target counts as the primary for rows A and G.
+Each `cd` form above has a deny test that puts the primary in the target set.
+
+**Rows.** A command is denied when any row holds, and allowed otherwise.
+
+**(A) Primary, not on the read-only allowlist.** A target is the primary and
+the command is not, verb and every flag, on the closed read-only allowlist.
+The allowlist is per verb and per flag: a verb is listed with the flags it
+may carry, and any flag not listed for it denies. It starts from these read
+forms: `status`, `diff`, `log`, `show`, `blame`, `grep`, `rev-parse`,
+`rev-list`, `ls-files`, `ls-tree`, `cat-file`, `merge-base`, `describe`,
+`shortlog`, `name-rev`, `for-each-ref`, `show-ref`, `check-ignore`, `branch`
+with only list flags, `tag` with `-l`/`--list` or nothing, `stash list` and
+`stash show`, `worktree list`, `remote` with nothing, `-v`, `show` or
+`get-url`, `config` with `--get`, `--get-all`, `--get-regexp`, `--list`/`-l`
+or `--show-origin`, and two conditioned writes:
+
+- `fetch` with no `<src>:<dst>` refspec, no `--prune`/`-p`, `-f`/`--force`,
+  `--update-head-ok`, `--refmap`, `--upload-pack` or `--recurse-submodules`.
+  A fetch from a linked worktree updates the same remote-tracking refs, so
+  allowing it from the primary adds no shared-state exposure.
+- `worktree add <path>` where the path does not exist and is a literal, with
+  `-b <new branch>` or `--detach` and nothing else from `-B`, `-f`/`--force`,
+  `--lock` or `--orphan`.
+
+The final table is derived in Phase 1 from the replay fixture's read-only
+commands and the git documentation for each listed verb, and pinned by a test
+that prints it; this RDR's list is the seed, not the contract.
+
+Whatever the verb, these deny when a target is the primary: a global `-c`
+other than a short benign set (`color.*`, `core.quotePath`, `advice.*`,
+`log.decorate`, `diff.noprefix`); `--config-env`; `--exec-path`; `-p` /
+`--paginate`; a `GIT_EXTERNAL_DIFF`, `GIT_SSH_COMMAND`, `GIT_SSH`,
+`GIT_PAGER`, `PAGER`, `GIT_EDITOR`, `EDITOR`, `GIT_SEQUENCE_EDITOR`,
+`GIT_ASKPASS` or `GIT_CONFIG_*` prefix or earlier `export`; and the flags
+`--output`, `-O`/`--open-files-in-pager`, `--ext-diff` and `--textconv`. A
+verb token that holds an expansion or an unclosed quote is not on the
+allowlist.
+
+**(G) gh and hub aimed at the primary.** A target is the primary and the
+command is a `gh` or `hub` verb not on their read-only allowlists. gh's:
+`pr view|list|diff|checks|status`, `issue view|list|status`,
+`run view|list`, `workflow view|list`, `repo view`, `release view|list`,
+`search ...`, `auth status`, and `api` with no `-X`/`--method` other than
+`GET` and no `-f`/`-F`/`--field`/`--raw-field`/`--input` (they make it a
+POST). gh's global `-R`/`--repo` is skipped to reach the verb; a user-defined
+gh alias or extension is not on the list. hub forwards git verbs, so a hub
+command is read as git under row A; hub's own verbs are not on the list. This
+row replaces nexus-0l6zh's HEAD-mover rules (Gap 3), denies more of gh's
+surface than they did, and applies only to the primary; in a linked worktree,
+`gh pr checkout` moves that worktree's own HEAD and is allowed.
 
 **(B) Shared-state writes, from any checkout of the session repository.**
 
@@ -311,105 +415,193 @@ on the table is not read-only.
   something to lose, `checkout` with a pathspec or `-f`, `switch -f`,
   `restore` of the working tree, `reset --hard`/`--merge`/`--keep`, `rm -f`,
   `stash` push, and `clean` whose dry run lists anything. Keeping every
-  seatbelt row makes `target` a superset of `seatbelt`, so a project's
-  `target` cannot loosen a user's seatbelt (Gap 5).
+  seatbelt row makes `target` a deny-superset of `seatbelt`, so a project's
+  `target` cannot loosen a user's seatbelt (Gap 5). A Phase 1 test checks
+  the superset over the whole suite.
 - B2. Other writes to shared config: any `git config` write that lands in
   the common `.git/config` (every write without `--worktree`, and a
   `--worktree` write when `extensions.worktreeConfig` is off, since git then
-  writes the common file); `remote add`, `set-url`, `remove`, `rename`; and
-  setting the upstream of a branch that is not the target worktree's own
-  (`branch -u`/`--set-upstream-to` naming another branch). Config reads are
-  allowed.
-- B3. `worktree remove`, `move`, `lock`, `unlock` and `prune`, whichever
-  worktree they name, the caller's own included: the caller harvests a
-  worktree and removes it.
+  writes the common file); `remote add`, `set-url`, `remove`, `rename`;
+  setting the upstream of a branch that is not the target worktree's own;
+  `sparse-checkout set|add|init|disable|reapply` when
+  `extensions.worktreeConfig` is off (it then writes `core.sparseCheckout`
+  to the common config). Config reads are allowed.
+- B3. `worktree remove`, `move`, `lock`, `unlock`, `prune` and `repair`.
+  `repair` rewrites other worktrees' links. Own-tree removal and
+  `lock`/`unlock` go beyond ruling 3's wording (For Sam at accept, items 1
+  and 2).
 - B4. Deleting, moving or force-setting a branch that is checked out in
   another worktree: `branch -d/-D/-m/-M/-f`, `checkout -B`, `switch -C`,
   `update-ref` naming it. The hook reads `git worktree list --porcelain` to
   know which branches are checked out where. Tags are not checked out, so
   `tag -d` is not a B4 case. Git refuses some of these forms itself; the
-  tests assert the hook denies first.
+  tests assert the hook denies first. The force-set forms go beyond ruling
+  3's wording (For Sam at accept, item 3).
 - B5. `stash pop`, `stash drop`, `stash clear` (`refs/stash` is one stack for
   every worktree, so popping "my" entry can pop a sibling's), and `gc`,
   `prune`, `repack -d`, `reflog expire`, `maintenance run`/`start`/`register`.
   `stash push` and `stash apply <sha>` stay allowed outside the seatbelt's
   state row.
+- B6. Other shared refs: `notes add|append|copy|edit|merge|remove|prune`,
+  `replace` (any write form), `update-ref --stdin` (it can name any ref, and
+  the hook cannot read stdin), and `symbolic-ref` writes.
+- B7. Shared storage: `submodule add|init|deinit|update|sync|absorbgitdirs`
+  (they write `.git/modules` and the common config), and `lfs
+  install|uninstall|prune|migrate` (hooks, config, the shared LFS store,
+  history). `lfs fetch`, `pull` and `checkout` are allowed outside the
+  primary.
 
-**(C) Hidden git aimed at the primary.** The command holds git text the
-tokenizer cannot resolve to a plain command: `bash -c`, `sh -c`, `zsh -c`,
-`eval`, a pipe or heredoc into a shell, `xargs git`, `find -exec`/`-execdir
-git`, `env -S`, or a variable as the command word (`$G status`,
-`"${GIT}" commit`). It is denied when the payload cwd or any resolved target
-is the primary, with this message: "spell the git command plainly, as its own
-command, with its target written as a literal path, so the guard can read
-it". Elsewhere it is allowed. Scripts on disk remain a gap (Sam's ruling 4),
-and so do B rows hidden this way in a linked worktree.
+**(C) Hidden commands that could reach the primary.** The trigger is any of:
 
-**Allowed, by construction**: commit, add, reset, checkout, restore, rebase,
-merge, cherry-pick, a non-force push of the worktree's own branch, fetch, and
-`worktree add`, in a linked worktree, unless a B row fires; any git in a
-repository that is not the session repository, beyond the seatbelt rows;
-git over `ssh` to another host. The `remote-test-hosts` file and its
+- a command word that is or contains an expansion (`$G status`,
+  `"${GIT}" commit`, `$(which git)`, a backtick);
+- a shell given a string: `bash`, `sh`, `zsh`, `dash`, `ksh`, `fish` with
+  `-c`, or fed by a pipe, a heredoc or a here-string; `eval`; `source` or
+  `.` of a non-literal path;
+- a command runner: `xargs`, `find -exec`/`-execdir`/`-ok`, `parallel`,
+  `env -S`, `watch`, `script -c`, `su -c`, `flock ... -c`, and any wrapper the
+  seatbelt skips (`nohup`, `timeout`, `sudo`, `nice`, `exec`, `command`,
+  `env`) around one of these;
+- an interpreter given inline program text (`python`/`python3`, `node`,
+  `perl`, `ruby` with `-c`/`-e`, or fed by a pipe or heredoc) whose text
+  contains the word `git`, `gh` or `hub`. This catches a `subprocess.run(["git",
+  ...])`; it also re-creates, in the primary only, the false denial of a
+  python heredoc that merely mentions git (R3). A script on disk run by an
+  interpreter (`python x.py`, `uv run x.py`, `make`, `npm run`) is the named
+  gap;
+- git's own command-running forms, anywhere in a git command: a `-c
+  alias.*=!...` or a `!` alias, `rebase --exec`/`-x`, `bisect run`,
+  `submodule foreach`, `--upload-pack`/`--receive-pack`, `-c core.sshCommand`,
+  `-c core.fsmonitor`, `-c diff.external`, `-c core.pager`, `-c core.editor`,
+  `-c sequence.editor`;
+- `ssh` to a loopback name (`localhost`, `127.0.0.0/8`, `::1`, the machine's
+  own host name and its `.local` form). Its remote command runs on this
+  machine; it is read as hidden text whose outer directory is the account
+  home.
+
+Row C denies when the outer command's target set (the payload cwd as moved by
+any `cd`, `-C` and the rest) includes the primary, or when the hidden text
+contains the primary's path in any spelling the hook can derive (absolute,
+real path, `~/`-relative, MSYS `/c/...`, Windows `C:\` and `C:/`) or the
+string `CLAUDE_PROJECT_DIR`. So a `bash -c 'git -C /primary commit'` sent
+from a linked worktree is denied. The message: "spell the command plainly, as
+its own command, with its target written as a literal path, so the guard can
+read it". Hidden text whose outer target is not the primary and that does
+not name the primary is allowed (Sam's ruling 4); a B row reached that way,
+and scripts on disk, are the gaps.
+
+**Allowed.** Commit, add, reset, checkout, restore, rebase, merge,
+cherry-pick, a non-force push of the worktree's own branch, fetch, `worktree
+add` and gh's local movers, in a linked worktree, unless a B row fires; any
+command in a repository that is not the session repository, beyond the
+seatbelt rows; `ssh` to another host. The `remote-test-hosts` file and its
 carve-out retire; `_git_admit.py`'s shapes are not needed.
+
+**Failure paths fail closed.** "Unresolvable counts as the primary" must hold
+when the hook itself fails, not only when a path is unreadable. Under
+`target`, the guard wraps the target rule in its own handler, as `_admission`
+does today, because `run_hook(fail_closed=False)` would otherwise allow on a
+crash. On an exception in the target rule, a tokenize failure (an unclosed
+quote, which the seatbelt passes today), or a git spawn that fails or times
+out, the command is denied unless the payload cwd has already been
+classified as a linked worktree or elsewhere and the command text does not
+contain the primary's path or a row C trigger. Each git spawn has a timeout
+of at most 1.5 seconds, and the rule keeps a total budget of about 3 seconds
+across its spawns, inside the hook's 5-second registration timeout; when the
+budget runs out the same fail-closed rule applies. The deny says the state
+could not be read and names the step.
 
 **Hand-back (Sam's ruling 2).** RDR-184's rule that a subagent hands back
 diffs instead of committing holds in the primary mechanically, through (A).
 In the session's own linked worktree, where a main session and its
-subagents share one index, it holds by guidance only: the SubagentStart Git
-row and the orchestration skill.
+subagents share one index, it holds by guidance only: the amended Git row
+(Decision 4) and the orchestration skill.
 
-**Deny text.** One short message per class, each naming the target it
-resolved and the working shape: for (A), "run it in a linked worktree, or
-hand back the diff"; for (B), which row and why the state is shared; for (C),
-the spell-it-plainly sentence. No message is longer than 400 bytes.
+**Deny text.** One short message per row, each naming the target it
+resolved and the working shape: for (A) and (G), "run it in a linked
+worktree, or hand back the diff"; for (B), which row and why the state is
+shared; for (C), the spell-it-plainly sentence; for a failure path, which
+step could not be read. No message is longer than 400 bytes.
 
-#### Decision 2: The setting
+#### Decision 2: The setting, and strict during the soak
 
 - `SETTINGS["subagent_git"]` accepts `"seatbelt"`, `"target"`, `"strict"` in
   both `_audience.py` copies; order `seatbelt` < `target` < `strict`, strictest
   wins, as RDR-259 Decision 3. `guard_mode` returns one of the three and still
   answers strict on any error. The failure table (RDR-259 Decision 4) is
   unchanged during the soak: an unreadable file forces strict.
+- **Strict during the soak runs both rules**: the old scan, then the target
+  rule, denying when either denies. So `strict` is a deny-superset of
+  `target`, and a user's `strict`, or a stale `"strict"` in a feature branch's
+  copy of `project.json` (RDR-259 reads the strictest of the session root's
+  working tree and `HEAD` and the payload checkout), never runs a weaker rule
+  than nexus's `target`. A Phase 1 test checks the subset law over the whole
+  suite and the replay fixture: every command `target` denies, `strict`
+  denies; every command `seatbelt` denies, `target` denies.
+- **The HEAD-ask trigger.** Today the guard asks the committed copy of the
+  project file only when the strict scan would deny (Technical Environment).
+  Phase 3 deletes that scan, so the trigger changes now: under a working-tree
+  mode below `target`, the guard asks `HEAD` when the command text has a
+  `git`, `gh` or `hub` word in command position or a row C trigger. The check
+  is text only and starts no process, so a plugin user's ordinary Bash calls
+  still start none.
 - `docs/settings.md` gains the value and its row; the key table test keeps
   the doc and `SETTINGS` in step.
-- The SubagentStart Git row is shown for `target` as well as `strict`. Its
-  text is unchanged; it already describes the target rule ("linked worktrees
-  exempt"). The predicate change is in `src/nexus/hooks/subagent_start.py`,
-  the wheel, so Phase 1 ships in a full conexus release, not the plugin-only
-  fast lane.
-- `tests/plugin-audience.yaml`: a new module `hooks/scripts/routing/_git_target.py`
-  entry (wrapper and predicates, `not_injected` for its constants of 40
-  characters or more, each deny message declared `injected`), and the
-  `_ORCH_GIT` row's evidence line updated to "strict or target". No new hook
-  registration: the existing PreToolUse Bash registration dispatches on the
-  mode.
+- `tests/plugin-audience.yaml`: a new module entry for
+  `hooks/scripts/routing/_git_target.py` (wrapper, predicates, `not_injected`
+  for its constants of 40 characters or more, each deny message declared
+  `injected`); the Git row's changed text and evidence line (Decision 4); and
+  the Phase 2 oracle's registration (Phase 2 Step 2). The PreToolUse Bash
+  registration itself does not change.
 
 #### Decision 3: What `strict` means after the soak
 
 Phase 3 deletes the proximity scan. `strict` stays an accepted value, so no
 existing file reports a problem, and from then on runs the target rule; the
-order collapses to `seatbelt` < `target` = `strict`. A forced strict (an
-unreadable or malformed project file) therefore means the target rule. The
+order becomes `seatbelt` < `target` = `strict`. A forced strict (an
+unreadable or malformed project file) therefore means the target rule. That
+is a loosening against today, where a forced strict runs the full scan: a
+broken file in nexus will then allow commits in a linked worktree that today
+it denies. RDR-259's "safety keys fail toward the protection" still holds in
+the sense that the forced value is the strictest rule that exists. The
 `forced_strict_clause` text and the settings validator say so.
+
+#### Decision 4: The SubagentStart Git row
+
+The row's text says "linked worktrees exempt", which tells an agent in a
+shared session worktree that it may commit, the opposite of ruling 2's
+guidance. Under `target` and `strict` the row changes to: "| Git | The
+primary checkout is read-only for agents and shared state (stash, other
+worktrees' branches, config) is off limits; a hook enforces both. In a
+worktree your caller also works in, hand back diffs+paths unless your brief
+says to commit. |". The constant is in the wheel
+(`src/nexus/hooks/subagent_start.py`); its audience entry's evidence names
+both values. This is why Phase 1 needs a full conexus PyPI release, not the
+plugin-only fast lane.
 
 ```text
 // Illustrative interface; verify during implementation
-_git_target.verdict(command: str, cwd: str, payload: dict) -> Verdict | None
-    # None: allow. Verdict(row: "A" | "B1".."B5" | "C", target: str, reason: str)
-_git_target.targets(tokens, cwd) -> set[str]   # unresolvable -> {PRIMARY}
-_git_target.primary_of(path: str) -> str | None   # None: bare repo or not a repo
+_git_target.verdict(command: str, cwd: str, payload: dict,
+                    resolver: Resolver, budget_s: float = 3.0) -> Verdict | None
+    # None: allow. Verdict(row: "A" | "G" | "B1".."B7" | "C" | "FAIL", target: str, reason: str)
+Resolver.classify(path: str) -> "primary" | "worktree" | "elsewhere"   # raises on spawn failure or timeout
+_git_target.split_with_separators(tokens) -> list[tuple[list[str], str]]   # new; keeps &&, ;, ||, |, &
 ```
+
+The resolver is passed in, so a test can hand in one that raises or hangs
+without a test-only switch in the product.
 
 ### Existing Infrastructure Audit
 
 | Proposed Component | Existing Module | Decision |
 | --- | --- | --- |
-| Command-position tokenizer | `_user_git_seatbelt.py` | Reuse: the target module imports its tokenizer; no second parser. |
+| Tokenizer | `_user_git_seatbelt.py` | Reuse its tokens. |
+| Separator-preserving split, cd grammar | none (`_split_commands` drops separators) | New, in `_git_target.py`. |
 | Seatbelt rows (B1) | `_user_git_seatbelt.py` | Reuse unchanged; target runs them first. |
-| Target resolution, A, B2-B5, C | none | New: `routing/_git_target.py`. Under the 1,500-line cap. |
-| Proximity scan, admitted shapes, remote-host carve-out | `subagent_git_write_requires_orchestrator.py`, `_git_admit.py`, `_audience.remote_test_hosts` | Replace: kept through the soak as the `strict` path and the shadow verdict, deleted in Phase 3. |
-| Mode reader | `_audience.py` (both copies) | Extend: third value. |
-| SubagentStart Git row | `src/nexus/hooks/subagent_start.py` | Extend: shown for target too. |
+| Target classification, A, G, B2-B7, C, failure paths | none | New: `routing/_git_target.py`, under the 1,500-line cap. |
+| Proximity scan, admitted shapes, gh/hub matchers (`_gh_match`, `_first_hub_command`), remote-host carve-out | `subagent_git_write_requires_orchestrator.py`, `_git_admit.py`, `_audience.remote_test_hosts` | Replace: kept through the soak inside `strict`, deleted in Phase 3. |
+| Mode reader | `_audience.py` (both copies) | Extend: third value; strict runs both rules. |
+| SubagentStart Git row | `src/nexus/hooks/subagent_start.py` | Extend: shown for target; text amended. |
 
 ### Decision Rationale
 
@@ -418,16 +610,18 @@ primary's tree, index or HEAD (R2), and its cost lies everywhere else (R1,
 R3). A rule keyed on the target protects that class by construction and
 leaves the rest alone. Round 4's objection to structural parsing (R4) was
 against parsing to find writes; here parsing finds only the target, and in
-the primary the rule is an allowlist that fails closed on whatever it cannot
-read, so the bypass catalogue of rounds 1 to 9 (newline separators, quote
+the primary the rule is an allowlist closed per verb and per flag that fails
+closed on whatever it cannot read, including its own exceptions and
+timeouts. The bypass catalogue of rounds 1 to 9 (newline separators, quote
 and backslash fusion, flag padding, spliced expansions) does not reopen: each
-of those shapes yields either a verb not on the allowlist or an unresolvable
-command, and both deny in the primary. The new exposure is the inverse one,
-a target misread as a linked worktree, which Risk 1 covers.
+of those shapes yields a verb or flag not on the allowlist, an expansion in
+the command word (row C), or a tokenize failure, and all of them deny in the
+primary. The new exposure is the inverse one, a target misread as a linked
+worktree, which Risk 1 covers.
 
 Shipping as a third value rather than changing `strict` keeps nexus's
 rollback to one line of `.nexus/project.json` during the soak and leaves
-every plugin user exactly where they are.
+every plugin user where they are.
 
 ## Alternatives Considered
 
@@ -456,10 +650,10 @@ without changing what produces them.
 
 **Cons**: The seatbelt's state rows do catch the nexus-3c92m incident
 itself (`checkout -- <file>` with changes to lose). They do not catch the
-real catches R2 names: `git checkout --detach` or a branch switch in the
-primary moves HEAD under the main session, and `git add` or `commit` in the
-primary is RDR-184 Gap 4's shared-index sweep. Nor do they protect against
-the shared-state rows B2 to B5.
+real catches R2 names: `git checkout --detach`, a branch switch or `gh pr
+checkout` in the primary moves HEAD under the main session, and `git add` or
+`commit` in the primary is RDR-184 Gap 4's shared-index sweep. Nor do they
+cover rows B2 to B7.
 
 **Reason for rejection**: Sam's ruling 1; it gives up the one class that
 earns the guard.
@@ -467,113 +661,161 @@ earns the guard.
 ### Briefly Rejected
 
 - **Change `strict` in place, no soak**: one release with no way back but a
-  revert and another release; the shadow comparison (Phase 2) would not exist.
+  revert and another release, and no soak measurement.
 - **Deny all hidden git everywhere**: the audit's own scan scripts and the
   python-heredoc class (R3) would keep tripping in linked worktrees where
   they cannot reach the primary.
+- **Treat interpreter inline text as a gap too**: it leaves a
+  `subprocess.run(["git", "commit"])` from the primary unguarded, the cheapest
+  hidden write there is; the cost of catching it falls only in the primary.
 
 ## Trade-offs
 
 ### Consequences
 
 - Positive: nexus guard denials should fall from about 150 a day to the
-  primary-and-shared-state class; the target is under 10 a day (Phase 3).
+  primary-and-shared-state class; the target is under 10 a day (Phase 2).
 - Positive: about 6,000 lines of guard and its tests leave the tree in
   Phase 3.
 - Negative: in a session's own linked worktree, a subagent may commit or
   stage in an index the main session also uses. That is RDR-184 Gap 4 in a
   smaller place, accepted by Sam's ruling 2.
-- Negative: hidden git and scripts on disk in a linked worktree are not
+- Negative: hidden commands and scripts on disk in a linked worktree are not
   read, so a B row can be reached that way.
+- Negative: after Phase 3, a forced strict is weaker than today's (Decision 3).
+- Negative: gh commands that only change the remote (`gh pr create`, `gh pr
+  merge`) are denied from the primary, where nexus-0l6zh allowed them; an
+  agent runs them from a linked worktree or hands them back.
 
 ### Risks and Mitigations
 
-- **Risk 1**: the tokenizer misreads a target and a primary write passes.
-  **Mitigation**: unresolvable targets count as the primary; a `;`-joined
-  `cd` contributes both directories; the replay fixture of real denied
-  commands; and the Phase 2 shadow verdict, which logs every command strict
-  denies and target allows, each one classified by hand before Phase 3.
-- **Risk 2**: a user's `strict` over a project's `target` runs the old
-  scan during the soak, which exempts linked worktrees wholesale and so
-  allows some B1 rows target denies. **Mitigation**: none needed beyond
-  the soak's end; Phase 3 makes `strict` the target rule.
-- **Risk 3**: flipping `.nexus/project.json` before the release is installed
+- **Risk 1**: the tokenizer or the new split misreads a target and a primary
+  write passes. **Mitigation**: unresolvable targets count as the primary;
+  every `cd` form has a deny test; failures fail closed; the replay fixture;
+  and the Phase 2 oracle, which watches the primary's state rather than
+  either parser.
+- **Risk 2**: flipping `.nexus/project.json` before the release is installed
   everywhere. **Mitigation**: A2.4: an old plugin reads `target` as strict
-  and reports it, so the failure is the current behaviour plus a notice.
-  Flip after the release is installed anyway.
-- **Risk 4**: git spawns per call (common dir, worktree list) slow every
-  subagent Bash call. **Mitigation**: spawn only when the command has a git
-  word in command position; measure p50 and p95 against the current guard in
-  Phase 1 and record both.
+  and reports it. Flip after the release is installed anyway.
+- **Risk 3**: git spawns per call (classification, worktree list) slow every
+  subagent Bash call, or a hung git stalls it. **Mitigation**: spawn only when
+  the command has a git, gh or hub word in command position or a row C
+  trigger; the 1.5-second spawn and 3-second total caps; the latency
+  done-when in Phase 1.
+- **Risk 4**: strict running both rules during the soak doubles strict's
+  false denials for anyone on strict. **Mitigation**: nexus moves to `target`
+  in Phase 2; strict is then only for users who chose it, until Phase 3.
 
 ### Failure Modes
 
-- A false allow is silent; the shadow log (Phase 2) is how it is seen.
+- A false allow is silent; the Phase 2 oracle is how it is seen.
 - A false deny is visible in the hand-back; the deny text names the target
-  it resolved, so the agent or the reader can see the misread.
-- git cannot be started or times out while resolving the primary: every
-  target is treated as the primary, and the message says the state could not
-  be read.
+  and row, so the agent or the reader can see the misread.
+- git cannot be started or times out, the tokenizer fails, or the rule
+  raises: denied by the failure-path rule, with the step named.
 
 ## Implementation Plan
 
 ### Prerequisites
 
-- [ ] Sam accepts this RDR.
+- [ ] Sam accepts this RDR, with his choices on "For Sam at accept".
 - [ ] At accept, the epic and phase beads below are created (Sam's ruling 5).
 
 ### Minimum Viable Validation
 
 Phase 1's behaviour suite: the hook run as a subprocess against real tmp
-repositories (a primary, two linked worktrees, another repository, a scratch
-repository) denies a `git checkout -q --detach` and the nexus-3c92m incident
-commands from the primary cwd, and allows a commit in a linked worktree
-reached by `cd <wt> &&`, `git -C <wt>` and `W=<wt>; git -C "$W"`.
+repositories (a primary, two linked worktrees one of them nested inside the
+primary's directory, another repository, a scratch repository) denies `git
+checkout -q --detach`, `gh pr checkout`, `git log --output=f` and the
+nexus-3c92m incident commands from the primary cwd, and allows a commit in a
+linked worktree reached by `cd <wt> &&`, `git -C <wt>` and `W=<wt>; git -C
+"$W"`.
 
-### Phase 1: `target` mode in the plugin
+### Phase 1: `target` mode
 
 Test first. Every test drives the hook as a subprocess with a real payload
-against real repositories; no mocked git.
+against real repositories, except the injected-resolver tests, which call
+`verdict` with a resolver that raises or sleeps.
 
-#### Step 1: Tests
+#### Step 0: Spikes
 
-- One deny test per row: (A) each non-read-only verb class in the primary
-  (commit, add, checkout `--detach`, switch, reset, stash push, worktree add,
-  push), and each target form reaching the primary (cwd, `-C`, `cd X &&`,
-  `cd X;`, `GIT_DIR=`, `--work-tree`, an unresolvable `-C "$(...)"`); B1 one
-  test per seatbelt row in a linked worktree; B2 config write, `--worktree`
-  write without `extensions.worktreeConfig`, `remote set-url`, upstream of
-  another branch; B3 `worktree remove` of a sibling and of its own tree; B4
-  `branch -D`, `branch -f` and `update-ref` of a branch checked out in the
-  other worktree; B5 `stash pop` of a sibling's entry, `gc`, `maintenance
-  run`; (C) `bash -c 'git commit ...'`, `eval`, `| sh`, `xargs git`, `find
-  -exec git`, `$G commit` from the primary cwd. Each asserts the hook denies
-  before git runs (the repository's state is unchanged after).
-- One allow test per false-denial class the audit and resample sampled: a
-  commit and add in a linked worktree by cwd, `cd`, `-C` and `VAR=` forms;
-  read-only git in the primary (`log -- scripts/git-push-develop.sh`,
-  `merge-base --is-ancestor`, `stash list | head`, `grep` for a verb word);
-  read-only git with python, sed or awk in the same command; a python heredoc
-  whose text says `git commit`; a scratch-repository `init`, `config` and
-  commit; a fetch of a feature branch; a non-force push of the worktree's
-  branch; `ssh <host> 'cd x && git checkout ...'`; `bash -c 'git commit'` in
-  a linked worktree. The fetch, push and scratch cases run from a linked
-  worktree cwd.
-- The bypass catalogue of nexus-3c92m rounds 1 to 9, run in the primary,
-  all deny.
-- A replay fixture of the resample's 100 commands, scrubbed, each with its
-  expected verdict.
-- Windows path forms: `-C C:\x` quoted, `C:/x`, `/c/x`, and a backslash path
-  the tokenizer cannot resolve (which must deny in the primary).
-- Settings: `target` parsed, ordered and combined in both `_audience.py`
-  copies; an unknown value still forces strict; the docs table test.
+A2.2 and A2.5 against real repositories, results on the Phase 1 bead before
+any implementation code.
+
+#### Step 1: Tests, from one case table
+
+All deny and allow cases live in one table (command, cwd, expected verdict,
+expected row), and the tests are generated from it. A non-vacuity test fails
+unless the table has at least one deny case for every row id (A, G, B1 to
+B7, C, FAIL), every `cd` form in Decision 1's table, every exec-bearing flag
+and prefix in row A, every row C trigger, and every failure path; at least
+one allow case for every false-denial class below; and unless the number of
+executed cases equals the table's length with zero skipped.
+
+- **Deny, row A**: commit, add, checkout `--detach`, switch, reset, stash
+  push, push, a `worktree add` that breaks its conditions, a fetch that
+  breaks its conditions; each through cwd, `-C`, every `cd` form,
+  `GIT_DIR=`, `--git-dir=<common>` with `--work-tree=<wt>`, and an
+  unresolvable `-C "$(...)"`; and each exec-bearing global, prefix and flag on
+  an allowlisted verb (`git -c core.fsmonitor=x status`, `git log
+  --output=f`, `git grep -O x`, `git -c diff.external=x diff`, `GIT_PAGER=x
+  git log`).
+- **Deny, row G**: `gh pr checkout`, `gh co`, `gh repo sync`, `gh pr merge
+  -d`, `gh issue develop -c`, `gh api -X POST`, a gh alias, `hub checkout`,
+  `hub sync`, from the primary cwd and through `cd`.
+- **Deny, B1 to B7**: one test per seatbelt row in a linked worktree; B2
+  config write, `--worktree` write without `extensions.worktreeConfig`,
+  `remote set-url`, upstream of another branch, `sparse-checkout set`; B3
+  `worktree remove` of a sibling and of its own tree, `lock`, `repair`; B4
+  `branch -D`, `branch -f`, `switch -C` and `update-ref` of the other
+  worktree's branch; B5 `stash pop` of a sibling's entry, `gc`, `maintenance
+  run`; B6 `notes add`, `replace`, `update-ref --stdin`; B7 `submodule
+  update`, `lfs prune`.
+- **Deny, row C**: from the primary cwd, `bash -c 'git status'`, `eval`, `|
+  sh`, `xargs git`, `find -exec git`, `$G commit`, `python3 -c
+  'import subprocess; subprocess.run(["git","commit"])'`, `git rebase
+  --exec`, `git -c alias.x='!sh' x`, `ssh localhost 'cd <primary> && git
+  commit'`; from a linked worktree, `bash -c 'git -C <primary> commit'` and
+  the same with the primary's `~/`, real-path and Windows spellings.
+- **Deny, failure paths**: a resolver that raises; a resolver that hangs
+  past the spawn timeout and past the total budget (the hook still answers
+  inside 5 seconds); an unclosed quote from the primary cwd; a `git` binary
+  that cannot be started.
+- Each deny case asserts the repository's state (HEAD, index, refs, stash,
+  config, worktree list) is unchanged afterwards.
+- **Allow, one per false-denial class the audit and resample sampled**: a
+  commit and add in a linked worktree by cwd, `cd`, `-C` and `VAR=` forms,
+  including the worktree nested inside the primary; read-only git in the
+  primary (`log -- scripts/git-push-develop.sh`, `merge-base --is-ancestor`,
+  `stash list | head`, `grep` for a verb word); read-only git with sed or awk
+  in the same command; a python heredoc that mentions git in a linked
+  worktree; a scratch-repository `init`, `config` and commit; a conditioned
+  fetch and `worktree add` from the primary; a non-force push of the
+  worktree's branch; `gh pr view` from the primary and `gh pr checkout` in a
+  linked worktree; `ssh <other host> 'cd x && git checkout ...'`; `bash -c
+  'git commit'` in a linked worktree; the main session's `git commit` in the
+  primary.
+- **Bypass catalogue**: nexus-3c92m rounds 1 to 9, run in the primary, all
+  deny.
+- **Replay fixture**: the resample's 100 commands, scrubbed, each with its
+  expected verdict; the read-only allowlist table is derived from its
+  read-only rows.
+- **Subset laws**: over the whole table and the replay fixture, seatbelt's
+  denials are a subset of target's, and target's of strict's.
+- **Windows paths**: `-C "C:\x"`, `C:/x`, `/c/x`, and a backslash path the
+  tokenizer cannot resolve, which must deny in the primary.
+- **Settings**: `target` parsed, ordered and combined in both `_audience.py`
+  copies; an unknown value still forces strict; the HEAD-ask fires under
+  seatbelt for a `git` word and starts no process for `ls`; the docs table
+  test; the amended Git row under target and strict, none under seatbelt.
 
 #### Step 2: Implementation
 
 `routing/_git_target.py`; `body()` dispatches `target` to it after the
-seatbelt rows; the `SETTINGS` third value in both copies; `docs/settings.md`;
-the SubagentStart predicate; the audience manifest entries (Decision 2);
-`changelog/unreleased/<bead-id>.md`.
+seatbelt rows and `strict` to the old scan and then to it; the `SETTINGS`
+third value in both copies; the HEAD-ask trigger; `docs/settings.md`; the
+Git row (Decision 4); the audience manifest entries; the Phase 2 oracle code,
+off unless the mode is `target`; `changelog/unreleased/<bead-id>.md`.
 
 #### Step 3: Review and push
 
@@ -581,9 +823,11 @@ code-review-expert and substantive-critic with a "Ship when" line, then
 test-validator. Before each push, `uv run scripts/windows_hand_test.py
 --check`, and the listed tests (or `--set`) on native Windows (rule 14).
 
-**Done when**: the Step 1 suite is green on macOS and native Windows; p50
-and p95 hook latency against the current guard are recorded on the bead;
-both reviewers' blockers are fixed; the change ships in a conexus release
+**Done when**: the Step 1 table runs green on macOS and native Windows with
+the non-vacuity test passing; the hook's latency over the table's allow cases
+is at most 400 ms at p95 on macOS and 1,000 ms on native Windows, with the
+current guard's figures on the same cases recorded beside them; both
+reviewers' blockers are fixed; the change ships in a conexus PyPI release
 (Sam's).
 
 ### Phase 2: nexus switches on, and the soak
@@ -593,43 +837,61 @@ both reviewers' blockers are fixed; the change ships in a conexus release
 After the release is installed, one commit sets `.nexus/project.json`
 `subagent_git` to `"target"`. Windows `--check` before the push.
 
-#### Step 2: Shadow verdict
+#### Step 2: The oracle
 
-For the soak, the guard also computes the strict verdict for every subagent
-git command under `target` and writes both verdicts to the existing routing
-log when they differ. Nothing denies on the shadow. This code ships with
-Phase 1, off unless the mode is `target`, and is deleted in Phase 3.
+Comparing target against strict would measure regressions against strict,
+not safety. The soak's oracle watches the primary instead. For each subagent
+Bash call under `target` whose text has a git, gh or hub word or a row C
+trigger, the PreToolUse hook records a snapshot of the primary: HEAD, a hash
+of `.git/index`, a hash of `git status --porcelain`, the stash list, the
+worktree list and a hash of `for-each-ref`. A PostToolUse hook on Bash,
+registered for the soak and declared `SETTING:subagent_git` in the audience
+manifest, takes the same snapshot after the call and writes a line to the
+routing log when any part changed. A change can come from the main session
+or a peer at the same moment, so each line is a candidate, classified by
+hand. The old scan's verdict is logged beside it, for reference only.
 
-**Done when**: 14 days on `target`; every command strict denied and target
-allowed is classified by hand, with zero landing on the primary's tree,
-index or HEAD or on shared state; nexus guard denials are under 10 a day;
-and at least 90% of a hand sample of target denials are on the primary or
-shared state. A false allow found here stops the phase: fix, add its test,
-and restart the 14 days.
+#### Step 3: The hand sample
+
+At the end of the soak: every oracle line; every command the old scan
+would have denied and target allowed; and 50 target denials drawn with a
+seed recorded on the bead. Each is classified in a table on the bead as
+"reached the primary or shared state", "denied correctly" or "false deny".
+
+**Done when**, each read from the routing log by a query committed with the
+Phase 2 code: 14 days on `target`; zero oracle lines classified as a
+subagent call reaching the primary's tree, index, HEAD or shared state;
+nexus guard denials under 10 a day averaged over the 14 days; and at least
+90% of the 50 sampled denials classified "denied correctly". A false allow
+found here stops the phase: fix, add its case to the table, and restart the
+14 days.
 
 ### Phase 3: Delete the proximity scan
 
 Delete the proximity scan and the strict-only paths of
-`subagent_git_write_requires_orchestrator.py`, `_git_admit.py`, the
-remote-host carve-out (`remote_test_hosts` and its file's documentation), the
-shadow verdict, and their tests; `strict` runs the target rule (Decision 3);
-update `docs/settings.md`, the validator text, `forced_strict_clause`, and the
-audience manifest (`_git_admit.py` and the `remote_test_hosts` predicate
-leave it). Test first: the Phase 1 suite runs under `strict` as well as
-`target` and passes unchanged. Both reviewers and test-validator; Windows
-run before the push (rule 14).
+`subagent_git_write_requires_orchestrator.py`, `_git_admit.py`, the gh and
+hub matchers (`_gh_match`, `_first_hub_command`, their constants), the
+remote-host carve-out (`remote_test_hosts` and its file's documentation),
+the Phase 2 oracle and its PostToolUse registration, and their tests;
+`strict` runs the target rule (Decision 3); update `docs/settings.md`, the
+validator text, `forced_strict_clause`, and the audience manifest
+(`_git_admit.py`, the oracle registration and the `remote_test_hosts`
+predicate leave it). Test first: the Phase 1 table runs under `strict` as
+well as `target` and passes unchanged.
 
-**Done when**: the guard and `_git_target.py` together are under about 600
-lines and the routing tests under about 1,500 lines; the Phase 1 suite is
-green on macOS and native Windows under both values; the change ships in a
-conexus release (Sam's).
+**Done when**: the guard and `_git_target.py` together are under 600 lines
+and the routing tests under 1,500 lines, by `wc -l`; the Phase 1 table is
+green on macOS and native Windows under both values with the non-vacuity test
+passing; no file under `conexus/hooks/` names `_gh_match`, `_git_admit` or
+`remote_test_hosts` (a grep in the bead's closing evidence); the change ships
+in a conexus release (Sam's).
 
 ### Rollback
 
 - During Phase 2: set `.nexus/project.json` back to `"strict"`, one commit,
   no release.
 - After Phase 3: revert the Phase 3 commit and release; the old scan
-  returns as `strict`.
+  returns inside `strict`.
 
 ### Beads to create at accept (Sam's ruling 5)
 
@@ -638,9 +900,9 @@ Do not create these before Sam accepts.
 | Bead | Type | Depends on |
 | --- | --- | --- |
 | RDR-260: subagent git guard by resolved target | epic | none |
-| Phase 1: `target` mode in the plugin (tests, module, setting, row, release) | task, child of the epic | none |
-| Phase 2: nexus switches to `target`; 14-day soak with the shadow verdict | task, child of the epic | Phase 1 bead, and its release installed |
-| Phase 3: delete the proximity scan, `_git_admit.py` and the remote-host carve-out; `strict` runs the target rule | task, child of the epic | Phase 2 bead |
+| Phase 1: `target` mode (spikes, case table, module, setting, Git row, release) | task, child of the epic | none |
+| Phase 2: nexus switches to `target`; 14-day soak with the oracle and hand sample | task, child of the epic | Phase 1 bead, and its release installed |
+| Phase 3: delete the proximity scan, `_git_admit.py`, the gh/hub matchers and the remote-host carve-out; `strict` runs the target rule | task, child of the epic | Phase 2 bead |
 
 Each bead's description carries its phase's done-when, word for word.
 
@@ -648,17 +910,43 @@ Each bead's description carries its phase's done-when, word for word.
 
 | Resource | List | Info | Delete | Verify | Backup |
 | --- | --- | --- | --- | --- | --- |
-| `subagent_git: "target"` in `.nexus/project.json` | `nx settings show` | `nx settings show` names the effective mode and its source | set another value | the Phase 1 suite | git history |
-| Shadow verdict lines in the routing log | the routing log | per line: command, cwd, both verdicts | deleted with the code in Phase 3 | the Phase 2 hand classification | N/A |
+| `subagent_git: "target"` in `.nexus/project.json` | `nx settings show` | `nx settings show` names the effective mode and its source | set another value | the Phase 1 table | git history |
+| Oracle lines in the routing log | the routing log | per line: command, cwd, what changed, the old scan's verdict | deleted with the code in Phase 3 | the Phase 2 hand sample | N/A |
 
 ### New Dependencies
 
 None. stdlib only.
 
+## For Sam at accept
+
+Ruling 3 named "removing or moving another worktree" and "deleting or moving
+a ref checked out elsewhere". The draft goes further in three places. Each
+is listed with its options; the draft's text is option (a) until Sam chooses.
+
+1. **B3 denies removing the agent's own worktree.**
+   (a) Keep: the caller harvests the worktree and removes it; an agent that
+   removes its own tree can lose unharvested commits.
+   (b) Revert to ruling 3: B3 names only other worktrees.
+2. **B3 denies `worktree lock` and `unlock`.**
+   (a) Keep: a lock left by an agent blocks the caller's `prune` and
+   `remove`.
+   (b) Revert to ruling 3: lock and unlock are allowed.
+3. **B4 denies force-setting a branch checked out elsewhere** (`branch -f`,
+   `checkout -B`, `switch -C`, `update-ref`), not only deleting or moving it.
+   (a) Keep: force-setting moves the other worktree's branch under its HEAD,
+   which leaves that worktree's index and tree out of step with its branch.
+   (b) Revert to ruling 3: only delete and move forms.
+
 ## Test Plan
+
+The Phase 1 case table is the test plan; these scenarios are its spine.
 
 - **Scenario**: a subagent in the primary cwd runs `git checkout -q --detach
   origin/x` — **Verify**: denied, row A, HEAD unchanged.
+- **Scenario**: from the primary cwd, `git -c core.fsmonitor='touch x'
+  status` — **Verify**: denied, row A; no file `x`.
+- **Scenario**: from the primary cwd, `gh pr checkout 5` — **Verify**: denied,
+  row G.
 - **Scenario**: a subagent with cwd in the primary runs `cd <wt> && git add
   f && git commit -m m` — **Verify**: allowed; the commit is on the worktree's
   branch.
@@ -667,12 +955,16 @@ None. stdlib only.
 - **Scenario**: `git -C "$(pwd)/../x" commit` from a linked worktree cwd —
   **Verify**: denied, row A: the target is unresolvable, so it counts as the
   primary.
+- **Scenario**: `git commit -m 'unclosed` from the primary cwd —
+  **Verify**: denied, failure path (the seatbelt alone passes it).
+- **Scenario**: the resolver hangs — **Verify**: denied inside 5 seconds,
+  failure path.
 - **Scenario**: from a linked worktree, `git stash pop` — **Verify**:
   denied, B5; the sibling's stash entry is still there.
 - **Scenario**: from a linked worktree, `git branch -D` of the other
   worktree's branch — **Verify**: denied, B4, by the hook and not by git.
-- **Scenario**: from the primary cwd, `bash -c 'git status'` — **Verify**:
-  denied, row C, with the spell-it-plainly message.
+- **Scenario**: from a linked worktree, `bash -c 'git -C <primary> commit'`
+  — **Verify**: denied, row C.
 - **Scenario**: the main session (no `agent_id`) runs `git commit` in the
   primary — **Verify**: allowed.
 - **Scenario**: `subagent_git: "bogus"` — **Verify**: strict, and a problem
@@ -682,13 +974,14 @@ None. stdlib only.
 
 ### Testing Strategy
 
-The Phase 1 suite is the contract; Phase 3 runs it under both values. The
-Phase 2 soak is the field measurement, with its numbers in the done-when.
+The Phase 1 case table is the contract, with its non-vacuity test; Phase 3
+runs it under both values. The Phase 2 soak is the field measurement, with
+an oracle independent of both parsers.
 
 ### Performance Expectations
 
-Not estimated. Phase 1 records the hook's p50 and p95 against the current
-guard on the same commands.
+Phase 1's done-when sets the latency ceiling (p95 400 ms macOS, 1,000 ms
+Windows) and records the current guard beside it.
 
 ## Finalization Gate
 
@@ -698,20 +991,20 @@ To be completed at gate.
 
 ### Assumption Verification
 
-A2.2 and A2.3 are verified by Phase 1's tests before implementation code
-lands; A2.1 and A2.4 are verified by source.
+A2.2, A2.3 and A2.5 are verified by Phase 1's spikes and replay fixture
+before implementation code lands; A2.1 and A2.4 are verified by source.
 
 #### API Verification
 
 | API Call | Library | Verification |
 | --- | --- | --- |
-| `git rev-parse --path-format=absolute --git-common-dir` | git | Spike (Phase 1) |
+| `git rev-parse --path-format=absolute --show-toplevel --git-dir --git-common-dir` | git | Spike (Phase 1 Step 0) |
 | `git worktree list --porcelain` | git | Spike (Phase 1) |
 | `shlex.shlex(punctuation_chars=True)` | Python stdlib | Source Search (seatbelt) |
 
 ### Scope Verification
 
-The Minimum Viable Validation is Phase 1 Step 1's suite, in scope.
+The Minimum Viable Validation is part of Phase 1 Step 1's table, in scope.
 
 ### Cross-Cutting Concerns
 
@@ -719,8 +1012,8 @@ The Minimum Viable Validation is Phase 1 Step 1's suite, in scope.
   (A2.4).
 - **Incremental adoption**: nexus only, by its project file; plugin users
   unchanged.
-- **Deployment model**: plugin hooks and the wheel's SubagentStart row ship
-  in one conexus release (Sam's).
+- **Deployment model**: plugin hooks and the wheel's Git row ship in one
+  conexus PyPI release (Sam's).
 - **Build tool compatibility, Licensing, IDE compatibility,
   Secret/credential lifecycle, Memory management**: N/A.
 
@@ -735,8 +1028,10 @@ To be completed at gate.
 - T2 `nexus/sam-ruling-process-fixes-2026-11-29`, items 1 to 5.
 - T2 `nexus/analysis-subagent-git-guard-denials-2026-11-25`.
 - T2 `nexus/3c92m-code-review-round4-2026-08-20`.
+- T2 `nexus/critique-8dd289712d-none-2026-11-29-r1` (round-1 critique).
 - `conexus/hooks/scripts/routing/subagent_git_write_requires_orchestrator.py`
-  (module docstring), `_user_git_seatbelt.py`, `_git_admit.py`.
+  (module docstring, `body()`, nexus-0l6zh notes), `_user_git_seatbelt.py`,
+  `_git_admit.py`, `conexus/hooks/hooks.json`.
 - `conexus/hooks/scripts/_audience.py`, `src/nexus/hooks/_audience.py`,
   `src/nexus/hooks/subagent_start.py`, `tests/plugin-audience.yaml`,
   `docs/settings.md`.
@@ -745,3 +1040,8 @@ To be completed at gate.
 ## Revision History
 
 - 2026-11-28: Drafted.
+- 2026-11-29: Round-1 critique (T2 `nexus/critique-8dd289712d-none-2026-11-29-r1`,
+  not justified, 3 critical and 11 significant) answered: gh/hub row G,
+  per-flag allowlist and exec-bearing forms, fail-closed failure paths; the
+  open questions settled as positions; significant 8 moved to "For Sam at
+  accept".
