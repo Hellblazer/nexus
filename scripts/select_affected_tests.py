@@ -112,6 +112,15 @@ CENSUS_TESTS: dict[str, tuple[str, ...]] = {
         _CENSUS_OUT + "p35c-java-reader-census.tsv",
         _CENSUS_OUT + "p35c-java-reader-census-excluded.tsv",
     ),
+    # Derived from the committed writer census, so it drifts whenever that one does: the writer census's roots too
+    # (a regenerated p31-writer-census.tsv failed it on develop 392ea5e528).
+    "tests/test_rdr229_p35c_i8_census.py": (
+        "service/src/main/java/",
+        "service/src/main/resources/",
+        "scripts/rdr229_p35c_i8_census.py",
+        _CENSUS_OUT + "p31-writer-census.tsv",
+        _CENSUS_OUT + "p35c-i8-stored-label-census.tsv",
+    ),
 }
 DEFAULT_WORKERS = 8
 #: A closure larger than this share of the suite's test files is not printed: the direct tier is (Sam 2026-11-23,

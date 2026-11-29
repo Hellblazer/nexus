@@ -439,6 +439,7 @@ class TestCensusTests:
     JAVA_READER = "tests/test_rdr229_p35c_java_reader_census.py"
     WRITER = "tests/test_rdr229_p31_writer_census.py"
     RES_READER = "tests/test_rdr229_p35b_reader_census.py"
+    I8 = "tests/test_rdr229_p35c_i8_census.py"
 
     @pytest.fixture()
     def census_tree(self, tree: pathlib.Path) -> pathlib.Path:
@@ -464,6 +465,14 @@ class TestCensusTests:
         assert self.JAVA_READER in got
         got = _sel(census_tree, ["service/src/test/resources/rdr229/p35b-reader-census.tsv"]).files
         assert self.RES_READER in got
+
+    def test_the_i8_census_follows_the_writer_census_it_is_derived_from(self, census_tree: pathlib.Path) -> None:
+        """392ea5e528: a regenerated writer census failed the I8 census, which reads only that .tsv."""
+        got = _sel(census_tree, ["service/src/test/resources/rdr229/p31-writer-census.tsv"]).files
+        assert self.I8 in got and self.WRITER in got
+        path = "service/src/main/java/dev/nexus/service/db/AspectRepository.java"
+        _write(census_tree, path, "class AspectRepository {}\n")
+        assert self.I8 in _sel(census_tree, [path]).files
 
     def test_an_unrelated_change_selects_none_of_them(self, census_tree: pathlib.Path) -> None:
         for path in ("docs/architecture.md", "src/nexus/d.py"):
@@ -503,6 +512,7 @@ class TestCensusTests:
         got = sat.select(REPO_ROOT, [path], base="HEAD", use_meta=False, use_docs=False)
         assert self.JAVA_READER in got.files
         assert self.WRITER in got.files
+        assert self.I8 in got.files
 
 
 class TestIndexCache:
