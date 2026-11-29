@@ -396,7 +396,7 @@ class StorageRouteTest {
 
     @Test
     void aRelationsReadThatOutlastsItsBudgetIsUnavailable_andTheOtherPartsAreIntact() throws Exception {
-        // a clock that is 60 s later at every look: the first batch runs, the budget (30 s) is gone before the second
+        // a clock that is 60 s later at every look: the budget is gone before the first batch starts
         var calls = new java.util.concurrent.atomic.AtomicLong();
         var report = new dev.nexus.service.db.StorageReport(new dev.nexus.service.db.TenantScope(ds), key -> null,
             () -> calls.getAndIncrement() * 60_000_000_000L);
@@ -406,6 +406,113 @@ class StorageRouteTest {
         assertThat(snapshot.relations().rows()).isEmpty();
         assertThat(snapshot.databases()).isNotEmpty();
         assertThat(snapshot.wal().available()).isTrue();
+    }
+
+    @Test
+    void aBatchStartsOnlyWhenItsOwnStatementBoundStillFitsInTheBudget() throws Exception {
+        long step = (dev.nexus.service.db.StorageReport.TOTAL_BOUND_MS
+            - dev.nexus.service.db.StorageReport.STATEMENT_BOUND) * 1_000_000L / 2 + 1_000_000L;
+        // the clock moves a little over half of (budget - one bound) at each look: the first batch's look is inside the
+        // budget but leaves less than one statement bound, so it is not started; elapsed alone (under the budget) would have started it
+        var calls = new java.util.concurrent.atomic.AtomicLong();
+        var report = new dev.nexus.service.db.StorageReport(new dev.nexus.service.db.TenantScope(ds), key -> null,
+            () -> calls.getAndIncrement() * 2 * step);
+        var snapshot = report.read(TenantConstants.DEFAULT_TENANT);
+        assertThat(2 * step / 1_000_000L).as("the first look is inside the budget").isLessThan(dev.nexus.service.db.StorageReport.TOTAL_BOUND_MS);
+        assertThat(snapshot.relations().available()).isFalse();
+        assertThat(snapshot.relations().reason()).contains("budget").contains("(0 done)");
+        // and a read whose first look is early enough sizes every batch
+        var early = new dev.nexus.service.db.StorageReport(new dev.nexus.service.db.TenantScope(ds), key -> null, () -> 0L);
+        assertThat(early.read(TenantConstants.DEFAULT_TENANT).relations().available()).isTrue();
+    }
+
+    @Test
+    void theRoutesWorstCaseIsUnderTheClientsReadTimeout() {
+        long worstMs = 2 * dev.nexus.service.db.StorageReport.STATEMENT_BOUND        // databases: the 3D000 retry
+            + dev.nexus.service.db.StorageReport.TOTAL_BOUND_MS                      // relations: the whole budget
+            + dev.nexus.service.db.StorageReport.STATEMENT_BOUND;                    // WAL
+        assertThat(worstMs).as("HttpTokenStore's client timeout is 30 s; the whole body is lost past it")
+            .isLessThanOrEqualTo(20_000L);
+    }
+
+    // ── databases: the 3D000 retry and databases_reason ──────────────────────
+
+    /** The pool with every statement whose text contains {@code fragment} failing, while {@code failures} lasts, with {@code sqlState}. */
+    private static javax.sql.DataSource failing(javax.sql.DataSource real, String fragment, String sqlState,
+                                                java.util.concurrent.atomic.AtomicInteger hits, int failures) {
+        return (javax.sql.DataSource) java.lang.reflect.Proxy.newProxyInstance(javax.sql.DataSource.class.getClassLoader(),
+            new Class<?>[] {javax.sql.DataSource.class}, (p, m, a) -> {
+                Object out = invoke(real, m, a);
+                if (!m.getName().equals("getConnection")) {
+                    return out;
+                }
+                Connection conn = (Connection) out;
+                return java.lang.reflect.Proxy.newProxyInstance(Connection.class.getClassLoader(),
+                    new Class<?>[] {Connection.class}, (cp, cm, ca) -> {
+                        Object r = invoke(conn, cm, ca);
+                        if (cm.getName().equals("prepareStatement") && ca != null && ca[0] instanceof String text
+                            && text.contains(fragment)) {
+                            return java.lang.reflect.Proxy.newProxyInstance(java.sql.PreparedStatement.class.getClassLoader(),
+                                new Class<?>[] {java.sql.PreparedStatement.class}, (sp, sm, sa) -> {
+                                    if (sm.getName().startsWith("execute") && hits.incrementAndGet() <= failures) {
+                                        throw new java.sql.SQLException("injected " + sqlState, sqlState);
+                                    }
+                                    return invoke(r, sm, sa);
+                                });
+                        }
+                        return r;
+                    });
+            });
+    }
+
+    private static Object invoke(Object target, java.lang.reflect.Method m, Object[] args) throws Throwable {
+        try {
+            return m.invoke(target, args);
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            throw e.getCause();
+        }
+    }
+
+    private JsonNode bodyOver(javax.sql.DataSource source) throws Exception {
+        var own = new NexusService(0, ROOT, source, null, null, null, null, null, null, Map.<String, String>of()::get, () -> false);
+        own.start();
+        try {
+            return rootBody(own);
+        } finally {
+            own.stop();
+        }
+    }
+
+    @Test
+    void aDatabaseDroppedMidReadTwiceRunningIsAReasonAnd200_afterExactlyOneRetry() throws Exception {
+        var hits = new java.util.concurrent.atomic.AtomicInteger();
+        JsonNode body = bodyOver(failing(ds, "pg_database_size", "3D000", hits, Integer.MAX_VALUE));
+        assertThat(hits.get()).as("the 3D000 race is retried once, then given up").isEqualTo(2);
+        assertThat(body.path("databases")).isEmpty();
+        assertThat(body.path("databases_reason").asText()).contains("dropped").contains("twice");
+        assertThat(keys(body)).containsExactly("read_at", "databases", "databases_reason", "relations", "wal", "free_space");
+        // the other parts do not depend on it
+        assertThat(body.path("relations").path("available").asBoolean()).isTrue();
+        assertThat(body.path("wal").path("available").asBoolean()).isTrue();
+    }
+
+    @Test
+    void aDatabaseDroppedOnceIsSettledByTheRetry_soThereIsNoReason() throws Exception {
+        var hits = new java.util.concurrent.atomic.AtomicInteger();
+        JsonNode body = bodyOver(failing(ds, "pg_database_size", "3D000", hits, 1));
+        assertThat(hits.get()).isEqualTo(2);
+        assertThat(body.path("databases")).isNotEmpty();
+        assertThat(body.has("databases_reason")).isFalse();
+    }
+
+    @Test
+    void aStatementBoundOnTheDatabaseReadIsAReasonAnd200_andIsNotRetried() throws Exception {
+        var hits = new java.util.concurrent.atomic.AtomicInteger();
+        JsonNode body = bodyOver(failing(ds, "pg_database_size", "57014", hits, Integer.MAX_VALUE));
+        assertThat(hits.get()).as("only the 3D000 race is retried").isEqualTo(1);
+        assertThat(body.path("databases")).isEmpty();
+        assertThat(body.path("databases_reason").asText()).contains("bound");
+        assertThat(body.path("relations").path("available").asBoolean()).isTrue();
     }
 
     @Test

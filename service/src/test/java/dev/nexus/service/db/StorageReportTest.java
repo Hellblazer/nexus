@@ -93,6 +93,34 @@ class StorageReportTest {
     }
 
     @Test
+    void aPgWalWhoseFilesystemCannotBeReadLeavesTheDataVolumeFigureIntact_andOnlyTheWalVolumeIsUnavailable(@TempDir Path dir)
+            throws IOException {
+        Path wal = Files.createDirectory(dir.resolve("pg_wal"));
+        var free = StorageReport.freeSpaceOf(dir.toString(), p -> {
+            if (p.equals(wal)) {
+                throw new IOException("stale handle");
+            }
+            return Files.getFileStore(p);
+        });
+        var store = Files.getFileStore(dir);
+        assertThat(free.available()).as("the data directory's figure stands").isTrue();
+        assertThat(free.reason()).isNull();
+        assertThat(free.path()).isEqualTo(dir.toString());
+        assertThat(free.totalBytes()).isEqualTo(store.getTotalSpace());
+        assertThat(free.usableBytes()).isPositive();
+        assertThat(free.freeBytes()).isNotNull();
+        assertThat(free.walVolume()).isNull();
+        assertThat(free.walVolumeReason()).contains(wal.toString()).contains("could not be read").contains("IOException");
+    }
+
+    @Test
+    void theWalVolumeReasonIsAbsentWhenPgWalIsReadable(@TempDir Path dir) throws IOException {
+        Files.createDirectory(dir.resolve("pg_wal"));
+        assertThat(StorageReport.freeSpaceOf(dir.toString(), REAL).walVolumeReason()).isNull();
+        assertThat(StorageReport.freeSpaceOf(dir.toString(), REAL).walVolume()).isNull();
+    }
+
+    @Test
     void unsetOrBlankIsUnavailable_withAReasonThatNamesTheVariableAndTheMount() {
         for (String blank : new String[] {null, "", "  "}) {
             var free = StorageReport.freeSpaceOf(blank, REAL);

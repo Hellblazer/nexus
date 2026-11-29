@@ -70,15 +70,23 @@ public final class StorageReport {
     public static final int RELATION_LIMIT = 20;
     /** How many relations one sizing transaction opens: its locks (a relation, its indexes and its TOAST table each) are released at its commit. */
     public static final int BATCH_SIZE = 25;
-    /** The relations read's whole budget across its batches (milliseconds). */
-    public static final long TOTAL_BOUND_MS = 30_000L;
+    /**
+     * The relations read's whole budget across its batches (milliseconds), catalog list included. A batch starts only
+     * when its own {@link #STATEMENT_BOUND} still fits in what is left, so the relations part never runs past this.
+     * The route's worst case is the databases read (two attempts, for the 3D000 race) at {@code 2 x STATEMENT_BOUND},
+     * this budget, and the WAL read at one {@code STATEMENT_BOUND}: 6 + 9 + 3 = 18 s, under the client's 30 s read
+     * timeout ({@code HttpTokenStore}), which loses the whole body (free space included) when it expires.
+     */
+    public static final long TOTAL_BOUND_MS = 9_000L;
     /** The schemas whose relations are listed: the engine's own. */
     public static final List<String> SCHEMAS = List.of("nexus", "t1");
     /** The built-in role that grants {@code pg_ls_waldir()} and {@code data_directory}. */
     static final String MONITOR_ROLE = "pg_monitor";
 
-    /** The statement bound of the relations read and of the privileged reads (milliseconds). */
-    static final String STATEMENT_BOUND_MS = "15000";
+    /** The statement bound of every read here (milliseconds): a statement over it is "not now", never a long wait. */
+    public static final long STATEMENT_BOUND = 3_000L;
+    /** {@link #STATEMENT_BOUND} as the {@code statement_timeout} setting's value. */
+    static final String STATEMENT_BOUND_MS = Long.toString(STATEMENT_BOUND);
     /** How long the relations read waits for a lock (milliseconds). */
     static final String LOCK_BOUND_MS = "2000";
 
@@ -107,9 +115,11 @@ public final class StorageReport {
      * The data directory's filesystem, exact: {@code path}, {@code totalBytes}, {@code usableBytes} (to this process),
      * {@code freeBytes}; else the reason. {@code path} is the directory {@value LocalDiskPreflight#DATA_DIR_ENV} names,
      * when it is set. {@code walVolume} is the filesystem of {@code <path>/pg_wal} when that is a different one, else null.
+     * {@code walVolumeReason} is non-null only when {@code <path>/pg_wal} exists and its filesystem could not be read: the
+     * data directory's own figures stand, and only the WAL volume is unavailable.
      */
     public record FreeSpace(boolean available, String reason, String path, Long totalBytes, Long usableBytes, Long freeBytes,
-                            Volume walVolume) {}
+                            Volume walVolume, String walVolumeReason) {}
 
     /** The whole report; {@code databasesReason} is non-null only when {@code databases} could not be read. */
     public record Snapshot(List<Database> databases, String databasesReason, Relations relations, Wal wal, FreeSpace freeSpace) {}
@@ -165,7 +175,7 @@ public final class StorageReport {
     private List<Database> databases(String tenant, String[] reasonOut) {
         DataAccessException last = null;
         // A database dropped between the catalog scan and its size read makes pg_database_size fail (3D000): the next
-        // statement no longer lists it, so one retry settles that race.
+        // statement no longer lists it, so one retry settles that race. Each attempt is under the statement bound.
         for (int attempt = 0; attempt < 2; attempt++) {
             try {
                 return readDatabases(tenant);
@@ -249,11 +259,12 @@ public final class StorageReport {
                     return out;
                 });
 
-            // Step 2: the exact sizes, a batch to a transaction. At least one batch always runs; the budget is checked
-            // before each later one, because a read that cannot finish in time is "not now", never a partial list.
+            // Step 2: the exact sizes, a batch to a transaction. A batch starts only if its own statement bound still fits
+            // in the budget, so the part ends within the budget; a read that cannot finish in time is "not now", never
+            // a partial list.
             var rows = new ArrayList<Relation>();
             for (int from = 0; from < listed.size(); from += BATCH_SIZE) {
-                if (from > 0 && nanoClock.getAsLong() > deadline) {
+                if (nanoClock.getAsLong() + STATEMENT_BOUND * 1_000_000L > deadline) {
                     log.warn("event=admin_storage_relations_unread reason=budget bound_ms={} sized={} of={}",
                         TOTAL_BOUND_MS, from, listed.size());
                     return new Relations(false, "sizing " + listed.size() + " relations outlasted the " + TOTAL_BOUND_MS
@@ -388,31 +399,41 @@ public final class StorageReport {
                     + "is, so it does not read the disk (a managed or remote database, or an engine in a container). To read "
                     + "free space, set " + env + " to the data directory's path as the engine sees it; an engine in a container "
                     + "also needs that directory bind-mounted, read-only is enough",
-                    null, null, null, null, null);
+                    null, null, null, null, null, null);
                 case NOT_A_DIRECTORY -> new FreeSpace(false, env + " names " + dir.detail() + ", which the engine process "
                     + "cannot see as a directory (an engine in a container needs the data directory bind-mounted, "
-                    + "read-only is enough)", dir.detail(), null, null, null, null);
+                    + "read-only is enough)", dir.detail(), null, null, null, null, null);
                 case UNREADABLE -> new FreeSpace(false, "the filesystem of " + dir.path() + " (" + env + ") could not be read: "
-                    + dir.detail(), dir.path().toString(), null, null, null, null);
+                    + dir.detail(), dir.path().toString(), null, null, null, null, null);
             };
         }
         String path = dir.path().toString();
         try {
             FileStore store = dir.store();
+            long total = store.getTotalSpace();
+            long usable = store.getUsableSpace();
+            long free = store.getUnallocatedSpace();
+            // The WAL volume is read on its own: a failure here is that part unavailable, never the data directory's figure.
             Volume wal = null;
+            String walReason = null;
             Path walDir = dir.path().resolve("pg_wal");
-            if (Files.isDirectory(walDir)) {
-                FileStore walStore = stores.of(walDir);
-                if (!walStore.equals(store)) {
-                    wal = new Volume(walDir.toString(), walStore.getTotalSpace(), walStore.getUsableSpace(),
-                        walStore.getUnallocatedSpace());
+            try {
+                if (Files.isDirectory(walDir)) {
+                    FileStore walStore = stores.of(walDir);
+                    if (!walStore.equals(store)) {
+                        wal = new Volume(walDir.toString(), walStore.getTotalSpace(), walStore.getUsableSpace(),
+                            walStore.getUnallocatedSpace());
+                    }
                 }
+            } catch (IOException | SecurityException e) {
+                log.info("event=admin_storage_wal_volume_unread path={} error={}", walDir, e.getClass().getSimpleName());
+                wal = null;
+                walReason = "the filesystem of " + walDir + " could not be read: " + e.getClass().getSimpleName();
             }
-            return new FreeSpace(true, null, path, store.getTotalSpace(), store.getUsableSpace(),
-                store.getUnallocatedSpace(), wal);
+            return new FreeSpace(true, null, path, total, usable, free, wal, walReason);
         } catch (IOException | SecurityException e) {
             return new FreeSpace(false, "the filesystem of " + path + " (" + env + ") could not be read: "
-                + e.getClass().getSimpleName(), path, null, null, null, null);
+                + e.getClass().getSimpleName(), path, null, null, null, null, null);
         }
     }
 
