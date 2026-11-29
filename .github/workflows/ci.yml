@@ -1645,6 +1645,7 @@ jobs:
             --require tests/test_module_seam=2 \
             --min-tests 1 \
             --require "tests/test_mode_declarations_are_explicit::test_the_mode_census_runs_in_a_lint_run_over_the_full_collection=1" \
+            --require "tests/scripts/test_select_affected_tests::TestCensusTests::test_every_census_script_names_only_paths_the_map_covers=1" \
             --items-out class-a-items.json \
             -- uv run pytest -m class_a -q -p no:cacheprovider
 

@@ -477,6 +477,10 @@ class TestCensusTests:
         assert got.capped
         assert self.JAVA_READER in got.files
 
+    # A new accounting check, so report mode (RDR-258 rule (h)): the advisory test-class-a-report job lists it, with a
+    # --require floor there and in the nightly; the behaviour tests above keep blocking.
+    @pytest.mark.lint
+    @pytest.mark.class_a
     def test_every_census_script_names_only_paths_the_map_covers(self) -> None:
         """The scripts are not importable (argv at import), so read their source: every ``service/...`` literal
         and every sibling script they import must fall under a CENSUS_TESTS pattern for their test."""
