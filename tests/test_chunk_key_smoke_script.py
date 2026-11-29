@@ -93,8 +93,8 @@ def test_the_child_env_is_an_allowlist(tmp_path: Path) -> None:
 
 def test_a_child_names_collections_for_the_local_bge_engine_it_is_pointed_at(tmp_path: Path) -> None:
     """The first live run (2026-11-29) failed store-put with HTTP 422: with NX_SERVICE_URL set and NX_LOCAL scrubbed the
-    client is in service/cloud mode and mints ``voyage-context-3``, which a local bge engine refuses. Resolve the write
-    model in a real child with the env the ``nx`` children get; the caller's shell has no say in the answer."""
+    client is in service/cloud mode and mints the Voyage context model's name, which a local bge engine refuses. Resolve
+    the write model in a real child with the env the ``nx`` children get; the caller's shell has no say in the answer."""
     config_dir = tmp_path / "cfg"
     config_dir.mkdir()
     caller = {"PATH": os.environ.get("PATH", ""), "HOME": os.environ.get("HOME", ""), "NX_LOCAL": "0"}
