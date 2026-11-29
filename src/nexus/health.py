@@ -4764,6 +4764,14 @@ def _check_recall_canary(engine_status: object = _ENGINE_STATUS_UNSET) -> list[H
     return check_recall_canary(engine_status)
 
 
+def _check_storage() -> list[HealthResult]:
+    """Disk headroom (nexus-6np86): ``nexus.storage_health.check_storage``, which reads the engine's operator-only
+    ``GET /v1/admin/storage``. Named ``_check_*`` here for the same reason as :func:`_check_data_moves`."""
+    from nexus.storage_health import check_storage  # noqa: PLC0415 — deferred: that module imports this one
+
+    return check_storage()
+
+
 def _check_collection_tuples(engine_status: object = None) -> list[HealthResult]:
     """RDR-229 P3.8 (nexus-p2m1x.28): ``nexus.collection_tuple_health.check_collection_tuples``, which names a live
     collection tuple held by more than one registry row (it holds the engine's unique index back) and an index that waits
@@ -13510,6 +13518,7 @@ def run_health_checks(
     results.extend(_step("_check_per_collection_indexes", lambda: _check_per_collection_indexes(engine_status)))  # nexus-43ulx.24
     results.extend(_step("_check_chunks_leaf_bloat", lambda: _check_chunks_leaf_bloat(engine_status, verbose=verbose)))  # nexus-dxsjc, nexus-i827c
     results.extend(_step("_check_recall_canary", lambda: _check_recall_canary(engine_status)))  # nexus-4lnn1.1.10 (RDR-230)
+    results.extend(_step("_check_storage", lambda: _check_storage()))  # nexus-6np86: database, WAL and free space, from GET /v1/admin/storage
     results.extend(_step("_check_reranker", lambda: _check_reranker(engine_status)))  # nexus-yuh4a
     results.extend(_step("_check_embedding_family", lambda: _check_embedding_family()))  # nexus-wypwq
     results.extend(_step("_check_prose_index_recall", lambda: _check_prose_index_recall(_collections)))  # nexus-qqoak

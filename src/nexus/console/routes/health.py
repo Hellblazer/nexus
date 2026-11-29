@@ -57,10 +57,14 @@ def _collect_health_data() -> dict[str, Any]:
                 "fix_suggestions": r.fix_suggestions,
             })
         data["health_checks"] = checks
+        # nexus-6np86: the disk-headroom rows `nx doctor` shows (nexus.storage_health), pulled out of the same sweep
+        # for their own card, so the figures are read once and are the doctor's.
+        data["storage"] = [c for c in checks if c["label"].startswith("Storage")]
         data["is_local"] = is_local
         data["health_ok"] = all(not (r.fatal and not r.ok) for r in results)
     except Exception:  # noqa: BLE001 — best-effort health probe; degrades to unhealthy default for the route
         data["health_checks"] = []
+        data["storage"] = []
         data["is_local"] = True
         data["health_ok"] = False
 
