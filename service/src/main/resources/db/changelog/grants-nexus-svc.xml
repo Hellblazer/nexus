@@ -70,10 +70,13 @@
     and moot for the cloud posture this decision must also cover) and a
     SECURITY DEFINER wrapper function (adds an owned function surface for
     something SET ROLE already does cleanly). The product-side
-    implementation of this contract is src/nexus/db/svc_monitor.py — the
-    one place a nexus_svc session escalates to pg_monitor for a query, then
-    drops back; see its module docstring for the full rationale. The nx
-    doctor check-wal-retention flag is its first consumer.
+    implementations of this contract are src/nexus/db/svc_monitor.py — the
+    client-side place a nexus_svc session escalates to pg_monitor for a
+    query, then drops back; see its module docstring for the full rationale,
+    its first consumer is the nx doctor check-wal-retention flag — and the
+    engine's StorageReport, which does the same inside one transaction
+    (set_config('role', 'pg_monitor', true)) for GET /v1/admin/storage's
+    pg_ls_waldir() read (nexus-6np86).
 
     CHECKSUM SAFETY of this note's placement: it sits entirely outside any
     changeSet element — between the closing delimiter of the file's
