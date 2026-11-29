@@ -33,6 +33,10 @@ A test file is selected when ANY of these holds (over-selecting is fine, under-s
 5. **service/.** A change under ``service/`` prints the ``scripts/mvnw-leased.sh`` line for the touched engine
    test classes (stderr) and selects the Python tests and modules that name a ``/v1/...`` wire route the
    changed Java files serve. With no route to derive it says so; the engine classes are the real check.
+6. **Censuses.** The RDR-229 census tests run a script over the engine tree in a subprocess, so no import or path
+   literal in the test reaches what the script scans. ``CENSUS_TESTS`` maps each to the paths its script reads
+   (``service/src/main/java/``, ``service/src/main/resources/``, the script, its helpers, its committed census);
+   a changed path under one selects that test, in both tiers.
 
 **Cutoff (Sam 2026-11-23).** When that selection is more than ``DEFAULT_CAP_PCT`` (30%) of the suite's test files,
 the direct tier is printed instead and stderr says so: the changed test files, the tests that import a changed
@@ -80,6 +84,35 @@ DOCS_TRIGGERS = ("docs/", "changelog/")
 DOCS_FILES = ("README.md", "CHANGELOG.md", "LICENSE", "LICENSING.md")
 #: The recorded per-test seconds, for the time estimate.
 DURATIONS = ".test_durations.json"
+#: Tests that scan the engine tree from a subprocess (RDR-229 censuses): the test names its script and its
+#: committed census, never the Java or SQL the script walks, so neither the import closure nor the file-read
+#: rule reaches them (nexus-bocft). test -> path patterns: a trailing "/" is a directory prefix, anything else
+#: an exact file. Taken from each script's own roots; tests/scripts/test_select_affected_tests.py fails when a
+#: script names a ``service/`` path or imports a sibling script that no pattern covers.
+_CENSUS_OUT = "service/src/test/resources/rdr229/"
+CENSUS_TESTS: dict[str, tuple[str, ...]] = {
+    "tests/test_rdr229_p31_writer_census.py": (
+        "service/src/main/java/",
+        "service/src/main/resources/",
+        "scripts/rdr229_p31_writer_census.py",
+        "scripts/rdr229_p31_move_template_census.py",
+        "scripts/changelog_text.py",
+        _CENSUS_OUT + "p31-writer-census.tsv",
+    ),
+    "tests/test_rdr229_p35b_reader_census.py": (
+        "service/src/main/resources/",
+        "scripts/rdr229_p35b_reader_census.py",
+        "scripts/changelog_text.py",
+        _CENSUS_OUT + "p35b-reader-census.tsv",
+    ),
+    "tests/test_rdr229_p35c_java_reader_census.py": (
+        "service/src/main/java/",
+        "service/src/main/resources/db/rdr229/p31-checks.tsv",
+        "scripts/rdr229_p35c_java_reader_census.py",
+        _CENSUS_OUT + "p35c-java-reader-census.tsv",
+        _CENSUS_OUT + "p35c-java-reader-census-excluded.tsv",
+    ),
+}
 DEFAULT_WORKERS = 8
 #: A closure larger than this share of the suite's test files is not printed: the direct tier is (Sam 2026-11-23,
 #: "why would we do the expensive horrible thing"). Develop CI runs the whole suite after every push, so the hand
@@ -542,6 +575,19 @@ def _service_routes(repo: Path, java: list[str]) -> dict[str, str]:
     return routes
 
 
+def census_covers(patterns: tuple[str, ...], path: str) -> bool:
+    """True when ``path`` is one of ``patterns`` (an exact file) or sits under one (a pattern ending in "/")."""
+    return any(path.startswith(p) if p.endswith("/") else path == p for p in patterns)
+
+
+def _census(changed: list[str], sel: Selection) -> None:
+    for test, patterns in CENSUS_TESTS.items():
+        for c in changed:
+            if census_covers(patterns, c):
+                sel.add(test, f"census: {c} changed and this test's script scans it from a subprocess")
+                break
+
+
 def _service(
     repo: Path, idx: Index, changed: list[str], sel: Selection, seeds: dict[str, str], service_substrate: bool, wide: Selection
 ) -> None:
@@ -693,6 +739,7 @@ def select(
                 seeds.setdefault(f, why)
 
     _service(repo, idx, changed, sel, seeds, service_substrate, wide)
+    _census(changed, sel)
 
     cl_files, cl_everything = _closure_tier(idx, seeds, max_depth, direct=False)
 
