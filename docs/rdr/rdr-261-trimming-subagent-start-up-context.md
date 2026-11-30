@@ -1912,3 +1912,5 @@ the agent reads a matching file, and Phase 0 Step 5 found it still does under
   on Phase 0.
 - 2026-11-29: Phase 0 outcome O1 recorded; residual 6 disposed
   (`nexus/rdr261-phase0-probe-2026-11-29`).
+- 2026-11-29: Fix-check rows 1, 4-9, 11-14, 16 and 18 answered; the eval
+  before-run recorded (`nexus/rdr261-eval-before-run-2026-11-29`).
