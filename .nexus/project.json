@@ -7,6 +7,5 @@
   "release_tag_check": true,
   "credential_helper": "The nexus wrapper (https://github.com/Hellblazer/nexus/blob/main/tests/e2e/lib/claude_credentials.py) does both safely: `claude_credentials.py status` checks the token, and `claude_credentials.py run -- <command>` runs a child process with it set in the environment.",
   "brief_questions": ["Does it hold in both modes, local AND cloud?"],
-  "subagent_rules_agents": ["nexus-code-review-expert", "nexus-substantive-critic", "nexus-deep-analyst", "nexus-codebase-deep-analyzer", "nexus-test-validator"],
   "integration_branch": "develop"
 }
