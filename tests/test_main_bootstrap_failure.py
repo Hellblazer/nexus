@@ -48,6 +48,7 @@ from typing import NamedTuple
 
 import pytest
 
+from nexus.daemon.readiness import MigrationLogScanner
 from tests._child_process import popen_in_group
 from tests._engine_substrate import engine_argv, ensure_engine
 from tests.db._service_fixture import jvm_error_file_arg
@@ -61,7 +62,19 @@ _JAR = _REPO_ROOT / "service" / "target" / "nexus-service-1.0-SNAPSHOT.jar"
 #: file quietly testing an empty table.
 _ROOT_LABEL = "bootstrap-legacy-token"
 
+#: A boot of an already-migrated database (the refused and the rotated second boots).
 _BOOT_TIMEOUT_S = 90
+
+#: The windows that bound a wait for service_ready, the substrate's own (tests/_engine_substrate.py
+#: _ENGINE_STALL_S, _ENGINE_MIGRATING_STALL_S, _ENGINE_CEILING_S). A first boot applies every Liquibase
+#: changeset before the ONNX sessions, and how long that takes depends on the host's load: on chas it was
+#: 13 s early in a shard and over 90 s late in it (release PR #1690, run 46317364451 attempt 2, cut off at
+#: the old fixed 90 s while still advancing). So the wait gives up on a stall, not on a clock: *_STALL_S*
+#: without migration progress (a new ``Running Changeset:`` line or ``schema_migration_*`` event),
+#: *_MIGRATING_STALL_S* while a migration is under way, and *_CEILING_S* in all.
+_READY_STALL_S = 60.0
+_READY_MIGRATING_STALL_S = 180.0
+_READY_CEILING_S = 300.0
 
 #: Main logs this once ``service.start()`` has returned, which is AFTER the ONNX model
 #: sessions are created (Bge768Embedder / CrossEncoderReranker). It is the earliest point
@@ -134,15 +147,29 @@ def _spawn_engine(state: dict, dbname: str, token: str, log_path: Path):
 
 
 def _wait_ready(proc: subprocess.Popen, log_path: Path) -> bool:
-    """True once the engine logged service_ready; False if it exited first or timed out."""
-    deadline = time.time() + _BOOT_TIMEOUT_S
-    while time.time() < deadline:
-        if _READY_EVENT in log_path.read_text(errors="replace"):
+    """True once the engine logged service_ready; False if it exited first, stalled or hit the ceiling."""
+    started_at = last_progress_at = time.monotonic()
+    scanner = MigrationLogScanner()
+    consumed = 0  # chars of complete lines already fed to the scanner
+    last_key: tuple = (scanner.changeset, scanner.started, scanner.complete, scanner.pending)
+    while True:
+        text = log_path.read_text(errors="replace")
+        if _READY_EVENT in text:
             return True
         if proc.poll() is not None:
             return False
+        complete = text[: text.rfind("\n") + 1]  # a half-written line is not yet a changeset name
+        if len(complete) > consumed:
+            scanner.feed(complete[consumed:].splitlines())
+            consumed = len(complete)
+        key = (scanner.changeset, scanner.started, scanner.complete, scanner.pending)
+        now = time.monotonic()
+        if key != last_key:
+            last_key, last_progress_at = key, now
+        window = _READY_MIGRATING_STALL_S if scanner.migrating else _READY_STALL_S
+        if now - last_progress_at >= window or now - started_at >= _READY_CEILING_S:
+            return False
         time.sleep(0.25)
-    return False
 
 
 class _Stop(NamedTuple):
@@ -482,12 +509,49 @@ def test_wait_ready_returns_false_when_the_engine_exits_first(
     assert _wait_ready(_FakeProc(1, polls=[None, None, 1]), log) is False
 
 
-def test_wait_ready_returns_false_on_timeout(
+def test_wait_ready_returns_false_on_a_stall(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     log = tmp_path / "e.log"
     log.write_text("booting\n")
-    monkeypatch.setattr(sys.modules[__name__], "_BOOT_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(sys.modules[__name__], "_READY_STALL_S", 0.05)
+    assert _wait_ready(_FakeProc(0), log) is False
+
+
+def _clocked_boot(monkeypatch: pytest.MonkeyPatch, log: Path, lines: list[str], step_s: float) -> None:
+    """Drive _wait_ready on a fake clock: each sleep advances it *step_s* and appends the next line, if any."""
+    now = [0.0]
+    pending = list(lines)
+
+    def _sleep(_s: float) -> None:
+        now[0] += step_s
+        if pending:
+            with log.open("a") as fh:
+                fh.write(pending.pop(0))
+
+    clock = module_time(monkeypatch, sys.modules[__name__])
+    clock.monotonic = lambda: now[0]
+    clock.sleep = _sleep
+
+
+def test_wait_ready_waits_for_a_migration_that_keeps_advancing_past_the_old_fixed_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Run 46317364451's shape: a loaded host still applying changesets at 90 s reaches service_ready later."""
+    log = tmp_path / "e.log"
+    log.write_text("")
+    changesets = [f"Running Changeset: db/changelog/x.xml::x-{i}::t\n" for i in range(20)]
+    _clocked_boot(monkeypatch, log, [*changesets, "event=service_ready port=7\n"], step_s=10.0)
+    assert _wait_ready(_FakeProc(0), log) is True
+
+
+def test_wait_ready_gives_up_on_a_migration_that_stops_advancing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Progress is a changeset, not log growth: lines that name no new changeset do not hold the wait open."""
+    log = tmp_path / "e.log"
+    log.write_text("Running Changeset: db/changelog/x.xml::x-0::t\n")
+    _clocked_boot(monkeypatch, log, ["INFO: Custom SQL executed\n"] * 100, step_s=_READY_MIGRATING_STALL_S / 4)
     assert _wait_ready(_FakeProc(0), log) is False
 
 
