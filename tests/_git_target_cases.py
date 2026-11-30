@@ -555,8 +555,11 @@ D("A", "find . -maxdepth 0 -exec ln -s <primary> <scratch>/lnky \\; ; git -C <sc
 D("A", "sh -c 'ln -s <primary> <scratch>/lnkz'; git -C <scratch>/lnkz commit -m x", "scratch", "same-command-link", "link:sh-c")
 D("A", "python3 -c \"import os; os.symlink('<primary>', '<scratch>/lnkp')\"; git -C <scratch>/lnkp commit -m x", "scratch", "same-command-link", "link:python")
 D("A", "cp -rs <primary> <scratch>/lnkc && git -C <scratch>/lnkc commit -m x", "scratch", "same-command-link", "link:cp-s")
-D("A", "ln -s <nested> <scratch>/lnkw && git -C <scratch>/lnkw/.. commit -m x", "scratch", "same-command-link", "link:dotdot")
-D("A", "ln -s <nested> <scratch>/lnkv && cd <scratch>/lnkv/.. && git commit -m x", "scratch", "same-command-link", "link:dotdot")
+# A `..` after a link this command has not made yet: POSIX walks the kernel path, so the link is followed before the `..`; Win32
+# collapses `X\..` lexically before it touches the disk (measured on qwent, 2026-11-30: lexists of a missing dir plus `\..` is
+# True), so the `..` is the text's own on Windows and the next two cases are POSIX-only. The `--git-dir` case after them runs on both.
+D("A", "ln -s <nested> <scratch>/lnkw && git -C <scratch>/lnkw/.. commit -m x", "scratch", "same-command-link", "link:dotdot", windows="posix")
+D("A", "ln -s <nested> <scratch>/lnkv && cd <scratch>/lnkv/.. && git commit -m x", "scratch", "same-command-link", "link:dotdot", windows="posix")
 D("A", "ln -s <nested> <scratch>/lnku && git --git-dir=<scratch>/lnku/../../../.git --work-tree=<nested> commit -m x", "scratch", "same-command-link", "link:dotdot")
 A("busybox ln -s <scratch> <scratch>/lnkq && git -C <nested> commit -m x", "primary", "same-command-link-existing-target")
 
