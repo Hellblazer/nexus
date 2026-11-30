@@ -1155,14 +1155,14 @@ def test_a_held_lock_makes_the_drop_give_up_name_the_holder_and_then_drop_once_r
                                "SELECT 'locked';\nSELECT pg_catalog.pg_sleep(120);\n")
             holder.stdin.flush()
             assert holder.stdout.readline().strip() == "locked", "the holder took its lock"
-            monkeypatch.setattr(_tenant_drop, "DROP_LOCK_RETRY_DELAYS_S", ())
-            with structlog.testing.capture_logs() as logs:
+            with monkeypatch.context() as mp, structlog.testing.capture_logs() as logs:  # no backoff for THIS drop only
+                mp.setattr(_tenant_drop, "DROP_LOCK_RETRY_DELAYS_S", ())
                 assert drop_test_tenant(state, tenant) is False, "the held lock makes the drop give up"
             holders = [h for e in logs if e["event"] == "test_tenant_drop_lock_holders" for h in e["holders"]]
             assert any("ShareUpdateExclusiveLock nexus.catalog_document_chunks" in h for h in holders), holders
         finally:
             try:
-                _sql(state, "SELECT count(pg_catalog.pg_terminate_backend(pid)) FROM pg_catalog.pg_stat_activity "
+                _sql(state, "SELECT count(pg_catalog.pg_terminate_backend(pid, 10000)) FROM pg_catalog.pg_stat_activity "
                             "WHERE application_name = 'pool_drop_lock_holder';")
             finally:
                 stop_group(holder)
