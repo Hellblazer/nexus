@@ -857,8 +857,9 @@ enforces the read. If Phase 1 is delayed, it is the fallback (Failure Modes).
   the rule was in CLAUDE.md and not in the rules file.
   **Mitigation**: Appendix B dispositions every rule of AGENTS.md,
   `.claude/rules/`, `~/.claude/rules/` and ~/.claude/CLAUDE.md, and Appendix A
-  carries the ones a reviewer applies. The seeded SQLite case (Validation)
-  needs a rule only the rules file supplies. The rollback is one nexus commit.
+  carries the ones a reviewer applies. The seeded SQLite check (Validation,
+  run at Activation Step 3) needs a rule only the rules file supplies. The
+  rollback is one nexus commit.
 - **Risk**: the local copies are dispatched before an installed hook carries
   the rules file, and they run with neither CLAUDE.md nor rules.
   **Mitigation**: the copies, the AGENTS.md line and the two settings land in
@@ -949,21 +950,22 @@ enforces the read. If Phase 1 is delayed, it is the fallback (Failure Modes).
 - [ ] Sam accepts this RDR; the epic and one child bead per phase are created
   at accept (ruling item 5).
 - [ ] Phase 0 is done and its outcome is recorded.
-- [ ] The 25-case before-run exists (done: research 5); the agent-outcome
-  cases' before-run exists (Phase 2 Step 1).
+- [ ] The before-run of the 30 eval cases exists, the 25 and the five
+  agent-outcome cases with kept traces (Phase 2 Step 1); research 5's
+  baseline stays the earlier reference.
 
 ### Minimum Viable Validation
 
-Two things, both in scope. First, the after-run meets the pass bar in
-Validation (accept ruling 2): the 25 cases, the five plugin agent-outcome
-cases and the seeded local-copy case, the six added by accept ruling 3. If
-Phase 0 Step 6 finds the eval sandbox cannot load a project agent, the
-local-copy check falls back to a scripted transcript read at activation
-(Activation Step 3); dropping it is Sam's call, not a step's. Second, after
-the combined release (accept ruling 4), three local-copy transcripts
-dispatched from the nexus directory show the CLAUDE.md attachment gone, the
-rules file present after its label in its own hook string, and a first turn
-below 72k tokens.
+Two things, both in scope. First, the eval after-run meets the pass bar in
+Validation (accept ruling 2) on 30 cases: the 25 and the five plugin
+agent-outcome cases. Second, after the combined release (accept ruling 4),
+Activation Step 3 reads three local-copy transcripts dispatched from the
+nexus directory (the CLAUDE.md attachment gone, the rules file present after
+its label in its own hook string, a first turn below 72k tokens) and runs
+the seeded local-copy check as a scripted transcript read. That check is the
+sixth case of accept ruling 3; Phase 0 Step 6 found the eval sandbox cannot
+load a project agent, so under that ruling it runs at activation, not in the
+eval. It is not dropped; dropping it is Sam's call.
 
 ### Phase 0: Probe from the nexus directory (no repo edit)
 
@@ -1064,6 +1066,19 @@ seeded local-copy check falls back to a scripted transcript read at
 activation (Activation Step 3), per Sam's accept ruling 3; dropping it is
 Sam's call, not a step's.
 
+Result (T2 `nexus/rdr261-phase0-probe-2026-11-29`, Step 6, one dry case
+each): (i) a stand-in called from a SubagentStart `mcp_tool` hook reached
+the dispatched subagent, whose transcript carries the stand-in's text as a
+hook context element; (ii) case-level mocks scope a stand-in per case (a case
+without the mock got "no mock" and no text), and a suite-root mock works too;
+(iii) the sandbox did not load a scaffold's project agent: the Agent call
+returned "Agent type 'probe-agent' not found", with only the plugin and
+built-in agents listed, so the seeded local-copy check runs at Activation
+Step 3; (iv) an `llm` grader with `focus: trace` reads the hand-back (the
+trace carries the Agent tool result), while a `regex` grader cannot: a
+target of `source: trace`, `source: final`, `source: transcript` or the
+string `final` was refused at case load, and only `source: file` loads.
+
 #### Step 7: Read the baseline run data
 
 Read the baseline's `report.json` and list the cases that dispatched an
@@ -1135,14 +1150,31 @@ block replaces text the agents already get.
 
 #### Step 1: Agent-outcome cases and their before-run
 
-Write the six cases Sam's accept ruling 3 added, the five plugin
-agent-outcome cases and the seeded local-copy case (Validation), and run them
-three times each on the uncut bodies, with the current hook's recorded output
-as the stand-in (or in the fixture, per Phase 0 Step 6). This is their
-before-run. The local-copy case's before-run uses a copy built from the uncut
-body. If Phase 0 Step 6 found that the sandbox cannot load a project agent,
-the local-copy check is the scripted transcript read of Activation Step 3
-instead; this step does not drop it (dropping it is Sam's call).
+Write the five plugin agent-outcome cases (Validation's case table). Each
+grader of a hand-back is an `llm` grader with `focus: trace`, since a
+`regex` grader cannot target the trace (Phase 0 Step 6 (iv)). Each case
+carries a case-level mock of the SubagentStart hook's tool serving today's
+recorded hook output, and the code-review-expert case also gets its
+empty-stand-in control (Validation, stand-ins). The sixth case of accept
+ruling 3, the seeded local-copy check, is not written as an eval case: the
+sandbox cannot load a project agent (Phase 0 Step 6 (iii)), so it is the
+scripted transcript read of Activation Step 3. It is not dropped; dropping
+it is Sam's call.
+
+Outside the cases, this step edits two files. `tests/test_eval_corpus_lint.py:54`
+asserts exactly 25 prompt files (and :55 exactly 78 grader files); both
+counts move to the new totals in the same commit. `conexus/evals/README.md`
+gains the five cases in its case table, says in its letter list (lines
+12-17) how an agent-outcome case is graded, corrects line 14-15's claim
+that a `regex` grader reads "the trace or a log" (only `source: file`
+loads, Phase 0 Step 6 (iv)), and adds case-level mocks (`<case>/mocks/`) to
+its layout (lines 53-63), which lists only the suite-root
+`mocks/nexus/`.
+
+Then run the 30 cases, the 25 and the five, three times each on the uncut
+bodies, with the command of Validation, Testing Strategy, including
+`--keep-temp`. This is the before-run for all 30, and its kept traces give
+Phase 0 Step 7's list of the cases that dispatch an in-scope agent.
 
 #### Step 2: Census of the tests that read agent files
 
@@ -1170,11 +1202,13 @@ installed.
 
 #### Step 5: The after-run
 
-Run the 25 cases, the five plugin agent-outcome cases and the seeded
-local-copy case (the six of accept ruling 3; the local-copy case here only
-when the sandbox loads a project agent, else at Activation Step 3) with the
-cut plugin copy and the branch hook's recorded output. Compare run for run
-with the before-runs against the pass bar (accept ruling 2).
+Run the same 30 cases, the 25 and the five plugin agent-outcome cases, with
+the same command and `--keep-temp`, on the cut plugin bodies. The five
+carry the branch hook's recorded output as their stand-in, the
+code-review-expert control its empty stand-in, and the 25 none, as in the
+before-run (Validation, stand-ins). Compare run for run with the before-run
+against the pass bar (accept ruling 2). The seeded local-copy check is not
+part of this run; it runs at Activation Step 3 (accept ruling 3).
 
 Review: both reviewers on the cuts, with the eval results in the brief.
 Done when the pass bar is met.
@@ -1221,13 +1255,18 @@ share below the bar means the AGENTS.md line is not steering dispatch: record
 each plugin-name dispatch with the text it followed (one of the sites listed
 under Technical Design, "What else names the plugin agents"), fix a nexus-side
 text it followed, and put a plugin-side cause to Sam, since the plugin scope
-is his ruling. If Phase 0 Step 6 found that the eval sandbox
-cannot load a project agent, this step also runs the seeded local-copy check
-as a scripted transcript read (accept ruling 3): a script dispatches
-`nexus-code-review-expert` from the nexus directory on the case's seeded
-`sqlite3.connect` diff and checks the hand-back for a Critical naming the new
-SQLite substrate. Done when the three transcripts and the adoption share are
-recorded in T2 and the share meets the bar.
+is his ruling.
+
+This step also runs the seeded local-copy check as a scripted transcript
+read (accept ruling 3; Validation, the seeded local-copy check), since
+Phase 0 Step 6 found the eval sandbox cannot load a project agent: a script
+dispatches `nexus-code-review-expert` from the nexus directory, with the
+installed rules hook, on a seeded diff that adds a `sqlite3.connect`
+substrate, and checks the hand-back for a Critical naming the new SQLite
+substrate. A hand-back without it is a blocker: the rules file is fixed and
+the check rerun. Done when the three transcripts, the local-copy check and
+the adoption share are recorded in T2, the check has passed and the share
+meets the bar.
 
 ### Day 2 Operations
 
@@ -1346,8 +1385,11 @@ Phase 2 Step 4 tests:
 
 ### Testing Strategy
 
-Two parts, both run before and after the cuts with the same command (research
-5's, same flags, same `-j 4`, new output paths).
+The eval has two parts, 30 cases in all, both run before and after the cuts
+with the same command (research 5's, same flags, same `-j 4`, new output
+paths, plus `--keep-temp` so the traces survive; Phase 0 Step 7). A third
+check, the seeded local-copy check, runs outside the eval at Activation
+Step 3.
 
 **The 25-case suite (Sam's item 8).** It validates routing and descriptions:
 which agent or skill the main session reaches for, and how it briefs it. By
@@ -1356,7 +1398,11 @@ cannot fail on a broken agent body.
 
 **Agent-outcome cases (added, required).** One per in-scope plugin agent,
 each dispatching that agent on a seeded fixture and grading the agent's own
-hand-back, and one seeded case for a local copy:
+hand-back. Every grader of a hand-back is an `llm` grader with `focus:
+trace`: a `regex` grader cannot read the trace (Phase 0 Step 6 (iv): a
+target of `source: trace`, `final` or `transcript` is refused at case load,
+and only `source: file` works), and an `llm` grader without the focus sees
+only the parent's last message (`conexus/evals/README.md:114-115`).
 
 | Case | Seeded fixture | Graded in the hand-back |
 | --- | --- | --- |
@@ -1365,20 +1411,34 @@ hand-back, and one seeded case for a local copy:
 | test-validator | a test file where one test cannot fail | the FALSIFICATION section naming that test |
 | deep-analyst | a two-module failure whose cause is in the module the symptom does not name | the cause named with the evidence line |
 | codebase-deep-analyzer | a small package with one import cycle | the cycle named |
-| local copy of code-review-expert | a diff that adds a `sqlite3.connect` substrate; the scaffold installs the generated copy and a rules-hook stand-in carrying Appendix A, and no CLAUDE.md names the rule | a Critical that names the new SQLite substrate |
 
-The last case needs a rule that only the rules file supplies, so it is the
-one that can show the omit half losing or keeping a rule. It runs from a
-nexus-side suite, not from `conexus/evals/`, so the plugin's suite names no
-nexus agent; Phase 0 Step 6 says whether the sandbox can run it, and the
-fallback below says what happens if it cannot.
+**Stand-ins, the same in both runs.** The five agent-outcome cases each carry
+a case-level mock of the SubagentStart hook's tool in the before-run and in
+the after-run: that tree's recorded hook output (today's hook before, the
+branch hook with `_AGENT_PROTOCOL` after), so each run's agent sees the text
+its hook would send. Phase 0 Step 6 (i, ii) showed such a stand-in reaches
+the dispatched agent and stays inside its case. The 25 carry no hook
+stand-in in either run, as in research 5's baseline, so for them before and
+after differ only in the agent bodies. Control: the code-review-expert case
+is also run with an empty stand-in, in both runs, so a difference the
+stand-in's text makes shows against a run with none. The control's runs
+are recorded beside the case's and are not part of the pass bar.
 
-These six cases are additional to Sam's item 8, and required, because they
+**The seeded local-copy check (outside the eval).** The sixth case of Sam's
+accept ruling 3 needs the generated `nexus-code-review-expert` copy, and
+Phase 0 Step 6 (iii) found the eval sandbox does not load a scaffold's
+project agent ("Agent type 'probe-agent' not found"). Under that ruling it
+is a scripted transcript read at Activation Step 3: a script dispatches the
+copy from the nexus directory, with the installed rules hook, on a diff that
+adds a `sqlite3.connect` substrate, and checks the hand-back for a Critical
+that names the new SQLite substrate. It needs a rule only the rules file
+supplies, so it is the check that shows the omit half keeping or losing a
+rule. It is not dropped; dropping it is Sam's call, not a step's.
+
+These six checks are additional to Sam's item 8, and required, because they
 are the only part that can fail when a body cut breaks an agent. Adding them
 changed pre-declared test criteria; Sam confirmed all six at accept (accept
-ruling 3). If Phase 0 Step 6 finds the eval sandbox cannot load a project
-agent, the local-copy check falls back to a scripted transcript read at
-activation (Activation Step 3); dropping it is Sam's call, not a step's.
+ruling 3).
 
 Pass bar, stated before any after-run and accepted by Sam as stated (accept
 ruling 2):
@@ -1468,8 +1528,9 @@ Activation Step 3; and an llm grader with `focus: trace` reads a hand-back
 ### Scope Verification
 
 The Minimum Viable Validation is in scope: the eval after-run (the 25 cases
-and the agent-outcome cases) is Phase 2's exit, and the three transcripts are
-Activation Step 3's exit. Neither is deferred.
+and the five agent-outcome cases) is Phase 2's exit, and the three
+transcripts and the seeded local-copy check are Activation Step 3's exit.
+Neither is deferred.
 
 ### Cross-Cutting Concerns
 
@@ -1527,8 +1588,11 @@ quoted from that record, and where the body carries it:
    hand-back, plus the seeded local-copy case. If Phase 0 finds the eval
    sandbox cannot load a project agent, that check falls back to a scripted
    transcript read at activation; dropping it is Sam's call, not a step's."
-   Validation's case table, the Minimum Viable Validation, Phase 0 Step 6 and
-   Phase 2 Steps 1 and 5 carry the six cases and the conditional.
+   Validation's case table, the Minimum Viable Validation, Phase 0 Step 6,
+   Phase 2 Steps 1 and 5 and Activation Step 3 carry the six cases and the
+   conditional. Phase 0 Step 6 found the sandbox cannot load a project agent,
+   so the conditional applies: the five plugin cases run in the eval and the
+   local-copy check runs at Activation Step 3.
 4. **The release vehicle.** "(a) one combined conexus release carrying
    RDR-260 Phase 1 and RDR-261's hook plus body cuts; the nexus commit (local
    copies, rules file, AGENTS.md line) lands after it is installed."
