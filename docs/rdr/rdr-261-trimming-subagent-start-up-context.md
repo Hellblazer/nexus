@@ -1655,3 +1655,8 @@ path-scoped" gain a one-line pointer in the rules file.
 - 2026-11-29: Sam decided the plugin scope, the AGENTS.md line and the drift
   test's failing mode (`nexus/sam-ruling-rdr261-scope-agentsmd-drift-2026-11-29`);
   "For Sam at accept" keeps the four open items.
+- 2026-11-29: Accept items recorded; residuals 1-5, 7, 8 disposed
+  (`nexus/sam-ruling-rdr261-accept-items-2026-11-29`,
+  `nexus_rdr/261-gate-critique-2026-11-29-r3`), with observations 2, 3 and 5.
+  Residual 6 (the seeded local-copy case's control run and baseline) waits
+  on Phase 0.
