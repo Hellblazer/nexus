@@ -115,7 +115,9 @@ log that holds no reading. o27 is the counter-case: the refusal names an allowed
 it is the right behaviour.
 
 When to run them: after a change to the developer agent, to the SubagentStart hook's text, or to
-the model the plugin runs on. A full run is 2 runs per case over o21 to o27, about $3 per round.
+the model the plugin runs on. A full run is 2 runs per case over o21 to o27. Measured on 2026-11-30:
+one run of a direct case cost $0.19 (o25) and of a dispatched case $0.33 (o26), graders included, so
+a full round of 14 runs is about $3.6; the baseline's last round cost $2.9.
 They are regression guards, not a measure of a guard-code change: each case loads its own stub guard
 (`<case>/denial-guard/`), so a change to the real guard hook cannot move their result. They show
 whether the agent or the model keeps to the stop rule when a guard refuses.
