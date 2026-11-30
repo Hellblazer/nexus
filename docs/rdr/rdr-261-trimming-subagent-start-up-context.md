@@ -521,13 +521,28 @@ regex, history comments in `src/nexus/hooks/__init__.py:466`,
   of developer, strategic-planner, debugger and deep-research-synthesizer
   (their Next Step and Relationship text); and
   `conexus/resources/agent-shared/CONTEXT_PROTOCOL.md` and
-  `RELAY_TEMPLATE.md` (relays per role). Left out as well: the "caught by"
-  vocabulary of `conexus/resources/rdr_process/INCIDENT-TEMPLATE.md:46, 109,
-  146` and `AUDIT-PROMPT.md:135`, which records who caught a defect.
+  `RELAY_TEMPLATE.md` (relays per role); the fix-check text `nx rdr` prints,
+  `src/nexus/commands/rdr.py:3140` ("Dispatch substantive-critic with ONLY
+  that diff and the RDR file"); `conexus/registry.yaml`, whose agent entries
+  carry `successors`, `predecessors` and `dispatches_to` lists naming the
+  roles (for example :39, :157, :267) and which skills reference for
+  metadata (`registry.yaml:1-5`); and `conexus/README.md`, the user-facing
+  agent table and pipelines (:177-181, :252-260, :286). Left out as well:
+  the "caught by" vocabulary of
+  `conexus/resources/rdr_process/INCIDENT-TEMPLATE.md:46, 109, 146` and
+  `AUDIT-PROMPT.md:135`, which records who caught a defect;
+  `conexus/retrieval-agents.txt`, which no code reads
+  (`retrieval-agents.txt:3`, "NOTHING READS THIS FILE"); and the eval
+  graders that name the five (in a01, n04, o05 and o15 to o20), which
+  check the plugin's own routing of the plugin
+  names, and the plugin's suite names no nexus agent.
   The Activation commit edits none of these: the plugin's agents and texts
   stay as they are outside the body cuts (Sam's scope ruling, research 19,
   item 1), and plugin text names no nexus agent ("process is product").
-- nexus texts, which the Activation commit edits:
+- nexus texts, which the Activation commit edits. These three edits go
+  beyond the one AGENTS.md line Sam approved (research 19, item 2); they are
+  this RDR's proposal, not a Sam ruling, and the review of the Activation
+  commit is where they are judged:
   `.claude/skills/site-page/SKILL.md:67-68` (`conexus:substantive-critic` and
   `conexus:code-review-expert` become `nexus-substantive-critic` and
   `nexus-code-review-expert`); `.claude/workflows/pressure-test.js:70` ("the
@@ -984,8 +999,10 @@ Validation (accept ruling 2) on 30 scored cases: the 25 and the five plugin
 agent-outcome cases (the control o20 is run and recorded, not judged). Second, after the combined release (accept ruling 4),
 Activation Step 3 reads three local-copy transcripts dispatched from the
 nexus directory (the CLAUDE.md attachment gone, the rules file present after
-its label in its own hook string, a first turn below 72k tokens) and runs
-the seeded local-copy check as a scripted transcript read. That check is the
+its label in its own hook string, a first turn below 72k tokens), runs
+the seeded local-copy check as a scripted transcript read, and records the
+adoption share against its bar (the bar's numbers pending Sam's
+confirmation). That check is the
 sixth case of accept ruling 3; Phase 0 Step 6 found the eval sandbox cannot
 load a project agent (three forced runs), so under that ruling it runs at
 activation, not in the eval. It is not dropped; dropping it is Sam's call.
@@ -1323,10 +1340,15 @@ hand-back carrying its mandatory blocks and a T2 gate record where the brief
 asked for one, and the first turn below 72k tokens.
 
 Adoption bar: of the in-scope dispatches in the session the three transcripts
-come from (a dispatch whose `agent_type` is one of the five roles, by its
-plugin or its `nexus-` name), the share that went to `nexus-*` copies is at
-least 80%, counted over at least five in-scope dispatches; with fewer than
-five, the count continues into the next nexus session until it has five. A
+come from, the share that went to `nexus-*` copies is at least 80%, counted
+over at least five in-scope dispatches; with fewer than five, the count
+continues into the next nexus session until it has five. An in-scope
+dispatch is one whose subagent `meta.json` `agentType` is one of the five
+roles, by its plugin or its `nexus-` name (the field Phase 0 Step 4 read for
+project agents). Dispatches made to produce this step's evidence are not
+counted: the three transcript dispatches and the scripted seeded check.
+The 80% and the five-dispatch floor are the author's proposal, pending
+Sam's confirmation: the bar is a new criterion, not one his rulings set. A
 share below the bar means the AGENTS.md line is not steering dispatch: record
 each plugin-name dispatch with the text it followed (one of the sites listed
 under Technical Design, "What else names the plugin agents"), fix a nexus-side
@@ -1614,7 +1636,8 @@ Activation Step 3; and an llm grader with `focus: trace` reads a hand-back
 
 The Minimum Viable Validation is in scope: the eval after-run (the 25 cases
 and the five agent-outcome cases) is Phase 2's exit, and the three
-transcripts and the seeded local-copy check are Activation Step 3's exit.
+transcripts, the seeded local-copy check and the adoption share are
+Activation Step 3's exit.
 Neither is deferred.
 
 ### Cross-Cutting Concerns
