@@ -34,8 +34,18 @@ Windows slot would hold the shared slot for minutes to rebuild identical bytes. 
 ``label-windows`` job's own test step and floor, read from the workflow. The jar is built from this worktree, so
 ``--with-engine`` takes HEAD (not ``--ref``) unless ``--jar`` names the jar.
 
+The jar is proved to come from the same service/ tree as the Windows checkout before it goes in: it is copied in with a
+fresh mtime (the stale-jar check holds the jar's mtime against the service sources the checkout just rewrote), so
+without the proof an older jar would pass that check. A build records ``git rev-parse HEAD:service`` in a sidecar
+``<jar>.service-tree`` and refuses when service/ is dirty (before the build, and again after it); ``--jar`` requires
+that sidecar. The remote script compares it with ``git rev-parse HEAD:service`` of what Windows checked out, after the
+checkout and any patch, so it holds for a bundle, an ``--uncommitted`` run and a ``--ref`` alike. build_ref in
+the jar's release.properties is <HEAD short sha>+<nonce>, not a tree, so it cannot serve.
+
 Exit codes: pytest's own code; 97 when a setup step failed (clone, fetch,
-checkout, the fixup step, a commit mismatch, the jar build or its copy, a missing jar), so a setup failure is never read
+checkout, the fixup step, a commit mismatch, the jar build or its copy, a missing jar); 95 when the gate jar is not
+proved to come from the checkout's service/ tree (a mismatched, missing or unreadable sidecar, a dirty service/ at build
+time), so a stale jar is never read as a test result or as a setup failure to retry, so a setup failure is never read
 as a test result; 98 when pytest passed and the floor step failed; 96 when the
 run ended with exit 0 but its output held no pytest summary line ("N passed in
 Ns"): a test that replaced pytest's own process (a hook script's ``execv`` at
@@ -72,6 +82,8 @@ DEFAULT_HOST: str = "qwentescence"
 LAB_RUN_WIN: str = r"C:\build\lab\lab-run-win.cmd"
 CLONE_URL: str = "https://github.com/Hellblazer/nexus.git"
 SETUP_FAILED: int = 97
+#: --with-engine: the gate jar is not proved to come from the checkout's service/ tree (see :class:`StaleJar`).
+STALE_JAR: int = 95
 FLOOR_FAILED: int = 98
 #: Exit 0 with no pytest summary line in the output: the run proved nothing.
 NO_SUMMARY: int = 96
@@ -85,10 +97,20 @@ ENGINE_JOB: str = "label-windows"
 ENGINE_TEST_STEP: str = "Label test"
 ENGINE_FLOOR_STEP: str = "Non-vacuity floor"
 ENGINE_JAR_NAME: str = "nexus-service-1.0-SNAPSHOT.jar"
+#: The sidecar beside a jar: the service/ tree sha it was built from.
+STAMP_SUFFIX: str = ".service-tree"
+_TREE_RE = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 #: The Linux class the jar build asks lab-remote for; the build is 2 cores of Maven, not a suite.
 ENGINE_BUILD_CLASS: str = "lab-s"
 #: lab-remote --fetch brings this directory (git-ignored) back into the worktree root.
 ENGINE_OUT_DIR: str = "lab-out"
+#: The remote shell command of the jar build. build-gate-jar.sh changes into service/ before it copies the jar, so a
+#: relative --copy-to resolves there and the copy fails (live run 2026-11-29); $PWD is the copy's root, expanded by the
+#: remote sh, so the destination is absolute.
+ENGINE_BUILD_SCRIPT: str = (
+    f'mkdir -p "$PWD/{ENGINE_OUT_DIR}" && '
+    f'scripts/build-gate-jar.sh --copy-to "$PWD/{ENGINE_OUT_DIR}/{ENGINE_JAR_NAME}"'
+)
 #: An --uncommitted patch above this is refused: an untracked dump, not work.
 MAX_PATCH_BYTES: int = 20 * 1024 * 1024
 
@@ -102,6 +124,10 @@ _WINDOWS_DEVICE_NAMES = frozenset(
 )
 
 Runner = Callable[..., subprocess.CompletedProcess]
+
+
+class StaleJar(Exception):
+    """The gate jar is not proved to come from the checkout's service/ tree; the run ends with STALE_JAR."""
 
 
 class SummaryWatch:
@@ -354,7 +380,7 @@ def run_with_heartbeat(argv: Sequence[str], *, interval: float = HEARTBEAT_S,
 def remote_script(session: str, sha: str, pytest_args: Sequence[str], *, bundle: str | None,
                   fixup: str, floor: str | None, patch: str | None = None,
                   more_runs: Sequence[Sequence[str]] = (), more_floors: Sequence[str] = (),
-                  jar: str | None = None) -> str:
+                  jar: str | None = None, service_tree: str | None = None) -> str:
     """The PowerShell (pwsh) script the remote side runs. Any setup failure
     (a git call's nonzero exit, a terminating error, the commit not checked
     out) exits SETUP_FAILED before pytest can run on the wrong tree.
@@ -365,7 +391,11 @@ def remote_script(session: str, sha: str, pytest_args: Sequence[str], *, bundle:
     follow *floor*, and a red floor turns a green run into FLOOR_FAILED. *jar* is the remote path of a gate jar
     already sent: it is copied into service/target after the checkout, clean and fixup, stamped with the time of the
     copy (the stale-jar check holds the jar's mtime against the service sources, which the checkout just rewrote),
-    and the run leaves NX_TEST_T2_SUBSTRATE unset so the engine tests run; a missing or empty jar exits SETUP_FAILED."""
+    and the run leaves NX_TEST_T2_SUBSTRATE unset so the engine tests run; a missing or empty jar exits SETUP_FAILED.
+    A jar needs *service_tree*, the service/ tree sha it was built from: the script compares it with the checkout's
+    ``HEAD:service`` before the copy and exits STALE_JAR on a difference."""
+    if jar is not None and (service_tree is None or not _TREE_RE.fullmatch(service_tree)):
+        raise ValueError("a gate jar needs the service/ tree sha it was built from")
     base = rf"C:\build\hand\{session}"
     repo = base + "\\nexus"
     fail = SETUP_FAILED
@@ -448,7 +478,12 @@ def remote_script(session: str, sha: str, pytest_args: Sequence[str], *, bundle:
         target = repo + "\\service\\target"
         dest = target + "\\" + ENGINE_JAR_NAME
         lines += [
-            "# --with-engine: the gate jar goes in AFTER the checkout, so it is newer than every service source.",
+            "# --with-engine: the jar must come from this checkout's service/ tree; its fresh mtime below would hide an old one.",
+            "$serviceTree = (git rev-parse HEAD:service).Trim()",
+            must("reading the checkout's service/ tree"),
+            f"if ($serviceTree -ne '{service_tree}') {{ Write-Host \"windows_hand_test: the gate jar was built from service/ tree "
+            f"{service_tree}, this checkout's is $serviceTree; rebuild it (--with-engine)\"; exit {STALE_JAR} }}",
+            "# The jar goes in AFTER the checkout, so it is newer than every service source.",
             f"New-Item -ItemType Directory -Force -Path {_ps_quote(target)} | Out-Null",
             f"Copy-Item -LiteralPath {_ps_quote(jar)} -Destination {_ps_quote(dest)} -Force",
             f"(Get-Item -LiteralPath {_ps_quote(dest)}).LastWriteTime = Get-Date",
@@ -511,22 +546,55 @@ def _in_origin_develop(sha: str, run: Runner) -> bool:
     return _git(run, "merge-base", "--is-ancestor", sha, "origin/develop", check=False).returncode == 0
 
 
+def _service_tree(run: Runner, repo: Path) -> str:
+    """The sha of ``HEAD:service`` in *repo*, or StaleJar when service/ has uncommitted or untracked changes: a jar
+    built from them matches no commit the Windows side can check out."""
+    def git(*args: str) -> str:
+        return run(["git", "-C", str(repo), *args], capture_output=True, text=True, encoding="utf-8", check=True).stdout
+
+    if git("status", "--porcelain", "--untracked-files=all", "--", "service").strip():
+        raise StaleJar("service/ has uncommitted changes, so a jar built now matches no commit; commit them first")
+    tree = git("rev-parse", "HEAD:service").strip()
+    if not _TREE_RE.fullmatch(tree):
+        raise StaleJar(f"git named no service/ tree for HEAD ({tree!r})")
+    return tree
+
+
+def read_service_tree(jar: Path) -> str:
+    """The service/ tree sha recorded beside *jar*; StaleJar when the sidecar is missing, unreadable or malformed."""
+    stamp = jar.with_name(jar.name + STAMP_SUFFIX)
+    try:
+        tree = stamp.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        raise StaleJar(f"{stamp} is missing or unreadable ({exc}): the jar cannot be proved to match the checkout; "
+                       "build it with --with-engine") from exc
+    if not _TREE_RE.fullmatch(tree):
+        raise StaleJar(f"{stamp} does not hold a service/ tree sha")
+    return tree
+
+
 def build_engine_jar(run: Runner, repo: Path | None = None) -> Path:
     """Build the stamped gate jar from *repo* on a Linux pool host and return its local path.
 
     ``lab-remote`` copies this worktree to the host, runs ``scripts/build-gate-jar.sh`` there under a lab-run grant,
     and fetches ``lab-out/`` back. A jar from an earlier build is removed first, so a build that fetched nothing
     cannot be mistaken for one that did. A failed build raises CalledProcessError and a missing jar FileNotFoundError;
-    both end the run as a setup failure."""
+    both end the run as a setup failure. The service/ tree it was built from goes in the sidecar beside it; a dirty
+    service/ (before the build or after it) raises StaleJar."""
     repo = repo or REPO_ROOT
     jar = repo / ENGINE_OUT_DIR / ENGINE_JAR_NAME
+    tree = _service_tree(run, repo)
     jar.unlink(missing_ok=True)
-    remote_jar = f"{ENGINE_OUT_DIR}/{ENGINE_JAR_NAME}"
+    jar.with_name(jar.name + STAMP_SUFFIX).unlink(missing_ok=True)
     _say(f"windows_hand_test: building the gate jar on a Linux pool host ({ENGINE_BUILD_CLASS}); this takes minutes")
     run(["lab-remote", "-c", ENGINE_BUILD_CLASS, "--fetch", ENGINE_OUT_DIR, "--",
-         "sh", "-c", f"mkdir -p {ENGINE_OUT_DIR} && scripts/build-gate-jar.sh --copy-to {remote_jar}"],
+         "sh", "-c", ENGINE_BUILD_SCRIPT],
         check=True, cwd=repo)
-    return require_jar(jar)
+    require_jar(jar)
+    if _service_tree(run, repo) != tree:
+        raise StaleJar("service/ changed while the jar was building")
+    jar.with_name(jar.name + STAMP_SUFFIX).write_text(tree + "\n", encoding="utf-8")
+    return jar
 
 
 def require_jar(jar: Path) -> Path:
@@ -562,6 +630,9 @@ def main(argv: Sequence[str] | None = None, *, run: Runner = subprocess.run,
             return run_with_heartbeat(ssh_argv, tee=watch.feed)
     try:
         code = _main(argv, run=run, beat=beat)
+    except StaleJar as exc:
+        _say(f"windows_hand_test: the gate jar is not proved to match this checkout: {exc}", err=True)
+        return STALE_JAR
     except (subprocess.CalledProcessError, OSError) as exc:
         _say(f"windows_hand_test: setup failed: {exc}", err=True)
         return SETUP_FAILED
@@ -586,7 +657,8 @@ def _main(argv: Sequence[str] | None, *, run: Runner, beat: Callable[[Sequence[s
     ap.add_argument("--with-engine", action="store_true",
                     help="run engine-backed tests: build the gate jar on a Linux pool host and put it in the checkout "
                          "(no pytest arguments: CI's label-windows step and floor)")
-    ap.add_argument("--jar", help="a gate jar already built (implies --with-engine; skips the build)")
+    ap.add_argument("--jar", help="a gate jar already built, with its <jar>.service-tree sidecar (implies --with-engine; "
+                                  "skips the build)")
     ap.add_argument("pytest_args", nargs="*", help="pytest arguments, after --")
     ns = ap.parse_args(argv)
     if ns.check:
@@ -632,6 +704,7 @@ def _main(argv: Sequence[str] | None, *, run: Runner, beat: Callable[[Sequence[s
         jar_local = require_jar(Path(ns.jar))
     elif engine:
         jar_local = build_engine_jar(run)
+    jar_tree = read_service_tree(jar_local) if jar_local is not None else None
     run(["ssh", ns.host, f"New-Item -ItemType Directory -Force 'C:\\build\\hand\\{ns.session}' | Out-Null"], check=True)
     bundle_remote: str | None = None
     with tempfile.TemporaryDirectory() as tmp:
@@ -660,7 +733,7 @@ def _main(argv: Sequence[str] | None, *, run: Runner, beat: Callable[[Sequence[s
         script = remote_script(
             ns.session, sha, args, bundle=bundle_remote,
             fixup=ci_step_run(FIXUP_STEP), floor=ci_step_run(FLOOR_STEP) if ns.set else engine_floor,
-            patch=patch_remote, more_runs=more_runs, jar=jar_remote,
+            patch=patch_remote, more_runs=more_runs, jar=jar_remote, service_tree=jar_tree,
             more_floors=[ci_step_run(GIT_GUARD_FLOOR_STEP, job=GIT_GUARD_JOB)] if ns.set else [],
         )
         local_ps1 = Path(tmp) / "win-hand.ps1"
