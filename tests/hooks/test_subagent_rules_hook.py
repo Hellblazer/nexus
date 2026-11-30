@@ -234,16 +234,17 @@ def test_a_file_whose_json_would_pass_the_emitted_cap_is_not_injected(rules_repo
     assert emitted is not None and len(emitted) < CAP_JSON
 
 
-def test_a_file_that_is_within_the_character_cap_but_over_it_in_utf8_bytes_is_not_injected(rules_repo):
-    """The cap's unit is unknown (characters, UTF-8 bytes or UTF-16 units); bytes dominate both others, so the hook holds the
-    emitted string to 9,900 in bytes as well as characters. 4,000 two-byte characters are 8,000 bytes plus the label and escapes."""
+def test_a_non_ascii_file_is_measured_as_the_escaped_ascii_json_it_is_emitted_as(rules_repo):
+    """The cap's unit is unknown (characters, UTF-8 bytes or UTF-16 units). The hook emits escaped JSON, which is pure ASCII, so its
+    length is the same in all three: 4,000 two-byte characters are within the 8,000-character cap and 24,000 characters escaped."""
     _write_rules(rules_repo, "\u00e9" * 4_000 + "\n" + "\U0001F600" * 600)
     emitted, ctx = _inject(rules_repo)
-    assert ctx is not None and ctx.count("\n") == 0 and "not injected" in ctx and "bytes" in ctx
-    assert emitted is not None and max(len(emitted), len(emitted.encode("utf-8"))) < CAP_JSON
-    _write_rules(rules_repo, "\u00e9" * 3_000 + "\n")
+    assert ctx is not None and ctx.count("\n") == 0 and "not injected" in ctx and "escaped" in ctx
+    assert emitted is not None and emitted.isascii() and len(emitted) < CAP_JSON
+    _write_rules(rules_repo, "\u00e9" * 1_000 + "\n")
     emitted, ctx = _inject(rules_repo)
-    assert ctx is not None and ctx.endswith("\u00e9" * 3_000 + "\n") and len(emitted.encode("utf-8")) < CAP_JSON
+    assert ctx is not None and ctx.endswith("\u00e9" * 1_000 + "\n")
+    assert emitted is not None and emitted.isascii() and len(emitted) == len(emitted.encode("utf-8")) < CAP_JSON
 
 
 def _git(*args: str, cwd: pathlib.Path) -> None:

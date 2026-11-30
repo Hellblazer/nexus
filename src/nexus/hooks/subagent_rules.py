@@ -20,15 +20,16 @@ What each case injects, here and nowhere else:
 The reader is the payload's own checkout, not the session root (``_audience.subagent_rules_setting``). The text is cleaned by
 ``clean_file_text`` before the cap is checked, so the cap is on what the agent receives. The cap's unit is unknown (Phase 0
 Step 2 measured only that 9,900 characters arrive whole and 10,500 become a file path and a preview), so the hook also holds
-its emitted JSON, in characters or UTF-8 bytes whichever is more, to 9,900; the JSON is written with non-ASCII characters as themselves
-(``additional_context_utf8``), since an escape is six characters where the character is one. Every failure of the audience import injects nothing: the text only adds.
+its emitted JSON to 9,900 characters. That JSON is written escaped (pure ASCII), so its length is the same in characters, bytes and
+UTF-16 units. Every failure of the audience import injects nothing: the text only adds.
 """
 from __future__ import annotations
 
 import os
 import stat
+from typing import Any
 
-from nexus._hook_runtime._io import HookResult, additional_context_utf8
+from nexus._hook_runtime._io import HookResult, additional_context
 
 __all__ = ["agent_is_listed", "bare_agent_type", "run"]
 
@@ -47,13 +48,13 @@ except BaseException:  # noqa: BLE001
     def _clean_text(text: object, limit: int = 60) -> str:
         return ""
 
-    def _format_problem(p: object) -> str:
+    def _format_problem(p: Any) -> str:
         return ""
 
     def _provenance_label(key: str, source: str, value: "str | None" = None, checkout: "str | None" = None) -> "str | None":
         return None
 
-    def _subagent_rules_setting(payload: object) -> None:
+    def _subagent_rules_setting(payload: object) -> Any:
         return None
 
 #: The most characters of the cleaned file the hook injects (RDR-261: 1,900 under 9,900 stay for the label and a notice).
@@ -79,7 +80,7 @@ def agent_is_listed(payload: "dict | None") -> bool:
 
 def _notice(path: str, why: str) -> HookResult:
     line = f"Rules file `{_clean_text(path, 200)}` was not injected: {why}."
-    return HookResult(stdout=additional_context_utf8("SubagentStart", line))
+    return HookResult(stdout=additional_context("SubagentStart", line))
 
 
 def _read(file: str) -> "tuple[str | None, str]":
@@ -110,7 +111,7 @@ def run(payload: "dict | None") -> HookResult:
     refused = [p for p in found.problems if p.key == "subagent_rules"]
     if refused:
         line = _format_problem(refused[0])
-        return HookResult(stdout=additional_context_utf8("SubagentStart", "Rules file not injected: " + line)) if line else HookResult()
+        return HookResult(stdout=additional_context("SubagentStart", "Rules file not injected: " + line)) if line else HookResult()
     if found.path is None or found.file is None:
         return HookResult()
     label = _provenance_label("subagent_rules", "project", found.path, checkout=found.checkout)
@@ -122,9 +123,8 @@ def run(payload: "dict | None") -> HookResult:
     body = _clean_file_text(raw)
     if len(body) > MAX_RULES_CHARS:
         return _notice(found.path, f"it is {len(body):,} characters, over the {MAX_RULES_CHARS:,} character limit")
-    out = additional_context_utf8("SubagentStart", label + "\n\n" + body)
-    size = max(len(out), len(out.encode("utf-8")))  # characters or UTF-8 bytes, whichever unit the cap counts: bytes are the larger
-    if size > MAX_EMITTED_CHARS:
+    out = additional_context("SubagentStart", label + "\n\n" + body)
+    if len(out) > MAX_EMITTED_CHARS:  # escaped JSON is pure ASCII, so this length is the same in characters, bytes and UTF-16 units
         return _notice(
-            found.path, f"it is {len(body):,} characters and {size:,} characters or bytes as the hook emits it, over the {MAX_EMITTED_CHARS:,} limit; bytes are counted")
+            found.path, f"it is {len(body):,} characters and {len(out):,} as the hook emits it (non-ASCII is escaped), over the {MAX_EMITTED_CHARS:,} limit")
     return HookResult(stdout=out)
