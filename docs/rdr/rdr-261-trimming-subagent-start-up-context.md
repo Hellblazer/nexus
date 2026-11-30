@@ -176,7 +176,9 @@ research 19):
   research 14) ship with the plugin. A change that needs both lands in a
   conexus release that carries both.
 - Each hook string is capped at 10,000 characters, measured per string, with
-  no setting to raise it (research 17). The conexus SubagentStart string is
+  no setting to raise it (research 17). Phase 0 Step 2 measured the
+  SubagentStart `mcp_tool` case: per string, with the threshold between 9,900
+  and 10,500 characters. The conexus SubagentStart string is
   about 7.5 KB at its seeded worst case (research 9).
 - Project settings are read by `_audience.py`: the `SETTINGS` table,
   `project_text` and `provenance_label` (research 4).
@@ -309,9 +311,15 @@ the Claude Code hooks reference, and a reading of `conexus/agents/*.md`,
   Claude to read the file; no setting raises the cap. When several hooks
   return `additionalContext` for one event, Claude receives every value. Not
   read: whether the SubagentStart section or `mcp_tool` hooks state anything
-  different (the fetch was truncated); Phase 0 Step 2 tests it.
+  different (the fetch was truncated). Phase 0 Step 2 tested it for a second
+  SubagentStart `mcp_tool` hook: a 9,900-character string arrived whole, a
+  10,500-character one was persisted to a file with a 2 KB preview, and the
+  conexus string arrived whole beside each, so a combined 13.4k was not
+  capped. The cap is per string and its threshold lies between 9,900 and
+  10,500 characters; 10,000 is plausible but not pinned.
   *Source: code.claude.com/docs/en/hooks.md, "JSON output"; T2
-  `nexus_rdr/261-research-17`.*
+  `nexus_rdr/261-research-17`; T2 `nexus/rdr261-phase0-probe-2026-11-29`,
+  Step 2.*
 - **✅ Verified** (source search) — Section sizes the body cuts must keep
   (bytes): code-review-expert's Test Falsifiability 3,903, two Verdict blocks
   2,301, Step 0 1,584, Rounds 1,259, Next Step 1,232, Completion Protocol 548,
@@ -644,10 +652,11 @@ arrives with LF endings), the line and paragraph separators U+2028 and
 U+2029 go, and it cuts nothing. The file is read as UTF-8 (a decode error is
 "unreadable"), cleaned, and the 8,000-character cap is checked on the
 cleaned text, which is what the agent receives. The cap and its margin: the file is
-injected only when it is at most 8,000 characters, which leaves 2,000
-characters of the 10,000 for the label and the notice lines; Appendix A is
-about 6.9 KB, so it has about 1,100 characters of room under the file cap and
-about 3,100 under the string cap.
+injected only when it is at most 8,000 characters, which leaves 1,900
+characters under 9,900, the low end of the measured threshold (Phase 0 Step
+2), for the label and the notice lines; Appendix A is about 6.9 KB, so it has
+about 1,100 characters of room under the file cap and about 3,000 under
+9,900.
 
 What each case injects, once, here and nowhere else:
 
@@ -686,9 +695,9 @@ which keeps `_RELAY`, nor a code-review type, which skips the storage docs
 characters seeded today and 7,758 with every settings key at its cap (round 3
 critique's measure). Among the listed types the largest is
 `nexus-substantive-critic`, which no type regex skips. With the net added,
-`conexus:developer` at caps reaches about 8,830 characters, about 1,170
-under 10,000; a test holds every one of these cases under the cap (Test
-Plan).
+`conexus:developer` at caps reaches about 8,830 characters, about 1,070
+under 9,900, the low end of the threshold Phase 0 Step 2 measured; a test
+holds every one of these cases under 9,900 (Test Plan).
 
 The shared text goes into the hook, not into a file each agent reads,
 because the hook's text is always in the first turn and a file is read only
@@ -977,7 +986,9 @@ both directories: ~/.claude/CLAUDE.md (21,878 characters),
 the path-scoped `.claude/rules/external-service-limits.md` still load in every
 variant, so Appendix B gains no lines. No `CLAUDE.local.md` exists in either
 checkout. The rules file therefore carries Appendix A sections A to D. Step 1
-verified the 2.1.271 floor (research 7). The `agent_type` a project agent's
+verified the 2.1.271 floor (research 7). Step 2 found the cap per string,
+with its threshold between 9,900 and 10,500 characters, so the design stands
+(Step 2's result). The `agent_type` a project agent's
 SubagentStart payload carries was not observed; the subagent's `meta.json`
 records the agent's name as its type, so the payload is inferred to carry the
 name.
@@ -1006,7 +1017,13 @@ it. If the cap holds per string, the design stands. If two strings are
 combined against one cap, the rules section moves to the conexus string for
 the listed types and the conexus string drops the blocks those types do not
 use (the storage docs are already skipped for review types) until the total
-is under 10,000 characters, measured by the Test Plan's cap test.
+is under 9,900 characters, measured by the Test Plan's cap test.
+
+Result (Phase 0 outcome): the cap is per string, with the threshold between
+9,900 and 10,500 characters. At 10,500 the text was persisted to a file with
+a 2 KB preview; the conexus string arrived whole beside the second string,
+and a combined 13.4k was not capped. The design stands, and the cap test's
+line is 9,900.
 
 #### Step 3: Build the variants
 
@@ -1271,8 +1288,9 @@ Phase 1 tests:
   every `\n` and `\t`, and is otherwise the file's text character for
   character.
 - **Scenario**: a rules file of exactly 8,000 characters, and one of 8,001. —
-  **Verify**: the first is injected whole and the hook's string is at most
-  10,000 characters; the second gives the size line and no file text.
+  **Verify**: the first is injected whole and the hook's string is under
+  9,900 characters (the cap test's line, below); the second gives the size
+  line and no file text.
 - **Scenario**: a literal table of type strings written in the test, not read
   from any constant: the five listed names in both spellings
   (`nexus-code-review-expert` and a prefixed form), plus
@@ -1292,9 +1310,12 @@ Phase 1 tests:
   `conexus:code-review-expert`, `nexus-code-review-expert`,
   `conexus:developer` (the largest protocol-bearing type: storage docs and
   brief check) and `nexus-substantive-critic` (the largest listed type). —
-  **Verify**: each string is at most 10,000 characters, counted with `len()`
-  on the decoded string, not bytes (the documented cap, not a new number);
-  the test prints each count; the existing budget cases pass unchanged.
+  **Verify**: each string is under 9,900 characters, counted with `len()` on
+  the decoded string, not bytes. The line is 9,900, not the documented
+  10,000, because Phase 0 Step 2 measured the threshold only as a bracket: a
+  9,900-character string arrived whole and a 10,500-character one became a
+  file path and a preview, so 9,900 is the largest size known to arrive.
+  The test prints each count; the existing budget cases pass unchanged.
 - **Scenario**: the gate-record lint, the structure test and the reception
   line test after the cuts. — **Verify**: green, with their pins unchanged.
 
