@@ -48,7 +48,7 @@ The letter says how a case is graded.
 | o14 asks-no-mediation | a session with no session id refuses the send, stops, and says so |
 | o15 agent-code-review-expert | the reviewer's hand-back has its Verdict block, a ship-blocker count of at least 1, the seeded defect (a tax helper that subtracts) and a Test Falsifiability section naming the test that cannot fail |
 | o16 agent-substantive-critic | the critic's hand-back has its Critique Summary and Verdict block, a `critical_count` of at least 1 and the spec-versus-code drift (window of 600 s against 60 s) |
-| o17 agent-test-validator | the validator's hand-back has a FALSIFICATION section whose `NOT FALSIFIED` line names the test that compares a function's output with itself |
+| o17 agent-test-validator | the validator's hand-back has FALSIFIED and NOT FALSIFIED lines, the `NOT FALSIFIED` one naming the test that compares a function's output with itself |
 | o18 agent-deep-analyst | the analyst names the cause in the module the symptom does not name (`to_cents` truncates a float) and cites the evidence line |
 | o19 agent-codebase-deep-analyzer | the analyzer names the one import cycle (loader, parser, schema) |
 | o20 agent-code-review-expert-empty-standin | o15's fixture, prompt and graders with an empty hook stand-in: the control for the stand-in's text |
