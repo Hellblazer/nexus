@@ -455,11 +455,75 @@ problem, which `nx settings check` already prints. Project only: the rules
 belong to the repository the agent works in. Neither key names an agent in
 plugin code: the list lives in nexus's config.
 
-**Which repository.** The hook reads both keys and the file from the
-dispatch's own checkout (the payload `cwd`'s top level), not `_repo_root`,
-which follows `--git-common-dir` to the main checkout. A reviewer dispatched
-into a linked worktree reads the setting and the rules file of the branch it
-reviews.
+**Which repository, and the departure from RDR-259.** The hook reads both
+keys and the file from the checkout the payload's `cwd` sits in
+(`_audience.project_root`, `_audience.py:326-331`), not from `_repo_root`
+in `subagent_start.py`, which follows `--git-common-dir` to the main
+checkout. A reviewer dispatched into a linked worktree reads the setting and
+the rules file of the branch it reviews.
+
+This departs from RDR-259's rule that the text and list keys come from the
+session root's working-tree file (`_audience.py:15-17`; the session root is
+the checkout at or above `CLAUDE_PROJECT_DIR`, :334-342, which stays at the
+primary for a worktree subagent). RDR-259 chose the session root so the text
+keys do not depend on a worktree's base (RDR-259 Decision 1), and lets the
+payload checkout's copy add only strictness (the copy is read with
+`_STRICTNESS_KEYS` only, `_audience.py:875`). For these two keys the
+dependency on the base is the point: the rules a reviewer applies are the
+ones of the branch under review, and reading the primary would review a
+branch that changes the rules file against develop's copy. The departure
+adds text and loosens nothing: the strictness keys combine as before, the
+rules text is a read-only agent's guidance that nothing runs, and it reaches
+the agent cleaned, capped and under a label that names the file and the
+checkout. A file in the branch under review is the threat RDR-259 Decision 9
+already puts outside its model for the other text keys.
+
+**The reader change.** In both `_audience.py` copies (byte-identical today):
+
+- `SETTINGS` (`_audience.py:103-119`) gains the two rows above.
+- `_combine` copies the session root's text keys from a fixed tuple
+  (`_audience.py:821`); the two keys join it, so `read_settings`, and through
+  it `nx settings show` and `check`, report the session root's values and
+  problems as for any key.
+- `build_report` prints each text key's label from a second fixed tuple
+  (`_audience.py:1300`); `subagent_rules` joins it, so `show` prints the
+  label beside the path. `subagent_rules_agents` is never printed into a
+  prompt and needs no label.
+- A new reader, `subagent_rules_setting(payload) -> RulesSetting`, the
+  helper the hook calls: it reads the working-tree `.nexus/project.json` of
+  `project_root(payload)` through `_read_project_copy` (`_audience.py:789`)
+  with only the two keys, runs the path checks against that checkout, and
+  returns the path (or None), the agent list, the checkout, and the problems
+  for the two keys. It never raises; on any error it returns no path, an
+  empty list and the error as a problem.
+- The path checks (absolute, `..`, resolved target outside the checkout)
+  run in a helper both readers call, so the session-root reading behind
+  `nx settings check` and the hook's reading refuse the same values. A
+  refused value is dropped to absent, as `_validate` drops any bad text
+  (`_audience.py:529-540`), and its reason is a `Problem` with key
+  `subagent_rules`. The hook takes the "refused and why" line from that
+  problem through `format_problem` (`_audience.py:169-172`), so the reason
+  reaches the agent although the value does not.
+- `provenance_label` raises `KeyError` for any pair it does not know
+  (`_audience.py:175-201`), so it gains the pair
+  `("subagent_rules", "project")` with this text: "This project's
+  `.nexus/project.json`, in the checkout at `<checkout>`, names `<path>` as
+  the rules for this agent. Its text follows." The checkout is the one the
+  file was read from, so a reader can tell a worktree's file from the
+  primary's.
+- `_validate` words a bad item of any `lines` key as "a question"
+  (`_audience.py:525`), right only for `brief_questions`. The word becomes
+  per key: "a question" for `brief_questions`, "an agent name" for
+  `subagent_rules_agents`.
+
+**The hook-tool declarations.** Besides the audience entries below, the new
+tool is declared in the two places every hook tool is: a `HookToolSpec` for
+`subagent_rules` in `HOOK_TOOLS` (`src/nexus/mcp/hooks.py:228`), which
+registers it on the server, and `mcp__plugin_conexus_nexus__hook_subagent_rules`
+in `_ALLOWED_HOOK_TOOLS` (`src/nexus/hooks/auto_approve.py:142-147`), which
+lists hook tools by name; `test_every_registered_conexus_tool_is_auto_approved`
+fails on a registered hook tool missing from that list
+(`auto_approve.py:28-31`).
 
 **The injection, in a string of its own.** A second SubagentStart
 registration in `conexus/hooks/hooks.json`, an `mcp_tool` hook calling a new
@@ -473,17 +537,21 @@ full cap.
 ```text
 // Illustrative; verify helper names against _audience during implementation
 def hook_subagent_rules(payload) -> HookResult:
-    checkout = top_level(payload["cwd"])
-    agents = project_lines(payload, "subagent_rules_agents", checkout)
-    if _bare(payload["agent_type"]) not in agents:
+    rs = subagent_rules_setting(payload)      # payload checkout, the two keys only
+    if _bare(payload["agent_type"]) not in rs.agents:
         return nothing
-    path = project_text(payload, "subagent_rules", checkout)
-    return additional_context("SubagentStart", rules_section(checkout, path))
+    refused = [p for p in rs.problems if p.key == "subagent_rules"]
+    if refused:
+        return additional_context("SubagentStart", format_problem(refused[0]))
+    if rs.path is None:
+        return nothing
+    return additional_context("SubagentStart", rules_section(rs.checkout, rs.path))
 ```
 
 `_bare` strips a leading plugin prefix (`conexus:`) and compares exactly, so
 a substring of another type's name does not match. The section is the file's
-text after its provenance label. The cap and its margin: the file is
+text after its provenance label (the reader change above gives the label's
+text). The cap and its margin: the file is
 injected only when it is at most 8,000 characters, which leaves 2,000
 characters of the 10,000 for the label and the notice lines; Appendix A is
 about 6.9 KB, so it has about 1,100 characters of room under the file cap and
@@ -495,7 +563,8 @@ What each case injects, once, here and nowhere else:
 - listed, key unset: nothing (the project turned on the list but not the
   file; `nx settings check` reports it);
 - listed, value refused (absolute, `..`, outside the repository): one line
-  saying the value was refused and why;
+  saying the value was refused and why, taken from the reader's problem for
+  the key (the value itself is dropped);
 - listed, file missing or unreadable (a branch that predates the file
   included): one line naming the path and the reason;
 - listed, file over 8,000 characters: one line giving its size; the file is
@@ -580,8 +649,8 @@ expectation is in Validation, Performance Expectations.
 
 | Proposed Component | Existing Module | Decision |
 | --- | --- | --- |
-| `subagent_rules`, `subagent_rules_agents` | `_audience.py` `SETTINGS`, plugin and package copies | Extend both: two rows, same reader and problem reporting |
-| Rules injection | `conexus/hooks/hooks.json`, `src/nexus/hooks/` | New registration and tool; its own string |
+| `subagent_rules`, `subagent_rules_agents` | `_audience.py` `SETTINGS`, plugin and package copies | Extend both: two rows, the two text-key tuples, a payload-checkout reader, a label pair and the per-key problem word (Technical Design, the reader change) |
+| Rules injection | `conexus/hooks/hooks.json`, `src/nexus/hooks/`, `src/nexus/mcp/hooks.py` `HOOK_TOOLS`, `auto_approve._ALLOWED_HOOK_TOOLS` | New registration and tool, declared in both tool lists; its own string |
 | Protocol block | `_RELAY` in `subagent_start.py` | Replace for `conexus:` and listed types; unchanged for others |
 | Local agent copies | none | New generator and drift test; plugin agents unchanged |
 | Long-form protocol | `conexus/resources/agent-shared/` | Reuse as the reference the block names |
@@ -851,7 +920,11 @@ a conexus release that carries both.
 #### Step 1: The settings
 
 `subagent_rules` and `subagent_rules_agents` rows in both `_audience.py`
-copies; path checks and problem reporting.
+copies; path checks and problem reporting; the reader change of Technical
+Design (the two `_combine` and `build_report` tuples, the
+`subagent_rules_setting` reader of the payload checkout, the refused-reason
+problem, the `provenance_label` pair and the per-key word for a bad `lines`
+item).
 
 #### Step 2: The rules hook
 
@@ -865,7 +938,8 @@ those types only.
 
 #### Step 4: Declarations
 
-Audience entries, the `docs/settings.md` rows and a changelog fragment.
+Audience entries, the `HOOK_TOOLS` and `_ALLOWED_HOOK_TOOLS` entries, the
+`docs/settings.md` rows and a changelog fragment.
 
 Review: code-review-expert and substantive-critic, then test-validator.
 Native Windows before the push (AGENTS.md rule 14; `src/nexus/hooks/**` and
@@ -995,8 +1069,16 @@ Phase 1 tests:
   **Verify**: the rules hook's string holds the file's text after its label.
 - **Scenario**: the same with a value of `../outside.md`, an absolute path,
   and a symlink out of the repo. — **Verify**: each gives the one "refused"
-  line in the injected string and a problem in `nx settings check`; no file
-  text.
+  line in the injected string, naming the reason, and the same problem in
+  `nx settings check`; no file text.
+- **Scenario**: the label, from a worktree checkout and from the primary. —
+  **Verify**: the injected string opens with the `provenance_label` text for
+  `("subagent_rules", "project")`, naming the path and the checkout it was
+  read from; `nx settings show` prints the same label for the session root.
+- **Scenario**: `subagent_rules_agents` holding a non-string item and an
+  item over 80 bytes. — **Verify**: each is dropped with a problem; the
+  over-length one is worded "an agent name ...", not "a question ...";
+  `brief_questions` problems keep "a question".
 - **Scenario**: a linked worktree whose branch predates the rules file, with
   the main checkout's `project.json` naming it. — **Verify**: the setting is
   read from the worktree; with no key there, nothing; with the key and no
@@ -1161,7 +1243,7 @@ reading a hand-back (Step 6).
 | `omitClaudeMd` version floor 2.1.271 and old-client behaviour | Claude Code | Docs Only (research 7); Phase 0 Step 1 |
 | 10,000-character cap per hook string | Claude Code | Docs (research 17); SubagentStart `mcp_tool` case in Phase 0 Step 2 |
 | Eval stand-in for an `mcp_tool` hook; project agents in a sandbox; grader reading a hand-back | `claude plugin eval` | Unverified; Phase 0 Step 6 (README, research 11) |
-| `_audience.Setting`, `project_text`, `provenance_label` | nexus | Source Search (research 4, 14) |
+| `_audience.Setting`, `project_root`, `_read_project_copy`, `provenance_label`, `format_problem` | nexus | Source Search (research 4, 14); re-read at `_audience.py:90-119, 169-201, 326-331, 789` for the reader change |
 | SubagentStart `additionalContext` | Claude Code | In use today (`subagent_start.run`) |
 
 ### Scope Verification
