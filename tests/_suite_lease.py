@@ -64,6 +64,7 @@ from __future__ import annotations
 import os
 import shutil
 import socket
+import sys
 import time
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -170,6 +171,48 @@ def _kv(value: object) -> str:
     return text
 
 
+#: Windows CreateFileW arguments for an append-only handle (winnt.h, fileapi.h).
+_FILE_APPEND_DATA = 0x0004
+_FILE_SHARE_READ_WRITE_DELETE = 0x0001 | 0x0002 | 0x0004
+_CREATE_NEW = 1
+_OPEN_EXISTING = 3
+_FILE_ATTRIBUTE_NORMAL = 0x80
+
+
+def _open_events_log(path: Path, *, create: bool) -> int:
+    """A write descriptor on *path* whose every ``os.write`` lands whole at the end of the file.
+
+    POSIX ``O_APPEND`` is that already. On Windows the CRT's ``O_APPEND`` is a seek to the
+    end followed by a separate ``WriteFile``, so two writers that read the same end offset
+    overwrite each other (qwent kept 37 of 40 threaded lines). A handle opened with
+    ``FILE_APPEND_DATA`` and no ``FILE_WRITE_DATA`` makes the kernel place each write at the
+    end, for threads and processes alike, with no lock. ``create`` is ``O_CREAT | O_EXCL``:
+    an existing file raises ``FileExistsError`` on both platforms.
+    """
+    if sys.platform != "win32":
+        if create:
+            return os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_EXCL, EVENTS_LOG_MODE)
+        return os.open(path, os.O_WRONLY | os.O_APPEND)
+    import ctypes  # noqa: PLC0415 -- Windows only
+    import msvcrt  # noqa: PLC0415 -- Windows only
+    from ctypes import wintypes  # noqa: PLC0415 -- Windows only
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    create_file = kernel32.CreateFileW
+    create_file.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                            wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    create_file.restype = wintypes.HANDLE
+    handle = create_file(str(path), _FILE_APPEND_DATA, _FILE_SHARE_READ_WRITE_DELETE, None,
+                         _CREATE_NEW if create else _OPEN_EXISTING, _FILE_ATTRIBUTE_NORMAL, None)
+    if handle is None or handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())  # ERROR_FILE_EXISTS becomes FileExistsError
+    try:
+        return msvcrt.open_osfhandle(handle, 0)  # binary, and no CRT seek: the kernel does the append
+    except BaseException:
+        kernel32.CloseHandle(wintypes.HANDLE(handle))
+        raise
+
+
 def record_event(
     name: str,
     outcome: str,
@@ -192,8 +235,8 @@ def record_event(
     ``workers`` and ``reason``). The outcome ``local_heavy`` is not a lease
     contention at all: the laptop guard (``tests/conftest.py``) writes it when
     ``NX_LOCAL_HEAVY=1`` lets a heavy run start on a laptop, so the bypass leaves a trace.
-    One ``os.write`` on an ``O_APPEND`` descriptor, so concurrent writers do not
-    interleave lines. A file this call creates is mode 0664 whatever the umask
+    One ``os.write`` on a descriptor that appends atomically (``_open_events_log``),
+    so concurrent writers, threads or processes, neither interleave nor lose a line. A file this call creates is mode 0664 whatever the umask
     (users of one group can share a path via ``NX_LEASE_EVENTS_LOG``); an
     existing file's mode is never changed.
     """
@@ -220,13 +263,13 @@ def record_event(
             parts.append(f"{key}={_kv(value)}")
         path.parent.mkdir(parents=True, exist_ok=True)
         try:
-            fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_EXCL, EVENTS_LOG_MODE)
+            fd = _open_events_log(path, create=True)
             try:
                 os.fchmod(fd, EVENTS_LOG_MODE)  # the umask would otherwise drop the group bit
-            except OSError:
+            except (OSError, AttributeError):  # Windows before 3.13 has no os.fchmod; its mode bits mean little
                 pass
         except FileExistsError:
-            fd = os.open(path, os.O_WRONLY | os.O_APPEND)  # never chmod a file that was not ours to create
+            fd = _open_events_log(path, create=False)  # never chmod a file that was not ours to create
         try:
             os.write(fd, (" ".join(parts) + "\n").encode())
         finally:

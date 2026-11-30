@@ -433,8 +433,6 @@ def test_the_grace_boundary_is_exactly_the_grace(lease_root: Path) -> None:
 
 def test_the_default_clock_reclaims_a_really_old_pidless_lease(lease_root: Path) -> None:
     """The wiring: with no `now` given, a lease backdated by the real clock is reclaimed."""
-    import time
-
     _pidless_lease(lease_root, "empty-pid", mtime=time.time() - 3600)
     release = _suite_lease.acquire("real-clock", lease_root=lease_root)
     assert release is not None
@@ -778,6 +776,7 @@ def test_the_sweep_does_not_follow_a_symlink_out_of_the_lease_root(lease_root: P
         release()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no POSIX mode bits or umask: chmod sets only the read-only flag")
 def test_a_new_lease_is_group_writable_and_never_world_writable_whatever_the_umask(lease_root: Path) -> None:
     """Either user in the shared group must be able to clear the other's corpse, so the group bit is set explicitly."""
     old = os.umask(0o077)
@@ -1091,6 +1090,7 @@ def test_a_run_that_proceeds_unguarded_after_a_refusal_says_so_in_the_line(
     assert "unguarded" not in blocked["rest"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no POSIX mode bits or umask: chmod sets only the read-only flag")
 def test_a_new_events_log_is_group_writable_whatever_the_umask_and_an_existing_one_is_left_alone(
         events_log: Path) -> None:
     old = os.umask(0o077)
