@@ -666,7 +666,11 @@ def hook_subagent_rules(payload) -> HookResult:
 ```
 
 `_bare` strips a leading plugin prefix (`conexus:`) and compares exactly, so
-a substring of another type's name does not match. The section is the file's
+a substring of another type's name does not match. Only `conexus:` is
+stripped, and a listed entry is read the same way (`conexus:nexus-test-validator`
+in the list matches the type `nexus-test-validator`), so the list and the
+payload meet on the bare name; `show` and `check` report the entry as
+written. The section is the file's
 text after its provenance label (the reader change above gives the label's
 text), cleaned first. `_audience.py` cleans file-controlled text before it
 prints it, but its cleaner cannot take a multi-line file: `clean_text`
@@ -685,6 +689,19 @@ characters under 9,900, the low end of the measured threshold (Phase 0 Step
 about 1,100 characters of room under the file cap and about 3,000 under
 9,900.
 
+The 8,000-character cap is necessary but not sufficient, because the unit of
+the per-string cap is unknown (Phase 0 Step 2 bracketed it with ASCII text).
+The hook also holds its emitted JSON to 9,900 characters, and it writes that
+JSON escaped, as pure ASCII, so the one length is the same in characters,
+UTF-8 bytes and UTF-16 units. A file under 8,000 characters can still pass
+it: 7,000 quote characters are 14,000 characters escaped, and 4,000 two-byte
+characters are 24,000. Such a file gets the size line, not a truncation the
+agent would not know about. The file is opened once, without following a
+link in its last component and without blocking on a FIFO, and the open
+descriptor is checked to be a regular file before anything is read, so a path
+swapped between the settings read and the open reads nothing from outside the
+checkout. It is read up to 64 KiB, the settings file's own limit.
+
 What each case injects, once, here and nowhere else:
 
 - agent type not listed, or no list: nothing;
@@ -695,9 +712,12 @@ What each case injects, once, here and nowhere else:
   the key (the value itself is dropped);
 - listed, file missing or unreadable: one line naming the path and the
   reason;
-- listed, file over 8,000 characters: one line giving its size; the file is
-  not injected;
-- listed, file present and within the cap: the label and the file.
+- listed, file over 64 KiB, or not a regular file (a directory, a FIFO, a
+  link swapped in after the check): one line naming the path and the reason;
+- listed, cleaned file over 8,000 characters, or whose emitted JSON would
+  pass 9,900 characters: one line giving its size (and, for the second, the
+  emitted length); the file is not injected;
+- listed, file present and within both bounds: the label and the file.
 
 **The protocol block.** A new constant, `_AGENT_PROTOCOL`, about 1.5 KB, in
 the existing conexus string for `conexus:` agent types and for any type the
@@ -725,6 +745,25 @@ critique's measure). Among the listed types the largest is
 `conexus:developer` at caps reaches about 8,830 characters, about 1,070
 under 9,900, the low end of the threshold Phase 0 Step 2 measured; a test
 holds every one of these cases under 9,900 (Test Plan).
+
+**The emission form.** The cap test's unit is the emitted JSON, and
+`json.dumps` writes every non-ASCII character as a six-character escape
+(twelve beyond the BMP). The caps fixture of RDR-259's byte budget pads each
+text with two-byte characters, so in the escaped form `conexus:developer` at
+caps is 10,510 characters, past the 10,500 that Phase 0 saw become a file
+path and a preview, and `general-purpose` is 9,431; decoded they are 8,831
+and 7,758. The conexus string (`subagent_start`) therefore emits non-ASCII as itself
+(`additional_context_utf8` in `_io.py`; the decoded text is unchanged), with
+the escaped form as the fallback for text that cannot be encoded as UTF-8, a
+lone surrogate from a file name. Measured at caps in that form:
+`conexus:developer` 9,040 characters and 9,352 UTF-8 bytes,
+`general-purpose` 7,961, `nexus-substantive-critic` 7,765, a code-review type
+4,908; at the seeded worst case 8,702, 7,623, 7,711 and 4,854. All are under
+9,900 in characters and in bytes. The rules hook is the exception and stays
+escaped, for the reason in the cap paragraph above: its text is a project's
+file, so its length in the other units must be bounded too. A test driver
+that reads these hooks through a pipe reads UTF-8 explicitly, since the pipe
+otherwise takes the locale's code page and the escaped form hid that.
 
 The shared text goes into the hook, not into a file each agent reads,
 because the hook's text is always in the first turn and a file is read only
@@ -972,6 +1011,15 @@ enforces the read. If Phase 1 is delayed, it is the fallback (Failure Modes).
   SessionStart lockstep hook gives the main session's model an
   `additionalContext` notice that an upgrade is running and that no action is
   needed, and starts that upgrade, which takes effect the next session.
+- A plugin that updated while the running nexus MCP server did not: the
+  second `SubagentStart` entry names `hook_subagent_rules`, which that server
+  lacks. Probed on Claude Code 2.1.332 (T2
+  `nexus/rdr261-l6-missing-hook-tool-2026-11-29`): the hook errors with
+  `Unknown tool: hook_subagent_rules` as one ERROR line in the debug log, the
+  subagent starts, and the other hooks' context arrives whole. Nothing reaches
+  the subagent or the user, so a listed type runs without CLAUDE.md and
+  without its rules until the server restarts on the new version, the same
+  skew as the protocol block's.
 - `omitClaudeMd` ignored (old client): the local copy loads CLAUDE.md and the
   rules file, as today plus the file.
 - The drift test red after a plugin edit: develop is red until the copies are
@@ -1038,9 +1086,10 @@ the eval sandbox loads no project agent (three forced runs), so the seeded
 local-copy check runs at Activation Step 3 (Step 6's result). Step 7 found the baseline report
 cannot list the dispatching cases, so Phase 2 Step 1's kept-trace before-run
 does (Step 7's result). The `agent_type` a project agent's
-SubagentStart payload carries was not observed; the subagent's `meta.json`
-records the agent's name as its type, so the payload is inferred to carry the
-name.
+SubagentStart payload carries was observed in Phase 1 Step 0 (Claude Code
+2.1.332, T2 `nexus/rdr261-project-agent-type-payload-2026-11-29`): it is the
+agent's bare frontmatter name, such as `nexus-probe-reviewer`, with no plugin
+prefix and no project marker, and the Phase 1 tests pin that.
 
 #### Step 1: Verify the version floor
 
@@ -1459,8 +1508,10 @@ Phase 1 tests:
   `additionalContext` or the escaped tool output, and the JSON form is the
   longer of the two (each newline, quote and backslash escapes to two
   characters, and the wrapper adds its keys), so a string under 9,900 as JSON
-  is under 9,900 in either unit. The test prints each count; the existing
-  budget cases pass unchanged.
+  is under 9,900 in either unit. For the conexus string, whose JSON is
+  written with non-ASCII as itself (see "The emission form"), the longer unit
+  is the UTF-8 byte count, and the test holds that under 9,900 as well. The
+  test prints each count; the existing budget cases pass unchanged.
 - **Scenario**: the gate-record lint, the structure test and the reception
   line test after the cuts. — **Verify**: green, with their pins unchanged.
 
@@ -1914,3 +1965,8 @@ the agent reads a matching file, and Phase 0 Step 5 found it still does under
   (`nexus/rdr261-phase0-probe-2026-11-29`).
 - 2026-11-29: Fix-check rows 1, 4-9, 11-14, 16 and 18 answered; the eval
   before-run recorded (`nexus/rdr261-eval-before-run-2026-11-29`).
+- 2026-11-29: Phase 1 built (nexus-y1ijm.2). Amended to match the reviewed
+  code: the UTF-8 emission of the conexus string and why, the rules hook's
+  emitted-JSON bound beside the 8,000-character cap, the over-64 KiB and
+  not-a-regular-file cases, the list read on the bare name, the missing hook
+  tool in Failure Modes, and the observed project-agent `agent_type`.
