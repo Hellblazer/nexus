@@ -21,6 +21,8 @@ import warnings
 
 import pytest
 
+from tests._module_seam import setattr_in
+
 from tests import _git_target_bypass_catalogue as CAT
 from tests import _git_target_cases as C
 from tests import _git_target_repos as R
@@ -211,16 +213,27 @@ def test_an_import_error_of_the_rule_denies_a_git_command_and_allows_the_rest(tm
 
 
 @pytest.fixture
+def restore_sys_path():
+    """The guard import adds its own dirs to sys.path; put the list back afterwards without rebinding it."""
+    saved = list(sys.path)
+    yield
+    sys.path[:] = saved
+
+
+@pytest.fixture
 def target_guard(world: World, monkeypatch):
     """The real guard module, run in process under a project that says ``target`` (``body`` is what the hook runs)."""
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(world.layout.primary))
     monkeypatch.setenv("NX_HOOK_PYTHON", sys.executable)
-    monkeypatch.setattr(sys, "path", list(sys.path))
+    saved_path = list(sys.path)  # the guard import adds its own dirs; restore them, never rebind sys.path
     mod = _guard_module()
     import _audience as aud  # noqa: PLC0415
 
     monkeypatch.setattr(aud, "_ACCOUNT_HOME_OVERRIDE", plain_home(world.layout.root / "home"))
-    return mod
+    try:
+        yield mod
+    finally:
+        sys.path[:] = saved_path
 
 
 def _denies(c: C.Case) -> bool:
@@ -292,13 +305,12 @@ def _inproc(mod, cmd: str, cwd: str, capsys) -> str:
     return "deny" if '"permissionDecision": "deny"' in out or '"permissionDecision":"deny"' in out else "allow"
 
 
-def test_target_denials_are_a_subset_of_strict_denials(strict_world: World, monkeypatch, capsys) -> None:
+def test_target_denials_are_a_subset_of_strict_denials(strict_world: World, monkeypatch, capsys, restore_sys_path) -> None:
     """Strict runs the old scan AND the target rule, so a user's strict, or a stale strict in a branch's copy of the project
     file, never runs a weaker rule than target."""
 
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(strict_world.layout.primary))
     monkeypatch.setenv("NX_HOOK_PYTHON", sys.executable)
-    monkeypatch.setattr(sys, "path", list(sys.path))
     mod = _guard_module()
     import _audience as aud  # noqa: PLC0415
 
@@ -463,7 +475,7 @@ def test_raw_path_exists_checks_the_part_before_the_first_dotdot_on_every_os(mon
         collapsed = os.path.normpath(path)  # what Win32 does to ``..`` before it touches the disk
         return collapsed in present or (path in present)
 
-    monkeypatch.setattr(P.os.path, "lexists", fake)
+    setattr_in(monkeypatch, P, "os.path.lexists", fake)
     assert fake("/scratch/missing/..") and not fake("/scratch/missing"), "the fake answers as Win32 does"
     assert P.raw_path_exists("/scratch/missing/..") is False, "a missing prefix before the first .. cannot be placed"
     assert P.raw_path_exists("/scratch/missing/../real") is False
