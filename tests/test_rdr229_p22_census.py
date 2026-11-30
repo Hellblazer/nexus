@@ -127,8 +127,10 @@ def test_the_pin_fell_from_the_p29_count() -> None:
     of a name (the ChromaDB-shape regex and the overflow hint's ``split_candidate_collection_name`` are gone), so it is no
     longer a derived helper and its two ``T3Database`` callers (create and the rename target) left the ledger. mint
     131 -> 129, primitive_call 179 -> 177. P3.8's fallout round raises it by one, to 212: ``entity_keys`` matches a minted
-    label's configured glob against the conformant name its registry row renders, a second label-pattern fnmatch."""
-    assert PARSE_SITE_PIN == 212
+    label's configured glob against the conformant name its registry row renders, a second label-pattern fnmatch. nexus-a7o92 raises it by one more, to 213: ``nx collection rename`` reads the model
+    this install gives a prefixed two-segment target (``embedding_model_for_collection_calibrated``), a mint-class site
+    beside the two name-derived model reads it already had."""
+    assert PARSE_SITE_PIN == 213
 
 
 def test_collection_attributes_is_one_type() -> None:
