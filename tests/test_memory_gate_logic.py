@@ -124,6 +124,34 @@ def test_order_ignores_the_write_time_so_a_re_put_cannot_pass_a_partial() -> Non
     assert _chain(review, critique)[0] == "partial"
 
 
+def test_order_a_later_record_with_no_round_beats_an_earlier_round_one_of_the_same_day() -> None:
+    """A real rollup of RDR-017's records (conexus 8.5.11): a justified ``review-x`` written after a partial
+    ``critique-x-r1`` of the same date was read as round 0, so the earlier r1 partial outranked it and the user had to
+    write a fake -r2 record. A record with no round is placed by when it was written against the rounded ones."""
+    r1 = _rec("critique-bbb2222-nexus-ord-2026-11-10-r1", "partial", date="2026-11-10", stamp="2026-11-10T09:00:00Z")
+    later = _rec("review-aaa1111-nexus-ord-2026-11-10", "justified", date="2026-11-10", stamp="2026-11-10T15:00:00Z")
+    assert _chain(r1, later) == ("justified", [later["title"]])
+    assert _chain(later, r1) == ("justified", [later["title"]])          # the order the rows arrive in decides nothing
+    earlier = _rec("review-aaa1111-nexus-ord-2026-11-10", "justified", date="2026-11-10", stamp="2026-11-10T08:00:00Z")
+    assert _chain(r1, earlier) == ("partial", [r1["title"]])             # written before the r1 pass: r1 is still newest
+    r2 = _rec("critique-bbb2222-nexus-ord-2026-11-10-r2", "not-justified", date="2026-11-10", stamp="2026-11-10T09:30:00Z")
+    assert _chain(r1, r2, later) == ("justified", [later["title"]])      # later than the highest round written before it
+    assert _chain(r1, later, r2)[0] == "justified"
+    late_r2 = _rec("critique-bbb2222-nexus-ord-2026-11-10-r2", "not-justified", date="2026-11-10", stamp="2026-11-10T16:00:00Z")
+    assert _chain(r1, later, late_r2) == ("not-justified", [late_r2["title"]])    # an r2 written after it is newest
+    other_day = _rec("review-aaa1111-nexus-ord-2026-11-09", "justified", date="2026-11-09", stamp="2026-11-10T20:00:00Z")
+    assert _chain(r1, other_day) == ("partial", [r1["title"]])           # the date still comes first
+
+
+def test_order_two_records_with_no_round_still_tie_whatever_their_write_times() -> None:
+    """The RDR-209 re-put rule survives: with no round on either record the write time orders nothing."""
+    review = _rec("review-aaa1111-nexus-ord-2026-11-15", "justified", date="2026-11-15", stamp="2026-11-15T23:59:00Z")
+    critique = _rec("critique-bbb2222-nexus-ord-2026-11-15", "partial", date="2026-11-15", stamp="2026-11-15T10:00:00Z")
+    r1 = _rec("confirm-ccc3333-nexus-ord-2026-11-15-r1", "justified", date="2026-11-15", stamp="2026-11-15T09:00:00Z")
+    verdict, newest = _chain(review, critique, r1)
+    assert verdict == "partial" and newest == sorted([review["title"], critique["title"]])
+
+
 def test_order_the_date_beats_the_round_and_the_round_beats_the_title() -> None:
     late = _rec("a-nexus-ord-2026-11-12", "justified", date="2026-11-12")
     early_r5 = _rec("z-nexus-ord-2026-11-09-r5", "not-justified", date="2026-11-09")
@@ -163,7 +191,8 @@ def _aged(*, days: float = 0, seconds: float = 0, access: int = 0, stamp: str | 
 def _dry_count(rows: list[dict]) -> int:
     entries = [{"title": f"t{i}"} for i in range(len(rows))]
     lines, past = gt.dry_run_lines(entries, {f"t{i}": r for i, r in enumerate(rows)}, NOW)
-    assert lines[-1] == f"would be quarantined by the next expire sweep: {past} of {len(rows)} candidate record(s)"
+    assert lines[-1].startswith(f"would be quarantined by the next expire sweep: {past} of {len(rows)} candidate record(s)")
+    assert gt.count_line(past) == f"count: {past}"
     return past
 
 
@@ -198,3 +227,27 @@ def test_dry_run_counts_only_what_is_past_across_a_mixed_set() -> None:
 def test_dry_run_a_row_with_no_timestamp_is_not_counted() -> None:
     """The engine skips a null timestamp (MemoryRepository.java:695), so a hand-made row with none is not counted."""
     assert _dry_count([_aged(days=400, stamp=None), {"timestamp": "", "access_count": 0}]) == 0
+
+
+def _guard(counted: int | None, *, recorded: int = 2, candidates: int = 3) -> str:
+    """The refusal check_guard raises for *counted* against a dry run that recorded *recorded* of *candidates*."""
+    scope = gr.parse_scope(rdr=RDR, phase="3", beads="nexus-ord", all_phases=False)
+    entries = [{"title": f"t{i}"} for i in range(candidates)]
+    row = {"title": gt.count_title(scope), "content": gt.render_count(scope, REPO, entries, recorded, NOW, "abc")}
+    with pytest.raises(gr.GateRollupError) as exc:
+        gt.check_guard([row], scope, entries, counted, NOW)
+    return str(exc.value)
+
+
+def test_the_refusals_name_the_count_field_not_the_candidate_total() -> None:
+    """Conexus 8.5.11: the dry run printed a candidates number last and the refusal said "pass the number it
+    reported"; the user could not tell which one. Both refusals name the ``count:`` line and the value to pass."""
+    for text in (_guard(None), _guard(7)):
+        assert "count:" in text and "--counted 2" in text and "candidate" in text, text
+    assert "not the candidate total" in _guard(None) and "not the candidate total" in _guard(3)
+
+
+def test_the_dry_run_ends_on_its_count_line_and_says_which_number_to_pass() -> None:
+    lines, past = gt.dry_run_lines([{"title": "t0"}, {"title": "t1"}], {"t0": _aged(days=40), "t1": _aged(days=1)}, NOW)
+    assert past == 1 and "--counted 1" in lines[-1] and "count:" in lines[-1] and "not 2" in lines[-1]
+    assert gt.count_line(past) == "count: 1"
