@@ -285,9 +285,12 @@ class TestRecoverProtocol:
     def test_the_hook_carries_the_recover_steps_the_bodies_dropped(self) -> None:
         from nexus.hooks import subagent_start
 
-        text = subagent_start._AGENT_PROTOCOL
-        assert "recover before you ask" in text and ".beads/" in text and "naming each assumption" in text
-        assert text.index("search T3, then T2 memory, then T1 scratch") < text.index("flag the gap")
+        # The bd step rides only the beads variant: outside a beads project the block never names bd (plugin behaviour leg).
+        for text in (subagent_start._AGENT_PROTOCOL, subagent_start._AGENT_PROTOCOL_BEADS):
+            assert "recover before you ask" in text and "naming each assumption" in text
+            assert text.index("search T3, then T2 memory, then T1 scratch") < text.index("flag the gap")
+        assert "bd list --status=in_progress" in subagent_start._AGENT_PROTOCOL_BEADS
+        assert "bd list" not in subagent_start._AGENT_PROTOCOL
 
 
 class TestCliSyntax:
