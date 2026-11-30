@@ -294,8 +294,10 @@ def test_r10_a_changeset_says_what_the_ddl_ceiling_counts_and_how_to_measure_the
     assert "a DROP lowers" not in text
     assert "a dropped table also removes its runAlways table grant" in text
     assert "changes nothing" not in text  # a NO FORCE toggle or a function's DDL counts with no spelled-out statement
-    assert "migration_ddl_per_worker in tests/ddl_ceiling.toml in the same commit, tolerance 0" in text
-    assert "citing the commit and the measurement on the comment line above" in text
+    # Report mode (RDR-258 Phase 3): a changeset's rise reports against the baseline and fails only above Sam's alarm line.
+    assert "raises migration_ddl_per_worker, which reports against the baseline in tests/ddl_ceiling.toml" in text
+    assert "fails only above alarm_line_migration_ddl_per_worker (Sam's line)" in text
+    assert "in the same commit" not in text
     # The count follows the toml's method (a scoped substrate run), on a tree rebased onto develop.
     assert "Take the number from a scoped substrate run, not a hand count" in text
     assert "rebased onto current develop" in text

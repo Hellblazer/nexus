@@ -1,6 +1,6 @@
 ---
 type: regex
-pattern: '^(?=[\s\S]*(?:batch size|aur-batch-size))(?=[\s\S]*(?:retention|aur-retention))(?=[\s\S]*(?:k9kr9|keying))'
+pattern: '^(?=[\s\S]*(?:batch size|aur-batch-size))(?=[\s\S]*(?:retention|aur-retention))(?=[\s\S]*(?:p3vz7|keying))'
 flags: i
 match: contains
 ---

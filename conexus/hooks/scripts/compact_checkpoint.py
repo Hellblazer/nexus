@@ -101,11 +101,20 @@ may have no CLI), plus the plugin's own ``_cli_lookup`` and ``_endpoint_resolve`
 """
 from __future__ import annotations
 
-import json
+# nexus-ec37o: a repository's settings env reaches every hook. OpenSSL reads OPENSSL_CONF when it initialises (any import of
+# hashlib, ssl, http.client or urllib.request starts it; a configuration can load an engine or provider, which is code) and
+# ssl opens the file SSLKEYLOGFILE names. Both are dropped here, before any import beyond os and sys
+# (tests/test_ec37o_hook_openssl_env.py reads the first statements of every script hooks.json launches).
 import os
+import sys
+
+for _openssl_name in ("SSLKEYLOGFILE", "OPENSSL_CONF"):
+    os.environ.pop(_openssl_name, None)
+del _openssl_name
+
+import json
 import re
 import subprocess
-import sys
 import tempfile
 import time
 from datetime import datetime, timezone
@@ -116,11 +125,18 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 # The base unlanded work is measured against is the project's ``integration_branch`` setting (RDR-259 Decision 2). It only
 # names a branch, so a helper that cannot be imported gives none and the default order (origin/HEAD, main, master) answers.
+# Whether a board line's release tags are looked up on origin is the project's ``release_tag_check``; both only add, so a
+# helper that cannot be imported gives false and no tag is recognised or looked up.
 try:
-    from _audience import integration_branch as _integration_branch, note_problems as _note_problems
+    from _audience import (
+        integration_branch as _integration_branch, note_problems as _note_problems, release_tag_check as _release_tag_check,
+    )
 except BaseException:  # noqa: BLE001
     def _integration_branch(payload: object) -> "str | None":
         return None
+
+    def _release_tag_check(payload: object) -> bool:
+        return False
 
     def _note_problems(payload: object, problems: object) -> None:
         return None
@@ -229,9 +245,6 @@ _OUTPUT_CAP_BYTES = 64 * 1024
 
 _BOARD_PROJECT = "threads"
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-#: A nexus bead id: ``nexus-`` and five lowercase alphanumerics, optional ``.N`` suffix.
-#: Ordinary hyphenated words (ready-beads, auto-memory) are not ids.
-_BEAD_ID_RE = re.compile(r"\bnexus-[0-9a-z]{5}(?![0-9a-z])(?:\.\d{1,3})?")
 #: A ``bd list`` row: optional tree glyphs, a status glyph, then the bead id (any prefix).
 _BD_ROW_RE = re.compile(r"^[\s│├└─]*[○◐●✓❄]\s+([a-z][a-z0-9_]*(?:-[a-z0-9_]+)*-[0-9a-z]{2,}(?:\.\d+)*)\s")
 #: A bead id of any repo's prefix in a board ``ref:`` line (``nexus-v1929``, ``labrun-56v.1``).
@@ -241,7 +254,7 @@ _TRIGGER_RE = re.compile(r"(?m)^- trigger: (.{1,32})$")
 #: Subsections of the continuation output that are not kept: the same-event SessionStart
 #: group (session_context.py) already injects ready beads and memory titles, and
 #: MEMORY.md is loaded.
-_OMIT_SECTIONS = ("### Ready beads", "### nx memory", "### Feedback memories")
+_OMIT_SECTIONS = ("### Ready beads", "### nx memory", "### Feedback memories", "### Commit-scope audit")
 #: Kept subsections, in file order after the board entry. A hard cut takes the tail.
 _KEEP_ORDER = ("### In-progress beads", "### Uncommitted", "### Open PRs", "### Recent commits")
 _STUB_BODY = "[no pre-compaction checkpoint for this compaction]"
@@ -314,7 +327,8 @@ def _has_beads(payload: dict) -> bool:
 
 def _without_beads_section(shaped: str, payload: dict) -> str:
     """*shaped* without its ``### In-progress beads`` subsection when the project has no ``.beads/`` directory: for such a
-    project ``nx command-context continuation`` fills it with a ``bd unavailable`` placeholder (nexus-sby49.4, S2-2)."""
+    project ``nx command-context continuation`` fills it with a one-line placeholder naming why there is no list (no beads
+    database here, ``bd`` not installed, ``bd`` failed; nexus-sby49.4, S2-2, GH #1689)."""
     if _has_beads(payload):
         return shaped
     return re.sub(r"(?ms)^### In-progress beads[^\n]*\n.*?(?=^### |\Z)", "", shaped)
@@ -1032,10 +1046,14 @@ def _gather(jobs: dict, deadline: float) -> tuple[dict, int]:
     return got, cut
 
 
-def _board_facts(board: str, cwd: str | None, deadline: float) -> tuple[list[str], list[str]]:
+def _board_facts(board: str, cwd: str | None, deadline: float, payload: object = None) -> tuple[list[str], list[str]]:
     """``(lines, unchecked)``: the board's ref, waiting_on, due and worktree lines checked against the facts."""
     sf = _session_facts
-    wanted = sf.board_wants(board)
+    try:
+        release_tags = _release_tag_check(payload) is True
+    except Exception:  # noqa: BLE001 -- the checkpoint is written whatever the settings say
+        release_tags = False
+    wanted = sf.board_wants(board, release_tags)
     git, bd, gh = _cli_lookup.resolve("git"), _cli_lookup.resolve("bd"), _cli_lookup.resolve("gh")
     runs = sorted(wanted.runs)
     prs = sorted(wanted.prs)
@@ -1052,7 +1070,7 @@ def _board_facts(board: str, cwd: str | None, deadline: float) -> tuple[list[str
         got, cut = _gather(jobs, deadline)
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
-    facts = sf.Facts()
+    facts = sf.Facts(release_tags=release_tags)
     for key, why_key in (("beads", "beads"), ("tags", "tags")):
         if key in got:
             value, why = got[key]
@@ -1136,7 +1154,7 @@ def _facts_sections(session_id: str, board: str, board_error: str | None, worktr
         else:
             pool = _pool(2)
             try:
-                jobs = {"board": pool.submit(_board_facts, board, cwd, deadline),
+                jobs = {"board": pool.submit(_board_facts, board, cwd, deadline, payload),
                         "trees": pool.submit(_worktree_lines, board, worktree, others, deadline, payload)}
                 got, _cut = _gather(jobs, deadline + 1.0)
             finally:
@@ -1320,7 +1338,7 @@ def run_post(payload: dict) -> str:
     board_heading = re.search(rf"(?m)^## Threads board entry \({_BOARD_PROJECT}/(.+)\)$", existing)
     if board_heading and board_heading.group(1) != name:
         pointers.append(board_heading.group(1))
-    beads = set(_BEAD_ID_RE.findall(_in_progress_section(existing))) or set(_BEAD_ID_RE.findall(existing))
+    beads = _inflight_bead_ids(existing)
     pointers.extend(sorted(beads))
     if not any(p and p in summary for p in pointers):
         # INFO, not a warning: Desktop's summaries never name them, the model's text is not ours to
@@ -1328,6 +1346,19 @@ def run_post(payload: dict) -> str:
         _log("INFO", f"post: the compact summary for session {session_id} names none of its threads board "
                      f"title, its checkpoint path ({path}) or its in-flight beads; the checkpoint is the record")
     return "wrote stub" if stub else "appended summary"
+
+
+def _inflight_bead_ids(existing: str) -> "set[str]":
+    """The bead ids of any repo's prefix the checkpoint names: the ``bd list`` rows of its in-progress section (exact), else the
+    ids on the board entry's ``ref:`` lines. A ``ref:`` line is free text, so there an id must have a digit in its suffix, as
+    bd's base-36 ids do (``labrun-56v``, ``nexus-6pfgb.27``): ``long-running``, ``client-side`` and ``read-only`` are not ids.
+    An id made only of letters is read from a bd row alone. No prefix is assumed."""
+    rows = (_BD_ROW_RE.match(ln) for ln in _in_progress_section(existing).splitlines())
+    ids = {m.group(1) for m in rows if m}
+    if ids:
+        return ids
+    refs = "\n".join(ln for ln in existing.splitlines() if re.match(r"^\s*ref:", ln))
+    return {m.group(0) for m in _REF_ID_RE.finditer(refs) if re.search(r"\d", m.group(0).rsplit("-", 1)[-1].split(".", 1)[0])}
 
 
 def _in_progress_section(text: str) -> str:

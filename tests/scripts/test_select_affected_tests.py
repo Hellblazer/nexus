@@ -7,6 +7,7 @@ The last class runs the selector against this checkout, so the composition with
 """
 from __future__ import annotations
 
+import ast
 import json
 import pathlib
 import subprocess
@@ -429,6 +430,89 @@ class TestServiceChange:
         _write(tree, "service/src/main/java/dev/nexus/service/Util.java", "class Util {}\n")
         got = _sel(tree, ["service/src/main/java/dev/nexus/service/Util.java"])
         assert any("no wire route" in n for n in got.notes)
+
+
+class TestCensusTests:
+    """The RDR-229 censuses scan the engine tree from a subprocess, so no import or path literal in the test
+    reaches what they scan (nexus-bocft: an AspectRepository.java change failed two of them on develop)."""
+
+    JAVA_READER = "tests/test_rdr229_p35c_java_reader_census.py"
+    WRITER = "tests/test_rdr229_p31_writer_census.py"
+    RES_READER = "tests/test_rdr229_p35b_reader_census.py"
+    I8 = "tests/test_rdr229_p35c_i8_census.py"
+
+    @pytest.fixture()
+    def census_tree(self, tree: pathlib.Path) -> pathlib.Path:
+        for rel in sat.CENSUS_TESTS:
+            _write(tree, rel, "def test_the_committed_census_is_a_fresh_run():\n    pass\n")
+        return tree
+
+    def test_a_java_main_change_selects_the_java_reader_and_writer_censuses(self, census_tree: pathlib.Path) -> None:
+        path = "service/src/main/java/dev/nexus/service/db/AspectRepository.java"
+        _write(census_tree, path, "class AspectRepository {}\n")
+        got = _sel(census_tree, [path]).files
+        assert self.JAVA_READER in got
+        assert self.WRITER in got
+        assert any("census" in w for w in got[self.JAVA_READER])
+
+    def test_a_resource_change_selects_the_writer_and_resource_reader_censuses(self, census_tree: pathlib.Path) -> None:
+        got = _sel(census_tree, ["service/src/main/resources/db/changelog/changes/x-001.xml"]).files
+        assert self.WRITER in got
+        assert self.RES_READER in got
+
+    def test_a_script_or_committed_census_change_selects_its_census_test(self, census_tree: pathlib.Path) -> None:
+        got = _sel(census_tree, ["scripts/rdr229_p35c_java_reader_census.py"]).files
+        assert self.JAVA_READER in got
+        got = _sel(census_tree, ["service/src/test/resources/rdr229/p35b-reader-census.tsv"]).files
+        assert self.RES_READER in got
+
+    def test_the_i8_census_follows_the_writer_census_it_is_derived_from(self, census_tree: pathlib.Path) -> None:
+        """392ea5e528: a regenerated writer census failed the I8 census, which reads only that .tsv."""
+        got = _sel(census_tree, ["service/src/test/resources/rdr229/p31-writer-census.tsv"]).files
+        assert self.I8 in got and self.WRITER in got
+        path = "service/src/main/java/dev/nexus/service/db/AspectRepository.java"
+        _write(census_tree, path, "class AspectRepository {}\n")
+        assert self.I8 in _sel(census_tree, [path]).files
+
+    def test_an_unrelated_change_selects_none_of_them(self, census_tree: pathlib.Path) -> None:
+        for path in ("docs/architecture.md", "src/nexus/d.py"):
+            got = _sel(census_tree, [path]).files
+            assert not set(got) & set(sat.CENSUS_TESTS), (path, sorted(got))
+
+    def test_the_census_rule_survives_the_cap(self, census_tree: pathlib.Path) -> None:
+        path = "service/src/main/java/dev/nexus/service/db/AspectRepository.java"
+        _write(census_tree, path, "class AspectRepository {}\n")
+        got = _sel(census_tree, [path], cap_pct=1.0)
+        assert got.capped
+        assert self.JAVA_READER in got.files
+
+    # A new accounting check, so report mode (RDR-258 rule (h)): the advisory test-class-a-report job lists it, with a
+    # --require floor there and in the nightly; the behaviour tests above keep blocking.
+    @pytest.mark.lint
+    @pytest.mark.class_a
+    def test_every_census_script_names_only_paths_the_map_covers(self) -> None:
+        """The scripts are not importable (argv at import), so read their source: every ``service/...`` literal
+        and every sibling script they import must fall under a CENSUS_TESTS pattern for their test."""
+        for test, patterns in sat.CENSUS_TESTS.items():
+            script = REPO_ROOT / "scripts" / test.removeprefix("tests/test_").removesuffix(".py")
+            script = script.with_suffix(".py")
+            assert script.is_file(), script
+            tree = ast.parse(script.read_text())
+            literals = {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)
+                        and n.value.startswith("service/") and "\n" not in n.value and " " not in n.value}
+            siblings = {f"scripts/{a.name}.py" for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names
+                        if (REPO_ROOT / "scripts" / f"{a.name}.py").is_file()}
+            assert literals, f"{script} names no service/ path: the check read nothing"
+            for lit in sorted(literals | siblings):
+                covered = sat.census_covers(patterns, lit) or sat.census_covers(patterns, lit + "/")  # a directory literal
+                assert covered, f"{lit} is read by {script.name} but no pattern for {test} covers it"
+
+    def test_the_real_tree_selects_the_java_censuses_for_aspect_repository(self) -> None:
+        path = "service/src/main/java/dev/nexus/service/db/AspectRepository.java"
+        got = sat.select(REPO_ROOT, [path], base="HEAD", use_meta=False, use_docs=False)
+        assert self.JAVA_READER in got.files
+        assert self.WRITER in got.files
+        assert self.I8 in got.files
 
 
 class TestIndexCache:

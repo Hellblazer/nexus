@@ -71,21 +71,45 @@ if str(REPO) not in sys.path:
 from tests import _audience_manifest as am  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import plugin_behaviour_engine as legeng  # noqa: E402
 import plugin_behaviour_labels as labels  # noqa: E402
 from plugin_behaviour_labels import PROJECT_SETTINGS, USER_SETTINGS  # noqa: E402,F401 -- the fixtures' settings, re-exported
 
 HARNESS = REPO / "tests" / "hooks" / "audience_harness.py"
 DEFAULT_ALLOWLIST = REPO / "tests" / "e2e" / "plugin-behaviour-allowlist.txt"
+#: The audience manifest lives in the source repository, not in the plugin (it is not shipped): the leg judges a plugin directory
+#: (a checkout's, or an installed one) against the repository's own manifest.
+DEFAULT_MANIFEST = REPO / "tests" / "plugin-audience.yaml"
 SEAM_ENV = "NX_TEST_ACCOUNT_HOME"
 NX_PROGRAMS = ("nx", "nx-hook", "nx-mcp", "nx-mcp-catalog", "nx-session-end-launcher")
 
 #: No fixture's output may carry any of this (plan section 5 item 2). ``Sam`` and ``Hal`` are case-sensitive; the rest are not.
 #: The peer names are the person names the stop guard's classifier used to carry. ``orchestrator`` is process vocabulary.
-PEER_NAMES = ("bob", "linda", "wren", "halcyon", "kimi", "marlowe", "tamsin", "steve", "steven", "kestrel", "elsinore", "labrun")
+PEER_NAMES = ("bob", "linda", "wren", "halcyon", "kimi", "marlowe", "tamsin", "steve", "steven", "kestrel", "elsinore", "labrun",
+              "colophon", "baton", "folio", "marginalia", "pyrrho", "vibes")
 LEXICON_CS = re.compile(r"\b(?:Sam|Hal)\b")
+#: Another repository's bead id (nexus-sby49): a lowercase word of three to ten letters, a dash, and three to five letters and digits
+#: that MIX both (``labrun-56v``, ``proj-3k9x2``). The mix is what keeps ordinary hyphenated words (``read-only``, ``well-known``),
+#: hex runs and versions (``sha-256``, ``utf-8``), percentile names (``latency-p95``) and the segments of a UUID out; ``nexus-`` ids are matched by the older, wider
+#: alternative above it.
+#: Not an id, by shape: a platform, architecture, runtime or model name before the dash (``linux-x64``, ``node-v18``, ``llama-70b``,
+#: ``lab-4c8g``, ``sec-2fa``, ``rdr-259a``), or after it a percentile (``p95``), a size (``70b``), a status class (``5xx``) or a
+#: cpu/memory class (``4c8g``).
+_NOT_AN_ID_WORD = (r"(?:linux|macos|darwin|windows|win|ubuntu|debian|alpine|android|ios|node|jdk|jre|python|java|cuda|llama|mistral|gemma"
+                   r"|qwen|phi|gpt|http|https|err|error|status|lab|sec|rdr|jdr)-")
+_OTHER_BEAD_ID = (r"(?<![\w/.-])(?!" + _NOT_AN_ID_WORD + r")[a-z]{3,10}-(?!p\d{2}\b)(?!\d+[bkmgt]b?\b)(?!\dxx\b)(?!\d[a-z]\d[a-z]\b)"
+                  r"(?=[a-z0-9]*\d)(?=[a-z0-9]*[a-z])[a-z0-9]{3,5}(?![\w-])")
+#: A lone ``develop`` used as an instruction: a branch to push, merge or land on, ``origin/develop``, a code-spelled `develop`, or
+#: "the develop branch". The verb ("we develop skills", "to develop a plan") is not one.
+_DEVELOP_INSTRUCTION = (
+    r"origin/develop|`develop`|\bdevelop\s+(?:branch|tip|CI|HEAD)\b"
+    r"|\b(?:push(?:ed|ing)?|merg(?:e|ed|ing)|land(?:ed|ing)?|rebas(?:e|ed|ing)|branch(?:ed)?|cut|commit(?:ted)?)\s+(?:\w+\s+){0,2}?"
+    r"(?:to|into|onto|off|from|against|on)\s+develop\b"
+)
 LEXICON_CI = re.compile(
-    r"\bnexus-[a-z0-9]{4,}\b|\bRDR-\d+\b|\bbd\b|develop/main|\blab-remote\b|\blab-run\b|\bchas\b|\bqwent\b"
-    r"|\bhellmini\b|Hellblazer/nexus|hook-ENFORCED|local AND cloud|\b(?:" + "|".join(PEER_NAMES) + r")\b",
+    _OTHER_BEAD_ID + r"|\bnexus-[a-z0-9]{4,}\b|\b(?:RDR|JDR|RF)-\d+\b|\bbd\b|develop/main|\blab-remote\b|\blab-run\b|\bchas\b|\bqwent\b"
+    r"|\bgtr9\b|\bhellmini\b|Hellblazer/nexus|hook-ENFORCED|local AND cloud|\b(?:" + "|".join(PEER_NAMES) + r")\b"
+    r"|" + _DEVELOP_INSTRUCTION,
     re.IGNORECASE,
 )
 
@@ -113,6 +137,8 @@ STRICT_FIXTURES = ("project-strict", "user-strict")
 BEADS_FIXTURES = ("plain-beads",)
 #: The interpreter that runs the module-driven probes (SubagentStart): the project's, or the installed tool's with ``--nx installed``.
 MODULE_PYTHON = sys.executable
+#: The throwaway engine's URL while a run is under way (``legeng.LegEngine``): the mailbox and board fixtures read it.
+ENGINE_URL: str = ""
 
 
 # --- data ---------------------------------------------------------------------------------------
@@ -144,6 +170,7 @@ class Probe:
     must: tuple[str, ...] = ()      # the output carries each of these
     forbid: tuple[str, ...] = ()    # the output carries none of these
     private_cfg: bool = False       # run with a fresh, empty config dir and fail if the hook leaves anything in it (U6c)
+    env: dict = dataclasses.field(default_factory=dict)  # extra environment, e.g. the throwaway engine's URL for the data-backed fixtures
 
 
 @dataclasses.dataclass
@@ -603,7 +630,7 @@ def build_probes(plugin: Path, manifest: dict, hooks_json: dict, fixtures: dict[
                     if only and only not in pid:
                         continue
                     extra = {"must": tuple(scenario.get("must", ())), "forbid": tuple(scenario.get("forbid", ())),
-                             "private_cfg": bool(scenario.get("private_cfg", False))}
+                             "private_cfg": bool(scenario.get("private_cfg", False)), "env": dict(scenario.get("env", {}))}
                     if reg["hook"].get("type") == "mcp_tool":
                         probes.append(Probe(pid, r["key"], fx.name, posture, "module", [], scenario["payload"], scenario.get("expect"),
                                             module_driver=SUBAGENT_START_DRIVER, **extra))
@@ -676,7 +703,8 @@ def _scenarios(reg: dict, fx: Fixture) -> list[dict]:
             out.append(sc)
         return out
     if event == "UserPromptSubmit":
-        return [{"name": "prompt", "payload": _common(fx, "UserPromptSubmit", prompt="what is the status"), "expect": None}]
+        mail = legeng.mailbox_scenarios(fx.name, _common, fx, ENGINE_URL) if ENGINE_URL and tail[-1].endswith("mailbox_drain.py") else []
+        return [{"name": "prompt", "payload": _common(fx, "UserPromptSubmit", prompt="what is the status"), "expect": None}, *mail]
     if event == "PreCompact":
         return [{"name": "pre", "group": f"compact-{fx.name}", "seq": 0, "expect": None,
                  "payload": _common(fx, "PreCompact", trigger="manual", custom_instructions="")}]
@@ -720,7 +748,8 @@ def _scenarios(reg: dict, fx: Fixture) -> list[dict]:
         first = {"name": source, "payload": _common(fx, "SessionStart", source=source, model="m"), "expect": None,
                  "group": f"compact-{fx.name}" if tail[-1] == "inject" else "", "seq": 1}
         if tail[-1] != "inject":
-            return [first]
+            board = legeng.board_scenarios(fx.name, _common, fx, ENGINE_URL) if ENGINE_URL and tail[-1] == "session-context" else []
+            return [first, *board]
         # S2-2: a restored checkpoint and a compact start with none; the board and beads are named only where the project has them
         beads = fx.name in BEADS_FIXTURES
         # the restored text carries the checkpoint's own body (it says "board" in an error line): assert the intro's wording
@@ -748,6 +777,7 @@ def run_probe(probe: Probe, env: dict[str, str], cwd: Path, timeout: float) -> O
         _no_put_transcript(Path(probe.payload["agent_transcript_path"]))
     if probe.payload and isinstance(probe.payload.get("transcript_path"), str) and not Path(probe.payload["transcript_path"]).exists():
         _no_put_transcript(Path(probe.payload["transcript_path"]))
+    env = {**env, **probe.env}
     private: Path | None = None
     if probe.private_cfg:
         private = Path(tempfile.mkdtemp(prefix="plugin-behaviour-cfg.", dir=env.get("TMPDIR") or None))
@@ -837,9 +867,9 @@ def evaluate(outcomes: list[Outcome], manifest: dict, repo: Path) -> tuple[list[
 
 def run_leg(args: argparse.Namespace) -> int:
     plugin = Path(args.plugin).resolve()
-    manifest_path = plugin / "hooks" / "audience.yaml"
+    manifest_path = Path(args.manifest) if getattr(args, "manifest", "") else DEFAULT_MANIFEST
     if not manifest_path.is_file():
-        print(f"PLUGIN BEHAVIOUR LEG UNVERIFIED -- {plugin} has no hooks/audience.yaml; a plugin with hooks and no manifest is not a pass")
+        print(f"PLUGIN BEHAVIOUR LEG UNVERIFIED -- no audience manifest at {manifest_path}; a plugin with hooks and no manifest is not a pass")
         return 2
     try:
         manifest = am.load_manifest(manifest_path)
@@ -870,6 +900,7 @@ def run_leg(args: argparse.Namespace) -> int:
         print("PLUGIN BEHAVIOUR LEG UNVERIFIED -- every candidate scratch root sits inside a git repository; set TMPDIR elsewhere", file=sys.stderr)
         return 2
     work = Path(tempfile.mkdtemp(prefix="plugin-behaviour.", dir=root)).resolve()
+    engine = None  # the throwaway engine, once started; bound here so the finally below needs no locals() probe
     try:
         fixtures = make_fixtures(work)
         shim_dir = work / "shims"
@@ -881,6 +912,9 @@ def run_leg(args: argparse.Namespace) -> int:
             write_shims(shim_dir, nx_python)
             global MODULE_PYTHON
             MODULE_PYTHON = nx_python
+        global ENGINE_URL
+        engine = legeng.LegEngine()
+        ENGINE_URL = engine.url
         uv_env = real_uv_env()
         envs = {(po, name): base_env(work, plugin, fx, po, shim_dir, uv_env) for po in postures for name, fx in fixtures.items()}
         mode = {"auto": "real argv" if not real_has_settings else "audience harness (the real account carries a conexus.json)",
@@ -928,6 +962,9 @@ def run_leg(args: argparse.Namespace) -> int:
         print(f"PLUGIN BEHAVIOUR LEG PASSED -- {len(outcomes)} payloads, {len(allowed)} allowlisted")
         return 0
     finally:
+        ENGINE_URL = ""
+        if engine is not None:
+            engine.close()
         if args.keep:
             print(f"   kept {work}")
         else:
@@ -942,6 +979,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--posture", choices=("P0", "P2", "both"), default="both")
     run.add_argument("--nx", choices=("checkout", "installed"), default="checkout")
     run.add_argument("--allowlist", default=str(DEFAULT_ALLOWLIST))
+    run.add_argument("--manifest", default="", help="the audience manifest (default: tests/plugin-audience.yaml)")
     run.add_argument("--account", choices=("auto", "real", "harness"), default="auto")
     run.add_argument("--only", default="")
     run.add_argument("--jobs", type=int, default=int(os.environ.get("NX_GATE_JOBS", "4")))

@@ -23,6 +23,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -47,8 +48,8 @@ fake_nx = _rec.fake_nx
 REPO_ROOT = _rec.REPO_ROOT
 _git, _env, _calls, _records, _opt = _rec._git, _rec._env, _rec._calls, _rec._records, _rec._opt
 
-REAL_SCRIPTS = ("file_size_ratchet.py", "changelog_fold.py", "check_wire_contract_pairing.py", "select_docs_reader_tests.py",
-                "context_budgets.py")
+REAL_SCRIPTS = ("file_size_ratchet.py", "changelog_fold.py", "changelog_coverage.py", "check_wire_contract_pairing.py", "select_docs_reader_tests.py",
+                "context_budgets.py", "ledger_mode.py")
 NEXUS_SKILL = "conexus/skills/nexus/SKILL.md"
 SCRIPT = REPO_ROOT / "scripts" / "git-push-develop.sh"
 EMPTY_LEDGER = "## Unshipped\n\n(none)\n\n## Shipped\n"
@@ -120,7 +121,13 @@ def test_filler(i):
 STUB_PLUGIN_ALWAYS_SKIPS = STUB_PLUGIN_LEDGER.replace(
     '        if os.environ.get("NX_REQUIRE_PLUGIN_DRIFT_CHECK") == "1":\n            raise AssertionError("NX_REQUIRE_PLUGIN_DRIFT_CHECK=1 but this checkout has NO tags, so drift is UNKNOWN")\n', "")
 
-CEILINGS = "conexus/skills/catalog/SKILL.md 264\nconexus/skills/nexus/SKILL.md 8804\n"
+# The ruff check reads the pin from the tip's ci.yml; the stand-in holds the pin line of the real ci.yml, so a bump there is followed here.
+RUFF_PIN = re.search(r"uvx ruff@(\d+\.\d+\.\d+) check src/", (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")).group(1)
+RUFF_CI_STUB = f"jobs:\n  lint:\n    steps:\n      - run: uvx ruff@{RUFF_PIN} check src/\n"
+RUFF_PYPROJECT = '[tool.ruff]\ntarget-version = "py312"\n\n[tool.ruff.lint]\nselect = ["PLC0415"]\n'
+LAZY_IMPORT = "def run():\n    import json\n    return json.dumps({})\n"
+# RDR-258 Phase 3: each entry is the file's size at the last review (the stand-in tree's own), and the alarm line is large.
+CEILINGS = "@alarm_total_bytes 1000000\nconexus/skills/catalog/SKILL.md 8\nconexus/skills/nexus/SKILL.md 8600\n"
 
 
 # Spelled in two pieces: tests/test_integration_pg_cluster.py's census counts every `pg_data_tempdir(` call in any test file
@@ -167,8 +174,15 @@ def armed(repos) -> tuple[Path, Path]:
     files: dict[str, str] = {name: (REPO_ROOT / "scripts" / name).read_text() for name in REAL_SCRIPTS}
     files = {f"scripts/{name}": text for name, text in files.items()}
     files["docs/wire-contract-pending.md"] = EMPTY_LEDGER
-    files["src/nexus/__init__.py"] = ""                       # the size ratchet refuses a tree with no source or no test files
+    # RDR-258 Phase 3: the size and context ratchets import tests/_report_mode.py (stdlib only), and the size ratchet needs its
+    # alarm line in the exceptions file (a missing one is an error); a large one leaves these cases to their own subject.
+    files["tests/__init__.py"] = ""
+    files["tests/_report_mode.py"] = (REPO_ROOT / "tests" / "_report_mode.py").read_text()
+    files["scripts/file-size-exceptions.txt"] = "@alarm_excess_lines 1000000\n"
+    files["src/nexus/__init__.py"] = ""                    # the size ratchet refuses a tree with no source or no test files
     files["service/src/main/java/dev/nexus/service/Main.java"] = "class Main {}\n"
+    files[".github/workflows/ci.yml"] = RUFF_CI_STUB                 # the ruff job: the check reads its pin from the tip's copy
+    files["pyproject.toml"] = RUFF_PYPROJECT
     files["tests/_engine_substrate.py"] = SUBSTRATE_STUB
     files["tests/test_integration_pg_cluster.py"] = CLUSTER_STUB
     files["CHANGELOG.md"] = "# Changelog\n\n## [Unreleased]\n\n## [1.0.0]\n"
@@ -187,11 +201,28 @@ def armed(repos) -> tuple[Path, Path]:
     return origin, work
 
 
+def _path_with_uvx(work: Path, nx_dir: Path) -> str:
+    """The record helper's PATH (the stand-in nx first, no directory holding a real nx) plus a directory holding only uvx: the
+    ruff check runs `uvx ruff@<pin>`, and uv lives beside nx on a developer's box, so the helper's filter would hide it."""
+    uvx = shutil.which("uvx")
+    path = f"{nx_dir}{os.pathsep}{_rec._clean_path()}"
+    if uvx is None:
+        # Every push here may select the ruff check (any src .py, pyproject.toml or ci.yml), which runs uvx: say what is missing
+        # instead of letting a push refuse on ruff and a test fail on the text of that refusal.
+        pytest.fail("uvx is required (CI's ruff job uses it): install uv, https://docs.astral.sh/uv/")
+    bindir = work.parent / "uvx-bin"
+    bindir.mkdir(exist_ok=True)
+    for tool in ("uvx", "uv"):                       # uvx execs the uv beside it
+        if not (bindir / tool).exists() and (Path(uvx).parent / tool).exists():
+            (bindir / tool).symlink_to(Path(uvx).parent / tool)
+    return f"{path}{os.pathsep}{bindir}"
+
+
 def _push(work: Path, fake: tuple[Path, Path], *argv: str, env: dict | None = None) -> subprocess.CompletedProcess:
     nx_dir, log = fake
     tmp = work.parent / "gate-tmp"
     tmp.mkdir(exist_ok=True)
-    merged = {"NX_PUSH_CHECK_PYTHON": sys.executable, "TMPDIR": str(tmp), **(env or {})}
+    merged = {"NX_PUSH_CHECK_PYTHON": sys.executable, "TMPDIR": str(tmp), "PATH": _path_with_uvx(work, nx_dir), **(env or {})}
     return _rec._run(work, *argv, nx_dir=nx_dir, log=log, env=merged)
 
 
@@ -311,30 +342,86 @@ def test_file_size_ratchet_refuses_a_test_file_over_its_cap_with_its_reproductio
     assert [c[:2] for c in _calls(fake_nx[1])] == [["ci", "check-hold"]], "refused before the lock and the record"
 
 
-def test_replay_wire_ledger_a_both_halves_commit_with_no_ledger_line_is_refused(armed, fake_nx) -> None:
-    """4402201ede's class: a commit touching the engine tree and a client http_* module together, undeclared."""
+def test_replay_wire_ledger_a_both_halves_commit_with_no_ledger_line_is_reported_not_refused(armed, fake_nx) -> None:
+    """4402201ede's class: a commit touching the engine tree and a client http_* module together, undeclared. On develop
+    it is a report (RDR-258 Phase 2): the push lands, the red names the commit and how to reproduce it."""
     origin, work = armed
-    before = _git("rev-parse", "refs/heads/develop", cwd=origin)
     sha = _commit_paths(work, "both halves", {"service/src/main/java/A.java": "class A {}\n", "src/nexus/db/http_x_client.py": "X = 1\n"})
     proc = _push(work, fake_nx, sha)
-    assert proc.returncode == 14, proc.stdout + proc.stderr
-    assert "PUSH_REFUSED_WIRE_LEDGER" in proc.stdout and sha[:12] in proc.stdout.replace(sha, sha[:12])
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "PUSH_CHECK_REPORT wire-ledger is red at the tip's tree" in proc.stdout and "PUSH_REFUSED_WIRE_LEDGER" not in proc.stdout
+    assert sha in proc.stdout, "the report names the undeclared commit"
+    assert "not refused" in proc.stdout and "release PR into main" in proc.stdout and "engine release" in proc.stdout
     assert "reproduce: uv run python scripts/check_wire_contract_pairing.py" in proc.stdout
-    assert _git("rev-parse", "refs/heads/develop", cwd=origin) == before
+    passed = [ln for ln in proc.stderr.splitlines() if ln.startswith("PUSH_CHECKS_PASSED")]
+    assert len(passed) == 1, proc.stderr
+    reported = next(w for w in passed[0].split() if w.startswith("reported=")).removeprefix("reported=").split(",")
+    assert "wire-ledger" in reported, passed[0]
+    # The commit names no bead, so the missing-fragment listing reports it too (RDR-258 Phase 4 step 2).
+    assert "changelog-coverage" in reported, passed[0]
+    assert "PUSH_CHECK_REPORT changelog-coverage: LEDGER-FINDING changelog-coverage:" in proc.stderr, proc.stderr
+    assert _git("rev-parse", "refs/heads/develop", cwd=origin) == sha
 
 
-def test_replay_wire_ledger_a_declared_pair_pushes_and_a_dirty_tree_declaration_does_not_count(armed, fake_nx) -> None:
+def test_replay_wire_ledger_a_declared_pair_pushes_clean_and_a_dirty_tree_declaration_does_not_count(armed, fake_nx) -> None:
     origin, work = armed
     pair = _commit_paths(work, "both halves", {"service/src/main/java/A.java": "class A {}\n", "src/nexus/db/http_x_client.py": "X = 1\n"})
     entry = f"## Unshipped\n\n- `{pair}` -- bead nexus-x -- engine tag `engine-service-v9.9.9` -- the pair [additive]\n\n## Shipped\n"
     (work / "docs" / "wire-contract-pending.md").write_text(entry)           # declared in the working tree only
-    refused = _push(work, fake_nx, pair)
-    assert refused.returncode == 14 and "PUSH_REFUSED_WIRE_LEDGER" in refused.stdout, refused.stdout + refused.stderr
+    reported = _push(work, fake_nx, pair)
+    assert reported.returncode == 0 and "PUSH_CHECK_REPORT wire-ledger" in reported.stdout, reported.stdout + reported.stderr
     declared = _commit_paths(work, "declare it", {"docs/wire-contract-pending.md": entry})
     docs = _proof_file(work.parent / "docs.json", tree=_tip_tree(work, declared), command=DOCS_COMMAND, summary="1600 passed in 99s")
-    ok = _push(work, fake_nx, "--proof", str(docs), pair, declared)
+    ok = _push(work, fake_nx, "--proof", str(docs), declared)
     assert ok.returncode == 0, ok.stdout + ok.stderr
+    assert "PUSH_CHECK_REPORT" not in ok.stdout and "reported=none" in ok.stderr, "a declared pair is clean, not reported"
     assert _git("rev-parse", "refs/heads/develop", cwd=origin) == declared
+
+
+def test_a_wire_check_that_cannot_verify_is_still_refused_only_a_finding_is_reported(armed, fake_nx) -> None:
+    """The check's exit 1 is a finding (undeclared or stale); its exit 2 is 'could not read the history', never 'fine'. A ledger
+    entry whose sha the history cannot resolve makes the staleness check unanswerable, which the script reports as exit 2."""
+    origin, work = armed
+    before = _git("rev-parse", "refs/heads/develop", cwd=origin)
+    entry = "## Unshipped\n\n- `" + "1" * 40 + "` -- bead nexus-x -- engine tag `engine-service-v9.9.9` -- no such commit [additive]\n\n## Shipped\n"
+    sha = _commit_paths(work, "an unresolvable entry", {"docs/wire-contract-pending.md": entry})
+    proc = _push(work, fake_nx, sha)
+    assert proc.returncode == 14 and "PUSH_REFUSED_WIRE_LEDGER" in proc.stdout, proc.stdout + proc.stderr
+    assert "PUSH_CHECK_REPORT" not in proc.stdout and "could not verify" in proc.stdout
+    assert _git("rev-parse", "refs/heads/develop", cwd=origin) == before
+
+
+def test_a_wire_check_that_crashes_with_exit_one_is_refused_not_reported(armed, fake_nx) -> None:
+    """An uncaught exception exits 1 too (a ledger decode error, an import error, the script's own git timeout). Only the check's
+    own finding header (UNDECLARED (n) or STALE (n)) makes an exit 1 a report; a traceback refuses. The tip's script is the real
+    one with its entry point replaced, so the gate can still read the wire predicates from it."""
+    origin, work = armed
+    before = _git("rev-parse", "refs/heads/develop", cwd=origin)
+    real = (REPO_ROOT / "scripts" / "check_wire_contract_pairing.py").read_text()
+    entry = "    sys.exit(main())\n"
+    assert real.endswith(entry), "the script's entry point moved; update this test"
+    crashing = real[: -len(entry)] + '    raise RuntimeError("ledger decode boom")\n'
+    sha = _commit_paths(work, "a wire check that crashes", {"scripts/check_wire_contract_pairing.py": crashing,
+                                                              "service/src/main/java/A.java": "class A {}\n"})
+    proc = _push(work, fake_nx, sha)
+    assert proc.returncode == 14 and "PUSH_REFUSED_WIRE_LEDGER" in proc.stdout, proc.stdout + proc.stderr
+    assert "Traceback" in proc.stdout and "ledger decode boom" in proc.stdout
+    assert "PUSH_CHECK_REPORT" not in proc.stdout
+    assert _git("rev-parse", "refs/heads/develop", cwd=origin) == before
+
+
+def test_a_stale_ledger_entry_is_reported_like_an_undeclared_commit(armed, fake_nx) -> None:
+    """An Unshipped entry whose commit is already an ancestor of the newest v* tag (the arming commit, tagged v1.0.0) is the
+    check's other exit-1 finding."""
+    origin, work = armed
+    shipped = _git("rev-parse", "v1.0.0", cwd=work)
+    entry = f"## Unshipped\n\n- `{shipped}` -- bead nexus-x -- engine tag `engine-service-v9.9.9` -- already shipped [additive]\n\n## Shipped\n"
+    sha = _commit_paths(work, "a stale entry", {"docs/wire-contract-pending.md": entry})
+    docs = _proof_file(work.parent / "docs.json", tree=_tip_tree(work, sha), command=DOCS_COMMAND, summary="1600 passed in 99s")
+    proc = _push(work, fake_nx, "--proof", str(docs), sha)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "PUSH_CHECK_REPORT wire-ledger" in proc.stdout and "STALE (1)" in proc.stdout
+    assert _git("rev-parse", "refs/heads/develop", cwd=origin) == sha
 
 
 def test_replay_cloud_leg_an_unmapped_ledger_route_is_refused(armed, fake_nx) -> None:
@@ -483,12 +570,40 @@ def test_a_skip_overrides_one_check_and_its_reason_is_in_the_summary_and_the_rec
     assert _git("rev-parse", "refs/heads/develop", cwd=origin) == sha
 
 
+def test_ledger_report_is_the_default_and_the_flag_is_on_the_record_and_the_environment_stands_in_for_neither(
+        armed, fake_nx, monkeypatch: pytest.MonkeyPatch) -> None:
+    """RDR-258 Phase 4 step 2: the changelog, cloud-leg and plugin-ledger checks list a finding by default (``Spec.default_mode``),
+    which is not an override and records nothing; --ledger-report asks for the same mode on the record, like a skip;
+    NX_LEDGER_MODE in the environment moves neither."""
+    origin, work = armed
+    sha = _commit_paths(work, "bad fragment", {"changelog/unreleased/nexus-xyz.md": "### Nonsense\n\n- a bullet\n"})
+    monkeypatch.setenv("NX_LEDGER_MODE", "block")
+    proc = _push(work, fake_nx, sha)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "PUSH_CHECK_LEDGER_MODE changelog mode=report source=default" in proc.stdout
+    assert "NX_LEDGER_MODE='block' in the environment is ignored" in proc.stderr
+    assert "PUSH_CHECK_REPORT changelog: LEDGER-FINDING changelog:" in proc.stderr
+    assert "reported=changelog" in proc.stderr, "one report path: a ledger finding is named on PUSH_CHECKS_PASSED like the wire-ledger's"
+    (record,) = _records(fake_nx[1])
+    assert not _opt(record, "--skip"), "report as the spec's default is not an override, so nothing is recorded"
+    assert _git("rev-parse", "refs/heads/develop", cwd=origin) == sha
+    monkeypatch.delenv("NX_LEDGER_MODE")
+    again = _commit_paths(work, "another bad fragment", {"changelog/unreleased/nexus-xyw.md": "### Nonsense\n\n- a bullet\n"})
+    proc = _push(work, fake_nx, "--ledger-report", "the fragments are being rewritten, nexus-xyz", again)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "PUSH_CHECK_LEDGER_MODE changelog mode=report source=flag reason=the fragments are being rewritten, nexus-xyz" in proc.stdout
+    first, second = _records(fake_nx[1])
+    reason = "the fragments are being rewritten, nexus-xyz"
+    # --ledger-report records every selected ledger check; changelog-coverage is always selected (RDR-258 Phase 4 step 2)
+    assert set(_opt(second, "--skip")) == {f"changelog-report={reason}", f"changelog-coverage-report={reason}"}
+    assert _git("rev-parse", "refs/heads/develop", cwd=origin) == again
+
+
 def test_a_skip_does_not_cover_another_red_check(armed, fake_nx) -> None:
     _origin, work = armed
-    sha = _commit_paths(work, "both", {"tests/test_big.py": "x = 1\n" * 1001, "service/src/main/java/A.java": "class A {}\n",
-                                       "src/nexus/db/http_x_client.py": "X = 1\n"})
+    sha = _commit_paths(work, "both", {"tests/test_big.py": "x = 1\n" * 1001, "scripts/changelog_fold.py": "import sys\nsys.exit(0)\n"})
     proc = _push(work, fake_nx, "--skip-file-size", "why", sha)
-    assert proc.returncode == 14 and "PUSH_REFUSED_WIRE_LEDGER" in proc.stdout and "PUSH_REFUSED_FILE_SIZE" not in proc.stdout
+    assert proc.returncode == 14 and "PUSH_REFUSED_CHANGELOG" in proc.stdout and "PUSH_REFUSED_FILE_SIZE" not in proc.stdout
 
 
 def test_a_skip_of_a_check_nothing_selected_is_not_written_into_the_record(armed, fake_nx) -> None:
@@ -608,8 +723,12 @@ PENDING_CATALOG = "# Pending\n- conexus/skills/catalog/SKILL.md\n"
 
 
 def _nexus_skill_over_its_ceiling(work: Path) -> str:
-    """The nexus skill at 8810 bytes against its 8804 ceiling, declared in the pending ledger: only the budget is red."""
-    return _commit_paths(work, "skill grows", {NEXUS_SKILL: "n" * 8809 + "\n", "conexus/PENDING_RELEASE.md": PENDING_NEXUS})
+    """The nexus skill at 8810 bytes, 210 past its baseline, with the alarm line at 8700 (RDR-258 Phase 3: only a total above the
+    line fails; the stand-in's own line is a million), declared in the pending ledger: only the budget is red."""
+    return _commit_paths(work, "skill grows", {
+        NEXUS_SKILL: "n" * 8809 + "\n", "conexus/PENDING_RELEASE.md": PENDING_NEXUS,
+        "tests/fixtures/context-budgets.txt": CEILINGS.replace("1000000", "8700"),
+    })
 
 
 def test_replay_context_budget_a_skill_over_its_ceiling_is_refused(armed, fake_nx) -> None:
@@ -621,7 +740,7 @@ def test_replay_context_budget_a_skill_over_its_ceiling_is_refused(armed, fake_n
     proc = _push(work, fake_nx, sha)
     assert proc.returncode == 14, proc.stdout + proc.stderr
     assert "PUSH_REFUSED_CONTEXT_BUDGET" in proc.stdout and "PUSH_REFUSED_PLUGIN_LEDGER" not in proc.stdout
-    assert NEXUS_SKILL in proc.stdout and "8810" in proc.stdout and "8804" in proc.stdout
+    assert NEXUS_SKILL in proc.stdout and "total 8818 bytes is above the alarm line 8700" in proc.stdout
     assert "reproduce: uv run python scripts/context_budgets.py check" in proc.stdout
     assert "--skip-context-budget '<reason>'" in proc.stdout
     assert _git("rev-parse", "refs/heads/develop", cwd=origin) == before
@@ -632,7 +751,7 @@ def test_the_context_budget_check_runs_for_the_ceilings_file_and_passes_when_wit
     ok = _push(work, fake_nx, _commit_paths(work, "skill edit", {NEXUS_SKILL: "n" * 8700 + "\n", "conexus/PENDING_RELEASE.md": PENDING_NEXUS}))
     assert ok.returncode == 0, ok.stdout + ok.stderr
     assert "context-budget(" in ok.stderr
-    lowered = _commit_paths(work, "lower the ceiling", {"tests/fixtures/context-budgets.txt": "conexus/skills/catalog/SKILL.md 264\nconexus/skills/nexus/SKILL.md 100\n"})
+    lowered = _commit_paths(work, "lower the line", {"tests/fixtures/context-budgets.txt": CEILINGS.replace("1000000", "100")})
     refused = _push(work, fake_nx, lowered)
     assert refused.returncode == 14 and "PUSH_REFUSED_CONTEXT_BUDGET" in refused.stdout, "a ceilings-file-only diff selects it"
 
@@ -753,7 +872,7 @@ def test_a_tree_already_over_a_ceiling_is_caught_on_a_push_that_touches_nothing_
     assert _push(work, fake_nx, "--skip-context-budget", "raise approved", over).returncode == 0
     proc = _push(work, fake_nx, _commit_paths(work, "readme", {"README.md": "hello\n"}))
     assert proc.returncode == 14, proc.stdout + proc.stderr
-    assert "PUSH_REFUSED_CONTEXT_BUDGET" in proc.stdout and "selected by always" in proc.stdout and "8810" in proc.stdout
+    assert "PUSH_REFUSED_CONTEXT_BUDGET" in proc.stdout and "selected by always" in proc.stdout and "8818 bytes" in proc.stdout
 
 
 def test_a_push_that_deletes_the_context_budget_script_is_refused_as_a_missing_check(armed, fake_nx) -> None:

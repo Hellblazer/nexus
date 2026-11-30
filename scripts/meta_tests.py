@@ -67,8 +67,10 @@ JAVA_TEST_ROOT = "service/src/test/java"
 JAVA_WALK = re.compile(r"Files\.(walk|list|find|newDirectoryStream)\(")
 JAVA_SURFACE = "service/src/"
 #: The two invocations, as the shell lines they are (files follow). The meta-tests in a selected
-#: file only: a file may hold behaviour tests beside its census.
-META_RUN = "uv run pytest -q -rfEs -p no:randomly --color=no -o addopts= -m '(lint or census) and not integration and not slow'"
+#: file only: a file may hold behaviour tests beside its census. ``not class_a``: a class-A check in report mode (RDR-258
+#: Phase 1) does not refuse here where it no longer fails develop; CI's advisory test-class-a-report job lists it, and
+#: ``uv run pytest -m class_a`` runs it by hand.
+META_RUN = "uv run pytest -q -rfEs -p no:randomly --color=no -o addopts= -m '(lint or census) and not class_a and not integration and not slow'"
 #: -rp lists each pass, so a guard counts only when its PASSED line appears (a skip inside
 #: tests/conftest.py is reported at the conftest, not at the guard file).
 #: The session-items guard judges what its own invocation collected, so the changed test files are
@@ -76,11 +78,16 @@ META_RUN = "uv run pytest -q -rfEs -p no:randomly --color=no -o addopts= -m '(li
 GUARD_RUN = "uv run pytest -q -rfEsp -p no:randomly --color=no -o addopts= -m 'not integration and not slow'"
 #: Meta-tests read files; none needs the engine, so no gate jar is built or checked for them, and
 #: no suite lease is taken (tests/conftest.py takes one only for a substrate that boots the engine).
-ENV = {"NX_TEST_T2_SUBSTRATE": "none"}
+#: NX_WIRE_PAIRING_MODE=report (RDR-258 Phase 2, nexus-2jomg.3): this is the pre-push sweep of a develop push, so the wire-pairing
+#: lint reports a finding there as the push gate does, and does not fail. Every other caller of that lint (a hand run, the release
+#: PR into main) leaves it unset and blocks.
+ENV = {"NX_TEST_T2_SUBSTRATE": "none", "NX_WIRE_PAIRING_MODE": "report"}
 #: The guard run, as CI's census-only job runs it (.github/workflows/ci.yml): tests/conftest.py
 #: skip-marks every item outside the census module, so the changed test files are collected (the
 #: census judges them) but none executes, and any non-zero exit is a real red.
-GUARD_ENV = {"NX_CENSUS_ONLY_JOB": "1", "NX_SCENARIO_SKIP_BUDGET": "999"}
+#: NX_CLASS_A_MODE=report (RDR-258 Phase 1 step 3): the census is a class-A check in report mode, so an offender is a warning
+#: here, as in CI's advisory census job it is a listed item, and the guard's PASSED line still proves the census ran.
+GUARD_ENV = {"NX_CENSUS_ONLY_JOB": "1", "NX_SCENARIO_SKIP_BUDGET": "999", "NX_CLASS_A_MODE": "report"}
 #: What a green run of this script does not cover, printed at the end of every run.
 NOT_COVERED = (
     "not covered here: the rest of the -m lint bucket and the full-corpus census job (develop CI runs them; push-train"

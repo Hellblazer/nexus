@@ -16,10 +16,10 @@ Three steps. Run the session-retro audits, write the handoff file, then emit one
 
 ### Step 0: session-retro audits (multi-agent sessions only; skip if zero Agent dispatches)
 
-Any tripped threshold files a mechanization bead (`bd create`) — never just a handoff note.
+Any tripped threshold files a bead for its cause (`bd create`), never just a handoff note; the fix is a change to the behaviour that tripped it, and a new accounting check follows the review gate's rule on answering a finding.
 
 1. **Directive-diff (Gap 2)**: diff sent scope-updates vs each hand-back's addressed items; count `nx scratch` tag `crossed-resend`. >2 crossed-resends → bead.
-2. **Commit-pathspec (Gap 4)**: when the project has `tests/e2e/lib/commit_scope_audit.sh` (the nexus repo does: [commit_scope_audit.sh](https://github.com/Hellblazer/nexus/blob/main/tests/e2e/lib/commit_scope_audit.sh)), run `bash tests/e2e/lib/commit_scope_audit.sh <session-start-ref>.. <intended pathspecs...>`; in any other project, compare `git diff --name-only <session-start-ref>..` against the intended pathspecs by hand. Any `!!! FOREIGN FILE(S)` from the script, or any file outside the pathspecs → bead.
+2. **Commit-pathspec (Gap 4)**: when the preamble above has a `### Commit-scope audit` section, run the command it names (the project's text, not this command's; fill its `<...>` parts); with no such section, compare `git diff --name-only <session-start-ref>..` against the intended pathspecs by hand. Any file the audit command reports as outside the intended scope, or any file outside the pathspecs → bead.
 
 ### Step 1: write the full handoff to `<Target file>`
 

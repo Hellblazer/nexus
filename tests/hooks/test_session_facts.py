@@ -82,10 +82,20 @@ def _chosen(text: str) -> str:
 def world(mod, env, monkeypatch):  # noqa: F811 -- pytest fixtures
     """A board this test sets, and resolvers that answer from dicts this test fills."""
     sf = mod._session_facts
-    state: dict = {"board": "", "beads": {}, "tags": {}, "runs": {}, "prs": {}, "table": [], "cwds": {}, "seen": []}
+    state: dict = {"board": "", "beads": {}, "tags": {}, "runs": {}, "prs": {}, "table": [], "cwds": {}, "seen": [],
+                   "release_tag_check": True, "tag_lookups": []}
+    real_reader = mod._release_tag_check
+    # ``release_tag_check`` None means the REAL reader runs, against whatever ``.nexus/project.json`` the payload's cwd has.
+    monkeypatch.setattr(mod, "_release_tag_check",
+                        lambda payload: real_reader(payload) if state["release_tag_check"] is None else state["release_tag_check"])
     monkeypatch.setattr(mod, "_board_entry", lambda *_a: (NAME, state["board"], "exact title", None))
     monkeypatch.setattr(sf, "resolve_beads", lambda ids, *_a: ({i: state["beads"][i] for i in ids if i in state["beads"]}, ""))
-    monkeypatch.setattr(sf, "resolve_tags", lambda tags, *_a: ({t: t in state["tags"] for t in tags}, ""))
+
+    def tags(wanted, *_a):
+        state["tag_lookups"].append(sorted(wanted))
+        return {t: t in state["tags"] for t in wanted}, ""
+
+    monkeypatch.setattr(sf, "resolve_tags", tags)
     monkeypatch.setattr(sf, "resolve_run", lambda repo, r, *_a: state["runs"].get(r))
 
     def pr(repo, number, *_a):
@@ -121,6 +131,36 @@ class TestCheckpointShowsEachSlip:
         # Two things on one line: each part is reported, no conclusion about the whole wait.
         assert "waiting_on engine-service-v0.1.190: the tag exists on origin\n" in text
         assert "waiting_on v8.2.2: the tag exists on origin\n" in text
+
+    def test_release_tags_are_not_recognised_or_looked_up_unless_the_project_asks(self, world) -> None:
+        """nexus-sby49: the engine and client tag recognisers are one project's release vocabulary; off by default."""
+        world["release_tag_check"] = False
+        world["board"] = "## Release\nref: nexus-ct74m\nwaiting_on: engine-service-v0.1.190, the 0.1.190 cut and conexus 8.2.2\n"
+        world["tags"] = {"engine-service-v0.1.190", "v8.2.2"}
+        text = world["write"]()
+        assert "the tag exists on origin" not in text
+        assert all(not lookup for lookup in world["tag_lookups"]), world["tag_lookups"]
+        assert world["tag_lookups"], "the tag job was still submitted, with nothing in it"
+
+    @pytest.mark.parametrize(("setting", "on"), [(True, True), (False, False), (None, False)], ids=["on", "false", "absent"])
+    def test_the_real_reader_turns_the_release_tag_lookup_on_from_the_projects_own_file(
+            self, world, plugin_account, tmp_path, monkeypatch, setting, on) -> None:
+        """nexus-sby49: no seam on the reader. A real ``.nexus/project.json`` in a session root, read by the plugin's real
+        ``release_tag_check`` through ``_facts_sections`` and ``_board_facts``'s payload, decides whether a tag is looked up."""
+        monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)  # the session root comes from the payload's cwd
+        project = tmp_path / "project"
+        (project / ".git").mkdir(parents=True)
+        if setting is not None:
+            (project / ".nexus").mkdir()
+            (project / ".nexus" / "project.json").write_text(json.dumps({"version": 1, "release_tag_check": setting}), encoding="utf-8")
+        world["release_tag_check"] = None  # the real reader
+        world["board"] = "## Release\nwaiting_on: engine-service-v0.1.190\n"
+        world["tags"] = {"engine-service-v0.1.190"}
+        text = world["write"](cwd=str(project))
+        said = "waiting_on engine-service-v0.1.190: the tag exists on origin" in text
+        looked_up = [lookup for lookup in world["tag_lookups"] if lookup]
+        assert said is on, text
+        assert (looked_up == [["engine-service-v0.1.190"]]) is on and (looked_up == [] or on), world["tag_lookups"]
 
     def test_a_wait_on_a_ci_run_that_finished(self, world) -> None:
         world["board"] = "## Push\nwaiting_on: CI run 43278647831 on develop\n"
@@ -367,9 +407,15 @@ class TestParsing:
         ("nexus-wt/tamsin-cancel is a path, not a bead", set(), set(), set(), set(), set()),
     ])
     def test_facts_named(self, sf, text, beads, engine, client, runs, prs) -> None:
-        w = sf.facts_named(text)
+        w = sf.facts_named(text, release_tags=True)
         assert set(w.beads) == beads and set(w.engine_tags) == engine
         assert set(w.client_tags) == client and set(w.runs) == runs and set(w.prs) == prs
+
+    @pytest.mark.parametrize("text", ["engine-service-v0.1.190", "bob's 0.1.190 cut", "engine 0.1.191", "conexus 8.2.2, tag v8.3.0"])
+    def test_facts_named_recognises_no_release_tag_by_default(self, sf, text) -> None:
+        w = sf.facts_named(text)
+        assert not w.engine_tags and not w.client_tags
+        assert not sf.board_wants(f"## T\nwaiting_on: {text}\n").engine_tags
 
     def test_a_due_date_is_due_from_local_midnight(self, sf) -> None:
         assert sf.parse_date("2026-11-20") == datetime(2026, 11, 20).astimezone()

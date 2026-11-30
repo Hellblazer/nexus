@@ -1,5 +1,6 @@
-# Sleep-count ceiling (scripts/sleep_ratchet.py, nexus-3ceda.11): the most time.sleep calls the
-# tracked tests/**/*.py files may hold, at today's count plus max(10 calls, 5%) of headroom. It only
-# falls: removing more than one headroom of sleeps lowers it in the same commit
-# (`python3 scripts/sleep_ratchet.py update`); raising it needs `update --allow-raise` and a reason.
+# Sleep-count baseline and alarm line (scripts/sleep_ratchet.py, nexus-3ceda.11; RDR-258 Phase 3): `tests` is where the
+# tracked tests/**/*.py files' time.sleep count stood at the last review (`python3 scripts/sleep_ratchet.py update`
+# writes it); `alarm_line` is the line the check fails above. Between the two it reports. The alarm line is Sam's: moving
+# it is a reviewed commit that says why.
 tests 508
+alarm_line 535

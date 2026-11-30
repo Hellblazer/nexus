@@ -60,8 +60,9 @@ Each indexed repository produces a `code` and a `docs` T3 collection, and a thir
 | `docs__<owner_id>__voyage-context-3__v1` | `voyage-context-3` (CCE) | `bge-768` | `voyage-context-3` | Prose + PDF files |
 
 Conformant collection names (RDR-103) follow the 4-segment shape
-`<content_type>__<owner_id>__<embedding_model>__v<n>`, where `<owner_id>` is a stable slug
-derived from the repository (e.g. `nexus-1-1`) — see [RDR-103](rdr/rdr-103-catalog-collection-name-authority.md)
+`<content_type>__<owner_id>__<embedding_model>__v<n>`, where `<owner_id>` is the owner
+tumbler's first two segments joined by a hyphen (e.g. `1-1`; a slug such as `nexus-1-1` is a carried legacy
+owner, not the shape a new collection gets) — see [RDR-103](rdr/rdr-103-catalog-collection-name-authority.md)
 and [Storage Tiers § Collections](storage-tiers.md#collections). Collections created before
 the conformance migration may still carry the legacy 2-segment shape
 (`<content_type>__<repo>-<hash8>`). Collection names are **stable across git

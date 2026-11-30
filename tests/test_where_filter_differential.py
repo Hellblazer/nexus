@@ -81,7 +81,13 @@ class _Stores:
         tumbler, _ = catalog_store_hook_tracked(
             title=f"where-differential-{uuid.uuid4().hex}", doc_id=doc_hash,
             collection_name=self.collection)
-        _write_chunks_with_owner_rows(self.collection, tumbler, doc_hash, chashes, texts, metas)
+        # The route carries the CHUNK keys only (the engine refuses any other from RDR-236 Phase 4 Step 2c on); the
+        # rows' arbitrary keys, which are what the filter is compared on, are merged in by SQL.
+        _write_chunks_with_owner_rows(
+            self.collection, tumbler, doc_hash, chashes, texts, [{"chunk_text_hash": c} for c in chashes])
+        from tests._chunk_seed import seed_chunks_direct  # noqa: PLC0415 - only the engine side needs it
+
+        seed_chunks_direct(self.collection, chashes, texts, [dict(row) for row in rows], embed=True)
         stored = self.client.get_collection(self.collection).get(
             include=[], limit=_ROWS * 4, sensitivity="include")["ids"]
         assert sorted(stored) == sorted(chashes), "the engine did not store every generated row"

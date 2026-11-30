@@ -29,13 +29,16 @@ from tests._catalog_fixture_ops import register_real_doc_id
 # identical cache in tests/test_document_aspects_store.py for the full
 # rationale. One real registration per test, memoized on the test's
 # freshly-minted NX_SERVICE_TOKEN.
-_doc_id_cache: dict[str, str] = {}
+_doc_id_cache: dict[tuple[str, str], str] = {}
 
 
-def _shared_doc_id() -> str:
-    key = os.environ.get("NX_SERVICE_TOKEN", "")
+def _doc_id_for(source_path: str = "") -> str:
+    """One real catalog document per (test, source_path). nexus-bocft: doc_id is the identity of an aspect
+    row and the live upsert replaces a document's other rows, so rows that stand for different documents
+    must carry different doc_ids; the same source_path always maps to the same document."""
+    key = (os.environ.get("NX_SERVICE_TOKEN", ""), source_path)
     if key not in _doc_id_cache:
-        _doc_id_cache[key] = register_real_doc_id()
+        _doc_id_cache[key] = register_real_doc_id(title=f"aspect fixture doc {source_path}")
     return _doc_id_cache[key]
 
 
@@ -82,7 +85,7 @@ def _make_record(
         # Mirror the going-forward writer contract from
         # aspect_extractor._build_record / _empty_record.
         source_uri=uri_for(collection, source_path),
-        doc_id=_shared_doc_id(),
+        doc_id=_doc_id_for(source_path),
     )
 
 

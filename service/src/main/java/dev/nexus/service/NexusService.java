@@ -382,9 +382,8 @@ public final class NexusService {
             dev.nexus.service.vectors.OwnerlessWritePolicy.fromEnv();
 
     /**
-     * RDR-236 Phase 4 Step 2a (nexus-6pfgb.66): the log-mode chunk-metadata allow-list, one instance for the vector
-     * and catalog handlers. Its log windows are keyed by tenant; the tenant reset route evicts them with the ownerless
-     * log windows.
+     * RDR-236 Phase 4 Step 2 (nexus-6pfgb.66): the chunk-metadata allow-list for the vector and catalog handlers; its mode
+     * is {@code NX_CHUNK_KEY_CHECK_MODE} (an invalid value fails the boot here). Log windows are per tenant (evicted on reset).
      */
     private final dev.nexus.service.vectors.ChunkKeyAllowlistCheck chunkKeyAllowlistCheck =
             new dev.nexus.service.vectors.ChunkKeyAllowlistCheck();
@@ -747,7 +746,7 @@ public final class NexusService {
                         versionHandler.processStartMillis(), ownerlessWritePolicy, this::reaperStatus,
                         dev.nexus.service.db.ChunksIsolationCheck.statusSupplier(dataSource, java.time.Clock.systemUTC()),
                         this::perCollectionIndexesStatus, this::chunksLeafBloatStatus)
-                        .embedPosture(() -> this.embedPosture), () -> this.bootWork)
+                        .embedPosture(() -> this.embedPosture).chunkKeyCheckPolicy(chunkKeyAllowlistCheck.policy()), () -> this.bootWork)
                         .aspectQueue(() -> this.aspectQueueDrainResult).testTenantResetRoute(tenantResetRoute)
                         .collectionTupleIndex(dev.nexus.service.db.CollectionTupleIndexProbe.statusSupplier(dataSource)).liveLabelIndex(dev.nexus.service.db.LiveLabelIndexProbe.statusSupplier(dataSource)).catalogEpoch(dev.nexus.service.db.CatalogEpochStatus.statusSupplier(dataSource)));
 
@@ -2202,6 +2201,9 @@ public final class NexusService {
     public dev.nexus.service.vectors.OwnerlessWritePolicy ownerlessWritePolicy() {
         return ownerlessWritePolicy;
     }
+
+    /** The chunk-key allow-list's mode holder; the test seam (nexus-6pfgb.66). */
+    public dev.nexus.service.vectors.ChunkKeyCheckPolicy chunkKeyCheckPolicy() { return chunkKeyAllowlistCheck.policy(); }
     public dev.nexus.service.db.TaxonomyCoverage taxonomyCoverage() { return vectorHandler.taxonomyCoverage(); } // RDR-134 Step 2: shared by the vector, taxonomy and catalog handlers
 
     /** The collection route boundary's filter, for a test that sets its seams (RDR-229 P3.5a). */

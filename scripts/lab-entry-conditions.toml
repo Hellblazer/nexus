@@ -198,7 +198,7 @@ id = "pipefail-lint"
 workflow = "ci.yml"
 job = "test-lint"
 step = "Run lint-marked tests"
-run_contains = "pytest -m lint"
+run_contains = 'pytest -m "lint and not class_a"'
 after = []
 twin = "partial"
 host = "laptop worktree"
@@ -282,7 +282,7 @@ reason = "Hand-runnable and cheap as written: `uvx ruff@0.15.18 check src/`; the
 workflow = "ci.yml"
 job = "test-mode-census"
 step = "Run the mode-declarations census against the FULL unsharded corpus"
-run_contains = "NX_CENSUS_ONLY_JOB=1 uv run pytest tests/ -q"
+run_contains = "NX_CENSUS_ONLY_JOB=1 uv run python scripts/class_a_report.py"
 reason = "Hand path in tests/AGENTS.md: `NX_CENSUS_ONLY_JOB=1 NX_TEST_T2_SUBSTRATE=none uv run pytest tests/ -q`. Checklist 3-6b leaves it to develop CI unless 2f selects it."
 
 [[script_less]]
@@ -328,6 +328,20 @@ ci_step = "Does the native-build trip-wire run? (suite audit item 8)"
 reason = "The decision script that gates the native trip-wire job (does the diff reach its inputs). It checks no lane work; its verdict is whether the job runs."
 
 [[excluded]]
+script = "scripts/changelog_coverage.py"
+ci_workflow = "ci.yml"
+ci_job = "release-ledger-gate"
+ci_step = "Every commit that changes shipped code has a changelog fragment (RDR-258 Phase 4 step 2)"
+reason = "A read of the pull request's commit range against changelog/unreleased: no lane work, only a verdict on the release PR."
+
+[[excluded]]
+script = "scripts/plugin_surface.py"
+ci_workflow = "ci.yml"
+ci_job = "changes"
+ci_step = "Did the plugin surface change? (RDR-258 Phase 4)"
+reason = "The decision script that gates the plugin ledger job (does the diff reach the plugin surface). It checks no lane work; its verdict is whether the job runs."
+
+[[excluded]]
 script = "scripts/select_affected_integration_tests.py"
 ci_workflow = "ci.yml"
 ci_job = "changes"
@@ -367,6 +381,30 @@ hand_path = "python3 scripts/scrub_check.py check"
 reason = "Cheap, hand-runnable, and the lint bucket runs it too; any lane that runs the lint bucket has run it."
 
 [[excluded]]
+script = "scripts/sleep_ratchet.py"
+ci_workflow = "ci.yml"
+ci_job = "test-lint"
+ci_step = "Ratchet value lines (report mode)"
+hand_path = "python3 scripts/sleep_ratchet.py check"
+reason = "Report mode (RDR-258 Phase 3): the step only prints the value line and the trend to CI's job summary; the lint bucket's own test gates the same alarm line, so any lane that runs the lint bucket has run the gate."
+
+[[excluded]]
+script = "scripts/file_size_ratchet.py"
+ci_workflow = "ci.yml"
+ci_job = "test-lint"
+ci_step = "Ratchet value lines (report mode)"
+hand_path = "python3 scripts/file_size_ratchet.py check"
+reason = "Report mode (RDR-258 Phase 3): the step only prints the value line and the trend to CI's job summary; the lint bucket's own test gates the same alarm line and the new-file rule, and the push gate runs the check on every push."
+
+[[excluded]]
+script = "scripts/context_budgets.py"
+ci_workflow = "ci.yml"
+ci_job = "test-lint"
+ci_step = "Ratchet value lines (report mode)"
+hand_path = "python3 scripts/context_budgets.py check"
+reason = "Report mode (RDR-258 Phase 3): the step only prints the value line and the trend to CI's job summary; the lint bucket's own test gates the same alarm line and the new-file rule, and the push gate runs the check on every push."
+
+[[excluded]]
 script = "scripts/changelog_fold.py"
 ci_workflow = "ci.yml"
 ci_job = "test-docs-readers"
@@ -389,6 +427,14 @@ ci_job = "pytest-gate"
 ci_step = "Whole-run gate (DDL/bytes fan-in, storage-touch fan-in, shard collection; every one evaluated)"
 hand_path = "checklist 7b fan-ins over the final pass's shard reports"
 reason = "The whole-run fan-in over every shard's report; a single lane has no full set of shard reports to fan in."
+
+[[excluded]]
+script = "scripts/class_a_report.py"
+ci_workflow = "ci.yml"
+ci_job = "test-class-a-report"
+ci_step = "Report the class-A lint checks (docs_reference_rot, module_seam)"
+hand_path = "uv run pytest -m class_a (every class-A lint check, which also runs under -m lint); scripts/meta_tests.py run covers the lint bucket"
+reason = "Report mode (RDR-258 Phase 1): the wrapper lists a class-A check's failing items and never fails develop, so a lane has no gate to run; the lint checks run by hand under -m lint, and test-mode-census runs the same wrapper over the census (its script-less entry above has the hand path)."
 
 [[excluded]]
 script = "scripts/ci_junit_verdict.py"

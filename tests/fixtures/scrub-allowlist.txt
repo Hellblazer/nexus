@@ -54,7 +54,6 @@ docs/rdr/rdr-122-llm-json-repair-pass.md 2
 docs/rdr/rdr-123-nx-answer-a2ui-surfaces.md 1
 docs/rdr/rdr-125-routing-hook-plugin-ownership.md 1
 docs/rdr/rdr-137-eliminate-repos-json.md 2
-infra/hellmini/README.md 1
 scripts/experiments/out/temporal_validity_ab_2026-09-08/windows.json 4
 scripts/experiments/out/temporal_validity_ab_v2_2026-09-09/windows.json 4
 scripts/experiments/out/temporal_validity_ab_v3_2026-09-09/windows.json 4

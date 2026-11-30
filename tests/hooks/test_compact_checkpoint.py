@@ -588,7 +588,7 @@ class TestPre:
         ("rows", "board"),
         [
             ("◐ nexus-aaaaa ● P2 claimed after the board was written", "ref: nexus-closd"),  # nothing kept
-            ("- (bd unavailable or no results)", "ref: nexus-3lqxv"),  # a bd outage
+            ("- (bd failed (exit 2: Error: dolt server unreachable))", "ref: nexus-3lqxv"),  # a bd outage
             ("◐ nexus-aaaaa ● P2 mine", "ref: (none yet)\nwaiting_on: nexus-peerx"),  # only a peer's bead
             ("◐ nexus-aaaaa ● P2 mine", "state: no ref line"),
         ],
@@ -1464,13 +1464,29 @@ class TestScript:
             assert done.returncode == 0 and done.stdout == "", (mode, done.stderr)
             assert "ModuleNotFoundError" in done.stderr or "ImportError" in done.stderr, done.stderr
 
-    @pytest.mark.parametrize("text", ["nexus-3lqxv", "nexus-6pfgb.27", "see nexus-0abcd, then", "(nexus-zz9yx)"])
-    def test_a_bead_id_matches(self, mod, text) -> None:
-        assert mod._BEAD_ID_RE.findall(text), text
+    @pytest.mark.parametrize("prefix", ["nexus-3lqxv", "nexus-6pfgb.27", "labrun-56v", "labrun-56v.1", "proj_x-0abcd"])
+    def test_an_in_flight_bead_id_of_any_prefix_is_recognised(self, mod, prefix) -> None:
+        """nexus-sby49: the pointer list no longer depends on the ``nexus-`` prefix: a bd row of the in-progress section
+        and a board ``ref:`` line give ids of any repo."""
+        row = f"### In-progress beads\n\n◐ {prefix} [P1] [task] - work\n\n### Uncommitted\n"
+        assert mod._inflight_bead_ids(row) == {prefix}
+        board = f"## Threads board entry (threads/s)\n\n## the work\nref: see {prefix}\nstate: x\n"
+        assert mod._inflight_bead_ids(board) == {prefix}
 
-    @pytest.mark.parametrize("text", ["ready-beads", "auto-memory", "nexus-abcdef", "nexus-abcd", "pre-compact", "nx-memory"])
+    @pytest.mark.parametrize("text", ["ready-beads", "auto-memory", "pre-compact", "nx-memory", "we fixed the read-path",
+                                      "long-running", "client-side", "read-only", "well-known", "wait-on"])
     def test_an_ordinary_hyphenated_word_is_not_a_bead_id(self, mod, text) -> None:
-        assert mod._BEAD_ID_RE.findall(text) == [], text
+        """The words sit ON a ``ref:`` line, the one place a prefix-free pattern reads, so the test can fail."""
+        assert mod._inflight_bead_ids(f"### In-progress beads\n\n{text}\n") == set(), text
+        assert mod._inflight_bead_ids(f"## Threads board entry (threads/s)\n\n## the work\nref: {text}\nstate: {text}\n") == set(), text
+        mixed = f"## Threads board entry (threads/s)\n\n## the work\nref: {text}, labrun-56v.1 and a {text} fix\n"
+        assert mod._inflight_bead_ids(mixed) == {"labrun-56v.1"}, text
+
+    def test_a_letters_only_ref_id_is_not_read_and_bd_rows_win(self, mod) -> None:
+        text = ("### In-progress beads\n\n(no rows)\n\n## Threads board entry (threads/s)\n\n## w\nref: nexus-szyun\n")
+        assert mod._inflight_bead_ids(text) == set(), "a bare letters-only suffix is not an id without a bd row"
+        rows = "### In-progress beads\n\n◐ nexus-v1929 [P1] [task] - w\n\n## w\nref: nexus-szyun and read-only\n"
+        assert mod._inflight_bead_ids(rows) == {"nexus-v1929"}, "bd rows win and are exact"
 
     def test_never_exits_with_a_veto_code_or_prints_a_decision(self) -> None:
         text = SCRIPT.read_text(encoding="utf-8")

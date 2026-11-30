@@ -13,6 +13,7 @@ from pathlib import Path
 
 import click
 
+from nexus.identity import work
 from nexus.identity.ops import IdentityCommandError, IdentityEnv
 from nexus.identity.work import EXIT_OWNED, OwnedByLiveIdentity
 
@@ -191,8 +192,25 @@ def purge_cmd(ctx: click.Context, identity: str, operator: bool) -> None:
 
 
 
-_KINDS = ["worktree", "tmux", "watcher", "wait", "labrun", "agent"]
-_KIND = click.option("--kind", required=True, type=click.Choice(_KINDS), help="The kind of work or resource.")
+_KINDS = ["worktree", "tmux", "watcher", "wait", "remote-run", "agent"]
+
+
+class _KindType(click.Choice):
+    """The ``--kind`` value. ``remote-run`` is the CLI name of the stored ``labrun`` kind (``work.STORED_KIND``), so the value
+    handed on is the stored one. ``labrun`` is the old name, still accepted as a hidden alias (it is not in the choices, so help
+    and the error list never offer it): it prints one deprecation line on stderr, as ``--sam-words`` does for ``--user-words``, and
+    is removed in the second client release after the one that first ships ``--kind remote-run`` (nexus-sby49)."""
+
+    def convert(self, value, param, ctx):  # noqa: ANN001 -- click's signature
+        if value == "labrun":
+            click.echo("Deprecated: --kind labrun is now --kind remote-run. The old name is removed in the second client release "
+                       "after the one that first ships --kind remote-run.", err=True)
+            return "labrun"
+        picked = super().convert(value, param, ctx)
+        return work.STORED_KIND.get(picked, picked)
+
+
+_KIND = click.option("--kind", required=True, type=_KindType(_KINDS), help="The kind of work or resource.")
 _REF = click.option("--ref", required=True,
                     help="Its label: an absolute worktree path, a tmux -L socket name, or the work's own name.")
 

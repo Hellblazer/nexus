@@ -61,7 +61,7 @@ GUIDANCE_IMPERATIVE = (
     "- implementing with no design of record: `brainstorming-gate`; "
     "multi-step or cross-module work: `strategic-planning`\n"
     "- quality gate for code: `code-review-expert` AND `substantive-critic`, "
-    "after stating \"Ship when <X>\"; each finding is a blocker or a bead; "
+    "after stating \"Ship when <X>\"; each finding is a blocker or a tracked follow-up; "
     "one confirmation round, then the user. Tests: `test-validator` if "
     "coverage needs proof; a plan: `plan-validation`\n"
     "- an answer reduced from many documents, not a lookup: `nx_answer` "

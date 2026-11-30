@@ -20,6 +20,7 @@ which is what a store_put document is.
 from __future__ import annotations
 
 import json
+import zlib
 from types import SimpleNamespace
 
 import click
@@ -39,13 +40,17 @@ COLLECTION = "knowledge__knowledge__voyage-context-3__v1"
 _REAL_ECHO = click.echo
 
 
+def _tumbler(key: str) -> str:
+    return f"1.11.{zlib.crc32(key.encode()) % 100000}"
+
+
 def _note(title: str) -> SimpleNamespace:
     """A store_put document: identified by title, no file_path."""
-    return SimpleNamespace(tumbler=f"1.11.{abs(hash(title)) % 1000}", title=title, file_path="")
+    return SimpleNamespace(tumbler=_tumbler(title), title=title, file_path="")
 
 
 def _file(path: str) -> SimpleNamespace:
-    return SimpleNamespace(tumbler=f"1.11.{abs(hash(path)) % 1000}", title=path.rsplit("/", 1)[-1], file_path=path)
+    return SimpleNamespace(tumbler=_tumbler(path), title=path.rsplit("/", 1)[-1], file_path=path)
 
 
 @pytest.fixture()
@@ -60,11 +65,12 @@ def wiring(monkeypatch):
         _note("shakedown-2026-08-27-umbrella"),
         _file("/papers/attention.pdf"),
     ]
+    # {source_path: doc_id}: coverage is by doc_id (nexus-bocft), the source_path is only the key the writer chose.
     rows = {
-        "rdr-112-refactor-impact-inventory",      # covers note 1, by title
-        "/papers/attention.pdf",                  # covers the file doc, by path
-        "a" * 64,                                 # orphan: chash-era identity
-        "/Users/x/DEVONthink/Inbox.dtBase2/old",  # orphan: earlier path rule
+        "rdr-112-refactor-impact-inventory": _tumbler("rdr-112-refactor-impact-inventory"),  # covers note 1, keyed by title
+        "/papers/attention.pdf": _tumbler("/papers/attention.pdf"),                          # covers the file doc, keyed by path
+        "a" * 64: "9.9.1",                                 # orphan: a document no entry has, chash-era key
+        "/Users/x/DEVONthink/Inbox.dtBase2/old": "9.9.2",  # orphan: earlier path rule
     }
 
     monkeypatch.setattr(
@@ -74,7 +80,7 @@ def wiring(monkeypatch):
 
     class _Aspects:
         def list_by_collection(self, _c):
-            return [SimpleNamespace(source_path=p) for p in sorted(rows)]
+            return [SimpleNamespace(source_path=p, doc_id=rows[p]) for p in sorted(rows)]
 
         def list_by_extractor_version(self, _n, _v):
             return []
@@ -180,7 +186,7 @@ def test_a_fully_covered_collection_is_quiet(wiring, monkeypatch) -> None:
     """Non-vacuity in the clean direction: no gaps AND no orphans says so, once."""
     catalog, rows = wiring
     rows.clear()
-    rows.update(_aspect_identity(e) for e in catalog)
+    rows.update({_aspect_identity(e): e.tumbler for e in catalog})
     monkeypatch.setattr(enrich_mod.click, "echo", _REAL_ECHO)
     result = CliRunner().invoke(aspects_list_cmd, ["--collection", COLLECTION, "--missing"])
     assert result.exit_code == 0, result.output

@@ -7,10 +7,10 @@ name: Engine Bundle Canary
 # engine-service-v0.1.194 bundles pgvector 0.8.7, whose CREATE EXTENSION runs 147 more DDL statements, and
 # tests/ddl_ceiling.toml [python_unit] migration_ddl_per_worker read 2578 against 2431.
 # scripts/engine_bundle_canary.py measures BOTH the pinned bundle and the tag's bundle (the scoped substrate
-# tests plus the journey file, `ddl: migration=N`). It fails when the pinned count differs from the ceiling
-# (develop drifted), when tests are red, or when nothing was measured. When the tag's count differs from the
-# pinned one it exits 0 with a warning and a summary line: the client release that pins the tag moves the
-# ceiling to the tag's count with the reason (docs/agents/engine-service-release.md, "Engine-bundle canary").
+# tests plus the journey file, `ddl: migration=N`). It fails when the pinned count is above the alarm line
+# (alarm_line_migration_ddl_per_worker: develop drifted; RDR-258 Phase 3), when tests are red, or when nothing was measured. When the tag's
+# count differs from the pinned one it exits 0 with a warning and a summary line: the client release that pins the tag takes the new
+# count, which reports against the baseline and fails only above the line (docs/agents/engine-service-release.md, "Engine-bundle canary").
 #
 # TRIGGERS. Once per engine tag, never per push or PR (CI cost discipline):
 #   - workflow_call from engine-service-release.yml's `bundle-canary` job, after promote-release publishes. A

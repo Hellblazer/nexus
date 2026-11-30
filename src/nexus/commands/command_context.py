@@ -24,7 +24,10 @@ from pathlib import Path
 
 import click
 
+from nexus.beads_state import NO_BEADS_DATABASE_NOTE, failure_summary, is_no_beads_database
 from nexus.bounded_subprocess import run_bounded
+from nexus.commands.claude_md_language import detect_language
+from nexus.commands.preflight_doctor import nx_doctor_block
 from nexus.util.nx_argv import nx_argv
 
 
@@ -74,7 +77,6 @@ _SOURCE_SCAN_EXCLUDE: frozenset[str] = frozenset({"node_modules", "target", ".gi
 # fallback path.
 _PREAMBLE_TIMEOUT: int = 15
 
-
 def _check_output(cmd: list[str], **kwargs: object) -> str:
     """``subprocess.check_output`` with a default ``timeout`` and text decoding.
 
@@ -95,6 +97,29 @@ def _check_output(cmd: list[str], **kwargs: object) -> str:
     kwargs.setdefault("stderr", subprocess.DEVNULL)
     kwargs.setdefault("text", True)
     return run_bounded(cmd, check=True, **kwargs).stdout  # type: ignore[arg-type,no-any-return]
+
+
+def _run_bd(args: list[str], root: Path) -> tuple[str, str]:
+    """Run ``bd <args>`` in *root* and return ``(stdout, note)``.
+
+    *note* is empty when ``bd`` ran and exited 0 (*stdout* may still be empty: a database with no rows).  Otherwise it
+    says why there is no list: ``bd`` is not installed, it timed out, it has no database here (the one detector,
+    :mod:`nexus.beads_state`, that the console and ``nx brief`` share), or it failed with its own first line.  A false
+    "unavailable or no results" is what GH #1689 removed: the preamble used to drop the exit code and stderr.
+    """
+    try:
+        proc = run_bounded(["bd", *args], cwd=str(root), timeout=_PREAMBLE_TIMEOUT)
+    except FileNotFoundError:
+        return "", "bd is not installed"
+    except subprocess.TimeoutExpired:
+        return "", f"bd timed out after {_PREAMBLE_TIMEOUT}s"
+    except OSError as exc:
+        return "", f"bd could not run: {exc}"
+    if proc.returncode != 0:
+        if is_no_beads_database(proc.stderr, proc.stdout):
+            return "", NO_BEADS_DATABASE_NOTE
+        return "", f"bd failed ({failure_summary(proc.returncode, proc.stderr, proc.stdout)})"
+    return (proc.stdout or "").strip(), ""
 
 
 def detect_project_types(root: Path) -> list[str]:
@@ -176,7 +201,8 @@ def git_branch_block(root: Path) -> list[str]:
 def beads_block(root: Path, args: list[str], heading: str | None) -> list[str]:
     """Return bead-list lines under *heading* by shelling to ``bd list <args>``.
 
-    Degrades gracefully when ``bd`` is absent or exits non-zero.
+    Degrades gracefully when ``bd`` is absent or exits non-zero, and says which: not installed, timed out, no beads
+    database here, or failed (with its first line).
 
     Args:
         root: Working directory for the ``bd`` subprocess.
@@ -191,18 +217,12 @@ def beads_block(root: Path, args: list[str], heading: str | None) -> list[str]:
         fallback.
     """
     prefix = [heading] if heading is not None else []
-    try:
-        output = _check_output(
-            ["bd", "list"] + args,
-            cwd=str(root),
-            stderr=subprocess.DEVNULL,
-            text=True,
-        ).strip()
-        if output:
-            return prefix + output.splitlines()
-        return prefix + ["- (no beads found)"]
-    except Exception:  # noqa: BLE001 — preamble block builder: degrade to placeholder text rather than crash CLI
-        return prefix + ["- (bd unavailable or no results)"]
+    output, note = _run_bd(["list"] + args, root)
+    if note:
+        return prefix + [f"- ({note})"]
+    if output:
+        return prefix + output.splitlines()
+    return prefix + ["- (no beads found)"]
 
 
 def top_level_structure_block(root: Path) -> list[str]:
@@ -399,43 +419,6 @@ def test_locations_block(root: Path) -> list[str]:
     return [header] + [f"- {d}" for d in found]
 
 
-def pdf_files_block(root: Path) -> list[str]:
-    """Return PDF files found under *root* (excluding .git), up to 20.
-
-    Uses pathlib only -- no shell ``find``.
-
-    Args:
-        root: The directory to scan.
-
-    Returns:
-        ``["### PDF Files in Current Directory", ...]`` with relative paths,
-        or a fallback when none found.
-    """
-    header = "### PDF Files in Current Directory"
-    pdfs: list[str] = []
-    try:
-        for dirpath, dirnames, filenames in os.walk(str(root)):
-            dirnames[:] = [d for d in dirnames if d != ".git"]
-            p = Path(dirpath)
-            for fname in filenames:
-                if fname.lower().endswith(".pdf"):
-                    try:
-                        rel = str((p / fname).relative_to(root))
-                    except ValueError:
-                        rel = str(p / fname)
-                    pdfs.append(rel)
-                    if len(pdfs) >= 20:
-                        break
-            if len(pdfs) >= 20:
-                break
-    except OSError:
-        pass
-
-    if not pdfs:
-        return [header, "No PDF files found"]
-    return [header] + pdfs
-
-
 def tool_check_block(tool: str, section_heading: str, fail_message: str) -> list[str]:
     """Return a status block for a CLI tool presence check.
 
@@ -459,40 +442,6 @@ def tool_check_block(tool: str, section_heading: str, fail_message: str) -> list
         lines += ["Status: PASS", f"Version: {version}"]
     except Exception:  # noqa: BLE001 — preamble block builder: degrade to placeholder text rather than crash CLI
         lines += ["Status: FAIL"] + fail_message.splitlines()
-    lines.append("")
-    return lines
-
-
-def nx_doctor_block() -> list[str]:
-    """Return the nx-doctor status block.
-
-    Runs ``nx doctor`` and reports PASS/FAIL/SKIP based on exit code.
-    Falls back to SKIP when nx is not installed.
-
-    Returns:
-        List of lines for the ### 2. nx configuration section.
-    """
-    heading = "### 2. nx configuration (nx doctor)"
-    lines: list[str] = [heading, ""]
-    try:
-        proc = run_bounded(
-            nx_argv("doctor"),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            timeout=_PREAMBLE_TIMEOUT,
-        )
-        lines += proc.stdout.splitlines()
-        lines.append("")
-        if proc.returncode == 0:
-            lines.append("Status: PASS")
-        else:
-            lines.append("Status: FAIL - run 'nx doctor' for details")
-    except FileNotFoundError:
-        lines.append("Status: SKIP - nx not installed")
-    except Exception:  # noqa: BLE001 — preamble block builder: degrade to placeholder text rather than crash CLI
-        # TimeoutExpired (wedged daemon) or any other failure: degrade rather
-        # than hang or crash the preflight preamble.
-        lines.append("Status: SKIP - nx doctor unavailable")
     lines.append("")
     return lines
 
@@ -526,13 +475,9 @@ def claude_md_block(root: Path) -> list[str]:
     lines.append("[x] CLAUDE.md exists")
     try:
         content = claude_md.read_text(encoding="utf-8")
-        lang_match = re.search(
-            r"Python|Java|Go|Rust|TypeScript|Node\.js|C\+\+|C#|Ruby|Kotlin|Swift|Scala",
-            content,
-            re.IGNORECASE,
-        )
-        if lang_match:
-            lines.append(f"[x] Language detected: {lang_match.group(0)}")
+        language = detect_language(content)
+        if language:
+            lines.append(f"[x] Language detected: {language}")
         else:
             lines.append("[?] Language: not found (optional - agents can detect from build files)")
 
@@ -915,17 +860,11 @@ def _ready_beads_block(cwd: Path) -> list[str]:
         List starting with ``"### Ready beads (top 10)"``.
     """
     header = "### Ready beads (top 10)"
-    try:
-        output = _check_output(
-            ["bd", "ready", "--limit=10"],
-            cwd=str(cwd),
-            stderr=subprocess.DEVNULL,
-            text=True,
-        ).strip()
-        lines = output.splitlines()[:25] if output else []
-        return [header] + lines if lines else [header, "- (none)"]
-    except Exception:  # noqa: BLE001 — preamble block builder: degrade to placeholder text rather than crash CLI
-        return [header, "- (bd unavailable or no results)"]
+    output, note = _run_bd(["ready", "--limit=10"], cwd)
+    if note:
+        return [header, f"- ({note})"]
+    lines = output.splitlines()[:25] if output else []
+    return [header] + lines if lines else [header, "- (none)"]
 
 
 def _nx_memory_titles_block(repo: str) -> list[str]:
@@ -1262,20 +1201,20 @@ def knowledge_tidy(args: tuple[str, ...]) -> None:
 def pdf_process(args: tuple[str, ...]) -> None:
     """Print preamble context for the pdf-process slash command.
 
-    Outputs: working directory, PDF files in cwd (pathlib scan), existing
-    indexed collections note, and a tip.
+    Outputs: working directory, PDF files in cwd (bounded scan), existing
+    knowledge subjects with document counts, and a tip.
     """
+    from nexus.commands.pdf_process_preamble import knowledge_subjects_block, pdf_files_block  # noqa: PLC0415 — command-local import (the preamble blocks live in their own module)
+
     cwd = Path.cwd()
     parts: list[str] = ["## Context", ""]
     parts.append(working_directory_block(cwd))
     parts.append("")
     parts.extend(pdf_files_block(cwd))
     parts.append("")
+    parts.extend(knowledge_subjects_block())
+    parts.append("")
     parts.extend([
-        "### Existing Indexed Collections",
-        "",
-        "Use **store_list** tool to list existing indexed collections.",
-        "",
         "### Tip",
         "",
         "Specify PDF paths or a directory. nx index pdf extracts text, chunks content,",
@@ -1596,6 +1535,7 @@ def continuation(args: tuple[str, ...]) -> None:
         title_topic = f"current branch {branch}"
 
     # ---- Compute output path ------------------------------------------------
+    from nexus.commands.commit_scope_block import commit_scope_audit_block  # noqa: PLC0415 — command-local import (the project's audit text)
     from nexus.session import resolve_explicit_session_id  # noqa: PLC0415 — command-local import (session)
 
     out_dir = _continuation_dir()
@@ -1621,6 +1561,11 @@ def continuation(args: tuple[str, ...]) -> None:
     for line in _git_working_state(cwd):
         print(line)
     print("")
+
+    # ---- The project's commit-scope audit (only when its settings name one) --
+    # After the working state: the compaction checkpoint keeps the lines before the first ``###`` heading first.
+    for line in commit_scope_audit_block(cwd):
+        print(line)
 
     # ---- Uncommitted --------------------------------------------------------
     for line in _git_uncommitted_block(cwd):

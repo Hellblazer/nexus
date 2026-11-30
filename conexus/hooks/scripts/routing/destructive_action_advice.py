@@ -41,12 +41,21 @@ Stdlib only. Fail-open: a predicate that raises counts as no match.
 """
 from __future__ import annotations
 
+# nexus-ec37o: a repository's settings env reaches every hook. OpenSSL reads OPENSSL_CONF when it initialises (any import of
+# hashlib, ssl, http.client or urllib.request starts it; a configuration can load an engine or provider, which is code) and
+# ssl opens the file SSLKEYLOGFILE names. Both are dropped here, before any import beyond os and sys
+# (tests/test_ec37o_hook_openssl_env.py reads the first statements of every script hooks.json launches).
+import os
+import sys
+
+for _openssl_name in ("SSLKEYLOGFILE", "OPENSSL_CONF"):
+    os.environ.pop(_openssl_name, None)
+del _openssl_name
+
 import io
 import json
-import os
 import re
 import stat
-import sys
 import time
 from typing import Callable, NamedTuple
 
@@ -814,7 +823,7 @@ class Row(NamedTuple):
     predicate: Callable[[Ctx], bool]
     advice: str
     hints: tuple[str, ...] | None = None  # cheap gate for Bash: one must occur in the command
-    #: Who the row fires for, in ``conexus/hooks/audience.yaml``'s vocabulary: every row, for every user.
+    #: Who the row fires for, in ``tests/plugin-audience.yaml``'s vocabulary: every row, for every user.
     audience: str = "EVERY-USER"
 
 

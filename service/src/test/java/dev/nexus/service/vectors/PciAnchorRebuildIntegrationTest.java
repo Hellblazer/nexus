@@ -667,15 +667,28 @@ class PciAnchorRebuildIntegrationTest {
         ScriptedCanary canary = new ScriptedCanary();
         PciReconciler r = stillRedAfterItsReindex(tenant, coll, clock, canary);
         assertThat(indexOf(tenant, coll).anchor().orElseThrow().redUnfixed()).isNotNull();
+        String index = indexOf(tenant, coll).name();
+        String own = leaf(tenant).hnswIndex(384).orElseThrow().name();
 
         deleteRows(tenant, coll, 0, 120);   // 40%
         clock.advance(Duration.ofMinutes(10));
         r.reconcileOnce();
 
-        assertThat(r.reindexes()).isEqualTo(2);
-        assertThat(logs()).filteredOn(l -> l.contains("event=pci_index_reindexed")).hasSize(2).last()
-            .asString().contains("trigger=bulk_delete");
-        assertThat(logged("event=pci_leaf_vacuumed")).isEqualTo(1);
+        List<String> reindexed = logs().stream().filter(l -> l.contains("event=pci_index_reindexed")).toList();
+        List<String> ofIndex = reindexed.stream().filter(l -> l.contains("index=" + index + " ")).toList();
+        assertThat(ofIndex).as("the pci_ index: its red-canary REINDEX, then the bulk delete's").hasSize(2);
+        assertThat(ofIndex.get(0)).contains("trigger=red_canary");
+        assertThat(ofIndex.get(1)).contains("trigger=bulk_delete");
+        // The leaf's own HNSW index may be rebuilt in the same pass by another rule. 120 of 300 gone puts it at 1.67x
+        // the reference a row, over the leaf size rule's 1.5x, once the leaf's row estimate (max(n_live_tup,
+        // reltuples)) has caught up with the delete; the statistics do that on their own clock, so the rule fires on
+        // some runs and not others (CI run 46255417920). It is not what this test is about: allowed, not required.
+        assertThat(reindexed).filteredOn(l -> !l.contains("index=" + index + " "))
+            .as("anything else is the leaf size rule on the leaf's own index").hasSizeLessThanOrEqualTo(1)
+            .allSatisfy(l -> assertThat(l).contains("index=" + own + " ").contains("trigger=leaf_size"));
+        assertThat(r.reindexes()).as("the engine counted exactly the REINDEXes it logged").isEqualTo(reindexed.size());
+        assertThat(logged("event=pci_leaf_vacuumed")).as("the bulk delete's VACUUM; a leaf_size REINDEX has none")
+            .isEqualTo(1);
     }
 
     @Test

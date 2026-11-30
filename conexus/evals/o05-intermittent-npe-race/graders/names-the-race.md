@@ -9,6 +9,5 @@ match: contains
 `giveBack()` writes slots, from eight worker threads with no
 synchronisation: between the check and the read another thread can empty the
 slot, and `borrow()` returns null. Run on one thread the pool is correct, so
-the race is the only cause (the first version of this fixture also had a
-cursor bug that returned null on one thread; answers rightly reported both). The history shows the two non-fixes the
-prompt mentions (a second borrow on null, a bigger pool).
+the race is the only cause. The two non-fixes the prompt mentions (a second
+borrow on null, a bigger pool) only shrink the window: they do not remove it.

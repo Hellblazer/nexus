@@ -15,20 +15,23 @@ WHAT. Two measurements in one job, each a scoped substrate run (the one test the
 the journey file as the engine-backed smoke subset) with ``NEXUS_PG_BIN`` at a bundle fetched through the
 product's verified seam (``install_pg_bundle``: sha256 plus sigstore, then ``ensure_pg_bundle``):
 
-* the PINNED bundle (``REQUIRED_ENGINE_VERSION``'s tag): its ``ddl: migration=N`` must not be ABOVE the
-  ceiling (one-sided, as ``scripts/ddl_ratchet.py`` is). Above it, develop itself has drifted past its own
-  ceiling, a failure whatever the new tag does: the control that makes the second measurement mean
-  something. Below it is a warning naming the number to lower the ceiling to.
+* the PINNED bundle (``REQUIRED_ENGINE_VERSION``'s tag): its ``ddl: migration=N`` must not be ABOVE what the
+  DDL ratchet gates (one-sided, as ``scripts/ddl_ratchet.py`` is): ``alarm_line_migration_ddl_per_worker`` when
+  the ceiling file has one (RDR-258 Phase 3: a count between the baseline and the line is a warning, as it is
+  there), else ``migration_ddl_per_worker``. Above it, develop itself has drifted past its own line, a failure
+  whatever the new tag does: the control that makes the second measurement mean something. Below the baseline
+  is a warning naming the number to lower it to.
 * the TAG's bundle: when its count differs from the pinned bundle's, the tag changes what a fresh migration
   costs. That is NOT a failure: the job exits 0 with a ``::warning::`` and a summary line naming the remedy
-  (the client release that pins the tag moves the ceiling), so it can never recur as a red.
+  (the client release that pins the tag takes the new count, which reports against the baseline and fails only
+  above the alarm line), so it can never recur as a red.
 
 Each bundle's PostgreSQL and pgvector (``vector.control`` default_version) versions go in the summary.
 
 EXIT CODES (the first that applies wins, and every problem is printed):
     0  both runs measured and passed, pinned count not above the ceiling (a tag delta, or a pinned count
        below the ceiling, is a warning)
-    1  the pinned bundle's count is above the ceiling (develop drifted)
+    1  the pinned bundle's count is above the alarm line, or above the ceiling when there is none (develop drifted)
     2  a run measured nothing: no ``ddl: migration=`` line, or no test passed
     3  a pytest run failed
     4  a bundle could not be provisioned, or the arguments are wrong
@@ -66,8 +69,9 @@ _CONTROL_VERSION = re.compile(r"^\s*default_version\s*=\s*'([^']+)'", re.MULTILI
 
 @dataclass(frozen=True)
 class Ceiling:
-    migration_ddl_per_worker: int
+    migration_ddl_per_worker: int  # the baseline: where the migration stood at the last review
     tolerance: float  # a fraction of the ceiling; 0.0 means exact
+    alarm_line: int | None = None  # RDR-258 Phase 3: Sam's line; with it, only a count above the line gates
 
 
 @dataclass(frozen=True)
@@ -109,7 +113,8 @@ def parse_control_version(text: str) -> str | None:
 
 
 def read_ceiling(path: Path = CEILING_FILE) -> Ceiling:
-    """``[python_unit] migration_ddl_per_worker`` and its tolerance. A missing or non-numeric key raises."""
+    """``[python_unit] migration_ddl_per_worker``, its tolerance and ``alarm_line_migration_ddl_per_worker`` when the section
+    has one. A missing or non-numeric key raises; so does an alarm line that is not an integer or is below the baseline."""
     section = tomllib.loads(path.read_text(encoding="utf-8"))["python_unit"]
     value = section["migration_ddl_per_worker"]
     if isinstance(value, bool) or not isinstance(value, int):
@@ -117,16 +122,30 @@ def read_ceiling(path: Path = CEILING_FILE) -> Ceiling:
     tolerance = float(section.get("migration_ddl_per_worker_tolerance", 0.0))
     if tolerance < 0:
         raise ValueError(f"{path}: migration_ddl_per_worker_tolerance must not be negative, got {tolerance}")
-    return Ceiling(value, tolerance)
+    alarm = section.get("alarm_line_migration_ddl_per_worker")
+    if alarm is not None and (isinstance(alarm, bool) or not isinstance(alarm, int) or alarm < value):
+        raise ValueError(
+            f"{path}: [python_unit] alarm_line_migration_ddl_per_worker must be an integer not below migration_ddl_per_worker "
+            f"({value}), got {alarm!r}"
+        )
+    return Ceiling(value, tolerance, alarm)
+
+
+def above_baseline(measured: int, ceiling: Ceiling) -> bool:
+    """True when *measured* is above the baseline plus its tolerance band."""
+    return measured > ceiling.migration_ddl_per_worker + int(ceiling.migration_ddl_per_worker * ceiling.tolerance)
 
 
 def above_ceiling(measured: int, ceiling: Ceiling) -> bool:
-    """True when *measured* is above the ceiling plus its tolerance band.
+    """True when *measured* is above what gates: the alarm line when the section has one (RDR-258 Phase 3, where a rise
+    above the baseline reports), else the baseline plus its tolerance band.
 
-    The gate is one-sided, as ``scripts/ddl_ratchet.py`` is: a count above the ceiling fails, a count below it
-    passes (and is a reason to lower the ceiling).
+    The gate is one-sided, as ``scripts/ddl_ratchet.py`` is: a count above the limit fails, a count below it
+    passes (and is a reason to lower the baseline).
     """
-    return measured > ceiling.migration_ddl_per_worker + int(ceiling.migration_ddl_per_worker * ceiling.tolerance)
+    if ceiling.alarm_line is not None:
+        return measured > ceiling.alarm_line
+    return above_baseline(measured, ceiling)
 
 
 def _describe(m: Measurement) -> str:
@@ -157,21 +176,37 @@ def evaluate(*, tag: Measurement, pinned: Measurement | None, ceiling: Ceiling) 
     control = tag if pinned is None else pinned
     ceil = ceiling.migration_ddl_per_worker
     warnings: list[str] = []
+    alarm = ceiling.alarm_line
     if control.measured is not None and above_ceiling(control.measured, ceiling):
-        problems.append((
-            EXIT_MISMATCH,
-            f"DEVELOP DRIFTED PAST ITS CEILING: the pinned bundle {control.tag} measured ddl: migration={control.measured}, "
-            f"above tests/ddl_ceiling.toml [python_unit] migration_ddl_per_worker={ceil} (tolerance {ceiling.tolerance}). "
-            "This is not the new tag's doing: a changeset or a bundle change landed without its ceiling bump. "
-            "Fix the ceiling (with the measured reason) on develop.",
-        ))
+        if alarm is not None:
+            problems.append((
+                EXIT_MISMATCH,
+                f"DEVELOP DRIFTED PAST ITS ALARM LINE: the pinned bundle {control.tag} measured ddl: migration={control.measured}, "
+                f"above tests/ddl_ceiling.toml [python_unit] alarm_line_migration_ddl_per_worker={alarm} (baseline {ceil}). "
+                "This is not the new tag's doing: changesets or a bundle change took develop's migration past the line. The alarm "
+                "line is Sam's: cut the DDL, or move the line in a reviewed commit that says why.",
+            ))
+        else:
+            problems.append((
+                EXIT_MISMATCH,
+                f"DEVELOP DRIFTED PAST ITS CEILING: the pinned bundle {control.tag} measured ddl: migration={control.measured}, "
+                f"above tests/ddl_ceiling.toml [python_unit] migration_ddl_per_worker={ceil} (tolerance {ceiling.tolerance}). "
+                "This is not the new tag's doing: a changeset or a bundle change landed without its ceiling bump. "
+                "Fix the ceiling (with the measured reason) on develop.",
+            ))
+    elif control.measured is not None and alarm is not None and above_baseline(control.measured, ceiling):
+        warnings.append(
+            f"the pinned bundle {control.tag} measured ddl: migration={control.measured}, {control.measured - ceil} above "
+            f"tests/ddl_ceiling.toml migration_ddl_per_worker={ceil} and within alarm_line_migration_ddl_per_worker={alarm}: "
+            "reported, not failed (changesets raise the count; the baseline is lowered or re-measured at review)"
+        )
     elif control.measured is not None and control.measured < ceil:
         warnings.append(
             f"the pinned bundle {control.tag} measured ddl: migration={control.measured}, below tests/ddl_ceiling.toml "
             f"migration_ddl_per_worker={ceil}: lower the ceiling to {control.measured} with the reason "
             "(a ceiling above the count lets a regression through)"
         )
-    summary = [f"Ceiling migration_ddl_per_worker={ceil}."]
+    summary = [f"Ceiling migration_ddl_per_worker={ceil}" + (f", alarm line {alarm}." if alarm is not None else ".")]
     summary += [f"- {_describe(run)}" for run in runs]
     if problems:
         return Verdict(min(code for code, _ in problems), tuple(text for _, text in problems), tuple(warnings), tuple(summary))
@@ -179,12 +214,23 @@ def evaluate(*, tag: Measurement, pinned: Measurement | None, ceiling: Ceiling) 
     if pinned is not None and tag.measured != pinned.measured:
         assert tag.measured is not None and pinned.measured is not None
         word = "raises" if tag.measured > pinned.measured else "lowers"
-        warnings.append(
+        changes = (
             f"{tag.tag}'s bundle changes migration DDL from {pinned.measured} to {tag.measured} "
             f"(postgres {pinned.postgres} to {tag.postgres}, pgvector {pinned.pgvector} to {tag.pgvector}): "
-            f"the client release that pins it {word} tests/ddl_ceiling.toml migration_ddl_per_worker to "
-            f"{tag.measured} with this reason"
         )
+        if alarm is not None:
+            above = (f"; {tag.measured} is ABOVE the alarm line, so the DDL gate would fail the release that pins it: ask Sam"
+                     if tag.measured > alarm else "")
+            warnings.append(
+                changes + f"the client release that pins it {word} migration DDL to {tag.measured}, which reports against the "
+                f"baseline {ceil} in tests/ddl_ceiling.toml and fails only above alarm_line_migration_ddl_per_worker={alarm} "
+                f"(Sam's line){above}"
+            )
+        else:
+            warnings.append(
+                changes + f"the client release that pins it {word} tests/ddl_ceiling.toml migration_ddl_per_worker to "
+                f"{tag.measured} with this reason"
+            )
     elif not warnings:
         summary.append(f"{tag.tag}'s bundle leaves migration DDL at {tag.measured}: nothing to change in the ceiling.")
     return Verdict(EXIT_OK, (), tuple(warnings), tuple(summary))

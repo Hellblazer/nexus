@@ -1822,8 +1822,8 @@ class VerifyResult:
 def verify_collection_deep(db: "T3Database", collection_name: str) -> VerifyResult:
     """Verify retrieval health by probing up to 5 known documents.
 
-    Peeks at up to 5 stored documents, queries each, and checks if the
-    original document appears in top-10 results.  Reports ``probe_hit_rate``
+    Samples up to 5 stored documents with an unfiltered ``get``, queries each,
+    and checks if the original document appears in top-10 results.  Reports ``probe_hit_rate``
     as a crude Robustness-delta@K proxy.
 
     Raises KeyError if the collection does not exist.
@@ -1834,9 +1834,10 @@ def verify_collection_deep(db: "T3Database", collection_name: str) -> VerifyResu
     if count < 2:
         return VerifyResult(status="skipped", doc_count=count)
 
-    client = db._client_for(collection_name)
-    col = client.get_collection(collection_name)
-    peek = col.peek(limit=5)
+    # Public surface only: ``HttpVectorClient`` (the production handle) has no ``_client_for`` and its collection
+    # handle has no ``peek`` (nexus-9biyo). An unfiltered ``get(limit=5)`` is the same first-five sample.
+    col = db.get_collection(collection_name)
+    peek = col.get(limit=5, include=["documents"], sensitivity="include")
 
     if not peek["ids"]:
         return VerifyResult(status="skipped", doc_count=0)
@@ -1844,18 +1845,22 @@ def verify_collection_deep(db: "T3Database", collection_name: str) -> VerifyResu
     probe_ids = peek["ids"]
     probe_docs = peek.get("documents") or [""] * len(probe_ids)
 
-    meta = col.metadata or {}
-    if db._local_mode:
-        metric = meta.get("hnsw:space", "l2")
+    from nexus.db.http_vector_client import is_service_backed  # noqa: PLC0415 — circular-dep avoidance (db.http_vector_client)
+
+    if is_service_backed(db):
+        metric = "cosine"  # pgvector HNSW cosine; the service exposes no collection metadata
+    elif db._local_mode:
+        # Test-only facade over an injected client: the collection's own distance space, l2 when unstated.
+        metric = (getattr(col, "metadata", None) or {}).get("hnsw:space", "l2")
     else:
-        metric = "cosine"  # Cloud SPANN; hnsw:space not populated
+        metric = "cosine"
 
     found_count = 0
     last_distance: float | None = None
     probed_count = 0
 
     for pid, pdoc in zip(probe_ids, probe_docs):
-        words = pdoc.split()[:50]
+        words = (pdoc or "").split()[:50]  # a reference-only chunk (RDR-169) has null text
         query = " ".join(words).strip()
         if not query:
             continue

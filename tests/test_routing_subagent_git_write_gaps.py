@@ -36,6 +36,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from tests.hooks.audience_harness import strict_home
+from tests._git_bash import bash, shell_path
 
 PROJECT_ROOT = pathlib.Path(__file__).parent.parent
 SCRIPT = (
@@ -90,6 +91,7 @@ def _git_env(box: pathlib.Path) -> dict[str, str]:
 def _git(cwd: pathlib.Path, env: dict[str, str], *args: str) -> str:
     done = subprocess.run(
         ["git", *args], cwd=cwd, env=env, capture_output=True, text=True, check=True,
+        encoding="utf-8",
     )
     return done.stdout
 
@@ -112,7 +114,7 @@ class Sandbox:
         g = self.g
         g(self.main, "init", "-q", "-b", "main")
         for i in (1, 2):
-            (self.main / "f.txt").write_text(f"v{i}\n")
+            (self.main / "f.txt").write_text(f"v{i}\n", encoding="utf-8")
             g(self.main, "add", "f.txt")
             g(self.main, "commit", "-q", "-m", f"c{i}")
         g(self.main, "remote", "add", "origin", str(origin))
@@ -121,14 +123,14 @@ class Sandbox:
         g(self.main, "tag", "oldtag", "HEAD")
         peer = box / "peer"
         g(box, "clone", "-q", str(origin), str(peer))
-        (peer / "f.txt").write_text("v3\n")
+        (peer / "f.txt").write_text("v3\n", encoding="utf-8")
         g(peer, "commit", "-q", "-am", "c3")
         g(peer, "tag", "peer-tag", "HEAD")
         g(peer, "push", "-q", "origin", "main", "peer-tag", "main:other")
-        (self.main / "dirty.txt").write_text("d\n")
+        (self.main / "dirty.txt").write_text("d\n", encoding="utf-8")
         self.wt = box / "wt"
         g(self.main, "worktree", "add", "-q", "-b", "wtb", str(self.wt))
-        (self.main / "f.txt").write_text("v2\n")
+        (self.main / "f.txt").write_text("v2\n", encoding="utf-8")
 
     def g(self, cwd: pathlib.Path, *args: str) -> str:
         return _git(cwd, self.env, *args)
@@ -145,8 +147,9 @@ class Sandbox:
 
     def run(self, cmd: str, cwd: pathlib.Path | None = None) -> None:
         subprocess.run(
-            ["bash", "-c", cmd], cwd=cwd or self.main, env=self.env, capture_output=True, text=True,
+            [bash(), "-c", cmd], cwd=cwd or self.main, env=self.env, capture_output=True, text=True,
             timeout=60, check=False,
+            encoding="utf-8",
         )
 
 
@@ -164,6 +167,7 @@ def _verdict(cmd: str, cwd: pathlib.Path) -> dict:
     proc = subprocess.run(
         _guard_argv(), input=json.dumps(payload), capture_output=True,
         text=True, timeout=20, env=env,
+        encoding="utf-8",
     )
     assert proc.returncode == 0, proc.stderr
     return json.loads(proc.stdout)["hookSpecificOutput"] if proc.stdout else {}
@@ -659,7 +663,7 @@ def test_the_dash_c_carve_out_admits_revert_continue_only_and_none_of_the_new_fo
     (not `--abort`/`--skip`/`--quit`, which discard a stopped revert's work);
     `branch` is create-only, `tag`, `pull` and `fetch` are not listed, and
     `foreach` / `--output` are refused by the side-effect rule inside the carve-out."""
-    wt = str(sandbox.wt)
+    wt = shell_path(sandbox.wt)
     assert not _denied(f"git -C {wt} revert --continue", sandbox.main)
     assert not _denied(f"git -C {wt} revert HEAD", sandbox.main)
     denied = [
@@ -736,7 +740,7 @@ _REAL_WRITES = [
 
 @pytest.mark.parametrize("cmd", _REAL_WRITES, ids=[c.replace(" ", "_")[:48] for c in _REAL_WRITES])
 def test_each_denied_form_really_changes_state(cmd, sandbox):
-    real = cmd.replace("{out}", str(sandbox.box / "out.txt"))
+    real = cmd.replace("{out}", shell_path(sandbox.box / "out.txt"))
     before = sandbox.state()
     sandbox.run(real)
     assert sandbox.state() != before, f"{real!r} changed nothing in the sandbox"
@@ -747,7 +751,7 @@ def test_foreach_really_runs_a_command_in_a_submodule_and_denies(sandbox):
     sub = sandbox.box / "sub"
     sub.mkdir()
     sandbox.g(sub, "init", "-q", "-b", "main")
-    (sub / "s.txt").write_text("s\n")
+    (sub / "s.txt").write_text("s\n", encoding="utf-8")
     sandbox.g(sub, "add", "s.txt")
     sandbox.g(sub, "commit", "-q", "-m", "s")
     sandbox.g(
@@ -755,7 +759,7 @@ def test_foreach_really_runs_a_command_in_a_submodule_and_denies(sandbox):
     )
     for i, verb in enumerate(("submodule foreach", "submodule--helper foreach")):
         marker = sandbox.box / f"ran{i}.txt"
-        cmd = f"git {verb} 'touch {marker}'"
+        cmd = f"git {verb} 'touch {shell_path(marker)}'"
         sandbox.run(cmd)
         assert marker.exists(), f"{verb} did not run the command"
         for cwd in (sandbox.main, sandbox.wt):
@@ -763,9 +767,9 @@ def test_foreach_really_runs_a_command_in_a_submodule_and_denies(sandbox):
     # and the helper's `init` really writes the common config, as `submodule init` does
     cfg = sandbox.main / ".git" / "config"
     sandbox.g(sandbox.main, "config", "--remove-section", "submodule.sm")
-    before = cfg.read_text()
+    before = cfg.read_text(encoding="utf-8")
     sandbox.run("git submodule--helper init")
-    assert cfg.read_text() != before, "submodule--helper init wrote nothing"
+    assert cfg.read_text(encoding="utf-8") != before, "submodule--helper init wrote nothing"
     for cwd in (sandbox.main, sandbox.wt):
         assert _denied("git submodule--helper init", cwd), f"helper init was not denied in {cwd.name}"
 
@@ -815,7 +819,7 @@ _REAL_CONTROLS = [
 
 @pytest.mark.parametrize("cmd", _REAL_CONTROLS, ids=[c.replace(" ", "_")[:48] for c in _REAL_CONTROLS])
 def test_each_control_changes_nothing_and_passes(cmd, sandbox):
-    cmd = cmd.replace("{out}", str(sandbox.box / "out.txt"))
+    cmd = cmd.replace("{out}", shell_path(sandbox.box / "out.txt"))
     before = sandbox.state()
     sandbox.run(cmd)
     assert sandbox.state() == before, f"control {cmd!r} changed the sandbox"
@@ -828,9 +832,9 @@ def test_git_really_takes_only_the_exact_output_spelling(sandbox):
     error, not an abbreviation. Measured on git, not assumed."""
     target = sandbox.box / "abbrev.txt"
     for flag in ("--outp", "--out", "--ou"):
-        sandbox.run(f"git diff {flag}={target}")
+        sandbox.run(f"git diff {flag}={shell_path(target)}")
         assert not target.exists(), flag
-    sandbox.run(f"git diff --output {target}")
+    sandbox.run(f"git diff --output {shell_path(target)}")
     assert target.exists()
 
 

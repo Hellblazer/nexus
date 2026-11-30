@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The audience manifest lint (nexus-sby49.3, plan section 5 item 1; T9; reworked in nexus-sby49.4).
 
-``conexus/hooks/audience.yaml`` declares who every hook registration, rule and injected constant is for: every user, or whoever
+``tests/plugin-audience.yaml`` declares who every hook registration, rule and injected constant is for: every user, or whoever
 sets a named setting (``SETTING:<key>``), never a person. This lint is the
 reason a new hook or a new line of injected text cannot reach every user without somebody deciding that: it fails on a
 registration with no entry, an unknown value, a constant that does not exist or is not classified, a setting entry whose
@@ -23,7 +23,7 @@ from tests import _audience_manifest as am
 from tests import _audience_rules as rules
 
 ROOT = Path(__file__).resolve().parent.parent
-MANIFEST = ROOT / "conexus" / "hooks" / "audience.yaml"
+MANIFEST = ROOT / "tests" / "plugin-audience.yaml"
 HOOKS_JSON = ROOT / "conexus" / "hooks" / "hooks.json"
 
 

@@ -89,7 +89,7 @@ def test_a_reaping_list_prints_each_closed_row_and_a_plain_list_closes_nothing(b
     plain = box.run("work", "list", "--session", "sid-100")
     assert "closed" not in plain.output and box.engine.work[(i1, "labrun", refs["lab_dead_1"])][0] == "running"
     text = box.run("work", "list", "--session", "sid-100", "--reap").output
-    assert f"closed  labrun    {refs['lab_dead_1']}  (its process is gone; done)" in text
+    assert f"closed  remote-run {refs['lab_dead_1']}  (its process is gone; done)" in text
     assert f"closed  agent     {refs['agent_ghost_1']}" in text and "forgotten" in text
 
 

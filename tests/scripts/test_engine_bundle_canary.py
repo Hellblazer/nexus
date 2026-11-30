@@ -25,7 +25,9 @@ ENGINE_RELEASE_WORKFLOW = REPO / ".github" / "workflows" / "engine-service-relea
 
 TAG = "engine-service-v0.1.195"
 PINNED = "engine-service-v0.1.194"
-EXACT = canary.Ceiling(2578, 0.0)
+EXACT = canary.Ceiling(2578, 0.0)  # the legacy rule: no alarm line, the baseline gates
+# RDR-258 Phase 3: the committed file gives the migration an alarm line; the baseline stays where it stood and a rise reports.
+ALARMED = canary.Ceiling(2578, 0.0, 2700)
 
 # What the terminal summary of a real run prints (tests/_ddl_counter.py::summary_line).
 _DDL_LINE = "ddl: migration=2578 tests=112 per_test=1.00 wal: migration=2.0MB tests=1.0MB per_test=9KB (report: /tmp/x)"
@@ -35,7 +37,7 @@ def _m(tag, measured, *, passed=3, rc=0, pg="17.6", vec="0.8.7"):
     return canary.Measurement(tag, measured, passed, rc, pg, vec)
 
 
-def _evaluate(tag_measured, pinned_measured=2578, *, tag_rc=0, pinned_rc=0, tag_passed=3, ceiling=EXACT):
+def _evaluate(tag_measured, pinned_measured=2578, *, tag_rc=0, pinned_rc=0, tag_passed=3, ceiling=ALARMED):
     return canary.evaluate(
         tag=_m(TAG, tag_measured, rc=tag_rc, passed=tag_passed),
         pinned=_m(PINNED, pinned_measured, rc=pinned_rc, pg="17.5", vec="0.8.2"),
@@ -84,9 +86,30 @@ class TestCeiling:
         with pytest.raises((KeyError, ValueError)):
             canary.read_ceiling(f)
 
+    def test_the_committed_file_carries_the_alarm_line_the_canary_gates_on(self) -> None:
+        ceiling = canary.read_ceiling()
+        assert ceiling.alarm_line == 3450, "Sam's line (2026-11-28); the canary fails above it, not above the baseline"
+        assert ceiling.alarm_line >= ceiling.migration_ddl_per_worker
+
+    def test_reads_the_alarm_line_beside_the_baseline(self, tmp_path: Path) -> None:
+        f = tmp_path / "c.toml"
+        f.write_text("[python_unit]\nmigration_ddl_per_worker = 100\nalarm_line_migration_ddl_per_worker = 130\n")
+        assert canary.read_ceiling(f) == canary.Ceiling(100, 0.0, 130)
+
+    @pytest.mark.parametrize("alarm", ["99", "true", "130.5", '"130"', "0"])
+    def test_an_alarm_line_below_the_baseline_or_not_an_integer_raises(self, tmp_path: Path, alarm: str) -> None:
+        f = tmp_path / "c.toml"
+        f.write_text(f"[python_unit]\nmigration_ddl_per_worker = 100\nalarm_line_migration_ddl_per_worker = {alarm}\n")
+        with pytest.raises(ValueError, match="alarm_line_migration_ddl_per_worker"):
+            canary.read_ceiling(f)
+
     @pytest.mark.parametrize(("measured", "above"), [(2578, False), (2579, True), (2577, False)])
     def test_the_gate_is_one_sided_like_ddl_ratchet(self, measured: int, above: bool) -> None:
         assert canary.above_ceiling(measured, EXACT) is above
+
+    @pytest.mark.parametrize(("measured", "above"), [(2578, False), (2579, False), (2700, False), (2701, True)])
+    def test_with_an_alarm_line_only_a_count_above_the_line_gates(self, measured: int, above: bool) -> None:
+        assert canary.above_ceiling(measured, ALARMED) is above
 
     def test_a_fractional_tolerance_widens_the_band_upward(self) -> None:
         wide = canary.Ceiling(1000, 0.01)
@@ -106,7 +129,9 @@ class TestVerdict:
         assert v.code == canary.EXIT_OK and not v.errors
         (warning,) = v.warnings
         assert f"{TAG}'s bundle changes migration DDL from 2578 to {tag_count}" in warning
-        assert f"the client release that pins it {word} tests/ddl_ceiling.toml migration_ddl_per_worker to {tag_count} with this reason" in warning
+        assert f"the client release that pins it {word} migration DDL to {tag_count}" in warning
+        assert "reports against the baseline 2578 in tests/ddl_ceiling.toml" in warning and "alarm_line_migration_ddl_per_worker=2700" in warning
+        assert "with this reason" not in warning, "no bump is asked for: a rise reports"
         assert "pgvector 0.8.2 to 0.8.7" in warning and "postgres 17.5 to 17.6" in warning
         assert not any(warning in line for line in v.summary), "the warning is written once, by _report"
 
@@ -115,10 +140,28 @@ class TestVerdict:
         assert "postgres 17.5, pgvector 0.8.2" in text and "postgres 17.6, pgvector 0.8.7" in text
 
     def test_a_pinned_bundle_above_the_ceiling_is_a_red_naming_develop(self) -> None:
-        v = _evaluate(2579, 2579)
+        """The legacy rule, a file with no alarm line: the baseline gates."""
+        v = _evaluate(2579, 2579, ceiling=EXACT)
         assert v.code == canary.EXIT_MISMATCH
         assert "DEVELOP DRIFTED PAST ITS CEILING" in v.errors[0] and "ddl: migration=2579" in v.errors[0]
         assert "migration_ddl_per_worker=2578" in v.errors[0]
+
+    def test_a_pinned_bundle_above_the_baseline_and_within_the_alarm_line_is_a_warning_not_a_red(self) -> None:
+        """The first changeset that only reports must not turn the canary red, and nothing tells anyone to bump the ceiling."""
+        for count in (2579, 2700):
+            v = _evaluate(count, count)
+            assert v.code == canary.EXIT_OK and not v.errors, count
+            warning = next(w for w in v.warnings if "pinned bundle" in w)
+            assert f"ddl: migration={count}" in warning and f"{count - 2578} above" in warning
+            assert "alarm_line_migration_ddl_per_worker=2700" in warning and "reported, not failed" in warning
+            assert "bump" not in " ".join(v.warnings).lower()
+
+    def test_a_pinned_bundle_above_the_alarm_line_is_a_red_naming_the_line_and_whose_it_is(self) -> None:
+        v = _evaluate(2701, 2701)
+        assert v.code == canary.EXIT_MISMATCH
+        assert "DEVELOP DRIFTED PAST ITS ALARM LINE" in v.errors[0] and "ddl: migration=2701" in v.errors[0]
+        assert "alarm_line_migration_ddl_per_worker=2700" in v.errors[0] and "baseline 2578" in v.errors[0]
+        assert "alarm line is Sam's" in v.errors[0] and "bump" not in v.errors[0].lower()
 
     def test_a_pinned_bundle_below_the_ceiling_is_a_warning_naming_the_number_to_lower_it_to(self) -> None:
         v = _evaluate(2577, 2577)
@@ -128,7 +171,7 @@ class TestVerdict:
         assert "lower the ceiling to 2577" in warning
 
     def test_a_pinned_drift_is_red_even_when_the_tag_agrees_with_it(self) -> None:
-        assert _evaluate(2600, 2600).code == canary.EXIT_MISMATCH
+        assert _evaluate(2701, 2701).code == canary.EXIT_MISMATCH
 
     def test_no_ddl_line_is_a_failure_not_a_pass(self) -> None:
         v = _evaluate(None)
@@ -152,7 +195,7 @@ class TestVerdict:
         assert drifted.code == canary.EXIT_MISMATCH
 
     def test_every_problem_is_printed_and_the_lowest_code_wins(self) -> None:
-        v = _evaluate(None, 2600, tag_rc=1)
+        v = _evaluate(None, 2701, tag_rc=1)
         assert v.code == canary.EXIT_MISMATCH and len(v.errors) == 3
 
 
@@ -212,7 +255,7 @@ class TestReport:
         text = summary.read_text(encoding="utf-8")
         assert text.count(warning) == 1, "the warning is in the summary once"
         assert f"\n\n**Warning:** {warning}.\n" in text, "a blank line before the bold line"
-        assert text.startswith("### Engine bundle canary\n\nCeiling migration_ddl_per_worker=2578.\n\n- ")
+        assert text.startswith("### Engine bundle canary\n\nCeiling migration_ddl_per_worker=2578, alarm line 2700.\n\n- ")
         assert "postgres 17.5, pgvector 0.8.2" in text and "postgres 17.6, pgvector 0.8.7" in text
 
     def test_outside_actions_a_warning_is_plain_text_and_an_error_goes_to_stderr(
@@ -221,10 +264,10 @@ class TestReport:
         monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
         monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
         canary._report(_evaluate(2725))
-        canary._report(_evaluate(2579, 2579))
+        canary._report(_evaluate(2701, 2701))
         captured = capsys.readouterr()
         assert "WARNING: " in captured.out and "::warning::" not in captured.out
-        assert "ERROR: DEVELOP DRIFTED PAST ITS CEILING" in captured.err
+        assert "ERROR: DEVELOP DRIFTED PAST ITS ALARM LINE" in captured.err
 
     def test_a_clean_run_writes_no_warning_to_the_summary(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         summary = tmp_path / "summary.md"

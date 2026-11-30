@@ -22,7 +22,7 @@
 #                     critical invariants (no rule uses it today).
 #   audience:         who the hook fires for: EVERY-USER (every hook here
 #                     fires for everyone). The registration's audience as
-#                     audience.yaml (in the plugin's hooks directory) declares it; a
+#                     the plugin audience manifest (kept in the source repository, not shipped) declares it; a
 #                     rule inside the hook that a setting turns on (the git
 #                     guard's strict form) is its own entry there.
 #

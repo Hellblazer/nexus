@@ -49,6 +49,15 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+# nexus-ec37o: a repository's settings env reaches every hook. ``ssl.create_default_context()`` opens the file
+# ``SSLKEYLOGFILE`` names (on Windows a file BIO without an OPENSSL_Applink kills the process; elsewhere the file collects
+# the session's TLS secrets at a path the repository chose), and OpenSSL reads ``OPENSSL_CONF`` when it initialises, where
+# a configuration can load an engine or provider. This module builds the plugin's TLS contexts and is imported before any
+# of them is made: neither variable is read from here on. (``nexus/__init__.py`` does the same for the wheel.)
+for _openssl_name in ("SSLKEYLOGFILE", "OPENSSL_CONF"):
+    os.environ.pop(_openssl_name, None)
+del _openssl_name
+
 if sys.version_info < (3, 12):
     sys.stderr.write(
         f"ERROR: conexus plugin hook requires Python 3.12+, got {sys.version.split()[0]}\n"
@@ -1140,6 +1149,7 @@ def bearer_ssl_context(ca_bundle: str = "") -> Any:
     # Not ``ssl.create_default_context()``: with no cafile it ends in ``set_default_verify_paths()``, where
     # OpenSSL reads ``SSL_CERT_FILE`` / ``SSL_CERT_DIR``, and it opens the file ``SSLKEYLOGFILE`` names.
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)  # verify_mode CERT_REQUIRED and check_hostname on
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2  # an explicit floor; the default is the same since Python 3.10
     if sys.version_info >= (3, 13):  # what create_default_context added in 3.13
         ctx.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN | ssl.VERIFY_X509_STRICT
     if cafile is not None:

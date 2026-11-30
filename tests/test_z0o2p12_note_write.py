@@ -23,6 +23,7 @@ import pytest
 from nexus.catalog.note_write import NoteWriteError, put_note, write_note
 from nexus.catalog.store_hook import ManifestVerifyUncertainError, note_content_hash, note_manifest_metadata
 from nexus.errors import CombinedWriteEmbedTimeoutError
+from tests._chunk_seed import seed_chunks_direct
 from tests._module_seam import module_time
 
 pytestmark = pytest.mark.usefixtures("named_collection_rows")  # RDR-229 P2.9: prefix-named fixtures get a catalog row
@@ -730,7 +731,9 @@ class TestChunkMetadata:
         doc = _register("z0o2p35-meta-merge", pieces)
         write_note(catalog_doc_id=doc, collection=_COLLECTION, pieces=pieces, tags="old", cat=real_cat)
         chash = _chash(pieces[0])
-        vec.get_collection(_COLLECTION).update(ids=[chash], metadatas=[{"bib_year": 2024, "bib_venue": "VLDB"}])
+        # The other writer's keys are seeded by SQL (a repeat seed MERGES): the engine's update-metadata route refuses
+        # a key outside the CHUNK set from RDR-236 Phase 4 Step 2c on, and the row this test needs is a pre-Step-1 one.
+        seed_chunks_direct(_COLLECTION, [chash], [pieces[0]], [{"bib_year": 2024, "bib_venue": "VLDB"}], embed=True)
         assert self._meta(vec, chash)["bib_year"] == 2024, "control: the other writer's key is stored"
 
         write_note(catalog_doc_id=doc, collection=_COLLECTION, pieces=pieces, tags="new", cat=real_cat)
@@ -744,7 +747,7 @@ class TestChunkMetadata:
         # and store_get_many read the other document's "references" as the note's own.
         from nexus.mcp.core import resolve_owner_section_types_with_basis
 
-        vec.get_collection(_COLLECTION).update(ids=[chash], metadatas=[{"section_type": "references"}])
+        seed_chunks_direct(_COLLECTION, [chash], [pieces[0]], [{"section_type": "references"}], embed=True)
         assert self._meta(vec, chash)["section_type"] == "references", "control: the chunk row holds it"
         from nexus.catalog.factory import make_catalog_reader
 

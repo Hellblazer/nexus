@@ -475,14 +475,16 @@ class RawSqlGateTest {
             "countRowsTimed", Map.of(".prepareStatement(sql)", 1),
             "runOnComplete", Map.of(".execute(sql)", 1))),
         Map.entry("PgContainerHelper.java", Map.of(
-            // SANCTIONED RAW (nexus-cbo4a batch 10): replayPart is the one site of the changeset-replay idiom
+            // SANCTIONED RAW (nexus-cbo4a batch 10; nexus-clfse.2): runSqlText is the one site of the changeset-replay idiom
             // (PgContainerHelper#replayChangeset / #replayChangesetRollback). It executes ONE product changeset's
             // text, read from the product changelog XML at run time and run verbatim: there is no SQL string in Java.
             // The tests that use it need that exact statement's NOTICE chain (read off the driver's SQLWarning chain;
             // Liquibase's executor closes its Statement and drops it), its role (the caller's connection), and its
             // isolation from the sibling changesets of the same file (a Liquibase run of the file applies them all).
             // A typed or test-changelog re-expression would duplicate the product text (drift) and lose the notices.
-            "replayPart", Map.of(".execute(sql)", 1)))
+            // replayPart now reads the text and hands it to runSqlText; SeedFile#load (nexus-clfse.2) hands it the test
+            // resource seed/nexus_seed.sql the same way (pg_temp.nx_seed_* functions, loaded per session, nothing persisted).
+            "runSqlText", Map.of(".execute(sql)", 1)))
     );
 
     /**

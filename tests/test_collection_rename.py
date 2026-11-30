@@ -36,13 +36,16 @@ from tests._catalog_fixture_ops import register_real_doc_id
 # identical cache in tests/test_document_aspects_store.py for the full
 # rationale. One real registration per test, memoized on the test's
 # freshly-minted NX_SERVICE_TOKEN.
-_doc_id_cache: dict[str, str] = {}
+_doc_id_cache: dict[tuple[str, str], str] = {}
 
 
-def _shared_doc_id() -> str:
-    key = os.environ.get("NX_SERVICE_TOKEN", "")
+def _doc_id_for(source_path: str = "") -> str:
+    """One real catalog document per (test, source_path). nexus-bocft: doc_id is the identity of an aspect
+    row and the live upsert replaces a document's other rows, so rows that stand for different documents
+    must carry different doc_ids; the same source_path always maps to the same document."""
+    key = (os.environ.get("NX_SERVICE_TOKEN", ""), source_path)
     if key not in _doc_id_cache:
-        _doc_id_cache[key] = register_real_doc_id()
+        _doc_id_cache[key] = register_real_doc_id(title=f"aspect fixture doc {source_path}")
     return _doc_id_cache[key]
 
 
@@ -285,6 +288,132 @@ class TestRenameCLI:
             else:
                 mock_cascade.assert_called_once_with(old, new)
 
+    @pytest.mark.parametrize(
+        ("old", "row_type", "new", "expect_reject"),
+        [
+            # nexus-a7o92: a minted label names no type and no model, so
+            # nothing it spells is a claim the new name can contradict.
+            ("c4812", "knowledge", "distributed-systems-papers", False),
+            # A readable row whose type is not knowledge: a plain target is sent as knowledge, a type change.
+            ("c4812", "code", "my-repo", True),
+            ("c4812", "docs", "my-repo", True),
+            # An unreadable row infers nothing.
+            ("c4812", None, "my-repo", False),
+            # By name `knowledge__x` and `c4812` read as two different embedding
+            # models; that name-to-name comparison is not a finding.
+            ("c4812", "knowledge", "knowledge__x", False),
+            # The row's own type still guards a target that names another.
+            ("c4812", "knowledge", "docs__foo", True),
+            # A real prefixed name is guarded as before, plain target included.
+            ("code__foo", None, "plain-label", True),
+            ("knowledge__foo", None, "plain-label", True),
+            # nexus-a7o92 (folded from nexus-llbgu): a prefix-free name is a knowledge
+            # collection, minted or not, so two plain labels compare as knowledge.
+            ("foo", "knowledge", "bar", False),
+            ("foo", "code", "bar", True),
+            ("foo", "docs", "bar", True),
+            ("foo", "rdr", "bar", True),
+            # No readable row: compared by name only, so a plain target passes...
+            ("foo", None, "bar", False),
+            # ...and a prefixed target is refused.
+            ("foo", None, "docs__bar", True),
+            # A plain source and a prefixed target still compare the row's type.
+            ("foo", "knowledge", "docs__bar", True),
+            # A minted source and a prefixed target of the row's own type.
+            ("c4812", "code", "code__foo", False),
+            # Not the minted form (letters, no digits, a suffix): no exemption from the
+            # name-derived model guard, which a plain `foo` still meets for a prefixed target.
+            ("cabc", "knowledge", "knowledge__x", True),
+            ("c4812x", "knowledge", "knowledge__x", True),
+        ],
+    )
+    def test_rename_prefix_guard_skips_minted_labels(
+        self, old: str, row_type: str | None, new: str, expect_reject: bool, env_creds,
+    ) -> None:
+        """nexus-a7o92: a source whose type comes from its row (a minted ``c<id>``
+        or any prefix-free label) renames to a plain label as a knowledge
+        collection, without ``--force-prefix-change``; a real prefixed name does
+        not, and a row of another type is still refused."""
+        from nexus.commands.collection import rename_cmd
+
+        fake_counts = {
+            "tax_topics": 0, "tax_assignments": 0, "tax_meta": 0,
+            "chash": 0, "catalog_docs": 0,
+        }
+        row = {"content_type": row_type} if row_type else None
+        with patch(
+            "nexus.commands.collection.rename_collection_data_plane",
+            return_value=fake_counts,
+        ) as mock_cascade, patch(
+            "nexus.mcp_infra.get_collection_row", return_value=row,
+        ):
+            result = CliRunner().invoke(rename_cmd, [old, new])
+        if expect_reject:
+            assert result.exit_code != 0, result.output
+            assert "mismatch" in result.output.lower()
+            assert "--force-prefix-change" in result.output
+            mock_cascade.assert_not_called()
+        else:
+            assert result.exit_code == 0, result.output
+            mock_cascade.assert_called_once_with(old, new)
+
+    @pytest.mark.parametrize(("force", "expect_reject"), [(False, True), (True, False)])
+    def test_rename_minted_source_with_unreadable_row_is_refused(
+        self, force: bool, expect_reject: bool, env_creds,
+    ) -> None:
+        """nexus-a7o92: a failed listing is not "no row": a minted source's type
+        cannot be checked, so the rename stops and names the flag; the flag
+        renames without the check."""
+        from nexus.commands.collection import rename_cmd
+        from nexus.mcp_infra import ServiceNotReadyError
+
+        fake_counts = {
+            "tax_topics": 0, "tax_assignments": 0, "tax_meta": 0,
+            "chash": 0, "catalog_docs": 0,
+        }
+        args = ["c4812", "my-repo"] + (["--force-prefix-change"] if force else [])
+        with patch(
+            "nexus.commands.collection.rename_collection_data_plane",
+            return_value=fake_counts,
+        ) as mock_cascade, patch(
+            "nexus.mcp_infra.get_collection_row",
+            side_effect=ServiceNotReadyError("listing down"),
+        ):
+            result = CliRunner().invoke(rename_cmd, args)
+        if expect_reject:
+            assert result.exit_code != 0, result.output
+            out = " ".join(result.output.split())
+            assert "could not be read" in out and "--force-prefix-change" in out, out
+            mock_cascade.assert_not_called()
+        else:
+            assert result.exit_code == 0, result.output
+            mock_cascade.assert_called_once_with("c4812", "my-repo", check_model_token=False)
+
+    def test_rename_plain_source_with_unreadable_row_is_not_checked(self, env_creds) -> None:
+        """nexus-a7o92: only a minted source reads its row strictly. A plain
+        label may be a legacy unregistered name, so a failed read leaves it
+        compared by name only, and a plain target goes through without the
+        flag. The patch raises from get_collection_row itself; the real
+        non-strict call catches a listing failure inside it, so this pins the
+        outcome, not that path."""
+        from nexus.commands.collection import rename_cmd
+        from nexus.mcp_infra import ServiceNotReadyError
+
+        fake_counts = {
+            "tax_topics": 0, "tax_assignments": 0, "tax_meta": 0,
+            "chash": 0, "catalog_docs": 0,
+        }
+        with patch(
+            "nexus.commands.collection.rename_collection_data_plane",
+            return_value=fake_counts,
+        ) as mock_cascade, patch(
+            "nexus.mcp_infra.get_collection_row",
+            side_effect=ServiceNotReadyError("listing down"),
+        ):
+            result = CliRunner().invoke(rename_cmd, ["foo", "bar"])
+        assert result.exit_code == 0, result.output
+        mock_cascade.assert_called_once_with("foo", "bar")
+
     # test_force_prefix_change_bypasses_gate retired (nexus-i711w terminal
     # deletion): same retired client-side fan-out pins as
     # test_rename_happy_path above. The prefix/model gates themselves stay
@@ -332,7 +461,7 @@ class TestDocumentAspectsRename:
             extracted_at="2026-05-09T00:00:00Z",
             model_version="v1",
             extractor_name=extractor,
-            doc_id=_shared_doc_id(),
+            doc_id=_doc_id_for(source_path),
         )
 
     def _seed(self, tmp_path: Path):

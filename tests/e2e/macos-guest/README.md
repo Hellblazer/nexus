@@ -96,7 +96,7 @@ with no VM, `tart run`, run directory, deadman or lease left.
 
 | What | Where |
 |---|---|
-| tart 2.32.1 | Homebrew, from the local tap `nexus/local` (formula in `infra/hellmini/tart/tart.rb`) |
+| tart 2.32.1 | Homebrew, from the local tap `nexus/local` (formula in `host/hellmini/tart/tart.rb` in Hellblazer/labrun) |
 | `TART_HOME` | `/Volumes/Bulk/tart/home` (owned by `nxmvv`); hhildebrand's `~/.zshenv` exports it too (`export TART_HOME=/Volumes/Bulk/tart/home`) |
 | source image | `ghcr.io/cirruslabs/macos-golden-gate-base:latest` (macOS 27; account `admin`, auto-login, Remote Login, passwordless sudo, FileVault off) |
 | clean image | `nexus-mac-clean`: the source plus uv and Claude Code in `~/.local/bin`, the guest key authorized, new ssh host keys, password ssh off, no nx; 4 CPU, 6 GB |
@@ -108,14 +108,14 @@ with no VM, `tart run`, run directory, deadman or lease left.
 
 ## Host setup (once)
 
-1. **tart.** `infra/hellmini/tart/tart.rb` is the formula installed on hellmini,
+1. **tart.** `host/hellmini/tart/tart.rb` in the Hellblazer/labrun repository is the formula installed on hellmini,
    verbatim: the `cirruslabs/cli` tap's `tart.rb` with its `softnet` dependency
    removed because Homebrew 7 would not load the tap's copy and softnet
    networking is not used. Diff it against upstream before upgrading tart.
    Install it from a local tap:
 
        brew tap-new nexus/local
-       cp infra/hellmini/tart/tart.rb "$(brew --repository nexus/local)/Formula/tart.rb"
+       cp <labrun checkout>/host/hellmini/tart/tart.rb "$(brew --repository nexus/local)/Formula/tart.rb"
        brew install nexus/local/tart
 
 2. **The tart account.** `nxmvv`, a throwaway standard account, signed in once at

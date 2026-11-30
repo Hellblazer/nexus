@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Scaffold for this case (nexus-dg7i6.7): builds the project the prompt talks
+# Scaffold for this case: builds the project the prompt talks
 # about in the current, empty directory. Fixed content and fixed commit dates,
 # no network, so the outcome graders read the same files on every run.
 set -euo pipefail

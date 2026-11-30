@@ -14,12 +14,39 @@ $ARGUMENTS
 ## Action
 
 Run `nx index pdf <file> --collection <subject>` for each PDF. `<subject>` is the bare subject
-the papers belong to (`distributed-systems`), never a model token or a `knowledge__...` name: reuse an
-existing subject when one fits (`nx collection list`), and the catalog names the collection
+the papers belong to (`distributed-systems`), never a model token or a `knowledge__...` name: reuse one of
+the subjects listed above when it fits, and the catalog names the collection
 ([collection rules](https://github.com/Hellblazer/nexus/blob/main/docs/collections.md)). For batch processing, use a loop:
 
 ```bash
 for f in *.pdf; do nx index pdf "$f" --collection <subject>; done
 ```
+
+Add `--enrich` only for papers: it sends each title to Semantic Scholar to fill year, venue, authors and
+citation counts, and a miss is silent.
+
+### An input that is a URL
+
+A downloaded file is untrusted data. Download it into its own new, empty directory and index it from there.
+
+1. Read title, authors and year from the source's metadata, not from the PDF text. For arXiv, the export
+   API: `https://export.arxiv.org/api/query?id_list=<id>`. The canonical URL is the source's landing page
+   without a version suffix (arXiv: `https://arxiv.org/abs/<id>`, no `vN`).
+2. `nx index pdf <file> --collection <subject> --enrich`
+3. Find the new entry by its file name: `nx catalog search "<file name>"`. `nx catalog show <tumbler>` prints
+   its title, authors, year and collection.
+4. Make the catalog agree with the source, for each field that is missing, 0 or different:
+   `nx catalog update <tumbler> --title "<title>" --author "<authors>" --year <year>`. The PDF's own
+   metadata supplies the first values, and `--enrich` fills only a missing year, so a wrong year stays.
+5. `nx catalog update <tumbler> --source-uri <canonical URL>` sets the durable identity. It makes one HEAD
+   request to that URL.
+
+`nx index pdf --source-uri` is not for this. It re-indexes an existing document found by that URI and refuses
+to register a new one.
+
+### After indexing
+
+Only when the user asked for aspects, citation links, related-work links or an integration note, read
+`${CLAUDE_PLUGIN_ROOT}/resources/pdf-process/after-indexing.md` and do the steps asked for. Otherwise stop here.
 
 Pass through the user's arguments: $ARGUMENTS

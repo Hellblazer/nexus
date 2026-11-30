@@ -107,6 +107,10 @@ local PYTEST = "uv run pytest -q -rf -p no:randomly --color=no"
 -- them whatever their mark (the last -m wins); a test runs pytest --collect-only over
 -- each step's own argv and wants a test from every named file.
 local NOT_SLOW = "-m 'not integration and not slow'"
+-- The same, less the class-A checks in report mode (RDR-258 Phase 1): a changed lint-marked file is collected here, and a
+-- class_a test in it (docs_reference_rot, module_seam, the census's lint twin) must not refuse a push where CI no longer
+-- refuses (CI's test-lint runs `lint and not class_a`; the advisory test-class-a-report job lists them).
+local CHANGED_MARKS = "-m 'not integration and not slow and not class_a'"
 local SUMMARY_AT = " in [0-9.]+s( \\([0-9:]+\\))?( =+)?$"
 local SUMMARY_OK = "^(=+ )?[0-9]+ passed(, [0-9]+ (warnings?|skipped|deselected|xfailed|xpassed))* in [0-9.]+s( \\([0-9:]+\\))?( =+)?$"
 local NOTHING = "nothing selected"
@@ -125,10 +129,19 @@ local function gated(command, may_select_nothing)
     .. " tail -n 30 \"$log\"; echo \"red, or no clean pytest summary line; full log: $log\"; fi; false; }"
 end
 
+-- A class-A check in report mode (RDR-258 Phase 1) never refuses: CI lists its open items in an advisory job and develop stays
+-- green, so the push does not stop on it here either. The gated command runs as before and its red tail is printed; the
+-- step then passes. The note says why, so a red tail above it is not read as a refusal.
+local function reported(command, note)
+  return command .. " || { echo \"" .. note .. "\"; true; }"
+end
+
 -- A default-loop guard judges only what its own invocation collected, so it runs in
 -- the same invocation as the changed tests. It is
 -- tests/test_mode_declarations_are_explicit.py (voyage names in a test without
--- cloud_mode; it reads request.session.items and must not be lint-marked). The
+-- cloud_mode; it reads request.session.items and must not be lint-marked). It is a
+-- class-A check in report mode (RDR-258 Phase 1 step 3): the step sets NX_CLASS_A_MODE=report,
+-- so an offender is a warning and the step does not refuse where CI no longer does. The
 -- other guard the memory file named, tests/test_cli_runner_output_invariant.py, became
 -- a lint test (dc2a2cca0), which default addopts deselect, so naming it here would
 -- run nothing; the standing lint bucket carries it (a test pins that).
@@ -158,7 +171,7 @@ local CLASSES = {
           .. " invocation (a changed lint-marked file runs here too; integration-marked ones run in the integration"
           .. " row, slow-marked ones in the nightly gate)",
           gated(piped("{ " .. live({":(glob)tests/**/test_*.py"}) .. " && printf '%s\\0' "
-            .. words(CHANGED_TEST_GUARDS) .. "; }", PYTEST .. " " .. NOT_SLOW .. " --")), false))
+            .. words(CHANGED_TEST_GUARDS) .. "; }", "env NX_CLASS_A_MODE=report " .. PYTEST .. " " .. CHANGED_MARKS .. " --")), false))
       end
       -- tests/test_cli_registration.py checks every command module is wired into
       -- cli.py; no test that shares a subject with a command module names it, so a
@@ -228,11 +241,11 @@ local CLASSES = {
             .. " CREATE FUNCTION and its GRANT, ALTER TABLE, CREATE INDEX, CREATE TRIGGER, a REVOKE, ENABLE and FORCE"
             .. " ROW LEVEL SECURITY on a new table, CREATE POLICY,"
             .. " a DROP, a NO FORCE and FORCE ROW LEVEL SECURITY pair, and DDL a function runs (aspects-005's counting"
-            .. " helper ran a nested pair twice). A changeset that adds, removes or changes any of them moves"
-            .. " migration_ddl_per_worker in tests/ddl_ceiling.toml in the same commit, tolerance 0, citing the commit"
-            .. " and the measurement on the comment line above. A DROP is itself counted, but a dropped table also"
-            .. " removes its runAlways table grant (-1, -2 with a sequence), so the net can go down; then the"
-            .. " ceiling is lowered with it. Take the number from a scoped substrate run, not a hand count, measured on a"
+            .. " helper ran a nested pair twice). A changeset that adds, removes or changes any of them raises"
+            .. " migration_ddl_per_worker, which reports against the baseline in tests/ddl_ceiling.toml and fails only"
+            .. " above alarm_line_migration_ddl_per_worker (Sam's line), so the commit does not edit that file. A DROP is"
+            .. " itself counted, but a dropped table also removes its runAlways table grant (-1, -2 with a sequence), so"
+            .. " the net can go down; the baseline is lowered at review. Take the number from a scoped substrate run, not a hand count, measured on a"
             .. " tree rebased onto current develop (a peer's changeset moves the base): a new table adds a runAlways"
             .. " table grant (+1, +2 with a sequence) that the changeset does not show. Run"
             .. " tests/test_scenario_journeys.py::test_store_put_is_searchable_and_catalogued under lab-remote and read"
@@ -323,8 +336,8 @@ local CLASSES = {
     end,
   },
   {
-    -- The paths the drift-ledger workflow watches
-    -- (.github/workflows/plugin-drift-ledger.yml, on.push.paths). The ledger
+    -- The paths the drift-ledger job watches (scripts/plugin_surface.py,
+    -- SURFACE_PATHS; ci.yml's plugin-ledger-gate calls the workflow). The ledger
     -- itself is a standing check of every code push, and every plugin path
     -- is code; the class adds the hook tests when a hook changed.
     name = "plugin",
@@ -338,6 +351,8 @@ local CLASSES = {
       "^prose%-edit/%.claude%-plugin/plugin%.json$",
       "^%.claude%-plugin/marketplace%.json$",
       "^scripts/plugin_ledger%.py$", "^scripts/plugin_channel%.py$",
+      "^scripts/plugin_surface%.py$", "^scripts/ledger_mode%.py$",
+      "^tests/_ledger_terminal%.py$",
       "^tests/test_plugin_release_drift_ledger%.py$",
       "^%.github/workflows/plugin%-drift%-ledger%.yml$",
       -- Not a watched path: the hook-skew harness is hooks.json's own e2e, and
@@ -431,9 +446,11 @@ local CLASSES = {
       -- bead filed since the last refresh (2026-11-09, two uncited beads).
       if any(files, "^docs/") then
         table.insert(out, step("the bead ids cited in docs/ are in the manifest (the freshness half needs bd;"
-            .. " when it fails, run scripts/refresh_bead_id_manifest.py and commit tests/fixtures/bead_ids.txt with the doc)",
-          gated(PYTEST .. " " .. NOT_SLOW
+            .. " when it fails, run scripts/refresh_bead_id_manifest.py and commit tests/fixtures/bead_ids.txt with the doc;"
+            .. " report only: docs_reference_rot is class A, CI lists the open citations and does not fail develop)",
+          reported(gated(PYTEST .. " " .. NOT_SLOW
             .. " -k 'cited_bead_ids_resolve or bead_id_manifest_is_fresh_where_bd_is' tests/test_docs_reference_rot.py"),
+            "preflight: docs_reference_rot is class A, report only (RDR-258 Phase 1): the red above is listed, not refused"),
           false))
       end
       -- CI's docs lane also runs the fragment check (a fragment-only or
@@ -442,7 +459,7 @@ local CLASSES = {
       if any(files, "^changelog/unreleased/") or any(files, "^CHANGELOG%.md$")
         or any(files, "^conexus/CHANGELOG%.md$") then
         table.insert(out, step("the changelog fragments are well formed and no [Unreleased] holds a hand entry",
-          "uv run python scripts/changelog_fold.py check", false))
+          "NX_LEDGER_MODE=block uv run python scripts/changelog_fold.py check", false))
       end
       return out
     end,
@@ -494,7 +511,7 @@ local function standing(select_all)
     -- inside a grant (never a wait that holds the grant); a miss builds within the
     -- grant's cores and memory. A 75 here means: rerun.
     step("the whole lint bucket." .. JAR_75,
-      gated("lab-remote -- bash -c 'scripts/build-gate-jar.sh && " .. PYTEST .. " -m lint -n auto'"), true),
+      gated("lab-remote -- bash -c 'scripts/build-gate-jar.sh && " .. PYTEST .. " -m \"lint and not class_a\" -n auto'"), true),
     -- The ledger test reads COMMITTED trees (it diffs ref..HEAD against the pinned
     -- tag), so it is run after the commit: an uncommitted conexus/ edit is invisible
     -- to it and it calls the new entries stale.
@@ -502,7 +519,7 @@ local function standing(select_all)
       .. " trees against the pinned tag, so an uncommitted run reports on the previous commit."
       .. " tests/test_plugin_ledger.py is parser coverage, not an entry check: run it when"
       .. " scripts/plugin_ledger.py changed",
-      gated(PYTEST .. " tests/test_plugin_release_drift_ledger.py tests/daemon/test_lifecycle_gate.py"),
+      gated("NX_LEDGER_MODE=block " .. PYTEST .. " tests/test_plugin_release_drift_ledger.py tests/daemon/test_lifecycle_gate.py"),
       false),
     step("tests that mint a tenant, at +0 or below",
       "uv run scripts/tenant_delta.py --strict --base=" .. quote(base), false),

@@ -402,8 +402,8 @@ def engine_env(
     env.update(
         NX_DB_URL=db_url, NX_DB_USER=db_user, NX_DB_PASS="smoke", NX_SERVICE_PORT=str(port),
         NX_SERVICE_TOKEN=TOKEN, NX_EMBED_MODE="onnx", NX_ONNX_MODEL_DIR=str(model_root),
-        # as service/native-smoke.sh: the posture the local launch ships
-        NX_OWNERLESS_WRITE_MODE="enforce",
+        # as service/native-smoke.sh: both refusal paths exercised (a local launch runs the chunk-key check log-only)
+        NX_OWNERLESS_WRITE_MODE="enforce", NX_CHUNK_KEY_CHECK_MODE="enforce",
     )
     if ort_native_root is not None:
         # nexus-8ool4: a per-run native-library cache, so the leg proves THIS binary extracts and loads it
@@ -631,7 +631,12 @@ def run(
             env=pg_env, out=ctl_out,
         )
         if rc != 0:
-            raise SmokeError(f"pg_ctl start failed ({rc}); see {work / 'postgres.log'}")
+            # The work directory is removed on the way out and the runner empties RUNNER_TEMP, so a
+            # path is no evidence: print what PostgreSQL and pg_ctl said (run 46231411150 had only the path).
+            raise SmokeError(
+                f"pg_ctl start failed ({rc}) on port {pg_port}; postgres.log tail:\n{_tail(work / 'postgres.log', 2000)}"
+                f"\npg_ctl output:\n{_tail(ctl_out, 1000)}"
+            )
         pg_started = True
         rc, out = runner.capture(
             [tool("createdb"), "-h", "127.0.0.1", "-p", str(pg_port), "-U", user, DB_NAME], env=pg_env

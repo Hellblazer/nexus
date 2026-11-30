@@ -1,0 +1,141 @@
+# The flake quarantine (RDR-258 Phase 5, nexus-2jomg.6). One file, one list.
+#
+# A pytest test named here gets the `quarantine` marker at collection (tests/_quarantine.py), so no test file is
+# edited to quarantine a test. Being listed changes nothing about whether the test runs in the default suite or
+# in CI; the nightly job (.github/workflows/quarantine-nightly.yml) runs the listed tests several times a night.
+# Taking quarantined tests out of the merge gate is Sam's decision and is not made here.
+#
+# Each entry, written by `scripts/quarantine_report.py add` (never by hand, so `source` is a real hash):
+#   nodeid   pytest: the exact id, e.g. tests/test_x.py::TestY::test_z[param]; java: Class::method
+#   kind     "pytest" or "java" (a java entry runs through surefire, -Dtest=Class#method)
+#   since    the date it was quarantined (TOML date; today or yesterday, UTC)
+#   deadline since + 14 days, checked whenever the registry is read (Sam, 2026-11-27)
+#   bead     the bead that owns the fix
+#   reason   one line: what flakes, and where; a test taken from the `unattributed` class carries the 2-week
+#            review's reference here (`add --review`)
+#   source   sha256 of the candidates file (`red_run_report.py candidates` output) the nodeid came from
+#   path_source  (pytest entries, optional) how the report found the test's file path: "summary" or "traceback"
+#
+# A malformed registry fails every pytest run. The nightly passes each pytest nodeid to pytest, which exits 4 on a
+# nodeid no test has, so a quarantine of a deleted or renamed test cannot rot there; an ordinary run never aborts
+# on a stale entry.
+# The code checks the format and that deadline = since + 14 days. It does not check `since` or the `--review`
+# reference, which are policy: a hand edit of `since` resets the clock.
+# A passing quarantined test is not released automatically: delete its entry by hand.
+# Past its deadline a test is fixed or deleted, and `scripts/quarantine_report.py` exits 1 until then.
+#
+# [[quarantine]]
+# nodeid = "tests/test_example.py::test_flaky"
+# kind = "pytest"
+# since = 2026-11-27
+# deadline = 2026-12-11
+# bead = "nexus-xxxxx"
+# reason = "times out under pool load"
+# source = "<64 hex digits>"
+
+[[quarantine]]
+nodeid = "ChashVectorConcurrencyTest::concurrentChashAndVectorUpserts_noServerErrors"
+kind = "java"
+since = 2026-11-28
+deadline = 2026-12-12
+bead = "nexus-2jomg.6"
+reason = "RDR-258 Phase 0 red-run report (develop c6c88465bd): flake candidate, 2026-09-23..2026-11-23"
+source = "d3c8776f5afa66c2a92c7ea9a474bc228f517b8047fd11bd7775ab37e60c8162"
+
+[[quarantine]]
+nodeid = "HybridSearchFunctionParityIntegrationTest::hybridSearch_denseRegime_gateContainment"
+kind = "java"
+since = 2026-11-28
+deadline = 2026-12-12
+bead = "nexus-2jomg.6"
+reason = "RDR-258 Phase 0 red-run report (develop c6c88465bd): flake candidate, 2026-09-23..2026-11-23"
+source = "d3c8776f5afa66c2a92c7ea9a474bc228f517b8047fd11bd7775ab37e60c8162"
+
+[[quarantine]]
+nodeid = "ManifestSearchShortPageIntegrationTest::aFanOutArmWhoseRerunRunsIntoItsBound_isMarkedTimedOut_notServedAShortPage"
+kind = "java"
+since = 2026-11-28
+deadline = 2026-12-12
+bead = "nexus-2jomg.6"
+reason = "RDR-258 Phase 0 red-run report (develop c6c88465bd): flake candidate, 2026-09-23..2026-11-23"
+source = "d3c8776f5afa66c2a92c7ea9a474bc228f517b8047fd11bd7775ab37e60c8162"
+
+[[quarantine]]
+nodeid = "tests/hooks/test_heredoc_pipe_budget.py::test_no_heredoc_body_exceeds_degraded_pipe_capacity"
+kind = "pytest"
+since = 2026-11-28
+deadline = 2026-12-12
+bead = "nexus-2jomg.6"
+reason = "RDR-258 Phase 0 red-run report (develop c6c88465bd): flake candidate, 2026-09-23..2026-11-23"
+source = "d3c8776f5afa66c2a92c7ea9a474bc228f517b8047fd11bd7775ab37e60c8162"
+path_source = "summary"
+
+[[quarantine]]
+nodeid = "tests/hooks/test_mailbox_drain_hook.py::TestAskAnswerPeerFallback::test_a_get_slower_than_the_cap_gives_up_and_is_answer_not_checked"
+kind = "pytest"
+since = 2026-11-28
+deadline = 2026-12-12
+bead = "nexus-2jomg.6"
+reason = "RDR-258 Phase 0 red-run report (develop c6c88465bd): flake candidate, 2026-09-23..2026-11-23"
+source = "d3c8776f5afa66c2a92c7ea9a474bc228f517b8047fd11bd7775ab37e60c8162"
+path_source = "summary"
+
+[[quarantine]]
+nodeid = "tests/integration/test_rdr223_pdf_journey.py::test_a_dry_run_never_touches_the_row_of_a_real_run_of_the_same_bytes"
+kind = "pytest"
+since = 2026-11-28
+deadline = 2026-12-12
+bead = "nexus-2jomg.6"
+reason = "RDR-258 Phase 0 red-run report (develop c6c88465bd): flake candidate, 2026-09-23..2026-11-23"
+source = "d3c8776f5afa66c2a92c7ea9a474bc228f517b8047fd11bd7775ab37e60c8162"
+path_source = "traceback"
+
+[[quarantine]]
+nodeid = "tests/test_llm_anthropic_backend.py::TestTransport::test_backoff_without_retry_after_is_seeded_jitter"
+kind = "pytest"
+since = 2026-11-28
+deadline = 2026-12-12
+bead = "nexus-2jomg.6"
+reason = "RDR-258 Phase 0 red-run report (develop c6c88465bd): flake candidate, 2026-09-23..2026-11-23"
+source = "d3c8776f5afa66c2a92c7ea9a474bc228f517b8047fd11bd7775ab37e60c8162"
+path_source = "summary"
+
+[[quarantine]]
+nodeid = "tests/test_nx_answer.py::TestContinuationGoLiveMidPrefixFailure::test_deadline_exhausted_mid_prefix_never_hands_off"
+kind = "pytest"
+since = 2026-11-28
+deadline = 2026-12-12
+bead = "nexus-2jomg.6"
+reason = "RDR-258 Phase 0 red-run report (develop c6c88465bd): flake candidate, 2026-09-23..2026-11-23"
+source = "d3c8776f5afa66c2a92c7ea9a474bc228f517b8047fd11bd7775ab37e60c8162"
+path_source = "summary"
+
+[[quarantine]]
+nodeid = "tests/test_rdr250_pool_filter_log.py::test_a_refused_unparsed_or_timed_out_call_names_its_cause_in_the_log_and_the_reason[exc2-timeout-filter_timeout]"
+kind = "pytest"
+since = 2026-11-28
+deadline = 2026-12-12
+bead = "nexus-2jomg.6"
+reason = "RDR-258 Phase 0 red-run report (develop c6c88465bd): flake candidate, 2026-09-23..2026-11-23"
+source = "d3c8776f5afa66c2a92c7ea9a474bc228f517b8047fd11bd7775ab37e60c8162"
+path_source = "summary"
+
+[[quarantine]]
+nodeid = "tests/test_session_end_launcher.py::test_hooks_json_session_end_timeout_covers_service_summary"
+kind = "pytest"
+since = 2026-11-28
+deadline = 2026-12-12
+bead = "nexus-2jomg.6"
+reason = "RDR-258 Phase 0 red-run report (develop c6c88465bd): flake candidate, 2026-09-23..2026-11-23"
+source = "d3c8776f5afa66c2a92c7ea9a474bc228f517b8047fd11bd7775ab37e60c8162"
+path_source = "summary"
+
+[[quarantine]]
+nodeid = "tests/test_t2_concurrency.py::test_memory_get_under_concurrent_write_load"
+kind = "pytest"
+since = 2026-11-28
+deadline = 2026-12-12
+bead = "nexus-2jomg.6"
+reason = "RDR-258 Phase 0 red-run report (develop c6c88465bd): flake candidate, 2026-09-23..2026-11-23"
+source = "d3c8776f5afa66c2a92c7ea9a474bc228f517b8047fd11bd7775ab37e60c8162"
+path_source = "summary"

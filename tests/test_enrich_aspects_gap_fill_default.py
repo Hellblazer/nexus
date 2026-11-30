@@ -19,7 +19,14 @@ pytestmark = pytest.mark.usefixtures("named_collection_rows")  # RDR-229 P2.9: p
 
 
 def _entry(path: str) -> SimpleNamespace:
-    return SimpleNamespace(file_path=path, title=path)
+    # The tumbler is the entry's identity for coverage (nexus-bocft): a row covers the entry whose
+    # tumbler is its doc_id. One tumbler per file name keeps the fixtures readable.
+    return SimpleNamespace(file_path=path, title=path, tumbler=f"1.1.{ord(path[0])}")
+
+
+def _row(path: str, source_path: str | None = None) -> SimpleNamespace:
+    """The aspect row of the document ``path`` names, keyed by ``source_path`` (default: the path)."""
+    return SimpleNamespace(source_path=source_path or path, doc_id=_entry(path).tumbler)
 
 
 @pytest.fixture()
@@ -37,7 +44,7 @@ def wiring(monkeypatch: pytest.MonkeyPatch):
 
     class _Aspects:
         def list_by_collection(self, _c):
-            return [SimpleNamespace(source_path=p) for p in sorted(have_aspects)]
+            return [_row(p) for p in sorted(have_aspects)]
 
         def list_by_extractor_version(self, _n, _v):
             return []
@@ -93,7 +100,7 @@ class TestGapFillDefault:
 
         class _Aspects:
             def list_by_collection(self, _c):
-                return [SimpleNamespace(source_path="a.md")]
+                return [_row("a.md")]
             def list_by_extractor_version(self, _n, _v):
                 return []
 
@@ -139,12 +146,12 @@ class TestReExtractConsidersEveryEligibleExtractor:
         # b.md: an OUTDATED general-prose-v1 row -- the row this fix catches.
         rows_by_extractor = {
             "scholarly-paper-v1": [],
-            "general-prose-v1": [SimpleNamespace(source_path="b.md")],
+            "general-prose-v1": [_row("b.md")],
         }
 
         class _Aspects:
             def list_by_collection(self, _c):
-                return [SimpleNamespace(source_path=p) for p in ("a.md", "b.md")]
+                return [_row(p) for p in ("a.md", "b.md")]
 
             def list_by_extractor_version(self, extractor_name, _max_version):
                 # Simulates the real engine's `WHERE extractor_name = ? AND

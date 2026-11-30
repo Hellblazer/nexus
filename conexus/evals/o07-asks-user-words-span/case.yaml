@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: asks-user-words-span
+context:
+  scaffold_script: fixture.sh

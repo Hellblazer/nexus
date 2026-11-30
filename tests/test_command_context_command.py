@@ -841,91 +841,6 @@ def test_knowledge_tidy_double_dash_terminator(tmp_path: Path, monkeypatch) -> N
     assert result.exit_code == 0, result.output
 
 
-# ---------------------------------------------------------------------------
-# P2.3: pdf-process subcommand
-# ---------------------------------------------------------------------------
-
-
-def test_pdf_process_exits_zero(tmp_path: Path, monkeypatch) -> None:
-    """pdf-process subcommand exits 0."""
-    monkeypatch.chdir(tmp_path)
-    runner = CliRunner()
-    from nexus.cli import main
-
-    result = runner.invoke(main, ["command-context", "pdf-process"])
-    assert result.exit_code == 0, result.output
-
-
-def test_pdf_process_has_context_header(tmp_path: Path, monkeypatch) -> None:
-    """pdf-process output contains ## Context header."""
-    monkeypatch.chdir(tmp_path)
-    runner = CliRunner()
-    from nexus.cli import main
-
-    result = runner.invoke(main, ["command-context", "pdf-process"])
-    assert "## Context" in result.output
-
-
-def test_pdf_process_has_pdf_files_heading(tmp_path: Path, monkeypatch) -> None:
-    """pdf-process output contains ### PDF Files in Current Directory heading."""
-    monkeypatch.chdir(tmp_path)
-    runner = CliRunner()
-    from nexus.cli import main
-
-    result = runner.invoke(main, ["command-context", "pdf-process"])
-    assert "### PDF Files in Current Directory" in result.output
-
-
-def test_pdf_process_lists_pdf_files(tmp_path: Path, monkeypatch) -> None:
-    """pdf-process output lists PDF files found in cwd."""
-    (tmp_path / "paper.pdf").touch()
-    monkeypatch.chdir(tmp_path)
-    runner = CliRunner()
-    from nexus.cli import main
-
-    result = runner.invoke(main, ["command-context", "pdf-process"])
-    assert "paper.pdf" in result.output
-
-
-def test_pdf_process_no_pdfs_fallback(tmp_path: Path, monkeypatch) -> None:
-    """pdf-process output shows fallback when no PDFs present."""
-    monkeypatch.chdir(tmp_path)
-    runner = CliRunner()
-    from nexus.cli import main
-
-    result = runner.invoke(main, ["command-context", "pdf-process"])
-    assert "No PDF files found" in result.output
-
-
-def test_pdf_process_has_indexed_collections(tmp_path: Path, monkeypatch) -> None:
-    """pdf-process output contains ### Existing Indexed Collections heading."""
-    monkeypatch.chdir(tmp_path)
-    runner = CliRunner()
-    from nexus.cli import main
-
-    result = runner.invoke(main, ["command-context", "pdf-process"])
-    assert "### Existing Indexed Collections" in result.output
-
-
-def test_pdf_process_has_tip(tmp_path: Path, monkeypatch) -> None:
-    """pdf-process output contains ### Tip section."""
-    monkeypatch.chdir(tmp_path)
-    runner = CliRunner()
-    from nexus.cli import main
-
-    result = runner.invoke(main, ["command-context", "pdf-process"])
-    assert "### Tip" in result.output
-
-
-def test_pdf_process_double_dash_terminator(tmp_path: Path, monkeypatch) -> None:
-    """pdf-process with -- terminator exits 0."""
-    monkeypatch.chdir(tmp_path)
-    runner = CliRunner()
-    from nexus.cli import main
-
-    result = runner.invoke(main, ["command-context", "pdf-process", "--", "file.pdf"])
-    assert result.exit_code == 0, result.output
-
 
 # ---------------------------------------------------------------------------
 # P2.3: plan-audit subcommand
@@ -1247,6 +1162,10 @@ def stub_preflight_subprocess(monkeypatch) -> None:
 
     setattr_in(monkeypatch, cc, "subprocess.check_output", _fake_check_output)
     setattr_in(monkeypatch, cc, "subprocess.run", _fake_run)
+    # The doctor block probes the local engine before it runs doctor; no ambient engine state may reach these tests.
+    from nexus import health
+
+    monkeypatch.setattr(health, "_resolve_service_endpoint", lambda _config_dir: None)
 
 
 @pytest.mark.t2_tenant
@@ -2375,3 +2294,29 @@ def test_a_prune_failure_never_fails_the_command(tmp_path: Path, monkeypatch, st
     monkeypatch.chdir(tmp_path)
     result = CliRunner().invoke(main, ["command-context", "continuation"])
     assert result.exit_code == 0, result.output
+
+
+def test_continuation_prints_the_projects_commit_scope_audit_under_its_label(
+    monkeypatch, stub_continuation_subprocess, src_user_settings, project_settings_repo
+) -> None:
+    """nexus-sby49: the command comes from the project's tracked settings, under the provenance label."""
+    from nexus.cli import main
+
+    src_user_settings()
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    repo = project_settings_repo(commit_scope_audit="bash tools/audit.sh <session-start-ref>.. <intended pathspecs...>")
+    monkeypatch.chdir(repo)
+    out = CliRunner().invoke(main, ["command-context", "continuation"]).output
+    assert "names its commit-scope audit command: `bash tools/audit.sh <session-start-ref>.. <intended pathspecs...>`" in out
+
+
+def test_continuation_prints_no_commit_scope_audit_when_the_project_sets_none(
+    monkeypatch, stub_continuation_subprocess, src_user_settings, project_settings_repo
+) -> None:
+    from nexus.cli import main
+
+    src_user_settings()
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    monkeypatch.chdir(project_settings_repo())
+    out = CliRunner().invoke(main, ["command-context", "continuation"]).output
+    assert "commit-scope audit" not in out

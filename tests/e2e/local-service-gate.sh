@@ -667,7 +667,7 @@ echo "[gate] throwaway service on 127.0.0.1:$SERVICE_PORT"
 # LIVED_IN_EXPECTED / KEYED_VOYAGE_EXPECTED below: every assertion increments
 # SMOKE_PASSED, and a mismatch against SMOKE_EXPECTED FAILS the gate — an
 # unreachable service or a malformed response fails loud, never skips.
-SMOKE_EXPECTED=14  # 9 pre-vector checks + 5 vector-leg checks (collections/upsert, write_many, owned upsert-chunks re-post, ownerless upsert-chunks refused, search); NEXUS_GATE_NO_VECTOR_SMOKE drops the 5
+SMOKE_EXPECTED=15  # 9 pre-vector checks + 6 vector-leg checks (collections/upsert, write_many, owned upsert-chunks re-post, ownerless upsert-chunks refused, chunk-key upsert-chunks refused, search); NEXUS_GATE_NO_VECTOR_SMOKE drops the 6
                    # with the catalog-030 subtraction but the count was not
                    # lowered, making the gate structurally unpassable (caught
                    # by its own vacuity guard in the 7.8.0 battery).
@@ -864,7 +864,7 @@ if [ -z "${NEXUS_GATE_NO_VECTOR_SMOKE:-}" ]; then
   # smoke document registered in step c. RDR-192 Step 5 still applies: a chunk is
   # searchable only when a manifest row ties it to a live document in the same
   # collection, and the combined write commits that row with the chunk.
-  SMOKE_BODY="$("$E2E_PYTHON" -c "import json;print(json.dumps({'collection':'$SMOKE_VEC_COLLECTION','docs':[{'doc_id':'$SMOKE_DOC_TUMBLER','rows':[{'position':0,'chash':'$SMOKE_CHASH'}]}],'chunks':[{'chash':'$SMOKE_CHASH','text':'$SMOKE_CHUNK_TEXT','metadata':{'source':'gate-smoke'}}]}))")"
+  SMOKE_BODY="$("$E2E_PYTHON" -c "import json;print(json.dumps({'collection':'$SMOKE_VEC_COLLECTION','docs':[{'doc_id':'$SMOKE_DOC_TUMBLER','rows':[{'position':0,'chash':'$SMOKE_CHASH'}]}],'chunks':[{'chash':'$SMOKE_CHASH','text':'$SMOKE_CHUNK_TEXT','metadata':{}}]}))")"
   smoke_request POST /v1/catalog/manifest/write_many "$SMOKE_BODY"
   [ "$SMOKE_CODE" = "200" ] || smoke_fail "POST /v1/catalog/manifest/write_many"
   smoke_check "POST /v1/catalog/manifest/write_many -> chunks_written==1 (the combined write stored one chunk; the search below proves its owner is live)" "d.get('chunks_written')==1"
@@ -873,7 +873,7 @@ if [ -z "${NEXUS_GATE_NO_VECTOR_SMOKE:-}" ]; then
   # /v1/vectors/upsert-chunks. An owned write is valid before and after the
   # RDR-223 P3.2 refusal of ownerless writes, so this keeps the route under
   # the gate without seeding an orphan.
-  SMOKE_BODY="$("$E2E_PYTHON" -c "import json;print(json.dumps({'collection':'$SMOKE_VEC_COLLECTION','ids':['$SMOKE_CHASH'],'documents':['$SMOKE_CHUNK_TEXT'],'metadatas':[{'source':'gate-smoke'}]}))")"
+  SMOKE_BODY="$("$E2E_PYTHON" -c "import json;print(json.dumps({'collection':'$SMOKE_VEC_COLLECTION','ids':['$SMOKE_CHASH'],'documents':['$SMOKE_CHUNK_TEXT'],'metadatas':[{}]}))")"
   smoke_request POST /v1/vectors/upsert-chunks "$SMOKE_BODY"
   [ "$SMOKE_CODE" = "200" ] || smoke_fail "POST /v1/vectors/upsert-chunks (owned chash)"
   smoke_check "POST /v1/vectors/upsert-chunks (owned chash) -> upserted=1" "d.get('upserted')==1"
@@ -903,6 +903,29 @@ if [ -z "${NEXUS_GATE_NO_VECTOR_SMOKE:-}" ]; then
     [ "$SMOKE_CODE" = "422" ] || smoke_fail "POST /v1/vectors/upsert-chunks (ownerless chash) want 422"
     smoke_check "POST /v1/vectors/upsert-chunks (ownerless chash) -> 422 ownerless_chunk_write naming write_many and append" \
       "d.get('reason')=='ownerless_chunk_write' and '/v1/catalog/manifest/write_many' in d.get('error','') and '/v1/catalog/manifest/append' in d.get('error','')"
+  fi
+
+  # RDR-236 P4 Step 2c (nexus-6pfgb.66): the chunk-key allow-list's NEGATIVE leg, the twin of the one above.
+  # The local launch runs NX_CHUNK_KEY_CHECK_MODE=log-only (the 0.1.205 / 8.5.10 posture), so an owned chash written
+  # with a key outside the CHUNK set (here `title`, a catalog-document key) is accepted and /v1/status counts it, as a
+  # delta. NX_CHUNK_KEY_CHECK_MODE=enforce (the engine inherits it) is the opt-in leg: the write is refused 422
+  # chunk_metadata_key_refused naming the key and its home.
+  SMOKE_CK_BEFORE=-1
+  if [ "${NX_CHUNK_KEY_CHECK_MODE:-log-only}" = "log-only" ]; then
+    smoke_request GET /v1/status
+    SMOKE_CK_BEFORE="$("$E2E_PYTHON" -c "import json;print(int(json.load(open('$SMOKE_DIR/resp.json')).get('chunk_metadata_key_would_refuse_total',-1)))" 2>/dev/null)" || SMOKE_CK_BEFORE=-1
+  fi
+  SMOKE_BODY="$("$E2E_PYTHON" -c "import json;print(json.dumps({'collection':'$SMOKE_VEC_COLLECTION','ids':['$SMOKE_CHASH'],'documents':['$SMOKE_CHUNK_TEXT'],'metadatas':[{'title':'gate-smoke-key'}]}))")"
+  smoke_request POST /v1/vectors/upsert-chunks "$SMOKE_BODY"
+  if [ "${NX_CHUNK_KEY_CHECK_MODE:-log-only}" = "log-only" ]; then
+    [ "$SMOKE_CODE" = "200" ] || smoke_fail "POST /v1/vectors/upsert-chunks (key outside the CHUNK set, log-only) want 200"
+    smoke_request GET /v1/status
+    smoke_check "GET /v1/status -> log-only counted the chunk-key write (counter +1 over the write)" \
+      "d.get('chunk_key_check_mode')=='log-only' and $SMOKE_CK_BEFORE>=0 and d.get('chunk_metadata_key_would_refuse_total',-1)==$SMOKE_CK_BEFORE+1"
+  else
+    [ "$SMOKE_CODE" = "422" ] || smoke_fail "POST /v1/vectors/upsert-chunks (key outside the CHUNK set) want 422"
+    smoke_check "POST /v1/vectors/upsert-chunks (key outside the CHUNK set) -> 422 chunk_metadata_key_refused naming title and its catalog home" \
+      "d.get('reason')=='chunk_metadata_key_refused' and d.get('refused')==[{'key':'title','class':'DOCUMENT','home':'catalog'}] and d.get('refused_chunks')==1"
   fi
 
   SMOKE_BODY="$("$E2E_PYTHON" -c "import json;print(json.dumps({'query':'$SMOKE_CHUNK_TEXT','collections':['$SMOKE_VEC_COLLECTION'],'n_results':5}))")"

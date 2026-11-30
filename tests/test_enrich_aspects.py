@@ -16,6 +16,7 @@ short-circuit at the ``select_config`` step.
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 from datetime import UTC, datetime, timedelta
@@ -39,13 +40,16 @@ pytestmark = pytest.mark.usefixtures("named_collection_rows")  # RDR-229 P2.9: p
 # identical cache in tests/test_document_aspects_store.py for the full
 # rationale. One real registration per test, memoized on the test's
 # freshly-minted NX_SERVICE_TOKEN.
-_doc_id_cache: dict[str, str] = {}
+_doc_id_cache: dict[tuple[str, str], str] = {}
 
 
-def _shared_doc_id() -> str:
-    key = os.environ.get("NX_SERVICE_TOKEN", "")
+def _doc_id_for(source_path: str = "") -> str:
+    """One real catalog document per (test, source_path). nexus-bocft: doc_id is the identity of an aspect
+    row and the live upsert replaces a document's other rows, so rows that stand for different documents
+    must carry different doc_ids; the same source_path always maps to the same document."""
+    key = (os.environ.get("NX_SERVICE_TOKEN", ""), source_path)
     if key not in _doc_id_cache:
-        _doc_id_cache[key] = register_real_doc_id()
+        _doc_id_cache[key] = register_real_doc_id(title=f"aspect fixture doc {source_path}")
     return _doc_id_cache[key]
 
 
@@ -128,21 +132,23 @@ def _make_record(
         # Mirror the going-forward writer contract: extract_aspects'
         # _build_record / _empty_record populate source_uri via uri_for.
         source_uri=uri_for(collection, source_path),
-        doc_id=doc_id if doc_id is not None else _shared_doc_id(),
+        doc_id=doc_id if doc_id is not None else _doc_id_for(source_path),
     )
 
 
-def _register_entries(cat: Catalog, source_paths: list[str]) -> None:
+def _register_entries(cat: Catalog, source_paths: list[str]) -> dict[str, str]:
     """Register one paper-style entry per source_path under the
-    knowledge__delos physical collection."""
+    knowledge__delos physical collection. Returns {source_path: tumbler}."""
     owner = cat.register_owner("knowledge", "curator")
+    tumblers: dict[str, str] = {}
     for sp in source_paths:
-        cat.register(
+        tumblers[sp] = str(cat.register(
             owner, Path(sp).stem,
             content_type="paper",
             physical_collection="knowledge__delos",
             file_path=sp,
-        )
+        ))
+    return tumblers
 
 
 @pytest.fixture()
@@ -673,7 +679,10 @@ class TestDefaultExtraction:
 
         def fake_extract(content, source_path, collection, **_kw):
             extracted_calls.append(source_path)
-            return _make_record(source_path=source_path)
+            # The real extractor builds a record with NO doc_id; the verb stamps the
+            # catalog entry's tumbler. A shared fixture doc_id would make the two entries
+            # one document, and one row per doc_id (nexus-bocft) would leave one.
+            return _make_record(source_path=source_path, doc_id="")
 
         monkeypatch.setattr(
             "nexus.aspect_extractor.extract_aspects", fake_extract,
@@ -692,6 +701,70 @@ class TestDefaultExtraction:
         with T2Database(db_path) as db:
             count = len(db.document_aspects.list_by_collection("knowledge__delos"))
         assert count == 2
+
+        # ── nexus-bocft, folded into this tenant test (a new test would mint a tenant of its own):
+        # doc_id is the identity of an aspect row, source_path only its upsert key. Three notes with
+        # NO file_path, the shape of an MCP store_put document.
+        self._doc_id_is_the_identity(db_path, cat)
+
+    @staticmethod
+    def _doc_id_is_the_identity(db_path, cat) -> None:
+        from nexus.commands.enrich import _select_entries, aspects_list_cmd  # noqa: PLC0415 — deferred: heavy import, kept out of collection
+        from nexus.db.t2 import T2Database  # noqa: PLC0415 — deferred: heavy import, kept out of collection
+        from nexus.db.t2.http_document_aspects_store import _record_to_body  # noqa: PLC0415 — deferred: heavy import, kept out of collection
+
+        owner = cat.register_owner("knowledge", "curator")
+
+        def note(title: str) -> str:
+            return str(cat.register(owner, title, content_type="paper", physical_collection="knowledge__delos"))
+
+        covered = note("bocft covered note")   # a row under its CHUNK HASH, which is neither file_path nor title
+        gap = note("bocft gap note")           # no row at all: the control
+        dup = note("bocft duplicated note")    # two rows, as writers left them before the one-row rule
+        with T2Database(db_path) as db:
+            assert db.document_aspects.upsert(_make_record(source_path="c" * 64, doc_id=covered)) is True
+            # Duplicates are planted with the IMPORT verb: the live upsert replaces a document's other rows.
+            for path, at in (("d" * 64, "2026-11-28T10:00:00+00:00"), ("bocft duplicated note", "2026-11-28T11:00:00+00:00")):
+                db.document_aspects.import_aspect(_record_to_body(
+                    dataclasses.replace(_make_record(source_path=path, doc_id=dup), extracted_at=at)))
+
+        # 1. gap-fill and --missing match on doc_id: the covered note is not paid for again.
+        selected = {str(e.tumbler) for e in _select_entries(
+            collection="knowledge__delos", re_extract=False, extractor_version="1")}
+        assert gap in selected, "step 1: the control note has no row and must be selected"
+        assert covered not in selected and dup not in selected, "step 1: a row under another source_path covers the note"
+        listed = CliRunner().invoke(aspects_list_cmd, ["--collection", "knowledge__delos", "--missing", "--json"])
+        assert listed.exit_code == 0, listed.output
+        missing = json.loads(listed.stdout)
+        assert {g["tumbler"] for g in missing["gaps"]} == selected, "step 1: the two verbs agree on what is missing"
+        assert "c" * 64 not in missing["orphaned_aspect_rows"], "step 1: the hash-keyed row has a live entry; not an orphan"
+
+        # 2. aspects-show finds a title-only, hash-keyed note (it used to refuse an entry with no file_path).
+        shown = CliRunner().invoke(enrich, ["aspects-show", covered, "--json"])
+        assert shown.exit_code == 0, shown.output
+        assert json.loads(shown.stdout)["source_path"] == "c" * 64, "step 2: aspects-show reads by doc_id"
+
+        # 3. aspects-duplicates: refuses an unknown collection, says what it examined, reports then cleans.
+        bogus = CliRunner().invoke(enrich, ["aspects-duplicates", "--collection", "knowledge__no-such-collection"])
+        assert bogus.exit_code != 0 and "No catalog rows in" in bogus.output, "step 3: an unknown collection is refused"
+        report = CliRunner().invoke(enrich, ["aspects-duplicates", "--json"])
+        assert report.exit_code == 0, report.output
+        out = json.loads(report.stdout)
+        assert out["examined"]["rows"] >= 5, "step 3: the report counts what it looked at (p1, p2, covered and two of dup)"
+        groups = {g["doc_id"]: g for g in out["duplicates"] if g["collection"] == "knowledge__delos"}
+        assert set(groups) == {dup}, "step 3: exactly the duplicated note"
+        assert groups[dup]["keep"]["source_path"] == "bocft duplicated note", "step 3: the newer row is kept"
+        assert [d["source_path"] for d in groups[dup]["drop"]] == ["d" * 64]
+        with T2Database(db_path) as db:
+            assert len([r for r in db.document_aspects.list_by_collection("knowledge__delos") if r.doc_id == dup]) == 2
+        applied = CliRunner().invoke(enrich, ["aspects-duplicates", "--collection", "knowledge__delos", "--apply"])
+        assert applied.exit_code == 0, applied.output
+        assert "d" * 64 in applied.output, "step 3: names what it deleted"
+        with T2Database(db_path) as db:
+            left = [r.source_path for r in db.document_aspects.list_by_collection("knowledge__delos") if r.doc_id == dup]
+        assert left == ["bocft duplicated note"], "step 3: one row per document"
+        again = json.loads(CliRunner().invoke(enrich, ["aspects-duplicates", "--collection", "knowledge__delos", "--json"]).stdout)
+        assert again["duplicates"] == [], "step 3: clean"
 
     def test_done_summary_reports_by_extractor_when_shape_routed(
         self, env, monkeypatch: pytest.MonkeyPatch,
@@ -764,8 +837,9 @@ class TestDefaultExtraction:
 
         monkeypatch.setattr(
             "nexus.aspect_extractor.extract_aspects",
+            # No doc_id, as the real extractor builds it: the verb stamps each entry's tumbler.
             lambda content, source_path, collection, **_kw: _make_record(
-                source_path=source_path,
+                source_path=source_path, doc_id="",
             ),
         )
 
@@ -895,21 +969,25 @@ class TestReExtract:
         existing aspect row has model_version < v (or no row at all)
         are processed."""
         _, db_path, cat = env
-        _register_entries(cat, [
+        docs = _register_entries(cat, [
             "/papers/p1.pdf", "/papers/p2.pdf", "/papers/p3.pdf",
         ])
 
         # Pre-populate document_aspects: p1 at old version, p2 at new
-        # version, p3 has no row.
+        # version, p3 has no row. Each row names ITS entry's tumbler:
+        # coverage is by doc_id (nexus-bocft), so rows sharing one fixture
+        # doc_id would all be "the same document".
         from nexus.db.t2 import T2Database
         with T2Database(db_path) as db:
             db.document_aspects.upsert(_make_record(
                 source_path="/papers/p1.pdf",
                 model_version="claude-haiku-4-1",
+                doc_id=docs["/papers/p1.pdf"],
             ))
             db.document_aspects.upsert(_make_record(
                 source_path="/papers/p2.pdf",
                 model_version="claude-haiku-4-5-20251001",
+                doc_id=docs["/papers/p2.pdf"],
             ))
 
         re_extracted: list[str] = []
@@ -2289,7 +2367,7 @@ class TestDay2Ops:
                 model_version="claude-haiku-4-5-20251001",
                 extractor_name="scholarly-paper-v1",
                 source_uri=None,  # legacy / unbackfilled
-                doc_id=_shared_doc_id(),
+                doc_id=_doc_id_for("/legacy.pdf"),
             ))
 
         runner = CliRunner()
@@ -2331,7 +2409,7 @@ class TestDay2Ops:
                 model_version="claude-haiku-4-5-20251001",
                 extractor_name="scholarly-paper-v1",
                 source_uri="file:///local.md",
-                doc_id=_shared_doc_id(),
+                doc_id=_doc_id_for("/local.md"),
             ))
 
         runner = CliRunner()
@@ -2483,7 +2561,7 @@ class TestDeleteAll:
                     model_version="claude-haiku-4-5-20251001",
                     extractor_name="scholarly-paper-v1",
                     source_uri=uri_for(collection, sp),
-                    doc_id=_shared_doc_id(),
+                    doc_id=_doc_id_for(sp),
                 ))
 
     # ── argument validation ──────────────────────────────────────────────

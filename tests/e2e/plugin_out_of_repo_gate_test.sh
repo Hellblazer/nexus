@@ -903,12 +903,13 @@ case "$rc" in 0) expect_has "a clean tree reports PASSED (static pass only)" "$(
               *) expect_has "a failing tree reports FAILED on the last line" "$(printf '%s\n' "$out" | tail -1)" "GATE FAILED" ;; esac
 
 # ---- 7. the behaviour pass (nexus-sby49.3) --------------------------------------------------------
-# A plugin named conexus that carries hooks and no hooks/audience.yaml is UNVERIFIED, never a pass; --no-behaviour skips the
+# A behaviour pass with no audience manifest (the repository's tests/plugin-audience.yaml, or NX_GATE_AUDIENCE_MANIFEST) is
+# UNVERIFIED, never a pass; --no-behaviour skips the
 # pass; any other plugin never runs it. (The leg itself is tested in tests/test_plugin_behaviour_leg.py.)
 BH="$WORKDIR/bh-conexus"; mkplugin "$BH" conexus 1.0.0; mkdir -p "$BH/hooks"; printf '{"hooks": {}}\n' >"$BH/hooks/hooks.json"
 export NX_GATE_CONEXUS_FLOOR="1 1"
-out="$(bash "$GATE" --plugin "$BH" --static-only --allowlist "$NOALLOW" 2>&1)"; rc=$?
-expect_eq "a conexus plugin with hooks and no audience.yaml is UNVERIFIED (exit 2)" 2 "$rc"
+out="$(NX_GATE_AUDIENCE_MANIFEST="$WORKDIR/no-such-manifest.yaml" bash "$GATE" --plugin "$BH" --static-only --allowlist "$NOALLOW" 2>&1)"; rc=$?
+expect_eq "a behaviour pass with no audience manifest is UNVERIFIED (exit 2)" 2 "$rc"
 expect_has "naming the missing manifest or the missing uv" "$out" "UNVERIFIED"
 expect_has "the closing verdict is UNVERIFIED, never PASSED" "$(printf '%s\n' "$out" | tail -1)" "PLUGIN OUT-OF-REPO GATE UNVERIFIED"
 out="$(bash "$GATE" --plugin "$BH" --static-only --no-behaviour --allowlist "$NOALLOW" 2>&1)"; rc=$?

@@ -102,9 +102,16 @@ class PlpgsqlCheckGateTest {
     static java.util.Set<String> scanned;
     static long buildMillis;
 
-    /** What the plpgsql_check image adds to the product's Postgres image. */
+    /**
+     * What the plpgsql_check image adds to the product's Postgres image. The version is pinned since the image's
+     * rebuild on chas on 2026-11-29 picked up 2.11.1 (Service CI run 46246477188): 2.11 reports a
+     * new level, {@code security extra} (unqualified identifiers, no SET search_path), whenever {@code all_warnings}
+     * is on, and neither {@code security_warnings => false} nor {@code extra_security_warnings_level => 0} turns it
+     * off, so 2.11 fails this gate on about 1,900 findings in functions it passed before. Moving to 2.11 changes
+     * the gate's criterion. When pgdg stops serving this version the image build fails loudly; it never falls back.
+     */
     static final String PLPGSQL_CHECK_INSTALL =
-        "apt-get update && apt-get install -y --no-install-recommends postgresql-17-plpgsql-check"
+        "apt-get update && apt-get install -y --no-install-recommends postgresql-17-plpgsql-check=2.10.16-1.pgdg12+2"
             + " && rm -rf /var/lib/apt/lists/*";
 
     static final String PLPGSQL_CHECK_REPO = "nexus-test/pg17-plpgsql-check";
@@ -121,7 +128,7 @@ class PlpgsqlCheckGateTest {
      * Service CI jobs instead of repeating the apt download and the layer write on each (nexus-aca0q.2: about
      * 40 MB of container writes per job on chas). The cache keys on the base image's ID and the instructions,
      * not the tag, so the week also goes INTO the recipe (a LABEL before the RUN): a new week misses the cache
-     * and apt serves a current plpgsql_check. The pool's weekly prune never removes a tagged image, so the
+     * and the image is rebuilt with the pinned plpgsql_check. The pool's weekly prune never removes a tagged image, so the
      * build removes this repo's older tags itself ({@link #removeOlderTags}).
      */
     static String plpgsqlCheckImageName(String week) {

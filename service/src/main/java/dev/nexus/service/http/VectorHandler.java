@@ -521,16 +521,10 @@ public final class VectorHandler implements HttpHandler {
                 headers.getFirst("User-Agent"), headers.getFirst(CLIENT_VERSION_HEADER));
     }
 
-    /**
-     * Log mode of the chunk-metadata allow-list (RDR-236 Phase 4 Step 2a, nexus-6pfgb.66): counts and logs a write
-     * that names a key outside the CHUNK set, then lets it proceed. Called after the request is validated and before
-     * any write, the place Step 2c's refusal will sit; it never throws.
-     */
-    private void observeChunkKeys(HttpExchange ex, String tenant, String collection, String route,
-                                  List<Map<String, Object>> metadatas, int requested) {
-        var headers = ex.getRequestHeaders();
-        chunkKeyCheck.observe(tenant, collection, route, metadatas, requested,
-                headers.getFirst("User-Agent"), headers.getFirst(CLIENT_VERSION_HEADER));
+    /** The chunk-metadata allow-list (RDR-236 Phase 4 Step 2, nexus-6pfgb.66): true when it answered the 422 and the caller returns. */
+    private boolean observeChunkKeys(HttpExchange ex, String tenant, String collection, String route,
+                                     List<Map<String, Object>> metadatas, int requested) throws IOException {
+        return ChunkKeyGate.refused(ex, chunkKeyCheck, tenant, collection, route, metadatas, requested);
     }
 
     /**
@@ -657,7 +651,7 @@ public final class VectorHandler implements HttpHandler {
                     "ids length " + ids.size() + " != documents length " + documents.size());
         }
 
-        observeChunkKeys(ex, tenant, collection, "upsert-chunks", metadatas, ids.size());
+        if (observeChunkKeys(ex, tenant, collection, "upsert-chunks", metadatas, ids.size())) return;
         if (embeddings != null) {
             // Same-model vector PASSTHROUGH (nexus-hxry2): store the supplied vectors
             // verbatim, no embedder call (token usage 0). Dimension is validated
@@ -1593,7 +1587,7 @@ public final class VectorHandler implements HttpHandler {
                     "metadatas length " + metadatas.size() + " != ids length " + ids.size());
         }
 
-        observeChunkKeys(ex, tenant, collection, "update-metadata", metadatas, ids.size());
+        if (observeChunkKeys(ex, tenant, collection, "update-metadata", metadatas, ids.size())) return;
         // RDR-181 (bead nexus-f0r8p.2): updateMetadata now returns the actual
         // affected-row count rather than void — report it verbatim instead of
         // assuming every id existed (a stale/deleted id previously reported as

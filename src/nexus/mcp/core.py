@@ -46,6 +46,7 @@ from nexus.db.t2.records import ReplySpec
 from nexus.db.t3 import verify_collection_deep
 from nexus.migration.banner import degrade_loud_when_migrating
 from nexus import sensitivity as _sensitivity  # reads go through the module so one test patch reaches every entry point
+from nexus.label_quote import unquote_label  # nexus-o5vbo: a quoted corpus part names a label exactly
 from nexus.sensitivity import ReadSensitivity, bound_to
 from nexus.sensitive_output import (
     BADGE as _SENSITIVE_BADGE,
@@ -3986,7 +3987,8 @@ def search(
     corpus: Annotated[str, Field(
         description=(
             "Corpus prefixes or full collection names, comma-separated; \"all\" for "
-            "every corpus. \"knowledge\" means every live knowledge__* subject "
+            "every corpus. A label that is itself a wildcard word is named with double quotes "
+            "inside the value: '\"all\"'. \"knowledge\" means every live knowledge__* subject "
             "collection, the same scope store_get/store_list give it."
         ),
     )] = "knowledge,code,docs",
@@ -4265,6 +4267,13 @@ def _resolve_corpus_target(
     prefix; a ``__``-qualified part is a collection name; a bare part is a
     corpus prefix resolved against the live collection list.
 
+    A part in double quotes names the label inside exactly (nexus-o5vbo,
+    :mod:`nexus.label_quote`): ``"all"`` is the label ``all``, not the
+    wildcard, and ``"code"`` is the label ``code``, not the content-type
+    fan-out. A quoted label with no ``__`` is looked up by exact name only;
+    one with ``__`` resolves as the same name would unquoted. An unquoted
+    part reads exactly as before.
+
     Within one bare-prefix part's fan-out, a collection is dropped per
     :func:`_fanout_exclusions_for_group` (nexus-rbhci) -- see that
     function's docstring for the full rule. An explicitly named collection
@@ -4303,7 +4312,8 @@ def _resolve_corpus_target(
     # get_fanout_counts); names come from the cheap routing listing.
     counts_up_front: dict[str, int] | None = None
     if corpus == "all" or any(
-        part.strip() and not _names_a_collection(part.strip()) for part in corpus.split(",")
+        bare and not quoted and not _names_a_collection(bare)
+        for bare, quoted in (unquote_label(part.strip()) for part in corpus.split(","))
     ):
         counts_up_front = _get_fanout_counts()
     all_names = _get_collection_names()
@@ -4316,8 +4326,13 @@ def _resolve_corpus_target(
         corpus = ",".join(seen) if seen else "knowledge,code,docs,rdr"
     target: list[str] = []
     for part in corpus.split(","):
-        part = part.strip()
+        part, quoted = unquote_label(part.strip())
         if not part:
+            continue
+        if quoted and not _names_a_collection(part):
+            # nexus-o5vbo: a quoted dunder-free label is that exact label: never "all", a content-type
+            # fan-out or a label-pattern prefix.
+            target.extend(n for n in all_names if n == part)
             continue
         # *part* is a user-typed --corpus TOKEN: see _names_a_collection above.
         if _names_a_collection(part):
@@ -4708,7 +4723,10 @@ def _dedup_by_id_keep_best(rows: list[dict], limit: int) -> list[dict]:
 def search_metadata_scoped(
     query: Annotated[str, Field(description="Search query text.")],
     corpus: Annotated[str, Field(
-        description="Corpus prefixes or full collection names, comma-separated; \"all\" for all.",
+        description=(
+            "Corpus prefixes or full collection names, comma-separated; \"all\" for all. "
+            "A label that is itself a wildcard word is named with double quotes inside the value: '\"all\"'."
+        ),
     )] = "knowledge,code,docs",
     limit: Annotated[int, Field(description="Max rows returned, after per-document dedup.")] = 10,
     content_type: Annotated[str, Field(description="Catalog content_type filter; \"\" = no filter.")] = "",
@@ -4857,7 +4875,10 @@ def search_topic_scoped(
     query: Annotated[str, Field(description="Search query text.")],
     topic: Annotated[str, Field(description="Topic label (see `nx taxonomy discover`).")],
     corpus: Annotated[str, Field(
-        description="Corpus prefixes or full collection names, comma-separated; \"all\" for all.",
+        description=(
+            "Corpus prefixes or full collection names, comma-separated; \"all\" for all. "
+            "A label that is itself a wildcard word is named with double quotes inside the value: '\"all\"'."
+        ),
     )] = "knowledge,code,docs",
     limit: Annotated[int, Field(description="Max rows returned.")] = 10,
     structured: Annotated[bool, Field(
@@ -4959,7 +4980,10 @@ def search_graph_hop(
         description="Seed document tumbler(s) to traverse from (a list, or a single string).",
     )],
     corpus: Annotated[str, Field(
-        description="Corpus prefixes or full collection names, comma-separated; \"all\" for all.",
+        description=(
+            "Corpus prefixes or full collection names, comma-separated; \"all\" for all. "
+            "A label that is itself a wildcard word is named with double quotes inside the value: '\"all\"'."
+        ),
     )] = "knowledge,code,docs",
     limit: Annotated[int, Field(description="Max rows returned, after per-document dedup.")] = 10,
     link_type: Annotated[str, Field(
@@ -5113,7 +5137,10 @@ def search_graph_hop(
 def search_aspect_scoped(
     query: Annotated[str, Field(description="Search query text.")],
     corpus: Annotated[str, Field(
-        description="Corpus prefixes or full collection names, comma-separated; \"all\" for all.",
+        description=(
+            "Corpus prefixes or full collection names, comma-separated; \"all\" for all. "
+            "A label that is itself a wildcard word is named with double quotes inside the value: '\"all\"'."
+        ),
     )] = "knowledge,code,docs",
     limit: Annotated[int, Field(description="Max rows returned, after per-document dedup.")] = 10,
     field: Annotated[str, Field(
@@ -5295,6 +5322,7 @@ def query(
     corpus: Annotated[str, Field(
         description=(
             "Corpus prefix or full collection name; \"all\" for every corpus. "
+            "A label that is itself a wildcard word is named with double quotes inside the value: '\"all\"'. "
             "Empty (default) means every knowledge__* collection when no catalog "
             "param is set; with one (author, content_type, follow_links, "
             "subtree), the content_type's own corpus when it names one "
@@ -9747,7 +9775,7 @@ def mailbox_send(
     seat, the send is refused, naming the name. A retired alias past its
     7-day grace is refused with "renamed to <new> on <date>". `from_address`, when given, must be an
     agent id, this server's own session id or its own identity (any other session id or identity is
-    refused; `from` is a claim, JDR-002). With no `from_address`, the sender
+    refused; `from` is a claim). With no `from_address`, the sender
     defaults to this MCP server's own current session, and is refused
     when that cannot be resolved. A missing or blank `body` is refused too.
     Each refusal writes nothing.

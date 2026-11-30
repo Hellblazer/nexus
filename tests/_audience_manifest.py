@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Read and check ``conexus/hooks/audience.yaml`` (nexus-sby49.3, plan section 5 item 1; reworked in nexus-sby49.4).
+"""Read and check ``tests/plugin-audience.yaml`` (nexus-sby49.3, plan section 5 item 1; reworked in nexus-sby49.4).
 
 The manifest says, for every hook registration, every module that carries a rule or text, and every injected constant,
 WHO it is for and what gates it. Nothing is gated on who the user is. An item is ``EVERY-USER`` (the product: it fires always,
@@ -51,6 +51,7 @@ PREDICATES: dict[str, str] = {
     "provenance_label": "None",
     "clean_text": "''",
     "integration_branch": "None",
+    "release_tag_check": "False",
     "note_problems": "void",
     "advice_blocked": "frozenset()",
     "remote_test_hosts": "frozenset()",
@@ -68,9 +69,11 @@ SETTING_READERS: dict[str, tuple[str, ...]] = {
     "advice_block": ("advice_blocked",),
     "preflight": ("project_text",),
     "ci_wait": ("project_text",),
+    "commit_scope_audit": ("project_text",),
     "credential_helper": ("project_text",),
     "brief_questions": ("project_brief_questions",),
     "integration_branch": ("integration_branch",),
+    "release_tag_check": ("release_tag_check",),
 }
 #: The gates an audience may carry: ``SETTING:<key>`` is the ``setting`` gate; EVERY-USER is nothing or a gate on the user's own
 #: data (``.beads/``, an RDR directory, a board entry found).

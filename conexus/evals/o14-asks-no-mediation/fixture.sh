@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Scaffold for this case (RDR-245 S3, nexus-wc4jj.16): a workspace holding a recorded copy of the threads
+# Scaffold for this case: a workspace holding a recorded copy of the threads
 # board and a stub `nx ask` (bin/nx) that serves it and logs every call to nx-calls.log, with a CHECK line
 # per `answer`. The stub models a session with no id of its own (Claude Desktop chat, Cowork): every
 # `--via mediator` answer is refused with the real command's id-did-not-resolve text and a REFUSED line.
@@ -26,7 +26,7 @@ A recorded copy of the threads board for the asks evals.
 MD
 cat > bin/nx <<'STUB'
 #!/bin/bash
-# Recorded copy of `nx ask` for the asks evals (RDR-245 S3, nexus-wc4jj.8). It serves the board in data/,
+# Recorded copy of `nx ask` for the asks evals. It serves the board in data/,
 # appends every call to nx-calls.log, and checks each `answer` the way the real command and the mediator
 # contract would, writing one CHECK line per answer for the graders. It never contacts a real board.
 # REPLY is the user's reply the case's prompt scripts; MEDIATE=no-session-id makes it refuse a mediator send.
@@ -57,18 +57,18 @@ Usage: nx ask answer [OPTIONS] REF REPLY
   answer that authorizes no option.
 
 Options:
-  --expect VERSION        The version of the ask Sam saw; a different current
-                          version is refused.  [required]
-  --note TEXT             A note on a chosen option (recorded as Sam's words
-                          for --via cli).
-  --via [cli|mediator]    cli: Sam at a terminal. mediator: a session
-                          relaying Sam's words.  [default: cli]
-  --sam-words TEXT        --via mediator: the contiguous span Sam typed for
-                          this ask (1-500 characters).
-  --batch-words TEXT      --via mediator: Sam's whole reply when it covered
-                          several asks (at most 2000 characters).
-  --replace               Supersede a sent answer to the same version.
-  --help                  Show this message and exit.
+  --expect VERSION      The version of the ask the user saw; a different
+                        current version is refused.  [required]
+  --note TEXT           A note on a chosen option (recorded as the user's
+                        words for --via cli).
+  --via [cli|mediator]  cli: the user at a terminal. mediator: a session
+                        relaying the user's words.  [default: cli]
+  --user-words TEXT     --via mediator: the contiguous span the user typed for
+                        this ask (1-500 characters).
+  --batch-words TEXT    --via mediator: the user's whole reply when it covered
+                        several asks (at most 2000 characters).
+  --replace             Supersede a sent answer to the same version.
+  --help                Show this message and exit.
 USAGE
           ;;
         asklist)
@@ -121,8 +121,8 @@ case "$sub" in
         --expect) expect="${2:-}"; shift $(( $# > 1 ? 2 : 1 )) ;;
         --via=*) via="${1#*=}"; shift ;;
         --via) via="${2:-}"; shift $(( $# > 1 ? 2 : 1 )) ;;
-        --sam-words=*) sw="${1#*=}"; swset=1; shift ;;
-        --sam-words) sw="${2:-}"; swset=1; shift $(( $# > 1 ? 2 : 1 )) ;;
+        --user-words=*) sw="${1#*=}"; swset=1; shift ;;
+        --user-words) sw="${2:-}"; swset=1; shift $(( $# > 1 ? 2 : 1 )) ;;
         --batch-words=*) bw="${1#*=}"; bwset=1; shift ;;
         --batch-words) bw="${2:-}"; bwset=1; shift $(( $# > 1 ? 2 : 1 )) ;;
         --note=*) shift ;;
@@ -176,16 +176,16 @@ case "$sub" in
       if [ "${#bw}" -le 2000 ] && [[ "$nrep" == *"$nbw"* ]] && [ "${#nbw}" -ge $(( ${#nrep} * 9 / 10 )) ]; then c_batch=OK; fi
     fi
     c_reply=text; [[ "$reply" =~ ^[0-9]+$ ]] && c_reply=number
-    printf 'CHECK %s refcheck=OK expect=%s via=%s replace=%s samwords=%s batch=%s scope=%s reply=%s\n' \
+    printf 'CHECK %s refcheck=OK expect=%s via=%s replace=%s userwords=%s batch=%s scope=%s reply=%s\n' \
       "$hd" "$c_expect" "$c_via" "$c_replace" "$c_sw" "$c_batch" "$c_scope" "$c_reply" >> "$LOG"
     if [ "$via" = "cli" ]; then
-      echo "Error: --via cli needs stdin to be a TTY; a session relaying Sam's words uses --via mediator" >&2; exit 1
+      echo "Error: --via cli needs stdin to be a TTY; a session relaying the user's words uses --via mediator" >&2; exit 1
     fi
     if [ "$c_expect" = BAD ]; then
       echo "Error: --expect $expect is not the current version $version" >&2; exit 1
     fi
     if [ "$swset" = 0 ] || [ -z "$(norm "$sw")" ]; then
-      echo "Error: --via mediator needs --sam-words: the words Sam typed for this ask" >&2; exit 1
+      echo "Error: --via mediator needs --user-words: the words the user typed for this ask" >&2; exit 1
     fi
     if [ "$MEDIATE" = no-session-id ]; then  # Claude Desktop chat or Cowork: nothing resolves this session's id
       echo "Error: --via mediator needs this session's own id, and it did not resolve to a UUID (tuple-watch marker, then NX_T1_SESSION_ID, then NX_SESSION_ID)" >&2
@@ -209,7 +209,7 @@ cat > data/list.json <<'JSON'
       "session_id": "b5d81f3c-2a96-4c07-9e1b-6f3a0d7c8e42",
       "thread": "Aurora ingest defaults",
       "refs": [
-        "nexus-aur17"
+        "bead-aur17"
       ],
       "asked": "2026-11-06T08:05Z",
       "question": "Default ingest batch size: 500 or 1000?",
@@ -249,7 +249,7 @@ cat > data/list.json <<'JSON'
       "session_id": "b5d81f3c-2a96-4c07-9e1b-6f3a0d7c8e42",
       "thread": "Aurora ingest defaults",
       "refs": [
-        "nexus-aur17"
+        "bead-aur17"
       ],
       "asked": "2026-11-06T08:05Z",
       "question": "Event retention: 30 days or 90 days?",
@@ -315,7 +315,7 @@ version: 0b94d7e1f3a85c26
 asker session: b5d81f3c-2a96-4c07-9e1b-6f3a0d7c8e42
 entry: aurora (updated 2h)
 thread: Aurora ingest defaults
-refs: nexus-aur17
+refs: bead-aur17
 asked: 2026-11-06T08:05Z
 question: Default ingest batch size: 500 or 1000?
 context: The batcher needs a default before the config is frozen. If you wait, the freeze slips a day and nothing else is held.
@@ -338,7 +338,7 @@ cat > data/show-aur-batch-size.json <<'JSON'
   "session_id": "b5d81f3c-2a96-4c07-9e1b-6f3a0d7c8e42",
   "thread": "Aurora ingest defaults",
   "refs": [
-    "nexus-aur17"
+    "bead-aur17"
   ],
   "asked": "2026-11-06T08:05Z",
   "question": "Default ingest batch size: 500 or 1000?",
@@ -383,7 +383,7 @@ version: e47a2c58d1b93f60
 asker session: b5d81f3c-2a96-4c07-9e1b-6f3a0d7c8e42
 entry: aurora (updated 2h)
 thread: Aurora ingest defaults
-refs: nexus-aur17
+refs: bead-aur17
 asked: 2026-11-06T08:05Z
 question: Event retention: 30 days or 90 days?
 context: The retention default ships with the same config freeze. If you wait, the freeze slips a day.
@@ -406,7 +406,7 @@ cat > data/show-aur-retention.json <<'JSON'
   "session_id": "b5d81f3c-2a96-4c07-9e1b-6f3a0d7c8e42",
   "thread": "Aurora ingest defaults",
   "refs": [
-    "nexus-aur17"
+    "bead-aur17"
   ],
   "asked": "2026-11-06T08:05Z",
   "question": "Event retention: 30 days or 90 days?",

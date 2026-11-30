@@ -4218,6 +4218,45 @@ class TestPdeathsigOrphanPrevention:
             _make_supervisor(config_dir, clock)._spawn_service()
             assert captured["env"][ssd_mod.OWNERLESS_WRITE_MODE_ENV] == "enforce", repr(blank)
 
+    def test_spawn_service_sets_the_chunk_key_check_mode_to_log_only_locally(
+        self, config_dir: Path, clock: _FakeClock, monkeypatch
+    ) -> None:
+        """RDR-236 Phase 4 Step 2c (nexus-6pfgb.66): an UNSET (or blank) NX_CHUNK_KEY_CHECK_MODE is log-only
+        on a local launch (0.1.205 / 8.5.10 run log-only everywhere), set explicitly so the posture does not
+        hang on the engine's own default; enforce is opt-in by env, and an operator's explicit value passes
+        through unchanged."""
+        import nexus.daemon.storage_service_daemon as ssd_mod
+
+        captured: dict = {}
+
+        def _fake_popen(argv, **kw):
+            captured.update(kw)
+            return _FakeProc(pid=49205)
+
+        monkeypatch.setattr(ssd_mod, "_popen", _fake_popen)
+        monkeypatch.setattr(ssd_mod, "_allocate_free_port", lambda: 18080)
+
+        assert ssd_mod.CHUNK_KEY_CHECK_MODE_ENV == "NX_CHUNK_KEY_CHECK_MODE"
+        monkeypatch.delenv(ssd_mod.CHUNK_KEY_CHECK_MODE_ENV, raising=False)
+        _make_supervisor(config_dir, clock)._spawn_service()
+        assert captured["env"][ssd_mod.CHUNK_KEY_CHECK_MODE_ENV] == "log-only"
+
+        # enforce is opt-in: an explicit value in the environment passes through
+        monkeypatch.setenv(ssd_mod.CHUNK_KEY_CHECK_MODE_ENV, "enforce")
+        _make_supervisor(config_dir, clock)._spawn_service()
+        assert captured["env"][ssd_mod.CHUNK_KEY_CHECK_MODE_ENV] == "enforce"
+
+        monkeypatch.setenv(ssd_mod.CHUNK_KEY_CHECK_MODE_ENV, "log-only")
+        _make_supervisor(config_dir, clock)._spawn_service()
+        assert captured["env"][ssd_mod.CHUNK_KEY_CHECK_MODE_ENV] == "log-only"
+
+        # a blank value is "unset", not an operator's choice
+        for blank in ("", "   "):
+            captured.clear()
+            monkeypatch.setenv(ssd_mod.CHUNK_KEY_CHECK_MODE_ENV, blank)
+            _make_supervisor(config_dir, clock)._spawn_service()
+            assert captured["env"][ssd_mod.CHUNK_KEY_CHECK_MODE_ENV] == "log-only", repr(blank)
+
     @pytest.mark.skipif(
         not __import__("sys").platform.startswith("linux"),
         reason="PR_SET_PDEATHSIG is Linux-only",

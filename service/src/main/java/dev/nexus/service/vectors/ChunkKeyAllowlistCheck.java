@@ -17,11 +17,17 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 
 /**
- * RDR-236 Phase 4 Step 2a (nexus-6pfgb.66): the engine's chunk-metadata allow-list, in LOG MODE. A client write
- * that names a metadata key outside {@link ChunkMetadataKeys#CHUNK} is counted ({@link ChunkKeyAllowlistActivity})
- * and logged as one rate-limited {@code chunk_metadata_key_would_refuse} line, and then proceeds exactly as before:
- * nothing here refuses, rewrites or drops a key. Step 2b reads the log over a stated window; Step 2c turns the same
- * check into the 422 {@code chunk_metadata_key_refused}.
+ * RDR-236 Phase 4 Step 2 (nexus-6pfgb.66): the engine's chunk-metadata allow-list. A client write that names a
+ * metadata key outside {@link ChunkMetadataKeys#CHUNK} is counted ({@link ChunkKeyAllowlistActivity}) and logged as
+ * one rate-limited {@code chunk_metadata_key_would_refuse} line in either mode (Steps 2a and 2b). What follows is the
+ * runtime {@link ChunkKeyCheckMode} (Step 2c, {@code NX_CHUNK_KEY_CHECK_MODE}):
+ * <ul>
+ *   <li>{@link ChunkKeyCheckMode#LOG_ONLY} (the default when the variable is unset): the write proceeds exactly as
+ *       before; nothing here refuses, rewrites or drops a key;</li>
+ *   <li>{@link ChunkKeyCheckMode#ENFORCE}: {@link #observe} returns a {@link Refusal} and the handler answers the typed
+ *       422 {@code chunk_metadata_key_refused} before any write, embed or ledger effect. The refusal is a property of
+ *       the request's own metadata keys as sent; it does not hang off the count (see seam 2 below).</li>
+ * </ul>
  *
  * <p><b>Which keys.</b> The client may write the CHUNK keys only. Every other key is an offender, and its class
  * names where it belongs: {@code document} (the catalog document), {@code position} (the manifest row), {@code
@@ -36,7 +42,15 @@ import java.util.TreeSet;
  * {@code append} and {@code append_many} when they carry {@code chunks} (catalog handler, through the combined write
  * service). {@code delete_keys} and {@code metadata_delete_keys} are not inspected: they only remove keys.
  *
- * <p><b>Never fails a write.</b> The check is observation. It catches every RuntimeException and logs it at debug.
+ * <p><b>Never fails a write by itself: fail open, and count it.</b> The check catches every RuntimeException, counts it
+ * ({@link ChunkKeyAllowlistActivity#checkFailedTotal}, {@code chunk_metadata_key_check_failed_total} on {@code
+ * /v1/status}) and logs it (debug in log mode, warn in enforce, where it means a request that should have been refused
+ * was let through), and the write proceeds; a failure of the check never becomes a 5xx. Sam's ruling of 2026-11-28
+ * (T2 nexus [50250]): fail open and count, in enforce too. Failing closed later is one line in the catch.
+ *
+ * <p><b>The log line in enforce.</b> The event keeps its name {@code chunk_metadata_key_would_refuse} in both modes, so
+ * the Step 2b reader and its filters keep working; in enforce the line ends with {@code refused=true}, and a log-only
+ * line is byte for byte what Step 2a wrote.
  *
  * <p><b>What the line and the counters name.</b> Step 2b reads the log to find who writes which key, so the line
  * names the writer. The line carries the route, tenant, collection, the offending keys (the {@code other} keys
@@ -59,8 +73,9 @@ import java.util.TreeSet;
  *       The count is requests that offered a key, not writes that stored one.</li>
  *   <li>The append routes ({@code append}, {@code append_many}) observe every chunk in the body. The combined write
  *       later drops a chunk no manifest row references, and keeps the first of two chunks with one chash, so those
- *       routes can count an offending chunk the service never stores. Step 2c's refusal must not hang off this
- *       count alone on those two routes.</li>
+ *       routes can count an offending chunk the service never stores. Enforce refuses on the request's metadata
+ *       keys as sent, so a request carrying an offending chunk the combined write would have dropped is refused all
+ *       the same; the refusal does not depend on what the service would store.</li>
  *   <li>Writers inside the engine are not seen: {@code ReembedRunner.moveDocsCombined} and the {@code gc} restore
  *       SQL copy stored metadata verbatim and never pass a handler. A PDF pipeline row staged before an upgrade is
  *       uploaded later by a client, through {@code upsert-chunks}; it is seen only then, and only if that client
@@ -82,12 +97,19 @@ public final class ChunkKeyAllowlistCheck {
 
     /** Where an offending key belongs. */
     enum KeyClass {
-        DOCUMENT("document"), POSITION("position"), LEGACY("legacy"), OTHER("other");
+        DOCUMENT("document", "DOCUMENT", "catalog"),
+        POSITION("position", "POSITION", "manifest"),
+        LEGACY("legacy", "LEGACY", "retired"),
+        OTHER("other", "UNKNOWN", "none");
 
         private final String wire;
+        private final String refusedClass;
+        private final String home;
 
-        KeyClass(String wire) {
+        KeyClass(String wire, String refusedClass, String home) {
             this.wire = wire;
+            this.refusedClass = refusedClass;
+            this.home = home;
         }
 
         String wire() {
@@ -95,14 +117,59 @@ public final class ChunkKeyAllowlistCheck {
         }
     }
 
-    private final OwnerlessLogLimiter limiter;
+    /** Most offending keys the 422 body names; {@link Refusal#keysTotal} says how many offended. */
+    static final int REFUSED_KEYS_MAX = 100;
+    /** Longest offending key the 422 body carries (a longer one is cut). */
+    static final int REFUSED_KEY_MAX = 256;
 
+    /** One offending key as the 422 body names it: the key, its class and the place it belongs. */
+    public record RefusedKey(String key, String keyClass, String home) { }
+
+    /**
+     * What {@link #observe} found in ENFORCE mode: the data of the typed 422 {@code chunk_metadata_key_refused}.
+     *
+     * @param route          the route constant the handler passed
+     * @param collection     the collection the request named, as sent
+     * @param keys           the distinct offending keys in key order, at most {@link #REFUSED_KEYS_MAX}
+     * @param keysTotal      how many distinct keys offended (more than {@code keys.size()} when the list was cut)
+     * @param refusedChunks  chunks of the request that carried at least one offending key
+     * @param requested      chunks the request carried
+     */
+    public record Refusal(String route, String collection, List<RefusedKey> keys, int keysTotal, int refusedChunks,
+                          int requested) {
+    }
+
+    private final OwnerlessLogLimiter limiter;
+    private final ChunkKeyCheckPolicy policy;
+    /** Test seam: when set, runs inside the check's try block, so a test can force an internal error. */
+    private volatile Runnable faultForTests;
+
+    /** The mode comes from {@value ChunkKeyCheckMode#ENV}; an invalid value fails here, as the boot does. */
     public ChunkKeyAllowlistCheck() {
-        this(new OwnerlessLogLimiter(System::currentTimeMillis, ChunkKeyAllowlistActivity::recordLogOverflow));
+        this(ChunkKeyCheckPolicy.fromEnv());
+    }
+
+    public ChunkKeyAllowlistCheck(ChunkKeyCheckPolicy policy) {
+        this(new OwnerlessLogLimiter(System::currentTimeMillis, ChunkKeyAllowlistActivity::recordLogOverflow), policy);
     }
 
     ChunkKeyAllowlistCheck(OwnerlessLogLimiter limiter) {
+        this(limiter, ChunkKeyCheckPolicy.fromEnv());
+    }
+
+    ChunkKeyAllowlistCheck(OwnerlessLogLimiter limiter, ChunkKeyCheckPolicy policy) {
         this.limiter = limiter;
+        this.policy = java.util.Objects.requireNonNull(policy, "policy");
+    }
+
+    /** Test seam: {@code null} clears. Production never sets it. */
+    public void setFaultForTests(Runnable fault) {
+        this.faultForTests = fault;
+    }
+
+    /** The mode holder this check applies; the status route reports it and tests flip it. */
+    public ChunkKeyCheckPolicy policy() {
+        return policy;
     }
 
     /** Drops this check's log windows for {@code tenant} (the test-only tenant reset route); returns how many. */
@@ -138,18 +205,26 @@ public final class ChunkKeyAllowlistCheck {
     }
 
     /**
-     * Observe one chunk-write request's metadata objects. A null or non-map element is skipped.
+     * Observe one chunk-write request's metadata objects. A null or non-map element is skipped. The request is counted
+     * and logged in either mode; in ENFORCE the caller gets a {@link Refusal} and must answer 422 before any write.
      *
      * @param metadatas     the incoming metadata object of each chunk of the request
      * @param requested     how many chunks the request carries (the line names it beside the offending count)
      * @param userAgent     the request's {@code User-Agent}; may be null
      * @param clientVersion the request's {@code X-Nexus-Client-Version}; null or blank reads as {@code absent}
+     * @return the refusal to send, or null: nothing offended, the collection is a bypass, the mode is log-only, or the
+     *         check itself failed (it never fails a write)
      */
-    public void observe(String tenant, String collection, String route, Collection<?> metadatas, int requested,
+    public Refusal observe(String tenant, String collection, String route, Collection<?> metadatas, int requested,
                         String userAgent, String clientVersion) {
+        ChunkKeyCheckMode mode = policy.mode();   // read once: one request sees one mode
         try {
             if (metadatas == null || metadatas.isEmpty() || isBypass(collection)) {
-                return;
+                return null;
+            }
+            Runnable fault = faultForTests;
+            if (fault != null) {
+                fault.run();
             }
             Map<String, KeyClass> offending = new TreeMap<>();   // raw key -> class
             Map<?, ?> firstOffending = null;
@@ -172,31 +247,65 @@ public final class ChunkKeyAllowlistCheck {
                     }
                 }
             }
+            ChunkKeyAllowlistActivity.recordChecked();
             if (offending.isEmpty()) {
-                return;
+                return null;
             }
             String ua = OwnerlessLogText.quoted(userAgent, FIELD_MAX);
             String version = OwnerlessLogText.quoted(clientVersion, FIELD_MAX);
             Map<String, KeyClass> cleaned = new TreeMap<>();     // cleaned key text -> class
             offending.forEach((k, c) -> cleaned.put(keyText(k), c));
             ChunkKeyAllowlistActivity.recordWouldRefuse(route, cleaned);
+            Refusal refusal = null;
+            if (mode == ChunkKeyCheckMode.ENFORCE) {
+                ChunkKeyAllowlistActivity.recordRefused();
+                refusal = refusal(route, collection, offending, offendingChunks, requested);
+            }
             // One line per route, tenant, collection, key set and client per window: a second writer or a second
             // key set in the same collection is not the first one's suppressed repeat. The delimiter is stripped
             // from client text so a tenant-keyed eviction (which matches |tenant|) reads only the tenant field.
-            String limiterKey = route + "|" + tenant + "|" + OwnerlessLogText.quoted(collection, FIELD_MAX) + "|" + signature(offending.keySet())
-                + "|" + ua.replace('|', '/') + "|" + version.replace('|', '/');
-            long suppressed = limiter.tryAcquire(limiterKey);
-            if (suppressed < 0) {
-                return;
+            // The refusal is decided above: a failure of the limiter or the log line must never let a refused
+            // request through, so it is contained here.
+            try {
+                String limiterKey = route + "|" + tenant + "|" + OwnerlessLogText.quoted(collection, FIELD_MAX) + "|"
+                    + signature(offending.keySet()) + "|" + ua.replace('|', '/') + "|" + version.replace('|', '/');
+                long suppressed = limiter.tryAcquire(limiterKey);
+                if (suppressed >= 0) {
+                    log.warn("event=chunk_metadata_key_would_refuse route={} tenant={} collection=\"{}\" offending_keys=\"{}\" "
+                            + "offending_chunks={} requested={} user_agent=\"{}\" client_version=\"{}\" source_agent=\"{}\" "
+                            + "suppressed_since_last={}" + (refusal != null ? " refused=true" : ""),
+                        route, tenant, OwnerlessLogText.quoted(collection, 256), keyList(cleaned), offendingChunks,
+                        requested, ua, version, sourceAgent(firstOffending), suppressed);
+                }
+            } catch (RuntimeException e) {
+                log.debug("event=chunk_metadata_key_log_failed route={} error={}", route, e.toString());
             }
-            log.warn("event=chunk_metadata_key_would_refuse route={} tenant={} collection=\"{}\" offending_keys=\"{}\" "
-                    + "offending_chunks={} requested={} user_agent=\"{}\" client_version=\"{}\" source_agent=\"{}\" "
-                    + "suppressed_since_last={}",
-                route, tenant, OwnerlessLogText.quoted(collection, 256), keyList(cleaned), offendingChunks,
-                requested, ua, version, sourceAgent(firstOffending), suppressed);
+            return refusal;
         } catch (RuntimeException e) {
-            log.debug("event=chunk_metadata_key_check_failed route={} error={}", route, e.toString());
+            ChunkKeyAllowlistActivity.recordCheckFailed();
+            if (mode == ChunkKeyCheckMode.ENFORCE) {
+                log.warn("event=chunk_metadata_key_check_failed route={} mode=enforce error={}", route, e.toString());
+            } else {
+                log.debug("event=chunk_metadata_key_check_failed route={} error={}", route, e.toString());
+            }
+            // Fail open (Sam, T2 nexus [50250]): the write proceeds. To fail closed in enforce instead, add here:
+            //   if (mode == ChunkKeyCheckMode.ENFORCE) throw e;   (the handlers' catch-all answers 500, nothing written)
+            return null;
         }
+    }
+
+    private static Refusal refusal(String route, String collection, Map<String, KeyClass> offending,
+                                   int offendingChunks, int requested) {
+        List<RefusedKey> keys = new ArrayList<>();
+        for (var e : offending.entrySet()) {
+            if (keys.size() == REFUSED_KEYS_MAX) {
+                break;
+            }
+            String key = e.getKey();
+            keys.add(new RefusedKey(key.length() > REFUSED_KEY_MAX ? key.substring(0, REFUSED_KEY_MAX) : key,
+                e.getValue().refusedClass, e.getValue().home));
+        }
+        return new Refusal(route, collection, List.copyOf(keys), offending.size(), offendingChunks, requested);
     }
 
     /** The first offending chunk's {@code source_agent}, cleaned like the other client fields; {@code absent} if none. */

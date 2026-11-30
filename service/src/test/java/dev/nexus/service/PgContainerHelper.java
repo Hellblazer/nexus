@@ -2692,10 +2692,14 @@ public final class PgContainerHelper {
      */
     private static List<String> replayPart(Connection conn, String changelog, String changesetId,
             ChangesetPart part, java.util.function.UnaryOperator<String> edit) throws Exception {
-        String sql = edit.apply(changesetText(changelog, changesetId, part));
+        return runSqlText(conn, edit.apply(changesetText(changelog, changesetId, part)));
+    }
+
+    /** The one sanctioned raw execute of resource text (RawSqlGateTest SANCTIONED_STATEMENTS); its callers are exactly {@link #replayPart} (a product changeset's text) and {@link SeedFile#load} (the seed resource), pinned by RunSqlTextCallersTest. */
+    static List<String> runSqlText(Connection conn, String sql) throws Exception {
         List<String> notices = new ArrayList<>();
         try (java.sql.Statement st = conn.createStatement()) {
-            // SANCTIONED RAW (nexus-cbo4a): product changeset text, run verbatim for its NOTICE chain, role and isolation from siblings
+            // SANCTIONED RAW (nexus-cbo4a): resource text (a product changeset's, or the seed file's), run verbatim for its NOTICE chain, role and isolation
             st.execute(sql);
             for (java.sql.SQLWarning w = st.getWarnings(); w != null; w = w.getNextWarning()) {
                 notices.add(w.getMessage());

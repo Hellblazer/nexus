@@ -21,6 +21,7 @@ import structlog
 from nexus._log_safe_url import log_endpoint
 from nexus.bounded_subprocess import run_bounded
 from nexus.config import default_db_path
+from nexus.db.t2.bearer_transport import probe_httpx_kwargs  # nexus-ec37o: a trusted probe reads no proxy or CA from the environment
 from nexus.db.t2.shared_ssl import get_shared_ssl_context
 from nexus.install_holders_row import (  # noqa: F401 — moved out at the size ceiling; re-exported
     _format_held_size,
@@ -344,8 +345,8 @@ def _check_generation_layout() -> list[HealthResult]:
         # an empty tools root is a box that has not installed yet, and
         # hard-failing that would fail every fresh machine (RG-C).
         link = install_layout.current_link(tools=tools)
-        # is_link, not is_symlink: on Windows ``current`` is a junction, which
-        # pathlib reads as a plain directory (RDR-224, nexus-f9bgu.47).
+        # is_link, not is_symlink: on Windows ``current`` is a pointer file (a junction before
+        # nexus-f9bgu.47), which pathlib reads as a plain file or directory.
         if not install_layout.is_link(link) and not link.exists():
             generations = install_layout.list_generations(tools=tools)
             if not generations:
@@ -535,7 +536,7 @@ def _check_smart_app_control(
 
 
 def _check_windows_user_path(tools, *, store=None, environ=None) -> list[HealthResult]:
-    """The Windows shim row: the user PATH must carry ``<tools>\\current\\bin``
+    """The Windows shim row: the user PATH must carry ``<tools>\\bin``
     ahead of every other directory that provides ``nx.exe``, and that directory
     must hold ``nx.exe``.
 
@@ -690,10 +691,10 @@ def _check_orphan_uv_install() -> list[HealthResult]:
     # `nx self install` once nothing runs from it. An unregistered one is
     # never reaped by anything -- the state every checkout-driven box sat in
     # until nexus-hibpr -- and the row used to render both identically.
-    from nexus.install_layout import is_link, legacy_generation_link  # noqa: PLC0415 — deferred import
-
+    from nexus._install.generation_core import ledger_registers  # noqa: PLC0415 — deferred import
+    from nexus.install_layout import legacy_generation_link  # noqa: PLC0415 — deferred import
     link = legacy_generation_link()
-    registered = is_link(link) and link.resolve() == legacy.resolve()
+    registered = ledger_registers(link, legacy)
     if registered:
         return [HealthResult(
             label="Orphan uv install", ok=False, warn=True,
@@ -1820,9 +1821,9 @@ def _resolve_mcp_binary(binary_name: str) -> tuple[str | None, bool]:
     GENERATION EXCEPTION (RDR-224, nexus-7xzc1): when this process runs from
     a side-by-side generation (``<tools>/gen-*``), its prefix is the
     installed artifact, not a dev venv, and the plain first PATH hit is what
-    the plugin launches. On Windows ``current\\bin`` is a junction into the
-    running generation, so every hit there resolves under ``sys.prefix``;
-    demoting it probed uv's legacy launcher, which survives until the reap.
+    the plugin launches. On Windows that hit is a dispatcher in ``<tools>\\bin``
+    (nexus-f9bgu.47) that starts the current generation's own program; demoting it
+    probed uv's legacy launcher, which survives until the reap.
 
     Returns ``(path_or_none, is_own_venv)``.
     """
@@ -3378,9 +3379,7 @@ def probe_t2_schema_fingerprint(
 
             resolved_base_url, _token = resolve_service_endpoint()
 
-        get = http_get if http_get is not None else (
-            lambda u, t: httpx.get(u, timeout=t, verify=get_shared_ssl_context())
-        )
+        get = http_get if http_get is not None else (lambda u, t: httpx.get(u, timeout=t, **probe_httpx_kwargs(u)))
         resp = get(f"{resolved_base_url.rstrip('/')}/version", timeout)
         resp.raise_for_status()
         body = resp.json()
@@ -3495,8 +3494,8 @@ def _check_t2_schema_applied() -> list[HealthResult]:
             ok=True,
             detail=(
                 f"pre-migration SQLite file present at {db_path} — a relic: "
-                "nothing reads it and there is no path back to it (Hal, "
-                "2026-08-29); T2 is Postgres in every mode since RDR-158 P4. "
+                "nothing reads it and there is no path back to it; "
+                "T2 is Postgres in every mode. "
                 "Delete it when convenient."
             ),
         ))
@@ -4535,7 +4534,7 @@ def _check_storage_service_health(
         if http_get is not None:
             resp = http_get(url, timeout=5.0)
         else:
-            resp = _httpx.get(url, timeout=5.0, verify=get_shared_ssl_context())
+            resp = _httpx.get(url, timeout=5.0, **probe_httpx_kwargs(url))  # nexus-ec37o: no proxy or CA from the environment
     except (_httpx.ConnectError, _httpx.TimeoutException, OSError) as exc:
         # Fatal: we have a confirmed endpoint and it is not responding.
         # Unlike the undiscoverable case above, here we know the address and
@@ -7864,7 +7863,7 @@ def _check_catalog_legacy_file(*, config_dir: Path | None = None) -> list[Health
             detail=(
                 f"{legacy} is a pre-migration relic ({st.st_size} bytes, last "
                 f"written {mtime}). Nothing reads it and there is no path back "
-                "to it (Hal, 2026-08-29); the authoritative catalog is Postgres."
+                "to it; the authoritative catalog is Postgres."
             ),
             fix_suggestions=[
                 "Nothing to restore or recover from this file. Use `nx catalog "

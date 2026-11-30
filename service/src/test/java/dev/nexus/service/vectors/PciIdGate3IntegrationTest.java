@@ -37,6 +37,37 @@ import static org.assertj.core.api.Assertions.assertThat;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class PciIdGate3IntegrationTest extends PciIdIndexSupport {
 
+    /**
+     * Runs one reconcile pass in the background under a held write, waits for {@code built}, kills the builder, releases the
+     * write and waits for the pass. If anything before the pass ends throws, the pass is stopped (builder killed, write
+     * released, a bounded wait) before the exception leaves, so a timeout is not followed by the orphaned pass's REINDEX
+     * deadlocking with the cleanup (40P01, develop Service CI run 46260756388); {@link CompletableFuture#cancel} would not
+     * stop a thread blocked in a JDBC statement. The original throwable stays the primary one.
+     */
+    private void killedPass(PciReconciler r, String tenant, java.util.function.BooleanSupplier built, String what)
+        throws Exception {
+        try (HeldWrite held = new HeldWrite(tenant)) {
+            CompletableFuture<PassReport> pass = CompletableFuture.supplyAsync(r::reconcileOnce, async);
+            try {
+                await(built, what);
+                terminateBuilder();
+                held.close();
+                pass.get(60, TimeUnit.SECONDS);
+            } catch (Throwable t) {
+                if (!pass.isDone()) {
+                    try {
+                        terminateBuilder();
+                        held.close();
+                        pass.get(30, TimeUnit.SECONDS);
+                    } catch (Throwable stopFailure) {
+                        t.addSuppressed(stopFailure);
+                    }
+                }
+                throw t;
+            }
+        }
+    }
+
     // -- linda 2026-11-22: the name family retires at gate 3; gate 3's PCI clause reads the database --------------
 
     @Test
@@ -74,13 +105,7 @@ class PciIdGate3IntegrationTest extends PciIdIndexSupport {
         r.reconcileOnce();
         gate2 = true;
         gate3 = true;
-        try (HeldWrite held = new HeldWrite(tenant)) {
-            CompletableFuture<PassReport> pass = CompletableFuture.supplyAsync(r::reconcileOnce, async);
-            await(() -> hasInvalidId(tenant), "the concurrent id build's invalid index");
-            terminateBuilder();
-            held.close();
-            pass.get(60, TimeUnit.SECONDS);
-        }
+        killedPass(r, tenant, () -> hasInvalidId(tenant), "the concurrent id build's invalid index");
         assertThat(hasInvalidId(tenant)).isTrue();
 
         PassReport next = r.reconcileOnce();                // drops the invalid index and builds it again
@@ -246,13 +271,7 @@ class PciIdGate3IntegrationTest extends PciIdIndexSupport {
             collection(tenant, name("latchB"), 300);
             r.reconcileOnce();                                            // B's name index
             gate2 = true;
-            try (HeldWrite heldWrite = new HeldWrite(tenant)) {
-                CompletableFuture<PassReport> pass = CompletableFuture.supplyAsync(r::reconcileOnce, async);
-                await(() -> hasInvalidId(tenant), "B's concurrent id build's invalid index");
-                terminateBuilder();
-                heldWrite.close();
-                pass.get(60, TimeUnit.SECONDS);
-            }
+            killedPass(r, tenant, () -> hasInvalidId(tenant), "B's concurrent id build's invalid index");
             var after = reporter.refresh();
             assertThat(after.gate3()).as("the live gate 3 is false").isFalse();
             assertThat(after.idIndexInvalid()).as("and says why, on its own").isTrue();
@@ -502,16 +521,23 @@ class PciIdGate3IntegrationTest extends PciIdIndexSupport {
             r.reconcileOnce();
             assertThat(validNameIndexed(tenant)).isEmpty();
             assertThat(validIdIndexed(tenant)).containsExactly(id);
+            // The leaf size rule must stay quiet in the pass below: the HeldWrite holds any REINDEX CONCURRENTLY open, and its
+            // leaf_size REINDEX of the leaf's own HNSW index sorts ahead of the id index's (largest first). It reads the leaf's
+            // row estimate, max(n_live_tup, reltuples); at the true 220 rows the leaf's own index is over 1.5x the reference a
+            // row, at 300 it is not. An autoanalyze after the delete (80 rows, over the leaf's threshold of 56) moves the
+            // estimate to 220 on its own clock, which is what failed CI run 46260756388. So the estimate is pinned at 300 here.
+            var leafTable = DSL.table(DSL.name(leaf(tenant).schema(), leaf(tenant).name()));
+            asSuperuser(su -> {
+                su.connection(c -> {
+                    dev.nexus.service.PgContainerHelper.setTableStorageParams(c, leafTable, java.util.Map.of("autovacuum_enabled", "false"));
+                    dev.nexus.service.PgContainerHelper.analyzeTable(c, leafTable);
+                });
+                return null;
+            });
             deleteRows(tenant, name("idreindex"), 80);           // deletes since build: the id index is a REINDEX candidate
             PciReconciler restarted = reconciler(reindexSettings());
 
-            try (HeldWrite held = new HeldWrite(tenant)) {
-                CompletableFuture<PassReport> pass = CompletableFuture.supplyAsync(restarted::reconcileOnce, async);
-                await(() -> hasIdLeftover(tenant), "the REINDEX's INVALID _ccnew copy");
-                terminateBuilder();
-                held.close();
-                pass.get(60, TimeUnit.SECONDS);
-            }
+            killedPass(restarted, tenant, () -> hasIdLeftover(tenant), "the REINDEX's INVALID _ccnew copy");
 
             assertThat(hasIdLeftover(tenant)).as("the killed REINDEX left an INVALID id-predicate leftover").isTrue();
             assertThat(validIdIndexed(tenant)).as("the original stays valid").containsExactly(id);

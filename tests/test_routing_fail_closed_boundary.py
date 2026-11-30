@@ -22,7 +22,7 @@ tier on 2026-09-18 for that reason.
 These tests pin the property that ruling depends on, so that a future move
 to any tier that cannot honour it fails here rather than in production.
 
-**What the contract is, precisely** (``routing/README.md`` item 5): a rule is
+**What the contract is, precisely** (``docs/plugin-routing-hooks.md`` item 5): a rule is
 fail-closed when BOTH ``run_hook(..., fail_closed=True)`` at the call site
 AND ``fail_closed: true`` in ``registry.yaml`` hold. Two surfaces, edited by
 hand, and until now nothing checked they agreed.

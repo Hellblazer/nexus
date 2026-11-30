@@ -101,6 +101,24 @@ def _aspect_row(db: Any, doc_id: str) -> Any:
     return db.document_aspects.get_by_doc_id(doc_id)
 
 
+def _paths_of(db: Any, doc_id: str) -> list[str]:
+    """Every source_path the document holds in the test collection (nexus-bocft: one row per doc_id)."""
+    return sorted(
+        r.source_path for r in db.document_aspects.list_by_collection(_COLLECTION) if r.doc_id == doc_id
+    )
+
+
+def _plant_stray(db: Any, doc_id: str, source_path: str = "/stray.md") -> None:
+    """A second, OLDER row for the document, as a writer left it before the one-row rule. Planted with the
+    IMPORT verb: the live upsert replaces a document's other rows, so it cannot plant one."""
+    from nexus.db.t2.http_document_aspects_store import _record_to_body  # noqa: PLC0415 — deferred: heavy import, kept out of collection
+    from nexus.db.t2.records import AspectRecord  # noqa: PLC0415 — deferred: heavy import, kept out of collection
+
+    stray = AspectRecord(**{**_fields(doc_id), "source_path": source_path, "extracted_at": "2026-10-28T00:00:00+00:00"})
+    db.document_aspects.import_aspect(_record_to_body(stray))
+    assert source_path in _paths_of(db, doc_id), "the stray is planted"
+
+
 def _claimed_task(db: Any, claimant: str = "W:0") -> tuple[str, str]:
     doc_id = register_real_doc_id(title=_stamp_title())
     _enqueue_task(db, doc_id)
@@ -176,6 +194,14 @@ class TestScenario9Persist:
             assert _aspect_row(db, unclaimed_doc) is not None, "unclaimed: the aspect row exists"
             assert _task_rows(db) == 1, "unclaimed: no client can delete a task by document (F22)"
             assert _claim(db, "W:1"), "unclaimed: and the task is still claimable"
+
+            # nexus-bocft: the document comes back under another source_path (a re-index from a new path):
+            # one row per doc_id, the new one. Folded here so no tenant is minted for it. The unit file
+            # tests/test_aspect_identity_unit.py pins the client's own sweep, which the engine's does not need.
+            moved = db.complete_aspect({**_fields(unclaimed_doc), "source_path": "/unclaimed-moved.md"})
+            assert moved is True and _paths_of(db, unclaimed_doc) == ["/unclaimed-moved.md"], (
+                "moved: a document holds one row after it comes back under a new source_path"
+            )
         finally:
             patched.undo()
             db.close()
@@ -226,10 +252,14 @@ class TestFenceRefusalsAndTheLapse:
                 db.tuples.release(claim_id, "W:0")  # the lapse, after the write
                 return result
 
+            _plant_stray(db, doc_id)   # nexus-bocft: an older row under another source_path
             patched.setattr(db.document_aspects, "upsert", upsert_then_lose_the_claim)
             with pytest.raises(ClaimNotFoundError):
                 db.complete_aspect(_fields(doc_id), claim_id=claim_id, claimant="W:0")
             assert _aspect_row(db, doc_id) is not None, "lapse after the write: the write stands; a rerun overwrites it"
+            assert _paths_of(db, doc_id) == [_SOURCE], (
+                "lapse after the write: the stray is gone although the ack raised (the cleanup precedes the ack)"
+            )
             patched.undo()
             db.tuples.ack(_claim(db, "W:0"), "W:0")  # the released task is claimable again; consume it
             assert _task_rows(db) == 0

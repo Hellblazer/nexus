@@ -507,21 +507,26 @@ class Wanted:
         return len(self.beads) + len(self.engine_tags) + len(self.client_tags) + len(self.runs) + len(self.prs)
 
 
-def facts_named(text: str) -> Wanted:
+def facts_named(text: str, release_tags: bool = False) -> Wanted:
+    """The facts *text* names. Release tags (the engine and client recognisers above) only when *release_tags* is true, which is
+    the project's ``release_tag_check`` setting: they are one project's release vocabulary, so off is the default."""
     beads = set(BEAD_RE.findall(text))
-    engine = set(_ENGINE_TAG_RE.findall(text))
-    for groups in _ENGINE_WORDS_RE.findall(text):
-        engine.update(g for g in groups if g)
-    client = set(_CLIENT_TAG_RE.findall(_ENGINE_TAG_RE.sub("", text))) - engine
+    engine: set[str] = set()
+    client: set[str] = set()
+    if release_tags:
+        engine = set(_ENGINE_TAG_RE.findall(text))
+        for groups in _ENGINE_WORDS_RE.findall(text):
+            engine.update(g for g in groups if g)
+        client = set(_CLIENT_TAG_RE.findall(_ENGINE_TAG_RE.sub("", text))) - engine
     prs = {(a or c, b or d) for a, b, c, d in _PR_RE.findall(text)}
     return Wanted(frozenset(beads), frozenset(f"engine-service-v{v}" for v in engine),
                   frozenset(f"v{v}" for v in client), frozenset(_RUN_RE.findall(text)), frozenset(prs))
 
 
-def board_wants(board: str) -> Wanted:
+def board_wants(board: str, release_tags: bool = False) -> Wanted:
     """The facts named on the board's ref and waiting_on lines."""
     text = "\n".join(v for t in threads(board) for k, v in t.fields if k in ("ref", "waiting_on"))
-    return facts_named(text)
+    return facts_named(text, release_tags)
 
 
 @dataclass
@@ -531,6 +536,7 @@ class Facts:
     tags: dict[str, bool] = field(default_factory=dict)  # tag -> exists on origin
     runs: dict[str, tuple[str, str]] = field(default_factory=dict)  # id -> (status, conclusion)
     prs: dict[tuple[str, str], str] = field(default_factory=dict)  # (repo, number) -> state
+    release_tags: bool = False  # the project's release_tag_check: whether a line's release tags count as facts it names
 
 
 #: The only datetime shape a ``due:`` accepts (the board's contract with marlowe's parser): a space
@@ -586,7 +592,7 @@ def _line_notes(key: str, value: str, facts: Facts) -> list[str]:
     """What the facts say about one ref or waiting_on line. The fact is always reported; the conclusion
     ("this line is stale", "this wait is over") only when the line names nothing else, since one closed bead
     or one finished run says nothing about the other waits on the line."""
-    wanted = facts_named(value)
+    wanted = facts_named(value, facts.release_tags)
     single = wanted.count() == 1 and _nothing_else(value, wanted)
     notes: list[str] = []
     beads = sorted(wanted.beads)
@@ -628,7 +634,7 @@ def verify(board: str, facts: Facts, now: datetime) -> Verdict:
         dues = [i for i, (k, _v) in enumerate(t.fields) if k == "due"]
         for i, (key, value) in enumerate(t.fields):
             if key in ("ref", "waiting_on"):
-                w = facts_named(value)
+                w = facts_named(value, facts.release_tags)
                 resolved = (any(b in facts.beads for b in w.beads)
                             or any(t in facts.tags for t in w.engine_tags | w.client_tags)
                             or any(r in facts.runs for _repo, r in w.runs) or any(p in facts.prs for p in w.prs))

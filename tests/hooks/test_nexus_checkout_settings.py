@@ -88,6 +88,13 @@ def test_a_nexus_session_gets_the_ci_wait_command_in_the_stop_guard(nexus_payloa
     assert f"`{command}`" in text
 
 
+def test_a_nexus_session_gets_the_release_tag_check_and_a_plain_one_does_not(nexus_payload, plain_payload) -> None:
+    """nexus-sby49: the engine and client tag recognisers and the origin lookup are nexus's own release vocabulary."""
+    assert json.loads(PROJECT_FILE.read_text(encoding="utf-8"))["release_tag_check"] is True
+    assert _audience.release_tag_check(nexus_payload) is True
+    assert _audience.release_tag_check(plain_payload) is False
+
+
 def test_a_plain_repository_gets_none_of_them(plain_payload) -> None:
     assert _audience.guard_mode(plain_payload) != "strict"
     assert "| Git |" not in subagent_start._orchestration(plain_payload)

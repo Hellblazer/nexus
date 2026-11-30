@@ -44,13 +44,16 @@ pytestmark = pytest.mark.t2_tenant
 # test never reuses a prior test's now-invisible tumbler) is enough --
 # the FK only checks presence, not that it matches this record's own
 # collection/source_path.
-_doc_id_cache: dict[str, str] = {}
+_doc_id_cache: dict[tuple[str, str], str] = {}
 
 
-def _shared_doc_id() -> str:
-    key = os.environ.get("NX_SERVICE_TOKEN", "")
+def _doc_id_for(source_path: str = "") -> str:
+    """One real catalog document per (test, source_path). nexus-bocft: doc_id is the identity of an aspect
+    row and the live upsert replaces a document's other rows, so rows that stand for different documents
+    must carry different doc_ids; the same source_path always maps to the same document."""
+    key = (os.environ.get("NX_SERVICE_TOKEN", ""), source_path)
     if key not in _doc_id_cache:
-        _doc_id_cache[key] = register_real_doc_id()
+        _doc_id_cache[key] = register_real_doc_id(title=f"aspect fixture doc {source_path}")
     return _doc_id_cache[key]
 
 
@@ -83,7 +86,7 @@ def _make_record(
         extracted_at=extracted_at,
         model_version=model_version,
         extractor_name=extractor_name,
-        doc_id=doc_id if doc_id is not None else _shared_doc_id(),
+        doc_id=doc_id if doc_id is not None else _doc_id_for(source_path),
     )
 
 

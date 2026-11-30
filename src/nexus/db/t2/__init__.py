@@ -68,6 +68,7 @@ import structlog
 # (pure helpers, no substrate) when memory_store died (nexus-i711w
 # Stage 2 sub-stage A3). Re-exported here for historical consumers
 # (tests import it from ``nexus.db.t2``).
+from nexus.aspect_identity import drop_stale_siblings, probe_before_write
 from nexus.db.t2.records import _sanitize_fts5
 
 if TYPE_CHECKING:
@@ -862,8 +863,20 @@ class T2Database:
         object). The ``AspectRecord`` is rebuilt here, server-side.
 
         Returns the ``document_aspects.upsert`` result. A re-extraction after
-        a crash between the upsert and the ack simply re-upserts: no
-        duplicate, no stuck task.
+        a crash between the upsert and the ack simply re-upserts the same
+        ``(collection, source_path)`` row: no stuck task.
+
+        nexus-bocft: ``doc_id`` is the row's identity and ``source_path`` only its
+        upsert key. After a STORED upsert this removes the stray rows of the same
+        document it can see (a row of the document under another ``source_path`` in
+        the collection), BEFORE the ack. The engine's upsert now does the same in its
+        own transaction; this is the bridge for an engine without that change. It
+        does NOT see: a stray another process writes between this probe and the
+        upsert (``RENAME_LOCK`` is per process), nor a second old row when this
+        write's own path is already the newest row of the document. Duplicates that
+        already exist stay until ``nx enrich aspects-duplicates --apply``. A write the
+        confidence gate refuses removes nothing, and a failed cleanup is logged and
+        does not fail the write.
 
         RDR-138 T1.2 (nexus-ra2vj): wraps the ENTIRE call under ONE
         ``RENAME_LOCK`` acquisition, so a ``rename_collection_cascade``
@@ -892,14 +905,26 @@ class T2Database:
             raise ValueError("complete_aspect: claim_id and claimant must be given together")
         record = AspectRecord(**record_fields)
         with self.RENAME_LOCK:
+            # nexus-bocft: doc_id is the identity, source_path is not. One indexed read
+            # before the write says whether this document already holds a row under a
+            # DIFFERENT source_path; only then does the cleanup below run, one direct delete.
+            stray = probe_before_write(
+                self.document_aspects, record.doc_id, record.collection, record.source_path,
+            )
             if claim_id is None:
                 upserted = self.document_aspects.upsert(record)
             else:
                 # RDR-235: the write is fenced on the live claim (a 403/404
                 # raises the typed error here, before the ack: no ack, no
-                # retry) and the claim is consumed with the tuple ack.
+                # retry).
                 upserted = self.document_aspects.upsert(
                     record, claim_id=claim_id, claimant=claimant,
                 )
+            # The cleanup runs BEFORE the ack: an ack that raises ClaimNotFoundError after the
+            # write must not skip it for good (the retry's probe would see the same-path row).
+            if upserted and stray is not None:
+                drop_stale_siblings(self.document_aspects, record, stray)
+            if claim_id is not None:
+                # the claim is consumed with the tuple ack
                 self.tuples.ack(claim_id, claimant)
         return upserted

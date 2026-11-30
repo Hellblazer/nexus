@@ -69,7 +69,7 @@ else
     TART=/opt/homebrew/bin/tart
     LEASE_REPO=/Volumes/Bulk/src/nexus
     LEASE_COMMON=''
-    # ghci was deregistered 2026-10-04 (infra/hellmini/README.md) but its account
+    # ghci was deregistered 2026-10-04 (labrun host/hellmini/README.md) but its account
     # still exists. A listed user that does not exist is skipped by name, never read
     # as "no job running"; the guard needs at least one user it could really check.
     RUNNER_USERS="ghrunner ghci"

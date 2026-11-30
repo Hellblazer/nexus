@@ -37,8 +37,8 @@ caller. It now distinguishes three sites rather than two:
 
 NATIVE WINDOWS (RDR-224, nexus-f9bgu.47). ``bash`` on Windows is the WSL
 launcher, so every ``_sh``/``bash`` call here has a Windows twin that calls
-``nexus._install.generation_core`` directly: build with uv, flip junctions,
-put ``<tools>\\current\\bin`` first on the user PATH (the Windows shim: nexus
+``nexus._install.generation_core`` directly: build with uv, flip a pointer file,
+put ``<tools>\\bin`` (fixed dispatchers that read it) first on the user PATH (the shim: nexus
 writes no launcher into uv's bin dir, because a running one cannot be
 replaced), reap with Windows-aware rules, migrate a legacy uv tree. Each branch
 asks ``_is_windows()``; the POSIX path below it is unchanged. Out of scope on
@@ -429,7 +429,7 @@ def _shims_are_in_place(tools: Path, bin_dir: Path) -> bool:
 
     POSIX: ``<bin>/nx`` exists and is a shim this install wrote
     (``shims_core._is_ours``) or a symlink into the ``uv tool`` conexus tree.
-    Windows: ``<tools>\\current\\bin\\nx.exe`` exists and that directory is on the
+    Windows: ``<tools>\\bin\\nx.exe`` exists and that directory is on the
     user PATH store (``inspect_user_path`` also reports a directory ahead of it
     that provides ``nx.exe``; the shim step repairs that too, so it is unfinished)."""
     from nexus import install_layout  # noqa: PLC0415 — deferred import
@@ -561,6 +561,8 @@ def _existing_install(tools: Path, bin_dir: Path) -> str | None:
             return None
         if _shims_are_in_place(tools, bin_dir):
             return f"generation {current.name} under {tools}"
+    if _generation()._dispatch().is_torn_pointer(tools / install_layout.CURRENT_LINK_NAME):
+        return None  # a damaged pointer is what --bootstrap repairs, a legacy tree beside it or not
     legacy = install_layout.uv_conexus_venv(platform=_plat())
     if install_layout.venv_bin(legacy, platform=_plat()).is_dir() and not _generation_interpreter_gone(legacy):
         return f"a `uv tool` install at {legacy}"
@@ -810,7 +812,7 @@ def restore_current_generation(generation: Path, *, previous: str | None) -> Non
     (nexus-ff366).
 
     The flip helpers do the moving, so a POSIX symlink swap stays atomic and a
-    Windows junction goes through ``generation_core`` (and the logon task is
+    Windows pointer file goes through ``generation_core`` (and the logon task is
     retargeted with it). Order: ``current`` first, onto a generation that still
     exists; the flip then records the one it leaves as ``previous``, which is put
     right afterwards. Neither pointer ever names a directory that is not there:
@@ -830,7 +832,7 @@ def restore_current_generation(generation: Path, *, previous: str | None) -> Non
     link = install_layout.previous_link(tools=tools)
     keep_previous = previous is not None and Path(previous).is_dir()
     if _is_windows():
-        _windows_flip_and_path(generation, tools=tools)
+        _windows_flip_and_path(generation, tools=tools, restoring=True)
         if keep_previous:
             try:
                 _generation().swap_link(str(previous), link)
@@ -1735,7 +1737,7 @@ def _require_readable_receipt(generation: Path) -> None:
 def _echo_path_result(result) -> None:
     """Tell the operator when the user PATH changed: the one-time step whose
     effect reaches only programs started AFTER it."""
-    if result.changed:
+    if result is not None and result.changed:  # None: a restore whose launcher top-up failed (said already)
         click.echo(_generation().restart_notice(result.entry))
 
 
@@ -1768,15 +1770,14 @@ def _windows_build_flip_shims(
     return generation
 
 
-def _windows_flip_and_path(generation: Path, *, tools: Path, bootstrap: bool = False) -> None:
-    """Flip ``current`` to *generation*, put its launcher directory on the user
-    PATH, and repoint the logon task. On the bootstrap path the failure names
-    the same ``--bootstrap`` command, because the plain one has no ``nx`` to
-    run there."""
+def _windows_flip_and_path(
+    generation: Path, *, tools: Path, bootstrap: bool = False, restoring: bool = False,
+) -> None:
+    """Make *generation* current (``activate_generation``; *restoring* flips first) and repoint the logon
+    task. On the bootstrap path the failure names the same ``--bootstrap`` command (no ``nx`` to run there)."""
     core = _generation()
     try:
-        core.flip_current(generation, tools, platform=_plat())
-        _echo_path_result(core.ensure_user_path(core.current_launcher_dir(tools)))
+        _echo_path_result(core.activate_generation(tools, generation, platform=_plat(), restoring=restoring))
     except core.GenerationError as exc:
         rerun = (
             "re-run the same `--bootstrap` command to finish the install"
@@ -1811,7 +1812,7 @@ def _generation_layout_present(tools: Path) -> bool:
     from nexus import install_layout  # noqa: PLC0415 — deferred import
 
     try:
-        install_layout.current_generation(tools=tools)
+        install_layout.current_generation(tools=tools, platform=_plat())
     except Exception:  # noqa: BLE001 — no pointer, dangling pointer, unreadable root: no layout
         return False
     return True
@@ -1878,7 +1879,7 @@ def repair_uv_takeover(*, dry_run: bool = False) -> list[str]:
     a takeover; ``nx self install`` converges it) or nothing is wrong.
     """
     if _is_windows():
-        # uv rewriting its own launchers is harmless on Windows (current\\bin is
+        # uv rewriting its own launchers is harmless on Windows (<tools>\\bin is
         # ahead of them on the PATH), so the repair is to re-ensure the PATH
         # entry, the launcher directory and the legacy ledger. The same call
         # finishes a migration that stopped after the flip.
@@ -2292,11 +2293,11 @@ def _windows_reap(
     """The Windows reap: ``generation_core.reap``, then uv's old launchers.
 
     Once the legacy uv tree is gone (reaped just now, or long ago), uv's
-    conexus launchers in uv's bin dir are dead weight that ``current\\bin``
+    conexus launchers in uv's bin dir are dead weight that ``<tools>\\bin``
     already precedes; they are removed best-effort, a locked one is ``kept (in
     use)`` for the next run. The names come from the legacy ``uv-receipt.toml``,
     read BEFORE the reap deletes it, else the distribution's declared console
-    scripts. Never anything else, and never when ``current\\bin`` has no
+    scripts. Never anything else, and never when ``<tools>\\bin`` has no
     replacement.
 
     *remove_launchers* False skips that second half. The bootstrap passes False:

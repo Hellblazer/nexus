@@ -263,10 +263,10 @@ def _labels_rung_against_the_engine(tenant, cat, owner, rung_cls, *, legacy_note
         "filled: the engine's count falls to the rows it over-counts by design (a stamp it cannot read)")
 
     # a later writer of the shared chunk row no longer decides this row's label
-    import nexus.db.http_vector_client as hvc
-
-    hvc.HttpVectorClient(tenant=tenant).get_collection(coll).update(
-        ids=[c_single], metadatas=[{"section_type": "methods"}])
+    # (merged in by SQL: the engine's update-metadata route refuses section_type from RDR-236 Phase 4 Step 2c on)
+    psql(
+        f"UPDATE nexus.chunks SET metadata = metadata || {lit(json.dumps({'section_type': 'methods'}))}::jsonb "
+        f"WHERE tenant_id = {lit(tenant)} AND collection = {lit(coll)} AND chash = decode({lit(c_single)}, 'hex')")
     assert resolve_owner_section_types_with_basis([c_single], [True], [coll], ["methods"]) == (
         ["references"], ["agreed"])
 

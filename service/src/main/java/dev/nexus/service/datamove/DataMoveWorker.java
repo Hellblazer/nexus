@@ -524,8 +524,10 @@ public final class DataMoveWorker implements AutoCloseable {
             // a handler that counted no retry leaves the row's count as it was
             int retries = d.retries() >= 0 ? d.retries() : move.transientRetries();
             MoveEvents.blocked(move.label(), stage.name(), failure.tenant(), retries, sqlstate, d.reason());
-            states.blocked(move, d.reason(), d.page());
-            var page = d.page();
+            // a blocked disposition that counted nothing and carries no page (the handler threw, or could not record the retry count, or the row
+            // was no longer open) changes nothing about the needs-an-operator state, so it clears no page a counted failure latched: the rule a deferral follows
+            var page = d.page() == null && d.retries() < 0 ? keptPage(move) : d.page();
+            states.blocked(move, d.reason(), page);
             if (page != null && page.entered() && states.announce(move.label())) {
                 MoveEvents.needsOperator(move.label(), page.step(), sqlstate, page.boundMs(), retries,
                     page.terminatesIndexBuilds(), MoveRetryPolicy.pageReason(retries, page.terminatesIndexBuilds()));
@@ -769,7 +771,7 @@ public final class DataMoveWorker implements AutoCloseable {
      */
     private boolean stoppedPass(DataMove move, String reason) {
         log.info("event=data_move_pass_stopped label={} reason=\"{}\"", move.label(), reason);
-        states.blocked(move, reason);
+        states.blocked(move, reason, keptPage(move));   // a stop is not an operator's reset: a latched page stays
         return false;
     }
 

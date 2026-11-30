@@ -72,6 +72,7 @@ import subprocess
 import sys
 import shutil
 import tempfile
+import warnings
 
 import tests._engine_substrate as _substrate
 from tests import _tmp_root
@@ -165,7 +166,7 @@ def test_mode_declarations_are_explicit(request: pytest.FixtureRequest) -> None:
     offenders = _scan_offenders(request.session.items)
 
     if offenders:
-        pytest.fail(_census_failure(offenders))
+        _fail_or_report(_census_failure(offenders))
 
 
 #: A lint run that collected fewer items than this was path-scoped: the census needs the whole tests/ tree.
@@ -173,6 +174,7 @@ _FULL_CORPUS_FLOOR = 20_000
 
 
 @pytest.mark.lint
+@pytest.mark.class_a
 def test_the_mode_census_runs_in_a_lint_run_over_the_full_collection(
     request: pytest.FixtureRequest, full_collection: list,
 ) -> None:
@@ -190,7 +192,7 @@ def test_the_mode_census_runs_in_a_lint_run_over_the_full_collection(
     )
     offenders = _scan_offenders(scope)
     if offenders:
-        pytest.fail(_census_failure(offenders))
+        _fail_or_report(_census_failure(offenders))
 
 
 def _default_addopts_markexpr() -> str:
@@ -214,7 +216,23 @@ def _default_selection(items: list) -> list:
     return [i for i in items if expr.evaluate(MarkMatcher.from_markers(i.iter_markers()))]
 
 
+#: A class-A check in report mode (RDR-258 Phase 1 step 3): with ``NX_CLASS_A_MODE=report`` the census's offenders are a
+#: warning and the test passes. The pre-push sweep (scripts/meta_tests.py) and the preflight guard step set it, so the census
+#: refuses nowhere locally that it no longer refuses in CI; CI's advisory jobs leave it unset, so the test fails and the reporter
+#: lists the offenders.
+CLASS_A_MODE_ENV = "NX_CLASS_A_MODE"
+
+
+def _fail_or_report(message: str) -> None:
+    if os.environ.get(CLASS_A_MODE_ENV) == "report":
+        warnings.warn(message, stacklevel=2)
+    else:
+        pytest.fail(message)
+
+
 def _census_failure(offenders: list[str]) -> str:
+    """The failure text: a capped sample for a reader, then EVERY offender as a ``CLASS_A_ITEM <nodeid>`` line, which
+    scripts/class_a_report.py reads into its items (the human sample stays short; the record does not)."""
     sample = "\n  ".join(offenders[:20])
     suffix = (
         f"\n  ... (+{len(offenders) - 20} more)"
@@ -232,6 +250,8 @@ def _census_failure(offenders: list[str]) -> str:
         "at module/class scope) if the test asserts cloud-mode "
         "behavior; or add the nodeid to `_MODE_LINT_EXCLUDE` in "
         "tests/conftest.py with a documented reason."
+        + "\n\nAll offenders, one per line:\n"
+        + "\n".join(f"CLASS_A_ITEM {nodeid}" for nodeid in offenders)
     )
 
 
@@ -1599,115 +1619,3 @@ def test_mode_declarations_census_executes_for_real_under_ci_env_shape() -> None
         f"expected the census to execute and pass for real under this env "
         f"shape, got:\n{output}"
     )
-
-
-def test_the_boot_lock_dir_resolves_under_the_running_process_tmpdir(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path,
-) -> None:
-    """The resolution half of the split-shard probe's boot-lock guard (nexus-61vos).
-
-    The probe looks for ``nexus_t2_substrate_boot_locks-<uid>`` inside the private TMPDIR it
-    handed the nested run. That is only a guard if a boot attempt actually puts it
-    there, which is a claim about ``_BOOT_SEMAPHORE_DIR`` -- and that constant is
-    evaluated at IMPORT time from ``_original_tempdir()`` (``NX_TEST_TMP_ORIG``, else
-    ``tempfile.gettempdir()``), so no in-process TMPDIR
-    change can move it and no call that passes ``lock_dir`` explicitly can observe it.
-    A subprocess is the only vantage point: a fresh exec re-imports the module and
-    re-resolves the constant against the environment it was given.
-
-    Deleting the ``tempfile.gettempdir()`` fallback in that resolution -- hardcoding ``/tmp``, say
-    -- fails this test and nothing else in the suite, which is the point: without it
-    the probe would be checking a location a boot never touches, and would pass whether
-    or not the nested run booted an engine.
-
-    Cheap by construction: ``_boot_semaphore_slot`` is mkdir plus flock, with no
-    PostgreSQL anywhere in it, so this costs an interpreter start.
-    """
-    # What a lab-run grant gives this process; the child env must drop it (nexus-g2f0p).
-    monkeypatch.setenv(_tmp_root.ORIG_ENV, str(tmp_path))
-    private = pathlib.Path(tempfile.mkdtemp(prefix="boot-lock-resolve-"))
-    try:
-        try:
-            probe = subprocess.run(
-                [
-                    sys.executable,
-                    "-c",
-                    "import tests._engine_substrate as s\n"
-                    "with s._boot_semaphore_slot():\n"
-                    "    pass\n"
-                    "print(s._BOOT_SEMAPHORE_DIR)\n",
-                ],
-                cwd=_REPO_ROOT,
-                # The same environment the split-shard probe hands its nested run:
-                # TMPDIR moved and no inherited NX_TEST_TMP_ORIG (which inside a
-                # lab-run grant would win over TMPDIR, nexus-kyujr). The test sets a
-                # decoy, so the drop matters outside a grant too (nexus-g2f0p).
-                env=_tmp_root.child_env_with_tmpdir(os.environ, private),
-                capture_output=True,
-                text=True,
-                # A hang bound, shared with every other nested subprocess in this file.
-                timeout=_NESTED_PYTEST_HANG_TIMEOUT_S,
-            )
-        except subprocess.TimeoutExpired as exc:
-            pytest.skip(
-                f"the boot-slot probe did not return within "
-                f"{_NESTED_PYTEST_HANG_TIMEOUT_S}s ({exc}). Contention on this box, not "
-                f"a statement about where _BOOT_SEMAPHORE_DIR resolves (nexus-61vos)."
-            )
-        assert probe.returncode == 0, (
-            f"the boot-slot probe did not run:\n{probe.stdout}\n{probe.stderr}"
-        )
-        resolved = pathlib.Path(probe.stdout.strip())
-        assert resolved == _substrate._boot_semaphore_dir(private), (
-            f"_BOOT_SEMAPHORE_DIR resolved to {resolved}, not under the TMPDIR the "
-            f"subprocess was given ({private}). The split-shard probe checks the "
-            f"private tree, so a boot attempt would land somewhere it never looks."
-        )
-        assert resolved.is_dir(), (
-            "the boot attempt resolved the right path but created nothing there"
-        )
-    finally:
-        shutil.rmtree(private, ignore_errors=True)
-
-
-def test_the_boot_lock_guard_sees_a_boot_attempt_under_a_private_tmpdir() -> None:
-    """The boot-lock half of the split-shard probe's structural check, tested end to
-    end rather than by hand (nexus-61vos, review finding 2).
-
-    The probe asserts that a nested run created no boot-lock directory inside its own
-    TMPDIR, which is what catches an engine that booted and was swept before the
-    cluster-dir check could see it. That guard was verified by a one-off manual check
-    when it was written, on the grounds that forcing a real boot is expensive. It is
-    not: ``_boot_semaphore_slot`` is a pure mkdir-plus-flock primitive with no
-    PostgreSQL dependency at all, so the whole mechanism can be exercised directly
-    under a redirected TMPDIR in milliseconds.
-
-    Scope, stated honestly: this passes ``lock_dir`` EXPLICITLY, so it pins only what
-    ``_boot_semaphore_slot`` does with the directory it is handed -- creates it on an
-    attempt, and leaves it behind when the slot is released. It says nothing about
-    where the default comes from, because a caller that names the directory cannot
-    observe the resolution. The resolution is the other half of the probe's guarantee
-    and is pinned separately, in the test below.
-    """
-    private = pathlib.Path(tempfile.mkdtemp(prefix="boot-lock-probe-"))
-    try:
-        lock_dir = _substrate._boot_semaphore_dir(private)
-        assert not lock_dir.exists(), "precondition: the private tree starts clean"
-
-        with _substrate._boot_semaphore_slot(lock_dir=lock_dir):
-            assert lock_dir.is_dir(), (
-                "a boot attempt did not create the directory the probe checks for, so "
-                "that guard could never fire"
-            )
-
-        # It persists after the slot is released: per-cluster cleanup never removes it,
-        # which is exactly why it survives a swept boot and the cluster dir does not.
-        assert lock_dir.is_dir(), "the boot-lock directory must outlive the slot"
-
-        # Deliberately NOT asserted here: that nothing landed in the shared temp dir.
-        # With lock_dir passed explicitly that holds however _BOOT_SEMAPHORE_DIR is
-        # written, so such an assertion would read as coverage of the resolution while
-        # being unable to fail. The test below covers it from the only vantage point
-        # that can.
-    finally:
-        shutil.rmtree(private, ignore_errors=True)

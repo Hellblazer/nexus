@@ -93,7 +93,10 @@ class AspectRepositoryTest {
                     // nexus-1usso importHighlightsBatch multi-row conversion tests
                     "batch-hl-1", "batch-hl-2",
                     // nexus-nyout doc_id COALESCE-on-NULL tests
-                    "coalesce-doc-1", "coalesce-doc-2")) {
+                    "coalesce-doc-1", "coalesce-doc-2",
+                    // nexus-bocft: the live upsert replaces a document's other rows, so rows that stand for
+                    // different documents carry different doc_ids
+                    "multi-0", "multi-1", "multi-2", "multi-ev-old", "multi-ev-new", "multi-rn-1", "multi-rn-2")) {
                 DSL.using(su, SQLDialect.POSTGRES).insertInto(CATALOG_DOCUMENTS)
                     .set(CATALOG_DOCUMENTS.TENANT_ID, TENANT_A)
                     .set(CATALOG_DOCUMENTS.TUMBLER, tumbler)
@@ -148,6 +151,11 @@ class AspectRepositoryTest {
     }
 
     // ── Helper ─────────────────────────────────────────────────────────────────
+
+    private static Map<String, Object> withDoc(Map<String, Object> body, String docId) {
+        body.put("doc_id", docId);
+        return body;
+    }
 
     private Map<String, Object> makeAspect(String collection, String sourcePath) {
         return makeAspect(collection, sourcePath, 0.85, "v2", "scholarly-paper");
@@ -320,7 +328,7 @@ class AspectRepositoryTest {
     @Test @Order(5)
     void listByCollection_returnsAllRowsForCollection() {
         for (int i = 0; i < 3; i++) {
-            repo.upsertAspect(TENANT_A, makeAspect("list-coll", "doc" + i + ".pdf"));
+            repo.upsertAspect(TENANT_A, withDoc(makeAspect("list-coll", "doc" + i + ".pdf"), "multi-" + i));
         }
         List<Map<String, Object>> rows = repo.listByCollection(TENANT_A, "list-coll", 0, 0);
         assertThat(rows).as("listByCollection must return all 3 rows").hasSize(3);
@@ -328,8 +336,8 @@ class AspectRepositoryTest {
 
     @Test @Order(6)
     void listByExtractorVersion_returnsRowsBelowMaxVersion() {
-        repo.upsertAspect(TENANT_A, makeAspect("ev-coll", "old.pdf", 0.80, "1.0", "ev-extractor"));
-        repo.upsertAspect(TENANT_A, makeAspect("ev-coll", "new.pdf", 0.90, "2.5", "ev-extractor"));
+        repo.upsertAspect(TENANT_A, withDoc(makeAspect("ev-coll", "old.pdf", 0.80, "1.0", "ev-extractor"), "multi-ev-old"));
+        repo.upsertAspect(TENANT_A, withDoc(makeAspect("ev-coll", "new.pdf", 0.90, "2.5", "ev-extractor"), "multi-ev-new"));
 
         // List rows where model_version < "2.0"
         List<Map<String, Object>> stale = repo.listByExtractorVersion(TENANT_A, "ev-extractor", "2.0");
@@ -382,8 +390,8 @@ class AspectRepositoryTest {
 
     @Test @Order(10)
     void renameAspectCollection_movesRows() {
-        repo.upsertAspect(TENANT_A, makeAspect("rename-src", "doc1.pdf"));
-        repo.upsertAspect(TENANT_A, makeAspect("rename-src", "doc2.pdf"));
+        repo.upsertAspect(TENANT_A, withDoc(makeAspect("rename-src", "doc1.pdf"), "multi-rn-1"));
+        repo.upsertAspect(TENANT_A, withDoc(makeAspect("rename-src", "doc2.pdf"), "multi-rn-2"));
 
         int n = repo.renameAspectCollection(TENANT_A, "rename-src", "rename-dst");
         assertThat(n).as("renameAspectCollection must move 2 rows").isEqualTo(2);

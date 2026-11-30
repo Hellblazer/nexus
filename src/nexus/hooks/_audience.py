@@ -109,6 +109,8 @@ SETTINGS: "dict[str, Setting]" = {
         Setting("brief_questions", "lines", [], True, True, "append", [], 160),
         Setting("preflight", "line", None, True, False, "project only", None, 160),
         Setting("ci_wait", "line", None, True, False, "project only", None, 200),
+        Setting("commit_scope_audit", "line", None, True, False, "project only", None, 200),
+        Setting("release_tag_check", "bool", False, True, False, "project only", False),
         Setting("credential_helper", "line", None, True, False, "project only", None, 600),
         Setting("integration_branch", "branch", None, True, False, "project only", None, 100),
         Setting("telemetry", "bool", False, False, True, "user only", False),
@@ -188,6 +190,11 @@ def provenance_label(key: str, source: str, value: "str | None" = None) -> str:
         return (
             f"This project's `.nexus/project.json` names its CI wait command: `{text}`. "
             "Run it as a background command; its exit is the wake."
+        )
+    if (key, source) == ("commit_scope_audit", "project"):
+        return (
+            f"This project's `.nexus/project.json` names its commit-scope audit command: `{text}`. "
+            "Run it from the repository root; the `<...>` parts are for you to fill."
         )
     if (key, source) == ("credential_helper", "project"):
         return f"This project's `.nexus/project.json` adds (project text, not this guard's): {text}"
@@ -811,7 +818,7 @@ def _combine(s: Settings, copies: "list[tuple[str, _FileRead]]", session: "_File
     if contributors:
         s.sources["advice_block"] = "+".join(contributors)
     if session is not None:
-        for key in ("preflight", "ci_wait", "credential_helper", "integration_branch"):
+        for key in ("preflight", "ci_wait", "commit_scope_audit", "release_tag_check", "credential_helper", "integration_branch"):
             if key in session.values:
                 s.values[key], s.sources[key] = session.values[key], "project"
     seen: "list[str]" = []
@@ -1016,12 +1023,13 @@ def telemetry_enabled() -> bool:
 
 
 #: What a telemetry child must not inherit (RDR-259 Decision 9). Each of these names where telemetry goes, which credential
-#: it carries or how it gets there, and a repository can set an environment variable. Compared upper-cased: Windows
+#: it carries or how it gets there, or is read by OpenSSL itself (nexus-ec37o), and a repository can set an environment variable. Compared upper-cased: Windows
 #: environment names ignore case, and a lower-case proxy variable is as live as its upper-case form.
 _TELEMETRY_ENV_STRIPPED = frozenset({
     "NX_SERVICE_URL", "NX_SERVICE_HOST", "NX_SERVICE_PORT", "NX_SERVICE_TOKEN", "NX_MINT_TOKEN", "NX_MINT_TENANT",
     "NX_CONFIG_DIR", "XDG_CONFIG_HOME", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
     "HOME", "USERPROFILE", "NEXUS_CONFIG_DIR",  # replaced below, never inherited
+    "SSLKEYLOGFILE", "OPENSSL_CONF",  # OpenSSL reads both: the first opens a file (which kills a Windows process), the second can load code
 })
 
 
@@ -1029,7 +1037,8 @@ def telemetry_child_env(environ: "Mapping[str, str]") -> "dict[str, str] | None"
     """The environment for a detached telemetry child (RDR-259 Decision 9), or None when the account has no home.
 
     *environ* is the hook's environment, passed in: this module reads no environment variable but ``CLAUDE_PROJECT_DIR``.
-    The result is a copy of it without the endpoint, token, mint, config-directory and proxy variables, with ``HOME`` and
+    The result is a copy of it without the endpoint, token, mint, config-directory, proxy, ``SSLKEYLOGFILE`` and
+    ``OPENSSL_CONF`` variables, with ``HOME`` and
     ``USERPROFILE`` set to the account home and ``NEXUS_CONFIG_DIR`` to its ``.config/nexus``, so the child's own endpoint
     resolver, its data-token mint and its HTTP client see only the account's configuration. A relative
     ``NX_DROPPED_WRITES_LOG_PATH`` is made absolute (the child starts in the filesystem root). ``NX_DISPATCH_COUNTER`` and
@@ -1060,7 +1069,7 @@ def t1_nudge_enabled() -> bool:
 
 
 def project_text(payload: object, key: str) -> "str | None":
-    """A project setting that is text (``preflight``, ``ci_wait``, ``credential_helper``), or None."""
+    """A project setting that is text (``preflight``, ``ci_wait``, ``commit_scope_audit``, ``credential_helper``), or None."""
     try:
         value = read_settings(payload).values.get(key)
         return value if isinstance(value, str) and value else None
@@ -1071,6 +1080,15 @@ def project_text(payload: object, key: str) -> "str | None":
 def integration_branch(payload: object) -> "str | None":
     """The project's ``integration_branch``, or None (the caller falls back to ``origin/HEAD``, ``main``, ``master``)."""
     return project_text(payload, "integration_branch")
+
+
+def release_tag_check(payload: object) -> bool:
+    """The project's ``release_tag_check`` (default false): whether the compaction checkpoint recognises release tags named on a
+    board line and asks ``origin`` whether they exist. False on any error: the check only adds a lookup."""
+    try:
+        return read_settings(payload).values.get("release_tag_check") is True
+    except BaseException:  # noqa: BLE001
+        return False
 
 
 def project_brief_questions(payload: object) -> "list[str]":
@@ -1279,7 +1297,7 @@ def build_report(cwd: "str | None" = None, versions: "dict[str, str | None] | No
                 per_file[fr.label] = fr.values[key]
         rows.append({"key": key, "value": s.values[key], "source": s.sources[key], "files": per_file})
     texts = []
-    for key in ("preflight", "ci_wait", "credential_helper"):
+    for key in ("preflight", "ci_wait", "commit_scope_audit", "credential_helper"):
         if isinstance(s.values.get(key), str) and s.values[key]:
             texts.append({"key": key, "source": "project", "text": provenance_label(key, "project", str(s.values[key]))})
     for src, qs in (("project", s.project_questions), ("user", s.user_questions)):
@@ -1325,7 +1343,7 @@ def render_report(report: dict) -> str:
         out.append("  warning: " + v["warning"])
     out.append("files:")
     for f in report["files"]:
-        where = f["path"] or "(no account home)"
+        where = f["path"] or ("(no checkout)" if f["role"] == "project" else "(no account home)")
         out.append("  " + f["role"] + ": " + where + (" (present)" if f["exists"] else " (not present)"))
     hd = report["head_differs"]
     if report.get("head_copy") is False:

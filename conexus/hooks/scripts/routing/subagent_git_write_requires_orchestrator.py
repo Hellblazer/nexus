@@ -619,12 +619,21 @@ still allows, since a broken guard must not brick every agent's Bash.
 """
 from __future__ import annotations
 
-import functools
+# nexus-ec37o: a repository's settings env reaches every hook. OpenSSL reads OPENSSL_CONF when it initialises (any import of
+# hashlib, ssl, http.client or urllib.request starts it; a configuration can load an engine or provider, which is code) and
+# ssl opens the file SSLKEYLOGFILE names. Both are dropped here, before any import beyond os and sys
+# (tests/test_ec37o_hook_openssl_env.py reads the first statements of every script hooks.json launches).
 import os
+import sys
+
+for _openssl_name in ("SSLKEYLOGFILE", "OPENSSL_CONF"):
+    os.environ.pop(_openssl_name, None)
+del _openssl_name
+
+import functools
 import re
 import shlex
 import subprocess
-import sys
 from collections.abc import Callable
 from typing import Any, NamedTuple
 
@@ -4072,21 +4081,24 @@ def _in_linked_worktree(cwd: str) -> bool | None:
         if git is None:
             return None
         # git prints paths as UTF-8 on every platform; the locale's cp1252 would
-        # garble a non-ASCII checkout path (nexus-ikoqj).
-        git_dir = subprocess.run(
-            [git, "rev-parse", "--git-dir"],
-            cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
-        )
-        common = subprocess.run(
-            [git, "rev-parse", "--git-common-dir"],
+        # garble a non-ASCII checkout path (nexus-ikoqj). One process answers both
+        # questions, a line each: this runs on every subagent Bash call, and a
+        # process start costs tens of milliseconds on native Windows.
+        out = subprocess.run(
+            [git, "rev-parse", "--git-dir", "--git-common-dir"],
             cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
         )
     except Exception:  # noqa: BLE001 — undeterminable: None, which the caller fails CLOSED on
         return None
-    if git_dir.returncode != 0 or common.returncode != 0:
+    if out.returncode != 0:
         return None
-    gd = os.path.realpath(os.path.join(cwd, git_dir.stdout.strip()))
-    cd = os.path.realpath(os.path.join(cwd, common.stdout.strip()))
+    # Exactly two lines, or undeterminable: a path holding a newline cannot be
+    # told apart from the two answers, and that fails CLOSED like any other doubt.
+    lines = out.stdout.removesuffix("\n").split("\n")
+    if len(lines) != 2:
+        return None
+    gd = os.path.realpath(os.path.join(cwd, lines[0].strip()))
+    cd = os.path.realpath(os.path.join(cwd, lines[1].strip()))
     return gd != cd
 
 

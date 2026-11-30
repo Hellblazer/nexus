@@ -12,7 +12,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "conexus"
-version = "8.5.9"
+version = "8.5.10"
 description = "Self-hosted semantic search and knowledge management for LLM-driven development"
 readme = { file = "README.md", content-type = "text/markdown" }
 requires-python = ">=3.12,<3.14"
@@ -360,6 +360,7 @@ markers = [
     "keyed_voyage: integration test that needs the SERVICE embedding voyage-* collections: a keyed engine on the Voyage profile. The keyless local-service gate deselects it ('-m \"integration and not keyed_voyage\"'); tests/e2e/dual-embedder-gate.sh runs it (nexus-8errq)",
     "real_managed_default: opt OUT of the unit suite's black-holed default managed endpoint (nexus-d5aye) — for tests that assert DEFAULT_MANAGED_SERVICE_URL's own value; they must still not reach the network",
     "lint: repo-structure/meta lint tests (AST-scan the whole src tree, walk conexus/ agent-skill-command markdown, RDR frontmatter, marker-selection coverage) rather than exercising src behavior. Excluded from default addopts; runs in the dedicated CI lint leg — see .github/workflows/ci.yml's test-lint job, 'pytest (lint markers, group N/2)' (test-suite-compression P0, nexus-test-cleanup 2026-08-05).",
+    "class_a: a class-A accounting check in report mode (RDR-258 Phase 1, nexus-2jomg.2): always also lint-marked, so a local `-m lint` still runs it, but CI runs it in the advisory `test-class-a-report` job through scripts/class_a_report.py, which lists the failing items and never fails develop; the blocking test-lint job runs `-m \"lint and not class_a\"`",
     "scenario: cross-verb CLI journey against the real per-process engine substrate (tests/conftest.py::t2_service_env) — observes a write through a DIFFERENT verb/store handle than the one that made it. Runs in the DEFAULT loop (deliberately NOT added to addopts' deselection) — see tests/test_scenario_journeys.py and the pytest_sessionfinish non-vacuity guard in tests/conftest.py (test-suite-compression P2-reduced, nexus-test-cleanup 2026-08-05).",
     "t2_tenant: provision the opt-in test tenant for this test or module (the default substrate, optin; under NX_TEST_T2_SUBSTRATE=none the marker is a no-op, and only a t2_tenant parameter still provisions) — nexus-j23ni, tests/_storage_touch_guard.py",
     "fresh_tenant: opt OUT of the per-worker tenant pool (on by default since nexus-7zloy; NX_TEST_TENANT_POOL=0 turns it off for a whole run) and mint and drop this test's own tenant: for a test that mints or drops tenants, rotates or revokes the tenant's token, or needs a tenant with never-used partition leaves - nexus-fpwj1, tests/_tenant_pool.py",
@@ -368,6 +369,7 @@ markers = [
     "real_engine_probe: the test exercises the real nexus.db.serving_engine_version.probe_serving_engine_version (HTTP) rather than the autouse stub in tests/conftest.py — RDR-231, nexus-bivz3.15/.16",
     "plan_grow_generalizer: opt OUT of the unit suite's stubbed grow-time match-text generalizer (nexus-93cc6) — for tests exercising _generalize_grown_match_description itself, which MUST patch claude_dispatch and never reach a real subprocess",
     "sensitivity_reads: opt OUT of the suite's default reads posture (tests/conftest.py _suite_runs_inside_the_sensitivity_scope): the test reads documents under the real posture, so an llm_bound scope or NX_SENSITIVITY_POSTURE=llm_bound makes the entry point's reads `exclude` — RDR-243 Phase 2, nexus-rfvyy.7.8",
+    "quarantine: a flaky test listed in tests/quarantine.toml (RDR-258 Phase 5, nexus-2jomg.6), applied at collection from the registry with since, deadline and bead; never written in a test file. It changes nothing about the default suite or CI: the nightly job (.github/workflows/quarantine-nightly.yml) selects it with `-m quarantine`. A quarantine lasts 14 days, then the test is fixed or deleted; scripts/quarantine_report.py lists age and deadline and exits non-zero past it.",
     "mandatory_regression_pin: a release/CI-gate test (nexus-moht0 vacuous-gate class) that MUST exercise a real external dependency (live git tags, an authenticated network call) rather than a mock, per its bead's own 'measure the detector against a deliberately broken fix' acceptance criterion. Always ALSO carries `integration` (excluded from default addopts, since it needs an environment the unit `test` job deliberately does not provide — full git history / GITHUB_TOKEN). A skip here must never read as a pass — see the pytest_sessionfinish non-vacuity guard in tests/conftest.py, NX_MANDATORY_PIN_SKIP_BUDGET.",
 ]
 

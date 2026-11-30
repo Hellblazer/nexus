@@ -100,10 +100,10 @@ def audit_membership_cmd(
 ) -> None:
     """Detect cross-project source_uri contamination in COLLECTION.
 
-    Originated from ART-lhk1: 140 of 245 catalog rows
-    in ``rdr__ART-8c2e74c0`` had ``source_uri`` rooted in
-    ``/Users/.../nexus/`` rather than the project's expected
-    ``/Users/.../ART/`` root. The collection's chunks live under one
+    Originated from a real case: 140 of 245 catalog rows
+    in one project's ``rdr__`` collection had ``source_uri`` rooted in
+    another project's checkout (``/Users/.../other-project/``) rather than the
+    project's own expected root. The collection's chunks live under one
     project's identity, so every contaminated entry was a guaranteed
     skip in ``nx enrich aspects`` (no chunks would match).
 

@@ -931,16 +931,30 @@ def rename_cmd(old: str, new: str, force_prefix_change: bool) -> None:
     old name leaves no row; an older engine cascades the new name through
     those stores and leaves a retired row for the old name.
 
+    From the gate 3 latch the rename changes that one row's label, and its
+    content type and owner from the new name when the name parses.
+
     The engine refuses a new name it reserves (409 ``label_reserved``: a
-    collection renamed away from that label still has rows that carry it
-    until a later release relabels them), and refuses every rename (409
-    ``rename_refused``, ``missing: restart``) until it restarts after an
-    upgrade whose completion step has not run; the restart is the
-    operator's to order.
+    collection renamed away from that label while a name-keyed table still
+    holds a row under it; the label frees when the engine drops the name
+    columns), and refuses every rename (409
+    ``rename_refused``) while it cannot yet run the one-row rename. From
+    the latch of gate 3, which the restart after an upgrade brings, this is
+    ``missing: name_key_drop_move`` while the engine runs its name-key drop
+    move: about 10 s on an empty store, longer while the move waits behind
+    an index build. Run the rename again then; if it still refuses after
+    several minutes, run ``nx doctor`` and report its collection rename row,
+    since a stalled move gives the same refusal. Before the
+    latch a rename is the name path and is not refused. ``missing:
+    restart`` appears only when a listed changeset failed to apply on its
+    own; the restart is then the operator's to order.
 
     Cross-prefix renames (e.g. ``code__`` ↔ ``docs__``) change the
     embedding-model space and are rejected unless ``--force-prefix-change``
-    is set; otherwise search hits would be garbage.
+    is set; otherwise search hits would be garbage. A label with no type
+    prefix (a minted ``c<id>``, or a plain one) names no type, so its row's
+    type is compared instead when the row can be read (a plain new label is a
+    ``knowledge`` collection).
 
     A conformant new name is also checked against the source collection's
     catalog-row ``embedding_model``: the engine keeps the
@@ -954,19 +968,36 @@ def rename_cmd(old: str, new: str, force_prefix_change: bool) -> None:
     # never-registered collection this very rename is meant to fix.
     # Candidate-string derivation for both sides keeps the prefix-mismatch
     # guard symmetric, never a row-based lookup that could raise on either.
+    from nexus.corpus import _MINTED_LABEL_RE  # noqa: PLC0415 — deferred to avoid import cycle / CLI startup cost
     from nexus.catalog.rows.legacy_names import split_candidate_collection_name  # noqa: PLC0415 — deferred to avoid import cycle / CLI startup cost
 
     old_prefix = split_candidate_collection_name(old)[0]
     new_prefix = split_candidate_collection_name(new)[0]
+    # nexus-a7o92: a label the engine minted (c<id>) carries no type and no model, so the guards below infer
+    # neither from it. The rename sends a plain target as a knowledge collection (collection_type_and_owner), so a
+    # source whose type came from its row (a minted label, or any prefix-free one) is compared with that type
+    # when the row is readable; a prefixed target keeps its own prefix.
+    minted = _MINTED_LABEL_RE.fullmatch(old) is not None
+    type_from_row = not old_prefix
     if not old_prefix:
         # RDR-229 P3.8: a label the engine minted (c<id>), or any prefix-free label, names no content type; its
         # row holds it, so renaming such a collection to a conformant name of its own type is not a prefix change.
         try:
             from nexus.mcp_infra import get_collection_row  # noqa: PLC0415 — deferred to avoid import cycle / CLI startup cost
 
-            old_prefix = (get_collection_row(old) or {}).get("content_type") or ""
-        except Exception:  # noqa: BLE001 — an unreadable row keeps the name-only comparison, as before
+            # A minted label names nothing, so a listing that failed must not read as "no row" (nexus-a7o92): strict
+            # raises it. None still means no stored chunk yet (a freshly minted empty collection), which has no type to compare.
+            old_prefix = (get_collection_row(old, strict=minted and not force_prefix_change) or {}).get("content_type") or ""
+        except Exception as exc:  # noqa: BLE001 — an unreadable row keeps the name-only comparison, as before
+            if minted and not force_prefix_change:
+                raise click.ClickException(
+                    f"cannot rename {old!r}: its row's content type could not be read ({exc}). A minted label names "
+                    f"no type, so the type check has nothing to compare. Retry when the engine answers, or pass "
+                    f"--force-prefix-change to rename without the check."
+                ) from exc
             old_prefix = ""
+    if type_from_row and old_prefix and not new_prefix:
+        new_prefix = "knowledge"
     if old_prefix != new_prefix and not force_prefix_change:
         raise click.ClickException(
             f"prefix mismatch: {old_prefix!r} → {new_prefix!r} would change "
@@ -1021,7 +1052,7 @@ def rename_cmd(old: str, new: str, force_prefix_change: bool) -> None:
                 f"--force-prefix-change ONLY if you know the vectors are "
                 f"already {token_model!r}."
             )
-    else:
+    elif not minted:
         old_model = embedding_model_for_collection(old)
         new_model = embedding_model_for_collection(new)
         if old_model != new_model and not force_prefix_change:
@@ -1658,7 +1689,7 @@ def verify_cmd(name: str, deep: bool) -> None:
         raise click.ClickException(f"collection not found: {name!r} — use: nx collection list")
     except Exception as exc:  # noqa: BLE001 — embedding-probe failure surfaced to user via click.echo + Exit
         click.echo(
-            f"embedding probe failed for '{name}': {exc} — check voyage_api_key with: nx config get voyage_api_key",
+            f"embedding probe failed for '{name}': {exc} — check the storage service with: nx daemon service status, or nx doctor (the Embedding family row)",
             err=True,
         )
         raise click.exceptions.Exit(1)
@@ -2793,9 +2824,9 @@ def rewrite_metadata_cmd(
     source_path: str | None,
     dry_run: bool,
 ) -> None:
-    """Rewrite each chunk's metadata to the canonical schema (nexus-2my).
+    """Rewrite each chunk's metadata to the canonical schema.
 
-    Operationalises the nexus-40t metadata schema rationalisation on
+    Operationalises the metadata schema rationalisation on
     already-indexed corpora. Chunks ingested before 4.3.1 keep their
     pre-canonical metadata (cargo keys, flat git_*, oversized records)
     until this command is run; ``nx index repo --force`` is a silent no-op

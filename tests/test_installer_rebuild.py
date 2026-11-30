@@ -510,7 +510,10 @@ def machine_left_alone(monkeypatch, tmp_path):
     if os.name != "nt":
         return
 
-    def flip_only(generation, *, tools, bootstrap=False):
+    def flip_only(generation, *, tools, bootstrap=False, restoring=False):
+        # The signature of ``_windows_flip_and_path``: ``restoring`` is what ``restore_current_generation``
+        # passes. A fake without it raises TypeError there, ``_put_current_back`` swallows it ("never
+        # raises"), and current stays on the rebuilt generation: the product was right, this fake was not.
         gen_core.flip_current(generation, tools, platform=self_cmd._plat())
 
     monkeypatch.setattr(self_cmd, "_windows_flip_and_path", flip_only)
@@ -602,13 +605,9 @@ def test_on_windows_the_rollback_goes_through_the_junction_helpers_and_retargets
             calls.append(("flip", generation, where))
 
         @staticmethod
-        def current_launcher_dir(where):
-            return where / "current" / "bin"
-
-        @staticmethod
-        def ensure_user_path(entry):
-            calls.append(("path", entry))
-            return type("R", (), {"changed": False, "entry": entry})()
+        def activate_generation(where, generation, *, platform, restoring):
+            calls.append(("activate", generation, restoring))
+            return type("R", (), {"changed": False, "entry": where / "bin"})()
 
         @staticmethod
         def swap_link(target, link):
@@ -620,8 +619,9 @@ def test_on_windows_the_rollback_goes_through_the_junction_helpers_and_retargets
     monkeypatch.setattr(self_cmd, "_retarget_autostart_task", lambda generation: calls.append(("task", generation)))
     monkeypatch.setattr(self_cmd, "_sh", lambda *a, **k: pytest.fail("a bash helper ran on Windows"))
     self_cmd.restore_current_generation(original, previous=str(older))
-    assert [c[0] for c in calls] == ["flip", "path", "task", "previous"]
-    assert calls[0][1] == original and calls[3][1] == str(older)
+    assert [c[0] for c in calls] == ["activate", "task", "previous"]
+    assert calls[0][1:] == (original, True), "a restore flips FIRST (restoring=True): a launcher top-up must not strand current"
+    assert calls[2][1] == str(older)
 
 
 def test_a_generation_that_is_gone_is_never_flipped_to(monkeypatch, tmp_path) -> None:

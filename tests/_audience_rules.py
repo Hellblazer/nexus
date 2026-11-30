@@ -73,6 +73,7 @@ READER_SETTING: dict[str, str] = {
     "project_brief_questions": "brief_questions",
     "user_brief_questions": "brief_questions",
     "integration_branch": "integration_branch",
+    "release_tag_check": "release_tag_check",
 }
 
 

@@ -12,9 +12,11 @@ read both) and removed on every exit path. The outbound diff selects the checks:
 ==============  ====================================================================  ===========================
 check           selected by                                                           runs
 ==============  ====================================================================  ===========================
-file-size       always                                                                scripts/file_size_ratchet.py check
+file-size       always                                                                scripts/file_size_ratchet.py check --report-exit
 changelog       always                                                                scripts/changelog_fold.py check
-context-budget  always (under a second); a path context_budgets.py covers (.md           scripts/context_budgets.py check
+changelog-      always (report only)                                                  scripts/changelog_coverage.py over the
+coverage                                                                              outbound range base..tip
+context-budget  always (under a second); a path context_budgets.py covers (.md           scripts/context_budgets.py check --report-exit
                 under <plugin>/skills|agents|commands|resources of conexus, sn,
                 prose-edit, tool-spill, its ceilings file, the script) is named
 wire-ledger     what check_wire_contract_pairing.py treats as wire (service/, the    scripts/check_wire_contract_pairing.py
@@ -25,12 +27,26 @@ pg-cluster      the throwaway-cluster setup: tests/_engine_substrate.py,        
                 _tenant_drop.py, _child_process.py, _ddl_cluster_sites.py,            (-m "not slow": the integration marker
                 _tmp_root.py, that test file, or any changed tests/ .py that          is not excluded; no engine needed)
                 names pg_data_tempdir( / integration_pg_conf( / THROWAWAY_FSYNC_CONF
+ruff            a .py file under src/ (CI's ruff job lints src/ and nothing else),   uvx ruff@<the pin in ci.yml> check over the
+                or pyproject.toml / .github/workflows/ci.yml (the config and pin)     changed src .py files the tip still has, or
+                                                                                      all of src/ when the config or the pin changed
 plugin-ledger   conexus/, sn/, tool-spill/, prose-edit/, marketplace.json             tests/test_plugin_release_drift_ledger.py
                                                                                       (NX_REQUIRE_PLUGIN_DRIFT_CHECK=1: a tagless
                                                                                       tree fails instead of skipping)
 docs-readers    docs/ (heavy: a PROOF, never a live run)                             proof of scripts/select_docs_reader_tests.py
 write-seam      ci.yml's write-seam-gate path filter (heavy: a PROOF)                 proof of the write-seam pytest
 ==============  ====================================================================  ===========================
+
+ruff (Sam, 2026-11-28; the develop red on 608cd7f0fe was a PLC0415 at src/nexus/_install/_nx_dispatch.py:101 that only CI's ruff job caught) ENFORCES:
+any ruff finding refuses. It lints the changed ``src/**/*.py`` files the tip's tree still has, from inside that tree, so the pushed
+pyproject ``[tool.ruff]`` applies (``--force-exclude`` keeps its excludes), with the ruff version CI pins: read from the tip's
+``.github/workflows/ci.yml`` (``uvx ruff@X.Y.Z check src/``), and a tip with no such line is a refusal, not a guess. tests/ and scripts/
+stay out, as in CI. A ruff CRASH refuses too, and says so: a missing uvx, a ruff that cannot fetch or start, a bad config (exit 2), and any
+nonzero exit without a finding. A diff that only deletes src files passes with a ``PUSH_CHECK_NOTE ruff examined nothing`` line.
+A push that changes ``pyproject.toml`` or ``.github/workflows/ci.yml`` (the rules and the pin) selects ruff even with no src file, and then
+lints all of ``src/`` as CI does, because CI lints all of it under the new rules. Ruff prints ``All checks passed!`` and exits 0 after
+``warning: Failed to lint <file>`` (a dangling symlink named ``*.py``): that refuses. After ``warning: No Python files found`` (every named
+file excluded by the pushed config) it passes, and the note says the config excluded them, never that they were linted.
 
 A heavy leg needs ``--proof <status file>``: the JSON ``scripts/watched_pytest.py --status`` writes, which now carries the
 tree sha it ran on (``tree``), whether the checkout was clean (``tree_dirty``) and pytest's summary line. A proof counts
@@ -39,12 +55,44 @@ markers CI uses, no option that narrows the run, exactly one ``-m``), the state 
 tests passing and none failed, erroring or (for the write-seam, whose prerequisite skip is how it goes vacuous) skipped. An
 accepted proof is printed (tree, start, duration, host) and its particulars go into the push record.
 
+wire-ledger REPORTS and does not refuse (RDR-258 Phase 2, nexus-2jomg.3): its exit 1 (an undeclared both-halves commit, or a stale
+ledger entry) prints ``PUSH_CHECK_REPORT wire-ledger ...`` with the script's output and the push goes on, ``PUSH_CHECKS_PASSED`` carrying
+``reported=wire-ledger``. The release PR into main (the lint bucket's pairing test, ``NX_WIRE_PAIRING_MODE``) and the engine release
+(``scripts/check_engine_release_pairing.py``) still block it. Only an exit 1 whose output carries the check's own finding header
+(``UNDECLARED (n)`` or ``STALE (n)`` at the start of a line) is a finding: any other exit 1 (a traceback from a crashed script), its exit
+2 ("could not read git"), a missing script, a timeout and a pass without its marker are refusals, as for every other check.
+
+file-size and context-budget are REPORT MODE with an alarm line (RDR-258 Phase 3, nexus-2jomg.4, Sam 2026-11-28: option B). Each runs
+with ``--report-exit``: every item (a listed file that grew, shrank or went stale, a context file that grew) is printed as a
+``PUSH_CHECK_REPORT`` block with the check's value line and the push goes on, ``PUSH_CHECKS_PASSED`` carrying ``reported=file-size`` or
+``reported=context-budget``. The push is refused (exit 10, no header) only for a total above the alarm line or a NEW file (an over-cap
+file with no exceptions entry, a context file with no entry). Same rule as the wire ledger: only an exit 1 whose output carries the
+check's own header (``FILE_SIZE_REPORT (n)`` or ``CONTEXT_BUDGET_REPORT (n)`` at the start of a line) is a report; a traceback's exit 1
+refuses. Both scripts import ``tests/_report_mode.py``, so it is a needed file (a tip without it is refused: the gate cannot load the context script, or finds the helper missing).
+
 A selected check whose script is missing from the tip, or whose run passes without the marker a real run prints (a
 vacuous pass), or a pytest check that skips any test (except the one named opt-in skip of the cloud-leg file), is a refusal,
 never a skip. ``--skip NAME=REASON`` overrides one check, on the record: the reason is
 printed as ``PUSH_CHECK_SKIPPED NAME reason=...`` (the push script hands those lines to ``nx ci record-push``).
 
-Exit codes: 0 every selected check passed (or was skipped by name), 14 a refusal (``PUSH_REFUSED_<CHECK>`` lines on standard
+changelog-coverage lists each outbound commit that changes shipped code and has no changelog fragment naming its bead (Sam, 2026-11-28,
+RDR-258 Phase 4 step 2): its ``default_mode`` is ``report``, so a finding is relayed as ``PUSH_CHECK_REPORT`` lines and the push goes on.
+On the release PR into main the fragment FORMAT check (``changelog_fold.py check``) blocks and the coverage listing reports (ci.yml's
+release-ledger-gate). A crash, its exit 2 ("could not read git"), a missing script, a timeout, a pass without its marker, and an exit 10
+that is not the script's own "examined nothing" (a ``LEDGER-VACUOUS`` line) on a range of merge commits only, all refuse, as for every other
+check. Two ranges that examined nothing pass with a ``PUSH_CHECK_NOTE changelog-coverage examined nothing: ...`` line: a range of merge
+commits only (a release back-merge: the script exits 10 and the gate checks the range itself with git) and a range of release-preparation
+or revert commits only (the script exits 0 and says so in its summary line).
+
+The changelog, changelog-coverage, cloud-leg and plugin-ledger checks also take a MODE (RDR-258 Phase 4, scripts/ledger_mode.py): block, or report
+(a finding is listed as ``PUSH_CHECK_REPORT`` lines, at most eight per check and then a ``+N more`` line, and not refused). The mode is the
+spec's ``default_mode`` (report for all four, since RDR-258 Phase 4 step 2) or, with ``--ledger-report REASON``, report on the record: each selected ledger check prints
+``PUSH_CHECK_LEDGER_MODE NAME mode=... source=default|flag [reason=...]`` and the push script records a ``source=flag`` one as
+``NAME-report=REASON``. ``NX_LEDGER_MODE`` in the environment is ignored (``PUSH_CHECK_NOTE`` says so): a variable left exported
+demotes nothing. A check that reports, by either route above, is named on ``PUSH_CHECKS_PASSED`` as ``reported=NAME`` (one path,
+``_print_report``).
+
+Exit codes: 0 every selected check passed (or was skipped by name, or reported), 14 a refusal (``PUSH_REFUSED_<CHECK>`` lines on standard
 output, each with the command to reproduce it), 15 the gate could not run (``PUSH_REFUSED_CHECK_GATE_ERROR``). Nothing
 here passes silently on a fault. A checkout whose remote branch has no ``scripts/file_size_ratchet.py`` is not armed:
 one ``PUSH_CHECKS_SKIPPED`` line on stderr and exit 0 (the base decides, so a push cannot disarm the gate by deleting it).
@@ -70,6 +118,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
+
+import ledger_mode
 
 EXIT_OK = 0
 EXIT_REFUSED = 14
@@ -132,8 +182,26 @@ CLUSTER_CONTENT = r"pg_data_tempdir\(|integration_pg_conf\(|apply_reloadable_thr
 CONTEXT_PLUGINS = ("conexus", "sn", "prose-edit", "tool-spill")
 CONTEXT_CEILINGS = "tests/fixtures/context-budgets.txt"
 CONTEXT_SCRIPT = "scripts/context_budgets.py"
+#: The stdlib-only report-mode helper both scripts import (RDR-258 Phase 3); a tip without it cannot run either check.
+REPORT_HELPER = "tests/_report_mode.py"
+LEDGER_MODE_SCRIPT = "scripts/ledger_mode.py"
+#: Findings a passing report-mode check relays, per check; the rest are a "+N more" line (the plugin ledger can list hundreds).
+MAX_REPORT_FINDINGS = 8
 MAX_REPORT_LINES = 40
 MAX_REPORT_CHARS = 3500
+#: ruff: CI's ruff job (ci.yml, job ``lint``) runs ``uvx ruff@<pin> check src/``; the pin is read from the tip's copy of that file.
+RUFF_WORKFLOW = ".github/workflows/ci.yml"
+RUFF_PIN = re.compile(r"\buvx\s+ruff@(\d+\.\d+\.\d+)\s+check\s+src/")
+RUFF_FINDING = re.compile(r"^Found \d+ errors?\.", re.M)
+#: What ruff reports with exit 0 and "All checks passed!" when it did NOT lint what it was given: a file it could not read (a dangling
+#: symlink named *.py) and a file list the pushed config excludes entirely.
+RUFF_FAILED_TO_LINT = re.compile(r"^warning: Failed to lint ", re.M)
+RUFF_NO_FILES = re.compile(r"^warning: No Python files found", re.M)
+#: A push that changes the ruff config (pyproject.toml) or the pin (ci.yml) changes what CI lints under: it lints all of src/, as CI does.
+RUFF_CONFIG_PATHS = ("pyproject.toml", RUFF_WORKFLOW)
+#: The files a config-only (or config-and-src) push hands the ruff check: ``src/`` as a whole, then the config paths the push changed,
+#: which the notes and refusals name (they are not ruff targets).
+RUFF_ALL_OF_SRC = ("src/",)
 
 
 @dataclass(frozen=True)
@@ -150,38 +218,78 @@ class Spec:
     min_passed: int = 0             # pytest checks: at least this many tests must pass
     skip_ok: str = ""               # pytest checks: the one skip reason (a substring) that is known and legitimate
     env: tuple[tuple[str, str], ...] = ()   # extra environment the check runs with
+    report_header: str = ""         # a regex (multiline): an exit 1 whose output has a line matching it is a finding the push
+                                    # reports (PUSH_CHECK_REPORT); any other exit 1, a crash's traceback among them, refuses
+    report_note: str = ""           # the sentence a report carries after its heading: what still blocks the finding, and where
+    report_marker: str = ""         # a regex a ledger check's pass may match INSTEAD of marker, in report mode only
+    ledger: str = ""                # a class-A ledger check: it runs in block or report mode (scripts/ledger_mode.py)
+    default_mode: str = "block"     # a ledger check's mode without --ledger-report (a spec sets "report" for a check that only lists)
+    merge_only_ok: bool = False     # a ledger check that may pass having examined nothing, with a loud PUSH_CHECK_NOTE line: its exit 10 with a
+                                    # LEDGER-VACUOUS line on a range git says is merge commits only (a release back-merge), or its report-mode
+                                    # summary naming a range of release-preparation and revert commits only (only changelog-coverage: tests pin it)
 
 
 SPECS: dict[str, Spec] = {s.name: s for s in (
-    Spec("file-size", "PUSH_REFUSED_FILE_SIZE", "run", ("scripts/file_size_ratchet.py",),
+    Spec("file-size", "PUSH_REFUSED_FILE_SIZE", "run", ("scripts/file_size_ratchet.py", REPORT_HELPER),
          "uv run python scripts/file_size_ratchet.py check",
-         "split the file, or lower the ceiling with `scripts/file_size_ratchet.py update-exceptions` (a raise needs "
-         "--allow-raise and the reason in the commit message)",
-         marker=r"file_size_ratchet: 0 errors"),
-    Spec("changelog", "PUSH_REFUSED_CHANGELOG", "run", ("scripts/changelog_fold.py",),
+         "split the file, or (a new over-cap file, which the check exists to refuse) record it with "
+         "`scripts/file_size_ratchet.py update-exceptions --allow-raise` and the reason in the commit message; a total above the alarm "
+         "line is Sam's to move",
+         marker=r"file_size_ratchet: 0 errors",
+         # The header scripts/file_size_ratchet.py prints before its items when it reports (check --report-exit exits 1 then).
+         report_header=r"^FILE_SIZE_REPORT \(\d+\)",
+         report_note="Reported, not refused: develop reports the growth of a listed file; only a total above the alarm line or a new "
+                     "over-cap file refuses (RDR-258 Phase 3)."),
+    Spec("changelog", "PUSH_REFUSED_CHANGELOG", "run", ("scripts/changelog_fold.py", LEDGER_MODE_SCRIPT),
          "uv run python scripts/changelog_fold.py check",
          "fix the fragment under changelog/unreleased/ the report names (one fragment per bead, never CHANGELOG.md)",
-         marker=r"changelog_fold check: ok"),
-    Spec("context-budget", "PUSH_REFUSED_CONTEXT_BUDGET", "run", (CONTEXT_SCRIPT,),
+         # In report mode a finding exits 0 with the summary line instead of "ok" (a run that examined nothing still exits 10);
+         # in block mode only "ok" is a pass, so a LEDGER-REPORT line cannot stand in for it.
+         marker=r"changelog_fold check: ok", report_marker=r"LEDGER-REPORT changelog:", ledger="changelog",
+         default_mode="report"),
+    Spec("changelog-coverage", "PUSH_REFUSED_CHANGELOG_COVERAGE", "run", ("scripts/changelog_coverage.py", LEDGER_MODE_SCRIPT),
+         "uv run python scripts/changelog_coverage.py --base <origin/develop> --head <tip> --mode report",
+         "add changelog/unreleased/<bead-id>.md for each commit the report names, or cite the bead in another entry, or add a "
+         "'Changelog: none' trailer if no behaviour changed (the fragment format check blocks on the release PR into main; the coverage listing reports there)",
+         # Block mode prints "changelog_coverage: ok"; report mode prints the LEDGER-REPORT summary (and exits 10, a refusal, for a
+         # range that examined no commit, which merge_only_ok lets pass when the range is merge commits only).
+         marker=r"changelog_coverage: ok", report_marker=r"LEDGER-REPORT changelog-coverage:", ledger="changelog-coverage",
+         default_mode="report", merge_only_ok=True),
+    Spec("context-budget", "PUSH_REFUSED_CONTEXT_BUDGET", "run", (CONTEXT_SCRIPT, REPORT_HELPER),
          "uv run python scripts/context_budgets.py check",
-         "cut the file or move detail into a file loaded on demand, or record a raise in tests/fixtures/context-budgets.txt with "
-         "`scripts/context_budgets.py update-exceptions --allow-raise` (the reason goes in the commit message)",
-         marker=r"context_budgets: [1-9]\d* files, \d+ bytes, 0 errors"),
+         "cut a file or move detail into one loaded on demand, or (a new context file, which the check exists to refuse) record it with "
+         "`scripts/context_budgets.py update-exceptions --allow-raise` (the reason goes in the commit message); a total above the "
+         "alarm line is Sam's to move",
+         marker=r"context_budgets: [1-9]\d* files, \d+ bytes, 0 errors",
+         # The header scripts/context_budgets.py prints before its items when it reports (check --report-exit exits 1 then).
+         report_header=r"^CONTEXT_BUDGET_REPORT \(\d+\)",
+         report_note="Reported, not refused: develop reports the growth of a listed context file; only a total above the alarm line "
+                     "or a new context file refuses (RDR-258 Phase 3)."),
     Spec("wire-ledger", "PUSH_REFUSED_WIRE_LEDGER", "run", ("scripts/check_wire_contract_pairing.py", LEDGER_PATH),
          "uv run python scripts/check_wire_contract_pairing.py",
          f"declare each flagged commit under `## Unshipped` in {LEDGER_PATH} (or move a shipped entry to `## Shipped`)",
-         marker=r"wire-contract ledger clean"),
-    Spec("cloud-leg", "PUSH_REFUSED_CLOUD_LEG", "run", ("tests/scripts/test_cloud_leg.py",),
+         # The header check_wire_contract_pairing.py's _format_report writes for each finding it returns exit 1 for.
+         marker=r"wire-contract ledger clean", report_header=r"^(UNDECLARED|STALE) \(\d+\)",
+         report_note="Reported, not refused: develop reports a both-halves wire change; the release PR into main and the engine "
+                     "release still block it (RDR-258 Phase 2)."),
+    Spec("cloud-leg", "PUSH_REFUSED_CLOUD_LEG", "run", ("tests/scripts/test_cloud_leg.py", LEDGER_MODE_SCRIPT),
          "uv run pytest -o addopts= -m 'not integration and not slow' tests/scripts/test_cloud_leg.py",
          f"map every route of {LEDGER_PATH} in tests/e2e/lib/cloud_leg.py (the failing test names the unmapped one)",
          # Collected 2026-11-22: 102 tests, 101 pass and 1 is the opt-in real run (NX_CLOUDLEG_REAL_RUN), the one skip allowed.
-         min_passed=80, skip_ok="NX_CLOUDLEG_REAL_RUN"),
-    Spec("plugin-ledger", "PUSH_REFUSED_PLUGIN_LEDGER", "run", ("tests/test_plugin_release_drift_ledger.py",),
+         min_passed=80, skip_ok="NX_CLOUDLEG_REAL_RUN", ledger="cloud-leg-routes",
+         default_mode="report"),
+    Spec("ruff", "PUSH_REFUSED_RUFF", "run", (RUFF_WORKFLOW,),
+         "uvx ruff@<the pin in .github/workflows/ci.yml> check <the changed src .py files>   (CI runs it over all of src/)",
+         "fix the finding, or give a deliberate lazy import or blind except a justified per-line `# noqa: <code> -- reason` "
+         "(the [tool.ruff] config in pyproject.toml is the pushed one)",
+         marker=r"All checks passed!"),
+    Spec("plugin-ledger", "PUSH_REFUSED_PLUGIN_LEDGER", "run", ("tests/test_plugin_release_drift_ledger.py", LEDGER_MODE_SCRIPT),
          "uv run pytest -o addopts= -m 'not integration and not slow' tests/test_plugin_release_drift_ledger.py",
          "add every changed plugin file to conexus/PENDING_RELEASE.md (one path per bullet), or drop a shipped entry",
          # Collected 2026-11-22: 30 tests, all pass, none skips. NX_REQUIRE_PLUGIN_DRIFT_CHECK=1 turns the tagless-checkout skip
          # (9 tests) into a failure, so a pass cannot be a tagless one.
-         min_passed=20, env=(("NX_REQUIRE_PLUGIN_DRIFT_CHECK", "1"),)),
+         min_passed=20, env=(("NX_REQUIRE_PLUGIN_DRIFT_CHECK", "1"),), ledger="plugin-ledger",
+         default_mode="report"),
     # Collected 2026-11-22: 67 files, 2790 tests (1061 on 2026-10-05, when ci.yml's floor of 600 was set).
     Spec("pg-cluster", "PUSH_REFUSED_PG_CLUSTER", "run", (CLUSTER_CENSUS,),
          "uv run pytest -o addopts= -m 'not slow' tests/test_integration_pg_cluster.py",
@@ -193,9 +301,10 @@ SPECS: dict[str, Spec] = {s.name: s for s in (
          "", "", min_passed=1500),
     Spec("write-seam", "PUSH_REFUSED_WRITE_SEAM", "proof", (), "", "", min_passed=8),
 )}
+REPORT_TOKEN = "PUSH_CHECK_REPORT"
 GATE_ERROR_TOKEN = "PUSH_REFUSED_CHECK_GATE_ERROR"
 _GATE_ERROR_ESCAPE = "  override, on the record: --skip-check-gate '<reason>'"
-ORDER = ("file-size", "changelog", "wire-ledger", "context-budget", "cloud-leg", "plugin-ledger", "pg-cluster", "docs-readers", "write-seam")
+ORDER = ("file-size", "changelog", "changelog-coverage", "wire-ledger", "context-budget", "ruff", "cloud-leg", "plugin-ledger", "pg-cluster", "docs-readers", "write-seam")
 SKIPPABLE = (*ORDER, "check-gate")
 
 
@@ -213,10 +322,17 @@ def cluster_path(path: str) -> bool:
     return path in CLUSTER_PATHS
 
 
+def ruff_path(path: str) -> bool:
+    """What selects ruff: a Python file under ``src/`` (what CI's ruff job lints, ``ruff check src/``, so tests/ and scripts/ stay out),
+    or the config and the pin it lints by (``pyproject.toml``, ``.github/workflows/ci.yml``): a change there moves what CI finds in
+    src files the push did not touch."""
+    return (path.startswith("src/") and path.endswith(".py")) or path in RUFF_CONFIG_PATHS
+
+
 def select(paths: set[str], is_wire: Callable[[str], bool], is_context: Callable[[str], bool],
            is_cluster: Callable[[str], bool] = cluster_path) -> dict[str, str]:
     """The checks the outbound *paths* reach, each with the path that selected it (or ``always``)."""
-    chosen: dict[str, str] = {"file-size": "always", "changelog": "always"}
+    chosen: dict[str, str] = {"file-size": "always", "changelog": "always", "changelog-coverage": "always"}
 
     def first(pred: Callable[[str], bool]) -> str | None:
         return next((p for p in sorted(paths) if pred(p)), None)
@@ -225,6 +341,8 @@ def select(paths: set[str], is_wire: Callable[[str], bool], is_context: Callable
     # touches a plugin file. A path the check covers is still named.
     chosen["context-budget"] = first(is_context) or "always"
 
+    if (hit := first(ruff_path)) is not None:
+        chosen["ruff"] = hit
     if (hit := first(lambda p: p == LEDGER_PATH or is_wire(p))) is not None:
         chosen["wire-ledger"] = hit
     if (hit := first(lambda p: p.startswith("docs/"))) is not None:
@@ -360,6 +478,10 @@ class Outcome:
     detail: str = ""                # why it is red: the excerpt of its output, or the vacuity reason
     seconds: float = 0.0
     lines: list[str] = field(default_factory=list)
+    note: str = ""                  # ok, with one loud line the gate prints (PUSH_CHECK_NOTE): a check that examined nothing and says so
+    reported: bool = False          # ok, and the check found something the push reports (PUSH_CHECK_REPORT) instead of refusing: its own
+                                    # exit 1 with the finding header Spec.report_header names (detail holds that output), or a
+                                    # report-mode ledger's LEDGER-FINDING lines (lines)
 
 
 _NOISE = re.compile(r"^(nexus test tmp:|tenant pool:|-+ posix_spawn census|\d+ spawns:|NOTE: nexus-)")
@@ -392,15 +514,19 @@ def pytest_python(repo: Path, python: str) -> list[str]:
     return via_uv
 
 
-def command_for(name: str, python: list[str], pytest_cmd: list[str]) -> list[str]:
+def command_for(name: str, python: list[str], pytest_cmd: list[str], base: str = "", tip: str = "") -> list[str]:
+    if name == "changelog-coverage":
+        # The outbound range, as the gate names it: the remote branch the push replaces to the tip (the tip's worktree shares this
+        # repository's refs and objects). --mode is not passed: run_check pins it in the child's environment from the spec.
+        return [*python, "scripts/changelog_coverage.py", "--base", base, "--head", tip]
     if name == "file-size":
-        return [*python, "scripts/file_size_ratchet.py", "check"]
+        return [*python, "scripts/file_size_ratchet.py", "check", "--report-exit"]
     if name == "changelog":
         return [*python, "scripts/changelog_fold.py", "check"]
     if name == "wire-ledger":
         return [*python, "scripts/check_wire_contract_pairing.py"]
     if name == "context-budget":
-        return [*python, "scripts/context_budgets.py", "check"]
+        return [*python, "scripts/context_budgets.py", "check", "--report-exit"]
     if name == "cloud-leg":
         return [*pytest_cmd, *PYTEST_BASE, "-m", FAST_MARKERS, "tests/scripts/test_cloud_leg.py"]
     if name == "plugin-ledger":
@@ -452,6 +578,8 @@ def _run_child(command: list[str], cwd: Path, env: dict[str, str], timeout: int 
     return child.returncode, out or ""
 
 
+#: What report mode prints (scripts/ledger_mode.py): a passing ledger check's findings and summary, which the gate relays.
+_LEDGER_LINE = re.compile(r"^((?:LEDGER-FINDING|LEDGER-REPORT|LEDGER-VACUOUS) .*)$", re.M)
 _SKIPPED_LINE = re.compile(r"^SKIPPED \[(\d+)\] (.*)$", re.M)
 
 
@@ -471,28 +599,155 @@ def skip_problem(name: str, out: str) -> str | None:
             f"(skip reasons: {'; '.join(other)[:300] or 'not printed'})")
 
 
-def run_check(spec: Spec, tree: Path, python: list[str], pytest_cmd: list[str]) -> Outcome:
+#: The exit code a ledger script uses for "could not examine" (scripts/changelog_coverage.py EXIT_BAD).
+EXIT_EXAMINED_NOTHING = 10
+
+
+def merge_only_range(repo: Path, base: str, tip: str) -> int:
+    """How many merge commits ``base..tip`` holds when it holds nothing else, else 0 (an empty range, a range with a non-merge commit,
+    or a range git cannot read is not a merge-only range)."""
+    counts = []
+    for flag in ("--merges", "--no-merges"):
+        proc = subprocess.run(["git", "-C", str(repo), "rev-list", "--count", flag, f"{base}..{tip}"], capture_output=True, text=True,
+                              env=_env(), check=False)
+        if proc.returncode != 0 or not proc.stdout.strip().isdigit():
+            return 0
+        counts.append(int(proc.stdout.strip()))
+    return counts[0] if counts[1] == 0 else 0
+
+
+def ledger_mode_for(spec: Spec, ledger_reason: str = "") -> tuple[str, str]:
+    """(mode, source) a class-A ledger check runs in: ``report`` with source ``flag`` when ``--ledger-report`` gave a reason,
+    else the spec's own ``default_mode`` with source ``default``."""
+    return (ledger_mode.REPORT, "flag") if ledger_reason else (spec.default_mode, "default")
+
+
+def ruff_pin(tree: Path) -> tuple[str | None, str]:
+    """(version, "") that the tip's ci.yml pins for its ruff job, else (None, why not): no such line, or lines that disagree."""
+    try:
+        text = (tree / RUFF_WORKFLOW).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return None, f"cannot read the tip's {RUFF_WORKFLOW}: {exc}"
+    pins = sorted(set(RUFF_PIN.findall(text)))
+    if len(pins) != 1:
+        return None, (f"the tip's {RUFF_WORKFLOW} must carry exactly one `uvx ruff@X.Y.Z check src/` pin (CI's ruff job), found "
+                      f"{len(pins)}{': ' + ', '.join(pins) if pins else ''}; with no pin there is no CI ruff to match")
+    return pins[0], ""
+
+
+def _run_ruff(spec: Spec, tree: Path, files: list[str], started: float) -> Outcome:
+    """The ruff check: *files* (the changed src .py files the tip still has) linted from inside the tip's tree with CI's pinned
+    ruff. Any finding refuses, and so does a crash, which the detail says in words (a ruff that did not reach a verdict is
+    not a green one)."""
+    def refuse(detail: str) -> Outcome:
+        return Outcome(spec.name, False, detail, time.monotonic() - started)
+
+    pin, problem = ruff_pin(tree)
+    if pin is None:
+        return refuse(problem)
+    whole = RUFF_ALL_OF_SRC[0] in files
+    changed_config = [f for f in files if f in RUFF_CONFIG_PATHS]
+    targets = list(RUFF_ALL_OF_SRC) if whole else list(files)
+    via = f" ({' and '.join(changed_config)} changed)" if changed_config else ""
+    if not files:
+        return Outcome(spec.name, True, "", time.monotonic() - started,
+                       note="ruff examined nothing: every changed src .py file is deleted at the tip, so there is nothing to lint")
+    env = _env()
+    uvx = shutil.which("uvx", path=env.get("PATH"))
+    if uvx is None:
+        return refuse("uvx is not on PATH, so ruff could not run: a ruff that cannot run refuses, it never passes. Install uv "
+                      "(https://docs.astral.sh/uv/), or override on the record")
+    command = [uvx, f"ruff@{pin}", "check", "--no-cache", "--output-format", "concise", "--force-exclude", "--", *targets]
+    shown = f"cd <the tip's tree> && uvx ruff@{pin} check --force-exclude -- {' '.join(targets[:6])}{' ...' if len(targets) > 6 else ''}"
+    try:
+        returncode, out = _run_child(command, tree, env)
+    except subprocess.TimeoutExpired as exc:
+        return refuse(f"ruff ran past {exc.timeout:.0f}s and was stopped; a ruff that did not finish refuses (only this check was stopped)")
+    except OSError as exc:
+        return refuse(f"ruff could not start: {exc}; a ruff that cannot run refuses, it never passes")
+    if returncode == 1 and RUFF_FINDING.search(out):
+        what = f"all of src/{via}" if whole else f"{len(files)} changed src file(s)"
+        return refuse(f"{_excerpt(out)}\n  ({what} linted with ruff {pin}, the version ci.yml pins; {shown})")
+    if returncode != 0:
+        return refuse(f"ruff crashed or could not reach a verdict (exit {returncode}, no finding count): a crash refuses, it never "
+                      f"passes. A bad pyproject [tool.ruff], a ruff that could not be fetched (uvx needs the network the first time) "
+                      f"or a ruff bug all look like this. Last lines:\n{_excerpt(out)}\n  ({shown})")
+    if not re.search(spec.marker, out):
+        return refuse(f"exit 0 but its output has no /{spec.marker}/: a pass that examined nothing is vacuous, not green. "
+                      f"Last lines:\n{_excerpt(out)}")
+    if RUFF_FAILED_TO_LINT.search(out):
+        return refuse("ruff printed `warning: Failed to lint` and still exited 0 with `All checks passed!`: a file it could not read "
+                      "(a dangling symlink named *.py, or a file it could not open) was not linted, so the pass is vacuous for it "
+                      f"and refuses. Last lines:\n{_excerpt(out)}\n  ({shown})")
+    if RUFF_NO_FILES.search(out):
+        # Exit 0 with "All checks passed!" is how ruff says every named file is excluded by the pushed [tool.ruff] config.
+        return Outcome(spec.name, True, "", time.monotonic() - started,
+                       note=f"ruff {pin} (ci.yml's pin) linted nothing: the pushed [tool.ruff] config excludes "
+                            f"{'src/' if whole else 'every changed src file'}, as CI's `ruff check src/` would")
+    if whole:
+        return Outcome(spec.name, True, "", time.monotonic() - started,
+                       note=f"ruff {pin} (ci.yml's pin) linted all of src/, all clean{via}")
+    listed = ", ".join(targets[:5]) + (f", +{len(targets) - 5} more" if len(targets) > 5 else "")
+    return Outcome(spec.name, True, "", time.monotonic() - started,
+                   note=f"ruff {pin} (ci.yml's pin) linted {len(targets)} changed src file(s), all clean: {listed}")
+
+
+def run_check(spec: Spec, tree: Path, python: list[str], pytest_cmd: list[str], ledger_reason: str = "", base: str = "",
+              tip: str = "", files: tuple[str, ...] = ()) -> Outcome:
+    """*files* are the paths a path-driven check examines (ruff's changed src files); the others ignore them."""
     started = time.monotonic()
     missing = [n for n in spec.needs if not (tree / n).exists()]
     if missing:
         return Outcome(spec.name, False, f"the tip's tree has no {', '.join(missing)}: a selected check that is missing is a "
                        "refusal, not a skip", time.monotonic() - started)
+    if spec.name == "ruff":
+        return _run_ruff(spec, tree, list(files), started)
     env = _env()
     env["PYTHONPATH"] = os.pathsep.join(p for p in (str(tree / "src"), env.get("PYTHONPATH", "")) if p)
     env["NX_TEST_T2_SUBSTRATE"] = "none"
     env.update(dict(spec.env))
+    if spec.ledger:
+        # The class-A ledgers' mode is pinned into the child and comes from the spec or the --ledger-report flag, never from
+        # NX_LEDGER_MODE in the caller's environment: an override on this gate is a flag, on the record, and a variable left
+        # exported by an earlier session demotes nothing.
+        env[ledger_mode.ENV] = ledger_mode_for(spec, ledger_reason)[0]
     try:
-        returncode, out = _run_child(command_for(spec.name, python, pytest_cmd), tree, env)
+        returncode, out = _run_child(command_for(spec.name, python, pytest_cmd, base, tip), tree, env)
     except subprocess.TimeoutExpired as exc:
         return Outcome(spec.name, False, f"ran past {exc.timeout:.0f}s and was stopped (only this check was stopped)",
                        time.monotonic() - started)
     except OSError as exc:
         return Outcome(spec.name, False, f"could not start: {exc}", time.monotonic() - started)
     seconds = time.monotonic() - started
+    if returncode == EXIT_EXAMINED_NOTHING and spec.merge_only_ok and spec.ledger and re.search(rf"^{ledger_mode.VACUOUS_PREFIX} ", out, re.M):
+        merges = merge_only_range(tree, base, tip)
+        if merges:
+            return Outcome(spec.name, True, "", seconds, note=f"{spec.name} examined nothing: {merges} merge commit(s), no fragment check ran")
+    if returncode == 1 and spec.report_header and re.search(spec.report_header, out, re.MULTILINE):
+        return Outcome(spec.name, True, _excerpt(out), seconds, reported=True)
     if returncode != 0:
         return Outcome(spec.name, False, _excerpt(out), seconds)
-    if spec.marker and not re.search(spec.marker, out):
-        return Outcome(spec.name, False, f"exit 0 but its output has no /{spec.marker}/: a pass that examined nothing is "
+    lines = _LEDGER_LINE.findall(out) if spec.ledger else []
+    findings = [ln for ln in lines if ln.startswith(ledger_mode.FINDING_PREFIX)]
+    if spec.ledger:
+        # The gate pinned the mode, so it holds the child's output to it: a child that exits 0 and prints what its mode forbids
+        # (a finding in block mode, a vacuous run in either, report-mode findings with no tree-level summary) is not a pass.
+        mode = ledger_mode_for(spec, ledger_reason)[0]
+        problem = None
+        if any(ln.startswith(ledger_mode.VACUOUS_PREFIX) for ln in lines):
+            problem = f"it printed a {ledger_mode.VACUOUS_PREFIX} line: a run that examined nothing is vacuous, not green"
+        elif mode == ledger_mode.BLOCK and findings:
+            problem = f"it ran in block mode and printed {len(findings)} {ledger_mode.FINDING_PREFIX} line(s): a finding is a refusal there"
+        elif mode == ledger_mode.REPORT and findings and not any(ln.startswith(ledger_mode.SUMMARY_PREFIX) for ln in lines):
+            problem = (f"it printed {len(findings)} {ledger_mode.FINDING_PREFIX} line(s) and no {ledger_mode.SUMMARY_PREFIX} summary: "
+                       "findings the tree's own check did not settle are not relayed")
+        if problem:
+            return Outcome(spec.name, False, f"exit 0 but {problem}. Last lines:\n{_excerpt(out)}", seconds)
+    marker = spec.marker
+    if marker and spec.ledger and spec.report_marker and ledger_mode_for(spec, ledger_reason)[0] == ledger_mode.REPORT:
+        marker = f"(?:{spec.marker})|(?:{spec.report_marker})"
+    if marker and not re.search(marker, out):
+        return Outcome(spec.name, False, f"exit 0 but its output has no /{marker}/: a pass that examined nothing is "
                        f"vacuous, not green. Last lines:\n{_excerpt(out)}", seconds)
     if spec.min_passed:
         counts = summary_counts(next((ln for ln in reversed(out.splitlines()) if _SUMMARY.search(ln) and " in " in ln), ""))
@@ -502,7 +757,12 @@ def run_check(spec: Spec, tree: Path, python: list[str], pytest_cmd: list[str]) 
                            f"{_excerpt(out)}", seconds)
         if (problem := skip_problem(spec.name, out)) is not None:
             return Outcome(spec.name, False, f"exit 0 but {problem}. Last lines:\n{_excerpt(out)}", seconds)
-    return Outcome(spec.name, True, "", seconds)
+    note = ""
+    if spec.merge_only_ok and (prep := re.search(rf"^{ledger_mode.SUMMARY_PREFIX} {re.escape(spec.ledger)}: 0 finding\(s\), 0 item\(s\) examined "
+                                                  r"\(mode=report\): the range holds only (\d+) release-preparation or revert commit", out, re.M)):
+        # The script's own words for a range it had nothing to check in (exit 0, no finding, so nothing else on this push says so).
+        note = f"{spec.name} examined nothing: {prep.group(1)} release-preparation or revert commit(s), no fragment check ran"
+    return Outcome(spec.name, True, "", seconds, lines, note=note, reported=bool(findings))
 
 
 # ── proofs ──────────────────────────────────────────────────────────────────
@@ -700,8 +960,32 @@ def _reproduce_note(tip: str) -> str:
     return (f"to reproduce at the tip: git worktree add --detach ../pc-{tip[:12]} {tip} && cd ../pc-{tip[:12]} && uv sync")
 
 
+def _print_report(name: str, spec: Spec, outcome: Outcome, tip: str, selected_by: str, out, err) -> None:
+    """The one place a passing check's findings are printed (``PUSH_CHECK_REPORT``), whichever way the check reported them: the
+    wire-ledger's own exit 1 (``Outcome.detail`` holds its output; Phase 2) or a class-A ledger's report-mode lines
+    (``Outcome.lines``; Phase 4, at most MAX_REPORT_FINDINGS findings and then a ``+N more`` line, then the tree's summary line).
+    A check that reported nothing prints nothing, a report-mode ledger with zero findings included."""
+    if not outcome.reported:
+        return
+    if spec.report_header:
+        print(f"{REPORT_TOKEN} {name} is red at the tip's tree ({tip[:12]}); selected by {selected_by}. {spec.report_note}", file=out)
+        print(outcome.detail, file=out)
+        print(f"  reproduce: {spec.reproduce}   ({_reproduce_note(tip)})", file=out)
+        if spec.fix:
+            print(f"  fix: {spec.fix}", file=out)
+        return
+    findings = [ln for ln in outcome.lines if ln.startswith(ledger_mode.FINDING_PREFIX)]
+    for line in findings[:MAX_REPORT_FINDINGS]:
+        print(f"{REPORT_TOKEN} {name}: {line}", file=err)
+    if len(findings) > MAX_REPORT_FINDINGS:
+        print(f"{REPORT_TOKEN} {name}: +{len(findings) - MAX_REPORT_FINDINGS} more finding(s); reproduce: {spec.reproduce}", file=err)
+    for line in outcome.lines:
+        if line.startswith(ledger_mode.SUMMARY_PREFIX):
+            print(f"{REPORT_TOKEN} {name}: {line}", file=err)
+
+
 def run_gate(repo: Path, base: str, tip: str, proofs: list[Path], skips: dict[str, str], workdir: Path, python: str,
-             out=sys.stdout, err=sys.stderr, repush: tuple[str, str] = ("", "")) -> int:
+             out=sys.stdout, err=sys.stderr, repush: tuple[str, str] = ("", ""), ledger_report: str = "") -> int:
     if "check-gate" in skips:
         print(f"PUSH_CHECK_SKIPPED check-gate reason={skips['check-gate']}", file=out)
         return EXIT_OK
@@ -713,6 +997,7 @@ def run_gate(repo: Path, base: str, tip: str, proofs: list[Path], skips: dict[st
     tree_sha = _git(repo, "rev-parse", f"{tip}^{{tree}}").strip()
     refusals: list[str] = []
     skipped: list[str] = []
+    reported: list[str] = []
     ran: list[str] = []
     missing_proofs: list[str] = []
     with Tree(repo, tip, workdir) as tree:
@@ -726,12 +1011,27 @@ def run_gate(repo: Path, base: str, tip: str, proofs: list[Path], skips: dict[st
         if any(SPECS[n].min_passed and n not in skips for n in runnable):
             pytest_cmd = pytest_python(repo, python)
         specs = {n: SPECS[n] for n in selected}
+        # What ruff lints: the changed src .py files the tip still has (a deleted one is selected but has nothing to lint).
+        # A change to the ruff config or the pin lints all of src/, as CI does, whatever else changed.
+        changed_config = tuple(c for c in RUFF_CONFIG_PATHS if c in paths)
+        ruff_files = ((*RUFF_ALL_OF_SRC, *changed_config) if changed_config else
+                      tuple(sorted(p for p in paths if ruff_path(p) and has_in_tree(repo, tip, p))))
 
         def one(name: str) -> Outcome:
-            return run_check(specs[name], tree, [python], pytest_cmd)
+            return run_check(specs[name], tree, [python], pytest_cmd, ledger_report, base, tip, ruff_files)
 
         outcomes: dict[str, Outcome] = {}
         live = [n for n in runnable if n not in skips]
+        if os.environ.get(ledger_mode.ENV, "").strip():
+            print(f"PUSH_CHECK_NOTE {ledger_mode.ENV}={os.environ[ledger_mode.ENV]!r} in the environment is ignored here: the "
+                  "ledger checks run in the mode their spec names, and --ledger-report '<reason>' is the override, on the record",
+                  file=err)
+        for name in live:
+            if SPECS[name].ledger:
+                mode, source = ledger_mode_for(SPECS[name], ledger_report)
+                # The line the push script records when the mode is an override (source=flag): "<check>-report=<reason>".
+                reason = f" reason={ledger_report}" if source == "flag" else ""
+                print(f"PUSH_CHECK_LEDGER_MODE {name} mode={mode} source={source}{reason}", file=out)
         with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(live))) as pool:
             for name, outcome in zip(live, pool.map(one, live)):
                 outcomes[name] = outcome
@@ -741,10 +1041,15 @@ def run_gate(repo: Path, base: str, tip: str, proofs: list[Path], skips: dict[st
                 print(f"PUSH_CHECK_SKIPPED {name} reason={skips[name]}", file=out)
                 continue
             outcome = outcomes[name]
+            spec = SPECS[name]
             if outcome.ok:
                 ran.append(f"{name}({outcome.seconds:.1f}s)")
+                if outcome.reported:
+                    reported.append(name)
+                if outcome.note:
+                    print(f"PUSH_CHECK_NOTE {outcome.note}", file=err)
+                _print_report(name, spec, outcome, tip, selected[name], out, err)
                 continue
-            spec = SPECS[name]
             refusals.append(name)
             print(f"{spec.token} {name} is red at the tip's tree ({tip[:12]}); selected by {selected[name]}.", file=out)
             print(outcome.detail, file=out)
@@ -793,7 +1098,7 @@ def run_gate(repo: Path, base: str, tip: str, proofs: list[Path], skips: dict[st
         print(f"PUSH_CHECKS_REFUSED refused={','.join(refusals)} ran={','.join(ran) or 'none'} in {elapsed:.1f}s", file=err)
         return EXIT_REFUSED
     print(f"PUSH_CHECKS_PASSED tree={tree_sha[:12]} ran={','.join(ran) or 'none'} skipped={','.join(skipped) or 'none'} "
-          f"in {elapsed:.1f}s", file=err)
+          f"reported={','.join(reported) or 'none'} in {elapsed:.1f}s", file=err)
     return EXIT_OK
 
 
@@ -821,11 +1126,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tip", required=True, help="the commit to push; its tree is what the checks read")
     parser.add_argument("--proof", action="append", default=[], type=Path, help="a watched_pytest.py --status file (repeatable)")
     parser.add_argument("--skip", action="append", default=[], type=parse_skip, help="NAME=REASON (repeatable)")
+    parser.add_argument("--ledger-report", default=None, metavar="REASON",
+                        help="run the changelog, changelog-coverage, cloud-leg and plugin-ledger checks in report mode (a finding is listed, not "
+                             "refused), on the record; NX_LEDGER_MODE in the environment changes nothing here")
     parser.add_argument("--repush-prefix", default="", help="the push command up to its shas, for the re-push line of a refusal")
     parser.add_argument("--repush-suffix", default="", help="the shas of the push command, for the re-push line of a refusal")
     parser.add_argument("--workdir", type=Path, default=None, help="a directory for the tip's tree (default: a temp dir)")
     parser.add_argument("--python", default=sys.executable, help="the interpreter the checks run under")
     args = parser.parse_args(argv)
+    if args.ledger_report is not None and not args.ledger_report.strip():
+        parser.error("--ledger-report needs a reason, not blank space: it goes on the push record")
 
     def _term(_signum: int, _frame: object) -> None:
         kill_children()                       # the checks first, so the worktree they read can be removed
@@ -839,7 +1149,7 @@ def main(argv: list[str] | None = None) -> int:
             raise GateError(f"the work directory {workdir} does not exist")
         try:
             return run_gate(args.repo, args.base, args.tip, args.proof, dict(args.skip), workdir, args.python,
-                            repush=(args.repush_prefix, args.repush_suffix))
+                            repush=(args.repush_prefix, args.repush_suffix), ledger_report=" ".join((args.ledger_report or "").split()))
         finally:
             if own_workdir:
                 shutil.rmtree(workdir, ignore_errors=True)

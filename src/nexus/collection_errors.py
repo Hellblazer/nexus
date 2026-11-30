@@ -7,6 +7,8 @@ importing the corpus module on every invocation.
 from __future__ import annotations
 
 import shlex
+from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 
@@ -79,8 +81,9 @@ def superseded_write_error_from_body(
 class LabelReservedError(RuntimeError):
     """The engine refused a label because it is reserved (409 ``label_reserved``, RDR-229 P3.7, engine 0.1.202).
 
-    A collection renamed away from the label by the one-row rename still has rows that carry it, under another
-    collection id, until a later engine release relabels them. A register, a supersede's successor, a rename's target
+    A collection renamed away from the label by the one-row rename is not freed of it while a name-keyed table still
+    holds a row under that label for another collection id; the label frees when the engine drops the name columns
+    (RDR-229 P4.1). A register, a supersede's successor, a rename's target
     and an import of that label are refused before anything is written, so the message is the same for each: the
     label, why, and the way out. Never retried. Exposes ``label`` and ``explanation`` (the first sentence alone, for a
     caller whose own message says what else happened: a delete that already ran, documents that already moved).
@@ -102,7 +105,7 @@ class LabelReservedError(RuntimeError):
     @property
     def explanation(self) -> str:
         return (f"the collection label {self.label!r} is reserved: a collection that was renamed away from it still "
-                f"has rows that carry it, and the label can be used again once a later engine release relabels those rows.")
+                f"has rows that carry it, and the label can be used again once the engine drops the name columns that hold them.")
 
     def with_fixed_label(self) -> "LabelReservedError":
         """The same refusal worded for a caller whose label is not the person's to change."""
@@ -122,3 +125,170 @@ def label_reserved_error_from_body(
         return None
     label = body.get("label")
     return LabelReservedError(label, user_chooses_label=user_chooses_label) if isinstance(label, str) and label else None
+
+
+#: How many refused keys the typed error's message lists before it says "and N more".
+MAX_LISTED_KEYS: int = 10
+
+
+@dataclass(frozen=True)
+class RefusedChunkKey:
+    """One entry of the engine's ``refused`` list: a metadata ``key``, its ``cls`` (DOCUMENT, POSITION, LEGACY or
+    UNKNOWN; empty when the engine sent none) and the ``home`` where the value lives instead (empty when none)."""
+
+    key: str
+    cls: str = ""
+    home: str = ""
+
+    def render(self) -> str:
+        detail = ", ".join(part for part in (self.cls, f"belongs in: {self.home}" if self.home else "") if part)
+        return f"{self.key!r} ({detail})" if detail else repr(self.key)
+
+
+class ChunkMetadataKeyRefusedError(RuntimeError):
+    """The engine refused a chunk write because its metadata names a key a chunk row does not carry
+    (422 ``chunk_metadata_key_refused``, RDR-236 Phase 4, nexus-6pfgb.66).
+
+    Answered on ``upsert-chunks``, ``update-metadata`` and the combined manifest writes (``append``, ``append_many``,
+    ``write_many``) for a collection outside the ``quarantine-`` and ``taxonomy__`` prefixes. It is a defect in the
+    writer, which put a document or position field (or an unknown one) on a chunk, so resending can only repeat it:
+    never retried, never turned into a registration. Not a ``VectorServiceError`` on purpose, as with
+    :class:`SupersededCollectionWriteError`, so no degrade path or retry ladder treats it as a transient engine failure.
+
+    Exposes ``refused`` (a tuple of :class:`RefusedChunkKey`; empty when the body named none), ``route``,
+    ``collection``, ``collection_id``, ``refused_chunks`` and ``requested_count`` (each ``None`` when the engine
+    did not send it) and ``engine_message`` (the engine's own prose).
+    """
+
+    def __init__(
+        self, *, refused: tuple[RefusedChunkKey, ...] = (), route: str | None = None, collection: str | None = None,
+        collection_id: int | None = None, refused_chunks: int | None = None, requested_count: int | None = None,
+        engine_message: str | None = None,
+    ) -> None:
+        self.refused = refused
+        self.route = route
+        self.collection = collection
+        self.collection_id = collection_id
+        self.refused_chunks = refused_chunks
+        self.requested_count = requested_count
+        self.engine_message = engine_message
+        where = ", ".join(part for part in (
+            f"collection {collection}" if collection else "", f"route {route}" if route else "") if part)
+        head = "the engine refused this write: its chunk metadata names keys a chunk row does not carry"
+        if where:
+            head += f" ({where})"
+        if refused:
+            shown = refused[:MAX_LISTED_KEYS]
+            lines = [f"  {k.render()}" for k in shown]
+            if len(refused) > len(shown):
+                lines.append(f"  ... and {len(refused) - len(shown)} more")
+            body = f"{head}:\n" + "\n".join(lines)
+        else:
+            body = f"{head}. {engine_message}" if engine_message else f"{head}."
+        if refused_chunks is not None and requested_count is not None:
+            body += f"\n{refused_chunks} of {requested_count} chunks in the request carried one."
+        super().__init__(
+            body + "\nThe engine reported this request refused. Repeating it is refused the same way, so retrying will not help. "
+            "If the nx client is older than the engine, upgrade it; otherwise report this message.")
+
+
+def find_chunk_key_refusal(exc: BaseException) -> ChunkMetadataKeyRefusedError | None:
+    """The :class:`ChunkMetadataKeyRefusedError` in *exc*'s cause chain (or *exc* itself), else None.
+
+    A writer may wrap the typed error in its own failure type; the chain is walked so a producer or the
+    chunk batcher can still tell this refusal from any other."""
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        if isinstance(cur, ChunkMetadataKeyRefusedError):
+            return cur
+        seen.add(id(cur))
+        cur = cur.__cause__ or cur.__context__
+    return None
+
+
+def _opt_int(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _opt_str(value: Any) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def chunk_key_refused_error_from_body(status: int | None, body: Any) -> ChunkMetadataKeyRefusedError | None:
+    """The typed error for the engine's ``chunk_metadata_key_refused`` body, else None.
+
+    Keyed on the body's ``reason`` (the engine's stable discriminator) and read defensively: a 4xx or an absent
+    status is accepted, ``refused`` is optional and a malformed entry is skipped, and a body with no usable
+    ``refused`` falls back to the engine's ``error`` prose. Never raises."""
+    from nexus.db.engine_reasons import CHUNK_METADATA_KEY_REFUSED_REASON, error_reason  # noqa: PLC0415 — deferred: this module stays import-free for the CLI boundary
+
+    if status is not None and not 400 <= status < 500:
+        return None
+    if not isinstance(body, dict) or error_reason(body) != CHUNK_METADATA_KEY_REFUSED_REASON:
+        return None
+    raw = body.get("refused")
+    refused = tuple(
+        RefusedChunkKey(key=e["key"], cls=_opt_str(e.get("class")) or "", home=_opt_str(e.get("home")) or "")
+        for e in (raw if isinstance(raw, list) else ())
+        if isinstance(e, dict) and isinstance(e.get("key"), str) and e["key"]
+    )
+    return ChunkMetadataKeyRefusedError(
+        refused=refused, route=_opt_str(body.get("route")), collection=_opt_str(body.get("collection")),
+        collection_id=_opt_int(body.get("collection_id")), refused_chunks=_opt_int(body.get("refused_chunks")),
+        requested_count=_opt_int(body.get("requested_count")), engine_message=_opt_str(body.get("error")),
+    )
+
+
+def chunk_key_refusal_stats(refused: Mapping[str, ChunkMetadataKeyRefusedError]) -> dict[str, Any]:
+    """The run-stats entries for the files whose batch the engine refused for chunk metadata keys.
+
+    ``chunk_flush_refused_files`` (a count), ``chunk_flush_refused_paths`` (sorted) and
+    ``chunk_flush_refused_keys``: every distinct refused ``{key, class, home}`` over all the files, sorted by
+    key, so a run that refused 400 files for one key names it once. The files are also in the run's failed-file
+    count (that is what holds the ``--since-head`` base back); these entries say which of them the engine refused."""
+    distinct: dict[tuple[str, str, str], None] = {}
+    for err in refused.values():
+        for k in err.refused:
+            distinct[(k.key, k.cls, k.home)] = None
+    return {
+        "chunk_flush_refused_files": len(refused),
+        "chunk_flush_refused_paths": sorted(refused),
+        "chunk_flush_refused_keys": [
+            {"key": key, "class": cls, "home": home} for key, cls, home in sorted(distinct)
+        ],
+    }
+
+
+def chunk_key_refusal_report(stats: Mapping[str, Any], total_files: int) -> tuple[str, str] | None:
+    """``(warning, error)`` for ``nx index repo``'s summary when the engine refused files' chunk keys, else None.
+
+    The warning names the refused keys and where each value lives instead (at most :data:`MAX_LISTED_KEYS`, then
+    "and N more"), says a re-run is refused the same way, and says what to do. It does not say what the refused requests left behind: the engine has not shown that. The
+    error is the one line the command exits with."""
+    count = int(stats.get("chunk_flush_refused_files") or 0)
+    if count <= 0:
+        return None
+    paths = list(stats.get("chunk_flush_refused_paths") or [])
+    shown_paths = paths[:10]
+    more_paths = len(paths) - len(shown_paths)
+    keys = [
+        RefusedChunkKey(key=str(k.get("key", "")), cls=str(k.get("class", "")), home=str(k.get("home", "")))
+        for k in (stats.get("chunk_flush_refused_keys") or []) if isinstance(k, Mapping) and k.get("key")
+    ]
+    lines = [f"  {k.render()}" for k in keys[:MAX_LISTED_KEYS]]
+    if len(keys) > MAX_LISTED_KEYS:
+        lines.append(f"  ... and {len(keys) - MAX_LISTED_KEYS} more")
+    named = (", ".join(shown_paths) if shown_paths else "paths not recorded") + (f" and {more_paths} more" if more_paths > 0 else "")
+    warning = (
+        f"Warning: {count}/{total_files} file(s) refused by the engine: their chunk metadata names keys a chunk row "
+        f"does not carry: {named}.\n"
+        + ("The refused keys:\n" + "\n".join(lines) + "\n" if lines else "")
+        + "The engine reported these requests refused. A re-run is refused the same way, so it "
+        "does not fix these files. If the nx client is older than the engine, upgrade it; otherwise report this message."
+    )
+    error = (
+        f"{count} file(s) refused by the engine for their chunk metadata keys; a re-run is refused the same way. "
+        "If the nx client is older than the engine, upgrade it; otherwise report the Warning above."
+    )
+    return warning, error

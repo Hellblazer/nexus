@@ -22,22 +22,29 @@ legacy ``uv tool install`` tree is registered as the ledger pointer
 ``gen-legacy-uv-tool`` and reaped by a LATER pass, never by the one that
 discovered it.
 
-WHAT DIFFERS ON WINDOWS, ALL MEASURED (Python 3.13, 2026-10-06)
+WHAT DIFFERS ON WINDOWS, ALL MEASURED (Python 3.13)
 
-* A pointer is a directory JUNCTION (``_winapi.CreateJunction``), not a
-  symlink: creating a symlink needs a privilege a normal account lacks.
-  ``is_symlink()`` is False for a junction, ``os.path.isjunction()`` is True,
-  and ``os.readlink`` returns ``\\\\?\\C:\\...``; ``layout_core.is_link`` and
-  ``read_link`` carry that.
-* A junction is swapped like the POSIX symlink: create ``X.new``, rename ``X``
-  aside, rename ``X.new`` to ``X``, ``os.rmdir`` the old one. Unlike POSIX there
-  is no single atomic rename-over, so ``X`` is absent for the span of two
-  renames, and a spawn through ``<tools>\\current\\bin`` (the user PATH entry)
-  inside that span does not resolve. A crash there leaves the old pointer as
-  ``.<link>.old.<pid>``, which the next swap RESTORES. The swap works while a
-  process runs THROUGH the junction.
-* A junction is removed with ``os.rmdir``, never ``shutil.rmtree``, which would
-  empty the generation it names.
+* A pointer is a plain FILE (``layout_core.write_pointer``: a magic line, then the
+  generation's absolute path), never a directory link. Measured 2026-11-28 on
+  Windows 11 build 26300 with RedirectionGuard enforced, as a non-elevated user: a
+  junction (what this module made through 2026-11) is refused on traversal with
+  WinError 448, and a directory symlink at creation (1314, no Developer Mode). A
+  file is traversed by nothing. ``layout_core.is_link``/``read_link`` read a pointer
+  file, a junction and a symlink alike.
+* The user PATH therefore names ``<tools>\\bin``, not a path through a pointer: a real
+  directory of fixed DISPATCHER launchers that read the pointer and start
+  ``<generation>\\Scripts\\<name>.exe`` (:func:`ensure_dispatchers`). They never change,
+  so a flip replaces no running file. Replacing a generation launcher in place is not
+  an option: a running one cannot be renamed or replaced (WinError 32 / 5, measured
+  with ``nx-mcp.exe`` and ``nx.exe``, copy or hard link; the cause was not isolated),
+  while a dispatcher that imports only ``os``, ``sys`` and ``subprocess`` WAS renamed
+  while it ran.
+* A pointer file is swapped with ONE atomic ``os.replace`` of a sibling, so there is
+  no instant where ``current`` is absent, and it works while a process runs through
+  a dispatcher. A crash leaves the old pointer and a sibling the next swap sweeps.
+* A junction-era install is read with ``readlink`` (no traversal) and migrates on its
+  next flip: the junction is renamed aside, the file put in its place, and the
+  junction ``rmdir``'d (never ``rmtree``, which would empty the generation it names).
 * The venv's executables are in ``Scripts\\`` with ``.exe`` suffixes.
 
 Renaming a venv directory SUCCEEDS while its ``python.exe`` runs, so a rename is
@@ -60,9 +67,15 @@ from pathlib import Path, PureWindowsPath
 #: shell half's own list.
 _STAMP_SUFFIXES = ("", "a", "b", "c", "d", "e", "f", "g", "h")
 
+#: A reader of a pointer file holds it open for microseconds; a replace that meets
+#: one is retried this many times, this far apart.
+_REPLACE_RETRIES = 40
+_REPLACE_PAUSE_S = 0.025
+
 _LAYOUT: object | None = None
 _GC: object | None = None
 _LEASE: object | None = None
+_DISPATCH: object | None = None
 
 
 def _sibling(name: str):
@@ -120,6 +133,13 @@ def _gc():
     return _GC
 
 
+def _dispatch():
+    global _DISPATCH
+    if _DISPATCH is None:
+        _DISPATCH = _sibling("dispatch_core")
+    return _DISPATCH
+
+
 def _lease():
     global _LEASE
     if _LEASE is None:
@@ -137,21 +157,32 @@ class GenerationError(Exception):
 
 
 class LinkOps:
-    """Directory-pointer operations. The default is a Windows junction.
-
-    A seam, not an abstraction for its own sake: ``_winapi.CreateJunction``
-    exists only on Windows, so the swap, flip and register logic is tested on
-    other hosts with a subclass whose ``create`` makes a symlink, and on a real
-    Windows host with this class (``TestRealWindows``).
-    """
+    """Pointer operations; the default pointer is a FILE. A seam: tests subclass it
+    to make the pointers of the era before RedirectionGuard (a symlink stands in for
+    the junction) and to fake the pid probe."""
 
     def __init__(self, platform: str | None = None) -> None:
         self.platform = platform
 
     def create(self, target: str, link: Path) -> None:
-        import _winapi  # noqa: PLC0415 -- exists only on Windows
+        _layout().write_pointer(link, target)
 
-        _winapi.CreateJunction(target, str(link))
+    def replace_in_place(self, new: Path, link: Path) -> bool:
+        """Put *new* where *link* is in ONE atomic ``os.replace`` when both are pointer
+        files, else ``False`` (a directory link of an older era: the caller renames it
+        aside). A reader's open handle refuses the replace: retried briefly, then raised."""
+        if _layout().read_pointer(link) is None:
+            return False
+        last: OSError | None = None
+        for _ in range(_REPLACE_RETRIES):
+            try:
+                os.replace(new, link)
+                return True
+            except PermissionError as exc:  # a reader's open handle, on Windows
+                last = exc
+                time.sleep(_REPLACE_PAUSE_S)
+        assert last is not None
+        raise last
 
     def is_link(self, path: Path) -> bool:
         return _layout().is_link(path, platform=self.platform)
@@ -212,6 +243,8 @@ def _sweep_swap_litter(link: Path, ops: LinkOps) -> None:
                 continue  # in flight
             try:
                 if not ops.is_link(litter):
+                    if kind == "new" and _dispatch().is_torn_pointer(litter):
+                        os.unlink(litter)  # a partial write of an unfinished swap
                     continue
                 if kind == "old" and not os.path.lexists(link):
                     os.rename(litter, link)  # the crash window: restore, never delete
@@ -222,12 +255,14 @@ def _sweep_swap_litter(link: Path, ops: LinkOps) -> None:
 
 
 def swap_link(target: str, link: Path | str, ops: LinkOps | None = None) -> None:
-    """Point the directory link *link* at *target*, replacing what it pointed at.
+    """Point the pointer *link* at *target*, replacing what it pointed at.
 
-    Create ``.<link>.new.<pid>``, rename *link* aside, rename the new one into
-    place, ``rmdir`` the old one. A failure after the first rename puts the
-    original back. A *link* that exists and is NOT a link is refused rather than
-    replaced: the one thing this must never do is delete a real directory.
+    Create ``.<link>.new.<pid>``, then replace *link* with it: one atomic
+    ``os.replace`` when both are pointer files. A directory link of the era before
+    RedirectionGuard (the migration) is renamed aside, the new one renamed in and the
+    old one removed (``rmdir`` for a junction); a failure after the first rename puts
+    the original back. A *link* that exists and is NOT a link is refused: this must
+    never delete a real directory or file.
     """
     ops = ops or LinkOps()
     link = Path(link)
@@ -238,14 +273,25 @@ def swap_link(target: str, link: Path | str, ops: LinkOps | None = None) -> None
 
     present = ops.is_link(link)
     if not present and os.path.lexists(link):
-        raise GenerationError(
-            f"{link} exists and is not a link; refusing to replace it"
-        )
+        if not _dispatch().is_torn_pointer(link):
+            raise GenerationError(
+                f"{link} exists and is not a link (a directory, or a file bigger than a pointer); "
+                "refusing to replace it. Move it aside and run `nx self install` again."
+            )
+        try:
+            os.unlink(link)  # a pointer READ and found empty or damaged: nothing in it to keep
+        except OSError as exc:
+            raise GenerationError(
+                f"could not replace the damaged pointer {link}: {exc}. Close whatever holds it (or move it "
+                "aside) and run `nx self install --bootstrap` again."
+            ) from exc
     try:
         ops.create(target, new)
     except OSError as exc:
         raise GenerationError(f"could not create a pointer to {target} beside {link}: {exc}") from exc
     try:
+        if present and ops.replace_in_place(new, link):
+            return  # a file replaced a file in one step: *link* was never absent
         if present:
             os.rename(link, aside)
         try:
@@ -301,11 +347,16 @@ def flip_current(
         # target anyway. An existing ``previous`` is left as it is.
         if (
             outgoing
-            and Path(outgoing).is_dir()
+            and os.path.isdir(outgoing)
             and _key(outgoing, platform) != _key(str(gen), platform)
         ):
             swap_link(outgoing, previous, ops)
     swap_link(str(gen), current, ops)
+    if (gen / "Lib" / "site-packages" / "nexus" / "_install").is_dir() and not (
+        gen / "Lib" / "site-packages" / "nexus" / "_install" / "_nx_dispatch.py"
+    ).is_file():
+        _emit([f"nexus: {gen.name} predates pointer files: its own `nx` cannot upgrade or flip from it; "
+               "run `nx self install` from a newer release to move off it"])
 
 
 def rollback_current(
@@ -320,7 +371,7 @@ def rollback_current(
     if not ops.is_link(previous):
         raise GenerationError("no previous generation recorded; nothing to roll back to")
     target = ops.read(previous)
-    if not target or not Path(target).is_dir():
+    if not target or not os.path.isdir(target):
         raise GenerationError(
             f"previous generation is gone, refusing to roll back to: {target}"
         )
@@ -334,8 +385,8 @@ def register_legacy(
     """Put the legacy uv tree in the GC ledger: ``gen-legacy-uv-tool`` -> *legacy*.
 
     Idempotent (a no-op when the pointer already names it, a refresh when it
-    names something else). The pointer is a junction on Windows, which GC's
-    ``is_link`` reads and removes with ``rmdir``. Returns the pointer's path.
+    names something else). The pointer is a file on Windows (a junction before
+    nexus-f9bgu.47), which GC's ``is_link`` reads and removes. Returns the pointer's path.
     """
     layout = _layout()
     ops = ops or LinkOps(platform)
@@ -729,9 +780,9 @@ def build_generation(
                 f"empty base_interpreter: {gen / 'pyvenv.cfg'}"
             )
         if layout._is_nt(platform):
-            # The launcher directory ``current\\bin`` resolves to: copies of this
-            # generation's own launchers, so the user PATH can name one stable
-            # directory and an upgrade only has to flip the junction.
+            # Copies of this generation's own launchers, which the plugin's hook
+            # launcher runs directly; the user PATH names the dispatchers
+            # (``<tools>\\bin``) and an upgrade only flips the pointer file.
             _emit(populate_launchers(gen, platform=platform))
         # nexus-3yv0o: a build with no requested version records the one it
         # installed, or the installer rebuild rung skips the generation.
@@ -805,24 +856,24 @@ def _emit(lines: list[str]) -> None:
 # Launchers and the user PATH
 #
 # DECISION OF RECORD (Sam, 2026-10-06; T2 nexus_rdr/224-f9bgu47-windows-shims-
-# decision, which supersedes the "copy launchers into ~\.local\bin" design).
-# MEASURED on native Windows: a RUNNING launcher exe cannot be renamed
-# (WinError 32), replaced (WinError 5) or deleted, so a shim written into the
-# shared bin dir fails exactly when `nx self install` runs from that shim. The
-# Windows shim is therefore a PATH ENTRY, never a file nexus writes there:
+# decision), AMENDED 2026-11-28 (nexus-f9bgu.47, RedirectionGuard). MEASURED on
+# native Windows: a RUNNING launcher exe cannot be renamed (WinError 32), replaced
+# (5) or deleted, so the Windows shim is a PATH ENTRY, never a file nexus replaces:
 #
-#   <tools>\gen-<stamp>\bin\<name>.exe   copies of the generation's own
-#                                        Scripts\<name>.exe launchers. Each
-#                                        embeds that generation's absolute
-#                                        python path, so a process started
-#                                        through <tools>\current\bin\nx.exe has
-#                                        sys.prefix = the real generation.
-#   HKCU\Environment Path                <tools>\current\bin, ahead of uv's bin
+#   <tools>\gen-<stamp>\bin\<name>.exe  copies of the generation's launchers (the
+#                                        plugin's hook launcher runs them directly)
+#   <tools>\bin\<name>.exe              a fixed DISPATCHER per name (_nx_dispatch.py):
+#                                        reads the pointer file <tools>\current and
+#                                        runs <gen>\Scripts\<name>.exe; a flip never
+#                                        replaces it
+#   HKCU\Environment Path                <tools>\bin, ahead of uv's bin
 #
-# An upgrade only flips the ``current`` junction; no launcher is replaced.
+# The 2026-10-06 design put <tools>\current\bin, a path THROUGH a junction, on the
+# PATH; RedirectionGuard refuses to traverse a junction a non-elevated process made
+# (WinError 448), so every launcher failed after an upgrade and a rollback did too.
 # ---------------------------------------------------------------------------
 
-#: ``<gen>\bin``, the directory ``<tools>\current\bin`` resolves to.
+#: ``<gen>\bin`` (generation launcher copies) and ``<tools>\bin`` (the dispatchers).
 LAUNCHER_DIR_NAME = "bin"
 
 #: Overrides the user-PATH store: a file whose single line is the PATH value,
@@ -830,54 +881,65 @@ LAUNCHER_DIR_NAME = "bin"
 #: a sandboxed end-to-end run never touches the real registry.
 USER_PATH_STORE_ENV = "NX_USER_PATH_STORE"
 
-_REG_SZ = 1
-_REG_EXPAND_SZ = 2
-
 
 def launcher_dir(generation: Path | str) -> Path:
     """``<generation>\\bin``."""
     return Path(generation) / LAUNCHER_DIR_NAME
 
 
+#: ``<tools>\shim``: the venv the dispatchers' launchers come from. DISPATCH_VERSION is bumped
+#: when ``_nx_dispatch.py`` changes in a way installed dispatchers must pick up.
+SHIM_VENV_NAME = "shim"
+DISPATCH_VERSION = "2"
+_DISPATCH_VERSION_FILE = ".nx-dispatch-version"
+
+
 def current_launcher_dir(tools: Path | None = None) -> Path:
-    """``<tools>\\current\\bin``: the one directory the user PATH names."""
+    """``<tools>\\bin``: the one directory the user PATH names (the dispatchers)."""
+    return _layout()._root(tools) / LAUNCHER_DIR_NAME
+
+
+def retired_launcher_dir(tools: Path | None = None) -> Path:
+    """``<tools>\\current\\bin``, the user PATH entry of installs before nexus-f9bgu.47."""
     return _layout().current_link(tools=tools) / LAUNCHER_DIR_NAME
 
 
-def populate_launchers(
-    generation: Path | str, dist: str = "conexus", *, platform: str | None = None,
-) -> list[str]:
-    """Fill ``<generation>\\bin`` with copies of its own owned launchers.
-
-    The set is exactly what the POSIX shims cover, derived the same way: the
-    distribution's declared console scripts plus ``DEPENDENCY_SCRIPTS`` that
-    exist, minus ``NEVER_SHIM`` (``layout_core.owned_from_declared``). Raises
-    :class:`GenerationError` before copying anything when the generation cannot
-    say what it declares: a partial set is worse than none. An existing copy
-    with identical bytes is left alone, so this is safe on a generation whose
-    launchers are running. Returns diagnostics for the caller to show.
-    """
+def _launcher_names(generation: Path, dist: str, platform: str | None) -> tuple[list[str], list[str]]:
+    """``(names, refusal lines)``: the launchers *generation* owns, as the POSIX shims
+    derive them (``layout_core.owned_from_declared``). Raises :class:`GenerationError`
+    when it cannot say what it declares: a partial set is worse than none."""
     layout = _layout()
-    gen = Path(generation)
     try:
-        declared, refused = layout.declared_console_scripts_detail(gen, dist, platform=platform)
+        declared, refused = layout.declared_console_scripts_detail(generation, dist, platform=platform)
     except Exception as exc:  # noqa: BLE001 -- LayoutError, OSError: all one refusal
         raise GenerationError(
-            f"could not read console scripts from distribution '{dist}' in {gen} "
+            f"could not read console scripts from distribution '{dist}' in {generation} "
             f"-- refusing to write a partial launcher set: {exc}"
         ) from exc
-    owned = layout.owned_from_declared(declared, gen, platform=platform)
-    dest = launcher_dir(gen)
-    try:
-        dest.mkdir(exist_ok=True)
-    except OSError as exc:
-        raise GenerationError(f"could not create the launcher directory {dest}: {exc}") from exc
+    owned = layout.owned_from_declared(declared, generation, platform=platform)
     lines = [
         f"nexus: refused console script {name!r} from distribution '{dist}' "
         "-- its name is not a valid launcher command, so none was written"
         for name in refused
     ]
-    for name in sorted(owned):
+    return sorted(owned), lines
+
+
+def populate_launchers(
+    generation: Path | str, dist: str = "conexus", *, platform: str | None = None,
+) -> list[str]:
+    """Fill ``<generation>\\bin`` with copies of its own owned launchers (the plugin's hook
+    launcher runs these directly). An identical existing copy is left alone, so this is
+    safe on a generation whose launchers run. Returns diagnostics for the caller."""
+    layout = _layout()
+    gen = Path(generation)
+    names, lines = _launcher_names(gen, dist, platform)
+    dest = launcher_dir(gen)
+    try:
+        dest.mkdir(exist_ok=True)
+    except OSError as exc:
+        raise GenerationError(f"could not create the launcher directory {dest}: {exc}") from exc
+    for name in names:
         src = layout.venv_script(gen, name, platform=platform)
         dst = dest / layout.exe_name(name, platform=platform)
         try:
@@ -889,81 +951,80 @@ def populate_launchers(
     return lines
 
 
-class UserPathStore:
-    """Where the persistent user PATH lives. The seam for the registry read,
-    write and broadcast; subclasses below are the registry and a file."""
+def ensure_dispatchers(
+    tools: Path | None, generation: Path | str, dist: str = "conexus", *,
+    run=None, platform: str | None = None, progress: bool = False,
+) -> list[str]:
+    """Make ``<tools>\\bin`` hold a dispatcher for every launcher *generation* owns.
 
-    kind = "abstract"
+    The venv ``<tools>\\shim`` is built once from the generation's base interpreter and
+    gets one tiny distribution per missing name (``dispatch_core.dispatch_wheel``); each
+    launcher is copied to ``<tools>\\bin``. Idempotent and additive: an existing
+    dispatcher is left alone, a release that adds a launcher gets that one file. A new
+    :data:`DISPATCH_VERSION`, or a venv whose Python is gone, refreshes every file.
+    Called BEFORE ``current`` moves. Raises :class:`GenerationError`; returns diagnostics.
+    """
+    layout = _layout()
+    root = layout._root(tools)
+    gen = Path(generation)
+    names, lines = _launcher_names(gen, dist, platform)
+    bin_dir = current_launcher_dir(root)
+    venv = root / SHIM_VENV_NAME
+    python = layout.venv_python(venv, platform=platform)
+    scripts = layout.venv_bin(venv, platform=platform)
+    marker = venv / _DISPATCH_VERSION_FILE
+    try:
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        _dispatch().sweep_litter(bin_dir)
+        _dispatch().sweep_staging(root)
+        recorded = marker.read_text(encoding="utf-8").strip() if marker.is_file() else ""
+    except OSError as exc:
+        raise GenerationError(f"could not prepare the dispatcher directory {bin_dir}: {exc}") from exc
+    have = any((bin_dir / layout.exe_name(n, platform=platform)).is_file() for n in names)
+    stranded = _dispatch().is_stranded(venv, python, have)  # the next run rebuilds the venv and refreshes every file
+    refresh = (bool(recorded) and recorded != DISPATCH_VERSION) or stranded
+    todo = [
+        n for n in names
+        if refresh or not (bin_dir / layout.exe_name(n, platform=platform)).is_file()
+    ]
+    if not todo:
+        return lines
+    if stranded:
+        lines.append(f"the dispatcher environment {venv} is gone or its Python is; rebuilding it")
+    if stranded or not python.is_file():
+        flag = "--clear" if stranded else "--allow-existing"
+        _run(["uv", "venv", flag, "--python", _dispatch().python_request(gen), str(venv)], run, "uv venv (dispatchers)",
+             progress=progress)
+    staging = root / f".dispatch-wheels.{os.getpid()}"
+    try:
+        shutil.rmtree(staging, ignore_errors=True)
+        staging.mkdir()
+        wheels = [str(_dispatch().dispatch_wheel(staging, name, DISPATCH_VERSION)) for name in todo]
+        install = ["uv", "pip", "install", "--python", str(python), "--no-deps"]
+        if refresh and not stranded:
+            install.append("--reinstall")
+        _run([*install, *wheels], run, "uv pip install (dispatchers)", progress=progress)
+        for name in todo:
+            exe = layout.exe_name(name, platform=platform)
+            built = scripts / exe
+            if not built.is_file():
+                raise GenerationError(f"uv did not make the dispatcher {built}")
+            _dispatch().put_dispatcher(built, bin_dir / exe)
+        marker.write_text(DISPATCH_VERSION + "\n", encoding="utf-8")
+    except OSError as exc:
+        raise GenerationError(f"could not write the dispatchers into {bin_dir}: {exc}") from exc
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    lines.append(f"dispatchers for {', '.join(todo)} are in {bin_dir}")
+    return lines
 
-    def read(self) -> tuple[str, int]:
-        """``(value, registry type)``; an absent value is ``("", REG_EXPAND_SZ)``."""
-        raise NotImplementedError
 
-    def write(self, value: str, reg_type: int) -> None:
-        raise NotImplementedError
-
-    def broadcast(self) -> None:
-        """Tell running programs the environment changed. Best effort."""
-
-
-class RegistryUserPath(UserPathStore):
-    """``HKCU\\Environment`` ``Path``, preserving its registry type. Never HKLM."""
-
-    kind = "HKCU\\Environment"
-
-    def read(self) -> tuple[str, int]:
-        import winreg  # noqa: PLC0415 -- exists only on Windows
-
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_READ) as key:
-            try:
-                value, kind = winreg.QueryValueEx(key, "Path")
-            except FileNotFoundError:
-                return "", _REG_EXPAND_SZ
-        return str(value), int(kind)
-
-    def write(self, value: str, reg_type: int) -> None:
-        import winreg  # noqa: PLC0415 -- exists only on Windows
-
-        with winreg.OpenKey(
-            winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_SET_VALUE,
-        ) as key:
-            winreg.SetValueEx(key, "Path", 0, reg_type, value)
-
-    def broadcast(self) -> None:
-        import ctypes  # noqa: PLC0415 -- Windows only
-        from ctypes import wintypes  # noqa: PLC0415
-
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        send = user32.SendMessageTimeoutW
-        send.argtypes = [
-            wintypes.HWND, wintypes.UINT, wintypes.WPARAM, ctypes.c_wchar_p,
-            wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t),
-        ]
-        send.restype = ctypes.c_ssize_t
-        result = ctypes.c_size_t()
-        # HWND_BROADCAST, WM_SETTINGCHANGE, "Environment", SMTO_ABORTIFHUNG, 5 s.
-        send(0xFFFF, 0x001A, 0, "Environment", 0x0002, 5000, ctypes.byref(result))
-
-
-class FileUserPath(UserPathStore):
-    """The sandbox store: one line in a file. No registry, no broadcast."""
-
-    def __init__(self, path: Path | str) -> None:
-        self.path = Path(path)
-        self.kind = str(self.path)
-
-    def read(self) -> tuple[str, int]:
-        try:
-            text = self.path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            return "", _REG_EXPAND_SZ
-        return text.split("\n", 1)[0].rstrip("\r"), _REG_EXPAND_SZ
-
-    def write(self, value: str, reg_type: int) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_name(f".{self.path.name}.tmp.{os.getpid()}")
-        tmp.write_text(value + "\n", encoding="utf-8")
-        os.replace(tmp, self.path)
+_userpath = _sibling("userpath_core")
+UserPathStore = _userpath.UserPathStore
+RegistryUserPath = _userpath.RegistryUserPath
+FileUserPath = _userpath.FileUserPath
+_REG_SZ = _userpath.REG_SZ
+_REG_EXPAND_SZ = _userpath.REG_EXPAND_SZ
 
 
 def default_user_path_store(environ=None) -> UserPathStore:
@@ -1001,7 +1062,10 @@ def _path_key(entry: str, environ) -> str:
 
 def _provides(entry: str, environ, name: str = "nx.exe") -> bool:
     text = _expand_percent(entry.strip().strip('"'), environ)
-    return bool(text) and (Path(text) / name).is_file()
+    # os.path.isfile, not Path.is_file: a PATH entry may run through a junction
+    # RedirectionGuard will not traverse, where Path.is_file raises OSError 448
+    # and os.path.isfile answers False (nexus-f9bgu.47).
+    return bool(text) and os.path.isfile(os.path.join(text, name))
 
 
 def _promote(entries: list[str], entry: str, uv_key: str, environ) -> list[str] | None:
@@ -1036,8 +1100,8 @@ class PathResult:
 def restart_notice(entry: str) -> str:
     return (
         f"added {entry} to your user PATH, ahead of uv's bin directory. Terminals and "
-        "Claude Code sessions started before now keep running the old nx until they "
-        "are restarted; restart them to pick this up."
+        "Claude Code and MCP hosts started before now may not find nx (or run the old one) "
+        "until restarted; open a new terminal and restart them."
     )
 
 
@@ -1076,6 +1140,20 @@ def ensure_user_path(
     if process_new is not None:
         env["PATH"] = ";".join(process_new)
     return PathResult(entry, changed, process_new is not None, chosen.kind)
+
+
+def ensure_launcher_path(
+    tools: Path | None = None, *, uv_bin: Path | str | None = None,
+    store: UserPathStore | None = None, environ=None, run=None,
+) -> PathResult:
+    """Put ``<tools>\\bin`` first on the user PATH and take the retired ``<tools>\\current\\bin``
+    entry off (a path through what is a pointer file now: a dead directory in every PATH walk).
+    ``changed`` is True when either edit rewrote the persistent PATH."""
+    env = os.environ if environ is None else environ
+    chosen = store if store is not None else default_user_path_store(env)
+    result = ensure_user_path(current_launcher_dir(tools), uv_bin=uv_bin, store=chosen, environ=env, run=run)
+    retired = remove_user_path(retired_launcher_dir(tools), store=chosen, environ=env)
+    return PathResult(result.entry, result.changed or retired.removed > 0, result.process_changed, result.store)
 
 
 @dataclass(frozen=True)
@@ -1136,7 +1214,7 @@ def inspect_user_path(
     entry = str(entry)
     chosen = store if store is not None else default_user_path_store(env)
     problems: list[str] = []
-    if not (Path(entry) / "nx.exe").is_file():
+    if not os.path.isfile(os.path.join(entry, "nx.exe")):
         problems.append(f"{Path(entry) / 'nx.exe'} does not exist")
     try:
         value, _ = chosen.read()
@@ -1151,6 +1229,12 @@ def inspect_user_path(
     for i in range(keys.index(ekey)):
         if keys[i] != ekey and _provides(entries[i], env):
             problems.append(f"{entries[i]} is ahead of it on the user PATH and provides nx.exe")
+    retired = _path_key(str(Path(entry).parent / "current" / LAUNCHER_DIR_NAME), env)
+    if Path(entry).name == LAUNCHER_DIR_NAME and retired in keys:
+        problems.append(
+            f"{Path(entry).parent / 'current' / LAUNCHER_DIR_NAME} is still on the user PATH "
+            "(the entry of installs before nexus-f9bgu.47); it names nothing now"
+        )
     return problems
 
 
@@ -1220,7 +1304,7 @@ def repair_layout(
     """Finish or re-establish what a generation layout needs on Windows.
 
     The resumable half of a migration, and the Windows meaning of "repair a uv
-    takeover": uv rewriting its own launchers is harmless because ``current\\bin``
+    takeover": uv rewriting its own launchers is harmless because ``<tools>\\bin``
     precedes them, so the repair is to RE-ENSURE the pieces. In order, each only
     when needed: the current generation's launcher directory (a generation built
     before launcher directories existed has none), the user PATH entry, and the
@@ -1232,22 +1316,44 @@ def repair_layout(
     layout = _layout()
     root = layout._root(tools)
     ops = ops or LinkOps(platform)
+    lines: list[str] = []
     try:
         current = layout.current_generation(tools=root, platform=platform)
     except layout.LayoutError:
-        return []
+        # A torn `current` (empty or headerless, read and found damaged): point it at the newest complete
+        # generation, the likeliest one it named. Anything else (absent, a link, a directory) is not ours.
+        newest = layout.list_generations(tools=root)
+        if not newest or not _dispatch().is_torn_pointer(layout.current_link(tools=root)):
+            return []
+        lines.append(f"{layout.current_link(tools=root)} was damaged: pointing it at {newest[-1].name}")
+        if dry_run:
+            return lines
+        swap_link(str(newest[-1]), layout.current_link(tools=root), ops)
+        current = newest[-1]
     if not current.is_dir():
         return []
     entry = current_launcher_dir(root)
-    lines: list[str] = []
     if not (launcher_dir(current) / layout.exe_name("nx", platform=platform)).is_file():
         lines.append(f"building the launcher directory {launcher_dir(current)}")
         if not dry_run:
             lines.extend(populate_launchers(current, platform=platform))
+    # A box from before nexus-f9bgu.47 has junction pointers and no dispatchers: the
+    # dispatchers are made, then the next flip (or this repair, below) turns the
+    # pointers into files.
+    if not (entry / layout.exe_name("nx", platform=platform)).is_file():
+        lines.append(f"building the dispatchers in {entry}")
+    if not dry_run:
+        # Idempotent: writes nothing when every dispatcher is there and its environment runs.
+        lines.extend(ensure_dispatchers(root, current, run=run, platform=platform))
+    for pointer in (layout.current_link(tools=root), layout.previous_link(tools=root), layout.legacy_generation_link(tools=root)):
+        if ops.is_link(pointer) and layout.read_pointer(pointer) is None:
+            lines.append(f"turning the directory link {pointer} into a pointer file")
+            if not dry_run:
+                swap_link(ops.read(pointer), pointer, ops)
     problems = inspect_user_path(entry, store=store, environ=environ)
     if problems and not dry_run:
-        # The launcher was just built; anything still reported is the PATH.
-        result = ensure_user_path(entry, uv_bin=uv_bin, store=store, environ=environ, run=run)
+        # The dispatchers were just built; anything still reported is the PATH.
+        result = ensure_launcher_path(root, uv_bin=uv_bin, store=store, environ=environ, run=run)
         problems = inspect_user_path(entry, store=store, environ=environ)
         lines.append(f"user PATH repaired: {entry} first")
         if result.changed:
@@ -1267,6 +1373,39 @@ def repair_layout(
     return lines
 
 
+def activate_generation(
+    tools: Path | None, generation: Path | str, *, platform: str | None = None, restoring: bool = False,
+) -> PathResult | None:
+    """Make *generation* current: dispatchers, the user PATH entry, then the flip (no dispatcher, no
+    flip; an open shell never loses ``nx`` between the PATH edit and the flip). *restoring* (undoing a
+    bad flip) flips first and tops the launchers up if it can, so a failure there cannot leave ``current``
+    on the generation being left. Returns the PATH result, or ``None`` when that top-up failed."""
+    def launchers() -> PathResult:
+        ensure_dispatchers(tools, generation, platform=platform)
+        return ensure_launcher_path(tools)
+
+    if not restoring:
+        result = launchers()
+        flip_current(generation, tools, platform=platform)
+        return result
+    flip_current(generation, tools, platform=platform)
+    try:
+        return launchers()
+    except GenerationError as exc:
+        _emit([f"nexus: current is back, but the launchers could not be topped up: {exc}"])
+        return None
+
+
+def ledger_registers(link: Path, tree: Path | str) -> bool:
+    """Whether the ledger pointer *link* names *tree*. Read, never resolved: ``Path.resolve``
+    raises OSError 448 on a junction RedirectionGuard refuses (nexus-f9bgu.47)."""
+    layout = _layout()
+    try:
+        return layout.is_link(link) and layout.compare_key(layout.read_link(link)) == layout.compare_key(tree)
+    except OSError:
+        return False
+
+
 def migrate_legacy(
     source: str, *, version: str = "", python_version: str = "",
     legacy_venv: Path | str | None = None, tools: Path | None = None, run=None,
@@ -1279,7 +1418,7 @@ def migrate_legacy(
 
     ``migrate_legacy.sh`` in Python, in its order and for its reasons: read the
     uv receipt's extras one last time (the only bridge for ``[local]``), build
-    side-by-side leaving uv's tree untouched, flip, put ``current\\bin`` first on
+    side-by-side leaving uv's tree untouched, flip, put ``<tools>\\bin`` first on
     the user PATH (the Windows shim step), and register the legacy tree for a
     LATER, SEPARATE reap. This never reaps and never runs ``uv tool uninstall``
     (which deletes the tree every live holder is running from). A failure after
@@ -1321,10 +1460,9 @@ def migrate_legacy(
     )
     if verify is not None:
         verify(gen)
+    ensure_dispatchers(root, gen, run=run, platform=platform, progress=progress)
     flip_current(gen, root, ops=ops, platform=platform)
-    result = ensure_user_path(
-        current_launcher_dir(root), uv_bin=uv_bin, store=store, environ=environ, run=run,
-    )
+    result = ensure_launcher_path(root, uv_bin=uv_bin, store=store, environ=environ, run=run)
     if on_path is not None:
         on_path(result)
     register_legacy(legacy, root, ops=ops, platform=platform)

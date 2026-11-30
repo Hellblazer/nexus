@@ -27,6 +27,7 @@ from typing import Any
 import click
 import structlog
 
+from nexus.aspect_identity import AspectCoverage
 from nexus.catalog.membership import unknown_collection_message
 from nexus.doc_sensitivity import SensitivityUnknown
 from nexus.sensitivity import SensitiveDocumentRefused, bound_to
@@ -1991,10 +1992,9 @@ def _select_entries(
         # is an explicit decision recorded on a bead, never a side effect of an
         # unrelated fix — so both filters read from the same handle instead.
         with T2Database(default_db_path()) as db:  # boundary-allow: read-only T2 access, no WAL writer contention (RDR-128 P3)
-            existing_paths = {
-                r.source_path
-                for r in db.document_aspects.list_by_collection(collection)
-            }
+            # ONE batched read per collection; coverage is by doc_id (nexus-bocft).
+            existing_rows = db.document_aspects.list_by_collection(collection)
+            coverage = AspectCoverage(existing_rows)
             # nexus-kk4ut: query EVERY extractor_name this collection's rows
             # can carry, not just select_config's base config. A
             # knowledge__* document routed to general-prose-v1 at write
@@ -2017,16 +2017,16 @@ def _select_entries(
             # assumption breaks. If that test ever fires, --extractor-version
             # needs a per-extractor threshold (or a documented escape hatch)
             # before shipping the divergent config.
-            outdated_paths: set[str] = set()
+            outdated_rows: list = []
             if re_extract:
                 for name in eligible_extractor_names(collection):
-                    outdated_paths |= {
-                        r.source_path
-                        for r in db.document_aspects.list_by_extractor_version(
+                    outdated_rows.extend(
+                        db.document_aspects.list_by_extractor_version(
                             name, extractor_version,
                         )
-                    }
-        orphan_rows = len(existing_paths)
+                    )
+            outdated = AspectCoverage(outdated_rows)
+        orphan_rows = coverage.row_count
         if raw_empty:
             raise click.ClickException(unknown_collection_message(collection, orphan_rows=orphan_rows, row_label="aspect row"))
 
@@ -2036,8 +2036,8 @@ def _select_entries(
             # below any version).
             entries = [
                 e for e in entries
-                if _aspect_identity(e) in outdated_paths
-                or _aspect_identity(e) not in existing_paths
+                if outdated.covers(e)
+                or not coverage.covers(e)
             ]
         else:
             # nexus-ym9ey: gap-fill is the DEFAULT. Before this, a bare
@@ -2051,7 +2051,7 @@ def _select_entries(
             before = len(entries)
             entries = [
                 e for e in entries
-                if _aspect_identity(e) not in existing_paths
+                if not coverage.covers(e)
             ]
             skipped = before - len(entries)
             if skipped:
@@ -3812,32 +3812,27 @@ def aspects_show_cmd(tumbler_or_title: str, as_json: bool, field: str) -> None:
 
     Pre-this-verb the only way to inspect aspects was raw
     SQL against ~/.config/nexus/memory.db. Resolves the tumbler (or
-    title) via the catalog, looks up the aspect row by
-    ``(physical_collection, file_path)``, and renders all fields.
+    title) via the catalog, looks up the aspect row by its ``doc_id`` (the
+    tumbler), and renders all fields.
     """
     from nexus.commands._helpers import default_db_path  # noqa: PLC0415 — circular-dep avoidance; command-local import
     from nexus.db.t2 import T2Database  # noqa: PLC0415 — circular-dep avoidance; command-local import
 
     _, entry = _resolve_catalog_entry(tumbler_or_title)
-    if not entry.physical_collection or not entry.file_path:
+    if not entry.physical_collection:
         click.echo(
             f"No aspect record for tumbler {entry.tumbler}: catalog "
-            "row has no physical_collection or file_path. Run "
+            "row has no physical_collection. Run "
             "'nx enrich aspects <COLLECTION>' to extract."
         )
         return
 
     with T2Database(default_db_path()) as db:  # boundary-allow: read-only T2 access, no WAL writer contention (RDR-128 P3)
-        # nexus-6xp2: post-drop, source_path-keyed lookup is unreliable
-        # when the writer used a non-uri_for source_uri. Tumbler-keyed
-        # get_by_doc_id is exact; fall back to legacy (coll, path) get
-        # only when doc_id PK isn't in place yet.
-        if db.document_aspects._has_doc_id_pk():
-            record = db.document_aspects.get_by_doc_id(str(entry.tumbler))
-        else:
-            record = db.document_aspects.get(
-                entry.physical_collection, entry.file_path,
-            )
+        # nexus-6xp2, nexus-bocft: the tumbler is the row's identity and source_path is only its
+        # upsert key (a note's row sits under its chunk hash or its title, not under a file_path), so
+        # the lookup is by doc_id and needs no file_path. A document that still holds two rows shows
+        # the one the engine returns first (the newest extracted_at once the engine carries nexus-bocft).
+        record = db.document_aspects.get_by_doc_id(str(entry.tumbler))
 
     if record is None:
         # nexus-hj7mg: the remedy this used to print unconditionally
@@ -3915,11 +3910,8 @@ def aspects_list_cmd(
             )
         entries = cat.list_by_collection(collection)
         with T2Database(default_db_path()) as db:  # boundary-allow: read-only T2 access, no WAL writer contention (RDR-128 P3)
-            existing = {
-                r.source_path for r in db.document_aspects.list_by_collection(
-                    collection,
-                )
-            }
+            existing_rows = db.document_aspects.list_by_collection(collection)
+        coverage = AspectCoverage(existing_rows)
         if not entries:
             # Zero catalog rows means zero gaps by construction, and
             # "no missing aspects" for that is the vacuous pass the gate
@@ -3927,19 +3919,18 @@ def aspects_list_cmd(
             # reported full coverage while 54 of 58 rows had no aspect
             # record). Refuse, and still say what the aspect side holds,
             # since every one of those rows is an orphan of this name.
-            raise click.ClickException(unknown_collection_message(collection, orphan_rows=len(existing), row_label="aspect row"))
+            raise click.ClickException(unknown_collection_message(collection, orphan_rows=coverage.row_count, row_label="aspect row"))
         # THE SAME KEY THE GAP-FILL USES (nexus-bocft). This read
         # `e.file_path and e.file_path not in existing`, which is not a gap
         # test -- it is a gap test over the subset of entries that happen to
         # have a file_path, and for a knowledge collection that subset is
         # almost nothing. The number it printed was cited as evidence.
-        gaps = [e for e in entries if _aspect_identity(e) not in existing]
+        gaps = [e for e in entries if not coverage.covers(e)]
         # Aspect rows no current entry claims. A large count here is the
         # signature of an identity-era change (paths or hashes recorded
         # under an older registration rule) and is what explains "437 rows
         # but 407 gaps" -- the audit is not complete without it.
-        claimed = {_aspect_identity(e) for e in entries}
-        orphaned = sorted(p for p in existing if p not in claimed)
+        orphaned = coverage.orphans(existing_rows, entries)
         from nexus.sensitive_output import CliDocumentLines, entries_flagged, withhold_flagged_rows  # noqa: PLC0415 — deferred to avoid CLI startup cost
 
         # nexus-rfvyy.9 item 2: a flagged document is never extracted, so it is a gap; its title, path and identity
@@ -3950,7 +3941,7 @@ def aspects_list_cmd(
             click.echo(json.dumps({
                 "collection": collection,
                 "entries": len(entries),
-                "aspect_rows": len(existing),
+                "aspect_rows": coverage.row_count,
                 "gaps": withhold_flagged_rows([
                     {
                         "tumbler": str(e.tumbler),
@@ -4162,6 +4153,129 @@ def aspects_backfill_uri_cmd(collection: str, apply: bool, as_json: bool) -> Non
             click.echo(f"  REJECTED BY STORE {c} {p[:24]}")
     elif report["total_repairable"]:
         click.echo("Dry run — re-run with --apply to write.")
+
+
+def _duplicate_row(r) -> dict:
+    return {
+        "source_path": r.source_path, "extracted_at": r.extracted_at,
+        "model_version": r.model_version, "extractor_name": r.extractor_name,
+        "confidence": r.confidence,
+    }
+
+
+@enrich.command(name="aspects-duplicates")
+@click.option(
+    "--collection", default="",
+    help="Check one collection. Default: every collection the catalog's live documents live in.",
+)
+@click.option(
+    "--apply", is_flag=True,
+    help="Delete every duplicate row but the one reported as kept (default: report only).",
+)
+@click.option(
+    "--json", "as_json", is_flag=True,
+    help="Emit JSON instead of the human-readable report.",
+)
+def aspects_duplicates_cmd(collection: str, apply: bool, as_json: bool) -> None:
+    """List documents that hold more than one aspect row, and which row is kept.
+
+    ``document_aspects`` is keyed on ``(collection, source_path)``, and writers
+    used to choose different ``source_path`` values for one document (chunk
+    hash, title, file path), so a document could hold several rows. ``doc_id``
+    is its identity: the row kept is the newest ``extracted_at``, then the
+    smallest ``source_path`` (the order ``get_by_doc_id`` returns).
+
+    Read-only without ``--apply``. Nothing runs this for you. It prints how many
+    rows and collections it examined and refuses a collection the catalog does
+    not know. ``--apply`` re-reads each group before deleting, skips (and names)
+    one whose rows changed since the plan, and prints each row it deletes.
+    """
+    from nexus.aspect_identity import group_unchanged, plan_duplicates  # noqa: PLC0415 — command-local import
+    from nexus.mcp_infra import t2_index_write  # noqa: PLC0415 — deferred command-local import; avoids import-time cost for unrelated CLI commands
+
+    def read_rows(coll: str) -> list:
+        rows: list = []
+        offset = 0
+        while True:
+            page = t2_index_write(
+                lambda db, c=coll, o=offset: db.document_aspects.list_by_collection(c, limit=300, offset=o)
+            )
+            rows.extend(page)
+            if len(page) < 300:
+                break
+            offset += 300
+        return rows
+
+    # Reads and deletes both go through t2_index_write: no T2Database construction site is added to this file
+    # (storage_boundary_lint counts them per file).
+    known = _catalog_collections(None)
+    if collection and collection not in known:
+        # The same refusal aspects-list --missing gives (nexus-ngpx0): a typo or a bare subject name matches
+        # nothing, and "no duplicates" for it would be a vacuous pass.
+        raise click.ClickException(unknown_collection_message(
+            collection, orphan_rows=len(read_rows(collection)), row_label="aspect row",
+        ))
+    collections = [collection] if collection else known
+    groups = []
+    rows_examined = 0
+    for coll in collections:
+        rows = read_rows(coll)
+        rows_examined += len(rows)
+        groups.extend(plan_duplicates(rows))
+
+    deleted: list[dict] = []
+    skipped: list[dict] = []
+    if apply:
+        for g in groups:
+            # Re-read just before deleting: a worker write since the plan has replaced the kept row, and
+            # deleting from the stale plan could leave the document with no row.
+            if not t2_index_write(lambda db, g=g: group_unchanged(db.document_aspects, g)):
+                skipped.append({"collection": g.collection, "doc_id": g.doc_id})
+                if not as_json:
+                    click.echo(f"Skipped {g.collection} {g.doc_id}: its rows changed since the plan; run again.")
+                continue
+            for r in g.drop:
+                n = t2_index_write(
+                    lambda db, c=g.collection, sp=r.source_path: db.document_aspects.delete(c, sp)
+                )
+                if n:
+                    deleted.append({"collection": g.collection, "doc_id": g.doc_id, "source_path": r.source_path})
+                    if not as_json:
+                        click.echo(f"Deleted {g.collection} {g.doc_id} {r.source_path}")
+
+    examined = {"collections": len(collections), "rows": rows_examined}
+    if as_json:
+        click.echo(json.dumps({
+            "applied": apply,
+            "examined": examined,
+            "duplicates": [
+                {
+                    "collection": g.collection, "doc_id": g.doc_id,
+                    "keep": _duplicate_row(g.keep), "drop": [_duplicate_row(r) for r in g.drop],
+                }
+                for g in groups
+            ],
+            "deleted": deleted,
+            "skipped": skipped,
+        }, indent=2, default=str))
+        return
+
+    scope = f"Examined {rows_examined} aspect row(s) in {len(collections)} collection(s)."
+    if not groups:
+        click.echo(f"{scope} No document holds more than one aspect row.")
+        return
+    if not apply:
+        click.echo(f"{scope} {len(groups)} document(s) hold more than one aspect row:")
+        for g in groups:
+            click.echo(f"  {g.collection}  {g.doc_id}  keep {g.keep.source_path} ({g.keep.extracted_at})")
+            for r in g.drop:
+                click.echo(f"      drop {r.source_path} ({r.extracted_at})")
+        click.echo("Report only — re-run with --apply to delete the dropped rows.")
+        return
+    click.echo(
+        f"{scope} Deleted {len(deleted)} duplicate aspect row(s) from {len(groups) - len(skipped)} document(s); "
+        f"skipped {len(skipped)}."
+    )
 
 
 def _catalog_collections(db) -> list[str]:

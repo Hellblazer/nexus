@@ -142,6 +142,8 @@ jobs:
     if: github.event_name == 'pull_request' && github.base_ref == 'main'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v5
+        with:
+          fetch-depth: 0  # the changelog coverage step reads the PR's commits (RDR-258 Phase 4 step 2)
 
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
         with:
@@ -161,6 +163,16 @@ jobs:
 
       - name: Wire-contract ledger check (pre-tag, tree-static, no network)
         run: uv run python scripts/check_engine_release_floor.py --ledger-only
+
+      - name: Every commit that changes shipped code has a changelog fragment (RDR-258 Phase 4 step 2)
+        # REPORT mode first (Sam, 2026-11-28): it lists each finding (LEDGER-FINDING lines and ::warning:: annotations) and does
+        # not block the release PR; the format check of the fragments (changelog_fold.py check) still blocks
+        # there. Move NX_LEDGER_MODE to block once its findings stay clean over a few release PRs. Measured 2026-11-28 with
+        # this script: v8.5.6..v8.5.7 and v8.5.7..v8.5.8 list nothing, v8.5.8..v8.5.9 lists two commits (81a9789258 and
+        # db111dbee8, both nexus-6pfgb.15), and v8.5.9..develop lists nothing (scripts/changelog_coverage.py has the definitions).
+        env:
+          NX_LEDGER_MODE: report
+        run: python3 scripts/changelog_coverage.py --base "${{ github.event.pull_request.base.sha }}" --head HEAD
 
   changes:
     # nexus-h18n5: computes docs_only DIRECTLY from git diff in this job's own
@@ -237,6 +249,8 @@ jobs:
       # Suite audit item 8 (Sam 2026-11-19): whether the native-build trip-wire (engine-service-build) runs at all.
       # scripts/native_trip_wire_svc.py decides; its docstring has the two proofs a skip needs.
       svc: ${{ steps.svc.outputs.svc }}
+      # RDR-258 Phase 4: whether the plugin surface changed, so plugin-ledger-gate takes a runner. scripts/plugin_surface.py.
+      plugin: ${{ steps.plugin.outputs.plugin }}
     # The svc step reads the base commit's trip-wire check run (checks: read).
     permissions:
       contents: read
@@ -395,6 +409,28 @@ jobs:
               ;;
           esac
 
+      - name: Did the plugin surface change? (RDR-258 Phase 4)
+        id: plugin
+        # Same diff base as the steps above. plugin-ledger-gate skips (no runner) on `false` unless the event is a pull request
+        # into main, where it always runs. Every doubt answers true; an empty diff between good commits exits 1.
+        run: |
+          set -euo pipefail
+          python3 scripts/plugin_surface.py --repo . --event "${{ github.event_name }}" \
+            --before "${{ github.event.before }}" --base "${{ github.event.pull_request.base.sha }}" \
+            --output "$GITHUB_OUTPUT"
+
+      - name: Verify the plugin predicate is usable (fail loud, never default-skip)
+        run: |
+          set -euo pipefail
+          plugin="${{ steps.plugin.outputs.plugin }}"
+          case "$plugin" in
+            true|false) ;;
+            *)
+              echo "::error::the plugin-surface step produced no usable output ('$plugin'), so plugin-ledger-gate cannot prove whether its inputs changed; refusing to skip it silently"
+              exit 1
+              ;;
+          esac
+
       - name: Select the affected integration tests (nexus-rpaat)
         id: integration
         # Same diff base as the gate step: three-dot against the PR base, or
@@ -448,6 +484,40 @@ jobs:
           else
             echo "integration_any=false" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: List commits that change shipped code and have no changelog fragment (report only, RDR-258 Phase 4 step 2)
+        # Sam, 2026-11-28: a develop push and a pull request into develop LIST the missing fragments and never fail on one; the
+        # release pull request into main runs the same script in release-ledger-gate. Cheap by design: it rides this job (a full
+        # checkout and python3 are already here), reads git only, and runs in a second or two. continue-on-error keeps a crash of
+        # the script from failing the job every other job needs; the crash still shows as a failed step. The range is the push's
+        # (before..HEAD) or the pull request's (base..HEAD, over the merge commit); a brand-new branch, a force-push that dropped
+        # `before` from this checkout, or any unusable base falls back to the last commit, named in a warning.
+        if: github.event_name == 'push' || github.base_ref == 'develop'
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          NX_LEDGER_MODE: report
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          ZERO_SHA="0000000000000000000000000000000000000000"
+          if [ "$EVENT_NAME" = "pull_request" ]; then BASE="$PR_BASE_SHA"; else BASE="$BEFORE_SHA"; fi
+          if [ -z "$BASE" ] || [ "$BASE" = "$ZERO_SHA" ] || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            echo "::warning::no usable range base ('$BASE'); listing the last commit only"
+            BASE="$(git rev-parse HEAD~1)"
+          fi
+          RC=0
+          OUT="$(python3 scripts/changelog_coverage.py --base "$BASE" --head HEAD 2>&1)" || RC=$?
+          printf '%s\n' "$OUT"
+          # Exit 10 with a LEDGER-VACUOUS line is "examined nothing" (a range of merge commits, as a release back-merge is):
+          # warn and continue. Any other nonzero exit is a crash and fails the step.
+          if [ "$RC" -eq 10 ] && grep -q '^LEDGER-VACUOUS changelog-coverage:' <<< "$OUT"; then
+            echo "::warning::changelog-coverage examined nothing in $BASE..HEAD (merge commits only?); no fragment check ran"
+            exit 0
+          fi
+          exit "$RC"
 
   service-jar:
     # nexus-eqxxh: provision the shaded service JAR for the pytest matrix.
@@ -1226,6 +1296,13 @@ jobs:
     # Those are serial figures; since nexus-0h5a7 the job runs at -n 4 (lower this after a measured run).
     timeout-minutes: 25
     env:
+      # RDR-258 Phase 4 step 2 (Sam): the changelog and cloud-leg route ledgers report on develop (a push, or a PR into develop)
+      # and block everywhere else, the release PR into main above all (scripts/ledger_mode.py). Same event test as the
+      # mcpb-resolve-gate branch in pytest-gate.
+      NX_LEDGER_MODE: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/develop') || (github.event_name == 'pull_request' && github.base_ref == 'develop')) && 'report' || 'block' }}
+      # The lint leg runs -n 4 and an xdist worker's stdout reaches no log: report mode also appends here, and the
+      # "Ledger findings" step below prints the file (scripts/ledger_mode.py, tests/scripts/test_ledger_mode.py).
+      NX_LEDGER_REPORT_FILE: ${{ github.workspace }}/ledger-report.txt
       # nexus-wixar (2026-08-18): this job provisions NO service jar (by
       # design — see the comment block above), which made every lint-marked
       # test hit the autouse `_pin_t2_substrate` fixture's engine-substrate
@@ -1242,6 +1319,11 @@ jobs:
       # tests/conftest.py, which returns before ever calling
       # `t2_service_env`, bypassing the jar check entirely.
       NX_TEST_T2_SUBSTRATE: "none"
+      # RDR-258 Phase 2 (nexus-2jomg.3): the wire-pairing lint blocks on a pull request into main (the release PR,
+      # the boundary release-ledger-gate uses) and reports everywhere else, develop pushes and develop-bound PRs
+      # included. The engine release blocks through its own step. Unset blocks, so only this expression's `report`
+      # branch turns it off.
+      NX_WIRE_PAIRING_MODE: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' && 'block' || 'report' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v5
         with:
@@ -1306,7 +1388,9 @@ jobs:
         # the hosted wall time is unmeasured until the first run.
         run: |
           set -euo pipefail
-          uv run pytest -m lint -q -n 4 --splits 2 --group ${{ matrix.group }} \
+          # RDR-258 Phase 1 (nexus-2jomg.2): `not class_a` leaves the class-A checks in report mode to the advisory
+          # `test-class-a-report` job; everything else in the bucket still blocks here.
+          uv run pytest -m "lint and not class_a" -q -n 4 --splits 2 --group ${{ matrix.group }} \
             --splitting-algorithm least_duration --durations=20 | tee lint-output.txt
 
       - name: Enforce lint-leg non-vacuity floor
@@ -1324,6 +1408,53 @@ jobs:
           summary="$(grep -aE ' in [0-9.]+s( \([0-9:]+\))?$' lint-output.txt | tail -1)" || summary=""
           [[ "$summary" =~ ([0-9]+)\ passed ]] && [ "${BASH_REMATCH[1]}" -ge 200 ] \
             || { echo "::error::lint leg passed fewer than 200 tests (summary: ${summary:-none}) — a mass-skip that still exits 0"; exit 1; }
+
+      - name: Ledger findings (report mode)
+        # RDR-258 Phase 4 step 2: the changelog and cloud-leg route ledger tests ran under -n 4, so their LEDGER-FINDING lines
+        # and ::warning:: annotations are in this file, not in the pytest log. Empty or absent means block mode or no finding.
+        if: always()
+        run: |
+          if [ -s "${{ github.workspace }}/ledger-report.txt" ]; then
+            echo "ledger report (group ${{ matrix.group }}):"
+            cat "${{ github.workspace }}/ledger-report.txt"
+          else
+            echo "no ledger report lines (block mode, or the ledger tests ran in the other group)"
+          fi
+
+      # RDR-258 Phase 3 (nexus-2jomg.4, Sam 2026-11-28): the tree-derived ceilings are REPORT MODE. Each prints `<name> value=
+      # baseline= vs_baseline= delta= trend(10)= alarm_line= verdict:` on every run and fails only above its alarm line; the lint
+      # tests above gate the same lines. This one step prints the value lines to the job summary with a 10-run trend, on group 1
+      # only (the two groups read the same tree). The trend needs the earlier runs: each script keeps them in one small JSON file
+      # under ratchet-history/, which this cache carries from run to run (the newest `ratchet-history-*` entry restores, a push
+      # to develop saves a new one). A miss only means a trend reads "n/a" until runs accumulate. `always()`: a run that crossed
+      # a line still prints its value and is recorded. tests/scripts/test_ratchet_report_wiring.py keeps this wiring honest.
+      # The restore is always() too: the value-line step and the save run after a red lint step, so without it they would write a
+      # one-row history over the trend.
+      - name: Restore the ratchet histories
+        if: always() && matrix.group == 1
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v5
+        with:
+          path: ratchet-history
+          key: ratchet-history-${{ github.run_id }}
+          restore-keys: |
+            ratchet-history-
+
+      - name: Ratchet value lines (report mode)
+        if: always() && matrix.group == 1
+        run: |
+          set -uo pipefail
+          status=0
+          python3 scripts/sleep_ratchet.py check --history ratchet-history/sleep.json --summary "$GITHUB_STEP_SUMMARY" || status=1
+          python3 scripts/file_size_ratchet.py check --history ratchet-history/file-size.json --summary "$GITHUB_STEP_SUMMARY" || status=1
+          python3 scripts/context_budgets.py check --history ratchet-history/context.json --summary "$GITHUB_STEP_SUMMARY" || status=1
+          exit "$status"
+
+      - name: Save the ratchet histories
+        if: always() && matrix.group == 1 && github.event_name == 'push' && hashFiles('ratchet-history/*.json') != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v5
+        with:
+          path: ratchet-history
+          key: ratchet-history-${{ github.run_id }}
 
   test-docs-readers:
     # nexus-q99w4 (Sam, 2026-10-05, option B): the doc-only fast lane skips
@@ -1348,6 +1479,10 @@ jobs:
     timeout-minutes: 20
     env:
       NX_T2_SUBSTRATE_EXPECTED: "1"
+      # RDR-258 Phase 4 step 2 (Sam): the changelog and cloud-leg route ledgers report on develop (a push, or a PR into develop)
+      # and block everywhere else, the release PR into main above all (scripts/ledger_mode.py). Same event test as the
+      # mcpb-resolve-gate branch in pytest-gate.
+      NX_LEDGER_MODE: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/develop') || (github.event_name == 'pull_request' && github.base_ref == 'develop')) && 'report' || 'block' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v5
         with:
@@ -1441,6 +1576,87 @@ jobs:
           summary="$(grep -aE ' in [0-9.]+s( \([0-9:]+\))?$' docs-output.txt | tail -1)" || summary=""
           [[ "$summary" =~ ([0-9]+)\ passed ]] && [ "${BASH_REMATCH[1]}" -ge 600 ] \
             || { echo "::error::docs-reader leg passed fewer than 600 tests (summary: ${summary:-none}) — a mass-skip that still exits 0"; exit 1; }
+
+  test-class-a-report:
+    # RDR-258 Phase 1 (nexus-2jomg.2, Sam 2026-11-27): THE ADVISORY JOB for class-A pass/fail pytest checks. A class-A check
+    # with no value and no alarm line never fails develop (docs/rdr/rdr-258-test-apparatus-costs-more-than-it-protects.md,
+    # Technical Design, "Report mode for class A"). pytest-gate reads whole jobs (its `needs:` list), not single tests, so
+    # such a test cannot stay in the blocking `test-lint` job: it carries the `class_a` marker (always together with `lint`),
+    # `test-lint` selects `lint and not class_a`, and this job selects `class_a`. LAYOUT, chosen once for every pass/fail
+    # check of Phase 1: an advisory job is either a job that runs only class-A tests, like this one, or the check's own
+    # existing job when it needs a different shape (the mode-declarations census needs the whole unsharded corpus and
+    # its own env, so `test-mode-census` stays and runs through the same reporter). Neither is in pytest-gate's `needs:`.
+    # The reporter (scripts/class_a_report.py) lists every failing item, as a ::warning:: and in this job's summary, and
+    # exits 0; it exits 1 only when it examined too little (pytest crashed, no junit, fewer tests than the floor), so a
+    # report over nothing cannot read as green.
+    # No `needs:` and no `if:`: docs_reference_rot reads docs/, so it must run on a docs-only push too, where `changes`
+    # skips every code job. It costs one hosted runner, the same shape as test-lint's.
+    name: class-A report (lint-marked checks)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    env:
+      # A lint-marked test is a pure-Python scan with no T2 dependency, so `none` is correct here, not a workaround; see
+      # `test-lint`'s identical env for why the autouse substrate pin would otherwise skip every test on a runner.
+      NX_TEST_T2_SUBSTRATE: "none"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v5
+        with:
+          # tests/test_docs_reference_rot.py resolves cited commit shas and tags, which a depth-1 checkout does not carry.
+          fetch-depth: 0
+
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
+        with:
+          python-version: "3.12"
+          enable-cache: false
+
+      - name: Cache uv wheel cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v5
+        with:
+          path: ${{ runner.temp }}/setup-uv-cache
+          key: uv-${{ runner.os }}-3.12-${{ hashFiles('uv.lock') }}
+          restore-keys: |
+            uv-${{ runner.os }}-3.12-
+
+      - name: Cache the pinned PG bundle
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v5
+        with:
+          # Collecting the full tree (which `-m class_a` does) resolves pg_bin_dir() at module scope in several test
+          # modules; see `test-lint`'s identical step.
+          path: ~/.cache/nexus-test-substrate
+          key: pg-bundle-${{ runner.os }}-${{ hashFiles('src/nexus/engine_version.py') }}
+
+      - name: Install project + dev deps
+        run: uv sync --group dev
+
+      - name: Report the class-A lint checks (docs_reference_rot, module_seam)
+        # --min-tests 1: a selection that examines nothing (the marker moved, every test skipped) is a failed report, not a
+        # quiet one. Each check's own floor is a `--require <node id prefix>=N` line, put here by the commit that demotes it,
+        # so one check cannot vanish behind another's tests, and a demotion reverted alone takes its floor with it (they sit
+        # on separate lines with an unchanged line between, so that revert is clean). The same lines are in the nightly job
+        # (tests/scripts/test_class_a_layout.py keeps the two sets equal). --items-out is the machine-readable record of the
+        # failing items (`CLASS_A_ITEM <check> <id>` lines in the log carry the same), uploaded below for 30 days.
+        run: |
+          set -euo pipefail
+          uv run python scripts/class_a_report.py \
+            --require tests/test_docs_reference_rot=5 \
+            --name "class-A lint checks" \
+            --require tests/test_module_seam=2 \
+            --min-tests 1 \
+            --require "tests/test_mode_declarations_are_explicit::test_the_mode_census_runs_in_a_lint_run_over_the_full_collection=1" \
+            --require "tests/scripts/test_select_affected_tests::TestCensusTests::test_every_census_script_names_only_paths_the_map_covers=1" \
+            --items-out class-a-items.json \
+            -- uv run pytest -m class_a -q -p no:cacheprovider
+
+      - name: Upload the failing items (kept 30 days)
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: class-a-items
+          path: class-a-items.json
+          retention-days: 30
+          if-no-files-found: warn
 
   test-mode-census:
     # nexus-vdti6 (candidate 1, chosen over: candidate 2 — an out-of-band
@@ -1560,7 +1776,31 @@ jobs:
         # Signal 1 (pytest-split active) does not fire here, and Signal 2's
         # ratio stays at the normal ~90% default-loop reduction — so the
         # census actually scans request.session.items instead of skipping.
-        run: NX_CENSUS_ONLY_JOB=1 uv run pytest tests/ -q
+        #
+        # RDR-258 Phase 1 step 3 (nexus-2jomg.2, Sam 2026-11-27): REPORT MODE. This job is not in pytest-gate's `needs:`; the
+        # reporter lists every offending test (the census names them in its failure message) as a ::warning:: and in this
+        # job's summary, and exits 0. It exits 1 only when it examined too little: --min-tests 15 is under the 20 tests that
+        # passed here (the census and its siblings, with 63508 skipped by NX_CENSUS_ONLY_JOB) when this was set, and the
+        # census test itself has its own floor (--require: a siblings-only pass proves nothing about the census), so a corpus
+        # that went all-skipped is a failed report, not a quiet one. EVERY offender is a `CLASS_A_ITEM` line and a row of
+        # the items file (the census message lists them all, the human text stays capped), uploaded below for 30 days.
+        run: |
+          set -euo pipefail
+          NX_CENSUS_ONLY_JOB=1 uv run python scripts/class_a_report.py \
+            --name "mode-declarations census" \
+            --min-tests 15 \
+            --require "tests/test_mode_declarations_are_explicit::test_mode_declarations_are_explicit=1" \
+            --items-out class-a-items-census.json \
+            -- uv run pytest tests/ -q
+
+      - name: Upload the failing items (kept 30 days)
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: class-a-items-census
+          path: class-a-items-census.json
+          retention-days: 30
+          if-no-files-found: warn
 
   test-integration-affected:
     # nexus-rpaat: run the integration-marked tests THIS change affects.
@@ -1863,6 +2103,26 @@ jobs:
           python3 scripts/assert_integration_affected_ran.py --aggregate shards --all "$first/integration-all.txt" \
             --min-executed 1100 --max-skipped 40
 
+  plugin-ledger-gate:
+    # RDR-258 Phase 4 (Sam, 2026-11-27, T2 nexus/sam-ruling-rdr258-plugin-ledger-release-gate-2026-11-27): the plugin ledger
+    # (conexus/PENDING_RELEASE.md against the pinned tags) used to run in its own workflow, which pytest-gate could not read.
+    # A `needs:` entry cannot name another workflow's job, but a job that calls a reusable workflow is a job here, so the
+    # workflow became callable and this is the one caller (it no longer triggers on push or pull_request itself: the tree is
+    # tested once). pytest-gate reads this job's result the way it reads mcpb-resolve-gate's: blocking on a pull request into
+    # main, a ::warning:: elsewhere.
+    #
+    # COST: no runner on a push or a pull request into develop whose diff leaves the plugin surface alone (job-level `if` on
+    # the `changes` job's `plugin` output, scripts/plugin_surface.py; a skipped job starts nothing). A pull request into main,
+    # the release PR, always runs it, because that is the check the release needs whatever the diff says.
+    name: plugin ledger gate
+    needs: [changes]
+    if: ${{ needs.changes.outputs.plugin == 'true' || (github.event_name == 'pull_request' && github.base_ref == 'main') }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/plugin-drift-ledger.yml
+    with:
+      ledger_mode: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/develop') || (github.event_name == 'pull_request' && github.base_ref == 'develop')) && 'report' || 'block' }}
+
   pytest-gate:
     # nexus-n0ful: required-check fan-in over the sharded `test` matrix.
     #
@@ -1915,7 +2175,7 @@ jobs:
     # condition for the exact same reason.
     name: pytest-gate
     if: always()
-    needs: [changes, test, test-lint, test-mode-census, test-docs-readers, release-ledger-gate, test-integration-affected, integration-release-floor, mcpb-resolve-gate, constraints-resolve-gate]
+    needs: [changes, test, test-lint, test-docs-readers, release-ledger-gate, test-integration-affected, integration-release-floor, mcpb-resolve-gate, constraints-resolve-gate, plugin-ledger-gate]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -1926,7 +2186,6 @@ jobs:
           code="${{ needs.changes.outputs.code }}"
           test_result="${{ needs.test.result }}"
           test_lint_result="${{ needs.test-lint.result }}"
-          test_mode_census_result="${{ needs.test-mode-census.result }}"
           test_docs_readers_result="${{ needs.test-docs-readers.result }}"
           release_ledger_result="${{ needs.release-ledger-gate.result }}"
           integration_any="${{ needs.changes.outputs.integration_any }}"
@@ -1935,13 +2194,14 @@ jobs:
           integration_floor_result="${{ needs.integration-release-floor.result }}"
           mcpb_result="${{ needs.mcpb-resolve-gate.result }}"
           constraints_result="${{ needs.constraints-resolve-gate.result }}"
+          plugin_ledger_result="${{ needs.plugin-ledger-gate.result }}"
+          plugin_changed="${{ needs.changes.outputs.plugin }}"
           event_name="${{ github.event_name }}"
           base_ref="${{ github.base_ref }}"
 
           echo "changes job result: $changes_result (code=$code)"
           echo "test matrix result: $test_result"
           echo "test-lint result: $test_lint_result"
-          echo "test-mode-census result: $test_mode_census_result"
           echo "test-docs-readers result: $test_docs_readers_result"
           echo "release-ledger-gate result: $release_ledger_result (event=$event_name base_ref=$base_ref)"
           echo "test-integration-affected result: $integration_result (integration_any=$integration_any)"
@@ -1961,10 +2221,9 @@ jobs:
                 echo "::error::code changed but the lint-marker leg (test-lint) reported '$test_lint_result' instead of success"
                 exit 1
               fi
-              if [ "$test_mode_census_result" != "success" ]; then
-                echo "::error::code changed but the mode-declarations census leg (test-mode-census) reported '$test_mode_census_result' instead of success — nexus-vdti6: this is the ONLY leg that gives the RDR-109 census a real, unsharded view of the corpus"
-                exit 1
-              fi
+              # The mode-declarations census (test-mode-census) is NOT read here: RDR-258 Phase 1 step 3 (nexus-2jomg.2, Sam
+              # 2026-11-27) made it a class-A check in report mode, an advisory job that lists the offending tests and never
+              # fails the gate. Its own job still runs, through scripts/class_a_report.py.
               # The shard matrix already covers every docs reader on a code push.
               case "$test_docs_readers_result" in
                 success|skipped) ;;
@@ -1986,13 +2245,6 @@ jobs:
                 success|skipped) ;;
                 *)
                   echo "::error::doc-only diff but the lint-marker leg (test-lint) reported '$test_lint_result' instead of skipped/success"
-                  exit 1
-                  ;;
-              esac
-              case "$test_mode_census_result" in
-                success|skipped) ;;
-                *)
-                  echo "::error::doc-only diff but the mode-declarations census leg (test-mode-census) reported '$test_mode_census_result' instead of skipped/success"
                   exit 1
                   ;;
               esac
@@ -2060,6 +2312,28 @@ jobs:
             echo "::warning::constraints-resolve-gate reported '$constraints_result' (advisory off the release PR; the release battery's resolve leg blocks before a tag)"
           fi
 
+          # plugin-ledger-gate (RDR-258 Phase 4, Sam 2026-11-27): the plugin ledger against the pinned tags. Blocking on a PR into
+          # main, where the job always runs; elsewhere it runs only when the plugin surface changed, and a red is a warning.
+          # NON-VACUITY: the surface predicate must be a real boolean, and on a PR into main `skipped` is a failure.
+          echo "plugin-ledger-gate result: $plugin_ledger_result (plugin surface changed: $plugin_changed)"
+          case "$plugin_changed" in
+            true|false) ;;
+            *)
+              echo "::error::the changes job gave no usable plugin-surface output ('$plugin_changed'), so plugin-ledger-gate's skip cannot be told from a silent one"
+              exit 1
+              ;;
+          esac
+          if [ "$event_name" = "pull_request" ] && [ "$base_ref" = "main" ]; then
+            if [ "$plugin_ledger_result" != "success" ]; then
+              echo "::error::PR targets main but plugin-ledger-gate reported '$plugin_ledger_result' instead of success — the plugin changes not yet live must be declared in conexus/PENDING_RELEASE.md, or the shipped ones removed, before a release PR can merge"
+              exit 1
+            fi
+          elif [ "$plugin_changed" = "true" ] && [ "$plugin_ledger_result" != "success" ]; then
+            echo "::warning::plugin-ledger-gate reported '$plugin_ledger_result' (advisory off the release PR; the release PR into main blocks on it)"
+          elif [ "$plugin_changed" = "false" ] && [ "$plugin_ledger_result" != "skipped" ]; then
+            echo "::warning::plugin-ledger-gate reported '$plugin_ledger_result' where the plugin surface did not change (expected skipped)"
+          fi
+
           # nexus-rpaat: the affected-integration job MUST succeed when the
           # changes job selected anything; it legitimately skips otherwise.
           case "$integration_any" in
@@ -2114,8 +2388,9 @@ jobs:
       # fan-ins (tests/ddl_ceiling.toml has the numbers and `[python_unit] measured_on`). It runs only
       # after the verdict above passed (a step's implicit success() skips it otherwise), so it sees a green
       # shard matrix, and only when the shards ran (code=true). A ceiling breach fails pytest-gate; the
-      # failure message names the metric, and a new Liquibase changeset bumps migration_ddl_per_worker in
-      # the same commit (tests/AGENTS.md). tests/scripts/test_ddl_ratchet_wiring.py keeps the flag and the
+      # failure message names the metric. RDR-258 Phase 3 (Sam 2026-11-28): the migration's two metrics are report mode, each with an alarm line
+      # (tests/ddl_ceiling.toml), so a new Liquibase changeset reports and no longer edits the ceiling file; only a rise past the line fails.
+      # tests/scripts/test_ddl_ratchet_wiring.py keeps the flag and the
       # continue-on-error lines consistent with the marker.
       # When the shards ran hosted (the test job's runs-on condition, repeated in the run line and kept equal
       # by that test), --bytes-advisory reports a WAL breach without failing: WAL per test is host-dependent
@@ -2126,7 +2401,7 @@ jobs:
       # or with workers that never booted a substrate. `--shards` is the matrix length
       # (tests/scripts/test_ddl_ratchet_wiring.py keeps them equal), and a missing report, a
       # worker that died before reporting, or a measured 0 is exit 12, a failure, never a pass.
-      # Ceilings are reduce-only: lower one in the commit that lowers the number.
+      # The per-test ceilings are reduce-only (lower one in the commit that lowers the number); the migration's two metrics are report mode: each fails only above its alarm line, which is Sam's to move.
       - name: Check out the ratchet and its ceilings
         if: needs.changes.outputs.code == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v5
@@ -2138,6 +2413,7 @@ jobs:
             tests/ddl_ceiling.toml
             tests/__init__.py
             tests/_storage_touch_fan_in.py
+            tests/_report_mode.py
             tests/storage_touch_ceiling.toml
             tests/_shard_collection.py
           sparse-checkout-cone-mode: false
@@ -2149,13 +2425,29 @@ jobs:
           pattern: ddl-report-shard-*
           path: ddl-reports
 
+      # The same cache directory carries the DDL/WAL fan-in's history (storage-touch-history/ddl-history.json, RDR-258 Phase 3), so one
+      # restore and one save serve both.
+      # RDR-258 Phase 1 (nexus-2jomg.2, Sam 2026-11-27): the storage-touch check is REPORT MODE. Every run prints its value, the
+      # change since the previous run and a 10-run trend to this job's summary, and fails only above `alarm_line_tests` in
+      # tests/storage_touch_ceiling.toml. The trend needs the earlier runs: the fan-in keeps them in one small JSON file that this
+      # cache carries from run to run (the newest `storage-touch-history-*` entry restores, a push to develop saves a new one).
+      # A miss (first run, an entry evicted after seven days) only means the trend reads "n/a" until runs accumulate.
+      - name: Restore the storage-touch history
+        if: needs.changes.outputs.code == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v5
+        with:
+          path: storage-touch-history
+          key: storage-touch-history-${{ github.run_id }}
+          restore-keys: |
+            storage-touch-history-
+
       # One step runs all three whole-run checks (scripts/ci_gate_fan_in.py), because GitHub skips the steps after
       # a failed one: as three steps, a WAL overage in the DDL fan-in hid a tenant-saving overage in the next
       # and cost a CI cycle to find. The script runs them in this order, each printing its own verdict, and
       # fails once naming every check that failed. tests/scripts/test_ci_gate_fan_in.py pins what it runs and
       # that each verdict is the check's own; the two wiring tests keep this line honest.
-      # Scope: the step still runs only after the verdict step above passed. A red sibling job (a 3.13 leg, lint,
-      # the mode census) therefore skips it, and that skip is deliberate and pinned by the wiring tests: a red
+      # Scope: the step still runs only after the verdict step above passed. A red sibling job (a 3.13 leg, lint)
+      # therefore skips it, and that skip is deliberate and pinned by the wiring tests: a red
       # 3.12 shard uploads no report anyway. "Every ceiling" means every ceiling of a run whose verdict passed.
       #
       # 1. nexus-ekp7w: the DDL/bytes ratchet (scripts/ddl_ratchet.py fan-in), described above. `--advisory`
@@ -2173,7 +2465,16 @@ jobs:
       #    checks the inputs agree and the groups partition them.
       - name: Whole-run gate (DDL/bytes fan-in, storage-touch fan-in, shard collection; every one evaluated)
         if: needs.changes.outputs.code == 'true'
-        run: python3 scripts/ci_gate_fan_in.py --reports-dir ddl-reports --suite python_unit --shards 6 ${{ (vars.NX_CI_POOL == 'off' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && '--bytes-advisory' || '' }}
+        run: python3 scripts/ci_gate_fan_in.py --reports-dir ddl-reports --suite python_unit --shards 6 ${{ (vars.NX_CI_POOL == 'off' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && '--bytes-advisory' || '' }} --storage-touch-history storage-touch-history/history.json --storage-touch-summary "$GITHUB_STEP_SUMMARY" --ddl-history storage-touch-history/ddl-history.json --ddl-summary "$GITHUB_STEP_SUMMARY"
+
+      # Only a push to develop adds to the trend (a pull request's count is its branch's, not the trunk's), and the save runs
+      # after a failed gate too, so the run that crossed the alarm line is in the trend the next report reads.
+      - name: Save the storage-touch history
+        if: always() && github.event_name == 'push' && needs.changes.outputs.code == 'true' && hashFiles('storage-touch-history/history.json') != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v5
+        with:
+          path: storage-touch-history
+          key: storage-touch-history-${{ github.run_id }}
 
   ca3-pgvector-bundle:
     # RDR-157 P1 CA-3 gate (bead nexus-vwvv5.2): prove the assemble path — a

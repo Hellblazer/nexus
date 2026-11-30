@@ -1534,7 +1534,7 @@ public final class CatalogHandler implements HttpHandler {
                     + MAX_CHUNKS_PER_APPEND + ")\"}"); return;
             }
             boolean forceReEmbed = Boolean.TRUE.equals(body.get("force_re_embed"));
-            observeChunkKeys(exchange, tenant, collection, "manifest/append", chunks);
+            if (observeChunkKeys(exchange, tenant, collection, "manifest/append", chunks)) return;
             var combined = combinedWriteService.appendCombined(
                 tenant, collection, docId, rows, chunks, forceReEmbed, sweepChashes,
                 parseEmbeddingModel(body.get("embedding_model")), parseMetadataMode(body));
@@ -1646,7 +1646,7 @@ public final class CatalogHandler implements HttpHandler {
             return;
         }
         boolean forceReEmbed = Boolean.TRUE.equals(body.get("force_re_embed"));
-        observeChunkKeys(exchange, tenant, collection, "manifest/append_many", chunks);
+        if (observeChunkKeys(exchange, tenant, collection, "manifest/append_many", chunks)) return;
         var combined = combinedWriteService.appendManyCombined(tenant, collection, docs, chunks, forceReEmbed,
             parseEmbeddingModel(body.get("embedding_model")), parseMetadataMode(body));
         if (combined.tokens() > 0) {
@@ -1656,20 +1656,14 @@ public final class CatalogHandler implements HttpHandler {
         HttpUtil.send(exchange, 200, MAPPER.writeValueAsString(combined.response()));
     }
 
-    /**
-     * Log mode of the chunk-metadata allow-list (RDR-236 Phase 4 Step 2a, nexus-6pfgb.66): counts and logs a combined
-     * write whose chunk metadata names a key outside the CHUNK set, then lets it proceed. Called after the request is
-     * validated and before the embed and every write, the place Step 2c's refusal will sit; it never throws.
-     */
-    private void observeChunkKeys(HttpExchange exchange, String tenant, String collection, String route,
-                                  List<Map<String, Object>> chunks) {
+    /** The chunk-metadata allow-list (RDR-236 Phase 4 Step 2, nexus-6pfgb.66): true when it answered the 422 and the caller returns. */
+    private boolean observeChunkKeys(HttpExchange exchange, String tenant, String collection, String route,
+                                     List<Map<String, Object>> chunks) throws IOException {
         List<Object> metadatas = new ArrayList<>(chunks.size());
         for (Map<String, Object> chunk : chunks) {
             metadatas.add(chunk.get("metadata"));
         }
-        var headers = exchange.getRequestHeaders();
-        chunkKeyCheck.observe(tenant, collection, route, metadatas, chunks.size(),
-            headers.getFirst("User-Agent"), headers.getFirst(VectorHandler.CLIENT_VERSION_HEADER));
+        return ChunkKeyGate.refused(exchange, chunkKeyCheck, tenant, collection, route, metadatas, chunks.size());
     }
 
     /** Most keys one request may name in {@code metadata_delete_keys}. */
@@ -1944,7 +1938,7 @@ public final class CatalogHandler implements HttpHandler {
             // 'collection' already validated above (required unconditionally).
             List<Map<String, Object>> chunks = parseChunks(rawChunks);
             boolean forceReEmbed = Boolean.TRUE.equals(body.get("force_re_embed"));
-            observeChunkKeys(exchange, tenant, collection, "manifest/write_many", chunks);
+            if (observeChunkKeys(exchange, tenant, collection, "manifest/write_many", chunks)) return;
             var combined = combinedWriteService.writeManyCombined(
                 tenant, collection, chunks, docs, complete, sweep, forceReEmbed,
                 parseEmbeddingModel(body.get("embedding_model")), parseMetadataMode(body));

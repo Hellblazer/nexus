@@ -94,7 +94,7 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 #: Override the generation root. Absolute paths only; see ``_resolve_dir``.
@@ -213,38 +213,84 @@ def venv_python(venv: Path, *, platform: str | None = None) -> Path:
     return venv_script(venv, "python", platform=platform)
 
 
+#: The first line of a pointer FILE. RedirectionGuard refuses to traverse a junction a non-elevated
+#: process made (WinError 448) and a symlink needs Developer Mode (1314), so the Windows generation
+#: pointers (``current``, ``previous``, the legacy ledger entry) are plain files holding the
+#: target's path: nothing is traversed (nexus-f9bgu.47).
+POINTER_MAGIC = "nx-pointer 1"
+_POINTER_READ_BYTES = 4096
+
+
+def write_pointer(path: Path | str, target: Path | str) -> None:
+    """Write the pointer file *path* naming the absolute path *target* (a relative one, or one with a
+    line break, is refused). A live pointer is replaced by ``generation_core.swap_link``."""
+    text = str(target)
+    if "\n" in text or "\r" in text:
+        raise LayoutError(f"a pointer target must be one line, got {text!r}")
+    if not (PureWindowsPath(text).is_absolute() or PurePosixPath(text).is_absolute()):
+        raise LayoutError(f"a pointer target must be an absolute path, got {text!r}")
+    with open(path, "w", encoding="utf-8", newline="") as handle:  # newline="": LF on every host
+        handle.write(f"{POINTER_MAGIC}\n{text}\n")
+        handle.flush()
+        os.fsync(handle.fileno())  # a replace of a file not yet on disk can leave an empty one after a crash
+
+
+def read_pointer(path: Path | str) -> str | None:
+    """The target a pointer FILE names, or ``None`` when *path* is not one. Never raises: a missing
+    path, a directory, a junction (told apart first, since ``open`` would traverse it and
+    RedirectionGuard answers OSError 448) and a file with another first line are "not a pointer"."""
+    candidate = Path(path)
+    try:
+        if candidate.is_symlink() or os.path.isjunction(candidate) or candidate.is_dir():
+            return None
+        with open(candidate, "rb") as handle:
+            raw = handle.read(_POINTER_READ_BYTES)
+        text = raw.decode("utf-8")
+    except (OSError, ValueError):
+        return None
+    lines = text.split("\n")
+    if len(lines) < 3 or lines[0].rstrip("\r") != POINTER_MAGIC or lines[2].strip():
+        return None
+    target = lines[1].rstrip("\r")
+    return target or None
+
+
 def is_link(
     path: Path | str, *, platform: str | None = None, isjunction=None,
 ) -> bool:
-    """True when *path* is a symlink, or on Windows a directory junction.
+    """True when *path* is a symlink, or on Windows a directory junction or a pointer file.
 
-    A junction is NOT a symlink to ``Path.is_symlink`` (measured on Windows,
-    Python 3.13: ``is_symlink()`` False, ``os.path.isjunction()`` True), so
-    every "is this a pointer" test that was written against symlinks reads a
-    junction as an ordinary directory -- and the first thing done to an
-    ordinary directory here is ``rmtree``. *isjunction* is the test seam.
+    A junction is NOT a symlink to ``Path.is_symlink`` (measured, Python 3.13: ``is_symlink()``
+    False, ``os.path.isjunction()`` True), so a test written against symlinks reads one as an
+    ordinary directory, and the first thing done to one here is ``rmtree``. *isjunction* is the
+    test seam. A probe that raises (RedirectionGuard: OSError 448) means "not a link".
     """
     candidate = Path(path)
-    if candidate.is_symlink():
-        return True
+    try:
+        if candidate.is_symlink():
+            return True
+    except OSError:
+        return False
     if not _is_nt(platform):
         return False
     probe = isjunction if isjunction is not None else getattr(os.path, "isjunction", None)
-    if probe is None:
-        return False
-    try:
-        return bool(probe(candidate))
-    except OSError:
-        return False
+    if probe is not None:
+        try:
+            if probe(candidate):
+                return True
+        except OSError:
+            return False
+    return read_pointer(candidate) is not None
 
 
 def read_link(path: Path | str, *, platform: str | None = None, readlink=None) -> str:
-    """The target of the link at *path*, as written.
-
-    Unchanged from ``os.readlink`` on POSIX. On Windows the extended-length
-    prefix a junction target carries is stripped (:func:`strip_extended_prefix`).
-    *readlink* is the test seam.
-    """
+    """The target of the link at *path*, as written: ``os.readlink`` on POSIX; on Windows a pointer
+    file's target, else ``os.readlink`` (which does not traverse a junction, so a junction-era install
+    stays readable under RedirectionGuard) with the extended-length prefix stripped. *readlink* is the seam."""
+    if _is_nt(platform) and readlink is None:
+        pointed = read_pointer(path)
+        if pointed is not None:
+            return pointed
     raw = (readlink if readlink is not None else os.readlink)(path)
     raw = str(raw)
     return strip_extended_prefix(raw) if _is_nt(platform) else raw
@@ -278,11 +324,14 @@ def remove_link(path: Path | str) -> None:
 
     A symlink is unlinked; a Windows junction is ``os.rmdir``'d, which removes
     the reparse point and nothing under it (``shutil.rmtree`` on a junction is
-    how a retained generation gets emptied). Refuses a path that is not a link
-    at all, so a caller that mis-identified a real directory deletes nothing.
+    how a retained generation gets emptied); a pointer file is unlinked.
+    Refuses a path that is not a link at all, so a caller that mis-identified
+    a real directory or file deletes nothing.
     """
     candidate = Path(path)
     if candidate.is_symlink():
+        candidate.unlink()
+    elif read_pointer(candidate) is not None:
         candidate.unlink()
     elif is_link(candidate, platform="win32"):
         os.rmdir(candidate)
@@ -436,7 +485,7 @@ def reclaimed_from_owned(
     """Which of the *owned* shim names at *bin_dir* are symlinks (uv's).
 
     POSIX only. On Windows there is nothing to reclaim: nexus writes no files
-    into uv's bin dir (the shims are a PATH entry, ``<tools>\\current\\bin``,
+    into uv's bin dir (the shims are a PATH entry, ``<tools>\\bin``,
     ahead of it), so uv rewriting its own launchers there is harmless.
     """
     if _is_nt(platform):
@@ -1210,9 +1259,9 @@ def list_generations(*, tools: Path | None = None) -> list[Path]:
         return []
     candidates = [
         entry for entry in root.iterdir()
-        if entry.is_dir()
-        and entry.name.startswith(GENERATION_PREFIX)
-        and (entry / RECEIPT_NAME).is_file()
+        if entry.name.startswith(GENERATION_PREFIX)
+        and os.path.isdir(entry)  # not entry.is_dir(): OSError 448 on a junction RedirectionGuard refuses
+        and os.path.isfile(entry / RECEIPT_NAME)
     ]
     return sorted(candidates, key=lambda p: p.name)
 

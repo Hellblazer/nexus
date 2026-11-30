@@ -373,6 +373,16 @@ public final class HttpUtil {
      *       ({@link #OWNERLESS_CHUNK_WRITE_REASON}, RDR-223 Phase 3 Step 2); the body also
      *       carries {@code unowned_count}, {@code requested_count} and {@code unowned_chashes}
      *       (a sample), and {@code error} names the combined write routes that replace it.</li>
+     *   <li>{@code chunk_metadata_key_refused} (422): a chunk write ({@code upsert-chunks}, {@code update-metadata}, or the
+     *       combined {@code manifest/append}, {@code append_many}, {@code write_many}) carried chunk metadata naming a key outside
+     *       the CHUNK set, for a collection outside the bypass prefixes, with the engine in {@code enforce} mode
+     *       ({@link #CHUNK_METADATA_KEY_REFUSED_REASON}, RDR-236 Phase 4 Step 2c, {@code NX_CHUNK_KEY_CHECK_MODE}). Nothing was
+     *       written, embedded or recorded. The body also carries {@code route}, {@code collection}, {@code collection_id} (the id
+     *       the request named, else null), {@code refused} (an array of {@code {key, class, home}}, {@code class} one of
+     *       DOCUMENT, POSITION, LEGACY, UNKNOWN and {@code home} one of catalog, manifest, retired, none), {@code refused_chunks}
+     *       and {@code requested_count}; {@code error} stands on its own (an older client shows only it): each key's home, the
+     *       client version the request carried, the upgrade to {@link #CHUNK_KEY_CLIENT_MIN_VERSION} or later, and that
+     *       retrying will not help. Not retryable: the same keys are refused again.</li>
      *   <li>{@code collection_model_mismatch} (409): a re-home ({@code POST /v1/chash/rename_collection},
      *       {@code POST /v1/catalog/collections/rehome}) would file chunks of one embedding model under a
      *       collection of another ({@link #COLLECTION_MODEL_MISMATCH_REASON}, RDR-225); the body also
@@ -1186,6 +1196,115 @@ public final class HttpUtil {
     /** The {@code reason} value on the typed 422 for an unregistered collection
      *  (nexus-bgvnx). Part of the wire contract: clients key on it. */
     static final String UNREGISTERED_COLLECTION_REASON = "unregistered_collection";
+
+    /** The {@code reason} value on the typed 422 for a chunk write that names a metadata key outside the CHUNK set
+     *  (RDR-236 Phase 4 Step 2c, nexus-6pfgb.66). Part of the wire contract: clients key on it. */
+    static final String CHUNK_METADATA_KEY_REFUSED_REASON = "chunk_metadata_key_refused";
+
+    /** The first client release that writes chunk metadata with the CHUNK keys only (RDR-236 Step 1, first in nx 8.0.0). The
+     *  422 prose of {@link #CHUNK_METADATA_KEY_REFUSED_REASON} tells an older client to upgrade to it, because a client
+     *  that old shows that text and nothing else of the body. A client at or above it that is still refused has a bug,
+     *  and the prose says so instead. */
+    static final String CHUNK_KEY_CLIENT_MIN_VERSION = "8.0.0";
+
+    /** Longest client version the 422 prose repeats. */
+    private static final int CLIENT_VERSION_PROSE_MAX = 40;
+
+    /**
+     * The {@code error} text of the typed 422 {@link #CHUNK_METADATA_KEY_REFUSED_REASON}. It stands on its own, since an
+     * older client shows only this text. Every body says that nothing was written, names each refused key with its home,
+     * says what a chunk row keeps, and says that a retry will not help. It then takes one of two branches on the
+     * request's {@code X-Nexus-Client-Version}:
+     * <ul>
+     *   <li>at or above {@link #CHUNK_KEY_CLIENT_MIN_VERSION}: the client should not send these keys, so it is a bug in
+     *       the client, and the text asks that it be reported;</li>
+     *   <li>below it, or the header missing or not parseable as major.minor.patch: the client is older than the engine
+     *       requires, and the text says to upgrade nx to the floor or later ({@code nx self install}, or {@code uv tool
+     *       upgrade conexus}).</li>
+     * </ul>
+     * {@code clientVersion} is repeated in the text when present; it is the client's own text, so it is cut and reduced
+     * to version characters first.
+     */
+    static String chunkKeyRefusedError(dev.nexus.service.vectors.ChunkKeyAllowlistCheck.Refusal refusal,
+                                       String clientVersion) {
+        StringBuilder b = new StringBuilder("This engine refused the write and nothing was written: the chunk metadata names keys a chunk row does not keep: ");
+        boolean first = true;
+        for (var k : refusal.keys()) {
+            b.append(first ? "" : ", ").append(k.key()).append(" (").append(switch (k.home()) {
+                case "catalog" -> "belongs to the catalog document, not the chunk";
+                case "manifest" -> "belongs to the manifest row, not the chunk";
+                case "retired" -> "retired, drop it";
+                default -> "not a chunk key, drop it";
+            }).append(')');
+            first = false;
+        }
+        if (refusal.keysTotal() > refusal.keys().size()) {
+            b.append(", and ").append(refusal.keysTotal() - refusal.keys().size()).append(" more");
+        }
+        b.append(". A chunk row keeps only ")
+            .append(String.join(", ", new java.util.TreeSet<>(dev.nexus.service.vectors.ChunkMetadataKeys.CHUNK)))
+            .append(". Your client");
+        String v = clientVersion == null ? "" : clientVersion.replaceAll("[^A-Za-z0-9._+-]", "");
+        if (v.length() > CLIENT_VERSION_PROSE_MAX) {
+            v = v.substring(0, CLIENT_VERSION_PROSE_MAX);
+        }
+        if (!v.isEmpty()) {
+            b.append(" (version ").append(v).append(')');
+        }
+        if (atOrAboveClientFloor(v)) {
+            b.append(" should not send these keys: this is a bug in that client, please report it.");
+        } else {
+            b.append(" is older than this engine requires: upgrade nx to ").append(CHUNK_KEY_CLIENT_MIN_VERSION)
+                .append(" or later (nx self install, or uv tool upgrade conexus).");
+        }
+        b.append(" Retrying the same request will not help: it is refused every time.");
+        return b.toString();
+    }
+
+    /** True when {@code version} (already reduced to version characters) parses as major.minor.patch at or above {@link #CHUNK_KEY_CLIENT_MIN_VERSION}. */
+    private static boolean atOrAboveClientFloor(String version) {
+        var m = java.util.regex.Pattern.compile("^(\\d+)\\.(\\d+)\\.(\\d+)").matcher(version);
+        var f = java.util.regex.Pattern.compile("^(\\d+)\\.(\\d+)\\.(\\d+)").matcher(CHUNK_KEY_CLIENT_MIN_VERSION);
+        if (!m.find() || !f.find()) {
+            return false;
+        }
+        for (int i = 1; i <= 3; i++) {
+            int have = Integer.parseInt(m.group(i).length() > 9 ? "999999999" : m.group(i));
+            int need = Integer.parseInt(f.group(i));
+            if (have != need) {
+                return have > need;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Answer the typed 422 {@code chunk_metadata_key_refused} for an ENFORCE-mode refusal (RDR-236 Phase 4 Step 2c).
+     * Sent before any write, embed or ledger effect; the body is the one {@link #CHUNK_METADATA_KEY_REFUSED_REASON}'s
+     * javadoc in the reason list describes.
+     */
+    static void sendChunkKeyRefused(HttpExchange exchange,
+                                    dev.nexus.service.vectors.ChunkKeyAllowlistCheck.Refusal refusal) throws IOException {
+        var id = dev.nexus.service.db.ExpectedCollectionIds.requested(refusal.collection());
+        StringBuilder b = new StringBuilder(256);
+        b.append("{\"reason\":").append(jsonString(CHUNK_METADATA_KEY_REFUSED_REASON))
+            .append(",\"error\":").append(jsonString(chunkKeyRefusedError(refusal,
+                exchange.getRequestHeaders().getFirst(VectorHandler.CLIENT_VERSION_HEADER))))
+            .append(",\"route\":").append(jsonString(refusal.route()))
+            .append(",\"collection\":").append(jsonString(refusal.collection()))
+            .append(",\"collection_id\":").append(id.isPresent() ? Long.toString(id.getAsLong()) : "null")
+            .append(",\"refused\":[");
+        boolean first = true;
+        for (var k : refusal.keys()) {
+            b.append(first ? "" : ",").append("{\"key\":").append(jsonString(k.key()))
+                .append(",\"class\":").append(jsonString(k.keyClass()))
+                .append(",\"home\":").append(jsonString(k.home())).append('}');
+            first = false;
+        }
+        b.append("],\"refused_chunks\":").append(refusal.refusedChunks())
+            .append(",\"requested_count\":").append(refusal.requested()).append('}');
+        send(exchange, 422, b.toString());
+    }
 
     /** The {@code reason} value on the typed 422 for an ownerless chunk write
      *  (RDR-223 Phase 3 Step 2, nexus-z0o2p.24). Part of the wire contract: clients key on it. */

@@ -2414,6 +2414,17 @@ def _pin_ownerless_write_mode(env: dict[str, str]) -> None:
         env["NX_OWNERLESS_WRITE_MODE"] = "enforce"
 
 
+def _pin_chunk_key_check_mode(env: dict[str, str]) -> None:
+    """RDR-236 Phase 4 Step 2c (nexus-6pfgb.66): the suite runs the posture the local launch ships, log-only,
+    set explicitly so it does not hang on the engine's own default. Enforce is opt-in: an explicit value in
+    the caller's environment wins (a refusal run sets it). Tests that seed legacy-shaped rows through a
+    checked route keep working under log-only. An EMPTY or blank value counts as unset, as in
+    ``_pin_ownerless_write_mode`` and the local launcher.
+    """
+    if not env.get("NX_CHUNK_KEY_CHECK_MODE", "").strip():
+        env["NX_CHUNK_KEY_CHECK_MODE"] = "log-only"
+
+
 def _jar_ready_reason(jar: Path) -> str | None:
     """The boot-time jar verdict, waiting for a build first (nexus-wwaqm).
 
@@ -2736,6 +2747,7 @@ def _boot() -> dict:
         # is a race; without the pool a stray row sits in a tenant nobody reuses.
         env["NX_REAPER_ENABLED"] = "false"
     _pin_ownerless_write_mode(env)
+    _pin_chunk_key_check_mode(env)
     if onnx_root is not None:
         env["NX_ONNX_MODEL_DIR"] = str(onnx_root)
     # Engine output goes to a FILE, never a PIPE (nexus-j0nec root cause):

@@ -77,15 +77,12 @@ _REPO_PATH = re.compile(
 )
 
 #: Deliberate repo paths: file (from the repo root) -> {path: why it stays}. Since nexus-z7ddd every site is a
-#: GitHub link or inline text except the guarded conditionals below, which name the path as the detection key
-#: ("when the project has X"): without it the agent could not tell which project it is in.
+#: GitHub link or inline text; the one guarded conditional (continuation.md naming the commit-scope audit script) left
+#: with nexus-sby49, when the project's own ``commit_scope_audit`` setting took over the name. Empty on purpose: a
+#: new entry is a plugin text that names one project's file.
 #: ``tests/test_repo_only_references_lint.py`` holds the wider rule (all plugin markdown, resource files, MCP and CLI
 #: text) with its own line-level allowlist.
-_REPO_PATH_ALLOWED: dict[str, dict[str, str]] = {
-    "conexus/commands/continuation.md": {
-        "tests/e2e/lib/commit_scope_audit.sh": "guarded: 'when the project has' the script, with a by-hand fallback",
-    },
-}
+_REPO_PATH_ALLOWED: dict[str, dict[str, str]] = {}
 
 #: Plugin file names an agent or command body might name bare (``registry.yaml``, ``reference.md``): with no base
 #: directory a bare name is unanchored. Common names any project has are left out.

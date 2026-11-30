@@ -282,7 +282,7 @@ def check_guard(rows: list[dict[str, Any]], scope: gr.Scope, candidates: list[di
     if rec is None:
         raise gr.GateRollupError(
             f"no dry-run count is recorded for {scope.label}: run it with --dry-run first and report the count it "
-            "prints to Sam, then run again with --counted <that count>. Nothing was written.")
+            "prints to the project maintainer, then run again with --counted <that count>. Nothing was written.")
     if counted is None:
         raise gr.GateRollupError(
             f"{scope.label} has a dry-run count; pass --counted N, the number the dry run reported ('would be "

@@ -98,6 +98,14 @@ RESTORE_ORIGIN_UNREGISTERED_REASON: str = "restore_origin_unregistered"
 #: Nothing was written. Never retryable: pick another label, or rename the collection that was renamed away back to it.
 LABEL_RESERVED_REASON: str = "label_reserved"
 
+#: A chunk write named a metadata key outside the CHUNK key set, in a collection without the ``quarantine-`` or
+#: ``taxonomy__`` prefix (HTTP 422, RDR-236 Phase 4, nexus-6pfgb.66). Answered on ``upsert-chunks``,
+#: ``update-metadata`` and the combined manifest writes ``append``, ``append_many`` and ``write_many``. Also carries
+#: ``route``, ``collection``, ``collection_id``, ``refused`` (a list of ``{key, class, home}``: the class is DOCUMENT,
+#: POSITION, LEGACY or UNKNOWN, the home says where the value lives instead), ``refused_chunks`` and ``requested_count``.
+#: Never retryable: the same body is refused again. The remedy is in the writer, which stops sending the key.
+CHUNK_METADATA_KEY_REFUSED_REASON: str = "chunk_metadata_key_refused"
+
 #: A write naming an embedding model registered nowhere (HTTP 422, RDR-225).
 UNREGISTERED_EMBEDDING_MODEL_REASON: str = "unregistered_embedding_model"
 
@@ -120,9 +128,14 @@ TENANT_CREATION_BUSY_REASON: str = "tenant_creation_busy"
 COLLECTION_BUSY_REASON: str = "collection_busy"
 
 #: A collection rename (``POST /v1/catalog/collections/rename`` and the per-store rename routes) while the engine cannot yet
-#: run the one-row rename (HTTP 409, RDR-229 P3.5a). Also carries ``error`` and ``missing``: ``restart`` when the engine must
-#: restart to apply a changeset (renames open after the next restart), else ``name_key_drop_move``, ``p35b_list_missing``,
-#: ``readiness_unreadable``, ``p35c_readers_absent`` or ``latch_row_missing``. Nothing was renamed.
+#: run the one-row rename (HTTP 409, RDR-229 P3.5a). Also carries ``error`` and ``missing``. The normal window, on a fresh or
+#: half-stamped install, is ``name_key_drop_move``: it starts at the latch of gate 3 (which the restart brings; before the latch a
+#: rename is the name path and is not refused) and lasts as long as the drop move, about 10 s on an empty store and longer while the
+#: move waits behind an index build; a rename run again after it succeeds, and a stalled move gives the same refusal. ``restart`` is
+#: not that window: the restart's walk normally applies every listed
+#: P3.5b changeset, so ``restart`` appears only when one fails or is skipped on its own (``vectors-078-4`` under lock contention)
+#: and the engine must restart to apply it. The
+#: others are ``p35b_list_missing``, ``readiness_unreadable``, ``p35c_readers_absent`` and ``latch_row_missing``. Nothing was renamed.
 RENAME_REFUSED_REASON: str = "rename_refused"
 
 

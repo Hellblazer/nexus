@@ -722,7 +722,7 @@ class TestAnInstallThatDiedAfterTheFlip:
 
 
 class TestWhatCompleteMeansOnWindows:
-    """The Windows reading, on any host: ``current\\bin\\nx.exe`` exists and its
+    """The Windows reading, on any host: ``<tools>\\bin\\nx.exe`` exists and its
     directory is on the user PATH (the sandbox store stands in for the registry)."""
 
     @pytest.fixture
@@ -734,24 +734,53 @@ class TestWhatCompleteMeansOnWindows:
         generation = _receipted_generation(world)
         os.symlink(generation, world.tools / "current")
         (generation / "bin").mkdir()
+        (world.tools / "bin").mkdir()
         return world
 
     def _complete(self, world: World) -> bool:
         return self_cmd._existing_install(world.tools, world.bin) is not None
 
     def test_the_launcher_and_the_path_entry_make_it_complete(self, windows: World) -> None:
-        (windows.tools / "current" / "bin" / "nx.exe").write_bytes(b"MZ")
-        windows.path_store.write_text(str(windows.tools / "current" / "bin") + "\n", encoding="utf-8")
+        (windows.tools / "bin" / "nx.exe").write_bytes(b"MZ")
+        windows.path_store.write_text(str(windows.tools / "bin") + "\n", encoding="utf-8")
         assert self._complete(windows)
 
     def test_a_launcher_with_no_path_entry_is_unfinished(self, windows: World) -> None:
-        (windows.tools / "current" / "bin" / "nx.exe").write_bytes(b"MZ")
+        (windows.tools / "bin" / "nx.exe").write_bytes(b"MZ")
         windows.path_store.write_text("C:\\other\n", encoding="utf-8")
         assert not self._complete(windows)
 
     def test_a_path_entry_with_no_launcher_is_unfinished(self, windows: World) -> None:
-        windows.path_store.write_text(str(windows.tools / "current" / "bin") + "\n", encoding="utf-8")
+        windows.path_store.write_text(str(windows.tools / "bin") + "\n", encoding="utf-8")
         assert not self._complete(windows)
+
+
+class TestADamagedPointerBesideALegacyTree:
+    """The dispatcher tells a user with a damaged ``current`` to run ``--bootstrap``; ``_existing_install``
+    used to refuse it whenever an unreaped ``uv tool`` tree sat beside it ("already installed")."""
+
+    @pytest.fixture
+    def windows(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
+        world = _make_world(tmp_path / "w")
+        monkeypatch.setattr(self_cmd, "_is_windows", lambda platform=None: True)
+        monkeypatch.setenv("NX_USER_PATH_STORE", str(world.path_store))
+        monkeypatch.setenv("UV_TOOL_DIR", str(world.uv_tools))
+        (lc.venv_bin(world.uv_tools / "conexus", platform="win32")).mkdir(parents=True)  # a working legacy tree
+        return world
+
+    def test_a_torn_current_is_repaired_not_refused_even_with_a_legacy_tree(self, windows: World) -> None:
+        (windows.tools / "current").write_bytes(b"")
+        assert self_cmd._existing_install(windows.tools, windows.bin) is None
+
+    def test_a_healthy_current_with_no_shims_beside_a_legacy_tree_is_still_that_install(self, windows: World) -> None:
+        """The control: the legacy tree makes it complete, as it always did."""
+        generation = _receipted_generation(windows)
+        (windows.tools / "current").write_bytes(f"nx-pointer 1\n{generation}\n".encode())
+        assert self_cmd._existing_install(windows.tools, windows.bin) is not None
+
+    def test_a_current_that_is_a_big_file_is_not_called_damaged(self, windows: World) -> None:
+        (windows.tools / "current").write_bytes(b"x" * 5000)
+        assert self_cmd._existing_install(windows.tools, windows.bin) is not None
 
 
 class TestAResumeNeedsTheRightVersionAndAHealthyGeneration:
@@ -1475,6 +1504,7 @@ class TestTheWindowsTwin:
             base_interpreter="/py", created_at="2026-10-24T00:00:00Z", extras=[],
         ).to_json())
         monkeypatch.setattr(core, "build_generation", lambda *a, **k: generation)
+        monkeypatch.setattr(core, "ensure_dispatchers", lambda *a, **k: [])  # these tests fail the FLIP
         monkeypatch.setattr(self_cmd, "_plat", lambda: "win32")
         monkeypatch.setattr(self_cmd, "_retarget_autostart_task", lambda *_: None)
         return core

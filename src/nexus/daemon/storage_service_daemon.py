@@ -155,6 +155,10 @@ _set_pdeathsig_preexec = _pdeathsig.set_pdeathsig_preexec
 #: The engine setting that decides whether an ownerless chunk write is refused or only logged
 #: (RDR-223 Phase 3 Step 2). An unset value means log-only on the engine; the local launch sets enforce.
 OWNERLESS_WRITE_MODE_ENV = "NX_OWNERLESS_WRITE_MODE"
+#: RDR-236 Phase 4 Step 2c (nexus-6pfgb.66): the engine's chunk-metadata allow-list mode, the same
+#: shape as the ownerless-write mode: unset or blank is log-only on the engine, ``enforce`` refuses
+#: a chunk write that names a key outside the CHUNK set with the typed 422 ``chunk_metadata_key_refused``.
+CHUNK_KEY_CHECK_MODE_ENV = "NX_CHUNK_KEY_CHECK_MODE"
 
 
 class HealthProbe(Enum):
@@ -1658,6 +1662,12 @@ class StorageServiceSupervisor:
         # would hand a local install a silently log-only engine.
         if not env.get(OWNERLESS_WRITE_MODE_ENV, "").strip():
             env[OWNERLESS_WRITE_MODE_ENV] = "enforce"
+        # RDR-236 Phase 4 Step 2c (nexus-6pfgb.66): the chunk-metadata allow-list runs log-only on a local
+        # launch (the 0.1.205 / 8.5.10 release posture, as on the managed service), set explicitly so the
+        # posture does not hang on the engine's own default. Enforce is opt-in: an operator's own non-blank
+        # value passes through. A blank value is "unset", not a choice. The enforce default flips later.
+        if not env.get(CHUNK_KEY_CHECK_MODE_ENV, "").strip():
+            env[CHUNK_KEY_CHECK_MODE_ENV] = "log-only"
 
         # nexus-ogccs: pass the provisioner's resolved onnx_models root
         # explicitly so supervisor and engine agree by construction. The
@@ -2053,8 +2063,11 @@ class StorageServiceSupervisor:
             import urllib.error  # noqa: PLC0415 — deferred import — branch-local
             import urllib.request  # noqa: PLC0415 — deferred import — platform/heavy dep loaded only on the path that needs it
 
+            from nexus.db.t2.bearer_transport import probe_opener  # noqa: PLC0415 — deferred import — branch-local
+
             req = urllib.request.Request(url, method="GET")
-            with urllib.request.urlopen(req, timeout=_HEALTH_TIMEOUT) as resp:
+            # nexus-ec37o: the restart decision must not pass through a proxy the environment names
+            with probe_opener(url).open(req, timeout=_HEALTH_TIMEOUT) as resp:
                 return HealthProbe.OK if resp.status == 200 else HealthProbe.UNREADY
         except urllib.error.HTTPError:
             # An HTTP status IS an answer: the process is up and serving, its
@@ -2087,8 +2100,11 @@ class StorageServiceSupervisor:
             import urllib.error  # noqa: PLC0415 — deferred import — branch-local
             import urllib.request  # noqa: PLC0415 — deferred import — platform/heavy dep loaded only on the path that needs it
 
+            from nexus.db.t2.bearer_transport import probe_opener  # noqa: PLC0415 — deferred import — branch-local
+
             req = urllib.request.Request(url, method="GET")
-            with urllib.request.urlopen(req, timeout=_LIVEZ_TIMEOUT):
+            # nexus-ec37o: the restart authority must not pass through a proxy the environment names
+            with probe_opener(url).open(req, timeout=_LIVEZ_TIMEOUT):
                 return True
         except urllib.error.HTTPError:
             # An HTTP status IS an answer: the socket was accepted, the request

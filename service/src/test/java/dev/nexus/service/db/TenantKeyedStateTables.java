@@ -436,12 +436,14 @@ final class TenantKeyedStateTables {
             + "reset at each flush; not keyed by tenant");
         notKeyed.put("PciQueryRing.seen", "a single process-wide count of admit calls, for tests; "
             + "not keyed by tenant");
+        notKeyed.put("ChunkKeyAllowlistCheck.Refusal.keys", "the offending keys of one refused request, immutable and "
+            + "held only until its 422 is sent; the request's own text, never stored");
         notKeyed.put("PciQueryRing.writer", "the writer thread handle, set once at start; tenant-independent");
         notKeyed.put("PciQueryRingExpiry.tenants", "a supplier of the tenant list (the reaper's tenants and "
             + "request_ledger_tenants), re-read on every pass; the expiry keeps no copy");
         notKeyed.put("VectorHandler.queryRing", "the handle of the one query ring, bound once at boot; "
             + "the ring keeps no per-tenant state of its own beyond its short queue");
-        // CONFIG (16)
+        // CONFIG (20)
         for (String f : List.of(
             "Bge768Embedder.admissionGate",
             "ChunkReaper.Settings.floorExemptCollections",
@@ -452,9 +454,13 @@ final class TenantKeyedStateTables {
             "NexusService.chunksLeavesView",
             "NexusService.embedPosture",
             "NexusService.perCollectionIndexes",
+            "ChunkKeyAllowlistCheck.faultForTests",
+            "ChunkKeyCheckMode.envReader",
+            "ChunkKeyCheckPolicy.mode",
             "OwnerlessWriteMode.envReader",
             "OwnerlessWritePolicy.mode",
             "PgSession.scanBudget",
+            "StatusHandler.chunkKeyCheckPolicy",
             "StatusHandler.embedPosture",
             "StatusHandler.testTenantResetRoute",
             "VersionHandler.embedPosture",
@@ -462,7 +468,7 @@ final class TenantKeyedStateTables {
         )) {
             notKeyed.put(f, CONFIG);
         }
-        // COUNTER (47)
+        // COUNTER (50)
         for (String f : List.of(
             "Bge768Embedder.onnxInvocationCount",
             "CatalogRepository.vacuumInProgress",
@@ -470,6 +476,9 @@ final class TenantKeyedStateTables {
             "CceEmbedder.waitingBatches",
             "NexusService.consecutiveDataSweepFailures",
             "ChunkKeyAllowlistActivity.WOULD_REFUSE",
+            "ChunkKeyAllowlistActivity.REFUSED",
+            "ChunkKeyAllowlistActivity.CHECKED",
+            "ChunkKeyAllowlistActivity.CHECK_FAILED",
             "ChunkReaper.censusBackoffTotal",
             "ChunkReaper.censusTimedOutTotal",
             "ChunkReaper.failedPassesTotal",
@@ -864,6 +873,21 @@ final class TenantKeyedStateTables {
             "PciQueryRing.gate3",
             "PciReindexPhase.idCanary")) {
             notKeyed.put(f, PCI_OFF);
+        }
+        // nexus-enew7: the canary's ef diagnosis of an index recorded red_unfixed. The gate is a function bound once at boot
+        // over the reconciler's anchor ledger (whose own readings are listed above); the evidence and the row are values of
+        // one red run, held in locals of that run's thread and dropped when its diagnosis returns.
+        notKeyed.put("PciCanary.anchorOf", "a function bound once at boot over the reconciler's anchor ledger "
+            + "(listed above); it holds no tenant state of its own, and the ledger's readings are what it reads");
+        for (String f : List.of(
+            "PciCanaryEfDiagnosis.Evidence.queries",
+            "PciCanaryEfDiagnosis.Evidence.legs",
+            "PciCanaryEfDiagnosis.Evidence.scored",
+            "PciCanaryEfDiagnosis.Evidence.exacts",
+            "PciCanaryEfDiagnosis.Row.missRanks")) {
+            notKeyed.put(f, "a component of an immutable record of one red canary run (the sample, its legs, scores, "
+                + "exact pages, or a query's missed ranks), held in locals of that run and dropped when its ef "
+                + "diagnosis returns; no field outlives the run, so a reset has nothing to clear");
         }
         // nexus-4lnn1.1.5 (RDR-230 Technical Design 7): the maintenance snapshot (counts on /v1/status, entries on
         // the operator-only /v1/admin/chunks-leaves). A per-read list of at

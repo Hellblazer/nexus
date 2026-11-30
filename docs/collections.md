@@ -102,7 +102,11 @@ two-segment name's type prefix), and a minted `c<id>` label carries
 neither. A few checks still compare a model token read from a name: the
 `nx collection rename` guards compare the new name's type prefix, and its
 model (the token it carries, or the one its prefix implies), with the
-source's; the engine
+source's (a source with no type prefix, a minted `c<id>` or a plain label, is
+compared on its row's type; a conformant
+new name's token is compared with the row's model, and a non-conformant one is
+not compared on model for a minted source, while a plain label's model is still
+read from its name); the engine
 refuses a conformant new name whose token disagrees with the source row's
 model; and the re-embed job's foreign-origin check reads a source's name
 when that source's row is gone.
@@ -134,31 +138,63 @@ A label must be non-empty UTF-8 with no control characters, at most 255
 bytes, and not the minted form `c<digits>`, which only the engine assigns. It
 may not contain `/` or `,`, and it may not begin or end with whitespace.
 
+A few labels pass that rule and still mean something else where a corpus or scope
+list is read: `all` is the search wildcard, a trailing `*`, `-*` or `-<8 hex>`
+is a glob or hash suffix in a plan's scope tags, and a leading `$` is a plan
+binding. To name such a label, put double quotes inside the value, around the
+label. The tool argument is `corpus='"all"'` (in JSON, `"corpus": "\"all\""`): it
+searches the collection labelled `all`, where `corpus="all"` (no quote characters
+in the value) searches every corpus. One pair of quotes is removed, so a label that
+itself starts and ends with `"` is wrapped again (`""x""` names `"x"`). A part with
+no surrounding quotes reads as it always did.
+
+The quoted form is honored by the MCP search family (`search`, `query`, and the
+`search_metadata_scoped`, `search_topic_scoped`, `search_graph_hop` and
+`search_aspect_scoped` tools) and by a plan's scope tags and retrieval-step
+`corpus` args. The CLI `nx search --corpus` has no wildcard word and reads no
+quotes, so a label named `all` is typed there as it is.
+
 To give a collection a readable label, rename it with `nx collection rename
-OLD NEW`. A minted label has no route to a bare readable label without
-`--force-prefix-change`. Three things to know first:
+OLD NEW`. A minted `c<id>` knowledge collection renames to a bare readable label
+without `--force-prefix-change`; a minted code, docs or rdr collection needs it,
+because a plain label is a knowledge collection. Three things to know first:
 
 - **A rename sets the collection's content type and owner from the new name.**
-  For a `knowledge` collection the owner is its subject. Renaming `c4812` to
-  `distributed-systems-papers` (possible only with the flag below) makes `distributed-systems-papers` its
+  The client sends them only for a name it can parse, and the engine keeps a
+  `code`, `docs` or `rdr` collection's owner when that owner is already a
+  tumbler segment and the new one is a slug. For a `knowledge` collection the
+  owner is its subject. Renaming `c4812` to
+  `distributed-systems-papers` makes `distributed-systems-papers` its
   subject, so a later write to `distributed-systems` no longer finds it and
   registers a second collection. Rename a subject's collection only to
   change its subject.
-- **The CLI guards compare the two names.** A minted `c<id>` label has no
-  type prefix, so renaming it to a label without one, or to one the CLI
-  reads as another embedding model (`knowledge__x` reads as
-  voyage-context-3, `c4812` as voyage-code-3), stops with a prefix or
-  model mismatch. `--force-prefix-change` lets it through and switches off
-  the model-token check, so use it only when the new name's type and model
-  are right. A conformant four-segment name whose model token matches the
-  row's model passes without the flag, and sets the owner from its owner
-  segment.
+- **The CLI guards compare the two names.** A minted `c<id>` label carries
+  no type and no model, so the guards read neither from it: it compares its
+  row's type with the new name's (a label with no type prefix is a
+  `knowledge` collection), and a `knowledge` row renames to a plain label
+  without the flag. So does any label with no type prefix: `foo` to `bar`
+  passes for a `knowledge` row, and a `code`, `docs` or `rdr` row still
+  stops when its row can be read. A plain label whose row cannot be read,
+  and a minted collection with no rows yet, are compared by name only: a
+  plain target passes and a prefixed target is refused. If a minted
+  collection's row cannot be read at all, the rename stops and asks for the
+  flag. A plain label still has its embedding model read from its name, so
+  renaming it to a two-segment prefixed name (`foo` to `knowledge__x`) stops
+  on a model mismatch and needs the flag. A named label such as `code__foo` still stops
+  with a prefix or model mismatch when the new name reads as another type
+  or embedding model (`code__foo` to `docs__foo`, or to a bare label).
+  `--force-prefix-change` lets it through and switches off the model-token
+  check, so use it only when the new name's type and model are right. A
+  conformant four-segment name whose model token matches the row's model
+  passes without the flag, and sets the owner from its owner segment
+  (subject to the first bullet's exception).
 - **What a rename does depends on the engine's gate 3 latch.** Before it, a
   rename rewrites every table that names the collection, gives the
   collection a new registry row and id, and leaves the old name as a
   superseded row that keeps its label taken. From the latch it is refused
   (409 `rename_refused`, nothing changes) until the name-key drop move has
-  finished and the engine has restarted once; then it changes one row: the
+  finished (about 10 s on an empty store, longer while it waits behind an
+  index build); then it changes one row: the
   collection keeps its id, no chunk or child row is rewritten (the `nx-note://` source URIs of its
   notes and its queued aspect tasks follow the label), and the old label has
   no row. `nx doctor`'s "RDR-229 completion" row counts the gates that
@@ -266,7 +302,7 @@ GC owns those and restores from them.
 
 From RDR-229's gate 3 latch (`nx doctor`'s "RDR-229 completion" row counts the
 gates that hold) a rename changes the row's label, and its content type and
-owner from the new name (Rule 3): it keeps its `collection_id`, and no chunk
+owner from the new name where Rule 3 lets it: it keeps its `collection_id`, and no chunk
 or child row is rewritten. The label it left can
 stay reserved: while a name-keyed table still holds a row under it for another
 collection, a registration, a rename target, a re-embed target, a supersede
@@ -274,8 +310,8 @@ successor or an import of that label is refused (409 `label_reserved`, nothing w
 drops the name columns (P4.1); renaming the collection back is allowed. Before
 the latch a rename runs as before and is not refused. From the latch it is
 refused (409 `rename_refused`, nothing changes) until the name-key drop move has
-finished and the engine has restarted once; the doctor row "RDR-229 collection
-rename" names which. A delete, prune or reindex of a collection a
+finished; the doctor row "RDR-229 collection rename" names the wait. A restart
+is needed only if a listed changeset fails to apply on its own. A delete, prune or reindex of a collection a
 re-embed job holds is refused (409 `collection_busy`). The
 [CLI reference](cli-reference.md#nx-collection) has each message and its way out.
 

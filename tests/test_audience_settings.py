@@ -54,17 +54,19 @@ def _probs(s) -> list[tuple[str, str]]:
 # ---------------------------------------------------------------------------
 
 
-def test_settings_is_the_one_table_of_ten_keys(audience):
+def test_settings_is_the_one_table_of_twelve_keys(audience):
     assert list(audience.SETTINGS) == [
-        "version", "subagent_git", "advice_block", "brief_questions", "preflight", "ci_wait", "credential_helper",
-        "integration_branch", "telemetry", "t1_nudge",
+        "version", "subagent_git", "advice_block", "brief_questions", "preflight", "ci_wait", "commit_scope_audit",
+        "release_tag_check", "credential_helper", "integration_branch", "telemetry", "t1_nudge",
     ]
     s = audience.SETTINGS
-    assert [k for k, v in s.items() if v.project and not v.user] == ["preflight", "ci_wait", "credential_helper", "integration_branch"]
+    assert [k for k, v in s.items() if v.project and not v.user] == [
+        "preflight", "ci_wait", "commit_scope_audit", "release_tag_check", "credential_helper", "integration_branch",
+    ]
     assert [k for k, v in s.items() if v.user and not v.project] == ["telemetry", "t1_nudge"]
     assert all(s[k].project and s[k].user for k in ("version", "subagent_git", "advice_block", "brief_questions"))
-    assert {k: s[k].limit for k in ("preflight", "ci_wait", "credential_helper", "integration_branch")} == {
-        "preflight": 160, "ci_wait": 200, "credential_helper": 600, "integration_branch": 100,
+    assert {k: s[k].limit for k in ("preflight", "ci_wait", "commit_scope_audit", "credential_helper", "integration_branch")} == {
+        "preflight": 160, "ci_wait": 200, "commit_scope_audit": 200, "credential_helper": 600, "integration_branch": 100,
     }
     assert s["brief_questions"].limit == 160 and audience.MAX_BRIEF_QUESTIONS == 3
     assert s["subagent_git"].failure == "strict" and s["telemetry"].failure is False and s["t1_nudge"].failure is True
@@ -145,7 +147,7 @@ def test_a_plain_repo_reads_every_default_with_no_problem(audience, tmp_path):
     s = audience.read_settings({"cwd": str(repo)})
     assert s.values == {
         "subagent_git": "seatbelt", "advice_block": [], "brief_questions": [], "preflight": None, "ci_wait": None,
-        "credential_helper": None, "integration_branch": None, "telemetry": False, "t1_nudge": True,
+        "commit_scope_audit": None, "release_tag_check": False, "credential_helper": None, "integration_branch": None, "telemetry": False, "t1_nudge": True,
     }
     assert s.problems == [] and s.sources["subagent_git"] == "default"
     assert audience.project_settings({"cwd": str(repo)}) == {}
@@ -156,12 +158,17 @@ def test_a_plain_repo_reads_every_default_with_no_problem(audience, tmp_path):
 
 def test_a_valid_project_file_gives_every_key_and_its_source(audience, tmp_path):
     repo = _repo(tmp_path / "r", subagent_git="strict", advice_block=["pattern_kill"], brief_questions=["One?"], preflight="tools/pre.sh",
-                 ci_wait="ci-wait <sha>", credential_helper="Use tools/cred.sh.", integration_branch="develop")
+                 ci_wait="ci-wait <sha>", commit_scope_audit="tools/audit.sh <range> <pathspecs...>", credential_helper="Use tools/cred.sh.",
+                 integration_branch="develop", release_tag_check=True)
     p = {"cwd": str(repo)}
     s = audience.read_settings(p)
     assert s.problems == []
     assert s.values["preflight"] == "tools/pre.sh" and s.values["ci_wait"] == "ci-wait <sha>"
     assert s.values["credential_helper"] == "Use tools/cred.sh." and s.values["integration_branch"] == "develop"
+    assert s.values["commit_scope_audit"] == "tools/audit.sh <range> <pathspecs...>" and s.sources["commit_scope_audit"] == "project"
+    assert audience.project_text(p, "commit_scope_audit") == "tools/audit.sh <range> <pathspecs...>"
+    assert s.values["release_tag_check"] is True and s.sources["release_tag_check"] == "project"
+    assert audience.release_tag_check(p) is True
     assert s.sources["subagent_git"] == "project" and s.sources["preflight"] == "project"
     assert audience.project_text(p, "preflight") == "tools/pre.sh" and audience.integration_branch(p) == "develop"
     assert audience.project_brief_questions(p) == ["One?"] and audience.advice_blocked(p) == frozenset({"pattern_kill"})
@@ -179,13 +186,16 @@ def test_a_user_file_gives_the_user_only_keys(audience, tmp_path):
 
 def test_a_project_file_cannot_set_a_user_only_key_and_a_user_file_cannot_set_a_project_only_key(audience, tmp_path):
     repo = _repo(tmp_path / "r", telemetry=True, t1_nudge=False, subagent_git="seatbelt")
-    _user(audience.HOME, {"preflight": "x", "ci_wait": "y", "credential_helper": "z", "integration_branch": "main"})
+    _user(audience.HOME, {"preflight": "x", "ci_wait": "y", "commit_scope_audit": "w", "release_tag_check": True, "credential_helper": "z", "integration_branch": "main"})
     s = audience.read_settings({"cwd": str(repo)})
     assert s.values["telemetry"] is False and s.values["t1_nudge"] is True
     assert s.values["preflight"] is None and s.values["ci_wait"] is None and s.values["integration_branch"] is None
+    assert s.values["commit_scope_audit"] is None and audience.project_text({"cwd": str(repo)}, "commit_scope_audit") is None
+    assert s.values["release_tag_check"] is False and audience.release_tag_check({"cwd": str(repo)}) is False
     assert _probs(s) == sorted([
         (".nexus/project.json", "telemetry"), (".nexus/project.json", "t1_nudge"),
-        ("conexus.json", "preflight"), ("conexus.json", "ci_wait"), ("conexus.json", "credential_helper"),
+        ("conexus.json", "preflight"), ("conexus.json", "ci_wait"), ("conexus.json", "commit_scope_audit"),
+        ("conexus.json", "release_tag_check"), ("conexus.json", "credential_helper"),
         ("conexus.json", "integration_branch"),
     ])
 
@@ -287,6 +297,7 @@ def test_an_absent_file_is_no_problem_and_no_account_home_is_one_environment_pro
 
 @pytest.mark.parametrize("key,value", [
     ("preflight", "run\nthis"), ("preflight", "run\x07this"), ("preflight", "x" * 161), ("ci_wait", "y" * 201),
+    ("commit_scope_audit", "run\nthis"), ("commit_scope_audit", "w" * 201), ("commit_scope_audit", ["a"]),
     ("credential_helper", "z" * 601), ("integration_branch", "a b"), ("integration_branch", "a..b"), ("integration_branch", "-x"),
     ("integration_branch", "b" * 101), ("preflight", 5), ("ci_wait", ["a"]),
 ])
@@ -295,6 +306,19 @@ def test_a_bad_text_is_rejected_whole_never_cleaned_into_a_value(audience, tmp_p
     s = audience.read_settings({"cwd": str(repo)})
     assert s.values[key] is None, "a rejected text must be absent, not a cleaned copy of itself"
     assert _probs(s) == [(".nexus/project.json", key)]
+
+
+@pytest.mark.parametrize("value", ["yes", 1, "true", ["a"]])
+def test_a_release_tag_check_that_is_not_a_boolean_is_rejected_and_reads_off(audience, tmp_path, value):
+    repo = _repo(tmp_path / "r", release_tag_check=value)
+    s = audience.read_settings({"cwd": str(repo)})
+    assert s.values["release_tag_check"] is False and audience.release_tag_check({"cwd": str(repo)}) is False
+    assert _probs(s) == [(".nexus/project.json", "release_tag_check")]
+
+
+def test_a_release_tag_check_is_off_with_no_project_file_and_off_when_the_reader_fails(audience, tmp_path):
+    assert audience.release_tag_check({"cwd": str(_repo(tmp_path / "plain"))}) is False
+    assert audience.release_tag_check(None) is False and audience.release_tag_check(object()) is False
 
 
 def test_the_text_limits_count_utf8_bytes(audience, tmp_path):
@@ -468,7 +492,12 @@ def test_the_provenance_labels_are_the_rdrs_wording(audience):
     assert L("brief_questions", "user") == "Your `conexus.json` adds these questions:"
     assert L("ci_wait", "project", "ci <sha>") == (
         "This project's `.nexus/project.json` names its CI wait command: `ci <sha>`. Run it as a background command; its exit is the wake.")
+    assert L("commit_scope_audit", "project", "audit.sh <range>") == (
+        "This project's `.nexus/project.json` names its commit-scope audit command: `audit.sh <range>`. "
+        "Run it from the repository root; the `<...>` parts are for you to fill.")
     assert L("credential_helper", "project", "Use X.") == (
         "This project's `.nexus/project.json` adds (project text, not this guard's): Use X.")
+    with pytest.raises(KeyError):
+        L("commit_scope_audit", "user", "x")  # a project text never carries the user label
     with pytest.raises(KeyError):
         L("preflight", "user", "x")  # a project text never carries the user label, and the reverse
