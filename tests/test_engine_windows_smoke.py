@@ -837,6 +837,18 @@ def test_every_fresh_boot_pending_entry_is_a_changeset_of_the_real_changelog() -
     assert es.FRESH_BOOT_PENDING, "the allowlist is checked, never empty by accident"
     assert set(es.FRESH_BOOT_PENDING) <= ids
     assert "collections-001-2" in es.FRESH_BOOT_PENDING
+    assert "aspects-006-2" in es.FRESH_BOOT_PENDING, "nexus-8ps97: a fresh boot leaves it unrecorded until the stamp move completes"
+
+
+def test_a_fresh_boot_that_leaves_the_aspects_index_unrecorded_passes_the_applied_check() -> None:
+    """nexus-8ps97: aspects-006-2 waits for the stamp move, so a fresh boot's database lacks it. The real changelog's id set minus
+    every allowed deferral passes, and the same set minus one changeset that is not allowed fails."""
+    ids = es.changeset_ids(CHANGELOG)
+    fresh = ids - set(es.FRESH_BOOT_PENDING)
+    assert "aspects-006-2" not in fresh and "aspects-006-1" in fresh
+    es.check_applied(fresh, ids)
+    with pytest.raises(es.SmokeError, match="did not apply 1 changeset"):
+        es.check_applied(fresh - {"aspects-006-1"}, ids)
 
 
 def test_continue_list_ids_reads_ids_and_skips_comments_blanks_and_an_absent_file(tmp_path: Path) -> None:
