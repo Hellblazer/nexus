@@ -846,13 +846,13 @@ the sense that the forced value is the strictest rule that exists. The
 The row's text says "linked worktrees exempt", which tells an agent in a
 shared session worktree that it may commit, the opposite of ruling 2's
 guidance. Under `target` and `strict` the row changes to: "| Git | The
-primary checkout is read-only for agents: a hook denies git commands aimed at
-it that are not reads and that it can see, and the seatbelt's short deny list still applies.
-Shared state (stash, other worktrees' branches, config) is off limits by
-guidance only; nothing enforces it. In a worktree your caller also works in,
-hand back diffs+paths unless your brief says to commit. |" (amended
-2026-11-30: row A only, so the hook denies the git commands aimed at the primary
-that it can see, the seatbelt's list applies, and shared state is guidance). The constant is in the wheel
+primary checkout is read-only for agents: a hook denies the non-read git it
+can see, and the seatbelt list applies. Shared state is guidance only. In a
+worktree your caller also works in, hand back
+diffs+paths unless your brief says to commit. |" (amended 2026-11-30: row A
+only, so the hook denies the git commands aimed at the primary that it can
+see, the seatbelt's list applies, and shared state is guidance; the text is
+short because the SubagentStart total has a byte budget). The constant is in the wheel
 (`src/nexus/hooks/subagent_start.py`); its audience entry's evidence names
 both values. This is why Phase 1 needs a full conexus PyPI release, not the
 plugin-only fast lane.
