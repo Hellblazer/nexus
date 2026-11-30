@@ -164,7 +164,7 @@ tests/prose_edit/test_cut_only.py 1063
 tests/prose_edit/test_memory.py 1049
 tests/scripts/test_check_engine_release_floor.py 1111
 tests/scripts/test_check_plugin_only_eligibility.py 1098
-tests/scripts/test_ci_shared_venv.py 1217
+tests/scripts/test_ci_shared_venv.py 1202
 tests/scripts/test_claude_restart_sessions.py 3299
 tests/scripts/test_git_push_develop_sh.py 1506
 tests/test_answer_runs_cli.py 2466

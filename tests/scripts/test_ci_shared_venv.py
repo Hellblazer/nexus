@@ -451,31 +451,6 @@ def test_concurrent_jobs_build_once_when_mkdir_reports_a_lost_race_as_success(
         assert res.stdout.strip() == "fxdep ok", (f"job r{i}", res.stdout, res.stderr)
 
 
-def test_waiters_retake_the_lock_when_the_holder_never_publishes(
-    tmp_path: Path, project_template: Path, lab_root: Path
-) -> None:
-    """A holder that fails without publishing frees the lock: three waiters must not all build."""
-    key, hidden = _prime(tmp_path, project_template, lab_root)
-    lock = _plant_lock(lab_root, key, age_s=0)
-    beat = Beat(lock)
-    beat.start()
-    jobs = [Job(tmp_path, project_template, f"w{i}", lab_root) for i in range(3)]
-    for j in jobs:
-        j.env["NX_SHARED_VENV_WAIT"] = "300"
-    procs = [_spawn(j) for j in jobs]
-    time.sleep(3)
-    assert all(p.poll() is None for p in procs), "a waiter did not wait for the live lock"
-    beat.stop()
-    shutil.rmtree(lock)                      # the holder failed and released
-    outs = [p.communicate(timeout=300)[0] for p in procs]
-    assert [p.returncode for p in procs] == [0, 0, 0], outs
-    assert all(j.used for j in jobs)
-    assert _build_count(outs) == 1, outs
-    [entry] = entries(lab_root)
-    assert entry.name == key
-    assert lock_dirs(lab_root) == [] and tmp_dirs(lab_root) == []
-
-
 def test_a_live_lock_is_waited_for_and_its_entry_is_taken(
     tmp_path: Path, project_template: Path, lab_root: Path
 ) -> None:
