@@ -575,7 +575,8 @@ def test_main_defaults_to_the_heartbeat_for_the_real_runner(monkeypatch: pytest.
     setattr_in(monkeypatch, wht, "subprocess.run", real_run_standin)
     def heartbeat(argv, *, tee=None, **kw):
         seen.append(list(argv))
-        tee(b"1 failed in 1.00s\n")  # a run with no summary line would be a setup failure, not pytest's 3
+        # Pytest started and summarised: its 3 stands. (No 'testing' line would make a nonzero exit a setup failure.)
+        tee(b"windows_hand_test: testing abc\nwindows_hand_test: pytest run 1 of 1\n1 failed in 1.00s\n")
         return 3
 
     monkeypatch.setattr(wht, "run_with_heartbeat", heartbeat)

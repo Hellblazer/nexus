@@ -6,6 +6,7 @@ worktree. Nothing here builds a jar or touches qwent.
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import shutil
 import subprocess
@@ -24,14 +25,30 @@ _spec.loader.exec_module(wht)
 _JAR_STAGED = r"C:\build\hand\wren\nexus-service.jar"
 _TREE = "a" * 40
 _OTHER_TREE = "b" * 40
+_JAR_BYTES = b"jar"
+_JAR_SHA = hashlib.sha256(_JAR_BYTES).hexdigest()
+#: The keyword arguments of a remote_script call that ships a jar (its stamp is _TREE, _JAR_SHA, 3 bytes).
+_JAR_ARGS: dict = dict(jar=_JAR_STAGED, service_tree=_TREE, jar_sha256=_JAR_SHA, jar_size=len(_JAR_BYTES))
+
+
+def _jar_with_stamp(directory: Path, tree: str = _TREE, content: bytes = _JAR_BYTES) -> Path:
+    """A jar and its sidecar, written the way a build writes them."""
+    jar = directory / "mine.jar"
+    jar.write_bytes(content)
+    wht.write_jar_stamp(jar, tree)
+    return jar
 
 
 class _Recorder:
     """Records every call; a ``lab-remote`` call writes the jar it would have fetched into the worktree stand-in."""
 
     def __init__(self, worktree: Path, *, build_writes_jar: bool = True, build_code: int = 0,
-                 dirty_service: bool = False, service_tree: str = _TREE) -> None:
+                 dirty_service: bool = False, service_tree: str = _TREE, host_tree: str | None = None,
+                 host_status: str = "", host_records: bool = True) -> None:
         self.worktree = worktree
+        self.host_tree = host_tree
+        self.host_status = host_status
+        self.host_records = host_records
         self.dirty_service = dirty_service
         self.service_tree = service_tree
         self.build_writes_jar = build_writes_jar
@@ -51,7 +68,10 @@ class _Recorder:
             if self.build_writes_jar:
                 out = self.worktree / wht.ENGINE_OUT_DIR
                 out.mkdir(exist_ok=True)
-                (out / wht.ENGINE_JAR_NAME).write_bytes(b"jar")
+                (out / wht.ENGINE_JAR_NAME).write_bytes(_JAR_BYTES)
+                if self.host_records:  # what the build host's command writes beside the jar
+                    (out / (wht.ENGINE_JAR_NAME + wht.BUILD_TREE_SUFFIX)).write_text((self.host_tree or self.service_tree) + "\n")
+                    (out / (wht.ENGINE_JAR_NAME + wht.BUILD_STATUS_SUFFIX)).write_text(self.host_status)
         if argv[0] == "git":
             verb = argv[3]
             if verb == "rev-parse":
@@ -82,7 +102,7 @@ def _scp_targets(rec: _Recorder) -> list[str]:
 
 
 def test_the_jar_goes_in_after_checkout_and_fixup_and_before_pytest() -> None:
-    script = wht.remote_script("wren", "abc", ["t.py"], bundle=None, fixup="# fixup", floor=None, jar=_JAR_STAGED, service_tree=_TREE)
+    script = wht.remote_script("wren", "abc", ["t.py"], bundle=None, fixup="# fixup", floor=None, **_JAR_ARGS)
     order = [script.index(part) for part in (
         "git clean -fdq",
         "git checkout -q -f --detach abc",
@@ -92,15 +112,17 @@ def test_the_jar_goes_in_after_checkout_and_fixup_and_before_pytest() -> None:
         f"if ($serviceTree -ne '{_TREE}')",
         "Copy-Item -LiteralPath 'C:\\build\\hand\\wren\\nexus-service.jar' "
         "-Destination 'C:\\build\\hand\\wren\\nexus\\service\\target\\nexus-service-1.0-SNAPSHOT.jar' -Force",
-        ").LastWriteTime = Get-Date",
         "the gate jar is missing after the copy",
+        "Get-FileHash -LiteralPath",
+        f"if ($jarHash -ne '{_JAR_SHA}'",
+        ").LastWriteTime = Get-Date",
         "lab-run-win.cmd' uv run --python 3.13 --frozen pytest",
     )]
     assert order == sorted(order)
 
 
 def test_a_jar_run_leaves_the_substrate_unset_and_a_plain_run_still_says_none() -> None:
-    engine = wht.remote_script("wren", "abc", ["t.py"], bundle=None, fixup="", floor=None, jar=_JAR_STAGED, service_tree=_TREE)
+    engine = wht.remote_script("wren", "abc", ["t.py"], bundle=None, fixup="", floor=None, **_JAR_ARGS)
     assert "Remove-Item Env:NX_TEST_T2_SUBSTRATE" in engine
     assert "NX_TEST_T2_SUBSTRATE = 'none'" not in engine
     plain = wht.remote_script("wren", "abc", ["t.py"], bundle=None, fixup="", floor=None)
@@ -109,7 +131,7 @@ def test_a_jar_run_leaves_the_substrate_unset_and_a_plain_run_still_says_none() 
 
 
 def test_a_jar_that_did_not_arrive_exits_with_the_setup_code() -> None:
-    script = wht.remote_script("wren", "abc", ["t.py"], bundle=None, fixup="", floor=None, jar=_JAR_STAGED, service_tree=_TREE)
+    script = wht.remote_script("wren", "abc", ["t.py"], bundle=None, fixup="", floor=None, **_JAR_ARGS)
     assert f"Write-Host 'windows_hand_test: the gate jar is missing after the copy'; exit {wht.SETUP_FAILED}" in script
     assert "Length -eq 0" in script, "an empty jar is a missing jar"
     # The copy itself runs under ErrorActionPreference=Stop, so a failed Copy-Item reaches the trap (exit 97).
@@ -126,7 +148,7 @@ def test_with_engine_builds_the_jar_through_lab_remote_then_ships_it(worktree: P
     build = next(c for c in rec.calls if c[0][0] == "lab-remote")
     assert build[0] == [
         "lab-remote", "-c", "lab-s", "--fetch", "lab-out", "--", "sh", "-c",
-        'mkdir -p "$PWD/lab-out" && scripts/build-gate-jar.sh --copy-to "$PWD/lab-out/nexus-service-1.0-SNAPSHOT.jar"',
+        wht.ENGINE_BUILD_SCRIPT,
     ]
     assert build[1]["check"] is True and build[1]["cwd"] == worktree
     # The session directory exists before the jar is copied into it; the jar is on the host before the script runs.
@@ -139,9 +161,7 @@ def test_with_engine_builds_the_jar_through_lab_remote_then_ships_it(worktree: P
 
 
 def test_a_jar_given_is_sent_and_nothing_is_built(worktree: Path, tmp_path_factory: pytest.TempPathFactory) -> None:
-    jar = tmp_path_factory.mktemp("jar") / "mine.jar"
-    jar.write_bytes(b"jar")
-    (jar.parent / "mine.jar.service-tree").write_text(_TREE + "\n")
+    jar = _jar_with_stamp(tmp_path_factory.mktemp("jar"))
     rec = _Recorder(worktree)
     assert wht.main(["--session", "wren", "--jar", str(jar), "--", "tests/test_chunk_seed.py"], run=rec) == 0
     assert not any(a[0] == "lab-remote" for a in rec.argvs)
@@ -209,9 +229,7 @@ def test_with_engine_cannot_be_combined_with_the_set(worktree: Path) -> None:
 def test_with_engine_builds_from_head_so_another_ref_needs_its_own_jar(worktree: Path, tmp_path_factory: pytest.TempPathFactory) -> None:
     with pytest.raises(SystemExit, match="--jar"):
         wht.main(["--session", "wren", "--with-engine", "--ref", "abc", "--", "t.py"], run=_Recorder(worktree))
-    jar = tmp_path_factory.mktemp("jar") / "mine.jar"
-    jar.write_bytes(b"jar")
-    (jar.parent / "mine.jar.service-tree").write_text(_TREE + "\n")
+    jar = _jar_with_stamp(tmp_path_factory.mktemp("jar"))
     assert wht.main(["--session", "wren", "--jar", str(jar), "--ref", "abc", "--", "t.py"], run=_Recorder(worktree)) == 0
 
 
@@ -224,19 +242,31 @@ def test_check_is_unchanged_by_the_engine_flags(worktree: Path) -> None:
 # --- the proof that the jar matches the checkout's service/ tree -----------------
 
 
-def test_a_build_records_the_service_tree_beside_the_jar(worktree: Path) -> None:
+def test_a_build_records_the_service_tree_and_the_jars_bytes_beside_the_jar(worktree: Path) -> None:
     jar = wht.build_engine_jar(_Recorder(worktree), worktree)
-    assert (jar.parent / (jar.name + wht.STAMP_SUFFIX)).read_text() == _TREE + "\n"
-    assert wht.read_service_tree(jar) == _TREE
+    assert (jar.parent / (jar.name + wht.STAMP_SUFFIX)).read_text() == (
+        f"service-tree={_TREE}\nsha256={_JAR_SHA}\nsize={len(_JAR_BYTES)}\n")
+    assert wht.read_jar_stamp(jar) == (_TREE, _JAR_SHA, len(_JAR_BYTES))
 
 
 def test_the_remote_script_refuses_a_checkout_whose_service_tree_differs_with_the_stale_jar_code() -> None:
-    script = wht.remote_script("wren", "abc", ["t.py"], bundle=None, fixup="", floor=None, jar=_JAR_STAGED,
-                               service_tree=_OTHER_TREE)
+    script = wht.remote_script("wren", "abc", ["t.py"], bundle=None, fixup="", floor=None,
+                               **{**_JAR_ARGS, "service_tree": _OTHER_TREE})
     assert f"if ($serviceTree -ne '{_OTHER_TREE}')" in script
-    assert script.count(f"exit {wht.STALE_JAR}") == 1 and wht.STALE_JAR != wht.SETUP_FAILED
+    assert script.count(f"exit {wht.STALE_JAR}") == 2, "one for the tree, one for the jar's bytes"
+    assert wht.STALE_JAR != wht.SETUP_FAILED
     assert script.index("$serviceTree -ne") < script.index("Copy-Item"), "the proof comes before the jar goes in"
-    assert f"windows_hand_test: reading the service/ tree of the checkout failed'; exit {wht.SETUP_FAILED}" in script
+    # A failed rev-parse prints nothing and .Trim() on $null throws under the trap (exit 97): no separate check.
+    assert "reading the service/ tree" not in script
+
+
+def test_the_copied_jars_bytes_are_checked_on_windows_after_the_copy_with_the_stale_jar_code() -> None:
+    script = wht.remote_script("wren", "abc", ["t.py"], bundle=None, fixup="", floor=None, **_JAR_ARGS)
+    dest = r"C:\build\hand\wren\nexus\service\target\nexus-service-1.0-SNAPSHOT.jar"
+    assert f"Get-FileHash -LiteralPath '{dest}' -Algorithm SHA256" in script
+    assert f"$jarHash -ne '{_JAR_SHA}' -or (Get-Item -LiteralPath '{dest}').Length -ne {len(_JAR_BYTES)}" in script
+    assert script.index("Copy-Item") < script.index("Get-FileHash") < script.index("LastWriteTime")
+    assert script.count(f"exit {wht.STALE_JAR}") == 2
 
 
 def test_a_jar_run_needs_the_tree_it_was_built_from() -> None:
@@ -244,9 +274,21 @@ def test_a_jar_run_needs_the_tree_it_was_built_from() -> None:
         wht.remote_script("wren", "abc", ["t.py"], bundle=None, fixup="", floor=None, jar=_JAR_STAGED)
     with pytest.raises(ValueError):
         wht.remote_script("wren", "abc", ["t.py"], bundle=None, fixup="", floor=None, jar=_JAR_STAGED, service_tree="HEAD")
+    with pytest.raises(ValueError, match="sha256"):
+        wht.remote_script("wren", "abc", ["t.py"], bundle=None, fixup="", floor=None, jar=_JAR_STAGED, service_tree=_TREE)
 
 
-def test_the_jar_ships_the_tree_the_stamp_names_and_the_script_checks_it(worktree: Path) -> None:
+def test_the_remote_compare_uses_the_sidecars_tree_not_the_local_heads(worktree: Path, tmp_path_factory: pytest.TempPathFactory) -> None:
+    """The central property: Windows is told to expect the tree the JAR was built from. Local HEAD:service is _TREE and
+    the sidecar says _OTHER_TREE, so a compare taken from the local head would let this jar through."""
+    jar = _jar_with_stamp(tmp_path_factory.mktemp("jar"), tree=_OTHER_TREE)
+    rec = _Recorder(worktree, service_tree=_TREE)
+    assert wht.main(["--session", "wren", "--jar", str(jar), "--", "t.py"], run=rec) == 0
+    assert f"if ($serviceTree -ne '{_OTHER_TREE}')" in rec.scripts[-1]
+    assert f"'{_TREE}'" not in rec.scripts[-1]
+
+
+def test_a_built_jar_is_compared_with_the_tree_the_build_host_recorded(worktree: Path) -> None:
     rec = _Recorder(worktree, service_tree=_OTHER_TREE)
     assert wht.main(["--session", "wren", "--with-engine", "--", "t.py"], run=rec) == 0
     assert f"if ($serviceTree -ne '{_OTHER_TREE}')" in rec.scripts[-1]
@@ -255,24 +297,28 @@ def test_the_jar_ships_the_tree_the_stamp_names_and_the_script_checks_it(worktre
 def test_a_jar_with_no_stamp_is_refused_with_the_stale_jar_code(worktree: Path, tmp_path_factory: pytest.TempPathFactory,
                                                                 capsys: pytest.CaptureFixture[str]) -> None:
     jar = tmp_path_factory.mktemp("jar") / "mine.jar"
-    jar.write_bytes(b"jar")
+    jar.write_bytes(_JAR_BYTES)
     rec = _Recorder(worktree)
     assert wht.main(["--session", "wren", "--jar", str(jar), "--", "t.py"], run=rec) == wht.STALE_JAR
     assert not any(a[0] in ("ssh", "scp") for a in rec.argvs), "nothing reaches Windows"
     assert "not proved to match" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("content", ["", "not-a-sha\n", "HEAD:service", "a" * 39])
+@pytest.mark.parametrize("content", [
+    "", "not-a-sha\n", "HEAD:service", "a" * 40 + "\n",  # the first round's one-line form is not a stamp any more
+    f"service-tree={'a' * 39}\nsha256={_JAR_SHA}\nsize=3\n", f"service-tree={_TREE}\nsha256=zz\nsize=3\n",
+    f"service-tree={_TREE}\nsha256={_JAR_SHA}\nsize=three\n", f"service-tree={_TREE}\nsha256={_JAR_SHA}\n",
+])
 def test_an_unreadable_or_malformed_stamp_is_refused(worktree: Path, tmp_path_factory: pytest.TempPathFactory, content: str) -> None:
     jar = tmp_path_factory.mktemp("jar") / "mine.jar"
-    jar.write_bytes(b"jar")
+    jar.write_bytes(_JAR_BYTES)
     (jar.parent / "mine.jar.service-tree").write_text(content)
     assert wht.main(["--session", "wren", "--jar", str(jar), "--", "t.py"], run=_Recorder(worktree)) == wht.STALE_JAR
 
 
 def test_a_stamp_that_is_a_directory_is_unreadable_and_refused(worktree: Path, tmp_path_factory: pytest.TempPathFactory) -> None:
     jar = tmp_path_factory.mktemp("jar") / "mine.jar"
-    jar.write_bytes(b"jar")
+    jar.write_bytes(_JAR_BYTES)
     (jar.parent / "mine.jar.service-tree").mkdir()
     assert wht.main(["--session", "wren", "--jar", str(jar), "--", "t.py"], run=_Recorder(worktree)) == wht.STALE_JAR
 
@@ -281,6 +327,56 @@ def test_a_dirty_service_tree_refuses_before_the_build_starts(worktree: Path) ->
     rec = _Recorder(worktree, dirty_service=True)
     assert wht.main(["--session", "wren", "--with-engine", "--", "t.py"], run=rec) == wht.STALE_JAR
     assert not any(a[0] in ("lab-remote", "ssh", "scp") for a in rec.argvs)
+
+
+def test_a_jar_refreshed_by_hand_beside_an_old_sidecar_is_refused(worktree: Path, tmp_path_factory: pytest.TempPathFactory,
+                                                                  capsys: pytest.CaptureFixture[str]) -> None:
+    jar = _jar_with_stamp(tmp_path_factory.mktemp("jar"))
+    jar.write_bytes(b"a newer jar, built by hand")  # same size is not needed: the hash differs
+    rec = _Recorder(worktree)
+    assert wht.main(["--session", "wren", "--jar", str(jar), "--", "t.py"], run=rec) == wht.STALE_JAR
+    assert not any(a[0] in ("ssh", "scp") for a in rec.argvs)
+    assert "is not the jar" in capsys.readouterr().err
+
+
+def test_a_jar_of_the_same_size_but_other_bytes_is_refused(worktree: Path, tmp_path_factory: pytest.TempPathFactory) -> None:
+    jar = _jar_with_stamp(tmp_path_factory.mktemp("jar"))
+    jar.write_bytes(b"JAR")
+    assert wht.main(["--session", "wren", "--jar", str(jar), "--", "t.py"], run=_Recorder(worktree)) == wht.STALE_JAR
+
+
+def test_a_build_host_copy_that_was_dirty_is_refused_and_leaves_no_stamp(worktree: Path) -> None:
+    rec = _Recorder(worktree, host_status=" M service/pom.xml\n")
+    assert wht.main(["--session", "wren", "--with-engine", "--", "t.py"], run=rec) == wht.STALE_JAR
+    assert not any(a[0] in ("ssh", "scp") for a in rec.argvs)
+    assert not (worktree / wht.ENGINE_OUT_DIR / (wht.ENGINE_JAR_NAME + wht.STAMP_SUFFIX)).exists()
+
+
+def test_a_build_host_tree_that_differs_from_local_head_is_refused(worktree: Path) -> None:
+    with pytest.raises(wht.StaleJar, match="build host's service/ tree"):
+        wht.build_engine_jar(_Recorder(worktree, host_tree=_OTHER_TREE), worktree)
+    assert not (worktree / wht.ENGINE_OUT_DIR / (wht.ENGINE_JAR_NAME + wht.STAMP_SUFFIX)).exists()
+
+
+@pytest.mark.parametrize("missing", [wht.BUILD_TREE_SUFFIX, wht.BUILD_STATUS_SUFFIX])
+def test_a_build_that_left_no_host_record_is_refused(worktree: Path, missing: str) -> None:
+    class Forgetful(_Recorder):
+        def __call__(self, argv: list[str], **kw: object) -> subprocess.CompletedProcess:
+            done = super().__call__(argv, **kw)
+            if argv[0] == "lab-remote":
+                (worktree / wht.ENGINE_OUT_DIR / (wht.ENGINE_JAR_NAME + missing)).unlink()
+            return done
+
+    with pytest.raises(wht.StaleJar, match="left no"):
+        wht.build_engine_jar(Forgetful(worktree), worktree)
+
+
+def test_the_build_command_records_the_copys_tree_and_status_before_it_builds() -> None:
+    cmd = wht.ENGINE_BUILD_SCRIPT
+    assert 'git rev-parse HEAD:service > "$PWD/lab-out/nexus-service-1.0-SNAPSHOT.jar.build-tree"' in cmd
+    assert ('git status --porcelain --untracked-files=all -- service > '
+            '"$PWD/lab-out/nexus-service-1.0-SNAPSHOT.jar.build-status"') in cmd
+    assert cmd.index("git rev-parse") < cmd.index("git status") < cmd.index("scripts/build-gate-jar.sh")
 
 
 def test_a_service_tree_that_changed_during_the_build_refuses_and_leaves_no_stamp(worktree: Path) -> None:
@@ -310,12 +406,13 @@ def test_the_stale_jar_code_is_in_the_exit_code_list_and_distinct() -> None:
 def test_the_build_destination_is_absolute_because_the_script_copies_from_service() -> None:
     """build-gate-jar.sh does `cd "$repo_root/service"` before its copy, so a relative --copy-to resolved there and
     failed (live run 2026-11-29). The remote sh expands $PWD, which no local shell ever sees."""
-    assert "--copy-to lab-out" not in wht.ENGINE_BUILD_SCRIPT
+    assert "--copy-to lab-out" not in wht.ENGINE_BUILD_SCRIPT and "--copy-to " + '"$PWD/lab-out/' in wht.ENGINE_BUILD_SCRIPT
     assert '--copy-to "$PWD/lab-out/' in wht.ENGINE_BUILD_SCRIPT
     assert 'mkdir -p "$PWD/lab-out"' in wht.ENGINE_BUILD_SCRIPT
     script = (REPO_ROOT / "scripts" / "build-gate-jar.sh").read_text()
     assert 'cd "$repo_root/service"' in script, "the premise: the script leaves the repo root before it copies"
-    # The stamp sidecar is written locally, beside the fetched jar, so the remote command carries none.
+    # The stamp sidecar is written locally, beside the fetched jar, from the bytes that arrived; the host writes only
+    # the tree and status records.
     assert wht.STAMP_SUFFIX not in wht.ENGINE_BUILD_SCRIPT
 
 
@@ -332,8 +429,9 @@ def _unbalanced_quotes(script: str) -> str | None:
         c = script[i]
         if c == "\n":
             line += 1
-        if c == "@" and script.startswith("@'\n", i):  # here-string: ends at a line that is '@
-            end = script.find("\n'@", i)
+        if c == "@" and script[i + 1:i + 3] in ("'\n", '"\n'):  # a here-string ends at a line that is '@ (or "@)
+            quote = script[i + 1]
+            end = script.find(f"\n{quote}@", i)
             if end < 0:
                 return f"line {line}: a here-string that never closes"
             line += script.count("\n", i, end + 1)
@@ -376,7 +474,7 @@ def _every_script_the_tool_writes() -> dict[str, str]:
     return {
         "plain": wht.remote_script("wren", "abc", args, bundle=None, **common),
         "bundle and patch": wht.remote_script("wren", "abc", args, bundle=r"C:\b\w.bundle", patch=r"C:\b\p.patch", **common),
-        "engine": wht.remote_script("wren", "abc", args, bundle=None, jar=_JAR_STAGED, service_tree=_TREE, **common),
+        "engine": wht.remote_script("wren", "abc", args, bundle=None, **_JAR_ARGS, **common),
         "the set": wht.remote_script(
             "wren", "abc", wht.ci_set_args(), bundle=None,
             more_runs=[wht.ci_step_args(wht.GIT_GUARD_STEP, job=wht.GIT_GUARD_JOB)],
@@ -387,6 +485,13 @@ def _every_script_the_tool_writes() -> dict[str, str]:
 @pytest.mark.parametrize("name", ["plain", "bundle and patch", "engine", "the set"])
 def test_every_string_the_script_writes_closes_on_its_own_line(name: str) -> None:
     assert _unbalanced_quotes(_every_script_the_tool_writes()[name]) is None
+
+
+def test_the_quote_check_skips_both_kinds_of_here_string() -> None:
+    assert _unbalanced_quotes("Add-Type @'\nit's here\n'@\nexit 0\n") is None
+    assert _unbalanced_quotes('Add-Type @"\nit\'s "here"\n"@\nexit 0\n') is None
+    assert _unbalanced_quotes("Add-Type @'\nnever closes\n") is not None
+    assert _unbalanced_quotes('Add-Type @"\nnever closes\n') is not None
 
 
 def test_the_quote_check_sees_the_apostrophe_that_broke_the_live_run() -> None:
@@ -412,6 +517,13 @@ def test_powershell_parses_every_script_the_tool_writes(name: str, tmp_path: Pat
 # --- a run that returned no pytest summary is a setup failure, not a test result -------------------------------------
 
 
+_STARTED = b"windows_hand_test: testing abc\n"
+
+
+def _run_line(n: int, of: int = 1) -> bytes:
+    return f"windows_hand_test: pytest run {n} of {of}\n".encode()
+
+
 def _main_with_remote_exit(monkeypatch: pytest.MonkeyPatch, worktree: Path, code: int, *, output: bytes = b"") -> int:
     rec = _Recorder(worktree)
 
@@ -431,14 +543,112 @@ def test_a_nonzero_exit_with_no_summary_is_a_setup_failure(monkeypatch: pytest.M
     """A PowerShell parse error exits 1 and prints no summary; it ran nothing, and 1 reads as 'a test failed'."""
     out = b"ParserError: win-hand.ps1:86 Missing expression after unary operator '--'.\n"
     assert _main_with_remote_exit(monkeypatch, worktree, code, output=out) == wht.SETUP_FAILED
-    assert "no pytest summary line" in capsys.readouterr().err
+    assert "before pytest started" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("code", [1, 5])
 def test_a_nonzero_exit_with_a_summary_keeps_pytests_code(monkeypatch: pytest.MonkeyPatch, worktree: Path, code: int) -> None:
-    assert _main_with_remote_exit(monkeypatch, worktree, code, output=b"=== 2 failed, 3 passed in 1.20s ===\n") == code
+    out = _STARTED + _run_line(1) + b"=== 2 failed, 3 passed in 1.20s ===\n"
+    assert _main_with_remote_exit(monkeypatch, worktree, code, output=out) == code
 
 
 @pytest.mark.parametrize("code", [wht.STALE_JAR, wht.SETUP_FAILED, wht.FLOOR_FAILED])
 def test_the_tools_own_codes_survive_a_run_with_no_summary(monkeypatch: pytest.MonkeyPatch, worktree: Path, code: int) -> None:
     assert _main_with_remote_exit(monkeypatch, worktree, code, output=b"windows_hand_test: something failed\n") == code
+
+
+@pytest.mark.parametrize("code", [1, 2, 5])
+def test_once_pytest_started_its_code_stands_even_with_no_summary_and_a_note_says_so(
+        monkeypatch: pytest.MonkeyPatch, worktree: Path, capsys: pytest.CaptureFixture[str], code: int) -> None:
+    """-qq prints no summary line; a test failure there must stay a test failure, not become a setup failure."""
+    out = _STARTED + _run_line(1) + b".F.\n"
+    assert _main_with_remote_exit(monkeypatch, worktree, code, output=out) == code
+    err = capsys.readouterr().err
+    assert "note: pytest run 1 printed no summary line" in err and f"keeping its exit code {code}" in err
+
+
+def test_no_testing_line_means_the_run_never_reached_pytest(monkeypatch: pytest.MonkeyPatch, worktree: Path) -> None:
+    out = _run_line(1) + b"1 failed in 1.00s\n"  # even a summary-shaped line cannot stand in for the testing line
+    assert _main_with_remote_exit(monkeypatch, worktree, 1, output=out) == wht.SETUP_FAILED
+
+
+def test_each_pytest_run_of_the_set_is_judged_on_its_own(monkeypatch: pytest.MonkeyPatch, worktree: Path,
+                                                         capsys: pytest.CaptureFixture[str]) -> None:
+    """Exit 0 with a summary from the first run and none from the second (the git-guard run replaced pytest's process)
+    is not a pass: one whole-output summary used to hide it."""
+    out = _STARTED + _run_line(1, 2) + b"1597 passed in 1597.00s\n" + _run_line(2, 2) + b"collected 470 items\n"
+    assert _main_with_remote_exit(monkeypatch, worktree, 0, output=out) == wht.NO_SUMMARY
+    assert "pytest run 2 printed no summary line" in capsys.readouterr().err
+
+
+def test_a_set_whose_two_runs_both_summarised_stays_green(monkeypatch: pytest.MonkeyPatch, worktree: Path) -> None:
+    out = _STARTED + _run_line(1, 2) + b"1597 passed in 1597.00s\n" + _run_line(2, 2) + b"522 passed in 673.00s\n"
+    assert _main_with_remote_exit(monkeypatch, worktree, 0, output=out) == 0
+
+
+def test_a_failed_second_run_with_no_summary_keeps_the_code_and_names_the_run(
+        monkeypatch: pytest.MonkeyPatch, worktree: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    out = _STARTED + _run_line(1, 2) + b"3 failed, 1594 passed in 1597.00s\n" + _run_line(2, 2) + b"killed\n"
+    assert _main_with_remote_exit(monkeypatch, worktree, 1, output=out) == 1
+    assert "pytest run 2 printed no summary line" in capsys.readouterr().err
+
+
+def test_the_script_prints_a_run_line_before_each_pytest_run_and_the_watch_reads_it() -> None:
+    script = wht.remote_script("wren", "abc", ["a.py"], bundle=None, fixup="", floor=None, more_runs=[["b.py"]])
+    assert script.index("pytest run 1 of 2") < script.index("'a.py'") < script.index("pytest run 2 of 2") < script.index("'b.py'")
+    watch = wht.SummaryWatch()
+    watch.feed(_STARTED + _run_line(1, 2) + b"2 passed in 0.10s\n" + _run_line(2, 2))
+    watch.close()
+    assert watch.testing and watch.runs == [True, False] and watch.unsummarised() == [2]
+
+
+# --- --check names the files only the engine-backed job covers --------------------------------------------------------
+
+
+def test_the_engine_only_paths_come_from_the_workflows_comments_not_a_list_in_the_tool() -> None:
+    pats = wht.engine_only_patterns()
+    for path in ("tests/_chunk_seed.py", "tests/_catalog_fixture_ops.py",
+                 "service/src/main/java/dev/nexus/service/db/CollectionLabel.java"):
+        assert path in pats
+    assert "tests/hooks/**" not in pats and "src/nexus/hooks/**" not in pats
+
+
+def test_check_marks_the_hits_only_the_label_job_covers(worktree: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    class Diff(_Recorder):
+        def __call__(self, argv: list[str], **kw: object) -> subprocess.CompletedProcess:
+            if argv[0] == "git" and argv[3] == "diff":
+                return subprocess.CompletedProcess(argv, 0, stdout="tests/_chunk_seed.py\nsrc/nexus/hooks/x.py\nREADME.md\n")
+            return super().__call__(argv, **kw)
+
+    assert wht.main(["--check"], run=Diff(worktree)) == 1
+    out = capsys.readouterr().out
+    assert "tests/_chunk_seed.py   needs --with-engine" in out
+    assert "src/nexus/hooks/x.py\n" in out and "x.py   needs" not in out
+
+
+def test_engine_only_patterns_follow_the_comment_block_above_each_entry(tmp_path: Path) -> None:
+    wf = tmp_path / "wf.yml"
+    wf.write_text(
+        "name: x\non:\n  push:\n    branches: [develop]\n    paths:\n"
+        "      # the conformance set\n      - a/**\n"
+        "      # the label-windows job runs these\n      - b.py\n      - c.py\n"
+        "      # something else again\n      - d.py\n  workflow_dispatch:\n", encoding="utf-8")
+    assert wht.engine_only_patterns(wf) == ["b.py", "c.py"]
+    assert wht.engine_only_hits(["a/x", "b.py", "d.py"], wf) == ["b.py"]
+
+
+def test_set_help_and_the_usage_block_say_it_excludes_the_engine_backed_job(capsys: pytest.CaptureFixture[str]) -> None:
+    doc = " ".join(wht.__doc__.split())
+    assert "# CI's Windows set; NOT the engine-backed label-windows job" in doc
+    with pytest.raises(SystemExit):
+        wht.main(["--help"])
+    # argparse wraps at hyphens, so compare with every space removed.
+    assert "excludestheengine-backedlabel-windowsjob" in "".join(capsys.readouterr().out.split())
+
+
+def test_no_pytest_arguments_says_which_job_step_and_floor_it_runs(worktree: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert wht.main(["--session", "wren", "--with-engine"], run=_Recorder(worktree)) == 0
+    err = capsys.readouterr().err
+    assert "label-windows" in err and "'Label test'" in err and "'Non-vacuity floor'" in err and "no floor" in err
+    assert wht.main(["--session", "wren", "--with-engine", "--", "t.py"], run=_Recorder(worktree)) == 0
+    assert "Label test" not in capsys.readouterr().err
