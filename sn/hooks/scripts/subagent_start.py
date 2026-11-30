@@ -33,7 +33,11 @@ frontmatter denies the server the section is about (nexus-j6un5.5): telling
 an agent to ToolSearch a server it cannot call costs it a turn. The denial
 sets below are kept equal to ``conexus/agents/*.md`` by
 ``tests/test_sn_plugin.py::TestDeniedServersGetNoSection``; this hook cannot
-read another plugin's frontmatter at run time. The former task-text
+read another plugin's frontmatter at run time. Any other agent type that is a
+plain file name is looked up where Claude Code looks it up, ``<project>/.claude/agents/<type>.md``
+then ``~/.claude/agents/<type>.md`` (nexus-y1ijm.4), and its own ``disallowedTools`` decides the same
+way; the plugin names no project's agents. A failure to derive falls back to the sets.
+The former task-text
 heuristic skipped Serena for any prompt containing "investigate", "audit",
 "package", "dependency" or "migrate", which is most debugger and developer
 briefs; that was guessing, this is the agent's own declaration.
@@ -51,7 +55,10 @@ Stdlib only: hooks run under system python with no conexus installed.
 from __future__ import annotations
 
 import json
+import os
 import pathlib
+import re
+import stat
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -80,6 +87,163 @@ CONTEXT7_DENIED: frozenset[str] = frozenset({
     "conexus:codebase-deep-analyzer", "conexus:strategic-planner",
     "conexus:test-validator",
 })
+
+
+#: Servers whose denial in an agent's own frontmatter removes the matching section. A server-level
+#: entry (``mcp__plugin_sn_serena`` or ``mcp__plugin_sn_serena__*``) denies it; one tool of the server
+#: does not, since the agent can still call the rest.
+SERENA_SERVER = "mcp__plugin_sn_serena"
+CONTEXT7_SERVER = "mcp__plugin_sn_context7"
+
+#: A dispatched type that may be looked up as a file: a plain name, no ':' (the ``conexus:`` types
+#: belong to the sets), no '/', no leading '.', so it can never leave the agents directory.
+_PLAIN_TYPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+
+#: The most of an agent file read; a frontmatter that does not close inside it is not derived.
+_FRONTMATTER_BYTES = 8192
+_MAX_WALK = 16
+
+
+class _NotDerived(Exception):
+    """The agent file exists but its denials cannot be read; the fixed sets decide."""
+
+
+def _read_head(path: pathlib.Path) -> str | None:
+    """The first bytes of a regular file, or None when there is no such file.
+
+    Non-blocking open so a FIFO in the file's place cannot stall the hook; anything that is not a
+    regular file after the open, and any other OS error, means "not derived". A symlink to a regular
+    file is read (dotfile managers link agents).
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(path, flags)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as exc:
+        raise _NotDerived(str(exc)) from exc
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise _NotDerived("not a regular file")
+        return os.read(fd, _FRONTMATTER_BYTES).decode("utf-8", errors="replace")
+    except OSError as exc:
+        raise _NotDerived(str(exc)) from exc
+    finally:
+        os.close(fd)
+
+
+def _unquote(item: str) -> str:
+    item = item.strip()
+    if len(item) >= 2 and item[0] == item[-1] and item[0] in "\"'":
+        item = item[1:-1].strip()
+    return item
+
+
+def _items(text: str) -> list[str]:
+    return [x for x in (_unquote(p) for p in text.split(",")) if x]
+
+
+def _frontmatter(head: str) -> dict[str, list[str] | str]:
+    """``name`` and ``disallowedTools`` from a YAML frontmatter, as far as these two keys go.
+
+    Not a YAML parser: the plugin is stdlib only. It reads the top-level ``key: value`` lines of the
+    block between the first two ``---`` lines, skipping comments, and takes ``disallowedTools`` as an
+    inline list, a comma-separated string or a block list. Anything it does not recognise raises
+    ``_NotDerived``.
+    """
+    lines = head.splitlines()
+    if not lines or lines[0].strip() != "---":
+        raise _NotDerived("no frontmatter")
+    try:
+        end = next(i for i in range(1, len(lines)) if lines[i].strip() == "---")
+    except StopIteration:
+        raise _NotDerived("frontmatter does not close") from None
+    out: dict[str, list[str] | str] = {}
+    i = 1
+    while i < end:
+        line = lines[i]
+        i += 1
+        key, sep, value = line.partition(":")
+        key, value = key.strip(), value.strip()
+        if not sep or line[:1] in (" ", "\t", "#", "-") or key not in ("name", "disallowedTools"):
+            continue
+        if key == "name":
+            out.setdefault("name", _unquote(value))
+        elif key in out:
+            continue
+        elif value.startswith("["):
+            if not value.endswith("]"):
+                raise _NotDerived("unclosed list")
+            out[key] = _items(value[1:-1])
+        elif value.startswith("{"):
+            raise _NotDerived("a mapping is not a tool list")
+        elif value:
+            out[key] = _items(_unquote(value))
+        else:
+            block: list[str] = []
+            while i < end and lines[i].lstrip().startswith("-") and lines[i][:1] in (" ", "\t", "-"):
+                block.append(_unquote(lines[i].lstrip()[1:]))
+                i += 1
+            out[key] = [x for x in block if x]
+    return out
+
+
+def _denies(tools: list[str], server: str) -> bool:
+    return server in tools or server + "__*" in tools
+
+
+def _candidate_files(agent: str, cwd: str) -> list[pathlib.Path]:
+    """Where Claude Code looks for an agent file, project scope before user scope."""
+    name = agent + ".md"
+    dirs: list[pathlib.Path] = []
+    project = os.environ.get("CLAUDE_PROJECT_DIR", "")
+    if project:
+        dirs.append(pathlib.Path(project))
+    if cwd:
+        here = pathlib.Path(cwd)
+        for d in (here, *here.parents)[:_MAX_WALK]:
+            if d not in dirs:
+                dirs.append(d)
+            if (d / ".git").exists():
+                break
+    files = [d / ".claude" / "agents" / name for d in dirs]
+    config = os.environ.get("CLAUDE_CONFIG_DIR", "")
+    files.append((pathlib.Path(config) if config else pathlib.Path.home() / ".claude") / "agents" / name)
+    return files
+
+
+def _derived_denials(agent: str, cwd: str) -> tuple[bool, bool] | None:
+    """(denies Serena, denies Context7) from the agent's own file, or None when not derivable.
+
+    The first file that exists decides, so a project file that cannot be read does not fall through
+    to the user's copy of the same name, which Claude Code would not run.
+    """
+    if not _PLAIN_TYPE.fullmatch(agent):
+        return None
+    try:
+        for path in _candidate_files(agent, cwd):
+            head = _read_head(path)
+            if head is None:
+                continue
+            fm = _frontmatter(head)
+            if fm.get("name") != agent:
+                raise _NotDerived("name does not match the file")
+            tools = fm.get("disallowedTools", [])
+            if not isinstance(tools, list):
+                raise _NotDerived("disallowedTools is not a list")
+            return _denies(tools, SERENA_SERVER), _denies(tools, CONTEXT7_SERVER)
+    except Exception as exc:  # noqa: BLE001 — any failure to derive falls back to the fixed sets, never to an error
+        print(f"[sn-subagent-start] denials not derived for {agent}: {exc}", file=sys.stderr)  # noqa: T201 — stderr is this hook's only diagnostic surface
+    return None
+
+
+def _cwd(payload: str) -> str:
+    """The payload's ``cwd``, or '' when it cannot be read."""
+    try:
+        value = json.loads(payload).get("cwd", "")
+    except Exception:  # noqa: BLE001 — an unreadable payload has no cwd
+        return ""
+    return value if isinstance(value, str) else ""
 
 
 def _section(name: str) -> str:
@@ -143,12 +307,15 @@ def _agent_type(payload: str) -> str:
 def build(payload: str) -> str:
     """The ``additionalContext`` body for a dispatch carrying *payload*."""
     agent = _agent_type(payload)
+    derived = _derived_denials(agent, _cwd(payload)) if agent else None
+    no_serena = agent in SERENA_DENIED or bool(derived and derived[0])
+    no_context7 = agent in CONTEXT7_DENIED or bool(derived and derived[1])
     parts = []
     if _in_worktree(payload):
         parts.append(_section(WORKTREE_SECTION))
-    if agent not in SERENA_DENIED:
+    if not no_serena:
         parts.append(_section(SERENA_SECTION))
-    if agent not in CONTEXT7_DENIED:
+    if not no_context7:
         parts.append(_section(CONTEXT7_SECTION))
     return "".join(parts)
 
