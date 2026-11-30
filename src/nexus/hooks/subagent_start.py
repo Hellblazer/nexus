@@ -74,8 +74,9 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from nexus._hook_runtime._io import HookResult, additional_context
+from nexus._hook_runtime._io import HookResult, additional_context_utf8
 from nexus.hooks import subagent_work
+from nexus.hooks.subagent_rules import agent_is_listed as _agent_is_listed
 
 __all__ = ["run"]
 
@@ -173,6 +174,32 @@ _RELAY = (
     "| Quality Criteria | Checkbox list |\n\n"
     'Relays are constructed by the caller. Subagents output "Recommended Next Step" '
     "blocks for the caller to use.\n"
+)
+
+#: RDR-261 Phase 1 Step 3: the text that is the same in every conexus agent body, sent once. It replaces ``_RELAY`` (whose table
+#: it contains) for a ``conexus:`` agent type and for a type the project lists in ``subagent_rules_agents``. It carries no Next Step
+#: instruction: each agent's target and condition differ, so each body keeps its own.
+_AGENT_PROTOCOL = (
+    "\n## Agent protocol\n\n"
+    "Before substantive work, read the tiers, widest first: T3 `mcp__plugin_conexus_nexus__search` (all projects), T2 "
+    "`mcp__plugin_conexus_nexus__memory_search` (this project), T1 `mcp__plugin_conexus_nexus__scratch` with "
+    'action="search" (sibling agents in this session may have done the work) and '
+    "`mcp__plugin_conexus_nexus__answer_plan_search` (saved retrieval plans). A search with no match still counts as a "
+    "check. Skip the steps that call nexus tools when those tools are absent, and say so in your hand-back.\n\n"
+    "A dispatch brief (the relay) carries these fields; validate them before you start:\n\n"
+    "| Field | Description |\n"
+    "|-------|-------------|\n"
+    "| Task | 1-2 sentence summary |\n"
+    "| Bead | Bead ID with status, a tracking id, or 'none' |\n"
+    "| Input Artifacts | nx store, nx memory, nx scratch, files |\n"
+    "| Deliverable | What the agent should produce |\n"
+    "| Quality Criteria | Checkbox list |\n\n"
+    "When a field is missing, recover before you ask: search T3, then T2 memory, then T1 scratch for the missing context; where "
+    "the project has a `.beads/` directory, run `bd list --status=in_progress`. Then flag the gap in your hand-back and go on "
+    "with what you found, naming each assumption.\n\n"
+    "Before you return, write back what a later agent would need: T1 `scratch` put for siblings this session, T2 `memory_put` "
+    "for this project's decisions and findings, T3 `store_put` for validated knowledge other projects can use. A bug, race or "
+    "gap you noticed in passing is a finding. Findings not stored are lost.\n"
 )
 
 #: One constant per row of the Orchestration table, each declared in ``tests/plugin-audience.yaml``. Every reader gets the
@@ -658,7 +685,7 @@ def run(payload: dict | None) -> HookResult:
     parts.append(_t2_memory_section(repo_root))
     parts.append(_linked_rdrs_section(task_text, env))
 
-    parts.append(_RELAY)
+    parts.append(_AGENT_PROTOCOL if agent_type.startswith("conexus:") or _agent_is_listed(data) else _RELAY)
     parts.append(_orchestration(data))
     parts.append(_worktree_preflight_row(data))
 
@@ -691,4 +718,4 @@ def run(payload: dict | None) -> HookResult:
     parts.append(_t1_scratch_section(env))
 
     body = "".join(parts)
-    return HookResult(stdout=additional_context("SubagentStart", body))
+    return HookResult(stdout=additional_context_utf8("SubagentStart", body))
