@@ -101,8 +101,15 @@ def test_the_copies_on_disk_are_what_the_generator_writes() -> None:
     assert gen.check(SOURCE_DIR, DEST_DIR) == []
 
 
-def test_the_rules_hook_is_listed_for_exactly_the_five_copies() -> None:
+def test_the_rules_hook_is_listed_for_exactly_the_five_copies_once_activated() -> None:
+    """Activation Step 2 sets ``subagent_rules`` and ``subagent_rules_agents`` together with the rules file; the reader reports a list
+    without a file as a settings problem, so before that commit neither key may be present, and from it the list must be the five."""
+    keys = json.loads(PROJECT_JSON.read_text(encoding="utf-8"))
+    if "subagent_rules_agents" not in keys:
+        assert "subagent_rules" not in keys, "subagent_rules is set with no agent list: the rules hook injects for nobody"
+        return
     assert listed_agents_problems(PROJECT_JSON) == []
+    assert (REPO / keys["subagent_rules"]).is_file(), "the list is set but its rules file is not in the tree"
 
 
 def test_the_generators_agent_list_is_the_five_this_test_names() -> None:
