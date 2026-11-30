@@ -20,6 +20,8 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 
+from nexus._append_atomic import open_append_atomic
+
 __all__ = ["MAX_BYTES", "append", "path"]
 
 #: Past this size the file rotates (about 6,000 lines at the size of a ``brief_load`` line with its ids).
@@ -40,7 +42,10 @@ def append(event: str, **fields: object) -> None:
             target.replace(target.with_name(target.name + ".1"))
         target.parent.mkdir(parents=True, exist_ok=True)
         record = {"ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "event": event, **fields}
-        with target.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(record) + "\n")
+        fd = open_append_atomic(target, create=True, exclusive=False, mode=0o666)
+        try:
+            os.write(fd, (json.dumps(record) + "\n").encode("utf-8"))
+        finally:
+            os.close(fd)
     except Exception:  # noqa: BLE001 — see the docstring
         return

@@ -12,7 +12,79 @@ from typing import IO, Literal
 
 import structlog
 
+from nexus._append_atomic import open_append_atomic
 from nexus.correlation import add_correlation_id
+
+
+class _AppendStream:
+    """The text stream :class:`AppendRotatingFileHandler` writes to: one ``os.write`` per record, on a descriptor from
+    :func:`nexus._append_atomic.open_append_atomic`.
+
+    No buffer, so a record reaches the file whole in a single write (a buffered text stream splits a record longer than its
+    buffer into several, and two processes' pieces would interleave). Lines end in LF on every platform. It implements the
+    few calls the handler makes (``write``, ``flush``, ``close``, ``fileno``) and no position: a Windows append handle has no
+    file pointer, so the handler asks for the file's size in :meth:`AppendRotatingFileHandler.shouldRollover`.
+    """
+
+    def __init__(self, fd: int, encoding: str, errors: str) -> None:
+        self._fd = fd
+        self._encoding = encoding
+        self._errors = errors
+
+    def write(self, text: str) -> int:
+        os.write(self._fd, text.encode(self._encoding, self._errors))
+        return len(text)
+
+    def flush(self) -> None:
+        """Nothing to flush: every ``write`` is already in the file."""
+
+    def fileno(self) -> int:
+        return self._fd
+
+    def close(self) -> None:
+        if self._fd >= 0:
+            fd, self._fd = self._fd, -1
+            os.close(fd)
+
+
+class AppendRotatingFileHandler(logging.handlers.RotatingFileHandler):
+    """A ``RotatingFileHandler`` whose lines survive other processes appending to the same file.
+
+    On Windows the CRT's append mode (what ``open(path, "a")`` uses) seeks to the end and then writes as a separate step, so
+    two processes writing ``hook.log`` at once overwrite each other's lines; six processes lost 20 to 30 percent of theirs on
+    qwent. This handler opens the file through :func:`nexus._append_atomic.open_append_atomic` instead. That handle shares
+    delete, so a process that has the file open does not stop another's rotation from renaming it. The size it rotates on is
+    the file's own, read from the descriptor, not a position counted since this process opened it. Rotation itself is as racy
+    between processes as the standard handler's.
+
+    Lines end in LF on Windows too (the standard handler's text stream wrote CRLF there).
+    """
+
+    def _open(self) -> _AppendStream:  # type: ignore[override]
+        fd = open_append_atomic(self.baseFilename, create=True, exclusive=False, mode=0o666)
+        return _AppendStream(fd, self.encoding or "utf-8", self.errors or "strict")
+
+    def _size(self) -> int:
+        try:
+            return os.lseek(self.stream.fileno(), 0, os.SEEK_END)
+        except OSError:  # a handle that cannot seek: ask the file system by name
+            try:
+                return os.path.getsize(self.baseFilename)
+            except OSError:
+                return 0
+
+    def shouldRollover(self, record: logging.LogRecord) -> bool:
+        if self.stream is None:  # delay was set
+            self.stream = self._open()
+        if self.maxBytes <= 0:
+            return False
+        size = self._size()
+        if not size:  # never roll an empty file over
+            return False
+        if size + len("%s\n" % self.format(record)) < self.maxBytes:
+            return False
+        # Never rotate anything but a regular file (a /dev/null log path stays put).
+        return not (os.path.exists(self.baseFilename) and not os.path.isfile(self.baseFilename))
 
 
 def _config_dir() -> Path:
@@ -218,7 +290,7 @@ def configure_logging(
             root.removeHandler(h)
             h.close()
 
-    handler = logging.handlers.RotatingFileHandler(
+    handler = AppendRotatingFileHandler(
         log_path,
         maxBytes=10 * 1024 * 1024,  # 10 MB
         backupCount=5,
@@ -335,7 +407,7 @@ def open_run_log(name: str, config_dir: Path | None = None) -> Iterator[Path]:
     # of the process (empirically reproduced: root.level stuck at INFO,
     # structlog wrapper_class stuck at the INFO filter). Nothing below
     # this point can fail, so once it succeeds the mutations are safe.
-    handler = logging.handlers.RotatingFileHandler(
+    handler = AppendRotatingFileHandler(
         log_path,
         maxBytes=10 * 1024 * 1024,  # 10 MB
         backupCount=5,
