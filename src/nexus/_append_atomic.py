@@ -25,7 +25,9 @@ Stdlib only, ctypes imported where used. Two writers cannot import nexus and car
 stdlib-only mirror of the Windows branch, each naming this module as the canonical one:
 ``nexus/_install/gc_core.py`` (it runs at install time with nexus absent) and
 ``conexus/hooks/scripts/routing/_lib.py`` (a plugin hook script with no nexus dependency).
-Change the three together.
+Change the three together: the Windows test set (``tests/test_append_atomic.py`` in
+``.github/workflows/windows-pg-bundle-rehearsal.yml``) runs the Windows branch of this
+function and of both mirrors from several processes, and is what catches one drifting.
 """
 from __future__ import annotations
 

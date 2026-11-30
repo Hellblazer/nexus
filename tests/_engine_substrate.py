@@ -780,7 +780,7 @@ def _record_cluster_root(
     path = os.environ.get(_PG_ROOT_LOG_ENV)
     if path:
         with contextlib.suppress(OSError), os.fdopen(open_append_atomic(path, create=True, exclusive=False, mode=0o666), "wb") as f:
-            f.write((json.dumps(row) + "\n").encode())  # one short write, placed whole at the end across workers; open(path, "a") is seek-then-write on Windows
+            f.write((json.dumps(row) + "\n").encode())  # one write, whole, at the end; open(path, "a") is seek-then-write on Windows
 
 
 def pg_root_run_summary(*, finish: bool = False) -> str | None:
