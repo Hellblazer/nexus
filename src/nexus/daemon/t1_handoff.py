@@ -66,6 +66,7 @@ from uuid import uuid4
 
 import structlog
 from nexus._winsec import make_user_dir
+from nexus.daemon.replace_guard import replace_with_retry
 
 _log = structlog.get_logger(__name__)
 
@@ -311,7 +312,14 @@ def consume_handoff_marker(mcp_pid: int, config_dir: Path) -> None:
         pass
 
 
-def claim_handoff_marker(mcp_pid: int, config_dir: Path) -> Path | None:
+def claim_handoff_marker(
+    mcp_pid: int,
+    config_dir: Path,
+    *,
+    platform: str | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+    replace: Callable[[str | os.PathLike[str], str | os.PathLike[str]], object] = os.replace,
+) -> Path | None:
     """Atomically claim the live marker for *mcp_pid*, or return ``None``.
 
     Renames the LIVE marker to the tick-private CLAIMED path in ONE
@@ -325,19 +333,36 @@ def claim_handoff_marker(mcp_pid: int, config_dir: Path) -> Path | None:
     tick.
 
     Returns ``None`` (no claim made, no side effect) when there is no
-    live marker -- the overwhelmingly common per-tick case, so this must
-    stay silent for callers to treat identically to "nothing to do". Any
-    prior unconsumed CLAIMED file (e.g. left by a crashed tick) is
-    overwritten by the new claim -- it was already in an indeterminate,
-    partially-processed state from an incarnation that never finished,
-    so this is not a new loss.
+    live marker (``FileNotFoundError`` on the source) -- the overwhelmingly
+    common per-tick case, so this must stay silent for callers to treat
+    identically to "nothing to do". Any prior unconsumed CLAIMED file
+    (e.g. left by a crashed tick) is overwritten by the new claim -- it
+    was already in an indeterminate, partially-processed state from an
+    incarnation that never finished, so this is not a new loss.
+
+    The replace goes through :func:`nexus.daemon.replace_guard.replace_with_retry`:
+    on Windows a ``PermissionError`` (a scanner or indexer briefly holding the
+    CLAIMED file) is retried a bounded number of times. A replace still
+    blocked after that is NOT the no-marker case: it is logged as
+    ``t1_handoff_claim_blocked`` naming both paths and ``None`` is returned,
+    and the live marker stays where it is, so the next tick claims it. The
+    keyword arguments are the platform, sleep and replace seams of
+    ``replace_with_retry``.
     """
     config_dir = Path(config_dir)
     src = handoff_marker_path(mcp_pid, config_dir)
     dst = claimed_marker_path(mcp_pid, config_dir)
     try:
-        os.replace(src, dst)
-    except OSError:
+        replace_with_retry(src, dst, platform=platform, sleep=sleep, replace=replace)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        # Includes ReplaceBlockedError: on Windows the retries ran out while a
+        # scanner or indexer held the CLAIMED file. Not "no marker": the live
+        # marker is still in place, so the next tick claims it again.
+        _log.warning(
+            "t1_handoff_claim_blocked", src=str(src), dst=str(dst), error=str(exc),
+        )
         return None
     return dst
 

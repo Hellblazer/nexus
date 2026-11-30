@@ -8,11 +8,14 @@ against the writer (tests/test_hooks.py) and the watcher
 """
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
 import pytest
+import structlog.testing
 
+from nexus.daemon.replace_guard import RETRY_DELAYS_S
 from nexus.daemon.t1_handoff import (
     HandoffMarker,
     claim_handoff_marker,
@@ -358,3 +361,74 @@ def test_write_if_absent_mode_0600_on_success(tmp_path: Path) -> None:
     write_handoff_marker_if_absent(111, new_session_id="s", claude_pid=1, config_dir=tmp_path)
     path = handoff_marker_path(111, tmp_path)
     assert (path.stat().st_mode & 0o777) == 0o600
+
+
+# ── claim over a held CLAIMED file (Windows sharing violation) ─────────────
+
+
+def _flaky_replace(failures: int):
+    """An ``os.replace`` that raises PermissionError *failures* times, then works."""
+    calls: list[tuple[str, str]] = []
+
+    def replace(src, dst):
+        calls.append((str(src), str(dst)))
+        if len(calls) <= failures:
+            raise PermissionError(13, "sharing violation", str(dst))
+        os.replace(src, dst)
+
+    return replace, calls
+
+
+def test_claim_retries_a_sharing_violation_on_windows(tmp_path: Path) -> None:
+    """A scanner briefly holding the CLAIMED file makes ``os.replace`` raise
+    PermissionError on Windows; the claim is retried, not lost."""
+    write_handoff_marker(111, new_session_id="fresh", claude_pid=1, config_dir=tmp_path)
+    claimed_path = claimed_marker_path(111, tmp_path)
+    claimed_path.write_text("leftover-from-a-crashed-tick", encoding="utf-8")
+    replace, calls = _flaky_replace(2)
+    slept: list[float] = []
+
+    result = claim_handoff_marker(
+        111, tmp_path, platform="win32", sleep=slept.append, replace=replace,
+    )
+
+    assert result == claimed_path
+    assert len(calls) == 3
+    assert len(slept) == 2
+    marker = read_claimed_marker(claimed_path)
+    assert marker is not None and marker.new_session_id == "fresh"
+    assert not handoff_marker_path(111, tmp_path).exists()
+
+
+def test_claim_with_no_live_marker_logs_nothing_on_windows(tmp_path: Path) -> None:
+    with structlog.testing.capture_logs() as logs:
+        result = claim_handoff_marker(
+            999, tmp_path, platform="win32", sleep=lambda _s: None,
+        )
+    assert result is None
+    assert logs == []
+
+
+def test_claim_blocked_past_the_retries_is_logged_and_keeps_the_live_marker(
+    tmp_path: Path,
+) -> None:
+    """A replace still blocked after the retries is not the silent "no marker"
+    case: it is logged naming both paths, returns None, and the live marker is
+    left in place for the next tick."""
+    write_handoff_marker(111, new_session_id="fresh", claude_pid=1, config_dir=tmp_path)
+    live_path = handoff_marker_path(111, tmp_path)
+    replace, calls = _flaky_replace(10_000)
+
+    with structlog.testing.capture_logs() as logs:
+        result = claim_handoff_marker(
+            111, tmp_path, platform="win32", sleep=lambda _s: None, replace=replace,
+        )
+
+    assert result is None
+    assert live_path.exists()
+    assert len(calls) == len(RETRY_DELAYS_S) + 1
+    blocked = [e for e in logs if e["event"] == "t1_handoff_claim_blocked"]
+    assert len(blocked) == 1
+    assert blocked[0]["log_level"] == "warning"
+    assert blocked[0]["src"] == str(live_path)
+    assert blocked[0]["dst"] == str(claimed_marker_path(111, tmp_path))
