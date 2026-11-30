@@ -102,6 +102,8 @@ def _read(file: str) -> "tuple[str | None, str]":
     except FileNotFoundError:
         return None, "the file does not exist"
     except OSError as exc:
+        if os.path.isdir(file):  # Windows refuses to open a directory (PermissionError) where POSIX opens it
+            return None, "it is not a regular file"
         return None, f"it cannot be read ({type(exc).__name__})"
     if len(data) > _MAX_FILE_BYTES:
         return None, "it is larger than 64 KiB"
