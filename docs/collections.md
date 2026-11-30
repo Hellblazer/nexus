@@ -179,20 +179,21 @@ because a plain label is a knowledge collection. Three things to know first:
   collection with no rows yet, are compared by name only: a plain target
   passes and a prefixed target is refused. If a minted collection's row
   cannot be read at all, the rename stops and asks for the flag.
-  The embedding model is compared as follows. (1) For a prefixed
-  two-segment target (`knowledge__x`, `docs__bar`), a source with no type
-  prefix, plain or minted, uses its row's `embedding_model`, and the target's
-  model is the one this install reads and writes that name with: the per-type
-  Voyage model on a cloud install, the one local model on a local install on
-  the bge profile, and the per-type Voyage model again on a local install on
-  the voyage profile. So
-  `foo` to `knowledge__x` passes for a `voyage-context-3` row on cloud and for
-  a bge row on a local bge-profile install, and stops on a model mismatch for any other
-  model. (2) For a plain target (`foo` to `bar`), the row model is not used:
-  a plain target is a `knowledge` collection whatever its name reads as, so a
-  plain source is compared by name and a minted one is not compared. (3) A
-  row with no model leaves a plain source compared by name and a minted one
-  with nothing to compare. A `disputed` source (its bytes disagree with its
+  The embedding model is compared as follows. (1) A plain target (`foo` to
+  `bar`) is never model-compared: a plain source and a plain target read as
+  the same model, a minted source names none, and a named source stops on the
+  prefix check first. (2) For a prefixed two-segment target (`knowledge__x`,
+  `docs__bar`), a source with no type prefix, plain or minted, uses its row's
+  `embedding_model`, and the target's model is the one this install reads and
+  writes that name with: the per-type Voyage model on a cloud install, the one
+  local model on a local install on the bge profile, and the per-type Voyage
+  model again on a local install on the voyage profile. So `foo` to
+  `knowledge__x` passes for a `voyage-context-3` row on cloud and for a bge
+  row on a local bge-profile install, and stops on a model mismatch for any
+  other model. (3) A row with no model leaves a plain source compared through
+  its name, read the same way (so a plain `foo` with no row model stops on
+  `knowledge__x` on cloud, where `foo` reads as `voyage-code-3`); a minted one
+  has nothing to compare. A `disputed` source (its bytes disagree with its
   row) is not compared with a prefixed target, and the verb prints a warning;
   it does not fall back to its name. A named label such as `code__foo` still
   stops with a prefix or model mismatch when the new name reads as another type

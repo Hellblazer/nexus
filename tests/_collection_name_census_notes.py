@@ -13,7 +13,7 @@ became row reads or fell under one of the others.
 from __future__ import annotations
 
 MINT_A: str = (
-    'RDR-204 (a): the name is a user argument, a rename target or one nx is about to register; no row exists yet. Stays in the mint class: the user-typed and about-to-register name parsers are kept (the ruling on ask rdr229-mint-pin, 2026-11-27); the class is pinned at 130 and retires with the Phase 4 parsers.'
+    'RDR-204 (a): the name is a user argument, a rename target or one nx is about to register; no row exists yet. Stays in the mint class: the user-typed and about-to-register name parsers are kept (the ruling on ask rdr229-mint-pin, 2026-11-27); the class is pinned at 129 and retires with the Phase 4 parsers.'
 )
 MINT_REG: str = (
     "Registration seam: derives the new row's content type and owner from the name because no row exists yet (RDR-204 (a)); the model it registers is the caller's resolved one where it has one (nx index repo: the row's, RDR-229 P2.3). Stays in the mint class (see MINT_A)."

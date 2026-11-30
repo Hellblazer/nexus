@@ -499,10 +499,14 @@ class TestRenameCLI:
             ("c4812", _BGE, False),
             ("foo", _CLOUD_MODEL["knowledge"], True),
             ("c4812", _CLOUD_MODEL["knowledge"], True),
+            # No row model: a plain source is read through its name the way this install reads it, so on a
+            # local install foo and knowledge__x are both the one local model.
+            ("foo", None, False),
+            ("c4812", None, False),
         ],
     )
     def test_rename_row_model_guard_local_install(
-        self, old: str, row_model: str, expect_reject: bool, monkeypatch: pytest.MonkeyPatch,
+        self, old: str, row_model: str | None, expect_reject: bool, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         for key in ("VOYAGE_API_KEY", "CHROMA_API_KEY"):
             monkeypatch.delenv(key, raising=False)
