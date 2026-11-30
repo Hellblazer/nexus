@@ -195,6 +195,57 @@ def test_nx_settings_check_prints_the_same_problem_the_hook_injects_and_exits_no
     assert again.exit_code == 1 and "subagent_rules_agents" in again.output and "names no file" in again.output
 
 
+@posix_only("a symlink swapped in after the settings were read is a POSIX file-system race")
+def test_a_file_swapped_for_a_link_after_the_check_is_not_followed(rules_repo, tmp_path, monkeypatch):
+    """The reader checked the path and the hook opens it later: the open refuses a link in the last component, so a swap in between
+    reads nothing from outside the repository."""
+    outside = tmp_path / "outside.md"
+    outside.write_text("SECRET OUTSIDE TEXT", encoding="utf-8")
+    real = _write_rules(rules_repo, "inside\n")
+    seen = _audience.subagent_rules_setting
+
+    def swap(payload):
+        found = seen(payload)
+        real.unlink()
+        real.symlink_to(outside)
+        return found
+
+    monkeypatch.setattr(subagent_rules, "_subagent_rules_setting", swap)
+    _, ctx = _inject(rules_repo)
+    assert ctx is not None and "SECRET OUTSIDE TEXT" not in ctx and "not injected" in ctx and ctx.count("\n") == 0
+
+
+@posix_only("a FIFO needs mkfifo")
+def test_a_fifo_where_the_file_belongs_is_not_opened_for_a_read_that_never_ends(rules_repo):
+    path = rules_repo / RULES
+    path.parent.mkdir(parents=True, exist_ok=True)
+    os.mkfifo(path)
+    _, ctx = _inject(rules_repo)
+    assert ctx is not None and "not a regular file" in ctx and ctx.count("\n") == 0
+
+
+def test_a_listed_type_falls_back_to_the_relay_when_the_audience_import_is_broken(rules_repo, monkeypatch):
+    """With the audience helper unimportable the reader is the fallback (no setting), so a type the project lists is not known to be
+    listed: it keeps the relay table, and a ``conexus:`` type still gets the protocol, which needs no setting."""
+    from nexus.hooks import subagent_start  # noqa: PLC0415
+
+    monkeypatch.setattr(subagent_start.subagent_work, "register_start", lambda data: None)
+    for section in ("_t2_memory_section", "_knowledge_map_section"):
+        monkeypatch.setattr(subagent_start, section, lambda *a, **k: "")
+    monkeypatch.setattr(subagent_start, "_t1_scratch_section", lambda *a, **k: "")
+
+    def ctx_of(agent_type: str) -> str:
+        result = subagent_start.run({**PROJECT_AGENT_PAYLOAD, "agent_type": agent_type, "cwd": str(rules_repo)})
+        assert result.stdout is not None
+        return json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
+
+    assert subagent_start._AGENT_PROTOCOL in ctx_of("nexus-code-review-expert") and subagent_start._RELAY not in ctx_of("nexus-code-review-expert")
+    with broken_audience_import(subagent_rules):
+        local, plugin = ctx_of("nexus-code-review-expert"), ctx_of("conexus:developer")
+    assert subagent_start._RELAY in local and subagent_start._AGENT_PROTOCOL not in local
+    assert subagent_start._AGENT_PROTOCOL in plugin and subagent_start._RELAY not in plugin
+
+
 def test_the_text_is_cleaned_keeping_newlines_and_tabs_and_nothing_else_changes(rules_repo):
     original = "# Tést\r\n\tindented‮ line​ one two\r\nend — \"quoted\" `code`\n"
     _write_rules(rules_repo, original)
@@ -220,7 +271,7 @@ def test_a_file_of_exactly_8000_characters_is_injected_whole_under_the_json_cap(
     emitted, ctx = _inject(rules_repo)
     assert ctx is not None and ctx.endswith(_exactly(8_000)), "injected whole"
     assert emitted is not None
-    print(f"8,000-character rules file: emitted JSON {len(emitted)} characters, decoded {len(ctx)}")
+    print(f"8,000-character rules file: emitted JSON {len(emitted)} characters, decoded {len(ctx)}")  # noqa: T201 -- the RDR asks the test to print each count
     assert len(emitted) < CAP_JSON
 
 

@@ -128,7 +128,7 @@ def test_the_emitted_json_is_under_9900_at_the_seeded_worst_case(tmp_path, agent
     ctx = context(emitted)
     _assert_what_the_type_gets(ctx, agent_type)
     with capsys.disabled():
-        print(f"\nCAP seeded  {agent_type:<28} emitted JSON {len(emitted):>5}  decoded {len(ctx):>5}  (cap {CAP})")
+        print(f"\nCAP seeded  {agent_type:<28} emitted JSON {len(emitted):>5}  decoded {len(ctx):>5}  (cap {CAP})")  # noqa: T201 -- the RDR asks the test to print each count
     assert len(emitted) < CAP, f"{agent_type}: {len(emitted)} characters of emitted JSON >= {CAP}"
     assert len(emitted.encode("utf-8")) < CAP, f"{agent_type}: {len(emitted.encode())} bytes of emitted JSON >= {CAP}"
 
@@ -146,6 +146,6 @@ def test_the_emitted_json_is_under_9900_with_every_settings_key_at_its_cap(tmp_p
     else:
         assert _project_at_caps()["preflight"] in ctx and "\u00e9" in ctx, "the at-cap texts reached the measured string"
     with capsys.disabled():
-        print(f"\nCAP at-caps {agent_type:<28} emitted JSON {len(emitted):>5}  decoded {len(ctx):>5}  (cap {CAP})")
+        print(f"\nCAP at-caps {agent_type:<28} emitted JSON {len(emitted):>5}  decoded {len(ctx):>5}  (cap {CAP})")  # noqa: T201 -- the RDR asks the test to print each count
     assert len(emitted) < CAP, f"{agent_type}: {len(emitted)} characters of emitted JSON >= {CAP}"
     assert len(emitted.encode("utf-8")) < CAP, f"{agent_type}: {len(emitted.encode())} bytes of emitted JSON >= {CAP}"

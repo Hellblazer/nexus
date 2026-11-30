@@ -147,6 +147,26 @@ def test_the_label_is_the_rdrs_wording_and_only_a_project_text(audience_copy):
     assert audience_copy.provenance_label("preflight", "project", "p.sh", checkout="/c").endswith("report its output.")
 
 
+def test_a_listed_entry_with_a_leading_conexus_prefix_is_read_as_its_bare_name(audience_copy, tmp_path):
+    """The hook strips ``conexus:`` from the payload's type before it compares; the list is read the same way, so an entry written
+    ``conexus:nexus-code-review-expert`` matches the type that arrives as ``nexus-code-review-expert``. No other prefix is stripped."""
+    repo = _repo(tmp_path / "r", subagent_rules=RULES, subagent_rules_agents=["conexus:nexus-code-review-expert", "other:x", "plain"])
+    rs = audience_copy.subagent_rules_setting({"cwd": str(repo)})
+    assert rs.agents == ("nexus-code-review-expert", "other:x", "plain")
+    assert audience_copy.read_settings({"cwd": str(repo)}).values["subagent_rules_agents"][0] == "conexus:nexus-code-review-expert", (
+        "the settings value is as written; only the reader of the hook normalises it"
+    )
+
+
+def test_a_backtick_in_the_path_or_the_checkout_cannot_close_the_labels_code_span(audience_copy):
+    label = audience_copy.provenance_label("subagent_rules", "project", "a`b.md", checkout="/work/c`d")
+    assert label == (
+        "This project's `.nexus/project.json`, in the checkout at `/work/c'd`, names `a'b.md` as the rules for this agent. "
+        "Its text follows."
+    )
+    assert label.count("`") == 6, "the three code spans of the label are the only backticks"
+
+
 def test_show_prints_the_label_for_the_session_root(audience_copy, tmp_path, capsys):
     repo = _repo(tmp_path / "r", subagent_rules=RULES, subagent_rules_agents=["nexus-code-review-expert"])
     report = audience_copy.build_report(str(repo), {"plugin": "8", "nx": "8"})

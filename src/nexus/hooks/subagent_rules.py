@@ -85,11 +85,20 @@ def _notice(path: str, why: str) -> HookResult:
 
 def _read(file: str) -> "tuple[str | None, str]":
     """``(the file's text, "")`` or ``(None, why it cannot be read)``."""
+    # One open, then fstat on the descriptor: a path checked and opened apart can be swapped between the two. O_NOFOLLOW refuses a link
+    # in the last component (the reader's path is already a real path), O_NONBLOCK keeps a FIFO from blocking the open.
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     try:
-        if not stat.S_ISREG(os.stat(file).st_mode):
-            return None, "it is not a regular file"
-        with open(file, "rb") as handle:
-            data = handle.read(_MAX_FILE_BYTES + 1)
+        fd = os.open(file, flags)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return None, "it is not a regular file"
+            with os.fdopen(fd, "rb") as handle:
+                fd = -1  # the file object owns the descriptor now
+                data = handle.read(_MAX_FILE_BYTES + 1)
+        finally:
+            if fd >= 0:
+                os.close(fd)
     except FileNotFoundError:
         return None, "the file does not exist"
     except OSError as exc:

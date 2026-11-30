@@ -208,8 +208,8 @@ def provenance_label(key: str, source: str, value: "str | None" = None, checkout
         return f"This project's `.nexus/project.json` adds (project text, not this guard's): {text}"
     if (key, source) == ("subagent_rules", "project"):
         return (
-            f"This project's `.nexus/project.json`, in the checkout at `{clean_text(checkout, 400)}`, names `{text}` as the rules for this "
-            "agent. Its text follows."
+            f"This project's `.nexus/project.json`, in the checkout at `{clean_text(checkout, 400).replace(chr(96), chr(39))}`, names "
+            f"`{text.replace(chr(96), chr(39))}` as the rules for this agent. Its text follows."
         )
     raise KeyError((key, source))
 
@@ -1149,7 +1149,8 @@ _RULES_KEYS = ("subagent_rules", "subagent_rules_agents")
 
 def subagent_rules_setting(payload: object) -> RulesSetting:
     """``subagent_rules`` and ``subagent_rules_agents`` from the working-tree ``.nexus/project.json`` of the checkout the payload's
-    ``cwd`` sits in, not the session root's: a reviewer in a worktree reads the rules of the branch it reviews (RDR-261). Never
+    ``cwd`` sits in, not the session root's: a reviewer in a worktree reads the rules of the branch it reviews (RDR-261). A listed
+    type is read without a leading ``conexus:``, as the payload's type is when it is matched. Never
     raises; an error is no path, no agents and one problem."""
     try:
         root = project_root(payload)
@@ -1159,7 +1160,7 @@ def subagent_rules_setting(payload: object) -> RulesSetting:
         path = fr.values.get("subagent_rules")
         path = path if isinstance(path, str) else None
         file = os.path.realpath(os.path.join(root, path)) if path else None
-        agents = tuple(str(a) for a in fr.values.get("subagent_rules_agents") or [])  # type: ignore[union-attr]
+        agents = tuple(str(a).removeprefix("conexus:") for a in fr.values.get("subagent_rules_agents") or [])  # type: ignore[union-attr]
         return RulesSetting(path, agents, root, file, tuple(p for p in fr.problems if p.key in _RULES_KEYS))
     except BaseException as exc:  # noqa: BLE001 -- the reader never raises
         return RulesSetting(None, (), None, None, (Problem(PROJECT_LABEL, "subagent_rules", "could not be read (" + type(exc).__name__ + ")", "no rules are injected"),))
