@@ -103,47 +103,38 @@ def _date_of(entry: dict[str, Any], content: str) -> str:
     return (entry.get("timestamp") or "")[:10]
 
 
-def order_key(entry: dict[str, Any], content: str) -> tuple[str, int]:
-    """``(date, round)`` of a record, ascending is older; a record that names no round reads as round 0 here.
+def ranked(entries: list[dict[str, Any]], contents: dict[str, str]) -> list[tuple[tuple[str, float, int], dict[str, Any]]]:
+    """``(key, entry)`` for each record, ascending is older; the key is ``(date, round position, row id)``.
 
     The date is the header ``date:`` field; a record with no header is dated from the first ``YYYY-MM-DD`` in its
-    title, else from its timestamp's day. The round is the title's last ``-r<N>`` followed by ``-`` or the end
-    (live titles put it before the date, ``confirm-<bead>-r2-2026-11-15``), read with the record's own bead id removed
-    from the title so an id whose suffix is ``r`` and digits is no round. ``gate_record`` writes no round field, so the
-    title is the only place a round lives. The first live dry run (nexus-1gdv0.2.17) read a mid-title round as 0 and
-    let an ``-r1`` partial tie an ``-r2`` justified.
+    title, else from its timestamp's day. The round is the title's last ``-r<N>`` followed by ``-`` or the end (live
+    titles put it before the date, ``confirm-<bead>-r2-2026-11-15``), read with the record's own bead id removed so an
+    id whose suffix is ``r`` and digits is no round. ``gate_record`` writes no round field, so the title is the only
+    place a round lives. The first live dry run (nexus-1gdv0.2.17) read a mid-title round as 0 and let an ``-r1``
+    partial tie an ``-r2`` justified.
 
-    Round 0 is only a placeholder for a record with no round: :func:`chain` places such a record against the rounded
-    records of its day by when it was written (:func:`ranked`), because a later ``review-x`` is not older than an
-    earlier ``critique-x-r1``. The row's timestamp orders nothing else: a re-put re-stamps a row, so it would let an
-    edited older record pass."""
-    return _date_of(entry, content), _explicit_round(entry) or 0
-
-
-def ranked(entries: list[dict[str, Any]], contents: dict[str, str]) -> list[tuple[tuple[str, float], dict[str, Any]]]:
-    """``(key, entry)`` for each record, the key ``(date, round)`` with a no-round record's round placed.
-
-    A record with a round keeps it. A record with none takes half a round above the highest round of its own date
-    written before it (by the row's timestamp, strictly earlier), else 0: it came after those passes and before the
-    next one. Two records with no round take the same value unless a rounded record was written between them, so the
-    write time orders no two unrounded records otherwise (the RDR-209 re-put rule). A record with no readable
-    timestamp has nothing written before it."""
-    base = [(_date_of(e, contents[e["title"]]), _explicit_round(e), _parse_ts(e.get("timestamp") or ""), e) for e in entries]
-    out: list[tuple[tuple[str, float], dict[str, Any]]] = []
-    for date, rnd, when, e in base:
-        if rnd is None:
-            before = [r for d, r, w, _ in base if d == date and r is not None and w is not None and when is not None and w < when]
-            pos = max(before) + 0.5 if before else 0.0
-        else:
-            pos = float(rnd)
-        out.append(((date, pos), e))
+    A record with a round keeps it. A record with none has no round to compare, so it is placed by the row's ``id``,
+    the order the rows were first written in: it takes half a round above the highest round of its own date that
+    has a lower id, else 0, and two such records of the same position are ordered by id. The ``id`` is the one thing a
+    re-put does not change (the upsert's ``DO UPDATE`` leaves it out); the row's timestamp is re-stamped by a re-put,
+    so it orders nothing here: it would let an edited older record pass (RDR-209 Step 2.3). A record with no ``id``
+    ranks oldest. Records that share a key (the same round, or no id on either side) have no order: :func:`chain`
+    lets the worse verdict decide."""
+    base = [(_date_of(e, contents[e["title"]]), _explicit_round(e), e.get("id"), e) for e in entries]
+    out: list[tuple[tuple[str, float, int], dict[str, Any]]] = []
+    for date, rnd, rid, e in base:
+        if rnd is not None:
+            out.append(((date, float(rnd), 0), e))
+            continue
+        before = [r for d, r, i, _ in base if d == date and r is not None and rid is not None and i is not None and i < rid]
+        out.append(((date, max(before) + 0.5 if before else 0.0, rid or 0), e))
     return out
 
 
 def chain(entries: list[dict[str, Any]], contents: dict[str, str]) -> tuple[str, list[dict[str, Any]]]:
     """``(verdict, newest records)`` of one bead's records.
 
-    The newest are those sharing the greatest ``(date, round)`` (:func:`ranked`). When more than one does, the
+    The newest are those sharing the greatest key of :func:`ranked` (date, round position, row id). When more than one does, the
     worse verdict decides the chain (``not-justified`` over ``partial`` over ``justified``), because dates are
     day-granular and the round is optional, so two records of one day can have no order. The newest records are
     returned by title."""
@@ -308,8 +299,8 @@ def record_count(mem: Any, project: str, scope: gr.Scope, candidates: list[dict[
 
 
 #: What a refusal tells the caller to pass: the dry run's ``count:`` line, never the candidate total beside it.
-_PASS_COUNT = ("pass --counted {n}: the `count:` line of the dry run (the records the next expire sweep would "
-               "quarantine), not the candidate total.")
+_PASS_COUNT = ("pass --counted with the number on the `count:` line of the dry run (the records the next expire sweep "
+               "would quarantine), not the candidate total. Read it from the dry run; it is not repeated here.")
 
 
 def check_guard(rows: list[dict[str, Any]], scope: gr.Scope, candidates: list[dict[str, Any]], counted: int | None,
@@ -329,11 +320,11 @@ def check_guard(rows: list[dict[str, Any]], scope: gr.Scope, candidates: list[di
             "prints to the project maintainer, then run again with --counted <its `count:` line>. Nothing was written.")
     if counted is None:
         raise gr.GateRollupError(
-            f"{scope.label} has a dry-run count; {_PASS_COUNT.format(n=rec.count)} Nothing was written.")
+            f"{scope.label} has a dry-run count; {_PASS_COUNT} Nothing was written.")
     if counted != rec.count:
         raise gr.GateRollupError(
             f"--counted {counted} is not the recorded count for {scope.label}; run --dry-run again, or "
-            f"{_PASS_COUNT.format(n=rec.count)} Nothing was written.")
+            f"{_PASS_COUNT} Nothing was written.")
     new = [e["title"] for e in candidates if e["title"] not in rec.titles]
     if new:
         raise gr.GateRollupError(

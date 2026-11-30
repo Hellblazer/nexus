@@ -578,12 +578,20 @@ the cause if any of these fail:
    the end, read with the record's own bead id removed from the title (a number,
    so `-r10` follows `-r9`; live titles put it before the date,
    `confirm-<bead>-r2-2026-11-15`, and an id whose suffix is `r` and digits is no round),
-   0 when there is none, because `gate_record` writes no round field. Dates are
-   day-granular and the round is optional, so when more than one record shares
-   the newest date and round the worse verdict decides (`not-justified` over
-   `partial` over `justified`); the row's timestamp is not used to order records
-   within a day and round, because a re-put re-stamps a row and would let an
-   edited older record pass. A terminal
+   `gate_record` writes no round field, so a record with no round has no round to
+   compare. It is placed by the row's `id` instead (the order the rows were
+   first written in; `MemoryRepository.doUpsert` leaves `id` out of its
+   `DO UPDATE` set, and the import route is the same upsert, so a re-put and a
+   rollup's TTL write both keep it): it takes half a round above the highest
+   round of its own date that has a lower `id`, else 0, and two such records at
+   one position are ordered by `id`. So a `review-<bead>` written after a
+   `critique-<bead>-r1` of the same date is newer than it, and
+   `review-<sha2>` written after `review-<sha1>` is newer than it. A row with
+   no `id` ranks oldest. Dates are day-granular, so when more than one record
+   shares the newest date and the same round position (the same round, or no
+   `id` on either side) the worse verdict decides (`not-justified` over
+   `partial` over `justified`); the row's timestamp orders nothing, because a
+   re-put re-stamps a row and would let an edited older record pass. A terminal
    `partial` is not a pass: it stops the run like `not-justified`, and a bead
    whose newest record is `partial` rolls up only with Sam's per-bead stamp,
    given with `--accept-open` (Sam 2026-11-19, T2
@@ -1067,7 +1075,9 @@ it. The row carries the tag `gate-rollup-count`, neither `kind:gate` nor `gate`,
 so the rollup never lists it and the census never flags it. A real run that
 would write a TTL refuses, writing nothing, unless (a) that row exists, (b) the
 run passes `--counted N` and N equals the recorded count, the number that was
-reported to Sam, (c) every candidate is a title the row lists, so a record
+reported to Sam (the dry run prints it last, as its `count:` line, and the
+refusals name that line without repeating the number, so a caller cannot pass
+this check without reading the dry run), (c) every candidate is a title the row lists, so a record
 that appeared after the dry run needs a new one, and (d) the count still holds:
 the run recomputes how many candidates the engine's rule has past their
 effective TTL at the time of the real run and refuses when that differs from
@@ -1423,3 +1433,4 @@ heavy; it is kept because it was a design input Sam was to weigh.
 | 2026-11-19 | Phase 0b Steps 2 to 4 shipped: the client `search_page` and the MCP `memory_search` page (7105b368e, 9c20d5bfd, af89ee054) in conexus 8.5.0; the Shipped wire-ledger entry (af91703d2, engine half engine-service-v0.1.196); the `access_count` docs (c69be7afb, then 86d7e0235 after review: the client-version dependency, silent readers, glob and tag searches stamp nothing). Review gate nexus-1gdv0.1.8, both reviewers. |
 | 2026-11-19 | Phase 0b Step 5: the baseline was read at the engine-service-v0.1.197 deploy, 14:33:14Z, about four hours after conexus 8.5.0 (T2 `nexus/rdr209-access-baseline-2026-11-19`, 14,117 rows). The first real gate-rollup ran on RDR-249 on Sam's word: 12 records archived and read back, pointer `gate-records-rdr-249-all`, TTL 30 on the 12, 0 quarantined, 3 unmapped records untouched (nexus-1gdv0.2.17). |
 | 2026-11-20 | Close-time amendment from the rdr-close critique (grant 3, wording matched to shipped code): Gap 6, Step 1 and the Risks name the records with no `rdr:` tag as out of every run's scope and unmeasured; Phase 0b states the page-only meaning holds only for 8.5.0+ clients and records when the baseline was actually taken; the client fallback cut names the 10,000-row ceiling; the RDR-238 and RDR-240 rows say the counter has landed; the deferral names the re-census bead, owner and date. |
+| 2026-11-30 | Live use on conexus 8.5.11 (RDR-017's records), two defects fixed (grant 3, wording matched to the reviewed code). (1) Step 2.3 read a record with no `-r<N>` as round 0, so an earlier `critique-x-r1` partial outranked a later justified `review-x` of the same date and the user had to write a record with a made-up round. A record with no round is now placed by the row's `id`, the one field a re-put does not change, against the rounded records of its date; two records with no round are ordered by `id` too, and a row with no `id` ranks oldest. The row timestamp is still not used (a re-put re-stamps it), which the first version of the fix got wrong and review caught. Read-only check of 1,637 gate rows on the live store: `id` order and timestamp order disagree for 9 adjacent pairs; the six inspected were 16 seconds to 42 minutes apart; the cause was not examined, and the `id` is the order a re-put cannot move. (2) The `--counted` refusal said "pass the number it reported" while the dry run printed a candidate total last. The dry run now ends on `count: N`, and the refusals name the `count:` line and the candidate total it is not, without printing N, because printing it would let a caller pass check (b) without reading the dry run. |

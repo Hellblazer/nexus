@@ -593,7 +593,7 @@ def test_guard_the_counted_number_must_be_given_and_equal_the_recorded_count(db:
     name = _gate(db, "nexus-g3", age_days=40)
     _phase3("nexus-g3", "--dry-run")                                  # records a count of 1
     out = _run_raw("--phase", "3", "--beads", "nexus-g3", expect=1)
-    assert "--counted 1" in out and "`count:` line" in out and "not the candidate total" in out
+    assert "`count:` line" in out and "not the candidate total" in out and "--counted 1" not in out
     out = _run_raw("--phase", "3", "--beads", "nexus-g3", "--counted", "0", expect=1)
     assert "--counted 0" in out and "recorded count" in out
     assert _rows(db)[name]["ttl"] is None and documents_by_title(POINTER_P3) == []
