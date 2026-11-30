@@ -35,7 +35,7 @@ from pathlib import Path
 
 import pytest
 
-from tests._platform import SHELL_HALVES_POSIX_ONLY, scrubbed_env
+from tests._platform import SHELL_HALVES_POSIX_ONLY, posix_only, scrubbed_env
 
 _REPO = Path(__file__).resolve().parents[2]
 _INSTALLER = _REPO / "src" / "nexus" / "_install" / "install_generation.sh"
@@ -449,7 +449,7 @@ def test_a_directory_source_that_does_not_exist_fails_loudly(env) -> None:
     assert "does not exist" in result.stderr
 
 
-@SHELL_HALVES_POSIX_ONLY
+@posix_only("Windows has no execute bit: os.access X_OK is always true there")
 def test_the_installer_is_executable_and_the_library_is_not() -> None:
     """hatchling propagates the source file's mode into the wheel (verified:
     0o755 for this script, 0o644 for layout.sh). A lost exec bit would not
