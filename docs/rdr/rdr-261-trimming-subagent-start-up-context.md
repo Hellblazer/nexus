@@ -1414,9 +1414,11 @@ frontmatter rules and `SITES`, not the generator), and it goes red naming the fi
 copy, a deleted copy, a stray `nexus-` file and a rules-agent list that names four, five plus one, a duplicate, bare names, a string or
 nothing; it fails when it finds fewer than five copies.
 
-On that branch `.nexus/project.json` gains `subagent_rules_agents` (the five names) because the drift test pins it; the other
-Activation Step 2 content (`subagent_rules`, the rules file, the AGENTS.md line, the nexus-side dispatch edits) is not here. The
-setting waits for Activation Step 2 with the copies, and with the key set and no `subagent_rules` path the rules hook injects nothing.
+`.nexus/project.json` is not touched on that branch. A first version set `subagent_rules_agents` there so the drift test could pin
+it, and a settings test went red: the reader reports a list with no `subagent_rules` file as a problem ("lists agent types but
+subagent_rules names no file"), so the two keys and the rules file are one Activation Step 2 unit. The drift test therefore checks the
+list only once it is set (exactly the five, and its rules file present), and requires `subagent_rules` to be absent while the list is
+absent.
 
 Two findings from this step. First, the sn plugin's SubagentStart hook injects its Serena and Context7 sections to any agent type
 outside two fixed sets of `conexus:` names (`sn/hooks/scripts/subagent_start.py:72-82`), so a `nexus-` copy, which denies Serena in

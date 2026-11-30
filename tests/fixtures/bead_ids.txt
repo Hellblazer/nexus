@@ -4213,6 +4213,7 @@ nexus-gaou3.1
 nexus-gb386
 nexus-gbt5u
 nexus-gbt5u.1
+nexus-gbyfg
 nexus-gc2ze
 nexus-gc9ir
 nexus-gcbp4
@@ -4453,6 +4454,10 @@ nexus-h02nw
 nexus-h0b3i
 nexus-h0fo3
 nexus-h0fo3.1
+nexus-h0krx
+nexus-h0krx.1
+nexus-h0krx.2
+nexus-h0krx.3
 nexus-h0uy7
 nexus-h18n5
 nexus-h1g9o
@@ -9016,6 +9021,11 @@ nexus-y0nb
 nexus-y10bw
 nexus-y17x9
 nexus-y17x9.1
+nexus-y1ijm
+nexus-y1ijm.1
+nexus-y1ijm.2
+nexus-y1ijm.3
+nexus-y1ijm.4
 nexus-y1kpz
 nexus-y1xc
 nexus-y2ilr
@@ -9478,6 +9488,7 @@ nexus-z7can
 nexus-z7ddd
 nexus-z7f7r
 nexus-z7hf
+nexus-z7qvk
 nexus-z7s5r
 nexus-z8mi2
 nexus-z8xfo
