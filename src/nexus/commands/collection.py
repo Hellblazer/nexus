@@ -957,7 +957,7 @@ def rename_cmd(old: str, new: str, force_prefix_change: bool) -> None:
     ``knowledge`` collection). The same row also gives such a source its
     embedding model, which is compared with the model a two-segment new name
     implies (``foo`` to ``knowledge__x`` passes for a voyage-context-3 row on
-    a cloud install, a bge row on a local one: the target's model is the one
+    a cloud install, a bge row on a local bge-profile one: the target's model is the one
     this install reads and writes that name with). A plain target is compared
     as before: a plain source by name, a minted one not at all. A disputed
     source is not compared with a prefixed target and prints a warning.
@@ -1083,8 +1083,8 @@ def rename_cmd(old: str, new: str, force_prefix_change: bool) -> None:
         # rename, and a plain label's name says nothing about it (foo reads as voyage-code-3, so foo to
         # knowledge__x was refused on a model its row never had). The target's model is the one this install reads
         # and writes that name with (embedding_model_for_collection_calibrated: the one local model on a local
-        # install, the per-type voyage split on cloud). A plain target (foo to bar) is a knowledge collection
-        # whatever its name reads as, so it keeps the name comparison: a plain source is compared by name, a minted
+        # bge-profile install, the per-type voyage split on cloud or a local voyage-profile install). A plain
+        # target (foo to bar) is a knowledge collection whatever its name reads as, so it keeps the name comparison: a plain source is compared by name, a minted
         # one has nothing to compare. A plain source with no readable row model is compared by name too.
         from_row = bool(row_model) and target_prefixed
         if from_row:

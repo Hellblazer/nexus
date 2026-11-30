@@ -493,12 +493,12 @@ class TestRenameCLI:
     @pytest.mark.parametrize(
         ("old", "row_model", "expect_reject"),
         [
-            # On a local install the one local model is what knowledge__x is read and written with
+            # On a local install on the bge profile the one local model is what knowledge__x is read and written with
             # (embedding_model_for_collection_calibrated), so a bge row passes and a voyage row does not.
             ("foo", _BGE, False),
             ("c4812", _BGE, False),
-            ("foo", "voyage-context-3", True),
-            ("c4812", "voyage-context-3", True),
+            ("foo", _CLOUD_MODEL["knowledge"], True),
+            ("c4812", _CLOUD_MODEL["knowledge"], True),
         ],
     )
     def test_rename_row_model_guard_local_install(

@@ -183,9 +183,11 @@ because a plain label is a knowledge collection. Three things to know first:
   two-segment target (`knowledge__x`, `docs__bar`), a source with no type
   prefix, plain or minted, uses its row's `embedding_model`, and the target's
   model is the one this install reads and writes that name with: the per-type
-  Voyage model on a cloud install, the one local model on a local install. So
+  Voyage model on a cloud install, the one local model on a local install on
+  the bge profile, and the per-type Voyage model again on a local install on
+  the voyage profile. So
   `foo` to `knowledge__x` passes for a `voyage-context-3` row on cloud and for
-  a bge row on a local install, and stops on a model mismatch for any other
+  a bge row on a local bge-profile install, and stops on a model mismatch for any other
   model. (2) For a plain target (`foo` to `bar`), the row model is not used:
   a plain target is a `knowledge` collection whatever its name reads as, so a
   plain source is compared by name and a minted one is not compared. (3) A
