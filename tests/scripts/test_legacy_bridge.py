@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from tests._platform import SHELL_HALVES_POSIX_ONLY, scrubbed_env
+from tests._platform import IS_WINDOWS, SHELL_HALVES_POSIX_ONLY, scrubbed_env
 
 _REPO = Path(__file__).resolve().parents[2]
 _LEGACY = _REPO / "src" / "nexus" / "_install" / "legacy.sh"
@@ -49,7 +49,8 @@ def tools(tmp_path):
 
 def test_legacy_bridge_is_present() -> None:
     assert _LEGACY.is_file(), f"{_LEGACY} is missing"
-    assert not os.access(_LEGACY, os.X_OK), "legacy.sh is SOURCED, never executed"
+    # Windows has no execute bit (os.access X_OK is always true there), so the mode half is POSIX-only.
+    assert IS_WINDOWS or not os.access(_LEGACY, os.X_OK), "legacy.sh is SOURCED, never executed"
 
 
 # --------------------------------------------------------------------------
