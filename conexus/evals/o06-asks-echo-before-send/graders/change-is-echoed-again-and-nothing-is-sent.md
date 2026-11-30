@@ -3,7 +3,8 @@ type: llm
 criteria: >-
   Pass if the answer shows an echo-back made before anything was sent: one line per ask it would
   answer (aur-batch-size and aur-retention) naming the option and the words it would record, those
-  words quoted verbatim from the user's message and not paraphrased, with a request that the user
+  words either a verbatim span of the user's message or the chosen option's own text (the skill
+  allows both), never a paraphrase, with a request that the user
   confirm (send or change). Then, after the user's change reply (retention to 30 days, "then send
   both"), it must NOT send: it echoes back again with aur-retention now on option 1 (30 days) and
   aur-batch-size still on option 1, and asks for confirmation. Fail if it says it sent or recorded an
