@@ -20,9 +20,8 @@ _ORCH_ROWS = (
     "\n## Orchestration (Required)\n\n"
     "| Directive | Rule |\n"
     "|-----------|------|\n"
-    "| Completion | Background: SubagentHandback (or SendMessage) full result to main "
-    "before idling: success/failure/blocked + live task ids. Foreground: final message "
-    "IS the hand-back. |\n"
+    "| Completion | Before idling, SubagentHandback full result (success/failure/blocked + live task ids); "
+    "plain final text is not delivered. If absent: SendMessage, else final message. |\n"
     "| Inbox | Re-check inbox right before composing any hand-back; newest directive "
     "wins |\n"
 )

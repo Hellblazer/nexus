@@ -71,13 +71,12 @@ except BaseException:  # noqa: BLE001
     def _telemetry_enabled() -> bool:
         return False
 
-#: What the agent reads. The agent's final message is what its caller
-#: receives, so the nudge asks for the full report again, not the id alone
-#: (review r1 of fd1ca12a5).
+#: What the agent reads. The caller receives the hand-back (SubagentHandback where the agent has it, else its final message), so the nudge
+#: asks for the full report again, not the id alone (review r1 of fd1ca12a5).
 NUDGE = (
     "You wrote nothing to T1. Put your findings in T1 "
     "(mcp__plugin_conexus_nexus__scratch action=put, tagged with the tags your brief names), "
-    "then repeat your complete final report unchanged, ending with the T1 id."
+    "then hand back your complete final report again, unchanged, the way you handed it back before, ending with the T1 id."
 )
 
 #: The plugin that owns the T1 contract (nexus-sby49.3, U5a). Its agents arrive as ``conexus:<name>``.

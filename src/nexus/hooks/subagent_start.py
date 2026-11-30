@@ -234,9 +234,9 @@ _PROTOCOL_BD_STEP = "; then run `bd list --status=in_progress`"
 _PROTOCOL_TAIL = (
     ". Then flag the gap in your hand-back and go on "
     "with what you found, naming each assumption.\n\n"
-    "Before you return, write back what a later agent would need: T1 `scratch` put for siblings this session, T2 `memory_put` "
-    "for this project's decisions and findings, T3 `store_put` for validated knowledge other projects can use. A bug, race or "
-    "gap you noticed in passing is a finding. Findings not stored are lost.\n"
+    "Before you return, write back what a later agent needs: T1 `scratch` put for siblings; T2 `memory_put` "
+    "only for a record your brief or agent definition requires; T3 `store_put` for validated knowledge other projects can "
+    "use. A bug, race or gap noticed in passing is a finding: put it in T1 or your hand-back.\n"
 )
 
 #: The block as a project without ``.beads/`` gets it, and as a project with one gets it (``_agent_protocol``).
@@ -264,9 +264,8 @@ _ORCH_HEAD = (
 )
 
 _ORCH_COMPLETION = (
-    "| Completion | Background: SubagentHandback (or SendMessage) full result to main "
-    "before idling: success/failure/blocked + live task ids. Foreground: final message "
-    "IS the hand-back. |\n"
+    "| Completion | Before idling, SubagentHandback full result (success/failure/blocked + live task ids); "
+    "plain final text is not delivered. If absent: SendMessage, else final message. |\n"
 )
 
 _ORCH_INBOX = (

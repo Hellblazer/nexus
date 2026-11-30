@@ -111,7 +111,7 @@ When your critique reveals Critical issues requiring remediation, your final out
 
 **Condition**: When critique reveals Critical issues
 **Rationale**: Critical issues must be addressed before work is considered complete
-**Mechanism**: You do not have the Agent tool, your caller orchestrates the chain. Include this block at the end of your output when applicable:
+**Mechanism**: Your caller orchestrates the chain; you do not dispatch agents. Include this block at the end of your output when applicable:
 
 ```
 ## Next Step: [appropriate agent, developer, architect-planner, or strategic-planner]
