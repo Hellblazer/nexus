@@ -573,7 +573,12 @@ def test_main_defaults_to_the_heartbeat_for_the_real_runner(monkeypatch: pytest.
         return rec(argv, *args, **kwargs)
 
     setattr_in(monkeypatch, wht, "subprocess.run", real_run_standin)
-    monkeypatch.setattr(wht, "run_with_heartbeat", lambda argv, **kw: seen.append(list(argv)) or 3)
+    def heartbeat(argv, *, tee=None, **kw):
+        seen.append(list(argv))
+        tee(b"1 failed in 1.00s\n")  # a run with no summary line would be a setup failure, not pytest's 3
+        return 3
+
+    monkeypatch.setattr(wht, "run_with_heartbeat", heartbeat)
     assert wht.main(["--session", "wren", "--", "t.py"], run=real_run_standin) == 3
     assert seen and "pwsh -NoProfile -File" in seen[0][-1]
 
@@ -786,7 +791,7 @@ def test_a_clean_exit_with_a_summary_stays_zero(monkeypatch: pytest.MonkeyPatch)
     assert wht.main(["--session", "wren", "--", "t.py"], run=real_run_standin) == 0
 
 
-@pytest.mark.parametrize("code", [1, 5, wht.SETUP_FAILED, wht.FLOOR_FAILED])
+@pytest.mark.parametrize("code", [wht.STALE_JAR, wht.SETUP_FAILED, wht.FLOOR_FAILED])
 def test_a_nonzero_exit_is_kept_even_with_no_summary(monkeypatch: pytest.MonkeyPatch, code: int) -> None:
     rec = _Recorder(on_origin=True)
 

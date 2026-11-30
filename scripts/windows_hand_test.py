@@ -42,15 +42,16 @@ that sidecar. The remote script compares it with ``git rev-parse HEAD:service`` 
 checkout and any patch, so it holds for a bundle, an ``--uncommitted`` run and a ``--ref`` alike. build_ref in
 the jar's release.properties is <HEAD short sha>+<nonce>, not a tree, so it cannot serve.
 
-Exit codes: pytest's own code; 97 when a setup step failed (clone, fetch,
-checkout, the fixup step, a commit mismatch, the jar build or its copy, a missing jar); 95 when the gate jar is not
-proved to come from the checkout's service/ tree (a mismatched, missing or unreadable sidecar, a dirty service/ at build
-time), so a stale jar is never read as a test result or as a setup failure to retry, so a setup failure is never read
-as a test result; 98 when pytest passed and the floor step failed; 96 when the
-run ended with exit 0 but its output held no pytest summary line ("N passed in
-Ns"): a test that replaced pytest's own process (a hook script's ``execv`` at
-import time) ends the run silently with 0 on Windows, and 0 with no summary is
-not a pass (nexus-sby49.1).
+Exit codes: pytest's own code, when its output held a pytest summary line ("N passed in Ns"); 97 when a setup step
+failed (clone, fetch, checkout, the fixup step, a commit mismatch, the jar build or its copy, a missing jar), so a
+setup failure is never read as a test result; 95 when the gate jar is not proved to come from the checkout's service/
+tree (a mismatched, missing or unreadable sidecar, a dirty service/ at build time), so a stale jar is never read as a
+test result either; 98 when pytest passed and the floor step failed; 96 when the run ended with exit 0 but its
+output held no pytest summary line: a test that replaced pytest's own process (a hook script's ``execv`` at import
+time) ends the run silently with 0 on Windows, and 0 with no summary is not a pass (nexus-sby49.1). Any other nonzero
+exit whose output held no summary line is 97: a remote script that failed to parse, or a pytest that died before it
+summarised, ran no tests, and its own code (a PowerShell parse error exits 1, which reads as "a test failed") says
+nothing about the tests.
 """
 from __future__ import annotations
 
@@ -401,7 +402,7 @@ def remote_script(session: str, sha: str, pytest_args: Sequence[str], *, bundle:
     fail = SETUP_FAILED
 
     def must(what: str) -> str:
-        return f"if ($LASTEXITCODE -ne 0) {{ Write-Host 'windows_hand_test: {what} failed'; exit {fail} }}"
+        return f"if ($LASTEXITCODE -ne 0) {{ Write-Host {_ps_quote(f'windows_hand_test: {what} failed')}; exit {fail} }}"
 
     lines = [
         *watchdog_lines(session),
@@ -480,7 +481,7 @@ def remote_script(session: str, sha: str, pytest_args: Sequence[str], *, bundle:
         lines += [
             "# --with-engine: the jar must come from this checkout's service/ tree; its fresh mtime below would hide an old one.",
             "$serviceTree = (git rev-parse HEAD:service).Trim()",
-            must("reading the checkout's service/ tree"),
+            must("reading the service/ tree of the checkout"),
             f"if ($serviceTree -ne '{service_tree}') {{ Write-Host \"windows_hand_test: the gate jar was built from service/ tree "
             f"{service_tree}, this checkout's is $serviceTree; rebuild it (--with-engine)\"; exit {STALE_JAR} }}",
             "# The jar goes in AFTER the checkout, so it is newer than every service source.",
@@ -642,6 +643,11 @@ def main(argv: Sequence[str] | None = None, *, run: Runner = subprocess.run,
             _say("windows_hand_test: the run exited 0 but printed no pytest summary line; "
                  "that is not a pass (something ended pytest early)", err=True)
             return NO_SUMMARY
+        if code not in (0, STALE_JAR, NO_SUMMARY, SETUP_FAILED, FLOOR_FAILED) and not watch.seen:
+            _say(f"windows_hand_test: the run exited {code} but printed no pytest summary line; no test result "
+                 "came back (a script that failed to parse, or pytest died before it summarised): a setup failure",
+                 err=True)
+            return SETUP_FAILED
     return code
 
 

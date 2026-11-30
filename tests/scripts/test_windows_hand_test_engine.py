@@ -7,6 +7,7 @@ worktree. Nothing here builds a jar or touches qwent.
 from __future__ import annotations
 
 import importlib.util
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -235,7 +236,7 @@ def test_the_remote_script_refuses_a_checkout_whose_service_tree_differs_with_th
     assert f"if ($serviceTree -ne '{_OTHER_TREE}')" in script
     assert script.count(f"exit {wht.STALE_JAR}") == 1 and wht.STALE_JAR != wht.SETUP_FAILED
     assert script.index("$serviceTree -ne") < script.index("Copy-Item"), "the proof comes before the jar goes in"
-    assert f"windows_hand_test: reading the checkout's service/ tree failed'; exit {wht.SETUP_FAILED}" in script
+    assert f"windows_hand_test: reading the service/ tree of the checkout failed'; exit {wht.SETUP_FAILED}" in script
 
 
 def test_a_jar_run_needs_the_tree_it_was_built_from() -> None:
@@ -316,3 +317,128 @@ def test_the_build_destination_is_absolute_because_the_script_copies_from_servic
     assert 'cd "$repo_root/service"' in script, "the premise: the script leaves the repo root before it copies"
     # The stamp sidecar is written locally, beside the fetched jar, so the remote command carries none.
     assert wht.STAMP_SUFFIX not in wht.ENGINE_BUILD_SCRIPT
+
+
+# --- the script the tool writes must parse (a live run 2026-11-29 died on an apostrophe in a single-quoted message) ---
+
+
+def _unbalanced_quotes(script: str) -> str | None:
+    """A small PowerShell lexer for the tool's own output: None when every single- and double-quoted string closes
+    on its own line, else a description of the first that does not. Comments and the one here-string (Add-Type) are
+    skipped; '' inside a single-quoted string and a backtick or "" inside a double-quoted one are escapes."""
+    i, n, line = 0, len(script), 1
+    prev = "\n"
+    while i < n:
+        c = script[i]
+        if c == "\n":
+            line += 1
+        if c == "@" and script.startswith("@'\n", i):  # here-string: ends at a line that is '@
+            end = script.find("\n'@", i)
+            if end < 0:
+                return f"line {line}: a here-string that never closes"
+            line += script.count("\n", i, end + 1)
+            i, prev = end + 3, "@"
+            continue
+        if c == "#" and prev in " \t\n;{":
+            while i < n and script[i] != "\n":
+                i += 1
+            continue
+        if c in "'\"":
+            start, start_line, j = i, line, i + 1
+            while True:
+                if j >= n or script[j] == "\n":
+                    return f"line {start_line}: the {c}-quoted string at column {start - script.rfind(chr(10), 0, start)} never closes on its line"
+                if c == "'" and script[j] == "'":
+                    if script.startswith("''", j):
+                        j += 2
+                        continue
+                    break
+                if c == '"' and script[j] == "`":
+                    j += 2
+                    continue
+                if c == '"' and script[j] == '"':
+                    if script.startswith('""', j):
+                        j += 2
+                        continue
+                    break
+                j += 1
+            i, prev = j + 1, c
+            continue
+        prev = c
+        i += 1
+    return None
+
+
+def _every_script_the_tool_writes() -> dict[str, str]:
+    fixup, floor = wht.ci_step_run(wht.FIXUP_STEP), wht.ci_step_run(wht.FLOOR_STEP)
+    args = ["tests/x.py", "-k", "it's a test", "-m", "not lint and not slow"]
+    common = dict(fixup=fixup, floor=floor)
+    return {
+        "plain": wht.remote_script("wren", "abc", args, bundle=None, **common),
+        "bundle and patch": wht.remote_script("wren", "abc", args, bundle=r"C:\b\w.bundle", patch=r"C:\b\p.patch", **common),
+        "engine": wht.remote_script("wren", "abc", args, bundle=None, jar=_JAR_STAGED, service_tree=_TREE, **common),
+        "the set": wht.remote_script(
+            "wren", "abc", wht.ci_set_args(), bundle=None,
+            more_runs=[wht.ci_step_args(wht.GIT_GUARD_STEP, job=wht.GIT_GUARD_JOB)],
+            more_floors=[wht.ci_step_run(wht.GIT_GUARD_FLOOR_STEP, job=wht.GIT_GUARD_JOB)], **common),
+    }
+
+
+@pytest.mark.parametrize("name", ["plain", "bundle and patch", "engine", "the set"])
+def test_every_string_the_script_writes_closes_on_its_own_line(name: str) -> None:
+    assert _unbalanced_quotes(_every_script_the_tool_writes()[name]) is None
+
+
+def test_the_quote_check_sees_the_apostrophe_that_broke_the_live_run() -> None:
+    assert _unbalanced_quotes("Write-Host 'the checkout's tree failed'; exit 97\nexit 0\n") is not None
+    assert _unbalanced_quotes("Write-Host 'the checkout''s tree failed'; exit 97\n") is None
+    assert _unbalanced_quotes('Write-Host "the checkout\'s tree $x"\n# it\'s a comment\n') is None
+
+
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="pwsh is not on PATH; the lexer test above covers the quotes")
+@pytest.mark.parametrize("name", ["plain", "bundle and patch", "engine", "the set"])
+def test_powershell_parses_every_script_the_tool_writes(name: str, tmp_path: Path) -> None:
+    ps1 = tmp_path / "win-hand.ps1"
+    ps1.write_text(_every_script_the_tool_writes()[name], encoding="utf-8")
+    probe = (
+        "$e = $null; $t = $null; "
+        f"[void][System.Management.Automation.Language.Parser]::ParseFile('{ps1}', [ref]$t, [ref]$e); "
+        "if ($e.Count -gt 0) { $e | ForEach-Object { $_.ToString() }; exit 1 }"
+    )
+    done = subprocess.run(["pwsh", "-NoProfile", "-Command", probe], capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+# --- a run that returned no pytest summary is a setup failure, not a test result -------------------------------------
+
+
+def _main_with_remote_exit(monkeypatch: pytest.MonkeyPatch, worktree: Path, code: int, *, output: bytes = b"") -> int:
+    rec = _Recorder(worktree)
+
+    def heartbeat(argv, *, tee=None, **kw):
+        if tee is not None and output:
+            tee(output)
+        return code
+
+    monkeypatch.setattr(wht, "run_with_heartbeat", heartbeat)
+    monkeypatch.setattr(wht.subprocess, "run", rec)  # main judges the output only when its runner is subprocess.run
+    return wht.main(["--session", "wren", "--", "t.py"], run=rec)
+
+
+@pytest.mark.parametrize("code", [1, 2, 4, 5, 255])
+def test_a_nonzero_exit_with_no_summary_is_a_setup_failure(monkeypatch: pytest.MonkeyPatch, worktree: Path, code: int,
+                                                           capsys: pytest.CaptureFixture[str]) -> None:
+    """A PowerShell parse error exits 1 and prints no summary; it ran nothing, and 1 reads as 'a test failed'."""
+    out = b"ParserError: win-hand.ps1:86 Missing expression after unary operator '--'.\n"
+    assert _main_with_remote_exit(monkeypatch, worktree, code, output=out) == wht.SETUP_FAILED
+    assert "no pytest summary line" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("code", [1, 5])
+def test_a_nonzero_exit_with_a_summary_keeps_pytests_code(monkeypatch: pytest.MonkeyPatch, worktree: Path, code: int) -> None:
+    assert _main_with_remote_exit(monkeypatch, worktree, code, output=b"=== 2 failed, 3 passed in 1.20s ===\n") == code
+
+
+@pytest.mark.parametrize("code", [wht.STALE_JAR, wht.SETUP_FAILED, wht.FLOOR_FAILED])
+def test_the_tools_own_codes_survive_a_run_with_no_summary(monkeypatch: pytest.MonkeyPatch, worktree: Path, code: int) -> None:
+    assert _main_with_remote_exit(monkeypatch, worktree, code, output=b"windows_hand_test: something failed\n") == code
