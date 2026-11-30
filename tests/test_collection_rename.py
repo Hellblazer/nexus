@@ -49,6 +49,13 @@ def _doc_id_for(source_path: str = "") -> str:
     return _doc_id_cache[key]
 
 
+_CLOUD_MODEL = {
+    "knowledge": "voyage-context-3", "docs": "voyage-context-3", "rdr": "voyage-context-3",
+    "code": "voyage-code-3",
+}
+_BGE = "bge-base-en-v15-768"
+
+
 @pytest.fixture
 def env_creds(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CHROMA_API_KEY", "test")
@@ -321,14 +328,14 @@ class TestRenameCLI:
             ("foo", "knowledge", "docs__bar", True),
             # A minted source and a prefixed target of the row's own type.
             ("c4812", "code", "code__foo", False),
-            # Not the minted form (letters, no digits, a suffix): no exemption from the
-            # name-derived model guard, which a plain `foo` still meets for a prefixed target.
-            ("cabc", "knowledge", "knowledge__x", True),
-            ("c4812x", "knowledge", "knowledge__x", True),
+            # Not the minted form (letters, no digits, a suffix): a plain label, whose row model
+            # is the one `knowledge__x` implies, so a prefixed target passes on it.
+            ("cabc", "knowledge", "knowledge__x", False),
+            ("c4812x", "knowledge", "knowledge__x", False),
         ],
     )
     def test_rename_prefix_guard_skips_minted_labels(
-        self, old: str, row_type: str | None, new: str, expect_reject: bool, env_creds,
+        self, old: str, row_type: str | None, new: str, expect_reject: bool, cloud_mode,
     ) -> None:
         """nexus-a7o92: a source whose type comes from its row (a minted ``c<id>``
         or any prefix-free label) renames to a plain label as a knowledge
@@ -340,7 +347,11 @@ class TestRenameCLI:
             "tax_topics": 0, "tax_assignments": 0, "tax_meta": 0,
             "chash": 0, "catalog_docs": 0,
         }
-        row = {"content_type": row_type} if row_type else None
+        # A row as the engine lists it: the model a cloud install gives that content type.
+        row = (
+            {"content_type": row_type, "embedding_model": _CLOUD_MODEL[row_type], "lifecycle_state": "live"}
+            if row_type else None
+        )
         with patch(
             "nexus.commands.collection.rename_collection_data_plane",
             return_value=fake_counts,
@@ -414,50 +425,127 @@ class TestRenameCLI:
         assert result.exit_code == 0, result.output
         mock_cascade.assert_called_once_with("foo", "bar")
 
-    @pytest.mark.parametrize(
-        ("old", "row_model", "expect_reject"),
-        [
-            # nexus-a7o92: a plain source takes its model from its row, so a row whose
-            # model is the one `knowledge__x` implies renames without the flag...
-            ("foo", "voyage-context-3", False),
-            # ...a minted source likewise...
-            ("c4812", "voyage-context-3", False),
-            # ...and a real mismatch (the row holds another model) is still refused.
-            ("foo", "bge-base-en-v15-768", True),
-            ("c4812", "bge-base-en-v15-768", True),
-            # A row with no model has nothing to compare for a minted source, which names none.
-            ("c4812", None, False),
-        ],
-    )
-    def test_rename_row_typed_source_to_two_segment_name_compares_row_model(
-        self, old: str, row_model: str | None, expect_reject: bool, env_creds,
-    ) -> None:
-        """nexus-a7o92: a source whose type comes from its row (plain or minted)
-        also takes its embedding model from the row, so ``foo`` to ``knowledge__x``
-        is not refused on the model its NAME reads as, only on a real mismatch."""
+    @staticmethod
+    def _invoke_rename(old: str, new: str, row: dict | None, *extra: str):
         from nexus.commands.collection import rename_cmd
 
         fake_counts = {
             "tax_topics": 0, "tax_assignments": 0, "tax_meta": 0,
             "chash": 0, "catalog_docs": 0,
         }
-        row = {"content_type": "knowledge", "embedding_model": row_model, "lifecycle_state": "live"}
         with patch(
             "nexus.commands.collection.rename_collection_data_plane",
             return_value=fake_counts,
         ) as mock_cascade, patch(
             "nexus.mcp_infra.get_collection_row", return_value=row,
         ):
-            result = CliRunner().invoke(rename_cmd, [old, "knowledge__x"])
+            result = CliRunner().invoke(rename_cmd, [old, new, *extra])
+        return result, mock_cascade
+
+    @staticmethod
+    def _row(content_type: str, model: str | None, state: str = "live") -> dict:
+        return {"content_type": content_type, "embedding_model": model, "lifecycle_state": state}
+
+    @pytest.mark.parametrize(
+        ("old", "content_type", "row_model", "new", "expect_reject"),
+        [
+            # nexus-a7o92: a plain target is a knowledge collection whatever its name reads as
+            # (voyage-code-3 by name), so a normal row model never makes it a model mismatch.
+            ("foo", "knowledge", "voyage-context-3", "bar", False),
+            ("c4812", "knowledge", "voyage-context-3", "bar", False),
+            ("foo", "knowledge", _BGE, "bar", False),
+            ("c4812", "knowledge", _BGE, "bar", False),
+            # A plain or minted source takes its model from its row for a prefixed two-segment target:
+            # a row holding the model that target is read and written with renames without the flag...
+            ("foo", "knowledge", "voyage-context-3", "knowledge__x", False),
+            ("c4812", "knowledge", "voyage-context-3", "knowledge__x", False),
+            ("foo", "docs", "voyage-context-3", "docs__bar", False),
+            ("foo", "code", "voyage-code-3", "code__bar", False),
+            ("c4812", "docs", "voyage-context-3", "docs__foo", False),
+            # ...and a real mismatch is refused, plain and minted alike.
+            ("foo", "knowledge", _BGE, "knowledge__x", True),
+            ("c4812", "knowledge", _BGE, "knowledge__x", True),
+            ("foo", "docs", _BGE, "docs__bar", True),
+            # No model on the row: a plain source is compared by name (voyage-code-3 vs the target's)...
+            ("foo", "knowledge", None, "knowledge__x", True),
+            # ...a minted one names no model, so it has nothing to compare.
+            ("c4812", "knowledge", None, "knowledge__x", False),
+        ],
+    )
+    def test_rename_row_model_guard_cloud(
+        self, old: str, content_type: str, row_model: str | None, new: str, expect_reject: bool, cloud_mode,
+    ) -> None:
+        """nexus-a7o92: a source whose type comes from its row (plain or minted) takes its embedding
+        model from the row too, for a prefixed two-segment target; a plain target keeps the name
+        comparison, so foo to bar is never a model finding."""
+        result, mock_cascade = self._invoke_rename(old, new, self._row(content_type, row_model))
         if expect_reject:
             assert result.exit_code != 0, result.output
             out = " ".join(result.output.split())
             assert "embedding-model mismatch" in out and "--force-prefix-change" in out, out
-            assert "bge-base-en-v15-768" in out and "voyage-context-3" in out, out
+            if row_model:
+                assert row_model in out, out
+            mock_cascade.assert_not_called()
+        else:
+            assert result.exit_code == 0, result.output
+            mock_cascade.assert_called_once_with(old, new)
+
+    @pytest.mark.parametrize(
+        ("old", "row_model", "expect_reject"),
+        [
+            # On a local install the one local model is what knowledge__x is read and written with
+            # (embedding_model_for_collection_calibrated), so a bge row passes and a voyage row does not.
+            ("foo", _BGE, False),
+            ("c4812", _BGE, False),
+            ("foo", "voyage-context-3", True),
+            ("c4812", "voyage-context-3", True),
+        ],
+    )
+    def test_rename_row_model_guard_local_install(
+        self, old: str, row_model: str, expect_reject: bool, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        for key in ("VOYAGE_API_KEY", "CHROMA_API_KEY"):
+            monkeypatch.delenv(key, raising=False)
+        monkeypatch.setattr("nexus.config.is_local_mode", lambda: True)
+        result, mock_cascade = self._invoke_rename(old, "knowledge__x", self._row("knowledge", row_model))
+        if expect_reject:
+            assert result.exit_code != 0, result.output
+            assert "embedding-model mismatch" in " ".join(result.output.split()), result.output
             mock_cascade.assert_not_called()
         else:
             assert result.exit_code == 0, result.output
             mock_cascade.assert_called_once_with(old, "knowledge__x")
+
+    @pytest.mark.parametrize("old", ["foo", "c4812"])
+    def test_rename_row_model_mismatch_is_overridden_by_the_flag(self, old: str, cloud_mode) -> None:
+        """nexus-a7o92: the refusal above is the one --force-prefix-change gets past, and it
+        withholds the model token from the engine as before."""
+        result, mock_cascade = self._invoke_rename(
+            old, "knowledge__x", self._row("knowledge", _BGE), "--force-prefix-change",
+        )
+        assert result.exit_code == 0, result.output
+        mock_cascade.assert_called_once_with(old, "knowledge__x", check_model_token=False)
+
+    @pytest.mark.parametrize(
+        ("old", "new", "warns"),
+        [
+            # A disputed source's row model is in doubt: a prefixed target is not compared (no fallback
+            # to the name, which would refuse a plain label), and the operator is told so.
+            ("foo", "knowledge__x", True),
+            ("c4812", "knowledge__x", True),
+            # A plain target keeps the name comparison, which passes for foo and skips for c4812.
+            ("foo", "bar", False),
+            ("c4812", "bar", False),
+        ],
+    )
+    def test_rename_disputed_source_is_not_compared_with_a_prefixed_target(
+        self, old: str, new: str, warns: bool, cloud_mode,
+    ) -> None:
+        result, mock_cascade = self._invoke_rename(old, new, self._row("knowledge", _BGE, "disputed"))
+        assert result.exit_code == 0, result.output
+        mock_cascade.assert_called_once_with(old, new)
+        out = " ".join(result.output.split())
+        assert ("disputed collection" in out) is warns, out
 
     # test_force_prefix_change_bypasses_gate retired (nexus-i711w terminal
     # deletion): same retired client-side fan-out pins as

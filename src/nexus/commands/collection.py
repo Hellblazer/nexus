@@ -956,7 +956,11 @@ def rename_cmd(old: str, new: str, force_prefix_change: bool) -> None:
     type is compared instead when the row can be read (a plain new label is a
     ``knowledge`` collection). The same row also gives such a source its
     embedding model, which is compared with the model a two-segment new name
-    implies (``foo`` to ``knowledge__x`` passes for a voyage-context-3 row).
+    implies (``foo`` to ``knowledge__x`` passes for a voyage-context-3 row on
+    a cloud install, a bge row on a local one: the target's model is the one
+    this install reads and writes that name with). A plain target is compared
+    as before: a plain source by name, a minted one not at all. A disputed
+    source is not compared with a prefixed target and prints a warning.
 
     A conformant new name is also checked against the source collection's
     catalog-row ``embedding_model``: the engine keeps the
@@ -975,6 +979,9 @@ def rename_cmd(old: str, new: str, force_prefix_change: bool) -> None:
 
     old_prefix = split_candidate_collection_name(old)[0]
     new_prefix = split_candidate_collection_name(new)[0]
+    # Whether the target names a type itself, before a plain one is read as knowledge below: the row-model
+    # comparison further down is for a prefixed two-segment target only.
+    target_prefixed = bool(new_prefix)
     # nexus-a7o92: a label the engine minted (c<id>) carries no type and no model, so the guards below infer
     # neither from it. The rename sends a plain target as a knowledge collection (collection_type_and_owner), so a
     # source whose type came from its row (a minted label, or any prefix-free one) is compared with that type
@@ -982,6 +989,7 @@ def rename_cmd(old: str, new: str, force_prefix_change: bool) -> None:
     minted = _MINTED_LABEL_RE.fullmatch(old) is not None
     type_from_row = not old_prefix
     row_model = ""
+    row_disputed = False
     if not old_prefix:
         # RDR-229 P3.8: a label the engine minted (c<id>), or any prefix-free label, names no content type; its
         # row holds it, so renaming such a collection to a conformant name of its own type is not a prefix change.
@@ -993,7 +1001,8 @@ def rename_cmd(old: str, new: str, force_prefix_change: bool) -> None:
             type_row = get_collection_row(old, strict=minted and not force_prefix_change) or {}
             old_prefix = type_row.get("content_type") or ""
             # A disputed row's model is in doubt (its bytes disagree with it): not a basis for the model guard below.
-            if type_row.get("lifecycle_state") != "disputed":
+            row_disputed = type_row.get("lifecycle_state") == "disputed"
+            if not row_disputed:
                 row_model = type_row.get("embedding_model") or ""
         except Exception as exc:  # noqa: BLE001 — an unreadable row keeps the name-only comparison, as before
             if minted and not force_prefix_change:
@@ -1059,19 +1068,38 @@ def rename_cmd(old: str, new: str, force_prefix_change: bool) -> None:
                 f"--force-prefix-change ONLY if you know the vectors are "
                 f"already {token_model!r}."
             )
-    elif row_model or not minted:
+    elif row_disputed and target_prefixed:
+        # nexus-a7o92: a disputed source's row model is in doubt and its name says nothing, so a prefixed target has
+        # nothing to be compared with: warn, as the conformant branch does, and do not fall back to the name.
+        click.echo(
+            f"warning: {old!r} is a disputed collection (its bytes "
+            f"disagree with its catalog row), so its row model is not "
+            f"trusted and {new!r}'s model was not compared with it.",
+            err=True,
+        )
+    elif not minted or (row_model and target_prefixed):
         # nexus-a7o92: a source whose type came from its row (a plain label as much as a minted one) takes its model
-        # from the row too: the engine keeps the row's model across a rename, and a plain label's name says nothing
-        # about it (foo reads as voyage-code-3, so foo to knowledge__x was refused on a model its row never had).
-        # No readable row model leaves a plain label compared by name as before; a minted label names no model, so
-        # without a row model it has nothing to compare.
-        old_model = row_model or embedding_model_for_collection(old)
-        new_model = embedding_model_for_collection(new)
+        # from the row when the target is a prefixed two-segment name: the engine keeps the row's model across a
+        # rename, and a plain label's name says nothing about it (foo reads as voyage-code-3, so foo to
+        # knowledge__x was refused on a model its row never had). The target's model is the one this install reads
+        # and writes that name with (embedding_model_for_collection_calibrated: the one local model on a local
+        # install, the per-type voyage split on cloud). A plain target (foo to bar) is a knowledge collection
+        # whatever its name reads as, so it keeps the name comparison: a plain source is compared by name, a minted
+        # one has nothing to compare. A plain source with no readable row model is compared by name too.
+        from_row = bool(row_model) and target_prefixed
+        if from_row:
+            from nexus.corpus import embedding_model_for_collection_calibrated  # noqa: PLC0415 — deferred to avoid import cycle / CLI startup cost
+
+            old_model = row_model
+            new_model = embedding_model_for_collection_calibrated(new)
+        else:
+            old_model = embedding_model_for_collection(old)
+            new_model = embedding_model_for_collection(new)
         if old_model != new_model and not force_prefix_change:
             raise click.ClickException(
-                f"embedding-model mismatch: {old!r} {'holds' if row_model else 'encodes'} {old_model!r} but "
-                f"{new!r} encodes {new_model!r}. rename never re-embeds — the "
-                f"vectors would silently stay {old_model!r} under a name claiming "
+                f"embedding-model mismatch: {old!r} {'holds' if from_row else 'encodes'} {old_model!r} but "
+                f"{new!r} {'is read and written as' if from_row else 'encodes'} {new_model!r}. rename never "
+                f"re-embeds — the vectors would silently stay {old_model!r} under a name claiming "
                 f"{new_model!r}. Cross-model moves re-index from source into the "
                 f"{new_model!r}-named collection. "
                 f"Pass --force-prefix-change ONLY if you know the vectors are "
