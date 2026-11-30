@@ -429,6 +429,21 @@ def test_a_planted_write_in_each_worktree_shape_stays_denied(primary, worktree, 
     assert not leaked, leaked
 
 
+def _posix_sh() -> str:
+    """A POSIX ``sh``: the one on PATH, or on Windows the one that ships with Git for Windows beside ``git.exe`` (``bash.exe`` on
+    PATH there is WSL's, which reads paths another way)."""
+    found = shutil.which("sh")
+    if found:
+        return found
+    git = shutil.which("git")
+    if git:
+        for rel in (("..", "usr", "bin", "sh.exe"), ("..", "..", "usr", "bin", "sh.exe")):
+            cand = pathlib.Path(git).parent.joinpath(*rel).resolve()
+            if cand.is_file():
+                return str(cand)
+    pytest.fail("no POSIX sh on PATH or beside git: the test runs a real shell")
+
+
 def test_the_cd_form_never_reaches_the_primary_checkout_for_real(primary, worktree):
     """The claim behind the cd rule, run with real git: a shell whose cd fails stays in the
     primary, and the plain-write forms are exactly the ones the guard refuses."""
@@ -437,7 +452,7 @@ def test_the_cd_form_never_reaches_the_primary_checkout_for_real(primary, worktr
     assert not _denied(ok, primary)
     assert _denied(risky, primary)
     (worktree / "g.txt").write_text("y")
-    done = subprocess.run(["sh", "-c", ok], cwd=primary, capture_output=True, text=True)
+    done = subprocess.run([_posix_sh(), "-c", ok], cwd=primary, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
     staged_in_primary = subprocess.run(
         ["git", "diff", "--cached", "--name-only"], cwd=primary, capture_output=True, text=True
