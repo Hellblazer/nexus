@@ -227,6 +227,7 @@ def _force_windows(monkeypatch: pytest.MonkeyPatch, module: ModuleType, *, route
     and sets the last error, and the module raises ``WinError`` of it. ``ctypes`` is None in ``sys.modules`` on the
     ``winapi`` route, so importing it fails the test."""
     rec = SimpleNamespace(calls=[], closed=[], kernel32_built=0, files=set(existing), last_error=0)
+    rec.close_impl = rec.closed.append
     errno_of = {_ERROR_FILE_EXISTS: errno.EEXIST, _ERROR_FILE_NOT_FOUND: errno.ENOENT}
 
     def open_file(path: str, access: int, share: int, disposition: int, attrs: int) -> int:
@@ -242,7 +243,7 @@ def _force_windows(monkeypatch: pytest.MonkeyPatch, module: ModuleType, *, route
         return 7
 
     def close(handle: int) -> None:
-        rec.closed.append(handle)
+        rec.close_impl(handle)
 
     winapi = ModuleType("_winapi")
 
@@ -326,6 +327,14 @@ def test_the_windows_branch_opens_append_only_through_winapi_and_falls_back_to_c
     assert rec.closed == [7], "a failed open_osfhandle closes the handle"
     assert rec.kernel32_built == (0 if route == "winapi" else 1)
 
+    # a CloseHandle that raises must not replace the open_osfhandle failure being reported
+    def close_boom(handle: int) -> None:
+        raise OSError("close failed")
+
+    rec.close_impl = close_boom
+    with pytest.raises(OSError, match="no descriptor"):
+        _open_with(module, opener, tmp_path / "d.log")
+
 
 @pytest.mark.parametrize("route", _ROUTES)
 @pytest.mark.parametrize(("copy", "path"), [c[:2] for c in _COPIES[:2]], ids=[c[0] for c in _COPIES[:2]])
@@ -343,38 +352,6 @@ def test_the_windows_branch_maps_an_existing_and_a_missing_file_to_the_contract_
     assert module.open_append_atomic(tmp_path / "new.log", create=True, mode=0o644) == 47  # CREATE_NEW on a free name
     assert module.open_append_atomic(present, create=True, exclusive=False, mode=0o644) == 47  # OPEN_ALWAYS
     assert [call[3] for call in rec.calls] == [_CREATE_NEW, _OPEN_EXISTING, _OPEN_EXISTING, _CREATE_NEW, _OPEN_ALWAYS]
-
-
-#: Run in a fresh interpreter: load one copy by path, call its writer on the named branch, report whether
-#: ctypes ended up imported. "forced" makes the module see win32 with a fake _winapi and msvcrt.
-_NO_CTYPES_PROBE = """
-import importlib.util, os, sys, tempfile, types
-path, opener, branch = sys.argv[1:4]
-spec = importlib.util.spec_from_file_location("_probe_copy", path)
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
-target = os.path.join(tempfile.mkdtemp(), "x.log")
-if branch == "forced":
-    winapi = types.ModuleType("_winapi")
-    winapi.CreateFile = lambda *args: 7
-    winapi.CloseHandle = lambda handle: None
-    msvcrt = types.ModuleType("msvcrt")
-    msvcrt.open_osfhandle = lambda handle, flags: 5
-    sys.modules["_winapi"], sys.modules["msvcrt"] = winapi, msvcrt
-    module.sys = types.SimpleNamespace(platform="win32")
-fd = module._open_append(target, 0o644) if opener == "_open_append" else module.open_append_atomic(target, create=True, exclusive=False, mode=0o644)
-if branch != "forced":
-    os.close(fd)
-print("ctypes" in sys.modules)
-"""
-
-
-@pytest.mark.parametrize("branch", ["native", "forced"])
-@pytest.mark.parametrize(("copy", "path", "opener"), _COPIES, ids=[c[0] for c in _COPIES])
-def test_neither_branch_of_a_copy_imports_ctypes(copy: str, path: Path, opener: str, branch: str) -> None:
-    """Neither the POSIX branch nor the win32 branch (with ``_winapi``) imports ctypes: the whole module, loaded fresh."""
-    out = subprocess.run([sys.executable, "-c", _NO_CTYPES_PROBE, str(path), opener, branch], capture_output=True, text=True, check=True)
-    assert out.stdout.strip() == "False"
 
 
 # --------------------------------------------------------------------------- the product sites

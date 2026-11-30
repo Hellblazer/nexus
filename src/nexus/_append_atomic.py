@@ -23,8 +23,9 @@ Callers write one line per ``os.write`` call so each line lands whole.
 
 Windows goes through ``_winapi.CreateFile``, a private but long-standing CPython module that
 ``subprocess`` and ``multiprocessing`` use. Measured on qwent (Windows, Python 3.13, 2026-11-30):
-``import ctypes`` plus the kernel32 load cost 10 to 14 ms in every hook process, and ``_winapi`` is at
-the cost of a plain ``os.open``. A Python without ``_winapi.CreateFile`` falls back to ctypes, never to
+``import ctypes`` plus the kernel32 load cost every process that appends (n=200, +14.1 ms per process for
+the ctypes writer over a plain ``O_APPEND`` open), and ``_winapi`` is within noise of a plain ``O_APPEND``
+open (-6.7 and +2.9 ms in two runs). A Python without ``_winapi.CreateFile`` falls back to ctypes, never to
 the CRT's lossy ``O_APPEND``.
 
 Stdlib only. Two places cannot import nexus and carry a
@@ -55,9 +56,9 @@ _FILE_ATTRIBUTE_NORMAL = 0x80
 
 #: The Windows file calls, chosen on the first Windows call and reused: ``(create, close)``, where
 #: ``create(path, disposition)`` returns a CreateFileW handle (append-only, shared read/write/delete)
-#: or raises ``OSError`` and ``close(handle)`` releases it. ``_winapi`` is the route taken: it costs
-#: nothing a hook process does not already pay, where ``import ctypes`` plus the kernel32 load cost
-#: about 10 to 14 ms per process on Windows (qwent, Python 3.13, 2026-11-30). A build without
+#: or raises ``OSError`` and ``close(handle)`` releases it. ``_winapi`` is the route taken: measured
+#: on qwent (Python 3.13, n=200) it is within noise of a plain ``O_APPEND`` open (-6.7 and +2.9 ms),
+#: where ``import ctypes`` plus the kernel32 load cost +14.1 ms per process that appends. A build without
 #: ``_winapi.CreateFile`` falls back to ctypes, never to the CRT's lossy ``O_APPEND``. Stays None on
 #: POSIX, which imports neither. Two threads racing the first call store equivalent pairs.
 _WIN32_API: "tuple | None" = None
@@ -134,5 +135,8 @@ def open_append_atomic(
     try:
         return msvcrt.open_osfhandle(handle, 0)  # binary, and no CRT seek: the kernel does the append
     except BaseException:
-        close_handle(handle)
+        try:
+            close_handle(handle)
+        except OSError:  # _winapi.CloseHandle raises; the open_osfhandle failure is the error to report
+            pass
         raise
