@@ -1138,8 +1138,15 @@ def _note_once(kind: str, payload: object, line: str) -> None:
         except FileExistsError:
             return
         stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
-        with open(os.path.join(logs, "hook.log"), "a", encoding="utf-8") as handle:
-            handle.write(f"{stamp}+00:00 WARNING audience: {line}\n")
+        try:
+            from _append_atomic import open_append_atomic  # noqa: PLC0415 -- the plugin's appender, beside this file
+        except ImportError:
+            from nexus._append_atomic import open_append_atomic  # noqa: PLC0415 -- the wheel's
+        fd = open_append_atomic(os.path.join(logs, "hook.log"), create=True, exclusive=False, mode=0o666)
+        try:
+            os.write(fd, f"{stamp}+00:00 WARNING audience: {line}\n".encode("utf-8"))
+        finally:
+            os.close(fd)
     except BaseException:  # noqa: BLE001 -- a note must never fail the hook
         pass
 

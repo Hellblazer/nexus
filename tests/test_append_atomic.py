@@ -3,7 +3,9 @@
 
 The shared helper is ``nexus._append_atomic.open_append_atomic``; this file drives it and
 every writer that appends through it (or through its stdlib-only mirror): the lease-events
-log, the dropped-write record, the gc record and the routing hook's dropped-event record.
+log, the dropped-write record, the gc record and the routing hook's dropped-event record,
+and the diagnostic logs the hook scripts write: ``hook.log`` (the stop-wake guard, the compact
+checkpoint and the two copies of the audience helper) and ``lockstep.log``.
 
 The writers are separate PROCESSES because that is the real use: several pytest runs, hooks
 or installers writing one file. On Windows the CRT's ``O_APPEND`` is a seek to the end and
@@ -30,7 +32,8 @@ from nexus._append_atomic import open_append_atomic
 from tests import _suite_lease
 
 REPO_ROOT: Path = Path(__file__).resolve().parent.parent
-ROUTING: Path = REPO_ROOT / "conexus" / "hooks" / "scripts" / "routing"
+SCRIPTS: Path = REPO_ROOT / "conexus" / "hooks" / "scripts"
+ROUTING: Path = SCRIPTS / "routing"
 WORKERS: int = 6
 LINES_PER_WORKER: int = 200
 #: gc's recorder fsyncs every line, so it writes fewer of them.
@@ -229,3 +232,88 @@ def test_the_routing_hooks_dropped_event_record_never_loses_a_line_across_proces
         lines=LINES_PER_WORKER,
     )
     _assert_every_line_survived(log, _json_field("error"), lines=LINES_PER_WORKER)
+
+
+# --------------------------------------------------------------------------- the diagnostic logs
+
+_WORKER_TAG = r"w(?P<worker>\d+)-l(?P<line>\d+)"
+#: Silences what a writer prints beside its log (stderr, structlog), so the race output stays readable.
+_QUIET = "import os\nsys.stderr = sys.stdout = open(os.devnull, 'w')\n"
+_SCRIPT_PATH = f"sys.path.insert(0, {str(SCRIPTS)!r})\n"
+
+
+def _line_matching(pattern: str) -> Callable[[str], tuple[int, int] | None]:
+    """Parse a whole log line that is *pattern* with ``_WORKER_TAG`` in it into (worker, line)."""
+    compiled = re.compile(pattern.replace("TAG", _WORKER_TAG))
+
+    def parse(line: str) -> tuple[int, int] | None:
+        match = compiled.fullmatch(line)
+        return (int(match["worker"]), int(match["line"])) if match else None
+
+    return parse
+
+
+def test_the_stop_wake_guards_hook_log_never_loses_a_line_across_processes(tmp_path: Path) -> None:
+    config = tmp_path / "config"
+    (config / "logs").mkdir(parents=True)
+    _race(
+        tmp_path,
+        setup=_SCRIPT_PATH + "import stop_wake_guard",
+        body='stop_wake_guard._log("INFO", f"w{worker}-l{i}")',
+        env={"NEXUS_CONFIG_DIR": str(config)},
+        lines=LINES_PER_WORKER,
+    )
+    log = config / "logs" / "hook.log"
+    assert b"\r" not in log.read_bytes()
+    _assert_every_line_survived(log, _line_matching(r"\S+ INFO stop-wake-guard: TAG"), lines=LINES_PER_WORKER)
+
+
+def test_the_compact_checkpoints_hook_log_never_loses_a_line_across_processes(tmp_path: Path) -> None:
+    config = tmp_path / "config"
+    _race(
+        tmp_path,
+        setup=_SCRIPT_PATH + "import compact_checkpoint\ncompact_checkpoint._load_siblings()\n" + _QUIET,
+        body='compact_checkpoint._log("INFO", f"w{worker}-l{i}")',
+        env={"NEXUS_CONFIG_DIR": str(config)},
+        lines=LINES_PER_WORKER,
+    )
+    _assert_every_line_survived(
+        config / "logs" / "hook.log", _line_matching(r"\S+ INFO compact-checkpoint: TAG"), lines=LINES_PER_WORKER,
+    )
+
+
+@pytest.mark.parametrize(
+    "import_audience",
+    [_SCRIPT_PATH + "import _audience", "from nexus.hooks import _audience"],
+    ids=["plugin-copy", "nexus-copy"],
+)
+def test_the_audience_helpers_hook_log_never_loses_a_line_across_processes(tmp_path: Path, import_audience: str) -> None:
+    """The two copies are one file; the plugin's finds the appender beside it and the nexus copy imports the wheel's."""
+    home = tmp_path / "home"
+    (home / ".config" / "nexus" / "logs").mkdir(parents=True)
+    _race(
+        tmp_path,
+        setup="import os\n" + import_audience + "\n_audience._ACCOUNT_HOME_OVERRIDE = os.environ['RACE_HOME']",
+        body='_audience.note_hook_error({"session_id": f"w{worker}-l{i}"}, f"w{worker}-l{i}")',
+        env={"RACE_HOME": str(home)},
+        lines=LINES_PER_WORKER,
+    )
+    _assert_every_line_survived(
+        home / ".config" / "nexus" / "logs" / "hook.log",
+        _line_matching(r"\S+ WARNING audience: hook error, call passed: TAG"),
+        lines=LINES_PER_WORKER,
+    )
+
+
+def test_the_lockstep_actions_log_never_loses_a_line_across_processes(tmp_path: Path) -> None:
+    log = tmp_path / "config" / "lockstep.log"
+    _race(
+        tmp_path,
+        setup=_SCRIPT_PATH + "import version_lockstep_action",
+        body='version_lockstep_action.log_event("race", tag=f"w{worker}-l{i}")',
+        env={"NX_LOCKSTEP_LOG": str(log)},
+        lines=LINES_PER_WORKER,
+    )
+    _assert_every_line_survived(log, _line_matching(r"\S+ race tag=TAG"), lines=LINES_PER_WORKER)
+
+
