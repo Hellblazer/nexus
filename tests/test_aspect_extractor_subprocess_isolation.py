@@ -36,20 +36,14 @@ import pytest
 
 import nexus.aspect_extractor as ax
 import nexus.pdeathsig as pdeathsig
-from tests._child_process import kill_if_identity
+from tests._child_process import kill_if_identity, pid_alive
 from tests._module_seam import delattr_in, setattr_in
 from tests.test_win_job import live_children, reap_live_children
 
 
 def _pid_alive(pid: int) -> bool:
-    """True while *pid* exists (signal 0 probes without delivering)."""
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:  # exists but not ours (won't happen in-test)
-        return True
-    return True
+    """True while *pid* exists (the shared probe: signal 0 off Windows, the registry's kernel32 probe on it)."""
+    return pid_alive(pid)
 
 
 def _wait_until(pred, timeout: float = 5.0, interval: float = 0.05) -> bool:

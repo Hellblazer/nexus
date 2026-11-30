@@ -186,7 +186,33 @@ def jar_present(repo_root: Path) -> bool:
         return True
 
 
+def _windows_pid_alive(pid: int) -> bool:
+    """``nexus.daemon.service_registry``'s Windows probe without the import (this script runs where nexus is not
+    installed): ``OpenProcess`` + a zero-timeout ``WaitForSingleObject``; signalled means exited. Ambiguity reads as alive."""
+    import ctypes  # noqa: PLC0415 - Windows only
+    from ctypes import wintypes  # noqa: PLC0415
+
+    if pid > 0xFFFFFFFF:
+        return False
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    k32.WaitForSingleObject.restype = wintypes.DWORD
+    k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    k32.CloseHandle.restype = wintypes.BOOL
+    handle = k32.OpenProcess(0x1000 | 0x00100000, False, pid)  # QUERY_LIMITED_INFORMATION | SYNCHRONIZE
+    if not handle:
+        return ctypes.get_last_error() != 87  # ERROR_INVALID_PARAMETER: no such pid
+    try:
+        return k32.WaitForSingleObject(handle, 0) != 0  # WAIT_OBJECT_0: the process has exited
+    finally:
+        k32.CloseHandle(handle)
+
+
 def _pid_alive(pid: int) -> bool:
+    if sys.platform == "win32":  # signal 0 is CTRL_C_EVENT there, and a dead pid raises WinError 87
+        return pid > 0 and _windows_pid_alive(pid)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -197,6 +223,8 @@ def _pid_alive(pid: int) -> bool:
 
 
 def _group_alive(pgid: int) -> bool:
+    if sys.platform == "win32":  # no process groups there: the recorded leader pid is what is probed
+        return _pid_alive(pgid)
     try:
         os.killpg(pgid, 0)
     except ProcessLookupError:

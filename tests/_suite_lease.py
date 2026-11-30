@@ -289,13 +289,12 @@ def recovery_hint(lease_root: Path | None = None) -> str:
 
 
 def _pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True  # exists, owned by someone else
-    return True
+    """Is *pid* running? Exists but owned by someone else reads as alive. Windows must not signal 0
+    (``CTRL_C_EVENT`` there; a dead pid raises WinError 87, which once read a 2026-11-01 holder as live),
+    so this is the shared probe, ``service_registry.pid_alive`` off POSIX."""
+    from tests._child_process import pid_alive  # noqa: PLC0415 - deferred: keeps this module's import light
+
+    return pid_alive(pid)
 
 
 def inside_a_holder() -> bool:

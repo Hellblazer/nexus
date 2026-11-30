@@ -332,12 +332,11 @@ def _owner_is_live(rec: dict) -> bool:
     pid = rec.get("pid")
     if not isinstance(pid, int) or pid <= 0:
         return False
+    from tests._child_process import pid_alive  # noqa: PLC0415 - deferred: the Windows-safe probe (signal 0 is Ctrl-C there)
+
     try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        pass  # alive, someone else's: treat as live (the safe direction)
+        if not pid_alive(pid):  # EPERM, someone else's, reads alive: treat as live (the safe direction)
+            return False
     except (OSError, OverflowError):
         return False
     recorded = rec.get("starttime")

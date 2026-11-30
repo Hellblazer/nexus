@@ -17,6 +17,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._child_process import pid_alive
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 _spec = importlib.util.spec_from_file_location("push_check_gate", REPO_ROOT / "scripts" / "push_check_gate.py")
 assert _spec and _spec.loader
@@ -318,9 +320,7 @@ def test_a_timeout_kills_only_its_own_check_and_what_it_started(tmp_path: Path) 
     pid = int(marker.read_text())
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
+        if not pid_alive(pid):
             break
         time.sleep(0.1)
     else:

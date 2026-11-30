@@ -5517,17 +5517,14 @@ def _pytest_root_is_live(root: Path) -> bool:
         pid = int((root / ".lock").read_text().strip())
     except (OSError, ValueError):
         return False
+    from tests._child_process import pid_alive  # noqa: PLC0415 - the Windows-safe probe (signal 0 is Ctrl-C there)
+
     try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
+        return pid_alive(pid)
     except (OSError, OverflowError):
         # OverflowError: a garbage lock naming a pid too large for the
         # syscall. Escaping here would empty the whole scan, not skip a root.
         return False
-    return True
 
 
 def stale_pytest_roots(basetemp: Path, *, extra_tempdirs: Sequence[Path] = ()) -> list[Path]:
