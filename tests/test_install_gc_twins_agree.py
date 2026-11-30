@@ -26,7 +26,7 @@ from pathlib import Path
 
 import pytest
 
-from tests._platform import scrubbed_env
+from tests._platform import SHELL_HALVES_POSIX_ONLY, scrubbed_env
 
 _REPO = Path(__file__).resolve().parent.parent
 _INSTALL = _REPO / "src" / "nexus" / "_install"
@@ -78,6 +78,7 @@ def test_the_shell_half_only_dispatches() -> None:
     )
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_rogue_generation_symlink_is_refused(tmp_path: Path) -> None:
     """THE data-loss case, and the reason the guard is two checks rather than
     one. Before it existed, a ``gen-rogue`` symlink pointing at an unrelated
@@ -99,6 +100,7 @@ def test_a_rogue_generation_symlink_is_refused(tmp_path: Path) -> None:
     assert "refusing to reap through an unrecognised generation symlink" in r.stderr
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_ledger_target_that_is_not_a_venv_keeps_its_tree(tmp_path: Path) -> None:
     """Only the reserved ledger name may be a symlink, and its target must look
     like the venv it claims to be. A wrong target has no pyvenv.cfg, so the
@@ -117,6 +119,7 @@ def test_a_ledger_target_that_is_not_a_venv_keeps_its_tree(tmp_path: Path) -> No
     assert "not a venv, unlinking the pointer only" in r.stderr
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_the_legacy_uv_tree_is_reaped_through_its_ledger(tmp_path: Path) -> None:
     """The one case where the sweep deliberately deletes outside the tools root.
     Unlinking a symlink leaves its target untouched, which is exactly backwards
@@ -134,6 +137,7 @@ def test_the_legacy_uv_tree_is_reaped_through_its_ledger(tmp_path: Path) -> None
     assert "uv no longer lists it" in r.stderr
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_relative_ledger_target_is_refused(tmp_path: Path) -> None:
     """Registration only ever writes a direct absolute symlink. A relative one
     would be resolved against whatever the sweep's cwd happened to be."""
@@ -147,6 +151,7 @@ def test_a_relative_ledger_target_is_refused(tmp_path: Path) -> None:
     assert "not an absolute path" in r.stderr
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_the_sweep_never_leaves_the_tools_root(tmp_path: Path) -> None:
     """The parent directory is the data-loss hazard: it also holds chroma/ and
     fastembed_cache/, which nx uninstall deliberately keeps.
@@ -177,6 +182,7 @@ def test_the_sweep_never_leaves_the_tools_root(tmp_path: Path) -> None:
     assert (tools / "fastembed_cache").is_dir()
 
 
+@SHELL_HALVES_POSIX_ONLY
 @pytest.mark.parametrize("keep", ["0", "-1", "x", ""])
 def test_a_bad_keep_is_refused_before_anything_is_planned(keep: str, tmp_path: Path) -> None:
     """--keep 0 would leave only the five rules between the operator and an
@@ -190,6 +196,7 @@ def test_a_bad_keep_is_refused_before_anything_is_planned(keep: str, tmp_path: P
         assert (tools / name).is_dir(), f"{name} was reaped by a refused sweep"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_the_operator_knobs_still_reach_the_core(tmp_path: Path) -> None:
     """NX_GC_BUILD_GRACE_MINUTES and its claim sibling are read from the
     ENVIRONMENT, not passed through argv, because they are operator knobs and
@@ -229,6 +236,7 @@ def test_the_operator_knobs_still_reach_the_core(tmp_path: Path) -> None:
     assert "build in progress" in r.stdout
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_malformed_knob_falls_back_rather_than_reaping(tmp_path: Path) -> None:
     """The shell half fed these straight into `find -mmin`, where a bad value
     makes find fail, the test comes back empty, and the tree reads as not

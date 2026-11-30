@@ -34,7 +34,7 @@ from pathlib import Path
 import pytest
 
 from nexus.install_census import generation_holder_pids
-from tests._platform import scrubbed_env
+from tests._platform import SHELL_HALVES_POSIX_ONLY, scrubbed_env
 
 _REPO = Path(__file__).resolve().parent.parent
 _CENSUS_SH = _REPO / "src" / "nexus" / "_install" / "census.sh"
@@ -79,6 +79,7 @@ _CASES = {
 }
 
 
+@SHELL_HALVES_POSIX_ONLY
 @pytest.mark.parametrize("case", sorted(_CASES), ids=sorted(_CASES))
 def test_both_halves_attribute_the_same_pids(gen, case) -> None:
     snapshot = _snapshot(*(line.format(gen=gen) for line in _CASES[case]))
@@ -93,6 +94,7 @@ def test_both_halves_attribute_the_same_pids(gen, case) -> None:
     )
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_both_halves_ignore_a_stamp_collision_sibling(tmp_path) -> None:
     """install_generation.sh suffixes a same-second collision, so gen-<stamp>
     and gen-<stamp>a coexist by design. Neither half may borrow the other's
@@ -109,6 +111,7 @@ def test_both_halves_ignore_a_stamp_collision_sibling(tmp_path) -> None:
     assert generation_holder_pids(base, snapshot=snapshot) == []
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_both_halves_resolve_a_pseudo_generation_symlink(tmp_path) -> None:
     """.7 registers the legacy uv tree as a gen-* SYMLINK pointing outside
     tools/. A live holder's argv names the REAL path it exec'd from, never the
@@ -128,6 +131,7 @@ def test_both_halves_resolve_a_pseudo_generation_symlink(tmp_path) -> None:
     assert python == shell
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_both_halves_refuse_the_filesystem_root(tmp_path) -> None:
     """"/" normalises to the empty string, and an empty match would make the
     boundary pattern "/" -- every process on the machine a holder of
@@ -220,6 +224,7 @@ def test_the_dispatch_table_matches_the_cores_verbs() -> None:
     assert reached <= set(_VERBS), f"shell dispatches verbs the core lacks: {reached - set(_VERBS)}"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_exactly_one_ps_runs_per_census(tmp_path: Path) -> None:
     """THE safety property, and the one the dispatch could most easily break.
 
@@ -270,6 +275,7 @@ def test_exactly_one_ps_runs_per_census(tmp_path: Path) -> None:
     )
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_caller_supplied_snapshot_crosses_on_stdin_not_argv(tmp_path: Path) -> None:
     """gc.sh and reinstall-tool.sh take a snapshot and pass it down their reap
     loops. A real `ps axww` on a busy box runs to hundreds of kilobytes, and
@@ -303,6 +309,7 @@ def test_a_caller_supplied_snapshot_crosses_on_stdin_not_argv(tmp_path: Path) ->
     assert r.stdout.split() == ["4242"], r.stdout
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_the_census_does_not_count_itself(tmp_path: Path) -> None:
     """Found by differencing the halves, and introduced by the dispatch itself.
 
@@ -338,6 +345,7 @@ def test_the_census_does_not_count_itself(tmp_path: Path) -> None:
     )
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_an_ancestor_naming_the_tree_is_still_counted(tmp_path: Path) -> None:
     """The limit of the fix above, stated so nobody mistakes it for a bug later.
 
@@ -370,6 +378,7 @@ def test_an_ancestor_naming_the_tree_is_still_counted(tmp_path: Path) -> None:
     )
 
 
+@SHELL_HALVES_POSIX_ONLY
 @pytest.mark.parametrize("bad", ["rel/path", "", "relative", "./x"])
 def test_both_halves_refuse_a_relative_generation(bad: str, tmp_path: Path) -> None:
     """The divergence the 138-line pin above did not catch.

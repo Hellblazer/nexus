@@ -118,6 +118,13 @@ def posix_only(reason: str) -> pytest.MarkDecorator:
     return pytest.mark.skipif(IS_WINDOWS, reason=f"POSIX-only: {reason}")
 
 
+#: A test that sources or runs one of ``src/nexus/_install/*.sh`` (the installer's shell halves).
+SHELL_HALVES_POSIX_ONLY: pytest.MarkDecorator = posix_only(
+    "the installer's shell halves run only on POSIX (src/nexus/target_installer.py POSIX_FILES); "
+    "WSL bash cannot read the checkout's Windows paths"
+)
+
+
 def scrubbed_env(**env: str) -> dict[str, str]:
     """*env* for a child process started with a deliberately minimal
     environment. On Windows it also carries ``SYSTEMROOT`` (without it Winsock

@@ -30,7 +30,7 @@ from pathlib import Path
 
 import pytest
 
-from tests._platform import scrubbed_env
+from tests._platform import SHELL_HALVES_POSIX_ONLY, scrubbed_env
 
 _REPO = Path(__file__).resolve().parents[2]
 _INSTALL_DIR = _REPO / "src" / "nexus" / "_install"
@@ -114,6 +114,7 @@ def _flip_storm(tools: Path, swap: str, flips: int = 300) -> tuple[int, int]:
     return misses, seen
 
 
+@SHELL_HALVES_POSIX_ONLY
 @pytest.mark.slow
 def test_the_flip_has_no_window_that_ln_sfn_would_open(tools) -> None:
     """A MEASURED COMPARISON rather than an absolute, and marked ``slow``.
@@ -178,6 +179,7 @@ def test_the_flip_has_no_window_that_ln_sfn_would_open(tools) -> None:
     )
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_the_live_pointer_is_only_ever_REPLACED_never_removed(tools) -> None:
     """DETERMINISTIC coverage of constraint 3, and the default suite's real gate.
 
@@ -254,6 +256,7 @@ def test_flip_is_not_implemented_with_ln_sfn() -> None:
 # what the flip records
 # --------------------------------------------------------------------------
 
+@SHELL_HALVES_POSIX_ONLY
 def test_flip_points_current_at_the_generation(tools) -> None:
     a = _make_gen(tools, "A")
     result = _sh(f'nx_flip_current "{a}"', tools)
@@ -261,6 +264,7 @@ def test_flip_points_current_at_the_generation(tools) -> None:
     assert os.readlink(tools / "current") == str(a)
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_stored_target_is_absolute(tools) -> None:
     """The shim does a plain `readlink` (never `readlink -f`, which is macOS
     >= 12.3 only), so a relative target would resolve against the shim's CWD."""
@@ -269,6 +273,7 @@ def test_stored_target_is_absolute(tools) -> None:
     assert os.readlink(tools / "current").startswith("/")
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_flip_records_the_outgoing_generation_as_previous(tools) -> None:
     """.6's GC has a never-delete rule for the previous current. Until this
     bead the layout gave that no on-disk representation, so GC would have had
@@ -283,6 +288,7 @@ def test_flip_records_the_outgoing_generation_as_previous(tools) -> None:
     assert os.readlink(tools / "previous") == str(a)
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_first_flip_has_no_previous(tools) -> None:
     """Nothing to record on a virgin install, and inventing one would make GC
     protect a generation that never existed."""
@@ -296,6 +302,7 @@ def test_first_flip_has_no_previous(tools) -> None:
 # rollback -- in this bead deliberately, because it comes free
 # --------------------------------------------------------------------------
 
+@SHELL_HALVES_POSIX_ONLY
 def test_rollback_returns_to_the_prior_generation(tools) -> None:
     a = _make_gen(tools, "A")
     b = _make_gen(tools, "B")
@@ -308,6 +315,7 @@ def test_rollback_returns_to_the_prior_generation(tools) -> None:
     assert os.readlink(tools / "current") == str(a)
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_rollback_is_reversible(tools) -> None:
     """Rolling back must itself record a previous, or a mistaken rollback is a
     one-way door."""
@@ -324,6 +332,7 @@ def test_rollback_is_reversible(tools) -> None:
     assert os.readlink(tools / "current") == str(b)
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_rollback_without_a_previous_refuses(tools) -> None:
     a = _make_gen(tools, "A")
     _sh(f'nx_flip_current "{a}"', tools)
@@ -335,6 +344,7 @@ def test_rollback_without_a_previous_refuses(tools) -> None:
     assert os.readlink(tools / "current") == str(a), "a refused rollback must change nothing"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_rollback_refuses_a_previous_that_is_gone(tools) -> None:
     """GC is supposed to never reap the previous generation. If it ever does,
     rollback must refuse rather than point current at a hole."""
@@ -366,12 +376,14 @@ def test_rollback_refuses_a_previous_that_is_gone(tools) -> None:
 # refusals
 # --------------------------------------------------------------------------
 
+@SHELL_HALVES_POSIX_ONLY
 def test_flip_refuses_a_target_that_is_not_a_directory(tools) -> None:
     result = _sh(f'nx_flip_current "{tools}/gen-nonexistent"', tools)
     assert result.returncode != 0
     assert not (tools / "current").exists(), "a refused flip must not create the pointer"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_flip_refuses_a_relative_target(tools) -> None:
     """A relative target would resolve against whatever CWD the shim happens to
     have, which is not a stable anchor."""
@@ -381,6 +393,7 @@ def test_flip_refuses_a_relative_target(tools) -> None:
     assert "absolute" in result.stderr.lower()
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_flip_leaves_no_temporary_pointer_behind(tools) -> None:
     a = _make_gen(tools, "A")
     _sh(f'nx_flip_current "{a}"', tools)
@@ -388,6 +401,7 @@ def test_flip_leaves_no_temporary_pointer_behind(tools) -> None:
     assert leftovers == [], f"temporary pointers left behind: {leftovers}"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_previous_is_recorded_BEFORE_current_moves(tools) -> None:
     """RG-A finding: nothing distinguished this ordering from the reverse. The
     reviewer swapped the two swaps and every test still passed, because the
