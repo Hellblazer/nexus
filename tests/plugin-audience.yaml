@@ -547,7 +547,7 @@ constants:
 - id: nexus.hooks.subagent_start:_AGENT_PROTOCOL
   audience: EVERY-USER
   gate: none
-  evidence: 'RDR-261: the tier reads, the relay table and recovery, the write-back and the tool-absent skip every agent body repeated, sent once; for conexus: agent types and the types a project lists, in place of the relay table alone'
+  evidence: 'RDR-261: the tier reads, the relay table and recovery, the write-back and the tool-absent skip every agent body repeated, sent once; for conexus: agent types, the types a project lists and a user-scope agent nx agents install composed from a conexus body, in place of the relay table alone'
   target_state: as is
   phase: '-'
 - id: nexus.hooks.subagent_start:_ORCH_HEAD

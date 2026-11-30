@@ -203,15 +203,18 @@ _RELAY = (
 )
 
 #: RDR-261 Phase 1 Step 3: the text that is the same in every conexus agent body, sent once. It replaces ``_RELAY`` (whose table
-#: it contains) for a ``conexus:`` agent type and for a type the project lists in ``subagent_rules_agents``. It carries no Next Step
-#: instruction: each agent's target and condition differ, so each body keeps its own.
+#: it contains) for a ``conexus:`` agent type, for a type the project lists in ``subagent_rules_agents`` and for a user-scope agent
+#: ``nx agents install`` composed from a conexus body (``_composed_from_conexus``). It carries no Next Step instruction: each agent's
+#: target and condition differ, so each body keeps its own.
 _AGENT_PROTOCOL = (
     "\n## Agent protocol\n\n"
     "Before substantive work, read the tiers, widest first: T3 `mcp__plugin_conexus_nexus__search` (all projects), T2 "
     "`mcp__plugin_conexus_nexus__memory_search` (this project), T1 `mcp__plugin_conexus_nexus__scratch` with "
     'action="search" (sibling agents in this session may have done the work) and '
-    "`mcp__plugin_conexus_nexus__answer_plan_search` (saved retrieval plans). A search with no match still counts as a "
-    "check. Skip the steps that call nexus tools when those tools are absent, and say so in your hand-back.\n\n"
+    "`mcp__plugin_conexus_nexus__answer_plan_search` (saved retrieval plans). These reads are mandatory even when the "
+    "answer feels directly available; the only valid skip is structural inapplicability (a tier cannot hold what you need), and a "
+    "search with no match still counts as a check. Skip the steps that call nexus tools when those tools are absent, and say so in "
+    "your hand-back.\n\n"
     "A dispatch brief (the relay) carries these fields; validate them before you start:\n\n"
     "| Field | Description |\n"
     "|-------|-------------|\n"
@@ -338,7 +341,9 @@ _NX_ANSWER = (
 _NX_AUTOLINK = (
     "\nAUTO-LINK RECIPE (drives store_put -> catalog links):\n"
     "  1. catalog_search your task references -> get target tumblers\n"
-    '  2. scratch put (tag: "link-context") with target tumblers\n'
+    '  2. scratch put (tag: "link-context") with target tumblers, as JSON content: '
+    '{"targets": [{"tumbler": "<tumbler>", "link_type": "relates"}], "source_agent": "<your-role>"} '
+    "(any other shape is skipped)\n"
     "  3. store_put -- auto-creates catalog links from scratch context\n\n"
     "If link-context already in scratch (sibling agent did 1+2), skip to step 3.\n\n"
     'AGENT TAG: pass agent="<your-role>" to memory_put so nx tier-status slices '
