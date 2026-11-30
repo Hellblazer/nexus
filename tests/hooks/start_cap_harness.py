@@ -16,7 +16,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-from tests._child_encoding import PYTHON_CHILD_ENCODING
 from tests.hooks.budget_caps_harness import _project_at_caps
 from tests.hooks.test_subagent_start_byte_budget import _CONEXUS_PY_DRIVER, _REAL_SHAPE_PAYLOAD, _seeded_env
 
@@ -36,7 +35,7 @@ def emit(*, home: Path, cwd: Path, agent_type: str, user_settings: "dict | None"
     """The hook's emitted stdout (the JSON envelope), stripped of its trailing newline. The seeded state is the budget test's."""
     payload = json.dumps({**json.loads(_REAL_SHAPE_PAYLOAD), "agent_type": agent_type, "cwd": str(cwd)})
     result = subprocess.run(
-        [sys.executable, "-c", DRIVER], input=payload, capture_output=True, text=True, encoding=PYTHON_CHILD_ENCODING,
+        [sys.executable, "-c", DRIVER], input=payload, capture_output=True, text=True, encoding="utf-8",
         timeout=timeout, env=_seeded_env(home, str(cwd), user_settings), cwd=str(cwd),
     )
     assert result.returncode == 0, f"nexus.hooks.subagent_start exited {result.returncode}: {result.stderr}"

@@ -24,7 +24,6 @@ import pytest
 import nexus.hooks.subagent_start as _subagent_start_mod
 from tests._platform import posix_only
 from tests.db._fake_t2_server import FakeT2HandlerBase, fake_http_server
-from tests._child_encoding import PYTHON_CHILD_ENCODING
 from tests.hooks.audience_harness import SRC_SEAM_PRELUDE, src_seam_env
 
 pytestmark = pytest.mark.t2_tenant
@@ -83,7 +82,7 @@ try:
 finally:
     sys.stdout = real_stdout
 if result.stdout is not None:
-    sys.stdout.write(result.stdout + "\\n")
+    sys.stdout.buffer.write((result.stdout + "\\n").encode("utf-8"))  # the hook emits non-ASCII as itself; the pipe is UTF-8 on every platform
 sys.exit(0)
 """
 
@@ -104,7 +103,7 @@ def _run_hook(
         [sys.executable, "-c", _PY_DRIVER],
         input=stdin,
         capture_output=True,
-        text=True, encoding=PYTHON_CHILD_ENCODING,
+        text=True, encoding="utf-8",
         timeout=15,
         env=env,
         cwd=cwd,
