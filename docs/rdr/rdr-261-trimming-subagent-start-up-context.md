@@ -463,6 +463,54 @@ as they match the old (`code-review` in `nexus-code-review-expert`,
 `codebase-deep-analyzer` in `nexus-codebase-deep-analyzer`), so the copies
 get the same storage-doc skips as the plugin agents.
 
+**What else names the plugin agents.** The copies have their own names, so a
+dispatch of `conexus:code-review-expert` never reaches one: the saving
+applies only to dispatches that pick a `nexus-` name. Texts that name one of
+the five plugin agents as a role to dispatch compete with the AGENTS.md line.
+Found by `grep -rlE` for the five names over `conexus/`, `src/nexus/`,
+`AGENTS.md`, `.claude/` and `docs/agents/` at this tree, leaving out code and
+comments that name a type without dispatching it (`subagent_start.py:117`'s
+regex, history comments in `src/nexus/hooks/__init__.py:466`,
+`src/nexus/hooks/mailbox_drain.py:830` and its plugin copy,
+`conexus/resources/agent-shared/MAINTENANCE.md:49`) and records of past runs
+(`docs/agents/plugin-evals-history.md`):
+
+- Plugin texts, which reach every user. Two hard-code the plugin type:
+  `conexus/commands/review-code.md:23` (`subagent_type:
+  conexus:code-review-expert`) and `conexus/commands/test-validate.md:23`
+  (`subagent_type: conexus:test-validator`); a dispatch through either always
+  starts the plugin agent. The rest name a role bare: the SessionStart
+  guidance (`src/nexus/session_start_guidance.py:63-65`, "quality gate for
+  code: `code-review-expert` AND `substantive-critic`"); the skills
+  orchestration (`SKILL.md`, `reference.md`), rdr-gate-checklist,
+  rdr-fix-checklist, rdr-research, rdr-close, rdr-accept-checklist,
+  substantive-critique, deep-analysis, codebase-analysis,
+  decision-drift-review, phase-review-gate and writing-nx-skills
+  (`promotion.md:41`); the commands implement and analyze-code; the bodies
+  of developer, strategic-planner, debugger and deep-research-synthesizer
+  (their Next Step and Relationship text); and
+  `conexus/resources/agent-shared/CONTEXT_PROTOCOL.md` and
+  `RELAY_TEMPLATE.md` (relays per role). Left out as well: the "caught by"
+  vocabulary of `conexus/resources/rdr_process/INCIDENT-TEMPLATE.md:46, 109,
+  146` and `AUDIT-PROMPT.md:135`, which records who caught a defect.
+  The Activation commit edits none of these: the plugin's agents and texts
+  stay as they are outside the body cuts (Sam's scope ruling, research 19,
+  item 1), and plugin text names no nexus agent ("process is product").
+- nexus texts, which the Activation commit edits:
+  `.claude/skills/site-page/SKILL.md:67-68` (`conexus:substantive-critic` and
+  `conexus:code-review-expert` become `nexus-substantive-critic` and
+  `nexus-code-review-expert`); `.claude/workflows/pressure-test.js:70` ("the
+  two standing reviewers (code-review-expert, substantive-critic)" names the
+  `nexus-` copies); and `docs/agents/hot-rules.md:17`, the long form of the
+  review-gate rule, which gains the same pointer to the copies as AGENTS.md.
+  `AGENTS.md:82`, the review-gate hot rule ("run both `code-review-expert`
+  and `substantive-critic`"), is not reworded: Sam approved one AGENTS.md
+  line, so the approved line goes directly after :82, where a reader of the
+  review-gate rule meets the copy names next.
+
+Activation Step 3 measures how many in-scope dispatches reach the copies and
+holds that share to a bar.
+
 **The settings.** Two new rows in `_audience.SETTINGS`, in both copies (the
 plugin's `conexus/hooks/scripts/_audience.py` and the package's
 `src/nexus/hooks/_audience.py`, which a test keeps identical):
@@ -770,7 +818,11 @@ enforces the read. If Phase 1 is delayed, it is the fallback (Failure Modes).
   bring.
 - Negative: nexus carries five generated files and a generator, and its
   sessions must dispatch the `nexus-` names to get the saving; a session that
-  dispatches the plugin name gets today's behaviour.
+  dispatches the plugin name gets today's behaviour, and the plugin commands
+  `/conexus:review-code` and `/conexus:test-validate` always do, since they
+  hard-code the plugin type (Technical Design, "What else names the plugin
+  agents"). Activation Step 3's adoption bar measures how much of the saving
+  lands.
 - Negative: the two reviewer copies cannot load a skill (accept ruling 1);
   regenerating without the disallow reverses it.
 - Negative: Sam's personal rules now exist in two places, his file and the
@@ -1049,7 +1101,10 @@ After the combined release of Step 1 is installed (accept ruling 4): one
 nexus commit with the five local copies,
 the drift test, the generator, the two settings in `.nexus/project.json`, the
 rules file `.nexus/subagent-rules.md` (Appendix A, cut to the Phase 0 outcome)
-and the AGENTS.md dispatch line. An older CLI reading the new keys would report
+and the AGENTS.md dispatch line, directly after `AGENTS.md:82`, with the
+nexus-side dispatch edits Technical Design lists ("What else names the plugin
+agents": the site-page skill, the pressure-test workflow and
+`docs/agents/hot-rules.md`). An older CLI reading the new keys would report
 them as unknown, which is one reason it waits for the install; the other is
 that a copy dispatched before the rules hook is installed runs without rules.
 
@@ -1059,14 +1114,24 @@ Read three local-copy transcripts dispatched from the nexus directory: the
 CLAUDE.md attachment absent (or as the Phase 0 outcome says), the rules file
 present after its label in its own hook string and whole, not a preview, the
 hand-back carrying its mandatory blocks and a T2 gate record where the brief
-asked for one, and the first turn below 72k tokens. Also count, over the
-first week, how many reviewer dispatches in nexus used the `nexus-` names
-against the plugin names. If Phase 0 Step 6 found that the eval sandbox
+asked for one, and the first turn below 72k tokens.
+
+Adoption bar: of the in-scope dispatches in the session the three transcripts
+come from (a dispatch whose `agent_type` is one of the five roles, by its
+plugin or its `nexus-` name), the share that went to `nexus-*` copies is at
+least 80%, counted over at least five in-scope dispatches; with fewer than
+five, the count continues into the next nexus session until it has five. A
+share below the bar means the AGENTS.md line is not steering dispatch: record
+each plugin-name dispatch with the text it followed (one of the sites listed
+under Technical Design, "What else names the plugin agents"), fix a nexus-side
+text it followed, and put a plugin-side cause to Sam, since the plugin scope
+is his ruling. If Phase 0 Step 6 found that the eval sandbox
 cannot load a project agent, this step also runs the seeded local-copy check
 as a scripted transcript read (accept ruling 3): a script dispatches
 `nexus-code-review-expert` from the nexus directory on the case's seeded
 `sqlite3.connect` diff and checks the hand-back for a Critical naming the new
-SQLite substrate. Done when the three are recorded in T2.
+SQLite substrate. Done when the three transcripts and the adoption share are
+recorded in T2 and the share meets the bar.
 
 ### Day 2 Operations
 
