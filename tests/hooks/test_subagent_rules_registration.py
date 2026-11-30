@@ -25,7 +25,8 @@ def _subagent_start_hooks() -> list[dict]:
 
 def test_the_tool_is_a_hook_tool_spec_bound_under_the_registrations_timeout() -> None:
     (spec,) = [s for s in HOOK_TOOLS if s.name == "subagent_rules"]
-    assert spec.run is subagent_rules.run
+    # by name, not identity: a test that reloads the module (broken_audience_import) rebinds ``run`` after HOOK_TOOLS took it
+    assert (spec.run.__module__, spec.run.__name__) == ("nexus.hooks.subagent_rules", "run") == (subagent_rules.__name__, "run")
     assert spec.fields == ("agent_type", "cwd")
     assert set(spec.field_docs) == {"agent_type", "cwd"}
     (hook,) = [h for h in _subagent_start_hooks() if h.get("tool") == "hook_subagent_rules"]

@@ -20,7 +20,7 @@ What each case injects, here and nowhere else:
 The reader is the payload's own checkout, not the session root (``_audience.subagent_rules_setting``). The text is cleaned by
 ``clean_file_text`` before the cap is checked, so the cap is on what the agent receives. The cap's unit is unknown (Phase 0
 Step 2 measured only that 9,900 characters arrive whole and 10,500 become a file path and a preview), so the hook also holds
-its emitted JSON, the longer unit, to 9,900 characters; the JSON is written with non-ASCII characters as themselves
+its emitted JSON, in characters or UTF-8 bytes whichever is more, to 9,900; the JSON is written with non-ASCII characters as themselves
 (``additional_context_utf8``), since an escape is six characters where the character is one. Every failure of the audience import injects nothing: the text only adds.
 """
 from __future__ import annotations
@@ -123,7 +123,8 @@ def run(payload: "dict | None") -> HookResult:
     if len(body) > MAX_RULES_CHARS:
         return _notice(found.path, f"it is {len(body):,} characters, over the {MAX_RULES_CHARS:,} character limit")
     out = additional_context_utf8("SubagentStart", label + "\n\n" + body)
-    if len(out) > MAX_EMITTED_CHARS:
+    size = max(len(out), len(out.encode("utf-8")))  # characters or UTF-8 bytes, whichever unit the cap counts: bytes are the larger
+    if size > MAX_EMITTED_CHARS:
         return _notice(
-            found.path, f"it is {len(body):,} characters and {len(out):,} as the hook emits it, over the {MAX_EMITTED_CHARS:,} limit")
+            found.path, f"it is {len(body):,} characters and {size:,} characters or bytes as the hook emits it, over the {MAX_EMITTED_CHARS:,} limit; bytes are counted")
     return HookResult(stdout=out)

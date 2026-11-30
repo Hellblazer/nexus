@@ -130,6 +130,7 @@ def test_the_emitted_json_is_under_9900_at_the_seeded_worst_case(tmp_path, agent
     with capsys.disabled():
         print(f"\nCAP seeded  {agent_type:<28} emitted JSON {len(emitted):>5}  decoded {len(ctx):>5}  (cap {CAP})")
     assert len(emitted) < CAP, f"{agent_type}: {len(emitted)} characters of emitted JSON >= {CAP}"
+    assert len(emitted.encode("utf-8")) < CAP, f"{agent_type}: {len(emitted.encode())} bytes of emitted JSON >= {CAP}"
 
 
 @pytest.mark.parametrize("agent_type", sorted(_TYPES))
@@ -147,3 +148,4 @@ def test_the_emitted_json_is_under_9900_with_every_settings_key_at_its_cap(tmp_p
     with capsys.disabled():
         print(f"\nCAP at-caps {agent_type:<28} emitted JSON {len(emitted):>5}  decoded {len(ctx):>5}  (cap {CAP})")
     assert len(emitted) < CAP, f"{agent_type}: {len(emitted)} characters of emitted JSON >= {CAP}"
+    assert len(emitted.encode("utf-8")) < CAP, f"{agent_type}: {len(emitted.encode())} bytes of emitted JSON >= {CAP}"

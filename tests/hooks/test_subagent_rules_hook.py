@@ -234,6 +234,18 @@ def test_a_file_whose_json_would_pass_the_emitted_cap_is_not_injected(rules_repo
     assert emitted is not None and len(emitted) < CAP_JSON
 
 
+def test_a_file_that_is_within_the_character_cap_but_over_it_in_utf8_bytes_is_not_injected(rules_repo):
+    """The cap's unit is unknown (characters, UTF-8 bytes or UTF-16 units); bytes dominate both others, so the hook holds the
+    emitted string to 9,900 in bytes as well as characters. 4,000 two-byte characters are 8,000 bytes plus the label and escapes."""
+    _write_rules(rules_repo, "\u00e9" * 4_000 + "\n" + "\U0001F600" * 600)
+    emitted, ctx = _inject(rules_repo)
+    assert ctx is not None and ctx.count("\n") == 0 and "not injected" in ctx and "bytes" in ctx
+    assert emitted is not None and max(len(emitted), len(emitted.encode("utf-8"))) < CAP_JSON
+    _write_rules(rules_repo, "\u00e9" * 3_000 + "\n")
+    emitted, ctx = _inject(rules_repo)
+    assert ctx is not None and ctx.endswith("\u00e9" * 3_000 + "\n") and len(emitted.encode("utf-8")) < CAP_JSON
+
+
 def _git(*args: str, cwd: pathlib.Path) -> None:
     subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=cwd, check=True, capture_output=True)
 
