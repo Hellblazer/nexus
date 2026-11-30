@@ -384,8 +384,9 @@ jobs:
     # git-guard-windows or a job of its own, as the git-guard routing tests did, not in this serial pytest.
     # The timeout also covers lab-run-win's slot wait, which counts against it: a CI leg waits up to 30
     # minutes for a hand run holding the slot (2026-11-28, run 46165093272: 10 min of slot wait, then the
-    # set was cut off at 19:46). About 26 min of set plus that 30-minute wait, with margin.
-    timeout-minutes: 60
+    # set was cut off at 19:46). The job measured 1633-1813 s (27-30 min) in 8 develop runs to 2026-11-30, so 30 min
+    # of wait plus 30 of run already passes 60; 75 leaves room for the set to keep growing.
+    timeout-minutes: 75
     defaults:
       run:
         shell: pwsh
@@ -575,9 +576,10 @@ jobs:
   # Process starts there scale poorly with xdist workers (-n 8: 673 s, 2.6x; -n 16: 514 s with the guard's one-rev-parse
   # probe), so even an xdist step inside conformance would leave it at about 35 minutes; a job of its own keeps
   # conformance's serial set and its timeout as they were. A CI leg waits up to 30 minutes for a hand run holding
-  # lab-run-win's slot, and that wait (the runner's "Set up runner" step) counts against the timeout, so the timeout is
-  # the slot wait plus the run: 55. At 30 it was cancelled in run 46400580099 (2026-11-30): 10 min in Set up runner,
-  # then 500 passed in 19:15 as the 30 minutes ran out.
+  # lab-run-win's slot, and that wait (the runner's "Set up runner" step) counts against the job timeout: 30 min of wait
+  # plus about 21 min of run (1117-1247 s in 8 develop runs), with about 4 min of margin, is 55. The pytest step has
+  # its own 30-minute bound, outside the wait, so a hung run still costs at most 30 minutes. At a job timeout of 30
+  # it was cancelled in run 46400580099 (2026-11-30): 10 min in Set up runner, then 500 passed in 19:15.
   # Nothing in these files shares state across tests (each builds its repos under tmp_path), and the main unit
   # suite runs them under xdist on every develop commit. Same gate, runner and triggers as conformance, and
   # nothing waits on either: a red here turns the run red exactly as a red there does.
@@ -613,6 +615,7 @@ jobs:
           }
 
       - name: Windows git-guard tests (xdist)
+        timeout-minutes: 30
         run: |
           uv run --python 3.13 --frozen pytest tests/test_routing_subagent_git_write.py tests/test_routing_subagent_git_write_gaps.py tests/test_routing_subagent_git_dash_c_worktree.py -n 8 -p no:cacheprovider -q -rs --junitxml=windows-git-guard-junit.xml
 
