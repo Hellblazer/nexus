@@ -47,4 +47,8 @@ it is until moved back deliberately.
 
 ONE PATH PER BULLET, on the bullet's FIRST line.
 
+- `conexus/hooks/hooks.json`: registers the SubagentStart hook `hook_subagent_rules` (RDR-261 Phase 1 Step 4, nexus-y1ijm.2); inert until the next client release ships.
+
+- `conexus/hooks/scripts/_audience.py`: the settings reader gains the subagent-rules keys (`subagent_rules`, `subagent_rules_agents`) and their protocol block (RDR-261 Phase 1 Step 1, nexus-y1ijm.2); inert until the next client release ships.
+
 ## Deferred to the next client release
