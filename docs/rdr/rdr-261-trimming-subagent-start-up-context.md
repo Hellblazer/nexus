@@ -1814,3 +1814,5 @@ the agent reads a matching file, and Phase 0 Step 5 found it still does under
   `nexus_rdr/261-gate-critique-2026-11-29-r3`), with observations 2, 3 and 5.
   Residual 6 (the seeded local-copy case's control run and baseline) waits
   on Phase 0.
+- 2026-11-29: Phase 0 outcome O1 recorded; residual 6 disposed
+  (`nexus/rdr261-phase0-probe-2026-11-29`).
