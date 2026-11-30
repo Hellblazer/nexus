@@ -43,9 +43,13 @@ above -- still declared there is correct, not stale -- and stays exactly where
 it is until moved back deliberately.
 
 ---
-## Awaiting the next release (pinned: v8.5.10)
+## Awaiting the next release (pinned: v8.5.11)
 
 ONE PATH PER BULLET, on the bullet's FIRST line.
+
+- `conexus/hooks/hooks.json`: registers the SubagentStart hook `hook_subagent_rules` (RDR-261 Phase 1 Step 4, nexus-y1ijm.2); inert until the next client release ships.
+
+- `conexus/hooks/scripts/_audience.py`: the settings reader gains the subagent-rules keys (`subagent_rules`, `subagent_rules_agents`) and their protocol block (RDR-261 Phase 1 Step 1, nexus-y1ijm.2); inert until the next client release ships.
 
 - `conexus/agents/architect-planner.md`: the body is cut to its keep-list: the shared Pre-flight, Post-flight and Tool Reference text is gone, because the SubagentStart hook's agent protocol block sends it once. It ships only with the client release that carries that block (src/nexus/hooks/subagent_start.py), never in a plugin-only cut, nexus-y1ijm.3.
 

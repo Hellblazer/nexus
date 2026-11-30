@@ -6,6 +6,16 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [8.5.11] - 2026-11-29
+
+Patch on conexus 8.5.10. The engine pin is unchanged (engine-service-v0.1.205); no engine cut and no deploy.
+
+### Fixed
+
+- **`nx memory gate-rollup`, `nx memory curate` and the plan loader now read RDR files named in uppercase.** A repository that names its RDRs `docs/rdr/RDR-017-x.md` got "RDR-017 is not closed (phase 1 carries no close marker)" for a phase whose `#### Phase 1 (CLOSED, ...)` heading was fine, because the file globs matched only lowercase `rdr-*.md`. One helper (`nexus.util.rdr_files`) now lists RDR files with the prefix in any case, and all four sites use it. When no RDR file matches the number at all, `gate-rollup` now says so, naming the directory and the pattern searched, instead of telling the user to write a phase heading.
+- **On Windows, the diagnostic logs (`hook.log`, `brief.log`, `rdr_hook.log`, the lockstep action's `lockstep.log`, and every log `configure_logging` writes: `mcp.log`, the daemon logs and the per-run log) no longer lose lines when several processes write at once.** Hooks, the MCP server and the CLI write these together, and Windows' append mode seeks to the end and then writes as a separate step, so two writers at the same moment overwrote each other and a line you needed after a failure could be missing. The hook scripts, the nexus hook writers and the logging file handler now open an append-only handle, so the kernel places each line at the end. Log rotation still works: a process that was writing the rotated file notices and reopens the live one. Lines in these files now end in LF on Windows, where they ended in CRLF. This holds on local file systems; SMB and NFS shares may not serialise appends.
+- **On Windows, the dropped-write record, the install gc record and the routing hook's dropped-event record no longer lose lines under concurrent writers.** `nx doctor`'s dropped-write count could undercount on Windows, because two writers that appended at the same moment overwrote each other's line: Windows' `O_APPEND` seeks to the end and then writes as a separate step. These logs now open an append-only handle, so the kernel places each line at the end. This holds on local file systems; SMB and NFS shares may not serialise appends.
+
 ## [8.5.10] - 2026-11-29
 
 Pairs with engine-service-v0.1.205 (`REQUIRED_ENGINE_VERSION` (0, 1, 205)). The engine half is RDR-236 Phase 4 Step 2c, the chunk-metadata key allowlist (nexus-6pfgb.66). This pairing is not additive, so the cloud deploy of engine-service-v0.1.205 goes with this client tag.

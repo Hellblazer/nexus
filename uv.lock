@@ -420,7 +420,7 @@ wheels = [
 
 [[package]]
 name = "conexus"
-version = "8.5.10"
+version = "8.5.11"
 source = { editable = "." }
 dependencies = [
     { name = "click" },
