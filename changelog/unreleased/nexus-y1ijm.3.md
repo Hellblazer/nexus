@@ -1,0 +1,3 @@
+### Changed
+
+- **The ten conexus agent bodies are shorter: 224,541 to 150,987 bytes in all.** Each agent keeps its role, its mandatory output blocks, its own next-step recommendation, a short relay checklist and its context-protocol bullets. The tool reference, the pre-flight and post-flight steps, the relationship notes and the persistence boilerplate that every body repeated are gone from the bodies, because the `SubagentStart` hook now sends the shared protocol once. The gate-record instruction and the reviewers' memory paragraph stay in the three agents that write them. The cut bodies need the client release that carries the hook's protocol block, so they ship in the same release and never in a plugin-only cut (nexus-y1ijm.3).

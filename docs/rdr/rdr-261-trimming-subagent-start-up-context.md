@@ -1321,27 +1321,110 @@ fail on noise for that one grader; a failure there is rerun under condition
 
 #### Step 2: Census of the tests that read agent files
 
-Re-run the census (research 12 lists 28 files) and, for each, say whether the
-cuts break it. A test that pins a removed sentence is deleted with the
-sentence; a test that pins behaviour the body keeps (the gate-record lint,
-the structure test, the reception line, the verdict vocabulary,
-`tests/fixtures/context-budgets.txt` baselines) is kept and stays green.
+Done (nexus-y1ijm.3). Research 12's command, widened (`grep -rlE 'conexus/agents|agents/\*\.md|agent_files\(|["'"'"']agents["'"'"']'`
+over `tests/`), finds 38 files, not 28: the extras are mostly the word "agents" meaning the CLI verb or `docs/agents/`, and e2e libraries that
+count or walk the plugin tree. The 24 files that can read an agent body were run on the cut bodies together
+(833 tests): 828 passed and 5 failed on the first run. Two of the five were the ledger tests (undeclared drift), cleared by declaring
+the ten files; the other three are in the table. After the three edits and the ledger entries all 24 files are green.
+
+| Test file | What it reads | Do the cuts break it? | Disposition |
+| --- | --- | --- | --- |
+| `test_gate_record_tags_lint.py` | the gate-record sentence in the three writers, the five memory clauses in the two reviewers, the critic's two completion lines, no plugin file composing gate tags | No: the sentence, the clauses and both lines are kept verbatim | Unchanged, green |
+| `test_relay_bead_field_wording.py` | the reception line in all ten | No: the short Relay Reception keeps the five-item checklist | Unchanged, green |
+| `test_plugin_structure.py` | required sections and frontmatter fields; the planner's Review Gates; **the RECOVER block: step 6 "Proceed with available context" and a scratch-search step** | The RECOVER test, yes: it pinned six numbered steps the bodies no longer carry (the hook's `_AGENT_PROTOCOL` sends them) | The RECOVER test now pins what a body keeps (the pointer to the RECOVER protocol in CONTEXT_PROTOCOL.md, T3, T2 and T1 named in order, "documenting assumptions") and a new case pins that `_AGENT_PROTOCOL` carries the steps; the stale-`nx memory get` check stays; the other pins unchanged, green |
+| `test_agent_conditional_wording_lint.py` | `bd` lines under the `.beads/` conditional; the "not available in this session" clause in all ten; the HARD-GATE blocks (at least five, each with the clause); the developer's stacked-review sentence | No: the Beads sections, the clause (in the short Relay Reception), the five HARD-GATEs and the developer's sentence are kept | Unchanged, green |
+| `test_review_agent_verdict_vocabulary_lint.py` | the Verdict mandate and one field set in both reviewers | No: both Verdict blocks are kept; the critic's two examples are now one | Unchanged, green |
+| `test_plan_audit_guidance_lint.py` | `round_number`, `budget_rounds`, the verdict strings, "evaluate the loop" in strategic-planner; its ledger case | The ledger case only, until the files were declared | Unchanged, green after the ledger entries |
+| `test_agents_cmd.py` | the composed worktree-developer agent: **`## Pre-flight` and `## Post-flight` in `developer.md`** and in the composed body | Yes: both headings are removed with their sections | The two headings leave the list and the activation check anchors on `## Circuit Breaker`; see the finding after the table |
+| `test_user_wording_lexicon.py` | internal ids and people named in agent text; a floor of 3,000 lines scanned | The floor, yes: the ten bodies now read 2,453 lines | Floor lowered to 2,000 (a non-vacuity floor on the cut corpus; the scan itself is unchanged) |
+| `test_session_start_guidance.py`, `test_t2_retention_and_signature_guidance.py`, `test_doc_skill_decay_lint.py`, `test_plugin_markdown_paths_lint.py` | agent text for stale names, retired forms and broken links; or an agent file's existence | No | Unchanged, green |
+| `test_sn_plugin.py` | each agent's `disallowedTools` frontmatter against the sn hook's denial sets; no body names Serena | No: frontmatter untouched | Unchanged, green |
+| `test_plugin_release_drift_ledger.py` | every changed file under the plugin surface is declared | Yes, as designed: ten changed files | Ten entries in `conexus/PENDING_RELEASE.md`, one path each, saying they ship only with the client release that carries the hook block |
+| `tests/scripts/test_context_budgets.py`, `test_context_budgets_report_mode.py`, `tests/fixtures/context-budgets.txt` | a byte baseline per agent file; synthetic trees | The ceilings file only: ten files shrank | The ten entries lowered to today's sizes (only those ten; the other files that moved since the last review are not this change's); the unit tests use synthetic trees, green |
+| `test_conexus_readme_counts.py`, `test_plugin_install.py`, `test_plugin_ledger.py`, `tests/scripts/test_push_check_gate.py` | the number of agent files, their names, or a synthetic path | No | Unchanged, green |
+| e2e libraries `plugin_canary.py`, `plugin_out_of_repo.py`, `stub_claude.py`; `compact_outcome_scenario.py`, `compact-outcome-gate.sh` | the plugin tree for out-of-repo path references and descriptions; a synthetic plugin; `docs/agents/*.md` | No: not in the default loop, none reads body sections | Unchanged |
+| `test_engine_release_skill_parity.py`, `test_worktree_skills_identity_work.py`, `prose_edit/test_brief.py`, `test_cli_registration.py`, `test_upgrade_cmd.py`, `test_procedure_mvv.py`, `test_procedure_transcripts.py`, `test_red_run_fix_signal.py`, `lua_runtime/test_verbs_transcripts.py`, `scripts/test_claude_workflows.py`, `e2e/plugin_out_of_repo_gate_test.sh`, `e2e/scenarios/00_debug_load.sh` | `docs/agents/`, the prose-edit plugin, or "agents" as a CLI verb or a trace field | No: not conexus agent files | Unchanged |
+
+Finding from the `test_agents_cmd.py` row. `nx agents install worktree-developer` composes `~/.claude/agents/worktree-developer.md`
+from `developer.md`, and that agent type is not `conexus:`-prefixed and is not in a project's list, so the hook sends it `_RELAY`, not
+`_AGENT_PROTOCOL` (`subagent_start.py:688`). With Pre-flight and Post-flight cut from `developer.md`, the composed agent loses the tier
+reads, the recovery steps and the write-back instruction and gets only the relay table and the storage docs. The test no longer pins the
+headings, and nothing replaces them for that agent. The fix is one line in the hook (`worktree-developer` takes the protocol block), and
+it is not made here: it changes Phase 1's hook, so it is Sam's call or the Phase 1 owner's. The composed agent also keeps the
+`${CLAUDE_PLUGIN_ROOT}` links, which `agents_cmd.py` rewrites to the installed path, so they resolve.
 
 #### Step 3: Cut the bodies
 
-Write the keep-list of each of the ten plugin bodies, then cut each body to
-its keep-list (Technical Design). Record each body's size before and after.
+Done (nexus-y1ijm.3). Each body was cut by keeping the sections its keep-list names, copied verbatim, and replacing the shared
+Relay Reception and Context Protocol text with short sections; nothing inside a kept section was reworded except the three cuts inside
+mandated text listed below. A scratch script (not committed) took the kept sections from the uncut file by heading anchor, so the keep-list
+was its spec; the uncut bodies are at `2abc595f6a` and the diff is the record.
+
+Kept in all ten: the frontmatter; Usage Examples; the role text; the short Relay Reception (the five-item checklist with the exact
+reception line, "If validation fails" pointing at the RECOVER protocol in `CONTEXT_PROTOCOL.md` and naming T3, T2, T1, then the skip
+clause for absent nexus tools); Beads Integration; the body's own Next Step block and condition; the short Context Protocol (the
+`CONTEXT_PROTOCOL.md` reference and the Agent-Specific PRODUCE bullets). Cut from all ten: Conexus Tool Reference with Retrieval
+preference, Pre-flight, Post-flight, the standard Project Context sentence, the "Store using these naming conventions" trailer, and
+Relationship to Other Agents. Usage Examples (0.4 to 0.7 KB a body, 5.1 KB in all) and Beads Integration (0.3 to 0.8 KB a body, 5.1 KB
+in all) are not on the Technical Design's keep list; they were kept because both are agent-specific and neither is in the hook block.
+They are the next candidates if the after-run shows room.
+
+| Body | Bytes before | Bytes after | Also kept | Also cut |
+| --- | ---: | ---: | --- | --- |
+| `architect-planner.md` | 19,908 | 12,021 | Architectural Pattern Discovery and its process section; the `nx_plan_audit` contract bullet of Relationship; Output Format; HARD-GATE | Link Context (the hook's AUTO-LINK RECIPE sends it), Persistence (the HARD-GATE restates it) |
+| `code-review-expert.md` | 24,794 | 18,727 | new "Gate record and attribution" section: the gate-record sentence and the bounding memory paragraph, verbatim, with `agent="code-review-expert"`; Step 0; Test Falsifiability; Recommended Next Step and its block; Rounds; both Verdict blocks; Completion Protocol | none beyond the common cuts |
+| `codebase-deep-analyzer.md` | 19,241 | 11,934 | Link Context (the hook skips the storage docs, AUTO-LINK RECIPE included, for a code-navigation type); one `agent="codebase-deep-analyzer"` line for the same reason; Phase 0 and the analysis method; RDR Awareness; Quality Assurance and Deliverables; HARD-GATE | Persistence (the HARD-GATE restates it) |
+| `debugger.md` | 18,823 | 10,079 | Sibling Context; Prior Debug Traces Search; the debugging method; HARD-GATE | Link Context, Persistence |
+| `deep-analyst.md` | 21,439 | 12,581 | the analytical process with Prior Evidence Check; Completion Protocol (sequence and checklist); Explanation Structure; Intellectual Rigor; Integration Points; HARD-GATE | Link Context, Persistence, the "If Verification Fails" steps of Completion Protocol (one line replaces them) |
+| `deep-research-synthesizer.md` | 23,800 | 16,687 | Link Context (its `cites` link type is its own); PDF Processing; Core Capabilities; Persistence in one paragraph (T3 default; T2 or T1 when the relay names a target, as `rdr-audit` does); the research phases; Workflow Position; Quality Metrics; Stop Criteria; Edge Cases; HARD-GATE | the Persistence call blocks |
+| `developer.md` | 26,293 | 19,002 | "Gate record and attribution": the gate-record sentence and the fix-round sentence, verbatim, with `agent="developer"`; Prior Implementation Search; Core Principles; Technical Standards; Completion Hand-Back; Tool Usage less its two storage paragraphs; Problem-Solving; Quality Standards; Circuit Breaker; ESCALATION; Escalation Triggers; Foreground Verification; Completion Protocol; Workflow Position; Execution Philosophy | the "Nexus Knowledge Store" and "Nexus Memory (T2)" paragraphs of Tool Usage |
+| `strategic-planner.md` | 24,603 | 17,872 | item 6 of the reception checklist (the RDR status check); Planning Process with the audit rules; Bead Content Requirements; Persistence in one paragraph (no HARD-GATE restates it here); Completion Protocol (sequence and checklist); the `nx_plan_audit` bullet of Relationship; Critical Reminders, Beads Commands Reference, Output Format, Quality Gates | the "If Verification Fails" steps (one line replaces them), the Persistence call block |
+| `substantive-critic.md` | 27,026 | 19,863 | "Gate record and attribution" as in the reviewer; Core Competencies; Critique Protocol; Completion Protocol with "the gate record is mandatory" and "- [ ] T2 gate record written"; Output Format; Verdict with its mapping rule, `ship_blockers` text and fallback rule; Operating Principles; Nexus Knowledge Usage; Scope Awareness | one of the two Verdict examples (the clean-RDR one; the not-justified one stays), the "If Verification Fails" steps |
+| `test-validator.md` | 18,614 | 12,221 | every role section (coverage, quality, FALSIFICATION with its shapes and setup checks, failure analysis), Validation Workflow, Output Format, Build System, Quality Gates | none beyond the common cuts |
+| Ten bodies | 224,541 | 150,987 | | |
+
+The three cuts inside mandated text: the critic's two Verdict examples became one (the mapping rule and the field set carry the
+other), and the "If Verification Fails" steps in three Completion Protocols became one line. No template field and no check was
+dropped. Against the Technical Design's estimates (code-review-expert about 15 KB, substantive-critic about 15 KB, test-validator about
+11 KB, deep-analyst about 9 KB, codebase-deep-analyzer about 8.5 KB) the cut bodies are larger by 1.2 to 4.9 KB each; the estimates
+were made before the keep-list. The gap is the sections kept that the Technical Design's list does not name (Usage Examples, Beads,
+the Completion Protocols, Link Context in codebase-deep-analyzer, the Persistence paragraphs). No size is a pass or fail line.
+
+Plugin-surface bookkeeping done with the cuts: the ten files are declared in `conexus/PENDING_RELEASE.md` (the combined release carries
+them with the hook block, Activation Step 1), and their entries in `tests/fixtures/context-budgets.txt` are lowered. The check's total is 738,869 bytes against the 850,000 alarm
+line; it still reports 1,947 bytes over its baseline, from files other changes grew (`pdf-process.md`, the orchestration skill and
+reference, the upgrade skill, `continuation.md`), none of the ten.
 
 #### Step 4: The generator, the copies and the drift test
 
-`scripts/gen_local_agents.py` with its rename table (Technical Design, the
-local copies), the five `.claude/agents/nexus-*.md` copies built from the cut
-bodies, and `tests/test_local_agent_copies.py` with its fixed site list,
-re-censused on the cut bodies (the cuts may remove K5 lines and the K1
-write-back lines). The copies
-are committed in Activation Step 2, not here; this step lands the generator,
-the test and the copies on a branch that is not pushed until the release is
-installed.
+Done (nexus-y1ijm.3), on the branch `feature/nexus-y1ijm.3-rdr261-local-copies`, cut from the cuts' merge commit `f986d2aee6` and not
+for develop until Activation Step 2; the cuts of Step 3 are on `feature/nexus-y1ijm.3-rdr261-phase2`, which carries only what goes to
+develop. The drift test landed red first (a collection error: the generator did not exist), then the generator and the copies turned
+it green.
+
+`scripts/gen_local_agents.py` implements the rename table as `_classify` (R1 to R5, K1 to K6, one literal pattern each), refuses an
+occurrence that matches no row with `<file>:<line>` and writes nothing, `--check` writes nothing and exits 1 naming each differing,
+missing or stray copy, and the frontmatter comment line carries the source's git blob id (computed from the file's LF bytes, so it
+matches `git hash-object` on any checkout). `.claude/agents/nexus-{code-review-expert,substantive-critic,deep-analyst,codebase-deep-analyzer,test-validator}.md`
+are its output. `tests/test_local_agent_copies.py` (51 tests) holds the fixed site list re-censused on the cut bodies: 20 occurrences,
+8 renamed (R2 x2, R3 x2, R4 x1, R5 x3) and 12 kept (K1 x3, K2 x3, K3 x1, K4 x1, K6 x4). Against the table above: the Relationship
+cut removed every K5 site, so K5 has no site today and keeps its row, and the Post-flight cut removed the K1 sites of the analysts and
+the validator (test-validator has no occurrence left but its own `name:`). The test has an oracle written in the test (the design's
+frontmatter rules and `SITES`, not the generator), and it goes red naming the file after a one-character source edit, a hand edit to a
+copy, a deleted copy, a stray `nexus-` file and a rules-agent list that names four, five plus one, a duplicate, bare names, a string or
+nothing; it fails when it finds fewer than five copies.
+
+On that branch `.nexus/project.json` gains `subagent_rules_agents` (the five names) because the drift test pins it; the other
+Activation Step 2 content (`subagent_rules`, the rules file, the AGENTS.md line, the nexus-side dispatch edits) is not here. The
+setting waits for Activation Step 2 with the copies, and with the key set and no `subagent_rules` path the rules hook injects nothing.
+
+Two findings from this step. First, the sn plugin's SubagentStart hook injects its Serena and Context7 sections to any agent type
+outside two fixed sets of `conexus:` names (`sn/hooks/scripts/subagent_start.py:72-82`), so a `nexus-` copy, which denies Serena in
+its frontmatter, still gets the 2.7 KB Serena section (and the 0.75 KB Context7 section for `nexus-test-validator` and
+`nexus-codebase-deep-analyzer`, which deny Context7 too), telling it to use tools it cannot call. `test_sn_plugin.py` pins the sets
+equal to the plugin agents' denials, so adding the five names is a decision about that test and the sn plugin. Second, the copies keep
+the plugin's `${CLAUDE_PLUGIN_ROOT}/resources/agent-shared/` links, which nothing substitutes in a project agent; they are
+references the hook's text already carries, and the design copies every other byte.
 
 #### Step 5: The after-run
 
@@ -1984,3 +2067,7 @@ the agent reads a matching file, and Phase 0 Step 5 found it still does under
   emitted string's bytes, `_AGENT_PROTOCOL` measured, the file-open race
   claim worded to what the open enforces, and the empty-file case added to the
   injection table.
+- 2026-11-30: Phase 2 Steps 2 to 4 built (nexus-y1ijm.3). The census of the tests that read agent files (38 grep hits, 24 that
+  read a body, 3 edited), each body's keep-list with its bytes before and after, the generator, the five copies and the drift test
+  with its fixed site list; two findings recorded (the worktree-developer composition no longer carries the tier reads, and the
+  sn hook sends its Serena and Context7 sections to the `nexus-` copies). The after-run (Step 5) is not run.
