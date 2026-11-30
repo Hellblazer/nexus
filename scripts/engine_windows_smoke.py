@@ -154,6 +154,8 @@ def continue_list_ids(path: Path) -> list[str]:
 FRESH_BOOT_PENDING: dict[str, str] = {
     "collections-001-2": "the live-tuple unique index waits for the rdr229-reown-repo-stems-from-curator move "
                          "(RDR-229 P3.8), which runs after the first boot; applied on a later boot",
+    "aspects-006-2": "the document_aspects unique doc_id index waits for the rdr229-stamp-document_aspects move "
+                     "(nexus-8ps97), which runs after the first boot; applied on a later boot",
     **{cid: "P3.5b: CONTINUE-gated on the gate 3 state a fresh install reaches after its first boot; retried at every boot"
        for cid in continue_list_ids(P35B_CONTINUE_LIST)},
 }
