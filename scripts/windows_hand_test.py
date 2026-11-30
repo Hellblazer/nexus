@@ -25,8 +25,17 @@ reads the pytest arguments of the set's step and then the git-guard-windows job'
 whether this branch's diff touches them. Everything CI-specific is read from
 the workflow file, never copied, so a hand run cannot drift from CI.
 
+``--with-engine`` runs a test that needs the real engine (the service jar and its Postgres bundle: tests/test_chunk_seed.py,
+the label test CI's ``label-windows`` job runs). It builds the gate jar on a Linux pool host through ``lab-remote``
+(``scripts/build-gate-jar.sh``, release_version stamped), sends it to the hand checkout after the checkout and clean,
+and runs pytest with ``NX_TEST_T2_SUBSTRATE`` unset. ``--jar <path>`` sends a jar already built and skips the build.
+The jar is plain Java, so a Linux build is the same artifact as CI's Windows ``mvnw package``; building it in the
+Windows slot would hold the shared slot for minutes to rebuild identical bytes. With no pytest arguments, it runs the
+``label-windows`` job's own test step and floor, read from the workflow. The jar is built from this worktree, so
+``--with-engine`` takes HEAD (not ``--ref``) unless ``--jar`` names the jar.
+
 Exit codes: pytest's own code; 97 when a setup step failed (clone, fetch,
-checkout, the fixup step, a commit mismatch), so a setup failure is never read
+checkout, the fixup step, a commit mismatch, the jar build or its copy, a missing jar), so a setup failure is never read
 as a test result; 98 when pytest passed and the floor step failed; 96 when the
 run ended with exit 0 but its output held no pytest summary line ("N passed in
 Ns"): a test that replaced pytest's own process (a hook script's ``execv`` at
@@ -71,6 +80,15 @@ _SUMMARY_RE = re.compile(
     rb"(?:(?<!\d)\d+ (?:passed|failed|errors?|skipped|xfailed|xpassed|deselected)\b.* in \d+(?:\.\d+)?s\b"
     rb"|\bno tests ran in \d)"
 )
+#: The label-windows job (CI's engine-backed Windows leg) and its steps; --with-engine with no pytest arguments runs them.
+ENGINE_JOB: str = "label-windows"
+ENGINE_TEST_STEP: str = "Label test"
+ENGINE_FLOOR_STEP: str = "Non-vacuity floor"
+ENGINE_JAR_NAME: str = "nexus-service-1.0-SNAPSHOT.jar"
+#: The Linux class the jar build asks lab-remote for; the build is 2 cores of Maven, not a suite.
+ENGINE_BUILD_CLASS: str = "lab-s"
+#: lab-remote --fetch brings this directory (git-ignored) back into the worktree root.
+ENGINE_OUT_DIR: str = "lab-out"
 #: An --uncommitted patch above this is refused: an untracked dump, not work.
 MAX_PATCH_BYTES: int = 20 * 1024 * 1024
 
@@ -335,7 +353,8 @@ def run_with_heartbeat(argv: Sequence[str], *, interval: float = HEARTBEAT_S,
 
 def remote_script(session: str, sha: str, pytest_args: Sequence[str], *, bundle: str | None,
                   fixup: str, floor: str | None, patch: str | None = None,
-                  more_runs: Sequence[Sequence[str]] = (), more_floors: Sequence[str] = ()) -> str:
+                  more_runs: Sequence[Sequence[str]] = (), more_floors: Sequence[str] = (),
+                  jar: str | None = None) -> str:
     """The PowerShell (pwsh) script the remote side runs. Any setup failure
     (a git call's nonzero exit, a terminating error, the commit not checked
     out) exits SETUP_FAILED before pytest can run on the wrong tree.
@@ -343,7 +362,10 @@ def remote_script(session: str, sha: str, pytest_args: Sequence[str], *, bundle:
     *more_runs* are further pytest runs after the first (the git-guard
     step), each run whatever the one before it did, as CI's ``!cancelled()``
     steps are; the first nonzero pytest code is the run's code. *more_floors*
-    follow *floor*, and a red floor turns a green run into FLOOR_FAILED."""
+    follow *floor*, and a red floor turns a green run into FLOOR_FAILED. *jar* is the remote path of a gate jar
+    already sent: it is copied into service/target after the checkout, clean and fixup, stamped with the time of the
+    copy (the stale-jar check holds the jar's mtime against the service sources, which the checkout just rewrote),
+    and the run leaves NX_TEST_T2_SUBSTRATE unset so the engine tests run; a missing or empty jar exits SETUP_FAILED."""
     base = rf"C:\build\hand\{session}"
     repo = base + "\\nexus"
     fail = SETUP_FAILED
@@ -422,9 +444,22 @@ def remote_script(session: str, sha: str, pytest_args: Sequence[str], *, bundle:
         f"if ($head -ne '{sha}') {{ Write-Host \"windows_hand_test: {expected_head} is $head, not {sha}\"; exit {fail} }}",
         f"Write-Host 'windows_hand_test: testing {sha}" + (" plus uncommitted changes'" if patch is not None else "'"),
     ]
+    if jar is not None:
+        target = repo + "\\service\\target"
+        dest = target + "\\" + ENGINE_JAR_NAME
+        lines += [
+            "# --with-engine: the gate jar goes in AFTER the checkout, so it is newer than every service source.",
+            f"New-Item -ItemType Directory -Force -Path {_ps_quote(target)} | Out-Null",
+            f"Copy-Item -LiteralPath {_ps_quote(jar)} -Destination {_ps_quote(dest)} -Force",
+            f"(Get-Item -LiteralPath {_ps_quote(dest)}).LastWriteTime = Get-Date",
+            f"if (-not (Test-Path -LiteralPath {_ps_quote(dest)}) -or (Get-Item -LiteralPath {_ps_quote(dest)}).Length -eq 0) "
+            f"{{ Write-Host 'windows_hand_test: the gate jar is missing after the copy'; exit {fail} }}",
+            f"Write-Host 'windows_hand_test: gate jar in place ({ENGINE_JAR_NAME})'",
+        ]
     lines += [
         "$ErrorActionPreference = 'Continue'",
-        "$env:NX_TEST_T2_SUBSTRATE = 'none'",
+        "Remove-Item Env:NX_TEST_T2_SUBSTRATE -ErrorAction SilentlyContinue"
+        if jar is not None else "$env:NX_TEST_T2_SUBSTRATE = 'none'",
     ]
     for i, args in enumerate([pytest_args, *more_runs]):
         lines += [
@@ -476,6 +511,31 @@ def _in_origin_develop(sha: str, run: Runner) -> bool:
     return _git(run, "merge-base", "--is-ancestor", sha, "origin/develop", check=False).returncode == 0
 
 
+def build_engine_jar(run: Runner, repo: Path | None = None) -> Path:
+    """Build the stamped gate jar from *repo* on a Linux pool host and return its local path.
+
+    ``lab-remote`` copies this worktree to the host, runs ``scripts/build-gate-jar.sh`` there under a lab-run grant,
+    and fetches ``lab-out/`` back. A jar from an earlier build is removed first, so a build that fetched nothing
+    cannot be mistaken for one that did. A failed build raises CalledProcessError and a missing jar FileNotFoundError;
+    both end the run as a setup failure."""
+    repo = repo or REPO_ROOT
+    jar = repo / ENGINE_OUT_DIR / ENGINE_JAR_NAME
+    jar.unlink(missing_ok=True)
+    remote_jar = f"{ENGINE_OUT_DIR}/{ENGINE_JAR_NAME}"
+    _say(f"windows_hand_test: building the gate jar on a Linux pool host ({ENGINE_BUILD_CLASS}); this takes minutes")
+    run(["lab-remote", "-c", ENGINE_BUILD_CLASS, "--fetch", ENGINE_OUT_DIR, "--",
+         "sh", "-c", f"mkdir -p {ENGINE_OUT_DIR} && scripts/build-gate-jar.sh --copy-to {remote_jar}"],
+        check=True, cwd=repo)
+    return require_jar(jar)
+
+
+def require_jar(jar: Path) -> Path:
+    """*jar* when it is a non-empty file, else FileNotFoundError (a setup failure, never a test result)."""
+    if not jar.is_file() or jar.stat().st_size == 0:
+        raise FileNotFoundError(f"the gate jar {jar} is missing or empty")
+    return jar
+
+
 def _check(run: Runner) -> int:
     changed = _git(run, "diff", "--name-only", "origin/develop...HEAD").stdout.split()
     hits = files_needing_windows(changed)
@@ -523,14 +583,28 @@ def _main(argv: Sequence[str] | None, *, run: Runner, beat: Callable[[Sequence[s
     ap.add_argument("--check", action="store_true", help="say whether this branch needs a Windows run; exit 1 if so")
     ap.add_argument("--uncommitted", action="store_true",
                     help="also test the working tree's uncommitted changes (for an agent that cannot commit)")
+    ap.add_argument("--with-engine", action="store_true",
+                    help="run engine-backed tests: build the gate jar on a Linux pool host and put it in the checkout "
+                         "(no pytest arguments: CI's label-windows step and floor)")
+    ap.add_argument("--jar", help="a gate jar already built (implies --with-engine; skips the build)")
     ap.add_argument("pytest_args", nargs="*", help="pytest arguments, after --")
     ns = ap.parse_args(argv)
     if ns.check:
         return _check(run)
     if not ns.session or not _SESSION_RE.fullmatch(ns.session) or ns.session.lower() in _WINDOWS_DEVICE_NAMES:
         raise SystemExit("windows_hand_test: --session must be 1-40 ASCII letters, digits, - or _, and not a device name")
+    engine = ns.with_engine or ns.jar is not None
+    if engine and ns.set:
+        raise SystemExit("windows_hand_test: --set runs with NX_TEST_T2_SUBSTRATE=none; it cannot take --with-engine or --jar")
+    if engine and ns.jar is None and ns.ref != "HEAD":
+        raise SystemExit("windows_hand_test: --with-engine builds the jar from this worktree (HEAD); "
+                         "for another --ref pass the jar you built as --jar")
     extra = [_check_pytest_arg(a) for a in ns.pytest_args]
     args = (ci_set_args() if ns.set else []) + extra
+    engine_floor: str | None = None
+    if engine and not extra:
+        args = ci_step_args(ENGINE_TEST_STEP, job=ENGINE_JOB)
+        engine_floor = ci_step_run(ENGINE_FLOOR_STEP, job=ENGINE_JOB)
     # The whole suite: the set, then the git-guard xdist step, each with the caller's extra arguments.
     more_runs = [ci_step_args(GIT_GUARD_STEP, job=GIT_GUARD_JOB) + extra] if ns.set else []
     if not args:
@@ -553,6 +627,11 @@ def _main(argv: Sequence[str] | None, *, run: Runner, beat: Callable[[Sequence[s
     if not ns.uncommitted and ns.ref == "HEAD" and _git(run, "status", "--porcelain", "--untracked-files=no").stdout.strip():
         _say("windows_hand_test: the tree has uncommitted changes; they are NOT tested "
              "(commit them, or pass --uncommitted to include them)", err=True)
+    jar_local: Path | None = None
+    if ns.jar is not None:
+        jar_local = require_jar(Path(ns.jar))
+    elif engine:
+        jar_local = build_engine_jar(run)
     run(["ssh", ns.host, f"New-Item -ItemType Directory -Force 'C:\\build\\hand\\{ns.session}' | Out-Null"], check=True)
     bundle_remote: str | None = None
     with tempfile.TemporaryDirectory() as tmp:
@@ -574,10 +653,14 @@ def _main(argv: Sequence[str] | None, *, run: Runner, beat: Callable[[Sequence[s
             local_patch.write_bytes(patch_bytes)
             patch_remote = rf"C:\build\hand\{ns.session}\win-hand.patch"
             run(["scp", "-q", str(local_patch), f"{ns.host}:C:/build/hand/{ns.session}/win-hand.patch"], check=True)
+        jar_remote: str | None = None
+        if jar_local is not None:
+            jar_remote = rf"C:\build\hand\{ns.session}\nexus-service.jar"
+            run(["scp", "-q", str(jar_local), f"{ns.host}:C:/build/hand/{ns.session}/nexus-service.jar"], check=True)
         script = remote_script(
             ns.session, sha, args, bundle=bundle_remote,
-            fixup=ci_step_run(FIXUP_STEP), floor=ci_step_run(FLOOR_STEP) if ns.set else None,
-            patch=patch_remote, more_runs=more_runs,
+            fixup=ci_step_run(FIXUP_STEP), floor=ci_step_run(FLOOR_STEP) if ns.set else engine_floor,
+            patch=patch_remote, more_runs=more_runs, jar=jar_remote,
             more_floors=[ci_step_run(GIT_GUARD_FLOOR_STEP, job=GIT_GUARD_JOB)] if ns.set else [],
         )
         local_ps1 = Path(tmp) / "win-hand.ps1"
