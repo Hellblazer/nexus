@@ -70,6 +70,9 @@ def test_a_listed_type_gets_the_rules_files_text_after_its_label(rules_repo):
     [
         *[(name, True) for name in LISTED],
         ("conexus:nexus-code-review-expert", True),
+        ("conexus:nexus-substantive-critic", True),
+        ("conexus:nexus-deep-analyst", True),
+        ("conexus:nexus-codebase-deep-analyzer", True),
         ("conexus:nexus-test-validator", True),
         ("conexus:code-review-expert", False),
         ("conexus:developer", False),
@@ -89,6 +92,22 @@ def test_the_type_match_is_exact_on_the_bare_name(rules_repo, agent_type, gets_r
     assert (ctx is not None) is gets_rules, agent_type
     if gets_rules:
         assert ctx is not None and ctx.endswith("rules text\n")
+
+
+def test_a_strict_project_or_user_gets_the_same_injection(project_settings_repo, src_user_strict):
+    """The rules keys do not depend on the strictness keys: the project-strict and user-strict fixtures inject the same text."""
+    _, plain = _inject(_with_rules(project_settings_repo()))
+    _, project_strict = _inject(_with_rules(project_settings_repo(subagent_git="strict", advice_block=["pattern_kill"])))
+    assert plain is not None and project_strict is not None
+    assert plain.split("\n\n", 1)[1] == project_strict.split("\n\n", 1)[1] == "rules text\n", "src_user_strict is active for both"
+
+
+def _with_rules(repo):
+    settings = json.loads((repo / ".nexus" / "project.json").read_text(encoding="utf-8"))
+    (repo / ".nexus" / "project.json").write_text(
+        json.dumps({**settings, "subagent_rules": RULES, "subagent_rules_agents": list(LISTED)}), encoding="utf-8")
+    _write_rules(repo, "rules text\n")
+    return repo
 
 
 def test_a_payload_with_no_agent_type_gets_nothing(rules_repo):

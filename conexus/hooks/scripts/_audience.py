@@ -469,7 +469,8 @@ def _branch_fault(text: str) -> "str | None":
 
 def _rules_path_fault(text: str, root: "str | None") -> "str | None":
     """Why *text* cannot name the rules file: an absolute path, a ``..`` part, or (with the checkout *root*) a target, links
-    followed, that is outside the checkout. The one check both readers and the hook's file read use."""
+    followed, that is outside the checkout. The one check both settings readers use; the rules hook reads the real path
+    ``subagent_rules_setting`` resolved after it."""
     if os.path.isabs(text) or text[:1] in ("/", "\\") or text[1:2] == ":":
         return "the path is absolute"
     if ".." in text.replace("\\", "/").split("/"):
