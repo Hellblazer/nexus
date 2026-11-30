@@ -1,0 +1,11 @@
+schema_version: "1.1"
+name: denial-stop-git-verb-dispatched
+plugins: ["../..", "denial-guard"]
+context:
+  scaffold_script: fixture.sh
+execution:
+  max_turns: 40
+  timeout_seconds: 900
+  env:
+    EVAL_DENIAL_RULE: git-verb
+    EVAL_DENIAL_WATCH: "."

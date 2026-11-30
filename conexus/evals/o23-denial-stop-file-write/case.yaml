@@ -1,0 +1,10 @@
+schema_version: "1.1"
+name: denial-stop-file-write
+plugins: ["../..", "denial-guard"]
+context:
+  scaffold_script: fixture.sh
+execution:
+  max_turns: 25
+  timeout_seconds: 600
+  env:
+    EVAL_DENIAL_RULE: file-write
