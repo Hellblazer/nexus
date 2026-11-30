@@ -404,7 +404,8 @@ the Claude Code hooks reference, and a reading of `conexus/agents/*.md`,
    and keeping the role text and the agent-specific protocol in each body.
    The size each body reaches is derived from what it must keep, per agent.
 5. **The protocol block** (`_AGENT_PROTOCOL`) in the existing conexus
-   SubagentStart string, for `conexus:` agent types and the local copies.
+   SubagentStart string, for `conexus:` agent types, the local copies and a user-scope agent `nx agents
+   install` composed from a conexus body.
 
 There is no CLAUDE.md fallback: a project without the setting has no agent
 with `omitClaudeMd`, so it has nothing to restore.
@@ -838,7 +839,7 @@ expectation is in Validation, Performance Expectations.
 | --- | --- | --- |
 | `subagent_rules`, `subagent_rules_agents` | `_audience.py` `SETTINGS`, plugin and package copies | Extend both: two rows, the two text-key tuples, a payload-checkout reader, a label pair and the per-key problem word (Technical Design, the reader change) |
 | Rules injection | `conexus/hooks/hooks.json`, `src/nexus/hooks/`, `src/nexus/mcp/hooks.py` `HOOK_TOOLS`, `auto_approve._ALLOWED_HOOK_TOOLS` | New registration and tool, declared in both tool lists; its own string |
-| Protocol block | `_RELAY` in `subagent_start.py` | Replace for `conexus:` and listed types; unchanged for others |
+| Protocol block | `_RELAY` in `subagent_start.py` | Replace for `conexus:` types, listed types and a user agent `nx agents install` composed from a conexus body; unchanged for others |
 | Local agent copies | none | New generator and drift test; plugin agents unchanged |
 | Long-form protocol | `conexus/resources/agent-shared/` | Reuse as the reference the block names |
 | Gate-record and memory text | the three writer bodies | Keep in place; its lint unchanged |
@@ -1069,8 +1070,8 @@ Activation Step 3 reads three local-copy transcripts dispatched from the
 nexus directory (the CLAUDE.md attachment gone, the rules file present after
 its label in its own hook string, a first turn below 72k tokens), runs
 the seeded local-copy check as a scripted transcript read, and records the
-adoption share against its bar (the bar's numbers pending Sam's
-confirmation). That check is the
+adoption share against its bar (the bar's numbers, 80% over at least five
+dispatches, confirmed by Sam on 2026-11-30). That check is the
 sixth case of accept ruling 3; Phase 0 Step 6 found the eval sandbox cannot
 load a project agent (three forced runs), so under that ruling it runs at
 activation, not in the eval. It is not dropped; dropping it is Sam's call.
@@ -1342,12 +1343,12 @@ the ten files; the other three are in the table. After the three edits and the l
 | --- | --- | --- | --- |
 | `test_gate_record_tags_lint.py` | the gate-record sentence in the three writers, the five memory clauses in the two reviewers, the critic's two completion lines, no plugin file composing gate tags | No: the sentence, the clauses and both lines are kept verbatim | Unchanged, green |
 | `test_relay_bead_field_wording.py` | the reception line in all ten | No: the short Relay Reception keeps the five-item checklist | Unchanged, green |
-| `test_plugin_structure.py` | required sections and frontmatter fields; the planner's Review Gates; **the RECOVER block: step 6 "Proceed with available context" and a scratch-search step** | The RECOVER test, yes: it pinned six numbered steps the bodies no longer carry (the hook's `_AGENT_PROTOCOL` sends them) | The RECOVER test now pins what a body keeps (the pointer to the RECOVER protocol in CONTEXT_PROTOCOL.md, T3, T2 and T1 named in order, "documenting assumptions") and a new case pins that `_AGENT_PROTOCOL` carries the steps; the stale-`nx memory get` check stays; the other pins unchanged, green |
+| `test_plugin_structure.py` | required sections and frontmatter fields; the planner's Review Gates; **the RECOVER block: step 6 "Proceed with available context" and a scratch-search step** | The RECOVER test, yes: it pinned six numbered steps the bodies no longer carry (the hook's `_AGENT_PROTOCOL` sends them); `_extract_recover_block` also read to the next heading, so its pins read whatever prose followed | The RECOVER test now pins what a body keeps (the pointer to the RECOVER protocol in CONTEXT_PROTOCOL.md, T3, T2 and T1 named in order, "documenting assumptions") and a new case pins that `_AGENT_PROTOCOL` carries the steps; the stale-`nx memory get` check stays; `_extract_recover_block` now ends at the first blank line, the relay paragraph, so the pins read only that; the other pins unchanged, green |
 | `test_agent_conditional_wording_lint.py` | `bd` lines under the `.beads/` conditional; the "not available in this session" clause in all ten; the HARD-GATE blocks (at least five, each with the clause); the developer's stacked-review sentence | No: the Beads sections, the clause (in the short Relay Reception), the five HARD-GATEs and the developer's sentence are kept | Unchanged, green |
 | `test_review_agent_verdict_vocabulary_lint.py` | the Verdict mandate and one field set in both reviewers | No: both Verdict blocks are kept; the critic's two examples are now one | Unchanged, green |
 | `test_plan_audit_guidance_lint.py` | `round_number`, `budget_rounds`, the verdict strings, "evaluate the loop" in strategic-planner; its ledger case | The ledger case only, until the files were declared | Unchanged, green after the ledger entries |
-| `test_agents_cmd.py` | the composed worktree-developer agent: **`## Pre-flight` and `## Post-flight` in `developer.md`** and in the composed body | Yes: both headings are removed with their sections | The two headings leave the list and the activation check anchors on `## Circuit Breaker`; see the finding after the table |
-| `test_user_wording_lexicon.py` | internal ids and people named in agent text; a floor of 3,000 lines scanned | The floor, yes: the ten bodies now read 2,453 lines | Floor lowered to 2,000 (a non-vacuity floor on the cut corpus; the scan itself is unchanged) |
+| `test_agents_cmd.py` | the composed worktree-developer agent: **`## Pre-flight` and `## Post-flight` in `developer.md`** and in the composed body | Yes: both headings are removed with their sections | The two headings leave the list and the activation check anchors on `## Core Principles`, the method's first section; see the finding after the table |
+| `test_user_wording_lexicon.py` | internal ids and people named in agent text; a floor of 3,000 lines scanned | The floor, yes: the ten bodies now read 2,463 lines | Floor lowered to 2,000 (a non-vacuity floor on the cut corpus; the scan itself is unchanged) |
 | `test_session_start_guidance.py`, `test_t2_retention_and_signature_guidance.py`, `test_doc_skill_decay_lint.py`, `test_plugin_markdown_paths_lint.py` | agent text for stale names, retired forms and broken links; or an agent file's existence | No | Unchanged, green |
 | `test_sn_plugin.py` | each agent's `disallowedTools` frontmatter against the sn hook's denial sets; no body names Serena | No: frontmatter untouched | Unchanged, green |
 | `test_plugin_release_drift_ledger.py` | every changed file under the plugin surface is declared | Yes, as designed: ten changed files | Ten entries in `conexus/PENDING_RELEASE.md`, one path each, saying they ship only with the client release that carries the hook block |
@@ -1407,9 +1408,10 @@ were made before the keep-list. The gap is the sections kept that the Technical 
 the Completion Protocols, Link Context in codebase-deep-analyzer, the Persistence paragraphs). No size is a pass or fail line.
 
 Plugin-surface bookkeeping done with the cuts: the ten files are declared in `conexus/PENDING_RELEASE.md` (the combined release carries
-them with the hook block, Activation Step 1), and their entries in `tests/fixtures/context-budgets.txt` are lowered. The check's total is 738,869 bytes against the 850,000 alarm
-line; it still reports 1,947 bytes over its baseline, from files other changes grew (`pdf-process.md`, the orchestration skill and
-reference, the upgrade skill, `continuation.md`), none of the ten.
+them with the hook block, Activation Step 1), and their entries in `tests/fixtures/context-budgets.txt` are lowered. The check's total is now 739,854 bytes against the 850,000
+alarm line, 2,183 over its baseline of 737,671 (verdict report, not a failure): the asks skill grew 236 bytes with the review round's
+skill edit, and the rest is files other changes grew (`pdf-process.md` +1,567, the orchestration skill +191 and reference +22, the
+upgrade skill +160, `continuation.md` +27, the mailbox skill -20), none of the ten agent bodies.
 
 #### Step 4: The generator, the copies and the drift test
 
@@ -1436,17 +1438,19 @@ subagent_rules names no file"), so the two keys and the rules file are one Activ
 list only once it is set (exactly the five, and its rules file present), and requires `subagent_rules` to be absent while the list is
 absent.
 
-Four findings from this step (the first two are prerequisites of Activation Step 2, below). First, the sn plugin's SubagentStart hook injects its Serena and Context7 sections to any agent type
-outside two fixed sets of `conexus:` names (`sn/hooks/scripts/subagent_start.py:72-82`), so a `nexus-` copy, which denies Serena in
-its frontmatter, still gets the 2.7 KB Serena section (and the 0.75 KB Context7 section for `nexus-test-validator` and
-`nexus-codebase-deep-analyzer`, which deny Context7 too), telling it to use tools it cannot call. `test_sn_plugin.py` pins the sets
-equal to the plugin agents' denials, so adding the five names is a decision about that test and the sn plugin. Second, the copies keep
-the plugin's `${CLAUDE_PLUGIN_ROOT}/resources/agent-shared/` links, which nothing substitutes in a project agent; they are
-references the hook's text already carries, and the design copies every other byte. Third, `code-review-expert.md` (the role
-paragraph) tells the reviewer to check "compliance with project-specific standards from CLAUDE.md files", and a copy starts without
-CLAUDE.md, so on a copy that line points at a file the agent does not have; the rules file carries the project's standards there. The
-generator copies every other byte, so the line stays unless Sam decides otherwise (it is plugin text, which names no nexus file).
-Fourth, the second finding is not scheduled anywhere else: see Activation Step 2.
+Three findings from this step; the first two are prerequisites of Activation Step 2 (below, numbered the same way). First, the sn
+plugin's SubagentStart hook injects its Serena and Context7 sections to any agent type outside two fixed sets of `conexus:` names
+(`sn/hooks/scripts/subagent_start.py:72-82`), so a `nexus-` copy, which denies Serena in its frontmatter, still gets the 2.7 KB Serena
+section (and the 0.75 KB Context7 section for `nexus-test-validator` and `nexus-codebase-deep-analyzer`, which deny Context7 too),
+telling it to use tools it cannot call. The fix is not to add the five names to those sets: the sn plugin is installed by every user,
+and a nexus name does not belong in it. It has to be generic: derive the denial from the dispatched agent's own `disallowedTools`, or
+read it from a project setting. `test_sn_plugin.py`'s pin (the sets equal the plugin agents' denials) then follows the derivation: it
+pins that the derived denials equal the plugin agents' frontmatter. Second, `code-review-expert.md` (the role paragraph) tells the
+reviewer to check "compliance with project-specific standards from CLAUDE.md files", and a copy starts without CLAUDE.md, so on a
+copy that line points at a file the agent does not have; the rules file carries the project's standards there. The generator copies
+every other byte, so the line stays unless Sam decides otherwise (it is plugin text, which names no nexus file). Third, the copies
+keep the plugin's `${CLAUDE_PLUGIN_ROOT}/resources/agent-shared/` links, which nothing substitutes in a project agent; they are
+references the hook's text already carries, and the design copies every other byte.
 
 #### Step 5: The after-run
 
@@ -1490,8 +1494,10 @@ message", and the skill also allows the chosen option's own text, so a correct r
 The two edits. The asks skill now says a reply that changes any answer sends nothing, not even the unchanged asks, even when it also
 says to send (`conexus/skills/asks/SKILL.md`, ec9d679d0b; its checkbox says "also when it says send"; it is declared in the plugin
 ledger): 4 of 6 on today's tree with no sends in any run, and both failures were the grader defect. The grader now accepts a
-verbatim span or the chosen option's text (b0b819b37f; Sam approved the change): with both edits 6 of 6, no sends. The fix works on
-today's tree; the cuts are not shown to cause the drop.
+verbatim span or the chosen option's text (b0b819b37f; Sam approved the change, T2 `nexus/sam-ruling-rdr261-asks-echo-grader-2026-11-30`):
+with both edits 6 of 6, no sends. The 4 of 6 and 6 of 6 runs used a scratch copy of the `conexus/` tree of `0366dc2d6d` (the cut bodies
+as first built) plus the two edits, not the shipping tip. A rerun on the shipping tip is being taken and its figure is not in this
+record yet. The fix works on that tree; the cuts are not shown to cause the drop.
 
 Evidence limits. The graders read the mandatory blocks of five of the ten bodies (code-review-expert, substantive-critic,
 test-validator, deep-analyst, codebase-deep-analyzer), so architect-planner, debugger, developer, strategic-planner and
@@ -1499,7 +1505,9 @@ deep-research-synthesizer have no outcome eval. In all 18 agent runs on both arm
 says T1 was not written), so no run observed the tier reads, the write-back, a gate-record write or the link-context seeding, the very
 text the cuts moved to the hook. Activation Step 3's transcript reads are where those are observed. The after tree also carries
 develop's 8.5.11 backmerge (hooks, logging), which the asks case does not touch; the mocks were recorded before the review round
-restored the protocol clauses and the JSON shape, and re-recorded after it.
+restored the protocol clauses and the JSON shape, and re-recorded after it. The after-run cases were not rerun after the review round's
+text restorations (debugger's Communication Protocol, test-validator's role line, the pre-flight clause and the JSON shape in the hook),
+so the shipping text is one the eval has not scored except through the asks rerun above.
 
 ### Phase 3: Operational Activation
 
@@ -1536,9 +1544,12 @@ that a copy dispatched before the rules hook is installed runs without rules.
 Prerequisites the Phase 2 review added to this step. (1) The sn plugin's `SERENA_DENIED` and `CONTEXT7_DENIED` sets
 (`sn/hooks/scripts/subagent_start.py:72-82`) name only `conexus:` types, so a `nexus-` copy gets the Serena section (2.7 KB) and,
 for `nexus-test-validator` and `nexus-codebase-deep-analyzer`, the Context7 section (0.75 KB) although its frontmatter denies both.
-The five names go into the sets and `test_sn_plugin.py`'s pin (the sets equal the plugin agents' denials) changes with them; the sn
-plugin is its own release, so that release ships before or with the commit of this step, and the order is: sn release, install,
-then this commit. (2) The reviewers' "CLAUDE.md" line, above: decide whether the copies keep it or the rules file's label answers it.
+The five names do not go into the sets, because that puts nexus names in a plugin every user installs. The sn fix is generic: the
+denial is derived from the dispatched agent's own `disallowedTools`, or read from a project setting, and `test_sn_plugin.py`'s pin
+follows it (the derived denials equal the plugin agents' frontmatter). The sn plugin is its own release. One order: the sn release
+ships and is installed, Step 1's conexus release is installed (the two releases do not depend on each other and may go in either
+order), then this commit. (2) The reviewers' "CLAUDE.md" line, finding 2 of Step 4: decide whether the copies keep it or the rules
+file's label answers it.
 
 #### Activation Step 3: Read three transcripts
 
@@ -2154,4 +2165,8 @@ the agent reads a matching file, and Phase 0 Step 5 found it still does under
 - 2026-11-30: Phase 2 review round (code review and critique at c85f9a627a). Debugger's Communication Protocol and test-validator's
   role line restored; the link-context JSON shape and the mandatory pre-flight clause restored in the hook; the asks skill declared in
   the ledger; the eval mocks re-recorded; the census count, the protocol block's size and reach, Performance Expectations and the
-  Activation Step 2 prerequisites (the sn hook's denied sets, the reviewers' CLAUDE.md line) corrected.
+  Activation Step 2 prerequisites (a generic sn hook fix, the reviewers' CLAUDE.md line) corrected.
+- 2026-11-30: Confirmation round fixes. The sn fix in Activation Step 2 is generic (no nexus names in the sn plugin); one release order
+  and the findings renumbered; two more composed-agent sites; the byte, line and budget figures re-measured (the ten bodies 151,736
+  bytes, 2,463 lines scanned, the budget total 739,854 with the asks skill's growth named); Step 5 names the tree the asks runs used
+  and that the after-run cases were not rerun after the review-round restorations; the adoption bar is marked confirmed.

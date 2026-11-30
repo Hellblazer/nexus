@@ -215,9 +215,13 @@ def test_the_autolink_recipe_gives_the_json_shape_the_auto_linker_reads() -> Non
     found = re.search(r"\{\"targets\".*\}", _NX_AUTOLINK)
     assert found, "the recipe shows no JSON entry"
     entry = json.loads(found.group(0))
-    assert entry["source_agent"] and entry["targets"][0]["link_type"]
-    contexts = read_link_contexts([{"content": json.dumps({**entry, "targets": [{**entry["targets"][0], "tumbler": "1.2.3"}]})}])
-    assert [(c.target_tumbler, c.link_type) for c in contexts] == [("1.2.3", entry["targets"][0]["link_type"])]
+    target = entry["targets"][0]
+    assert entry["source_agent"] and target["link_type"]
+    key = next((k for k in ("tumbler", "target_tumbler") if k in target), None)
+    assert key, "the recipe's entry names no tumbler key the auto-linker reads"
+    # replace only the placeholder VALUE: the key under test is the recipe's own
+    contexts = read_link_contexts([{"content": json.dumps({**entry, "targets": [{**target, key: "1.2.3"}]})}])
+    assert [(c.target_tumbler, c.link_type) for c in contexts] == [("1.2.3", target["link_type"])]
 
 
 def test_the_protocol_keeps_the_pre_flight_reads_mandatory_and_names_the_only_valid_skip() -> None:
