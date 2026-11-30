@@ -56,6 +56,7 @@ def engine(tmp_path):
         "NX_SERVICE_HOST": "127.0.0.1",
         "NX_SERVICE_PORT": str(server.server_address[1]),
         "NX_SERVICE_TOKEN": "test-token",
+        "NX_TEST_STRICT_LEGACY_ONLY": "1",  # RDR-260: these read the old scan's routing events, not the target rule's
     })
     env.pop("NX_SERVICE_URL", None)
     try:

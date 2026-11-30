@@ -8,16 +8,16 @@ For **when to use which retrieval interface**, see [Querying Guide](querying-gui
 
 | Server | Entry point | Tools | Purpose |
 |---|---|---|---|
-| `nexus` | `nx-mcp` | 51 | Storage tiers, retrieval, orchestration, diagnostics |
+| `nexus` | `nx-mcp` | 52 | Storage tiers, retrieval, orchestration, diagnostics |
 | `nexus-catalog` | `nx-mcp-catalog` | 10 | Document catalog, link graph, tumbler resolution |
 
 The `nexus` and `nexus-catalog` servers register automatically when you install the plugin (`/plugin install conexus@nexus-plugins`). No separate install. The `.mcpb` extension registers only `nexus` — catalog tools (`search`, `link`, etc. on the `nexus-catalog` server) are unavailable in Claude Desktop until the plugin also ships a second `.mcpb` entry.
 
 **Substrate dependency**: since RDR-155, every persistent tier (T2 + T3 storage/retrieval tools) routes through the native nexus-service (`nx daemon service`, Postgres 17 + pgvector), not a ChromaDB daemon. A single `nx init` provisions and starts it and offers to register the OS autostart unit so it survives reboots (RDR-174 collapsed flow). See [Getting Started § Install](getting-started.md#install) for the install walkthrough and [Container Integration](container-integration.md) for the multi-process / multi-host model.
 
-## `nexus` — retrieval + storage (51 tools)
+## `nexus` — retrieval + storage (52 tools)
 
-Of the 51 registered tools, 49 are for agents; 2 are internal `hook_*` tools the plugin's own hooks call. Three of the 49 are the deprecated `plan_*` aliases.
+Of the 52 registered tools, 49 are for agents; 3 are internal `hook_*` tools the plugin's own hooks call. Three of the 49 are the deprecated `plan_*` aliases.
 
 Full tool names follow `mcp__plugin_conexus_nexus__<tool>`.
 
@@ -170,10 +170,10 @@ reference context it used to print is loaded on demand, one topic at a time.
 
 ### Hook-tier tools (internal plumbing, RDR-215)
 
-The remaining 2 of the 51 registered tools are `hook_*` entries
+The remaining 3 of the 52 registered tools are `hook_*` entries
 (`src/nexus/mcp/hooks.py`, `nexus.mcp.hooks.HOOK_TOOLS`). Each ports a
 conexus plugin `hooks.json` entry to a `hook_*` MCP tool.
-`hook_subagent_start` is what `hooks.json` WIRES for `SubagentStart` (an
+`hook_subagent_start` and `hook_subagent_rules` are what `hooks.json` WIRES for `SubagentStart` (each an
 `mcp_tool` call). `hook_auto_approve` is not: it moved to the command tier at
 bead nexus-17i1n, because an `mcp_tool` hook cannot return a permission
 decision and it shipped inert as an `mcp_tool` entry in conexus 7.55.0. It
@@ -184,15 +184,16 @@ step A1, and the bd-close gate, Stop verification, StopFailure, PostCompact
 and divergence-language hook tools (`hook_pre_close_verification`,
 `hook_stop_verification`, `hook_stop_failure`, `hook_post_compact`,
 `hook_divergence_language_guard`) at cleanup steps A2 and A3; the wire
-snapshot moved with them. There is no reason to call either remaining tool by
+snapshot moved with them. There is no reason to call any remaining tool by
 hand, and their own tool descriptions say so ("not meant to be invoked
-directly"). Listed here only so the 51-tool count reconciles with the tables
+directly"). Listed here only so the 52-tool count reconciles with the tables
 above, which cover the 49 tools an agent calls directly:
 
 | Tool | Fires on |
 |---|---|
 | `hook_auto_approve` | PreToolUse — auto-approves an allowlisted `mcp__plugin_conexus_*` tool; gives no answer on PermissionRequest |
 | `hook_subagent_start` | SubagentStart — assembles a starting subagent's context (RDRs, T2, T1, tool guidance) |
+| `hook_subagent_rules` | SubagentStart — gives an agent type a project lists the project's rules file, in a context string of its own (`subagent_rules`, `subagent_rules_agents`) |
 
 ## `nexus-catalog` — document catalog (10 tools)
 

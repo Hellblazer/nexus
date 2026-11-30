@@ -28,7 +28,10 @@ GUARD_ROWS: list[tuple[str, str, str]] = [
     ("git pull", "pass", "deny"),
     ("git cherry-pick abc1234", "pass", "deny"),
     ("git revert abc1234", "pass", "deny"),
-    ("git branch newb", "pass", "pass"),
+    # The fixture's cwd is the primary checkout. Strict runs the target rule (RDR-260 row A: the primary is read-only to subagent git,
+    # a closed read-only list) ahead of the old scan, and `branch <name>` is not on that list, so a branch made there is denied. The
+    # old scan's "branch <new>" is allowed in a linked worktree the agent was given, which this fixture is not.
+    ("git branch newb", "pass", "deny"),
     ("git branch -d foo", "pass", "deny"),
     ("git branch -D foo", "deny", "deny"),
     ("git branch --delete --force foo", "deny", "deny"),

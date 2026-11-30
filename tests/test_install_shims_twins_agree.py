@@ -35,6 +35,8 @@ import stat
 import subprocess
 from pathlib import Path
 
+from tests._platform import SHELL_HALVES_POSIX_ONLY, scrubbed_env
+
 _REPO = Path(__file__).resolve().parents[1]
 _SHIMS_SH = _REPO / "src" / "nexus" / "_install" / "shims.sh"
 _CORE = _REPO / "src" / "nexus" / "_install" / "shims_core.py"
@@ -139,18 +141,19 @@ def _sh(snippet: str, tools: Path, bin_dir: Path) -> subprocess.CompletedProcess
     return subprocess.run(
         ["bash", "-c", f'. "{_SHIMS_SH}"; {snippet}'],
         capture_output=True, text=True,
-        env={
-            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-            "HOME": str(tools.parent / "home"),
-            "NX_TOOLS_DIR": str(tools),
-            "NX_BIN_DIR": str(bin_dir),
-        },
+        env=scrubbed_env(
+            PATH=os.environ.get("PATH", "/usr/bin:/bin"),
+            HOME=str(tools.parent / "home"),
+            NX_TOOLS_DIR=str(tools),
+            NX_BIN_DIR=str(bin_dir),
+        ),
     )
 
 
 _HOSTILE = "nx$(touch${IFS}PWNED)"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_hostile_shim_left_by_history_is_pruned(tmp_path: Path) -> None:
     """THE measurement that motivated the collapse, kept as a pin.
 
@@ -190,6 +193,7 @@ def test_a_hostile_shim_left_by_history_is_pruned(tmp_path: Path) -> None:
     assert not (Path.cwd() / "PWNED").exists()
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_the_dispatch_keeps_stdout_clean(tmp_path: Path) -> None:
     """stdout is RESERVED for results here. Callers write
     ``dir=$(nx_tools_dir) || exit 1``, and a diagnostic on stdout is how a

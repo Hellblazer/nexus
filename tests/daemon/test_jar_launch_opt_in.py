@@ -340,13 +340,21 @@ def test_mismatch_unknown_lease_artifact_allows_with_warning(
     monkeypatch.delenv("NEXUS_SERVICE_BIN", raising=False)
 
     warnings: list[tuple[str, dict]] = []
-    orig_warning = ssd._log.warning
+    real_log = ssd._log
 
-    def _capture_warning(event, **kw):
-        warnings.append((event, kw))
-        return orig_warning(event, **kw)
+    class _TeeLog:
+        """Records ``warning`` and forwards every call to the real logger.
+        Replaces the module's ``_log``; a method patched onto the structlog
+        lazy proxy would stay pinned on it after the undo."""
 
-    monkeypatch.setattr(ssd._log, "warning", _capture_warning)
+        def warning(self, event, **kw):
+            warnings.append((event, kw))
+            return real_log.warning(event, **kw)
+
+        def __getattr__(self, name):
+            return getattr(real_log, name)
+
+    monkeypatch.setattr(ssd, "_log", _TeeLog())
     # No "artifact" key at all — the pre-fix lease shape.
     _raise_or_warn_on_artifact_mismatch(tmp_path, {"host": "127.0.0.1", "port": 1234})
     assert any(e == "storage_service_artifact_unverifiable" for e, _ in warnings)

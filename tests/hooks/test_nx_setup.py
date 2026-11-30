@@ -346,7 +346,7 @@ def box(tmp_path: Path) -> Box:
 
 def _alive(pid: int) -> bool:
     """Whether the process *pid* is running. Windows: an exit-code query, because
-    ``os.kill(pid, 0)`` there TERMINATES the process."""
+    ``os.kill(pid, 0)`` there sends Ctrl-C to the target's console group."""
     if not IS_WINDOWS:
         try:
             os.kill(pid, 0)

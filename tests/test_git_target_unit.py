@@ -1,0 +1,650 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The ``target`` rule beside its case table (RDR-260 Phase 1): failure paths with an injected resolver, the subset laws, the
+bypass catalogue, the replay, the pinned git, the oracle and the HEAD-ask cost.
+
+``tests/test_git_target_rule.py`` drives the whole case table through the hook as a subprocess. These tests call
+``_git_target.verdict`` and the guard's ``body`` in process where a test needs a resolver that raises or sleeps, a loop over
+every case, or the module's own tables.
+"""
+from __future__ import annotations
+
+import importlib.util
+import io
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import time
+import warnings
+
+import pytest
+
+from tests._module_seam import setattr_in
+
+from tests import _git_target_bypass_catalogue as CAT
+from tests import _git_target_cases as C
+from tests import _git_target_repos as R
+from tests import _git_target_replay as REPLAY
+from tests.hooks.audience_harness import plain_home, write_user_settings
+
+import _git_target as G  # noqa: E402 -- the cases module puts the routing directory on sys.path
+import _git_target_oracle as O  # noqa: E402
+import _git_target_resolver as RS  # noqa: E402
+import _git_target_tables as T  # noqa: E402
+import _user_git_seatbelt as SB  # noqa: E402
+
+PROJECT_ROOT = pathlib.Path(__file__).parent.parent
+SCRIPTS = PROJECT_ROOT / "conexus" / "hooks" / "scripts"
+GUARD = SCRIPTS / "routing" / "subagent_git_write_requires_orchestrator.py"
+HARNESS = PROJECT_ROOT / "tests" / "hooks" / "audience_harness.py"
+WINDOWS = sys.platform == "win32"
+
+
+class World:
+    def __init__(self, layout: R.Layout) -> None:
+        self.layout = layout
+        p = layout.primary
+        sp = (lambda q: q.as_posix()) if WINDOWS else str  # Git Bash spells a path with forward slashes
+        self.subs = {
+            "<primary>": sp(p), "<nested>": sp(layout.nested), "<sibling>": sp(layout.sibling), "<holder>": sp(layout.holder),
+            "<other>": sp(layout.other), "<scratch>": sp(layout.scratch), "<link>": sp(layout.link), "<common>": sp(layout.common),
+            "<linknested>": sp(layout.link_nested), "<bare>": sp(layout.bare),
+            "<primary-win>": str(p), "<primary-fwd>": p.as_posix(), "<primary-msys>": str(p),
+        }
+        self.cwds = {"primary": p, "nested": layout.nested, "sibling": layout.sibling, "holder": layout.holder, "other": layout.other,
+                     "scratch": layout.scratch, "bare": layout.bare}
+
+    def expand(self, text: str) -> str:
+        for k, v in self.subs.items():
+            text = text.replace(k, v)
+        return text
+
+
+@pytest.fixture(scope="module")
+def world(tmp_path_factory: pytest.TempPathFactory):
+    layout = R.build(tmp_path_factory.mktemp("target-unit") / "repos", settings={"subagent_git": "target"})
+    old = os.environ.get("CLAUDE_PROJECT_DIR")
+    os.environ["CLAUDE_PROJECT_DIR"] = str(layout.primary)
+    os.environ.pop("CDPATH", None)
+    try:
+        yield World(layout)
+    finally:
+        if old is None:
+            os.environ.pop("CLAUDE_PROJECT_DIR", None)
+        else:
+            os.environ["CLAUDE_PROJECT_DIR"] = old
+
+
+def _applicable() -> list[C.Case]:
+    return [c for c in C.CASES if c.agent and not c.env and c.windows in ("both", "windows" if WINDOWS else "posix") and "cd:cdpath-env" not in c.tags]
+
+
+# ---- the classification (RDR-260 A2.2 and A2.5, on the git of this machine) ------------------------------------------------------
+
+
+def test_the_primary_is_the_parent_of_the_common_dir_from_every_checkout(world: World) -> None:
+    """A2.2: from the primary, a nested worktree, a sibling worktree and a plain directory inside the primary, the session
+    repository's primary is the same directory; from another repository or no repository it is that one or none."""
+    L = world.layout
+    for d in (L.primary, L.nested, L.sibling, L.holder):
+        res = RS.GitResolver([str(d)], RS.Budget(3.0))
+        assert res.has_session and os.path.realpath(res.primary) == os.path.realpath(L.primary), d
+    assert not RS.GitResolver([str(L.scratch)], RS.Budget(3.0)).has_session
+    assert os.path.normcase(RS.GitResolver([str(L.other)], RS.Budget(3.0)).primary) == os.path.normcase(os.path.realpath(L.other))
+
+
+def test_each_directory_classifies_by_gits_own_answer_not_by_a_path_prefix(world: World) -> None:
+    """A2.5: a worktree nested inside the primary's directory is a worktree; the plain directory that holds it is the
+    primary; another repository and a scratch directory are elsewhere; a path inside the common .git is the primary; a symlink
+    to the primary is the primary; a path that does not exist is classified by its nearest existing ancestor."""
+    L = world.layout
+    res = RS.GitResolver([str(L.primary)], RS.Budget(3.0))
+    assert res.classify(str(L.primary)) == "primary"
+    assert res.classify(str(L.nested)) == "worktree"
+    assert res.classify(str(L.sibling)) == "worktree"
+    assert res.classify(str(L.holder)) == "primary"
+    assert res.classify(str(L.other)) == "elsewhere"
+    assert res.classify(str(L.scratch)) == "elsewhere"
+    assert res.classify(str(L.bare)) == "elsewhere", "a bare repository: rev-parse --show-toplevel exits 128 there, its git dir says elsewhere"
+    assert res.classify(str(L.other / ".git")) == "elsewhere", "another repository's own .git directory"
+    assert res.classify(str(L.common / "hooks")) == "primary"
+    assert res.classify(str(L.common / "worktrees" / "one")) == "primary"
+    assert res.classify(str(L.nested / "no" / "such" / "dir")) == "worktree"
+    assert res.classify(str(L.primary / "no" / "such")) == "primary"
+    if L.link.is_symlink():
+        assert res.classify(str(L.link)) == "primary"
+    assert res.classify_gitdir(str(L.common)) == "primary"
+    assert res.classify_gitdir(str(L.common / "worktrees" / "one")) == "worktree"
+    assert res.classify_gitdir(str(L.other / ".git")) == "elsewhere"
+
+
+# ---- failure paths, with a resolver passed in -----------------------------------------------------------------------------------
+
+
+class _Raises(RS.GitResolver):
+    def _run_raw(self, cwd, *args, step):
+        raise RS.SpawnFailed("git could not be run (" + step + ")")
+
+
+class _Slow(RS.GitResolver):
+    def _run_raw(self, cwd, *args, step):
+        time.sleep(0.15)
+        self.budget.spawn_timeout(step)
+        return super()._run_raw(cwd, *args, step=step)
+
+
+def test_a_resolver_that_raises_denies_a_command_with_a_git_word(world: World) -> None:
+    res = _Raises([str(world.layout.primary)], RS.Budget(3.0))
+    v = G.verdict("git status", str(world.layout.nested), None, resolver=res)
+    assert v is not None and v.row == "FAIL" and "could not be run" in v.reason
+
+
+def test_a_resolver_that_raises_allows_a_command_with_no_git_word(world: World) -> None:
+    res = _Raises([str(world.layout.primary)], RS.Budget(3.0))
+    assert G.verdict("ls -la", str(world.layout.nested), None, resolver=res) is None
+    assert G.verdict("echo 'unclosed", str(world.layout.nested), None, resolver=res) is None
+
+
+def test_a_seatbelt_state_row_fails_closed_when_git_cannot_be_read(world: World) -> None:
+    """The seatbelt reads 'nothing to lose' when its spawn fails; under target an unreadable state row denies."""
+    res = _Raises([str(world.layout.primary)], RS.Budget(3.0))
+    assert SB.decide("git reset --hard", str(world.layout.nested)) is not None  # the seatbelt alone, with a real git
+    v = G.verdict("git reset --hard", str(world.layout.nested), None, resolver=res)
+    assert v is not None and v.row == "FAIL"
+
+
+def test_a_rule_that_raises_denies_a_command_with_a_git_word(world: World, monkeypatch) -> None:
+    monkeypatch.setattr(G, "_row_a", lambda ctx: (_ for _ in ()).throw(RuntimeError("boom")))
+    v = G.verdict("git status", str(world.layout.primary))
+    assert v is not None and v.row == "FAIL" and "RuntimeError" in v.reason
+
+
+def test_the_budget_ends_the_check_and_the_hook_still_answers(world: World) -> None:
+    res = _Slow([str(world.layout.primary)], RS.Budget(0.25))
+    t0 = time.monotonic()
+    v = G.verdict("git commit -m x && git status", str(world.layout.nested), None, resolver=res)
+    assert v is not None and v.row == "FAIL", v
+    assert time.monotonic() - t0 < 2.0
+
+
+def test_every_spawn_is_capped_at_one_and_a_half_seconds_inside_the_total_budget() -> None:
+    b = RS.Budget(10.0)
+    assert b.spawn_timeout("x") <= RS.SPAWN_TIMEOUT_S == 1.5
+    assert RS.Budget(0.4).spawn_timeout("x") <= 0.4
+    with pytest.raises(RS.SpawnFailed):
+        RS.Budget(0.0).spawn_timeout("x")
+
+
+def test_the_windows_budget_is_four_seconds_less_the_startup_with_a_floor() -> None:
+    assert RS.windows_budget(1.0) == 3.0
+    assert RS.windows_budget(0.5) == 3.5
+    assert RS.windows_budget(3.9) == 1.5
+    assert RS.windows_budget() == pytest.approx(3.7), "the default is the measured Windows start-up (269 ms on qwent), rounded up"
+
+
+def test_an_import_error_of_the_rule_denies_a_git_command_and_allows_the_rest(tmp_path: pathlib.Path) -> None:
+    """The guard imports the rule inside its own handler: a module that cannot be imported is a failure path, not an allow."""
+    copy = tmp_path / "scripts"
+    shutil.copytree(SCRIPTS, copy, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    (copy / "routing" / "_git_target_gate.py").write_text("raise ImportError('broken for the test')\n", encoding="utf-8")
+    layout = R.build(tmp_path / "repos", settings={"subagent_git": "target"})
+    home = plain_home(tmp_path / "home")
+    script = copy / "routing" / GUARD.name
+
+    def run(cmd: str) -> dict:
+        payload = {"tool_name": "Bash", "tool_input": {"command": cmd}, "agent_id": "a1", "agent_type": "w", "cwd": str(layout.nested)}
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update({"CLAUDE_PROJECT_DIR": str(layout.primary), "NX_HOOK_PYTHON": sys.executable})
+        done = subprocess.run([sys.executable, str(HARNESS), home, str(script)], input=json.dumps(payload), capture_output=True,
+                              text=True, encoding="utf-8", timeout=30, env=env)
+        assert done.returncode == 0, done.stderr
+        return json.loads(done.stdout)["hookSpecificOutput"] if done.stdout.strip() else {}
+
+    denied = run("git add f.txt")
+    assert denied.get("permissionDecision") == "deny" and "could not read" in denied["permissionDecisionReason"]
+    low = denied["permissionDecisionReason"].lower()  # the crash text of the guard's own handler says the same as every row
+    assert "stop and hand back" in low and not any(w in low for w in ("rephrase", "run it again", "spell it", "try again")), low
+    assert run("ls -la") == {}
+
+
+# ---- the subset laws -------------------------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def restore_sys_path():
+    """The guard import adds its own dirs to sys.path; put the list back afterwards without rebinding it."""
+    saved = list(sys.path)
+    yield
+    sys.path[:] = saved
+
+
+@pytest.fixture
+def target_guard(world: World, monkeypatch):
+    """The real guard module, run in process under a project that says ``target`` (``body`` is what the hook runs)."""
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(world.layout.primary))
+    monkeypatch.setenv("NX_HOOK_PYTHON", sys.executable)
+    saved_path = list(sys.path)  # the guard import adds its own dirs; restore them, never rebind sys.path
+    mod = _guard_module()
+    import _audience as aud  # noqa: PLC0415
+
+    monkeypatch.setattr(aud, "_ACCOUNT_HOME_OVERRIDE", plain_home(world.layout.root / "home"))
+    try:
+        yield mod
+    finally:
+        sys.path[:] = saved_path
+
+
+def _denies(c: C.Case) -> bool:
+    """Does the case table expect a deny (every row with a row name does; there is no escape under target)."""
+    return bool(c.row)
+
+
+def test_seatbelt_denials_are_a_subset_of_the_gates_denials_with_and_without_the_escape(world: World, target_guard, capsys) -> None:
+    """Driven through the guard's ``body`` (the gate, escape and all), not ``verdict``: every command the seatbelt denies is
+    denied under target, and still denied when it carries a ``# routing-allow:`` comment, because the seatbelt has no escape."""
+    primary = str(world.layout.primary)
+    pool = [(world.expand(c.cmd), str(world.cwds[c.cwd])) for c in _applicable() if not any(t.startswith("escape") for t in c.tags)]
+    pool += [(cmd.replace("{repo}", primary), primary) for cmds in CAT.DENIED.values() for cmd in cmds]
+    denied = escaped = 0
+    for cmd, cwd in pool:
+        if SB.decide(cmd, cwd) is None:
+            continue
+        denied += 1
+        assert _inproc(target_guard, cmd, cwd, capsys) == "deny", f"the seatbelt denies {cmd!r} and the gate allows it"
+        with_escape = cmd + C._ESC
+        if SB.decide(with_escape, cwd) is not None:
+            escaped += 1
+            assert _inproc(target_guard, with_escape, cwd, capsys) == "deny", f"the gate lets an escape past a seatbelt deny: {cmd!r}"
+    assert len(pool) > 400 and denied > 40 and escaped > 40, (len(pool), denied, escaped)
+
+
+def test_no_escape_passes_any_row(world: World, target_guard, capsys) -> None:
+    """Sam's ruling (2026-11-30): a ``# routing-allow:`` comment passes no command under target, on any row. Every escape case
+    denies through the guard's ``body``, and the table has an escape case for each row and every ``escape-ruled`` one among them."""
+    seen: set[str] = set()
+    ruled = 0
+    for c in _applicable():
+        if not any(t.startswith("escape:") for t in c.tags):
+            continue
+        seen.add(str(c.row))
+        ruled += "escape-ruled" in c.tags
+        got = _inproc(target_guard, world.expand(c.cmd), str(world.cwds[c.cwd]), capsys)
+        assert got == "deny", f"{c.cmd!r} ({c.row}) with an escape comment: {got}, expected deny"
+    assert seen == {"A", "S", "FAIL"}, seen
+    assert ruled >= 3, ruled
+
+
+@pytest.fixture(scope="module")
+def strict_world(tmp_path_factory: pytest.TempPathFactory):
+    layout = R.build(tmp_path_factory.mktemp("target-strict") / "repos", settings={"subagent_git": "strict"})
+    yield World(layout)
+
+
+def _guard_module():
+    os.environ["NX_HOOK_INTERPRETER_REEXEC"] = "1"
+    sys.path.insert(0, str(SCRIPTS))
+    sys.path.insert(0, str(SCRIPTS / "routing"))
+    spec = importlib.util.spec_from_file_location("subagent_git_guard_under_test", GUARD)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _inproc(mod, cmd: str, cwd: str, capsys) -> str:
+    payload = {"tool_name": "Bash", "tool_input": {"command": cmd}, "agent_id": "a1", "agent_type": "w", "cwd": cwd}
+    capsys.readouterr()
+    mod._T0 = time.monotonic()  # the hook's deadline runs from its start; an in-process call starts one per command
+    try:
+        mod.body(payload)
+    except SystemExit:
+        pass
+    out = capsys.readouterr().out
+    return "deny" if '"permissionDecision": "deny"' in out or '"permissionDecision":"deny"' in out else "allow"
+
+
+def test_target_denials_are_a_subset_of_strict_denials(strict_world: World, monkeypatch, capsys, restore_sys_path) -> None:
+    """Strict runs the old scan AND the target rule, so a user's strict, or a stale strict in a branch's copy of the project
+    file, never runs a weaker rule than target."""
+
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(strict_world.layout.primary))
+    monkeypatch.setenv("NX_HOOK_PYTHON", sys.executable)
+    mod = _guard_module()
+    import _audience as aud  # noqa: PLC0415
+
+    home = plain_home(strict_world.layout.root / "home")
+    monkeypatch.setattr(aud, "_ACCOUNT_HOME_OVERRIDE", home)
+    examined = 0
+    for c in _applicable():
+        if not _denies(c):
+            continue
+        cmd, cwd = strict_world.expand(c.cmd), str(strict_world.cwds[c.cwd])
+        examined += 1
+        assert _inproc(mod, cmd, cwd, capsys) == "deny", f"target denies {cmd!r} ({c.row}) from {c.cwd}, strict allows it"
+    assert examined > 150
+
+
+# ---- the bypass catalogue and the replay ------------------------------------------------------------------------------------------
+
+
+def test_the_bypass_catalogue_of_rounds_1_to_9_denies_in_the_primary(world: World) -> None:
+    primary = str(world.layout.primary)
+    total = 0
+    for fam, cmds in CAT.DENIED.items():
+        for cmd in cmds:
+            total += 1
+            assert G.verdict(cmd.replace("{repo}", primary), primary) is not None, f"{fam}: {cmd!r} passes"
+    assert total > 100 and len(CAT.DENIED) >= 8
+
+
+def test_the_replay_of_the_denied_command_classes(world: World) -> None:
+    """The classes the process audit measured (R1): linked-worktree writes and reads, read-only git in the primary, scratch and
+    other repositories, remote hosts, and the few writes aimed at the primary. Each command is scrubbed and has its verdict."""
+    wrong = []
+    for cmd, cwd, row in REPLAY.REPLAY:
+        got = G.verdict(world.expand(cmd), str(world.cwds[cwd]))
+        if (got.row if got else None) != row:
+            wrong.append((cmd, cwd, row, got.row if got else None))
+    assert not wrong, wrong
+    assert len(REPLAY.REPLAY) >= 60
+    assert sum(1 for _c, _w, r in REPLAY.REPLAY if r is None) >= 40, "most denied commands were not aimed at the primary (R1)"
+
+
+# ---- the deny text is at most 400 BYTES -----------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("char", ["a", "\u00e9", "\u4e2d", "\U0001f600"])
+@pytest.mark.parametrize("key", ["A", "S", "FAIL"])
+def test_the_deny_text_is_cut_by_bytes_never_by_characters(key: str, char: str) -> None:
+    long = char * 300
+    kw = {"A": {"what": long, "target": long}, "S": {"what": long, "why": long}, "FAIL": {"step": long}}[key]
+    text = G._text(key, **kw)
+    raw = text.encode("utf-8")
+    assert len(raw) <= 400, (key, char, len(raw))
+    assert raw.decode("utf-8") == text, "never cut inside a character"
+    assert "violation, not a workaround" in text
+
+
+def test_a_deny_through_the_hook_with_a_non_ascii_path_is_at_most_400_bytes(tmp_path: pathlib.Path) -> None:
+    root = tmp_path / ("\u00fcn\u00efc\u00f6d\u00e9-" * 5)  # short enough for native Windows MAX_PATH once the nested worktree is under it
+    layout = R.build(root, settings={"subagent_git": "target"})
+    home = plain_home(tmp_path / "home")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update({"CLAUDE_PROJECT_DIR": str(layout.primary), "NX_HOOK_PYTHON": sys.executable, "PYTHONIOENCODING": "utf-8"})
+    sp = (lambda q: q.as_posix()) if WINDOWS else str
+    assert len("\u4e2d" * 66) <= 70 < len(("\u4e2d" * 66).encode("utf-8")), "the case must fit the old cut by characters and not by bytes"
+    seen = {}
+    for label, cmd, cwd in (
+        ("A", "git commit -m x", layout.primary),
+        ("A", f"git -C {sp(layout.primary)} commit -m x", layout.nested),
+        ("S", "git reset --hard", layout.nested),
+        # 66 characters (a character-counting cut leaves it alone) of 3 bytes each (198 bytes): the cut must be by bytes
+        ("A", "git " + "\u4e2d" * 66, layout.primary),
+    ):
+        payload = {"tool_name": "Bash", "tool_input": {"command": cmd}, "agent_id": "a1", "agent_type": "w", "cwd": str(cwd)}
+        done = subprocess.run([sys.executable, str(HARNESS), home, str(GUARD)], input=json.dumps(payload), capture_output=True,
+                              encoding="utf-8", timeout=30, env=env, cwd=str(layout.scratch))
+        assert done.returncode == 0, done.stderr
+        reason = json.loads(done.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+        seen[label] = max(seen.get(label, 0), len(reason.encode("utf-8")))
+        assert len(reason.encode("utf-8")) <= 400, (cmd, len(reason.encode("utf-8")), reason)
+        assert "violation, not a workaround" in reason
+        if "\u4e2d" in cmd:
+            assert "..." in reason, "the 198-byte verb was not cut: only a byte count would cut it"
+    assert set(seen) == {"A", "S"}
+
+
+# ---- the seatbelt's state rows run on the rule's budgeted git, and its function is put back --------------------------------------------
+
+
+class _Recording(RS.GitResolver):
+    steps: list[str]
+
+    def run(self, cwd, *args, step="git"):
+        self.steps.append(step)
+        return super().run(cwd, *args, step=step)
+
+
+def test_the_seatbelts_decide_calls_the_patched_run_git_and_it_is_restored(world: World) -> None:
+    original = SB._run_git
+    res = _Recording([str(world.layout.primary)], RS.Budget(3.0))
+    res.steps = []
+    v = G.verdict("git reset --hard", str(world.layout.nested), None, resolver=res)
+    assert v is not None and v.row == "S"
+    assert "seatbelt state" in res.steps, "the seatbelt's decide no longer reaches the rule's budgeted git through _run_git: " + str(res.steps)
+    assert SB._run_git is original, "the seatbelt's own function was not put back"
+
+
+def test_the_seatbelts_function_is_put_back_when_decide_raises(world: World, monkeypatch) -> None:
+    original = SB._run_git
+
+    def boom(command, cwd):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(SB, "decide", boom)
+    v = G.verdict("git status", str(world.layout.nested))
+    assert v is not None and v.row == "FAIL"
+    assert SB._run_git is original
+
+
+# ---- the tables ---------------------------------------------------------------------------------------------------------------------
+
+
+def test_the_pinned_git_names_every_builtin_of_an_installed_git_no_newer_than_it() -> None:
+    out = subprocess.run(["git", "--version"], capture_output=True, text=True, check=True).stdout
+    installed = tuple(int(x) for x in out.split()[2].split(".")[:2])
+    pinned = tuple(int(x) for x in T.PINNED_GIT.split(".")[:2])
+    if installed > pinned:
+        pytest.skip(f"git {installed} is newer than the pinned {pinned}: a verb it added is the next pin's to name")
+    cmds = subprocess.run(["git", "--list-cmds=builtins,main"], capture_output=True, text=True, check=True).stdout.split()
+    assert not (set(cmds) - T.GIT_BUILTINS), sorted(set(cmds) - T.GIT_BUILTINS)
+
+
+def test_the_tables_print_and_the_allowlist_is_closed(capsys) -> None:
+    """Prints the read-only allowlist, so a review reads it; every verb carries flags."""
+    out = sys.stdout.write
+    with capsys.disabled():
+        out("\nRDR-260 read-only allowlist (pinned git %s)\n" % T.PINNED_GIT)
+        for verb in T.READ_VERBS:
+            spec = T._READ.get(verb)
+            out(f"  {verb}: " + (f"{len(spec.long)} long flags, short {spec.short!r}+{spec.shortv!r}" if spec else "conditioned form") + "\n")
+    assert len(T.READ_VERBS) >= 25 and "commit" not in T.READ_VERBS
+    for verb, spec in T._READ.items():
+        assert not any(f.startswith(("output", "ext-diff", "textconv", "open-files")) for f in spec.long), verb
+    for name in ("--output", "-O", "--ext-diff", "--textconv"):
+        assert T.read_only_ok("log", [name])[0] is False
+
+
+def test_the_failure_path_trigger_names_every_git_verb_after_an_expansion() -> None:
+    """``$G <verb>`` can be git: the text trigger of the failure path reads every builtin, the commonest write verbs included."""
+    for verb in ("commit", "push", "add", "status", "checkout", "reset", "rebase", "merge", "stash"):
+        assert G.verdict_relevant(f"$G {verb} -m x"), verb
+    assert not G.verdict_relevant("$CC -O2 main.c") and not G.verdict_relevant("ls -la")
+
+
+def test_raw_path_exists_checks_the_part_before_the_first_dotdot_on_every_os(monkeypatch) -> None:
+    """Win32 collapses ``X\\..`` before it looks, so ``lexists`` of the whole path says yes for a missing ``X``; the rule must say no.
+    ``os.path.lexists`` is faked to answer as Win32 does (the whole path exists, the prefix does not), so this runs on every OS."""
+    import _git_target_parse as P  # noqa: PLC0415
+
+    present = {"/scratch", "/scratch/real"}
+
+    def fake(path: str) -> bool:
+        collapsed = os.path.normpath(path)  # what Win32 does to ``..`` before it touches the disk
+        return collapsed in present or (path in present)
+
+    setattr_in(monkeypatch, P, "os.path.lexists", fake)
+    assert fake("/scratch/missing/..") and not fake("/scratch/missing"), "the fake answers as Win32 does"
+    assert P.raw_path_exists("/scratch/missing/..") is False, "a missing prefix before the first .. cannot be placed"
+    assert P.raw_path_exists("/scratch/missing/../real") is False
+    assert P.raw_path_exists("/scratch/real/..") is True
+    assert P.raw_path_exists("/scratch/real") is True
+    assert P.raw_path_exists("/scratch/nothing") is False
+
+
+def test_an_abbreviation_of_an_allowed_flag_is_not_on_the_allowlist() -> None:
+    assert T.read_only_ok("diff", ["--stat"])[0] is True
+    assert T.read_only_ok("diff", ["--sta"])[0] is False
+    assert T.read_only_ok("log", ["--oneline", "-5", "-n", "3"])[0] is True
+
+
+# ---- the oracle -------------------------------------------------------------------------------------------------------------------
+
+
+def _git_runner(layout: R.Layout):
+    def run(cwd: str, *args: str) -> str:
+        return R.git(cwd, *args).stdout
+
+    return run
+
+
+def test_the_oracle_stores_a_snapshot_then_reports_a_change_naming_the_stored_command(tmp_path: pathlib.Path, monkeypatch) -> None:
+    layout = R.build(tmp_path / "repos", settings={"subagent_git": "target"})
+    home = plain_home(tmp_path / "home")
+    import _audience as aud  # noqa: PLC0415
+
+    monkeypatch.setattr(aud, "_ACCOUNT_HOME_OVERRIDE", home)
+    run = _git_runner(layout)
+    p = str(layout.primary)
+    assert O.compare_and_store(p, run, "git status", "s1", "target") is None, "the first snapshot has nothing to compare with"
+    assert O.compare_and_store(p, run, "git log", "s1", "target") is None, "nothing changed"
+    (layout.primary / "f.txt").write_text("edited by a command\n", encoding="utf-8")
+    line = O.compare_and_store(p, run, "git log -1", "s2", "target", legacy="allow")
+    assert line is not None and "status" in line["changed"] and line["candidate_command"] == "git log"
+    assert line["old_scan"] == "allow" and line["candidate_session"] == "s1"
+    R.git(layout.primary, "commit", "-q", "-am", "by the main session")
+    line = O.compare_and_store(p, run, "git diff", "s2", "target")
+    assert line is not None and {"head", "index", "refs"} <= set(line["changed"])
+    log = pathlib.Path(home) / ".config" / "nexus" / O.DIRNAME / "oracle.log"
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 2
+
+
+def test_the_oracle_status_takes_no_index_lock(tmp_path: pathlib.Path, monkeypatch) -> None:
+    layout = R.build(tmp_path / "repos", settings={"subagent_git": "target"})
+    home = plain_home(tmp_path / "home")
+    import _audience as aud  # noqa: PLC0415
+
+    monkeypatch.setattr(aud, "_ACCOUNT_HOME_OVERRIDE", home)
+    seen: list[tuple[str, ...]] = []
+
+    def run(cwd: str, *args: str) -> str:
+        seen.append(args)
+        return R.git(cwd, *args).stdout
+
+    O.take(str(layout.primary), run)
+    assert ("--no-optional-locks", "status", "--porcelain") in seen
+    assert len(seen) == 5, "five git spawns and two file reads, as RDR-260 counts the oracle's cost"
+    assert not (layout.common / "index.lock").exists()
+
+
+def test_a_stored_snapshot_of_another_format_is_replaced_and_noted(tmp_path: pathlib.Path, monkeypatch) -> None:
+    layout = R.build(tmp_path / "repos", settings={"subagent_git": "target"})
+    home = plain_home(tmp_path / "home")
+    import _audience as aud  # noqa: PLC0415
+
+    monkeypatch.setattr(aud, "_ACCOUNT_HOME_OVERRIDE", home)
+    run = _git_runner(layout)
+    p = str(layout.primary)
+    O.compare_and_store(p, run, "x", "s", "target")
+    _folder, path = O._paths(p)
+    stored = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+    stored["format"] = 999
+    pathlib.Path(path).write_text(json.dumps(stored), encoding="utf-8")
+    line = O.compare_and_store(p, run, "y", "s", "target")
+    assert line is not None and line["event"] == "format-skew"
+    assert json.loads(pathlib.Path(path).read_text(encoding="utf-8"))["format"] == O.FORMAT
+
+
+def test_the_oracle_at_stop_runs_only_under_target(tmp_path: pathlib.Path, monkeypatch) -> None:
+    plain = R.build(tmp_path / "plain", settings=None)
+    target = R.build(tmp_path / "target", settings={"subagent_git": "target"})
+    home = plain_home(tmp_path / "home")
+    import _audience as aud  # noqa: PLC0415
+
+    monkeypatch.setattr(aud, "_ACCOUNT_HOME_OVERRIDE", home)
+    folder = pathlib.Path(home) / ".config" / "nexus" / O.DIRNAME
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(plain.primary))
+    O.at_stop({"cwd": str(plain.primary), "session_id": "s"})
+    assert not folder.exists(), "no snapshot under the seatbelt"
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(target.primary))
+    O.at_stop({"cwd": str(target.primary), "session_id": "s"})
+    assert len(list(folder.glob("*.json"))) == 1, "one snapshot under target"
+    O.at_stop({"cwd": "/nonexistent-dir-for-the-test", "session_id": "s"})  # never raises
+
+
+def test_the_shim_compares_at_a_subagent_stop_and_cannot_change_its_outcome(tmp_path: pathlib.Path) -> None:
+    layout = R.build(tmp_path / "repos", settings={"subagent_git": "target"})
+    home = plain_home(tmp_path / "home")
+    code = (
+        "import os, sys\n"
+        f"sys.path.insert(0, {str(SCRIPTS)!r})\n"
+        "import _audience\n"
+        f"_audience._ACCOUNT_HOME_OVERRIDE = {home!r}\n"
+        "import nx_hook_shim as shim\n"
+        "shim._compare_primary_at_stop(sys.stdin.buffer.read())\n"
+        "shim._compare_primary_at_stop(b'not json')\n"
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["CLAUDE_PROJECT_DIR"] = str(layout.primary)
+    done = subprocess.run([sys.executable, "-c", code], input=json.dumps({"cwd": str(layout.primary), "session_id": "s"}).encode(),
+                          capture_output=True, env=env, timeout=30)
+    assert done.returncode == 0, done.stderr
+    assert list((pathlib.Path(home) / ".config" / "nexus" / O.DIRNAME).glob("*.json"))
+
+
+# ---- latency (RDR-260 Phase 1 done-when: p95 at most 400 ms on macOS and 1,000 ms on native Windows) ---------------------------------
+
+
+def _p95(xs: list[float]) -> float:
+    xs = sorted(xs)
+    return xs[max(0, int(len(xs) * 0.95) - 1)]
+
+
+def test_the_hook_answers_inside_the_latency_ceiling_and_the_windows_start_up_leaves_the_rule_its_budget(tmp_path, capsys) -> None:
+    """Runs the hook as a subprocess over an allow case that needs no git (the start-up) and over allow cases that do (the
+    rule), under target AND under the seatbelt in a repository with a tracked project file (the HEAD-ask cost). The figures
+    print with ``-s``; a p95 over the RDR's ceiling WARNS (it is a fact for the reviewer), over twice the ceiling it fails (a
+    loaded CI host is not a regression). The derived Windows budget is 4 s less the start-up p95, floor 1.5 s."""
+    ceiling = 0.4 if not WINDOWS else 1.0
+    out = sys.stdout.write
+    results: dict[str, float] = {}
+    start_up: list[float] = []
+    for label, settings in (("target", {"subagent_git": "target"}), ("seatbelt, tracked project file", {"preflight": "true"})):
+        layout = R.build(tmp_path / label.split(",")[0] / "repos", settings=settings)
+        home = plain_home(tmp_path / label.split(",")[0] / "home")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update({"CLAUDE_PROJECT_DIR": str(layout.primary), "NX_HOOK_PYTHON": sys.executable})
+
+        def timed(cmd: str, cwd: pathlib.Path) -> float:
+            payload = {"tool_name": "Bash", "tool_input": {"command": cmd}, "agent_id": "a1", "agent_type": "w", "cwd": str(cwd)}
+            t0 = time.perf_counter()
+            done = subprocess.run([sys.executable, str(HARNESS), home, str(GUARD)], input=json.dumps(payload), capture_output=True,
+                                  text=True, encoding="utf-8", timeout=30, env=env, cwd=str(layout.scratch))
+            assert done.returncode == 0, done.stderr
+            return time.perf_counter() - t0
+
+        if not start_up:
+            start_up = [timed("ls -la", layout.nested) for _ in range(15)]
+        nested = layout.nested.as_posix() if WINDOWS else str(layout.nested)
+        rule = [timed(c, layout.primary) for c in ("git status --short", "git log --oneline -3", f"git -C {nested} add f.txt && git -C {nested} commit -m x") * 4]
+        results[label] = _p95(rule)
+    with capsys.disabled():
+        out(f"\nhook start-up p95 {_p95(start_up) * 1000:.0f} ms; "
+            + "; ".join(f"{k} p95 {v * 1000:.0f} ms" for k, v in results.items())
+            + f" (ceiling {ceiling * 1000:.0f} ms); Windows budget would be {RS.windows_budget(_p95(start_up)):.2f} s\n")
+    for label, p95 in results.items():
+        if p95 > ceiling:
+            warnings.warn(f"RDR-260 latency: {label} p95 {p95 * 1000:.0f} ms is over the {ceiling * 1000:.0f} ms ceiling", stacklevel=1)
+        assert p95 <= 2 * ceiling, (label, p95)
+    assert RS.windows_budget(_p95(start_up)) >= RS.WINDOWS_BUDGET_FLOOR_S
+
+
+def test_the_stop_comparison_leaves_the_hooks_own_timeout_a_margin() -> None:
+    """The SubagentStop comparison runs before the nudge verb and takes ``AT_STOP_S``; hooks.json gives the stop hook 10 s."""
+    hooks = json.loads((PROJECT_ROOT / "conexus" / "hooks" / "hooks.json").read_text(encoding="utf-8"))
+    entries = [h for e in hooks["hooks"]["SubagentStop"] for h in e["hooks"]]
+    timeout = min(int(h["timeout"]) for h in entries)
+    assert O.AT_STOP_S + 3.0 <= timeout, f"AT_STOP_S {O.AT_STOP_S} leaves under 3 s of the stop hook's {timeout} s for the nudge verb"
+    assert O.MAX_S <= 1.0, "the PreToolUse oracle keeps the RDR's one second"

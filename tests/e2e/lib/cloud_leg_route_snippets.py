@@ -618,3 +618,22 @@ REEMBED_PROBES = {
     "POST /v1/vectors/reembed/plan": ("route-reembed-plan-unregistered", REEMBED_PLAN_REFUSAL, "reembed plan of an unregistered source refused"),
     "POST /v1/vectors/reembed/jobs": ("route-reembed-jobs-unregistered", REEMBED_JOBS_REFUSAL, "reembed jobs of an unregistered source refused"),
 }
+
+ADMIN_STORAGE = r"""
+from nexus.db.t2.http_token_store import HttpTokenStore, TokenAdminAuthError
+# nexus-6np86: GET /v1/admin/storage is operator-only (the root token). The cloud leg's credential may be a tenant's, which
+# the route refuses with a 403: that still exercised the route (the client called it, the engine answered), so a refusal
+# is a pass and the body is checked only when the credential is the operator's. Read-only, nothing is written.
+with HttpTokenStore() as store:
+    try:
+        body = store.admin_storage()
+    except TokenAdminAuthError as exc:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        assert status in (401, 403), f"admin storage refused with {status}"
+        print("admin storage refused for this credential:", status)
+    else:
+        assert isinstance(body, dict), "GET /v1/admin/storage did not answer a JSON object"
+        for key in ("databases", "relations", "wal", "free_space"):
+            assert key in body, f"admin storage body has no {key!r}"
+        print("admin storage keys:", sorted(body))
+"""

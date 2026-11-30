@@ -41,6 +41,9 @@ from pathlib import Path
 import pytest
 
 from _generation_harness import SAFE_BASE_PATH, fabricate_generation
+from tests._platform import SHELL_HALVES_POSIX_ONLY
+
+pytestmark = SHELL_HALVES_POSIX_ONLY
 
 _INSTALL = Path(__file__).resolve().parents[2] / "src" / "nexus" / "_install"
 _DIST = "tinyhold"

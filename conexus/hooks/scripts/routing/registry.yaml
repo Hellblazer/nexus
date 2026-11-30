@@ -43,7 +43,8 @@ rules:
     matcher: Bash
     mode: block
     rationale: >-
-      where `subagent_git` is `strict` (set in the project's tracked
+      where `subagent_git` is `target` (RDR-260: deny by resolved target, in
+      _git_target.py) or `strict` (the scan below and the target rule; set in the project's tracked
       .nexus/project.json or conexus.json, or in the user's own conexus.json;
       the default is a short deny list, see _user_git_seatbelt.py), subagents
       never write the index/history OR

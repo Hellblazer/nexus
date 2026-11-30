@@ -517,7 +517,7 @@ def test_a_lease_that_cannot_be_taken_because_it_is_unreadable_exits_75_naming_t
 _real_acquire = _suite_lease.acquire
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every file, so an unreadable pid file cannot be built")
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root reads every file, and Windows ignores chmod 000, so an unreadable pid file cannot be built")
 def test_a_pid_file_chmod_000_is_held_not_reclaimed_with_the_real_filesystem(lease_root: Path) -> None:
     lease = lease_root / _suite_lease.RESOURCE
     lease.mkdir(parents=True)
@@ -533,7 +533,7 @@ def test_a_pid_file_chmod_000_is_held_not_reclaimed_with_the_real_filesystem(lea
         pid.chmod(0o600)
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root searches every directory, so an unreadable lease dir cannot be built")
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root searches every directory, and Windows ignores chmod 000, so an unreadable lease dir cannot be built")
 def test_a_lease_dir_chmod_000_is_held_not_reclaimed_with_the_real_filesystem(lease_root: Path) -> None:
     lease = lease_root / _suite_lease.RESOURCE
     lease.mkdir(parents=True)

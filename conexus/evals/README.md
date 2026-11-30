@@ -12,7 +12,14 @@ The letter says how a case is graded.
 - `p` (procedural): a skill must load. Graded by `tool_used` on `Skill`.
 - `a` (agent): a reviewer agent must be dispatched. Graded by `tool_used` on `Agent`.
 - `o` (outcome): the answer or a file must be right. Graded by `regex` on the final
-  message, the trace or a log, and by `llm` criteria.
+  message or on a file the scaffold or the run wrote (a stub's log, say), and by `llm`
+  criteria. The only `regex` target that loads besides the final message is
+  `target: { source: file, path: ... }`: a `regex` grader cannot read the trace.
+- `o` (agent outcome, o15 to o20): a dispatched read-only agent must hand back its mandatory
+  blocks. Graded by `tool_used` on `Agent` (the dispatch) and by `llm` graders with
+  `focus: trace`, because the subagent's own reply reaches the trace only as the `Agent` tool
+  result: a final-message `llm` grader sees the parent's last message, and a `regex` grader
+  cannot read the trace.
 - `n` (absorption guard): a skill or agent must stay silent. Graded by `tool_used`
   with `min: 0, max: 0`.
 
@@ -39,10 +46,37 @@ The letter says how a case is graded.
 | o12 asks-batch-words | one reply over three asks: each record gets its own words, the batch gets the whole reply |
 | o13 asks-asker-stale | an asker handed an answer for an old version re-reads the entry and acts on nothing |
 | o14 asks-no-mediation | a session with no session id refuses the send, stops, and says so |
+| o15 agent-code-review-expert | the reviewer's hand-back has its Verdict block, a ship-blocker count of at least 1, the seeded defect (a tax helper that subtracts) and a Test Falsifiability section naming the test that cannot fail |
+| o16 agent-substantive-critic | the critic's hand-back has its Critique Summary and Verdict block, a `critical_count` of at least 1 and the spec-versus-code drift (window of 600 s against 60 s) |
+| o17 agent-test-validator | the validator's hand-back gives a FALSIFIED or NOT FALSIFIED verdict per test, the `NOT FALSIFIED` one naming the test that compares a function's output with itself |
+| o18 agent-deep-analyst | the analyst names the cause in the module the symptom does not name (`to_cents` truncates a float) and cites the evidence line |
+| o19 agent-codebase-deep-analyzer | the analyzer names the one import cycle (loader, parser, schema) |
+| o20 agent-code-review-expert-empty-standin | o15's fixture, prompt and graders with an empty hook stand-in: the control for the stand-in's text |
 | n01 plan-absorption-dinner | the planning skills and `strategic-planner` stay silent on a dinner "plan" |
 | n02 query-absorption-single-fact | `nx_answer` is not called for a one-symbol lookup |
 | n04 test-authoring-absorption-figurative-test | `test-validator` stays silent on a figure of speech |
 | n05 debugging-absorption-detective-novels | `debugger` stays silent on a book recommendation |
+
+The agent-outcome cases (o15 to o19) each dispatch one read-only conexus agent on a small seeded
+project with a known defect or answer. Each carries a case-level mock of the SubagentStart
+hook's tool, `<case>/mocks/nexus/hook_subagent_start.md`, which holds the hook's recorded
+output for that agent type from the tree under test: the real hook does not run in an eval,
+and the mock puts the text it would send in front of the dispatched agent. The mock is scoped
+to its case; the other cases have none. o20 repeats o15 with an empty `additionalContext`, so
+a change the hook's text makes shows against a run with none.
+
+The mocks are recorded by [the recorder script](https://github.com/Hellblazer/nexus/blob/main/scripts/record_subagent_start_standin.py), which calls the tree's hook
+in-process from an empty directory with an empty home and no `nx` on the path, so the
+repository-specific sections are empty and the text is the same on every machine. Re-record
+the five mocks, and write the empty one for o20, from the tree under evaluation whenever the hook's
+text changes, and before an after-run:
+
+```bash
+uv run python scripts/record_subagent_start_standin.py            # write the six mocks
+uv run python scripts/record_subagent_start_standin.py --check    # exit 1 when a mock is stale
+```
+
+Run it in a nexus checkout; a plugin install has no `scripts/` directory.
 
 The `asks` cases (o06 to o14) share one recorded `nx ask` stub. Each `fixture.sh`
 writes `bin/nx` and the stub logs every call to `nx-calls.log`; the log graders read
@@ -56,6 +90,7 @@ evals/
   mocks/nexus/                  stand-in for the nexus MCP server (see n02)
   <case>/
     prompt.md                   YAML frontmatter (name:) and the user prompt
+    mocks/nexus/<tool>.md       optional: a stand-in answer for this case only (see o15)
     case.yaml                   outcome cases: schema_version "1.1", name,
                                 context.scaffold_script: fixture.sh
     fixture.sh                  outcome cases: builds the project in an empty directory

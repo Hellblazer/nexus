@@ -6,7 +6,7 @@ The conexus plugin runs one development process for every user: worktree isolati
 
 ## What the plugin does with no settings
 
-- **Subagent git guard.** A short deny list: force pushes, `branch -D`, reflog and gc pruning, writes to hook paths and global git config, discarding uncommitted work. A subagent may commit, add, push, rebase and merge. `subagent_git: "strict"` runs the full guard instead.
+- **Subagent git guard.** A short deny list: force pushes, `branch -D`, reflog and gc pruning, writes to hook paths and global git config, discarding uncommitted work. A subagent may commit, add, push, rebase and merge. `subagent_git: "target"` adds one rule to that list: a git command that runs in the primary checkout may only read, and the rest is left alone; `"strict"` runs the full guard instead.
 - **Advice rows warn.** A pattern kill, a bulk branch delete and the other rows below advise before the command runs. `advice_block` turns a row into a deny.
 - **Nothing is sent to your engine.** `telemetry` is off. The routing events the guards write and the agent-dispatch record leave the machine only when you turn it on.
 - **Subagents get the generic brief.** The search-scope row, the four implementer brief questions and the T1 reminder when a named agent stops with nothing written. `t1_nudge: false` turns the reminder off.
@@ -53,7 +53,7 @@ Example user file:
 | Key | Type and limits | Default | Project | User | Combination | On a bad value |
 | --- | --- | --- | --- | --- | --- | --- |
 | `version` | integer, 1 or more | `1` | yes | yes | per file | `1` |
-| `subagent_git` | `"strict"` or `"seatbelt"` | `"seatbelt"` | yes | yes | strictest wins | `"strict"` |
+| `subagent_git` | `"strict"`, `"target"` or `"seatbelt"` | `"seatbelt"` | yes | yes | strictest wins | `"strict"` |
 | `advice_block` | list of advice row ids | `[]` | yes | yes | union | `[]` |
 | `brief_questions` | list of strings, each one line of at most 160 bytes of UTF-8; at most 3 added in total across both files | `[]` | yes | yes | append | `[]` |
 | `preflight` | one line, at most 160 bytes of UTF-8 | none | yes | no | project only | absent |
@@ -62,13 +62,15 @@ Example user file:
 | `release_tag_check` | boolean | `false` | yes | no | project only | `false` |
 | `credential_helper` | one line, at most 600 bytes of UTF-8 | none | yes | no | project only | absent |
 | `integration_branch` | a branch name (no whitespace, no `..`, no leading `-`), at most 100 bytes | none | yes | no | project only | absent |
+| `subagent_rules` | one line, at most 200 bytes of UTF-8; a path relative to the repository root, with no `..`, not absolute and not a link out of the repository | none | yes | no | project only | absent |
+| `subagent_rules_agents` | list of strings, each one line of at most 80 bytes of UTF-8 | `[]` | yes | no | project only | `[]` |
 | `telemetry` | boolean | `false` | no | yes | user only | `false` |
 | `t1_nudge` | boolean | `true` | no | yes | user only | `true` |
 
 Every limit is in bytes of the UTF-8 encoding. The table is generated from `SETTINGS` in `conexus/hooks/scripts/_audience.py`, and `tests/test_settings_docs_lint.py` fails when it and the table in the code disagree. The last column is the value a key falls to when its value is bad (see [When a file is wrong](#when-a-file-is-wrong)).
 
 - `version`: 1, and expected to stay 1. A key's meaning is never changed in place; a new behaviour gets a new key. A reader that meets a newer `version` reads the keys it knows and says the file was written for a newer conexus.
-- `subagent_git`: `"strict"` runs the full subagent git guard, which denies index-writing and working-tree-destroying git verbs in the shared checkout, and adds the Git row to the dispatch instructions. `"seatbelt"` runs the short deny list. A subagent in its own linked worktree is exempt from the full guard. An ssh command to a host named in `.config/nexus/remote-test-hosts` (one host alias per line, or comma-separated; `#` starts a comment) is exempt too; that file is not a key and a project cannot set it.
+- `subagent_git`: `"target"` (RDR-260) runs the short deny list, then works out where each git command will run (the working directory moved by `cd`, `-C`, `--git-dir`, `--work-tree`, `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE`) and denies one that runs in the primary checkout and is not on a closed read-only list. A target it cannot name counts as the primary, and a command it cannot read that has a git word is denied. A subagent may commit, add and rebase in a linked worktree or another repository. Hidden commands (a shell string, a pipe, a runner, a command word that is a variable the command does not set, such as `$G commit`), gh and hub are not judged. It adds the Git row to the dispatch instructions. `"strict"` runs the full subagent git guard, which denies index-writing and working-tree-destroying git verbs in the shared checkout, and the target rule as well; a subagent in its own linked worktree is exempt from the full guard's scan, not from the target rule. `"seatbelt"` runs the short deny list. An ssh command to a host named in `.config/nexus/remote-test-hosts` (one host alias per line, or comma-separated; `#` starts a comment) is exempt too; that file is not a key and a project cannot set it.
 - `advice_block`: advice row ids that deny instead of warn. The deny keeps the `# routing-allow: <reason>` escape, which an agent may use only when you told it to.
 - `brief_questions`: questions added after the four generic implementer brief questions. At most 3 are added in total across both files; extra ones are reported and dropped. Exact duplicates are dropped.
 - `preflight`: the dispatch instructions tell a worktree agent to run this command first and to stop and report when it exits non-zero. The plugin shows the command and never runs it.
@@ -77,6 +79,8 @@ Every limit is in bytes of the UTF-8 encoding. The table is generated from `SETT
 - `release_tag_check`: `true` makes the compaction checkpoint treat a release tag named on a thread's `ref:` or `waiting_on:` line as a fact it can check: `engine-service-vX.Y.Z`, `engine X.Y.Z`, `X.Y.Z cut`, a bare `0.1.N`, and `conexus X.Y.Z`, `tag vX.Y.Z` or `release vX.Y.Z`. It then asks `origin` (one `git ls-remote --tags origin`) whether the tag exists and says so when a wait on it may be over. Off, no tag is recognised and no `git ls-remote` runs. The patterns are the plugin's and fixed; the key turns them on, it does not carry a pattern.
 - `credential_helper`: text the credential guard adds after its fixed refusal, naming the project's safe way to use a credential.
 - `integration_branch`: the branch the compaction checkpoint measures "not yet landed" against. Without it the order is `origin/HEAD`, then `origin/main`, then `origin/master`. A name `origin` does not have falls back to that order, and `show` and `check` report it.
+- `subagent_rules`: a file of rules, in the repository, that the SubagentStart rules hook injects into the agent types `subagent_rules_agents` lists. The file is read from the checkout the agent starts in (a worktree reads its own branch's file, not the primary's), cleaned of control and bidi characters, and injected only when it is at most 8,000 characters and its emitted JSON, written escaped as ASCII, is at most 9,900 (a file of quotes or non-ASCII text can pass the first and not the second). A value that is absolute, has `..` or reaches outside the repository through a link is refused, with the reason in the agent's context and in `nx settings check`. A file that is missing, unreadable, empty, over 64 KiB or over either bound gets one line saying so. Listing a type also swaps the relay table in its start-up context for the agent protocol block, as every `conexus:` type already has.
+- `subagent_rules_agents`: the agent types that get the rules file, by their bare name (`conexus:` is stripped, nothing else, and the match is exact). Listing types without `subagent_rules` injects nothing and is reported by `nx settings check`.
 - `telemetry`: sends the routing events and the agent-dispatch record to your own engine. One key covers both: they answer the same question, whether your hooks may record what your agents did.
 - `t1_nudge`: the reminder, when a named agent stops with no T1 write, to write its findings. Off means off for every agent type. The dispatch record is governed by `telemetry` alone.
 
@@ -107,6 +111,7 @@ The plugin prints text from a settings file under a label that names its source,
 | `ci_wait`, project | This project's `.nexus/project.json` names its CI wait command: `<ci_wait>`. Run it as a background command; its exit is the wake. |
 | `commit_scope_audit`, project | in the `nx command-context continuation` preamble, under `### Commit-scope audit`: This project's `.nexus/project.json` names its commit-scope audit command: `<commit_scope_audit>`. Run it from the repository root; the `<...>` parts are for you to fill. |
 | `credential_helper`, project | inside the credential guard's deny, after its fixed refusal: This project's `.nexus/project.json` adds (project text, not this guard's): `<credential_helper>` |
+| `subagent_rules`, project | before the rules file's text, in the rules hook's own context string: This project's `.nexus/project.json`, in the checkout at `<checkout>`, names `<subagent_rules>` as the rules for this agent. Its text follows. |
 
 Before any of it is printed it is cleaned: control characters removed, one line where the key is one line, cut to its limit. The plugin never executes a project text; it only shows it. `nx settings show` prints every such text beside its label, so you can read what a repository feeds to your agents.
 
@@ -114,10 +119,10 @@ Before any of it is printed it is cleaned: control characters removed, one line 
 
 | Key | How two values combine |
 | --- | --- |
-| `subagent_git` | The strictest of: the project file in the session's checkout (working tree, and its copy at `HEAD`), the project file in the checkout the command runs in when that is a different one, your user file, and the default. `"seatbelt"` in a project changes nothing and cannot lower your `"strict"`. |
+| `subagent_git` | The strictest of: the project file in the session's checkout (working tree, and its copy at `HEAD`), the project file in the checkout the command runs in when that is a different one, your user file, and the default. `"seatbelt"` in a project changes nothing and cannot lower your `"strict"` or `"target"`; `"target"` cannot lower your `"strict"`. |
 | `advice_block` | The union over the same project copies and your user file. A file can add a row and none can remove one another added. |
 | `brief_questions` | Generic questions first, then the project's, then yours. |
-| `preflight`, `ci_wait`, `commit_scope_audit`, `release_tag_check`, `credential_helper`, `integration_branch` | Project only. In the user file they are reported and ignored. |
+| `preflight`, `ci_wait`, `commit_scope_audit`, `release_tag_check`, `credential_helper`, `integration_branch`, `subagent_rules`, `subagent_rules_agents` | Project only. In the user file they are reported and ignored. |
 | `telemetry`, `t1_nudge` | User only. In a project file they are reported and ignored: a repository cannot turn data leaving your machine on. |
 
 The project file is also read at `HEAD` for `subagent_git` and `advice_block` only. A subagent in the shared checkout could delete or edit the working-tree file, and the next command would then run under the short deny list; the committed copy is what the strict guard protects, because committing is what it denies. A maintainer's own edit that loosens either key takes effect once it is committed, and `show` says so: it prints that the working copy is looser than `HEAD` for that key and that the committed value holds until the change is committed (and "no committed copy" when `HEAD` has none). The text keys are read from the working-tree file. The `HEAD` read runs git only when the guard or the advice hook is about to decide something the committed copy could change, and a repository with no project file anywhere runs no git for settings.
@@ -135,7 +140,7 @@ A key that guards something fails toward the protection; every other key falls t
 | a symbolic link, or any file that is not a regular file | `subagent_git` strict; every other key absent | read normally (dotfile managers link this file) |
 | over 64 KiB, unreadable, not UTF-8, not JSON, or the top level is not an object | `subagent_git` strict; every other key absent | `subagent_git` strict; every other key at its default (`telemetry` false) |
 | starts with a UTF-8 byte-order mark | read normally | read normally |
-| `subagent_git` is any other value or type | strict | strict |
+| `subagent_git` is any other value or type, or a value an older plugin does not know (`"target"`) | strict | strict |
 | a list key is not a list | key empty | key empty |
 | a list item of the wrong type, or an unknown advice row id | item dropped | item dropped |
 | text over its limit, on more than one line, or with control characters | key absent | project-only keys are ignored here |

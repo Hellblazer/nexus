@@ -18,6 +18,7 @@ import nexus.corpus as corpus
 import nexus.db as db
 import nexus.db.http_engine_status as engine_status
 import nexus.db.t2.http_taxonomy_store as taxonomy
+import nexus.db.t2.http_token_store as token_store
 import nexus.db.t2.http_telemetry_store as telemetry
 import pytest
 
@@ -344,3 +345,51 @@ def test_a_fresh_engine_and_a_tenant_that_already_holds_the_row_log_taps_the_com
     local = _res("route-taxonomy-persist-split", "local", taps=local_cat.taps)
     cloud = _res("route-taxonomy-persist-split", "cloud", taps=cloud_cat.taps)
     assert [t[0] for t in cloud["taps"] if t[0] >= 400] == [400] and cl.judge_step(local, cloud)[0] == "PASS"
+
+
+# ── the admin storage probe (nexus-6np86): operator-only, so a tenant credential's refusal still counts ────────────────
+
+
+class _FakeStore:
+    outcome: object = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def admin_storage(self):
+        if isinstance(self.outcome, Exception):
+            raise self.outcome
+        return self.outcome
+
+
+def _run_storage(monkeypatch, outcome) -> str:
+    _FakeStore.outcome = outcome
+    monkeypatch.setattr(token_store, "HttpTokenStore", _FakeStore)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        exec(compile(cl._routes.ADMIN_STORAGE, "probe", "exec"), {"__name__": "probe"})  # noqa: S102 - the probe is the unit under test
+    return out.getvalue()
+
+
+def _auth_error(code: int):
+    req = httpx.Request("GET", "http://engine/v1/admin/storage")
+    return token_store.TokenAdminAuthError(["refused"], request=req, response=httpx.Response(code, request=req))
+
+
+def test_the_admin_storage_probe_passes_on_an_operators_body(monkeypatch) -> None:
+    body = {"read_at": "t", "databases": [], "relations": {}, "wal": {}, "free_space": {}}
+    assert "admin storage keys:" in _run_storage(monkeypatch, body)
+
+
+def test_the_admin_storage_probe_passes_when_a_tenant_credential_is_refused(monkeypatch) -> None:
+    assert "refused for this credential: 403" in _run_storage(monkeypatch, _auth_error(403))
+
+
+def test_the_admin_storage_probe_fails_on_a_body_without_the_documented_parts(monkeypatch) -> None:
+    with pytest.raises(AssertionError, match="free_space"):
+        _run_storage(monkeypatch, {"databases": [], "relations": {}, "wal": {}})
+    with pytest.raises(AssertionError, match="JSON object"):
+        _run_storage(monkeypatch, None)

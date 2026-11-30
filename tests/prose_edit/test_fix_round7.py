@@ -182,6 +182,7 @@ def test_simultaneous_starts_hold_the_lock_once_even_when_mkdir_reports_a_lost_r
     assert len(refused) == trials * (procs - 1) and set(refused) == {75}, (refused, errs)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the pids are bash/MSYS pids, not Win32 pids")
 def test_a_runner_that_is_killed_leaves_no_live_background_job_or_its_child(
         box: tuple[Path, Path], tmp_path: Path) -> None:  # noqa: F811
     repo, lock = box

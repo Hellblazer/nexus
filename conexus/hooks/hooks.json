@@ -265,6 +265,16 @@
               "cwd": "${cwd}"
             },
             "timeout": 10
+          },
+          {
+            "type": "mcp_tool",
+            "server": "plugin:conexus:nexus",
+            "tool": "hook_subagent_rules",
+            "input": {
+              "agent_type": "${agent_type}",
+              "cwd": "${cwd}"
+            },
+            "timeout": 10
           }
         ]
       }

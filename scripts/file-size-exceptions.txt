@@ -164,7 +164,7 @@ tests/prose_edit/test_cut_only.py 1063
 tests/prose_edit/test_memory.py 1049
 tests/scripts/test_check_engine_release_floor.py 1111
 tests/scripts/test_check_plugin_only_eligibility.py 1098
-tests/scripts/test_ci_shared_venv.py 1217
+tests/scripts/test_ci_shared_venv.py 1202
 tests/scripts/test_claude_restart_sessions.py 3299
 tests/scripts/test_git_push_develop_sh.py 1506
 tests/test_answer_runs_cli.py 2466
@@ -206,7 +206,7 @@ tests/test_hf29s_cross_family_ranking.py 1133
 tests/test_hooks.py 1156
 tests/test_index_cmd.py 3005
 tests/test_indexer.py 3167
-tests/test_indexer_concurrency.py 1147
+tests/test_indexer_concurrency.py 1145
 tests/test_indexer_e2e.py 1132
 tests/test_indexer_seam_b_cutover.py 1029
 tests/test_init_cmd.py 2042
@@ -260,7 +260,7 @@ tests/test_scenario_journeys.py 1222
 tests/test_scoring.py 1180
 tests/test_search_cmd.py 1514
 tests/test_search_engine.py 2734
-tests/test_search_per_collection_route.py 1496
+tests/test_search_per_collection_route.py 1493
 tests/test_self_install_bootstrap.py 1751
 tests/test_self_install_target_installer.py 1044
 tests/test_sensitivity_canary.py 1635

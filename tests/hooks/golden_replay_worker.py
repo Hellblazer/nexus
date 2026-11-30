@@ -46,6 +46,9 @@ def main(argv: list[str]) -> None:
         import _audience as audience  # noqa: PLC0415
 
         audience._ACCOUNT_HOME_OVERRIDE = argv[3]
+        # RDR-260: strict now runs the target rule too, which tightens it on purpose. This replay proves the old scan did not
+        # move, so it asks for the scan alone (the same in-process seam the old scan's own tests use).
+        audience.TARGET_IN_STRICT_OVERRIDE = False
     guard_path = os.path.join(scripts_dir, "routing", "subagent_git_write_requires_orchestrator.py")
     spec = importlib.util.spec_from_file_location("replayed_guard", guard_path)
     assert spec and spec.loader

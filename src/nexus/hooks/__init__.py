@@ -185,7 +185,7 @@ def _write_t1_handoff_markers(new_session_id: str, identity_fields: dict | None 
     trusting the marker file alone from either direction.
 
     Best-effort: any failure (no `ps`, no siblings, disk error) is
-    logged at debug and swallowed -- a SessionStart hook must never fail
+    logged (a failed marker write at warning) and swallowed -- a SessionStart hook must never fail
     the session over a T1-scope convenience feature. Every non-T1 tool,
     and T1 itself via the frozen pre-existing scope, keeps working either
     way.
@@ -212,15 +212,24 @@ def _write_t1_handoff_markers(new_session_id: str, identity_fields: dict | None 
             return
         config_dir = nexus_config_dir()
         for mcp_pid in mcp_pids:
-            write_handoff_marker(
-                mcp_pid,
-                new_session_id=new_session_id,
-                claude_pid=claude_pid,
-                config_dir=config_dir,
-                **(identity_fields or {}),
-            )
+            try:
+                write_handoff_marker(
+                    mcp_pid,
+                    new_session_id=new_session_id,
+                    claude_pid=claude_pid,
+                    config_dir=config_dir,
+                    **(identity_fields or {}),
+                )
+            except Exception as exc:  # noqa: BLE001 — one sibling's failed write must not stop the others' markers
+                # A warning, not debug: a dropped marker leaves that MCP server on the old session id.
+                cause = exc.__cause__ or exc  # ReplaceBlockedError's text is an install remedy; name the OS error
+                _logger().warning(
+                    "t1_handoff_marker_write_failed", mcp_pid=mcp_pid, new_session_id=new_session_id,
+                    error_class=type(cause).__name__, errno=getattr(cause, "errno", None),
+                    winerror=getattr(cause, "winerror", None),
+                )
     except Exception as exc:  # noqa: BLE001 — best-effort; hook must never crash session-start over a T1-scope convenience feature
-        _logger().debug("t1_handoff_marker_write_failed", error=str(exc))
+        _logger().warning("t1_handoff_marker_write_failed", error_class=type(exc).__name__, errno=getattr(exc, "errno", None))
 
 
 def _write_tuple_watch_session_marker(new_session_id: str, source: str | None) -> None:

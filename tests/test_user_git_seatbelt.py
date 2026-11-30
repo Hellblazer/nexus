@@ -441,6 +441,7 @@ def _hook(cmd: str, cwd: pathlib.Path | None, home: pathlib.Path, *, agent: bool
         "NX_ROUTING_LOG_PATH": str(home / "routing.jsonl"),
         "NEXUS_CONFIG_DIR": str(home / "cfg"),
         "NX_DROPPED_WRITES_LOG_PATH": str(home / "dropped.jsonl"),
+        "NX_TEST_STRICT_LEGACY_ONLY": "1",  # RDR-260: strict runs the target rule too; these test the old scan's text
     }
     env.pop("NX_REMOTE_TEST_HOSTS", None)
     env.pop("NX_SERVICE_URL", None)

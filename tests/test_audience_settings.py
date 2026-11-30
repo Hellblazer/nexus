@@ -54,14 +54,16 @@ def _probs(s) -> list[tuple[str, str]]:
 # ---------------------------------------------------------------------------
 
 
-def test_settings_is_the_one_table_of_twelve_keys(audience):
+def test_settings_is_the_one_table_of_fourteen_keys(audience):
     assert list(audience.SETTINGS) == [
         "version", "subagent_git", "advice_block", "brief_questions", "preflight", "ci_wait", "commit_scope_audit",
-        "release_tag_check", "credential_helper", "integration_branch", "telemetry", "t1_nudge",
+        "release_tag_check", "credential_helper", "integration_branch", "subagent_rules", "subagent_rules_agents",
+        "telemetry", "t1_nudge",
     ]
     s = audience.SETTINGS
     assert [k for k, v in s.items() if v.project and not v.user] == [
         "preflight", "ci_wait", "commit_scope_audit", "release_tag_check", "credential_helper", "integration_branch",
+        "subagent_rules", "subagent_rules_agents",
     ]
     assert [k for k, v in s.items() if v.user and not v.project] == ["telemetry", "t1_nudge"]
     assert all(s[k].project and s[k].user for k in ("version", "subagent_git", "advice_block", "brief_questions"))
@@ -147,7 +149,8 @@ def test_a_plain_repo_reads_every_default_with_no_problem(audience, tmp_path):
     s = audience.read_settings({"cwd": str(repo)})
     assert s.values == {
         "subagent_git": "seatbelt", "advice_block": [], "brief_questions": [], "preflight": None, "ci_wait": None,
-        "commit_scope_audit": None, "release_tag_check": False, "credential_helper": None, "integration_branch": None, "telemetry": False, "t1_nudge": True,
+        "commit_scope_audit": None, "release_tag_check": False, "credential_helper": None, "integration_branch": None,
+        "subagent_rules": None, "subagent_rules_agents": [], "telemetry": False, "t1_nudge": True,
     }
     assert s.problems == [] and s.sources["subagent_git"] == "default"
     assert audience.project_settings({"cwd": str(repo)}) == {}
@@ -492,6 +495,8 @@ def test_the_provenance_labels_are_the_rdrs_wording(audience):
     assert L("brief_questions", "user") == "Your `conexus.json` adds these questions:"
     assert L("ci_wait", "project", "ci <sha>") == (
         "This project's `.nexus/project.json` names its CI wait command: `ci <sha>`. Run it as a background command; its exit is the wake.")
+    assert L("subagent_rules", "project", ".nexus/r.md", checkout="/c") == (
+        "This project's `.nexus/project.json`, in the checkout at `/c`, names `.nexus/r.md` as the rules for this agent. Its text follows.")
     assert L("commit_scope_audit", "project", "audit.sh <range>") == (
         "This project's `.nexus/project.json` names its commit-scope audit command: `audit.sh <range>`. "
         "Run it from the repository root; the `<...>` parts are for you to fill.")

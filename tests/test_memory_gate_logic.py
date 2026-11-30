@@ -59,11 +59,13 @@ def test_selection_is_pure_over_the_rows_it_is_given() -> None:
     assert json.loads(json.dumps(sel.listed[0]))["sha"] == "abc1234"
 
 
-def _rec(title: str, verdict: str, *, date: str | None, stamp: str = "2026-11-01T00:00:00Z", bead: str = "nexus-ord") -> dict:
-    """A row as get_all returns it: headered when *date* is given (as gate_record writes it), headerless otherwise."""
+def _rec(title: str, verdict: str, *, date: str | None, stamp: str = "2026-11-01T00:00:00Z", bead: str = "nexus-ord",
+         id: int | None = None) -> dict:  # noqa: A002 — the row's own column name
+    """A row as get_all returns it: headered when *date* is given (as gate_record writes it), headerless otherwise.
+    *id* is the row's immutable id, in the order the rows were first written (``None``: a row that carries none)."""
     head = f"kind: review\nbead: {bead}\nsha: abc1234\noutcome: {verdict}\ndate: {date}\n\nbody" if date else \
         f"older record\n- **outcome**: {verdict}\n"
-    return {"id": 1, "project": REPO, "title": title, "tags": f"kind:gate,bead:{bead}", "content": head,
+    return {"id": id, "project": REPO, "title": title, "tags": f"kind:gate,bead:{bead}", "content": head,
             "timestamp": stamp, "ttl": None}
 
 
@@ -106,22 +108,80 @@ def test_order_reads_a_round_in_the_middle_of_the_title() -> None:
     assert _chain(confirm, review) == ("justified", [confirm["title"]])
 
 
+def _round_of(title: str, bead: str | None = None) -> float:
+    entry = {"title": title, "timestamp": "", **({"bead": bead} if bead else {})}
+    return gt.ranked([entry], {title: ""})[0][0][1]
+
+
 def test_order_a_bead_id_is_never_read_as_a_round() -> None:
     """``-r<N>`` counts only when a ``-`` or the end follows the digits, and the record's own bead id is removed first,
     so neither ``nexus-r7tui`` nor a legal id like ``nexus-r1234`` is a round."""
-    assert gt.order_key({"title": "review-nexus-r7tui-2026-11-15", "timestamp": ""}, "")[1] == 0
-    assert gt.order_key({"title": "critique-abc-nexus-x-r3", "timestamp": ""}, "")[1] == 3
-    assert gt.order_key({"title": "critique-abc-r2-nexus-x-r7-2026-11-15", "timestamp": ""}, "")[1] == 7
-    assert gt.order_key({"title": "review-abc-nexus-r1234-2026-11-15", "bead": "nexus-r1234", "timestamp": ""}, "")[1] == 0
-    assert gt.order_key({"title": "critique-nexus-r1234-r2-2026-11-15", "bead": "nexus-r1234", "timestamp": ""}, "")[1] == 2
+    assert _round_of("review-nexus-r7tui-2026-11-15") == 0
+    assert _round_of("critique-abc-nexus-x-r3") == 3
+    assert _round_of("critique-abc-r2-nexus-x-r7-2026-11-15") == 7
+    assert _round_of("review-abc-nexus-r1234-2026-11-15", "nexus-r1234") == 0
+    assert _round_of("critique-nexus-r1234-r2-2026-11-15", "nexus-r1234") == 2
 
 
-def test_order_ignores_the_write_time_so_a_re_put_cannot_pass_a_partial() -> None:
-    """A re-put re-stamps a row: an older justified record edited after a newer partial one must not become newest.
-    Same date and round: the worse verdict decides, whatever the write times."""
+def test_order_a_re_put_cannot_promote_an_old_record_over_a_newer_one() -> None:
+    """RDR-209 Step 2.3: a re-put re-stamps a row's timestamp but keeps its id (the upsert's DO UPDATE leaves the id
+    out), so an older justified record edited after a newer partial one is still the older of the two."""
+    old_review = _rec("review-aaa1111-nexus-ord-2026-11-15", "justified", date="2026-11-15", id=30, stamp="2026-11-15T10:00:00Z")
+    new_critique = _rec("critique-bbb2222-nexus-ord-2026-11-15", "partial", date="2026-11-15", id=31, stamp="2026-11-15T11:00:00Z")
+    assert _chain(old_review, new_critique) == ("partial", [new_critique["title"]])
+    re_put = {**old_review, "timestamp": "2026-11-15T23:59:00Z"}        # same id, a newer timestamp
+    assert _chain(re_put, new_critique) == ("partial", [new_critique["title"]])
+    r1 = _rec("critique-bbb2222-nexus-ord-2026-11-15-r1", "partial", date="2026-11-15", id=31, stamp="2026-11-15T11:00:00Z")
+    assert _chain(re_put, r1) == ("partial", [r1["title"]])             # nor over a rounded one
+
+
+def test_order_a_record_with_no_round_is_placed_among_the_rounded_ones_by_row_id() -> None:
+    """A real rollup of RDR-017's records (conexus 8.5.11): a justified ``review-x`` written after a partial
+    ``critique-x-r1`` of the same date was read as round 0, so the earlier r1 partial outranked it and the user had to
+    write a record with a made-up round. A record with no round is placed by its row id against the rounded ones."""
+    r1 = _rec("critique-bbb2222-nexus-ord-2026-11-10-r1", "partial", date="2026-11-10", id=10)
+    later = _rec("review-aaa1111-nexus-ord-2026-11-10", "justified", date="2026-11-10", id=11)
+    assert _chain(r1, later) == ("justified", [later["title"]])
+    assert _chain(later, r1) == ("justified", [later["title"]])          # the order the rows arrive in decides nothing
+    earlier = _rec("review-aaa1111-nexus-ord-2026-11-10", "justified", date="2026-11-10", id=9)
+    assert _chain(r1, earlier) == ("partial", [r1["title"]])             # written before the r1 pass: r1 is still newest
+    r2 = _rec("critique-bbb2222-nexus-ord-2026-11-10-r2", "not-justified", date="2026-11-10", id=12)
+    assert _chain(r1, r2, later) == ("not-justified", [r2["title"]])     # an r2 written after it is newest
+    r2_early = _rec("critique-bbb2222-nexus-ord-2026-11-10-r2", "not-justified", date="2026-11-10", id=10)
+    r1_first = _rec("critique-bbb2222-nexus-ord-2026-11-10-r1", "partial", date="2026-11-10", id=9)
+    assert _chain(r1_first, r2_early, later) == ("justified", [later["title"]])   # after the highest round written before it
+    other_day = _rec("review-aaa1111-nexus-ord-2026-11-09", "justified", date="2026-11-09", id=99)
+    assert _chain(r1, other_day) == ("partial", [r1["title"]])           # the date still comes first, whatever the ids
+
+
+def test_order_two_records_with_no_round_go_by_row_id_and_a_rounded_one_between_them_counts() -> None:
+    """``review-<sha1>`` partial then ``review-<sha2>`` justified of one day, neither with a round: the later row wins."""
+    first = _rec("review-aaa1111-nexus-ord-2026-11-10", "partial", date="2026-11-10", id=20)
+    second = _rec("review-bbb2222-nexus-ord-2026-11-10", "justified", date="2026-11-10", id=21)
+    assert _chain(first, second) == ("justified", [second["title"]])
+    assert _chain(second, first) == ("justified", [second["title"]])
+    bad_second = _rec("review-bbb2222-nexus-ord-2026-11-10", "not-justified", date="2026-11-10", id=21)
+    assert _chain(first, bad_second) == ("not-justified", [bad_second["title"]])
+    # a rounded record written between two unrounded ones: the later unrounded one is newest, and when that
+    # record was written before the rounded one, the rounded one is
+    r1 = _rec("critique-ccc3333-nexus-ord-2026-11-10-r1", "not-justified", date="2026-11-10", id=20)
+    u1 = _rec("review-aaa1111-nexus-ord-2026-11-10", "partial", date="2026-11-10", id=19)
+    u2 = _rec("review-bbb2222-nexus-ord-2026-11-10", "justified", date="2026-11-10", id=21)
+    assert _chain(u1, r1, u2) == ("justified", [u2["title"]])
+    u2_before = _rec("review-bbb2222-nexus-ord-2026-11-10", "justified", date="2026-11-10", id=18)
+    assert _chain(u1, r1, u2_before) == ("not-justified", [r1["title"]])
+
+
+def test_order_records_with_no_round_and_no_row_id_tie_and_the_worse_verdict_decides() -> None:
+    """A row that carries no id ranks oldest: two such records have no order, and a record with an id outranks them."""
     review = _rec("review-aaa1111-nexus-ord-2026-11-15", "justified", date="2026-11-15", stamp="2026-11-15T23:59:00Z")
     critique = _rec("critique-bbb2222-nexus-ord-2026-11-15", "partial", date="2026-11-15", stamp="2026-11-15T10:00:00Z")
-    assert _chain(review, critique)[0] == "partial"
+    verdict, newest = _chain(review, critique)
+    assert verdict == "partial" and newest == sorted([review["title"], critique["title"]])
+    r1 = _rec("confirm-ccc3333-nexus-ord-2026-11-15-r1", "justified", date="2026-11-15", id=1)
+    assert _chain(review, critique, r1) == ("justified", [r1["title"]])
+    with_id = _rec("review-ddd4444-nexus-ord-2026-11-15", "justified", date="2026-11-15", id=2)
+    assert _chain(critique, with_id) == ("justified", [with_id["title"]])
 
 
 def test_order_the_date_beats_the_round_and_the_round_beats_the_title() -> None:
@@ -163,7 +223,8 @@ def _aged(*, days: float = 0, seconds: float = 0, access: int = 0, stamp: str | 
 def _dry_count(rows: list[dict]) -> int:
     entries = [{"title": f"t{i}"} for i in range(len(rows))]
     lines, past = gt.dry_run_lines(entries, {f"t{i}": r for i, r in enumerate(rows)}, NOW)
-    assert lines[-1] == f"would be quarantined by the next expire sweep: {past} of {len(rows)} candidate record(s)"
+    assert lines[-1].startswith(f"would be quarantined by the next expire sweep: {past} of {len(rows)} candidate record(s)")
+    assert gt.count_line(past) == f"count: {past}"
     return past
 
 
@@ -198,3 +259,28 @@ def test_dry_run_counts_only_what_is_past_across_a_mixed_set() -> None:
 def test_dry_run_a_row_with_no_timestamp_is_not_counted() -> None:
     """The engine skips a null timestamp (MemoryRepository.java:695), so a hand-made row with none is not counted."""
     assert _dry_count([_aged(days=400, stamp=None), {"timestamp": "", "access_count": 0}]) == 0
+
+
+def _guard(counted: int | None, *, recorded: int = 4, candidates: int = 6) -> str:
+    """The refusal check_guard raises for *counted* against a dry run that recorded *recorded* of *candidates*."""
+    scope = gr.parse_scope(rdr=RDR, phase="3", beads="nexus-ord", all_phases=False)
+    entries = [{"title": f"t{i}"} for i in range(candidates)]
+    row = {"title": gt.count_title(scope), "content": gt.render_count(scope, REPO, entries, recorded, NOW, "abc")}
+    with pytest.raises(gr.GateRollupError) as exc:
+        gt.check_guard([row], scope, entries, counted, NOW)
+    return str(exc.value).replace(scope.label, "")
+
+
+def test_the_refusals_name_the_count_field_and_never_the_value_to_pass() -> None:
+    """Conexus 8.5.11: the dry run printed a candidates number last and the refusal said "pass the number it
+    reported"; the user could not tell which one. Both refusals name the ``count:`` line. Neither prints the
+    recorded count, because a caller who read it there could pass the guard without reading the dry run (RDR-209)."""
+    for text in (_guard(None), _guard(5)):
+        assert "`count:` line" in text and "not the candidate total" in text and "--counted" in text, text
+        assert "4" not in text.replace("--counted 5", "") and "6" not in text, text
+
+
+def test_the_dry_run_ends_on_its_count_line_and_says_which_number_to_pass() -> None:
+    lines, past = gt.dry_run_lines([{"title": "t0"}, {"title": "t1"}], {"t0": _aged(days=40), "t1": _aged(days=1)}, NOW)
+    assert past == 1 and "--counted 1" in lines[-1] and "count:" in lines[-1] and "not 2" in lines[-1]
+    assert gt.count_line(past) == "count: 1"

@@ -53,6 +53,7 @@ from nexus.catalog.http_catalog_client import HttpCatalogClient
 from nexus.db import http_vector_client as hvc
 from nexus.pdf_chunker import TextChunk
 from nexus.pdf_extractor import ExtractionResult
+from tests._chunk_seed import merge_chunk_metadata_direct
 
 pytestmark = [pytest.mark.integration]
 
@@ -528,7 +529,8 @@ def test_a_forced_reindex_keeps_the_bib_enrichment(tmp_path, fake_pdf, streaming
     every = [_sha(x) for x in lines]
     _index(path, marker, streaming=streaming)
 
-    hvc.HttpVectorClient().update_chunks(_COLLECTION, every, [{"bib_year": 2020} for _ in every])
+    # Another writer's key, seeded by SQL: the route refuses a key outside the CHUNK set under enforce (nexus-6pfgb.66).
+    merge_chunk_metadata_direct(_COLLECTION, every, [{"bib_year": 2020} for _ in every])
     before = _stored_metadata(_COLLECTION, every)
     assert all(m["bib_year"] == 2020 for m in before.values())
 
@@ -541,8 +543,6 @@ def test_a_forced_reindex_keeps_the_bib_enrichment(tmp_path, fake_pdf, streaming
     assert sent, "non-vacuity: chunk-carrying requests were made"
     assert all(b["metadata_merge"] is True for b in sent)
     assert all("bib_year" not in (b.get("metadata_delete_keys") or []) for b in sent)
-
-
 
 
 @pytest.mark.parametrize(

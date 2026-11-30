@@ -85,6 +85,33 @@
     </details>
   </article>
 
+  {# nexus-6np86: disk headroom, the `Storage` rows of `nx doctor` (database total, WAL, free space; the free-space
+     row warns under 2x the largest index plus the WAL, at least 1 GiB). One row `Storage` stands for a view
+     this engine cannot give. A row with no figure ("not available") is neutral, not a pass; the card is green only when
+     a row carries a figure and none warns, amber on a warning, and plain otherwise. Cloud mode reads the route only
+     under `nx doctor --verbose`, so the card is empty there. #}
+  {% set storage_warns = storage | selectattr('warn') | list %}
+  {% set storage_figures = storage | rejectattr('neutral') | list %}
+  <article class="health-card {% if storage_warns %}warn{% elif storage_figures %}ok{% endif %}">
+    <header>Storage</header>
+    {% if storage %}
+    <table role="grid">
+      <tbody>
+        {% for c in storage %}
+        <tr>
+          <td style="width:1.5rem;">{% if c.neutral %}<span style="color:var(--console-muted);">&ndash;</span>{% elif c.ok %}<span style="color:var(--console-ok);">&#x2713;</span>{% elif c.warn %}<span style="color:var(--console-warn);">&#x26A0;</span>{% else %}<span style="color:var(--console-err);">&#x2717;</span>{% endif %}</td>
+          <td>{{ c.label | replace("Storage: ", "") if c.label != "Storage" else "view" }}</td>
+          <td><small style="color:var(--console-muted);">{{ c.detail }}</small></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <div class="stat-value" style="color:var(--console-muted);">&mdash;</div>
+    <div class="stat-label">{% if is_local %}not read{% else %}not read: cloud mode reads it only under `nx doctor --verbose`{% endif %}</div>
+    {% endif %}
+  </article>
+
   {# RDR-089 aspect-extraction queue depth (nexus-qf48). Mirrors
      `nx doctor --check-aspect-queue`. #}
   {% set retired = aspect_queue.retired_table if aspect_queue.present else none %}

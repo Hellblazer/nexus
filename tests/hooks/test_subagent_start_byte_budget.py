@@ -77,7 +77,7 @@ if not isinstance(payload, dict):
     payload = None
 result = never_fail(lambda: subagent_start.run(payload), "subagent_start")
 if result.stdout is not None:
-    sys.stdout.write(result.stdout + "\\n")
+    sys.stdout.buffer.write((result.stdout + "\\n").encode("utf-8"))  # the hook emits non-ASCII as itself; the pipe is UTF-8 on every platform
 sys.exit(0)
 """
 
@@ -281,7 +281,7 @@ def _run_conexus(
         [sys.executable, "-c", _CONEXUS_PY_DRIVER],
         input=payload,
         capture_output=True,
-        text=True, encoding=PYTHON_CHILD_ENCODING,
+        text=True, encoding="utf-8",
         timeout=timeout,
         env=env,
         cwd=cwd,

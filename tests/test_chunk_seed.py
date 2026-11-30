@@ -31,7 +31,7 @@ from pathlib import Path
 import pytest
 
 import nexus.db.http_vector_client as hvc
-from tests._chunk_seed import ambient_tenant, seed_chunks_direct
+from tests._chunk_seed import ambient_tenant, merge_chunk_metadata_direct, seed_chunks_direct
 from tests._engine_substrate import ensure_engine, mint_test_tenant
 
 _COLL = "knowledge__chunkseed__bge-base-en-v15-768__v1"
@@ -285,3 +285,35 @@ def test_an_explicit_tenant_must_be_the_ambient_one(t2_service_env: str) -> None
     with pytest.raises(ValueError, match="NX_SERVICE_TOKEN is bound to"):
         seed_chunks_direct(_SEED, [_chash("t")], ["x"], tenant="not-" + t2_service_env)
     seed_chunks_direct(_SEED, [_chash("t")], ["x"], tenant=t2_service_env)
+
+
+def test_merge_chunk_metadata_direct_explicit_tenant_must_be_the_ambient_one(t2_service_env: str) -> None:
+    chash = _chash("merge tenant")
+    seed_chunks_direct(_COLL, [chash], ["merge tenant"])
+    with pytest.raises(ValueError, match="NX_SERVICE_TOKEN is bound to"):
+        merge_chunk_metadata_direct(_COLL, [chash], [{"k": 1}], tenant="not-" + t2_service_env)
+    assert "k" not in _stored_row(t2_service_env, chash)[1], "a refused call writes nothing"
+    merge_chunk_metadata_direct(_COLL, [chash], [{"k": 1}], tenant=t2_service_env)
+    assert _stored_row(t2_service_env, chash)[1]["k"] == 1
+
+
+def test_merge_chunk_metadata_direct_merges_and_leaves_text_vector_and_clock_alone(t2_service_env: str) -> None:
+    """The route's update-metadata contract (stored || incoming, nothing else touched), without its key check
+    (RDR-236 Phase 4 Step 2c): the row keeps its text, its vector and its ``last_written_at``."""
+    text = "chunk seed: merge metadata"
+    chash = _chash(text)
+    seed_chunks_direct(_COLL, [chash], [text], [{"a": 1, "keep": "x"}], embeddings=[_vec(0.25)])
+    before = _last_written(t2_service_env, _COLL, chash)
+
+    merge_chunk_metadata_direct(_COLL, [chash], [{"a": 2, "legacy_key": "v", "none": None}])
+
+    stored_text, meta, vec = _stored_row(t2_service_env, chash)
+    assert stored_text == text and vec == _vec(0.25)
+    assert (meta["a"], meta["keep"], meta["legacy_key"], meta["none"]) == (2, "x", "v", None), meta
+    assert _last_written(t2_service_env, _COLL, chash) == before
+
+
+def test_merge_chunk_metadata_direct_refuses_an_id_with_no_row(t2_service_env: str) -> None:
+    seed_chunks_direct(_COLL, [_chash("present")], ["present"])
+    with pytest.raises(RuntimeError, match="a row is missing"):
+        merge_chunk_metadata_direct(_COLL, [_chash("present"), _chash("absent")], [{"k": 1}, {"k": 2}])

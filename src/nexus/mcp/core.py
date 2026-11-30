@@ -2,11 +2,11 @@
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 """MCP core tools: search, store, memory, scratch, collections, plans.
 
-51 registered tools + 13 demoted (plain functions, no @mcp.tool();
+52 registered tools + 13 demoted (plain functions, no @mcp.tool();
 the ten operator_* functions were demoted at nexus-ivi4s). The
 RDR-182 consent-gated ``forensics``/``remediate`` pair (nexus-ykzbj.10/.11)
 was deleted at nexus-lgdel — the chash-rekey upgrade rung it steered
-operators toward no longer exists. Three of the 51 are the deprecated plan_save,
+operators toward no longer exists. Three of the 52 are the deprecated plan_save,
 plan_search and plan_delete aliases of the answer_plan_* tools (nexus-sby49.4).
 """
 from __future__ import annotations
@@ -1398,19 +1398,19 @@ async def _t1_handoff_tick(mcp_pid: int, log: Any) -> None:
     """
     from nexus.config import nexus_config_dir  # noqa: PLC0415 — deferred for startup cost (heavy nexus submodule, rare/branch-local)
     from nexus.daemon.t1_handoff import (  # noqa: PLC0415 — deferred for startup cost (heavy nexus submodule, rare/branch-local)
-        claim_handoff_marker,
+        claim_and_read_handoff_marker,
         consume_claimed_marker,
-        read_claimed_marker,
         write_handoff_marker_if_absent,
     )
 
     config_dir = nexus_config_dir()
 
-    claimed_path = claim_handoff_marker(mcp_pid, config_dir)
-    if claimed_path is None:
-        return  # no live marker -- steady state, every tick, stay silent
-
-    marker = read_claimed_marker(claimed_path)
+    # Claim and read run in worker threads. None: no marker (the silent steady state), a claim still blocked, or
+    # a claimed file not yet readable (logged once there, kept); a malformed marker is (path, None).
+    claimed = await claim_and_read_handoff_marker(mcp_pid, config_dir)
+    if claimed is None:
+        return
+    claimed_path, marker = claimed
     if marker is None:
         log.warning(
             "t1_handoff_marker_rejected", reason="malformed_marker", mcp_pid=mcp_pid,
@@ -1569,7 +1569,7 @@ async def _t1_handoff_tick(mcp_pid: int, log: Any) -> None:
         # from the live name before attempting the mint, we must put it
         # back on failure or the handoff is lost forever (no future tick
         # ever re-examines the claimed-path name -- claim_handoff_marker
-        # only ever looks at the LIVE path). fix-round 2 (code-review-
+        # hands a claimed file back only after a failed READ). fix-round 2 (code-review-
         # expert IMPORTANT): this must NOT be an unconditional overwrite —
         # ordinary write_handoff_marker's last-write-wins policy is correct
         # for a genuine WRITER (its own write is always the newest truth

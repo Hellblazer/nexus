@@ -179,7 +179,15 @@ def test_the_debug_log_line_carries_no_password(monkeypatch) -> None:
     monkeypatch.setattr(pp, "refuse_root", lambda: None)
     monkeypatch.setattr(pp, "_bundle_lib_env", lambda _cmd, _env: None)
     seen: list[object] = []
-    monkeypatch.setattr(pp._log, "debug", lambda _event, **kw: seen.append(kw.get("cmd")))
+
+    class _Log:
+        # Replace the module's ``_log``, never a method on the structlog lazy
+        # proxy: an undone method patch pins the proxy to a stale logger.
+        @staticmethod
+        def debug(_event, **kw):
+            seen.append(kw.get("cmd"))
+
+    monkeypatch.setattr(pp, "_log", _Log())
     monkeypatch.setattr(
         pp, "run_bounded",
         lambda *_a, **_kw: subprocess.CompletedProcess([], 0, "", ""),
@@ -219,7 +227,15 @@ def test_no_exception_carries_the_password_into_its_message(
     """
     monkeypatch.setattr(pp, "refuse_root", lambda: None)
     monkeypatch.setattr(pp, "_bundle_lib_env", lambda _cmd, _env: None)
-    monkeypatch.setattr(pp._log, "debug", lambda *_a, **_kw: None)
+
+    class _SilentLog:
+        # Replace the module's ``_log``, never a method on the structlog lazy
+        # proxy: an undone method patch pins the proxy to a stale logger.
+        @staticmethod
+        def debug(*_a, **_kw):
+            return None
+
+    monkeypatch.setattr(pp, "_log", _SilentLog())
 
     def _boom(*_a, **_kw):
         raise raised

@@ -77,6 +77,7 @@ def test_core_registered_tools():
         # which was green locally and red on both CI shards.
         "hook_auto_approve",              # bead .4
         "hook_subagent_start",            # bead .18
+        "hook_subagent_rules",            # RDR-261 Phase 1 (nexus-y1ijm.2)
         # RDR-228 Phase 2 Step 3 (bead nexus-sv2wx.16): start and follow the setup
         # process. Registered always; the plugin's stand-in server offers the same
         # two. Both stay out of auto_approve (tests/hooks/test_permission_request_hooks.py).

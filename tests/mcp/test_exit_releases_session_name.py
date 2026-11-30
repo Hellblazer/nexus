@@ -129,7 +129,15 @@ def test_a_failing_release_never_raises_into_the_exit(monkeypatch) -> None:
             raise RuntimeError("engine gone")
     monkeypatch.setattr(core, "_subscriptions", _Broken)
     logged: list[str] = []
-    monkeypatch.setattr(core._log, "warning", lambda event, **_k: logged.append(event))
+
+    class _Log:
+        # Replace the module's ``_log``, never a method on the structlog lazy
+        # proxy: an undone method patch pins the proxy to a stale logger.
+        @staticmethod
+        def warning(event, **_k):
+            logged.append(event)
+
+    monkeypatch.setattr(core, "_log", _Log())
     core._release_session_names_now()  # on the caller's thread: raises if not caught
     assert logged == ["session_name_release_on_exit_failed"]
 

@@ -157,7 +157,7 @@ class Selection:
 def _entry(project: str, row: dict[str, Any], header: dict[str, str], bead: str | None,
            verdict: str | None) -> dict[str, Any]:
     return {
-        "project": project, "title": row["title"], "kind": header.get("kind"), "bead": bead,
+        "project": project, "title": row["title"], "id": row.get("id"), "kind": header.get("kind"), "bead": bead,
         "sha": header.get("sha"), "verdict": verdict, "timestamp": row.get("timestamp") or "",
     }
 

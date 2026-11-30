@@ -24,6 +24,9 @@ from tests._chunk_seed import seed_chunks_direct
 pytestmark = [pytest.mark.integration]
 
 _DIM = 768
+# The rewrite names the CHUNK key the seed lacks (the engine's chunk-key check, NX_CHUNK_KEY_CHECK_MODE=enforce,
+# admits chunk_text_hash and embedding_model only), so reading it back proves the write landed.
+_MODEL = "bge-base-en-v15-768"
 
 
 def _no_lease(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -60,12 +63,12 @@ def test_armed_box_runs_on_data_tokens_with_no_static_token(
     # RDR-223 P3.1: the write under test must stay one the engine accepts once
     # ownerless writes are refused, so the chunk is seeded and owned here while
     # the static tenant token is valid, and the data-token write below is an
-    # owned rewrite of it that changes the title.
+    # owned rewrite of it that adds embedding_model.
     content = f"nexus-xzeml armed box, no static token ({tenant})"
     chash = hashlib.sha256(content.encode()).hexdigest()
     seed_chunks_direct(
         collection, [chash], [content],
-        [{"title": "xzeml-seed", "chunk_text_hash": chash}], embeddings=[[0.1] * _DIM],
+        [{"chunk_text_hash": chash}], embeddings=[[0.1] * _DIM],
     )
     give_chunks_a_live_owner(collection, [chash])
 
@@ -92,15 +95,18 @@ def test_armed_box_runs_on_data_tokens_with_no_static_token(
         import nexus.db.http_vector_client as hvc
 
         client = hvc.HttpVectorClient(tenant=tenant)
+        # The seeded row lacks the key the rewrite names, so a later read of it proves the write landed.
+        seeded = client.get_collection(collection).get(ids=[chash], include=["metadatas"], sensitivity="include")
+        assert chash in seeded["ids"] and "embedding_model" not in seeded["metadatas"][0]
         client.upsert_chunks_with_embeddings(
             collection, ids=[chash], documents=[content], embeddings=[[0.1] * _DIM],
-            metadatas=[{"title": "xzeml", "chunk_text_hash": chash}],
+            metadatas=[{"chunk_text_hash": chash, "embedding_model": _MODEL}],
         )
         # The chunk is owned (seeded above), so a live read sees it; the
-        # rewritten title proves the data-token POST landed.
+        # rewritten embedding_model proves the data-token POST landed.
         present = client.get_collection(collection).get(ids=[chash], include=["metadatas"], sensitivity="include")
         assert chash in (present.get("ids") or [])
-        assert present["metadatas"][0]["title"] == "xzeml", "the rewrite landed"
+        assert present["metadatas"][0]["embedding_model"] == _MODEL, "the rewrite landed"
 
         from nexus.db.t2.http_memory_store import HttpMemoryStore
 

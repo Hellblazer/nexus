@@ -596,8 +596,8 @@ class TestOlderTreesLeaveANewRunDirAlone:
         tr._write_owner_record(run, controller_pid, legacy=legacy)
         return json.loads((run / "owner.json").read_text())
 
+    @pytest.mark.skipif(os.name == "nt", reason="positive control of the frozen pre-fuz9t probe, os.kill(pid, 0): no probe on Windows")
     def test_the_older_rule_condemns_a_dead_controllers_old_shaped_record(self, tmp_path) -> None:
-        """Positive control: the frozen copy above does call a dead pid dead."""
         rec = self._record(tmp_path, _dead_pid(), legacy=True)
         assert _pre_fuz9t_owner_is_live(rec) is False
 
@@ -1142,7 +1142,8 @@ class TestChildEnvWithTmpdir:
     def test_the_scanner_ignores_reads_and_prose(self, source) -> None:
         assert _tmpdir_override_sites(source) == [], source
 
-    @pytest.mark.census
+    @pytest.mark.lint
+    @pytest.mark.class_a
     def test_every_tmpdir_override_in_the_tests_goes_through_the_helper_or_is_exempt_with_a_reason(self) -> None:
         """A test that gives a child pytest (or a substrate-importing script) its own
         ``TMPDIR`` must drop ``NX_TEST_TMP_ORIG`` or, inside a lab-run grant, the child

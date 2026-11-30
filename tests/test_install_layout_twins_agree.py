@@ -74,6 +74,7 @@ from nexus.install_layout import (
     render_shim,
     tools_dir,
 )
+from tests._platform import SHELL_HALVES_POSIX_ONLY, scrubbed_env
 
 _SHELL_LAYOUT = Path(__file__).resolve().parents[1] / "src" / "nexus" / "_install" / "layout.sh"
 
@@ -105,7 +106,7 @@ def _sh(snippet: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
         ["sh", "-c", f'. "{_SHELL_LAYOUT}"; {snippet}'],
         capture_output=True,
         text=True,
-        env={**base, **env},
+        env=scrubbed_env(**{**base, **env}),
     )
 
 
@@ -147,6 +148,7 @@ def _python_says(resolve, env: dict[str, str], monkeypatch: pytest.MonkeyPatch) 
     return str(resolve())
 
 
+@SHELL_HALVES_POSIX_ONLY
 @pytest.mark.parametrize("case", [c[0] for c in _environments(Path("/nowhere"))])
 def test_both_halves_resolve_the_same_directories(
     case: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -166,6 +168,7 @@ def test_both_halves_resolve_the_same_directories(
         )
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_both_halves_agree_on_the_derived_paths(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -180,6 +183,7 @@ def test_both_halves_agree_on_the_derived_paths(
     assert _shell_says(f'nx_receipt_path "{gen}"', env) == str(receipt_path(gen))
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_both_halves_render_a_byte_identical_shim(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -245,6 +249,7 @@ def test_the_constant_table_covers_every_shell_constant() -> None:
     )
 
 
+@SHELL_HALVES_POSIX_ONLY
 @pytest.mark.parametrize(
     "shell_name", sorted(name for name, py in _CONSTANT_TWINS.items() if py)
 )
@@ -270,6 +275,7 @@ def test_both_halves_carry_the_same_constant(shell_name: str, tmp_path: Path) ->
         )
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_both_halves_name_the_same_receipt_fields(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -285,6 +291,7 @@ def test_both_halves_name_the_same_receipt_fields(
     )
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_receipt_written_by_the_shell_half_parses_in_the_python_half(
     tmp_path: Path,
 ) -> None:
@@ -302,6 +309,7 @@ def test_a_receipt_written_by_the_shell_half_parses_in_the_python_half(
     assert json.loads(written)["base_interpreter"].endswith("python3.12")
 
 
+@SHELL_HALVES_POSIX_ONLY
 @pytest.mark.parametrize("env_var", [TOOLS_DIR_ENV, BIN_DIR_ENV])
 def test_both_halves_refuse_a_relative_override(env_var: str, tmp_path: Path) -> None:
     """A refusal that exists in only one half is worse than no refusal: the
@@ -329,6 +337,7 @@ def test_the_shell_half_sets_no_shell_options() -> None:
 # later phase reintroducing any of them is a red test rather than a surprise
 # --------------------------------------------------------------------------
 
+@SHELL_HALVES_POSIX_ONLY
 @pytest.mark.parametrize("env_var", [TOOLS_DIR_ENV, BIN_DIR_ENV])
 def test_both_halves_refuse_a_username_tilde(env_var: str, tmp_path: Path) -> None:
     """Python's expanduser resolves ~someuser out of the passwd database and
@@ -356,6 +365,7 @@ _INJECTION = [
 ]
 
 
+@SHELL_HALVES_POSIX_ONLY
 @pytest.mark.parametrize("payload", _INJECTION)
 def test_both_halves_refuse_shell_metacharacters(payload: str, tmp_path: Path) -> None:
     """A name accepted by only one half is worse than one accepted by both:
@@ -372,11 +382,13 @@ def test_both_halves_refuse_shell_metacharacters(payload: str, tmp_path: Path) -
     assert r.stdout.strip() == "", "a refusal must not also print a shim"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_both_halves_name_the_same_source_kinds(tmp_path: Path) -> None:
     shell = _shell_says("echo $NX_SOURCE_KINDS", {"HOME": str(tmp_path)}).split()
     assert sorted(shell) == sorted(SOURCE_KINDS)
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_the_shell_half_escapes_a_receipt_value_that_carries_json_syntax(
     tmp_path: Path,
 ) -> None:
@@ -393,6 +405,7 @@ def test_the_shell_half_escapes_a_receipt_value_that_carries_json_syntax(
     assert Receipt.from_json(written).source == nasty
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_the_shell_half_refuses_a_receipt_value_it_cannot_escape(tmp_path: Path) -> None:
     """A newline in a value cannot be represented by the escaper, so it is
     refused where the message can name it -- not emitted as broken JSON."""
@@ -430,6 +443,7 @@ def _a_locale_that_collates_differently() -> str | None:
     return None
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_the_shell_halfs_extras_order_does_not_depend_on_the_locale(
     tmp_path: Path,
 ) -> None:
@@ -468,6 +482,7 @@ def test_the_shell_halfs_extras_order_does_not_depend_on_the_locale(
     assert json.loads(under_locale)["extras"] == json.loads(under_c)["extras"]
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_the_shell_rendered_shim_actually_runs(tmp_path: Path) -> None:
     """Byte-equality with the Python half plus a Python-rendered execution
     test covers this transitively, but only while the byte-equality test
@@ -490,6 +505,7 @@ def test_the_shell_rendered_shim_actually_runs(tmp_path: Path) -> None:
     assert r.stdout.strip() == "genA doctor"
 
 
+@SHELL_HALVES_POSIX_ONLY
 @pytest.mark.parametrize(
     ("base", "extras", "version"),
     [
@@ -717,6 +733,7 @@ def test_layout_sh_carries_no_implementation_helpers() -> None:
         )
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_an_argument_swap_would_be_caught(tmp_path: Path) -> None:
     """render_receipt takes NINE same-typed strings positionally.
 
@@ -748,6 +765,7 @@ def test_an_argument_swap_would_be_caught(tmp_path: Path) -> None:
         )
 
 
+@SHELL_HALVES_POSIX_ONLY
 @pytest.mark.parametrize("snippet", [
     "nx_tools_dir",
     "nx_bin_dir",
@@ -769,7 +787,7 @@ def test_an_unset_layout_home_is_refused_loudly(snippet: str, tmp_path: Path) ->
     r = subprocess.run(
         ["sh", "-c", f'. "{_SHELL_LAYOUT}"; {snippet}'],
         capture_output=True, text=True,
-        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path)},
+        env=scrubbed_env(PATH=os.environ.get("PATH", "/usr/bin:/bin"), HOME=str(tmp_path)),
     )
     assert r.returncode == install_layout.LAYOUT_USAGE_EXIT, (
         f"expected EX_USAGE ({install_layout.LAYOUT_USAGE_EXIT}), got {r.returncode}"
@@ -778,6 +796,7 @@ def test_an_unset_layout_home_is_refused_loudly(snippet: str, tmp_path: Path) ->
     assert "NX_LAYOUT_HOME" in r.stderr, r.stderr
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_missing_core_is_refused_loudly(tmp_path: Path) -> None:
     """NX_LAYOUT_HOME set but wrong -- an incomplete install, not a typo.
 
@@ -788,11 +807,11 @@ def test_a_missing_core_is_refused_loudly(tmp_path: Path) -> None:
     r = subprocess.run(
         ["sh", "-c", f'. "{_SHELL_LAYOUT}"; nx_tools_dir'],
         capture_output=True, text=True,
-        env={
-            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-            "HOME": str(tmp_path),
-            "NX_LAYOUT_HOME": str(tmp_path / "nowhere"),
-        },
+        env=scrubbed_env(
+            PATH=os.environ.get("PATH", "/usr/bin:/bin"),
+            HOME=str(tmp_path),
+            NX_LAYOUT_HOME=str(tmp_path / "nowhere"),
+        ),
     )
     assert r.returncode == install_layout.LAYOUT_USAGE_EXIT
     assert r.stdout == ""

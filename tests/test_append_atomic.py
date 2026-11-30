@@ -17,6 +17,8 @@ POSIX these tests pass and pin the contract; on Windows they are the regression.
 """
 from __future__ import annotations
 
+import ctypes.wintypes
+import errno
 import importlib.util
 import json
 import logging
@@ -27,11 +29,13 @@ import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
 from nexus._append_atomic import open_append_atomic as _nexus_open_append_atomic
 from tests import _suite_lease
+from tests._module_seam import setattr_in
 
 REPO_ROOT: Path = Path(__file__).resolve().parent.parent
 SCRIPTS: Path = REPO_ROOT / "conexus" / "hooks" / "scripts"
@@ -184,6 +188,170 @@ def test_the_helper_refuses_to_create_over_an_existing_file_and_never_creates_wh
     os.write(fd, b"b\n")
     os.close(fd)
     assert target.read_bytes() == b"a\nb\n"
+
+
+# --------------------------------------------------------------------------- the Windows route
+
+
+def _load_by_path(name: str, path: Path) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_NEXUS_COPY = REPO_ROOT / "src" / "nexus" / "_append_atomic.py"
+_PLUGIN_COPY = SCRIPTS / "_append_atomic.py"
+_GC_COPY = REPO_ROOT / "src" / "nexus" / "_install" / "gc_core.py"
+
+#: (id, path of the copy, name of its opener). gc_core's mirror is create-or-open only: ``(path, mode)``.
+_COPIES = [("nexus", _NEXUS_COPY, "open_append_atomic"), ("plugin", _PLUGIN_COPY, "open_append_atomic"), ("gc_core", _GC_COPY, "_open_append")]
+_ERROR_FILE_EXISTS, _ERROR_FILE_NOT_FOUND = 80, 2
+_CREATE_NEW, _OPEN_EXISTING, _OPEN_ALWAYS = 1, 3, 4
+
+
+def _open_with(module: ModuleType, opener: str, path: Path, *, create: bool = True, exclusive: bool = False) -> int:
+    if opener == "_open_append":
+        return module._open_append(path, 0o644)
+    return module.open_append_atomic(path, create=create, exclusive=exclusive, mode=0o644)
+
+
+def _force_windows(monkeypatch: pytest.MonkeyPatch, module: ModuleType, *, route: str, existing: tuple[str, ...] = ()) -> SimpleNamespace:
+    """Make *module* see win32, with a fake ``_winapi`` (route "winapi") or no ``_winapi`` and a fake ``ctypes`` (route
+    "ctypes", "no-createfile" for a ``_winapi`` that lacks ``CreateFile``). Returns the recorder.
+
+    ``CreateFile`` follows the real dispositions: CREATE_NEW on an existing file, and OPEN_EXISTING on a missing one,
+    fail with the Windows error the real call reports. The ``winapi`` route raises it as CPython does (``OSError`` that
+    its errno maps to ``FileExistsError`` / ``FileNotFoundError``); the ``ctypes`` route returns INVALID_HANDLE_VALUE
+    and sets the last error, and the module raises ``WinError`` of it. ``ctypes`` is None in ``sys.modules`` on the
+    ``winapi`` route, so importing it fails the test."""
+    rec = SimpleNamespace(calls=[], closed=[], kernel32_built=0, files=set(existing), last_error=0)
+    rec.close_impl = rec.closed.append
+    errno_of = {_ERROR_FILE_EXISTS: errno.EEXIST, _ERROR_FILE_NOT_FOUND: errno.ENOENT}
+
+    def open_file(path: str, access: int, share: int, disposition: int, attrs: int) -> int:
+        rec.calls.append((path, access, share, disposition, attrs))
+        exists = path in rec.files
+        rec.last_error = 0
+        if disposition == _CREATE_NEW and exists:
+            rec.last_error = _ERROR_FILE_EXISTS
+        elif disposition == _OPEN_EXISTING and not exists:
+            rec.last_error = _ERROR_FILE_NOT_FOUND
+        else:
+            rec.files.add(path)
+        return 7
+
+    def close(handle: int) -> None:
+        rec.close_impl(handle)
+
+    winapi = ModuleType("_winapi")
+
+    def create_file(path: str, access: int, share: int, security: int, disposition: int, attrs: int, template: int) -> int:
+        assert (security, template) == (0, 0)
+        handle = open_file(path, access, share, disposition, attrs)
+        if rec.last_error:
+            raise OSError(errno_of[rec.last_error], "fake CreateFile")
+        return handle
+
+    winapi.CreateFile = create_file  # type: ignore[attr-defined]
+    winapi.CloseHandle = close  # type: ignore[attr-defined]
+
+    invalid = ctypes.wintypes.HANDLE(-1).value
+
+    class FakeKernel32:
+        def __init__(self, name: str, use_last_error: bool = False) -> None:
+            assert (name, use_last_error) == ("kernel32", True)
+            rec.kernel32_built += 1
+
+            def create_file_w(path: str, access: int, share: int, security: None, disposition: int, attrs: int, template: None) -> int:
+                assert (security, template) == (None, None)
+                handle = open_file(path, access, share, disposition, attrs)
+                return invalid if rec.last_error else handle
+
+            self.CreateFileW = create_file_w  # noqa: N815 -- the Windows API's own name
+            self.CloseHandle = close  # noqa: N815
+
+    fake_ctypes = ModuleType("ctypes")
+    fake_ctypes.WinDLL = FakeKernel32  # type: ignore[attr-defined]
+    fake_ctypes.WinError = lambda code: OSError(errno_of[code], "fake WinError")  # type: ignore[attr-defined]
+    fake_ctypes.get_last_error = lambda: rec.last_error  # type: ignore[attr-defined]
+    fake_ctypes.wintypes = ctypes.wintypes  # type: ignore[attr-defined]
+    fake_msvcrt = ModuleType("msvcrt")
+    fake_msvcrt.open_osfhandle = lambda handle, flags: 40 + handle  # type: ignore[attr-defined]
+    rec.msvcrt = fake_msvcrt
+
+    if route == "winapi":
+        monkeypatch.setitem(sys.modules, "_winapi", winapi)
+        monkeypatch.setitem(sys.modules, "ctypes", None)  # an `import ctypes` now raises ImportError
+    else:
+        if route == "no-createfile":
+            monkeypatch.setitem(sys.modules, "_winapi", ModuleType("_winapi"))
+        else:
+            monkeypatch.setitem(sys.modules, "_winapi", None)  # `from _winapi import ...` raises ImportError
+        monkeypatch.setitem(sys.modules, "ctypes", fake_ctypes)
+    monkeypatch.setitem(sys.modules, "msvcrt", fake_msvcrt)
+    setattr_in(monkeypatch, module, "sys.platform", "win32")
+
+    def no_crt_append(*args: object, **kwargs: object) -> int:
+        raise AssertionError("os.open (the CRT's lossy O_APPEND) was used on the win32 path")
+
+    setattr_in(monkeypatch, module, "os.open", no_crt_append)
+    monkeypatch.setattr(module, "_WIN32_API", None)
+    return rec
+
+
+_ROUTES = ["winapi", "ctypes", "no-createfile"]
+
+
+@pytest.mark.parametrize("route", _ROUTES)
+@pytest.mark.parametrize(("copy", "path", "opener"), _COPIES, ids=[c[0] for c in _COPIES])
+def test_the_windows_branch_opens_append_only_through_winapi_and_falls_back_to_ctypes_never_to_o_append(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, copy: str, path: Path, opener: str, route: str,
+) -> None:
+    module = _load_by_path(f"_win_{copy}_{route}", path)
+    rec = _force_windows(monkeypatch, module, route=route)
+    first, second = tmp_path / "a.log", tmp_path / "b.log"
+    assert _open_with(module, opener, first) == 47
+    assert _open_with(module, opener, second) == 47
+    # FILE_APPEND_DATA, share read|write|delete, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, and the path as a str
+    assert rec.calls == [(str(first), 0x4, 0x7, _OPEN_ALWAYS, 0x80), (str(second), 0x4, 0x7, _OPEN_ALWAYS, 0x80)]
+    assert rec.kernel32_built == (0 if route == "winapi" else 1), "ctypes is only the fallback, and builds its kernel32 once"
+
+    def boom(handle: int, flags: int) -> int:
+        raise OSError("no descriptor")
+
+    monkeypatch.setattr(rec.msvcrt, "open_osfhandle", boom)
+    with pytest.raises(OSError, match="no descriptor"):
+        _open_with(module, opener, tmp_path / "c.log")
+    assert rec.closed == [7], "a failed open_osfhandle closes the handle"
+    assert rec.kernel32_built == (0 if route == "winapi" else 1)
+
+    # a CloseHandle that raises must not replace the open_osfhandle failure being reported
+    def close_boom(handle: int) -> None:
+        raise OSError("close failed")
+
+    rec.close_impl = close_boom
+    with pytest.raises(OSError, match="no descriptor"):
+        _open_with(module, opener, tmp_path / "d.log")
+
+
+@pytest.mark.parametrize("route", _ROUTES)
+@pytest.mark.parametrize(("copy", "path"), [c[:2] for c in _COPIES[:2]], ids=[c[0] for c in _COPIES[:2]])
+def test_the_windows_branch_maps_an_existing_and_a_missing_file_to_the_contract_errors(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, copy: str, path: Path, route: str,
+) -> None:
+    module = _load_by_path(f"_win_map_{copy}_{route}", path)
+    present = tmp_path / "there.log"
+    rec = _force_windows(monkeypatch, module, route=route, existing=(str(present),))
+    with pytest.raises(FileExistsError):
+        module.open_append_atomic(present, create=True, mode=0o644)  # CREATE_NEW on an existing file
+    with pytest.raises(FileNotFoundError):
+        module.open_append_atomic(tmp_path / "gone.log", create=False, mode=0o644)  # OPEN_EXISTING on a missing one
+    assert module.open_append_atomic(present, create=False, mode=0o644) == 47
+    assert module.open_append_atomic(tmp_path / "new.log", create=True, mode=0o644) == 47  # CREATE_NEW on a free name
+    assert module.open_append_atomic(present, create=True, exclusive=False, mode=0o644) == 47  # OPEN_ALWAYS
+    assert [call[3] for call in rec.calls] == [_CREATE_NEW, _OPEN_EXISTING, _OPEN_EXISTING, _CREATE_NEW, _OPEN_ALWAYS]
 
 
 # --------------------------------------------------------------------------- the product sites

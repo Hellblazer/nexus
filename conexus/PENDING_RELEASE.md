@@ -43,14 +43,8 @@ above -- still declared there is correct, not stale -- and stays exactly where
 it is until moved back deliberately.
 
 ---
-## Awaiting the next release (pinned: v8.5.11)
+## Awaiting the next release (pinned: v8.5.12)
 
 ONE PATH PER BULLET, on the bullet's FIRST line.
 
 ## Deferred to the next client release
-
-- `conexus/skills/asks/SKILL.md`: the mediator passes `--user-words` instead of `--sam-words`; it needs a client that has `--user-words`, so it ships with the client release that adds it, nexus-sby49.
-
-- `conexus/commands/continuation.md`: Step 0's commit-pathspec audit no longer names nexus's own script or its GitHub link; it runs the command the preamble's `### Commit-scope audit` section names (the project's `commit_scope_audit` setting), else compares `git diff --name-only` by hand. That section is printed by the client's `nx command-context continuation`, so this ships with the client release that adds it, nexus-sby49.
-
-- `conexus/skills/orchestration/SKILL.md`: registers a hand-run job with `nx identity work run --kind remote-run` (was `--kind labrun`); it needs a client that has `--kind remote-run`, so this line ships with the client release that adds it. The old kind name stays a hidden alias on the client and is removed in the second client release after the one that first ships `--kind remote-run`, nexus-sby49.

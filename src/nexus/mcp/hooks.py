@@ -6,7 +6,7 @@ Every conexus ``hooks.json`` ``mcp_tool`` entry calls a ``hook_<name>`` tool
 registered here. This module was the registration *mechanism* only (bead
 nexus-q02nx.3); today it carries ``hook_auto_approve``
 (``nexus.hooks.auto_approve``) and ``hook_subagent_start``
-(``nexus.hooks.subagent_start``). Every port plugs in with one line: a new
+(``nexus.hooks.subagent_start``) and ``hook_subagent_rules`` (``nexus.hooks.subagent_rules``). Every port plugs in with one line: a new
 :class:`HookToolSpec` appended to :data:`HOOK_TOOLS`, naming the ported
 module's ``run(payload) -> HookResult``
 (``src/nexus/_hook_runtime/_io.py``).
@@ -64,6 +64,7 @@ from pydantic import Field as _PydanticField
 
 from nexus._hook_runtime._io import HookResult, never_fail
 from nexus.hooks.auto_approve import run as _run_auto_approve
+from nexus.hooks.subagent_rules import run as _run_subagent_rules
 from nexus.hooks.subagent_start import run as _run_subagent_start
 
 __all__ = [
@@ -271,6 +272,24 @@ HOOK_TOOLS: tuple[HookToolSpec, ...] = (
         },
         summary=(
             "assembles the context a starting subagent needs — linked RDRs, T2 memory, T1 scratch and the tool guidance its agent type calls for — under a measured byte budget"
+        ),
+    ),
+    HookToolSpec(
+        name="subagent_rules",
+        # SubagentStart wires this at 10s in hooks.json, a second above the bound, as hook_subagent_start is.
+        timeout_s=9.0,
+        run=_run_subagent_rules,
+        fields=("agent_type", "cwd"),
+        field_docs={
+            "agent_type": (
+                "The starting subagent's type. Matched exactly, after a leading conexus: is dropped, against the agent types the project lists in subagent_rules_agents; a type not listed gets nothing."
+            ),
+            "cwd": (
+                "The starting subagent's working directory. The project's settings and the rules file are read from the checkout it sits in, so a worktree reads its own branch's."
+            ),
+        },
+        summary=(
+            "gives a starting subagent of a listed type the project's rules file, under a label naming the file and the checkout, in a context string of its own"
         ),
     ),
 )

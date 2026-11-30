@@ -36,6 +36,9 @@ pytestmark = [pytest.mark.integration]
 #: uses for the same substrate) -- avoids any dependency on a real embedder
 #: being configured; embeddings are supplied explicitly.
 _DIM = 768
+# The rewrite names the CHUNK key the seed lacks (the engine's chunk-key check, NX_CHUNK_KEY_CHECK_MODE=enforce,
+# admits chunk_text_hash and embedding_model only), so reading it back proves the write landed.
+_MODEL = "bge-base-en-v15-768"
 
 
 def test_data_token_manager_self_mint_round_trip_against_real_engine(
@@ -79,7 +82,7 @@ def test_data_token_manager_self_mint_round_trip_against_real_engine(
     chash = hashlib.sha256(content.encode()).hexdigest()
     seed_chunks_direct(
         collection, [chash], [content],
-        [{"title": "wrwb7-seed", "chunk_text_hash": chash}], embeddings=[[0.1] * _DIM],
+        [{"chunk_text_hash": chash}], embeddings=[[0.1] * _DIM],
     )
     give_chunks_a_live_owner(collection, [chash])
 
@@ -117,15 +120,18 @@ def test_data_token_manager_self_mint_round_trip_against_real_engine(
         # write itself uses.
         structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(logging.INFO))
         with structlog.testing.capture_logs() as logs:
+            # The seeded row lacks the key the rewrite names, so a later read of it proves the write landed.
+            seeded = client.get_collection(collection).get(ids=[chash], include=["metadatas"], sensitivity="include")
+            assert chash in seeded["ids"] and "embedding_model" not in seeded["metadatas"][0]
             # Write: exercises the T3 choke point in _request_once.
             client.upsert_chunks_with_embeddings(
                 collection, ids=[chash], documents=[content], embeddings=[embedding],
-                metadatas=[{"title": "wrwb7-e2e", "chunk_text_hash": chash}],
+                metadatas=[{"chunk_text_hash": chash, "embedding_model": _MODEL}],
             )
             # Read: a second call through the SAME manager -- proves cache
             # reuse (residue discipline), not a re-mint per call.
             # The chunk is owned (seeded above), so a live read sees it, and
-            # the rewritten title proves the POST landed rather than the seed
+            # the rewritten embedding_model proves the POST landed rather than the seed
             # merely being read back.
             present = client.get_collection(collection).get(ids=[chash], include=["metadatas"], sensitivity="include")
 
@@ -134,7 +140,7 @@ def test_data_token_manager_self_mint_round_trip_against_real_engine(
             "data token -- a fallback to the broken static service_token "
             "would have 401'd on the first call"
         )
-        assert present["metadatas"][0]["title"] == "wrwb7-e2e", "the rewrite landed"
+        assert present["metadatas"][0]["embedding_model"] == _MODEL, "the rewrite landed"
 
         minted_events = [e for e in logs if e.get("event") == "data_token_minted"]
         failed_events = [e for e in logs if e.get("event") == "data_token_mint_failed"]
@@ -187,7 +193,7 @@ def test_mint_tenant_tenant_asymmetric_round_trip_succeeds(
     chash = hashlib.sha256(content.encode()).hexdigest()
     seed_chunks_direct(
         collection, [chash], [content],
-        [{"title": "ssqk9-seed", "chunk_text_hash": chash}], embeddings=[[0.1] * _DIM],
+        [{"chunk_text_hash": chash}], embeddings=[[0.1] * _DIM],
     )
     give_chunks_a_live_owner(collection, [chash])
 
@@ -218,9 +224,11 @@ def test_mint_tenant_tenant_asymmetric_round_trip_succeeds(
 
         structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(logging.INFO))
         with structlog.testing.capture_logs() as logs:
+            seeded = client.get_collection(collection).get(ids=[chash], include=["metadatas"], sensitivity="include")
+            assert chash in seeded["ids"] and "embedding_model" not in seeded["metadatas"][0]
             client.upsert_chunks_with_embeddings(
                 collection, ids=[chash], documents=[content], embeddings=[embedding],
-                metadatas=[{"title": "ssqk9-asym", "chunk_text_hash": chash}],
+                metadatas=[{"chunk_text_hash": chash, "embedding_model": _MODEL}],
             )
             present = client.get_collection(collection).get(ids=[chash], include=["metadatas"], sensitivity="include")
 
@@ -229,7 +237,7 @@ def test_mint_tenant_tenant_asymmetric_round_trip_succeeds(
             "tenant in the mint body, matching the credential's own "
             "bound tenant -- otherwise this write 403s at mint time"
         )
-        assert present["metadatas"][0]["title"] == "ssqk9-asym", "the rewrite landed"
+        assert present["metadatas"][0]["embedding_model"] == _MODEL, "the rewrite landed"
         minted_events = [e for e in logs if e.get("event") == "data_token_minted"]
         assert len(minted_events) == 1
         rendered = str(logs)
@@ -278,7 +286,7 @@ def test_mint_tenant_wrong_tenant_surfaces_typed_loud_403(
         with pytest.raises(DataTokenMintError) as exc_info:
             client.upsert_chunks_with_embeddings(
                 collection, ids=[chash], documents=[content], embeddings=[embedding],
-                metadatas=[{"title": "ssqk9-wrong", "chunk_text_hash": chash}],
+                metadatas=[{"chunk_text_hash": chash, "embedding_model": _MODEL}],
             )
 
         message = str(exc_info.value)

@@ -28,6 +28,7 @@ ID_HEADER = ("Id",)
 _NOTES: "dict[str, str]" = {
     "ci_wait": "; may contain the literal `<sha>`",
     "commit_scope_audit": "; may contain `<...>` placeholders",
+    "subagent_rules": "; a path relative to the repository root, with no `..`, not absolute and not a link out of the repository",
 }
 
 
@@ -42,14 +43,13 @@ def _type_cell(s: "aud.Setting") -> str:
     if s.kind == "int":
         text = "integer, 1 or more"
     elif s.kind == "enum":
-        text = f'`"{aud.STRICT}"` or `"{aud.SEATBELT}"`'
+        text = f'`"{aud.STRICT}"`, `"{aud.TARGET}"` or `"{aud.SEATBELT}"`'
     elif s.kind == "ids":
         text = "list of advice row ids"
     elif s.kind == "lines":
-        text = (
-            f"list of strings, each one line of at most {limit} bytes of UTF-8; "
-            f"at most {aud.MAX_BRIEF_QUESTIONS} added in total across both files"
-        )
+        text = f"list of strings, each one line of at most {limit} bytes of UTF-8"
+        if s.key == "brief_questions":
+            text += f"; at most {aud.MAX_BRIEF_QUESTIONS} added in total across both files"
     elif s.kind == "line":
         text = f"one line, at most {limit} bytes of UTF-8"
     elif s.kind == "branch":

@@ -404,6 +404,8 @@ final class TenantKeyedStateTables {
         notKeyed.put("CatalogEpoch.NULL_LOGGED", "a once-per-process latch for the WARN that a pg_control member read NULL (RDR-229 P3.11); one install-wide flag, not keyed by tenant");
         notKeyed.put("StatusHandler.collectionTupleIndex", "a supplier of whether the install-wide live-tuple index exists (RDR-229 P3.8); not keyed by tenant");
         notKeyed.put("StatusHandler.liveLabelIndex", "a supplier of whether the install-wide live-label index exists and is valid (RDR-229 P3.12); not keyed by tenant");
+        notKeyed.put("StorageReport.Relations.rows", "one GET /v1/admin/storage response's largest relations across the install, read fresh per request and served only to the operator token (nexus-6np86); not held between requests, not keyed by tenant");
+        notKeyed.put("StorageReport.Snapshot.databases", "one GET /v1/admin/storage response's database sizes for the whole cluster, read fresh per request and served only to the operator token (nexus-6np86); not held between requests, not keyed by tenant");
         notKeyed.put("AspectQueueDrain.TENANT", "the tenant_id column of the retired queue table, a jOOQ field "
             + "constant; no state");
         notKeyed.put("AspectQueueDrain.Snapshot.rowsByTenant", "one census read of the retired queue table, "

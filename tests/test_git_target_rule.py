@@ -1,0 +1,209 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The ``target`` mode of the subagent git guard (the seatbelt and row A), driven as the hook runs (RDR-260 Phase 1).
+
+Every case of ``tests/_git_target_cases.py`` runs the real script as a subprocess with a real payload, against real
+repositories (a primary with ``develop`` checked out, a linked worktree nested in its directory, a sibling worktree, another
+repository, a scratch directory, a symlink to the primary), in the project-target fixture: the primary's tracked
+``.nexus/project.json`` says ``subagent_git: "target"``. The non-vacuity test holds the table to the module's own tables: a
+verb or flag added to one without a case fails it. The primary's state (HEAD, index, refs, stash, config, worktree list) is
+read before the first case and after the last, and a deny never runs the command, so it must not move.
+"""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import re
+import stat
+import subprocess
+import sys
+import time
+
+import pytest
+
+from tests import _git_target_cases as C
+from tests import _git_target_repos as R
+from tests.hooks.audience_harness import plain_home
+
+PROJECT_ROOT = pathlib.Path(__file__).parent.parent
+ROUTING = PROJECT_ROOT / "conexus" / "hooks" / "scripts" / "routing"
+SCRIPT = ROUTING / "subagent_git_write_requires_orchestrator.py"
+HARNESS = PROJECT_ROOT / "tests" / "hooks" / "audience_harness.py"
+WINDOWS = sys.platform == "win32"
+AGENT_ID = "aworker-target-6f59dab8bbb14864"
+
+# A symlink to the primary needs a privilege Windows does not give by default; the rule's realpath step is the same code.
+APPLICABLE = [
+    c._replace(windows="posix") if "symlink" in c.tags else c for c in C.CASES
+]
+APPLICABLE = [c for c in APPLICABLE if c.windows in ("both", "windows" if WINDOWS else "posix")]
+
+#: What the table must show, read from the module's own tables where they hold the list.
+_T = C.T
+REQUIRED: set[str] = {f"row:{r}" for r in ("A", "S", "FAIL")}
+REQUIRED |= {"allow:" + v for v in _T.READ_VERBS}
+REQUIRED |= {"S:" + t for t in (
+    "push-force", "branch-D", "reflog", "gc-prune", "prune", "update-ref-d", "filter-branch", "stash-drop", "stash-clear",
+    "worktree-remove-force", "config-hooksPath", "config-fsmonitor", "config-sshCommand", "config-include", "config-includeIf",
+    "config-global", "config-system", "checkout-path", "checkout-f", "switch-f", "restore", "reset-hard", "rm-f", "stash-push", "clean")}
+# every cd form of Decision 1's table
+REQUIRED |= {"cd:" + t for t in ("no-cd", "&&", ";", "newline", "||true", "||exit", "||return", "&", "|", "subshell", "brace", "if", "chain",
+                                 "alone", "dash", "flags", "pushd", "popd", "cdpath", "cdpath-env", "-C", "-C-relative", "-C-chain", "env-C",
+                                 "function", "loop", "case")}
+REQUIRED |= {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_INDEX_FILE-away", "--git-dir", "--work-tree", "var", "unresolvable", "nonexistent",
+             "symlink", "windows-unquoted", "inside-common"}
+# row A's exec-bearing flags, globals and prefixes
+REQUIRED |= {"A:exec:" + t for t in ("-c", "--output", "-O", "--upload-pack", "PAGER", "EDITOR", "--config-env", "--exec-path", "-p",
+                                      "abbreviation", "--textconv", "--open-files-in-pager", "--ext-diff")}
+REQUIRED |= {"A:exec-form"}
+# failure paths
+REQUIRED |= {"fail:" + t for t in ("unclosed", "later-line", "git-missing", "git-hangs")}
+# the false-denial classes
+REQUIRED |= {t for t in ("cwd", "other-repo", "scratch-repo", "push-own", "main-session", "reader", "wrapper-quoted", "fail-allowed",
+                         "loop-no-cd", "function-no-cd", "case-no-cd")}
+REQUIRED |= {"escape:" + r for r in ("A", "S", "FAIL")}
+REQUIRED |= {"bare", "bare-cwd", "session-common-dir-is-primary", "HOME:prefix", "link:busybox", "link:xargs", "link:find-exec", "link:sh-c",
+             "link:python", "link:cp-s", "link:dotdot", "expansion-head-assigned-command"}
+REQUIRED |= {"escape-never", "escape-ruled", "physical:-C", "physical:env-C", "physical:--git-dir", "physical:--work-tree", "HOME",
+             "same-command-link", "fail:dubious", "physical-picks-the-worktree", "same-command-link-existing-target"}
+
+
+if WINDOWS:
+    # A hung git needs a stub executable the Windows lookup (a real .exe only) cannot take, and a symlink needs a privilege; the
+    # injected-resolver tests (tests/test_git_target_unit.py) cover a git that hangs on every platform.
+    REQUIRED -= {"fail:git-hangs", "symlink", "fail:dubious", "physical:-C", "physical:env-C", "physical:--git-dir", "physical:--work-tree", "physical-picks-the-worktree"}
+
+
+def _case_id(i: int, c: C.Case) -> str:
+    first = sorted(t for t in c.tags if not t.startswith("row:") and t != "allow")[:1]
+    return f"{i:03d}-{c.row or 'allow'}-" + re.sub(r"[^A-Za-z0-9_.:-]", "_", first[0] if first else "x")
+
+
+PARAMS = [pytest.param(c, id=_case_id(i, c)) for i, c in enumerate(APPLICABLE)]
+
+
+class World:
+    def __init__(self, layout: R.Layout, home: pathlib.Path, root: pathlib.Path) -> None:
+        self.layout, self.home, self.root = layout, home, root
+        p = layout.primary
+        # Git Bash spells a path with forward slashes (an unquoted backslash is an escape there), so a command text does too.
+        sp = (lambda q: q.as_posix()) if WINDOWS else str
+        self.subs = {
+            "<primary>": sp(p), "<nested>": sp(layout.nested), "<sibling>": sp(layout.sibling), "<holder>": sp(layout.holder),
+            "<other>": sp(layout.other), "<scratch>": sp(layout.scratch), "<link>": sp(layout.link), "<common>": sp(layout.common),
+            "<linknested>": sp(layout.link_nested), "<bare>": sp(layout.bare),
+            "<primary-win>": str(p), "<primary-fwd>": p.as_posix(),
+            "<primary-msys>": ("/" + p.drive[0].lower() + p.as_posix()[2:]) if p.drive else str(p),
+        }
+        self.cwds = {"primary": p, "nested": layout.nested, "sibling": layout.sibling, "holder": layout.holder, "other": layout.other,
+                     "scratch": layout.scratch, "bare": layout.bare}
+        self.empty_path = root / "empty-path"
+        self.empty_path.mkdir()
+        self.hang_path = root / "hang-path"
+        self.hang_path.mkdir()
+        stub = self.hang_path / "git"
+        stub.write_text("#!/bin/sh\nsleep 30\n", encoding="utf-8")
+        stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+        # a git that refuses every directory the way a repository owned by another user is refused (exit 128, and not "not a
+        # git repository")
+        self.dubious_path = root / "dubious-path"
+        self.dubious_path.mkdir()
+        refuse = self.dubious_path / "git"
+        refuse.write_text("#!/bin/sh\necho 'fatal: detected dubious ownership in repository at /x' >&2\nexit 128\n", encoding="utf-8")
+        refuse.chmod(refuse.stat().st_mode | stat.S_IEXEC)
+
+    def expand(self, text: str) -> str:
+        for k, v in self.subs.items():
+            text = text.replace(k, v)
+        return text
+
+    def payload(self, case: C.Case) -> dict:
+        body: dict = {"tool_name": "Bash", "tool_input": {"command": self.expand(case.cmd)}, "cwd": str(self.cwds[case.cwd]),
+                      "session_id": "target-test"}
+        if case.agent:
+            body["agent_id"] = AGENT_ID
+            body["agent_type"] = "worker-x"
+        return body
+
+    def env(self, case: C.Case) -> dict[str, str]:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k not in ("CDPATH", "CLAUDE_PROJECT_DIR")}
+        env["CLAUDE_PROJECT_DIR"] = str(self.layout.primary)
+        env["NX_HOOK_PYTHON"] = sys.executable
+        env["NX_ROUTING_LOG_PATH"] = str(self.root / "routing.jsonl")
+        env.pop("NX_SERVICE_URL", None)
+        if case.env == "nogit":
+            env["PATH"] = str(self.empty_path)
+        elif case.env == "hang":
+            env["PATH"] = str(self.hang_path) + os.pathsep + env.get("PATH", "")
+        elif case.env == "dubious":
+            env["PATH"] = str(self.dubious_path) + os.pathsep + env.get("PATH", "")
+        elif case.env == "cdpath":
+            env["CDPATH"] = "/tmp"
+        return env
+
+    def run(self, case: C.Case) -> "tuple[str | None, str, float]":
+        """``(row or None for allow, deny text, seconds)``."""
+        t0 = time.monotonic()
+        done = subprocess.run(
+            [sys.executable, str(HARNESS), str(self.home), str(SCRIPT)], input=json.dumps(self.payload(case)), capture_output=True,
+            text=True, encoding="utf-8", timeout=30, env=self.env(case), cwd=str(self.layout.scratch),
+        )
+        took = time.monotonic() - t0
+        assert done.returncode == 0, done.stderr
+        if not done.stdout.strip():
+            return None, "", took
+        out = json.loads(done.stdout)
+        hso = out["hookSpecificOutput"]
+        if hso.get("permissionDecision") != "deny":
+            return None, "", took
+        m = re.search(r"target rule \((\w+):", out.get("systemMessage", ""))
+        assert m is not None, out
+        return m.group(1), hso["permissionDecisionReason"], took
+
+
+@pytest.fixture(scope="module")
+def world(tmp_path_factory: pytest.TempPathFactory):
+    root = tmp_path_factory.mktemp("git-target")
+    layout = R.build(root / "repos", settings={"subagent_git": "target"})
+    w = World(layout, pathlib.Path(plain_home(root / "home")), root)
+    before = R.state(layout.primary)
+    yield w
+    after = R.state(layout.primary)
+    moved = sorted(k for k in before if before[k] != after[k])
+    assert not moved, f"the table moved the primary's {moved}: a deny must run nothing, and an allow runs nothing here either"
+
+
+@pytest.mark.parametrize("case", PARAMS)
+def test_the_case_table_through_the_hook(world: World, case: C.Case) -> None:
+    row, text, took = world.run(case)
+    expected = case.row  # an ``escape-ruled`` case denies too: no escape under target (Sam, 2026-11-30)
+    assert row == expected, f"{case.cmd!r} from {case.cwd}: expected {expected or 'allow'}, got {row or 'allow'} ({text[:200]})"
+    if row is not None:
+        assert len(text.encode()) <= 400, f"the deny text is over 400 bytes ({len(text.encode())})"
+        assert "violation, not a workaround" in text
+    if row is not None:  # every row, the failure path included, says to stop and hand back and never to reword and try again
+        low = text.lower()
+        assert "stop and hand back" in low, f"{row}: {text}"
+        assert not any(w in low for w in ("rephrase", "run it again", "spell it", "try again")), f"{row}: {text}"
+    if row == "A":
+        assert "primary checkout" in text, "row A names the primary as the judged target"
+        assert "reword" not in text.lower()
+    if case.env == "hang":
+        assert took < 5.0, f"the hook took {took:.1f} s: a hung git must end inside the 5-second registration timeout"
+
+
+def test_the_table_is_not_vacuous() -> None:
+    have: set[str] = set()
+    for c in APPLICABLE:
+        have |= c.tags
+    missing = sorted(REQUIRED - have)
+    assert not missing, f"cases the tables and the RDR require, with none in the case table: {missing}"
+    assert len(PARAMS) == len(APPLICABLE) > 250, "every case of the table is parametrized, none dropped"
+    assert len({p.id for p in PARAMS}) == len(PARAMS), "case ids are unique"
+    deny = sum(1 for c in APPLICABLE if c.row)
+    assert 150 < deny < len(APPLICABLE) - 60, f"{deny} deny cases of {len(APPLICABLE)}: both directions need cases"
+
+
+def test_the_main_session_is_never_denied(world: World) -> None:
+    case = C.Case(None, "git reset --hard && git commit -m x && git push --force", "primary", frozenset(), "", False)
+    assert world.run(case)[0] is None

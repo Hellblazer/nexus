@@ -27,8 +27,9 @@ _ORCH_ROWS = (
     "wins |\n"
 )
 _GIT_ROW = (
-    "| Git | Shared tree: NEVER git add/commit (a hook enforces this; linked worktrees "
-    "exempt). Hand back diffs+paths; orchestrator commits pathspec-limited |\n"
+    "| Git | The primary checkout is read-only for agents: a hook denies the non-read git it can see, and the "
+    "seatbelt list applies. Shared state is guidance only. In a worktree "
+    "your caller also works in, hand back diffs+paths unless your brief says to commit. |\n"
 )
 _SEARCH_ROW = (
     "| Search scope | Search only under the roots your brief names, or your working "
@@ -67,11 +68,16 @@ def test_the_phase_gate_has_one_closing_sentence_for_everyone(tmp_path, project_
 def test_a_plain_session_gets_the_table_with_the_search_scope_row_and_no_git_row(tmp_path) -> None:
     table = subagent_start._orchestration({"cwd": str(tmp_path)})
     assert table == _PLAIN_ORCH
-    assert "NEVER git" not in table and "Search scope" in table
+    assert "primary checkout is read-only" not in table and "Search scope" in table
 
 
 def test_a_project_that_turns_the_strict_guard_on_gets_the_git_row(project_strict_repo) -> None:
     assert subagent_start._orchestration({"cwd": str(project_strict_repo)}) == _STRICT_ORCH
+
+
+def test_a_project_that_turns_the_target_rule_on_gets_the_git_row(project_settings_repo) -> None:
+    repo = project_settings_repo(subagent_git="target")
+    assert subagent_start._orchestration({"cwd": str(repo)}) == _STRICT_ORCH
 
 
 def test_a_user_who_turns_the_strict_guard_on_gets_the_git_row_in_any_project(src_user_strict, tmp_path) -> None:

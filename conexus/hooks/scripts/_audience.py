@@ -45,6 +45,11 @@ from typing import Mapping, NamedTuple
 #: In-process test seam. ``None`` reads the real account home; a path replaces it.
 _ACCOUNT_HOME_OVERRIDE: "str | os.PathLike[str] | None" = None
 
+#: In-process test seam (RDR-260). ``subagent_git`` strict runs the old proximity scan AND the target rule during the soak;
+#: ``False`` here runs the old scan alone, so the tests of the old scan keep testing it. Never read from the environment;
+#: ``tests/hooks/audience_harness.py`` sets it. Phase 3 deletes the scan and this seam with it.
+TARGET_IN_STRICT_OVERRIDE: "bool | None" = None
+
 #: Relative to the checkout root.
 PROJECT_FILE_PARTS: tuple[str, ...] = (".nexus", "project.json")
 
@@ -59,7 +64,10 @@ USER_FILE_PARTS: tuple[str, ...] = (".config", "nexus", "conexus.json")
 REMOTE_HOSTS_PARTS: tuple[str, ...] = (".config", "nexus", "remote-test-hosts")
 
 STRICT = "strict"
+TARGET = "target"
 SEATBELT = "seatbelt"
+#: ``subagent_git`` values from the loosest to the strictest (RDR-260): the strictest of the files wins.
+GUARD_RANK: "dict[str, int]" = {SEATBELT: 0, TARGET: 1, STRICT: 2}
 
 #: A settings file over this is not read (a FIFO or a huge file must not stall a hook).
 MAX_FILE_BYTES = 64 * 1024
@@ -113,6 +121,8 @@ SETTINGS: "dict[str, Setting]" = {
         Setting("release_tag_check", "bool", False, True, False, "project only", False),
         Setting("credential_helper", "line", None, True, False, "project only", None, 600),
         Setting("integration_branch", "branch", None, True, False, "project only", None, 100),
+        Setting("subagent_rules", "line", None, True, False, "project only", None, 200),
+        Setting("subagent_rules_agents", "lines", [], True, False, "project only", [], 80),
         Setting("telemetry", "bool", False, False, True, "user only", False),
         Setting("t1_nudge", "bool", True, False, True, "user only", True),
     )
@@ -156,6 +166,12 @@ def quoted(text: object, limit: int = NOTICE_TEXT_BYTES) -> str:
     return json.dumps(clean_text(text, limit), ensure_ascii=False)
 
 
+def clean_file_text(text: object) -> str:
+    """*text* (a file's) with every unsafe character dropped except ``\n`` and ``\t``: bidi marks, zero-width characters, ``\r`` and
+    the line and paragraph separators go. It cuts nothing; the caller bounds the size."""
+    return "".join(c for c in str(text) if c in "\n\t" or unicodedata.category(c) not in _UNSAFE_CATEGORIES)
+
+
 def _value_text(value: object) -> str:
     """A value a file held, for a problem: a string quoted, anything else as its JSON, cleaned and cut either way."""
     if isinstance(value, str):
@@ -172,11 +188,11 @@ def format_problem(p: Problem) -> str:
     return f"{p.file}: {key}{p.what}; used: {p.used}"
 
 
-def provenance_label(key: str, source: str, value: "str | None" = None) -> str:
+def provenance_label(key: str, source: str, value: "str | None" = None, checkout: "str | None" = None) -> str:
     """The sentence that introduces a settings text, in the file's voice and never the plugin's (Decision 2).
 
-    ``("preflight", "project", cmd)`` and the like carry the value; the two ``brief_questions`` labels are the line before
-    the list. Any other pair raises ``KeyError``: a project text never carries the user label, nor the reverse.
+    ``("preflight", "project", cmd)`` and the like carry the value (``subagent_rules`` also the *checkout* the file was read
+    from); the two ``brief_questions`` labels are the line before the list. Any other pair raises ``KeyError``: a project text never carries the user label, nor the reverse.
     """
     limit = SETTINGS[key].limit if key in SETTINGS else None
     text = clean_text(value, limit or 600) if value is not None else ""
@@ -198,6 +214,11 @@ def provenance_label(key: str, source: str, value: "str | None" = None) -> str:
         )
     if (key, source) == ("credential_helper", "project"):
         return f"This project's `.nexus/project.json` adds (project text, not this guard's): {text}"
+    if (key, source) == ("subagent_rules", "project"):
+        return (
+            f"This project's `.nexus/project.json`, in the checkout at `{clean_text(checkout, 400).replace(chr(96), chr(39))}`, names "
+            f"`{text.replace(chr(96), chr(39))}` as the rules for this agent. Its text follows."
+        )
     raise KeyError((key, source))
 
 
@@ -454,10 +475,32 @@ def _branch_fault(text: str) -> "str | None":
     return None
 
 
-def _validate(raw: dict, label: str, who: str, keys: "tuple[str, ...] | None" = None) -> "tuple[dict[str, object], list[Problem], bool]":
+def _rules_path_fault(text: str, root: "str | None") -> "str | None":
+    """Why *text* cannot name the rules file: an absolute path, a ``..`` part, or (with the checkout *root*) a target, links
+    followed, that is outside the checkout. The one check both settings readers use; the rules hook reads the real path
+    ``subagent_rules_setting`` resolved after it."""
+    if os.path.isabs(text) or text[:1] in ("/", "\\") or text[1:2] == ":":
+        return "the path is absolute"
+    if ".." in text.replace("\\", "/").split("/"):
+        return "the path has a .. part"
+    if root is not None:
+        top, target = os.path.normcase(os.path.realpath(root)), os.path.normcase(os.path.realpath(os.path.join(root, text)))
+        try:
+            inside = os.path.commonpath([top, target]) == top
+        except ValueError:  # another drive
+            inside = False
+        if not inside:
+            return "the path resolves outside the repository"
+    return None
+
+
+def _validate(
+    raw: dict, label: str, who: str, keys: "tuple[str, ...] | None" = None, root: "str | None" = None,
+) -> "tuple[dict[str, object], list[Problem], bool]":
     """The valid values of a parsed file, the problems found, and whether a bad ``subagent_git`` forced strict.
 
-    *who* is ``project`` or ``user``. With *keys*, only those keys are kept and only their problems reported.
+    *who* is ``project`` or ``user``. With *keys*, only those keys are kept and only their problems reported. *root* is the
+    checkout the file sits in, which ``subagent_rules`` is checked against.
     """
     values: "dict[str, object]" = {}
     problems: "list[Problem]" = []
@@ -489,10 +532,10 @@ def _validate(raw: dict, label: str, who: str, keys: "tuple[str, ...] | None" = 
             else:
                 add(key, "version must be an integer of 1 or more, got " + _value_text(value), "version 1")
         elif spec.kind == "enum":
-            if value in (STRICT, SEATBELT) and isinstance(value, str):
+            if value in (STRICT, TARGET, SEATBELT) and isinstance(value, str):
                 values[key] = value
             else:
-                add(key, 'must be "strict" or "seatbelt", got ' + _value_text(value), "strict", True)
+                add(key, 'must be "strict", "target" or "seatbelt", got ' + _value_text(value), "strict", True)
                 values[key] = STRICT
                 forced = True
         elif spec.kind == "ids":
@@ -522,7 +565,7 @@ def _validate(raw: dict, label: str, who: str, keys: "tuple[str, ...] | None" = 
                 text = item.strip()
                 fault = _text_fault(text, int(spec.limit or 0)) if text else "is empty"
                 if fault:
-                    add(key, "a question " + fault, "dropped")
+                    add(key, ("a question " if key == "brief_questions" else "an agent name ") + fault, "dropped")
                 else:
                     lines.append(text)
             values[key] = lines
@@ -534,7 +577,10 @@ def _validate(raw: dict, label: str, who: str, keys: "tuple[str, ...] | None" = 
             if not text:
                 continue  # empty text is unset
             fault = _text_fault(text, int(spec.limit or 0)) or (_branch_fault(text) if spec.kind == "branch" else None)
-            if fault:
+            refused = _rules_path_fault(text, root) if key == "subagent_rules" and not fault else None
+            if refused:
+                add(key, "refused: " + refused, "absent")
+            elif fault:
                 add(key, "the text " + fault, "absent")
             else:
                 values[key] = text
@@ -543,6 +589,8 @@ def _validate(raw: dict, label: str, who: str, keys: "tuple[str, ...] | None" = 
                 values[key] = value
             else:
                 add(key, "must be true or false, got " + _value_text(value), "false" if spec.default is False else "true")
+    if values.get("subagent_rules_agents") and "subagent_rules" not in values and not any(p.key == "subagent_rules" for p in problems):
+        add("subagent_rules_agents", "lists agent types but subagent_rules names no file", "no rules are injected")
     return values, problems, forced
 
 
@@ -556,7 +604,8 @@ def _read_file(label: str, path: str, role: str, *, who: str, follow: bool, keys
         fr.values = {"subagent_git": STRICT}
         fr.forced = True
     elif state == "ok":
-        fr.values, fr.problems, fr.forced = _validate(parsed, label, who, keys)  # type: ignore[arg-type]
+        root = os.path.dirname(os.path.dirname(path)) if who == "project" else None
+        fr.values, fr.problems, fr.forced = _validate(parsed, label, who, keys, root)  # type: ignore[arg-type]
     return fr
 
 
@@ -797,14 +846,14 @@ def _combine(s: Settings, copies: "list[tuple[str, _FileRead]]", session: "_File
     explicit_seatbelt = ""
     for source, fr in copies:
         value = fr.values.get("subagent_git")
-        if value == STRICT:
-            if s.values["subagent_git"] != STRICT:
-                s.values["subagent_git"], s.sources["subagent_git"] = STRICT, source
-            if not fr.forced:
+        if value in (STRICT, TARGET):
+            if GUARD_RANK[str(value)] > GUARD_RANK[str(s.values["subagent_git"])]:
+                s.values["subagent_git"], s.sources["subagent_git"] = value, source
+            if value == STRICT and not fr.forced:
                 s.explicit_strict = True
         elif value == SEATBELT and not explicit_seatbelt:
             explicit_seatbelt = source
-    if s.values["subagent_git"] != STRICT and explicit_seatbelt:
+    if s.values["subagent_git"] == SEATBELT and explicit_seatbelt:
         s.sources["subagent_git"] = explicit_seatbelt
     rows: "list[str]" = []
     contributors: "list[str]" = []
@@ -818,7 +867,8 @@ def _combine(s: Settings, copies: "list[tuple[str, _FileRead]]", session: "_File
     if contributors:
         s.sources["advice_block"] = "+".join(contributors)
     if session is not None:
-        for key in ("preflight", "ci_wait", "commit_scope_audit", "release_tag_check", "credential_helper", "integration_branch"):
+        for key in ("preflight", "ci_wait", "commit_scope_audit", "release_tag_check", "credential_helper", "integration_branch",
+                    "subagent_rules", "subagent_rules_agents"):
             if key in session.values:
                 s.values[key], s.sources[key] = session.values[key], "project"
     seen: "list[str]" = []
@@ -925,12 +975,14 @@ def user_settings() -> "dict[str, object]":
 
 
 def guard_mode(payload: object, head: bool = False) -> str:
-    """``"strict"`` when the project or the user asks for the full subagent git guard, else ``"seatbelt"``. Strict on any error.
+    """The strictest ``subagent_git`` of the files: ``"strict"`` (the full guard), ``"target"`` (the resolved-target rule,
+    RDR-260) or ``"seatbelt"``. Strict on any error.
 
     Pass ``head=True`` only where the answer depends on it (see ``read_settings``): the default reads no ``HEAD``.
     """
     try:
-        return STRICT if read_settings(payload, head=head).values["subagent_git"] == STRICT else SEATBELT
+        value = read_settings(payload, head=head).values["subagent_git"]
+        return str(value) if value in GUARD_RANK else STRICT
     except BaseException:  # noqa: BLE001 -- a tightening reader answers strict
         return STRICT
 
@@ -1089,6 +1141,39 @@ def release_tag_check(payload: object) -> bool:
         return read_settings(payload).values.get("release_tag_check") is True
     except BaseException:  # noqa: BLE001
         return False
+
+
+class RulesSetting(NamedTuple):
+    """What the rules hook needs of the payload's checkout: the path as written (None when unset or refused), the agent types, the
+    checkout, the file's real path (inside the checkout) and the problems of the two keys."""
+
+    path: "str | None"
+    agents: "tuple[str, ...]"
+    checkout: "str | None"
+    file: "str | None"
+    problems: "tuple[Problem, ...]"
+
+
+_RULES_KEYS = ("subagent_rules", "subagent_rules_agents")
+
+
+def subagent_rules_setting(payload: object) -> RulesSetting:
+    """``subagent_rules`` and ``subagent_rules_agents`` from the working-tree ``.nexus/project.json`` of the checkout the payload's
+    ``cwd`` sits in, not the session root's: a reviewer in a worktree reads the rules of the branch it reviews (RDR-261). A listed
+    type is read without a leading ``conexus:``, as the payload's type is when it is matched. Never
+    raises; an error is no path, no agents and one problem."""
+    try:
+        root = project_root(payload)
+        if root is None:
+            return RulesSetting(None, (), None, None, ())
+        fr = _read_project_copy(root, PROJECT_LABEL, "cwd", _RULES_KEYS)
+        path = fr.values.get("subagent_rules")
+        path = path if isinstance(path, str) else None
+        file = os.path.realpath(os.path.join(root, path)) if path else None
+        agents = tuple(b for b in (str(a).removeprefix("conexus:") for a in fr.values.get("subagent_rules_agents") or []) if b)  # type: ignore[union-attr]
+        return RulesSetting(path, agents, root, file, tuple(p for p in fr.problems if p.key in _RULES_KEYS))
+    except BaseException as exc:  # noqa: BLE001 -- the reader never raises
+        return RulesSetting(None, (), None, None, (Problem(PROJECT_LABEL, "subagent_rules", "could not be read (" + type(exc).__name__ + ")", "no rules are injected"),))
 
 
 def project_brief_questions(payload: object) -> "list[str]":
@@ -1288,7 +1373,7 @@ def build_report(cwd: "str | None" = None, versions: "dict[str, str | None] | No
         if head_copy:
             head_differs = (session.raw if session else None) != s.head.raw
             wt = session.values if session else {}
-            if s.head.values.get("subagent_git") == STRICT and wt.get("subagent_git") != STRICT:
+            if GUARD_RANK.get(str(s.head.values.get("subagent_git")), 0) > GUARD_RANK.get(str(wt.get("subagent_git")), 0):
                 loosened.append("subagent_git")
             if set(map(str, s.head.values.get("advice_block") or [])) - set(map(str, wt.get("advice_block") or [])):  # type: ignore[call-overload]
                 loosened.append("advice_block")
@@ -1304,9 +1389,9 @@ def build_report(cwd: "str | None" = None, versions: "dict[str, str | None] | No
                 per_file[fr.label] = fr.values[key]
         rows.append({"key": key, "value": s.values[key], "source": s.sources[key], "files": per_file})
     texts = []
-    for key in ("preflight", "ci_wait", "commit_scope_audit", "credential_helper"):
+    for key in ("preflight", "ci_wait", "commit_scope_audit", "credential_helper", "subagent_rules"):
         if isinstance(s.values.get(key), str) and s.values[key]:
-            texts.append({"key": key, "source": "project", "text": provenance_label(key, "project", str(s.values[key]))})
+            texts.append({"key": key, "source": "project", "text": provenance_label(key, "project", str(s.values[key]), root)})
     for src, qs in (("project", s.project_questions), ("user", s.user_questions)):
         if qs:
             texts.append({"key": "brief_questions", "source": src, "text": provenance_label("brief_questions", src), "items": list(qs)})

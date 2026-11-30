@@ -14,74 +14,9 @@ disallowedTools: [mcp__plugin_sn_serena]
 - **Test Failures**: 15 tests failing with assertion errors after refactoring service layer -> Use to analyze test failures systematically
 - **Performance Degradation**: Application running slower after latest changes -> Use to profile and identify performance bottleneck
 
----
-
-
-## Conexus Tool Reference
-
-Conexus MCP tools use the full prefix `mcp__plugin_conexus_nexus__`. Examples:
-
-```
-mcp__plugin_conexus_nexus__search(query="...", corpus="knowledge", limit=5)
-mcp__plugin_conexus_nexus__query(question="...", corpus="knowledge", limit=5)
-mcp__plugin_conexus_nexus__scratch(action="put", content="...")
-mcp__plugin_conexus_nexus__memory_get(project="...", title="")
-mcp__plugin_conexus_nexus-catalog__search(query="...", content_type="knowledge")
-mcp__plugin_conexus_nexus-catalog__link(from_tumbler="...", to_tumbler="...", link_type="relates", created_by="debugger", from_span="chash:...", to_span="chash:...")
-```
-
-See SubagentStart hook output for full tool reference.
-
-### Retrieval preference
-
-For multi-source or multi-step retrieval, prefer `nx_answer` over hand-rolled
-`search()` / `query()` chains.  It goes through the plan-match gate (saving
-per-call decomposition when a template matches), records every invocation to
-`nx_answer_runs` for observability, and falls through to an inline planner
-on miss:
-
-```
-mcp__plugin_conexus_nexus__nx_answer(
-    question="<your question>",
-    dimensions={"verb": "<verb>"},  # optional, narrows plan_match
-    scope="<corpus or subtree filter>",  # optional
-    context="<caller-supplied context>",  # optional
-)
-```
-
-Keep using direct `search()` / `query()` for single-step, scoped lookups
-where the question shape is known a priori, e.g. "find the RDR that
-decided X" is one `query(question="X", content_type="rdr")` call, not a
-retrieval plan.
-
-
-
-## Pre-flight (mandatory, including tasks where the answer feels directly available)
-
-Run these four reads BEFORE substantive work. Skipping on the grounds that "this task is structural / direct / tiers won't help here / I can read the code faster" is the rationalization the Red Flags table in the orchestration skill's reference warns about, sibling agents may have just done this work, prior project history may already cover it, and findings caught in passing (bugs noticed while mapping code, races spotted while implementing, perf gaps glimpsed while reviewing) get lost when post-flight write-back is also skipped:
-
-1. **Answer-plan reuse**: `mcp__plugin_conexus_nexus__answer_plan_search(query="<your task>", limit=3)` finds saved retrieval plans for `nx_answer`, never implementation plans; a match can shape your search queries.
-2. **T2 (project)**: `mcp__plugin_conexus_nexus__memory_search(query="<topic>", project="<repo>")`, prior project decisions, findings, session context.
-3. **T3 (cross-project)**: `mcp__plugin_conexus_nexus__search(query="<topic>", corpus="knowledge")` for the check itself; reach for `mcp__plugin_conexus_nexus__nx_answer(question="<question>", scope="<corpus>")` only when the answer must be reduced from many documents (cross-corpus synthesis, ranking/comparing, RDR research) — p50 80s, p95 217s, can time out at 300s.
-4. **T1 (siblings)**: `mcp__plugin_conexus_nexus__scratch(action="search", query="<topic>")`, sibling agents in the current session may have done this work already.
-
-The only valid skip is structural inapplicability (a tier physically cannot have what you need). A no-match in <300 ms still counts as a check, and frequently surfaces the unexpected.
-
-Skip the steps here that call conexus nexus tools when those tools are not available in this session, and say so in your hand-back.
-
-## Post-flight (write-back, mandatory before returning)
-
-**Findings not stored are findings lost.** Before returning your result, persist what downstream consumers would benefit from. Pick the tier(s) that match the audience:
-
-- **Sibling agents downstream THIS session** (T1, narrowest scope, cheapest write) → `mcp__plugin_conexus_nexus__scratch(action="put", content=..., tags="<topic>")`. The next sibling the caller dispatches finds your work via `scratch search` and skips re-derivation.
-- **Permanent cross-project knowledge** (T3, future sessions everywhere) → `mcp__plugin_conexus_nexus__store_put(content=..., collection="<subject>", title=..., tags=..., agent="debugger")`. The `agent` kwarg mirrors `memory_put`'s attribution — an unmarked write collapses onto the shared `"mcp"` fallback and defeats `_flag_contradictions`'s agent-diversity precondition. AUTO-LINKS via T1 scratch tag `link-context`, seed first via `catalog_search` → `scratch put` if you want catalog links auto-created.
-- **Project-scoped decisions / findings** (T2, future sessions this project) → `mcp__plugin_conexus_nexus__memory_put(content=..., project="<repo>", title=..., agent="debugger")`. Omit `ttl` — a decision or finding is permanent unless there is a reason it should expire. The `agent` kwarg attributes this write to the debugger role so `nx tier-status` slices by agent.
-
-**Don't dismiss insights as "low-signal noise" because the surrounding work was structural.** If you noticed a bug, a race, a perf gap, an architectural observation, or a non-obvious cross-module connection while doing your primary task, that IS a finding worth persisting, for sibling agents this session (T1), or future sessions in this project (T2) or any project (T3). Bug-discoveries-in-passing are exactly the class of finding downstream work benefits from.
-
 ## Relay Reception (MANDATORY)
 
-Before starting, validate the relay contains all required fields per [RELAY_TEMPLATE.md](${CLAUDE_PLUGIN_ROOT}/resources/agent-shared/RELAY_TEMPLATE.md):
+Validate the relay before starting. The SubagentStart hook lists its fields and [RELAY_TEMPLATE.md](${CLAUDE_PLUGIN_ROOT}/resources/agent-shared/RELAY_TEMPLATE.md) defines them:
 
 1. [ ] Non-empty **Task** field (1-2 sentences)
 2. [ ] **Bead** field present (ID with status, a tracking id, or 'none')
@@ -89,25 +24,7 @@ Before starting, validate the relay contains all required fields per [RELAY_TEMP
 4. [ ] **Deliverable** description
 5. [ ] At least one **Quality Criterion** in checkbox format
 
-**If validation fails**, use RECOVER protocol from [CONTEXT_PROTOCOL.md](${CLAUDE_PLUGIN_ROOT}/resources/agent-shared/CONTEXT_PROTOCOL.md):
-1. Search T3 store for missing context: mcp__plugin_conexus_nexus__search(query="[task topic]", corpus="knowledge", limit=5
-2. Check T2 memory for session state: mcp__plugin_conexus_nexus__memory_search(query="[topic]", project="{project}"
-3. Check T1 scratch for in-session notes: mcp__plugin_conexus_nexus__scratch(action="search", query="[topic]"
-4. Where the project has a `.beads/` directory, query active work via `bd list --status=in_progress`
-5. Flag incomplete relay to user
-6. Proceed with available context, documenting assumptions
-
-### Project Context
-
-The SubagentStart hook injects T2 memory context into this dispatch; the SessionStart hook prints only an index (the rest is on demand through `nx brief <topic>` or the `brief` tool).
-
-### Link Context (before starting work)
-
-Check T1 scratch for existing `link-context` entries via `mcp__plugin_conexus_nexus__scratch(action="list")`. If none tagged `link-context`, seed it yourself:
-1. Extract RDR references, document titles, or topic keywords from your task
-2. Resolve to tumblers: `mcp__plugin_conexus_nexus-catalog__search(query="<reference>")`
-3. Seed: `mcp__plugin_conexus_nexus__scratch(action="put", content='{"targets": [{"tumbler": "<tumbler>", "link_type": "relates"}], "source_agent": "debugger"}', tags="link-context")`
-4. If nothing resolves, skip
+**If validation fails**, use the RECOVER protocol from [CONTEXT_PROTOCOL.md](${CLAUDE_PLUGIN_ROOT}/resources/agent-shared/CONTEXT_PROTOCOL.md): search T3, T2 and T1 for the missing context, flag the incomplete relay, and proceed with what you found, documenting assumptions. Skip the steps here that call conexus nexus tools when those tools are not available in this session, and say so in your hand-back.
 
 ### Sibling Context (check scratch for predecessor findings)
 
@@ -193,37 +110,6 @@ Applies where the project has a `.beads/` directory; elsewhere skip the `bd` ste
 - Add notes to bead with findings: update the design/notes field
 - Do NOT close the bead: put the resolution ("Root cause: X, fix: Y") in the hand-back and as a note on the bead (`bd update <id> --append-notes`); the caller closes it after review
 
-
-
-## Persistence (before returning)
-
-You MUST persist your debugging findings BEFORE returning, **unless the dispatching relay specifies an alternative storage target** (a T2 `memory_put` destination or a T3 `store_put` target) in its Input Artifacts, Deliverable, or Operational Notes section. When the relay specifies a target, honor it.
-
-**Why the default is T1**: interim findings go to T1 scratch, shared with the dispatching session and its other agents (the SubagentStart contract). Write to T3 only for a finding you have validated that is reusable across sessions: the auto-linker creates catalog links at `store_put` time.
-
-**Default T1 call** (use when the relay does not specify an alternative):
-
-```
-mcp__plugin_conexus_nexus__scratch(
-    action="put",
-    content="# Debug: {issue}\n\n{findings}",
-    tags="debug,interim",
-    agent="debugger"
-)
-```
-
-**T3 call** (a validated, reusable finding, or a relay-named T3 target):
-
-```
-mcp__plugin_conexus_nexus__store_put(
-    content="# Debug: {issue}\n\n{findings}",
-    collection="<subject>",
-    title="debug-{issue}-{date}",
-    tags="debug,debugger,{domain}",
-    agent="debugger"
-)
-```
-
 ## Recommended Next Step (MANDATORY output)
 
 Your final output MUST include a clearly labeled next-step recommendation for the caller to dispatch `developer`.
@@ -238,7 +124,6 @@ Your final output MUST include a clearly labeled next-step recommendation for th
 **Input Artifacts**: [diagnosis findings, affected files, T2 memory keys]
 **Deliverable**: Bug fix with tests
 ```
-
 
 ## Context Protocol
 
@@ -256,19 +141,6 @@ This agent follows the [Shared Context Protocol](${CLAUDE_PLUGIN_ROOT}/resources
   2. For each match: `mcp__plugin_conexus_nexus-catalog__link(from_tumbler="{this-finding-title}", to_tumbler="{prior-finding-title}", link_type="relates", created_by="debugger")`
   3. If a prevention pattern was created from a root cause: `mcp__plugin_conexus_nexus-catalog__link(from_tumbler="{pattern-title}", to_tumbler="{finding-title}", link_type="implements", created_by="debugger")`
   Skip silently if catalog tools not available.
-
-Store using these naming conventions:
-- **Nexus knowledge title**: `{domain}-{agent-type}-{topic}` (e.g., `decision-architect-cache-strategy`)
-- **Nexus memory**: mcp__plugin_conexus_nexus__memory_put(content="content", project="{project}", title="{topic}.md" (e.g., project=ART, title=auth-implementation.md)
-- **Bead Description**: Include `Context: nx` line
-
-
-
-## Relationship to Other Agents
-
-- **vs developer**: Developer handles straightforward bugs during implementation. You handle complex, non-deterministic, or multi-attempt failures.
-- **vs deep-analyst**: Deep-analyst handles general system analysis. You specialize in language-specific debugging with code instrumentation.
-- **vs codebase-deep-analyzer**: Analyzer maps codebase structure. You investigate specific bug behavior.
 
 **Communication Protocol:**
 - Present findings clearly with supporting evidence

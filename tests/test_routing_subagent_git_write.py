@@ -140,6 +140,7 @@ def _isolate_log(tmp_path, monkeypatch):
     # The exempt-host list is the session's setting; no case may inherit it. The
     # ssh carve-out tests below set it themselves (``remote_hosts``).
     monkeypatch.delenv("NX_REMOTE_TEST_HOSTS", raising=False)
+    monkeypatch.setenv("NX_TEST_STRICT_LEGACY_ONLY", "1")  # RDR-260: these test the old scan alone
     monkeypatch.setenv("NX_DROPPED_WRITES_LOG_PATH", str(tmp_path / "dropped_writes.jsonl"))
 
 

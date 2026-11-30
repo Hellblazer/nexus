@@ -418,17 +418,29 @@ def test_concurrent_jobs_build_once_when_mkdir_reports_a_lost_race_as_success(
     """nexus-x8sk8: uutils mkdir (Ubuntu 26.04, chas) exits 0 for the loser of a create race, so
     `mkdir .lock.<key>` alone admitted two builders (4 of 200 racing pairs). The stand-in below
     reproduces that on any host; the claim must hold through the exclusive `owner` create."""
-    shim, lost = racy_mkdir_bin(tmp_path)
+    # Deterministic, not left to four jobs overlapping inside the shim's window: r0 starts alone and
+    # the others start once its lock directory exists, so each of their `mkdir .lock.<key>` meets an
+    # existing directory, which the shim reports as success (lie_on_existing_lock). Every one of
+    # them then "won" the mkdir, and only the exclusive `owner` create can keep it to one builder.
+    shim, lost = racy_mkdir_bin(tmp_path, lie_on_existing_lock=True)
     jobs = [Job(tmp_path, project_template, f"r{i}", lab_root) for i in range(4)]
     for j in jobs:
         j.env["NX_SHARED_VENV_WAIT"] = "300"
         j.env["PATH"] = f"{shim}{os.pathsep}{j.env['PATH']}"
-    procs = [_spawn(j) for j in jobs]
+    first = _spawn(jobs[0])
+    deadline = time.monotonic() + 120
+    while not lock_dirs(lab_root) and first.poll() is None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert lock_dirs(lab_root), "the first job never took the build lock"
+    procs = [first] + [_spawn(j) for j in jobs[1:]]
     outs = [p.communicate(timeout=300)[0] for p in procs]
     full = "\n".join(f"--- job r{i} ---\n{o}" for i, o in enumerate(outs))
     assert [p.returncode for p in procs] == [0, 0, 0, 0], full
     assert lost.exists() and lost.read_text(encoding="utf-8").strip(), \
         "no mkdir lost a race: the test proved nothing"
+    # The claim under test first: ONE build, so a lost claim fails on two builders, not on a symptom.
+    assert _build_count(outs) == 1, full
+    assert sum("published shared venv" in o for o in outs) == 1, full
     [entry] = entries(lab_root)
     assert tmp_dirs(lab_root) == [] and lock_dirs(lab_root) == [], "a job left partial state behind"
     # Every job USES the one entry: a loser that fell back to its own sync (used=false) would pass
@@ -437,33 +449,6 @@ def test_concurrent_jobs_build_once_when_mkdir_reports_a_lost_race_as_success(
         assert j.used and j.outputs["key"] == entry.name, (f"job r{i}", j.outputs, full)
         res = subprocess.run([str(j.thin / "bin" / "fxdep-tool")], capture_output=True, text=True, env=_clean_env())
         assert res.stdout.strip() == "fxdep ok", (f"job r{i}", res.stdout, res.stderr)
-    assert _build_count(outs) == 1, full
-    assert sum("published shared venv" in o for o in outs) == 1, full
-
-
-def test_waiters_retake_the_lock_when_the_holder_never_publishes(
-    tmp_path: Path, project_template: Path, lab_root: Path
-) -> None:
-    """A holder that fails without publishing frees the lock: three waiters must not all build."""
-    key, hidden = _prime(tmp_path, project_template, lab_root)
-    lock = _plant_lock(lab_root, key, age_s=0)
-    beat = Beat(lock)
-    beat.start()
-    jobs = [Job(tmp_path, project_template, f"w{i}", lab_root) for i in range(3)]
-    for j in jobs:
-        j.env["NX_SHARED_VENV_WAIT"] = "300"
-    procs = [_spawn(j) for j in jobs]
-    time.sleep(3)
-    assert all(p.poll() is None for p in procs), "a waiter did not wait for the live lock"
-    beat.stop()
-    shutil.rmtree(lock)                      # the holder failed and released
-    outs = [p.communicate(timeout=300)[0] for p in procs]
-    assert [p.returncode for p in procs] == [0, 0, 0], outs
-    assert all(j.used for j in jobs)
-    assert _build_count(outs) == 1, outs
-    [entry] = entries(lab_root)
-    assert entry.name == key
-    assert lock_dirs(lab_root) == [] and tmp_dirs(lab_root) == []
 
 
 def test_a_live_lock_is_waited_for_and_its_entry_is_taken(

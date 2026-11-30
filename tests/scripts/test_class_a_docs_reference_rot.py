@@ -50,6 +50,7 @@ def _scratch_repo(tmp_path: Path, *, dangling: bool) -> Path:
     shutil.copy(MODULE, root / "tests" / "test_docs_reference_rot.py")
     (root / "tests" / "fixtures" / "bead_ids.txt").write_text("nexus-aaaaa\n")
     _git(root, "init", "-q")
+    _git(root, "commit", "-q", "--allow-empty", "-m", "root")  # the first seed's reset needs a HEAD~1
     for attempt in range(40):  # a short sha with a letter and a digit is what the scan reads as a commit
         (root / "seed.txt").write_text(f"seed {attempt}\n")
         _git(root, "add", "seed.txt")

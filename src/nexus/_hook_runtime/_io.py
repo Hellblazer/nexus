@@ -266,6 +266,24 @@ def additional_context(event: str, text: str) -> str:  # noqa: F811 — distinct
     return _render({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}})
 
 
+def additional_context_utf8(event: str, text: str) -> str:
+    """:func:`additional_context` with non-ASCII characters written as themselves, not as ``\\uXXXX`` escapes.
+
+    An escape is six characters (twelve beyond the BMP) where the character is one, and the SubagentStart injectors answer under
+    a per-string cap whose unit is unknown (RDR-261 Phase 0 Step 2): a brief question of 160 bytes of two-byte characters is 480
+    characters escaped and 80 as itself. Both forms decode to the same object. Text that cannot be encoded as UTF-8 (a lone
+    surrogate from a file name) takes the escaped form, which can carry it. Only for output that travels as an MCP tool's text:
+    a command hook that prints to a console keeps :func:`additional_context`.
+    """
+    envelope = {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
+    raw = json.dumps(envelope, ensure_ascii=False)
+    try:
+        raw.encode("utf-8")
+    except UnicodeEncodeError:
+        return _render(envelope)
+    return raw
+
+
 def permission_request(behavior: str) -> str:
     """The ``PermissionRequest`` envelope (``auto-approve-nx-mcp.sh``:89-96).
 

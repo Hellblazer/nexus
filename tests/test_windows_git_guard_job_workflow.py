@@ -15,7 +15,7 @@ from tests.test_windows_release_legs_workflow import LABEL, REHEARSAL, SWITCH, W
 
 def test_the_git_guard_tests_run_natively_under_xdist_in_a_job_of_their_own_with_a_floor() -> None:
     """The three git-guard files are spawn-bound: 1753 s serially on native Windows, 673 s at -n 8 (process
-    starts scale poorly there). A job of their own keeps conformance's serial set inside its 30-minute limit."""
+    starts scale poorly there). A job of their own keeps them out of conformance's serial set and its timeout."""
     doc = _doc(REHEARSAL)
     job = doc["jobs"]["git-guard-windows"]
     conformance = doc["jobs"]["conformance"]
@@ -25,9 +25,11 @@ def test_the_git_guard_tests_run_natively_under_xdist_in_a_job_of_their_own_with
     assert "github.actor == 'Hellblazer'" in job["if"] and SWITCH in job["if"]
     assert "needs" not in job and "needs" not in conformance, "a red in either is the run's red; nothing gates it"
     assert job.get("env") == {"NX_TEST_T2_SUBSTRATE": "none"} == conformance.get("env")
-    # At least twice the measured runtime (673 s of pytest plus about 1.5 min of checkout and setup), and room
-    # for the up-to-30-minute wait a CI leg makes for a hand run holding lab-run-win's slot.
-    assert 25 <= job["timeout-minutes"] <= 40, job["timeout-minutes"]
+    # The job timeout covers lab-run-win's slot wait (at most 10 min, labrun's LAB_WIN_CI_WAIT_MINUTES, counted in Set
+    # up runner) plus about 21 min of run and 1.5 of overhead (run 46400580099 was cut off at 30); the pytest step's own
+    # 30-minute bound keeps a hang from costing more.
+    assert 35 <= job["timeout-minutes"] <= 45, job["timeout-minutes"]
+    assert next(s for s in job["steps"] if "pytest" in s.get("run", ""))["timeout-minutes"] == 30
     steps = job["steps"]
     names = [s.get("name", s.get("uses", "")) for s in steps]
     assert names[0].startswith("actions/checkout@")

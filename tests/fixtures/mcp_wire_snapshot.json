@@ -172,6 +172,38 @@
       },
       "qualname": "_make_tool_function.<locals>._tool"
     },
+    "hook_subagent_rules": {
+      "is_async": false,
+      "module": "nexus.mcp.hooks",
+      "parameters": {
+        "properties": {
+          "agent_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "cwd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "type": "object"
+      },
+      "qualname": "_make_tool_function.<locals>._tool"
+    },
     "hook_subagent_start": {
       "is_async": false,
       "module": "nexus.mcp.hooks",

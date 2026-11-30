@@ -133,7 +133,9 @@ SN_HOOKS = REPO_ROOT / "sn" / "hooks" / "hooks.json"
 #: PreToolUse only, so a user's own ask rule is not overridden.
 #: 22 -> 23 at nexus-sby49.12 (RDR-259 Decision 4): `settings_notice.py`, the settings problem notice, in a UserPromptSubmit group of its own
 #: (first prompt of a session; Claude Desktop hides a SessionStart systemMessage and shows a UserPromptSubmit one).
-EXPECTED_CONEXUS_ENTRIES = 23
+#: 23 -> 24 at nexus-y1ijm.2 (RDR-261 Phase 1): `hook_subagent_rules`, a second SubagentStart entry (its own context string, so the
+#: project's rules file has the whole per-string cap).
+EXPECTED_CONEXUS_ENTRIES = 24
 EXPECTED_SN_ENTRIES = 4
 
 MCP_SERVER = "plugin:conexus:nexus"

@@ -97,7 +97,7 @@ def _extract_frontmatter(text: str) -> dict | None:
     return yaml.safe_load(m.group(1)) if m else None
 
 def _extract_recover_block(text: str) -> str | None:
-    m = re.search(r"If validation fails.*?(?=\n###|\n##|\Z)", text, re.DOTALL)
+    m = re.search(r"If validation fails.*?(?=\n\n|\Z)", text, re.DOTALL)  # the paragraph, not the prose that follows it
     return m.group(0) if m else None
 
 def _collect_shared_links() -> list[tuple[Path, str]]:
@@ -260,6 +260,9 @@ class TestPlannerReviewGates:
 class TestRecoverProtocol:
 
     def test_every_agent_has_a_recover_block(self) -> None:
+        """Each body keeps the pointer: validate the relay, and when it fails follow the RECOVER protocol (T3, T2, T1, then
+        flag the gap). The numbered steps moved to the SubagentStart hook's ``_AGENT_PROTOCOL`` (RDR-261 Phase 2), where
+        ``tests/hooks/test_subagent_start_protocol.py`` pins their order."""
         agents = agent_files()
         assert len(agents) >= 10, f"only {len(agents)} agent files examined"
         offenders: list[str] = []
@@ -268,19 +271,26 @@ class TestRecoverProtocol:
             if not block:
                 offenders.append(f"{agent_path.name}: no 'If validation fails' block found")
                 continue
-            if "6. Proceed with available context" not in block:
-                offenders.append(f"{agent_path.name}: RECOVER block missing step 6")
-            if not ("nx scratch search" in block or 'action="search"' in block
-                    or "scratch" in block.lower()):
-                offenders.append(f"{agent_path.name}: RECOVER block missing T1 scratch search step")
-            has_cli = "nx memory search" in block
-            has_mcp = "memory_search" in block
-            has_stale = "nx memory get --project" in block
-            if not (has_cli or has_mcp or not has_stale):
-                offenders.append(
-                    f"{agent_path.name}: RECOVER uses stale 'nx memory get' instead of 'memory_search'"
-                )
+            if "RECOVER protocol" not in block or "CONTEXT_PROTOCOL.md" not in block:
+                offenders.append(f"{agent_path.name}: the block does not point at the RECOVER protocol in CONTEXT_PROTOCOL.md")
+            if not ("T3" in block and "T2" in block and "T1" in block
+                    and block.index("T3") < block.index("T2") < block.index("T1")):
+                offenders.append(f"{agent_path.name}: the block does not name T3, T2 and T1 in order")
+            if "documenting assumptions" not in block:
+                offenders.append(f"{agent_path.name}: the block does not end in 'proceed ... documenting assumptions'")
+            if "nx memory get --project" in block:
+                offenders.append(f"{agent_path.name}: RECOVER uses stale 'nx memory get' instead of 'memory_search'")
         assert not offenders, "\n".join(offenders)
+
+    def test_the_hook_carries_the_recover_steps_the_bodies_dropped(self) -> None:
+        from nexus.hooks import subagent_start
+
+        # The bd step rides only the beads variant: outside a beads project the block never names bd (plugin behaviour leg).
+        for text in (subagent_start._AGENT_PROTOCOL, subagent_start._AGENT_PROTOCOL_BEADS):
+            assert "recover before you ask" in text and "naming each assumption" in text
+            assert text.index("search T3, then T2 memory, then T1 scratch") < text.index("flag the gap")
+        assert "bd list --status=in_progress" in subagent_start._AGENT_PROTOCOL_BEADS
+        assert "bd list" not in subagent_start._AGENT_PROTOCOL
 
 
 class TestCliSyntax:

@@ -230,7 +230,7 @@ SYNC_TOOL_WORST_CASE: dict[str, str] = {
         "answer_plan_save", "answer_plan_search", "plan_delete", "plan_save", "plan_search", "scratch", "scratch_manage", "store_get", "store_get_many", "store_list",
         "tuple_ack", "tuple_list", "tuple_nack", "tuple_out", "tuple_registry", "tuple_release", "tuple_renew",
         "tuple_stats", "tuple_subscribe", "tuple_subscriptions", "tuple_unsubscribe", "mailbox_send",
-        "hook_auto_approve", "hook_subagent_start", "daemon_uninstall", "memory_consolidate",
+        "hook_auto_approve", "hook_subagent_start", "hook_subagent_rules", "daemon_uninstall", "memory_consolidate",
     )},
     **{n: "a fan-out of bounded engine calls (about 30 s each), seconds to tens of seconds" for n in (
         "query", "search", "search_aspect_scoped", "search_graph_hop", "search_metadata_scoped",

@@ -53,6 +53,7 @@ for _openssl_name in ("SSLKEYLOGFILE", "OPENSSL_CONF"):
 del _openssl_name
 
 import errno
+import json
 import re
 import signal
 import subprocess
@@ -79,12 +80,27 @@ UNKNOWN_VERB_LINE = re.compile(
 )
 
 
+def _compare_primary_at_stop(payload: bytes) -> None:
+    """The soak oracle of the target rule (RDR-260 Phase 2): at a subagent's stop, compare the primary checkout with the
+    snapshot the guard stored on the session's last git call. It runs only under ``subagent_git`` target (the oracle reads the
+    setting), never denies and never raises; the stop hook's outcome is the verb's, as before."""
+    try:
+        sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "routing"))  # appended: never ahead of the stdlib or the CLI's modules
+        import _git_target_oracle  # noqa: PLC0415 -- lazy: only a SubagentStop that reaches here pays for it
+
+        _git_target_oracle.at_stop(json.loads(payload.decode("utf-8", errors="replace")))
+    except BaseException:  # noqa: BLE001 -- the comparison never changes the shim's outcome
+        return
+
+
 def main(argv: list[str]) -> int:
     if len(argv) != 1:
         sys.stderr.write("nx_hook_shim: expected exactly one argument, the nx-hook verb\n")
         return 0
     verb = argv[0]
     payload = sys.stdin.buffer.read()
+    if verb == "subagent-stop-t1-nudge":
+        _compare_primary_at_stop(payload)
     exe = _cli_lookup.resolve("nx-hook")
     if exe is None:
         sys.stderr.write(_cli_lookup.missing_note("nx-hook", f"the {verb} hook"))

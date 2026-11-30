@@ -39,6 +39,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._platform import SHELL_HALVES_POSIX_ONLY, scrubbed_env
+
 _REPO = Path(__file__).resolve().parents[2]
 _GC = _REPO / "src" / "nexus" / "_install" / "gc.sh"
 
@@ -62,7 +64,7 @@ def _sh(snippet: str, tools: Path, stub_bin: Path, extra_env: dict | None = None
     env.update(extra_env or {})
     return subprocess.run(
         ["bash", "-c", f'. "{_GC}"; {snippet}'],
-        capture_output=True, text=True, env=env,
+        capture_output=True, text=True, env=scrubbed_env(**env),
     )
 
 
@@ -102,6 +104,7 @@ def test_gc_is_present() -> None:
 # the never-delete rules (a)-(d), each on its own
 # --------------------------------------------------------------------------
 
+@SHELL_HALVES_POSIX_ONLY
 def test_rule_a_never_deletes_what_current_points_at(env) -> None:
     tools, stub_bin = env
     gens = [_gen(tools, f"{i:02d}") for i in range(8)]
@@ -116,6 +119,7 @@ def test_rule_a_never_deletes_what_current_points_at(env) -> None:
     )
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_rule_b_never_deletes_the_previous_current(env) -> None:
     """Rollback is free only while the tree it rolls back to still exists."""
     tools, stub_bin = env
@@ -128,6 +132,7 @@ def test_rule_b_never_deletes_the_previous_current(env) -> None:
     assert gens[0].is_dir(), "previous was reaped; rollback would point at a hole"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_rule_c_never_deletes_a_generation_with_a_live_holder(env) -> None:
     tools, stub_bin = env
     gens = [_gen(tools, f"{i:02d}") for i in range(8)]
@@ -142,6 +147,7 @@ def test_rule_c_never_deletes_a_generation_with_a_live_holder(env) -> None:
     )
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_rule_d_never_deletes_the_generation_running_the_installer(env) -> None:
     """Under `nx self install` (.14) the installer is exec'd from its own
     generation. keep-last-N usually covers it; the plan is explicit that
@@ -159,6 +165,7 @@ def test_rule_d_never_deletes_the_generation_running_the_installer(env) -> None:
 # in combination, and the boundary
 # --------------------------------------------------------------------------
 
+@SHELL_HALVES_POSIX_ONLY
 def test_all_four_rules_together(env) -> None:
     tools, stub_bin = env
     gens = [_gen(tools, f"{i:02d}") for i in range(10)]
@@ -175,6 +182,7 @@ def test_all_four_rules_together(env) -> None:
     assert gens[9].is_dir() and gens[8].is_dir()
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_keep_last_n_boundary(env) -> None:
     tools, stub_bin = env
     gens = [_gen(tools, f"{i:02d}") for i in range(5)]
@@ -187,6 +195,7 @@ def test_keep_last_n_boundary(env) -> None:
     assert gens[0].name not in survivors and gens[1].name not in survivors
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_held_generation_outside_keep_last_n_is_still_retained(env) -> None:
     """The bead names this case specifically: the rules are not a tiebreak
     against keep-last-N, they are absolute."""
@@ -203,6 +212,7 @@ def test_a_held_generation_outside_keep_last_n_is_still_retained(env) -> None:
     )
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_held_generation_is_reported_as_kept_with_its_holders(env) -> None:
     """nexus-xn84f: a reap that only reports what it deleted let a box grow one
     generation per upgrade with nothing on the terminal saying why. A held tree
@@ -226,6 +236,7 @@ def test_a_held_generation_is_reported_as_kept_with_its_holders(env) -> None:
     assert not gens[1].is_dir(), "the free generation outside the window survived (the test proved nothing)"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_receipt_less_tree_being_built_right_now_is_not_wreckage(env) -> None:
     """Review of nexus-xn84f: with the reap on every session's SessionStart
     hook, another session's `nx self install` is mid-build (receipt written
@@ -251,6 +262,7 @@ def test_a_receipt_less_tree_being_built_right_now_is_not_wreckage(env) -> None:
     assert not stale.exists(), "receipt-less wreckage older than the grace window survived (the test proved nothing)"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_claimed_tree_survives_a_long_quiet_download_phase(env) -> None:
     """Fix check on nexus-xn84f: resolve/download writes into uv's cache, not
     the tree, so a slow install can leave the tree untouched for over the
@@ -279,6 +291,7 @@ def test_a_claimed_tree_survives_a_long_quiet_download_phase(env) -> None:
     assert not crashed.exists(), "a crashed build past the claim window survived (the test proved nothing)"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_gc_is_a_no_op_on_a_fresh_single_generation_install(env) -> None:
     tools, stub_bin = env
     only = _gen(tools, "00")
@@ -294,6 +307,7 @@ def test_gc_is_a_no_op_on_a_fresh_single_generation_install(env) -> None:
 # the data-loss hazard
 # --------------------------------------------------------------------------
 
+@SHELL_HALVES_POSIX_ONLY
 def test_sibling_user_data_is_never_touched(env) -> None:
     """~/.local/share/nexus/ holds chroma/ and fastembed_cache/ — user data
     that uninstall deliberately leaves alone. A GC that walks the parent
@@ -319,6 +333,7 @@ def test_sibling_user_data_is_never_touched(env) -> None:
     )
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_non_generation_entries_inside_tools_are_left_alone(env) -> None:
     """Only gen-* is ours. Anything else in tools/ belongs to somebody else,
     including the pointers themselves."""
@@ -335,6 +350,7 @@ def test_non_generation_entries_inside_tools_are_left_alone(env) -> None:
     assert (tools / "current").is_symlink(), "GC removed the pointer it must never touch"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_receipt_less_directory_is_not_treated_as_a_generation(env) -> None:
     """RG-A handed this to .6: .2 leaves a gen-* directory with no receipt when
     a build dies before writing one. It is wreckage, and it is safe to reap
@@ -365,6 +381,7 @@ def test_a_receipt_less_directory_is_not_treated_as_a_generation(env) -> None:
 # reporting and refusals
 # --------------------------------------------------------------------------
 
+@SHELL_HALVES_POSIX_ONLY
 def test_gc_reports_what_it_deleted(env) -> None:
     tools, stub_bin = env
     gens = [_gen(tools, f"{i:02d}") for i in range(5)]
@@ -378,6 +395,7 @@ def test_gc_reports_what_it_deleted(env) -> None:
     )
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_dry_run_deletes_nothing_but_reports_the_same_set(env) -> None:
     tools, stub_bin = env
     gens = [_gen(tools, f"{i:02d}") for i in range(5)]
@@ -391,6 +409,7 @@ def test_dry_run_deletes_nothing_but_reports_the_same_set(env) -> None:
            sorted(w for w in wet.split() if w.startswith("gen-") or "/gen-" in w)
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_keep_of_zero_is_refused(env) -> None:
     """--keep 0 would mean 'retain nothing', and the five rules are the only
     thing between that and an unusable install. It is almost certainly a
@@ -409,6 +428,7 @@ def test_a_keep_of_zero_is_refused(env) -> None:
 # symlinked entries: .7's legacy pseudo-generation
 # --------------------------------------------------------------------------
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_symlinked_pseudo_generation_reaps_its_real_target(env) -> None:
     """.7 registers the legacy uv-tool tree as a pseudo-generation: a symlink
     named gen-legacy-uv-tool pointing OUTSIDE tools/ at the real uv-managed
@@ -443,6 +463,7 @@ def test_a_symlinked_pseudo_generation_reaps_its_real_target(env) -> None:
     )
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_symlinked_pseudo_generation_with_a_live_holder_is_not_reaped(env) -> None:
     tools, stub_bin = env
     legacy_real = tools.parent / "uv-tool-dir" / "conexus"
@@ -471,6 +492,7 @@ def test_a_symlinked_pseudo_generation_with_a_live_holder_is_not_reaped(env) -> 
     assert pseudo.is_symlink()
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_symlinked_pseudo_generation_never_counts_toward_keep_last_n(env) -> None:
     """Permanently receipt-less by construction, so it must never shield a
     real generation from retention -- the same non-vacuity concern the
@@ -493,6 +515,7 @@ def test_a_symlinked_pseudo_generation_never_counts_toward_keep_last_n(env) -> N
     assert gens[1].is_dir() and gens[2].is_dir()
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_gc_never_follows_the_current_symlink_when_deleting(env) -> None:
     """rm -rf through a symlink would delete the TARGET's contents. The
     pointers live in the same directory being swept."""
@@ -511,6 +534,7 @@ def test_gc_never_follows_the_current_symlink_when_deleting(env) -> None:
 # the ONLY route out of tools/ -- fenced, and tested in the dangerous direction
 # --------------------------------------------------------------------------
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_gen_symlink_that_is_not_the_reserved_ledger_is_never_followed(env) -> None:
     """TRIPWIRE, and it is here because the capability was added without it.
 
@@ -544,6 +568,7 @@ def test_a_gen_symlink_that_is_not_the_reserved_ledger_is_never_followed(env) ->
     )
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_the_reserved_ledger_pointing_at_a_non_venv_unlinks_but_does_not_delete(env) -> None:
     """Right name, wrong target. A home directory or a checkout has no
     pyvenv.cfg, so the pointer goes and the tree stays. Failing this way leaves
@@ -564,6 +589,7 @@ def test_the_reserved_ledger_pointing_at_a_non_venv_unlinks_but_does_not_delete(
     assert "not a venv" in result.stderr
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_the_reserved_ledger_pointing_at_a_real_venv_is_reaped(env) -> None:
     """The intended case still works: a genuine uv-managed venv, carrying
     pyvenv.cfg, is deleted through the ledger pointer."""
@@ -583,6 +609,7 @@ def test_the_reserved_ledger_pointing_at_a_real_venv_is_reaped(env) -> None:
     assert not (tools / "gen-legacy-uv-tool").exists()
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_rule_c_holds_when_the_holders_argv_contains_the_word_grep(env) -> None:
     """RG-B Critical (nexus-qzawu), at the layer where it does the damage. The
     census dropped holders whose argv contained the word 'grep', so rule (c) saw
