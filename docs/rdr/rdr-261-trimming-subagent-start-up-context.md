@@ -138,7 +138,9 @@ Item 7 left open what happens to plugin users outside nexus, whose reviewers
 would lose their CLAUDE.md (round 1 gate critique, C1). Sam first chose a
 fallback that would inject the project's and the user's CLAUDE.md through the
 hook (research 15, 16). The 10,000-character cap on a hook string makes that
-fallback unworkable: nexus's three files alone are 47.7 KB (research 17).
+fallback unworkable: nexus's two files alone, AGENTS.md (25,825 B) and
+~/.claude/CLAUDE.md (21,890 B), are 47.7 KB (research 17; `wc -c` on
+2026-11-29).
 Sam then ruled option 3 (T2 `nexus/sam-ruling-rdr261-c1-nexus-only-copies-2026-11-29`,
 which supersedes the two earlier records): the plugin's agents keep their
 frontmatter, with no `omitClaudeMd`; nexus keeps generated copies of the five
@@ -646,8 +648,8 @@ What each case injects, once, here and nowhere else:
 - listed, value refused (absolute, `..`, outside the repository): one line
   saying the value was refused and why, taken from the reader's problem for
   the key (the value itself is dropped);
-- listed, file missing or unreadable (a branch that predates the file
-  included): one line naming the path and the reason;
+- listed, file missing or unreadable: one line naming the path and the
+  reason;
 - listed, file over 8,000 characters: one line giving its size; the file is
   not injected;
 - listed, file present and within the cap: the label and the file.
@@ -774,8 +776,8 @@ rules file, the hook injects the project's and the user's CLAUDE.md.
 **Pros**: One set of agent files; nexus dispatches the plugin names.
 
 **Cons**: A hook string is capped at 10,000 characters and a longer one
-reaches the agent as a path and a preview (research 17); nexus's three files
-are 47.7 KB, so other users' reviewers would get a preview of their rules.
+reaches the agent as a path and a preview (research 17); nexus's two files
+(AGENTS.md and ~/.claude/CLAUDE.md) are 47.7 KB, so other users' reviewers would get a preview of their rules.
 
 **Reason for rejection**: Unworkable under the cap; Sam's ruling replaced it
 (research 17).
@@ -895,9 +897,12 @@ enforces the read. If Phase 1 is delayed, it is the fallback (Failure Modes).
   know: the CLI is not installed or cannot start (the launcher's stand-in,
   research 10); the hook times out or raises; the first session after a
   plugin update while the old CLI is still running (RDR-143); the
-  `_audience` import fails and the readers return nothing. In each, a local
-  copy runs with neither CLAUDE.md nor the rules. Only nexus sessions that
-  dispatch a local copy are exposed to that.
+  `_audience` import fails and the readers return nothing; a local copy
+  dispatched into a worktree whose branch predates the Activation commit,
+  whose checkout has neither the keys nor the file (they land in one commit),
+  so the payload checkout lists no agent and the hook injects nothing. In
+  each, a local copy runs with neither CLAUDE.md nor the rules. Only nexus
+  sessions that dispatch a local copy are exposed to that.
 - Silent for every plugin user, in the version-skew window: a plugin that
   updated while the nx CLI did not runs the cut bodies against the old hook,
   which sends `_RELAY` and no `_AGENT_PROTOCOL`, so that session's subagents
