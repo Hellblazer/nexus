@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._module_seam import setattr_in
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 _spec = importlib.util.spec_from_file_location("windows_hand_test_engine", REPO_ROOT / "scripts" / "windows_hand_test.py")
 assert _spec is not None and _spec.loader is not None
@@ -533,7 +535,7 @@ def _main_with_remote_exit(monkeypatch: pytest.MonkeyPatch, worktree: Path, code
         return code
 
     monkeypatch.setattr(wht, "run_with_heartbeat", heartbeat)
-    monkeypatch.setattr(wht.subprocess, "run", rec)  # main judges the output only when its runner is subprocess.run
+    setattr_in(monkeypatch, wht, "subprocess.run", rec)  # main judges the output only when its runner is subprocess.run
     return wht.main(["--session", "wren", "--", "t.py"], run=rec)
 
 
