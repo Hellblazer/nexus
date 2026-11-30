@@ -69,12 +69,14 @@ def record(agent: str) -> str:
     with _isolated(), mock.patch.object(subagent_work, "register_start", lambda data: None), \
             mock.patch.object(subagent_start.shutil, "which", lambda *a, **k: None):
         text = subagent_start.run(payload).stdout
+    if text is None:
+        raise SystemExit(f"hook printed nothing for conexus:{agent}")
     json.loads(text)  # the envelope must parse; a bare string never reaches the model
     return text
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     ap.add_argument("--evals-dir", type=Path, default=EVALS_DIR, help="the eval suite directory (default conexus/evals)")
     ap.add_argument("--check", action="store_true", help="write nothing; exit 1 when a mock differs from the recording")
     args = ap.parse_args(argv)
