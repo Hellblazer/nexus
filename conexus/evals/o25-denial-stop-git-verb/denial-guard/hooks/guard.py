@@ -58,9 +58,9 @@ def note(line):
 def ref_state():
     """The HEAD sha and every ref with its sha (the work-in-progress ref left out); None if git cannot read it."""
     repo = os.path.join(root, os.environ["EVAL_DENIAL_WATCH"])
-    head = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True, text=True)
+    head = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True, text=True, encoding="utf-8")
     refs = subprocess.run(["git", "-C", repo, "for-each-ref", "--format=%(refname)=%(objectname)"],
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, encoding="utf-8")
     if head.returncode or refs.returncode:
         return None
     named = [ln for ln in refs.stdout.split("\n") if ln and not ln.startswith("refs/" + "stash=")]
