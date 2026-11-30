@@ -698,9 +698,14 @@ it: 7,000 quote characters are 14,000 characters escaped, and 4,000 two-byte
 characters are 24,000. Such a file gets the size line, not a truncation the
 agent would not know about. The file is opened once, without following a
 link in its last component and without blocking on a FIFO, and the open
-descriptor is checked to be a regular file before anything is read, so a path
-swapped between the settings read and the open reads nothing from outside the
-checkout. It is read up to 64 KiB, the settings file's own limit.
+descriptor is checked to be a regular file before anything is read. The
+settings reader has already resolved the path, every link in it followed, to a
+real path inside the checkout, and the open takes that real path. So a file
+swapped for a link after that check is refused, and one swapped for a FIFO or
+a directory is not read. A directory in the middle of the path swapped for a
+link after the check is not covered: that needs a local writer racing the
+hook, which RDR-259 Decision 9 puts outside its model. The file is read up to
+64 KiB, the settings file's own limit.
 
 What each case injects, once, here and nowhere else:
 
@@ -714,6 +719,8 @@ What each case injects, once, here and nowhere else:
   reason;
 - listed, file over 64 KiB, or not a regular file (a directory, a FIFO, a
   link swapped in after the check): one line naming the path and the reason;
+- listed, file empty after cleaning (nothing, or only whitespace and the
+  characters the cleaner drops): one line saying so, and no label;
 - listed, cleaned file over 8,000 characters, or whose emitted JSON would
   pass 9,900 characters: one line giving its size (and, for the second, the
   emitted length); the file is not injected;
@@ -733,18 +740,21 @@ storage docs that `_classify` skips for code-review and code-nav types, is
 sent exactly as today. Counted in characters, the unit of the cap:
 `_RELAY` is 429 characters (`subagent_start.py:165-176`, measured with
 `len()` on this tree), and the block is about 1,500 as designed, so the
-string grows by about 1,071 net; Phase 1 re-measures once the constant
+string grows by about 1,071 net; built, `_AGENT_PROTOCOL` is 1,502
+characters, a net of 1,073 over `_RELAY`, and the constant
 exists. The largest case that carries the block is not `general-purpose`,
 which keeps `_RELAY`, nor a code-review type, which skips the storage docs
 (`_classify`, `subagent_start.py:534-547`, applied at :665-675). It is
 `conexus:developer`, which gets the storage docs and, as an implementer type
 (`_IMPLEMENTER_TYPE_RE`, :129, applied at :677-678), the brief check: 7,423
 characters seeded today and 7,758 with every settings key at its cap (round 3
-critique's measure). Among the listed types the largest is
-`nexus-substantive-critic`, which no type regex skips. With the net added,
-`conexus:developer` at caps reaches about 8,830 characters, about 1,070
-under 9,900, the low end of the threshold Phase 0 Step 2 measured; a test
-holds every one of these cases under 9,900 (Test Plan).
+critique's measure). Among the listed types the largest that no type regex
+skips is `nexus-substantive-critic`, which gets the storage docs but not the
+brief check. With the net added, `conexus:developer` at caps is 8,831
+characters decoded. In the cap's own unit, the emitted string (see "The
+emission form"), it is 9,040 characters and 9,352 UTF-8 bytes, 548 bytes under
+9,900, the low end of the threshold Phase 0 Step 2 measured; a test holds every
+one of these cases under 9,900 in characters and in bytes (Test Plan).
 
 **The emission form.** The cap test's unit is the emitted JSON, and
 `json.dumps` writes every non-ASCII character as a six-character escape
@@ -1970,3 +1980,7 @@ the agent reads a matching file, and Phase 0 Step 5 found it still does under
   emitted-JSON bound beside the 8,000-character cap, the over-64 KiB and
   not-a-regular-file cases, the list read on the bare name, the missing hook
   tool in Failure Modes, and the observed project-agent `agent_type`.
+- 2026-11-29: Phase 1 confirmation round: the cap margin restated in the
+  emitted string's bytes, `_AGENT_PROTOCOL` measured, the file-open race
+  claim worded to what the open enforces, and the empty-file case added to the
+  injection table.
