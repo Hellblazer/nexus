@@ -520,6 +520,71 @@ class TestRenameCLI:
             assert result.exit_code == 0, result.output
             mock_cascade.assert_called_once_with(old, "knowledge__x")
 
+    # A conformant source carries its model in its name and has a type prefix, so the row is never read for
+    # it (old_prefix is set) and old_model is the name's token; the legacy prefixed target docs__bar is read
+    # as the model this install reads that name with (embedding_model_for_collection_calibrated). The two
+    # meet only when the token is the install's own model. The voyage literal comes through _CLOUD_MODEL,
+    # not inline, so the mode census sees no voyage literal in these tests' source.
+    _OLD_BGE = f"docs__1-1__{_BGE}__v1"
+    _OLD_VOYAGE = f"docs__1-1__{_CLOUD_MODEL['docs']}__v1"
+
+    @pytest.mark.parametrize(
+        ("old", "old_model", "expect_reject"),
+        [
+            # Cloud reads docs__bar as voyage-context-3: a voyage token is the same model, a bge token is not.
+            (_OLD_VOYAGE, _CLOUD_MODEL["docs"], False),
+            (_OLD_BGE, _BGE, True),
+        ],
+    )
+    def test_rename_conformant_source_to_legacy_prefixed_target_cloud(
+        self, old: str, old_model: str, expect_reject: bool, cloud_mode,
+    ) -> None:
+        """nexus-a7o92 follow-up: a conformant source (model token in its name) renamed to a legacy
+        prefixed target is compared by the name's token against the model this install reads the
+        target with."""
+        result, mock_cascade = self._invoke_rename(old, "docs__bar", None)
+        if expect_reject:
+            assert result.exit_code != 0, result.output
+            out = " ".join(result.output.split())
+            assert (
+                f"embedding-model mismatch: {old!r} encodes {old_model!r} but 'docs__bar' is read and "
+                f"written as {_CLOUD_MODEL['docs']!r}"
+            ) in out, out
+            assert "--force-prefix-change" in out, out
+            mock_cascade.assert_not_called()
+        else:
+            assert result.exit_code == 0, result.output
+            mock_cascade.assert_called_once_with(old, "docs__bar")
+
+    @pytest.mark.parametrize(
+        ("old", "old_model", "expect_reject"),
+        [
+            # A local bge-profile install reads docs__bar as the one local model: a bge token is that model,
+            # a voyage token is not.
+            (_OLD_BGE, _BGE, False),
+            (_OLD_VOYAGE, _CLOUD_MODEL["docs"], True),
+        ],
+    )
+    def test_rename_conformant_source_to_legacy_prefixed_target_local_install(
+        self, old: str, old_model: str, expect_reject: bool, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        for key in ("VOYAGE_API_KEY", "CHROMA_API_KEY"):
+            monkeypatch.delenv(key, raising=False)
+        monkeypatch.setattr("nexus.config.is_local_mode", lambda: True)
+        result, mock_cascade = self._invoke_rename(old, "docs__bar", None)
+        if expect_reject:
+            assert result.exit_code != 0, result.output
+            out = " ".join(result.output.split())
+            assert (
+                f"embedding-model mismatch: {old!r} encodes {old_model!r} but 'docs__bar' is read and "
+                f"written as {_BGE!r}"
+            ) in out, out
+            assert "--force-prefix-change" in out, out
+            mock_cascade.assert_not_called()
+        else:
+            assert result.exit_code == 0, result.output
+            mock_cascade.assert_called_once_with(old, "docs__bar")
+
     @pytest.mark.parametrize("old", ["foo", "c4812"])
     def test_rename_row_model_mismatch_is_overridden_by_the_flag(self, old: str, cloud_mode) -> None:
         """nexus-a7o92: the refusal above is the one --force-prefix-change gets past, and it
