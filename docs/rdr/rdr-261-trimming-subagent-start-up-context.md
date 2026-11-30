@@ -167,7 +167,8 @@ research 19):
 ### Technical Environment
 
 - Claude Code 2.1.332 on the laptop. `omitClaudeMd` needs 2.1.271 or later
-  (research 7, documented, not tested; Phase 0 Step 1 verifies it).
+  (research 7, verified in Phase 0 Step 1: the changelog adds it under
+  2.1.271, and client 2.1.270 ignores the key without error).
 - The SubagentStart hook is an `mcp_tool` hook served by the conexus MCP
   server (`conexus/hooks/hooks.json`), so its code ships with the `conexus`
   PyPI package. Agent definitions and the plugin copy of `_audience.py`
@@ -218,8 +219,10 @@ the Claude Code hooks reference, and a reading of `conexus/agents/*.md`,
   through the instructions attachment, type `AutoMem`: 40 of 40 recent nexus
   subagent transcripts carry it, which contradicts the sub-agents doc. The
   probe could not test whether `omitClaudeMd` also drops AutoMem or AGENTS.md
-  in the nexus directory, because the throwaway directory has neither.
-  *Source: T2 `nexus_rdr/261-research-2`.*
+  in the nexus directory, because the throwaway directory has neither. Phase 0
+  then showed both drop there (outcome O1).
+  *Source: T2 `nexus_rdr/261-research-2`; T2
+  `nexus/rdr261-phase0-probe-2026-11-29`.*
 - **✅ Verified** (source search) — Body sizes (total / under shared-protocol
   headings / the rest), bytes: code-review-expert 24,794 / 15,080 / 9,714;
   substantive-critic 27,026 / 13,066 / 13,960; deep-analyst 21,439 / 14,092 /
@@ -243,10 +246,14 @@ the Claude Code hooks reference, and a reading of `conexus/agents/*.md`,
   (~/.claude/CLAUDE.md 21.9, AGENTS.md 25.5, MEMORY.md 5.9, rules 0.6); the
   skill listing is 30.4 KB; 1,235 subagent runs in 9.85 days.
   *Source: T2 `nexus_rdr/261-research-6`.*
-- **❓ Assumed** (docs only) — `omitClaudeMd` needs Claude Code 2.1.271 or
-  later, and an older client ignores the key and loads CLAUDE.md as today.
-  Phase 0 Step 1 verifies it and says what changes if it is false.
-  *Source: T2 `nexus_rdr/261-research-7`.*
+- **✅ Verified** (spike, Phase 0 Step 1) — `omitClaudeMd` needs Claude Code
+  2.1.271 or later, and an older client ignores the key and loads CLAUDE.md as
+  today. The Claude Code changelog adds the key at line 5183, under the
+  "## 2.1.271" heading. Client 2.1.270 ran two project agents, one with
+  `omitClaudeMd: true`, with no error, and both had the project CLAUDE.md in
+  context.
+  *Source: T2 `nexus_rdr/261-research-7`; T2
+  `nexus/rdr261-phase0-probe-2026-11-29`, Step 1.*
 - **✅ Verified** (source search) — By a grader grep, one of the 25 eval cases
   dispatches an in-scope agent: a01-review-gate-dispatch. a01's graders read
   the parent's Agent call (the `subagent_type` and the Ship-when text), never
@@ -319,27 +326,28 @@ the Claude Code hooks reference, and a reading of `conexus/agents/*.md`,
 
 ### Critical Assumptions
 
-- [ ] In the nexus directory, `omitClaudeMd` on a project agent drops at least
-  the user's ~/.claude/CLAUDE.md. — **Status**: Unverified (verified for a
-  plugin agent in a throwaway directory) — **Method**: Spike (Phase 0 Step 4)
-- [ ] An older Claude Code (below 2.1.271) ignores the key without error. —
-  **Status**: Unverified — **Method**: Docs Only, checked in Phase 0 Step 1
-- [ ] A second SubagentStart `mcp_tool` registration delivers its own
-  `additionalContext` string, measured on its own against the 10,000-character
-  cap, beside the existing one. — **Status**: Documented for hooks in general
-  (research 17), unverified for SubagentStart `mcp_tool` hooks — **Method**:
-  Spike (Phase 0 Step 2)
-- [ ] An eval can put the hook's new text in front of a dispatched agent. The
+- [x] In the nexus directory, `omitClaudeMd` on a project agent drops at least
+  the user's ~/.claude/CLAUDE.md. — **Status**: Verified (Phase 0 Step 4:
+  all four instruction files drop, outcome O1) — **Method**: Spike
+- [x] An older Claude Code (below 2.1.271) ignores the key without error. —
+  **Status**: Verified (Phase 0 Step 1: client 2.1.270) — **Method**: Spike
+  and changelog
+- [x] A second SubagentStart `mcp_tool` registration delivers its own
+  `additionalContext` string, measured on its own against the cap, beside the
+  existing one. — **Status**: Verified (Phase 0 Step 2: the cap is per
+  string, between 9,900 and 10,500 characters) — **Method**: Spike
+- [x] An eval can put the hook's new text in front of a dispatched agent. The
   real hook cannot run in an eval (research 11), so the design records the
   hook's output in-process from each tree and serves it as a stand-in for the
-  hook's tool. Unverified: that the runner serves a stand-in to an `mcp_tool`
-  SubagentStart hook, whether a stand-in can be scoped to some cases, and
-  whether an eval sandbox loads project agents from a scaffold's
-  `.claude/agents/`. — **Status**: Unverified — **Method**: Spike (Phase 0
-  Step 6)
-- [ ] An eval grader can read a dispatched agent's hand-back (the Agent tool
-  result in the parent's transcript). — **Status**: Unverified — **Method**:
-  Spike (Phase 0 Step 6)
+  hook's tool. — **Status**: Verified for the stand-in and its scoping, false
+  for project agents (Phase 0 Step 6): the runner serves a stand-in to an
+  `mcp_tool` SubagentStart hook, and case-level mocks scope it per case; the
+  eval sandbox does not load a project agent from a scaffold's
+  `.claude/agents/`, so the local-copy check runs at Activation Step 3
+  (Validation) — **Method**: Spike
+- [x] An eval grader can read a dispatched agent's hand-back (the Agent tool
+  result in the parent's transcript). — **Status**: Verified for an llm
+  grader with `focus: trace` only (Phase 0 Step 6) — **Method**: Spike
 - [ ] The rules a reviewer applies fit in 8,000 characters. — **Status**:
   Verified for the draft in Appendix A — **Method**: Source Search
 
@@ -367,8 +375,9 @@ the Claude Code hooks reference, and a reading of `conexus/agents/*.md`,
    its own** into the agent types the project lists. nexus names
    `.nexus/subagent-rules.md` and the five local agent names in
    `.nexus/project.json`. The file copies the rules a reviewer applies from
-   AGENTS.md, from ~/.claude/CLAUDE.md and (if Phase 0 needs it) from
-   MEMORY.md; each rule names its source. A project that sets nothing gets
+   AGENTS.md, from ~/.claude/CLAUDE.md and from MEMORY.md (Phase 0 outcome
+   O1: the rules file carries Appendix A sections A to D); each rule names
+   its source. A project that sets nothing gets
    nothing injected.
 4. **Agent bodies cut to their keep-list**, all ten plugin agents, by moving
    the protocol text that is truly shared into one block the hook injects
@@ -811,8 +820,10 @@ enforces the read. If Phase 1 is delayed, it is the fallback (Failure Modes).
 ### Consequences
 
 - Positive: each read-only dispatch in nexus through a local copy loses about
-  50 KB of instruction text and part of the repeated protocol; the exact
-  figure depends on the Phase 0 outcome.
+  55 KB of instruction text (outcome O1: about 55,550 characters, all four
+  files of the attachment) and part of the repeated protocol. Phase 0
+  measured the omit half alone at 75,813 to 56,533 first-turn tokens in the
+  nexus directory.
 - Positive: the shared protocol has one home, so a protocol change is one
   edit.
 - Neutral for other plugin users: their agents keep CLAUDE.md. What changes
@@ -884,8 +895,13 @@ enforces the read. If Phase 1 is delayed, it is the fallback (Failure Modes).
 - **Risk**: other instruction files the harness loads for nexus (AutoMem,
   path-scoped `.claude/rules/`, `~/.claude/rules/`, a nested
   `tests/CLAUDE.md`, a `CLAUDE.local.md`) also stop under `omitClaudeMd`.
-  **Mitigation**: Phase 0 Step 5 records each; Appendix B says what the rules
-  file gains for each that stops. Other users are not affected.
+  **Mitigation**: Phase 0 Step 5 recorded each (outcome O1): AutoMem and
+  `~/.claude/rules/` drop, and the rules file carries section C for MEMORY.md
+  and section B's pointer for `~/.claude/rules/ci-cost-discipline.md`, while
+  `~/.claude/rules/context7.md` reaches the agent through the sn plugin's
+  SubagentStart text (Appendix B). The path-scoped `.claude/rules/` file and
+  the nested `tests/CLAUDE.md` still load, and no `CLAUDE.local.md` exists, so
+  Appendix B gains nothing. Other users are not affected.
 
 ### Failure Modes
 
@@ -941,6 +957,30 @@ rules file present after its label in its own hook string, and a first turn
 below 72k tokens.
 
 ### Phase 0: Probe from the nexus directory (no repo edit)
+
+#### Phase 0 outcome (2026-11-29)
+
+Outcome **O1** (T2 `nexus/rdr261-phase0-probe-2026-11-29`; Claude Code
+2.1.332, the conexus code-review-expert body as a project agent, one
+read-only dispatch per variant on `tests/test_gate_advisory.py`). First-turn
+tokens:
+
+| Working directory | (a) no key | (b) `omitClaudeMd` | (d) `omitClaudeMd`, Skill disallowed |
+| --- | --- | --- | --- |
+| nexus primary checkout | 75,813 | 56,533 | not run |
+| linked worktree | 71,040 | 51,603 | 38,915 |
+
+Under `omitClaudeMd` all four files of the instructions attachment drop, in
+both directories: ~/.claude/CLAUDE.md (21,878 characters),
+~/.claude/rules/context7.md (576), the project CLAUDE.md, which is AGENTS.md
+(25,784), and the AutoMem MEMORY.md (6,048). The nested `tests/CLAUDE.md` and
+the path-scoped `.claude/rules/external-service-limits.md` still load in every
+variant, so Appendix B gains no lines. No `CLAUDE.local.md` exists in either
+checkout. The rules file therefore carries Appendix A sections A to D. Step 1
+verified the 2.1.271 floor (research 7). The `agent_type` a project agent's
+SubagentStart payload carries was not observed; the subagent's `meta.json`
+records the agent's name as its type, so the payload is inferred to carry the
+name.
 
 #### Step 1: Verify the version floor
 
@@ -1013,7 +1053,8 @@ Read the baseline's `report.json` and list the cases that dispatched an
 in-scope agent, to replace research 8's grader grep.
 
 Phase 0 is done when a table per variant is in T2 and one outcome below is
-chosen. The outcomes, and what each does to the plan:
+chosen; it was, and the outcome is O1 (Phase 0 outcome above). The outcomes,
+and what each would do to the plan:
 
 - **O1. All instruction files drop** (user CLAUDE.md, AGENTS.md, AutoMem):
   the rules file carries Appendix A sections A to D. Expected saving is the
@@ -1029,7 +1070,8 @@ chosen. The outcomes, and what each does to the plan:
   back to draft for that half.
 - **Nested and path-scoped files**: if a nested `tests/CLAUDE.md` or a
   path-scoped rule stops loading under `omitClaudeMd`, the rules file gains
-  the lines Appendix B marks for that case.
+  the lines Appendix B marks for that case. Both still load (Phase 0
+  outcome), so it gains none.
 
 ### Phase 1: Code Implementation, hook and settings
 
@@ -1136,7 +1178,8 @@ so the release carries no client-version constraint.
 After the combined release of Step 1 is installed (accept ruling 4): one
 nexus commit with the five local copies,
 the drift test, the generator, the two settings in `.nexus/project.json`, the
-rules file `.nexus/subagent-rules.md` (Appendix A, cut to the Phase 0 outcome)
+rules file `.nexus/subagent-rules.md` (Appendix A, sections A to D under
+outcome O1)
 and the AGENTS.md dispatch line, directly after `AGENTS.md:82`, with the
 nexus-side dispatch edits Technical Design lists ("What else names the plugin
 agents": the site-page skill, the pressure-test workflow and
@@ -1147,7 +1190,7 @@ that a copy dispatched before the rules hook is installed runs without rules.
 #### Activation Step 3: Read three transcripts
 
 Read three local-copy transcripts dispatched from the nexus directory: the
-CLAUDE.md attachment absent (or as the Phase 0 outcome says), the rules file
+CLAUDE.md attachment absent (outcome O1: no instructions attachment at all), the rules file
 present after its label in its own hook string and whole, not a preview, the
 hand-back carrying its mandatory blocks and a T2 gate record where the brief
 asked for one, and the first turn below 72k tokens.
@@ -1346,7 +1389,10 @@ protocol block) come back. Net, roughly 55 to 59 KB, or 20k to 22k tokens
 fewer, which, before the skill listing, puts the first turn near 59k to 61k.
 The two reviewer copies also lose the skill listing (30.4 KB in the nexus
 directory, research 6; about 11k tokens at 2.7 bytes a token, close to the
-probe's 10.8k, research 1), so theirs lands near 48k to 50k.
+probe's 10.8k, research 1), so theirs lands near 48k to 50k. Phase 0
+measured the omit half alone, on the uncut body and without the rules file:
+75,813 to 56,533 tokens in the nexus directory (variants a and b), and
+38,915 in a linked worktree with Skill disallowed as well (variant d).
 Activation Step 3's check is "below 72k": above that, the trim did not land,
 and the Phase 0 table is where to look first. A plugin agent dispatched in
 another project saves only its body cut, about 3k to 4.5k tokens for a
@@ -1376,24 +1422,25 @@ other contradiction found between the research, the rulings and the design.
 
 ### Assumption Verification
 
-Six critical assumptions are listed. One is verified (the rules fit in 8,000
-characters). Five are verified in Phase 0 before any code: the
-nexus-directory behaviour of `omitClaudeMd` on a project agent (Step 4, with
-a planned branch for each outcome), the old-client behaviour (Step 1, with
-what changes if it is false), the per-string cap for a second SubagentStart
-`mcp_tool` hook (Step 2, with what changes if strings combine), the hook
-stand-in and project agents in an eval (Step 6, with fallbacks), and a grader
-reading a hand-back (Step 6).
+Six critical assumptions are listed. One was verified by source search (the
+rules fit in 8,000 characters). Phase 0 answered the other five before any
+code (T2 `nexus/rdr261-phase0-probe-2026-11-29`): `omitClaudeMd` on a project
+agent drops every instruction file in the nexus directory (Step 4, outcome
+O1); an old client ignores the key (Step 1); the cap is per string (Step 2);
+a stand-in reaches a dispatched agent and scopes per case, but the eval
+sandbox loads no project agent (Step 6), so the local-copy check runs at
+Activation Step 3; and an llm grader with `focus: trace` reads a hand-back
+(Step 6).
 
 #### API Verification
 
 | API Call | Library | Verification |
 | --- | --- | --- |
-| `omitClaudeMd: true` in agent frontmatter | Claude Code 2.1.332 | Spike for a plugin agent (research 1); precedent `line-editor` (research 9); project agent in Phase 0 Step 4 |
+| `omitClaudeMd: true` in agent frontmatter | Claude Code 2.1.332 | Spike for a plugin agent (research 1); precedent `line-editor` (research 9); spike for a project agent, Phase 0 Step 4 (O1) |
 | `disallowedTools: [Skill]` drops the skill listing | Claude Code 2.1.332 | Spike (research 1) |
-| `omitClaudeMd` version floor 2.1.271 and old-client behaviour | Claude Code | Docs Only (research 7); Phase 0 Step 1 |
-| 10,000-character cap per hook string | Claude Code | Docs (research 17); SubagentStart `mcp_tool` case in Phase 0 Step 2 |
-| Eval stand-in for an `mcp_tool` hook; project agents in a sandbox; grader reading a hand-back | `claude plugin eval` | Unverified; Phase 0 Step 6 (README, research 11) |
+| `omitClaudeMd` version floor 2.1.271 and old-client behaviour | Claude Code | Changelog line 5183 under 2.1.271, and a 2.1.270 client run (Phase 0 Step 1, research 7) |
+| Cap per hook string, documented as 10,000 characters | Claude Code | Docs (research 17); spike for SubagentStart `mcp_tool`, Phase 0 Step 2: per string, between 9,900 and 10,500 |
+| Eval stand-in for an `mcp_tool` hook; project agents in a sandbox; grader reading a hand-back | `claude plugin eval` | Spike, Phase 0 Step 6: stand-in yes, scoped by case-level mocks; project agents no; hand-back by an llm grader with `focus: trace` only |
 | `_audience.Setting`, `project_root`, `_read_project_copy`, `provenance_label`, `format_problem` | nexus | Source Search (research 4, 14); re-read at `_audience.py:90-119, 169-201, 326-331, 789` for the reader change |
 | SubagentStart `additionalContext` | Claude Code | In use today (`subagent_start.run`) |
 
@@ -1515,8 +1562,8 @@ rule quotes its source rule's lead-in where it has one and gives the line at
 develop `cf57a36f81`, or in ~/.claude/CLAUDE.md as read on 2026-11-29; line
 numbers drift, and the quoted lead-in is what to search for. ~/.claude/CLAUDE.md
 is Sam's file; this copies from it and does not replace it. Phase 0's outcome
-decides which sections ship: O1 all four; O2 A, B and D; O3 B and the
-~/.claude/CLAUDE.md lines of D. Appendix B is the walk that chose these rules.
+is O1, so the rules file carries sections A to D. Appendix B is the walk that
+chose these rules.
 About 6.9 KB as drafted, under the 8,000-character cap.
 
 ```markdown
@@ -1578,7 +1625,7 @@ them.
 - Test commands, run under the rules above: `uv run pytest -n auto` (unit), `-m lint` (meta-tests), `-m integration` (needs .env), and `scripts/select_affected_tests.py` for the tests a diff affects. (AGENTS.md:11-27)
 ```
 
-Section B repeats nothing that section A states; rules both files state (composition, constructor injection, type annotations, structured logging, raw SQL, deterministic tests, integration over mocks, port 0, AI attribution) are listed once, in section A. Under outcome O3, section A is dropped because AGENTS.md still arrives, and nothing needs to move.
+Section B repeats nothing that section A states; rules both files state (composition, constructor injection, type annotations, structured logging, raw SQL, deterministic tests, integration over mocks, port 0, AI attribution) are listed once, in section A. Under outcome O1 AGENTS.md does not arrive, so section A ships.
 
 ## Appendix B: the rule walk
 
@@ -1586,9 +1633,9 @@ Every rule of AGENTS.md, `.claude/rules/`, `~/.claude/rules/` and
 ~/.claude/CLAUDE.md, by block (research 13 and 18), with its disposition:
 **in-file** (Appendix A carries it), **not-needed** (with the reason), or
 **elsewhere** (where the agent gets it). A path-scoped rule file loads when
-the agent reads a matching file; whether it still does under `omitClaudeMd` is
-Phase 0 Step 5's question, and if it does not, the rows marked "elsewhere,
-path-scoped" gain a one-line pointer in the rules file.
+the agent reads a matching file, and Phase 0 Step 5 found it still does under
+`omitClaudeMd` (as does the nested `tests/CLAUDE.md`), so the rows marked
+"elsewhere, path-scoped" gain no pointer in the rules file.
 
 | Source | Rule or block | Disposition |
 | --- | --- | --- |
@@ -1620,7 +1667,7 @@ path-scoped" gain a one-line pointer in the rules file.
 | `.claude/rules/releases-and-engine.md` | Release and engine rules | not-needed: release work is Sam's and the release skill's |
 | `.claude/rules/windows-tests.md` | Windows before the push | in-file (D) and path-scoped |
 | `~/.claude/rules/ci-cost-discipline.md` | CI cost directives | in-file (B, pointer) and path-scoped |
-| `~/.claude/rules/context7.md` | Use Context7 for library docs | elsewhere: the sn plugin's SubagentStart text |
+| `~/.claude/rules/context7.md` | Use Context7 for library docs | elsewhere: the sn plugin's SubagentStart text (the file itself drops under `omitClaudeMd`, Phase 0) |
 | `~/.claude/rules/releases.md` | Release rules | not-needed: release work is Sam's |
 | ~/.claude/CLAUDE.md:1-16 | Guidance precedence, standing authorization | not-needed: grants to the session, not to a read-only agent |
 | ~/.claude/CLAUDE.md:17-69 | MCP tool priority, Serena | elsewhere: the sn plugin's SubagentStart text and the agents' tool lists (Serena is disallowed in all five) |
