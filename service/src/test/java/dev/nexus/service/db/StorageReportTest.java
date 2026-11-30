@@ -17,6 +17,7 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assumptions.assumeThat;
 
 /**
  * nexus-6np86: the parts of {@link StorageReport} that need no database: the {@code pg_ls_waldir()} record text it sums,
@@ -118,6 +119,45 @@ class StorageReportTest {
         Files.createDirectory(dir.resolve("pg_wal"));
         assertThat(StorageReport.freeSpaceOf(dir.toString(), REAL).walVolumeReason()).isNull();
         assertThat(StorageReport.freeSpaceOf(dir.toString(), REAL).walVolume()).isNull();
+    }
+
+    @Test
+    void aMissingPgWalSaysSoInTheWalVolumeReason_notSilence(@TempDir Path dir) {
+        var free = StorageReport.freeSpaceOf(dir.toString(), REAL);
+        assertThat(free.available()).as("the data directory's figure stands").isTrue();
+        assertThat(free.walVolume()).isNull();
+        assertThat(free.walVolumeReason()).contains(dir.resolve("pg_wal").toString()).contains("does not exist");
+    }
+
+    @Test
+    void aPgWalThatIsAFileNotADirectorySaysSoInTheWalVolumeReason(@TempDir Path dir) throws IOException {
+        Files.writeString(dir.resolve("pg_wal"), "x");
+        var free = StorageReport.freeSpaceOf(dir.toString(), REAL);
+        assertThat(free.available()).isTrue();
+        assertThat(free.walVolume()).isNull();
+        assertThat(free.walVolumeReason()).contains(dir.resolve("pg_wal").toString()).contains("not a directory");
+    }
+
+    /**
+     * The cloud shape: PGDATA is mode 0700 and owned by postgres, the engine runs as another uid, so it can stat the data
+     * directory itself but not look inside it. Before nexus-6np86's follow-up the check read false there and the WAL volume
+     * vanished with no reason.
+     */
+    @Test
+    void aPgWalInsideADirectoryTheEngineCannotSearchSaysPermissionDeniedInTheWalVolumeReason(@TempDir Path dir) throws IOException {
+        Path data = Files.createDirectory(dir.resolve("pgdata"));
+        Files.createDirectory(data.resolve("pg_wal"));
+        Files.setPosixFilePermissions(data, java.util.Set.of());
+        try {
+            assumeThat(Files.isReadable(data.resolve("pg_wal")))
+                .as("running as a user that ignores file modes (root): the denial cannot be staged here").isFalse();
+            var free = StorageReport.freeSpaceOf(data.toString(), REAL);
+            assertThat(free.available()).as("the data directory's own figure stands").isTrue();
+            assertThat(free.walVolume()).isNull();
+            assertThat(free.walVolumeReason()).contains(data.resolve("pg_wal").toString()).contains("permission denied");
+        } finally {
+            Files.setPosixFilePermissions(data, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
+        }
     }
 
     @Test
