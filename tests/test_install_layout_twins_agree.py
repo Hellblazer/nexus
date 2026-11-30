@@ -74,6 +74,7 @@ from nexus.install_layout import (
     render_shim,
     tools_dir,
 )
+from tests._platform import scrubbed_env
 
 _SHELL_LAYOUT = Path(__file__).resolve().parents[1] / "src" / "nexus" / "_install" / "layout.sh"
 
@@ -105,7 +106,7 @@ def _sh(snippet: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
         ["sh", "-c", f'. "{_SHELL_LAYOUT}"; {snippet}'],
         capture_output=True,
         text=True,
-        env={**base, **env},
+        env=scrubbed_env(**{**base, **env}),
     )
 
 
@@ -769,7 +770,7 @@ def test_an_unset_layout_home_is_refused_loudly(snippet: str, tmp_path: Path) ->
     r = subprocess.run(
         ["sh", "-c", f'. "{_SHELL_LAYOUT}"; {snippet}'],
         capture_output=True, text=True,
-        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path)},
+        env=scrubbed_env(PATH=os.environ.get("PATH", "/usr/bin:/bin"), HOME=str(tmp_path)),
     )
     assert r.returncode == install_layout.LAYOUT_USAGE_EXIT, (
         f"expected EX_USAGE ({install_layout.LAYOUT_USAGE_EXIT}), got {r.returncode}"
@@ -788,11 +789,11 @@ def test_a_missing_core_is_refused_loudly(tmp_path: Path) -> None:
     r = subprocess.run(
         ["sh", "-c", f'. "{_SHELL_LAYOUT}"; nx_tools_dir'],
         capture_output=True, text=True,
-        env={
-            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-            "HOME": str(tmp_path),
-            "NX_LAYOUT_HOME": str(tmp_path / "nowhere"),
-        },
+        env=scrubbed_env(
+            PATH=os.environ.get("PATH", "/usr/bin:/bin"),
+            HOME=str(tmp_path),
+            NX_LAYOUT_HOME=str(tmp_path / "nowhere"),
+        ),
     )
     assert r.returncode == install_layout.LAYOUT_USAGE_EXIT
     assert r.stdout == ""

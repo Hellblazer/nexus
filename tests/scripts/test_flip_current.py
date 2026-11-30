@@ -30,6 +30,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._platform import scrubbed_env
+
 _REPO = Path(__file__).resolve().parents[2]
 _INSTALL_DIR = _REPO / "src" / "nexus" / "_install"
 _FLIP = _INSTALL_DIR / "flip.sh"
@@ -44,7 +46,7 @@ def _sh(snippet: str, tools: Path, extra_env: dict | None = None):
     env.update(extra_env or {})
     return subprocess.run(
         ["bash", "-c", f'. "{_FLIP}"; {snippet}'],
-        capture_output=True, text=True, env=env,
+        capture_output=True, text=True, env=scrubbed_env(**env),
     )
 
 
@@ -102,8 +104,8 @@ def _flip_storm(tools: Path, swap: str, flips: int = 300) -> tuple[int, int]:
             ["bash", "-c",
              f'. "{_FLIP}"; cd "{tools}"; for i in $(seq 1 {flips}); do {swap}; done'],
             capture_output=True, text=True,
-            env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-                 "HOME": str(tools.parent / "home"), "NX_TOOLS_DIR": str(tools)},
+            env=scrubbed_env(PATH=os.environ.get("PATH", "/usr/bin:/bin"),
+                             HOME=str(tools.parent / "home"), NX_TOOLS_DIR=str(tools)),
         )
     finally:
         done.write_text("x")

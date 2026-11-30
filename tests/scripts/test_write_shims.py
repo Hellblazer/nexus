@@ -40,6 +40,7 @@ from pathlib import Path
 import pytest
 
 from nexus._install import shims_core
+from tests._platform import scrubbed_env
 
 _REPO = Path(__file__).resolve().parents[2]
 _SHIMS = _REPO / "src" / "nexus" / "_install" / "shims.sh"
@@ -55,7 +56,7 @@ def _sh(snippet: str, tools: Path, bin_dir: Path, extra_env: dict | None = None)
     env.update(extra_env or {})
     return subprocess.run(
         ["bash", "-c", f'. "{_SHIMS}"; {snippet}'],
-        capture_output=True, text=True, env=env,
+        capture_output=True, text=True, env=scrubbed_env(**env),
     )
 
 

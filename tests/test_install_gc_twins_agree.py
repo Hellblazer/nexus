@@ -26,6 +26,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._platform import scrubbed_env
+
 _REPO = Path(__file__).resolve().parent.parent
 _INSTALL = _REPO / "src" / "nexus" / "_install"
 _GC_SH = _INSTALL / "gc.sh"
@@ -38,7 +40,7 @@ def _sh(snippet: str, home: Path) -> subprocess.CompletedProcess[str]:
          f'NX_LAYOUT_HOME="{_INSTALL}"; . "{_INSTALL}/layout.sh"; '
          f'. "{_INSTALL}/census.sh"; . "{_GC_SH}"; {snippet}'],
         capture_output=True, text=True,
-        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home)},
+        env=scrubbed_env(PATH=os.environ.get("PATH", "/usr/bin:/bin"), HOME=str(home)),
     )
 
 
@@ -215,11 +217,11 @@ def test_the_operator_knobs_still_reach_the_core(tmp_path: Path) -> None:
          f'. "{_INSTALL}/census.sh"; . "{_GC_SH}"; '
          f'nx_gc_generations --keep 1 --dry-run "{tools}"'],
         capture_output=True, text=True,
-        env={
-            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-            "HOME": str(tmp_path),
-            "NX_GC_BUILD_GRACE_MINUTES": "999999999",
-        },
+        env=scrubbed_env(
+            PATH=os.environ.get("PATH", "/usr/bin:/bin"),
+            HOME=str(tmp_path),
+            NX_GC_BUILD_GRACE_MINUTES="999999999",
+        ),
     )
     assert "would reap" not in r.stdout, (
         f"the grace knob did not reach the core; it still reaped:\n{r.stdout}"
@@ -243,11 +245,11 @@ def test_a_malformed_knob_falls_back_rather_than_reaping(tmp_path: Path) -> None
          f'. "{_INSTALL}/census.sh"; . "{_GC_SH}"; '
          f'nx_gc_generations --keep 1 --dry-run "{tools}"'],
         capture_output=True, text=True,
-        env={
-            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-            "HOME": str(tmp_path),
-            "NX_GC_BUILD_GRACE_MINUTES": "not-a-number",
-        },
+        env=scrubbed_env(
+            PATH=os.environ.get("PATH", "/usr/bin:/bin"),
+            HOME=str(tmp_path),
+            NX_GC_BUILD_GRACE_MINUTES="not-a-number",
+        ),
     )
     assert "would reap" not in r.stdout, (
         f"a malformed knob made the sweep reap a fresh tree:\n{r.stdout}"

@@ -121,10 +121,12 @@ def posix_only(reason: str) -> pytest.MarkDecorator:
 def scrubbed_env(**env: str) -> dict[str, str]:
     """*env* for a child process started with a deliberately minimal
     environment. On Windows it also carries ``SYSTEMROOT`` (without it Winsock
-    cannot load, WinError 10106 at ``import asyncio``) and ``COMSPEC`` (the
-    shell a ``.cmd`` runs under); POSIX gets exactly *env*."""
+    cannot load, WinError 10106 at ``import asyncio``, and WSL's ``bash.exe``
+    fails with ``Bash/Service/0x8007072c``), ``SYSTEMDRIVE`` (bash and WSL
+    interop can need it) and ``COMSPEC`` (the shell a ``.cmd`` runs under);
+    POSIX gets exactly *env*."""
     if IS_WINDOWS:
-        for key in ("SYSTEMROOT", "COMSPEC"):
+        for key in ("SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC"):
             if key in os.environ and key not in env:
                 env[key] = os.environ[key]
     return env

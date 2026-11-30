@@ -34,6 +34,7 @@ from pathlib import Path
 import pytest
 
 from nexus.install_census import generation_holder_pids
+from tests._platform import scrubbed_env
 
 _REPO = Path(__file__).resolve().parent.parent
 _CENSUS_SH = _REPO / "src" / "nexus" / "_install" / "census.sh"
@@ -250,10 +251,10 @@ def test_exactly_one_ps_runs_per_census(tmp_path: Path) -> None:
     r = subprocess.run(
         ["bash", "-c", f'. "{_CENSUS_SH}"; nx_census_report "$1"', "_", str(tools)],
         capture_output=True, text=True,
-        env={
-            "PATH": f"{bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}",
-            "HOME": str(tmp_path),
-        },
+        env=scrubbed_env(
+            PATH=f"{bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+            HOME=str(tmp_path),
+        ),
     )
     assert r.returncode == 0, r.stderr
 
@@ -296,7 +297,7 @@ def test_a_caller_supplied_snapshot_crosses_on_stdin_not_argv(tmp_path: Path) ->
          f'. "{_CENSUS_SH}"; nx_generation_holder_pids "$1" "$(cat "$2")"',
          "_", str(gen), str(snapfile)],
         capture_output=True, text=True,
-        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path)},
+        env=scrubbed_env(PATH=os.environ.get("PATH", "/usr/bin:/bin"), HOME=str(tmp_path)),
     )
     assert r.returncode == 0, r.stderr
     assert r.stdout.split() == ["4242"], r.stdout
@@ -329,7 +330,7 @@ def test_the_census_does_not_count_itself(tmp_path: Path) -> None:
         ["bash", "-c",
          f'. "{_CENSUS_SH}"; nx_generation_holder_pids "$(cat "$1")"', "_", str(argfile)],
         capture_output=True, text=True,
-        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path)},
+        env=scrubbed_env(PATH=os.environ.get("PATH", "/usr/bin:/bin"), HOME=str(tmp_path)),
     )
     assert r.returncode == 0, r.stderr
     assert r.stdout.strip() == "", (
@@ -360,7 +361,7 @@ def test_an_ancestor_naming_the_tree_is_still_counted(tmp_path: Path) -> None:
     r = subprocess.run(
         ["bash", "-c", f'. "{_CENSUS_SH}"; nx_generation_holder_pids "$1"', "_", f"{gen}/"],
         capture_output=True, text=True,
-        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path)},
+        env=scrubbed_env(PATH=os.environ.get("PATH", "/usr/bin:/bin"), HOME=str(tmp_path)),
     )
     assert r.returncode == 0, r.stderr
     assert r.stdout.strip() != "", (
@@ -388,7 +389,7 @@ def test_both_halves_refuse_a_relative_generation(bad: str, tmp_path: Path) -> N
         ["bash", "-c", f'. "{_CENSUS_SH}"; nx_generation_holder_pids "$1" "$2"',
          "_", bad, snapshot],
         capture_output=True, text=True,
-        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path)},
+        env=scrubbed_env(PATH=os.environ.get("PATH", "/usr/bin:/bin"), HOME=str(tmp_path)),
     )
     assert r.returncode != 0, f"the shell half accepted {bad!r}"
     assert r.stdout.strip() == "", "a refusal must not also print pids"
