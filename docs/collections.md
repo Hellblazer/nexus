@@ -178,9 +178,12 @@ because a plain label is a knowledge collection. Three things to know first:
   and a minted collection with no rows yet, are compared by name only: a
   plain target passes and a prefixed target is refused. If a minted
   collection's row cannot be read at all, the rename stops and asks for the
-  flag. A plain label still has its embedding model read from its name, so
-  renaming it to a two-segment prefixed name (`foo` to `knowledge__x`) stops
-  on a model mismatch and needs the flag. A named label such as `code__foo` still stops
+  flag. A label with no type prefix also takes its embedding model from its row,
+  and that model is compared with the one a two-segment prefixed new name
+  implies: `foo` to `knowledge__x` passes for a `voyage-context-3` row and
+  stops on a model mismatch for any other model, until the flag is given. A
+  plain label with no readable row model is compared by name, as before, and
+  a minted one with none has nothing to compare. A named label such as `code__foo` still stops
   with a prefix or model mismatch when the new name reads as another type
   or embedding model (`code__foo` to `docs__foo`, or to a bare label).
   `--force-prefix-change` lets it through and switches off the model-token

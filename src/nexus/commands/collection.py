@@ -954,7 +954,9 @@ def rename_cmd(old: str, new: str, force_prefix_change: bool) -> None:
     is set; otherwise search hits would be garbage. A label with no type
     prefix (a minted ``c<id>``, or a plain one) names no type, so its row's
     type is compared instead when the row can be read (a plain new label is a
-    ``knowledge`` collection).
+    ``knowledge`` collection). The same row also gives such a source its
+    embedding model, which is compared with the model a two-segment new name
+    implies (``foo`` to ``knowledge__x`` passes for a voyage-context-3 row).
 
     A conformant new name is also checked against the source collection's
     catalog-row ``embedding_model``: the engine keeps the
@@ -979,6 +981,7 @@ def rename_cmd(old: str, new: str, force_prefix_change: bool) -> None:
     # when the row is readable; a prefixed target keeps its own prefix.
     minted = _MINTED_LABEL_RE.fullmatch(old) is not None
     type_from_row = not old_prefix
+    row_model = ""
     if not old_prefix:
         # RDR-229 P3.8: a label the engine minted (c<id>), or any prefix-free label, names no content type; its
         # row holds it, so renaming such a collection to a conformant name of its own type is not a prefix change.
@@ -987,7 +990,11 @@ def rename_cmd(old: str, new: str, force_prefix_change: bool) -> None:
 
             # A minted label names nothing, so a listing that failed must not read as "no row" (nexus-a7o92): strict
             # raises it. None still means no stored chunk yet (a freshly minted empty collection), which has no type to compare.
-            old_prefix = (get_collection_row(old, strict=minted and not force_prefix_change) or {}).get("content_type") or ""
+            type_row = get_collection_row(old, strict=minted and not force_prefix_change) or {}
+            old_prefix = type_row.get("content_type") or ""
+            # A disputed row's model is in doubt (its bytes disagree with it): not a basis for the model guard below.
+            if type_row.get("lifecycle_state") != "disputed":
+                row_model = type_row.get("embedding_model") or ""
         except Exception as exc:  # noqa: BLE001 — an unreadable row keeps the name-only comparison, as before
             if minted and not force_prefix_change:
                 raise click.ClickException(
@@ -1052,12 +1059,17 @@ def rename_cmd(old: str, new: str, force_prefix_change: bool) -> None:
                 f"--force-prefix-change ONLY if you know the vectors are "
                 f"already {token_model!r}."
             )
-    elif not minted:
-        old_model = embedding_model_for_collection(old)
+    elif row_model or not minted:
+        # nexus-a7o92: a source whose type came from its row (a plain label as much as a minted one) takes its model
+        # from the row too: the engine keeps the row's model across a rename, and a plain label's name says nothing
+        # about it (foo reads as voyage-code-3, so foo to knowledge__x was refused on a model its row never had).
+        # No readable row model leaves a plain label compared by name as before; a minted label names no model, so
+        # without a row model it has nothing to compare.
+        old_model = row_model or embedding_model_for_collection(old)
         new_model = embedding_model_for_collection(new)
         if old_model != new_model and not force_prefix_change:
             raise click.ClickException(
-                f"embedding-model mismatch: {old!r} encodes {old_model!r} but "
+                f"embedding-model mismatch: {old!r} {'holds' if row_model else 'encodes'} {old_model!r} but "
                 f"{new!r} encodes {new_model!r}. rename never re-embeds — the "
                 f"vectors would silently stay {old_model!r} under a name claiming "
                 f"{new_model!r}. Cross-model moves re-index from source into the "

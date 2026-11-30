@@ -414,6 +414,51 @@ class TestRenameCLI:
         assert result.exit_code == 0, result.output
         mock_cascade.assert_called_once_with("foo", "bar")
 
+    @pytest.mark.parametrize(
+        ("old", "row_model", "expect_reject"),
+        [
+            # nexus-a7o92: a plain source takes its model from its row, so a row whose
+            # model is the one `knowledge__x` implies renames without the flag...
+            ("foo", "voyage-context-3", False),
+            # ...a minted source likewise...
+            ("c4812", "voyage-context-3", False),
+            # ...and a real mismatch (the row holds another model) is still refused.
+            ("foo", "bge-base-en-v15-768", True),
+            ("c4812", "bge-base-en-v15-768", True),
+            # A row with no model has nothing to compare for a minted source, which names none.
+            ("c4812", None, False),
+        ],
+    )
+    def test_rename_row_typed_source_to_two_segment_name_compares_row_model(
+        self, old: str, row_model: str | None, expect_reject: bool, env_creds,
+    ) -> None:
+        """nexus-a7o92: a source whose type comes from its row (plain or minted)
+        also takes its embedding model from the row, so ``foo`` to ``knowledge__x``
+        is not refused on the model its NAME reads as, only on a real mismatch."""
+        from nexus.commands.collection import rename_cmd
+
+        fake_counts = {
+            "tax_topics": 0, "tax_assignments": 0, "tax_meta": 0,
+            "chash": 0, "catalog_docs": 0,
+        }
+        row = {"content_type": "knowledge", "embedding_model": row_model, "lifecycle_state": "live"}
+        with patch(
+            "nexus.commands.collection.rename_collection_data_plane",
+            return_value=fake_counts,
+        ) as mock_cascade, patch(
+            "nexus.mcp_infra.get_collection_row", return_value=row,
+        ):
+            result = CliRunner().invoke(rename_cmd, [old, "knowledge__x"])
+        if expect_reject:
+            assert result.exit_code != 0, result.output
+            out = " ".join(result.output.split())
+            assert "embedding-model mismatch" in out and "--force-prefix-change" in out, out
+            assert "bge-base-en-v15-768" in out and "voyage-context-3" in out, out
+            mock_cascade.assert_not_called()
+        else:
+            assert result.exit_code == 0, result.output
+            mock_cascade.assert_called_once_with(old, "knowledge__x")
+
     # test_force_prefix_change_bypasses_gate retired (nexus-i711w terminal
     # deletion): same retired client-side fan-out pins as
     # test_rename_happy_path above. The prefix/model gates themselves stay
