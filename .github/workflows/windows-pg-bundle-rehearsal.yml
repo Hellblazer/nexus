@@ -104,7 +104,6 @@ on:
       - tests/test_win_console.py
       - tests/test_winsec.py
       - tests/test_winproc_core.py
-      - tests/test_append_atomic.py
       - tests/test_os_trust_store.py
       - src/nexus/__init__.py
       - tests/test_install_generation_real_windows.py
