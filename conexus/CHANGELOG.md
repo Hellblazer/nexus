@@ -8,6 +8,7 @@ Plugin version aligned with conexus 8.5.12. These plugin changes become live at 
 - `conexus/agents/` (architect-planner, code-review-expert, codebase-deep-analyzer, debugger, deep-analyst, deep-research-synthesizer, developer, strategic-planner, substantive-critic, test-validator) -- the agent bodies are cut to their keep-lists; the shared Pre-flight, Post-flight and Tool Reference text is sent once by the SubagentStart protocol block.
 - `conexus/skills/asks/SKILL.md` -- a reply that changes any answer holds every answer and echoes the revised set again for confirmation.
 - `conexus/hooks/scripts/_append_atomic.py` -- the Windows append-only open goes through `_winapi.CreateFile`, falling back to ctypes.
+- `conexus/hooks/scripts/routing/subagent_git_write_requires_orchestrator.py`, `routing/_git_target*.py`, `routing/registry.yaml`, `nx_hook_shim.py` -- RDR-260 row A: `subagent_git: target` is the seatbelt plus a rule that makes the primary checkout read-only to subagent git (resolved target, fail closed, no escape comment); deny texts say to stop and hand back (nexus-h0krx.1).
 
 ## [8.5.11] - 2026-11-29
 
