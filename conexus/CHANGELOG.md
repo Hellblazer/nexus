@@ -1,5 +1,12 @@
 # Changelog
 
+## [8.5.11] - 2026-11-29
+
+Plugin version aligned with conexus 8.5.11. These plugin changes become live at this pin.
+
+- `conexus/hooks/scripts/_append_atomic.py` (new), `conexus/hooks/scripts/_audience.py`, `conexus/hooks/scripts/compact_checkpoint.py`, `conexus/hooks/scripts/routing/_lib.py`, `conexus/hooks/scripts/stop_wake_guard.py`, `conexus/hooks/scripts/version_lockstep_action.py` -- the hook scripts' log writers (`hook.log`, `lockstep.log`, the routing events) append through one append-only handle on Windows, where the CRT's O_APPEND is a seek then a separate write and concurrent writers overwrote each other's lines.
+- `conexus/README.md` -- the layout lists the new shared helper `_append_atomic.py`.
+
 ## [8.5.10] - 2026-11-29
 
 Plugin version aligned with conexus 8.5.10. These plugin changes become live at this pin; the list below is the ledger `conexus/PENDING_RELEASE.md` carried, grouped.

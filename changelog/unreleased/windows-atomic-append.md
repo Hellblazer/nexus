@@ -1,2 +1,0 @@
-### Fixed
-- **On Windows, the dropped-write record, the install gc record and the routing hook's dropped-event record no longer lose lines under concurrent writers.** `nx doctor`'s dropped-write count could undercount on Windows, because two writers that appended at the same moment overwrote each other's line: Windows' `O_APPEND` seeks to the end and then writes as a separate step. These logs now open an append-only handle, so the kernel places each line at the end. This holds on local file systems; SMB and NFS shares may not serialise appends.

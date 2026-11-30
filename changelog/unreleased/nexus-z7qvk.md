@@ -1,3 +1,0 @@
-### Fixed
-
-- **`nx memory gate-rollup`, `nx memory curate` and the plan loader now read RDR files named in uppercase.** A repository that names its RDRs `docs/rdr/RDR-017-x.md` got "RDR-017 is not closed (phase 1 carries no close marker)" for a phase whose `#### Phase 1 (CLOSED, ...)` heading was fine, because the file globs matched only lowercase `rdr-*.md`. One helper (`nexus.util.rdr_files`) now lists RDR files with the prefix in any case, and all four sites use it. When no RDR file matches the number at all, `gate-rollup` now says so, naming the directory and the pattern searched, instead of telling the user to write a phase heading.
