@@ -300,6 +300,10 @@ class Hit(NamedTuple):
 #: names a path that the project has or has not ("when the project has X"), so a project without it takes the
 #: other branch; the user's own checkout path is the user's.
 _ALLOWED: dict[str, list[Site]] = {
+    "conexus/evals/README.md": [
+        Site("scripts/record_subagent_start_standin.py", "write the six mocks", "maintainer prose for the eval's authors, who run it in a nexus checkout; the next line of the README says a plugin install has no scripts directory"),
+        Site("scripts/record_subagent_start_standin.py", "exit 1 when a mock is stale", "the same command with --check, in the same fenced block"),
+    ],
     "prose-edit/README.md": [
         Site(".claude/skills/site-page/SKILL.md", "A repository with `.claude/skills/site-page/SKILL.md` gets", "names the optional file a USER'S repository may carry; the sentence says a repository without it is fine"),
     ],
