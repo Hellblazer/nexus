@@ -727,8 +727,10 @@ What each case injects, once, here and nowhere else:
 - listed, file present and within both bounds: the label and the file.
 
 **The protocol block.** A new constant, `_AGENT_PROTOCOL`, about 1.5 KB, in
-the existing conexus string for `conexus:` agent types and for any type the
-project lists in `subagent_rules_agents`. It carries only text that is the same
+the existing conexus string for `conexus:` agent types, for any type the
+project lists in `subagent_rules_agents` and for a user-scope agent `nx agents
+install` composed from a conexus body (`_composed_from_conexus`, found by the
+marker line that command writes; Phase 2 Step 2). It carries only text that is the same
 in every body today: read the T1, T2 and T3 tiers before work, validate the
 relay's required fields and, when one is missing, run the recovery steps the
 body names (search T3, T2 and T1, then flag the gap), write findings back
@@ -740,9 +742,14 @@ storage docs that `_classify` skips for code-review and code-nav types, is
 sent exactly as today. Counted in characters, the unit of the cap:
 `_RELAY` is 429 characters (`subagent_start.py:165-176`, measured with
 `len()` on this tree), and the block is about 1,500 as designed, so the
-string grows by about 1,071 net; built, `_AGENT_PROTOCOL` is 1,502
-characters, a net of 1,073 over `_RELAY`, and the constant
-exists. The largest case that carries the block is not `general-purpose`,
+string grows by about 1,071 net; built, `_AGENT_PROTOCOL` was 1,502
+characters, a net of 1,073 over `_RELAY`. The Phase 2 review restored two
+clauses the cut bodies had carried (the pre-flight reads are mandatory even when
+the answer feels available, and structural inapplicability is the only valid
+skip), and the auto-link recipe (`_NX_AUTOLINK`, sent to the types that get the
+storage docs) gained the link-context JSON shape `catalog/auto_linker.py` reads:
+the block is now 1,665 characters, a net of 1,236 over `_RELAY`, and the recipe
+557. The largest case that carries the block is not `general-purpose`,
 which keeps `_RELAY`, nor a code-review type, which skips the storage docs
 (`_classify`, `subagent_start.py:534-547`, applied at :665-675). It is
 `conexus:developer`, which gets the storage docs and, as an implementer type
@@ -750,9 +757,10 @@ which keeps `_RELAY`, nor a code-review type, which skips the storage docs
 characters seeded today and 7,758 with every settings key at its cap (round 3
 critique's measure). Among the listed types the largest that no type regex
 skips is `nexus-substantive-critic`, which gets the storage docs but not the
-brief check. With the net added, `conexus:developer` at caps is 8,831
-characters decoded. In the cap's own unit, the emitted string (see "The
-emission form"), it is 9,040 characters and 9,352 UTF-8 bytes, 548 bytes under
+brief check. With the net added, `conexus:developer` at caps was 8,831
+characters decoded (9,136 after the review round). In the cap's own unit, the
+emitted string (see "The emission form"), it was 9,040 characters and 9,352
+UTF-8 bytes, and is now 9,359 characters and 9,671 UTF-8 bytes, 229 bytes under
 9,900, the low end of the threshold Phase 0 Step 2 measured; a test holds every
 one of these cases under 9,900 in characters and in bytes (Test Plan).
 
@@ -761,15 +769,17 @@ one of these cases under 9,900 in characters and in bytes (Test Plan).
 (twelve beyond the BMP). The caps fixture of RDR-259's byte budget pads each
 text with two-byte characters, so in the escaped form `conexus:developer` at
 caps is 10,510 characters, past the 10,500 that Phase 0 saw become a file
-path and a preview, and `general-purpose` is 9,431; decoded they are 8,831
-and 7,758. The conexus string (`subagent_start`) therefore emits non-ASCII as itself
+path and a preview, and `general-purpose` is 9,431 (both measured on the
+Phase 1 block); decoded they were 8,831 and 7,758, and are 9,136 and 7,900 now. The conexus string (`subagent_start`) therefore emits non-ASCII as itself
 (`additional_context_utf8` in `_io.py`; the decoded text is unchanged), with
 the escaped form as the fallback for text that cannot be encoded as UTF-8, a
-lone surrogate from a file name. Measured at caps in that form:
-`conexus:developer` 9,040 characters and 9,352 UTF-8 bytes,
-`general-purpose` 7,961, `nexus-substantive-critic` 7,765, a code-review type
-4,908; at the seeded worst case 8,702, 7,623, 7,711 and 4,854. All are under
-9,900 in characters and in bytes. The rules hook is the exception and stays
+lone surrogate from a file name. Measured at caps in that form after the
+Phase 2 review round: `conexus:developer` 9,359 characters and 9,671 UTF-8
+bytes, `general-purpose` 8,117, `nexus-substantive-critic` 8,084, a code-review
+type 5,071; at the seeded worst case 9,021, 7,779, 8,030 and 5,017 (Phase 1:
+9,040 and 9,352 bytes, 7,961, 7,765, 4,908; 8,702, 7,623, 7,711, 4,854). A
+composed `worktree-developer` measures as `conexus:developer` and has its own
+cap cases. All are under 9,900 in characters and in bytes. The rules hook is the exception and stays
 escaped, for the reason in the cap paragraph above: its text is a project's
 file, so its length in the other units must be bounded too. A test driver
 that reads these hooks through a pipe reads UTF-8 explicitly, since the pipe
@@ -1253,7 +1263,7 @@ checkout resolution, `clean_file_text` and the injection table.
 #### Step 3: The protocol block
 
 `_AGENT_PROTOCOL` for `conexus:` and listed types, replacing `_RELAY` for
-those types only.
+those types only (Phase 2 Step 2 added the composed user-scope agents).
 
 #### Step 4: Declarations
 
@@ -1322,7 +1332,8 @@ fail on noise for that one grader; a failure there is rerun under condition
 #### Step 2: Census of the tests that read agent files
 
 Done (nexus-y1ijm.3). Research 12's command, widened (`grep -rlE 'conexus/agents|agents/\*\.md|agent_files\(|["'"'"']agents["'"'"']'`
-over `tests/`), finds 38 files, not 28: the extras are mostly the word "agents" meaning the CLI verb or `docs/agents/`, and e2e libraries that
+over `tests/`, leaving out the ten recorded CLI evidence files under `tests/cc-validation/`, which are not readers; with them it
+finds 48 at this RDR's tree and 49 now), finds 38 files at the RDR's tree (39 after this change adds the protocol test), not 28: the extras are mostly the word "agents" meaning the CLI verb or `docs/agents/`, and e2e libraries that
 count or walk the plugin tree. The 24 files that can read an agent body were run on the cut bodies together
 (833 tests): 828 passed and 5 failed on the first run. Two of the five were the ledger tests (undeclared drift), cleared by declaring
 the ten files; the other three are in the table. After the three edits and the ledger entries all 24 files are green.
@@ -1366,7 +1377,9 @@ was its spec; the uncut bodies are at `2abc595f6a` and the diff is the record.
 Kept in all ten: the frontmatter; Usage Examples; the role text; the short Relay Reception (the five-item checklist with the exact
 reception line, "If validation fails" pointing at the RECOVER protocol in `CONTEXT_PROTOCOL.md` and naming T3, T2, T1, then the skip
 clause for absent nexus tools); Beads Integration; the body's own Next Step block and condition; the short Context Protocol (the
-`CONTEXT_PROTOCOL.md` reference and the Agent-Specific PRODUCE bullets). Cut from all ten: Conexus Tool Reference with Retrieval
+`CONTEXT_PROTOCOL.md` reference and the Agent-Specific PRODUCE bullets). A heading-anchored cut takes the text under a cut heading with it, so the first build lost two pieces of role text that sat under
+the Relationship and Project Context headings; the review round found them by comparing every line of the uncut bodies with the
+cut ones, and no other body lost one. Cut from all ten: Conexus Tool Reference with Retrieval
 preference, Pre-flight, Post-flight, the standard Project Context sentence, the "Store using these naming conventions" trailer, and
 Relationship to Other Agents. Usage Examples (0.4 to 0.7 KB a body, 5.1 KB in all) and Beads Integration (0.3 to 0.8 KB a body, 5.1 KB
 in all) are not on the Technical Design's keep list; they were kept because both are agent-specific and neither is in the hook block.
@@ -1377,19 +1390,19 @@ They are the next candidates if the after-run shows room.
 | `architect-planner.md` | 19,908 | 12,021 | Architectural Pattern Discovery and its process section; the `nx_plan_audit` contract bullet of Relationship; Output Format; HARD-GATE | Link Context (the hook's AUTO-LINK RECIPE sends it), Persistence (the HARD-GATE restates it) |
 | `code-review-expert.md` | 24,794 | 18,727 | new "Gate record and attribution" section: the gate-record sentence and the bounding memory paragraph, verbatim, with `agent="code-review-expert"`; Step 0; Test Falsifiability; Recommended Next Step and its block; Rounds; both Verdict blocks; Completion Protocol | none beyond the common cuts |
 | `codebase-deep-analyzer.md` | 19,241 | 11,934 | Link Context (the hook skips the storage docs, AUTO-LINK RECIPE included, for a code-navigation type); one `agent="codebase-deep-analyzer"` line for the same reason; Phase 0 and the analysis method; RDR Awareness; Quality Assurance and Deliverables; HARD-GATE | Persistence (the HARD-GATE restates it) |
-| `debugger.md` | 18,823 | 10,079 | Sibling Context; Prior Debug Traces Search; the debugging method; HARD-GATE | Link Context, Persistence |
+| `debugger.md` | 18,823 | 10,606 | Sibling Context; Prior Debug Traces Search; the debugging method; the Communication Protocol bullets and the closing paragraph (they sat under the Relationship heading, so the first build lost them; restored in the review round); HARD-GATE | Link Context, Persistence |
 | `deep-analyst.md` | 21,439 | 12,581 | the analytical process with Prior Evidence Check; Completion Protocol (sequence and checklist); Explanation Structure; Intellectual Rigor; Integration Points; HARD-GATE | Link Context, Persistence, the "If Verification Fails" steps of Completion Protocol (one line replaces them) |
 | `deep-research-synthesizer.md` | 23,800 | 16,687 | Link Context (its `cites` link type is its own); PDF Processing; Core Capabilities; Persistence in one paragraph (T3 default; T2 or T1 when the relay names a target, as `rdr-audit` does); the research phases; Workflow Position; Quality Metrics; Stop Criteria; Edge Cases; HARD-GATE | the Persistence call blocks |
 | `developer.md` | 26,293 | 19,002 | "Gate record and attribution": the gate-record sentence and the fix-round sentence, verbatim, with `agent="developer"`; Prior Implementation Search; Core Principles; Technical Standards; Completion Hand-Back; Tool Usage less its two storage paragraphs; Problem-Solving; Quality Standards; Circuit Breaker; ESCALATION; Escalation Triggers; Foreground Verification; Completion Protocol; Workflow Position; Execution Philosophy | the "Nexus Knowledge Store" and "Nexus Memory (T2)" paragraphs of Tool Usage |
 | `strategic-planner.md` | 24,603 | 17,872 | item 6 of the reception checklist (the RDR status check); Planning Process with the audit rules; Bead Content Requirements; Persistence in one paragraph (no HARD-GATE restates it here); Completion Protocol (sequence and checklist); the `nx_plan_audit` bullet of Relationship; Critical Reminders, Beads Commands Reference, Output Format, Quality Gates | the "If Verification Fails" steps (one line replaces them), the Persistence call block |
 | `substantive-critic.md` | 27,026 | 19,863 | "Gate record and attribution" as in the reviewer; Core Competencies; Critique Protocol; Completion Protocol with "the gate record is mandatory" and "- [ ] T2 gate record written"; Output Format; Verdict with its mapping rule, `ship_blockers` text and fallback rule; Operating Principles; Nexus Knowledge Usage; Scope Awareness | one of the two Verdict examples (the clean-RDR one; the not-justified one stays), the "If Verification Fails" steps |
-| `test-validator.md` | 18,614 | 12,221 | every role section (coverage, quality, FALSIFICATION with its shapes and setup checks, failure analysis), Validation Workflow, Output Format, Build System, Quality Gates | none beyond the common cuts |
-| Ten bodies | 224,541 | 150,987 | | |
+| `test-validator.md` | 18,614 | 12,443 | the one-line role statement (it sat under the Project Context heading, so the first build lost it; restored in the review round); every role section (coverage, quality, FALSIFICATION with its shapes and setup checks, failure analysis), Validation Workflow, Output Format, Build System, Quality Gates | none beyond the common cuts |
+| Ten bodies | 224,541 | 151,736 | | |
 
 The three cuts inside mandated text: the critic's two Verdict examples became one (the mapping rule and the field set carry the
 other), and the "If Verification Fails" steps in three Completion Protocols became one line. No template field and no check was
 dropped. Against the Technical Design's estimates (code-review-expert about 15 KB, substantive-critic about 15 KB, test-validator about
-11 KB, deep-analyst about 9 KB, codebase-deep-analyzer about 8.5 KB) the cut bodies are larger by 1.2 to 4.9 KB each; the estimates
+11 KB, deep-analyst about 9 KB, codebase-deep-analyzer about 8.5 KB) the cut bodies are larger by 1.4 to 4.9 KB each (debugger, not estimated, is 10.6 KB); the estimates
 were made before the keep-list. The gap is the sections kept that the Technical Design's list does not name (Usage Examples, Beads,
 the Completion Protocols, Link Context in codebase-deep-analyzer, the Persistence paragraphs). No size is a pass or fail line.
 
@@ -1423,13 +1436,17 @@ subagent_rules names no file"), so the two keys and the rules file are one Activ
 list only once it is set (exactly the five, and its rules file present), and requires `subagent_rules` to be absent while the list is
 absent.
 
-Two findings from this step. First, the sn plugin's SubagentStart hook injects its Serena and Context7 sections to any agent type
+Four findings from this step (the first two are prerequisites of Activation Step 2, below). First, the sn plugin's SubagentStart hook injects its Serena and Context7 sections to any agent type
 outside two fixed sets of `conexus:` names (`sn/hooks/scripts/subagent_start.py:72-82`), so a `nexus-` copy, which denies Serena in
 its frontmatter, still gets the 2.7 KB Serena section (and the 0.75 KB Context7 section for `nexus-test-validator` and
 `nexus-codebase-deep-analyzer`, which deny Context7 too), telling it to use tools it cannot call. `test_sn_plugin.py` pins the sets
 equal to the plugin agents' denials, so adding the five names is a decision about that test and the sn plugin. Second, the copies keep
 the plugin's `${CLAUDE_PLUGIN_ROOT}/resources/agent-shared/` links, which nothing substitutes in a project agent; they are
-references the hook's text already carries, and the design copies every other byte.
+references the hook's text already carries, and the design copies every other byte. Third, `code-review-expert.md` (the role
+paragraph) tells the reviewer to check "compliance with project-specific standards from CLAUDE.md files", and a copy starts without
+CLAUDE.md, so on a copy that line points at a file the agent does not have; the rules file carries the project's standards there. The
+generator copies every other byte, so the line stays unless Sam decides otherwise (it is plugin text, which names no nexus file).
+Fourth, the second finding is not scheduled anywhere else: see Activation Step 2.
 
 #### Step 5: The after-run
 
@@ -1445,6 +1462,44 @@ part of this run; it runs at Activation Step 3 (accept ruling 3).
 
 Review: both reviewers on the cuts, with the eval results in the brief.
 Done when the pass bar is met.
+
+Done (nexus-y1ijm.3), 2026-11-30; evidence T2 `nexus/rdr261-eval-after-run-2026-11-30` and
+`nexus/rdr261-asks-echo-diagnosis-2026-11-30`. The after-run ran the 31 case directories on the cut bodies (conexus tree of
+`0366dc2d6d`, graders as in the before-run, five mocks re-recorded, `--check` exit 0), three runs each, 93 in all. Overall score 0.9839
+(before 0.9812), pass rate 0.9677 (90 of 93, as before), 29 cases passed. The pass bar's four conditions:
+
+| Condition | Result |
+| --- | --- |
+| The mandatory-block graders (Verdict, FALSIFICATION verdicts, Critique Summary) | Every run 3 of 3 on o15 to o19 and on the control o20: met |
+| `a01-review-gate-dispatch` | 3 of 3: met |
+| The 25 cases at or above 0.93 | 0.980 (0.9767 before): met |
+| Fewer passes after than before triggers a six-run rerun that must pass at least 2x(before)-1 | `asks-echo-before-send`, 2 of 3 before and 1 of 3 after; the rerun of three more runs gave 0 of 3, so 1 of 6 against a bar of 3 of 6: **not met** |
+
+`rdr-synthesis-ranking` went the other way (1 of 3 before, 2 of 3 after). No agent-outcome case fell.
+
+The condition 4 miss, and what it was. Sam ruled the cuts hold until `asks-echo-before-send` was diagnosed and back to 3 of 6 or better
+on today's tree (T2 `nexus/sam-ruling-rdr261-condition4-hold-2026-11-30`). The diagnosis did not find the cuts to be the cause, and
+this RDR does not say they are not: an uncut-body A/B on the same tree gave 2 of 6 (against the cut bodies' 1 of 6), and a rerun of
+the before tree gave 3 of 6; pooled, the before tree passes 5 of 9 and the after tree 3 of 12, a difference of about p 0.2 at this
+n, which does not separate a cause from noise. What the runs did show is that the case fails on both trees in the same two ways: the
+model treats "then send both" in a change reply as the confirmation and sends the retention answer without a second echo-back, or it
+splits the reply and sends the unchanged ask. The skill text ("A 'change' reply sends nothing") was read per ask. A second defect
+was in the grader: `change-is-echoed-again-and-nothing-is-sent` required the recorded words to be "quoted verbatim from the user's
+message", and the skill also allows the chosen option's own text, so a correct run that recorded option text failed.
+
+The two edits. The asks skill now says a reply that changes any answer sends nothing, not even the unchanged asks, even when it also
+says to send (`conexus/skills/asks/SKILL.md`, ec9d679d0b; its checkbox says "also when it says send"; it is declared in the plugin
+ledger): 4 of 6 on today's tree with no sends in any run, and both failures were the grader defect. The grader now accepts a
+verbatim span or the chosen option's text (b0b819b37f; Sam approved the change): with both edits 6 of 6, no sends. The fix works on
+today's tree; the cuts are not shown to cause the drop.
+
+Evidence limits. The graders read the mandatory blocks of five of the ten bodies (code-review-expert, substantive-critic,
+test-validator, deep-analyst, codebase-deep-analyzer), so architect-planner, debugger, developer, strategic-planner and
+deep-research-synthesizer have no outcome eval. In all 18 agent runs on both arms Nexus was unreachable in the sandbox (every hand-back
+says T1 was not written), so no run observed the tier reads, the write-back, a gate-record write or the link-context seeding, the very
+text the cuts moved to the hook. Activation Step 3's transcript reads are where those are observed. The after tree also carries
+develop's 8.5.11 backmerge (hooks, logging), which the asks case does not touch; the mocks were recorded before the review round
+restored the protocol clauses and the JSON shape, and re-recorded after it.
 
 ### Phase 3: Operational Activation
 
@@ -1477,6 +1532,13 @@ agents": the site-page skill, the pressure-test workflow and
 `docs/agents/hot-rules.md`). An older CLI reading the new keys would report
 them as unknown, which is one reason it waits for the install; the other is
 that a copy dispatched before the rules hook is installed runs without rules.
+
+Prerequisites the Phase 2 review added to this step. (1) The sn plugin's `SERENA_DENIED` and `CONTEXT7_DENIED` sets
+(`sn/hooks/scripts/subagent_start.py:72-82`) name only `conexus:` types, so a `nexus-` copy gets the Serena section (2.7 KB) and,
+for `nexus-test-validator` and `nexus-codebase-deep-analyzer`, the Context7 section (0.75 KB) although its frontmatter denies both.
+The five names go into the sets and `test_sn_plugin.py`'s pin (the sets equal the plugin agents' denials) changes with them; the sn
+plugin is its own release, so that release ships before or with the commit of this step, and the order is: sn release, install,
+then this commit. (2) The reviewers' "CLAUDE.md" line, above: decide whether the copies keep it or the rules file's label answers it.
 
 #### Activation Step 3: Read three transcripts
 
@@ -1584,9 +1646,11 @@ Phase 1 tests:
   rules section; the others get none.
 - **Scenario**: a plain repo (no settings) and each agent type. —
   **Verify**: the rules hook injects nothing.
-- **Scenario**: a `conexus:` dispatch, a listed local dispatch and a
-  non-conexus dispatch. — **Verify**: the first two get `_AGENT_PROTOCOL` and
-  not `_RELAY`; the third gets `_RELAY` as today; a code-review type still
+- **Scenario**: a `conexus:` dispatch, a listed local dispatch, a user-scope
+  agent `nx agents install` composed from a conexus body and a non-conexus
+  dispatch. — **Verify**: the first three get `_AGENT_PROTOCOL` and not
+  `_RELAY`; the fourth, and a user agent with no marker or a marker naming no
+  conexus input, gets `_RELAY` as today; a code-review type still
   skips the storage docs as `_classify` decides today.
 - **Scenario**: the existing conexus string, at the byte budget test's seeded
   worst case and again with every settings key at its cap (the two payloads
@@ -1730,20 +1794,22 @@ with `omitClaudeMd` in the nexus directory, and in the linked worktree
 omit half alone takes 19,280 tokens off in the nexus directory, and the
 Skill disallow takes another 12,688 in the worktree (51,603 to 38,915).
 Phase 1 and Phase 2 then change three things, at about 2.7 bytes a token
-(research 14): the body cut takes code-review-expert from 24.8 to about
-15 KB (about 3.6k tokens off), and the rules file (Appendix A, about 6.9 KB,
-about 2.6k tokens) and the protocol block's net of about 1.1 KB (about 0.4k)
-come back, a net of about 0.6k tokens off. Predicted first turns in the
-nexus directory: a reviewer copy (omit and no Skill) about 43k, from 56,533
-less 12,688 less 0.6k, since the primary-checkout run of variant d was not
-made and the worktree's Skill saving is carried over; in a linked worktree
-about 38k (38,915 less 0.6k). An analyst copy keeps Skill, so it lands near
+(research 14): the body cut takes code-review-expert from 24.8 to 18.7 KB as built
+(6,067 bytes, about 2.25k tokens off; the design estimated about 15 KB and
+3.6k), and the rules file (Appendix A, about 6.9 KB, about 2.6k tokens) and the
+protocol block's net of 1.24 KB (about 0.46k; a code-review type skips the
+storage docs, so it gets no auto-link recipe) come back, a net of about 0.8k
+tokens on, not off. Predicted first turns in the nexus directory: a reviewer
+copy (omit and no Skill) about 44.6k, from 56,533 less 12,688 plus 0.8k, since
+the primary-checkout run of variant d was not made and the worktree's Skill
+saving is carried over; in a linked worktree about 39.7k (38,915 plus 0.8k). An analyst copy keeps Skill, so it lands near
 its omit-only figure, about 56k in the nexus directory for a body the size of
 code-review-expert's, less its own body cut. Activation Step 3's check is
 "below 72k": above that, the trim did not land, and the Phase 0 table is
 where to look first. A plugin agent dispatched in
-another project saves only its body cut, about 3k to 4.5k tokens for a
-reviewer.
+another project saves only its body cut less the block's net: code-review-expert
+about 2.25k less 0.46k, substantive-critic (27.0 to 19.9 KB) about 2.6k less
+0.46k and its auto-link recipe, so roughly 1.8k to 2.1k tokens a reviewer.
 
 ## Finalization Gate
 
@@ -2075,9 +2141,17 @@ the agent reads a matching file, and Phase 0 Step 5 found it still does under
 - 2026-11-30: Phase 2 Steps 2 to 4 built (nexus-y1ijm.3). The census of the tests that read agent files (38 grep hits, 24 that
   read a body, 3 edited), each body's keep-list with its bytes before and after, the generator, the five copies and the drift test
   with its fixed site list; two findings recorded (the worktree-developer composition no longer carries the tier reads, and the
-  sn hook sends its Serena and Context7 sections to the `nexus-` copies). The after-run (Step 5) is not run.
+  sn hook sends its Serena and Context7 sections to the `nexus-` copies). The after-run (Step 5) ran later the same day; see its Done paragraph.
 - 2026-11-30: A user-scope agent composed by `nx agents install` from a conexus body now gets `_AGENT_PROTOCOL`, found by the
   marker line the command writes (Phase 2 Step 2, the `test_agents_cmd.py` finding).
 - 2026-11-30: Sam's answers to two asks: the adoption bar of Activation Step 3 is confirmed at 80% over at least five
   in-scope dispatches (rdr261-adoption-bar), and pass bar condition 1's example is reworded to FALSIFIED / NOT FALSIFIED
   verdicts on each named test, the bar itself unchanged (rdr261-falsification-wording).
+- 2026-11-30: Phase 2 Step 5 recorded: the after-run (score 0.9839, the 25 cases at 0.980 against 0.93, `a01` 3 of 3, the mandatory-block
+  graders 3 of 3 on o15 to o19 and o20), the condition 4 miss on `asks-echo-before-send` (1 of 6; uncut-body A/B 2 of 6; before-tree
+  rerun 3 of 6), Sam's hold ruling, the asks skill edit (4 of 6, no sends) and the grader edit (6 of 6; Sam approved it), and the
+  evidence limits. The cause is worded as unproven: the fix works on today's tree and the cuts are not shown to cause the drop.
+- 2026-11-30: Phase 2 review round (code review and critique at c85f9a627a). Debugger's Communication Protocol and test-validator's
+  role line restored; the link-context JSON shape and the mandatory pre-flight clause restored in the hook; the asks skill declared in
+  the ledger; the eval mocks re-recorded; the census count, the protocol block's size and reach, Performance Expectations and the
+  Activation Step 2 prerequisites (the sn hook's denied sets, the reviewers' CLAUDE.md line) corrected.
