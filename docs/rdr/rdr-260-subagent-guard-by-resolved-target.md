@@ -78,6 +78,41 @@ soak (item 10). Both are in T2 `nexus/sam-ruling-rdr260-escape-and-windows-ceili
 as the judged target, does not tell the agent to reword the command, and tells it to stop
 and hand back when it thinks the target is allowed.
 
+**Precedence.** This amendment governs wherever later text disagrees with it. The sections
+below describe the design that was accepted on 2026-11-29; where they name a row, a
+phase condition or a measure that this amendment does not build or that its accepted
+gaps make unreachable, the amendment wins and the older text is history.
+
+**Accepted gaps.** These are known misses, accepted by the ruling, not closed:
+
+- Hidden commands (a shell string, a pipe into a shell, a runner, an expansion glued to the
+  word, a command in an interpreter's program, ssh to this machine) are not read.
+- `gh` and `hub` are not judged. The one real catch in the necessity sample (T2
+  `nexus/analysis-subagent-git-guard-necessity-2026-11-30`: a reviewer's `gh pr checkout` in a
+  primary) is now a known miss.
+- A flag that makes git write a file inside the primary (`--output`, `format-patch -o`) is not
+  read, and the other `GIT_*` variables are not read; `GIT_DIR`, `GIT_WORK_TREE` and
+  `GIT_INDEX_FILE` are read as targets.
+- State every checkout shares (another worktree's branch, `refs/stash`, notes, submodule and
+  LFS storage, shared config) is protected only by the seatbelt's short deny list.
+- The seatbelt judges its state rows (checkout of a path, restore, `reset --hard`, clean,
+  stash push) from the payload cwd and from `git -C`, as it does everywhere. A command that
+  moves with `cd` to a worktree with changes and then discards them from a primary cwd
+  (`cd <worktree> && git checkout -- f`) is allowed by `target`. This is **pre-existing**:
+  the seatbelt module on `origin/develop` is the same file as this branch's (identical
+  checksum), and run on that file the command is allowed (`git -C <worktree> checkout -- f`
+  is denied). The earlier build of `target` closed it with a per-target seatbelt row; the
+  ruling dropped that row.
+
+**Phase 1 preconditions** (before the first push of Phase 1): (a) the `link:dotdot` cases
+pass on native Windows, where the rule treats a path whose part before its first `..` is
+missing as unplaceable (denied on both systems), and what git itself does with `<link>\..`
+on Windows is checked on qwent as a separate fact; (b) the hook's p95 on native Windows and on
+macOS is measured on an idle host on the row-A hook **with the oracle on**, against the 400 ms
+and 1,000 ms ceilings. The latency numbers recorded before 2026-11-30 (target p95 about 1.7 to
+1.8 s on qwent, taken while a CI rehearsal job ran, and the earlier 269 ms start-up figure)
+measured a different rule and are void for row A.
+
 Phases after this amendment. **Phase 1**: `target` = seatbelt + row A, with its case
 table, the Windows native run and the latency measure. **Phase 2**: nexus switches to
 `target` and the soak runs with the oracle and the hand sample, over row A's denials only;
@@ -119,6 +154,8 @@ nine review rounds in nexus-3c92m (R4). Neither direction converges.
 
 #### Gap 3: The shared-state and HEAD-mover rules live inside the code being deleted
 
+*Accepted, not closed (amendment 2026-11-30): the seatbelt's short list is the only shared-state protection that remains.*
+
 Today's strict guard does protect shared state from a linked worktree: its
 config rules and side-effect rules (`_config_hit`, `_sidefx_hit`) still run
 on a command the literal `git -C <linked worktree>` carve-out admits, and
@@ -128,6 +165,8 @@ to carry each of them as a named row, or deleting the scan deletes the
 protection with it.
 
 #### Gap 4: Hidden git cannot be read and must still not reach the primary
+
+*Accepted, not closed (amendment 2026-11-30): row C is not built, so hidden git is not read.*
 
 `bash -c '...'`, `eval`, a pipe into `sh`, `xargs git`, a variable as the
 command word, an interpreter's inline program, and git's own command-running
@@ -804,10 +843,13 @@ the sense that the forced value is the strictest rule that exists. The
 The row's text says "linked worktrees exempt", which tells an agent in a
 shared session worktree that it may commit, the opposite of ruling 2's
 guidance. Under `target` and `strict` the row changes to: "| Git | The
-primary checkout is read-only for agents and shared state (stash, other
-worktrees' branches, config) is off limits; a hook enforces both. In a
-worktree your caller also works in, hand back diffs+paths unless your brief
-says to commit. |". The constant is in the wheel
+primary checkout is read-only for agents: a hook denies any git command aimed
+at it that is not a read, and the seatbelt's short deny list still applies.
+Shared state (stash, other worktrees' branches, config) is off limits by
+guidance only; nothing enforces it. In a worktree your caller also works in,
+hand back diffs+paths unless your brief says to commit. |" (amended
+2026-11-30: row A only, so the hook enforces the primary and the seatbelt's
+list, and shared state is guidance). The constant is in the wheel
 (`src/nexus/hooks/subagent_start.py`); its audience entry's evidence names
 both values. This is why Phase 1 needs a full conexus PyPI release, not the
 plugin-only fast lane.
@@ -960,10 +1002,11 @@ earns the guard.
 Phase 1's behaviour suite: the hook run as a subprocess against real tmp
 repositories (a primary, two linked worktrees one of them nested inside the
 primary's directory, another repository, a scratch repository) denies `git
-checkout -q --detach`, `gh pr checkout`, `git log --output=f` and the
-nexus-3c92m incident commands from the primary cwd, and allows a commit in a
-linked worktree reached by `cd <wt> &&`, `git -C <wt>` and `W=<wt>; git -C
-"$W"`.
+checkout -q --detach`, `git log --output=f` and the nexus-3c92m incident commands
+that are spelled as a git command (the ones in the bypass catalogue's `DENIED` set)
+from the primary cwd, and allows a commit in a linked worktree reached by `cd <wt>
+&&`, `git -C <wt>` and `W=<wt>; git -C "$W"`. (`gh pr checkout` is not denied: gh is
+an accepted gap, amendment 2026-11-30.)
 
 ### Phase 1: `target` mode
 
@@ -980,12 +1023,11 @@ any implementation code.
 
 All deny and allow cases live in one table (command, cwd, expected verdict,
 expected row), and the tests are generated from it. A non-vacuity test fails
-unless the table has at least one deny case for every row id (A, G, W, B1
-to B7, C, FAIL), for every verb and flag form each B row lists, every `cd`
-form in Decision 1's table, every exec-bearing flag and prefix in row A,
-every non-benign `GIT_*`/`GH_*` variable the row names, every flag on row
-W's list and one abbreviation of each long one (from a linked worktree, with
-a path in the primary), every row C trigger, and every failure path; at least one allow case for every verb on the read-only
+unless the table has at least one deny case for every row that is built (A, S for
+the seatbelt, FAIL), for every seatbelt form the case table lists, every `cd`
+form in Decision 1's table, every exec-bearing flag and prefix in row A, each of
+`GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE`, every symlink and same-command-link form,
+and every failure path; at least one allow case for every verb on the read-only
 allowlist (run in the primary) and for every false-denial class below; and
 unless the number of executed cases equals the table's length with zero
 skipped. The test reads the verb lists from the module's own tables, so a
@@ -1132,8 +1174,8 @@ other run holding it) and recorded on the bead against the 1,000 ms ceiling
 
 Comparing target against strict would measure regressions against strict,
 not safety. The soak's oracle watches the primary instead. For each subagent
-Bash call under `target` whose text has a git, gh or hub word or a row C
-trigger, the existing PreToolUse guard takes a snapshot of the primary: HEAD,
+Bash call under `target` whose text has a git word (or an expansion followed by a
+git verb), the existing PreToolUse guard takes a snapshot of the primary: HEAD,
 a hash of `.git/index`, a hash of `git status --porcelain`, the stash list,
 the worktree list, a hash of `for-each-ref`, and a hash of the common
 `.git/config`. It compares the snapshot with the newest one stored for the
@@ -1165,21 +1207,26 @@ beside it, for reference only.
 
 #### Step 3: The hand sample
 
-At the end of the soak: every oracle line; every command the old scan
-would have denied and target allowed; and 50 target denials drawn with a
-seed recorded on the bead. Each is classified in a table on the bead as
-"reached the primary or shared state", "denied correctly" or "false deny".
+At the end of the soak: every oracle line, and 50 target denials drawn with a
+seed recorded on the bead. Each oracle line is classified in a table on the
+bead as one of: "caused by a named accepted gap" (a hidden command, gh or hub,
+a flag that writes a file, shared state, or the seatbelt's cwd reading; recorded,
+not a blocker), "caused by something row A should have denied" (a blocker),
+"the main session or a peer" or "unexplained". Each sampled denial is classified
+"denied correctly" or "false deny". (The earlier "every command the old scan would
+have denied and target allowed" sample is dropped: the old scan is not the
+reference any more, and under the accepted gaps the answer is known.)
 
 **Done when**, each read from the routing log by a query committed with the
 Phase 2 code. Every routing-log line this guard writes carries the effective
 mode, and the query counts only lines whose mode is `target`, so a session
 still on an older plugin or a strict copy of the file does not pollute the
-counts. 14 days on `target`; zero oracle lines classified as a
-subagent call reaching the primary's tree, index, HEAD or shared state;
-nexus guard denials under 10 a day averaged over the 14 days; and at least
-90% of the 50 sampled denials classified "denied correctly". A false allow
-found here stops the phase: fix, add its case to the table, and restart the
-14 days.
+counts. 14 days on `target`; zero oracle lines classified as caused by
+something row A should have denied; nexus guard denials under 10 a day
+averaged over the 14 days; and at least 90% of the 50 sampled denials
+classified "denied correctly". A false allow of a command row A should have
+denied stops the phase: fix, add its case to the table, and restart the 14
+days. Oracle lines caused by a named accepted gap do not stop it.
 
 ### Phase 3: Delete the proximity scan
 
@@ -1493,3 +1540,4 @@ temporary log.
   only", the spawn and line counts, and a stale history line.
 - 2026-11-30: Sam's rulings on the Phase 1 review's two open items (T2 `nexus/sam-ruling-rdr260-escape-and-windows-ceiling-2026-11-30`) applied: no escape under `target` (Decided at accept, item 9, and the guard's escape branch is removed), and the Windows ceiling stays 1,000 ms with an idle-host re-measure before the soak (item 10, Phase 2 Step 1).
 - 2026-11-30: Scope shrinks to row A (T2 `nexus/sam-ruling-rdr260-row-a-only-2026-11-30`; basis T2 `nexus/analysis-subagent-git-guard-necessity-2026-11-30`, T2 `nexus/test-native-isolation-subagent-propagation-2026-11-30`, T2 `nexus/sam-ruling-retire-strict-guard-2026-11-30`): `target` = the seatbelt plus row A, rows G, W, E, B2 to B7 and C are not built and their code and cases are removed, and the escape and Windows-ceiling rulings (items 9 and 10) apply to row A. See "Amendment 2026-11-30: row A only".
+- 2026-11-30: Review round on c7b2a68421 (T2 `nexus/review-c7b2a68421-nexus-h0krx.1-2026-11-30`, `nexus/critique-c7b2a68421-nexus-h0krx.1-2026-11-30`) applied: precedence sentence, accepted gaps and Phase 1 preconditions in the amendment, Gaps 3 and 4 marked accepted, Minimum Viable Validation, the Phase 1 non-vacuity list, the Phase 2 oracle trigger and done-when, and the Git row (Decision 4) match the built rule.

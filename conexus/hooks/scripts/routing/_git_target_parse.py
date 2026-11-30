@@ -62,12 +62,8 @@ class Cmd:
     words: list[str]
     head: int
     assigns: dict[str, str]
-    wrappers: list[str]
     dirs: tuple
-    region: bool = False
     env_chdir: "str | None" = None
-    env_split: "str | None" = None
-    sub: bool = False
     known: dict = field(default_factory=dict)
 
     @property
@@ -243,13 +239,11 @@ def _events(tokens: list[str]) -> list[tuple[str, object]]:
     return events
 
 
-def _head(words: list[str]) -> tuple[int, dict[str, str], list[str], "str | None", "str | None"]:
-    """``(index of the command word, prefix assignments, wrappers, env -C dir, env -S string)``."""
+def _head(words: list[str]) -> tuple[int, dict[str, str], "str | None"]:
+    """``(index of the command word, prefix assignments, env -C dir)``; the words of a wrapper and of ``env -S`` are skipped."""
     i, n = 0, len(words)
     assigns: dict[str, str] = {}
-    wrappers: list[str] = []
     chdir: "str | None" = None
-    split: "str | None" = None
     while i < n:
         w = words[i]
         base = os.path.basename(w.replace("\\", "/")).lower()
@@ -259,7 +253,6 @@ def _head(words: list[str]) -> tuple[int, dict[str, str], list[str], "str | None
             assigns[m.group(1)] = m.group(2)
             i += 1
         elif base in WRAPPERS:
-            wrappers.append(base)
             i += 1
             valued = _sb._WRAPPER_VALUE_FLAGS.get(base, frozenset())
             while i < n and (words[i].startswith("-") or _ASSIGN.match(words[i])):
@@ -274,25 +267,31 @@ def _head(words: list[str]) -> tuple[int, dict[str, str], list[str], "str | None
                     chdir = f.split("=", 1)[1]
                 skip = 1
                 if base == "env" and f in ("-S", "--split-string") and i + 1 < n:
-                    split = words[i + 1]
                     skip = 2
-                elif base == "env" and f.startswith("--split-string="):
-                    split = f.split("=", 1)[1]
-                elif base == "env" and f.startswith("-") and not f.startswith("--") and "S" in f[1:]:
-                    rest = f[f.index("S") + 1:]
-                    if rest:
-                        split = rest
-                    elif i + 1 < n:
-                        split = words[i + 1]
-                        skip = 2
-                if split is not None:
-                    split = split.replace("\\_", " ")
+                elif base == "env" and f.startswith("-") and not f.startswith("--") and "S" in f[1:] and f[f.index("S") + 1:] == "" and i + 1 < n:
+                    skip = 2
                 i += 2 if f in valued else skip
             if base == "timeout":
                 i += 1
         else:
             break
-    return i, assigns, wrappers, chdir, split
+    return i, assigns, chdir
+
+
+_DOTDOT = re.compile(r"(?:^|[\\/])\.\.(?:[\\/]|$)")
+
+
+def raw_path_exists(path: str) -> bool:
+    """Is *path*, as written, on disk, and is the part of it before its first ``..`` too. POSIX hands the kernel the whole path, so
+    ``X/..`` with a missing ``X`` does not exist; Win32 collapses ``X\\..`` before it looks, so a check of the whole path alone says
+    yes there. A path whose prefix is missing is one a link made by the same command may fill in, and cannot be placed."""
+    if not os.path.lexists(path):
+        return False
+    m = _DOTDOT.search(path)
+    if m is None:
+        return True
+    prefix = path[:m.start()]
+    return prefix == "" or re.fullmatch(r"[A-Za-z]:", prefix) is not None or os.path.lexists(prefix)
 
 
 def _cd_target(args: list[str], base: "str | None", assigns: dict[str, str], cdpath: bool, raw_exists: bool = False) -> "str | None":
@@ -322,7 +321,7 @@ def _cd_target(args: list[str], base: "str | None", assigns: dict[str, str], cdp
         if cdpath:
             return None
         target = os.path.join(base, target)  # type: ignore[arg-type]
-    if raw_exists and not os.path.lexists(target):  # a link this command makes is not on disk yet; `X/..` is read as written
+    if raw_exists and not raw_path_exists(target):  # a link this command makes is not on disk yet; `X/..` is read as written
         return None
     if physical:
         target = os.path.realpath(target)
@@ -488,7 +487,7 @@ def _interpret(
         if last_op not in ("|", "|&"):
             pipe_base = run
         is_cond = first in ("if", "elif", "while", "until")
-        idx_head, assigns, wrappers, env_chdir, env_split = _head(words)
+        idx_head, assigns, env_chdir = _head(words)
         for name, value in assigns.items():
             out.assigns.append((name, value))
         head_word = words[idx_head] if idx_head < len(words) else ""
@@ -508,8 +507,8 @@ def _interpret(
                 words = [*words[:idx_head], *parts, *words[idx_head + 1:]]
                 head_word = parts[0]
                 base = os.path.basename(head_word.replace("\\", "/")).lower()
-        cmd = Cmd(words, idx_head, assigns, wrappers, tuple(sorted(eff_run, key=lambda d: (d is None, d or ""))),
-                  region=in_region, env_chdir=env_chdir, env_split=env_split, sub=sub,
+        cmd = Cmd(words, idx_head, assigns, tuple(sorted(eff_run, key=lambda d: (d is None, d or ""))),
+                  env_chdir=env_chdir,
                   known=dict(known))
         for op, _operand in redirs:
             if op in ("<<", "<<-") and body_queue:

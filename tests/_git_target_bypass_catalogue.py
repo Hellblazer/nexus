@@ -2,11 +2,10 @@
 """The nexus-3c92m bypass catalogue, rounds 1 to 9, as RDR-260 Phase 1 runs it against the ``target`` rule (the seatbelt and row A) from the primary.
 
 Copied from the families of ``tests/test_routing_subagent_git_write.py`` (the old scan's deny table), so Phase 3 can delete
-that file without losing this one. ``{repo}`` stands for the primary's path. ``DENIED`` holds the families in which every
-command denies under ``target``; ``PARTIAL`` names the families the rule does not close completely, with the number that
-deny and the total, and every command it lets through is a hidden command on another host, a script on disk, a read that the
-old scan denied by text, or a word the rule does not read (named gaps and accepted changes in RDR-260). A change to these
-numbers is a change to what the rule lets through."""
+that file without losing this one. ``{repo}`` stands for the primary's path. ``DENIED`` holds the commands that deny under
+``target``: spellings of a git command that the seatbelt or row A can read. The commands of the old families that a shell
+string, a pipe, a runner, an expansion glued to the word, gh or hub hide are not here: the rows that read them are not built
+(Sam, 2026-11-30, T2 ``nexus/sam-ruling-rdr260-row-a-only-2026-11-30``), and RDR-260's amendment lists them as accepted gaps."""
 from __future__ import annotations
 
 DENIED: dict[str, list[str]] = {
@@ -96,12 +95,9 @@ DENIED: dict[str, list[str]] = {
         '\\git checkout -- x',
         'git \\\ncheckout -- t3.py',
         'git \\\r\ncheckout -- t3.py',
-        'git${IFS}checkout -- t3.py',
     ],
     'spliced_expansions': [
         'git ch${x:-e}ckout -- f',
-        'g${x:-i}t checkout -- f',
-        'g$(echo i)t checkout -- f',
         'git ch$(echo e)ckout -- f',
         'git ch`echo e`ckout -- f',
         'git ch$(echo $(echo e))ckout -- f',
@@ -109,14 +105,7 @@ DENIED: dict[str, list[str]] = {
         'git ch$(cmd)ckout -- f',
         'git ch${VAR}ckout -- f',
         'git re${x}set --hard',
-        'gi${X}t commit',
-        "g$'\\151't checkout -- f",
-        "git$'\\t'checkout -- f",
-        'g${a}${b}i${c}${d}t checkout -- t3.py',
-        'g${a}${b}${c}it checkout -- t3.py',
         'git ch${a}${b}eckout -- t3.py',
-        'g$(true)$(true)it checkout -- t3.py',
-        'g`true``true`it checkout -- t3.py',
         'git worktree re${x}move w1',
         'git fil${x}ter-branch',
         'git branch -${x}d b',
@@ -125,70 +114,6 @@ DENIED: dict[str, list[str]] = {
         'git symbolic-${x}ref',
         'git reflog ${x}expire --all',
         'git cherry-${x}pick abc',
-    ],
-    'head_moving_wrappers': [
-        'gh pr checkout 123',
-        'gh pr co 123',
-        'gh pr checkout https://github.com/Hellblazer/nexus/pull/9 --detach',
-        'gh repo sync',
-        'gh repo sync --force',
-        'gh repo sync -b develop',
-        'gh pr merge 12 --delete-branch',
-        'gh pr merge 12 -d',
-        'gh pr merge 12 -sd',
-        'gh pr -R Hellblazer/nexus checkout 5',
-        'gh pr --repo Hellblazer/nexus co 5',
-        'gh pr --repo=Hellblazer/nexus checkout 5',
-        'gh -R Hellblazer/nexus pr checkout 5',
-        'gh pr -R Hellblazer/nexus merge 5 -d',
-        'gh issue -R Hellblazer/nexus develop 5 -c',
-        'gh repo --help sync',
-        'gh pr merge --squash --delete-branch 12',
-        'gh issue develop 12 --checkout',
-        'gh issue develop 12 -c',
-        'gh  pr   checkout 5',
-        'gh\tpr checkout 5',
-        '/opt/homebrew/bin/gh pr checkout 5',
-        './gh pr checkout 5',
-        'gh.exe pr checkout 5',
-        'FOO=1 gh pr checkout 5',
-        'cd {repo} && gh pr checkout 5',
-        '(gh pr checkout 5)',
-        ';gh pr checkout 5',
-        'x=$(gh pr checkout 5)',
-        "'gh' 'pr' 'checkout' 5",
-        'gh pr view 5 && gh pr checkout 5',
-        "printf 'gh pr checkout 5' | sh",
-        "sh -c 'gh pr checkout 5'",
-        'hub checkout https://github.com/Hellblazer/nexus/pull/9',
-        'hub sync',
-        'hub merge https://github.com/Hellblazer/nexus/pull/9',
-        'hub am https://github.com/Hellblazer/nexus/pull/9',
-        'hub.exe checkout x',
-        '/usr/local/bin/hub reset --hard',
-        'FOO=1 hub checkout x',
-        'hub pull-request && hub checkout x',
-        'gh co 5',
-        'gh -R Hellblazer/nexus co 5',
-        'gh --repo=Hellblazer/nexus co 5',
-        'gh.exe co 5',
-        'gh pr view 5; gh co 5',
-        'gh co 5 && rm x',
-        'gh pr close 5 -d',
-        'gh pr close 5 --delete-branch',
-        'gh pr -R Hellblazer/nexus close 5 --delete-branch',
-        'gh pr close --delete-branch=true 5',
-        '(hub checkout x)',
-        'echo a | hub checkout x',
-        'echo a && hub reset --hard',
-        "sh -c 'hub checkout x'",
-        'env hub checkout x',
-        'sudo hub reset --hard',
-        'x=$(hub checkout y)',
-        'echo go\nhub checkout x',
-        'hub sync && ls',
-        './hub sync',
-        '/usr/local/bin/hub sync',
     ],
     'manufactured_verbs': [
         'git $(basename /commit) -m x',
@@ -203,10 +128,6 @@ DENIED: dict[str, list[str]] = {
         'git $(cut -d/ -f2 <<< /commit) -m x',
         "git $(printf '%s' ./commit | cut -c3-) -m x",
         'git -c alias.c=$(basename x-commit | cut -c3-) c -m y',
-        'git status; echo ./commit | cut -c3- | xargs -I{} git {} -m y',
-        'git status; echo x-commit | cut -c3- | xargs git',
-        'git status; echo ./commit | cut -c3- | xargs git -C . -c user.name=t',
-        'git status; cat .git/hooks/post-commit | xargs git',
         'g=/usr/lib/git-core/git; $g-commit -m x',
         'g=/usr/lib/git-core/git; ${g}-commit -m x',
         'g=/usr/lib/git-core/git; "$g"-commit -m x',
@@ -217,13 +138,7 @@ DENIED: dict[str, list[str]] = {
         'git -commit',
         'git foo/commit',
         'git {a,/commit}',
-        'git{-commit,} -m x',
         'git --git-dir=.git $(basename /x/add) f',
-        'gh pr $(basename /checkout) 5',
-        'gh pr "$(basename /x/checkout)" 5',
-        'gh $(basename /pr) checkout 5',
-        'gh pr -R o/r $(basename /checkout) 5',
-        'gh pr ch${x}ckout 5',
     ],
     'glued_verbs_accepted_price': [
         'git branch nexus-96-restore',
@@ -345,74 +260,7 @@ DENIED: dict[str, list[str]] = {
         "echo ''# ; git config user.name pwned",
         "echo a ''#b;git config user.name pwned",
     ],
-    'config_env_split_string_is_a_consumer': [
-        "env -S 'git config' user.name x",
-        'env -S "git config" --local core.hooksPath /x',
-        "env -S 'git config user.name x'",
-        "env -S 'git' config user.name x",
-        "env -S 'g''it config' user.name x",
-    ],
-    'config_env_split_string_spellings': [
-        "env -i -S 'git config' user.name x",
-        "env -iS 'git config' user.name x",
-        "env --split-string 'git config' user.name x",
-        "env --split-string='git config' user.name x",
-        "env A=1 -S 'git config' user.name x",
-        "env -u HOME -S 'git config' user.name x",
-        "env -S 'git config' -- user.name x",
-    ],
-    'config_env_split_string_glued_to_the_option': [
-        "env -S'git config' user.name x",
-        'env -S"git config" user.name x',
-        "env -iS'git config' user.name x",
-        "env -u HOME -S'git config' user.name x",
-        "env -S'git config user.name x'",
-        "env -S'git' config user.name x",
-        'env -Sgit config user.name x',
-        "env -S'git config' --local core.hooksPath /x",
-        "env -S'git commit -m x'",
-        'env -Sgit commit -m x',
-    ],
-    'config_dashed_program_in_a_shell_string': [
-        "sh -c 'git-config user.name x'",
-        'bash -c "git-config user.name x"',
-        "bash -c 'git-@CFG@ --global user.name x'",
-        "eval 'git-config user.name x'",
-        "sudo sh -c 'git-config user.name x'",
-        "sh -c 'true && git-config user.name x'",
-        "sh -c '/usr/lib/git-core/git-config user.name x'",
-    ],
-}
-
-PARTIAL: dict[str, tuple[int, int]] = {
-    'git_spellings': (23, 34),
-    'shell_wrapped': (5, 17),
-    'verb_is_its_own_word': (38, 40),
-    'exemptions_withheld_when_text_can_be_rebuilt': (3, 25),
-    'config_writes': (75, 76),
-    'config_manufactured': (21, 32),
-    'config_get_exemption_is_exact': (4, 7),
-    'config_tokenizer_gives_up': (16, 18),
-    'config_quoted_data_a_consumer_runs': (1, 21),
-    'config_split_spelling_in_data_a_consumer_runs': (3, 15),
-    'config_dashed_program_in_command_position': (17, 23),
-    'config_backslash_in_double_quoted_consumer_text': (2, 11),
-    'config_backslash_splits_the_git_word': (1, 7),
-    'config_env_split_string_backslash_underscore_is_a_blank': (0, 8),
-    'verbs_env_split_string_backslash_underscore_is_a_blank': (0, 6),
-    'config_backslash_splits_the_git_word_for_a_generic_runner': (0, 10),
-    'verbs_backslash_splits_the_git_word_for_a_runner': (0, 7),
-    'accepted_false_positives': (1, 8),
 }
 
 # The config-write lint reads tracked source for a literal global or system write; those spellings carry a stand-in.
-# Row A and the seatbelt read a git command they can parse: a command a shell, a pipe, gh, hub, an expansion glued to the word or a
-# runner hides is not judged (Sam, 2026-11-30, T2 ``nexus/sam-ruling-rdr260-row-a-only-2026-11-30``: the other rows are not built).
-# These families lost their full deny with the rows that read those shapes; ``MOVED`` holds them with the count that still
-# denies, and the tests pin it as a floor.
-_MOVED_NAMES = ('quoting_and_escapes', 'spliced_expansions', 'head_moving_wrappers', 'manufactured_verbs', 'config_env_split_string_is_a_consumer', 'config_env_split_string_spellings', 'config_env_split_string_glued_to_the_option', 'config_dashed_program_in_a_shell_string')
-MOVED: dict[str, list[str]] = {name: DENIED.pop(name) for name in _MOVED_NAMES}
-PARTIAL.update({'quoting_and_escapes': (12, 13), 'spliced_expansions': (17, 26), 'head_moving_wrappers': (0, 62), 'manufactured_verbs': (23, 33), 'config_env_split_string_is_a_consumer': (0, 5), 'config_env_split_string_spellings': (0, 7), 'config_env_split_string_glued_to_the_option': (0, 10), 'config_dashed_program_in_a_shell_string': (0, 7)})
-
 DENIED = {fam: [c.replace("@CFG@", "config") for c in cmds] for fam, cmds in DENIED.items()}
-MOVED = {fam: [c.replace("@CFG@", "config") for c in cmds] for fam, cmds in MOVED.items()}

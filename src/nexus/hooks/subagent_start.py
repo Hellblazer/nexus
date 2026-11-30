@@ -251,9 +251,10 @@ _ORCH_INBOX = (
 )
 
 _ORCH_GIT = (
-    "| Git | The primary checkout is read-only for agents and shared state (stash, other worktrees' "
-    "branches, config) is off limits; a hook enforces both. In a worktree your caller also works "
-    "in, hand back diffs+paths unless your brief says to commit. |\n"
+    "| Git | The primary checkout is read-only for agents: a hook denies any git command aimed at it "
+    "that is not a read, and the seatbelt's short deny list still applies. Shared state (stash, other "
+    "worktrees' branches, config) is off limits by guidance only; nothing enforces it. In a worktree "
+    "your caller also works in, hand back diffs+paths unless your brief says to commit. |\n"
 )
 
 _ORCH_SEARCH_SCOPE = (

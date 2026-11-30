@@ -600,7 +600,7 @@ constants:
 - id: nexus.hooks.subagent_start:_ORCH_GIT
   audience: SETTING:subagent_git
   gate: setting
-  evidence: The prompt half of the subagent git guard (RDR-260 Decision 4), injected where the project or the user sets subagent_git to target or strict
+  evidence: The prompt half of the subagent git guard (RDR-260 Decision 4), the primary is read-only to subagent git and a hook enforces that, the seatbelt list applies, shared state is guidance only, injected where the project or the user sets subagent_git to target or strict
   target_state: the Git row only where the target rule or the full guard runs
   phase: '3'
 - id: nexus.hooks.subagent_start:_ORCH_SEARCH_SCOPE
@@ -879,7 +879,7 @@ rules:
   module: hooks/scripts/routing/subagent_git_write_requires_orchestrator.py
   audience: SETTING:subagent_git
   gate: setting
-  evidence: 'The target and strict subagent git guard: a subagent may not write git state in the primary checkout or shared state; the seatbelt is the default (D1, RDR-260)'
+  evidence: 'The target and strict subagent git guard: a subagent may not run a git command that is not a read in the primary checkout, and the seatbelt''s short deny list applies; shared state is guidance, not enforced; the seatbelt is the default (D1, RDR-260)'
   target_state: the target rule or the full guard only where subagent_git is target or strict in the project or the user settings
   phase: '3'
   decision: D1

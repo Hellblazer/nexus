@@ -2,7 +2,7 @@
 """The soak oracle of the ``target`` mode (RDR-260 Phase 2 Step 2, code that lands in Phase 1, off unless the mode is target).
 
 Comparing ``target`` with ``strict`` would measure regressions against strict, not safety. This watches the primary
-checkout instead: for each subagent Bash call under ``target`` whose text has a git, gh or hub word (or a row C trigger),
+checkout instead: for each subagent Bash call under ``target`` whose text has a git word (or an expansion followed by a git verb),
 the PreToolUse guard takes a snapshot of the primary (HEAD, a hash of ``.git/index``, a hash of ``git status
 --porcelain``, the stash list, the worktree list, a hash of ``for-each-ref`` and a hash of the common ``.git/config``),
 compares it with the newest one stored for the same repository by any session, and writes a line when any part changed,

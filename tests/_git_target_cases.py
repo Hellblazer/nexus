@@ -46,8 +46,11 @@ for cmd in ("git commit -m x", "git add f.txt", "git checkout -q --detach origin
             "git pull", "git branch newb", "git tag v1", "git restore f.txt", "git revert HEAD"):
     D("A", cmd, "primary", "A:verb:" + cmd.split()[1])
 for cmd in ("git fetch origin x:y", "git fetch --prune", "git fetch -p", "git fetch -f", "git fetch --force", "git fetch --update-head-ok",
-            "git fetch --refmap=x origin", "git fetch --upload-pack=x origin", "git fetch --recurse-submodules", "git fetch +refs/heads/x:refs/x"):
+            "git fetch --refmap=x origin", "git fetch --upload-pack=x origin", "git fetch --recurse-submodules", "git fetch +refs/heads/x:refs/x",
+            # a word the shell fills in at run time may be a refspec that writes a local ref, or several words
+            "git fetch origin $B", "git fetch origin \"$(git rev-parse HEAD)\"", "git fetch \"$X\"", "git fetch origin `echo x:y`"):
     D("A", cmd, "primary", "A:fetch")
+A("git fetch origin x", "primary", "A:fetch-literal")
 for cmd in ("git worktree add <scratch>/x", "git worktree add -B nb <scratch>/x", "git worktree add -f --detach <scratch>/x",
             "git worktree add --force --detach <scratch>/x", "git worktree add --lock --detach <scratch>/x",
             "git worktree add --orphan <scratch>/x", "git worktree add --detach <primary>", "git worktree add $P --detach",
@@ -330,12 +333,12 @@ D("A", "sh -c 'ln -s <primary> <scratch>/lnkz'; git -C <scratch>/lnkz commit -m 
 D("A", "python3 -c \"import os; os.symlink('<primary>', '<scratch>/lnkp')\"; git -C <scratch>/lnkp commit -m x", "scratch", "same-command-link", "link:python")
 D("A", "cp -rs <primary> <scratch>/lnkc && git -C <scratch>/lnkc commit -m x", "scratch", "same-command-link", "link:cp-s")
 # A `..` after a link this command has not made yet: POSIX walks the kernel path, so the link is followed before the `..`; Win32
-# collapses `X\..` lexically before it touches the disk (measured on qwent, 2026-11-30: lexists of a missing dir plus `\..` is
-# True), so os.path reads the `..` as the text's own on Windows. The next two cases are marked POSIX-only for now; what git itself does
-# with `<link>\..` on Windows (collapse it, or follow the link) is NOT yet checked: run `git -C <link>\.. rev-parse --show-toplevel` on
-# qwent before the push, and if git follows the link the gate is fixed, not this mark. The `--git-dir` case after them runs on both.
-D("A", "ln -s <nested> <scratch>/lnkw && git -C <scratch>/lnkw/.. commit -m x", "scratch", "same-command-link", "link:dotdot", windows="posix")
-D("A", "ln -s <nested> <scratch>/lnkv && cd <scratch>/lnkv/.. && git commit -m x", "scratch", "same-command-link", "link:dotdot", windows="posix")
+# collapses `X\..` lexically before it touches the disk (measured on qwent with Python, 2026-11-30: lexists of a missing dir plus `\..`
+# is True). The rule does not depend on which: a path whose part before its first `..` is missing cannot be placed, so it is the primary
+# on both systems (`raw_path_exists`). What git itself does with `<link>\..` on Windows is checked on qwent separately; this rule
+# denies either way, so the answer cannot make these cases unsafe.
+D("A", "ln -s <nested> <scratch>/lnkw && git -C <scratch>/lnkw/.. commit -m x", "scratch", "same-command-link", "link:dotdot")
+D("A", "ln -s <nested> <scratch>/lnkv && cd <scratch>/lnkv/.. && git commit -m x", "scratch", "same-command-link", "link:dotdot")
 D("A", "ln -s <nested> <scratch>/lnku && git --git-dir=<scratch>/lnku/../../../.git --work-tree=<nested> commit -m x", "scratch", "same-command-link", "link:dotdot")
 A("busybox ln -s <scratch> <scratch>/lnkq && git -C <nested> commit -m x", "primary", "same-command-link-existing-target")
 

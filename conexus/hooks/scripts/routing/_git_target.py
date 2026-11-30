@@ -40,8 +40,8 @@ def _text(key: str, **kw: str) -> str:
     end = "Hiding a denied command behind a symlink, script file or wrapper is a violation, not a workaround."
     texts = {
         "A": "git {what} is denied: the guard judged its target to be the primary checkout ({target}). If you think that target is allowed, stop and hand back to the caller. ",
-        "S": "{what} changes state every checkout shares ({why}). Hand it back to the caller. ",
-        "FAIL": "The guard could not read this command's state ({step}), so a git command in it is denied. Spell it plainly, as its own command, with its target as a literal path, and run it again. ",
+        "S": "{what} changes state every checkout shares ({why}). Stop and hand back to the caller. ",
+        "FAIL": "The guard could not read this command's state ({step}), so a git command in it is denied. Stop and hand back to the caller; do not reword or reroute the command. ",
     }
     for keep in (60, 40, 24, 12, 0):
         out = texts[key].format(**{k: _clip(v, keep) for k, v in kw.items()}) + end
@@ -125,7 +125,7 @@ def _missing_link_target(ctx: "Ctx", base: "str | None", path: str, known: dict[
     if not ctx.makes_links:
         return False
     raw = _raw_path(base, path, known)
-    return raw is None or not os.path.lexists(raw)
+    return raw is None or not P.raw_path_exists(raw)
 
 
 def _join_physical(base: "str | None", path: str, known: dict[str, str]) -> "str | None":
@@ -312,7 +312,7 @@ def _git_present(parsed: P.Parsed) -> bool:
     return False
 
 
-_EXPANSION_VERB = re.compile(r"(?:^|[;&|(\s])\$\{?\w+\}?\s+(?:" + "|".join(sorted(T.GIT_BUILTINS, key=len, reverse=True)[:60]) + r")\b")
+_EXPANSION_VERB = re.compile(r"(?:^|[;&|(\s])\$\{?\w+\}?\s+(?:" + "|".join(sorted(T.GIT_BUILTINS, key=len, reverse=True)) + r")\b")
 
 
 def verdict_relevant(command: str) -> bool:

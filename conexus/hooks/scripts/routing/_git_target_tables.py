@@ -323,6 +323,8 @@ def fetch_ok(args: list[str]) -> tuple[bool, str]:
     for a in _positionals(args, _FETCH_OK):
         if ":" in a or a.startswith("+"):
             return False, a
+        if any(c in a for c in "$`") or "NXSUBST" in a:  # a word the shell fills in at run time may be a ``src:dst`` refspec, or several words
+            return False, "fetch operand is not a literal"
     return True, ""
 
 

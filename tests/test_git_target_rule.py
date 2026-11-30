@@ -181,9 +181,13 @@ def test_the_case_table_through_the_hook(world: World, case: C.Case) -> None:
     if row is not None:
         assert len(text.encode()) <= 400, f"the deny text is over 400 bytes ({len(text.encode())})"
         assert "violation, not a workaround" in text
+    if row is not None:  # every row, the failure path included, says to stop and hand back and never to reword and try again
+        low = text.lower()
+        assert "stop and hand back" in low, f"{row}: {text}"
+        assert not any(w in low for w in ("rephrase", "run it again", "spell it", "try again")), f"{row}: {text}"
     if row == "A":
-        assert "primary checkout" in text and "stop and hand back" in text, "row A names the primary as the judged target and says to hand back"
-        assert "rephrase" not in text.lower() and "reword" not in text.lower()
+        assert "primary checkout" in text, "row A names the primary as the judged target"
+        assert "reword" not in text.lower()
     if case.env == "hang":
         assert took < 5.0, f"the hook took {took:.1f} s: a hung git must end inside the 5-second registration timeout"
 

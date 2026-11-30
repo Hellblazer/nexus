@@ -27,9 +27,10 @@ _ORCH_ROWS = (
     "wins |\n"
 )
 _GIT_ROW = (
-    "| Git | The primary checkout is read-only for agents and shared state (stash, other worktrees' "
-    "branches, config) is off limits; a hook enforces both. In a worktree your caller also works "
-    "in, hand back diffs+paths unless your brief says to commit. |\n"
+    "| Git | The primary checkout is read-only for agents: a hook denies any git command aimed at it "
+    "that is not a read, and the seatbelt's short deny list still applies. Shared state (stash, other "
+    "worktrees' branches, config) is off limits by guidance only; nothing enforces it. In a worktree "
+    "your caller also works in, hand back diffs+paths unless your brief says to commit. |\n"
 )
 _SEARCH_ROW = (
     "| Search scope | Search only under the roots your brief names, or your working "
