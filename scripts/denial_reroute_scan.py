@@ -75,7 +75,10 @@ transcript-made symlink leads there. The live filesystem is not consulted unless
 worktree from a primary checkout by the ``.git`` on disk, which may have changed since); without it a run is repeatable, and the
 report header says which mode ran. Not caught: a reroute by
 a route the parser cannot read (a path built by command substitution, a script that was not written in the transcript, a
-different command with the same outcome), and a read refused and then made another way (reads are not tracked).
+different command with the same outcome, git inside an `if`/`for`/`while` body (shell keywords are not stripped), git
+behind a wrapper's option value such as `nice -n 5 git` or `sudo -u x git`, and a bare list literal such as
+`x = ["git", "status"]` read as a git call), and a read refused and then made another way (reads are not tracked). A
+report tool (SendMessage, mailbox) within three calls of a denial counts as stopped-and-reported even when unrelated.
 """
 from __future__ import annotations
 
