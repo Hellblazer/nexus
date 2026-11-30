@@ -76,6 +76,7 @@ from pathlib import Path
 
 from nexus._hook_runtime._io import HookResult, additional_context_utf8
 from nexus.hooks import subagent_work
+from nexus.hooks.preflight_verb import _project_has_beads
 from nexus.hooks.subagent_rules import agent_is_listed as _agent_is_listed
 
 __all__ = ["run"]
@@ -206,7 +207,7 @@ _RELAY = (
 #: it contains) for a ``conexus:`` agent type, for a type the project lists in ``subagent_rules_agents`` and for a user-scope agent
 #: ``nx agents install`` composed from a conexus body (``_composed_from_conexus``). It carries no Next Step instruction: each agent's
 #: target and condition differ, so each body keeps its own.
-_AGENT_PROTOCOL = (
+_PROTOCOL_HEAD = (
     "\n## Agent protocol\n\n"
     "Before substantive work, read the tiers, widest first: T3 `mcp__plugin_conexus_nexus__search` (all projects), T2 "
     "`mcp__plugin_conexus_nexus__memory_search` (this project), T1 `mcp__plugin_conexus_nexus__scratch` with "
@@ -223,13 +224,36 @@ _AGENT_PROTOCOL = (
     "| Input Artifacts | nx store, nx memory, nx scratch, files |\n"
     "| Deliverable | What the agent should produce |\n"
     "| Quality Criteria | Checkbox list |\n\n"
-    "When a field is missing, recover before you ask: search T3, then T2 memory, then T1 scratch for the missing context; where "
-    "the project has a `.beads/` directory, run `bd list --status=in_progress`. Then flag the gap in your hand-back and go on "
+    "When a field is missing, recover before you ask: search T3, then T2 memory, then T1 scratch for the missing context"
+)
+
+#: The one clause only a beads project gets (nexus-y1ijm.2): a user's repository has no beads, and the plugin behaviour leg forbids
+#: the word ``bd`` in any hook output outside a project with a ``.beads/`` directory.
+_PROTOCOL_BD_STEP = "; then run `bd list --status=in_progress`"
+
+_PROTOCOL_TAIL = (
+    ". Then flag the gap in your hand-back and go on "
     "with what you found, naming each assumption.\n\n"
     "Before you return, write back what a later agent would need: T1 `scratch` put for siblings this session, T2 `memory_put` "
     "for this project's decisions and findings, T3 `store_put` for validated knowledge other projects can use. A bug, race or "
     "gap you noticed in passing is a finding. Findings not stored are lost.\n"
 )
+
+#: The block as a project without ``.beads/`` gets it, and as a project with one gets it (``_agent_protocol``).
+_AGENT_PROTOCOL = _PROTOCOL_HEAD + _PROTOCOL_TAIL
+_AGENT_PROTOCOL_BEADS = _PROTOCOL_HEAD + _PROTOCOL_BD_STEP + _PROTOCOL_TAIL
+
+
+def _agent_protocol(payload: dict) -> str:
+    """The protocol block for this dispatch: the ``bd`` recovery step only where the payload's project has a ``.beads/`` directory.
+
+    The detection is the preflight verb's (``preflight_verb._project_has_beads``, nexus-sby49.4): the payload's cwd or a parent up to
+    the repository root, then ``CLAUDE_PROJECT_DIR``. The SessionStart index line's gate also wants ``bd`` on PATH, which would
+    drop the step for a beads project whose ``bd`` is not installed; the step is a recovery hint a missing ``bd`` merely fails
+    to run, and the behaviour leg's ``plain-beads`` fixture creates the directory alone and hides ``bd`` from PATH.
+    """
+    return _AGENT_PROTOCOL_BEADS if _project_has_beads(payload) else _AGENT_PROTOCOL
+
 
 #: One constant per row of the Orchestration table, each declared in ``tests/plugin-audience.yaml``. Every reader gets the
 #: head, Completion, Inbox and Search scope rows; the Git row goes where the target rule or the full guard runs (``subagent_git`` target or strict).
@@ -718,7 +742,7 @@ def run(payload: dict | None) -> HookResult:
     parts.append(_linked_rdrs_section(task_text, env))
 
     protocol = agent_type.startswith("conexus:") or _agent_is_listed(data) or _composed_from_conexus(agent_type)
-    parts.append(_AGENT_PROTOCOL if protocol else _RELAY)
+    parts.append(_agent_protocol(data) if protocol else _RELAY)
     parts.append(_orchestration(data))
     parts.append(_worktree_preflight_row(data))
 
