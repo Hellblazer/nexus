@@ -574,8 +574,10 @@ jobs:
   # pushed it past its 30-minute limit on every develop run from 83f83fcf7f on (six cancelled at about 30:10).
   # Process starts there scale poorly with xdist workers (-n 8: 673 s, 2.6x; -n 16: 514 s with the guard's one-rev-parse
   # probe), so even an xdist step inside conformance would leave it at about 35 minutes; a job of its own keeps
-  # conformance's serial set and its timeout as they were. Its timeout is 30, not twice its ~12.7 minutes, because a
-  # CI leg waits up to 30 minutes for a hand run holding lab-run-win's slot and the wait counts against it.
+  # conformance's serial set and its timeout as they were. A CI leg waits up to 30 minutes for a hand run holding
+  # lab-run-win's slot, and that wait (the runner's "Set up runner" step) counts against the timeout, so the timeout is
+  # the slot wait plus the run: 55. At 30 it was cancelled in run 46400580099 (2026-11-30): 10 min in Set up runner,
+  # then 500 passed in 19:15 as the 30 minutes ran out.
   # Nothing in these files shares state across tests (each builds its repos under tmp_path), and the main unit
   # suite runs them under xdist on every develop commit. Same gate, runner and triggers as conformance, and
   # nothing waits on either: a red here turns the run red exactly as a red there does.
@@ -583,7 +585,7 @@ jobs:
     name: Git-guard routing tests under xdist (win-release)
     if: ${{ github.actor == 'Hellblazer' && vars.NX_WINDOWS_RELEASE_LEGS == 'on' }}
     runs-on: win-release
-    timeout-minutes: 30
+    timeout-minutes: 55
     defaults:
       run:
         shell: pwsh
