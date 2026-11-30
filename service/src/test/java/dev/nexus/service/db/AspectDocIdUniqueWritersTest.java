@@ -17,7 +17,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -50,6 +52,7 @@ class AspectDocIdUniqueWritersTest {
     com.zaxxer.hikari.HikariDataSource svcDs;
     CatalogRepository repo;
     AspectRepository aspects;
+    TenantScope scope;
     MoveTestDb db;
     boolean ownerReady;
     int seq;
@@ -70,7 +73,7 @@ class AspectDocIdUniqueWritersTest {
         config.setMaximumPoolSize(6);
         config.setAutoCommit(true);
         svcDs = new com.zaxxer.hikari.HikariDataSource(config);
-        var scope = new TenantScope(svcDs);
+        scope = new TenantScope(svcDs);
         repo = new CatalogRepository(scope);
         aspects = new AspectRepository(scope);
         db = new MoveTestDb(pg);
@@ -155,6 +158,9 @@ class AspectDocIdUniqueWritersTest {
     @Test
     void concurrentWritersOfOneDocumentBothSucceed_andLeaveOneRow() throws Exception {
         ExecutorService pool = Executors.newFixedThreadPool(4);
+        List<String> deadlockRetries = new CopyOnWriteArrayList<>();
+        DeadlockRetry.setRetryListenerForTests(deadlockRetries::add);
+        long racesBefore = AspectDocIdReplace.raceRetryCount();
         try {
             for (int round = 0; round < 12; round++) {
                 String d = doc("unique race doc " + round);
@@ -172,7 +178,11 @@ class AspectDocIdUniqueWritersTest {
                 }
                 assertThat(paths(d, COLL)).as("round %d: one row for the document", round).hasSize(1);
             }
+            assertThat(deadlockRetries).as("DeadlockRetry absorbed no deadlock: the advisory lock adds no cycle").isEmpty();
+            assertThat(AspectDocIdReplace.raceRetryCount() - racesBefore)
+                .as("no writer reached the unique index and needed the rerun: the lock serialized them (the rerun is pinned apart, below)").isZero();
         } finally {
+            DeadlockRetry.setRetryListenerForTests(null);
             pool.shutdownNow();
         }
     }
@@ -225,5 +235,181 @@ class AspectDocIdUniqueWritersTest {
         }
         aspects.upsertAspect(TENANT, body(COLL, d, "stamped-new.md", "2026-06-02T10:00:00.000000Z"));
         assertThat(paths(d, COLL)).containsExactly("stamped-new.md");
+    }
+
+    // ── the keep rule of the import verbs ──────────────────────────────────────────────────────
+
+    private static final String NEWER = "2026-06-03T10:00:00.000000Z";
+    private static final String OLDER = "2026-06-01T10:00:00.000000Z";
+
+    @Test
+    void anImportOlderThanTheStoredRowOfItsDocumentIsNotWritten_aNewerOneReplacesIt() throws Exception {
+        String d = doc("unique import keep rule");
+        aspects.importAspect(TENANT, body(COLL, d, "keep-new.md", NEWER));
+
+        int older = aspects.importAspect(TENANT, body(COLL, d, "keep-old.md", OLDER));
+        assertThat(older).as("the older extraction loses to the stored one and is not written").isZero();
+        assertThat(paths(d, COLL)).containsExactly("keep-new.md");
+
+        aspects.importAspect(TENANT, body(COLL, d, "keep-newest.md", "2026-06-04T10:00:00.000000Z"));
+        assertThat(paths(d, COLL)).as("a newer extraction replaces it").containsExactly("keep-newest.md");
+    }
+
+    @Test
+    void aBatchImportKeepsTheNewestRowOfADocumentWhateverTheFileOrder_andNeverReplacesANewerStoredRow() throws Exception {
+        String storedNewer = doc("unique batch stored newer");
+        String storedOlder = doc("unique batch stored older");
+        String inFile = doc("unique batch in file");
+        aspects.importAspect(TENANT, body(COLL, storedNewer, "sn-stored.md", NEWER));
+        aspects.importAspect(TENANT, body(COLL, storedOlder, "so-stored.md", OLDER));
+
+        aspects.importAspectsBatch(TENANT, List.of(
+            body(COLL, inFile, "if-newest.md", NEWER),                       // listed FIRST, and the newest
+            body(COLL, inFile, "if-oldest.md", OLDER),
+            body(COLL, storedNewer, "sn-incoming-old.md", OLDER),            // loses to the stored row
+            body(COLL, storedOlder, "so-incoming-new.md", NEWER)));          // beats the stored row
+
+        assertThat(paths(inFile, COLL)).as("the newest of the file, not the last").containsExactly("if-newest.md");
+        assertThat(paths(storedNewer, COLL)).as("a newer stored row is never replaced by an older import").containsExactly("sn-stored.md");
+        assertThat(paths(storedOlder, COLL)).containsExactly("so-incoming-new.md");
+    }
+
+    @Test
+    void theKeepRuleIsTheNewerExtractedAtThenTheSmallerSourcePath() {
+        var row = (java.util.function.BiFunction<String, String, Map<String, Object>>) (path, at) -> body(COLL, "d", path, at);
+        var kept = AspectDocIdReplace.newestPerDocument(List.of(
+            row.apply("b.md", AT), row.apply("a.md", AT), row.apply("old.md", OLDER), row.apply("z.md", NEWER)));
+        assertThat(kept.rows()).extracting(r -> r.get("source_path")).containsExactly("z.md");
+        assertThat(kept.dropped()).isEqualTo(3);
+        var tied = AspectDocIdReplace.newestPerDocument(List.of(row.apply("b.md", AT), row.apply("a.md", AT)));
+        assertThat(tied.rows()).extracting(r -> r.get("source_path")).as("a tie goes to the smaller path").containsExactly("a.md");
+        var noDoc = body(COLL, "", "x.md", AT);
+        assertThat(AspectDocIdReplace.newestPerDocument(List.of(noDoc, noDoc)).rows()).as("a row with no document is outside the rule").hasSize(2);
+    }
+
+    // ── a collection rename onto a collection that holds the same document ───────────────────────
+
+    @Test
+    void aRenameOntoACollectionHoldingTheSameDocumentKeepsTheNewerRow_inBothDirections() throws Exception {
+        String d1 = doc("unique rename old newer");
+        String d2 = doc("unique rename new newer");
+        String srcColl = "knowledge__aspectunique-rn-src__bge-base-en-v15-768__v1";
+        String dstColl = "knowledge__aspectunique-rn-dst__bge-base-en-v15-768__v1";
+        db.registerCollection(TENANT, srcColl);
+        db.registerCollection(TENANT, dstColl);
+        aspects.importAspect(TENANT, body(srcColl, d1, "rn-src-newer.md", NEWER));
+        aspects.importAspect(TENANT, body(dstColl, d1, "rn-dst-older.md", OLDER));
+        aspects.importAspect(TENANT, body(srcColl, d2, "rn-src-older.md", OLDER));
+        aspects.importAspect(TENANT, body(dstColl, d2, "rn-dst-newer.md", NEWER));
+
+        aspects.renameAspectCollection(TENANT, srcColl, dstColl);   // before this change: a unique violation on the document
+
+        assertThat(paths(d1, dstColl)).as("the old side's row was newer: it moved over the target's").containsExactly("rn-src-newer.md");
+        assertThat(paths(d2, dstColl)).as("the target's row was newer: it stays and the old side's goes").containsExactly("rn-dst-newer.md");
+        assertThat(paths(d1, srcColl)).isEmpty();
+        assertThat(paths(d2, srcColl)).isEmpty();
+    }
+
+    // ── the lock and the rerun, each pinned on its own ───────────────────────────────────────────
+
+    /** Two transactions asking for the same document's lock queue; a different document's does not wait. */
+    @Test
+    void theDocumentLockMakesASecondWriterOfTheSameDocumentWaitForTheFirstToCommit() throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try (var first = svcDs.getConnection(); var second = svcDs.getConnection(); var third = svcDs.getConnection()) {
+            first.setAutoCommit(false);
+            second.setAutoCommit(false);
+            third.setAutoCommit(false);
+            AspectDocIdReplace.lockDocument(DSL.using(first, SQLDialect.POSTGRES), TENANT, 4242L, "lock-doc");
+
+            CountDownLatch asked = new CountDownLatch(1);
+            Future<?> waiter = pool.submit(() -> {
+                asked.countDown();
+                AspectDocIdReplace.lockDocument(DSL.using(second, SQLDialect.POSTGRES), TENANT, 4242L, "lock-doc");
+                return null;
+            });
+            assertThat(asked.await(10, TimeUnit.SECONDS)).isTrue();
+            assertThat(waitsFor(waiter, 700)).as("the second writer of the document is still waiting on the first").isFalse();
+
+            AspectDocIdReplace.lockDocument(DSL.using(third, SQLDialect.POSTGRES), TENANT, 4242L, "another-doc");   // returns at once
+
+            first.commit();
+            waiter.get(20, TimeUnit.SECONDS);
+            second.commit();
+            third.commit();
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private static boolean waitsFor(Future<?> f, long millis) throws Exception {
+        try {
+            f.get(millis, TimeUnit.MILLISECONDS);
+            return true;
+        } catch (java.util.concurrent.TimeoutException e) {
+            return false;
+        }
+    }
+
+    /** A real unique violation of the index (two rows of one document in one transaction) is rerun once and then succeeds. */
+    @Test
+    void aWriteRefusedByTheIndexIsRerun_andTheRerunIsCounted() throws Exception {
+        String d = doc("unique rerun doc");
+        long before = AspectDocIdReplace.raceRetryCount();
+        int[] attempts = {0};
+
+        String answer = AspectDocIdReplace.retryOnRace("test.rerun", () -> scope.withTenant(TENANT, ctx -> {
+            if (attempts[0]++ == 0) {
+                plant(ctx, d, "rerun-1.md");
+                plant(ctx, d, "rerun-2.md");   // the index refuses it: this transaction rolls back
+            }
+            return "done";
+        }));
+
+        assertThat(answer).isEqualTo("done");
+        assertThat(attempts[0]).as("one refusal, one rerun").isEqualTo(2);
+        assertThat(AspectDocIdReplace.raceRetryCount() - before).isEqualTo(1);
+        assertThat(paths(d, COLL)).as("the refused attempt left nothing").isEmpty();
+    }
+
+    @Test
+    void theRerunStopsAfterItsAttempts_andRerunsNothingButTheIndexsOwnRefusal() throws Exception {
+        String d = doc("unique rerun limit doc");
+        int[] attempts = {0};
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> AspectDocIdReplace.retryOnRace("test.limit", () -> scope.withTenant(TENANT, ctx -> {
+            attempts[0]++;
+            plant(ctx, d, "limit-1.md");
+            plant(ctx, d, "limit-2.md");
+            return null;
+        }))).as("the last refusal propagates unchanged").hasMessageContaining(AspectDocIdIndexCheck.INDEX);
+        assertThat(attempts[0]).isEqualTo(AspectDocIdReplace.MAX_ATTEMPTS);
+
+        // another unique key (the name key: the same path twice) is not this index's refusal and is not rerun
+        int[] other = {0};
+        String otherA = doc("unique rerun other doc");
+        String otherB = doc("unique rerun other doc 2");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> AspectDocIdReplace.retryOnRace("test.other", () -> scope.withTenant(TENANT, ctx -> {
+            other[0]++;
+            plant(ctx, otherA, "same.md");
+            plant(ctx, otherB, "same.md");
+            return null;
+        })));
+        assertThat(other[0]).as("a violation of the name key is not rerun").isEqualTo(1);
+
+        int[] plain = {0};
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> AspectDocIdReplace.retryOnRace("test.plain", () -> {
+            plain[0]++;
+            throw new IllegalStateException("boom");
+        })).isInstanceOf(IllegalStateException.class);
+        assertThat(plain[0]).isEqualTo(1);
+    }
+
+    private void plant(org.jooq.DSLContext ctx, String docId, String path) {
+        ctx.insertInto(DOCUMENT_ASPECTS, DOCUMENT_ASPECTS.TENANT_ID, DOCUMENT_ASPECTS.COLLECTION, DOCUMENT_ASPECTS.COLLECTION_ID,
+                DOCUMENT_ASPECTS.SOURCE_PATH, DOCUMENT_ASPECTS.EXTRACTED_AT, DOCUMENT_ASPECTS.MODEL_VERSION,
+                DOCUMENT_ASPECTS.EXTRACTOR_NAME, DOCUMENT_ASPECTS.SOURCE_URI, DOCUMENT_ASPECTS.DOC_ID)
+            .values(TENANT, COLL, CollectionIds.require(ctx, TENANT, COLL), path, java.time.OffsetDateTime.now(), "v1", "test",
+                "file:///" + path, docId)
+            .execute();
     }
 }

@@ -111,8 +111,13 @@ class DuplicateGroup:
     drop: tuple[Any, ...]
 
 
-def plan_duplicates(rows: Iterable[Any]) -> list[DuplicateGroup]:
-    """Every ``doc_id`` with more than one row in *rows* (one collection), sorted by ``doc_id``."""
+def plan_duplicates(rows: Iterable[Any], *, collection: str | None = None) -> list[DuplicateGroup]:
+    """Every ``doc_id`` with more than one row in *rows* (one collection), sorted by ``doc_id``.
+
+    *collection* is the name the rows were READ under. The engine reads and deletes by the collection's id, so that name
+    reaches every row of the collection, while a row's own ``collection`` can still hold a label a rename left behind
+    (nexus-8ps97); the group is named by the name the rows were read under, so ``--apply`` deletes through a name the
+    engine resolves. Without it the group carries the label of its kept row."""
     by_doc: dict[str, list[Any]] = {}
     for r in rows:
         if d := _doc_id(r):
@@ -124,7 +129,7 @@ def plan_duplicates(rows: Iterable[Any]) -> list[DuplicateGroup]:
             continue
         ordered = keep_order(group)
         out.append(DuplicateGroup(
-            collection=str(ordered[0].collection), doc_id=d,
+            collection=str(collection or ordered[0].collection), doc_id=d,
             keep=ordered[0], drop=tuple(ordered[1:]),
         ))
     return out

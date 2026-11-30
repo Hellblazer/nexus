@@ -105,15 +105,15 @@ _CONTINUE_ALLOWLIST: dict[tuple[str, str], str] = {
     # its lock is retried at the next boot; the guard reads pg_class through to_regclass and takes no lock. No chunk
     # table, leaf or builder object is named, and a CREATE INDEX CONCURRENTLY on a leaf holds no lock on the registry.
     ("catalog-053-live-label-unique.xml", "catalog-053-1"): "live-label unique index (RDR-229 P3.6)",
+    # CREATE FUNCTION of a plain read-only SQL counter over nexus.document_aspects (no table lock; the function body is validated
+    # against the table's columns), skipped while the table lacks collection_id; the guard reads information_schema.columns. No
+    # chunk table, leaf or builder object is named (nexus-8ps97).
+    ("aspects-006-doc-id-unique-index.xml", "aspects-006-1"): "document_aspects duplicate counter (nexus-8ps97)",
     # CREATE UNIQUE INDEX IF NOT EXISTS on nexus.document_aspects (tenant_id, collection_id, doc_id) under SET LOCAL
     # lock_timeout = '5s' (SHARE on that one table for one build), failOnError="false" so a build that cannot get its lock
     # or meets a duplicate is rolled back, logged and retried at the next boot; the guard reads pg_class through to_regclass
-    # and counts duplicates through a SECURITY INVOKER read-only function (ACCESS SHARE). No chunk table, leaf or builder
-    # object is named, and a CREATE INDEX CONCURRENTLY on a leaf holds no lock on document_aspects (nexus-8ps97).
-    # CREATE FUNCTION of a plain read-only SQL counter over nexus.document_aspects and nexus.catalog_collections (no table lock; the
-    # function body is validated against the two tables' columns), skipped while either lacks collection_id; the guard reads
-    # information_schema.columns. No chunk table, leaf or builder object is named (nexus-8ps97).
-    ("aspects-006-doc-id-unique-index.xml", "aspects-006-1"): "document_aspects duplicate counter (nexus-8ps97)",
+    # and nexus.data_moves, and counts duplicates through a SECURITY INVOKER read-only function (ACCESS SHARE). No chunk table,
+    # leaf or builder object is named, and a CREATE INDEX CONCURRENTLY on a leaf holds no lock on document_aspects (nexus-8ps97).
     ("aspects-006-doc-id-unique-index.xml", "aspects-006-2"): "document_aspects one-row-per-document unique index (nexus-8ps97)",
     # SET lock_timeout = '30s', DROP INDEX CONCURRENTLY IF EXISTS and CREATE INDEX CONCURRENTLY IF NOT EXISTS on nexus.chunk_orphaned_at
     # (tenant_id, chash): SHARE UPDATE EXCLUSIVE on that one table, which holds a foreign key into nexus.chunks but is not locked by a

@@ -448,37 +448,41 @@ class TenantImportRoundTripTest {
     }
 
     /**
-     * nexus-8ps97: a file exported from an install that still held two aspect rows for one document cannot load while the unique
-     * index (aspects-006-2) stands: the load is a fidelity copy and does not choose which row to drop. It is refused by name,
-     * with the step that clears it on the source, and nothing of the file is written.
+     * nexus-8ps97: a file exported from an install that still held two aspect rows for one document loads, one row per document: the
+     * row the keep rule favours (newer extracted_at, then smaller source_path, what aspects-duplicates keeps) is loaded, the other is
+     * dropped from the staged copy and counted in the table's dropped rows, and the source tenant's own rows are untouched. A backup
+     * from before the sweep is the one thing a disaster recovery has, so the load never refuses it.
      */
     @Test
-    void aFileHoldingTwoAspectRowsForOneDocumentIsRefusedByName_whileTheUniqueIndexStands() throws Exception {
+    void aFileHoldingTwoAspectRowsForOneDocumentLoadsTheNewerRow_andReportsTheDroppedOne() throws Exception {
         String source = "t-imp-rt-dupsrc";
         String sourceToken = env.newTenant(source);
         List<String> failures = new ArrayList<>();
-        env.su(ctx -> {
+        String doc = env.su(ctx -> {
             TenantExportBatteryTest.Seed.rows(ctx, source, 1, failures);
             TenantExportBatteryTest.Seed.fillNulls(ctx, source, failures);
-            // the store of an install that predates the index: no index, one document with two rows
+            // the store of an install that predates the index: no index, one document with two rows, the second one newer
             PgContainerHelper.allowLegacyDuplicateAspects(ctx);
             var row = DOCUMENT_ASPECTS.as("row");
             ctx.insertInto(DOCUMENT_ASPECTS, DOCUMENT_ASPECTS.TENANT_ID, DOCUMENT_ASPECTS.COLLECTION, DOCUMENT_ASPECTS.COLLECTION_ID,
                     DOCUMENT_ASPECTS.SOURCE_PATH, DOCUMENT_ASPECTS.EXTRACTED_AT, DOCUMENT_ASPECTS.MODEL_VERSION,
                     DOCUMENT_ASPECTS.EXTRACTOR_NAME, DOCUMENT_ASPECTS.SOURCE_URI, DOCUMENT_ASPECTS.DOC_ID)
                 .select(ctx.select(row.TENANT_ID, row.COLLECTION, row.COLLECTION_ID, DSL.concat(row.SOURCE_PATH, DSL.inline("-dup")),
-                        row.EXTRACTED_AT, row.MODEL_VERSION, row.EXTRACTOR_NAME, row.SOURCE_URI, row.DOC_ID)
+                        DSL.inline(OffsetDateTime.parse("2099-01-01T00:00:00Z")), row.MODEL_VERSION, row.EXTRACTOR_NAME, row.SOURCE_URI, row.DOC_ID)
                     .from(row).where(row.TENANT_ID.eq(source)).orderBy(row.ID).limit(1))
                 .execute();
-            return null;
+            return ctx.select(DOCUMENT_ASPECTS.DOC_ID).from(DOCUMENT_ASPECTS)
+                .where(DOCUMENT_ASPECTS.TENANT_ID.eq(source).and(DOCUMENT_ASPECTS.SOURCE_PATH.like("%-dup"))).fetchOne(DOCUMENT_ASPECTS.DOC_ID);
         });
         assertThat(failures).as("the seed").isEmpty();
         var withDuplicate = env.export(sourceToken);
+        long sourceRows = env.count("document_aspects", source);
         env.su(ctx -> {
+            // the store the file is loaded into has the unique index, which cannot stand over the source tenant's two rows: the
+            // source's duplicate goes (after the export), then the index; a load that kept both rows of the file would fail on it
             ctx.deleteFrom(DOCUMENT_ASPECTS)
                 .where(DOCUMENT_ASPECTS.TENANT_ID.eq(source).and(DOCUMENT_ASPECTS.SOURCE_PATH.like("%-dup"))).execute();
-            ctx.createUniqueIndex("idx_doc_aspects_id_doc_id_uq").on(DOCUMENT_ASPECTS,
-                DOCUMENT_ASPECTS.TENANT_ID, DOCUMENT_ASPECTS.COLLECTION_ID, DOCUMENT_ASPECTS.DOC_ID).execute();
+            PgContainerHelper.ensureAspectDocIdIndex(ctx);
             return null;
         });
 
@@ -486,10 +490,17 @@ class TenantImportRoundTripTest {
         String token = env.newTenant(tenant);
         JsonNode end = env.restore(token, withDuplicate);
 
-        assertThat(end.get("state").asText()).as(end.toString()).isEqualTo("failed");
-        assertThat(end.toString()).contains("more than one aspect row for document")
-            .contains("nx enrich aspects-duplicates --apply");
-        assertThat(env.count("document_aspects", tenant)).as("nothing of the file was written").isZero();
+        assertThat(end.get("status").asText()).as(end.toString()).isEqualTo("committed");
+        assertThat(env.count("document_aspects", tenant)).as("one row for the duplicated document, none lost besides it")
+            .isEqualTo(sourceRows - 1);
+        List<String> paths = env.su(ctx -> ctx.select(DOCUMENT_ASPECTS.SOURCE_PATH).from(DOCUMENT_ASPECTS)
+            .where(DOCUMENT_ASPECTS.TENANT_ID.eq(tenant).and(DOCUMENT_ASPECTS.DOC_ID.eq(doc))).fetch(DOCUMENT_ASPECTS.SOURCE_PATH));
+        assertThat(paths).as("the newer row of the document").singleElement().asString().endsWith("-dup");
+        long dropped = 0;
+        for (JsonNode t : end.get("report").get("tables")) {
+            if ("document_aspects".equals(t.get("table").asText())) dropped = t.get("dropped").asLong();
+        }
+        assertThat(dropped).as("the dropped row is counted in the report").isEqualTo(1);
     }
 
     @Test

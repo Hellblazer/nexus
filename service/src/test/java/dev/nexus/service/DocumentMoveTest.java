@@ -330,10 +330,14 @@ class DocumentMoveTest {
     // ── satellites ──────────────────────────────────────────────────────────────
 
     void seedAspect(String collection, String docId, String path, String marker) {
+        seedAspect(collection, docId, path, marker, OffsetDateTime.now());
+    }
+
+    void seedAspect(String collection, String docId, String path, String marker, OffsetDateTime extractedAt) {
         su(ctx -> ctx.insertInto(DOCUMENT_ASPECTS, DOCUMENT_ASPECTS.TENANT_ID, DOCUMENT_ASPECTS.COLLECTION,
                 DOCUMENT_ASPECTS.SOURCE_PATH, DOCUMENT_ASPECTS.EXTRACTED_AT, DOCUMENT_ASPECTS.MODEL_VERSION,
                 DOCUMENT_ASPECTS.EXTRACTOR_NAME, DOCUMENT_ASPECTS.DOC_ID, DOCUMENT_ASPECTS.SOURCE_URI, DOCUMENT_ASPECTS.COLLECTION_ID)
-            .values(TENANT, collection, path, OffsetDateTime.now(), marker, "docling", docId, "file:///" + path, CollectionIds.require(ctx, TENANT, collection))
+            .values(TENANT, collection, path, extractedAt, marker, "docling", docId, "file:///" + path, CollectionIds.require(ctx, TENANT, collection))
             .execute());
     }
 
@@ -431,13 +435,17 @@ class DocumentMoveTest {
     // acceptance: the target row with the same unique key stands
     // ═════════════════════════════════════════════════════════════════════════════
 
+    private static final OffsetDateTime OLDER = OffsetDateTime.parse("2026-06-01T10:00:00Z");
+    private static final OffsetDateTime NEWER = OffsetDateTime.parse("2026-06-02T10:00:00Z");
+
     @Test
     void sameUniqueKeyTargetRowStands_sourceRowIsDeleted() {
         Fx fx = pair("stands");
         String doc = seedDocs(fx, 1, 2).get(0);
-        // the unique key of aspects is (tenant, collection, source_path); a document holds one row per collection (nexus-8ps97)
-        seedAspect(fx.tgt(), doc, "p/a.md", "target-wins");
-        seedAspect(fx.src(), doc, "p/a.md", "source-loses");
+        // the unique key of aspects is (tenant, collection, source_path); a document holds one row per collection (nexus-8ps97),
+        // and the row with the newer extracted_at stays (the rule aspects-duplicates and CatalogMoves.moveAspects keep)
+        seedAspect(fx.tgt(), doc, "p/a.md", "target-wins", NEWER);
+        seedAspect(fx.src(), doc, "p/a.md", "source-loses", OLDER);
 
         Map<String, Object> r = move(fx, List.of(doc));
 
@@ -446,24 +454,55 @@ class DocumentMoveTest {
         assertThat(satellites(r)).containsEntry("document_aspects_moved", 0).containsEntry("document_aspects_replaced", 1);
     }
 
+    /** nexus-8ps97: the same key, and the SOURCE row is the newer extraction: it replaces the target's and moves. */
+    @Test
+    void sameUniqueKeyNewerSourceRowReplacesTheTargetRow() {
+        Fx fx = pair("standsnew");
+        String doc = seedDocs(fx, 1, 2).get(0);
+        seedAspect(fx.tgt(), doc, "p/a.md", "target-loses", OLDER);
+        seedAspect(fx.src(), doc, "p/a.md", "source-wins", NEWER);
+
+        Map<String, Object> r = move(fx, List.of(doc));
+
+        assertThat(failedIds(r)).isEmpty();
+        assertThat(aspectRows(doc)).containsExactly(fx.tgt() + "|p/a.md|source-wins");
+        assertThat(satellites(r)).containsEntry("document_aspects_moved", 1).containsEntry("document_aspects_replaced", 1);
+    }
+
     /**
      * nexus-8ps97: the target already holds a row of THIS document under another path. A document holds one row per
-     * collection (the unique index of aspects-006-2), so the move cannot add the source's row beside it: the target's row stands
-     * and the source's is deleted, as for a row at the same path.
+     * collection (the unique index of aspects-006-2), so the move cannot add the source's row beside it: the newer
+     * extraction stays, whichever side it is on. Here the target's is newer.
      */
     @Test
-    void aTargetRowOfTheSameDocumentUnderAnotherPathStands_sourceRowIsDeleted() {
+    void aTargetRowOfTheSameDocumentUnderAnotherPath_newerTargetStands_sourceRowIsDeleted() {
         su(ctx -> { PgContainerHelper.ensureAspectDocIdIndex(ctx); return null; });   // the template's clone has no worker, so no stamp move completes
         Fx fx = pair("standsdoc");
         String doc = seedDocs(fx, 1, 2).get(0);
-        seedAspect(fx.tgt(), doc, "p/t.md", "target-wins");
-        seedAspect(fx.src(), doc, "p/s.md", "source-loses");
+        seedAspect(fx.tgt(), doc, "p/t.md", "target-wins", NEWER);
+        seedAspect(fx.src(), doc, "p/s.md", "source-loses", OLDER);
 
         Map<String, Object> r = move(fx, List.of(doc));
 
         assertThat(failedIds(r)).as("the move is not refused by the index").isEmpty();
         assertThat(aspectRows(doc)).containsExactly(fx.tgt() + "|p/t.md|target-wins");
         assertThat(satellites(r)).containsEntry("document_aspects_moved", 0).containsEntry("document_aspects_replaced", 1);
+    }
+
+    /** The other way: the source row is the newer extraction, so it moves and the target's older row goes (S6: the newer extraction is not deleted). */
+    @Test
+    void aTargetRowOfTheSameDocumentUnderAnotherPath_newerSourceMoves_targetRowIsReplaced() {
+        su(ctx -> { PgContainerHelper.ensureAspectDocIdIndex(ctx); return null; });
+        Fx fx = pair("standsdoc2");
+        String doc = seedDocs(fx, 1, 2).get(0);
+        seedAspect(fx.tgt(), doc, "p/t.md", "target-loses", OLDER);
+        seedAspect(fx.src(), doc, "p/s.md", "source-wins", NEWER);
+
+        Map<String, Object> r = move(fx, List.of(doc));
+
+        assertThat(failedIds(r)).as("the move is not refused by the index").isEmpty();
+        assertThat(aspectRows(doc)).containsExactly(fx.tgt() + "|p/s.md|source-wins");
+        assertThat(satellites(r)).containsEntry("document_aspects_moved", 1).containsEntry("document_aspects_replaced", 1);
     }
 
     /**

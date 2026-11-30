@@ -74,6 +74,8 @@ final class TenantImportLoad {
         }
     }
 
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(TenantImportLoad.class);
+
     private TenantImportLoad() {
     }
 
@@ -301,10 +303,16 @@ final class TenantImportLoad {
             }
         }
         checkSeededRowsMatch(ctx, tenant, tp, st);
-        if ("document_aspects".equals(e.name()) && tp.loadColumns().containsAll(List.of("collection", "doc_id"))) {
-            String duplicate = AspectDocIdReplace.stagedDuplicate(ctx, TenantImportStaging.stageTable(st),
-                tp.loadColumns().contains("collection_id"));   // nexus-8ps97
-            if (duplicate != null) throw new LoadFailedException(duplicate);
+        // nexus-8ps97: a file from an install that still held two aspect rows for one document loads, one row per document: the row the keep
+        // rule favours (newer extracted_at, then smaller source_path, what aspects-duplicates keeps) is loaded and the rest are dropped from
+        // the staged copy, counted under the table's dropped rows and logged. The store is never touched.
+        long dedupedAspects = 0;
+        if ("document_aspects".equals(e.name())
+                && tp.loadColumns().containsAll(List.of("collection", "doc_id", "extracted_at", "source_path"))) {
+            dedupedAspects = AspectDocIdReplace.dedupeStaged(ctx, TenantImportStaging.stageTable(st), tp.loadColumns().contains("collection_id"));
+            if (dedupedAspects > 0) {
+                log.info("event=tenant_import_aspect_duplicates_dropped tenant={} rows={}", tenant, dedupedAspects);
+            }
         }
         if ("catalog_collections".equals(e.name())) refuseLiveTupleConflicts(ctx, tenant, tp, st);
 
@@ -356,7 +364,7 @@ final class TenantImportLoad {
         long seededMatching = e.seededKeys().isEmpty() ? 0 : seededStageRows(ctx, tenant, e, st);
         // rows the soft-reference rule dropped are counted on their own (the staged rows with no entry in the parent's map), so
         // the arithmetic below checks them instead of being filled in by whatever is left over
-        long dropped = dropColumn == null ? 0 : unmappedStageRows(ctx, st, dropColumn, dropParent);
+        long dropped = dedupedAspects + (dropColumn == null ? 0 : unmappedStageRows(ctx, st, dropColumn, dropParent));
         long seededSkipped = staged - inserted - dropped;
         if (seededSkipped < 0 || (e.seededKeys().isEmpty() ? seededSkipped != 0 : seededSkipped > seededMatching)) {
             throw new LoadFailedException("verification: " + e.name() + " staged " + staged + " rows, the load wrote " + inserted
