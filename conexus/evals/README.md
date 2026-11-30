@@ -63,9 +63,20 @@ hook's tool, `<case>/mocks/nexus/hook_subagent_start.md`, which holds the hook's
 output for that agent type from the tree under test: the real hook does not run in an eval,
 and the mock puts the text it would send in front of the dispatched agent. The mock is scoped
 to its case; the other cases have none. o20 repeats o15 with an empty `additionalContext`, so
-a change the hook's text makes shows against a run with none. Re-record the mocks from the
-tree being evaluated (the hook's `run()` called in-process from an empty directory with no
-`nx` on the path, so the repository-specific sections are empty) whenever the hook's text changes.
+a change the hook's text makes shows against a run with none.
+
+The mocks are recorded by [the recorder script](https://github.com/Hellblazer/nexus/blob/main/scripts/record_subagent_start_standin.py), which calls the tree's hook
+in-process from an empty directory with an empty home and no `nx` on the path, so the
+repository-specific sections are empty and the text is the same on every machine. Re-record
+the five mocks, and write the empty one for o20, from the tree under evaluation whenever the hook's
+text changes, and before an after-run:
+
+```bash
+uv run python scripts/record_subagent_start_standin.py            # write the six mocks
+uv run python scripts/record_subagent_start_standin.py --check    # exit 1 when a mock is stale
+```
+
+Run it in a nexus checkout; a plugin install has no `scripts/` directory.
 
 The `asks` cases (o06 to o14) share one recorded `nx ask` stub. Each `fixture.sh`
 writes `bin/nx` and the stub logs every call to `nx-calls.log`; the log graders read
