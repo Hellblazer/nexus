@@ -103,7 +103,7 @@ CLAUDE.md, SubagentStart, settings, audience, lockstep.
 | --- | --- | --- |
 | RDR-259 (closed) | Origin | It made `.nexus/project.json` the place a project turns on plugin behaviour, with the rule that a hook's text reaches every user unless a setting turns it on. The rules file is two new project settings in its table (`_audience.SETTINGS`, in both copies of `_audience.py`), declared in `tests/plugin-audience.yaml`. Its rationale still holds and binds this design. |
 | RDR-258 (accepted) | Precedent | Its rule (h): a new accounting check (ratchet, ceiling, census, text pin) lands in report mode with an owner. This RDR adds one check that fails instead, the drift test on the generated agent copies, under Sam's narrowing of rule (h) for that test (T2 `nexus/sam-ruling-rdr261-scope-agentsmd-drift-2026-11-29`, item 3; research 19); it is named as such where it is specified. |
-| RDR-260 (draft, unpushed, branch `feature/git-guard-target-rule-rdr`) | Adjacent draft | The subagent git guard by resolved target. No shared code. The process-fixes plan has its fix 1.1 and this RDR's body cuts in one plugin release; see Activation Step 1. |
+| RDR-260 (draft, unpushed, branch `feature/git-guard-target-rule-rdr`) | Adjacent draft | The subagent git guard by resolved target. No shared code. Sam's accept ruling 4 puts RDR-260 Phase 1 and this RDR's hook plus body cuts in one combined conexus release; see Activation Step 1. |
 | RDR-215 | Precedent | It ported the SubagentStart hook to Python; the module docstring's "move, do not rewrite" rule governs any edit to its classification regexes. |
 | RDR-143 | Precedent | The plugin and CLI version lockstep. An upgrade takes effect the next session (research 10), so the first session after an update runs the new agent files against the old hook. |
 
@@ -355,7 +355,8 @@ the Claude Code hooks reference, and a reading of `conexus/agents/*.md`,
    `.claude/agents/`, named `nexus-code-review-expert`,
    `nexus-substantive-critic`, `nexus-deep-analyst`,
    `nexus-codebase-deep-analyzer` and `nexus-test-validator`, each with
-   `omitClaudeMd: true`. A script builds them from the plugin files; a test
+   `omitClaudeMd: true`; the two reviewer copies also have the Skill tool
+   disallowed (Sam's accept ruling 1). A script builds them from the plugin files; a test
    fails when a copy differs from what the script would build. The
    code-writing agents (developer, debugger, architect-planner,
    strategic-planner, deep-research-synthesizer) are not copied: they keep
@@ -385,6 +386,14 @@ exactly these changes and copies every other byte:
 
 - frontmatter `name:` becomes `nexus-<name>`;
 - frontmatter gains `omitClaudeMd: true`;
+- in the two reviewer copies only (`nexus-code-review-expert`,
+  `nexus-substantive-critic`), `disallowedTools: [mcp__plugin_sn_serena]`
+  (code-review-expert.md:8, substantive-critic.md:8) becomes
+  `disallowedTools: [mcp__plugin_sn_serena, Skill]`, which drops the skill
+  listing from their first turn (Sam's accept ruling 1). The three analyst
+  copies keep Skill. Neither reviewer body calls the Skill tool: the skill
+  names in code-review-expert.md:60 and substantive-critic.md:274-276, 307
+  are context, not calls;
 - frontmatter gains a YAML comment line naming the source file and its git
   blob id, and saying the file is generated and is not edited by hand;
 - in the `description:` and body, a reference to one of the five agents as a
@@ -648,6 +657,8 @@ enforces the read. If Phase 1 is delayed, it is the fallback (Failure Modes).
 - Negative: nexus carries five generated files and a generator, and its
   sessions must dispatch the `nexus-` names to get the saving; a session that
   dispatches the plugin name gets today's behaviour.
+- Negative: the two reviewer copies cannot load a skill (accept ruling 1);
+  regenerating without the disallow reverses it.
 - Negative: Sam's personal rules now exist in two places, his file and the
   rules file. The copy names each source, so a stale rule can be traced, but
   nothing keeps the copy current.
@@ -715,8 +726,12 @@ enforces the read. If Phase 1 is delayed, it is the fallback (Failure Modes).
 ### Minimum Viable Validation
 
 Two things, both in scope. First, the after-run meets the pass bar in
-Validation: the 25 cases, the five plugin agent-outcome cases and the seeded
-local-copy case. Second, after the release, three local-copy transcripts
+Validation (accept ruling 2): the 25 cases, the five plugin agent-outcome
+cases and the seeded local-copy case, the six added by accept ruling 3. If
+Phase 0 Step 6 finds the eval sandbox cannot load a project agent, the
+local-copy check falls back to a scripted transcript read at activation
+(Activation Step 3); dropping it is Sam's call, not a step's. Second, after
+the combined release (accept ruling 4), three local-copy transcripts
 dispatched from the nexus directory show the CLAUDE.md attachment gone, the
 rules file present after its label in its own hook string, and a first turn
 below 72k tokens.
@@ -754,7 +769,9 @@ is under 10,000 characters, measured by the Test Plan's cap test.
 Copy `conexus/` to a scratchpad as before. Build a local copy of
 code-review-expert with the generator's changes by hand, in a scratch
 `.claude/agents/` of a nexus linked worktree: variant (a) without the key,
-(b) with `omitClaudeMd: true`, (d) with `omitClaudeMd` and Skill disallowed.
+(b) with `omitClaudeMd: true` (the shape of the three analyst copies), (d)
+with `omitClaudeMd` and Skill disallowed (the shape of the two reviewer
+copies, Sam's accept ruling 1).
 
 #### Step 4: Dispatch from the nexus directory
 
@@ -782,8 +799,9 @@ an eval sandbox loads a project agent from the scaffold's `.claude/agents/`;
 and a grader can read the dispatched agent's hand-back. If a stand-in cannot
 reach the agent, the agent-outcome cases carry the protocol block and the
 rules text in their fixture. If the sandbox cannot load a project agent, the
-seeded local-copy case is dropped and the omit half is validated only by
-Activation Step 3.
+seeded local-copy check falls back to a scripted transcript read at
+activation (Activation Step 3), per Sam's accept ruling 3; dropping it is
+Sam's call, not a step's.
 
 #### Step 7: Read the baseline run data
 
@@ -840,19 +858,23 @@ Native Windows before the push (AGENTS.md rule 14; `src/nexus/hooks/**` and
 `conexus/hooks/**` are in the Windows set). Done when the Phase 1 tests are
 green on macOS and Windows.
 
-This phase is safe to ship alone: with no project listing an agent, the rules
-hook injects nothing, and the protocol block replaces text the agents already
-get.
+This phase ships in the combined release with Phase 2's body cuts and RDR-260
+Phase 1 (Activation Step 1, accept ruling 4). It would be safe alone: with no
+project listing an agent, the rules hook injects nothing, and the protocol
+block replaces text the agents already get.
 
 ### Phase 2: Code Implementation, agent bodies, copies and frontmatter
 
 #### Step 1: Agent-outcome cases and their before-run
 
-Write the five plugin agent-outcome cases and the seeded local-copy case
-(Validation) and run them three times each on the uncut bodies, with the
-current hook's recorded output as the stand-in (or in the fixture, per Phase 0
-Step 6). This is their before-run. The local-copy case's before-run uses a
-copy built from the uncut body.
+Write the six cases Sam's accept ruling 3 added, the five plugin
+agent-outcome cases and the seeded local-copy case (Validation), and run them
+three times each on the uncut bodies, with the current hook's recorded output
+as the stand-in (or in the fixture, per Phase 0 Step 6). This is their
+before-run. The local-copy case's before-run uses a copy built from the uncut
+body. If Phase 0 Step 6 found that the sandbox cannot load a project agent,
+the local-copy check is the scripted transcript read of Activation Step 3
+instead; this step does not drop it (dropping it is Sam's call).
 
 #### Step 2: Census of the tests that read agent files
 
@@ -878,8 +900,10 @@ installed.
 #### Step 5: The after-run
 
 Run the 25 cases, the five plugin agent-outcome cases and the seeded
-local-copy case with the cut plugin copy and the branch hook's recorded
-output. Compare run for run with the before-runs.
+local-copy case (the six of accept ruling 3; the local-copy case here only
+when the sandbox loads a project agent, else at Activation Step 3) with the
+cut plugin copy and the branch hook's recorded output. Compare run for run
+with the before-runs against the pass bar (accept ruling 2).
 
 Review: both reviewers on the cuts, with the eval results in the brief.
 Done when the pass bar is met.
@@ -888,17 +912,17 @@ Done when the pass bar is met.
 
 #### Activation Step 1: Release, and the order with RDR-260
 
-A conexus release (Sam's) carrying Phase 1 and Phase 2's body cuts, or
-Phase 1 in an earlier release. The plan puts RDR-260's first implementation
-phase (its fix 1.1) and this RDR's body cuts in one plugin release; the
-recommended vehicle is one conexus release carrying RDR-260 phase 1.1 and
-this RDR's Phases 1 and 2. Neither RDR waits for the other: if one is ready
-first, it ships without the other. No `omitClaudeMd` ships in the plugin, so
-the release carries no client-version constraint.
+One combined conexus release (Sam's) carries RDR-260 Phase 1 and this
+RDR's hook plus body cuts: Phase 1 (the settings, the rules hook, the
+protocol block and their declarations) and Phase 2's body cuts, per Sam's
+accept ruling 4. Phase 1 does not ship in an earlier release on its own;
+changing the vehicle is Sam's call. No `omitClaudeMd` ships in the plugin,
+so the release carries no client-version constraint.
 
 #### Activation Step 2: The nexus commit
 
-After the release is installed: one nexus commit with the five local copies,
+After the combined release of Step 1 is installed (accept ruling 4): one
+nexus commit with the five local copies,
 the drift test, the generator, the two settings in `.nexus/project.json`, the
 rules file `.nexus/subagent-rules.md` (Appendix A, cut to the Phase 0 outcome)
 and the AGENTS.md dispatch line. An older CLI reading the new keys would report
@@ -913,7 +937,12 @@ present after its label in its own hook string and whole, not a preview, the
 hand-back carrying its mandatory blocks and a T2 gate record where the brief
 asked for one, and the first turn below 72k tokens. Also count, over the
 first week, how many reviewer dispatches in nexus used the `nexus-` names
-against the plugin names. Done when the three are recorded in T2.
+against the plugin names. If Phase 0 Step 6 found that the eval sandbox
+cannot load a project agent, this step also runs the seeded local-copy check
+as a scripted transcript read (accept ruling 3): a script dispatches
+`nexus-code-review-expert` from the nexus directory on the case's seeded
+`sqlite3.connect` diff and checks the hand-back for a Critical naming the new
+SQLite substrate. Done when the three are recorded in T2.
 
 ### Day 2 Operations
 
@@ -984,8 +1013,9 @@ Phase 2 Step 4 tests:
   fewer than five copies to check.
 - **Scenario**: the generator on each source. — **Verify**: the output
   differs from the source only in the `name:` line, the added key and comment
-  line, and the dispatch references; the `agent="..."` attributions are
-  unchanged.
+  line, the dispatch references and, for the two reviewer copies only, `Skill`
+  in `disallowedTools`; the three analyst copies' `disallowedTools` line is
+  the source's; the `agent="..."` attributions are unchanged.
 - **Scenario**: the eval after-run. — **Verify**: the pass bar below.
 
 ## Validation
@@ -1016,13 +1046,18 @@ hand-back, and one seeded case for a local copy:
 The last case needs a rule that only the rules file supplies, so it is the
 one that can show the omit half losing or keeping a rule. It runs from a
 nexus-side suite, not from `conexus/evals/`, so the plugin's suite names no
-nexus agent; Phase 0 Step 6 says whether the sandbox can run it.
+nexus agent; Phase 0 Step 6 says whether the sandbox can run it, and the
+fallback below says what happens if it cannot.
 
-These cases are additional to Sam's item 8, and required, because they are
-the only part that can fail when a body cut breaks an agent. Adding them
-changes pre-declared test criteria, so Sam confirms them at accept (item 3).
+These six cases are additional to Sam's item 8, and required, because they
+are the only part that can fail when a body cut breaks an agent. Adding them
+changed pre-declared test criteria; Sam confirmed all six at accept (accept
+ruling 3). If Phase 0 Step 6 finds the eval sandbox cannot load a project
+agent, the local-copy check falls back to a scripted transcript read at
+activation (Activation Step 3); dropping it is Sam's call, not a step's.
 
-Pass bar, stated before any after-run:
+Pass bar, stated before any after-run and accepted by Sam as stated (accept
+ruling 2):
 
 1. A grader that checks a mandatory block (a Verdict block, the FALSIFICATION
    section, the Critique Summary) passes every run after: 3 of 3, or 6 of 6
@@ -1048,6 +1083,9 @@ removes 8 to 12 KB from a reviewer (code-review-expert 24.8 to about 15 KB,
 substantive-critic 27.0 to about 15 KB); the rules file (Appendix A, about
 6.9 KB) and the protocol block's net 0.9 KB come back. Net, roughly 56 to 60
 KB, or 21k to 22k tokens fewer, which puts the first turn near 59k to 61k.
+The two reviewer copies also lose the skill listing (30.4 KB in the nexus
+directory, research 6; about 11k tokens at 2.7 bytes a token, close to the
+probe's 10.8k, research 1), so theirs lands near 48k to 50k.
 Activation Step 3's check is "below 72k": above that, the trim did not land,
 and the Phase 0 table is where to look first. A plugin agent dispatched in
 another project saves only its body cut, about 3k to 4.5k tokens for a
@@ -1064,8 +1102,9 @@ show it is (research 2); Phase 0 settles what `omitClaudeMd` does to it. The
 plan's fix 3.2 said "the eval subset passes before and after"; Sam's item 8
 named the full 25-case suite, and this RDR runs it, adding agent-outcome
 cases because the 25 cannot fail on a broken body (research 8, 11); Sam
-confirms the addition (item 3). The plan named Skill removal for reviewers;
-it is not in Sam's rulings, so it is an option, not a decision. Sam's item 7
+confirmed the addition (accept ruling 3). The plan named Skill removal for
+reviewers; Sam's accept ruling 1 decided it for the two reviewer copies only.
+Sam's item 7
 named the read-only conexus agents; his later ruling (research 17) moved the
 key to nexus's copies of them, which this design follows; the two earlier
 fallback rulings (research 15, 16) are superseded and the fallback is gone.
@@ -1112,9 +1151,10 @@ Activation Step 3's exit. Neither is deferred.
   against the old CLI (RDR-143, Failure Modes).
 - **Build tool compatibility**: N/A.
 - **Licensing**: N/A.
-- **Deployment model**: a conexus release (Sam) for the hook, both
-  `_audience.py` copies, the new registration and the body cuts; the nexus
-  commit of Activation Step 2 after that release is installed.
+- **Deployment model**: one combined conexus release (Sam) for the hook,
+  both `_audience.py` copies, the new registration and the body cuts, with
+  RDR-260 Phase 1 (accept ruling 4); the nexus commit of Activation Step 2
+  after that release is installed.
 - **IDE compatibility**: N/A.
 - **Incremental adoption**: another project sees the protocol block and the
   body cuts, and nothing else; it can opt in by generating its own copies and
@@ -1134,33 +1174,42 @@ the rules file and a companion note once Activation Step 2 creates the file.
 
 ## For Sam at accept
 
-1. **The skill listing (not in your rulings).** The listing is 34,958 B in
-   the probe. Disallowing the Skill tool removes it: code-review-expert's
-   first turn went from 55,859 to 46,611 tokens (about 9k), and with
-   `omitClaudeMd` as well, from 47,449 to 36,606. The cost: those agents can
-   no longer load a skill. With the copies nexus-only, this is now a
-   generator option that touches only nexus: (a) leave Skill on all five
-   copies; (b) disallow it on the two reviewer copies; (c) disallow it on all
-   five copies. Each is reversible by regenerating. Phase 0 Step 4 gives the
-   nexus-directory numbers.
-2. **The eval pass bar.** The four conditions under Validation, stated before
-   any after-run. Changing them after a run is your call.
-3. **Agent-outcome cases, added to item 8's 25.** Your item 8 named the 25
-   cases. The 25 test routing and briefing only: no case reads what a
-   dispatched agent returns, so a cut that breaks an agent's body passes all
-   of them. The five plugin cases and the seeded local-copy case (Validation)
-   grade the agents' own hand-backs, before and after. This RDR makes them
-   required; confirm the addition, since it changes pre-declared test
-   criteria.
-4. **The release vehicle.** Recommended: one conexus release carrying RDR-260
-   phase 1.1 and this RDR's Phases 1 and 2. Alternative: Phase 1 first, and
-   Phase 2 after it. The nexus commit follows either.
+Sam answered the four items on 2026-11-29, about 06:00 PST, one at a time
+(T2 `nexus/sam-ruling-rdr261-accept-items-2026-11-29`). His choice for each,
+quoted from that record, and where the body carries it:
+
+1. **The skill listing.** "(b) disallow the Skill tool on the two local
+   reviewer copies (nexus-code-review-expert, nexus-substantive-critic) only;
+   the three analyst copies keep Skill." The generator adds `Skill` to those
+   two copies' `disallowedTools` (Technical Design, the local copies); the
+   Test Plan's generator scenario checks it; Phase 0 Step 3's variant (d) is
+   the reviewer copies' shape and variant (b) the analyst copies'. The probe
+   measured the listing at 34,958 B; removing it took code-review-expert's
+   first turn from 47,449 to 36,606 tokens with `omitClaudeMd` set.
+2. **The eval pass bar.** "(a) as stated: the agent-outcome cases pass 3/3
+   with mandatory-block graders on every run; overall score >= 0.93 over the
+   25 existing cases; any drop reruns and is judged on six runs (3/3 needs
+   5/6, 2/3 needs 3/6)." The four conditions under Validation stand as
+   written; changing them after a run is Sam's call.
+3. **Agent-outcome cases, added to item 8's 25.** "(a) add all six beyond
+   ruling 8's 25: five plugin agent-outcome cases grading each agent's own
+   hand-back, plus the seeded local-copy case. If Phase 0 finds the eval
+   sandbox cannot load a project agent, that check falls back to a scripted
+   transcript read at activation; dropping it is Sam's call, not a step's."
+   Validation's case table, the Minimum Viable Validation, Phase 0 Step 6 and
+   Phase 2 Steps 1 and 5 carry the six cases and the conditional.
+4. **The release vehicle.** "(a) one combined conexus release carrying
+   RDR-260 Phase 1 and RDR-261's hook plus body cuts; the nexus commit (local
+   copies, rules file, AGENTS.md line) lands after it is installed."
+   Activation Steps 1 and 2 carry the order.
 
 ## Out of Scope
 
 - `omitClaudeMd` in the plugin's agent files, and any CLAUDE.md fallback for
   projects without the setting.
 - Removing or trimming skills, the deferred-tool list or the harness prompt.
+  The two reviewer copies' Skill disallow (accept ruling 1) removes the
+  listing from those copies' first turn; no skill changes.
 - A user-level rules key.
 - Trimming AGENTS.md or ~/.claude/CLAUDE.md themselves.
 - Local copies of the code-writing agents.
@@ -1178,6 +1227,11 @@ the rules file and a companion note once Activation Step 2 creates the file.
 - T2 `nexus_rdr/261-gate-critique-2026-11-29-r1`, `-r2`
 - T2 `nexus/sam-ruling-rdr261-scope-agentsmd-drift-2026-11-29` (scope, the
   AGENTS.md line, the drift test)
+- T2 `nexus/sam-ruling-rdr261-accept-items-2026-11-29` (the four accept
+  items: Skill on the reviewer copies, the pass bar, the six added cases, the
+  combined release)
+- T2 `nexus_rdr/261-gate-critique-2026-11-29-r3` and `nexus_rdr/261-gate-latest`
+  (round 3, PASSED, eight residuals)
 - T2 `nexus_rdr/261-research-1` to `261-research-19`
 - code.claude.com/docs/en/hooks.md, "JSON output" (the 10,000-character cap)
 - `src/nexus/hooks/subagent_start.py`, `src/nexus/hooks/_audience.py`,
