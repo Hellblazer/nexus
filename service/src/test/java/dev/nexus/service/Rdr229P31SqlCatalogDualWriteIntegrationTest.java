@@ -267,6 +267,8 @@ class Rdr229P31SqlCatalogDualWriteIntegrationTest {
      */
     private static final Set<String> ADDED_AFTER_DUAL_WRITE = new TreeSet<>(Set.of(
         "catalog_collection_tuple_duplicates_unscoped", "collection_id_seq_heal", "collection_id_taken", "rdr229_restamp",
+        // nexus-8ps97 (aspects-006-1): a read-only counter of the documents that hold two aspect rows; it writes nothing
+        "document_aspects_doc_id_duplicates_unscoped",
         // RDR-229 P3.7 (vectors-079-1): the child-row name triggers set NEW's name column from the chunk row; none INSERTs or UPDATEs a table
         "catalog_document_chunks_name_from_chunk", "chunk_orphaned_at_name_from_chunk", "topic_assignments_name_from_chunk"));
 

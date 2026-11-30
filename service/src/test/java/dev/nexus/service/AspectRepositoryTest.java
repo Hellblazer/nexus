@@ -859,6 +859,11 @@ class AspectRepositoryTest {
         var lowConf = makeAspect("batch-asp-coll", "lowconf.pdf", 0.05, "v1", "ext-1");
         // Intra-batch duplicate on (collection, source_path) — last wins.
         var dup = makeAspect("batch-asp-coll", "batch1.pdf", 0.95, "v2", "ext-2");
+        // nexus-8ps97: one row per document per collection, so rows that stand for different documents carry different doc_ids
+        kept1.put("doc_id", "multi-0");
+        dup.put("doc_id", "multi-0");
+        kept2.put("doc_id", "multi-1");
+        lowConf.put("doc_id", "multi-2");
 
         int n = repo.importAspectsBatch(TENANT_A, List.of(kept1, kept2, lowConf, dup));
         assertThat(n).as("low-confidence row must count 0; 3 rows written").isEqualTo(3);

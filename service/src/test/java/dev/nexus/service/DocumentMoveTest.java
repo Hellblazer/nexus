@@ -435,16 +435,35 @@ class DocumentMoveTest {
     void sameUniqueKeyTargetRowStands_sourceRowIsDeleted() {
         Fx fx = pair("stands");
         String doc = seedDocs(fx, 1, 2).get(0);
-        // the unique key of aspects is (tenant, collection, source_path)
+        // the unique key of aspects is (tenant, collection, source_path); a document holds one row per collection (nexus-8ps97)
         seedAspect(fx.tgt(), doc, "p/a.md", "target-wins");
         seedAspect(fx.src(), doc, "p/a.md", "source-loses");
-        seedAspect(fx.src(), doc, "p/b.md", "source-moves");
 
         Map<String, Object> r = move(fx, List.of(doc));
 
         assertThat(failedIds(r)).isEmpty();
-        assertThat(aspectRows(doc)).containsExactly(fx.tgt() + "|p/a.md|target-wins", fx.tgt() + "|p/b.md|source-moves");
-        assertThat(satellites(r)).containsEntry("document_aspects_moved", 1).containsEntry("document_aspects_replaced", 1);
+        assertThat(aspectRows(doc)).containsExactly(fx.tgt() + "|p/a.md|target-wins");
+        assertThat(satellites(r)).containsEntry("document_aspects_moved", 0).containsEntry("document_aspects_replaced", 1);
+    }
+
+    /**
+     * nexus-8ps97: the target already holds a row of THIS document under another path. A document holds one row per
+     * collection (the unique index of aspects-006-2), so the move cannot add the source's row beside it: the target's row stands
+     * and the source's is deleted, as for a row at the same path.
+     */
+    @Test
+    void aTargetRowOfTheSameDocumentUnderAnotherPathStands_sourceRowIsDeleted() {
+        su(ctx -> { PgContainerHelper.ensureAspectDocIdIndex(ctx); return null; });   // the template's clone has no worker, so no stamp move completes
+        Fx fx = pair("standsdoc");
+        String doc = seedDocs(fx, 1, 2).get(0);
+        seedAspect(fx.tgt(), doc, "p/t.md", "target-wins");
+        seedAspect(fx.src(), doc, "p/s.md", "source-loses");
+
+        Map<String, Object> r = move(fx, List.of(doc));
+
+        assertThat(failedIds(r)).as("the move is not refused by the index").isEmpty();
+        assertThat(aspectRows(doc)).containsExactly(fx.tgt() + "|p/t.md|target-wins");
+        assertThat(satellites(r)).containsEntry("document_aspects_moved", 0).containsEntry("document_aspects_replaced", 1);
     }
 
     /**

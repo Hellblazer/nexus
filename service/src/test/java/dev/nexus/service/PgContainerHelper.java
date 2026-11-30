@@ -47,6 +47,7 @@ import java.util.stream.Collectors;
 
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENTS;
+import static dev.nexus.service.jooq.nexus.Tables.DOCUMENT_ASPECTS;
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENT_CHUNKS;
 import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
 import static dev.nexus.service.jooq.nexus.Tables.EMBEDDING_MODELS;
@@ -2153,6 +2154,32 @@ public final class PgContainerHelper {
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenantId))
             .and(CATALOG_COLLECTIONS.NAME.eq(name))
             .execute();
+    }
+
+    /**
+     * nexus-8ps97: builds the unique index {@code aspects-006-2} builds on a database whose stamp move has completed, for a test of a writer
+     * on the template database (a clone carries no worker, so the move never completes there and the changeset waits for it). Same definition;
+     * {@code AspectDocIdUniqueIndexLiquibaseTest} pins the changeset's own.
+     */
+    public static void ensureAspectDocIdIndex(DSLContext dsl) {
+        dsl.createUniqueIndexIfNotExists("idx_doc_aspects_id_doc_id_uq").on(DOCUMENT_ASPECTS,
+            DOCUMENT_ASPECTS.TENANT_ID, DOCUMENT_ASPECTS.COLLECTION_ID, DOCUMENT_ASPECTS.DOC_ID).execute();
+    }
+
+    /**
+     * nexus-8ps97: drops the unique index of {@code aspects-006-2}, so a fixture can hold two aspect rows for one document, as a store
+     * from before engine-service-v0.1.205 does. For a fixture whose subject is something other than that uniqueness (a rename, a purge, a
+     * rollback) and that counts on two rows of one document; a fixture that does not need two rows of one document gives them two documents.
+     */
+    public static void allowLegacyDuplicateAspects(DSLContext dsl) {
+        // jOOQ's dropIndexIfExists renders the name unqualified on POSTGRES, so it finds nothing unless the schema is on the search path (the
+        // nexus_test helper dropIndexIfExists(Connection, Name) uses is absent on a database the engine under test migrated itself): put it there for
+        // this transaction (set_config(..., true)), on the context's own connection, so the drop is inside the caller's transaction if there is one.
+        dsl.transaction(cfg -> {
+            DSLContext t = cfg.dsl();
+            t.select(DSL.function("set_config", String.class, DSL.val("search_path"), DSL.val("nexus, public"), DSL.inline(true))).fetch();
+            t.dropIndexIfExists(DSL.name("idx_doc_aspects_id_doc_id_uq")).execute();
+        });
     }
 
     /**

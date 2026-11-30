@@ -411,11 +411,12 @@ class CollectionRegistryFkExtraTest {
             // columns so these rows insert at all; the backfill-stub SQL under test is
             // orthogonal to doc_id attribution.
             PgContainerHelper.insertCatalogDocument(ctx, T, "bf-aspect-doc");
+            PgContainerHelper.insertCatalogDocument(ctx, T, "bf-aspect-doc-2");   // nexus-8ps97: one row per document per collection
             ctx.insertInto(DOCUMENT_ASPECTS, DOCUMENT_ASPECTS.TENANT_ID, DOCUMENT_ASPECTS.COLLECTION,
                     DOCUMENT_ASPECTS.SOURCE_PATH, DOCUMENT_ASPECTS.EXTRACTED_AT, DOCUMENT_ASPECTS.MODEL_VERSION,
                     DOCUMENT_ASPECTS.EXTRACTOR_NAME, DOCUMENT_ASPECTS.DOC_ID, DOCUMENT_ASPECTS.SOURCE_URI, DOCUMENT_ASPECTS.COLLECTION_ID)
                 .values(T, "bf-colA", "/a/1.md", OffsetDateTime.now(), "v1", "test", "bf-aspect-doc", "file:///a/1.md", UNISSUED_ID)
-                .values(T, "bf-colA", "/a/2.md", OffsetDateTime.now(), "v1", "test", "bf-aspect-doc", "file:///a/2.md", UNISSUED_ID)
+                .values(T, "bf-colA", "/a/2.md", OffsetDateTime.now(), "v1", "test", "bf-aspect-doc-2", "file:///a/2.md", UNISSUED_ID)
                 .execute();
             ctx.insertInto(TOPICS, TOPICS.TENANT_ID, TOPICS.LABEL, TOPICS.COLLECTION, TOPICS.DOC_COUNT,
                     TOPICS.CREATED_AT, TOPICS.REVIEW_STATUS, TOPICS.COLLECTION_ID)
