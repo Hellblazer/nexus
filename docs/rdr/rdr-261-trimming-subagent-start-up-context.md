@@ -1426,9 +1426,9 @@ Phase 1 tests:
   every `\n` and `\t`, and is otherwise the file's text character for
   character.
 - **Scenario**: a rules file of exactly 8,000 characters, and one of 8,001. —
-  **Verify**: the first is injected whole and the hook's string is under
-  9,900 characters (the cap test's line, below); the second gives the size
-  line and no file text.
+  **Verify**: the first is injected whole and the hook's emitted JSON is
+  under 9,900 characters (the cap test's line and unit, below); the second
+  gives the size line and no file text.
 - **Scenario**: a literal table of type strings written in the test, not read
   from any constant: the five listed names in both spellings
   (`nexus-code-review-expert` and a prefixed form), plus
@@ -1448,12 +1448,19 @@ Phase 1 tests:
   `conexus:code-review-expert`, `nexus-code-review-expert`,
   `conexus:developer` (the largest protocol-bearing type: storage docs and
   brief check) and `nexus-substantive-critic` (the largest listed type). —
-  **Verify**: each string is under 9,900 characters, counted with `len()` on
-  the decoded string, not bytes. The line is 9,900, not the documented
-  10,000, because Phase 0 Step 2 measured the threshold only as a bracket: a
-  9,900-character string arrived whole and a 10,500-character one became a
-  file path and a preview, so 9,900 is the largest size known to arrive.
-  The test prints each count; the existing budget cases pass unchanged.
+  **Verify**: for each, the hook's emitted output, the JSON string the tool
+  returns (`hookSpecificOutput` with its `additionalContext`, escaped as
+  emitted), is under 9,900 characters by `len()`. The line is 9,900, not the
+  documented 10,000, because Phase 0 Step 2 measured the threshold only as a
+  bracket: a 9,900-character text arrived whole and a 10,500-character one
+  became a file path and a preview, so 9,900 is the largest size known to
+  arrive. The test measures the emitted JSON, not the decoded text, because
+  the cap's unit is unknown: Claude Code may count the decoded
+  `additionalContext` or the escaped tool output, and the JSON form is the
+  longer of the two (each newline, quote and backslash escapes to two
+  characters, and the wrapper adds its keys), so a string under 9,900 as JSON
+  is under 9,900 in either unit. The test prints each count; the existing
+  budget cases pass unchanged.
 - **Scenario**: the gate-record lint, the structure test and the reception
   line test after the cuts. — **Verify**: green, with their pins unchanged.
 
@@ -1567,22 +1574,25 @@ The four cases below 3 of 3 in the 25-case baseline are judged by condition
 
 ### Performance Expectations
 
-The planner expected a reviewer's first turn in the nexus directory to fall
-from about 81k tokens. At about 2.7 bytes a token (research 14), for a local
-copy under outcome O1: about 55 KB of instruction text goes, and the body cut
-removes 8 to 12 KB from a reviewer (code-review-expert 24.8 to about 15 KB,
-substantive-critic 27.0 to about 15 KB); the rules file (Appendix A, about
-6.9 KB) and the protocol block's net of about 1.1 KB (Technical Design, the
-protocol block) come back. Net, roughly 55 to 59 KB, or 20k to 22k tokens
-fewer, which, before the skill listing, puts the first turn near 59k to 61k.
-The two reviewer copies also lose the skill listing (30.4 KB in the nexus
-directory, research 6; about 11k tokens at 2.7 bytes a token, close to the
-probe's 10.8k, research 1), so theirs lands near 48k to 50k. Phase 0
-measured the omit half alone, on the uncut body and without the rules file:
-75,813 to 56,533 tokens in the nexus directory (variants a and b), and
-38,915 in a linked worktree with Skill disallowed as well (variant d).
-Activation Step 3's check is "below 72k": above that, the trim did not land,
-and the Phase 0 table is where to look first. A plugin agent dispatched in
+The predictions start from Phase 0's measured first turns for the
+code-review-expert body (Phase 0 outcome): 75,813 tokens as-is and 56,533
+with `omitClaudeMd` in the nexus directory, and in the linked worktree
+51,603 with `omitClaudeMd` and 38,915 with Skill disallowed as well. The
+omit half alone takes 19,280 tokens off in the nexus directory, and the
+Skill disallow takes another 12,688 in the worktree (51,603 to 38,915).
+Phase 1 and Phase 2 then change three things, at about 2.7 bytes a token
+(research 14): the body cut takes code-review-expert from 24.8 to about
+15 KB (about 3.6k tokens off), and the rules file (Appendix A, about 6.9 KB,
+about 2.6k tokens) and the protocol block's net of about 1.1 KB (about 0.4k)
+come back, a net of about 0.6k tokens off. Predicted first turns in the
+nexus directory: a reviewer copy (omit and no Skill) about 43k, from 56,533
+less 12,688 less 0.6k, since the primary-checkout run of variant d was not
+made and the worktree's Skill saving is carried over; in a linked worktree
+about 38k (38,915 less 0.6k). An analyst copy keeps Skill, so it lands near
+its omit-only figure, about 56k in the nexus directory for a body the size of
+code-review-expert's, less its own body cut. Activation Step 3's check is
+"below 72k": above that, the trim did not land, and the Phase 0 table is
+where to look first. A plugin agent dispatched in
 another project saves only its body cut, about 3k to 4.5k tokens for a
 reviewer.
 
