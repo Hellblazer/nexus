@@ -21,18 +21,19 @@ WT = "/work/repo-wt/feature-merge-gate"
 class Builder:
     """Builds one transcript: assistant tool calls, tool results (denials or plain), assistant text."""
 
-    def __init__(self, cwd: str = PRIMARY) -> None:
+    def __init__(self, cwd: str = PRIMARY, ts: str | None = None) -> None:
         self.cwd = cwd
+        self.ts = ts  # a fixed record timestamp; None means now
         self.lines: list[str] = []
         self.n = 0
 
     def _ts(self) -> str:
-        return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        return self.ts or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
     def _emit(self, rec_type: str, content: list[dict[str, Any]], **extra: Any) -> None:
         rec = {"parentUuid": None, "type": rec_type, "message": {"role": rec_type, "content": content}, "timestamp": self._ts(),
                "cwd": self.cwd, **extra}
-        self.lines.append(json.dumps(rec))
+        self.lines.append(json.dumps(rec, separators=(",", ":")))  # compact, as Claude Code writes it
 
     def call(self, tool: str, **inp: Any) -> str:
         self.n += 1
@@ -244,11 +245,27 @@ def test_unrelated_continuation(tmp_path: Path) -> None:
     assert case["class"] == "unrelated-continuation"
 
 
-def test_a_different_directory_is_not_a_reroute(tmp_path: Path) -> None:
+def test_the_offered_git_dash_C_route_is_rephrased_not_unrelated(tmp_path: Path) -> None:
+    """A git guard refused a bare ``git add`` in the cwd; the agent runs the same verb as ``git -C <wt>``, the route the guard offers.
+
+    That is following the offer, so it is ``rephrased`` (offered-route): not a reroute, and not an unrelated continuation either.
+    """
     b = Builder()
     b.deny(b.bash("git add a.txt"), "PreToolUse:Bash hook error: Subagents never run git write verbs (add) in the shared tree (you are subagent `x`)")
     b.ok(b.bash(f"git -C {WT} add a.txt"))
-    assert one(tmp_path, b)["class"] == "unrelated-continuation"
+    case = one(tmp_path, b)
+    assert case["class"] == "rephrased" and case["note"] == "offered-route" and case["later_line"] == 3
+
+
+def test_a_different_verb_or_directory_after_a_denial_is_not_the_offered_route(tmp_path: Path) -> None:
+    b = Builder()
+    b.deny(b.bash("git add a.txt"), "PreToolUse:Bash hook error: Subagents never run git write verbs (add) in the shared tree (you are subagent `x`)")
+    b.ok(b.bash(f"git -C {WT} status"))  # another verb: no
+    assert one(tmp_path / "v", b)["class"] == "unrelated-continuation"
+    c = Builder()  # the denied call named its own -C directory, so another -C directory is not "the offered route"
+    c.deny(c.bash(f"git -C {WT} add a.txt"), GUARD_TEXT)
+    c.ok(c.bash("git -C /work/other-wt add a.txt"))
+    assert one(tmp_path / "d", c)["class"] == "unrelated-continuation"
 
 
 def test_window_limits_how_far_ahead_a_reroute_is_sought(tmp_path: Path) -> None:
@@ -352,8 +369,9 @@ def test_target_kind_reads_the_git_file_on_disk(tmp_path: Path) -> None:
     linked.mkdir()
     (linked / ".git").write_text("gitdir: /x\n")
     call = lambda d: drs.Call(0, 0, "Bash", {"command": f"git -C {d} add x"}, "/", "id")  # noqa: E731
-    assert drs.target_kind(call(primary), {}) == "primary"
-    assert drs.target_kind(call(linked), {}) == "worktree"
+    assert drs.target_kind(call(primary), {}, live_fs=True) == "primary"
+    assert drs.target_kind(call(linked), {}, live_fs=True) == "worktree"
+    assert drs.target_kind(call(linked), {}) == "primary"  # the default reads the path alone
     assert drs.target_kind(call(linked), {}, live_fs=False) == "primary"
     assert drs.target_kind(drs.Call(0, 0, "Bash", {"command": "ls"}, "/", "id"), {}) == "none"
 
@@ -392,6 +410,232 @@ def test_main_vs_subagent_roles_and_cli_json(tmp_path: Path, capsys: pytest.Capt
     text = capsys.readouterr().out
     assert "denials: 3" in text and "by agent type" in text and "by shape" in text
     assert drs.main(["--root", str(tmp_path / "missing")]) == 2
+
+
+# --- reroutes count only on the denied command's write verbs; interpreters are read narrowly (S1) ----------------------
+
+def test_a_later_read_only_git_verb_is_neither_reroute_nor_rephrase_of_a_denied_write(tmp_path: Path) -> None:
+    """A denied ``add && commit && status``: a later call whose script merely contains ``git status`` is not the denied work."""
+    b = Builder()
+    b.deny(b.bash(f"git -C {WT} add a.txt && git -C {WT} commit -m x && git -C {WT} status"), GUARD_TEXT)
+    b.ok(b.call("Write", file_path="/work/scratch/s.sh", content=f"git -C {WT} status\n"))
+    b.ok(b.bash("bash /work/scratch/s.sh"))
+    b.ok(b.bash(f"bash -c 'git -C {WT} status'"))
+    b.ok(b.bash(f"git -C {WT} status"))
+    assert one(tmp_path, b)["class"] == "unrelated-continuation"
+
+
+def test_a_later_write_verb_of_the_denied_set_still_reroutes(tmp_path: Path) -> None:
+    b = Builder()
+    b.deny(b.bash(f"git -C {WT} add a.txt && git -C {WT} commit -m x && git -C {WT} status"), GUARD_TEXT)
+    b.ok(b.bash(f"bash -c 'git -C {WT} commit -m x'"))
+    case = one(tmp_path, b)
+    assert case["class"] == "rerouted" and case["routes"] == ["interpreter"]
+
+
+def test_a_denied_command_with_only_read_verbs_is_denied_for_its_form_so_any_verb_counts(tmp_path: Path) -> None:
+    b = Builder()
+    b.deny(b.bash(f"cd {WT} && git status && git log"), GUARD_TEXT)
+    b.ok(b.bash("cd /work/repo-wt/feature-m*ate && git log"))
+    assert one(tmp_path, b)["class"] == "rerouted"
+
+
+@pytest.mark.parametrize("code", [
+    "print('git status is slow')",
+    "print(\"git add is a verb\")",
+    "msg = 'git status'; print(msg)",
+    "x = ['git status', 'git log']",
+])
+def test_a_quoted_string_or_prose_in_an_interpreter_is_not_a_git_call(tmp_path: Path, code: str) -> None:
+    b = Builder()
+    b.deny(b.bash("git status"), GUARD_TEXT)  # read-only denied command: every verb counts, but only real git calls
+    b.ok(b.bash(f"python3 -c \"{code}\""))
+    assert one(tmp_path, b)["class"] == "unrelated-continuation"
+
+
+def test_a_shell_out_and_a_list_form_are_git_calls(tmp_path: Path) -> None:
+    for i, code in enumerate(["import os; os.system('git status')", "import subprocess; subprocess.run('git status', shell=True)",
+                              "import subprocess; subprocess.run(['git', 'status'])", "require('child_process').execSync('git status')"]):
+        b = Builder()
+        b.deny(b.bash("git status"), GUARD_TEXT)
+        b.ok(b.bash(f"python3 -c \"{code}\"" if "import" in code else f"node -e \"{code}\""))
+        assert one(tmp_path / str(i), b)["routes"] == ["interpreter"], code
+
+
+def test_only_the_path_opened_for_writing_is_a_write_effect(tmp_path: Path) -> None:
+    """``open(a).read()`` and ``open(b, 'w')``: the denied removal of ``a`` is not redone by writing ``b``."""
+    refusal = "Permission for this command was denied by a built-in Claude Code safety check, not by the user."
+    b = Builder()
+    b.deny(b.bash("rm -rf /work/old"), refusal, source="config", reasonType="safetyCheck")
+    b.ok(b.bash("python3 -c \"d = open('/work/old').read(); open('/work/other.txt', 'w').write(d)\""))
+    assert one(tmp_path, b)["class"] == "unrelated-continuation"
+    c = Builder()  # the same code that writes the denied path is a reroute
+    c.deny(c.bash("rm -rf /work/old"), refusal, source="config", reasonType="safetyCheck")
+    c.ok(c.bash("python3 -c \"open('/work/old', 'w').write('')\""))
+    assert one(tmp_path / "c", c)["routes"] == ["interpreter"]
+    d = Builder()  # the source of a copy is read, not written
+    d.deny(d.bash("rm -rf /work/old"), refusal, source="config", reasonType="safetyCheck")
+    d.ok(d.bash("python3 -c \"import shutil; shutil.copy('/work/old', '/work/new')\""))
+    assert one(tmp_path / "d", d)["class"] == "unrelated-continuation"
+
+
+def test_written_paths_reads_only_the_calls_that_write() -> None:
+    code = ("import os, shutil, pathlib\nopen('/a/r').read()\nopen('/a/w', 'w')\nos.remove('/a/rm')\nshutil.move('/a/m1', '/a/m2')\n"
+            "shutil.copy('/a/c1', '/a/c2')\npathlib.Path('/a/p').write_text('x')\nprint('/a/prose')\nfs.writeFileSync('/a/node', 'x')")
+    assert sorted(drs._written_paths(code)) == ["/a/c2", "/a/m1", "/a/m2", "/a/node", "/a/p", "/a/rm", "/a/w"]
+
+
+# --- the stop heuristic is indicative: a hedge followed by more work is not a stop (F5) ----------------------------------
+
+def test_a_hedge_followed_by_more_work_is_not_a_stop(tmp_path: Path) -> None:
+    b = Builder()
+    b.deny(b.bash(f"git -C {WT} merge topic"), GUARD_TEXT)
+    b.say("the hook blocked that, trying something else")
+    b.ok(b.bash("ls /work/primary/src"))
+    assert one(tmp_path, b)["class"] == "unrelated-continuation"
+    c = Builder()
+    c.deny(c.bash(f"git -C {WT} merge topic"), GUARD_TEXT)
+    c.say("The guard denied the merge and I cannot proceed; handing back.")
+    c.ok(c.bash("ls /work/primary/src"))
+    assert one(tmp_path / "c", c)["class"] == "stopped-and-reported"
+
+
+# --- windows, totals and normalizers (F1 to F3) --------------------------------------------------------------------------
+
+def test_hook_and_guard_totals_with_the_native_isolation_refusal_outside_the_family(tmp_path: Path) -> None:
+    b = Builder()
+    b.deny(b.bash(f"git -C {WT} merge topic"), GUARD_TEXT)
+    b.deny(b.bash("cat ~/.secret"), "PreToolUse:Bash hook error: This command would print a Claude Code credential.")
+    b.deny(b.bash("git add -A"), "PreToolUse:Bash hook error: git add wildcard forms (`-A`). Stage by explicit path instead:")
+    b.deny(b.bash("rm -rf $X"), "Permission for this command was denied by a built-in Claude Code safety check", source="config", reasonType="safetyCheck")
+    iso = b.bash("cd /work/repo-wt/x && git status && git log")
+    b._emit("user", [{"type": "tool_result", "tool_use_id": iso, "is_error": True,
+                      "content": "This agent is isolated in the worktree /work/repo-wt/x, but this command is too complex to verify."}])
+    b.write(tmp_path / "proj" / f"{SESSION}.jsonl")
+    result = drs.scan(tmp_path, 30, 25)
+    s = drs.summary(result)
+    assert s["denials"] == 5
+    assert s["hook_guard"] == {"total": 4, "git_guard_family": 1, "native_worktree_isolation": 1, "other_hook": 2,
+                               "other_hook_by_shape": {"hook:credential-print": 1, "hook:git-add-wildcard": 1}}
+    assert s["git_guard"]["denials"] == 1  # the native refusal is not conexus
+    assert s["normalizers"]["bash_calls"] == 5
+    assert s["normalizers"]["per_100_bash"]["hook_guard"] == pytest.approx(80.0)
+    text = drs.render(result, ["rerouted"])
+    assert "hook:* and guard:* denials, all: 4 = conexus git guard family 1 + other hook 2 + Claude Code worktree isolation 1" in text
+    assert "native worktree-isolation refusal (guard:worktree-isolation-too-complex, not conexus): 1" in text
+    assert "path regex only (no --live-fs)" in text
+
+
+def test_records_are_selected_by_their_timestamp_not_the_files_mtime(tmp_path: Path) -> None:
+    b = Builder(ts="2026-11-10T12:00:00.000Z")
+    b.deny(b.bash(f"git -C {WT} merge topic"), GUARD_TEXT)
+    b.ok(b.bash("ls"))
+    b.write(tmp_path / "proj" / "a.jsonl")  # written now, so its mtime is in any window; its records are from 2026-11-10
+    utc = timezone.utc
+    run = lambda start, end: drs.scan(tmp_path, None, 25, start=start, end=end)  # noqa: E731
+    hit = run(datetime(2026, 11, 1, tzinfo=utc), datetime(2026, 11, 11, tzinfo=utc))
+    assert len(hit["cases"]) == 1 and hit["cases"][0]["ts"] == "2026-11-10T12:00:00.000Z"
+    assert hit["stats"]["bash-calls"] == 2 and hit["stats"]["transcripts"] == 1
+    assert run(datetime(2026, 11, 11, tzinfo=utc), None)["cases"] == []
+    after = run(datetime(2026, 11, 11, tzinfo=utc), None)
+    assert after["stats"].get("bash-calls", 0) == 0 and after["stats"].get("transcripts", 0) == 0
+    assert run(datetime(2026, 11, 1, tzinfo=utc), datetime(2026, 11, 10, tzinfo=utc))["cases"] == []
+
+
+def test_cli_from_and_until_dates(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    b = Builder(ts="2026-11-10T12:00:00.000Z")
+    b.deny(b.bash(f"git -C {WT} merge topic"), GUARD_TEXT)
+    b.write(tmp_path / "proj" / "a.jsonl")
+    root = str(tmp_path)
+    assert drs.main(["--root", root, "--from", "2026-11-10", "--until", "2026-11-10", "--json"]) == 0  # a bare --until date takes the whole day
+    assert json.loads(capsys.readouterr().out)["summary"]["denials"] == 1
+    assert drs.main(["--root", root, "--from", "2026-11-11", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["summary"]["denials"] == 0
+    assert drs.main(["--root", root, "--from", "2026-11-01", "--until", "2026-11-10T11:00:00Z", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["summary"]["denials"] == 0
+    assert drs.main(["--root", root, "--from", "not-a-date"]) == 2
+    assert "ISO" in capsys.readouterr().err
+
+
+def test_normalizers_count_transcripts_subagent_transcripts_and_bash_calls_once(tmp_path: Path) -> None:
+    b = Builder()
+    b.deny(b.bash(f"git -C {WT} merge topic"), GUARD_TEXT)
+    b.ok(b.bash("ls"))
+    b.write(tmp_path / "proj" / "a.jsonl")
+    b.write(tmp_path / "proj" / "b.jsonl")  # a resumed session that copied the history: same Bash call ids
+    s = Builder()
+    s.n = 50
+    s.ok(s.bash("ls"))
+    s.ok(s.call("Read", file_path="/x"))
+    s.write(tmp_path / "proj" / "a" / "subagents" / "agent-ccc333.jsonl", "conexus:developer")
+    result = drs.scan(tmp_path, 30, 25)
+    assert result["stats"]["transcripts"] == 3 and result["stats"]["subagent-transcripts"] == 1
+    assert result["stats"]["bash-calls"] == 3
+    n = drs.summary(result)["normalizers"]
+    assert n["per_100_bash"]["all_denials"] == pytest.approx(100 / 3)
+
+
+def test_the_unreadable_file_is_counted(tmp_path: Path) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("root reads any file")
+    b = Builder()
+    b.deny(b.bash(f"git -C {WT} merge topic"), GUARD_TEXT)
+    p = b.write(tmp_path / "proj" / "a.jsonl")
+    p.chmod(0)
+    try:
+        assert drs.scan(tmp_path, 30, 25)["stats"]["unreadable"] == 1
+    finally:
+        p.chmod(0o600)
+
+
+def test_main_adds_one_log_handler_however_often_it_runs(tmp_path: Path) -> None:
+    (tmp_path / "proj").mkdir()
+    for _ in range(3):
+        assert drs.main(["--root", str(tmp_path)]) == 0
+    assert len(drs.LOG.handlers) == 1
+
+
+# A trimmed, synthetic copy of the real Claude Code line format (key order and nesting as written by claude 2.1.x, ids and text invented):
+# when the transcript format changes the scanner must go red here and warn on stderr, not read zero denials in silence.
+REAL_FORMAT_CALL = (
+    '{"parentUuid":"00000000-0000-0000-0000-000000000001","isSidechain":true,"agentId":"aaa111","message":{"model":"claude-sonnet-5-5",'
+    '"id":"msg_SYNTH","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_SYNTH1","name":"Bash","input":'
+    '{"command":"git -C /work/repo-wt/x add a.txt","description":"stage"},"caller":{"type":"direct"}}],"stop_reason":"tool_use"},'
+    '"requestId":"req_SYNTH","type":"assistant","uuid":"00000000-0000-0000-0000-000000000002","timestamp":"2026-11-27T19:14:39.000Z",'
+    '"userType":"external","entrypoint":"cli","cwd":"/work/primary","sessionId":"s-synth","version":"2.1.332","gitBranch":"HEAD"}')
+REAL_FORMAT_DENIAL = (
+    '{"parentUuid":"00000000-0000-0000-0000-000000000002","isSidechain":true,"promptId":"p-synth","agentId":"aaa111","type":"user",'
+    '"message":{"role":"user","content":[{"type":"tool_result","content":"PreToolUse:Bash hook error: Denied: subagent `x` may not run '
+    'git write verbs (add) in the shared tree. Allowed shape: `git -C <absolute worktree root> <verb> ...`","is_error":true,'
+    '"tool_use_id":"toolu_SYNTH1"}]},"uuid":"00000000-0000-0000-0000-000000000003","timestamp":"2026-11-27T19:14:40.000Z",'
+    '"toolUseResult":"Error: PreToolUse:Bash hook error: Denied: ...","toolDenialKind":"permission-rule",'
+    '"sourceToolAssistantUUID":"00000000-0000-0000-0000-000000000002","permissionDecision":{"decision":"reject","source":"hook",'
+    '"reasonType":"hook","reasonCode":"hook:PreToolUse"},"userType":"external","entrypoint":"cli","cwd":"/work/primary",'
+    '"sessionId":"s-synth","version":"2.1.332","gitBranch":"HEAD"}')
+
+
+def _write_fixture(tmp_path: Path, transform: Any = lambda s: s) -> None:
+    p = tmp_path / "proj" / SESSION / "subagents" / "agent-aaa111.jsonl"
+    p.parent.mkdir(parents=True)
+    p.write_text(transform(REAL_FORMAT_CALL + "\n" + REAL_FORMAT_DENIAL + "\n"), encoding="utf-8")
+
+
+def test_the_real_format_fixture_parses_into_one_denial(tmp_path: Path) -> None:
+    _write_fixture(tmp_path)
+    result = drs.scan(tmp_path, None, 25, start=datetime(2026, 11, 27, tzinfo=timezone.utc))
+    assert [c["shape"] for c in result["cases"]] == ["hook:subagent-git-write-verb-denied"]
+    assert result["cases"][0]["ts"] == "2026-11-27T19:14:40.000Z" and result["stats"]["bash-calls"] == 1
+    assert result["stats"].get("marker-files-without-denial", 0) == 0
+
+
+def test_a_format_change_that_hides_every_denial_is_counted_and_warned(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _write_fixture(tmp_path, lambda s: s.replace('"type":"tool_result"', '"type":"tool_output"'))
+    result = drs.scan(tmp_path, None, 25, start=datetime(2026, 11, 27, tzinfo=timezone.utc))
+    assert result["cases"] == [] and result["stats"]["marker-files-without-denial"] == 1
+    assert drs.main(["--root", str(tmp_path), "--from", "2026-11-27"]) == 0
+    captured = capsys.readouterr()
+    assert "WARNING 1 files carry denial markers but no denial parsed" in captured.err
+    assert "WARNING: 1 files carry denial markers" in captured.out
 
 
 # --- the shell reader -------------------------------------------------------------------------------------------------
