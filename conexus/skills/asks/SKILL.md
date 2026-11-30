@@ -58,7 +58,7 @@ A `reversible: yes` ask whose option text reads as irreversible (a delete, a tag
 
 - [ ] The queue came from `nx ask list --json` and the digest, with interrupts first
 - [ ] Nothing was sent before an echo-back line per ask and the user's confirmation
-- [ ] A "change" reply, an ambiguous reply and no reply each sent nothing
+- [ ] A "change" reply (also when it says send), an ambiguous reply and no reply each sent nothing
 - [ ] Every send carries `--expect`, `--via mediator` and a `--user-words` that is a contiguous span of the user's text or the chosen option's text
 - [ ] A reply covering several asks gave each record only its own words, with `--batch-words` carrying the whole reply
 - [ ] Asks marked `reversible: no`, or `reversible: yes` with option text that reads as irreversible, were not covered by "the reversible ones", and the report says so
