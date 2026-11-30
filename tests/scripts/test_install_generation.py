@@ -35,6 +35,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._platform import SHELL_HALVES_POSIX_ONLY, scrubbed_env
+
 _REPO = Path(__file__).resolve().parents[2]
 _INSTALLER = _REPO / "src" / "nexus" / "_install" / "install_generation.sh"
 
@@ -134,7 +136,7 @@ def _run(tools: Path, *args: str, uv_bin: Path, extra_env: dict | None = None):
     env.update(extra_env or {})
     return subprocess.run(
         ["bash", str(_INSTALLER), *args],
-        capture_output=True, text=True, env=env,
+        capture_output=True, text=True, env=scrubbed_env(**env),
     )
 
 
@@ -184,6 +186,7 @@ def test_installer_is_present_and_executable() -> None:
 # THE property: an existing generation is never touched
 # --------------------------------------------------------------------------
 
+@SHELL_HALVES_POSIX_ONLY
 def test_an_existing_generation_is_byte_identical_after(env) -> None:
     """THE test of this bead. nexus-utpuw exists because in-place
     ``uv tool install --reinstall`` rebuilds the tree live processes are
@@ -206,6 +209,7 @@ def test_an_existing_generation_is_byte_identical_after(env) -> None:
     assert (first / "bin" / "nx").read_text() == "#!/bin/sh\necho first-generation\n"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_second_build_does_not_reuse_an_existing_stamp(env) -> None:
     """Two builds inside the same clock second must not collide. Second-
     resolution timestamps do not prevent that; refusing to build into an
@@ -221,6 +225,7 @@ def test_a_second_build_does_not_reuse_an_existing_stamp(env) -> None:
 # shape, receipt, and the completion marker
 # --------------------------------------------------------------------------
 
+@SHELL_HALVES_POSIX_ONLY
 def test_generation_has_the_expected_shape(env) -> None:
     tools, uv_bin, argv_log = env
     _, gen = _build(tools, uv_bin, argv_log)
@@ -231,6 +236,7 @@ def test_generation_has_the_expected_shape(env) -> None:
     assert (gen / "nexus-install.json").is_file()
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_stamps_sort_chronologically(env) -> None:
     """GC's keep-last-N (.6) is only well-defined if lexical order is creation
     order. Pinned here because .6 will rely on it."""
@@ -239,6 +245,7 @@ def test_stamps_sort_chronologically(env) -> None:
     assert names == sorted(names)
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_receipt_round_trips_through_the_python_contract(env) -> None:
     """The builder writes it in shell; nexus-utpuw.9 reads it in Python. The
     receipt must satisfy the contract .1 locked, not merely be JSON."""
@@ -254,6 +261,7 @@ def test_receipt_round_trips_through_the_python_contract(env) -> None:
     assert receipt.spec == "conexus[local]==7.18.0"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_receipt_base_interpreter_comes_from_pyvenv_cfg(env) -> None:
     """.11's doctor check tests whether that path still exists, and the thing
     that goes missing is what pyvenv.cfg's ``home`` names -- so record that,
@@ -266,6 +274,7 @@ def test_receipt_base_interpreter_comes_from_pyvenv_cfg(env) -> None:
     assert payload["python"] == "3.12.8"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_failed_install_leaves_no_generation(env, tmp_path) -> None:
     """TRIPWIRE for the completion marker. A venv must be built AT its final
     path (shebangs bake absolute paths), so visibility cannot come from an
@@ -289,6 +298,7 @@ def test_a_failed_install_leaves_no_generation(env, tmp_path) -> None:
 # spec construction -- asserted against what uv actually received
 # --------------------------------------------------------------------------
 
+@SHELL_HALVES_POSIX_ONLY
 @pytest.mark.parametrize(
     ("args", "expected_spec", "expected_kind"),
     [
@@ -330,6 +340,7 @@ def test_spec_reaches_uv_with_extras_before_the_pin(
     assert payload["source_kind"] == expected_kind
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_the_venv_is_built_at_its_final_path(env) -> None:
     """Not built elsewhere and moved: console-script shebangs bake absolute
     paths at install time, so a relocation would leave every entry point
@@ -348,6 +359,7 @@ def test_the_venv_is_built_at_its_final_path(env) -> None:
     )
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_pip_install_targets_the_new_generations_interpreter(env) -> None:
     tools, uv_bin, argv_log = env
     _, gen = _build(tools, uv_bin, argv_log)
@@ -359,6 +371,7 @@ def test_pip_install_targets_the_new_generations_interpreter(env) -> None:
 # interface
 # --------------------------------------------------------------------------
 
+@SHELL_HALVES_POSIX_ONLY
 def test_builder_prints_the_generation_path(env) -> None:
     """.3 flips ``current`` to whatever this built. If the caller had to
     re-derive the stamp it would race with collision resolution."""
@@ -368,6 +381,7 @@ def test_builder_prints_the_generation_path(env) -> None:
     assert gen.parent == tools
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_builder_honours_NX_TOOLS_DIR(env, tmp_path) -> None:
     tools, uv_bin, argv_log = env
     elsewhere = tmp_path / "other-tools"
@@ -378,6 +392,7 @@ def test_builder_honours_NX_TOOLS_DIR(env, tmp_path) -> None:
     assert list(tools.glob("gen-*")) == []
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_builder_refuses_a_missing_source(env) -> None:
     tools, uv_bin, _ = env
     result = _run(tools, "--version", "7.18.0", uv_bin=uv_bin)
@@ -385,6 +400,7 @@ def test_builder_refuses_a_missing_source(env) -> None:
     assert "source" in result.stderr.lower()
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_builder_refuses_a_relative_tools_override(env) -> None:
     """The layout contract refuses a relative NX_TOOLS_DIR; the builder must
     inherit that refusal rather than resolving it against its own CWD."""
@@ -395,6 +411,7 @@ def test_builder_refuses_a_relative_tools_override(env) -> None:
     assert "absolute" in result.stderr.lower()
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_source_kind_does_not_depend_on_the_working_directory(env, tmp_path) -> None:
     """TRIPWIRE. Classifying by ``[ -e "$SOURCE" ]`` makes the answer depend on
     where the caller stands: from the repo root, ``--source conexus`` finds the
@@ -410,11 +427,11 @@ def test_source_kind_does_not_depend_on_the_working_directory(env, tmp_path) -> 
     result = subprocess.run(
         ["bash", str(_INSTALLER), "--source", "conexus", "--version", "7.18.0"],
         capture_output=True, text=True, cwd=decoy_cwd,
-        env={
-            "PATH": f"{uv_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
-            "HOME": str(tmp_path / "home"),
-            "NX_TOOLS_DIR": str(tools),
-        },
+        env=scrubbed_env(
+            PATH=f"{uv_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+            HOME=str(tmp_path / "home"),
+            NX_TOOLS_DIR=str(tools),
+        ),
     )
     assert result.returncode == 0, result.stderr
     gen = Path(result.stdout.strip().splitlines()[-1])
@@ -424,6 +441,7 @@ def test_source_kind_does_not_depend_on_the_working_directory(env, tmp_path) -> 
     )
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_directory_source_that_does_not_exist_fails_loudly(env) -> None:
     tools, uv_bin, _ = env
     result = _run(tools, "--source", "/nonexistent/checkout", uv_bin=uv_bin)
@@ -431,6 +449,7 @@ def test_a_directory_source_that_does_not_exist_fails_loudly(env) -> None:
     assert "does not exist" in result.stderr
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_the_installer_is_executable_and_the_library_is_not() -> None:
     """hatchling propagates the source file's mode into the wheel (verified:
     0o755 for this script, 0o644 for layout.sh). A lost exec bit would not
@@ -447,6 +466,7 @@ def test_the_installer_is_executable_and_the_library_is_not() -> None:
     )
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_pyvenv_cfg_without_home_refuses_rather_than_writing_an_empty_field(env, tmp_path) -> None:
     """RG-A finding. An EMPTY base_interpreter is worse than a missing one:
     .11's doctor check tests whether that path still exists, and Path("")
@@ -471,6 +491,7 @@ def test_a_pyvenv_cfg_without_home_refuses_rather_than_writing_an_empty_field(en
     )
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_stamp_exhaustion_fails_loudly(env) -> None:
     """Nine colliding suffixes is a bound, not a guarantee. .14's self-install
     and the SessionStart auto-upgrade can both fire near-simultaneously, so the
@@ -523,6 +544,7 @@ def _recorded_constraints(tmp_path: Path) -> str:
     return json.loads((gen / "nexus-install.json").read_text())["constraints"]
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_constraints_file_is_handed_to_uv_pip_install(tmp_path: Path) -> None:
     """The lock, exported as constraints, reaches uv: a checkout install must
     not resolve past what the lock and the gates ran (mineru 3.4.5 vs 3.1.11)."""
@@ -539,6 +561,7 @@ def test_constraints_file_is_handed_to_uv_pip_install(tmp_path: Path) -> None:
     assert _recorded_constraints(tmp_path) == "applied"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_missing_constraints_file_refuses_before_building(tmp_path: Path) -> None:
     proc, argv_log = _run_builder(tmp_path, "--constraints", str(tmp_path / "absent.txt"))
     assert proc.returncode == 64
@@ -546,6 +569,7 @@ def test_missing_constraints_file_refuses_before_building(tmp_path: Path) -> Non
     assert not argv_log.exists() or "pip install" not in argv_log.read_text()
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_no_constraints_flag_uses_the_constraints_the_package_ships(tmp_path: Path) -> None:
     """nexus-2k66t.4.1: with no --constraints the builder fetches the package
     alone, then installs it under the constraints.txt THAT PACKAGE ships (the
@@ -566,6 +590,7 @@ def test_no_constraints_flag_uses_the_constraints_the_package_ships(tmp_path: Pa
     assert _recorded_constraints(tmp_path) == "applied"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_package_without_the_file_installs_unconstrained_and_says_so(tmp_path: Path) -> None:
     """A release that predates the file (a deliberate rollback) must still
     install; it must also not look pinned. The warning is on stderr and names
@@ -584,6 +609,7 @@ def test_a_package_without_the_file_installs_unconstrained_and_says_so(tmp_path:
     assert _recorded_constraints(tmp_path) == "none", "the receipt must not claim a lock that was not applied"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_failed_constrained_install_leaves_no_generation(tmp_path: Path) -> None:
     """nexus-2k66t.4.1 made the build two installs. Failing only the SECOND (the
     one carrying --constraints) must leave no receipt, so no enumerator counts the
@@ -599,6 +625,7 @@ def test_a_failed_constrained_install_leaves_no_generation(tmp_path: Path) -> No
     assert not (tools / "current").exists() and not (tools / "current").is_symlink()
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_install_unpinned_skips_the_constraints_step_and_says_so(tmp_path: Path) -> None:
     """NX_INSTALL_UNPINNED=1 (the way to take a transitive security fix ahead of
     a release): one unconstrained install, no fetch step, a WARNING line."""
@@ -612,6 +639,7 @@ def test_install_unpinned_skips_the_constraints_step_and_says_so(tmp_path: Path)
     assert _recorded_constraints(tmp_path) == "unpinned", "a deliberate opt-out is recorded as such"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_install_unpinned_does_not_override_an_explicit_constraints_file(tmp_path: Path) -> None:
     constraints = tmp_path / "c.txt"
     constraints.write_text("mineru==3.1.11\n")
@@ -627,6 +655,7 @@ def test_install_unpinned_does_not_override_an_explicit_constraints_file(tmp_pat
 # nexus-heykz: the packaged overrides file reaches uv on every build.
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_packaged_overrides_are_handed_to_uv_pip_install(tmp_path: Path) -> None:
     """uv reads pyproject's [tool.uv] override-dependencies from the invoking
     project, never from the wheel, so a user's `nx self install` got `av`.
@@ -661,6 +690,7 @@ def _run_builder_as(tmp_path: Path, kernel: str, env_extra: dict[str, str] | Non
     return proc, argv_log
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_linux_installs_cpu_torch_by_default(tmp_path: Path) -> None:
     proc, argv_log = _run_builder_as(tmp_path, "Linux")
     assert proc.returncode == 0, proc.stderr
@@ -668,6 +698,7 @@ def test_linux_installs_cpu_torch_by_default(tmp_path: Path) -> None:
     assert "--torch-backend cpu" in line
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_linux_torch_backend_is_overridable(tmp_path: Path) -> None:
     proc, argv_log = _run_builder_as(tmp_path, "Linux", {"NX_TORCH_BACKEND": "auto"})
     assert proc.returncode == 0, proc.stderr
@@ -675,12 +706,14 @@ def test_linux_torch_backend_is_overridable(tmp_path: Path) -> None:
     assert "--torch-backend auto" in line
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_macos_passes_no_torch_backend(tmp_path: Path) -> None:
     proc, argv_log = _run_builder_as(tmp_path, "Darwin")
     assert proc.returncode == 0, proc.stderr
     assert "--torch-backend" not in argv_log.read_text()
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_plain_install_records_the_version_it_installed(tmp_path: Path) -> None:
     """nexus-3yv0o: with no --version the receipt used to carry "", which the
     installer rebuild rung treats as a different release and never rebuilds."""

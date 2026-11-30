@@ -14,14 +14,16 @@ import subprocess
 from pathlib import Path
 
 from nexus import install_layout
+from tests._platform import SHELL_HALVES_POSIX_ONLY, scrubbed_env
 
 _LAYOUT_SH = Path(__file__).resolve().parents[1] / "src" / "nexus" / "_install" / "layout.sh"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_both_halves_name_the_legacy_generation_identically(tmp_path) -> None:
     r = subprocess.run(
         ["bash", "-c", f'. "{_LAYOUT_SH}"; printf "%s" "$NX_LEGACY_GENERATION_NAME"'],
-        capture_output=True, text=True, env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
+        capture_output=True, text=True, env=scrubbed_env(HOME=str(tmp_path), PATH="/usr/bin:/bin"),
     )
     assert r.returncode == 0, r.stderr
     assert r.stdout, "the shell half defines no NX_LEGACY_GENERATION_NAME"
