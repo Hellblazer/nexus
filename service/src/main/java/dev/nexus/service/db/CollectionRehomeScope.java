@@ -168,6 +168,27 @@ final class CollectionRehomeScope {
     }
 
     /**
+     * What a table needs done at the target before its rows move (nexus-8ps97): for {@code document_aspects}, the target's rows of a
+     * document that a source row of the same document beats under the keep rule are deleted, so the move does not meet the unique
+     * index and the newer extraction is the one that stays. Nothing for any other table. Returns the rows deleted.
+     */
+    int beforeMove(DSLContext ctx, CollectionScopedTable t) {
+        if (!"document_aspects".equals(t.table().getName())) {
+            return 0;
+        }
+        var src = DOCUMENT_ASPECTS.as("rehome_src_doc");
+        return ctx.deleteFrom(DOCUMENT_ASPECTS)
+            .where(of(DOCUMENT_ASPECTS.COLLECTION, DOCUMENT_ASPECTS.COLLECTION_ID, byId, target, targetId)
+                .and(DSL.exists(ctx.selectOne().from(src)
+                    .where(of(src.COLLECTION, src.COLLECTION_ID, byId, source, sourceId)
+                        .and(src.TENANT_ID.eq(DOCUMENT_ASPECTS.TENANT_ID))
+                        .and(src.DOC_ID.eq(DOCUMENT_ASPECTS.DOC_ID))
+                        .and(AspectDocIdReplace.beats(src.EXTRACTED_AT, src.SOURCE_PATH,
+                            DOCUMENT_ASPECTS.EXTRACTED_AT, DOCUMENT_ASPECTS.SOURCE_PATH))))))
+            .execute();
+    }
+
+    /**
      * The WHERE that selects rows at the source this operation CAN move: everything at the source except rows whose move would
      * collide with a row already at the target. The collision predicate is DERIVED from the table's own unique keys: for each key
      * that contains the collection column, a row is excluded when the target already holds a row agreeing on every OTHER column of
@@ -201,13 +222,16 @@ final class CollectionRehomeScope {
         }
         if ("document_aspects".equals(t.table().getName())) {
             // nexus-8ps97: the unique index of aspects-006-2 (tenant, collection id, doc_id) is not a UniqueKey of the generated table, so
-            // the loop above cannot see it: a row whose document the target already holds a row of stays at the source, as a row at a
-            // path the target holds does.
+            // the loop above cannot see it. A row moves only when the keep rule (newer extracted_at, then smaller source_path) gives it
+            // the place over the target's row of the same document; beforeMove deleted the target rows such a row beats, so a row that
+            // is left behind is one a target row beats or ties.
             var peer = DOCUMENT_ASPECTS.as("rehome_peer_doc");
             where = where.and(DSL.notExists(ctx.selectOne().from(peer)
                 .where(of(peer.COLLECTION, peer.COLLECTION_ID, byId, target, targetId)
                     .and(peer.TENANT_ID.eq(DOCUMENT_ASPECTS.TENANT_ID))
-                    .and(peer.DOC_ID.eq(DOCUMENT_ASPECTS.DOC_ID)))));
+                    .and(peer.DOC_ID.eq(DOCUMENT_ASPECTS.DOC_ID))
+                    .and(DSL.not(AspectDocIdReplace.beats(DOCUMENT_ASPECTS.EXTRACTED_AT, DOCUMENT_ASPECTS.SOURCE_PATH,
+                        peer.EXTRACTED_AT, peer.SOURCE_PATH))))));
         }
         return where;
     }

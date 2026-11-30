@@ -78,7 +78,9 @@ class AspectDocIdUniqueIndexLiquibaseTest {
                 try {
                     assertThatCode(() -> SchemaMigrator.migrate(adminDs)).doesNotThrowAnyException();
                     assertWaiting(pg);
-                    assertThat(logs.list.stream().filter(e -> e.getLevel().isGreaterOrEqual(Level.WARN)).map(ILoggingEvent::getFormattedMessage))
+                    assertThat(logs.list.stream().filter(e -> e.getLevel().isGreaterOrEqual(Level.WARN)))
+                        .as("a wait for the stamp move with no duplicate is not a warning: there is nothing for an operator to do").isEmpty();
+                    assertThat(logs.list.stream().filter(e -> e.getLevel() == Level.INFO).map(ILoggingEvent::getFormattedMessage))
                         .singleElement().asString().contains("event=document_aspects_doc_id_index_absent")
                         .contains("rdr229-stamp-document_aspects");
                 } finally {
@@ -152,7 +154,9 @@ class AspectDocIdUniqueIndexLiquibaseTest {
                     assertThat(warnings.get(0).getFormattedMessage())
                         .contains("event=document_aspects_doc_id_index_waiting")
                         .contains("duplicate_groups=1")
-                        .contains("nx enrich aspects-duplicates --apply");
+                        .contains("first_groups=[tenant=t1 collection_id=7 doc_id=1.1.1]")
+                        .contains("nx enrich aspects-duplicates --apply")
+                        .contains("next engine start");
 
                     // A second boot is the same: still skipped, still unrecorded (CONTINUE, never MARK_RAN), one warning again.
                     logs.list.clear();
@@ -205,17 +209,69 @@ class AspectDocIdUniqueIndexLiquibaseTest {
                     assertThatCode(() -> SchemaMigrator.migrate(adminDs))
                         .as("a refused build is logged and the walk goes on").doesNotThrowAnyException();
                     assertWaiting(pg);
-                    var warnings = logs.list.stream().filter(e -> e.getLevel().isGreaterOrEqual(Level.WARN)).toList();
-                    assertThat(warnings).hasSize(1);
-                    assertThat(warnings.get(0).getFormattedMessage())
-                        .contains("event=document_aspects_doc_id_index_absent")
-                        .contains("nx enrich aspects-duplicates --apply");
+                    assertThat(logs.list.stream().filter(e -> e.getLevel().isGreaterOrEqual(Level.WARN)))
+                        .as("a duplicate the migration role cannot see is not a duplicate it can name: INFO, not a warning").isEmpty();
+                    assertThat(logs.list.stream().map(ILoggingEvent::getFormattedMessage))
+                        .anyMatch(m -> m.contains("event=document_aspects_doc_id_index_absent") && m.contains("duplicate_groups=0"));
                 } finally {
                     releaseCheckLog(logs);
                 }
                 try (Connection su = pg.createConnection("")) {
                     assertThat(rows(su)).isEqualTo(2L);
                 }
+            }
+        } finally {
+            pg.stop();
+        }
+    }
+
+    /**
+     * Liquibase never runs a recorded changeset again, so an index dropped by hand (the downgrade step) is not rebuilt by a boot. The
+     * boot says so, once, as a warning that gives the rebuild step; and the step works.
+     */
+    @Test
+    void anIndexDroppedAfterTheChangesetWasRecorded_isReportedWithTheRebuildStep_andTheStepRebuildsIt() throws Exception {
+        PostgreSQLContainer<?> pg = PgContainerHelper.startEmptyDatabase();
+        try {
+            try (Connection su = pg.createConnection("")) {
+                PgContainerHelper.bootstrapNonSuperuserOwner(su, ADMIN_ROLE, ADMIN_PASS);
+            }
+            try (HikariDataSource adminDs = adminPool(pg)) {
+                assertThatCode(() -> SchemaMigrator.migrate(adminDs)).doesNotThrowAnyException();
+                try (Connection su = pg.createConnection("")) {
+                    completeStampMove(su);
+                }
+                assertThatCode(() -> SchemaMigrator.migrate(adminDs)).doesNotThrowAnyException();
+                assertApplied(pg);
+                try (Connection su = pg.createConnection("")) {
+                    PgContainerHelper.allowLegacyDuplicateAspects(DSL.using(su, SQLDialect.POSTGRES));   // the downgrade step
+                    assertThat(PgCatalogProbes.indexExists(DSL.using(su, SQLDialect.POSTGRES), "nexus", INDEX)).isFalse();
+                }
+
+                var logs = captureCheckLog();
+                try {
+                    assertThatCode(() -> SchemaMigrator.migrate(adminDs)).doesNotThrowAnyException();
+                    try (Connection su = pg.createConnection("")) {
+                        assertThat(PgCatalogProbes.indexExists(DSL.using(su, SQLDialect.POSTGRES), "nexus", INDEX))
+                            .as("a recorded changeset is not run again").isFalse();
+                    }
+                    var warnings = logs.list.stream().filter(e -> e.getLevel().isGreaterOrEqual(Level.WARN)).toList();
+                    assertThat(warnings).as("one warning").hasSize(1);
+                    assertThat(warnings.get(0).getFormattedMessage())
+                        .contains("event=document_aspects_doc_id_index_missing_after_build")
+                        .contains("public.databasechangelog").contains("id = 'aspects-006-2'")
+                        .contains("restart");
+                } finally {
+                    releaseCheckLog(logs);
+                }
+
+                // the step the warning gives
+                try (Connection su = pg.createConnection("")) {
+                    assertThat(DSL.using(su, SQLDialect.POSTGRES).deleteFrom(DSL.table(DSL.name("public", "databasechangelog")))
+                        .where(DSL.field(DSL.name("id"), String.class).eq(INDEX_CHANGESET)).execute()).isEqualTo(1);
+                }
+                assertThatCode(() -> SchemaMigrator.migrate(adminDs)).doesNotThrowAnyException();
+                assertApplied(pg);
             }
         } finally {
             pg.stop();

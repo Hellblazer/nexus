@@ -517,8 +517,9 @@ public final class AspectRepository {
     /**
      * Get an aspect record by doc_id (catalog tumbler).
      *
-     * <p>doc_id is not unique in {@code document_aspects} (the key is tenant, collection,
-     * source_path), so a document can hold several rows. nexus-bocft: the answer is
+     * <p>The upsert key is (tenant, collection, source_path); a document holds one row per collection
+     * from the engine release that carries aspects-006-2 (nexus-8ps97), but a store that still holds
+     * duplicates from before it can have several. nexus-bocft: the answer is
      * deterministic, the newest {@code extracted_at} first, then {@code source_path}, then the
      * collection id as the last tiebreak. {@code nx enrich aspects-duplicates} keeps the same row.
      */
@@ -646,6 +647,9 @@ public final class AspectRepository {
             // RDR-235 (nexus-5r2sc.2.6): the tuple row locks come before any document_aspects statement, the order
             // a claim-fenced aspect write takes them in.
             AspectTaskRefs.rewriteCollection(ctx, tenant, oldColl, newColl);
+            // nexus-8ps97: a document held on both sides keeps the row that wins the keep rule (newer extracted_at, then smaller
+            // source_path), so the UPDATE below never meets the unique index; what is left collides, if at all, on source_path only.
+            AspectDocIdReplace.resolveRenameCollisions(ctx, tenant, oldColl, newColl);
             // Collision defense: delete conflicting new-side rows first
             ctx.deleteFrom(DOCUMENT_ASPECTS)
                .where(DOCUMENT_ASPECTS.COLLECTION.eq(newColl)
@@ -717,9 +721,12 @@ public final class AspectRepository {
     }
 
     /**
-     * Fidelity ETL import — idempotent, complete-overwrite on (tenant_id, collection, source_path).
+     * ETL import — idempotent, complete-overwrite on (tenant_id, collection, source_path).
      * Confidence gate: rows with confidence &lt; MIN_CONFIDENCE are skipped.
-     * extracted_at is preserved verbatim (EXCLUDED.*). Returns count imported.
+     * extracted_at is preserved verbatim (EXCLUDED.*). nexus-8ps97: a collection holds one row per document
+     * (the unique index of aspects-006-2), so a row of the same document already stored under another
+     * source_path is kept or replaced by {@link AspectDocIdReplace#beats} (newer extracted_at, then smaller
+     * source_path); an incoming row that loses is not written and the call returns 0. Returns count imported.
      */
     public int importAspect(String tenant, Map<String, Object> body) {
         return AspectDocIdReplace.retryOnRace("aspect.import", () -> tenantScope.withTenant(tenant, ctx -> doImportAspect(ctx, tenant, body)));
@@ -773,10 +780,15 @@ public final class AspectRepository {
             for (var body : kept) {
                 unique.put(body.get("collection") + "\u0000" + body.get("source_path"), body);
             }
-            // nexus-8ps97: one row per document per collection (the unique index of aspects-006-2): within the batch the last row of a
-            // document wins, and the document's rows already stored under another source_path are replaced by the batch's.
-            List<Map<String, Object>> deduped = AspectDocIdReplace.lastPerDocument(List.copyOf(unique.values()));
-            AspectDocIdReplace.dropSiblingsOfImport(ctx, tenant, collectionIds, deduped);
+            // nexus-8ps97: one row per document per collection (the unique index of aspects-006-2), by the keep rule (newer extracted_at,
+            // then smaller source_path) within the batch and against the rows already stored under another source_path: the loser is
+            // dropped (a stored loser is deleted, an incoming loser is not written) and the counts are logged.
+            var newest = AspectDocIdReplace.newestPerDocument(List.copyOf(unique.values()));
+            var reconciled = AspectDocIdReplace.reconcileImport(ctx, tenant, collectionIds, newest.rows());
+            List<Map<String, Object>> deduped = newest.rows().stream().filter(r -> !reconciled.losers().contains(r)).toList();
+            if (newest.dropped() > 0) {
+                log.info("event=aspect_import_batch_deduped dropped_in_batch={}", newest.dropped());
+            }
 
             final int cols = 17;
             final int chunkSize = Math.max(1, MAX_BATCH_PARAMS / cols);
@@ -864,9 +876,13 @@ public final class AspectRepository {
         {
             ensureCollectionRegisteredAllowingSuperseded(ctx, tenant, (String) body.get("collection"));
             final Long importCollectionId = CollectionIds.require(ctx, tenant, (String) body.get("collection"));   // RDR-229 P3.1
-            // nexus-8ps97: the document's rows stored under another source_path are replaced by this one (aspects-006-2's unique index).
-            AspectDocIdReplace.dropSiblings(ctx, tenant, (String) body.get("collection"), importCollectionId,
-                nullIfBlank((String) body.get("doc_id")), (String) body.get("source_path"));
+            // nexus-8ps97: one row per document per collection (aspects-006-2's unique index), by the keep rule: a stored row of the document
+            // under another source_path that beats this one keeps its place and this row is not written; otherwise it is deleted.
+            var reconciled = AspectDocIdReplace.reconcileImport(ctx, tenant,
+                Map.of((String) body.get("collection"), importCollectionId), List.of(body));
+            if (reconciled.losers().contains(body)) {
+                return 0;
+            }
             var insert = ctx.insertInto(DOCUMENT_ASPECTS,
                     DOCUMENT_ASPECTS.TENANT_ID,
                     DOCUMENT_ASPECTS.COLLECTION,

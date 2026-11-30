@@ -4166,7 +4166,7 @@ def _duplicate_row(r) -> dict:
 @enrich.command(name="aspects-duplicates")
 @click.option(
     "--collection", default="",
-    help="Check one collection. Default: every collection the catalog's live documents live in.",
+    help="Check one collection. Default: every collection of the registry, a collection whose documents are all trashed included.",
 )
 @click.option(
     "--apply", is_flag=True,
@@ -4190,6 +4190,7 @@ def aspects_duplicates_cmd(collection: str, apply: bool, as_json: bool) -> None:
     not know. ``--apply`` re-reads each group before deleting, skips (and names)
     one whose rows changed since the plan, and prints each row it deletes.
     """
+    import httpx  # noqa: PLC0415 — command-local import
     from nexus.aspect_identity import group_unchanged, plan_duplicates  # noqa: PLC0415 — command-local import
     from nexus.mcp_infra import t2_index_write  # noqa: PLC0415 — deferred command-local import; avoids import-time cost for unrelated CLI commands
 
@@ -4208,7 +4209,10 @@ def aspects_duplicates_cmd(collection: str, apply: bool, as_json: bool) -> None:
 
     # Reads and deletes both go through t2_index_write: no T2Database construction site is added to this file
     # (storage_boundary_lint counts them per file).
-    known = _catalog_collections(None)
+    # nexus-8ps97: the engine's unique index refuses a second row per (tenant, collection id, document) wherever the row sits, so the
+    # scan covers every collection of the registry (a collection whose documents are all trashed included), not only those that
+    # hold a live document, and each is read by its current name, which the engine resolves to the collection id.
+    known = _aspect_scan_collections()
     if collection and collection not in known:
         # The same refusal aspects-list --missing gives (nexus-ngpx0): a typo or a bare subject name matches
         # nothing, and "no duplicates" for it would be a vacuous pass.
@@ -4218,10 +4222,26 @@ def aspects_duplicates_cmd(collection: str, apply: bool, as_json: bool) -> None:
     collections = [collection] if collection else known
     groups = []
     rows_examined = 0
+    unreadable: list[str] = []
+    seen_rows: set[tuple] = set()
     for coll in collections:
-        rows = read_rows(coll)
+        try:
+            rows = read_rows(coll)
+        except httpx.HTTPStatusError as exc:
+            if collection or exc.response.status_code not in (404, 409, 410):
+                raise
+            unreadable.append(coll)   # a retired or tombstoned registry row: its rows moved with the collection id
+            continue
+        # a name that is an older label of a collection already read answers the same rows: count them once
+        fresh = []
+        for r in rows:
+            key = (r.doc_id, r.source_path, str(r.extracted_at))
+            if key not in seen_rows:
+                seen_rows.add(key)
+                fresh.append(r)
+        rows = fresh
         rows_examined += len(rows)
-        groups.extend(plan_duplicates(rows))
+        groups.extend(plan_duplicates(rows, collection=coll))
 
     deleted: list[dict] = []
     skipped: list[dict] = []
@@ -4243,7 +4263,7 @@ def aspects_duplicates_cmd(collection: str, apply: bool, as_json: bool) -> None:
                     if not as_json:
                         click.echo(f"Deleted {g.collection} {g.doc_id} {r.source_path}")
 
-    examined = {"collections": len(collections), "rows": rows_examined}
+    examined = {"collections": len(collections) - len(unreadable), "rows": rows_examined}
     if as_json:
         click.echo(json.dumps({
             "applied": apply,
@@ -4276,6 +4296,23 @@ def aspects_duplicates_cmd(collection: str, apply: bool, as_json: bool) -> None:
         f"{scope} Deleted {len(deleted)} duplicate aspect row(s) from {len(groups) - len(skipped)} document(s); "
         f"skipped {len(skipped)}."
     )
+
+
+def _aspect_scan_collections() -> list[str]:
+    """Every collection that can hold aspect rows for the caller's tenant, sorted: each registry row (any lifecycle state) and each
+    collection a live document names.
+
+    ``_catalog_collections`` lists only the second kind, which misses a collection whose documents were all trashed: its aspect rows
+    still count for the engine's unique index and ``nx enrich aspects-duplicates`` is the way to clear them (nexus-8ps97).
+    """
+    from nexus.catalog.factory import make_catalog_reader  # noqa: PLC0415 — circular-dep avoidance; command-local import
+
+    cat = make_catalog_reader()
+    if cat is None:
+        raise click.ClickException("Catalog is empty. Index or store documents first.")
+    names = {str(n) for n in (cat.distinct_doc_collections() or [])}
+    names.update(str(row.get("name")) for row in (cat.list_collections() or []) if row.get("name"))
+    return sorted(names)
 
 
 def _catalog_collections(db) -> list[str]:

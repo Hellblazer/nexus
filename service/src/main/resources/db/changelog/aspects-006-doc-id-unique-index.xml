@@ -55,9 +55,12 @@
     statement here asks for ACCESS EXCLUSIVE, and none names a chunk table, a chunk leaf, a partition helper or the index
     builder (tests/test_changelog_continue_precondition_chunks_lint.py allows the CONTINUE changeset).
 
-    ROLLBACK. Drops the index and the function. An engine older than this change, run against a database that has the index,
-    would meet a unique violation on a second row for a document (its writer deletes the sibling after the insert): drop the
-    index first (DROP INDEX nexus.idx_doc_aspects_id_doc_id_uq) when going back.
+    ROLLBACK. Drops the index and the function. An engine older than this change (engine-service-v0.1.205 included), run against a
+    database that has the index, would meet a unique violation on a second row for a document (its writer deletes the sibling after
+    the insert): drop the index first (DROP INDEX nexus.idx_doc_aspects_id_doc_id_uq) when going back. Going forward again, this
+    changeset is RECORDED once the index is built, so a boot does not rebuild a dropped index: delete its DATABASECHANGELOG row
+    (id aspects-006-2) and restart; the boot log says so while the index is absent (AspectDocIdIndexCheck). The release runbook,
+    docs/agents/engine-service-release.md, carries the same steps and the rolling-deploy overlap.
 
     DATA EFFECT: none. aspects-006-1 creates a function and aspects-006-2 builds an index; no row is read for writing or
     written by either, and a duplicate is never resolved by this file.

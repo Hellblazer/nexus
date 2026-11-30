@@ -64,6 +64,12 @@ import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
  * The writers that take advisory locks follow it: a manifest or chunk writer takes its sweep gate shared (and the index-run lock) and
  * then its key share; a registration or mint takes the tuple lock and then writes the registry row (the catalog-051 triggers take the
  * same tuple lock); none takes a tuple lock and then a gate, and none takes a row lock before its key share.
+ *
+ * <p>One advisory lock sits after the registry row, on purpose (nexus-8ps97): {@code AspectDocIdReplace#lockDocument}, a transaction-scoped
+ * lock keyed by (tenant, collection id, document) that the live aspect upsert takes once it holds its key share and the catalog row, so two
+ * writers of one document queue instead of racing to the unique index. Nothing that retires a registry row takes it, and its holders wait
+ * for nothing but each other, so it adds no edge to the order above; the aspect upsert's {@code DeadlockRetry} still covers the
+ * registry-row cycles documented on {@code AspectRepository#upsertAspect}.
  * {@code FOR UPDATE} conflicts with {@code FOR KEY SHARE}, so a verb waits for the writers in flight on its rows and its re-home
  * includes their rows, and a writer that arrives after it waits, then reads the retired row (409 {@code collection_superseded}) instead of
  * filing rows into it: the bar is "live at commit" for EVERY writer, each of which takes the registry key share first, in its own

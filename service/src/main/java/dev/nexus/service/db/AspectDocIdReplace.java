@@ -11,6 +11,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.sql.SQLException;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -47,6 +48,13 @@ final class AspectDocIdReplace {
     static final int MAX_ATTEMPTS = 3;
 
     private static final String SQLSTATE_UNIQUE_VIOLATION = "23505";
+
+    /** Test-visible: the reruns {@link #retryOnRace} has issued, process-wide (a test snapshots it before and after). */
+    private static final java.util.concurrent.atomic.AtomicLong RACE_RETRIES = new java.util.concurrent.atomic.AtomicLong();
+
+    static long raceRetryCount() {
+        return RACE_RETRIES.get();
+    }
 
     private AspectDocIdReplace() { }
 
@@ -109,96 +117,178 @@ final class AspectDocIdReplace {
         return ids.isEmpty() ? 0 : ctx.deleteFrom(DOCUMENT_ASPECTS).where(DOCUMENT_ASPECTS.ID.in(ids)).execute();
     }
 
+    // ── the keep rule ───────────────────────────────────────────────────────────
+
     /**
-     * A bulk import's rows with one row per (collection, doc_id): the LAST row of a document wins, in the order given, like the
-     * (collection, source_path) dedupe the import already applies. A row with no doc_id is kept as it is.
+     * The one rule that says which of a document's two rows in a collection survives wherever a write is not a plain replace
+     * (the import verbs, a document move, a collection re-home or rename, a tenant load): the newer {@code extracted_at}, then the
+     * smaller {@code source_path}. It is what {@code nx enrich aspects-duplicates} keeps and what {@code CatalogMoves.moveAspects}
+     * keeps. A live write is not judged by it: the extraction just made replaces what is stored.
      */
-    static List<Map<String, Object>> lastPerDocument(List<Map<String, Object>> rows) {
+    static boolean beats(OffsetDateTime aAt, String aPath, OffsetDateTime bAt, String bPath) {
+        int c = aAt.toInstant().compareTo(bAt.toInstant());
+        return c > 0 || (c == 0 && aPath.compareTo(bPath) < 0);
+    }
+
+    /** SQL form of {@link #beats}: {@code a} beats {@code b} (the caller aliases the two row sets). */
+    static Condition beats(Field<OffsetDateTime> aAt, Field<String> aPath, Field<OffsetDateTime> bAt, Field<String> bPath) {
+        return aAt.gt(bAt).or(aAt.eq(bAt).and(aPath.lt(bPath)));
+    }
+
+    /** A bulk import's rows after the keep rule: one row per (collection, doc_id), and how many were dropped. */
+    record Deduped(List<Map<String, Object>> rows, int dropped) { }
+
+    /**
+     * A bulk import's rows with one row per (collection, doc_id): the row that {@link #beats} the others of its document is kept,
+     * whatever order the file lists them in. A row with no doc_id is kept as it is.
+     */
+    static Deduped newestPerDocument(List<Map<String, Object>> rows) {
         Map<String, Map<String, Object>> byDocument = new LinkedHashMap<>();
         List<Map<String, Object>> noDocument = new ArrayList<>();
+        int dropped = 0;
         for (var row : rows) {
             Object doc = row.get("doc_id");
             if (!(doc instanceof String d) || d.isBlank()) {
                 noDocument.add(row);
-            } else {
-                String key = row.get("collection") + "\u0000" + d;
-                byDocument.remove(key);   // re-insert: the later row takes the later position
+                continue;
+            }
+            String key = row.get("collection") + "\u0000" + d;
+            var held = byDocument.get(key);
+            if (held == null) {
                 byDocument.put(key, row);
+            } else {
+                dropped++;
+                if (beats(at(row), path(row), at(held), path(held))) {
+                    byDocument.put(key, row);
+                }
             }
         }
         List<Map<String, Object>> out = new ArrayList<>(byDocument.values());
         out.addAll(noDocument);
-        return out;
+        return new Deduped(out, dropped);
+    }
+
+    private static OffsetDateTime at(Map<String, Object> row) {
+        return AspectRepository.parseTs((String) row.get("extracted_at"));
+    }
+
+    private static String path(Map<String, Object> row) {
+        return String.valueOf(row.get("source_path"));
     }
 
     /** Statement-sized batches of document ids: well under the driver's bind limit. */
     private static final int DOC_ID_CHUNK = 1000;
 
     /**
-     * Delete, for every row of a bulk import (already one per document, {@link #lastPerDocument}), the rows its document holds in
-     * the same collection under ANOTHER source_path: the import's row replaces them, as the live write does.
+     * What an import verb does with the rows already stored for its documents: {@code losers} are the incoming rows a stored row
+     * of the same document {@link #beats} (they are not written), {@code replaced} the stored rows an incoming row beats (deleted).
+     */
+    record Reconciled(java.util.Set<Map<String, Object>> losers, int replaced) { }
+
+    /**
+     * Apply the keep rule between a bulk import's rows (already one per document, {@link #newestPerDocument}) and the rows the
+     * store holds for the same documents in the same collection under ANOTHER source_path. An incoming row that a stored row beats is
+     * reported in {@code losers} and nothing of the store is deleted for it; an incoming row that beats every stored sibling deletes them.
      *
      * @param collectionIds collection label to the id the import writes the row under
      */
-    static int dropSiblingsOfImport(DSLContext ctx, String tenant, Map<String, Long> collectionIds, List<Map<String, Object>> rows) {
-        Map<String, Map<String, String>> wantedByCollection = new LinkedHashMap<>();   // collection -> doc_id -> source_path
+    static Reconciled reconcileImport(DSLContext ctx, String tenant, Map<String, Long> collectionIds, List<Map<String, Object>> rows) {
+        Map<String, Map<String, Map<String, Object>>> wantedByCollection = new LinkedHashMap<>();   // collection -> doc_id -> row
         for (var row : rows) {
             Object doc = row.get("doc_id");
             if (doc instanceof String d && !d.isBlank() && row.get("collection") instanceof String c) {
-                wantedByCollection.computeIfAbsent(c, k -> new HashMap<>()).put(d, String.valueOf(row.get("source_path")));
+                wantedByCollection.computeIfAbsent(c, k -> new HashMap<>()).put(d, row);
             }
         }
-        int dropped = 0;
+        java.util.Set<Map<String, Object>> losers = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        List<Long> stray = new ArrayList<>();
         for (var entry : wantedByCollection.entrySet()) {
             String collection = entry.getKey();
-            Map<String, String> wanted = entry.getValue();
+            Map<String, Map<String, Object>> wanted = entry.getValue();
             List<String> docIds = new ArrayList<>(wanted.keySet());
             for (int i = 0; i < docIds.size(); i += DOC_ID_CHUNK) {
                 List<String> chunk = docIds.subList(i, Math.min(docIds.size(), i + DOC_ID_CHUNK));
-                List<Long> stray = new ArrayList<>();
-                for (var r : ctx.select(DOCUMENT_ASPECTS.ID, DOCUMENT_ASPECTS.DOC_ID, DOCUMENT_ASPECTS.SOURCE_PATH)
+                Map<String, List<Long>> strayByDoc = new HashMap<>();
+                for (var r : ctx.select(DOCUMENT_ASPECTS.ID, DOCUMENT_ASPECTS.DOC_ID, DOCUMENT_ASPECTS.SOURCE_PATH, DOCUMENT_ASPECTS.EXTRACTED_AT)
                         .from(DOCUMENT_ASPECTS)
                         .where(DOCUMENT_ASPECTS.TENANT_ID.eq(tenant).and(inCollection(collection, collectionIds.get(collection)))
                             .and(DOCUMENT_ASPECTS.DOC_ID.in(chunk)))
                         .fetch()) {
-                    if (!r.value3().equals(wanted.get(r.value2()))) {
-                        stray.add(r.value1());
+                    var incoming = wanted.get(r.value2());
+                    if (r.value3().equals(path(incoming))) {
+                        continue;   // the same row: the upsert overwrites it
                     }
+                    if (beats(r.value4(), r.value3(), at(incoming), path(incoming))) {
+                        losers.add(incoming);
+                    }
+                    strayByDoc.computeIfAbsent(r.value2(), k -> new ArrayList<>()).add(r.value1());
                 }
-                if (!stray.isEmpty()) {
-                    dropped += ctx.deleteFrom(DOCUMENT_ASPECTS).where(DOCUMENT_ASPECTS.ID.in(stray)).execute();
+                for (var e : strayByDoc.entrySet()) {
+                    if (!losers.contains(wanted.get(e.getKey()))) {
+                        stray.addAll(e.getValue());
+                    }
                 }
             }
         }
-        return dropped;
+        int replaced = 0;
+        for (int i = 0; i < stray.size(); i += DOC_ID_CHUNK) {
+            replaced += ctx.deleteFrom(DOCUMENT_ASPECTS)
+                .where(DOCUMENT_ASPECTS.ID.in(stray.subList(i, Math.min(stray.size(), i + DOC_ID_CHUNK)))).execute();
+        }
+        if (replaced > 0 || !losers.isEmpty()) {
+            log.info("event=aspect_import_reconciled replaced_stored={} kept_stored_over_incoming={}", replaced, losers.size());
+        }
+        return new Reconciled(losers, replaced);
     }
 
     /**
-     * A tenant load of a file that holds two aspect rows for one document of one collection is refused while the unique index
-     * stands: the load is a fidelity copy and does not choose which row to drop. The answer names the document and the step
-     * that clears it on the source install, {@value AspectDocIdIndexCheck#REMEDY}; {@code null} when the file holds none, or the
-     * index is absent (the rows then load as they are).
+     * A collection rename onto a collection that already holds rows of the same documents: for each document held on both sides the row
+     * that {@link #beats} the other stays and the other is deleted, so the rename's UPDATE never meets the unique index. Label-keyed, as the
+     * name-path rename is. Returns the rows deleted.
+     */
+    static int resolveRenameCollisions(DSLContext ctx, String tenant, String oldColl, String newColl) {
+        var o = DOCUMENT_ASPECTS.as("rename_old");
+        var n = DOCUMENT_ASPECTS.as("rename_new");
+        // the new side's row loses to an old side's row that beats it
+        int deleted = ctx.deleteFrom(n)
+            .where(n.TENANT_ID.eq(tenant).and(n.COLLECTION.eq(newColl))
+                .and(DSL.exists(ctx.selectOne().from(o)
+                    .where(o.TENANT_ID.eq(tenant).and(o.COLLECTION.eq(oldColl)).and(o.DOC_ID.eq(n.DOC_ID))
+                        .and(beats(o.EXTRACTED_AT, o.SOURCE_PATH, n.EXTRACTED_AT, n.SOURCE_PATH))))))
+            .execute();
+        // a new-side row that is left beats or ties every old row of its document: those old rows go
+        deleted += ctx.deleteFrom(o)
+            .where(o.TENANT_ID.eq(tenant).and(o.COLLECTION.eq(oldColl))
+                .and(DSL.exists(ctx.selectOne().from(n)
+                    .where(n.TENANT_ID.eq(tenant).and(n.COLLECTION.eq(newColl)).and(n.DOC_ID.eq(o.DOC_ID))))))
+            .execute();
+        return deleted;
+    }
+
+    /**
+     * A tenant load's staged {@code document_aspects} rows with one row per document of one collection: the row that {@link #beats}
+     * the others is kept, the rest are deleted from the STAGING table (never from the store), and the count is returned for the report.
+     * A row with no {@code collection_id} in a file that carries the column is outside the rule, as it is outside the unique index.
      *
-     * @param stage         the staged {@code document_aspects} rows of the file
+     * @param stage         the staged rows of the file
      * @param hasCollection whether the file carries a {@code collection_id} column (older files carry only the label)
      */
-    static String stagedDuplicate(DSLContext ctx, Table<?> stage, boolean hasCollection) {
-        if (!ctx.fetchExists(DSL.selectOne().from(DSL.table(DSL.name("pg_catalog", "pg_indexes")))
-                .where(DSL.field(DSL.name("schemaname"), String.class).eq("nexus"))
-                .and(DSL.field(DSL.name("indexname"), String.class).eq(INDEX)))) {
-            return null;
-        }
-        Field<String> label = DSL.field(DSL.name("s", "collection"), String.class);
-        Field<Object> key = hasCollection ? DSL.field(DSL.name("s", "collection_id")) : DSL.field(DSL.name("s", "collection"));
-        Field<String> doc = DSL.field(DSL.name("s", "doc_id"), String.class);
-        var hit = ctx.select(DSL.min(label), doc).from(stage.as("s"))
-            .where(doc.isNotNull())
-            .groupBy(key, doc).having(DSL.count().gt(1))
-            .orderBy(doc).limit(1).fetchOne();
-        return hit == null ? null
-            : "the file holds more than one aspect row for document " + hit.value2() + " in collection " + hit.value1()
-                + ", and the engine holds one per document: run `" + AspectDocIdIndexCheck.REMEDY + "` on the install the file "
-                + "came from, export again, and load that file";
+    static int dedupeStaged(DSLContext ctx, Table<?> stage, boolean hasCollection) {
+        Table<?> s = stage.as("s");
+        Table<?> t = stage.as("t");
+        String keyColumn = hasCollection ? "collection_id" : "collection";
+        Field<Object> sKey = DSL.field(DSL.name("s", keyColumn));
+        Field<Object> tKey = DSL.field(DSL.name("t", keyColumn));
+        Field<String> sDoc = DSL.field(DSL.name("s", "doc_id"), String.class);
+        Field<String> tDoc = DSL.field(DSL.name("t", "doc_id"), String.class);
+        return ctx.deleteFrom(s)
+            .where(DSL.exists(ctx.selectOne().from(t)
+                .where(sKey.eq(tKey).and(sDoc.eq(tDoc))
+                    .and(beats(DSL.field(DSL.name("t", "extracted_at"), OffsetDateTime.class),
+                            DSL.field(DSL.name("t", "source_path"), String.class),
+                            DSL.field(DSL.name("s", "extracted_at"), OffsetDateTime.class),
+                            DSL.field(DSL.name("s", "source_path"), String.class))))))
+            .execute();
     }
 
     /**
@@ -213,6 +303,7 @@ final class AspectDocIdReplace {
                 return write.get();
             } catch (RuntimeException ex) {
                 if (refusedByIndex(ex) && ++attempt < MAX_ATTEMPTS) {
+                    RACE_RETRIES.incrementAndGet();
                     log.info("event=aspect_doc_id_race_retry context={} attempt={} maxAttempts={}", context, attempt, MAX_ATTEMPTS);
                     continue;
                 }

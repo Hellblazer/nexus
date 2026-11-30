@@ -7527,7 +7527,8 @@ public final class CatalogRepository {
      *
      * <p>Where {@code target} already holds a row with the same unique key ({@code (tenant, collection,
      * source_path)} for aspects), or a row of the same document under another path (the unique index of
-     * aspects-006-2, nexus-8ps97), the target row stands and the source row is deleted.
+     * aspects-006-2, nexus-8ps97), the row the keep rule favours (newer {@code extracted_at}, then smaller
+     * {@code source_path}) stands and the other is deleted; a different document's row at the same path stands.
      * {@code document_highlights} is unique on {@code (tenant, doc_id)}, collection not included, so it
      * has no such case. {@code counts} receives the {@link #MOVE_SATELLITE_KEYS} counters.
      */
@@ -7555,7 +7556,23 @@ public final class CatalogRepository {
             throw new TombstonedDocumentException(docId, "move refused: document is tombstoned: " + docId);
         }
         var targetAspects = DOCUMENT_ASPECTS.as("move_target_aspects");
-        counts[1] = ctx.deleteFrom(DOCUMENT_ASPECTS)
+        // nexus-8ps97: a row of this document the target already holds stands only when the keep rule gives it the place (newer
+        // extracted_at, then smaller source_path, as CatalogMoves.moveAspects keeps); a target row a source row beats goes first, and
+        // the source row then moves. What is left of the target's rows beats or ties every source row, so the delete below drops
+        // the source's.
+        var sourceAspects = DOCUMENT_ASPECTS.as("move_source_aspects");
+        int beaten = ctx.deleteFrom(DOCUMENT_ASPECTS)
+            .where(DOCUMENT_ASPECTS.TENANT_ID.eq(tenant)
+                   .and(CollectionIdReads.is(gate3, tenant, DOCUMENT_ASPECTS.COLLECTION, DOCUMENT_ASPECTS.COLLECTION_ID, target))
+                   .and(DOCUMENT_ASPECTS.DOC_ID.eq(docId))
+                   .and(DSL.exists(ctx.selectOne().from(sourceAspects)
+                       .where(sourceAspects.TENANT_ID.eq(tenant)
+                              .and(CollectionIdReads.is(gate3, tenant, sourceAspects.COLLECTION, sourceAspects.COLLECTION_ID, source))
+                              .and(sourceAspects.DOC_ID.eq(docId))
+                              .and(AspectDocIdReplace.beats(sourceAspects.EXTRACTED_AT, sourceAspects.SOURCE_PATH,
+                                  DOCUMENT_ASPECTS.EXTRACTED_AT, DOCUMENT_ASPECTS.SOURCE_PATH))))))
+            .execute();
+        counts[1] = beaten + ctx.deleteFrom(DOCUMENT_ASPECTS)
             .where(DOCUMENT_ASPECTS.TENANT_ID.eq(tenant)
                    .and(CollectionIdReads.is(gate3, tenant, DOCUMENT_ASPECTS.COLLECTION, DOCUMENT_ASPECTS.COLLECTION_ID, source))
                    .and(DOCUMENT_ASPECTS.DOC_ID.eq(docId))
@@ -12243,6 +12260,7 @@ public final class CatalogRepository {
                                 Long targetId, Map<String, Integer> leftBehind) {
         final String source = scope.source();
         final String target = scope.target();
+        scope.beforeMove(ctx, t);   // nexus-8ps97: the target's rows a source row of the same document beats go first (document_aspects only)
         Condition where = scope.movable(ctx, t);
         var set = ctx.update(t.table()).set(t.collection(), target).set(t.collectionId(), targetId);
         Field<String> uri = noteUriColumn(t);
