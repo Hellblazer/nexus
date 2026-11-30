@@ -71,5 +71,6 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 
 - `conexus/agents/test-validator.md`: the body is cut to its keep-list: the shared Pre-flight, Post-flight and Tool Reference text is gone, because the SubagentStart hook's agent protocol block sends it once. It ships only with the client release that carries that block (src/nexus/hooks/subagent_start.py), never in a plugin-only cut, nexus-y1ijm.3.
 - `conexus/skills/asks/SKILL.md`: a reply that changes any answer sends nothing, not even the asks it left unchanged and even when it also says to send; the skill echoes the whole revised set again and waits for confirmation. Text only, nexus-y1ijm.3.
+- `conexus/hooks/scripts/_append_atomic.py`: new since v8.5.11; the plugin's hook scripts append hook.log and lockstep.log through an append-only handle on Windows (70c6ac9acc), the writer builds its kernel32 prototypes once per process and opens through _winapi.CreateFile (7553bdded2, 85d4a63419), and a failed CloseHandle no longer masks the open_osfhandle error (c7cd233adc). wren's changes; declared here by linda at halcyon's request.
 
 ## Deferred to the next client release
