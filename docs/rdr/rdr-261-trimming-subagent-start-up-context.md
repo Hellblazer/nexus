@@ -723,7 +723,9 @@ enforces the read. If Phase 1 is delayed, it is the fallback (Failure Modes).
 - `omitClaudeMd` ignored (old client): the local copy loads CLAUDE.md and the
   rules file, as today plus the file.
 - The drift test red after a plugin edit: develop is red until the copies are
-  regenerated, which is the intended signal.
+  regenerated, which is the intended signal. Any commit that changes one of
+  the five source agents (a later edit, the body cuts, or their revert under
+  Day 2 Operations) therefore regenerates the copies in the same commit.
 
 ## Implementation Plan
 
@@ -962,15 +964,23 @@ SQLite substrate. Done when the three are recorded in T2.
 | --- | --- | --- | --- | --- | --- |
 | `.nexus/subagent-rules.md` | N/A (one tracked file) | `nx settings check` names the file and its size | Remove the keys, then the file | `nx settings check`; a local-copy transcript | git |
 | `subagent_rules`, `subagent_rules_agents` | `nx settings check` | Same | Edit `project.json` | Same | git |
-| `.claude/agents/nexus-*.md` | `ls .claude/agents` | the generated header line | Remove with the AGENTS.md line | `gen_local_agents.py --check` | git |
+| `.claude/agents/nexus-*.md` | `ls .claude/agents` | the generated header line | Remove with the AGENTS.md line, the two keys, the rules file, the drift test and the generator (the omit-half rollback below) | `gen_local_agents.py --check` | git |
 
 Rollback, by half:
 
 - **Omit half** (the local copies and the rules file): one nexus commit that
-  removes the AGENTS.md dispatch line, the five copies and the two keys.
-  Sessions then dispatch the plugin agents, which load CLAUDE.md as today. No
-  release.
-- **Body cuts and protocol block**: revert the commits; conexus release.
+  removes the AGENTS.md dispatch line, the five copies, the two keys, the
+  rules file `.nexus/subagent-rules.md`, the drift test
+  `tests/test_local_agent_copies.py` and the generator
+  `scripts/gen_local_agents.py`, and the nexus-side dispatch edits of
+  Activation Step 2. Removing the test with the copies keeps develop green: a
+  test left behind fails on the missing copies, on finding fewer than five
+  and on a list that no longer names five. Sessions then dispatch the plugin
+  agents, which load CLAUDE.md as today. No release.
+- **Body cuts and protocol block**: revert the commits; conexus release. While
+  the copies exist, the revert commit also reruns the generator and commits
+  the regenerated copies, since a revert changes the five source agents and
+  the drift test fails on any copy built from the cut bodies.
 
 ### New Dependencies
 
