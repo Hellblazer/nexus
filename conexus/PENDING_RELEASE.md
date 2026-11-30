@@ -47,4 +47,6 @@ it is until moved back deliberately.
 
 ONE PATH PER BULLET, on the bullet's FIRST line.
 
+- `sn/hooks/scripts/subagent_start.py`: an agent type that is a plain file name has its Serena and Context7 sections dropped when its own `.claude/agents/<type>.md` (project, then user) denies the server in `disallowedTools`; the `conexus:` sets are unchanged, any failure falls back to them. Inert until the next client release moves the sn pin, nexus-y1ijm.4.
+
 ## Deferred to the next client release
