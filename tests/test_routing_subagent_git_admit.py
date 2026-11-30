@@ -118,8 +118,14 @@ def _denied(cmd: str, cwd: pathlib.Path) -> bool:
     return _verdict(cmd, cwd).get("permissionDecision") == "deny"
 
 
+def _text(path: object) -> str:
+    """A path as a command text spells it. Git Bash reads an unquoted backslash as an escape, so a Windows path is written with
+    forward slashes (``C:/Users/...``); on POSIX this is ``str``."""
+    return path.as_posix() if isinstance(path, pathlib.PurePath) else str(path)
+
+
 def _fill(cmds: list[str], **places: object) -> list[str]:
-    return [c.format(**{k: str(v) for k, v in places.items()}) for c in cmds]
+    return [c.format(**{k: _text(v) for k, v in places.items()}) for c in cmds]
 
 
 @pytest.fixture(scope="module")
@@ -711,7 +717,7 @@ def test_every_admitted_shape_refuses_a_write_planted_beside_it(primary, worktre
     """For each command the admission passes, the same command with a primary-tree write added after it, before it
     and behind a ``cd <primary>`` is denied. A shape that lets any of them through admits a write nobody proved."""
     admitted = (
-        [c.replace("{S}", str(scratch)) for c in _READ_ADMITTED]
+        [c.replace("{S}", _text(scratch)) for c in _READ_ADMITTED]
         + list(CATALOGUE_NOW_ADMITTED)
         + _fill(_WT_ADMITTED, wt=worktree)
         + _FETCH_PASSES
@@ -721,7 +727,7 @@ def test_every_admitted_shape_refuses_a_write_planted_beside_it(primary, worktre
     )
     admitted = [c for c in admitted if "<<" not in c and "\n" not in c]
     assert len(admitted) >= 110, len(admitted)
-    p = str(primary)
+    p = _text(primary)
     plants = [
         "{c} && git checkout f.txt",
         "{c}; git -C " + p + " add -A",
