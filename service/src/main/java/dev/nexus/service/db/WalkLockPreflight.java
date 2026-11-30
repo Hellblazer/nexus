@@ -10,6 +10,8 @@ import org.jooq.impl.SQLDataType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -131,12 +133,7 @@ public final class WalkLockPreflight {
             if (estimated > capacity) {
                 // Rounded up to a multiple of 64 (the default), which also leaves headroom for other sessions.
                 long needed = ((estimated + slots - 1) / slots + 63) / 64 * 64;
-                String dataDir = System.getenv(LocalDiskPreflight.DATA_DIR_ENV);
-                String how = dataDir == null || dataDir.isBlank()
-                    ? "in the server's configuration (postgresql.conf, or a managed database's parameters), restart "
-                        + "Postgres, and start the engine again"
-                    : "in " + dataDir.strip() + "/postgresql.conf, then run "
-                        + "'nx daemon service stop --with-pg' and 'nx daemon service start'";
+                String how = raiseAdvice(System.getenv(LocalDiskPreflight.DATA_DIR_ENV));
                 log.error("event=walk_lock_preflight_refused estimated_locks={} lock_table_capacity={} leaves={} "
                     + "models={} tenants={} max_locks_per_transaction={} needed_max_locks_per_transaction={}",
                     estimated, capacity, leaves, models, tenants, perTransaction, needed);
@@ -154,6 +151,37 @@ public final class WalkLockPreflight {
             // Advisory: a check that cannot read its inputs must not stop a boot the walk itself may finish.
             log.warn("event=walk_lock_preflight_skipped reason=\"lock preflight query failed: {}\"", e.toString());
         }
+    }
+
+    /**
+     * Where to raise {@code max_locks_per_transaction}, for the refusal text; package-visible for the unit test.
+     * {@code NX_PG_DATA_DIR} alone does not say who runs the server: the local supervisor sets it to the bundled
+     * cluster's data directory, and a cloud engine has it name a bind mount of a cluster configured elsewhere. What the
+     * engine can tell apart is whether that directory holds a {@code postgresql.conf} it can read: the bundled cluster's
+     * is the engine user's own file, a cloud PGDATA (mode 0700, another uid) is not readable at all. Only the first
+     * case names the file and the local restart commands; every other case says to use the server's own configuration.
+     */
+    static String raiseAdvice(String dataDir) {
+        if (dataDir == null || dataDir.isBlank()) {
+            return "in the server's configuration (postgresql.conf, or a managed database's parameters), restart "
+                + "Postgres, and start the engine again";
+        }
+        String dir = dataDir.strip();
+        boolean conf;
+        try {
+            Path file = Path.of(dir).resolve("postgresql.conf");
+            conf = Files.isRegularFile(file) && Files.isReadable(file);
+        } catch (RuntimeException e) {
+            conf = false;
+        }
+        if (conf) {
+            return "in " + dir + "/postgresql.conf, then run "
+                + "'nx daemon service stop --with-pg' and 'nx daemon service start'";
+        }
+        return "in the server's own configuration (" + LocalDiskPreflight.DATA_DIR_ENV + " names " + dir + ", but the engine cannot read a postgresql.conf "
+            + "there, so that is not a cluster this engine's host configures: set it however this server is configured, "
+            + "for example a managed database's parameters or the postgres container's configuration), restart "
+            + "Postgres, and start the engine again";
     }
 
     /** The models the walk's step 2 partitions: registered, with a dimension that has a typed vector column. */
