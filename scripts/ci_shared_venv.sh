@@ -335,12 +335,17 @@ take_over_lock() {
 # that release made the waiter fall back to its own sync (develop red at c7a36fb51f, CI shard 3:
 # one of three waiters used=false). So the mkdir is tried again: contention lets a retry succeed or
 # fail on a lock that is there, while a real fault (an unwritable or full venvs dir) fails every try.
+# Three tries, 0.1 s apart: reading contention as a fault on all three needs three separate
+# claim-and-release cycles by other jobs, each landing in one of these gaps, and the pause keeps
+# the tries from running back to back inside one burst of releases. A fault costs 0.2 s before the
+# fallback, and a wrong fallback costs only this job's own uv sync, never a wrong venv.
 claim_lock() {
   local tries=0
   until mkdir -- "$lockdir" 2>/dev/null; do
     [ -d "$lockdir" ] && return 1                 # held by another job: the caller waits
     tries=$((tries + 1))
     [ "$tries" -lt 3 ] || warn_fallback "cannot create the build lock $lockdir"   # not a held lock: a real fault
+    sleep 0.1
   done
   (set -C; printf '%s\n' "$me" > "$lockdir/owner") 2>/dev/null && return 0
   # A mkdir that "succeeded" for a lost race can find the directory already released and gone (the
