@@ -734,7 +734,8 @@ install` composed from a conexus body (`_composed_from_conexus`, found by the
 marker line that command writes; Phase 2 Step 2). It carries only text that is the same
 in every body today: read the T1, T2 and T3 tiers before work, validate the
 relay's required fields and, when one is missing, run the recovery steps the
-body names (search T3, T2 and T1, then flag the gap), write findings back
+body names (search T3, T2 and T1, then `bd list --status=in_progress` only where the
+project has a `.beads/` directory, then flag the gap), write findings back
 before returning, and skip the nexus tool steps when the tools are absent. It
 does not carry the Next Step instruction: each agent's target and condition
 differ (research 14), so each body keeps its own. It replaces `_RELAY` for

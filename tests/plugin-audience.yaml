@@ -579,6 +579,24 @@ constants:
   evidence: 'RDR-261: the tier reads, the relay table and recovery, the write-back and the tool-absent skip every agent body repeated, sent once; for conexus: agent types, the types a project lists and a user-scope agent nx agents install composed from a conexus body, in place of the relay table alone'
   target_state: as is
   phase: '-'
+- id: nexus.hooks.subagent_start:_PROTOCOL_HEAD
+  audience: EVERY-USER
+  gate: none
+  evidence: 'RDR-261: the first part of _AGENT_PROTOCOL (the tier reads, the relay table, the recovery sentence up to its last always-sent step)'
+  target_state: as is
+  phase: '-'
+- id: nexus.hooks.subagent_start:_PROTOCOL_BD_STEP
+  audience: EVERY-USER
+  gate: data
+  evidence: 'nexus-y1ijm.2: the bd recovery step is sent only where the payload project has a .beads/ directory (_agent_protocol); a user repository has no beads'
+  target_state: as is
+  phase: '-'
+- id: nexus.hooks.subagent_start:_PROTOCOL_TAIL
+  audience: EVERY-USER
+  gate: none
+  evidence: 'RDR-261: the end of _AGENT_PROTOCOL (flag the gap, the write-back)'
+  target_state: as is
+  phase: '-'
 - id: nexus.hooks.subagent_start:_ORCH_HEAD
   audience: EVERY-USER
   gate: none
