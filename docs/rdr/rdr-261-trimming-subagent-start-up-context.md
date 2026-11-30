@@ -103,7 +103,7 @@ CLAUDE.md, SubagentStart, settings, audience, lockstep.
 | --- | --- | --- |
 | RDR-259 (closed) | Origin | It made `.nexus/project.json` the place a project turns on plugin behaviour, with the rule that a hook's text reaches every user unless a setting turns it on. The rules file is two new project settings in its table (`_audience.SETTINGS`, in both copies of `_audience.py`), declared in `tests/plugin-audience.yaml`. Its rationale still holds and binds this design. |
 | RDR-258 (accepted) | Precedent | Its rule (h): a new accounting check (ratchet, ceiling, census, text pin) lands in report mode with an owner. This RDR adds one check that fails instead, the drift test on the generated agent copies, under Sam's narrowing of rule (h) for that test (T2 `nexus/sam-ruling-rdr261-scope-agentsmd-drift-2026-11-29`, item 3; research 19); it is named as such where it is specified. |
-| RDR-260 (draft, unpushed, branch `feature/git-guard-target-rule-rdr`) | Adjacent draft | The subagent git guard by resolved target. No shared code. Sam's accept ruling 4 puts RDR-260 Phase 1 and this RDR's hook plus body cuts in one combined conexus release; see Activation Step 1. |
+| RDR-260 (accepted on develop, commit dc27e18f73) | Adjacent | The subagent git guard by resolved target. No shared code. Sam's accept ruling 4 puts RDR-260 Phase 1 and this RDR's hook plus body cuts in one combined conexus release; see Activation Step 1. |
 | RDR-215 | Precedent | It ported the SubagentStart hook to Python; the module docstring's "move, do not rewrite" rule governs any edit to its classification regexes. |
 | RDR-143 | Precedent | The plugin and CLI version lockstep. An upgrade takes effect the next session (research 10), so the first session after an update runs the new agent files against the old hook. |
 
@@ -342,7 +342,10 @@ the Claude Code hooks reference, and a reading of `conexus/agents/*.md`,
 
 - [x] In the nexus directory, `omitClaudeMd` on a project agent drops at least
   the user's ~/.claude/CLAUDE.md. — **Status**: Verified (Phase 0 Step 4:
-  all four instruction files drop, outcome O1) — **Method**: Spike
+  all four instruction files drop, outcome O1). It holds for a project agent
+  through the linked-worktree runs, which loaded the agent from a project
+  file; the primary-checkout runs passed it as `--agents` JSON and agree
+  with them — **Method**: Spike
 - [x] An older Claude Code (below 2.1.271) ignores the key without error. —
   **Status**: Verified (Phase 0 Step 1: client 2.1.270) — **Method**: Spike
   and changelog
@@ -417,8 +420,8 @@ exactly these changes and copies every other byte:
   `disallowedTools: [mcp__plugin_sn_serena, Skill]`, which drops the skill
   listing from their first turn (Sam's accept ruling 1). The three analyst
   copies keep Skill. Neither reviewer body calls the Skill tool: the skill
-  names in code-review-expert.md:60 and substantive-critic.md:274-276, 307
-  are context, not calls;
+  names in code-review-expert.md:60, substantive-critic.md:61 and
+  substantive-critic.md:274-276, 307 are context, not calls;
 - frontmatter gains a YAML comment line naming the source file and its git
   blob id, and saying the file is generated and is not edited by hand;
 - in the `description:` and body, a name of one of the five agents is
@@ -564,7 +567,7 @@ the checkout at or above `CLAUDE_PROJECT_DIR`, :334-342, which stays at the
 primary for a worktree subagent). RDR-259 chose the session root so the text
 keys do not depend on a worktree's base (RDR-259 Decision 1), and lets the
 payload checkout's copy add only strictness (the copy is read with
-`_STRICTNESS_KEYS` only, `_audience.py:875`). For these two keys the
+`_STRICTNESS_KEYS` only, `_audience.py:872`). For these two keys the
 dependency on the base is the point: the rules a reviewer applies are the
 ones of the branch under review, and reading the primary would review a
 branch that changes the rules file against develop's copy. The departure
@@ -841,9 +844,11 @@ enforces the read. If Phase 1 is delayed, it is the fallback (Failure Modes).
   nexus directory.
 - Positive: the shared protocol has one home, so a protocol change is one
   edit.
-- Neutral for other plugin users: their agents keep CLAUDE.md. What changes
-  for them is the body cuts and the protocol block, and the saving those
-  bring.
+- For other plugin users: their agents keep CLAUDE.md. What changes for them
+  is the body cuts and the protocol block, with the saving those bring and
+  one cost: in the version-skew window (a plugin that updated while the nx
+  CLI did not) their agents run the cut bodies without the block for a
+  session (Risks and Mitigations, third risk).
 - Negative: nexus carries five generated files and a generator, and its
   sessions must dispatch the `nexus-` names to get the saving; a session that
   dispatches the plugin name gets today's behaviour, and the plugin commands
@@ -945,9 +950,11 @@ enforces the read. If Phase 1 is delayed, it is the fallback (Failure Modes).
 - `omitClaudeMd` ignored (old client): the local copy loads CLAUDE.md and the
   rules file, as today plus the file.
 - The drift test red after a plugin edit: develop is red until the copies are
-  regenerated, which is the intended signal. Any commit that changes one of
-  the five source agents (a later edit, the body cuts, or their revert under
-  Day 2 Operations) therefore regenerates the copies in the same commit.
+  regenerated, which is the intended signal. The body cuts land before the
+  copies exist: Activation Step 2 builds the copies from the cut bodies.
+  After that, any commit that changes one of the five source agents (a later
+  edit, or a revert of the body cuts under Day 2 Operations) regenerates the
+  copies in the same commit.
 
 ## Implementation Plan
 
@@ -978,8 +985,10 @@ eval. It is not dropped; dropping it is Sam's call.
 #### Phase 0 outcome (2026-11-29)
 
 Outcome **O1** (T2 `nexus/rdr261-phase0-probe-2026-11-29`; Claude Code
-2.1.332, the conexus code-review-expert body as a project agent, one
-read-only dispatch per variant on `tests/test_gate_advisory.py`). First-turn
+2.1.332, the conexus code-review-expert body, one read-only dispatch per
+variant on `tests/test_gate_advisory.py`). In the linked worktree the agent
+was a project agent file in its `.claude/agents/`; in the primary checkout,
+where no file was placed, it was passed as `--agents` JSON. First-turn
 tokens:
 
 | Working directory | (a) no key | (b) `omitClaudeMd` | (d) `omitClaudeMd`, Skill disallowed |
