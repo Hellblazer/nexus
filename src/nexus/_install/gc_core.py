@@ -287,6 +287,39 @@ def gc_log_path() -> Path:
     return base / "logs" / GC_LOG_NAME
 
 
+def _open_append(path: Path, mode: int) -> int:
+    """A write descriptor on *path*, created if absent, whose every ``os.write`` lands at the end.
+
+    A stdlib-only mirror of ``nexus._append_atomic.open_append_atomic(path, create=True,
+    exclusive=False, mode=mode)``, which is the canonical copy and states the bound (local
+    file systems only): this file runs with nexus absent and cannot import it. POSIX is
+    ``O_APPEND``. On Windows the CRT's ``O_APPEND`` is a seek then a separate ``WriteFile``
+    and concurrent runs overwrite each other's lines, so the file opens with
+    ``FILE_APPEND_DATA`` access only and the kernel places each write at the end. Change the
+    two together; ``tests/test_append_atomic.py`` drives this one from several processes.
+    """
+    if sys.platform != "win32":
+        return os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, mode)
+    import ctypes  # noqa: PLC0415 -- Windows only
+    import msvcrt  # noqa: PLC0415 -- Windows only
+    from ctypes import wintypes  # noqa: PLC0415 -- Windows only
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    create_file = kernel32.CreateFileW
+    create_file.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                            wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    create_file.restype = wintypes.HANDLE
+    # FILE_APPEND_DATA, share read|write|delete, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL
+    handle = create_file(os.fspath(path), 0x0004, 0x0007, None, 4, 0x80, None)
+    if handle is None or handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        return msvcrt.open_osfhandle(handle, 0)  # binary, and no CRT seek
+    except BaseException:
+        kernel32.CloseHandle(wintypes.HANDLE(handle))
+        raise
+
+
 class _Recorder:
     """Appends JSON lines to the gc record AS THE RUN GOES, each one flushed and
     fsynced before the caller moves on: a ``gc_reap_begin`` line is on disk
@@ -323,8 +356,9 @@ class _Recorder:
             return
         self._rotate()
         try:
-            # 0600: the lines name parent commands. O_APPEND keeps concurrent runs' lines whole.
-            fd = os.open(self._path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            # 0600: the lines name parent commands. Each line lands whole at the end of the file
+            # whatever else is writing it (O_APPEND on POSIX; see _open_append for Windows).
+            fd = _open_append(self._path, 0o600)
             with os.fdopen(fd, "a", encoding="utf-8") as fh:
                 if not self._mode_checked:
                     self._mode_checked = True

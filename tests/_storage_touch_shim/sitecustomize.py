@@ -104,9 +104,11 @@ def _append(line: dict) -> None:
     path = os.environ.get(_LOG_ENV)
     if not path or not _active():
         return
+    # Not nexus._append_atomic.open_append_atomic: this shim runs at interpreter start, where nexus may not
+    # import yet, and it must stay self-contained. O_APPEND is not atomic on Windows (a seek, then a separate write).
     fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
     try:
-        os.write(fd, (json.dumps(line) + "\n").encode())  # one write: atomic enough for O_APPEND lines
+        os.write(fd, (json.dumps(line) + "\n").encode())  # one write per line
     finally:
         os.close(fd)
 
