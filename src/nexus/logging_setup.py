@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 from __future__ import annotations
 
+import locale
 import logging
 import logging.handlers
 import os
@@ -22,8 +23,8 @@ class _AppendStream:
 
     No buffer, so a record reaches the file whole in a single write (a buffered text stream splits a record longer than its
     buffer into several, and two processes' pieces would interleave). Lines end in LF on every platform. It implements the
-    few calls the handler makes (``write``, ``flush``, ``close``, ``fileno``) and no position: a Windows append handle has no
-    file pointer, so the handler asks for the file's size in :meth:`AppendRotatingFileHandler.shouldRollover`.
+    few calls the handler makes (``write``, ``flush``, ``close``, ``fileno``) and no position: the handler reads the size and
+    the identity of the file from the descriptor (``os.lseek`` and ``os.fstat`` both work on a Windows append-only handle).
     """
 
     def __init__(self, fd: int, encoding: str, errors: str) -> None:
@@ -53,32 +54,45 @@ class AppendRotatingFileHandler(logging.handlers.RotatingFileHandler):
     On Windows the CRT's append mode (what ``open(path, "a")`` uses) seeks to the end and then writes as a separate step, so
     two processes writing ``hook.log`` at once overwrite each other's lines; six processes lost 20 to 30 percent of theirs on
     qwent. This handler opens the file through :func:`nexus._append_atomic.open_append_atomic` instead. That handle shares
-    delete, so a process that has the file open does not stop another's rotation from renaming it. The size it rotates on is
-    the file's own, read from the descriptor, not a position counted since this process opened it. Rotation itself is as racy
-    between processes as the standard handler's.
+    delete, so a process that has the file open no longer stops another's rotation from renaming it (on Windows the standard
+    handler's rename failed while a peer held the file). The cost is that the peer is now left holding the renamed file, so
+    before each record the handler compares its descriptor with the file at the path (``os.fstat`` against ``os.stat``, device
+    and inode) and reopens when they differ or the file is gone, as ``WatchedFileHandler`` does. The size it rotates on is the
+    file's own, read from the descriptor, not a position counted since this process opened it. Two processes that cross the cap
+    together can both rotate, as with the standard handler.
 
-    Lines end in LF on Windows too (the standard handler's text stream wrote CRLF there).
+    Lines end in LF on Windows too (the standard handler's text stream wrote CRLF there). A ``None`` or ``"locale"`` encoding
+    (the ``logging`` default on 3.13) is the locale's preferred encoding, as ``open()`` would use.
     """
 
     def _open(self) -> _AppendStream:  # type: ignore[override]
         fd = open_append_atomic(self.baseFilename, create=True, exclusive=False, mode=0o666)
-        return _AppendStream(fd, self.encoding or "utf-8", self.errors or "strict")
+        encoding = self.encoding
+        if encoding in (None, "locale"):
+            encoding = locale.getpreferredencoding(False)
+        return _AppendStream(fd, encoding, self.errors or "strict")
 
-    def _size(self) -> int:
+    def _reopen_if_replaced(self) -> None:
+        """Reopen the file when another process rotated it away from under this handler, or removed it."""
         try:
-            return os.lseek(self.stream.fileno(), 0, os.SEEK_END)
-        except OSError:  # a handle that cannot seek: ask the file system by name
-            try:
-                return os.path.getsize(self.baseFilename)
-            except OSError:
-                return 0
+            on_disk = os.stat(self.baseFilename)
+        except FileNotFoundError:
+            on_disk = None
+        except OSError:
+            return  # cannot tell: keep writing where we are
+        held = os.fstat(self.stream.fileno())
+        if on_disk is None or (on_disk.st_dev, on_disk.st_ino) != (held.st_dev, held.st_ino):
+            self.stream.close()
+            self.stream = self._open()
 
     def shouldRollover(self, record: logging.LogRecord) -> bool:
         if self.stream is None:  # delay was set
             self.stream = self._open()
+        else:
+            self._reopen_if_replaced()
         if self.maxBytes <= 0:
             return False
-        size = self._size()
+        size = os.lseek(self.stream.fileno(), 0, os.SEEK_END)
         if not size:  # never roll an empty file over
             return False
         if size + len("%s\n" % self.format(record)) < self.maxBytes:

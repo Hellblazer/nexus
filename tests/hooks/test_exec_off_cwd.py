@@ -260,7 +260,6 @@ def test_the_lockstep_action_spawns_path_uv_and_nx(
     mod = _load(_SCRIPTS / "version_lockstep_action.py", "version_lockstep_action_offcwd")
     seen = _record(mod, monkeypatch)
     monkeypatch.setattr(mod, "log_event", lambda *a, **k: None)  # the platform is faked: its appender would take the Windows branch
-    monkeypatch.setenv("NX_LOCKSTEP_LOG", str(tmp_path / "lockstep.log"))
     mod.uv_receipt_present()
     assert mod.installed_nx_version() == "1.2.3"
     assert mod.run_cmd(["nx", "upgrade"]) is True

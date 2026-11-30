@@ -296,7 +296,7 @@ def _open_append(path: Path, mode: int) -> int:
     ``O_APPEND``. On Windows the CRT's ``O_APPEND`` is a seek then a separate ``WriteFile``
     and concurrent runs overwrite each other's lines, so the file opens with
     ``FILE_APPEND_DATA`` access only and the kernel places each write at the end. Change the
-    two together; ``tests/test_append_atomic.py`` drives this one from several processes.
+    three together; ``tests/test_append_atomic.py`` drives this one from several processes.
     """
     if sys.platform != "win32":
         return os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, mode)
