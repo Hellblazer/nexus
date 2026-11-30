@@ -305,6 +305,7 @@ def test_the_exit_trap_stops_the_worker_then_the_service_and_removes_the_sandbox
         assert seen["NX_LOCAL"] == "1" and "/prose-engine-" in seen["HOME"] and not [k for k in seen if k.startswith("UV_")]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the pids are bash/MSYS pids, not Win32 pids")
 def test_teardown_composes_with_the_guards_trap_lock_copies_and_jobs(box: Box) -> None:
     body = ('local_engine_start t\nmkdir -p "$WT/docs/zz-x"; runner_track docs/zz-x\n'
             'sleep 60 &\nprintf "%s" "$!" > "$TMPDIR/../job.pid"\nexit 0')
@@ -328,6 +329,7 @@ def test_a_run_with_the_local_engine_off_calls_no_nx_at_all(box: Box) -> None:
     assert proc.returncode == 0 and box.calls() == []
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the pids are bash/MSYS pids, not Win32 pids")
 def test_a_process_still_naming_the_sandbox_keeps_it_and_is_reported_not_killed(box: Box) -> None:
     body = ('local_engine_start t\nbash -c \'sleep 20; :\' prose-survivor "$LOCAL_ENGINE_DIR" >/dev/null 2>&1 &\n'
             'printf "%s" "$!" > "$TMPDIR/../survivor.pid"\nprintf "%s" "$LOCAL_ENGINE_DIR" > "$TMPDIR/../sandbox.txt"\n'

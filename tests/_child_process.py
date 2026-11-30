@@ -202,7 +202,7 @@ def stop_group(proc: subprocess.Popen, *, grace_s: float = 5.0) -> None:
 def pid_alive(pid: int) -> bool:
     """Is *pid* alive? POSIX: ``kill(pid, 0)``, EPERM counting as alive. Windows: the
     product's ``service_registry.pid_alive``; ``os.kill(pid, 0)`` there is
-    ``TerminateProcess`` with exit code 0, not a probe."""
+    ``CTRL_C_EVENT`` to the target's console group, not a probe."""
     if not _POSIX:
         from nexus.daemon.service_registry import pid_alive as _registry_pid_alive  # noqa: PLC0415 — deferred: Windows path only
 

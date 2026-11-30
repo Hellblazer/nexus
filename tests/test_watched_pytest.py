@@ -71,7 +71,7 @@ def test_a_failing_run_keeps_pytests_exit_code(tmp_path: Path) -> None:
     assert (code, status["state"]) == (1, "failed")
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the grandchild probe uses os.kill(pid, 0), which is TerminateProcess on Windows")
+@pytest.mark.skipif(sys.platform == "win32", reason="the grandchild probe uses os.kill(pid, 0), which is CTRL_C_EVENT on Windows")
 def test_a_hang_is_killed_with_its_tree_and_the_test_is_named(tmp_path: Path) -> None:
     pid_file = tmp_path / "grandchild.pid"
     t0 = time.monotonic()
