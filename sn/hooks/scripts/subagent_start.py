@@ -34,11 +34,18 @@ an agent to ToolSearch a server it cannot call costs it a turn. The denial
 sets below are kept equal to ``conexus/agents/*.md`` by
 ``tests/test_sn_plugin.py::TestDeniedServersGetNoSection``; this hook cannot
 read another plugin's frontmatter at run time. Any other agent type that is a
-plain file name is looked up where Claude Code looks it up, ``<project>/.claude/agents/<type>.md``
-then ``~/.claude/agents/<type>.md`` (nexus-y1ijm.4), and its own ``disallowedTools`` decides the same
-way; the plugin names no project's agents. A failure to derive falls back to the sets.
-The former task-text
-heuristic skipped Serena for any prompt containing "investigate", "audit",
+plain file name is looked up as ``.claude/agents/<type>.md`` in the closest directory, walking up
+from the payload cwd to the first ``.git``, that holds it; then under ``CLAUDE_PROJECT_DIR``; then
+under ``CLAUDE_CONFIG_DIR`` or ``~/.claude`` (nexus-y1ijm.4). Its own ``disallowedTools`` decides the
+same way; the plugin names no project's agents. A failure to derive falls back to the sets.
+
+What the lookup does not do, kept on purpose: Claude Code identifies an agent by its frontmatter
+``name`` and scans the agents folders recursively, while this hook matches by file stem only (and
+checks that the file's ``name`` equals the type); definitions from managed settings or ``--agents``
+are not seen. Each of those gaps ends in the full injection for that agent, or at worst drops
+advisory text from an agent that could have used it. A ``tools:`` allowlist is not read either.
+
+The former task-text heuristic skipped Serena for any prompt containing "investigate", "audit",
 "package", "dependency" or "migrate", which is most debugger and developer
 briefs; that was guessing, this is the agent's own declaration.
 
@@ -99,6 +106,9 @@ CONTEXT7_SERVER = "mcp__plugin_sn_context7"
 #: belong to the sets), no '/', no leading '.', so it can never leave the agents directory.
 _PLAIN_TYPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 
+#: Windows device names; ``con.md`` opens the console there, so such a type is never looked up.
+_RESERVED_NAMES = frozenset({"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))})
+
 #: The most of an agent file read; a frontmatter that does not close inside it is not derived.
 _FRONTMATTER_BYTES = 8192
 _MAX_WALK = 16
@@ -115,7 +125,7 @@ def _read_head(path: pathlib.Path) -> str | None:
     regular file after the open, and any other OS error, means "not derived". A symlink to a regular
     file is read (dotfile managers link agents).
     """
-    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0)
     try:
         fd = os.open(path, flags)
     except (FileNotFoundError, NotADirectoryError):
@@ -125,7 +135,7 @@ def _read_head(path: pathlib.Path) -> str | None:
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise _NotDerived("not a regular file")
-        return os.read(fd, _FRONTMATTER_BYTES).decode("utf-8", errors="replace")
+        return os.read(fd, _FRONTMATTER_BYTES).decode("utf-8-sig", errors="replace")
     except OSError as exc:
         raise _NotDerived(str(exc)) from exc
     finally:
@@ -196,16 +206,15 @@ def _candidate_files(agent: str, cwd: str) -> list[pathlib.Path]:
     """Where Claude Code looks for an agent file, project scope before user scope."""
     name = agent + ".md"
     dirs: list[pathlib.Path] = []
-    project = os.environ.get("CLAUDE_PROJECT_DIR", "")
-    if project:
-        dirs.append(pathlib.Path(project))
     if cwd:
         here = pathlib.Path(cwd)
         for d in (here, *here.parents)[:_MAX_WALK]:
-            if d not in dirs:
-                dirs.append(d)
+            dirs.append(d)
             if (d / ".git").exists():
                 break
+    project = os.environ.get("CLAUDE_PROJECT_DIR", "")
+    if project and pathlib.Path(project) not in dirs:
+        dirs.append(pathlib.Path(project))
     files = [d / ".claude" / "agents" / name for d in dirs]
     config = os.environ.get("CLAUDE_CONFIG_DIR", "")
     files.append((pathlib.Path(config) if config else pathlib.Path.home() / ".claude") / "agents" / name)
@@ -218,7 +227,7 @@ def _derived_denials(agent: str, cwd: str) -> tuple[bool, bool] | None:
     The first file that exists decides, so a project file that cannot be read does not fall through
     to the user's copy of the same name, which Claude Code would not run.
     """
-    if not _PLAIN_TYPE.fullmatch(agent):
+    if not _PLAIN_TYPE.fullmatch(agent) or agent.lower() in _RESERVED_NAMES:
         return None
     try:
         for path in _candidate_files(agent, cwd):
@@ -233,7 +242,8 @@ def _derived_denials(agent: str, cwd: str) -> tuple[bool, bool] | None:
                 raise _NotDerived("disallowedTools is not a list")
             return _denies(tools, SERENA_SERVER), _denies(tools, CONTEXT7_SERVER)
     except Exception as exc:  # noqa: BLE001 — any failure to derive falls back to the fixed sets, never to an error
-        print(f"[sn-subagent-start] denials not derived for {agent}: {exc}", file=sys.stderr)  # noqa: T201 — stderr is this hook's only diagnostic surface
+        if sys.stderr is not None:  # print(file=None) would write to stdout, the delivery channel
+            print(f"[sn-subagent-start] denials not derived for {agent}: {exc}", file=sys.stderr)  # noqa: T201 — stderr is this hook's only diagnostic surface
     return None
 
 

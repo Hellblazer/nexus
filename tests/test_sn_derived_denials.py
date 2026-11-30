@@ -1,19 +1,27 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The sn SubagentStart hook derives an agent's denials from its own frontmatter (RDR-261 Activation Step 2, nexus-y1ijm.4).
 
-The two fixed sets in ``subagent_start.py`` name the published ``conexus:`` agents. Any other dispatched agent
-whose file under ``<project>/.claude/agents/`` or ``~/.claude/agents/`` denies the Serena or Context7 server
-must also lose that section, without a name of that agent in the plugin. Every failure to derive falls back to
-the sets, so an unreadable file costs the saving and never the envelope.
+The two fixed sets in ``subagent_start.py`` name the published ``conexus:`` agents. Any other dispatched
+agent whose file under ``<project>/.claude/agents/`` or ``~/.claude/agents/`` denies the Serena or
+Context7 server must also lose that section, without a name of that agent in the plugin. Every failure
+to derive falls back to the sets, so an unreadable file costs the saving and never the envelope.
+
+This file is where the RDR-261 pin lives: the derived denials equal an agent's frontmatter, for the five
+``nexus-*`` local copies and for a copy of every ``conexus`` agent. ``tests/test_sn_plugin.py`` keeps
+the fixed sets equal to the ``conexus`` agents' frontmatter.
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
+from types import ModuleType
+from typing import Callable
 
 import pytest
 
@@ -34,6 +42,14 @@ LOCAL_COPY_DENIALS = {
 }
 
 
+def _load_hook(label: str) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(label, SUBAGENT_START)
+    assert spec is not None and spec.loader is not None, SUBAGENT_START
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def _agent_file(name: str, disallowed: str | None, *, comment: bool = True) -> str:
     """An agent file shaped like the generator's output, ``disallowed`` being the whole frontmatter line."""
     lines = ["---"]
@@ -46,23 +62,28 @@ def _agent_file(name: str, disallowed: str | None, *, comment: bool = True) -> s
     return "\n".join(lines) + "\n"
 
 
-@pytest.fixture
-def world(tmp_path: Path):
+@dataclass(frozen=True)
+class World:
     """A project dir and a user home, both empty, plus a runner that dispatches the hook against them."""
+
+    project: Path
+    home: Path
+    write_project: Callable[[str, str], Path]
+    write_user: Callable[[str, str], Path]
+    run: Callable[..., str]
+
+
+@pytest.fixture
+def world(tmp_path: Path) -> World:
     project = tmp_path / "project"
     home = tmp_path / "home"
     (project / ".claude" / "agents").mkdir(parents=True)
     (home / ".claude" / "agents").mkdir(parents=True)
     (project / ".git").mkdir()
 
-    class World:
-        pass
-
-    w = World()
-    w.project, w.home = project, home
-
     def write_project(name: str, text: str) -> Path:
         path = project / ".claude" / "agents" / f"{name}.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
         return path
 
@@ -76,7 +97,7 @@ def world(tmp_path: Path):
         env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_PROJECT_DIR", "CLAUDE_CONFIG_DIR")}
         env.update({"HOME": str(home), "USERPROFILE": str(home)})
         env.update(extra_env or {})
-        payload = {"cwd": str(cwd or project)} | ({"agent_type": agent} if agent else {}) | (payload_extra or {})
+        payload = {"cwd": str(cwd or project)} | ({"agent_type": agent} if agent is not None else {}) | (payload_extra or {})
         result = subprocess.run(
             [sys.executable, str(SUBAGENT_START)], input=json.dumps(payload),
             capture_output=True, text=True, timeout=10, cwd=str(project), env=env,
@@ -84,32 +105,31 @@ def world(tmp_path: Path):
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
 
-    w.write_project, w.write_user, w.run = write_project, write_user, run
-    return w
+    return World(project, home, write_project, write_user, run)
 
 
 class TestProjectAgentFile:
-    def test_denying_serena_drops_only_the_serena_section(self, world) -> None:
+    def test_denying_serena_drops_only_the_serena_section(self, world: World) -> None:
         world.write_project("local-a", _agent_file("local-a", "disallowedTools: [mcp__plugin_sn_serena]"))
         body = world.run("local-a")
         assert SERENA not in body and CONTEXT7 in body
 
-    def test_denying_context7_drops_only_the_context7_section(self, world) -> None:
+    def test_denying_context7_drops_only_the_context7_section(self, world: World) -> None:
         world.write_project("local-a", _agent_file("local-a", "disallowedTools: [mcp__plugin_sn_context7]"))
         body = world.run("local-a")
         assert SERENA in body and CONTEXT7 not in body
 
-    def test_denying_both_drops_both(self, world) -> None:
+    def test_denying_both_drops_both(self, world: World) -> None:
         world.write_project("local-a", _agent_file("local-a", "disallowedTools: [mcp__plugin_sn_serena, mcp__plugin_sn_context7]"))
         body = world.run("local-a")
         assert SERENA not in body and CONTEXT7 not in body
 
-    def test_denying_neither_keeps_both(self, world) -> None:
+    def test_denying_neither_keeps_both(self, world: World) -> None:
         world.write_project("local-a", _agent_file("local-a", "disallowedTools: [Skill]"))
         body = world.run("local-a")
         assert SERENA in body and CONTEXT7 in body
 
-    def test_no_disallowed_tools_line_keeps_both(self, world) -> None:
+    def test_no_disallowed_tools_line_keeps_both(self, world: World) -> None:
         world.write_project("local-a", _agent_file("local-a", None))
         body = world.run("local-a")
         assert SERENA in body and CONTEXT7 in body
@@ -121,30 +141,48 @@ class TestProjectAgentFile:
         "disallowedTools:\n  - Skill\n  - mcp__plugin_sn_serena",
         "disallowedTools: [Skill, mcp__plugin_sn_serena__*]",
     ], ids=["comma-string", "quoted-string", "quoted-flow-list", "block-list", "server-wildcard"])
-    def test_every_spelling_of_the_denial_is_read(self, world, line: str) -> None:
+    def test_every_spelling_of_the_denial_is_read(self, world: World, line: str) -> None:
         world.write_project("local-a", _agent_file("local-a", line))
         body = world.run("local-a")
         assert SERENA not in body and CONTEXT7 in body
 
-    def test_denying_one_serena_tool_keeps_the_section_the_agent_can_still_use(self, world) -> None:
+    def test_denying_one_serena_tool_keeps_the_section_the_agent_can_still_use(self, world: World) -> None:
         world.write_project("local-a", _agent_file("local-a", "disallowedTools: [mcp__plugin_sn_serena__jet_brains_rename]"))
         body = world.run("local-a")
         assert SERENA in body and CONTEXT7 in body
 
-    def test_a_denied_server_named_only_in_the_body_is_not_a_denial(self, world) -> None:
+    def test_a_denied_server_named_only_in_the_body_is_not_a_denial(self, world: World) -> None:
         text = _agent_file("local-a", "disallowedTools: [Skill]") + "\ndisallowedTools: [mcp__plugin_sn_serena]\n"
         world.write_project("local-a", text)
         body = world.run("local-a")
         assert SERENA in body and CONTEXT7 in body
 
-    def test_the_project_dir_comes_from_claude_project_dir_when_cwd_is_elsewhere(self, world, tmp_path: Path) -> None:
+    def test_a_bom_at_the_start_of_the_file_is_skipped(self, world: World) -> None:
+        text = _agent_file("local-a", "disallowedTools: [mcp__plugin_sn_serena]")
+        world.write_project("local-a", text)
+        path = world.project / ".claude" / "agents" / "local-a.md"
+        path.write_bytes(b"\xef\xbb\xbf" + text.encode("utf-8"))
+        body = world.run("local-a")
+        assert SERENA not in body
+
+    def test_the_project_dir_comes_from_claude_project_dir_when_cwd_is_elsewhere(self, world: World, tmp_path: Path) -> None:
         elsewhere = tmp_path / "elsewhere"
         elsewhere.mkdir()
         world.write_project("local-a", _agent_file("local-a", "disallowedTools: [mcp__plugin_sn_serena]"))
         body = world.run("local-a", cwd=elsewhere, extra_env={"CLAUDE_PROJECT_DIR": str(world.project)})
         assert SERENA not in body
 
-    def test_a_subdirectory_cwd_finds_the_project_file_up_to_the_git_root(self, world) -> None:
+    def test_the_closest_directory_up_from_cwd_beats_claude_project_dir(self, world: World, tmp_path: Path) -> None:
+        """Claude Code takes the closest definition; CLAUDE_PROJECT_DIR is the fallback, not the first stop."""
+        world.write_project("local-a", _agent_file("local-a", "disallowedTools: [mcp__plugin_sn_serena]"))
+        other = tmp_path / "other"
+        (other / ".claude" / "agents").mkdir(parents=True)
+        (other / ".claude" / "agents" / "local-a.md").write_text(
+            _agent_file("local-a", "disallowedTools: [mcp__plugin_sn_context7]"), encoding="utf-8")
+        body = world.run("local-a", extra_env={"CLAUDE_PROJECT_DIR": str(other)})
+        assert SERENA not in body and CONTEXT7 in body
+
+    def test_a_subdirectory_cwd_finds_the_project_file_up_to_the_git_root(self, world: World) -> None:
         sub = world.project / "src" / "deep"
         sub.mkdir(parents=True)
         world.write_project("local-a", _agent_file("local-a", "disallowedTools: [mcp__plugin_sn_serena]"))
@@ -153,25 +191,25 @@ class TestProjectAgentFile:
 
 
 class TestUserAgentFile:
-    def test_a_user_scope_file_works(self, world) -> None:
+    def test_a_user_scope_file_works(self, world: World) -> None:
         world.write_user("local-u", _agent_file("local-u", "disallowedTools: [mcp__plugin_sn_context7]"))
         body = world.run("local-u")
         assert SERENA in body and CONTEXT7 not in body
 
-    def test_claude_config_dir_moves_the_user_scope(self, world, tmp_path: Path) -> None:
+    def test_claude_config_dir_moves_the_user_scope(self, world: World, tmp_path: Path) -> None:
         cfg = tmp_path / "cfg"
         (cfg / "agents").mkdir(parents=True)
         (cfg / "agents" / "local-u.md").write_text(_agent_file("local-u", "disallowedTools: [mcp__plugin_sn_serena]"), encoding="utf-8")
         body = world.run("local-u", extra_env={"CLAUDE_CONFIG_DIR": str(cfg)})
         assert SERENA not in body
 
-    def test_project_overrides_user(self, world) -> None:
+    def test_project_overrides_user(self, world: World) -> None:
         world.write_user("local-a", _agent_file("local-a", "disallowedTools: [mcp__plugin_sn_serena, mcp__plugin_sn_context7]"))
         world.write_project("local-a", _agent_file("local-a", "disallowedTools: [Skill]"))
         body = world.run("local-a")
         assert SERENA in body and CONTEXT7 in body
 
-    def test_an_underivable_project_file_does_not_fall_through_to_the_user_file(self, world) -> None:
+    def test_an_underivable_project_file_does_not_fall_through_to_the_user_file(self, world: World) -> None:
         """Claude Code runs the project agent; its denials are not the user copy's."""
         world.write_user("local-a", _agent_file("local-a", "disallowedTools: [mcp__plugin_sn_serena]"))
         world.write_project("local-a", "no frontmatter at all\n")
@@ -182,17 +220,28 @@ class TestUserAgentFile:
 class TestFallback:
     """Every failure to derive gives the full injection for a non-conexus agent, and never an error."""
 
-    def test_no_file_keeps_both(self, world) -> None:
+    def test_no_file_keeps_both(self, world: World) -> None:
         body = world.run("never-written")
         assert SERENA in body and CONTEXT7 in body
 
-    @pytest.mark.parametrize("agent", ["../x", "a/b", ".hidden", "", "a:b", "x" * 200, "a b", "a\\b", "..", "-lead"])
-    def test_an_odd_type_is_never_turned_into_a_path(self, world, tmp_path: Path, agent: str) -> None:
-        # A file the odd type would reach if it were joined into a path.
-        (world.project / ".claude" / "x.md").write_text(_agent_file("x", "disallowedTools: [mcp__plugin_sn_serena]"), encoding="utf-8")
-        (world.project / ".claude" / "agents" / ".hidden.md").write_text(
-            _agent_file(".hidden", "disallowedTools: [mcp__plugin_sn_serena]"), encoding="utf-8")
-        body = world.run(agent or None, payload_extra={"agent_type": agent} if agent else None)
+    @pytest.mark.parametrize("agent", ["../x", "a/b", ".hidden", "..", "a:b", "x" * 200, "a b", "a\\b", "-lead"])
+    def test_an_odd_type_is_refused_by_the_name_rule_alone(self, world: World, agent: str) -> None:
+        """The planted file carries the matching ``name:`` and denies Serena, so only the type rule keeps it from being read."""
+        if sys.platform == "win32" and any(c in agent for c in '/\\:'):
+            pytest.skip("not a file name on Windows")
+        world.write_project(agent, _agent_file(agent, "disallowedTools: [mcp__plugin_sn_serena]"))
+        body = world.run(agent)
+        assert SERENA in body and CONTEXT7 in body
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="a reserved device name cannot be created as a file on Windows")
+    @pytest.mark.parametrize("agent", ["con", "NUL", "com1", "lpt9"])
+    def test_a_windows_device_name_is_never_looked_up(self, world: World, agent: str) -> None:
+        world.write_project(agent, _agent_file(agent, "disallowedTools: [mcp__plugin_sn_serena]"))
+        body = world.run(agent)
+        assert SERENA in body and CONTEXT7 in body
+
+    def test_an_empty_type_keeps_both(self, world: World) -> None:
+        body = world.run("")
         assert SERENA in body and CONTEXT7 in body
 
     @pytest.mark.parametrize("text", [
@@ -204,17 +253,17 @@ class TestFallback:
         "---\ndisallowedTools: {a: b}\n---\n",
         "\x00\x01\x02 not text \xff",
     ], ids=["empty", "open-only", "unterminated", "garbage", "unclosed-list", "mapping", "binary"])
-    def test_garbage_frontmatter_keeps_both(self, world, text: str) -> None:
+    def test_garbage_frontmatter_keeps_both(self, world: World, text: str) -> None:
         world.write_project("local-a", text)
         body = world.run("local-a")
         assert SERENA in body and CONTEXT7 in body
 
-    def test_a_file_whose_name_field_differs_is_not_trusted(self, world) -> None:
+    def test_a_file_whose_name_field_differs_is_not_trusted(self, world: World) -> None:
         world.write_project("local-a", _agent_file("some-other-agent", "disallowedTools: [mcp__plugin_sn_serena]"))
         body = world.run("local-a")
         assert SERENA in body and CONTEXT7 in body
 
-    def test_a_frontmatter_past_the_read_bound_is_not_derived(self, world) -> None:
+    def test_a_frontmatter_past_the_read_bound_is_not_derived(self, world: World) -> None:
         pad = "\n".join(f"# {i} " + "x" * 80 for i in range(200))
         text = "---\nname: local-a\n" + pad + "\ndisallowedTools: [mcp__plugin_sn_serena]\n---\n"
         assert len(text.encode()) > 8192
@@ -222,19 +271,19 @@ class TestFallback:
         body = world.run("local-a")
         assert SERENA in body and CONTEXT7 in body
 
-    def test_a_directory_in_the_files_place_keeps_both(self, world) -> None:
+    def test_a_directory_in_the_files_place_keeps_both(self, world: World) -> None:
         (world.project / ".claude" / "agents" / "local-a.md").mkdir()
         body = world.run("local-a")
         assert SERENA in body and CONTEXT7 in body
 
     @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no FIFOs on this platform")
-    def test_a_fifo_does_not_block_the_hook(self, world) -> None:
+    def test_a_fifo_does_not_block_the_hook(self, world: World) -> None:
         os.mkfifo(world.project / ".claude" / "agents" / "local-a.md")
         body = world.run("local-a")  # the subprocess has a 10 s timeout; a blocking open fails here
         assert SERENA in body and CONTEXT7 in body
 
     @pytest.mark.skipif(sys.platform == "win32", reason="chmod 000 is not a denial on Windows")
-    def test_an_unreadable_file_keeps_both(self, world) -> None:
+    def test_an_unreadable_file_keeps_both(self, world: World) -> None:
         path = world.write_project("local-a", _agent_file("local-a", "disallowedTools: [mcp__plugin_sn_serena]"))
         path.chmod(0)
         try:
@@ -246,40 +295,63 @@ class TestFallback:
         assert SERENA in body and CONTEXT7 in body
 
     @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need a privilege on Windows")
-    def test_a_symlinked_agent_file_is_read(self, world, tmp_path: Path) -> None:
+    def test_a_symlinked_agent_file_is_read(self, world: World, tmp_path: Path) -> None:
         real = tmp_path / "real.md"
         real.write_text(_agent_file("local-a", "disallowedTools: [mcp__plugin_sn_serena]"), encoding="utf-8")
         (world.project / ".claude" / "agents" / "local-a.md").symlink_to(real)
         body = world.run("local-a")
         assert SERENA not in body
 
-    def test_a_missing_or_unusable_cwd_degrades_to_the_user_file_or_the_sets(self, world) -> None:
+    def test_a_missing_or_unusable_cwd_degrades_to_the_user_file_or_the_sets(self, world: World) -> None:
         world.write_user("local-u", _agent_file("local-u", "disallowedTools: [mcp__plugin_sn_serena]"))
         assert SERENA not in world.run("local-u", payload_extra={"cwd": 7})
         assert SERENA in world.run("never-written", payload_extra={"cwd": 7})
 
+    def test_a_failed_derivation_writes_nothing_to_stdout_when_stderr_is_gone(
+        self, world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """``print(file=None)`` writes to stdout, which is the envelope; a hook with no stderr must stay silent."""
+        mod = _load_hook("sn_subagent_start_stderr")
+        monkeypatch.setenv("HOME", str(world.home))
+        monkeypatch.setenv("USERPROFILE", str(world.home))
+        monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        world.write_project("local-a", "no frontmatter at all\n")
+        monkeypatch.setattr(sys, "stderr", None)
+        assert mod._derived_denials("local-a", str(world.project)) is None
+        assert capsys.readouterr().out == ""
+
 
 class TestConexusSetsUnchanged:
-    def test_a_conexus_type_is_decided_by_the_fixed_sets_even_if_a_file_says_otherwise(self, world) -> None:
-        # A colon in the type never reaches a path, so a file cannot override the published agents' denials.
-        world.write_project("conexus:developer", _agent_file("developer", "disallowedTools: [Skill]"))
+    def test_a_file_for_a_conexus_type_changes_nothing(self, world: World) -> None:
+        """The planted file has the matching ``name:`` and denies Context7, which the sets keep for ``conexus:developer``."""
+        world.write_project("conexus:developer", _agent_file("conexus:developer", "disallowedTools: [mcp__plugin_sn_context7]"))
         body = world.run("conexus:developer")
         assert SERENA not in body and CONTEXT7 in body
 
-    def test_conexus_test_validator_still_gets_neither(self, world) -> None:
+    def test_a_file_cannot_remove_a_section_the_sets_drop(self, world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The sets and the derivation are OR-ed: a file that denies nothing does not bring a set's drop back."""
+        mod = _load_hook("sn_subagent_start_or")
+        monkeypatch.setenv("HOME", str(world.home))
+        monkeypatch.setenv("USERPROFILE", str(world.home))
+        monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        monkeypatch.setattr(mod, "SERENA_DENIED", frozenset({"local-a"}))
+        monkeypatch.setattr(mod, "CONTEXT7_DENIED", frozenset({"local-a"}))
+        world.write_project("local-a", _agent_file("local-a", "disallowedTools: [Skill]"))
+        body = mod.build(json.dumps({"cwd": str(world.project), "agent_type": "local-a"}))
+        assert SERENA not in body and CONTEXT7 not in body
+
+    def test_conexus_test_validator_still_gets_neither(self, world: World) -> None:
         body = world.run("conexus:test-validator")
         assert SERENA not in body and CONTEXT7 not in body
 
-    def test_the_sets_are_still_the_conexus_names(self) -> None:
-        import importlib.util
-
-        spec = importlib.util.spec_from_file_location("sn_subagent_start_dd", SUBAGENT_START)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
+    def test_the_fixed_sets_name_only_conexus_types(self) -> None:
+        mod = _load_hook("sn_subagent_start_dd")
+        assert mod.SERENA_DENIED and mod.CONTEXT7_DENIED
         assert all(a.startswith("conexus:") for a in mod.SERENA_DENIED | mod.CONTEXT7_DENIED)
-        assert len(mod.SERENA_DENIED) == 10 and len(mod.CONTEXT7_DENIED) == 3
 
-    def test_an_agent_with_no_file_still_gets_both(self, world) -> None:
+    def test_an_agent_with_no_file_still_gets_both(self, world: World) -> None:
         for agent in ("general-purpose", "worktree-developer", None):
             body = world.run(agent)
             assert SERENA in body and CONTEXT7 in body, agent
@@ -288,38 +360,28 @@ class TestConexusSetsUnchanged:
 def _frontmatter_denies(text: str, server: str) -> bool:
     """What a frontmatter states, read independently of the hook: the inline list on the one disallowedTools line."""
     m = re.search(r"(?m)^disallowedTools: \[(.*)\]$", text.split("\n---\n", 1)[0])
-    return bool(m) and any(x.strip() == server for x in m.group(1).split(","))
+    return m is not None and any(x.strip() == server for x in m.group(1).split(","))
 
 
 class TestLocalCopiesAndPluginAgents:
     @pytest.mark.parametrize("agent", sorted(LOCAL_COPY_DENIALS))
-    def test_each_local_copys_derived_denials_equal_its_frontmatter(self, world, agent: str) -> None:
+    def test_each_local_copys_derived_denials_equal_its_frontmatter(self, world: World, agent: str) -> None:
         text = _agent_file(agent, LOCAL_COPY_DENIALS[agent])
         world.write_project(agent, text)
         body = world.run(agent)
         assert (SERENA not in body) == _frontmatter_denies(text, "mcp__plugin_sn_serena")
         assert (CONTEXT7 not in body) == _frontmatter_denies(text, "mcp__plugin_sn_context7")
 
-    def test_the_five_copies_cover_both_kinds_of_denial(self) -> None:
-        both = [a for a, line in LOCAL_COPY_DENIALS.items() if "context7" in line]
-        assert sorted(both) == ["nexus-codebase-deep-analyzer", "nexus-test-validator"]
-        assert all("mcp__plugin_sn_serena" in line for line in LOCAL_COPY_DENIALS.values())
-
-    def test_every_conexus_agent_copied_to_a_project_derives_what_the_set_says(self, world) -> None:
+    def test_every_conexus_agent_copied_to_a_project_derives_what_the_set_says(self, world: World) -> None:
         """A copy of a published agent, under a project name, derives the denials the fixed sets pin for the original."""
-        import importlib.util
-
-        spec = importlib.util.spec_from_file_location("sn_subagent_start_cp", SUBAGENT_START)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
+        mod = _load_hook("sn_subagent_start_cp")
         agents = sorted((REPO_ROOT / "conexus" / "agents").glob("*.md"))
         assert len(agents) >= 10, f"only {len(agents)} conexus agents examined"
         for path in agents:
             original = path.read_text(encoding="utf-8")
-            fm_end = original.index("\n---\n", 4)
             copy_name = f"copy-{path.stem}"
             copy = original.replace(f"name: {path.stem}\n", f"# Generated copy\nname: {copy_name}\n", 1)
-            assert f"name: {copy_name}" in copy[:fm_end + 40], path.name
+            assert f"name: {copy_name}\n" in copy, path.name
             world.write_project(copy_name, copy)
             body = world.run(copy_name)
             assert (SERENA not in body) == (f"conexus:{path.stem}" in mod.SERENA_DENIED), path.name
