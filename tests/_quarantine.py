@@ -4,8 +4,10 @@
 A test is quarantined by an entry in the registry (``tests/_quarantine_registry.py`` holds the format), never by
 editing the test file. At collection each ``pytest`` entry's test gets
 ``@pytest.mark.quarantine(since=, deadline=, bead=)``; ``java`` entries are ignored here (the nightly runs them
-through surefire). The marker changes nothing about whether a test runs in the default suite or in CI: quarantined
-tests run there exactly as before, and taking them out of the merge gate is Sam's decision, not this module's.
+through surefire). This module only applies the marker. The default ``addopts`` in ``pyproject.toml`` deselect it
+(``not quarantine``), so quarantined tests leave the pytest shards, the census job and hand runs on the default
+selection (Sam, 2026-11-30); the lint, docs-readers, meta_tests and integration legs carry their own ``-m`` and still
+run them.
 
 A registry that breaks the rules (a deadline that is not since + 14 days, a missing field, a duplicate) fails
 EVERY run at once, before any test runs, whatever the run selects (``pytest.UsageError`` in ``pytest_configure``,

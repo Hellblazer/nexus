@@ -1,9 +1,11 @@
 # The flake quarantine (RDR-258 Phase 5, nexus-2jomg.6). One file, one list.
 #
 # A pytest test named here gets the `quarantine` marker at collection (tests/_quarantine.py), so no test file is
-# edited to quarantine a test. Being listed changes nothing about whether the test runs in the default suite or
-# in CI; the nightly job (.github/workflows/quarantine-nightly.yml) runs the listed tests several times a night.
-# Taking quarantined tests out of the merge gate is Sam's decision and is not made here.
+# edited to quarantine a test. Being listed takes a test out of the merge gate (Sam, 2026-11-30): the default pytest
+# selection (pyproject.toml addopts, so the shards, the census job and a hand run) skips it, and the two Service CI
+# mvnw test steps exclude a java entry. The lint, docs-readers, meta_tests and integration legs carry their own -m
+# and still run it, so an integration-marked entry still gates in the integration legs. The nightly job
+# (.github/workflows/quarantine-nightly.yml) runs every entry several times a night.
 #
 # Each entry, written by `scripts/quarantine_report.py add` (never by hand, so `source` is a real hash):
 #   nodeid   pytest: the exact id, e.g. tests/test_x.py::TestY::test_z[param]; java: Class::method

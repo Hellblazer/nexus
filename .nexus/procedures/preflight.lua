@@ -101,7 +101,7 @@ end
 -- decoration (a run without -q does), and a command that can select nothing (the
 -- integration selection) says so on its own line.
 local PYTEST = "uv run pytest -q -rf -p no:randomly --color=no"
--- Default addopts is -m 'not integration and not slow and not lint', so a step that
+-- Default addopts is -m 'not integration and not slow and not lint and not quarantine', so a step that
 -- names a lint-marked file collects nothing from it ("10 deselected") and, with a
 -- clean-looking exit, reads green. A step that names files lets a later -m select
 -- them whatever their mark (the last -m wins); a test runs pytest --collect-only over

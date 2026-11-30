@@ -349,8 +349,10 @@ log_level = "WARNING"
 # the mechanized check this bead added so a marker going dark again fails
 # CI instead of going unnoticed for months.
 # nexus-2jomg.6 (Sam decided this on 2026-11-30): a test listed in tests/quarantine.toml leaves the default selection, so
-# the pytest shards, the census job and every hand run on this addopts stop running it; the nightly
-# (.github/workflows/quarantine-nightly.yml) runs it with `-o addopts= -m quarantine`.
+# the pytest shards, the census job and every hand run on this addopts stop running it. The lint, docs-readers,
+# meta_tests and integration legs carry their own -m and still run it (an integration-marked entry still gates in
+# the integration legs); the nightly (.github/workflows/quarantine-nightly.yml) runs every entry with
+# `-o addopts= -m quarantine`.
 addopts = "-m 'not integration and not slow and not lint and not quarantine'"
 markers = [
     "census: a repo-structure census that stays in the default loop (not deselected); scripts/meta_tests.py runs it, and every lint test, before a push when the diff reaches the files it scans",
@@ -372,7 +374,7 @@ markers = [
     "real_engine_probe: the test exercises the real nexus.db.serving_engine_version.probe_serving_engine_version (HTTP) rather than the autouse stub in tests/conftest.py — RDR-231, nexus-bivz3.15/.16",
     "plan_grow_generalizer: opt OUT of the unit suite's stubbed grow-time match-text generalizer (nexus-93cc6) — for tests exercising _generalize_grown_match_description itself, which MUST patch claude_dispatch and never reach a real subprocess",
     "sensitivity_reads: opt OUT of the suite's default reads posture (tests/conftest.py _suite_runs_inside_the_sensitivity_scope): the test reads documents under the real posture, so an llm_bound scope or NX_SENSITIVITY_POSTURE=llm_bound makes the entry point's reads `exclude` — RDR-243 Phase 2, nexus-rfvyy.7.8",
-    "quarantine: a flaky test listed in tests/quarantine.toml (RDR-258 Phase 5, nexus-2jomg.6), applied at collection from the registry with since, deadline and bead; never written in a test file. It changes nothing about the default suite or CI: the nightly job (.github/workflows/quarantine-nightly.yml) selects it with `-m quarantine`. A quarantine lasts 14 days, then the test is fixed or deleted; scripts/quarantine_report.py lists age and deadline and exits non-zero past it.",
+    "quarantine: a flaky test listed in tests/quarantine.toml (RDR-258 Phase 5, nexus-2jomg.6), applied at collection from the registry with since, deadline and bead; never written in a test file. The default addopts deselect it, so a quarantined test leaves the pytest shards, the census job and hand runs on the default selection (the lint, docs-readers, meta_tests and integration legs carry their own -m and still run it); the nightly job (.github/workflows/quarantine-nightly.yml) selects it with `-o addopts= -m quarantine`. A quarantine lasts 14 days, then the test is fixed or deleted; scripts/quarantine_report.py lists age and deadline and exits non-zero past it.",
     "mandatory_regression_pin: a release/CI-gate test (nexus-moht0 vacuous-gate class) that MUST exercise a real external dependency (live git tags, an authenticated network call) rather than a mock, per its bead's own 'measure the detector against a deliberately broken fix' acceptance criterion. Always ALSO carries `integration` (excluded from default addopts, since it needs an environment the unit `test` job deliberately does not provide — full git history / GITHUB_TOKEN). A skip here must never read as a pass — see the pytest_sessionfinish non-vacuity guard in tests/conftest.py, NX_MANDATORY_PIN_SKIP_BUDGET.",
 ]
 

@@ -436,11 +436,13 @@ Grounds: 258-research-6, 258-research-8, 258-research-10. Deletion has no
 verified source; the rule here is the brittleness definition applied to each
 pin.
 
-**(e) Quarantine flaky tests off the merge gate.** A test seen flaky gets a
-quarantine marker that removes it from the merge gate and runs it in a nightly
-job; each quarantine has a 14-day deadline, after which the test is fixed or
-deleted (Sam, 2026-11-27), and the report lists every quarantined test with its
-age. Grounds: Fowler and Gradle (258-research-10); flakes are 15.1% of red runs
+**(e) Quarantine flaky tests off the merge gate.** A test seen flaky is listed
+in `tests/quarantine.toml`, which applies a quarantine marker at collection. The
+default pytest selection skips a marked test, and the two Service CI `mvnw test`
+steps exclude a java entry; the nightly job runs every entry. Each quarantine
+has a 14-day deadline, after which the test is fixed or deleted (Sam,
+2026-11-27), and the report lists every quarantined test with its age; the
+merge gate has no overdue-entry check (Sam, 2026-11-30). Grounds: Fowler and Gradle (258-research-10); flakes are 15.1% of red runs
 (258-research-1). The existing nightly workflow is the model (258-research-13).
 
 **(f) Test selection on develop pushes.** A develop push runs the tests that
@@ -539,7 +541,7 @@ alarm_line: <set by Sam from Phase 0's report>   verdict: report   (fails only w
 | --- | --- | --- |
 | Report mode for class A | `ci.yml` mcpb/constraints warn-on-develop; `ddl_ratchet.py --advisory`; storage-touch report mode | Reuse for numeric checks; pass/fail pytest checks need an advisory job beside test-lint |
 | Push-time refusal | `scripts/push_check_gate.py`, `nx ci check-hold` | Extend: each push-gate check follows the class of its CI check; check-hold unchanged |
-| Nightly quarantine and full run | `local-service-gate-nightly.yml` | Extend: one more nightly job, same caching and concurrency rules |
+| Nightly quarantine and full run | `local-service-gate-nightly.yml` | Shipped as its own workflow, `.github/workflows/quarantine-nightly.yml` (schedule and dispatch), modelled on the existing nightly |
 | Develop-push selection | `scripts/select_affected_tests.py` (hand pre-push run since 2026-11-23), `select_affected_integration_tests.py`, `select_docs_reader_tests.py` | Reuse: the transitive selector with `--full-closure` and the engine-substrate selection on |
 | Red and catch counts | strand B's one-off scripts; its per-run labels (`items.json`, `runlabels.json`) are no longer in any session scratchpad | Replace with one committed script and a committed snapshot of the baseline window (Phase 0 step 1) |
 | Gate inventory | none; each docstring names its incident | Extend: three header lines per check |
@@ -940,14 +942,21 @@ The suite pins the rule: only `changelog-coverage` may pass that way, an exit 10
 with no vacuous line still refuses on a merge-only range, and a range with a
 real commit is examined.
 
-### Phase 5: Flake quarantine. Sam decides the merge-gate change; the implementer builds the marker and the nightly job without him.
+### Phase 5: Flake quarantine. Sam chose the merge-gate change on 2026-11-30; the marker and the nightly job were built without him.
 
-**Sam decides**: removing quarantined tests from the merge gate.
+**Sam decided (2026-11-30)**: remove quarantined tests from the merge gate,
+with no overdue-entry check in the gate.
 **Without Sam**: the marker, the nightly job, and the report's quarantine list.
 
-Add the quarantine marker and the nightly quarantine job; move each test that
-the report shows flaky; each quarantine has a 14-day deadline, then the test is
-fixed or deleted.
+The quarantine marker, the nightly quarantine job
+(`.github/workflows/quarantine-nightly.yml`) and the merge-gate exclusion are
+in place. Quarantined tests leave the default pytest selection (the shards, the
+census job and hand runs on the default `addopts`) and the two Service CI
+`mvnw test` steps. The lint, docs-readers, `scripts/meta_tests.py` and
+integration legs carry their own `-m` and still run them, so an
+integration-marked entry still gates in the integration legs. The nightly runs
+every entry. Move each test that the report shows flaky; each quarantine has a
+14-day deadline, then the test is fixed or deleted.
 
 ### Phase 6: Behaviour tests. Sam decides each deletion; the implementer rewrites and fixes tests without him.
 
@@ -1043,8 +1052,10 @@ None.
   in an engine release (from Phase 2) — **Verify**: wire pairing fails each (a
   kill-control commit in a test repo, as the existing lint's non-vacuity tests
   do).
-- **Scenario**: a quarantined test — **Verify**: it is absent from the merge
-  gate's selection and present in the nightly job's.
+- **Scenario**: a quarantined test — **Verify**: it is absent from the default
+  pytest selection and the Service CI `mvnw test` steps, and present in the
+  nightly job's; the lint, docs-readers, meta_tests and integration legs still
+  run it (an integration-marked entry gates there).
 - **Scenario**: a push that changes one `src/nexus` module — **Verify**: the
   selector picks the tests that import it, and the shadow run records any test
   the full run failed that selection did not pick.
@@ -1192,3 +1203,4 @@ split into its own RDR at accept if Sam prefers.
 - 2026-11-27: Amended on Sam's word (T2 `nexus/sam-ruling-rdr258-retire-by-default-and-half-pins-2026-11-27`): rule (b) and Phase 1 step 5 make retirement the default (a class-A check with no guard catch in 60 days is deleted unless the review keeps it with a written reason); Phase 6 deletes at least half of the about 386 repository pins, the list approved by Sam in one batch.
 - 2026-11-28: Phase 4 step 2 text amended to match the reviewed code and Sam's ruling of 2026-11-28 (T2 `nexus/sam-ruling-rdr258-phase4-step2-2026-11-28`): the develop listing of missing fragments (report only), the merge-only pass and its suite-pinned rule, `--skip-changelog-coverage`, and the release PR's coverage step in report mode. Wording only.
 - 2026-11-29: Amended on Sam's word (T2 `nexus/sam-ruling-process-fixes-2026-11-29`, ruling 6): Phase 0 step 4 also classes the default-loop censuses, pins and ledger tests (the census-marked tests plus the accounting reds of the Phase 0 report, any venue), and Phase 1 step 7's batches may move the class-A ones into the class_a report job by re-marking them `lint` plus `class_a`, with a docs-reader `EXCLUDED` entry for a test that reads `docs/`; a Windows-set test does not move by re-marking. Each batch stays Sam's; Phase 6 decides the end state. Scope clarified, no phase or decision changed.
+- 2026-11-30: Phase 5 amended to match the shipped code on Sam's word (nexus-2jomg.6): Sam chose to apply the merge-gate change with no overdue-entry check. Quarantined tests leave the default pytest selection (the shards, the census job and hand runs on the default `addopts`) and the two Service CI `mvnw test` steps. The lint, docs-readers, `scripts/meta_tests.py` and integration legs carry their own `-m` and still run quarantined tests, so an integration-marked entry such as `tests/integration/test_rdr223_pdf_journey.py` still gates in the integration legs. The nightly runs every entry and shipped as `.github/workflows/quarantine-nightly.yml`. Wording only; no design added.
