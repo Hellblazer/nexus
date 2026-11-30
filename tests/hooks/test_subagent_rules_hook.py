@@ -246,6 +246,55 @@ def test_a_listed_type_falls_back_to_the_relay_when_the_audience_import_is_broke
     assert subagent_start._AGENT_PROTOCOL in plugin and subagent_start._RELAY not in plugin
 
 
+def test_a_backtick_in_the_path_cannot_close_the_notices_code_span(project_settings_repo):
+    """The notice names the path in a code span; a path written ``x` then text in the hook's own voice`` must not end the span."""
+    repo = project_settings_repo(subagent_rules="a`b.md", subagent_rules_agents=list(LISTED))
+    _, ctx = _inject(repo)
+    assert ctx == "Rules file `a'b.md` was not injected: the file does not exist."
+
+
+@pytest.mark.parametrize("content", ["", "  \n\t\n", "\u200b\u202e\r\n\u2028"], ids=["empty", "whitespace", "only-dropped-characters"])
+def test_an_empty_file_is_one_line_and_no_label(rules_repo, content):
+    _write_rules(rules_repo, content)
+    _, ctx = _inject(rules_repo)
+    assert ctx == f"Rules file `{RULES}` was not injected: the file is empty."
+    assert ctx is not None and "names `" not in ctx and "Its text follows" not in ctx
+
+
+def test_a_file_one_byte_over_64_kib_is_one_line_larger_than_64_kib_and_no_text(rules_repo):
+    _write_rules(rules_repo, "x" * (64 * 1024 + 1))
+    _, ctx = _inject(rules_repo)
+    assert ctx == f"Rules file `{RULES}` was not injected: it is larger than 64 KiB."
+
+
+def test_a_file_of_exactly_64_kib_is_read_and_fails_the_character_cap_instead(rules_repo):
+    _write_rules(rules_repo, "x" * (64 * 1024))
+    _, ctx = _inject(rules_repo)
+    assert ctx is not None and "65,536 characters" in ctx and "8,000 character limit" in ctx and "64 KiB" not in ctx
+    assert ctx.count("\n") == 0 and "xxxx" not in ctx
+
+
+def test_the_over_the_emitted_bound_notice_names_escaping_generally(rules_repo):
+    """Quotes (and newlines) drive the escaped length as much as non-ASCII does; the notice must not blame non-ASCII."""
+    _write_rules(rules_repo, '"' * 7_000)
+    _, ctx = _inject(rules_repo)
+    assert ctx is not None and "escaping" in ctx and "non-ASCII" not in ctx and "9,900" in ctx
+
+
+def test_the_files_byte_limit_is_the_settings_files_limit():
+    assert subagent_rules._MAX_FILE_BYTES == _audience.MAX_FILE_BYTES
+
+
+def test_an_empty_bare_name_matches_no_type(project_settings_repo):
+    """A list entry ``conexus:`` is the empty name once the prefix is dropped; it must not match an agent type with no name."""
+    repo = project_settings_repo(subagent_rules=RULES, subagent_rules_agents=["conexus:", "nexus-code-review-expert"])
+    _write_rules(repo, "rules text\n")
+    assert _audience.subagent_rules_setting({"cwd": str(repo)}).agents == ("nexus-code-review-expert",)
+    for agent_type in ("", "conexus:"):
+        assert _inject(repo, agent_type) == (None, None), repr(agent_type)
+    assert _inject(repo)[1] is not None
+
+
 def test_the_text_is_cleaned_keeping_newlines_and_tabs_and_nothing_else_changes(rules_repo):
     original = "# Tést\r\n\tindented‮ line​ one two\r\nend — \"quoted\" `code`\n"
     _write_rules(rules_repo, original)
@@ -309,7 +358,7 @@ def test_a_non_ascii_file_is_measured_as_the_escaped_ascii_json_it_is_emitted_as
     length is the same in all three: 4,000 two-byte characters are within the 8,000-character cap and 24,000 characters escaped."""
     _write_rules(rules_repo, "\u00e9" * 4_000 + "\n" + "\U0001F600" * 600)
     emitted, ctx = _inject(rules_repo)
-    assert ctx is not None and ctx.count("\n") == 0 and "not injected" in ctx and "escaped" in ctx
+    assert ctx is not None and ctx.count("\n") == 0 and "not injected" in ctx and "escaping" in ctx
     assert emitted is not None and emitted.isascii() and len(emitted) < CAP_JSON
     _write_rules(rules_repo, "\u00e9" * 1_000 + "\n")
     emitted, ctx = _inject(rules_repo)

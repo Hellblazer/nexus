@@ -79,7 +79,8 @@ def agent_is_listed(payload: "dict | None") -> bool:
 
 
 def _notice(path: str, why: str) -> HookResult:
-    line = f"Rules file `{_clean_text(path, 200)}` was not injected: {why}."
+    shown = _clean_text(path, 200).replace("`", "'")  # a backtick in the path could end the code span and write in the hook's voice
+    line = f"Rules file `{shown}` was not injected: {why}."
     return HookResult(stdout=additional_context("SubagentStart", line))
 
 
@@ -132,10 +133,12 @@ def run(payload: "dict | None") -> HookResult:
     if raw is None:
         return _notice(found.path, why)
     body = _clean_file_text(raw)
+    if not body.strip():
+        return _notice(found.path, "the file is empty")
     if len(body) > MAX_RULES_CHARS:
         return _notice(found.path, f"it is {len(body):,} characters, over the {MAX_RULES_CHARS:,} character limit")
     out = additional_context("SubagentStart", label + "\n\n" + body)
     if len(out) > MAX_EMITTED_CHARS:  # escaped JSON is pure ASCII, so this length is the same in characters, bytes and UTF-16 units
         return _notice(
-            found.path, f"it is {len(body):,} characters and {len(out):,} as the hook emits it (non-ASCII is escaped), over the {MAX_EMITTED_CHARS:,} limit")
+            found.path, f"it is {len(body):,} characters and {len(out):,} as the hook emits it (JSON escaping included), over the {MAX_EMITTED_CHARS:,} limit")
     return HookResult(stdout=out)

@@ -1160,7 +1160,7 @@ def subagent_rules_setting(payload: object) -> RulesSetting:
         path = fr.values.get("subagent_rules")
         path = path if isinstance(path, str) else None
         file = os.path.realpath(os.path.join(root, path)) if path else None
-        agents = tuple(str(a).removeprefix("conexus:") for a in fr.values.get("subagent_rules_agents") or [])  # type: ignore[union-attr]
+        agents = tuple(b for b in (str(a).removeprefix("conexus:") for a in fr.values.get("subagent_rules_agents") or []) if b)  # type: ignore[union-attr]
         return RulesSetting(path, agents, root, file, tuple(p for p in fr.problems if p.key in _RULES_KEYS))
     except BaseException as exc:  # noqa: BLE001 -- the reader never raises
         return RulesSetting(None, (), None, None, (Problem(PROJECT_LABEL, "subagent_rules", "could not be read (" + type(exc).__name__ + ")", "no rules are injected"),))
