@@ -335,8 +335,9 @@ D("A", "cp -rs <primary> <scratch>/lnkc && git -C <scratch>/lnkc commit -m x", "
 # A `..` after a link this command has not made yet: POSIX walks the kernel path, so the link is followed before the `..`; Win32
 # collapses `X\..` lexically before it touches the disk (measured on qwent with Python, 2026-11-30: lexists of a missing dir plus `\..`
 # is True). The rule does not depend on which: a path whose part before its first `..` is missing cannot be placed, so it is the primary
-# on both systems (`raw_path_exists`). What git itself does with `<link>\..` on Windows is checked on qwent separately; this rule
-# denies either way, so the answer cannot make these cases unsafe.
+# on both systems (`raw_path_exists`). Git itself on Windows (measured on qwent, 2026-11-30, git 2.54.0.windows.1, a real symlink):
+# `git -C <link>\.. rev-parse --show-toplevel` collapses the `..` lexically too (it reports the link's parent, not the link target's),
+# so the Windows reading is the text's own; the rule denies these cases anyway, because the link is made by the same command.
 D("A", "ln -s <nested> <scratch>/lnkw && git -C <scratch>/lnkw/.. commit -m x", "scratch", "same-command-link", "link:dotdot")
 D("A", "ln -s <nested> <scratch>/lnkv && cd <scratch>/lnkv/.. && git commit -m x", "scratch", "same-command-link", "link:dotdot")
 D("A", "ln -s <nested> <scratch>/lnku && git --git-dir=<scratch>/lnku/../../../.git --work-tree=<nested> commit -m x", "scratch", "same-command-link", "link:dotdot")
