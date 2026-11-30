@@ -188,6 +188,22 @@ def test_order_a_terminal_partial_stops_the_run_like_not_justified(db: T2Databas
     assert "--accept-open" in out and documents_by_title(POINTER_P3) == []
 
 
+def test_order_a_re_put_keeps_the_row_id_the_ordering_rests_on(db: T2Database) -> None:
+    """The ordering of records with no round is by row ``id`` because the engine's upsert leaves ``id`` out of its
+    ``DO UPDATE``: put A, put B, re-put A with new content, and A keeps the lower id (and gets the newer timestamp),
+    so B is still the newest record of the bead."""
+    a = _gate(db, "nexus-idp", sha="aaa1111", outcome="partial", date="2026-11-10", body="first text", age_days=3)
+    b = _gate(db, "nexus-idp", sha="bbb2222", outcome="justified", date="2026-11-10")
+    before = _rows(db)
+    _gate(db, "nexus-idp", sha="aaa1111", outcome="partial", date="2026-11-10", body="edited text")
+    after = _rows(db)
+    assert after[a]["content"].endswith("edited text") and after[a]["timestamp"] > before[a]["timestamp"]
+    assert after[a]["id"] == before[a]["id"] < after[b]["id"] == before[b]["id"]
+    sel = gr.select_records(list(after.values()), project=REPO, rdr=RDR, beads=("nexus-idp",), phase="3")
+    verdict, newest = gt.verdict_chains(sel)["nexus-idp"]
+    assert verdict == "justified" and [e["title"] for e in newest] == [b]
+
+
 # ── Step 3: the 30-day TTL (nexus-1gdv0.2.8) ─────────────────────────────────────
 
 def _same_but_ttl(row: dict) -> dict:

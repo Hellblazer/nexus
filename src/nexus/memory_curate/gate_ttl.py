@@ -113,10 +113,11 @@ def ranked(entries: list[dict[str, Any]], contents: dict[str, str]) -> list[tupl
     place a round lives. The first live dry run (nexus-1gdv0.2.17) read a mid-title round as 0 and let an ``-r1``
     partial tie an ``-r2`` justified.
 
-    A record with a round keeps it. A record with none has no round to compare, so it is placed by the row's ``id``,
-    the order the rows were first written in: it takes half a round above the highest round of its own date that
-    has a lower id, else 0, and two such records of the same position are ordered by id. The ``id`` is the one thing a
-    re-put does not change (the upsert's ``DO UPDATE`` leaves it out); the row's timestamp is re-stamped by a re-put,
+    A record with a round keeps it. A record with none has no round to compare, so it is placed by the row's ``id``:
+    assigned at the row's first insert and kept by a re-put, an import upsert and a TTL write, but fresh for a
+    delete then recreate, or an import of a row not yet present. It takes half a round above the highest round of
+    its own date that has a lower id, else 0, and two such records of the same position are ordered by id. The upsert's
+    ``DO UPDATE`` leaves the ``id`` out, which is why a re-put keeps it; the row's timestamp is re-stamped by a re-put,
     so it orders nothing here: it would let an edited older record pass (RDR-209 Step 2.3). A record with no ``id``
     ranks oldest. Records that share a key (the same round, or no id on either side) have no order: :func:`chain`
     lets the worse verdict decide."""

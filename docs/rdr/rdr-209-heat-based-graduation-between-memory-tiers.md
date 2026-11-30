@@ -579,10 +579,11 @@ the cause if any of these fail:
    so `-r10` follows `-r9`; live titles put it before the date,
    `confirm-<bead>-r2-2026-11-15`, and an id whose suffix is `r` and digits is no round),
    `gate_record` writes no round field, so a record with no round has no round to
-   compare. It is placed by the row's `id` instead (the order the rows were
-   first written in; `MemoryRepository.doUpsert` leaves `id` out of its
-   `DO UPDATE` set, and the import route is the same upsert, so a re-put and a
-   rollup's TTL write both keep it): it takes half a round above the highest
+   compare. It is placed by the row's `id` instead (assigned at the row's
+   first insert; `MemoryRepository.doUpsert` leaves `id` out of its
+   `DO UPDATE` set, and the import route is the same upsert, so a re-put, an
+   import upsert and a rollup's TTL write all keep it; a delete followed by a
+   recreate, or an import of a row not yet present, gets a fresh `id`): it takes half a round above the highest
    round of its own date that has a lower `id`, else 0, and two such records at
    one position are ordered by `id`. So a `review-<bead>` written after a
    `critique-<bead>-r1` of the same date is newer than it, and
