@@ -617,7 +617,7 @@ jobs:
       - name: Windows git-guard tests (xdist)
         timeout-minutes: 30
         run: |
-          uv run --python 3.13 --frozen pytest tests/test_routing_subagent_git_write.py tests/test_routing_subagent_git_write_gaps.py tests/test_routing_subagent_git_dash_c_worktree.py -n 8 -p no:cacheprovider -q -rs --junitxml=windows-git-guard-junit.xml
+          uv run --python 3.13 --frozen pytest tests/test_routing_subagent_git_write.py tests/test_routing_subagent_git_write_gaps.py tests/test_routing_subagent_git_dash_c_worktree.py -n 8 -p no:cacheprovider -q -rs --durations=30 --junitxml=windows-git-guard-junit.xml
 
       # Their own floor: about 90% of the 522 that pass natively (470), and a ceiling of no skip, since none of
       # these tests skips on native Windows today.
