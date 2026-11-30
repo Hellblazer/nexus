@@ -4,8 +4,8 @@
 The shared helper is ``nexus._append_atomic.open_append_atomic``; this file drives it and
 every writer that appends through it (or through its stdlib-only mirror): the lease-events
 log, the dropped-write record, the gc record and the routing hook's dropped-event record,
-and the diagnostic logs the hook scripts write: ``hook.log`` (the stop-wake guard, the compact
-checkpoint and the two copies of the audience helper) and ``lockstep.log``.
+and the diagnostic logs: ``hook.log`` (the four hook-script writers, the two copies of the
+audience helper and the logging handler), ``brief.log``, ``rdr_hook.log`` and ``lockstep.log``.
 
 The writers are separate PROCESSES because that is the real use: several pytest runs, hooks
 or installers writing one file. On Windows the CRT's ``O_APPEND`` is a seek to the end and
@@ -18,6 +18,7 @@ POSIX these tests pass and pin the contract; on Windows they are the regression.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import subprocess
@@ -317,3 +318,67 @@ def test_the_lockstep_actions_log_never_loses_a_line_across_processes(tmp_path: 
     _assert_every_line_survived(log, _line_matching(r"\S+ race tag=TAG"), lines=LINES_PER_WORKER)
 
 
+def test_the_brief_usage_log_never_loses_a_line_across_processes(tmp_path: Path) -> None:
+    config = tmp_path / "config"
+    _race(
+        tmp_path,
+        setup="from nexus.hooks import usage_log",
+        body='usage_log.append("race", tag=f"w{worker}-l{i}")',
+        env={"NEXUS_CONFIG_DIR": str(config)},
+        lines=LINES_PER_WORKER,
+    )
+    _assert_every_line_survived(config / "logs" / "brief.log", _json_field("tag"), lines=LINES_PER_WORKER)
+
+
+def test_the_rdr_hooks_failure_log_never_loses_a_line_across_processes(tmp_path: Path) -> None:
+    log = tmp_path / "config" / "rdr_hook.log"
+    _race(
+        tmp_path,
+        setup="import sys\n" + _QUIET + "from nexus.hooks import rdr_verb",
+        body='rdr_verb._log_resolution_error(f"w{worker}-l{i}", RuntimeError("boom"))',
+        env={"NX_RDR_HOOK_LOG": str(log)},
+        lines=LINES_PER_WORKER,
+    )
+    _assert_every_line_survived(
+        log, _line_matching(r"\S+ resolution failed TAG: RuntimeError: boom \[python .+\]"), lines=LINES_PER_WORKER,
+    )
+
+
+def test_the_hook_log_handler_never_loses_a_line_across_processes(tmp_path: Path) -> None:
+    """``configure_logging("hook")`` is how every nexus hook process gets its ``hook.log``."""
+    config = tmp_path / "config"
+    _race(
+        tmp_path,
+        setup=(
+            "import logging\n" + _QUIET
+            + "from nexus.logging_setup import configure_logging\nconfigure_logging('hook')\nlog = logging.getLogger('race')"
+        ),
+        body='log.info(f"w{worker}-l{i}")',
+        env={"NEXUS_CONFIG_DIR": str(config)},
+        lines=LINES_PER_WORKER,
+    )
+    log = config / "logs" / "hook.log"
+    assert b"\r" not in log.read_bytes()
+    _assert_every_line_survived(log, _line_matching(r"\S+ \S+ race INFO TAG"), lines=LINES_PER_WORKER)
+
+
+def test_the_hook_log_handler_still_rotates_and_keeps_every_line(tmp_path: Path) -> None:
+    """Rotation renames the live file; the handle the helper opens shares delete, so that works on Windows too."""
+    from nexus.logging_setup import AppendRotatingFileHandler  # noqa: PLC0415
+
+    path = tmp_path / "rotating.log"
+    handler = AppendRotatingFileHandler(path, maxBytes=500, backupCount=50, encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    logger = logging.Logger("rotation-test")
+    logger.addHandler(handler)
+    try:
+        for i in range(300):
+            logger.warning("line %03d \u00e9", i)
+    finally:
+        handler.close()
+    files = [path, *sorted(tmp_path.glob("rotating.log.*"))]
+    assert len(files) >= 5, f"{len(files)} files: the log never rotated"
+    assert all(f.stat().st_size < 500 + 20 for f in files), "a file grew past the cap"
+    lines = [ln for f in files for ln in f.read_bytes().decode("utf-8").splitlines()]
+    assert sorted(lines) == [f"line {i:03d} \u00e9" for i in range(300)]
+    assert b"\r" not in path.read_bytes()

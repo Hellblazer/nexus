@@ -74,6 +74,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TypeVar
 
+from nexus._append_atomic import open_append_atomic
 from nexus._hook_runtime._io import HookResult, _emit, configure_hook_logging  # noqa: PLC2701 — _emit is the shared never-stdout logging spine (its docstring says why); a hook verb must not log through an ambient structlog logger
 
 _T = TypeVar("_T")
@@ -313,8 +314,11 @@ def _log_resolution_error(source: str, exc: BaseException) -> None:
     try:
         path = _hook_log_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as fh:
-            fh.write(f"{_dt.datetime.now(_dt.timezone.utc).isoformat()} resolution failed {line}\n")
+        fd = open_append_atomic(path, create=True, exclusive=False, mode=0o666)
+        try:
+            os.write(fd, f"{_dt.datetime.now(_dt.timezone.utc).isoformat()} resolution failed {line}\n".encode("utf-8"))
+        finally:
+            os.close(fd)
     except Exception:  # noqa: BLE001 — the log is best-effort in a hook
         pass
     # stderr FIRST, with nothing but sys: on 2026-09-08 the interpreter that
