@@ -513,9 +513,21 @@ does not carry the Next Step instruction: each agent's target and condition
 differ (research 14), so each body keeps its own. It replaces `_RELAY` for
 those types, whose relay table it contains; every other block, including the
 storage docs that `_classify` skips for code-review and code-nav types, is
-sent exactly as today. The existing string grows by about 0.9 KB net (the
-block less `_RELAY`), to about 8.4 KB at the seeded worst case, under 10,000
-characters with about 1,600 to spare; a test holds it there (Test Plan).
+sent exactly as today. Counted in characters, the unit of the cap:
+`_RELAY` is 429 characters (`subagent_start.py:165-176`, measured with
+`len()` on this tree), and the block is about 1,500 as designed, so the
+string grows by about 1,071 net; Phase 1 re-measures once the constant
+exists. The largest case that carries the block is not `general-purpose`,
+which keeps `_RELAY`, nor a code-review type, which skips the storage docs
+(`_classify`, `subagent_start.py:534-547`, applied at :665-675). It is
+`conexus:developer`, which gets the storage docs and, as an implementer type
+(`_IMPLEMENTER_TYPE_RE`, :129, applied at :677-678), the brief check: 7,423
+characters seeded today and 7,758 with every settings key at its cap (round 3
+critique's measure). Among the listed types the largest is
+`nexus-substantive-critic`, which no type regex skips. With the net added,
+`conexus:developer` at caps reaches about 8,830 characters, about 1,170
+under 10,000; a test holds every one of these cases under the cap (Test
+Plan).
 
 The shared text goes into the hook, not into a file each agent reads,
 because the hook's text is always in the first turn and a file is read only
@@ -997,10 +1009,15 @@ Phase 1 tests:
   not `_RELAY`; the third gets `_RELAY` as today; a code-review type still
   skips the storage docs as `_classify` decides today.
 - **Scenario**: the existing conexus string, at the byte budget test's seeded
-  worst case, for `general-purpose`, `conexus:code-review-expert` and
-  `nexus-code-review-expert`. — **Verify**: each string is at most 10,000
-  characters (the documented cap, not a new number); the existing budget
-  cases pass unchanged.
+  worst case and again with every settings key at its cap (the two payloads
+  of `tests/hooks/test_subagent_start_byte_budget.py:317-352`, which today
+  drive `general-purpose` only, :91), for `general-purpose`,
+  `conexus:code-review-expert`, `nexus-code-review-expert`,
+  `conexus:developer` (the largest protocol-bearing type: storage docs and
+  brief check) and `nexus-substantive-critic` (the largest listed type). —
+  **Verify**: each string is at most 10,000 characters, counted with `len()`
+  on the decoded string, not bytes (the documented cap, not a new number);
+  the test prints each count; the existing budget cases pass unchanged.
 - **Scenario**: the gate-record lint, the structure test and the reception
   line test after the cuts. — **Verify**: green, with their pins unchanged.
 
@@ -1081,8 +1098,9 @@ from about 81k tokens. At about 2.7 bytes a token (research 14), for a local
 copy under outcome O1: about 55 KB of instruction text goes, and the body cut
 removes 8 to 12 KB from a reviewer (code-review-expert 24.8 to about 15 KB,
 substantive-critic 27.0 to about 15 KB); the rules file (Appendix A, about
-6.9 KB) and the protocol block's net 0.9 KB come back. Net, roughly 56 to 60
-KB, or 21k to 22k tokens fewer, which puts the first turn near 59k to 61k.
+6.9 KB) and the protocol block's net of about 1.1 KB (Technical Design, the
+protocol block) come back. Net, roughly 55 to 59 KB, or 20k to 22k tokens
+fewer, which, before the skill listing, puts the first turn near 59k to 61k.
 The two reviewer copies also lose the skill listing (30.4 KB in the nexus
 directory, research 6; about 11k tokens at 2.7 bytes a token, close to the
 probe's 10.8k, research 1), so theirs lands near 48k to 50k.
