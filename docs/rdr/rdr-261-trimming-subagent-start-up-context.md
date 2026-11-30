@@ -843,9 +843,33 @@ enforces the read. If Phase 1 is delayed, it is the fallback (Failure Modes).
   one nexus commit after the release with the hook is installed (Activation
   Step 2).
 - **Risk**: the first session after a plugin update runs against the old CLI
-  (RDR-143), or the CLI is missing; the rules hook then injects nothing.
-  **Mitigation**: none in this RDR beyond the window being one session; it is
-  listed under Failure Modes.
+  (RDR-143), or the CLI is missing. In nexus the rules hook then injects
+  nothing. For every plugin user, the cut bodies run against the old hook,
+  which sends `_RELAY` and no `_AGENT_PROTOCOL` (`subagent_start.py:661`): the
+  tier reads before work, the write-back before returning and the
+  skip-when-absent step that moved into the block are missing from that
+  session's dispatches, and the code-review and code-nav types, which also
+  skip the storage docs (:665-675), get no tier read order or write-back rule
+  at all.
+  **Mitigation**: the cut bodies ship in the same conexus release as the hook
+  (accept ruling 4), so no release carries cut bodies without the block, and
+  the window is only a plugin that updated while the nx CLI did not. The
+  SessionStart lockstep hook covers that window: it compares the plugin's
+  version with the CLI's (`conexus/hooks/scripts/version_lockstep_hook.py:10-24`),
+  tells the session "The conexus CLI (nx) may be out of lockstep with plugin
+  v<version>. An extras-preserving upgrade has been dispatched in the
+  background; it takes effect on your next session." (:435-440) and starts
+  that upgrade, so the window ends at the next session. What the user sees is
+  that line at session start and, for that session, subagents that skip the
+  tier reads and the write-back unless the brief asks for them; each body's
+  Relay Reception checklist is kept (Technical Design, the bodies). With no
+  CLI, the lockstep hook does nothing (:793-798) and `nx_setup_notice.py`
+  gives the session's one missing-CLI message; such a user has no conexus MCP
+  server, so the steps the block carries name tools the agent does not have.
+  The design relies on the lockstep check, not on a one-line pointer to the
+  protocol block in each cut body: the window is one session per skew and is
+  already announced, while a pointer would add text to every first turn of
+  all ten agents, for good, to cover it.
 - **Risk**: a Claude Code client older than 2.1.271 rejects the unknown key
   on a project agent.
   **Mitigation**: Phase 0 Step 1 checks this before any code. Only nexus
@@ -873,7 +897,14 @@ enforces the read. If Phase 1 is delayed, it is the fallback (Failure Modes).
   plugin update while the old CLI is still running (RDR-143); the
   `_audience` import fails and the readers return nothing. In each, a local
   copy runs with neither CLAUDE.md nor the rules. Only nexus sessions that
-  dispatch a local copy are exposed.
+  dispatch a local copy are exposed to that.
+- Silent for every plugin user, in the version-skew window: a plugin that
+  updated while the nx CLI did not runs the cut bodies against the old hook,
+  which sends `_RELAY` and no `_AGENT_PROTOCOL`, so that session's subagents
+  lack the tier reads and write-back the block carries (third risk under
+  Risks and Mitigations). The session itself is told: the SessionStart
+  lockstep hook prints its out-of-lockstep line and starts the upgrade, which
+  takes effect the next session.
 - `omitClaudeMd` ignored (old client): the local copy loads CLAUDE.md and the
   rules file, as today plus the file.
 - The drift test red after a plugin edit: develop is red until the copies are
@@ -1372,8 +1403,10 @@ Activation Step 3's exit. Neither is deferred.
 - **Versioning**: no `omitClaudeMd` ships in the plugin, so the plugin gains
   no client-version constraint; the local copies need Claude Code 2.1.271 or
   later on nexus hosts (Phase 0 Step 1). Plugin and package ship together
-  (Activation Step 1); the first session after an update runs the new agents
-  against the old CLI (RDR-143, Failure Modes).
+  (Activation Step 1, one combined release); the first session after a
+  plugin update with an old CLI runs the cut bodies against the old hook,
+  for every plugin user, until the upgrade the SessionStart lockstep hook
+  starts takes effect (RDR-143; Risks and Mitigations, Failure Modes).
 - **Build tool compatibility**: N/A.
 - **Licensing**: N/A.
 - **Deployment model**: one combined conexus release (Sam) for the hook,
