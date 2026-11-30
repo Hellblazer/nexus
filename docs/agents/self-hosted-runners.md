@@ -221,8 +221,8 @@ PR #30):
 
 `lab-run-win` and the `win-release` runner's job hooks share one build slot (a
 lock file in `C:\build\lab\lock`): a hand build waits for a running CI leg, and a
-CI leg waits at most 30 minutes for a hand build, then runs beside it, the wait
-counting against the job's timeout. A build started over ssh without
+CI leg waits at most 10 minutes (labrun's `LAB_WIN_CI_WAIT_MINUTES`, default 10)
+for a hand build, then runs beside it, the wait counting against the job's timeout. A build started over ssh without
 `lab-run-win` is invisible to the slot. Quote every dotted `-D` argument (the ssh
 shell is PowerShell 5.1, which splits at the dot), work under
 `C:\build\hand\<you>`, and keep `maxheap` at 11g or below (the release leg uses

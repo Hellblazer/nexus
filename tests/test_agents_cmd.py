@@ -56,7 +56,7 @@ class TestCompose:
         # RDR-261 Phase 2 moved Pre-flight and Post-flight out of the body (the hook's agent protocol block carries them)
         for heading in ("## Circuit Breaker", "## Completion Protocol"):
             assert heading in developer_body and heading in body, heading
-        assert body.index("activate_project") < body.index("## Circuit Breaker"), "activation comes before the method"
+        assert body.index("activate_project") < body.index("## Core Principles"), "activation comes before the method"
         # Everything of the developer body survives except the rewritten links:
         # agent-shared links and, since nexus-z7ddd, any other plugin-root path.
         stripped = (developer_body.replace("${CLAUDE_PLUGIN_ROOT}/resources/agent-shared/", "")
@@ -64,6 +64,20 @@ class TestCompose:
         unrewritten = (body.replace((CONEXUS_DIR / "resources" / "agent-shared").as_posix() + "/", "")
                        .replace(CONEXUS_DIR.resolve().as_posix() + "/", ""))
         assert stripped.strip("\n") in unrewritten
+
+    def test_the_composed_agent_is_one_the_subagent_start_hook_gives_the_protocol_block(
+            self, composed: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The cut developer body no longer carries Pre-flight/Post-flight (RDR-261 Phase 2), so this agent needs the hook's protocol
+        # block; the hook finds it by the marker this command writes. A marker reworded on one side fails here.
+        from nexus.hooks import subagent_start
+
+        agents = tmp_path / ".claude" / "agents"
+        agents.mkdir(parents=True)
+        (agents / "worktree-developer.md").write_text(composed, encoding="utf-8")
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        assert subagent_start._composed_from_conexus("worktree-developer") is True
+        assert subagent_start._composed_from_conexus("someone-elses-agent") is False
 
     def test_shared_links_resolve_from_the_agents_dir(self, composed: str) -> None:
         assert "](../resources/agent-shared/" not in composed

@@ -573,7 +573,13 @@ def test_main_defaults_to_the_heartbeat_for_the_real_runner(monkeypatch: pytest.
         return rec(argv, *args, **kwargs)
 
     setattr_in(monkeypatch, wht, "subprocess.run", real_run_standin)
-    monkeypatch.setattr(wht, "run_with_heartbeat", lambda argv, **kw: seen.append(list(argv)) or 3)
+    def heartbeat(argv, *, tee=None, **kw):
+        seen.append(list(argv))
+        # Pytest started and summarised: its 3 stands. (No 'testing' line would make a nonzero exit a setup failure.)
+        tee(b"windows_hand_test: testing abc\nwindows_hand_test: pytest run 1 of 1\n1 failed in 1.00s\n")
+        return 3
+
+    monkeypatch.setattr(wht, "run_with_heartbeat", heartbeat)
     assert wht.main(["--session", "wren", "--", "t.py"], run=real_run_standin) == 3
     assert seen and "pwsh -NoProfile -File" in seen[0][-1]
 
@@ -786,7 +792,7 @@ def test_a_clean_exit_with_a_summary_stays_zero(monkeypatch: pytest.MonkeyPatch)
     assert wht.main(["--session", "wren", "--", "t.py"], run=real_run_standin) == 0
 
 
-@pytest.mark.parametrize("code", [1, 5, wht.SETUP_FAILED, wht.FLOOR_FAILED])
+@pytest.mark.parametrize("code", [wht.STALE_JAR, wht.SETUP_FAILED, wht.FLOOR_FAILED])
 def test_a_nonzero_exit_is_kept_even_with_no_summary(monkeypatch: pytest.MonkeyPatch, code: int) -> None:
     rec = _Recorder(on_origin=True)
 
@@ -798,9 +804,11 @@ def test_a_nonzero_exit_is_kept_even_with_no_summary(monkeypatch: pytest.MonkeyP
     assert wht.main(["--session", "wren", "--", "t.py"], run=real_run_standin) == code
 
 
-def test_check_and_an_injected_runner_are_not_judged_by_a_summary(capsys) -> None:
+def test_check_and_an_injected_runner_are_not_judged_by_a_summary(capsys, monkeypatch) -> None:
     """Only a run whose output the client watched can be judged: --check never starts one."""
     assert wht.main(["--check"], run=_Recorder(on_origin=True)) in (0, 1)
+    monkeypatch.setattr(wht, "_check", lambda run: 1)  # the real default runner arms the watch; --check's 1 must survive it
+    assert wht.main(["--check"]) == 1
     rec = _Recorder(on_origin=True)
     assert wht.main(["--session", "wren", "--", "t.py"], run=rec, beat=lambda argv: 0) == 0
 

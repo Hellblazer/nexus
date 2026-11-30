@@ -97,7 +97,7 @@ def _extract_frontmatter(text: str) -> dict | None:
     return yaml.safe_load(m.group(1)) if m else None
 
 def _extract_recover_block(text: str) -> str | None:
-    m = re.search(r"If validation fails.*?(?=\n###|\n##|\Z)", text, re.DOTALL)
+    m = re.search(r"If validation fails.*?(?=\n\n|\Z)", text, re.DOTALL)  # the paragraph, not the prose that follows it
     return m.group(0) if m else None
 
 def _collect_shared_links() -> list[tuple[Path, str]]:
