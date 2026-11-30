@@ -396,12 +396,35 @@ exactly these changes and copies every other byte:
   are context, not calls;
 - frontmatter gains a YAML comment line naming the source file and its git
   blob id, and saying the file is generated and is not edited by hand;
-- in the `description:` and body, a reference to one of the five agents as a
-  dispatch target (`conexus:<name>`, or the bare name where it names an agent
-  to dispatch, such as "dispatch substantive-critic alongside it") becomes
-  `nexus-<name>`. The `agent="<name>"` attribution arguments in write-back
-  instructions keep the plugin name, so T2 records and the gate rollup slice
-  as before.
+- in the `description:` and body, a name of one of the five agents is
+  renamed to `nexus-<name>` only where it matches a rename row of the table
+  below; every other occurrence is copied as is. The table is the
+  generator's, as literal patterns, so the rule is mechanical.
+
+| Row | Pattern (`<n>` is one of the five names) | Action | Sites in today's uncut sources |
+| --- | --- | --- | --- |
+| R1 | `conexus:<n>` | rename | none today |
+| R2 | `dispatch <n> alongside it` in `description:` | rename | code-review-expert.md:4, substantive-critic.md:4 |
+| R3 | `` Dispatch `<n>` `` or `` dispatch `<n>` `` | rename | code-review-expert.md:273, 282 |
+| R4 | `## Next Step: <n>` | rename | code-review-expert.md:292 |
+| R5 | `Use <n> for` or `Use <n> to` | rename | codebase-deep-analyzer.md:13-15 |
+| K1 | `agent="<n>"`, and "attributes this write to the `<n>` role" | keep | code-review-expert.md:76-77; substantive-critic.md:77-78; deep-analyst.md:77-78, 211, 223; codebase-deep-analyzer.md:77-78; test-validator.md:76-77 |
+| K2 | `created_by="<n>"` | keep | deep-analyst.md:30, 257; codebase-deep-analyzer.md:30, 246, 247 |
+| K3 | `"source_agent": "<n>"` | keep | deep-analyst.md:109; codebase-deep-analyzer.md:109 |
+| K4 | `<n>` inside a `tags="..."` value | keep | deep-analyst.md:222, 249; codebase-deep-analyzer.md:215 |
+| K5 | a Relationship line, `- **vs <n>**:` and the name in its text | keep | code-review-expert.md:358, 360; substantive-critic.md:243-244; deep-analyst.md:295-296; codebase-deep-analyzer.md:266, 268; test-validator.md:296 |
+| K6 | the role named as a peer, not a target: "the same convention `<n>` uses", "`<n>` emits", "`<n>` owns coverage analysis", "`<n>` findings link to" | keep | code-review-expert.md:263, 288, 310; deep-analyst.md:258 |
+
+  Line 2 of each source, `name:`, is the frontmatter rule above, not a table
+  row. That is every occurrence of the five names in the five sources at
+  this tree (`grep -nE` for the five names over `conexus/agents/` and the five
+  files). Kept rows keep the plugin name on purpose: attributions keep T2
+  records, catalog links and the gate rollup slicing as before, and a
+  comparison names the role, not a copy to start. The rows' patterns, not
+  these line numbers, are what the generator applies; Phase 2 Step 4 writes
+  the fixed site list against the cut bodies, and an occurrence that matches
+  no row stops the generator with the file and line, so a body edit that adds
+  a name forces a row choice before the copies regenerate.
 
 `memory: user` is copied as is, so each copy keeps agent memory under its own
 name (`~/.claude/agent-memory/` keyed by the new name); the plugin agents'
@@ -989,8 +1012,11 @@ its keep-list (Technical Design). Record each body's size before and after.
 
 #### Step 4: The generator, the copies and the drift test
 
-`scripts/gen_local_agents.py`, the five `.claude/agents/nexus-*.md` copies
-built from the cut bodies, and `tests/test_local_agent_copies.py`. The copies
+`scripts/gen_local_agents.py` with its rename table (Technical Design, the
+local copies), the five `.claude/agents/nexus-*.md` copies built from the cut
+bodies, and `tests/test_local_agent_copies.py` with its fixed site list,
+re-censused on the cut bodies (the cuts may remove K5 lines and the K1
+write-back lines). The copies
 are committed in Activation Step 2, not here; this step lands the generator,
 the test and the copies on a branch that is not pushed until the release is
 installed.
@@ -1140,6 +1166,15 @@ Phase 2 Step 4 tests:
   line, the dispatch references and, for the two reviewer copies only, `Skill`
   in `disallowedTools`; the three analyst copies' `disallowedTools` line is
   the source's; the `agent="..."` attributions are unchanged.
+- **Scenario**: the rename table against a fixed site list. The drift test
+  holds a literal list, written in the test against the cut bodies, of each
+  occurrence of the five names in the five sources: file, the line's text
+  fragment, and its row (R1 to R5 renamed, K1 to K6 kept). — **Verify**: in
+  each generated copy, every R site reads `nexus-<name>` and every K site
+  reads the plugin name; the set of occurrences the generator found equals
+  the list, so a missed rename, a wrong rename or an unlisted occurrence
+  fails naming the file and line; and a source line holding a name that
+  matches no row makes the generator exit non-zero, naming it.
 - **Scenario**: the eval after-run. — **Verify**: the pass bar below.
 
 ## Validation
