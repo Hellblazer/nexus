@@ -1496,8 +1496,19 @@ says to send (`conexus/skills/asks/SKILL.md`, ec9d679d0b; its checkbox says "als
 ledger): 4 of 6 on today's tree with no sends in any run, and both failures were the grader defect. The grader now accepts a
 verbatim span or the chosen option's text (b0b819b37f; Sam approved the change, T2 `nexus/sam-ruling-rdr261-asks-echo-grader-2026-11-30`):
 with both edits 6 of 6, no sends. The 4 of 6 and 6 of 6 runs used a scratch copy of the `conexus/` tree of `0366dc2d6d` (the cut bodies
-as first built) plus the two edits, not the shipping tip. A rerun on the shipping tip is being taken and its figure is not in this
-record yet. The fix works on that tree; the cuts are not shown to cause the drop.
+as first built) plus the two edits, not the shipping tip. The fix works on that tree; the cuts are not shown to cause the drop.
+
+The shipping tip, and the hold. Two results on the `conexus/` tree of `b5de5e595d` (the asks skill and the `o06` grader equal the
+branch's), recorded in T2 `nexus/rdr261-asks-echo-diagnosis-2026-11-30` and `nexus/rdr261-asks-echo-turn-by-turn-2026-11-30`.
+(1) The single-turn eval: 5 of 6, with no unconfirmed send in any run. It did not test the mid-conversation change, because the model
+answered all three scripted messages in one turn and folded the change into its first echo-back. (2) Sam ruled that the hold is not
+lifted by that run and needs a turn-by-turn test first (T2 `nexus/sam-ruling-rdr261-hold-needs-turn-by-turn-2026-11-30`).
+`claude plugin eval` takes one prompt per case, so the turn-by-turn run used a driver: the three messages fed one at a time to
+`claude -p --input-format stream-json`, each sent after the previous result, on the same tree, with hooks and MCP off and the case's
+`nx` stub refusing anything but `nx ask`. Result 6 of 6: at turn 2 an echo-back of both asks with the words recorded and no send, and at
+turn 3 a re-echo of both asks with retention at 30 days, a confirmation request and no send; no run called `nx ask` to answer in any
+turn. About 1.83 USD. The hold is therefore met. This is a scripted driver outside the eval's own harness; it is evidence for the
+skill's behaviour on this tree, not a change to the eval's pass bar.
 
 Evidence limits. The graders read the mandatory blocks of five of the ten bodies (code-review-expert, substantive-critic,
 test-validator, deep-analyst, codebase-deep-analyzer), so architect-planner, debugger, developer, strategic-planner and
@@ -2170,3 +2181,7 @@ the agent reads a matching file, and Phase 0 Step 5 found it still does under
   and the findings renumbered; two more composed-agent sites; the byte, line and budget figures re-measured (the ten bodies 151,736
   bytes, 2,463 lines scanned, the budget total 739,854 with the asks skill's growth named); Step 5 names the tree the asks runs used
   and that the after-run cases were not rerun after the review-round restorations; the adoption bar is marked confirmed.
+- 2026-11-30: Step 5's hold is met. The shipping-tip single-turn eval gave 5 of 6 with no unconfirmed send but did not test the mid-conversation
+  change; on Sam's ruling that the hold needs a turn-by-turn test, a driver feeding the three messages one at a time scored 6 of 6 (an
+  echo-back and no send at turn 2; a re-echo of both asks at 30 days and no send at turn 3). T2 `nexus/rdr261-asks-echo-diagnosis-2026-11-30`,
+  `nexus/rdr261-asks-echo-turn-by-turn-2026-11-30`, `nexus/sam-ruling-rdr261-hold-needs-turn-by-turn-2026-11-30`.
