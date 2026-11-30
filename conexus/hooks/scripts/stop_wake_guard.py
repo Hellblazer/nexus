@@ -116,6 +116,14 @@ except BaseException:  # noqa: BLE001
 
     def _provenance_label(key: str, source: str, value: "str | None" = None) -> "str | None":
         return None
+
+# The log line goes through the plugin's own stdlib-only appender (concurrent hooks on Windows overwrite each other's lines
+# through the CRT's append). A run under -I has no script directory on the path, so it is put there first.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:
+    from _append_atomic import open_append_atomic as _open_append_atomic
+except BaseException:  # noqa: BLE001 -- without it _log raises, and _log swallows that: a lost line, never a failed hook
+    _open_append_atomic = None
 _REASON_CLAUSE_CAP = 240
 _LOG_CLAUSE_CAP = 140
 #: Only the end of the message is read. 600 characters is two or three sentences: the closing
@@ -816,8 +824,11 @@ def _log(level: str, message: str) -> None:
         logs = os.path.join(_config_dir(), "logs")
         if not os.path.isdir(logs):
             return
-        with open(os.path.join(logs, "hook.log"), "a", encoding="utf-8") as handle:
-            handle.write(f"{stamp}+00:00 {level} stop-wake-guard: {message}\n")
+        fd = _open_append_atomic(os.path.join(logs, "hook.log"), create=True, exclusive=False, mode=0o666)
+        try:
+            os.write(fd, f"{stamp}+00:00 {level} stop-wake-guard: {message}\n".encode("utf-8"))
+        finally:
+            os.close(fd)
     except Exception:  # noqa: BLE001 -- logging must never fail the hook
         pass
 

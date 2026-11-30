@@ -735,7 +735,7 @@ PHASE3_WINDOWS_MODULES = (
 #: What .44 proved green on native Windows, run as one pytest process.
 WINDOWS_SERIAL_SET = (
     "tests/daemon/", "tests/test_process_group_safety.py", "tests/test_session_sweep_orphan_trackers.py",
-    "tests/test_win_console.py", "tests/test_winsec.py", "tests/test_winproc_core.py",
+    "tests/test_win_console.py", "tests/test_winsec.py", "tests/test_winproc_core.py", "tests/test_append_atomic.py",
     "tests/test_install_generation_real_windows.py", "tests/test_install_lease_windows.py",
     "tests/test_session_end_real_windows.py",
     "tests/test_mcp_win_stdin.py", "tests/test_mcp_win_stdin_real_windows.py",
@@ -773,7 +773,7 @@ WINDOWS_TEST_SET = WINDOWS_SERIAL_SET + WINDOWS_XDIST_SET
 #: Windows-set test files that are deliberately not workflow triggers (the loop that reads this).
 RIDES_ALONG = (
     "tests/test_install_source.py", "tests/test_pdf_stack.py", "tests/test_installer_rebuild.py",
-    "tests/test_mineru_cmd.py", "tests/test_mineru_spawn_windows_flags.py",
+    "tests/test_mineru_cmd.py", "tests/test_mineru_spawn_windows_flags.py", "tests/test_append_atomic.py",
 )
 #: The Phase 4 code that only a native Windows run exercises, and the helper its tests import.
 PHASE4_WINDOWS_PATHS = (
