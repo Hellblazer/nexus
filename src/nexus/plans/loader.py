@@ -54,6 +54,7 @@ from nexus.plans.schema import (
     validate_plan_template,
 )
 from nexus.plans.seed_loader import SeedLoadResult, load_seed_directory
+from nexus.util.rdr_files import rdr_files
 
 __all__ = [
     "load_all_tiers",
@@ -65,7 +66,6 @@ _log = logging.getLogger(__name__)
 _RDR_FRONTMATTER = re.compile(
     r"\A---\s*\n(.*?)\n---\s*\n", re.DOTALL,
 )
-_RDR_SLUG_RE = re.compile(r"^rdr-(.+)\.md$")
 
 
 # ── Scope-path mismatch helper ─────────────────────────────────────────────
@@ -187,11 +187,8 @@ def load_all_tiers(
     # Tier 2 — per-RDR plans.
     rdr_dir = repo_root / "docs" / "rdr"
     if rdr_dir.exists():
-        for rdr_md in sorted(rdr_dir.glob("rdr-*.md")):
-            slug_match = _RDR_SLUG_RE.match(rdr_md.name)
-            if not slug_match:
-                continue
-            slug = slug_match.group(1)
+        for rdr_md in rdr_files(rdr_dir):
+            slug = rdr_md.stem[len("rdr-"):]
             status = _rdr_status(rdr_md)
             if status not in ("accepted", "closed"):
                 _log.info(
@@ -199,7 +196,7 @@ def load_all_tiers(
                     slug, status,
                 )
                 continue
-            rdr_plans_dir = rdr_dir / f"rdr-{slug}"
+            rdr_plans_dir = rdr_md.with_suffix("")  # the file's own stem, so RDR-017-x.md pairs with RDR-017-x/
             if not rdr_plans_dir.is_dir():
                 continue
             scope_name = f"rdr-{slug}"
@@ -294,14 +291,11 @@ def ci_validate_plan_tree(
     directories.append(plugin_root / "plans" / "builtin")
     rdr_dir = repo_root / "docs" / "rdr"
     if rdr_dir.exists():
-        for rdr_md in sorted(rdr_dir.glob("rdr-*.md")):
-            slug_match = _RDR_SLUG_RE.match(rdr_md.name)
-            if not slug_match:
-                continue
+        for rdr_md in rdr_files(rdr_dir):
             status = _rdr_status(rdr_md)
             if status not in ("accepted", "closed"):
                 continue
-            peer_dir = rdr_dir / f"rdr-{slug_match.group(1)}"
+            peer_dir = rdr_md.with_suffix("")
             if peer_dir.is_dir():
                 directories.append(peer_dir)
     directories.append(repo_root / ".nexus" / "plans")

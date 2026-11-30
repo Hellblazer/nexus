@@ -21,6 +21,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._platform import IS_WINDOWS, SHELL_HALVES_POSIX_ONLY, scrubbed_env
+
 _REPO = Path(__file__).resolve().parents[2]
 _LEGACY = _REPO / "src" / "nexus" / "_install" / "legacy.sh"
 
@@ -34,7 +36,7 @@ def _sh(snippet: str, tools: Path, extra_env: dict | None = None):
     env.update(extra_env or {})
     return subprocess.run(
         ["bash", "-c", f'. "{_LEGACY}"; {snippet}'],
-        capture_output=True, text=True, env=env,
+        capture_output=True, text=True, env=scrubbed_env(**env),
     )
 
 
@@ -47,19 +49,22 @@ def tools(tmp_path):
 
 def test_legacy_bridge_is_present() -> None:
     assert _LEGACY.is_file(), f"{_LEGACY} is missing"
-    assert not os.access(_LEGACY, os.X_OK), "legacy.sh is SOURCED, never executed"
+    # Windows has no execute bit (os.access X_OK is always true there), so the mode half is POSIX-only.
+    assert IS_WINDOWS or not os.access(_LEGACY, os.X_OK), "legacy.sh is SOURCED, never executed"
 
 
 # --------------------------------------------------------------------------
 # nx_legacy_venv_dir
 # --------------------------------------------------------------------------
 
+@SHELL_HALVES_POSIX_ONLY
 def test_legacy_venv_dir_honours_an_explicit_override(tools) -> None:
     result = _sh('nx_legacy_venv_dir "/somewhere/else"', tools)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "/somewhere/else"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_legacy_venv_dir_defaults_to_uv_tool_dir_slash_conexus(tools, tmp_path) -> None:
     stub_bin = tmp_path / "stubbin"
     stub_bin.mkdir()
@@ -80,6 +85,7 @@ def test_legacy_venv_dir_defaults_to_uv_tool_dir_slash_conexus(tools, tmp_path) 
 # nx_legacy_extras
 # --------------------------------------------------------------------------
 
+@SHELL_HALVES_POSIX_ONLY
 def test_legacy_extras_parses_a_single_extra(tools) -> None:
     legacy = tools.parent / "legacy"
     legacy.mkdir()
@@ -91,6 +97,7 @@ def test_legacy_extras_parses_a_single_extra(tools) -> None:
     assert result.stdout.strip() == "local"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_legacy_extras_drops_mineru_and_sorts(tools) -> None:
     legacy = tools.parent / "legacy"
     legacy.mkdir()
@@ -102,6 +109,7 @@ def test_legacy_extras_drops_mineru_and_sorts(tools) -> None:
     assert result.stdout.strip() == "local,zeta"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_legacy_extras_is_empty_when_the_receipt_is_absent(tools) -> None:
     legacy = tools.parent / "legacy"
     legacy.mkdir()
@@ -110,6 +118,7 @@ def test_legacy_extras_is_empty_when_the_receipt_is_absent(tools) -> None:
     assert result.stdout.strip() == ""
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_legacy_extras_is_empty_when_the_receipt_names_none(tools) -> None:
     legacy = tools.parent / "legacy"
     legacy.mkdir()
@@ -123,6 +132,7 @@ def test_legacy_extras_is_empty_when_the_receipt_names_none(tools) -> None:
 # nx_register_legacy_generation
 # --------------------------------------------------------------------------
 
+@SHELL_HALVES_POSIX_ONLY
 def test_register_legacy_generation_creates_the_pseudo_generation_symlink(tools) -> None:
     legacy = tools.parent / "legacy"
     legacy.mkdir()
@@ -135,6 +145,7 @@ def test_register_legacy_generation_creates_the_pseudo_generation_symlink(tools)
     assert Path(os.readlink(pseudo)) == legacy
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_register_legacy_generation_is_idempotent(tools) -> None:
     legacy = tools.parent / "legacy"
     legacy.mkdir()
@@ -153,6 +164,7 @@ def test_register_legacy_generation_is_idempotent(tools) -> None:
     assert leftovers == [], f"idempotent re-registration left tmp files: {leftovers}"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_register_legacy_generation_refreshes_a_stale_target(tools) -> None:
     """The accepted-risk mitigation: a stray `uv tool upgrade conexus` during
     the legacy window can repopulate the tree at a slightly different path
@@ -171,6 +183,7 @@ def test_register_legacy_generation_refreshes_a_stale_target(tools) -> None:
     assert Path(os.readlink(pseudo)) == legacy_new
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_register_legacy_generation_refuses_a_relative_target(tools) -> None:
     result = _sh(f'nx_register_legacy_generation "relative/legacy" "{tools}"', tools)
     assert result.returncode != 0

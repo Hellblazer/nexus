@@ -23,9 +23,10 @@ from typing import Any
 
 import httpx
 
-from nexus.memory_curate import _all_closed, _parse_ts, closed_phase_numbers, closed_rdr_numbers
+from nexus.memory_curate import _all_closed, _parse_ts, _rdr_dir, closed_phase_numbers, closed_rdr_numbers
 from nexus.memory_curate import gate_rollup as gr
 from nexus.tables.audit_tags import split_tags
+from nexus.util.rdr_files import RDR_FILE_PATTERN, rdr_files, rdr_number
 
 SEVERITY = {"justified": 0, "partial": 1, "not-justified": 2}
 TTL_DAYS = 30
@@ -66,6 +67,12 @@ def open_phase_reason(scope: gr.Scope, root: Path) -> str | None:
         return None
     if scope.phase is not None and _all_closed([scope.phase], closed_phase_numbers(root).get(number, set())):
         return None
+    rdr_dir = _rdr_dir(root)
+    if not any(rdr_number(p.stem) == number for p in rdr_files(rdr_dir)):
+        # Not a heading problem: no file was read at all, so say where the search looked and for what.
+        return (f"RDR-{scope.rdr:03d} is not closed: no RDR file matched {RDR_FILE_PATTERN} "
+                f"(prefix in any case) with number {scope.rdr} in {rdr_dir}; read under {root}. "
+                "Run from the repository that holds the RDR, or set indexing.rdr_paths in .nexus.yml.")
     what = "its status is not closed" if scope.phase is None else f"phase {scope.phase} carries no close marker"
     return (f"RDR-{scope.rdr:03d} is not closed ({what}; read under {root}); an open phase is never touched. "
             "Close the phase first: '### Phase N (CLOSED, YYYY-MM-DD)'")

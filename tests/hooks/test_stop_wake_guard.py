@@ -1002,8 +1002,8 @@ def test_script_imports_only_the_standard_library() -> None:
             imported |= {a.name.split(".")[0] for a in node.names}
         elif isinstance(node, ast.ImportFrom) and node.module:
             imported.add(node.module.split(".")[0])
-    # `_audience` is the plugin's own stdlib-only sibling (U6b); it is imported inside a try and falls back to True.
-    assert imported - {"_audience"} <= set(sys.stdlib_module_names), sorted(imported - set(sys.stdlib_module_names))
+    # `_audience` and `_append_atomic` are the plugin's own stdlib-only siblings (U6b); each is imported inside a try.
+    assert imported - {"_audience", "_append_atomic"} <= set(sys.stdlib_module_names), sorted(imported - set(sys.stdlib_module_names))
     assert not {"nexus", "structlog"} & imported
 
 

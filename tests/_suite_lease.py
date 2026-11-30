@@ -170,6 +170,19 @@ def _kv(value: object) -> str:
     return text
 
 
+def _open_events_log(path: Path, *, create: bool) -> int:
+    """A write descriptor on *path* whose every ``os.write`` lands whole at the end of the file.
+
+    ``nexus._append_atomic.open_append_atomic`` does it: POSIX ``O_APPEND``, and on Windows an
+    append-only handle, because the CRT's ``O_APPEND`` there is a seek then a separate write
+    and concurrent writers overwrite each other. ``create`` is ``O_CREAT | O_EXCL``: an
+    existing file raises ``FileExistsError`` on both platforms.
+    """
+    from nexus._append_atomic import open_append_atomic  # noqa: PLC0415 -- only a contended lease writes here
+
+    return open_append_atomic(path, create=create, mode=EVENTS_LOG_MODE)
+
+
 def record_event(
     name: str,
     outcome: str,
@@ -192,8 +205,9 @@ def record_event(
     ``workers`` and ``reason``). The outcome ``local_heavy`` is not a lease
     contention at all: the laptop guard (``tests/conftest.py``) writes it when
     ``NX_LOCAL_HEAVY=1`` lets a heavy run start on a laptop, so the bypass leaves a trace.
-    One ``os.write`` on an ``O_APPEND`` descriptor, so concurrent writers do not
-    interleave lines. A file this call creates is mode 0664 whatever the umask
+    One ``os.write`` on a descriptor that appends atomically (``_open_events_log``),
+    so concurrent writers, threads or processes, neither interleave nor lose a line.
+    A file this call creates is mode 0664 whatever the umask
     (users of one group can share a path via ``NX_LEASE_EVENTS_LOG``); an
     existing file's mode is never changed.
     """
@@ -220,13 +234,13 @@ def record_event(
             parts.append(f"{key}={_kv(value)}")
         path.parent.mkdir(parents=True, exist_ok=True)
         try:
-            fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_EXCL, EVENTS_LOG_MODE)
+            fd = _open_events_log(path, create=True)
             try:
                 os.fchmod(fd, EVENTS_LOG_MODE)  # the umask would otherwise drop the group bit
-            except OSError:
+            except (OSError, AttributeError):  # Windows before 3.13 has no os.fchmod; its mode bits mean little
                 pass
         except FileExistsError:
-            fd = os.open(path, os.O_WRONLY | os.O_APPEND)  # never chmod a file that was not ours to create
+            fd = _open_events_log(path, create=False)  # never chmod a file that was not ours to create
         try:
             os.write(fd, (" ".join(parts) + "\n").encode())
         finally:

@@ -99,6 +99,7 @@ from pathlib import Path
 
 import structlog
 
+from nexus._append_atomic import open_append_atomic
 from nexus._locking import lock_file, unlock_file
 from nexus._winsec import grant_user_tree_access
 from nexus.daemon.readiness import MigrationLogScanner
@@ -778,9 +779,8 @@ def _record_cluster_root(
     _LOCAL_ROWS.append(row)
     path = os.environ.get(_PG_ROOT_LOG_ENV)
     if path:
-        with contextlib.suppress(OSError):
-            with open(path, "a") as f:  # one short O_APPEND write: atomic across workers
-                f.write(json.dumps(row) + "\n")
+        with contextlib.suppress(OSError), os.fdopen(open_append_atomic(path, create=True, exclusive=False, mode=0o666), "wb") as f:
+            f.write((json.dumps(row) + "\n").encode())  # one write, whole, at the end; open(path, "a") is seek-then-write on Windows
 
 
 def pg_root_run_summary(*, finish: bool = False) -> str | None:

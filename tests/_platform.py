@@ -118,13 +118,24 @@ def posix_only(reason: str) -> pytest.MarkDecorator:
     return pytest.mark.skipif(IS_WINDOWS, reason=f"POSIX-only: {reason}")
 
 
+#: A test that sources or runs one of ``src/nexus/_install/*.sh`` (the installer's shell halves).
+SHELL_HALVES_POSIX_ONLY: pytest.MarkDecorator = posix_only(
+    "the installer's shell halves run only on POSIX: every shell call in nexus.commands.self_cmd "
+    "sits behind self_cmd._is_windows(), and on Windows target_installer picks WINDOWS_FILES, which "
+    "has no .sh file"
+)
+
+
 def scrubbed_env(**env: str) -> dict[str, str]:
     """*env* for a child process started with a deliberately minimal
     environment. On Windows it also carries ``SYSTEMROOT`` (without it Winsock
-    cannot load, WinError 10106 at ``import asyncio``) and ``COMSPEC`` (the
-    shell a ``.cmd`` runs under); POSIX gets exactly *env*."""
+    cannot load, WinError 10106 at ``import asyncio``, and WSL's ``bash.exe``
+    fails with ``Bash/Service/0x8007072c``; labrun reproduced that failure with
+    SystemRoot alone missing), ``SYSTEMDRIVE`` (a precaution: bash and WSL interop
+    may need it, which nothing has shown) and ``COMSPEC`` (the shell a ``.cmd``
+    runs under); POSIX gets exactly *env*."""
     if IS_WINDOWS:
-        for key in ("SYSTEMROOT", "COMSPEC"):
+        for key in ("SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC"):
             if key in os.environ and key not in env:
                 env[key] = os.environ[key]
     return env

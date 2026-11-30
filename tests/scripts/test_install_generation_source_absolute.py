@@ -24,6 +24,9 @@ from pathlib import Path
 import pytest
 
 from _generation_harness import SAFE_BASE_PATH, stub_uv
+from tests._platform import SHELL_HALVES_POSIX_ONLY, scrubbed_env
+
+pytestmark = SHELL_HALVES_POSIX_ONLY
 
 _REPO = Path(__file__).resolve().parents[2]
 _INSTALLER = _REPO / "src" / "nexus" / "_install" / "install_generation.sh"
@@ -39,11 +42,11 @@ def bed(tmp_path):
     stub_bin = tmp_path / "stubbin"
     stub_bin.mkdir()
     stub_uv(stub_bin)
-    env = {
-        "PATH": f"{stub_bin}:{SAFE_BASE_PATH}",
-        "HOME": str(tmp_path / "home"),
-        "NX_TOOLS_DIR": str(tools),
-    }
+    env = scrubbed_env(
+        PATH=f"{stub_bin}:{SAFE_BASE_PATH}",
+        HOME=str(tmp_path / "home"),
+        NX_TOOLS_DIR=str(tools),
+    )
     return tools, checkout, env
 
 

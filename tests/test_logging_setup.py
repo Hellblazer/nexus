@@ -631,7 +631,7 @@ class TestOpenRunLog:
             def __init__(self, *a, **kw):
                 raise OSError("permission denied")
 
-        monkeypatch.setattr(logging.handlers, "RotatingFileHandler", _BoomHandler)
+        monkeypatch.setattr("nexus.logging_setup.AppendRotatingFileHandler", _BoomHandler)
 
         with pytest.raises(OSError):
             with open_run_log("index-test-run", config_dir=tmp_path):

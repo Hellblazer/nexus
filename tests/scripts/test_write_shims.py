@@ -40,6 +40,7 @@ from pathlib import Path
 import pytest
 
 from nexus._install import shims_core
+from tests._platform import SHELL_HALVES_POSIX_ONLY, scrubbed_env
 
 _REPO = Path(__file__).resolve().parents[2]
 _SHIMS = _REPO / "src" / "nexus" / "_install" / "shims.sh"
@@ -55,7 +56,7 @@ def _sh(snippet: str, tools: Path, bin_dir: Path, extra_env: dict | None = None)
     env.update(extra_env or {})
     return subprocess.run(
         ["bash", "-c", f'. "{_SHIMS}"; {snippet}'],
-        capture_output=True, text=True, env=env,
+        capture_output=True, text=True, env=scrubbed_env(**env),
     )
 
 
@@ -115,6 +116,7 @@ def test_shim_writer_is_present() -> None:
 # the derived set
 # --------------------------------------------------------------------------
 
+@SHELL_HALVES_POSIX_ONLY
 def test_every_declared_console_script_is_shimmed(env) -> None:
     tools, bin_dir = env
     gen = _make_gen(tools, "A", entry_points=_PROJECT_SCRIPTS)
@@ -126,6 +128,7 @@ def test_every_declared_console_script_is_shimmed(env) -> None:
         assert (bin_dir / name).is_file(), f"{name} was not shimmed"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_nx_session_end_launcher_is_not_forgotten(env) -> None:
     """The F1 case by name. hooks.json invokes it by bare PATH name with no
     fallback, so omitting it kills every SessionEnd flush -- silently."""
@@ -135,6 +138,7 @@ def test_nx_session_end_launcher_is_not_forgotten(env) -> None:
     assert (bin_dir / "nx-session-end-launcher").is_file()
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_new_entry_point_is_shimmed_with_no_code_change(env) -> None:
     """THE test that keeps this a rule instead of a list. A fifth console
     script appears in the distribution and must be shimmed without anyone
@@ -150,6 +154,7 @@ def test_a_new_entry_point_is_shimmed_with_no_code_change(env) -> None:
     )
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_dependency_scripts_are_shimmed_although_uv_would_not_link_them(env) -> None:
     """mineru is a default dependency, and uv links only the project's OWN
     entry points -- which is why reinstall-tool.sh symlinked these by hand.
@@ -164,6 +169,7 @@ def test_dependency_scripts_are_shimmed_although_uv_would_not_link_them(env) -> 
     assert (bin_dir / "mineru-api").is_file()
 
 
+@SHELL_HALVES_POSIX_ONLY
 @pytest.mark.parametrize("never", ["python", "pip", "activate"])
 def test_the_venvs_own_machinery_is_never_shimmed(never: str, env) -> None:
     """An exclusion discipline, not a glob over <gen>/bin."""
@@ -173,6 +179,7 @@ def test_the_venvs_own_machinery_is_never_shimmed(never: str, env) -> None:
     assert not (bin_dir / never).exists(), f"{never} must never be shimmed"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_declared_script_missing_from_bin_is_skipped_quietly(env) -> None:
     """Declared but not built (a partial install, an optional extra). No shim,
     and no error -- a shim pointing at nothing would fail at exec with a
@@ -192,6 +199,7 @@ def test_a_declared_script_missing_from_bin_is_skipped_quietly(env) -> None:
 # entry points are third-party data
 # --------------------------------------------------------------------------
 
+@SHELL_HALVES_POSIX_ONLY
 @pytest.mark.parametrize("hostile", [
     "nx$(touch${IFS}PWNED)",
     "nx`id`",
@@ -219,6 +227,7 @@ def test_a_hostile_entry_point_name_is_refused_not_written(hostile: str, env) ->
     assert not (Path.cwd() / "PWNED").exists()
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_refused_name_is_warned_about_not_silently_dropped(env) -> None:
     """Silence here means an operator whose tool vanished has nothing to read."""
     tools, bin_dir = env
@@ -235,6 +244,7 @@ def test_a_refused_name_is_warned_about_not_silently_dropped(env) -> None:
 # what a shim IS
 # --------------------------------------------------------------------------
 
+@SHELL_HALVES_POSIX_ONLY
 def test_shim_body_is_exactly_the_contract_template(env) -> None:
     """The body is fixed by .1. If the writer composes its own, the twins test
     keeps passing while the files on disk say something else -- and
@@ -247,6 +257,7 @@ def test_shim_body_is_exactly_the_contract_template(env) -> None:
     assert (bin_dir / "nx").read_text().rstrip("\n") == expected.rstrip("\n")
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_shims_are_regular_files_not_symlinks(env) -> None:
     tools, bin_dir = env
     gen = _make_gen(tools, "A", entry_points=["nx"])
@@ -257,6 +268,7 @@ def test_shims_are_regular_files_not_symlinks(env) -> None:
     assert os.access(shim, os.X_OK), "a shim that is not executable is not on PATH in any useful sense"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_an_existing_uv_owned_symlink_becomes_a_regular_file(env) -> None:
     """Migration (.7) replaces uv's symlinks at these exact names. The old
     entry must be gone, not followed."""
@@ -275,6 +287,7 @@ def test_an_existing_uv_owned_symlink_becomes_a_regular_file(env) -> None:
     )
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_writing_twice_is_idempotent(env) -> None:
     """Re-running the installer must repair a reverted shim without churning
     the ones that were already right."""
@@ -289,6 +302,7 @@ def test_writing_twice_is_idempotent(env) -> None:
     assert first == second
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_no_temporary_files_are_left_behind(env) -> None:
     tools, bin_dir = env
     gen = _make_gen(tools, "A", entry_points=_PROJECT_SCRIPTS)
@@ -297,6 +311,7 @@ def test_no_temporary_files_are_left_behind(env) -> None:
     assert leftovers == [], f"temporary files left behind: {leftovers}"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_written_shim_actually_runs(env) -> None:
     """The artefact, end to end: shim on PATH -> current -> generation binary."""
     tools, bin_dir = env
@@ -310,6 +325,7 @@ def test_a_written_shim_actually_runs(env) -> None:
     assert result.stdout.strip() == "ran-nx doctor"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_shims_survive_a_flip_and_follow_it(env) -> None:
     """Shims are written once and are not rewritten by a flip: they resolve
     `current` at spawn, which is the property the whole epic is built on."""
@@ -333,6 +349,7 @@ def test_shims_survive_a_flip_and_follow_it(env) -> None:
     assert after == "ran-from-B", "the shim must follow the pointer without being rewritten"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_metadata_lookup_failure_refuses_the_whole_shim_set(env) -> None:
     """RG-A finding. The lookup used to swallow every exception and exit 0, so a
     distribution-name mismatch printed nothing and the run reported success --
@@ -356,6 +373,7 @@ def test_a_metadata_lookup_failure_refuses_the_whole_shim_set(env) -> None:
     )
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_shim_uv_symlinked_over_is_repaired_by_rewriting(env) -> None:
     """nexus-utpuw.7's accepted risk, and the ONLY one of its three named
     mitigations that is supposed to work inside this arc rather than in a later
@@ -410,6 +428,7 @@ def test_a_shim_uv_symlinked_over_is_repaired_by_rewriting(env) -> None:
 # ── pruning a shim the new generation no longer owns (nexus-3z8vb) ────────
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_shim_for_a_departed_console_script_is_pruned(env) -> None:
     """The real nexus-3z8vb failure, reproduced end to end.
 
@@ -443,6 +462,7 @@ def test_a_shim_for_a_departed_console_script_is_pruned(env) -> None:
     assert "nx-hook" in res.stderr, "the operator is told which shim went"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_pruning_never_touches_a_file_nexus_did_not_write(env) -> None:
     """The bin dir holds tools nexus does not own. Identification is by
     CONTENT, not by 'any name we did not just write' -- the same exclusion
@@ -461,6 +481,7 @@ def test_pruning_never_touches_a_file_nexus_did_not_write(env) -> None:
     assert foreign.read_text() == "#!/bin/sh\necho not-ours\n"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_pruning_leaves_another_installs_shims_alone(env, tmp_path) -> None:
     """Two nexus roots can share one bin dir. A shim is pruned only when it
     names OUR pointer, so the other install's shims are not collateral."""
@@ -481,6 +502,7 @@ def test_pruning_leaves_another_installs_shims_alone(env, tmp_path) -> None:
     )
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_pruning_is_idempotent(env) -> None:
     """A second run finds nothing to prune and still succeeds quietly."""
     tools, bin_dir = env
@@ -499,6 +521,7 @@ def test_pruning_is_idempotent(env) -> None:
     assert "removed stale shim" not in second.stderr
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_prune_uses_the_owned_set_not_merely_what_exists_in_bin(env) -> None:
     """The prune must ask "did we write this?", not "is there a file of that
     name in the generation".
@@ -542,6 +565,7 @@ def test_prune_uses_the_owned_set_not_merely_what_exists_in_bin(env) -> None:
     assert (bin_dir / "nx").is_file(), "the genuinely owned shim survives"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_an_unremovable_stale_shim_does_not_fail_the_whole_install(env, monkeypatch) -> None:
     """The write phase has already succeeded and `current` may already point
     at this generation, so one unremovable file must not turn into a failed
@@ -589,6 +613,7 @@ def test_an_unremovable_stale_shim_does_not_fail_the_whole_install(env, monkeypa
     assert (bin_dir / "nx").is_file(), "the write phase still completed"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_the_unremovable_branch_is_reached_through_the_shell_too(env) -> None:
     """The companion to the above: the SHELL path returns 0 when the prune
     reports something, so `nx self install` survives it. Injecting the failure

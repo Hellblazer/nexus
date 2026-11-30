@@ -25,7 +25,8 @@ from pathlib import Path
 # a test can start a racer only once another is inside its window.
 _RACY_MKDIR = """#!/bin/bash
 for a in "$@"; do case "$a" in -p|--parents) exec "{real}" "$@" ;; -*) ;; *) p="$a" ;; esac; done
-if [ -e "$p" ]; then echo "mkdir: cannot create directory '$p': File exists" >&2; exit 1; fi
+if [ -e "$p" ]; then
+{lie}echo "mkdir: cannot create directory '$p': File exists" >&2; exit 1; fi
 : > "{log}.checked/$$"
 sleep 0.3
 if "{py}" -c 'import os, sys; os.mkdir(sys.argv[1])' "$p" 2>/dev/null; then sleep 0.5
@@ -40,10 +41,18 @@ def executable(path: Path, body: str) -> None:
     path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
-def racy_mkdir_bin(tmp_path: Path) -> tuple[Path, Path]:
+# lie_on_existing_lock: a mkdir of a ``.lock.*`` path that already exists reports success (and is
+# logged), whatever the timing: the uutils behaviour for the loser of a create race, made certain
+# instead of left to two racers overlapping inside the shim's window.
+_LIE = """case "${{p##*/}}" in .lock.*) echo "$p" >> "{log}"; exit 0 ;; esac
+"""
+
+
+def racy_mkdir_bin(tmp_path: Path, *, lie_on_existing_lock: bool = False) -> tuple[Path, Path]:
     shim, log = tmp_path / "bin", tmp_path / "raced"
     real = shutil.which("mkdir")
     assert real
-    executable(shim / "mkdir", _RACY_MKDIR.format(real=real, log=log, py=sys.executable))
+    lie = _LIE.format(log=log) if lie_on_existing_lock else ""
+    executable(shim / "mkdir", _RACY_MKDIR.format(real=real, log=log, py=sys.executable, lie=lie))
     (tmp_path / "raced.checked").mkdir()
     return shim, log

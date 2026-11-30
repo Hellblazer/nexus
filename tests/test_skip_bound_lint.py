@@ -201,7 +201,7 @@ _KNOWN_UNDETECTED_GATE_SKIPS: dict[str, str] = {
 #: KNOWN FALSE-POSITIVE CLASS. Widening step 2 tags a pytest.skip as
 #: environment-keyed when ANY env marker appears in the enclosing function,
 #: so a data-dependent skip in a function that also reads os.environ for an
-#: unrelated reason is counted: tests/scripts/test_flip_current.py:164
+#: unrelated reason is counted: tests/scripts/test_flip_current.py:158
 #: (``banned_misses == 0``; the function builds a subprocess PATH from
 #: os.environ). Substrate bucket today, so unenforced; a gate-like file with
 #: this shape would need an allowlist entry it does not deserve. Narrow the

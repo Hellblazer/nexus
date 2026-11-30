@@ -40,6 +40,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._platform import SHELL_HALVES_POSIX_ONLY, scrubbed_env
+
 _REPO = Path(__file__).resolve().parents[2]
 _MIGRATE = _REPO / "src" / "nexus" / "_install" / "migrate_legacy.sh"
 _GC = _REPO / "src" / "nexus" / "_install" / "gc.sh"
@@ -141,7 +143,7 @@ def _legacy_tree(root: Path, *, receipt: str | None) -> Path:
 def _run(env_dict: dict, *args: str):
     return subprocess.run(
         ["bash", str(_MIGRATE), *args],
-        capture_output=True, text=True, env=env_dict,
+        capture_output=True, text=True, env=scrubbed_env(**env_dict),
     )
 
 
@@ -177,6 +179,7 @@ def test_migrate_legacy_is_present() -> None:
 # step 1: extras survive the bridge
 # --------------------------------------------------------------------------
 
+@SHELL_HALVES_POSIX_ONLY
 def test_extras_survive_the_bridge(scaffold) -> None:
     tmp_path, tools, bin_dir, stub_bin, argv_log, env = scaffold
     legacy = _legacy_tree(tmp_path, receipt="""
@@ -199,6 +202,7 @@ requirements = [
     assert payload["spec"] == "conexus[local,pdf]==7.18.0"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_the_bridge_build_is_constrained_to_the_lock_the_package_ships(scaffold) -> None:
     """nexus-2k66t.4.1: the legacy convergence is an install path too. It goes
     through install_generation.sh, so its dependencies must be held to the
@@ -223,6 +227,7 @@ requirements = [
     assert f"--constraints {shipped}" in installs[1] and "--no-deps" not in installs[1]
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_the_build_script_can_be_named_by_the_caller(scaffold) -> None:
     """nexus-2k66t.4.3: `nx self install` hands the script the install_generation.sh the
     release being installed ships (NX_MIGRATE_BUILD_SCRIPT), so that release's lock pin
@@ -263,6 +268,7 @@ def _build_script_that_rewrites_the_receipt(tmp_path: Path, mutation: str) -> Pa
     return alt
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_receipt_this_release_cannot_read_stops_the_legacy_convergence_before_the_flip(scaffold) -> None:
     """nexus-lvvhm: migrate_legacy.sh flipped `current` itself right after the build. The
     build is the TARGET release's, so its receipt is read back first: a refusal leaves
@@ -282,6 +288,7 @@ def test_a_receipt_this_release_cannot_read_stops_the_legacy_convergence_before_
     assert result.stdout.strip() == "", "no generation is announced as the result"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_receipt_from_a_newer_installer_is_read_and_the_convergence_completes(scaffold) -> None:
     tmp_path, tools, bin_dir, stub_bin, argv_log, env = scaffold
     legacy = _legacy_tree(tmp_path, receipt="[tool]\nrequirements = [ { name = \"conexus\" } ]\n")
@@ -296,6 +303,7 @@ def test_a_receipt_from_a_newer_installer_is_read_and_the_convergence_completes(
     assert (tools / "current").is_symlink()
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_package_without_the_file_warns_in_the_line_self_install_re_echoes(scaffold) -> None:
     """The real migrate_legacy.sh, a package that ships no constraints.txt: the
     UNCONSTRAINED warning is on its stderr and starts with the prefix
@@ -317,6 +325,7 @@ def test_a_package_without_the_file_warns_in_the_line_self_install_re_echoes(sca
     assert "--constraints" not in installs[-1]
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_mineru_is_dropped_from_the_bridge(scaffold) -> None:
     """mineru is a default dependency now, not an extra (nexus-2fyb). A stale
     legacy receipt still listing it must not re-request it as an extra --
@@ -340,6 +349,7 @@ requirements = [
     assert payload["extras"] == ["local", "pdf"]  # mineru dropped; pdf carried (nexus-2k66t.4.2)
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_no_receipt_bridges_to_the_pdf_stack_alone(scaffold) -> None:
     """No legacy receipt means no extras to bridge; the box is still a legacy
     tree that had the PDF stack in every install (nexus-2k66t.4.2)."""
@@ -362,6 +372,7 @@ def test_no_receipt_bridges_to_the_pdf_stack_alone(scaffold) -> None:
 # steps 2-3: build + flip
 # --------------------------------------------------------------------------
 
+@SHELL_HALVES_POSIX_ONLY
 def test_current_flips_to_the_new_generation(scaffold) -> None:
     tmp_path, tools, bin_dir, stub_bin, argv_log, env = scaffold
     legacy = _legacy_tree(tmp_path, receipt=None)
@@ -378,6 +389,7 @@ def test_current_flips_to_the_new_generation(scaffold) -> None:
     assert Path(os.readlink(current)) == gen
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_legacy_tree_is_byte_identical_after_migration(scaffold) -> None:
     tmp_path, tools, bin_dir, stub_bin, argv_log, env = scaffold
     legacy = _legacy_tree(tmp_path, receipt='[tool]\nrequirements = [{ name = "conexus", extras = ["local"] }]\n')
@@ -404,6 +416,7 @@ def test_legacy_tree_is_byte_identical_after_migration(scaffold) -> None:
 # step 4: shim takeover
 # --------------------------------------------------------------------------
 
+@SHELL_HALVES_POSIX_ONLY
 def test_shims_replace_uv_owned_symlinks_with_regular_files(scaffold) -> None:
     tmp_path, tools, bin_dir, stub_bin, argv_log, env = scaffold
     legacy = _legacy_tree(tmp_path, receipt=None)
@@ -430,6 +443,7 @@ def test_shims_replace_uv_owned_symlinks_with_regular_files(scaffold) -> None:
 # step 5: register, never reap, in this run
 # --------------------------------------------------------------------------
 
+@SHELL_HALVES_POSIX_ONLY
 def test_legacy_is_registered_as_a_pseudo_generation(scaffold) -> None:
     tmp_path, tools, bin_dir, stub_bin, argv_log, env = scaffold
     legacy = _legacy_tree(tmp_path, receipt=None)
@@ -449,6 +463,7 @@ def test_legacy_is_registered_as_a_pseudo_generation(scaffold) -> None:
     )
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_the_whole_migration_exits_0_with_a_live_holder_present(scaffold) -> None:
     tmp_path, tools, bin_dir, stub_bin, argv_log, env = scaffold
     legacy = _legacy_tree(tmp_path, receipt=None)
@@ -463,6 +478,7 @@ def test_the_whole_migration_exits_0_with_a_live_holder_present(scaffold) -> Non
     assert legacy.exists(), "a live-holder migration must never touch the legacy tree"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_migration_never_reaps_the_legacy_tree_in_the_same_run(scaffold) -> None:
     """Even with ZERO holders at migration time, reap must be deferred to a
     later, separate pass -- migrate_legacy.sh never sources gc.sh."""
@@ -498,10 +514,11 @@ def _gc(tools: Path, stub_bin: Path, snippet: str, extra_env: dict | None = None
     env.update(extra_env or {})
     return subprocess.run(
         ["bash", "-c", f'. "{_GC}"; {snippet}'],
-        capture_output=True, text=True, env=env,
+        capture_output=True, text=True, env=scrubbed_env(**env),
     )
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_live_holder_on_the_legacy_tree_blocks_its_reap(scaffold) -> None:
     tmp_path, tools, bin_dir, stub_bin, argv_log, env = scaffold
     legacy = _legacy_tree(tmp_path, receipt=None)
@@ -517,6 +534,7 @@ def test_a_live_holder_on_the_legacy_tree_blocks_its_reap(scaffold) -> None:
     assert legacy.exists(), "a held legacy tree was reaped on a later GC pass"
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_reap_fires_on_a_later_pass_once_holders_are_gone(scaffold) -> None:
     tmp_path, tools, bin_dir, stub_bin, argv_log, env = scaffold
     legacy = _legacy_tree(tmp_path, receipt=None)
@@ -542,6 +560,7 @@ def test_reap_fires_on_a_later_pass_once_holders_are_gone(scaffold) -> None:
 # no-op path
 # --------------------------------------------------------------------------
 
+@SHELL_HALVES_POSIX_ONLY
 def test_no_legacy_install_is_a_clean_no_op(scaffold) -> None:
     tmp_path, tools, bin_dir, stub_bin, argv_log, env = scaffold
     nonexistent = tmp_path / "uv-tool-dir" / "conexus"

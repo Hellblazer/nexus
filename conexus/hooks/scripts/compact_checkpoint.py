@@ -383,8 +383,13 @@ def _log(level: str, message: str) -> None:
     try:
         logs = _config_dir() / "logs"
         logs.mkdir(parents=True, exist_ok=True)
-        with open(logs / "hook.log", "a", encoding="utf-8") as handle:
-            handle.write(line)
+        import _append_atomic  # noqa: PLC0415 -- the plugin's own sibling; this directory is on sys.path
+
+        fd = _append_atomic.open_append_atomic(logs / "hook.log", create=True, exclusive=False, mode=0o666)
+        try:
+            os.write(fd, line.encode("utf-8"))
+        finally:
+            os.close(fd)
     except Exception:  # noqa: BLE001 -- includes the siblings not having loaded
         pass
 

@@ -94,6 +94,7 @@ from typing import Any, Callable
 # directory up (conexus/hooks/scripts/_endpoint_resolve.py), alongside this
 # module's sibling t2_prefix_scan.py.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import _append_atomic  # noqa: E402 -- must follow the sys.path insert
 import _endpoint_resolve as _ep  # noqa: E402 -- must follow the sys.path insert
 
 # Routing telemetry (a routing_events row carries the user's command fragment to their engine) is an opt-in user setting,
@@ -711,7 +712,7 @@ def _record_dropped_routing_event(
             if event.get("session_id"):
                 record["session_id"] = str(event["session_id"])[:128]
         line = json.dumps(record, separators=(",", ":")) + "\n"
-        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+        fd = _append_atomic.open_append_atomic(path, create=True, exclusive=False, mode=0o644)
         try:
             os.write(fd, line.encode("utf-8"))
         finally:

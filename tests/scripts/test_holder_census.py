@@ -33,6 +33,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._platform import SHELL_HALVES_POSIX_ONLY, scrubbed_env
+
 _REPO = Path(__file__).resolve().parents[2]
 _CENSUS = _REPO / "src" / "nexus" / "_install" / "census.sh"
 
@@ -55,7 +57,7 @@ def _sh(snippet: str, tools: Path, stub_bin: Path, bin_dir: Path | None = None):
     }
     return subprocess.run(
         ["bash", "-c", f'. "{_CENSUS}"; {snippet}'],
-        capture_output=True, text=True, env=env,
+        capture_output=True, text=True, env=scrubbed_env(**env),
     )
 
 
@@ -85,6 +87,7 @@ def test_census_is_present() -> None:
 # attribution: which generation is each process holding
 # --------------------------------------------------------------------------
 
+@SHELL_HALVES_POSIX_ONLY
 def test_processes_are_attributed_to_the_generation_they_run_from(env) -> None:
     tools, stub_bin, bin_dir = env
     a, b = _make_gens(tools, "A", "B")
@@ -103,6 +106,7 @@ def test_processes_are_attributed_to_the_generation_they_run_from(env) -> None:
     assert result.stdout.split() == ["201"]
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_generation_with_no_holders_reports_none(env) -> None:
     """The case GC cares about most: nothing is running from this tree, so it
     is a candidate for reaping."""
@@ -116,6 +120,7 @@ def test_a_generation_with_no_holders_reports_none(env) -> None:
     assert result.stdout.strip() == ""
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_process_holding_only_the_shim_path_holds_no_generation(env) -> None:
     """A shim resolves `current` and execs the real path, so a live holder's
     argv names its GENERATION. Something naming only the shim has not resolved
@@ -132,6 +137,7 @@ def test_a_process_holding_only_the_shim_path_holds_no_generation(env) -> None:
     )
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_the_census_grep_does_not_count_itself(env) -> None:
     """Preserved from live_venv_processes(): a transient grep whose own argv
     contains the search string would otherwise count as a holder, and every
@@ -155,6 +161,7 @@ def test_the_census_grep_does_not_count_itself(env) -> None:
 # derived, not hardcoded
 # --------------------------------------------------------------------------
 
+@SHELL_HALVES_POSIX_ONLY
 def test_the_marker_set_is_whatever_generations_exist(env) -> None:
     """upgrade_finish.py:50 hardcodes _PROC_MARKERS and stops matching when the
     layout moves. Here a brand-new generation is censused with no code change,
@@ -173,6 +180,7 @@ def test_the_marker_set_is_whatever_generations_exist(env) -> None:
     assert "777" in result.stdout
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_directory_that_is_not_a_generation_is_not_censused(env) -> None:
     """~/.local/share/nexus/ also holds chroma/ and fastembed_cache/. The
     census enumerates gen-* and nothing else -- the same scoping .6's GC
@@ -193,6 +201,7 @@ def test_a_directory_that_is_not_a_generation_is_not_censused(env) -> None:
 # the role change: a report, never a refusal
 # --------------------------------------------------------------------------
 
+@SHELL_HALVES_POSIX_ONLY
 def test_the_census_never_fails_because_something_is_running(env) -> None:
     """THE role change. live_venv_processes() fed a refusal; nexus-utpuw
     comment 1 deletes refusal entirely. A census that exits non-zero when it
@@ -205,6 +214,7 @@ def test_the_census_never_fails_because_something_is_running(env) -> None:
     assert _sh(f'nx_generation_holder_pids "{a}"', tools, stub_bin, bin_dir).returncode == 0
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_the_report_names_generations_and_their_holder_counts(env) -> None:
     tools, stub_bin, bin_dir = env
     a, b = _make_gens(tools, "A", "B")
@@ -221,6 +231,7 @@ def test_the_report_names_generations_and_their_holder_counts(env) -> None:
     assert "0" in lines[[k for k in lines if k.endswith("gen-B")][0]]
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_census_on_a_tools_dir_with_no_generations_is_quiet_and_clean(env) -> None:
     tools, stub_bin, bin_dir = env
     _stub_ps(stub_bin, ["  101 /usr/bin/vim x"])
@@ -229,6 +240,7 @@ def test_census_on_a_tools_dir_with_no_generations_is_quiet_and_clean(env) -> No
     assert result.stdout.strip() == ""
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_holder_pids_refuses_a_relative_generation(env) -> None:
     tools, stub_bin, bin_dir = env
     _make_gens(tools, "A")
@@ -242,6 +254,7 @@ def test_holder_pids_refuses_a_relative_generation(env) -> None:
 # symlinked entries: .7's legacy pseudo-generation
 # --------------------------------------------------------------------------
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_symlinked_generation_entry_is_censused_by_its_real_target(env) -> None:
     """.7 registers the legacy uv-tool tree as a pseudo-generation: a symlink
     inside tools/ pointing OUTSIDE it, at $(uv tool dir)/conexus. A holder's
@@ -264,6 +277,7 @@ def test_a_symlinked_generation_entry_is_censused_by_its_real_target(env) -> Non
     )
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_symlinked_generation_entry_with_no_holders_reports_none(env) -> None:
     tools, stub_bin, bin_dir = env
     legacy_real = tools.parent / "uv-tool-dir" / "conexus"
@@ -278,6 +292,7 @@ def test_a_symlinked_generation_entry_with_no_holders_reports_none(env) -> None:
     assert result.stdout.strip() == ""
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_one_ps_snapshot_serves_the_whole_census(env) -> None:
     """Attribution must come from a SINGLE snapshot. Calling ps per generation
     lets a process exit between calls and appear to hold two trees, or none --
@@ -300,6 +315,7 @@ def test_one_ps_snapshot_serves_the_whole_census(env) -> None:
 # attribution is structural, not a denylist on argv text (nexus-qzawu)
 # --------------------------------------------------------------------------
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_holder_whose_argv_contains_the_word_grep_is_still_a_holder(env) -> None:
     """RG-B Critical. The transient-grep exclusion was a DENYLIST on argv text
     (``grep -v -e '[[:space:]]grep[[:space:]]' -e '[[:space:]]grep$'``), so it
@@ -319,6 +335,7 @@ def test_a_holder_whose_argv_contains_the_word_grep_is_still_a_holder(env) -> No
     )
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_stamp_collision_sibling_does_not_borrow_its_neighbours_holders(env) -> None:
     """install_generation.sh suffixes a same-second stamp collision, so
     ``gen-<stamp>`` and ``gen-<stamp>a`` coexist by design. Substring matching
@@ -334,6 +351,7 @@ def test_a_stamp_collision_sibling_does_not_borrow_its_neighbours_holders(env) -
     )
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_process_merely_naming_a_path_inside_a_generation_counts_as_a_holder(env) -> None:
     """DELIBERATE, and pinned here so it cannot be 'fixed' by accident. An editor
     with a file inside the tree open is not running from it, yet it is counted.
@@ -355,6 +373,7 @@ def test_a_process_merely_naming_a_path_inside_a_generation_counts_as_a_holder(e
     )
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_a_trailing_slash_on_the_generation_does_not_hide_its_holders(env) -> None:
     """The match appends '/' as a path boundary, so an argument that already ends
     in one builds '<gen>//' -- a pattern no ps line can contain, and a held tree
@@ -374,6 +393,7 @@ def test_a_trailing_slash_on_the_generation_does_not_hide_its_holders(env) -> No
     )
 
 
+@SHELL_HALVES_POSIX_ONLY
 def test_the_filesystem_root_is_refused_not_censused_as_empty(env) -> None:
     """Normalising trailing slashes turns "/" into the empty string, and an empty
     match would make the boundary pattern "/" -- every process on the machine a
@@ -408,6 +428,7 @@ _DAEMON_SHAPES = [
 ]
 
 
+@SHELL_HALVES_POSIX_ONLY
 @pytest.mark.parametrize("shape", _DAEMON_SHAPES)
 def test_every_daemon_class_counts_as_a_holder(env, shape) -> None:
     """A substantive-critic CRITICAL (nexus-103v2) once caught the storage

@@ -106,6 +106,7 @@ from typing import IO
 # PATH-only lookup (finding A, nexus-f9bgu.36): on Windows a bare name is
 # searched in the cwd first, and this detached action inherits the project cwd.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _append_atomic  # noqa: E402 -- must follow the sys.path insert
 import _cli_lookup  # noqa: E402 -- must follow the sys.path insert
 import _endpoint_resolve  # noqa: E402 -- must follow the sys.path insert
 import _exec_path  # noqa: E402 -- must follow the sys.path insert
@@ -277,8 +278,11 @@ def log_event(event: str, **fields: str) -> None:
                 path.replace(path.with_name(path.name + ".1"))
         except FileNotFoundError:
             pass
-        with path.open("a", encoding="utf-8") as f:
-            f.write(line)
+        fd = _append_atomic.open_append_atomic(path, create=True, exclusive=False, mode=0o666)
+        try:
+            os.write(fd, line.encode("utf-8"))
+        finally:
+            os.close(fd)
     except OSError as exc:
         debug(f"log_event failed (non-fatal): {exc}")
 
