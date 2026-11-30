@@ -432,8 +432,8 @@ def test_a_planted_write_in_each_worktree_shape_stays_denied(primary, worktree, 
 def test_the_cd_form_never_reaches_the_primary_checkout_for_real(primary, worktree):
     """The claim behind the cd rule, run with real git: a shell whose cd fails stays in the
     primary, and the plain-write forms are exactly the ones the guard refuses."""
-    ok = f"cd {worktree} && git add -A"
-    risky = f"cd {worktree}; git add -A"
+    ok = f"cd {_text(worktree)} && git add -A"
+    risky = f"cd {_text(worktree)}; git add -A"
     assert not _denied(ok, primary)
     assert _denied(risky, primary)
     (worktree / "g.txt").write_text("y")
@@ -647,8 +647,8 @@ def test_a_push_that_is_not_the_agents_own_branch_stays_denied(primary, worktree
 def test_a_detached_worktree_has_no_own_branch_to_push(primary, tmp_path):
     detached = tmp_path / "detached"
     _git("worktree", "add", "-q", "--detach", str(detached), cwd=primary)
-    assert _denied(f"git -C {detached} push origin HEAD", primary)
-    assert _denied(f"cd {detached} && git push origin HEAD", primary)
+    assert _denied(f"git -C {_text(detached)} push origin HEAD", primary)
+    assert _denied(f"cd {_text(detached)} && git push origin HEAD", primary)
 
 
 # ---------------------------------------------------------------------------
