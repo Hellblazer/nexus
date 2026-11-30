@@ -1442,7 +1442,7 @@ class TestScript:
         assert roots, "the walk found no imports; it went blind"
         outside = {r for r in roots if r not in sys.stdlib_module_names and not r.startswith("_")}
         assert not outside, outside
-        own = {"_audience", "_cli_lookup", "_endpoint_resolve", "_identity_lookup", "_resume_pointer", "_session_facts"}
+        own = {"_append_atomic", "_audience", "_cli_lookup", "_endpoint_resolve", "_identity_lookup", "_resume_pointer", "_session_facts"}
         assert {r for r in roots if r.startswith("_")} <= {"__future__", *own}
         assert all((SCRIPT.parent / f"{m}.py").is_file() for m in own)
         # The sibling the checkpoint shares with the restart script holds to the same rule.

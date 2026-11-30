@@ -43,7 +43,7 @@ trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/scripts/routing"
 cp -R "$HERE/hooks" "$HERE/batch.sh" "$HERE/in_container.sh" "$STAGE/"
 # The real envelope under test, with the one module it imports.
-cp "$ROOT/conexus/hooks/scripts/_endpoint_resolve.py" "$STAGE/scripts/"
+cp "$ROOT/conexus/hooks/scripts/_endpoint_resolve.py" "$ROOT/conexus/hooks/scripts/_append_atomic.py" "$STAGE/scripts/"
 cp "$ROOT/conexus/hooks/scripts/routing/_lib.py" "$STAGE/scripts/routing/"
 
 echo "[stage] -> $REMOTE_HOST:$REMOTE_DIR"

@@ -21,10 +21,12 @@ one can still lose or tear lines. A writer that needs more than that wants a loc
 
 Callers write one line per ``os.write`` call so each line lands whole.
 
-Stdlib only, ctypes imported where used. Two writers cannot import nexus and carry a
+Stdlib only, ctypes imported where used. Two places cannot import nexus and carry a
 stdlib-only mirror of the Windows branch, each naming this module as the canonical one:
 ``nexus/_install/gc_core.py`` (it runs at install time with nexus absent) and
-``conexus/hooks/scripts/routing/_lib.py`` (a plugin hook script with no nexus dependency).
+``conexus/hooks/scripts/_append_atomic.py`` (the plugin's hook scripts, which have no nexus
+dependency; ``routing/_lib.py``, ``stop_wake_guard.py``, ``compact_checkpoint.py``,
+``_audience.py`` and ``version_lockstep_action.py`` append through it).
 Change the three together: the Windows test set (``tests/test_append_atomic.py`` in
 ``.github/workflows/windows-pg-bundle-rehearsal.yml``) runs the Windows branch of this
 function and of both mirrors from several processes, and is what catches one drifting.
