@@ -224,7 +224,7 @@ class TestFallback:
         body = world.run("never-written")
         assert SERENA in body and CONTEXT7 in body
 
-    @pytest.mark.parametrize("agent", ["../x", "a/b", ".hidden", "..", "a:b", "x" * 200, "a b", "a\\b", "-lead"])
+    @pytest.mark.parametrize("agent", ["../x", "a/b", ".hidden", "..", "a:b", "x" * 70, "a b", "a\\b", "-lead"])
     def test_an_odd_type_is_refused_by_the_name_rule_alone(self, world: World, agent: str) -> None:
         """The planted file carries the matching ``name:`` and denies Serena, so only the type rule keeps it from being read."""
         if sys.platform == "win32" and any(c in agent for c in '/\\:'):

@@ -33,13 +33,13 @@ class TestSnPluginStructure:
             if not (SN_DIR / rel).exists():
                 offenders.append(f"sn/{rel} missing")
         assert not offenders, "\n".join(offenders)
-        plugin = json.loads((SN_DIR / ".claude-plugin" / "plugin.json").read_text())
+        plugin = json.loads((SN_DIR / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
         if plugin.get("name") != "sn":
             offenders.append(f"plugin.json name is {plugin.get('name')!r}, expected 'sn'")
         for key in ("version", "description"):
             if key not in plugin:
                 offenders.append(f"plugin.json has no {key!r}")
-        data = json.loads((SN_DIR / "hooks" / "hooks.json").read_text())
+        data = json.loads((SN_DIR / "hooks" / "hooks.json").read_text(encoding="utf-8"))
         hooks = data.get("hooks", {}).get("SubagentStart", [])
         if not hooks:
             offenders.append("hooks.json has no SubagentStart entry")
@@ -66,7 +66,7 @@ class TestSnPluginStructure:
         Resolved against SN_DIR, which is what ``$CLAUDE_PLUGIN_ROOT``
         expands to for an installed sn.
         """
-        data = json.loads((SN_DIR / "hooks" / "hooks.json").read_text())
+        data = json.loads((SN_DIR / "hooks" / "hooks.json").read_text(encoding="utf-8"))
         # The script is the LAST arg; the ones before it are uv's own flags,
         # pinned by tests/test_hooks_json_shape_lint.py (nexus-j4iy0).
         named = [
@@ -97,7 +97,7 @@ class TestSnPluginStructure:
     def test_no_hook_entry_spawns_bash(self) -> None:
         """RDR-215: the sn bash wrapper layer is gone. A re-introduced
         ``bash ...`` entry is the regression this pins."""
-        data = json.loads((SN_DIR / "hooks" / "hooks.json").read_text())
+        data = json.loads((SN_DIR / "hooks" / "hooks.json").read_text(encoding="utf-8"))
         commands = [
             h["command"]
             for hooks in data["hooks"].values()
@@ -161,7 +161,7 @@ class TestSnHooksLaunchUnderUv:
         return plugin, cwd
 
     def _argvs(self, plugin: Path) -> list[list[str]]:
-        data = json.loads((plugin / "hooks" / "hooks.json").read_text())
+        data = json.loads((plugin / "hooks" / "hooks.json").read_text(encoding="utf-8"))
         out = []
         for hooks in data["hooks"].values():
             for entry in hooks:
@@ -217,7 +217,7 @@ class TestSnMcpConfig:
     """MCP server definitions must have correct flags."""
 
     def test_mcp_config_and_serena_snapshot(self) -> None:
-        mcp_config = json.loads((SN_DIR / ".mcp.json").read_text())
+        mcp_config = json.loads((SN_DIR / ".mcp.json").read_text(encoding="utf-8"))
         offenders: list[str] = []
         for server in ("serena", "context7"):
             if server not in mcp_config:
@@ -254,7 +254,7 @@ class TestSnMarketplace:
     """sn must be listed in the marketplace."""
 
     def test_sn_marketplace_entry(self) -> None:
-        marketplace = json.loads(MARKETPLACE_PATH.read_text())
+        marketplace = json.loads(MARKETPLACE_PATH.read_text(encoding="utf-8"))
         sn_entries = [p for p in marketplace["plugins"] if p["name"] == "sn"]
         assert len(sn_entries) == 1, f"expected one sn marketplace entry, got {len(sn_entries)}"
         sn_entry = sn_entries[0]
@@ -279,7 +279,7 @@ class TestSnMarketplace:
                 offenders.append(
                     f"sn source.ref {source.get('ref')!r} is not the client form v<X.Y.Z>"
                 )
-        plugin_json = json.loads((SN_DIR / ".claude-plugin" / "plugin.json").read_text())
+        plugin_json = json.loads((SN_DIR / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
         if "version" not in sn_entry:
             offenders.append("sn marketplace entry has no version")
         elif sn_entry["version"] != plugin_json["version"]:
@@ -776,7 +776,7 @@ class TestRelocatedSessionGuard:
         resumed = _run_session_start({"source": "resume", "session_id": "s5", "cwd": str(primary)}, env)
         assert resumed.returncode == 0, resumed.stderr
         record_file = _session_root_file(tmp_path, "s5")
-        assert json.loads(record_file.read_text())["root"] == git_toplevel(worktree)
+        assert json.loads(record_file.read_text(encoding="utf-8"))["root"] == git_toplevel(worktree)
         out = _run_auto_approve(
             {"cwd": str(primary), "hook_event_name": "PreToolUse", "session_id": "s5",
              "tool_name": "mcp__plugin_sn_serena__replace_in_files"},
@@ -886,7 +886,7 @@ class TestPerSessionRecordStorage:
             expected_root = git_toplevel(primary if i % 2 == 0 else worktree)
             record_file = _session_root_file(tmp_path, payload["session_id"])
             assert record_file.exists(), f"session {payload['session_id']} lost its record"
-            assert json.loads(record_file.read_text())["root"] == expected_root
+            assert json.loads(record_file.read_text(encoding="utf-8"))["root"] == expected_root
 
     def test_prune_removes_orphaned_temp_files_but_not_recent_ones(self, tmp_path: Path) -> None:
         """Round 4 (nexus-ebx0s): ``record_startup_root`` writes
@@ -942,7 +942,7 @@ class TestWorktreeInjection:
 
     def test_worktree_section_names_only_real_tools(self) -> None:
         _, available, _ = parse_snapshot()
-        text = (SN_DIR / "hooks" / "scripts" / "worktree-section.md").read_text()
+        text = (SN_DIR / "hooks" / "scripts" / "worktree-section.md").read_text(encoding="utf-8")
         named = set(re.findall(r"`((?:jet_brains_)?[a-z_]+)`", text)) & {n for n in available}
         assert named <= set(available)
         assert "replace_in_files" in named and "replace_symbol_body" in named
@@ -954,7 +954,7 @@ class TestWorktreeDeveloperExample:
     EXAMPLE = SN_DIR / "examples" / "worktree-developer.md"
 
     def _frontmatter(self) -> str:
-        text = self.EXAMPLE.read_text()
+        text = self.EXAMPLE.read_text(encoding="utf-8")
         assert text.startswith("---\n")
         return text.split("---\n")[1]
 
@@ -968,7 +968,7 @@ class TestWorktreeDeveloperExample:
         fm = self._frontmatter()
         assert "--project-from-cwd" not in fm
         assert "--context" in fm and "claude-code" in fm
-        body = self.EXAMPLE.read_text().split("---\n", 2)[2]
+        body = self.EXAMPLE.read_text(encoding="utf-8").split("---\n", 2)[2]
         assert "activate_project" in body and "pwd" in body
 
     def test_tool_prefix_is_not_the_plugin_prefix(self) -> None:
@@ -979,7 +979,7 @@ class TestWorktreeDeveloperExample:
         assert [ln for ln in fm.splitlines() if "plugin_sn_serena" in ln] == ["disallowedTools: [mcp__plugin_sn_serena]"]
 
     def test_readme_documents_the_example(self) -> None:
-        readme = (SN_DIR / "README.md").read_text()
+        readme = (SN_DIR / "README.md").read_text(encoding="utf-8")
         assert "examples/worktree-developer.md" in readme
         assert "mcp__serena-wt__*" in readme
 
@@ -1010,7 +1010,7 @@ class TestSnSessionStart:
     def test_emits_the_session_start_section_verbatim(self) -> None:
         result = self._run()
         assert result.returncode == 0, result.stderr
-        expected = (SN_DIR / "hooks" / "scripts" / "session-start-section.md").read_text()
+        expected = (SN_DIR / "hooks" / "scripts" / "session-start-section.md").read_text(encoding="utf-8")
         assert result.stdout == expected
 
     def test_output_is_plain_text_not_a_json_envelope(self) -> None:
@@ -1035,8 +1035,8 @@ class TestSnSessionStart:
         file is."""
         scripts = SESSION_START.parent
         orphan = tmp_path / SESSION_START.name
-        orphan.write_text(SESSION_START.read_text())
-        (tmp_path / "_hook_boundary.py").write_text((scripts / "_hook_boundary.py").read_text())
+        orphan.write_text(SESSION_START.read_text(encoding="utf-8"))
+        (tmp_path / "_hook_boundary.py").write_text((scripts / "_hook_boundary.py").read_text(encoding="utf-8"))
         assert not (tmp_path / "session-start-section.md").exists()
         result = subprocess.run(
             [sys.executable, str(orphan)], input="",
@@ -1047,7 +1047,7 @@ class TestSnSessionStart:
         assert result.stderr.strip(), "a missing section file must be logged, not swallowed silently"
 
     def test_hooks_json_wires_it_on_sessionstart(self) -> None:
-        data = json.loads((SN_DIR / "hooks" / "hooks.json").read_text())
+        data = json.loads((SN_DIR / "hooks" / "hooks.json").read_text(encoding="utf-8"))
         lines = [
             " ".join([h["command"], *h.get("args", [])])
             for entry in data["hooks"]["SessionStart"]
@@ -1062,7 +1062,7 @@ class TestSnSessionStart:
         primary, _ = _make_repo_with_worktree(tmp_path)
         result = self._run(stdin=json.dumps({"source": "startup", "session_id": "rec1", "cwd": str(primary)}))
         assert result.returncode == 0, result.stderr
-        assert result.stdout == (SN_DIR / "hooks" / "scripts" / "session-start-section.md").read_text()
+        assert result.stdout == (SN_DIR / "hooks" / "scripts" / "session-start-section.md").read_text(encoding="utf-8")
         assert read_recorded_root("rec1") == git_toplevel(primary)
 
     @pytest.mark.parametrize("source", ["resume", "clear", "compact"])
@@ -1086,7 +1086,7 @@ class TestSnSessionStart:
             "empty-cwd": {"source": "startup", "session_id": "rec3", "cwd": ""},
             "non-string-session-id": {"source": "startup", "session_id": 5, "cwd": "/tmp"},
         }
-        section = (SN_DIR / "hooks" / "scripts" / "session-start-section.md").read_text()
+        section = (SN_DIR / "hooks" / "scripts" / "session-start-section.md").read_text(encoding="utf-8")
         offenders: list[str] = []
         for label, payload in payloads.items():
             result = self._run(stdin=json.dumps(payload))
@@ -1227,7 +1227,7 @@ class TestSnHookErrorBoundary:
     def test_each_script_routes_its_entry_point_through_the_boundary(self, script: Path) -> None:
         """The wiring half: the boundary existing proves nothing if a script
         calls ``main()`` directly at ``__main__``."""
-        src = script.read_text()
+        src = script.read_text(encoding="utf-8")
         tail = src.split('if __name__ == "__main__":')[-1]
         assert "_hook_boundary.guard(" in tail or "guard(" in tail, tail
 
@@ -1251,7 +1251,7 @@ class TestBrokenWorktreeGuardSibling:
         for name in (script.name, "_hook_boundary.py", "serena-section.md",
                      "context7-section.md", "worktree-section.md", "serena-tools.txt"):
             if (src / name).exists():
-                (tmp_path / name).write_text((src / name).read_text())
+                (tmp_path / name).write_text((src / name).read_text(encoding="utf-8"))
         (tmp_path / "worktree_guard.py").write_text(self.BROKEN)
         return tmp_path / script.name
 
@@ -1330,7 +1330,7 @@ def _conexus_denials() -> dict[str, set[str]]:
     agents = sorted((REPO_ROOT / "conexus" / "agents").glob("*.md"))
     assert len(agents) >= 10, f"only {len(agents)} conexus agents examined"
     for path in agents:
-        fm = path.read_text().split("\n---\n", 1)[0]
+        fm = path.read_text(encoding="utf-8").split("\n---\n", 1)[0]
         m = re.search(r"(?m)^disallowedTools: \[(.*)\]$", fm)
         out[f"conexus:{path.stem}"] = {x.strip() for x in m.group(1).split(",")} if m else set()
     return out
@@ -1348,7 +1348,7 @@ class TestDeniedServersGetNoSection:
 
     def test_no_conexus_agent_body_points_at_serena(self) -> None:
         for path in sorted((REPO_ROOT / "conexus" / "agents").glob("*.md")):
-            body = path.read_text().split("\n---\n", 1)[1]
+            body = path.read_text(encoding="utf-8").split("\n---\n", 1)[1]
             assert "mcp__plugin_sn_serena" not in body and "serena-code-nav" not in body, path.name
 
     def test_a_denying_agent_gets_neither_section_it_cannot_use(self) -> None:
