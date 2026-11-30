@@ -542,7 +542,9 @@ def _resource_files() -> list[Path]:
 def test_no_agent_body_names_an_internal_id_or_person() -> None:
     files = _agent_files()
     lines, found = _skill_hits(files, PLUGIN)
-    assert len(files) == 10 and lines >= 3000, f"the scan read {len(files)} files, {lines} lines"
+    # RDR-261 Phase 2 cut the ten bodies to their keep-lists (2,453 lines read after the cut, 3,000+ before), so the floor is
+    # the cut corpus's, not the old one's; it still fails a scan that read nothing.
+    assert len(files) == 10 and lines >= 2000, f"the scan read {len(files)} files, {lines} lines"
     assert not found, "agent text loads into every dispatch and names:\n" + "\n".join(found)
 
 

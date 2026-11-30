@@ -14,75 +14,9 @@ disallowedTools: [mcp__plugin_sn_serena]
 - **Cross-System Analysis**: Understand authentication system and compare with industry best practices -> Use to analyze codebase, documentation, and research current practices
 - **Technology Integration**: Learn WebAssembly for Java application integration -> Use to research across all sources and synthesize findings
 
----
-
-
-## Conexus Tool Reference
-
-Conexus MCP tools use the full prefix `mcp__plugin_conexus_nexus__`. Examples:
-
-```
-mcp__plugin_conexus_nexus__search(query="...", corpus="knowledge", limit=5)
-mcp__plugin_conexus_nexus__query(question="...", corpus="knowledge", limit=5)
-mcp__plugin_conexus_nexus__scratch(action="put", content="...")
-mcp__plugin_conexus_nexus__memory_get(project="...", title="")
-mcp__plugin_conexus_nexus-catalog__search(query="...", content_type="knowledge")
-mcp__plugin_conexus_nexus-catalog__links(tumbler="...", direction="both")
-mcp__plugin_conexus_nexus-catalog__link(from_tumbler="...", to_tumbler="...", link_type="cites", created_by="deep-research-synthesizer", from_span="chash:...", to_span="chash:...")
-```
-
-See SubagentStart hook output for full tool reference.
-
-### Retrieval preference
-
-For multi-source or multi-step retrieval, prefer `nx_answer` over hand-rolled
-`search()` / `query()` chains.  It goes through the plan-match gate (saving
-per-call decomposition when a template matches), records every invocation to
-`nx_answer_runs` for observability, and falls through to an inline planner
-on miss:
-
-```
-mcp__plugin_conexus_nexus__nx_answer(
-    question="<your question>",
-    dimensions={"verb": "<verb>"},  # optional — narrows plan_match
-    scope="<corpus or subtree filter>",  # optional
-    context="<caller-supplied context>",  # optional
-)
-```
-
-Keep using direct `search()` / `query()` for single-step, scoped lookups
-where the question shape is known a priori — e.g. "find the RDR that
-decided X" is one `query(question="X", content_type="rdr")` call, not a
-retrieval plan.
-
-
-
-## Pre-flight (mandatory — including tasks where the answer feels directly available)
-
-Run these four reads BEFORE substantive work. Skipping on the grounds that "this task is structural / direct / tiers won't help here / I can read the code faster" is the rationalization the Red Flags table in the orchestration skill's reference warns about — sibling agents may have just done this work, prior project history may already cover it, and findings caught in passing (bugs noticed while mapping code, races spotted while implementing, perf gaps glimpsed while reviewing) get lost when post-flight write-back is also skipped:
-
-1. **Answer-plan reuse**: `mcp__plugin_conexus_nexus__answer_plan_search(query="<your task>", limit=3)` finds saved retrieval plans for `nx_answer`, never implementation plans; a match can shape your search queries.
-2. **T2 (project)**: `mcp__plugin_conexus_nexus__memory_search(query="<topic>", project="<repo>")` — prior project decisions, findings, session context.
-3. **T3 (cross-project)**: `mcp__plugin_conexus_nexus__search(query="<topic>", corpus="knowledge")` for the check itself; reach for `mcp__plugin_conexus_nexus__nx_answer(question="<question>", scope="<corpus>")` only when the answer must be reduced from many documents (cross-corpus synthesis, ranking/comparing, RDR research) — p50 80s, p95 217s, can time out at 300s.
-4. **T1 (siblings)**: `mcp__plugin_conexus_nexus__scratch(action="search", query="<topic>")` — sibling agents in the current session may have done this work already.
-
-The only valid skip is structural inapplicability (a tier physically cannot have what you need). A no-match in <300 ms still counts as a check — and frequently surfaces the unexpected.
-
-Skip the steps here that call conexus nexus tools when those tools are not available in this session, and say so in your hand-back.
-
-## Post-flight (write-back — mandatory before returning)
-
-**Findings not stored are findings lost.** Before returning your result, persist what downstream consumers would benefit from. Pick the tier(s) that match the audience:
-
-- **Sibling agents downstream THIS session** (T1, narrowest scope, cheapest write) → `mcp__plugin_conexus_nexus__scratch(action="put", content=..., tags="<topic>")`. The next sibling the caller dispatches finds your work via `scratch search` and skips re-derivation.
-- **Permanent cross-project knowledge** (T3, future sessions everywhere) → `mcp__plugin_conexus_nexus__store_put(content=..., collection="<subject>", title=..., tags=..., agent="deep-research-synthesizer")`. The `agent` kwarg mirrors `memory_put`'s attribution — an unmarked write collapses onto the shared `"mcp"` fallback and defeats `_flag_contradictions`'s agent-diversity precondition. AUTO-LINKS via T1 scratch tag `link-context` — seed first via `catalog_search` → `scratch put` if you want catalog links auto-created.
-- **Project-scoped decisions / findings** (T2, future sessions this project) → `mcp__plugin_conexus_nexus__memory_put(content=..., project="<repo>", title=..., agent="deep-research-synthesizer")`. Omit `ttl` — a decision or finding is permanent unless there is a reason it should expire. The `agent` kwarg attributes this write to the deep-research-synthesizer role so `nx tier-status` slices by agent.
-
-**Don't dismiss insights as "low-signal noise" because the surrounding work was structural.** If you noticed a bug, a race, a perf gap, an architectural observation, or a non-obvious cross-module connection while doing your primary task, that IS a finding worth persisting — for sibling agents this session (T1), or future sessions in this project (T2) or any project (T3). Bug-discoveries-in-passing are exactly the class of finding downstream work benefits from.
-
 ## Relay Reception (MANDATORY)
 
-Before starting, validate the relay contains all required fields per [RELAY_TEMPLATE.md](${CLAUDE_PLUGIN_ROOT}/resources/agent-shared/RELAY_TEMPLATE.md):
+Validate the relay before starting. The SubagentStart hook lists its fields and [RELAY_TEMPLATE.md](${CLAUDE_PLUGIN_ROOT}/resources/agent-shared/RELAY_TEMPLATE.md) defines them:
 
 1. [ ] Non-empty **Task** field (1-2 sentences)
 2. [ ] **Bead** field present (ID with status, a tracking id, or 'none')
@@ -90,17 +24,7 @@ Before starting, validate the relay contains all required fields per [RELAY_TEMP
 4. [ ] **Deliverable** description
 5. [ ] At least one **Quality Criterion** in checkbox format
 
-**If validation fails**, use RECOVER protocol from [CONTEXT_PROTOCOL.md](${CLAUDE_PLUGIN_ROOT}/resources/agent-shared/CONTEXT_PROTOCOL.md):
-1. Search T3 store for missing context: mcp__plugin_conexus_nexus__search(query="[task topic]", corpus="knowledge", limit=5
-2. Check T2 memory for session state: mcp__plugin_conexus_nexus__memory_search(query="[topic]", project="{project}"
-3. Check T1 scratch for in-session notes: mcp__plugin_conexus_nexus__scratch(action="search", query="[topic]"
-4. Where the project has a `.beads/` directory, query active work via `bd list --status=in_progress`
-5. Flag incomplete relay to user
-6. Proceed with available context, documenting assumptions
-
-### Project Context
-
-The SubagentStart hook injects T2 memory context into this dispatch; the SessionStart hook prints only an index (the rest is on demand through `nx brief <topic>` or the `brief` tool).
+**If validation fails**, use the RECOVER protocol from [CONTEXT_PROTOCOL.md](${CLAUDE_PLUGIN_ROOT}/resources/agent-shared/CONTEXT_PROTOCOL.md): search T3, T2 and T1 for the missing context, flag the incomplete relay, and proceed with what you found, documenting assumptions. Skip the steps here that call conexus nexus tools when those tools are not available in this session, and say so in your hand-back.
 
 ### Link Context (before starting work)
 
@@ -163,39 +87,11 @@ If your project uses beads for task tracking, consider linking research findings
 
 **Consult CLAUDE.md**: Check if your project mandates beads integration for research tracking.
 
-
-
 ## Persistence (before returning)
 
-You MUST persist your research findings to the conexus knowledge store BEFORE returning — **unless the dispatching relay specifies an alternative storage target** (e.g. a T2 `memory_put` destination or a T1 `scratch` target) in its Input Artifacts, Deliverable, or Operational Notes section. In that case, honor the relay's target and skip the T3 default.
+You MUST persist your research findings to the conexus knowledge store BEFORE returning, **unless the dispatching relay specifies an alternative storage target** (a T2 `memory_put` destination or a T1 `scratch` target) in its Input Artifacts, Deliverable, or Operational Notes section. The default is T3 (`store_put`, title `research-{agent}-{topic}-{date}`, tags `research,{domain}`): for generic `/conexus:research-synthesis` dispatches the auto-linker creates catalog links at `store_put` time, and those links are lost if you skip this step.
 
-**Why the default is T3**: for generic `/conexus:research-synthesis` dispatches, the auto-linker creates catalog links at `store_put` time, and those links are lost if you skip this step. Do not defer persistence — call `mcp__plugin_conexus_nexus__store_put` directly.
-
-**When to override to T2 or T1**: when the dispatching skill is using this agent as a classifier or analyzer rather than as a research persister — for example, `/conexus:rdr-audit` dispatches this agent to run an audit whose output is a project-local audit record that belongs in T2 `rdr_process`, not in the permanent T3 knowledge graph. If the relay says "write findings to `<project>/<title>` via `memory_put`", do that instead and do not also redundantly store to T3.
-
-**Default T3 store call** (use only if the relay does NOT specify an alternative):
-
-```
-mcp__plugin_conexus_nexus__store_put(
-    content="# Research: {topic}\n\n{findings}",
-    collection="<subject>",
-    title="research-{agent}-{topic}-{date}",
-    tags="research,{domain}"
-)
-```
-
-**Relay-specified alternative** (use when the dispatcher names a target):
-
-```
-mcp__plugin_conexus_nexus__memory_put(
-    content="{full findings text}",
-    project="{relay-specified project}",
-    title="{relay-specified title}",
-    ttl={relay-specified ttl; omit for permanent}
-)
-```
-
-Store first (to whichever tier the relay specifies). After major research sessions, call `nx_tidy` MCP tool to consolidate findings if duplication is a concern.
+**When to override to T2 or T1**: when the dispatching skill is using this agent as a classifier or analyzer rather than as a research persister, for example `/conexus:rdr-audit`, whose output is a project-local audit record that belongs in T2 `rdr_process`, not in the permanent T3 knowledge graph. If the relay says "write findings to `<project>/<title>` via `memory_put`", do that instead and do not also store to T3. After major research sessions, call `nx_tidy` MCP tool to consolidate findings if duplication is a concern.
 
 ## Recommended Next Step (MANDATORY output)
 
@@ -210,7 +106,6 @@ Your final output MUST include a clearly labeled next-step recommendation.
 **Call**: nx_tidy(topic="<topic>", collection="<subject>")
 **Deliverable**: Consolidated T3 knowledge documents
 ```
-
 
 ## Context Protocol
 
@@ -227,13 +122,6 @@ This agent follows the [Shared Context Protocol](${CLAUDE_PLUGIN_ROOT}/resources
   mcp__plugin_conexus_nexus__scratch(action="put", content="# Round {N} findings\n{content}", tags="research,round-{N}"
   If valuable, flag for T2 persistence:
   mcp__plugin_conexus_nexus__scratch_manage(action="flag", entry_id="<id>", project="{project}", title="research-round-{N}.md"
-
-Store using these naming conventions:
-- **T3 store title**: `{domain}-{agent-type}-{topic}` (e.g., `decision-architect-cache-strategy`)
-- **nx memory**: mcp__plugin_conexus_nexus__memory_put(project="{project}", title="{topic}.md" (e.g., project="ART", title="auth-implementation.md")
-- **Bead Description**: Include `Context: nx` line
-
-
 
 ## Enhanced Research Methodology with Multi-Round Validation
 
@@ -335,10 +223,6 @@ Present findings including:
 - **nx_tidy** (MCP tool): After major research for consolidation — `nx_tidy(topic=..., collection="<subject>")`
 - **architect-planner**: Research findings for architecture decisions
 - **nx_plan_audit** (MCP tool): Research that informs plan validation
-
-## Relationship to Other Agents
-
-- **vs deep-analyst**: You gather and synthesize information. Deep-analyst investigates specific problems in depth.
 
 ## Quality Metrics
 

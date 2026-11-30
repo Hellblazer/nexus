@@ -47,4 +47,24 @@ it is until moved back deliberately.
 
 ONE PATH PER BULLET, on the bullet's FIRST line.
 
+- `conexus/agents/architect-planner.md`: the body is cut to its keep-list: the shared Pre-flight, Post-flight and Tool Reference text is gone, because the SubagentStart hook's agent protocol block sends it once. It ships only with the client release that carries that block (src/nexus/hooks/subagent_start.py), never in a plugin-only cut, nexus-y1ijm.3.
+
+- `conexus/agents/code-review-expert.md`: the body is cut to its keep-list: the shared Pre-flight, Post-flight and Tool Reference text is gone, because the SubagentStart hook's agent protocol block sends it once. It ships only with the client release that carries that block (src/nexus/hooks/subagent_start.py), never in a plugin-only cut, nexus-y1ijm.3.
+
+- `conexus/agents/codebase-deep-analyzer.md`: the body is cut to its keep-list: the shared Pre-flight, Post-flight and Tool Reference text is gone, because the SubagentStart hook's agent protocol block sends it once. It ships only with the client release that carries that block (src/nexus/hooks/subagent_start.py), never in a plugin-only cut, nexus-y1ijm.3.
+
+- `conexus/agents/debugger.md`: the body is cut to its keep-list: the shared Pre-flight, Post-flight and Tool Reference text is gone, because the SubagentStart hook's agent protocol block sends it once. It ships only with the client release that carries that block (src/nexus/hooks/subagent_start.py), never in a plugin-only cut, nexus-y1ijm.3.
+
+- `conexus/agents/deep-analyst.md`: the body is cut to its keep-list: the shared Pre-flight, Post-flight and Tool Reference text is gone, because the SubagentStart hook's agent protocol block sends it once. It ships only with the client release that carries that block (src/nexus/hooks/subagent_start.py), never in a plugin-only cut, nexus-y1ijm.3.
+
+- `conexus/agents/deep-research-synthesizer.md`: the body is cut to its keep-list: the shared Pre-flight, Post-flight and Tool Reference text is gone, because the SubagentStart hook's agent protocol block sends it once. It ships only with the client release that carries that block (src/nexus/hooks/subagent_start.py), never in a plugin-only cut, nexus-y1ijm.3.
+
+- `conexus/agents/developer.md`: the body is cut to its keep-list: the shared Pre-flight, Post-flight and Tool Reference text is gone, because the SubagentStart hook's agent protocol block sends it once. It ships only with the client release that carries that block (src/nexus/hooks/subagent_start.py), never in a plugin-only cut, nexus-y1ijm.3.
+
+- `conexus/agents/strategic-planner.md`: the body is cut to its keep-list: the shared Pre-flight, Post-flight and Tool Reference text is gone, because the SubagentStart hook's agent protocol block sends it once. It ships only with the client release that carries that block (src/nexus/hooks/subagent_start.py), never in a plugin-only cut, nexus-y1ijm.3.
+
+- `conexus/agents/substantive-critic.md`: the body is cut to its keep-list: the shared Pre-flight, Post-flight and Tool Reference text is gone, because the SubagentStart hook's agent protocol block sends it once. It ships only with the client release that carries that block (src/nexus/hooks/subagent_start.py), never in a plugin-only cut, nexus-y1ijm.3.
+
+- `conexus/agents/test-validator.md`: the body is cut to its keep-list: the shared Pre-flight, Post-flight and Tool Reference text is gone, because the SubagentStart hook's agent protocol block sends it once. It ships only with the client release that carries that block (src/nexus/hooks/subagent_start.py), never in a plugin-only cut, nexus-y1ijm.3.
+
 ## Deferred to the next client release

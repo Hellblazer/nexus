@@ -53,9 +53,10 @@ class TestCompose:
         preamble = TEMPLATE.read_text(encoding="utf-8").split("\n---\n", 1)[1].strip("\n")
         assert preamble in body
         developer_body = DEVELOPER.read_text(encoding="utf-8").split("\n---\n", 1)[1]
-        for heading in ("## Pre-flight", "## Post-flight", "## Circuit Breaker", "## Completion Protocol"):
+        # RDR-261 Phase 2 moved Pre-flight and Post-flight out of the body (the hook's agent protocol block carries them)
+        for heading in ("## Circuit Breaker", "## Completion Protocol"):
             assert heading in developer_body and heading in body, heading
-        assert body.index("activate_project") < body.index("## Pre-flight"), "activation comes before the method"
+        assert body.index("activate_project") < body.index("## Circuit Breaker"), "activation comes before the method"
         # Everything of the developer body survives except the rewritten links:
         # agent-shared links and, since nexus-z7ddd, any other plugin-root path.
         stripped = (developer_body.replace("${CLAUDE_PLUGIN_ROOT}/resources/agent-shared/", "")
