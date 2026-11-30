@@ -886,24 +886,30 @@ enforces the read. If Phase 1 is delayed, it is the fallback (Failure Modes).
   skip the storage docs (:665-675), get no tier read order or write-back rule
   at all.
   **Mitigation**: the cut bodies ship in the same conexus release as the hook
-  (accept ruling 4), so no release carries cut bodies without the block, and
-  the window is only a plugin that updated while the nx CLI did not. The
-  SessionStart lockstep hook covers that window: it compares the plugin's
-  version with the CLI's (`conexus/hooks/scripts/version_lockstep_hook.py:10-24`),
-  tells the session "The conexus CLI (nx) may be out of lockstep with plugin
-  v<version>. An extras-preserving upgrade has been dispatched in the
-  background; it takes effect on your next session." (:435-440) and starts
-  that upgrade, so the window ends at the next session. What the user sees is
-  that line at session start and, for that session, subagents that skip the
-  tier reads and the write-back unless the brief asks for them; each body's
-  Relay Reception checklist is kept (Technical Design, the bodies). With no
-  CLI, the lockstep hook does nothing (:793-798) and `nx_setup_notice.py`
-  gives the session's one missing-CLI message; such a user has no conexus MCP
-  server, so the steps the block carries name tools the agent does not have.
-  The design relies on the lockstep check, not on a one-line pointer to the
-  protocol block in each cut body: the window is one session per skew and is
-  already announced, while a pointer would add text to every first turn of
-  all ten agents, for good, to cover it.
+  (accept ruling 4). With no plugin-only fast-lane cut while the body-cut
+  commits are on develop and unreleased (Activation Step 1), no release
+  carries cut bodies without the block, so the window is only a plugin that
+  updated while the nx CLI did not. The SessionStart lockstep hook bounds that
+  window: it compares the plugin's version with the CLI's
+  (`conexus/hooks/scripts/version_lockstep_hook.py:10-24`) and, on a
+  mismatch, starts the CLI upgrade in the background, so the window ends at
+  the next session. Its notice goes to the main session's model only, as
+  `additionalContext` (`_wrap_context`, :417-429): "The conexus CLI (nx) may
+  be out of lockstep with plugin v<version>. An extras-preserving upgrade has
+  been dispatched in the background; it takes effect on your next session.
+  No action needed now." (`build_context`, :432-441). The user sees no
+  message, and the notice says nothing about subagents. What the user can
+  notice is that session's subagents skipping the tier reads and the
+  write-back unless the brief asks for them; each body's Relay Reception
+  checklist is kept (Technical Design, the bodies). With no CLI, the lockstep
+  hook does nothing (:793-798) and `nx_setup_notice.py` gives the session's
+  one missing-CLI message; such a user has no conexus MCP server, so the steps
+  the block carries name tools the agent does not have. The design still
+  relies on the lockstep hook, not on a one-line pointer to the protocol
+  block in each cut body: what the hook does is end the window, by starting
+  the upgrade at the first session that has it, so the cost is one session
+  per skew, while a pointer would add text to every first turn of all ten
+  agents, for every user, for good, to cover that one session.
 - **Risk**: a Claude Code client older than 2.1.271 rejects the unknown key
   on a project agent.
   **Mitigation**: Phase 0 Step 1 checks this before any code. Only nexus
@@ -944,9 +950,10 @@ enforces the read. If Phase 1 is delayed, it is the fallback (Failure Modes).
   updated while the nx CLI did not runs the cut bodies against the old hook,
   which sends `_RELAY` and no `_AGENT_PROTOCOL`, so that session's subagents
   lack the tier reads and write-back the block carries (third risk under
-  Risks and Mitigations). The session itself is told: the SessionStart
-  lockstep hook prints its out-of-lockstep line and starts the upgrade, which
-  takes effect the next session.
+  Risks and Mitigations). Neither the user nor the subagents are told. The
+  SessionStart lockstep hook gives the main session's model an
+  `additionalContext` notice that an upgrade is running and that no action is
+  needed, and starts that upgrade, which takes effect the next session.
 - `omitClaudeMd` ignored (old client): the local copy loads CLAUDE.md and the
   rules file, as today plus the file.
 - The drift test red after a plugin edit: develop is red until the copies are
@@ -1252,8 +1259,15 @@ One combined conexus release (Sam's) carries RDR-260 Phase 1 and this
 RDR's hook plus body cuts: Phase 1 (the settings, the rules hook, the
 protocol block and their declarations) and Phase 2's body cuts, per Sam's
 accept ruling 4. Phase 1 does not ship in an earlier release on its own;
-changing the vehicle is Sam's call. No `omitClaudeMd` ships in the plugin,
-so the release carries no client-version constraint.
+changing the vehicle is Sam's call. While the body-cut commits are on develop
+and unreleased, no plugin-only fast-lane cut is made: the fast lane ships
+plugin-surface commits cherry-picked from develop ahead of `src/` work
+(`.claude/rules/releases-and-engine.md:36-38`), and the body cuts are plugin
+surface (`conexus/agents/`) while the hook that sends `_AGENT_PROTOCOL` is
+`src/`, so a fast-lane cut could ship the cut bodies without the block. The
+third risk's "no release carries cut bodies without the block" rests on this
+rule. No `omitClaudeMd` ships in the plugin, so the release carries no
+client-version constraint.
 
 #### Activation Step 2: The nexus commit
 
