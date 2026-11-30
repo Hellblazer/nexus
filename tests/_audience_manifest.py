@@ -50,6 +50,8 @@ PREDICATES: dict[str, str] = {
     "user_brief_questions": "[]",
     "provenance_label": "None",
     "clean_text": "''",
+    "clean_file_text": "''",
+    "subagent_rules_setting": "None",
     "integration_branch": "None",
     "release_tag_check": "False",
     "note_problems": "void",
@@ -74,6 +76,8 @@ SETTING_READERS: dict[str, tuple[str, ...]] = {
     "brief_questions": ("project_brief_questions",),
     "integration_branch": ("integration_branch",),
     "release_tag_check": ("release_tag_check",),
+    "subagent_rules": ("subagent_rules_setting",),
+    "subagent_rules_agents": ("subagent_rules_setting",),
 }
 #: The gates an audience may carry: ``SETTING:<key>`` is the ``setting`` gate; EVERY-USER is nothing or a gate on the user's own
 #: data (``.beads/``, an RDR directory, a board entry found).

@@ -143,6 +143,7 @@ _ALLOWED_HOOK_TOOLS: frozenset[str] = frozenset(
     {
         "mcp__plugin_conexus_nexus__hook_auto_approve",
         "mcp__plugin_conexus_nexus__hook_subagent_start",
+        "mcp__plugin_conexus_nexus__hook_subagent_rules",
     }
 )
 

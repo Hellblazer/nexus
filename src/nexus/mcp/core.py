@@ -2,11 +2,11 @@
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 """MCP core tools: search, store, memory, scratch, collections, plans.
 
-51 registered tools + 13 demoted (plain functions, no @mcp.tool();
+52 registered tools + 13 demoted (plain functions, no @mcp.tool();
 the ten operator_* functions were demoted at nexus-ivi4s). The
 RDR-182 consent-gated ``forensics``/``remediate`` pair (nexus-ykzbj.10/.11)
 was deleted at nexus-lgdel — the chash-rekey upgrade rung it steered
-operators toward no longer exists. Three of the 51 are the deprecated plan_save,
+operators toward no longer exists. Three of the 52 are the deprecated plan_save,
 plan_search and plan_delete aliases of the answer_plan_* tools (nexus-sby49.4).
 """
 from __future__ import annotations

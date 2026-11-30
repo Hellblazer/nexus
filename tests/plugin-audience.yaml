@@ -11,14 +11,15 @@
 #   audience  EVERY-USER       the product; fires always (a data gate only on the user's own content)
 #             SETTING:<key>    fires when the project's .nexus/project.json (tighten-only) or the user's conexus.json sets <key>:
 #                              subagent_git, telemetry, t1_nudge, advice_block, preflight, ci_wait, commit_scope_audit,
-#                              release_tag_check, credential_helper, brief_questions
+#                              release_tag_check, credential_helper, brief_questions, integration_branch, subagent_rules,
+#                              subagent_rules_agents
 #             REMOVE           never
 #   gate      none | setting | data
 #   live      false = the rule's end state is not wired yet; the leg's allowlist may name only these rows (it is empty)
 #   phase     when the item changes: - (never), 1, 2, 3, after-2, 4
 #   decision  the owner decision (D1..D13) the entry rests on
 #
-# A registration is keyed on event plus argv: 23 registrations, 23 distinct argv (auto-approve is registered on PreToolUse
+# A registration is keyed on event plus argv: 24 registrations, 24 distinct argv (auto-approve is registered on PreToolUse
 # only, since 8.5.8). `modules` is the table of every hook module that has text or a reader; each
 # module-level string constant of 40 characters or more is declared injected (a constant entry) or not_injected (a reason).
 version: 1
@@ -227,6 +228,20 @@ registrations:
   audience: EVERY-USER
   gate: none
   evidence: 'I3: every dispatch gets the T1 contract, the relay and the tiers; the Git row is the strict guard''s prompt half, by setting, and each row is a constant below'
+  target_state: as is
+  phase: '-'
+- key: SubagentStart mcp_tool plugin:conexus:nexus hook_subagent_rules
+  event: SubagentStart
+  matcher: ''
+  argv:
+  - mcp_tool
+  - plugin:conexus:nexus
+  - hook_subagent_rules
+  modules:
+  - nexus.hooks.subagent_rules
+  audience: SETTING:subagent_rules_agents
+  gate: setting
+  evidence: 'RDR-261: the project''s rules file goes only to the agent types the project lists in subagent_rules_agents, in a string of its own; with no list the hook says nothing'
   target_state: as is
   phase: '-'
 - key: SubagentStop hooks/scripts/nx_hook_shim.py subagent-stop-t1-nudge
@@ -501,6 +516,14 @@ modules:
     - project_text
     - provenance_label
     - user_brief_questions
+  nexus.hooks.subagent_rules:
+    wrapper: mcp
+    predicates:
+    - clean_file_text
+    - clean_text
+    - format_problem
+    - provenance_label
+    - subagent_rules_setting
   nexus.hooks.session_context:
     wrapper: entry
     predicates: []
@@ -521,6 +544,12 @@ constants:
   target_state: as is
   phase: '2'
   decision: D10
+- id: nexus.hooks.subagent_start:_AGENT_PROTOCOL
+  audience: EVERY-USER
+  gate: none
+  evidence: 'RDR-261: the tier reads, the relay table and recovery, the write-back and the tool-absent skip every agent body repeated, sent once; for conexus: agent types and the types a project lists, in place of the relay table alone'
+  target_state: as is
+  phase: '-'
 - id: nexus.hooks.subagent_start:_ORCH_HEAD
   audience: EVERY-USER
   gate: none
