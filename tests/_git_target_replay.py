@@ -83,9 +83,4 @@ REPLAY: list[tuple[str, str, "str | None"]] = [
     ("git add -A", "primary", "A"),
     ("git commit -m 'oops, in the primary'", "primary", "A"),
     ("git push origin develop", "primary", "A"),
-    ("gh pr checkout 123", "primary", "G"),
-    ("git stash pop", "nested", "B5"),
-    ("git config user.name x", "nested", "B2"),
-    ("git branch -d feature/two", "nested", "B4"),
-    ("bash -c 'git checkout develop'", "primary", "C"),
 ]

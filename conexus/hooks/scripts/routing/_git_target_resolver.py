@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import os
 import subprocess
-import sys
 import time
 
 #: Each git spawn, at most.
@@ -78,7 +77,6 @@ class GitResolver:
         self._session_dirs = session_dirs
         self._session_done = False
         self._classes: dict[str, str] = {}
-        self._lists: dict[str, dict[str, list[str]]] = {}
         self._git: "str | None" = None
 
     def _ensure(self) -> None:
@@ -220,37 +218,3 @@ class GitResolver:
             return "primary"
         return "elsewhere"
 
-    # -- reads for rows B -----------------------------------------------------------------------------------------
-
-    def current_branch(self, directory: str) -> str:
-        done = self.run(directory, "branch", "--show-current", step="current branch")
-        return done.stdout.strip() if done else ""
-
-    def checked_out(self, directory: str) -> dict[str, list[str]]:
-        """``{branch name: [worktree paths]}`` from ``git worktree list --porcelain`` run in *directory*."""
-        key = os.path.realpath(directory)
-        if key in self._lists:
-            return self._lists[key]
-        done = self.run(directory, "worktree", "list", "--porcelain", step="worktree list")
-        out: dict[str, list[str]] = {}
-        path = ""
-        for line in (done.stdout.splitlines() if done else []):
-            if line.startswith("worktree "):
-                path = line[len("worktree "):]
-            elif line.startswith("branch "):
-                ref = line[len("branch "):]
-                out.setdefault(ref.removeprefix("refs/heads/"), []).append(path)
-        self._lists[key] = out
-        return out
-
-    def worktree_config_on(self, directory: str) -> bool:
-        done = self.run(directory, "config", "--get", "extensions.worktreeconfig", step="worktree config")
-        return bool(done and done.stdout.strip().lower() in ("true", "1", "yes", "on"))
-
-    def top_of(self, directory: str) -> str:
-        done = self.run(directory, "rev-parse", "--path-format=absolute", "--show-toplevel", step="top level")
-        return _real(done.stdout.strip()) if done and done.stdout.strip() else _real(directory)
-
-
-def sys_platform_is_windows() -> bool:
-    return sys.platform == "win32"

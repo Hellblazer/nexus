@@ -25,15 +25,15 @@ DEADLINE_S = 4.0
 #: seatbelt has no escape and ``target`` is a deny-superset of it; the ruling extends that to every row. The case table and
 #: ``tests/test_git_target_unit.py`` pin a deny for each row with the comment on the command.
 
-#: Text only: a git, gh or hub word, or an expansion as a command word (the shapes of a hidden command).
+#: Text only: a git word, or an expansion as a command word (which may resolve to git).
 _GIT_TRIGGER_RE = re.compile(
-    r"(?<![\w.\-])(?:[^\s'\"`;|&()<>=]*/)?(?:git|gh|hub)(?:\.exe)?(?![\w.\-/])|(?:^|[;&|(\s])\$\{?\w+\}?\s+[a-z][a-z-]+",
+    r"(?<![\w.\-])(?:[^\s'\"`;|&()<>=]*/)?git(?:\.exe)?(?![\w.\-/])|(?:^|[;&|(\s])\$\{?\w+\}?\s+[a-z][a-z-]+",
     re.I,
 )
 
 
 def trigger(command: str) -> bool:
-    """Does *command* have the text of a git, gh or hub command, or of a hidden one."""
+    """Does *command* have the text of a git command, or an expansion that may be one."""
     return _GIT_TRIGGER_RE.search(command) is not None
 
 

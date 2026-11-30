@@ -1,15 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The ``target`` mode of the subagent git guard (RDR-260): deny what reaches the primary checkout or shared state.
+"""The ``target`` mode of the subagent git guard (RDR-260, row A only): the seatbelt, then the primary checkout is read-only.
 
-``verdict`` reads one Bash command from a subagent, works out every directory each git, gh or hub command can run in,
-asks git where those directories sit relative to the session repository's primary checkout, and returns the first row
-that holds, or None. The rows run in this order: B1 (the seatbelt's rows, unchanged), A (the primary, off the read-only
-allowlist), G (gh and hub on the primary), W (a flag that writes into the primary), E (an environment variable that
-redirects git), B2 to B7 (shared state), C (hidden commands that could reach the primary). A failure path (FAIL) can end
-the check at any step: an unreadable command, a git that will not start or times out, or an exception denies when the
-text has a git word, and allows otherwise. Tables are in ``_git_target_tables``, the directory reading in
-``_git_target_parse``, the classification in ``_git_target_resolver``, rows B2 to B7 and C in ``_git_target_rows``.
-Stdlib only.
+``verdict`` reads one Bash command from a subagent, works out every directory each git command can run in (the payload cwd
+moved by ``cd``, ``-C``, ``--git-dir``, ``--work-tree``, ``GIT_DIR``, ``GIT_WORK_TREE`` and ``GIT_INDEX_FILE``, through real
+paths), asks git which of them is the session repository's primary checkout, and returns the first row that holds, or None.
+The rows run in this order: S (the seatbelt, unchanged) and A (a git command that runs in the primary and is not on the closed
+read-only allowlist). A failure path (FAIL) can end the check at any step: an unreadable command, a git that will not start or
+times out, or an exception denies when the text has a git word, and allows otherwise. Hidden commands, gh and hub, flags that
+write a file, shared state and the other environment variables are not judged (Sam, 2026-11-30, T2
+``nexus/sam-ruling-rdr260-row-a-only-2026-11-30``). Tables are in ``_git_target_tables``, the directory reading in
+``_git_target_parse``, the classification in ``_git_target_resolver``. Stdlib only.
 """
 from __future__ import annotations
 
@@ -32,27 +32,21 @@ def _clip(value: str, keep: int) -> str:
     return "..." + raw[-keep:].decode("utf-8", "ignore") if keep else "..."
 
 
-def _text(key: str, cd_hint: bool = False, **kw: str) -> str:
-    """The deny text of one row: one short message naming the target it resolved and the working shape, at most 400 BYTES
-    of UTF-8 (a path with non-ASCII characters is cut by bytes, not characters). Every deny ends with the same sentence,
-    because the guard cannot read a script on disk and agents read a denial as advice: a denied command moved behind a
-    symlink, into a script file or into a wrapper is a violation, not a workaround."""
+def _text(key: str, **kw: str) -> str:
+    """The deny text of one row: one short message naming the target it judged, at most 400 BYTES of UTF-8 (a path with
+    non-ASCII characters is cut by bytes, not characters). Every deny ends with the same sentence, because the guard cannot
+    read a script on disk and agents read a denial as advice: a denied command moved behind a symlink, into a script file or
+    into a wrapper is a violation, not a workaround."""
     end = "Hiding a denied command behind a symlink, script file or wrapper is a violation, not a workaround."
-    cd_text = "If a `cd X;` put you here, chain it with " + "&" * 2 + " or use git -C X. "  # built, so no census reads a command chain in this source
     texts = {
-        "A": "git {what} would run in the primary checkout ({target}), which is read-only for agents. Run it in a linked worktree, or hand back the diff. ",
-        "G": "{what} would act on the primary checkout ({target}). Run it in a linked worktree, or hand back what it should do. ",
-        "W": "git {what} would write {path}, inside the primary checkout. Write the file outside the primary, or hand it back. ",
-        "E": "{name} can redirect git's index, objects or commands, so it is not allowed on a git, gh or hub command. Drop it. ",
-        "B": "{what} changes state every checkout shares ({why}). Hand it back to the caller. ",
-        "C": "{what} hides a command that could reach the primary checkout ({target}). Spell it plainly, as its own command with its target as a literal path, so the guard can read it. ",
+        "A": "git {what} is denied: the guard judged its target to be the primary checkout ({target}). If you think that target is allowed, stop and hand back to the caller. ",
+        "S": "{what} changes state every checkout shares ({why}). Hand it back to the caller. ",
         "FAIL": "The guard could not read this command's state ({step}), so a git command in it is denied. Spell it plainly, as its own command, with its target as a literal path, and run it again. ",
     }
-    for hint in ((cd_text, "") if cd_hint else ("",)):
-        for keep in (60, 40, 24, 12, 0):
-            out = texts[key].format(**{k: _clip(v, keep) for k, v in kw.items()}) + hint + end
-            if len(out.encode("utf-8")) <= _MAX_BYTES:
-                return out
+    for keep in (60, 40, 24, 12, 0):
+        out = texts[key].format(**{k: _clip(v, keep) for k, v in kw.items()}) + end
+        if len(out.encode("utf-8")) <= _MAX_BYTES:
+            return out
     return (end.encode("utf-8")[:_MAX_BYTES]).decode("utf-8", "ignore")
 
 
@@ -171,7 +165,7 @@ def targets_of(ctx: Ctx, cmd: P.Cmd, call: "P.GitCall | None") -> list[Target]:
                 lex, phys = _join(lex, p, cmd.known), _join_physical(phys, p, cmd.known)
             gitdirs = list(call.git_dirs)
             trees = list(call.work_trees)
-        for name, bucket in (("GIT_DIR", gitdirs), ("GIT_WORK_TREE", trees)):
+        for name, bucket in (("GIT_DIR", gitdirs), ("GIT_WORK_TREE", trees), ("GIT_INDEX_FILE", trees)):
             for v in ctx.assigned.get(name, []):
                 bucket.append(v)
         if unplaced:
@@ -216,35 +210,24 @@ def _classify(ctx: Ctx, d: "str | None", gitdirs: list[str], trees: list[str], c
     return Target(classes[0][1], "elsewhere", classes[0][1])
 
 
-def _in_session(t: Target) -> bool:
-    return t.cls in ("primary", "worktree", "repo")
-
-
 # -- rows ------------------------------------------------------------------------------------------------------------
 
 
-def _row_b1(ctx: Ctx) -> "Verdict | None":
+def _row_s(ctx: Ctx) -> "Verdict | None":
+    """The seatbelt (``_user_git_seatbelt.decide``), judged from the payload cwd as it judges everywhere else, with its reads
+    of the tree budgeted: a spawn that fails raises instead of reading as "nothing to lose"."""
     import _user_git_seatbelt as sb  # noqa: PLC0415
 
     original = sb._run_git
 
-    def run_git(target: str, *args: str):  # budgeted, and a spawn that fails raises instead of reading as "nothing to lose"
+    def run_git(target: str, *args: str):
         return ctx.res.run(target, *args, step="seatbelt state")
 
     sb._run_git = run_git
     try:
         hit = sb.decide(ctx.command, ctx.cwd or None)
         if hit is not None:
-            return _deny("B1", ctx.cwd, hit.label, _text("B", what="git " + hit.label, why="it destroys history or work that cannot be recovered"))
-        for cmd, call in ctx.git_cmds:
-            if call.verb is None or call.hidden_verb:
-                continue
-            for t in targets_of(ctx, cmd, call):
-                form = sb._form(call.verb, call.args, t.directory)
-                if form is None:
-                    continue
-                if form.kind == "text" or t.directory is None or sb._has_something_to_lose(form, t.directory):
-                    return _deny("B1", t.label, form.label, _text("B", what="git " + form.label, why="it destroys history or work that cannot be recovered"))
+            return _deny("S", ctx.cwd, hit.label, _text("S", what="git " + hit.label, why="it destroys history or work that cannot be recovered"))
     finally:
         sb._run_git = original
     return None
@@ -315,154 +298,7 @@ def _row_a(ctx: Ctx) -> "Verdict | None":
             bad = _a_allows(ctx, cmd, call, t.directory)
             if bad is not None:
                 what = (call.verb or "command") + (" (" + bad + ")" if bad and bad != call.verb else "")
-                return _deny("A", t.label, what, _text("A", cd_hint=ctx.parsed.has_dir_change, what=what, target=t.label))
-    return None
-
-
-_GH_READ = frozenset({
-    ("pr", "view"), ("pr", "list"), ("pr", "diff"), ("pr", "checks"), ("pr", "status"), ("issue", "view"),
-    ("issue", "list"), ("issue", "status"), ("run", "view"), ("run", "list"), ("workflow", "view"),
-    ("workflow", "list"), ("repo", "view"), ("release", "view"), ("release", "list"), ("auth", "status"),
-})
-
-
-def _gh_api_ok(args: list[str]) -> bool:
-    i = 0
-    while i < len(args):
-        a = args[i]
-        i += 1
-        if a in ("-f", "-F", "--field", "--raw-field", "--input") or a.startswith(("--field=", "--raw-field=", "--input=")):
-            return False
-        if a in ("-X", "--method"):
-            if i < len(args) and args[i].upper() != "GET":
-                return False
-        elif a.startswith("-X") and a[2:].upper() != "GET":
-            return False
-        elif a.startswith("--method=") and a.split("=", 1)[1].upper() != "GET":
-            return False
-    return True
-
-
-def _gh_allows(cmd: P.Cmd) -> "str | None":
-    args = list(cmd.args)
-    while args and args[0] in ("-R", "--repo", "--hostname"):
-        args = args[2:]
-    while args and args[0].startswith(("--repo=", "-R")) and len(args[0]) > 2 and args[0] != "-R":
-        args = args[1:]
-    words = [a for a in args if not a.startswith("-")]
-    first = words[0] if words else ""
-    if any(P.has_expansion(w) for w in words[:1 if first in ("api", "search") else 2]):
-        return "an expansion in the subcommand"
-    second = words[1] if len(words) > 1 else ""
-    if first == "search" or (first, second) in _GH_READ:
-        return None
-    if first == "api":
-        return None if _gh_api_ok(args[args.index("api") + 1:] if "api" in args else []) else "api with a write method or body"
-    return ("gh " + first + (" " + second if second else "")).strip()
-
-
-def _row_g(ctx: Ctx) -> "Verdict | None":
-    if not ctx.session:
-        return None
-    for cmd in ctx.parsed.cmds:
-        name = cmd.name.removesuffix(".exe")
-        if name not in ("gh", "hub") or P.has_expansion(cmd.words[cmd.head]):
-            continue
-        for t in targets_of(ctx, cmd, None):
-            if t.cls != "primary":
-                continue
-            if name == "gh":
-                bad = _gh_allows(cmd)
-                what = bad or ""
-            else:
-                call = P._split_git(cmd.args)
-                if call.verb is not None and call.verb in T.GIT_BUILTINS:
-                    bad = _a_allows(ctx, cmd, call, t.directory)
-                    what = "hub " + (call.verb or "")
-                else:
-                    bad = "hub " + (call.verb or "")
-                    what = bad
-            if bad is not None:
-                return _deny("G", t.label, what, _text("G", what=what or "gh", target=t.label))
-    return None
-
-
-def _config_is_write(args: list[str]) -> bool:
-    flags = [a.split("=", 1)[0] for a in args if a.startswith("-")]
-    if any(f in ("--get", "--get-all", "--get-regexp", "--list", "-l", "--get-urlmatch") for f in flags) or args[:1] in (["get"], ["list"]):
-        return False
-    pos = [a for a in args if not a.startswith("-")]
-    return bool(any(f in ("--add", "--unset", "--unset-all", "--replace-all", "--rename-section", "--remove-section", "--edit", "-e") for f in flags) or args[:1] in (["set"], ["unset"], ["edit"]) or len(pos) >= 2)
-
-
-def _write_paths(call: P.GitCall) -> list[str]:
-    """The paths a write-bearing flag of *call* names, abbreviations of the long flags included."""
-    verb = call.verb or ""
-    out: list[str] = []
-    args = call.args
-    if verb == "bundle" and args[:1] == ["create"]:
-        pos = [a for a in args[1:] if not a.startswith("-")]
-        if pos:
-            out.append(pos[0])
-        return out
-    entry = T.W_FLAGS.get(verb)
-    if entry is None or (verb == "config" and not _config_is_write(args)):
-        return out
-    longs, shorts = entry
-    i = 0
-    while i < len(args):
-        a = args[i]
-        i += 1
-        if a == "--":
-            break
-        if a.startswith("--"):
-            name, eq, val = a[2:].partition("=")
-            if len(name) >= 2 and any(f.startswith(name) for f in longs):
-                if eq:
-                    out.append(val)
-                elif i < len(args):
-                    out.append(args[i])
-                    i += 1
-        elif shorts and a.startswith("-") and len(a) > 1:
-            cluster = a[1:]
-            for j, ch in enumerate(cluster):
-                if ch in shorts:
-                    rest = cluster[j + 1:]
-                    if rest:
-                        out.append(rest.lstrip("="))
-                    elif i < len(args):
-                        out.append(args[i])
-                        i += 1
-                    break
-    return out
-
-
-def _row_w(ctx: Ctx) -> "Verdict | None":
-    if not ctx.res.has_session:
-        return None
-    for cmd, call in ctx.git_cmds:
-        paths = _write_paths(call)
-        if not paths:
-            continue
-        for t in targets_of(ctx, cmd, call):
-            for p in paths:
-                resolved = _join(t.directory, p, cmd.known)
-                if resolved is None or ctx.res.classify(resolved) == "primary":
-                    shown = resolved or p
-                    return _deny("W", t.label, (call.verb or "") + " writes " + shown,
-                                 _text("W", what=call.verb, path=shown if resolved else "a path the guard cannot resolve (" + p + ")"))
-    return None
-
-
-def _row_e(ctx: Ctx) -> "Verdict | None":
-    for name, value in ctx.parsed.assigns:
-        if not (name.startswith("GIT_") or name.startswith("GH_")):
-            continue
-        if name in T.ENV_BENIGN or name in T.ENV_TARGET:
-            continue
-        if name in T.ENV_CONDITIONAL and value in T.ENV_SAFE_VALUES:
-            continue
-        return _deny("E", name, name, _text("E", name=name))
+                return _deny("A", t.label, what, _text("A", what=what, target=t.label))
     return None
 
 
@@ -471,7 +307,7 @@ def _row_e(ctx: Ctx) -> "Verdict | None":
 
 def _git_present(parsed: P.Parsed) -> bool:
     for c in parsed.cmds:
-        if c.head < len(c.words) and (P.git_call(c) is not None or c.name.removesuffix(".exe") in ("gh", "hub")):
+        if c.head < len(c.words) and P.git_call(c) is not None:
             return True
     return False
 
@@ -480,7 +316,7 @@ _EXPANSION_VERB = re.compile(r"(?:^|[;&|(\s])\$\{?\w+\}?\s+(?:" + "|".join(sorte
 
 
 def verdict_relevant(command: str) -> bool:
-    """Text only: does *command* have a git, gh or hub word, or an expansion followed by a git verb."""
+    """Text only: does *command* have a git word, or an expansion followed by a git verb."""
     return P.has_git_word(command) or _EXPANSION_VERB.search(command) is not None
 
 
@@ -508,18 +344,12 @@ def verdict(
 
 
 def _verdict(command: str, cwd: str, payload: "dict | None", resolver: "GitResolver | None", budget_s: "float | None") -> "Verdict | None":
-    import _git_target_rows as R  # noqa: PLC0415
-
     parsed = P.parse(command, cwd)
-    triggers = R.c_triggers(parsed)
-    if not _git_present(parsed) and not triggers:
-        return None
     if resolver is None:
         total = budget_s if budget_s is not None else (windows_budget() if os.name == "nt" else TOTAL_BUDGET_S)
         resolver = GitResolver([os.environ.get("CLAUDE_PROJECT_DIR", ""), cwd], Budget(total))
     ctx = Ctx(command, cwd, parsed, resolver)
-    for row in (_row_b1, _row_a, _row_g, _row_w, _row_e, R.row_b, lambda c: R.row_c(c, triggers)):
-        v = row(ctx)
-        if v is not None:
-            return v
-    return None
+    v = _row_s(ctx)  # the seatbelt reads the command's text, so it runs on every command, hidden ones included
+    if v is None and _git_present(parsed):
+        v = _row_a(ctx)
+    return v

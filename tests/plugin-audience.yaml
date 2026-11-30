@@ -518,9 +518,6 @@ modules:
   hooks/scripts/routing/_git_target_resolver.py:
     wrapper: none
     predicates: []
-  hooks/scripts/routing/_git_target_rows.py:
-    wrapper: none
-    predicates: []
   hooks/scripts/routing/_git_target_tables.py:
     wrapper: none
     predicates: []

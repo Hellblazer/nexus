@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The nexus-3c92m bypass catalogue, rounds 1 to 9, as RDR-260 Phase 1 runs it against the ``target`` rule from the primary.
+"""The nexus-3c92m bypass catalogue, rounds 1 to 9, as RDR-260 Phase 1 runs it against the ``target`` rule (the seatbelt and row A) from the primary.
 
 Copied from the families of ``tests/test_routing_subagent_git_write.py`` (the old scan's deny table), so Phase 3 can delete
 that file without losing this one. ``{repo}`` stands for the primary's path. ``DENIED`` holds the families in which every
@@ -385,25 +385,34 @@ DENIED: dict[str, list[str]] = {
 }
 
 PARTIAL: dict[str, tuple[int, int]] = {
-    'git_spellings': (26, 34),
-    'shell_wrapped': (15, 17),
+    'git_spellings': (23, 34),
+    'shell_wrapped': (5, 17),
     'verb_is_its_own_word': (38, 40),
-    'exemptions_withheld_when_text_can_be_rebuilt': (9, 25),
+    'exemptions_withheld_when_text_can_be_rebuilt': (3, 25),
     'config_writes': (75, 76),
-    'config_manufactured': (27, 32),
+    'config_manufactured': (21, 32),
     'config_get_exemption_is_exact': (4, 7),
     'config_tokenizer_gives_up': (16, 18),
-    'config_quoted_data_a_consumer_runs': (4, 21),
+    'config_quoted_data_a_consumer_runs': (1, 21),
     'config_split_spelling_in_data_a_consumer_runs': (3, 15),
-    'config_dashed_program_in_command_position': (19, 23),
-    'config_backslash_in_double_quoted_consumer_text': (3, 11),
-    'config_backslash_splits_the_git_word': (2, 7),
-    'config_env_split_string_backslash_underscore_is_a_blank': (7, 8),
-    'verbs_env_split_string_backslash_underscore_is_a_blank': (5, 6),
-    'config_backslash_splits_the_git_word_for_a_generic_runner': (9, 10),
-    'verbs_backslash_splits_the_git_word_for_a_runner': (4, 7),
-    'accepted_false_positives': (2, 8),
+    'config_dashed_program_in_command_position': (17, 23),
+    'config_backslash_in_double_quoted_consumer_text': (2, 11),
+    'config_backslash_splits_the_git_word': (1, 7),
+    'config_env_split_string_backslash_underscore_is_a_blank': (0, 8),
+    'verbs_env_split_string_backslash_underscore_is_a_blank': (0, 6),
+    'config_backslash_splits_the_git_word_for_a_generic_runner': (0, 10),
+    'verbs_backslash_splits_the_git_word_for_a_runner': (0, 7),
+    'accepted_false_positives': (1, 8),
 }
 
 # The config-write lint reads tracked source for a literal global or system write; those spellings carry a stand-in.
+# Row A and the seatbelt read a git command they can parse: a command a shell, a pipe, gh, hub, an expansion glued to the word or a
+# runner hides is not judged (Sam, 2026-11-30, T2 ``nexus/sam-ruling-rdr260-row-a-only-2026-11-30``: the other rows are not built).
+# These families lost their full deny with the rows that read those shapes; ``MOVED`` holds them with the count that still
+# denies, and the tests pin it as a floor.
+_MOVED_NAMES = ('quoting_and_escapes', 'spliced_expansions', 'head_moving_wrappers', 'manufactured_verbs', 'config_env_split_string_is_a_consumer', 'config_env_split_string_spellings', 'config_env_split_string_glued_to_the_option', 'config_dashed_program_in_a_shell_string')
+MOVED: dict[str, list[str]] = {name: DENIED.pop(name) for name in _MOVED_NAMES}
+PARTIAL.update({'quoting_and_escapes': (12, 13), 'spliced_expansions': (17, 26), 'head_moving_wrappers': (0, 62), 'manufactured_verbs': (23, 33), 'config_env_split_string_is_a_consumer': (0, 5), 'config_env_split_string_spellings': (0, 7), 'config_env_split_string_glued_to_the_option': (0, 10), 'config_dashed_program_in_a_shell_string': (0, 7)})
+
 DENIED = {fam: [c.replace("@CFG@", "config") for c in cmds] for fam, cmds in DENIED.items()}
+MOVED = {fam: [c.replace("@CFG@", "config") for c in cmds] for fam, cmds in MOVED.items()}

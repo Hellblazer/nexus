@@ -39,8 +39,9 @@ _LOOP_OPEN = frozenset({"for", "while", "until", "select"})
 _ASSIGN = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\+?=(.*)$", re.S)
 _VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
 _HD = re.compile(r"<<(-?)[ \t]*(?:'([^'\n]+)'|\"([^\"\n]+)\"|\\([A-Za-z0-9_]+)|([A-Za-z0-9_.\-]+))")
-#: A standalone git, gh or hub word, or a path that ends in one: not ``github``, ``.git``, ``git-x`` or a ``git/`` segment.
-GIT_WORD = re.compile(r"(?<![\w.\-])(?:[^\s'\"`;|&()<>=]*/)?(?:git|gh|hub)(?:\.exe)?(?![\w.\-/])", re.I)
+#: A standalone git word, or a path that ends in one: not ``github``, ``.git``, ``git-x`` or a ``git/`` segment. gh and hub are
+#: not judged (RDR-260, row A only).
+GIT_WORD = re.compile(r"(?<![\w.\-])(?:[^\s'\"`;|&()<>=]*/)?git(?:\.exe)?(?![\w.\-/])", re.I)
 #: ``git-<built-in>`` as its own program (a dashed form of a git command, with or without a path).
 _DASHED = re.compile(
     r"(?<![\w.\-])(?:[^\s'\"`;|&()<>=]*/)?git-(?:" + "|".join(sorted((*GIT_BUILTINS, "lfs"), key=len, reverse=True)) + r")(?:\.exe)?(?![\w.\-/])",
@@ -64,15 +65,10 @@ class Cmd:
     wrappers: list[str]
     dirs: tuple
     region: bool = False
-    heredocs: list[str] = field(default_factory=list)
-    here_strings: list[str] = field(default_factory=list)
-    piped_in: bool = False
     env_chdir: "str | None" = None
     env_split: "str | None" = None
     sub: bool = False
     known: dict = field(default_factory=dict)
-    redirs: list = field(default_factory=list)
-    pipe_feed: list = field(default_factory=list)  # heredoc and here-string bodies of the earlier commands of its pipeline
 
     @property
     def name(self) -> str:
@@ -88,10 +84,8 @@ class Parsed:
     cmds: list[Cmd]
     has_dir_change: bool
     assigns: list[tuple[str, str]]  # every VAR=value seen, in order (prefix, standalone, export)
-    text_has_heredoc: bool = False
     home_reassigned: bool = False  # HOME= appears anywhere in the text (prefix, env, export, a nested body)
     makes_links: bool = False  # the text makes a link anywhere (ln, symlink, mklink, cp -s, ...), nested bodies included
-    all_bodies: list = field(default_factory=list)  # every heredoc and here-string body of the whole command
 
 
 @dataclass
@@ -116,17 +110,6 @@ def has_expansion(word: str) -> bool:
 
 def has_git_word(text: str) -> bool:
     return GIT_WORD.search(text) is not None or _DASHED.search(text) is not None
-
-
-def has_git_word_hidden(text: str) -> bool:
-    """:func:`has_git_word`, also with quotes and backslashes removed: a word split by quotes or a backslash is still the
-    program name to the shell that reads the string."""
-    return has_git_word(text) or has_git_word(re.sub(r"[\\'\"]", "", text))
-
-
-def is_git_word(token: str) -> bool:
-    base = os.path.basename(token.replace("\\", "/")).lower()
-    return base in {"git", "git.exe", "gh", "gh.exe", "hub", "hub.exe"} and not has_expansion(token)
 
 
 def expand(word: str, known: dict[str, str]) -> "str | None":
@@ -361,12 +344,10 @@ def parse(command: str, cwd: str) -> Parsed:
     """The simple commands of *command* with the directories each can run in. Raises :class:`ParseFailure`."""
     out = Parsed([], False, [])
     bodies = _heredoc_bodies(command)
-    out.text_has_heredoc = bool(bodies)
     cdpath = "CDPATH" in os.environ
     out.home_reassigned = HOME_ASSIGN_RE.search(command) is not None
     out.makes_links = LINKS_RE.search(command) is not None
     _parse_text(command, frozenset({cwd or None}), out, bodies, 0, False, cdpath)
-    out.all_bodies = list(bodies) + [h for c in out.cmds for h in c.here_strings]
     return out
 
 
@@ -457,7 +438,6 @@ def _interpret(
     ci = 0
     n = len(events)
     body_queue = list(bodies)
-    pipe_acc: list[str] = []
     for idx, (kind, val) in enumerate(events):
         if kind == "op":
             op = val  # type: ignore[assignment]
@@ -529,19 +509,11 @@ def _interpret(
                 head_word = parts[0]
                 base = os.path.basename(head_word.replace("\\", "/")).lower()
         cmd = Cmd(words, idx_head, assigns, wrappers, tuple(sorted(eff_run, key=lambda d: (d is None, d or ""))),
-                  region=in_region, piped_in=last_op in ("|", "|&"), env_chdir=env_chdir, env_split=env_split, sub=sub,
+                  region=in_region, env_chdir=env_chdir, env_split=env_split, sub=sub,
                   known=dict(known))
-        cmd.redirs = redirs
-        for op, operand in redirs:
+        for op, _operand in redirs:
             if op in ("<<", "<<-") and body_queue:
-                cmd.heredocs.append(body_queue.pop(0))
-            elif op == "<<<":
-                cmd.here_strings.append(operand)
-        if cmd.piped_in:
-            cmd.pipe_feed = list(pipe_acc)
-        else:
-            pipe_acc = []
-        pipe_acc = pipe_acc + cmd.heredocs + cmd.here_strings
+                body_queue.pop(0)  # a heredoc body is text for the command that reads it, never a command of ours
         out.cmds.append(cmd)
         seen_dirs.update(eff_run)
         # Assignments and exports.

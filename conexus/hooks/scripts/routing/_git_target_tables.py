@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The closed tables of the ``target`` mode of the subagent git guard (RDR-260 Phase 1).
+"""The closed tables of the ``target`` mode of the subagent git guard (RDR-260, row A only).
 
-Data and the one matcher over it, nothing else: git's built-in command names, gh's subcommands, the read-only
-allowlist of row A (closed per verb and per flag), the write-bearing flags of row W, the environment variables of row
-E and the word sets row C reads. ``tests/test_git_target_unit.py`` prints every table, and ``tests/test_git_target_rule.py`` holds the case table to them.
+Data and the one matcher over it, nothing else: git's built-in command names, the read-only allowlist of row A (closed per
+verb and per flag) and the word sets the parser reads. ``tests/test_git_target_unit.py`` prints every table, and
+``tests/test_git_target_rule.py`` holds the case table to them.
 
 The read-only allowlist starts from the read forms of RDR-260 and the replay of the denied commands the process audit
 sampled (RDR-260 Investigation 2). A flag must match exactly: git accepts an unambiguous abbreviation (``--ext-d`` for
@@ -38,18 +38,6 @@ unpack-file unpack-objects update-index update-ref update-server-info upload-arc
 upload-pack var verify-commit verify-pack verify-tag version web--browse whatchanged worktree write-tree
 """.split())
 
-#: gh's top-level commands (a ``gh`` token followed by one of these is a gh command).
-GH_SUBCOMMANDS: frozenset[str] = frozenset("""
-agent-task alias api attestation auth browse cache co codespace completion config copilot extension gist gpg-key
-issue label licenses org pr preview project release repo ruleset run search secret skill ssh-key status variable
-workflow
-""".split())
-
-#: hub's own verbs beyond the git verbs it forwards.
-HUB_VERBS: frozenset[str] = frozenset("""
-alias api browse ci-status compare create delete fork gist issue pr pull-request release sync
-""".split())
-
 #: git's documented global options, for the unrecognised-wrapper trigger.
 GIT_GLOBAL_OPTIONS: frozenset[str] = frozenset("""
 -C -c -p -P --git-dir --work-tree --namespace --exec-path --super-prefix --config-env --paginate --no-pager --bare
@@ -57,16 +45,8 @@ GIT_GLOBAL_OPTIONS: frozenset[str] = frozenset("""
 --no-advice --html-path --man-path --info-path --version --help -h -v
 """.split())
 
-SHELLS: frozenset[str] = frozenset({"bash", "sh", "zsh", "dash", "ksh", "fish", "ash", "csh", "tcsh"})
-INTERPRETERS: frozenset[str] = frozenset({"python", "python3", "node", "perl", "ruby"})
-#: Commands that run another command named in their arguments.
-RUNNERS: frozenset[str] = frozenset({"xargs", "find", "parallel", "watch", "script", "su", "flock", "env", "eval"})
 #: Wrappers the seatbelt skips; the command after them is the one that runs.
 WRAPPERS: frozenset[str] = frozenset({"env", "command", "exec", "nohup", "sudo", "nice", "timeout", "time", "builtin"})
-READERS: frozenset[str] = frozenset({"grep", "rg", "which", "type", "echo", "printf", "man"})
-#: Not an unrecognised wrapper: the loopback row owns it.
-SSH_NAMES: frozenset[str] = frozenset({"ssh"})
-LOOPBACK_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
 
 # ---------------------------------------------------------------------------------------------------------------------
 # Row A: the read-only allowlist
@@ -367,61 +347,3 @@ def worktree_add_ok(args: list[str], exists) -> tuple[bool, str]:
 
 def read_worktree_list(args: list[str]) -> bool:
     return _flags_ok(_WORKTREE_LIST, args)[0]
-
-
-# ---------------------------------------------------------------------------------------------------------------------
-# Row W: flags that make git write a file at a path the command names. Starts from this list; Phase 1 checks it against
-# the pinned git's documentation, and the gaps it does not cover are named in the RDR (``config --file`` is here; a
-# ``--prefix`` of ``checkout-index`` is too).
-# ---------------------------------------------------------------------------------------------------------------------
-
-#: verb -> (long names that take the path, short letters that take it).
-W_FLAGS: dict[str, tuple[frozenset[str], str]] = {
-    **{v: (frozenset({"output"}), "") for v in ("diff", "log", "show", "whatchanged", "diff-tree", "diff-index", "diff-files", "range-diff")},
-    "format-patch": (frozenset({"output", "output-directory"}), "o"),
-    "archive": (frozenset({"output"}), "o"),
-    "bugreport": (frozenset({"output-directory"}), "o"),
-    "diagnose": (frozenset({"output-directory"}), "o"),
-    "checkout-index": (frozenset({"prefix"}), ""),
-    "fast-export": (frozenset({"export-marks"}), ""),
-    "fast-import": (frozenset({"export-marks"}), ""),
-    "config": (frozenset({"file"}), "f"),
-}
-
-# ---------------------------------------------------------------------------------------------------------------------
-# Row E: environment variables, for every target
-# ---------------------------------------------------------------------------------------------------------------------
-
-#: The closed benign set: setting one cannot redirect the index or the object store or run a command.
-ENV_BENIGN: frozenset[str] = frozenset({
-    "GIT_TERMINAL_PROMPT", "GIT_OPTIONAL_LOCKS", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE",
-    "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GIT_COMMITTER_DATE", "GH_PROMPT_DISABLED", "GH_NO_UPDATE_NOTIFIER",
-})
-#: Variables that run a command only through their value: admitted when the value is a literal that does nothing
-#: (``GIT_EDITOR=true``, ``GIT_PAGER=cat``), a denial for any other value.
-ENV_CONDITIONAL: frozenset[str] = frozenset({"GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_PAGER", "GH_PAGER", "GH_EDITOR", "GIT_ASKPASS", "GIT_TRACE", "GIT_TRACE2", "GIT_TRACE_PACKET"})
-ENV_SAFE_VALUES: frozenset[str] = frozenset({"true", ":", "cat", "/bin/true", "/usr/bin/true", "/bin/cat", "/usr/bin/cat", "0", "1", "2", "false", ""})
-#: Read as a target, not denied by the environment rule.
-ENV_TARGET: frozenset[str] = frozenset({"GIT_DIR", "GIT_WORK_TREE"})
-
-# ---------------------------------------------------------------------------------------------------------------------
-# Rows B2 to B7
-# ---------------------------------------------------------------------------------------------------------------------
-
-REMOTE_WRITES: frozenset[str] = frozenset({"add", "set-url", "remove", "rm", "rename", "set-head", "set-branches", "prune"})
-WORKTREE_B3: frozenset[str] = frozenset({"remove", "move", "lock", "unlock", "prune", "repair"})
-SPARSE_WRITES: frozenset[str] = frozenset({"set", "add", "init", "disable", "reapply"})
-STASH_B5: frozenset[str] = frozenset({"pop", "drop", "clear"})
-MAINTENANCE_B5: frozenset[str] = frozenset({"run", "start", "stop", "register", "unregister"})
-NOTES_B6: frozenset[str] = frozenset({"add", "append", "copy", "edit", "merge", "remove", "prune"})
-SUBMODULE_B7: frozenset[str] = frozenset({"add", "init", "deinit", "update", "sync", "absorbgitdirs"})
-LFS_B7: frozenset[str] = frozenset({"install", "uninstall", "prune", "migrate"})
-
-#: Git's command-running forms row A cannot see when the target is not the primary.
-EXEC_VERBS: dict[str, frozenset[str]] = {
-    "rebase": frozenset({"--exec", "-x"}),
-    "difftool": frozenset({"--extcmd", "-x"}),
-}
-#: ``-c`` keys whose value runs a command.
-EXEC_C_KEYS: tuple[str, ...] = ("alias.", "core.sshcommand", "core.fsmonitor", "diff.external", "core.pager", "core.editor", "sequence.editor", "core.hookspath")
-EXEC_LONG: tuple[str, ...] = ("--upload-pack", "--receive-pack")

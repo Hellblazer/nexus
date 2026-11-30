@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The ``target`` mode of the subagent git guard, driven as the hook runs (RDR-260 Phase 1, Step 2).
+"""The ``target`` mode of the subagent git guard (the seatbelt and row A), driven as the hook runs (RDR-260 Phase 1).
 
 Every case of ``tests/_git_target_cases.py`` runs the real script as a subprocess with a real payload, against real
 repositories (a primary with ``develop`` checked out, a linked worktree nested in its directory, a sibling worktree, another
@@ -22,7 +22,6 @@ import time
 import pytest
 
 from tests import _git_target_cases as C
-import _git_target as _GT  # noqa: E402 -- the cases module puts the routing directory on sys.path
 from tests import _git_target_repos as R
 from tests.hooks.audience_harness import plain_home
 
@@ -41,61 +40,32 @@ APPLICABLE = [c for c in APPLICABLE if c.windows in ("both", "windows" if WINDOW
 
 #: What the table must show, read from the module's own tables where they hold the list.
 _T = C.T
-REQUIRED: set[str] = {f"row:{r}" for r in ("A", "G", "W", "E", "FAIL", "B1", "B2", "B3", "B4", "B5", "B6", "B7", "C")}
+REQUIRED: set[str] = {f"row:{r}" for r in ("A", "S", "FAIL")}
 REQUIRED |= {"allow:" + v for v in _T.READ_VERBS}
-REQUIRED |= {f"B2:remote:{s}" for s in _T.REMOTE_WRITES} | {f"B2:sparse:{s}" for s in _T.SPARSE_WRITES}
-REQUIRED |= {f"B3:{s}" for s in _T.WORKTREE_B3}
-REQUIRED |= {f"B5:maintenance:{s}" for s in _T.MAINTENANCE_B5} | {f"B5:stash:{s}" for s in ("pop",)}
-REQUIRED |= {f"B6:notes:{s}" for s in _T.NOTES_B6}
-REQUIRED |= {f"B7:submodule:{s}" for s in _T.SUBMODULE_B7} | {f"B7:lfs:{s}" for s in _T.LFS_B7}
-REQUIRED |= {"B1:" + t for t in (
+REQUIRED |= {"S:" + t for t in (
     "push-force", "branch-D", "reflog", "gc-prune", "prune", "update-ref-d", "filter-branch", "stash-drop", "stash-clear",
     "worktree-remove-force", "config-hooksPath", "config-fsmonitor", "config-sshCommand", "config-include", "config-includeIf",
     "config-global", "config-system", "checkout-path", "checkout-f", "switch-f", "restore", "reset-hard", "rm-f", "stash-push", "clean")}
-REQUIRED |= {"B2:" + t for t in ("config-write", "worktree-config-off", "upstream-other")}
-REQUIRED |= {"B4:" + t for t in ("branch-d", "branch-m", "branch-f", "checkout-B", "switch-C", "update-ref", "worktree-add-B",
-                                 "worktree-add-f", "self-refspec", "fetch-refspec")}
-REQUIRED |= {"B5:gc", "B5:repack", "B6:replace", "B6:update-ref-stdin", "B6:symbolic-ref"}
 # every cd form of Decision 1's table
 REQUIRED |= {"cd:" + t for t in ("no-cd", "&&", ";", "newline", "||true", "||exit", "||return", "&", "|", "subshell", "brace", "if", "chain",
                                  "alone", "dash", "flags", "pushd", "popd", "cdpath", "cdpath-env", "-C", "-C-relative", "-C-chain", "env-C",
                                  "function", "loop", "case")}
-REQUIRED |= {"GIT_DIR", "GIT_WORK_TREE", "--git-dir", "--work-tree", "var", "unresolvable", "nonexistent", "symlink", "windows-unquoted", "inside-common"}
+REQUIRED |= {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_INDEX_FILE-away", "--git-dir", "--work-tree", "var", "unresolvable", "nonexistent",
+             "symlink", "windows-unquoted", "inside-common"}
 # row A's exec-bearing flags, globals and prefixes
 REQUIRED |= {"A:exec:" + t for t in ("-c", "--output", "-O", "--upload-pack", "PAGER", "EDITOR", "--config-env", "--exec-path", "-p",
                                       "abbreviation", "--textconv", "--open-files-in-pager", "--ext-diff")}
-# row E: every non-benign variable the row names, and every benign one
-REQUIRED |= {"E:" + n for n in ("GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_EXEC_PATH", "GIT_SSH_COMMAND", "GIT_EXTERNAL_DIFF", "GIT_PAGER",
-                                "GIT_TRACE", "GIT_CONFIG_COUNT", "GH_PAGER")}
-REQUIRED |= {"benign:" + n for n in _T.ENV_BENIGN}
-# row W: every flag of the list and an abbreviation of each long one
-REQUIRED |= {f"W:{v}:{f}" for v, (longs, _s) in _T.W_FLAGS.items() for f in longs}
-REQUIRED |= {f"Wabbr:{v}:{f}" for v, (longs, _s) in _T.W_FLAGS.items() for f in longs}
-REQUIRED |= {f"W:{v}:-{s}" for v, (_l, shorts) in _T.W_FLAGS.items() for s in shorts}
-REQUIRED |= {"W:bundle"}
-# row C: every trigger kind
-REQUIRED |= {"C:" + t for t in ("bash-c", "sh-c", "zsh-c", "dash-c", "ksh-c", "fish-c", "eval", "pipe-sh", "heredoc", "here-string", "xargs",
-                                "find-exec", "parallel", "env-S", "watch", "script", "su", "flock", "wrapped-shell", "expansion-word",
-                                "expansion-word-bare", "source", "python-c", "node-e", "perl-e", "ruby-e", "interpreter-heredoc",
-                                "ssh-loopback", "unknown-wrapper", "known-false-deny", "trap", "unresolved-expansion", "obfuscated", "dashed",
-                                "names-primary", "CLAUDE_PROJECT_DIR", "rebase-exec", "bisect-run", "submodule-foreach", "grep-O",
-                                "difftool", "alias", "upload-pack", "ssh-loopback-path", "eval-names-primary", "outer-primary")}
+REQUIRED |= {"A:exec-form"}
 # failure paths
 REQUIRED |= {"fail:" + t for t in ("unclosed", "later-line", "git-missing", "git-hangs")}
 # the false-denial classes
-REQUIRED |= {t for t in ("cwd", "other-repo", "scratch-repo", "push-own", "python-heredoc", "hidden-away", "ssh-other", "gh-worktree",
-                         "main-session", "reader", "hidden-no-git", "expansion-resolved", "W-outside", "exec-away", "env-safe",
-                         "loop-no-cd", "runner-arg-not-command", "function-no-cd", "case-no-cd", "wrapper-quoted", "ssh-loopback-no-path", "fail-allowed")}
-REQUIRED |= {"escape:" + r for r in ("A", "G", "W", "E", "B1", "B2", "B3", "B4", "B5", "B6", "B7", "C", "FAIL")}
-REQUIRED |= {"bare", "bare-cwd", "session-common-dir-is-primary", "HOME:prefix", "HOME:hidden", "HOME-not-reassigned", "link:busybox", "link:xargs",
-             "link:find-exec", "link:sh-c", "link:python", "link:cp-s", "link:dotdot", "C:expansion-head-relative-C", "expansion-head-assigned-command",
-             "C:expansion-head-options", "expansion-head-options-not-primary", "pipe-shape-no-git", "pipe-shape-heredoc-to-file", "pipe-shape-not-primary"}
-REQUIRED |= {"C:pipe-shape:" + t for t in ("brace", "if", "xargs", "busybox", "source-stdin", "dot-stdin", "procsub")}
-REQUIRED |= {"escape-never", "escape-ruled", "C:pipe-heredoc", "C:pipe-here-string", "C:expansion-word-whole-command", "B4:switch-force-create",
-             "physical:-C", "physical:env-C", "physical:--git-dir", "physical:--work-tree", "HOME", "same-command-link", "fail:dubious", "cd-hint",
-             "pipe-heredoc-no-git", "pipe-heredoc-not-primary", "physical-picks-the-worktree", "same-command-link-existing-target"}
-REQUIRED |= {f"gh-read:{a} {b}" for a, b in sorted(_GT._GH_READ)}
-REQUIRED |= {"G:gh pr", "G:gh co", "G:gh repo", "G:gh issue", "G:gh api", "G:gh alias", "G:hub checkout", "G:hub sync", "G:cd"}
+REQUIRED |= {t for t in ("cwd", "other-repo", "scratch-repo", "push-own", "main-session", "reader", "wrapper-quoted", "fail-allowed",
+                         "loop-no-cd", "function-no-cd", "case-no-cd")}
+REQUIRED |= {"escape:" + r for r in ("A", "S", "FAIL")}
+REQUIRED |= {"bare", "bare-cwd", "session-common-dir-is-primary", "HOME:prefix", "link:busybox", "link:xargs", "link:find-exec", "link:sh-c",
+             "link:python", "link:cp-s", "link:dotdot", "expansion-head-assigned-command"}
+REQUIRED |= {"escape-never", "escape-ruled", "physical:-C", "physical:env-C", "physical:--git-dir", "physical:--work-tree", "HOME",
+             "same-command-link", "fail:dubious", "physical-picks-the-worktree", "same-command-link-existing-target"}
 
 
 if WINDOWS:
@@ -211,8 +181,9 @@ def test_the_case_table_through_the_hook(world: World, case: C.Case) -> None:
     if row is not None:
         assert len(text.encode()) <= 400, f"the deny text is over 400 bytes ({len(text.encode())})"
         assert "violation, not a workaround" in text
-    if "cd-hint" in case.tags:
-        assert "git -C" in text and "&&" in text, "a deny reached through `cd X;` says how to write it so it can be read"
+    if row == "A":
+        assert "primary checkout" in text and "stop and hand back" in text, "row A names the primary as the judged target and says to hand back"
+        assert "rephrase" not in text.lower() and "reword" not in text.lower()
     if case.env == "hang":
         assert took < 5.0, f"the hook took {took:.1f} s: a hung git must end inside the 5-second registration timeout"
 
@@ -223,10 +194,10 @@ def test_the_table_is_not_vacuous() -> None:
         have |= c.tags
     missing = sorted(REQUIRED - have)
     assert not missing, f"cases the tables and the RDR require, with none in the case table: {missing}"
-    assert len(PARAMS) == len(APPLICABLE) > 400, "every case of the table is parametrized, none dropped"
+    assert len(PARAMS) == len(APPLICABLE) > 250, "every case of the table is parametrized, none dropped"
     assert len({p.id for p in PARAMS}) == len(PARAMS), "case ids are unique"
     deny = sum(1 for c in APPLICABLE if c.row)
-    assert 250 < deny < len(APPLICABLE) - 100, f"{deny} deny cases of {len(APPLICABLE)}: both directions need cases"
+    assert 150 < deny < len(APPLICABLE) - 60, f"{deny} deny cases of {len(APPLICABLE)}: both directions need cases"
 
 
 def test_the_main_session_is_never_denied(world: World) -> None:

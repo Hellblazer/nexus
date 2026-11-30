@@ -38,6 +38,53 @@ move a checkout's HEAD. The guard's modes come from the `subagent_git`
 setting (RDR-259): **seatbelt**, the default, denies a short list of
 unrecoverable forms; **strict** runs the full rule; this RDR adds **target**.
 
+## Amendment 2026-11-30: row A only
+
+Sam ruled that this RDR shrinks to row A (T2 `nexus/sam-ruling-rdr260-row-a-only-2026-11-30`, "go with A"). `subagent_git:
+"target"` means **the seatbelt plus row A**: a subagent may only read the primary
+checkout with git, and any git write aimed at the primary is denied (a closed
+read-only list, fail closed). Everything outside the primary is allowed. The basis is
+the necessity analysis (T2 `nexus/analysis-subagent-git-guard-necessity-2026-11-30`: the guard's catches were all
+recoverable, its false-denial share was at least 96%, and it was present for two
+damaging incidents and stopped neither), the propagation test (T2 `nexus/test-native-isolation-subagent-propagation-2026-11-30`: Claude
+Code's native isolation reaches non-isolated subagents for file-tool writes and for git
+aimed at the main checkout, but only when the session itself is isolated, and not for
+plain shell writes), and the retirement of `strict` (T2 `nexus/sam-ruling-retire-strict-guard-2026-11-30`).
+
+What is built, and what is not:
+
+| Part | Status |
+|---|---|
+| Row A: a target that is the primary, off the closed read-only allowlist, with the resolver (real paths, symlinks, `-C`, `env -C`, `--git-dir`, `--work-tree`, `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `cd` chains, a link made by the same command, `HOME`), unresolvable counting as the primary | built |
+| The seatbelt (`_user_git_seatbelt.decide`), run first under `target`, judged from the payload cwd | built, as it is today |
+| The failure path (FAIL): a parse failure, a git that cannot be run or hangs, or an error in the rule, denies a command that has a git word | built |
+| The soak oracle, the Git row of the SubagentStart text, the setting | built |
+| Rows G, W, E, B2 to B7 and C, and the seatbelt state rows applied to every `-C` target of a linked worktree | **not built** |
+
+Not built means the code and its cases are removed, not left dormant. The consequence
+is stated, not hidden: a hidden command (`bash -c`, `eval`, a pipe into a shell, a
+runner, an expansion glued to the word), `gh` and `hub`, a flag that writes a file inside
+the primary, the other `GIT_*` variables, and shared state (another worktree's branch,
+`refs/stash`, notes, submodule and LFS storage, shared config) are not judged. The text
+below that describes those rows records the design that was accepted and is no longer
+the plan; each is marked "not built". The `strict` setting keeps its code in this change
+(it runs the old scan and then row A instead of the whole target rule); retiring it is a
+separate step under T2 `nexus/sam-ruling-retire-strict-guard-2026-11-30`.
+
+Two rulings still apply to row A. The escape: a `# routing-allow: <reason>` comment
+passes no command under `target` (Decided at accept, item 9). The Windows ceiling: the
+hook's p95 on native Windows stays 1,000 ms, to be re-measured on an idle host before the
+soak (item 10). Both are in T2 `nexus/sam-ruling-rdr260-escape-and-windows-ceiling-2026-11-30`. The Phase 1 deny text for row A names the primary
+as the judged target, does not tell the agent to reword the command, and tells it to stop
+and hand back when it thinks the target is allowed.
+
+Phases after this amendment. **Phase 1**: `target` = seatbelt + row A, with its case
+table, the Windows native run and the latency measure. **Phase 2**: nexus switches to
+`target` and the soak runs with the oracle and the hand sample, over row A's denials only;
+the soak's precondition adds the idle-host Windows re-measure (item 10). **Phase 3**
+(delete the proximity scan, `_git_admit.py`, the gh/hub matchers and the remote-host
+carve-out) is decided by the retirement of `strict`, not by this amendment.
+
 ## Problem Statement
 
 The strict guard denies about 170 subagent git commands a day in nexus, and
@@ -404,7 +451,7 @@ so this is new code in `_git_target.py`, built on the seatbelt's tokens.
 An **unresolvable** target counts as the primary for rows A and G.
 Each `cd` form above has a deny test that puts the primary in the target set.
 
-**Rows.** A command is denied when any row holds, and allowed otherwise.
+**Rows** (amended 2026-11-30: only B1, which is the seatbelt and runs first, A and FAIL are built; every other row below is marked not built). A command is denied when any row holds, and allowed otherwise.
 When several hold, the deny names the first in this order, which is also the
 order they run: B1 (the seatbelt rows), A, G, W, B2 to B7, C. A failure path
 (FAIL) can end the check at any step.
@@ -444,7 +491,7 @@ denies when the target is the primary; row W below covers the abbreviations
 of its own flags for every target. The case table has these. A verb token that holds an expansion or an
 unclosed quote is not on the allowlist.
 
-**Environment variables, for every target.** A `GIT_*` or `GH_*` variable
+**Environment variables, for every target** (not built, 2026-11-30; `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE` are read as targets by row A). A `GIT_*` or `GH_*` variable
 set as a prefix or by an earlier `export` in the command denies, whatever the
 target, unless it is in a closed benign set: `GIT_TERMINAL_PROMPT`,
 `GIT_OPTIONAL_LOCKS`, `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`,
@@ -457,7 +504,7 @@ can redirect the index, the object store or the exec path, or run a command
 dangerous ones. `GIT_DIR` and `GIT_WORK_TREE` are read as targets instead
 (the classification above), not denied by this rule.
 
-**(W) Write-bearing flags, for every target.** Some flags make git itself
+**(W) Write-bearing flags, for every target** (not built, 2026-11-30). Some flags make git itself
 write a file at a path the command names. The list is closed:
 
 - `--output=<file>` (or `--output <file>`) on `diff`, `log`, `show`,
@@ -483,7 +530,7 @@ so they are not W: `-p` is row A's, and `grep -O` takes a command as its
 value, so it is handled exactly like the command-running `-c` values (row A
 when the target is the primary, row C otherwise; see row C).
 
-**(G) gh and hub aimed at the primary.** A target is the primary and the
+**(G) gh and hub aimed at the primary** (not built, 2026-11-30). A target is the primary and the
 command is a `gh` or `hub` verb not on their read-only allowlists. gh's:
 `pr view|list|diff|checks|status`, `issue view|list|status`,
 `run view|list`, `workflow view|list`, `repo view`, `release view|list`,
@@ -496,7 +543,7 @@ row replaces nexus-0l6zh's HEAD-mover rules (Gap 3), denies more of gh's
 surface than they did, and applies only to the primary; in a linked worktree,
 `gh pr checkout` moves that worktree's own HEAD and is allowed.
 
-**(B) Shared-state writes, from any checkout of the session repository.**
+**(B) Shared-state writes, from any checkout of the session repository** (not built, 2026-11-30, apart from the seatbelt rows B1).
 
 - B1. The seatbelt's rows, text and state, unchanged: force and destructive
   pushes, `branch -D`/`-M`, reflog expire and delete, `gc --prune`,
@@ -560,7 +607,7 @@ rule 3 (no edits in the primary) holds there by guidance only. A file git
 itself writes into the primary through a write-bearing flag is a git write,
 and row W above covers it.
 
-**(C) Hidden commands that could reach the primary.** Sam's ruling 4 scopes
+**(C) Hidden commands that could reach the primary** (not built, 2026-11-30). Sam's ruling 4 scopes
 row C to hidden text that names git, so every trigger below requires a
 **git word**: a standalone word `git`, `gh` or `hub` (or a path ending
 `/git`, `/gh`, `/hub`, with or without `.exe`) in the hidden text or the
@@ -1445,3 +1492,4 @@ temporary log.
   interior paths count as the primary, the oracle's cost is not "nexus
   only", the spawn and line counts, and a stale history line.
 - 2026-11-30: Sam's rulings on the Phase 1 review's two open items (T2 `nexus/sam-ruling-rdr260-escape-and-windows-ceiling-2026-11-30`) applied: no escape under `target` (Decided at accept, item 9, and the guard's escape branch is removed), and the Windows ceiling stays 1,000 ms with an idle-host re-measure before the soak (item 10, Phase 2 Step 1).
+- 2026-11-30: Scope shrinks to row A (T2 `nexus/sam-ruling-rdr260-row-a-only-2026-11-30`; basis T2 `nexus/analysis-subagent-git-guard-necessity-2026-11-30`, T2 `nexus/test-native-isolation-subagent-propagation-2026-11-30`, T2 `nexus/sam-ruling-retire-strict-guard-2026-11-30`): `target` = the seatbelt plus row A, rows G, W, E, B2 to B7 and C are not built and their code and cases are removed, and the escape and Windows-ceiling rulings (items 9 and 10) apply to row A. See "Amendment 2026-11-30: row A only".

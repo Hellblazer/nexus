@@ -145,7 +145,7 @@ def test_a_resolver_that_raises_allows_a_command_with_no_git_word(world: World) 
     assert G.verdict("echo 'unclosed", str(world.layout.nested), None, resolver=res) is None
 
 
-def test_a_b1_state_row_fails_closed_when_git_cannot_be_read(world: World) -> None:
+def test_a_seatbelt_state_row_fails_closed_when_git_cannot_be_read(world: World) -> None:
     """The seatbelt reads 'nothing to lose' when its spawn fails; under target an unreadable state row denies."""
     res = _Raises([str(world.layout.primary)], RS.Budget(3.0))
     assert SB.decide("git reset --hard", str(world.layout.nested)) is not None  # the seatbelt alone, with a real git
@@ -242,7 +242,7 @@ def test_seatbelt_denials_are_a_subset_of_the_gates_denials_with_and_without_the
         if SB.decide(with_escape, cwd) is not None:
             escaped += 1
             assert _inproc(target_guard, with_escape, cwd, capsys) == "deny", f"the gate lets an escape past a seatbelt deny: {cmd!r}"
-    assert len(pool) > 700 and denied > 40 and escaped > 40, (len(pool), denied, escaped)
+    assert len(pool) > 400 and denied > 40 and escaped > 40, (len(pool), denied, escaped)
 
 
 def test_no_escape_passes_any_row(world: World, target_guard, capsys) -> None:
@@ -257,7 +257,7 @@ def test_no_escape_passes_any_row(world: World, target_guard, capsys) -> None:
         ruled += "escape-ruled" in c.tags
         got = _inproc(target_guard, world.expand(c.cmd), str(world.cwds[c.cwd]), capsys)
         assert got == "deny", f"{c.cmd!r} ({c.row}) with an escape comment: {got}, expected deny"
-    assert seen == {"A", "G", "W", "E", "B1", "B2", "B3", "B4", "B5", "B6", "B7", "C", "FAIL"}, seen
+    assert seen == {"A", "S", "FAIL"}, seen
     assert ruled >= 3, ruled
 
 
@@ -309,7 +309,7 @@ def test_target_denials_are_a_subset_of_strict_denials(strict_world: World, monk
         cmd, cwd = strict_world.expand(c.cmd), str(strict_world.cwds[c.cwd])
         examined += 1
         assert _inproc(mod, cmd, cwd, capsys) == "deny", f"target denies {cmd!r} ({c.row}) from {c.cwd}, strict allows it"
-    assert examined > 250
+    assert examined > 150
 
 
 # ---- the bypass catalogue and the replay ------------------------------------------------------------------------------------------
@@ -322,12 +322,13 @@ def test_the_bypass_catalogue_of_rounds_1_to_9_denies_in_the_primary(world: Worl
         for cmd in cmds:
             total += 1
             assert G.verdict(cmd.replace("{repo}", primary), primary) is not None, f"{fam}: {cmd!r} passes"
-    assert total > 300 and len(CAT.DENIED) >= 15
+    assert total > 150 and len(CAT.DENIED) >= 11
 
 
 def test_the_families_the_rule_does_not_close_completely_keep_their_deny_counts(world: World) -> None:
-    """Every command of these families that passes is a hidden command on another host, a script on disk, a read the old scan
-    denied by its text or a word the rule does not read (RDR-260's named gaps). A change in a count is a change in what the
+    """Every command of these families that passes is a hidden command (a shell string, a pipe, a runner, an expansion glued
+    to the word, gh or hub), a script on disk, a read the old scan denied by its text or a word the rule does not read: the
+    rows that read them are not built (Sam, 2026-11-30, RDR-260 row A only). A change in a count is a change in what the
     rule lets through: look at it before the number."""
     primary = str(world.layout.primary)
     for fam, (floor, total) in CAT.PARTIAL.items():
@@ -340,7 +341,7 @@ def test_the_families_the_rule_does_not_close_completely_keep_their_deny_counts(
 def _family(name: str) -> list[str]:
     from tests import test_routing_subagent_git_write as old  # noqa: PLC0415 -- the old scan's table; Phase 3 deletes both
 
-    return old._DENY_FAMILIES[name]
+    return CAT.MOVED[name] if name in CAT.MOVED else old._DENY_FAMILIES[name]
 
 
 def test_the_replay_of_the_denied_command_classes(world: World) -> None:
@@ -360,17 +361,15 @@ def test_the_replay_of_the_denied_command_classes(world: World) -> None:
 
 
 @pytest.mark.parametrize("char", ["a", "\u00e9", "\u4e2d", "\U0001f600"])
-@pytest.mark.parametrize("key", ["A", "G", "W", "E", "B", "C", "FAIL"])
+@pytest.mark.parametrize("key", ["A", "S", "FAIL"])
 def test_the_deny_text_is_cut_by_bytes_never_by_characters(key: str, char: str) -> None:
     long = char * 300
-    kw = {"A": {"what": long, "target": long}, "G": {"what": long, "target": long}, "W": {"what": long, "path": long}, "E": {"name": long},
-          "B": {"what": long, "why": long}, "C": {"what": long, "target": long}, "FAIL": {"step": long}}[key]
-    for hint in (False, True):
-        text = G._text(key, cd_hint=hint, **kw)
-        raw = text.encode("utf-8")
-        assert len(raw) <= 400, (key, char, hint, len(raw))
-        assert raw.decode("utf-8") == text, "never cut inside a character"
-        assert "violation, not a workaround" in text
+    kw = {"A": {"what": long, "target": long}, "S": {"what": long, "why": long}, "FAIL": {"step": long}}[key]
+    text = G._text(key, **kw)
+    raw = text.encode("utf-8")
+    assert len(raw) <= 400, (key, char, len(raw))
+    assert raw.decode("utf-8") == text, "never cut inside a character"
+    assert "violation, not a workaround" in text
 
 
 def test_a_deny_through_the_hook_with_a_non_ascii_path_is_at_most_400_bytes(tmp_path: pathlib.Path) -> None:
@@ -385,8 +384,7 @@ def test_a_deny_through_the_hook_with_a_non_ascii_path_is_at_most_400_bytes(tmp_
     for label, cmd, cwd in (
         ("A", "git commit -m x", layout.primary),
         ("A", f"git -C {sp(layout.primary)} commit -m x", layout.nested),
-        ("C", f"bash -c 'git -C {sp(layout.primary)} status'", layout.nested),
-        ("B", "git stash pop", layout.nested),
+        ("S", "git reset --hard", layout.nested),
         # 66 characters (a character-counting cut leaves it alone) of 3 bytes each (198 bytes): the cut must be by bytes
         ("A", "git " + "\u4e2d" * 66, layout.primary),
     ):
@@ -400,7 +398,7 @@ def test_a_deny_through_the_hook_with_a_non_ascii_path_is_at_most_400_bytes(tmp_
         assert "violation, not a workaround" in reason
         if "\u4e2d" in cmd:
             assert "..." in reason, "the 198-byte verb was not cut: only a byte count would cut it"
-    assert set(seen) == {"A", "B", "C"}
+    assert set(seen) == {"A", "S"}
 
 
 # ---- the seatbelt's state rows run on the rule's budgeted git, and its function is put back --------------------------------------------
@@ -419,7 +417,7 @@ def test_the_seatbelts_decide_calls_the_patched_run_git_and_it_is_restored(world
     res = _Recording([str(world.layout.primary)], RS.Budget(3.0))
     res.steps = []
     v = G.verdict("git reset --hard", str(world.layout.nested), None, resolver=res)
-    assert v is not None and v.row == "B1"
+    assert v is not None and v.row == "S"
     assert "seatbelt state" in res.steps, "the seatbelt's decide no longer reaches the rule's budgeted git through _run_git: " + str(res.steps)
     assert SB._run_git is original, "the seatbelt's own function was not put back"
 
@@ -450,15 +448,13 @@ def test_the_pinned_git_names_every_builtin_of_an_installed_git_no_newer_than_it
 
 
 def test_the_tables_print_and_the_allowlist_is_closed(capsys) -> None:
-    """Prints the read-only allowlist and the other closed tables, so a review reads them; every verb carries flags."""
+    """Prints the read-only allowlist, so a review reads it; every verb carries flags."""
     out = sys.stdout.write
     with capsys.disabled():
         out("\nRDR-260 read-only allowlist (pinned git %s)\n" % T.PINNED_GIT)
         for verb in T.READ_VERBS:
             spec = T._READ.get(verb)
             out(f"  {verb}: " + (f"{len(spec.long)} long flags, short {spec.short!r}+{spec.shortv!r}" if spec else "conditioned form") + "\n")
-        out("  row W: " + str({v: sorted(longs) + list(shorts) for v, (longs, shorts) in T.W_FLAGS.items()}) + "\n")
-        out("  env benign: " + str(sorted(T.ENV_BENIGN)) + "\n")
     assert len(T.READ_VERBS) >= 25 and "commit" not in T.READ_VERBS
     for verb, spec in T._READ.items():
         assert not any(f.startswith(("output", "ext-diff", "textconv", "open-files")) for f in spec.long), verb
