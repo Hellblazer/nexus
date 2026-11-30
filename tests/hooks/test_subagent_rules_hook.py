@@ -161,6 +161,21 @@ def test_a_refused_value_is_the_one_refused_line_with_the_reason_and_no_file_tex
     assert _audience.format_problem(problem) in ctx, "the line is `nx settings check`'s problem for the key"
 
 
+def test_nx_settings_check_prints_the_same_problem_the_hook_injects_and_exits_nonzero(project_settings_repo):
+    from click.testing import CliRunner  # noqa: PLC0415
+
+    from nexus.cli import main  # noqa: PLC0415
+
+    repo = project_settings_repo(subagent_rules="../outside.md", subagent_rules_agents=list(LISTED))
+    _, ctx = _inject(repo)
+    checked = CliRunner().invoke(main, ["settings", "check", "--cwd", str(repo)], catch_exceptions=False)
+    assert checked.exit_code == 1
+    assert ctx is not None and ctx.removeprefix("Rules file not injected: ") in checked.output, checked.output
+    listed_only = project_settings_repo(subagent_rules_agents=list(LISTED))
+    again = CliRunner().invoke(main, ["settings", "check", "--cwd", str(listed_only)], catch_exceptions=False)
+    assert again.exit_code == 1 and "subagent_rules_agents" in again.output and "names no file" in again.output
+
+
 def test_the_text_is_cleaned_keeping_newlines_and_tabs_and_nothing_else_changes(rules_repo):
     original = "# Tést\r\n\tindented‮ line​ one two\r\nend — \"quoted\" `code`\n"
     _write_rules(rules_repo, original)
