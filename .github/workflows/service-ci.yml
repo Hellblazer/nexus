@@ -437,7 +437,11 @@ jobs:
         working-directory: service
         env:
           NX_JOOQ_CACHE: ${{ steps.jooqcache.outputs.dir || 'off' }}
-        run: ./mvnw -q test -Dnexus.ddl.suite=main "-Dnexus.ddl.run=${NX_TEST_RUN_ID}-main" -Dnexus.test.forks=${{ runner.environment == 'github-hosted' && '1' || '4' }}
+        run: |
+          # nexus-2jomg.6 (Sam decided this on 2026-11-30): java tests listed in tests/quarantine.toml leave this gate; the
+          # quarantine nightly runs them. Empty registry: no -Dtest, the run is unchanged.
+          excl="$(python3 ../scripts/quarantine_report.py select --kind java --format surefire-exclude)"
+          ./mvnw -q test ${excl:+"-Dtest=$excl"} -Dnexus.ddl.suite=main "-Dnexus.ddl.run=${NX_TEST_RUN_ID}-main" -Dnexus.test.forks=${{ runner.environment == 'github-hosted' && '1' || '4' }}
 
       # nexus-ekp7w: the bytes-written and DDL ratchet for this suite. ADVISORY until the Java
       # ceilings in tests/ddl_ceiling.toml are numbers: they are still "measure", pending the
@@ -476,7 +480,9 @@ jobs:
         working-directory: service
         env:
           NX_JOOQ_CACHE: ${{ steps.jooqcache.outputs.dir || 'off' }}
-        run: ./mvnw -q test -Dnexus.ddl.suite=integration "-Dnexus.ddl.run=${NX_TEST_RUN_ID}-integration" -Dtest.excluded.groups= -Dgroups=integration -Dnexus.test.forks=${{ runner.environment == 'github-hosted' && '1' || '4' }}
+        run: |
+          excl="$(python3 ../scripts/quarantine_report.py select --kind java --format surefire-exclude)"
+          ./mvnw -q test ${excl:+"-Dtest=$excl"} -Dnexus.ddl.suite=integration "-Dnexus.ddl.run=${NX_TEST_RUN_ID}-integration" -Dtest.excluded.groups= -Dgroups=integration -Dnexus.test.forks=${{ runner.environment == 'github-hosted' && '1' || '4' }}
 
       # nexus-ekp7w: the same ratchet for the integration group; advisory for the same reason.
       - name: DDL/bytes ratchet, Java integration group (advisory until its ceilings are set)

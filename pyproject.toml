@@ -348,7 +348,10 @@ log_level = "WARNING"
 # nothing left to wire up. See tests/test_marker_selection_coverage.py,
 # the mechanized check this bead added so a marker going dark again fails
 # CI instead of going unnoticed for months.
-addopts = "-m 'not integration and not slow and not lint'"
+# nexus-2jomg.6 (Sam decided this on 2026-11-30): a test listed in tests/quarantine.toml leaves the default selection, so
+# the pytest shards, the census job and every hand run on this addopts stop running it; the nightly
+# (.github/workflows/quarantine-nightly.yml) runs it with `-o addopts= -m quarantine`.
+addopts = "-m 'not integration and not slow and not lint and not quarantine'"
 markers = [
     "census: a repo-structure census that stays in the default loop (not deselected); scripts/meta_tests.py runs it, and every lint test, before a push when the diff reaches the files it scans",
     "integration: end-to-end tests requiring real services (deselect with '-m not integration')",
