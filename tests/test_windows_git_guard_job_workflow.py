@@ -25,9 +25,10 @@ def test_the_git_guard_tests_run_natively_under_xdist_in_a_job_of_their_own_with
     assert "github.actor == 'Hellblazer'" in job["if"] and SWITCH in job["if"]
     assert "needs" not in job and "needs" not in conformance, "a red in either is the run's red; nothing gates it"
     assert job.get("env") == {"NX_TEST_T2_SUBSTRATE": "none"} == conformance.get("env")
-    # The job timeout covers the up-to-30-minute lab-run-win slot wait (counted in Set up runner) plus about 21 min of
-    # run (run 46400580099 was cut off at 30); the pytest step's own 30-minute bound keeps a hang from costing more.
-    assert 51 <= job["timeout-minutes"] <= 60, job["timeout-minutes"]
+    # The job timeout covers lab-run-win's slot wait (at most 10 min, labrun's LAB_WIN_CI_WAIT_MINUTES, counted in Set
+    # up runner) plus about 21 min of run and 1.5 of overhead (run 46400580099 was cut off at 30); the pytest step's own
+    # 30-minute bound keeps a hang from costing more.
+    assert 35 <= job["timeout-minutes"] <= 45, job["timeout-minutes"]
     assert next(s for s in job["steps"] if "pytest" in s.get("run", ""))["timeout-minutes"] == 30
     steps = job["steps"]
     names = [s.get("name", s.get("uses", "")) for s in steps]
