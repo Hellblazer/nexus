@@ -182,7 +182,10 @@ def test_the_record_carries_the_holder_map_runner_and_caller(tools: Path, tmp_pa
     monkeypatch.setenv(gc_core.GC_CALLER_ENV, "self-gc-hook")
     monkeypatch.setenv(gc_core.GC_RUNNER_PREFIX_ENV, "/tools/gen-runner")
     monkeypatch.setenv(gc_core.GC_RUNNER_VERSION_ENV, "9.9.9")
-    snapshot = _own_row() + f"4592 {held}/bin/python {held}/bin/nx-mcp\n"
+    # A Windows process table is slash-spelt (census_core._windows_snapshot writes every
+    # backslash of a command as "/"), and the holder match is built the same way; a row
+    # spelt with the host's backslashes is not a row the census can produce there.
+    snapshot = _own_row() + f"4592 {held.as_posix()}/bin/python {held.as_posix()}/bin/nx-mcp\n"
 
     gc_core.gc_generations(tools, keep=1, snapshot=snapshot)
 
