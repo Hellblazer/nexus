@@ -654,6 +654,39 @@ def _post_routing_event_once(
         return "other"
 
 
+def _open_append(path: pathlib.Path, mode: int) -> int:
+    """A write descriptor on *path*, created if absent, whose every ``os.write`` lands at the end.
+
+    A stdlib-only copy of ``nexus._append_atomic.open_append_atomic(path, create=True,
+    exclusive=False, mode=mode)``, the canonical helper, which states the bound (local file
+    systems only). This script has no nexus dependency, so it cannot import it. POSIX is
+    ``O_APPEND``. On Windows the CRT's ``O_APPEND`` is a seek then a separate ``WriteFile``
+    and concurrent hooks overwrite each other's lines, so the file opens with
+    ``FILE_APPEND_DATA`` access only and the kernel places each write at the end. Change the
+    two together; ``tests/test_append_atomic.py`` drives this one from several processes.
+    """
+    if sys.platform != "win32":
+        return os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, mode)
+    import ctypes  # noqa: PLC0415 -- Windows only
+    import msvcrt  # noqa: PLC0415 -- Windows only
+    from ctypes import wintypes  # noqa: PLC0415 -- Windows only
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    create_file = kernel32.CreateFileW
+    create_file.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                            wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    create_file.restype = wintypes.HANDLE
+    # FILE_APPEND_DATA, share read|write|delete, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL
+    handle = create_file(str(path), 0x0004, 0x0007, None, 4, 0x80, None)
+    if handle is None or handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        return msvcrt.open_osfhandle(handle, 0)  # binary, and no CRT seek
+    except BaseException:
+        kernel32.CloseHandle(wintypes.HANDLE(handle))
+        raise
+
+
 def _record_dropped_routing_event(
     error: str, *, cause: str = "", event: dict | None = None,
 ) -> None:
@@ -711,7 +744,7 @@ def _record_dropped_routing_event(
             if event.get("session_id"):
                 record["session_id"] = str(event["session_id"])[:128]
         line = json.dumps(record, separators=(",", ":")) + "\n"
-        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+        fd = _open_append(path, 0o644)
         try:
             os.write(fd, line.encode("utf-8"))
         finally:

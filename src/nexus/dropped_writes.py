@@ -17,9 +17,12 @@ docstring). The ``capability_census`` producer was deleted (nexus-0r1uz).
 
 Design mirrors :mod:`nexus.routing_stats`: a JSONL append log under
 ``~/.config/nexus`` (env-overridable), aggregated for CLI reporting.
-Appends use ``O_APPEND`` so concurrent writers from multiple ``nx-mcp``
-processes interleave atomically (one drop record is far below ``PIPE_BUF``,
-the POSIX atomic-write threshold). Recording must never raise: it runs
+Appends go through :func:`nexus._append_atomic.open_append_atomic`, so
+concurrent writers from multiple ``nx-mcp`` processes each land one whole
+record at the end of the file: ``O_APPEND`` on POSIX, an append-only handle
+on Windows (whose ``O_APPEND`` is a seek then a separate write, and lost
+lines). That holds on a local file system; SMB and NFS may not serialise
+the appends. Recording must never raise: it runs
 inside a best-effort hook whose contract forbids propagating.
 """
 from __future__ import annotations
@@ -35,7 +38,9 @@ from pathlib import Path
 
 import structlog
 
-_log = structlog.get_logger(__name__)
+from nexus._append_atomic import open_append_atomic
+
+_log =structlog.get_logger(__name__)
 
 #: Cause classifier for a drop's *error* string (nexus-gjv9b review
 #: fold-in round 3, critique CRITICAL 2 / code-review item 1). Purely a
@@ -266,8 +271,10 @@ def record_drop(*, hook: str, collection: str, rows: int, error: str, cause: str
     try:
         path = default_log_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        # O_APPEND for atomic interleave across processes.
-        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+        # Each record lands whole at the end of the file, across processes. POSIX O_APPEND does
+        # that; Windows' O_APPEND does not (it seeks, then writes separately), so the helper
+        # opens the file append-only there.
+        fd = open_append_atomic(path, create=True, exclusive=False, mode=0o644)
         try:
             os.write(fd, line.encode("utf-8"))
         finally:
