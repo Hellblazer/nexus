@@ -1494,8 +1494,8 @@ dispatch is one whose subagent `meta.json` `agentType` is one of the five
 roles, by its plugin or its `nexus-` name (the field Phase 0 Step 4 read for
 project agents). Dispatches made to produce this step's evidence are not
 counted: the three transcript dispatches and the scripted seeded check.
-The 80% and the five-dispatch floor are the author's proposal, pending
-Sam's confirmation: the bar is a new criterion, not one his rulings set. A
+The 80% and the five-dispatch floor are Sam's ruling of 2026-11-30 (ask
+rdr261-adoption-bar, option 1), confirming the author's proposal. A
 share below the bar means the AGENTS.md line is not steering dispatch: record
 each plugin-name dispatch with the text it followed (one of the sites listed
 under Technical Design, "What else names the plugin agents"), fix a nexus-side
@@ -1706,8 +1706,8 @@ ruling 3).
 Pass bar, stated before any after-run and accepted by Sam as stated (accept
 ruling 2):
 
-1. A grader that checks a mandatory block (a Verdict block, the FALSIFICATION
-   section, the Critique Summary) passes every run after: 3 of 3, or 6 of 6
+1. A grader that checks a mandatory block (a Verdict block, FALSIFIED / NOT
+   FALSIFIED verdicts on each named test, the Critique Summary) passes every run after: 3 of 3, or 6 of 6
    when its case is rerun.
 2. a01-review-gate-dispatch passes 3 of 3.
 3. The 25 cases' overall score is 0.93 or higher (baseline 0.968).
@@ -2078,3 +2078,6 @@ the agent reads a matching file, and Phase 0 Step 5 found it still does under
   sn hook sends its Serena and Context7 sections to the `nexus-` copies). The after-run (Step 5) is not run.
 - 2026-11-30: A user-scope agent composed by `nx agents install` from a conexus body now gets `_AGENT_PROTOCOL`, found by the
   marker line the command writes (Phase 2 Step 2, the `test_agents_cmd.py` finding).
+- 2026-11-30: Sam's answers to two asks: the adoption bar of Activation Step 3 is confirmed at 80% over at least five
+  in-scope dispatches (rdr261-adoption-bar), and pass bar condition 1's example is reworded to FALSIFIED / NOT FALSIFIED
+  verdicts on each named test, the bar itself unchanged (rdr261-falsification-wording).
