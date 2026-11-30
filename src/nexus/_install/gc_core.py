@@ -287,6 +287,33 @@ def gc_log_path() -> Path:
     return base / "logs" / GC_LOG_NAME
 
 
+#: The kernel32 pieces the Windows branch needs, built on the first Windows call and reused: a
+#: ``WinDLL`` load and the argtypes/restype assignments cost per call, and a hook process makes
+#: several. Stays None on POSIX, which never imports ctypes. Holds (win_error, get_last_error,
+#: create_file, close_handle, invalid_handle_value). Two threads racing the first call build it
+#: twice and store equivalent tuples.
+_WIN32_API: "tuple | None" = None
+
+
+def _win32_api() -> tuple:
+    global _WIN32_API
+    if _WIN32_API is None:
+        import ctypes  # noqa: PLC0415 -- Windows only
+        from ctypes import wintypes  # noqa: PLC0415 -- Windows only
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        create_file = kernel32.CreateFileW
+        create_file.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+        create_file.restype = wintypes.HANDLE
+        close_handle = kernel32.CloseHandle
+        close_handle.argtypes = (wintypes.HANDLE,)
+        close_handle.restype = wintypes.BOOL
+        _WIN32_API = (ctypes.WinError, ctypes.get_last_error, create_file, close_handle,
+                      wintypes.HANDLE(-1).value)
+    return _WIN32_API
+
+
 def _open_append(path: Path, mode: int) -> int:
     """A write descriptor on *path*, created if absent, whose every ``os.write`` lands at the end.
 
@@ -300,23 +327,17 @@ def _open_append(path: Path, mode: int) -> int:
     """
     if sys.platform != "win32":
         return os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, mode)
-    import ctypes  # noqa: PLC0415 -- Windows only
     import msvcrt  # noqa: PLC0415 -- Windows only
-    from ctypes import wintypes  # noqa: PLC0415 -- Windows only
 
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    create_file = kernel32.CreateFileW
-    create_file.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
-                            wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
-    create_file.restype = wintypes.HANDLE
+    win_error, get_last_error, create_file, close_handle, invalid = _win32_api()
     # FILE_APPEND_DATA, share read|write|delete, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL
     handle = create_file(os.fspath(path), 0x0004, 0x0007, None, 4, 0x80, None)
-    if handle is None or handle == wintypes.HANDLE(-1).value:
-        raise ctypes.WinError(ctypes.get_last_error())
+    if handle is None or handle == invalid:
+        raise win_error(get_last_error())
     try:
         return msvcrt.open_osfhandle(handle, 0)  # binary, and no CRT seek
     except BaseException:
-        kernel32.CloseHandle(wintypes.HANDLE(handle))
+        close_handle(handle)
         raise
 
 

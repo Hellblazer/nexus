@@ -47,6 +47,33 @@ _OPEN_EXISTING = 3
 _FILE_ATTRIBUTE_NORMAL = 0x80
 
 
+#: The kernel32 pieces the Windows branch needs, built on the first Windows call and reused: a
+#: ``WinDLL`` load and the argtypes/restype assignments cost per call, and a hook process makes
+#: several. Stays None on POSIX, which never imports ctypes. Holds (win_error, get_last_error,
+#: create_file, close_handle, invalid_handle_value). Two threads racing the first call build it
+#: twice and store equivalent tuples.
+_WIN32_API: "tuple | None" = None
+
+
+def _win32_api() -> tuple:
+    global _WIN32_API
+    if _WIN32_API is None:
+        import ctypes  # noqa: PLC0415 -- Windows only
+        from ctypes import wintypes  # noqa: PLC0415 -- Windows only
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        create_file = kernel32.CreateFileW
+        create_file.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+        create_file.restype = wintypes.HANDLE
+        close_handle = kernel32.CloseHandle
+        close_handle.argtypes = (wintypes.HANDLE,)
+        close_handle.restype = wintypes.BOOL
+        _WIN32_API = (ctypes.WinError, ctypes.get_last_error, create_file, close_handle,
+                      wintypes.HANDLE(-1).value)
+    return _WIN32_API
+
+
 def open_append_atomic(
     path: str | os.PathLike[str], *, create: bool, mode: int, exclusive: bool = True,
 ) -> int:
@@ -71,22 +98,16 @@ def open_append_atomic(
         if exclusive:
             flags |= os.O_EXCL
         return os.open(path, flags | os.O_CREAT, mode)
-    import ctypes  # noqa: PLC0415 -- Windows only
     import msvcrt  # noqa: PLC0415 -- Windows only
-    from ctypes import wintypes  # noqa: PLC0415 -- Windows only
 
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    create_file = kernel32.CreateFileW
-    create_file.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
-                            wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
-    create_file.restype = wintypes.HANDLE
+    win_error, get_last_error, create_file, close_handle, invalid = _win32_api()
     disposition = (_CREATE_NEW if exclusive else _OPEN_ALWAYS) if create else _OPEN_EXISTING
     handle = create_file(os.fspath(path), _FILE_APPEND_DATA, _FILE_SHARE_READ_WRITE_DELETE, None,
                          disposition, _FILE_ATTRIBUTE_NORMAL, None)
-    if handle is None or handle == wintypes.HANDLE(-1).value:
-        raise ctypes.WinError(ctypes.get_last_error())  # ERROR_FILE_EXISTS becomes FileExistsError
+    if handle is None or handle == invalid:
+        raise win_error(get_last_error())  # ERROR_FILE_EXISTS becomes FileExistsError
     try:
         return msvcrt.open_osfhandle(handle, 0)  # binary, and no CRT seek: the kernel does the append
     except BaseException:
-        kernel32.CloseHandle(wintypes.HANDLE(handle))
+        close_handle(handle)
         raise

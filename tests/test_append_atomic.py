@@ -17,6 +17,8 @@ POSIX these tests pass and pin the contract; on Windows they are the regression.
 """
 from __future__ import annotations
 
+import ctypes.wintypes
+import importlib
 import importlib.util
 import json
 import logging
@@ -27,11 +29,13 @@ import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
 from nexus._append_atomic import open_append_atomic as _nexus_open_append_atomic
 from tests import _suite_lease
+from tests._module_seam import setattr_in
 
 REPO_ROOT: Path = Path(__file__).resolve().parent.parent
 SCRIPTS: Path = REPO_ROOT / "conexus" / "hooks" / "scripts"
@@ -184,6 +188,96 @@ def test_the_helper_refuses_to_create_over_an_existing_file_and_never_creates_wh
     os.write(fd, b"b\n")
     os.close(fd)
     assert target.read_bytes() == b"a\nb\n"
+
+
+# --------------------------------------------------------------------------- the Windows handle cache
+
+
+def _load_by_path(name: str, path: Path) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _canonical_module() -> ModuleType:
+    return importlib.import_module("nexus._append_atomic")
+
+
+def _plugin_module() -> ModuleType:
+    return _load_by_path("_plugin_append_atomic_cache", SCRIPTS / "_append_atomic.py")
+
+
+def _gc_core_module() -> ModuleType:
+    return importlib.import_module("nexus._install.gc_core")
+
+
+@pytest.mark.parametrize(
+    ("load", "opener"),
+    [(_canonical_module, "open_append_atomic"), (_plugin_module, "open_append_atomic"), (_gc_core_module, "_open_append")],
+    ids=["nexus", "plugin", "gc_core"],
+)
+def test_the_windows_branch_builds_its_kernel32_prototypes_once_per_process(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, load: Callable[[], ModuleType], opener: str,
+) -> None:
+    """The WinDLL load and the argtypes assignments are made on the first call and reused by the second."""
+    module = load()
+    built: list[object] = []
+    closed: list[int] = []
+
+    class FakeKernel32:
+        def __init__(self, name: str, use_last_error: bool = False) -> None:
+            assert (name, use_last_error) == ("kernel32", True)
+            built.append(self)
+            self.CreateFileW = lambda *args: 7  # noqa: N815 -- the Windows API's own name
+            self.CloseHandle = lambda handle: closed.append(handle) or 1  # noqa: N815
+
+    fake_ctypes = ModuleType("ctypes")
+    fake_ctypes.WinDLL = FakeKernel32  # type: ignore[attr-defined]
+    fake_ctypes.WinError = lambda code: OSError(code)  # type: ignore[attr-defined]
+    fake_ctypes.get_last_error = lambda: 0  # type: ignore[attr-defined]
+    fake_ctypes.wintypes = ctypes.wintypes  # type: ignore[attr-defined]
+    fake_msvcrt = ModuleType("msvcrt")
+    fake_msvcrt.open_osfhandle = lambda handle, flags: 40 + handle  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "ctypes", fake_ctypes)
+    monkeypatch.setitem(sys.modules, "msvcrt", fake_msvcrt)
+    setattr_in(monkeypatch, module, "sys.platform", "win32")
+    monkeypatch.setattr(module, "_WIN32_API", None)
+
+    def open_it(name: str) -> int:
+        if opener == "_open_append":  # gc_core's mirror is create-or-open only: (path, mode)
+            return module._open_append(tmp_path / name, 0o644)
+        return module.open_append_atomic(tmp_path / name, create=True, exclusive=False, mode=0o644)
+
+    assert open_it("a.log") == 47
+    assert open_it("b.log") == 47
+    assert len(built) == 1, "the second call reuses the first call's kernel32 and prototypes"
+    create_file = module._WIN32_API[2]
+    assert create_file.argtypes is not None and create_file.restype is ctypes.wintypes.HANDLE
+
+    # a failed open_osfhandle still closes the handle through the cached CloseHandle
+    def boom(handle: int, flags: int) -> int:
+        raise OSError("no descriptor")
+
+    monkeypatch.setattr(fake_msvcrt, "open_osfhandle", boom)
+    with pytest.raises(OSError, match="no descriptor"):
+        open_it("c.log")
+    assert closed == [7] and len(built) == 1
+
+
+def test_the_posix_branch_never_imports_ctypes() -> None:
+    probe = (
+        "import sys, os, tempfile; sys.path.insert(0, sys.argv[1])\n"
+        "import _append_atomic\n"
+        "fd = _append_atomic.open_append_atomic(os.path.join(tempfile.mkdtemp(), 'x.log'), create=True, mode=0o644)\n"
+        "os.close(fd)\n"
+        "print('ctypes' in sys.modules)\n"
+    )
+    if sys.platform == "win32":
+        pytest.skip("the Windows branch imports ctypes by design")
+    out = subprocess.run([sys.executable, "-c", probe, str(SCRIPTS)], capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "False"
 
 
 # --------------------------------------------------------------------------- the product sites
