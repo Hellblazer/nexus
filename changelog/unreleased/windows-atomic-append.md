@@ -1,0 +1,2 @@
+### Fixed
+- On Windows, concurrent writers to the dropped-write record (`dropped_writes.jsonl`), the install gc record and the routing hook's dropped-event record could overwrite each other's lines and lose them, because Windows' `O_APPEND` seeks to the end and then writes as a separate step. These logs now open an append-only handle, so each line lands whole. This holds on local file systems; SMB and NFS shares may not serialise appends.
