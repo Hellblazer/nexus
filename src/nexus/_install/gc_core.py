@@ -375,7 +375,8 @@ class _Recorder:
 
     def _rotate(self) -> None:
         """Move a log past :data:`GC_LOG_MAX_BYTES` to ``.1``. In its own try, apart from the
-        write: Windows refuses ``os.replace`` on a file another run holds open, and two runs can
+        write: the append handle shares ``FILE_SHARE_DELETE``, so a run holding it open does not
+        stop the rename and a line that run is writing lands in ``.1``. Two runs can still
         race to rotate. A failed rotation costs nothing; the line is still written."""
         try:
             if self._path.stat().st_size > GC_LOG_MAX_BYTES:

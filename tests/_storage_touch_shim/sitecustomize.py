@@ -104,8 +104,9 @@ def _append(line: dict) -> None:
     path = os.environ.get(_LOG_ENV)
     if not path or not _active():
         return
-    # Not nexus._append_atomic.open_append_atomic: this shim runs at interpreter start, where nexus may not
-    # import yet, and it must stay self-contained. O_APPEND is not atomic on Windows (a seek, then a separate write).
+    # Not nexus._append_atomic.open_append_atomic, deliberately: this shim is active only under the default and optin
+    # substrates, and CI's Windows set runs NX_TEST_T2_SUBSTRATE=none. A line lost to Windows' O_APPEND here undercounts
+    # children in a test report, not product data.
     fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
     try:
         os.write(fd, (json.dumps(line) + "\n").encode())  # one write per line

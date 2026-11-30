@@ -40,7 +40,7 @@ import structlog
 
 from nexus._append_atomic import open_append_atomic
 
-_log =structlog.get_logger(__name__)
+_log = structlog.get_logger(__name__)
 
 #: Cause classifier for a drop's *error* string (nexus-gjv9b review
 #: fold-in round 3, critique CRITICAL 2 / code-review item 1). Purely a

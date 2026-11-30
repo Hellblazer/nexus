@@ -735,7 +735,7 @@ PHASE3_WINDOWS_MODULES = (
 #: What .44 proved green on native Windows, run as one pytest process.
 WINDOWS_SERIAL_SET = (
     "tests/daemon/", "tests/test_process_group_safety.py", "tests/test_session_sweep_orphan_trackers.py",
-    "tests/test_win_console.py", "tests/test_winsec.py", "tests/test_winproc_core.py",
+    "tests/test_win_console.py", "tests/test_winsec.py", "tests/test_winproc_core.py", "tests/test_append_atomic.py",
     "tests/test_install_generation_real_windows.py", "tests/test_install_lease_windows.py",
     "tests/test_session_end_real_windows.py",
     "tests/test_mcp_win_stdin.py", "tests/test_mcp_win_stdin_real_windows.py",
