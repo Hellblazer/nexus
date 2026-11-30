@@ -1088,7 +1088,7 @@ cannot list the dispatching cases, so Phase 2 Step 1's kept-trace before-run
 does (Step 7's result). The `agent_type` a project agent's
 SubagentStart payload carries was observed in Phase 1 Step 0 (Claude Code
 2.1.332, T2 `nexus/rdr261-project-agent-type-payload-2026-11-29`): it is the
-agent's bare frontmatter name, such as `nexus-probe-reviewer`, with no plugin
+agent's bare frontmatter name (`nexus-code-review-expert` for the copy of that name), with no plugin
 prefix and no project marker, and the Phase 1 tests pin that.
 
 #### Step 1: Verify the version floor
@@ -1965,7 +1965,7 @@ the agent reads a matching file, and Phase 0 Step 5 found it still does under
   (`nexus/rdr261-phase0-probe-2026-11-29`).
 - 2026-11-29: Fix-check rows 1, 4-9, 11-14, 16 and 18 answered; the eval
   before-run recorded (`nexus/rdr261-eval-before-run-2026-11-29`).
-- 2026-11-29: Phase 1 built (nexus-y1ijm.2). Amended to match the reviewed
+- 2026-11-29: Phase 1 built. Amended to match the reviewed
   code: the UTF-8 emission of the conexus string and why, the rules hook's
   emitted-JSON bound beside the 8,000-character cap, the over-64 KiB and
   not-a-regular-file cases, the list read on the bare name, the missing hook
