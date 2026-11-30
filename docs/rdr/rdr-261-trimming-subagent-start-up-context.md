@@ -260,9 +260,15 @@ the Claude Code hooks reference, and a reading of `conexus/agents/*.md`,
   dispatches an in-scope agent: a01-review-gate-dispatch. a01's graders read
   the parent's Agent call (the `subagent_type` and the Ship-when text), never
   the dispatched agent's hand-back, so no case can fail on a broken agent
-  body. The grep is not a reading of the run data; Phase 0 Step 7 reads
-  `report.json`.
-  *Source: T2 `nexus_rdr/261-research-8`, `261-research-11`.*
+  body. The grep is not a reading of the run data. Phase 0 Step 7 read the
+  baseline's `report.json`: it carries no subagent types, and each run's
+  trace is deleted after the run, so the report confirms a01's two dispatches
+  and five zero-dispatch guards and cannot settle the other 19 cases. The
+  list of cases that dispatch an in-scope agent comes instead from Phase 2
+  Step 1's before-run with `--keep-temp`: the 25 cases plus the five new
+  ones, traces kept.
+  *Source: T2 `nexus_rdr/261-research-8`, `261-research-11`; T2
+  `nexus/rdr261-phase0-probe-2026-11-29`, Step 7.*
 - **✅ Verified** (source search) — Precedent: `line-editor` ships
   `omitClaudeMd: true` (nexus-qo7ie.1). The hook's byte budget test holds a
   plain seeded dispatch under 11,850 B for the conexus and sn strings
@@ -990,7 +996,12 @@ variant, so Appendix B gains no lines. No `CLAUDE.local.md` exists in either
 checkout. The rules file therefore carries Appendix A sections A to D. Step 1
 verified the 2.1.271 floor (research 7). Step 2 found the cap per string,
 with its threshold between 9,900 and 10,500 characters, so the design stands
-(Step 2's result). The `agent_type` a project agent's
+(Step 2's result). Step 6 found a stand-in reaches a dispatched agent and
+scopes per case, an `llm` grader with `focus: trace` reads a hand-back, and
+the eval sandbox loads no project agent, so the seeded local-copy check runs
+at Activation Step 3 (Step 6's result). Step 7 found the baseline report
+cannot list the dispatching cases, so Phase 2 Step 1's kept-trace before-run
+does (Step 7's result). The `agent_type` a project agent's
 SubagentStart payload carries was not observed; the subagent's `meta.json`
 records the agent's name as its type, so the payload is inferred to carry the
 name.
@@ -1083,6 +1094,17 @@ string `final` was refused at case load, and only `source: file` loads.
 
 Read the baseline's `report.json` and list the cases that dispatched an
 in-scope agent, to replace research 8's grader grep.
+
+Result (Phase 0 outcome): the report cannot replace the grep. It carries no
+subagent types, its per-run trace paths point into directories deleted after
+each run, and only `tool_used` graders record a count. It shows a01's
+code-review-expert and substantive-critic dispatches and zero dispatches in
+five guard cases (n01, n04, n05, o04, o05); it cannot say whether any of the
+other 19 cases dispatch deep-analyst, codebase-deep-analyzer or another
+in-scope agent. The list therefore comes from a new before-run with
+`--keep-temp`: Phase 2 Step 1's before-run is that run, the 25 cases plus the
+five new ones with kept traces, and its traces are read for every
+`subagent_type`.
 
 Phase 0 is done when a table per variant is in T2 and one outcome below is
 chosen; it was, and the outcome is O1 (Phase 0 outcome above). The outcomes,
