@@ -1345,13 +1345,16 @@ the ten files; the other three are in the table. After the three edits and the l
 | e2e libraries `plugin_canary.py`, `plugin_out_of_repo.py`, `stub_claude.py`; `compact_outcome_scenario.py`, `compact-outcome-gate.sh` | the plugin tree for out-of-repo path references and descriptions; a synthetic plugin; `docs/agents/*.md` | No: not in the default loop, none reads body sections | Unchanged |
 | `test_engine_release_skill_parity.py`, `test_worktree_skills_identity_work.py`, `prose_edit/test_brief.py`, `test_cli_registration.py`, `test_upgrade_cmd.py`, `test_procedure_mvv.py`, `test_procedure_transcripts.py`, `test_red_run_fix_signal.py`, `lua_runtime/test_verbs_transcripts.py`, `scripts/test_claude_workflows.py`, `e2e/plugin_out_of_repo_gate_test.sh`, `e2e/scenarios/00_debug_load.sh` | `docs/agents/`, the prose-edit plugin, or "agents" as a CLI verb or a trace field | No: not conexus agent files | Unchanged |
 
-Finding from the `test_agents_cmd.py` row. `nx agents install worktree-developer` composes `~/.claude/agents/worktree-developer.md`
-from `developer.md`, and that agent type is not `conexus:`-prefixed and is not in a project's list, so the hook sends it `_RELAY`, not
-`_AGENT_PROTOCOL` (`subagent_start.py:688`). With Pre-flight and Post-flight cut from `developer.md`, the composed agent loses the tier
-reads, the recovery steps and the write-back instruction and gets only the relay table and the storage docs. The test no longer pins the
-headings, and nothing replaces them for that agent. The fix is one line in the hook (`worktree-developer` takes the protocol block), and
-it is not made here: it changes Phase 1's hook, so it is Sam's call or the Phase 1 owner's. The composed agent also keeps the
-`${CLAUDE_PLUGIN_ROOT}` links, which `agents_cmd.py` rewrites to the installed path, so they resolve.
+Finding from the `test_agents_cmd.py` row, and its fix. `nx agents install worktree-developer` composes
+`~/.claude/agents/worktree-developer.md` from `developer.md`, and that agent type is not `conexus:`-prefixed and is not in a project's
+list, so the hook sent it `_RELAY`, not `_AGENT_PROTOCOL`. With Pre-flight and Post-flight cut from `developer.md`, the composed agent
+would have lost the tier reads, the recovery steps and the write-back instruction. The hook now gives the protocol block to any agent
+type whose `~/.claude/agents/<type>.md` carries the marker line `nx agents install` writes after the frontmatter and names conexus as an
+input (`subagent_start._composed_from_conexus`); it reads the marker, not a name, so it names no agent. `test_agents_cmd.py` composes the
+real file and checks the hook recognises it, so a marker reworded on one side fails; `tests/hooks/test_subagent_start_protocol.py` holds
+the table (a composed agent gets the protocol, an unrelated user agent, a marker without conexus, a quoted marker mid-line and a
+non-file-name type get `_RELAY`) and the cap cases for a composed developer. The composed agent keeps the `${CLAUDE_PLUGIN_ROOT}` links,
+which `agents_cmd.py` rewrites to the installed path, so they resolve.
 
 #### Step 3: Cut the bodies
 
@@ -2073,3 +2076,5 @@ the agent reads a matching file, and Phase 0 Step 5 found it still does under
   read a body, 3 edited), each body's keep-list with its bytes before and after, the generator, the five copies and the drift test
   with its fixed site list; two findings recorded (the worktree-developer composition no longer carries the tier reads, and the
   sn hook sends its Serena and Context7 sections to the `nexus-` copies). The after-run (Step 5) is not run.
+- 2026-11-30: A user-scope agent composed by `nx agents install` from a conexus body now gets `_AGENT_PROTOCOL`, found by the
+  marker line the command writes (Phase 2 Step 2, the `test_agents_cmd.py` finding).
