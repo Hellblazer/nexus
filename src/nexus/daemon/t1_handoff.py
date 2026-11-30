@@ -40,7 +40,13 @@ Live marker file: ``<config_dir>/t1_handoff.<mcp_pid>``, mode 0600 (same
 sensitivity posture as the T1 session lease files in ``nexus.db.t1`` --
 the marker names a session id, not a secret, but the file lives in the
 user-private config dir regardless), atomic temp-file + ``os.replace``
-publish so a concurrent reader never observes a torn write.
+publish so a concurrent reader never observes a torn write. Every replace
+goes through :func:`nexus.daemon.replace_guard.replace_with_retry`: on Windows
+a scanner or indexer briefly holding a file makes ``os.replace`` raise
+``PermissionError``, which is retried a bounded number of times and is never
+read as "no marker". A claim that stays blocked leaves the live marker for
+the next tick; a CLAIMED file that cannot be read is kept (never deleted as
+malformed) and handed back by the next claim.
 
 Claimed marker file (nexus-d76vc fix-round, code-review-expert pass 1
 IMPORTANT/TOCTOU finding): ``<config_dir>/t1_handoff.claimed.<mcp_pid>``.
@@ -66,7 +72,7 @@ from uuid import uuid4
 
 import structlog
 from nexus._winsec import make_user_dir
-from nexus.daemon.replace_guard import replace_with_retry
+from nexus.daemon.replace_guard import ReplaceBlockedError, replace_with_retry
 
 _log = structlog.get_logger(__name__)
 
@@ -79,6 +85,43 @@ _HANDOFF_MARKER_PREFIX = "t1_handoff."
 #: str(mcp_pid)``, which never contains a literal ``.claimed.`` segment),
 #: so a glob for one never matches the other.
 _CLAIMED_MARKER_PREFIX = "t1_handoff.claimed."
+
+#: Seconds slept between attempts to read a CLAIMED file a scanner or indexer
+#: briefly holds. Short: the read runs in a worker thread once per tick.
+_READ_RETRY_DELAYS_S: tuple[float, ...] = (0.05, 0.1, 0.25)
+
+#: event name -> signature of the error last logged for it. A failure that
+#: repeats every watcher tick (5 s) logs once per distinct error until the
+#: operation succeeds again (:func:`_clear_logged`).
+_LOGGED_ONCE: dict[str, tuple[object, ...]] = {}
+
+
+def _error_fields(exc: BaseException) -> dict[str, object]:
+    """The class and OS error codes of *exc*, never its text.
+
+    :class:`~nexus.daemon.replace_guard.ReplaceBlockedError` carries an install
+    remedy ("Stop the storage service ...") that is wrong for a handoff marker,
+    so a blocked replace reports the ``PermissionError`` it was chained from.
+    """
+    cause = exc.__cause__ if isinstance(exc, ReplaceBlockedError) and exc.__cause__ else exc
+    return {
+        "error_class": type(cause).__name__,
+        "errno": getattr(cause, "errno", None),
+        "winerror": getattr(cause, "winerror", None),
+    }
+
+
+def _warn_once(event: str, exc: BaseException, **fields: object) -> None:
+    error = _error_fields(exc)
+    signature = tuple(error.values())
+    if _LOGGED_ONCE.get(event) == signature:
+        return
+    _LOGGED_ONCE[event] = signature
+    _log.warning(event, **fields, **error)
+
+
+def _clear_logged(event: str) -> None:
+    _LOGGED_ONCE.pop(event, None)
 
 
 def handoff_marker_path(mcp_pid: int, config_dir: Path) -> Path:
@@ -126,6 +169,9 @@ def write_handoff_marker(
     identity: str | None = None,
     generation: int | None = None,
     token_file: str | None = None,
+    platform: str | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+    replace: Callable[[str | os.PathLike[str], str | os.PathLike[str]], object] = os.replace,
 ) -> None:
     """Publish a handoff marker for *mcp_pid* at the LIVE path.
 
@@ -157,12 +203,18 @@ def write_handoff_marker(
     path = handoff_marker_path(mcp_pid, config_dir)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{uuid4().hex}.tmp")
     payload = _payload(new_session_id, claude_pid, clock(), identity, generation, token_file)
-    fd = os.open(str(tmp), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
     try:
-        os.write(fd, payload)
-    finally:
-        os.close(fd)
-    os.replace(str(tmp), str(path))
+        fd = os.open(str(tmp), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, payload)
+        finally:
+            os.close(fd)
+        # On Windows a scanner briefly holding the live marker makes the replace
+        # raise PermissionError: retried, then ReplaceBlockedError.
+        replace_with_retry(tmp, path, platform=platform, sleep=sleep, replace=replace)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     _log.info(
         "t1_handoff_marker_written",
         mcp_pid=mcp_pid,
@@ -336,17 +388,21 @@ def claim_handoff_marker(
     live marker (``FileNotFoundError`` on the source) -- the overwhelmingly
     common per-tick case, so this must stay silent for callers to treat
     identically to "nothing to do". Any prior unconsumed CLAIMED file
-    (e.g. left by a crashed tick) is overwritten by the new claim -- it
+    (e.g. left by a crashed tick) is overwritten by a new claim -- it
     was already in an indeterminate, partially-processed state from an
-    incarnation that never finished, so this is not a new loss.
+    incarnation that never finished, so this is not a new loss. With NO
+    live marker, an unconsumed CLAIMED file is returned instead of
+    ``None``: it is the marker a tick kept because it could not read it
+    (:func:`read_claimed_marker_retrying`), and the next tick retries it.
 
     The replace goes through :func:`nexus.daemon.replace_guard.replace_with_retry`:
     on Windows a ``PermissionError`` (a scanner or indexer briefly holding the
     CLAIMED file) is retried a bounded number of times. A replace still
     blocked after that is NOT the no-marker case: it is logged as
-    ``t1_handoff_claim_blocked`` naming both paths and ``None`` is returned,
-    and the live marker stays where it is, so the next tick claims it. The
-    keyword arguments are the platform, sleep and replace seams of
+    ``t1_handoff_claim_blocked`` (error class and errno, once per distinct
+    error until a claim goes through) and ``None`` is returned; the live
+    marker stays where it is, so the next tick claims it. The keyword
+    arguments are the platform, sleep and replace seams of
     ``replace_with_retry``.
     """
     config_dir = Path(config_dir)
@@ -355,16 +411,79 @@ def claim_handoff_marker(
     try:
         replace_with_retry(src, dst, platform=platform, sleep=sleep, replace=replace)
     except FileNotFoundError:
-        return None
+        _clear_logged("t1_handoff_claim_blocked")
+        # No live marker. A CLAIMED file still on disk is one a tick kept
+        # because it could not read it: hand it back so the handoff retries.
+        return dst if dst.exists() else None
     except OSError as exc:
         # Includes ReplaceBlockedError: on Windows the retries ran out while a
         # scanner or indexer held the CLAIMED file. Not "no marker": the live
-        # marker is still in place, so the next tick claims it again.
-        _log.warning(
-            "t1_handoff_claim_blocked", src=str(src), dst=str(dst), error=str(exc),
-        )
+        # marker is still in place, so the next tick claims it again. Logged
+        # once per distinct error, not every tick.
+        _warn_once("t1_handoff_claim_blocked", exc, src=str(src), dst=str(dst))
         return None
+    _clear_logged("t1_handoff_claim_blocked")
     return dst
+
+
+def _read_text(path: Path) -> str:
+    return Path(path).read_text(encoding="utf-8")
+
+
+def read_claimed_marker_retrying(
+    claimed_path: Path,
+    *,
+    sleep: Callable[[float], None] = time.sleep,
+    read_text: Callable[[Path], str] | None = None,
+) -> HandoffMarker | None:
+    """Read a CLAIMED marker, telling an unreadable file from a malformed one.
+
+    Returns the marker, or ``None`` when the content is malformed (the caller
+    consumes it, as before). An ``OSError`` on the read (on Windows a scanner
+    or indexer holding the file: a sharing violation) is retried briefly and,
+    if it persists, RAISED after one warning per distinct error
+    (``t1_handoff_claimed_unreadable``). This function never deletes: the
+    caller keeps the file, and :func:`claim_handoff_marker` hands it back on
+    the next tick. Blocking, so the watcher runs it in a worker thread.
+    """
+    for attempt in range(len(_READ_RETRY_DELAYS_S) + 1):
+        try:
+            raw = (read_text or _read_text)(claimed_path)
+        except UnicodeDecodeError:
+            return None
+        except OSError as exc:
+            if attempt < len(_READ_RETRY_DELAYS_S):
+                sleep(_READ_RETRY_DELAYS_S[attempt])
+                continue
+            _warn_once("t1_handoff_claimed_unreadable", exc, path=str(claimed_path))
+            raise
+        _clear_logged("t1_handoff_claimed_unreadable")
+        return _parse_marker_bytes(raw)
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+async def claim_and_read_handoff_marker(
+    mcp_pid: int, config_dir: Path,
+) -> tuple[Path, HandoffMarker | None] | None:
+    """The watcher's claim-then-read step, off the event loop.
+
+    Both calls block (a blocked Windows replace sleeps up to ~3.9 s in its
+    retries, an unreadable file ~0.4 s), and the loop serves every tool call of
+    the MCP server. Returns ``None`` when there is nothing to process this tick:
+    no marker, a claim still blocked, or a claimed file that cannot be read yet
+    (kept on disk, never deleted; the next claim hands it back). Otherwise
+    ``(claimed_path, marker)`` where *marker* is ``None`` for malformed content,
+    which the caller consumes.
+    """
+    import asyncio  # noqa: PLC0415 - stdlib, kept local so importing this module stays cheap
+
+    claimed = await asyncio.to_thread(claim_handoff_marker, mcp_pid, config_dir)
+    if claimed is None:
+        return None
+    try:
+        return claimed, await asyncio.to_thread(read_claimed_marker_retrying, claimed)
+    except OSError:
+        return None
 
 
 def read_claimed_marker(claimed_path: Path) -> HandoffMarker | None:
@@ -372,7 +491,9 @@ def read_claimed_marker(claimed_path: Path) -> HandoffMarker | None:
 
     Same validation as :func:`read_handoff_marker`, operating on the
     exact path :func:`claim_handoff_marker` returned rather than
-    recomputing a path from an mcp_pid.
+    recomputing a path from an mcp_pid. An ``OSError`` reads as ``None``
+    here, indistinguishable from malformed content: the watcher uses
+    :func:`read_claimed_marker_retrying` instead.
     """
     try:
         raw = Path(claimed_path).read_text(encoding="utf-8")

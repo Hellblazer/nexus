@@ -15,7 +15,8 @@ from pathlib import Path
 import pytest
 import structlog.testing
 
-from nexus.daemon.replace_guard import RETRY_DELAYS_S
+from nexus.daemon import t1_handoff
+from nexus.daemon.replace_guard import RETRY_DELAYS_S, ReplaceBlockedError
 from nexus.daemon.t1_handoff import (
     HandoffMarker,
     claim_handoff_marker,
@@ -24,10 +25,17 @@ from nexus.daemon.t1_handoff import (
     consume_handoff_marker,
     handoff_marker_path,
     read_claimed_marker,
+    read_claimed_marker_retrying,
     read_handoff_marker,
     write_handoff_marker,
     write_handoff_marker_if_absent,
 )
+
+
+@pytest.fixture(autouse=True)
+def _reset_logged_once() -> None:
+    """The module logs a repeating failure once per distinct error; keep that state per test."""
+    t1_handoff._LOGGED_ONCE.clear()
 
 
 def test_marker_path_is_keyed_on_mcp_pid(tmp_path: Path) -> None:
@@ -206,9 +214,12 @@ def test_claim_overwrites_a_prior_unconsumed_claimed_file(tmp_path: Path) -> Non
     claimed_path.write_text("leftover-from-a-crashed-tick", encoding="utf-8")
 
     write_handoff_marker(111, new_session_id="fresh", claude_pid=1, config_dir=tmp_path)
-    result = claim_handoff_marker(111, tmp_path)
+    with structlog.testing.capture_logs() as logs:
+        result = claim_handoff_marker(111, tmp_path)
 
-    assert result == claimed_path
+    # When this goes red on Windows the blocked-claim record names the real error.
+    blocked = [e for e in logs if e["event"] == "t1_handoff_claim_blocked"]
+    assert result == claimed_path, f"claim returned {result!r}; blocked-claim logs: {blocked!r}"
     marker = read_claimed_marker(claimed_path)
     assert marker is not None
     assert marker.new_session_id == "fresh"
@@ -432,3 +443,174 @@ def test_claim_blocked_past_the_retries_is_logged_and_keeps_the_live_marker(
     assert blocked[0]["log_level"] == "warning"
     assert blocked[0]["src"] == str(live_path)
     assert blocked[0]["dst"] == str(claimed_marker_path(111, tmp_path))
+
+
+def test_claim_blocked_log_names_the_error_class_and_errno_not_the_replace_remedy(
+    tmp_path: Path,
+) -> None:
+    write_handoff_marker(111, new_session_id="fresh", claude_pid=1, config_dir=tmp_path)
+    replace, _calls = _flaky_replace(10_000)
+
+    with structlog.testing.capture_logs() as logs:
+        claim_handoff_marker(
+            111, tmp_path, platform="win32", sleep=lambda _s: None, replace=replace,
+        )
+
+    (record,) = [e for e in logs if e["event"] == "t1_handoff_claim_blocked"]
+    assert record["error_class"] == "PermissionError"
+    assert record["errno"] == 13
+    # ReplaceBlockedError's text is an install remedy ("Stop the storage service ..."):
+    # wrong advice for a handoff marker, so it never reaches the log.
+    assert "storage service" not in repr(record)
+
+
+def test_claim_blocked_on_posix_is_logged_once_and_returns_none(tmp_path: Path) -> None:
+    """A non-ENOENT error on POSIX makes one bare attempt, returns None with the
+    live marker kept, and logs once per distinct error, not on every 5 s tick."""
+    write_handoff_marker(111, new_session_id="fresh", claude_pid=1, config_dir=tmp_path)
+    live_path = handoff_marker_path(111, tmp_path)
+    replace, calls = _flaky_replace(10_000)
+
+    with structlog.testing.capture_logs() as logs:
+        results = [
+            claim_handoff_marker(111, tmp_path, platform="linux", replace=replace)
+            for _ in range(3)
+        ]
+
+    assert results == [None, None, None]
+    assert len(calls) == 3  # POSIX: one bare call each, no retry
+    assert live_path.exists()
+    blocked = [e for e in logs if e["event"] == "t1_handoff_claim_blocked"]
+    assert len(blocked) == 1
+    assert blocked[0]["error_class"] == "PermissionError"
+
+
+def test_claim_blocked_logs_again_after_the_block_clears(tmp_path: Path) -> None:
+    write_handoff_marker(111, new_session_id="a", claude_pid=1, config_dir=tmp_path)
+    blocked_replace, _ = _flaky_replace(10_000)
+
+    with structlog.testing.capture_logs() as logs:
+        assert claim_handoff_marker(111, tmp_path, platform="linux", replace=blocked_replace) is None
+        assert claim_handoff_marker(111, tmp_path, platform="linux") is not None  # clears
+        write_handoff_marker(111, new_session_id="b", claude_pid=1, config_dir=tmp_path)
+        assert claim_handoff_marker(111, tmp_path, platform="linux", replace=blocked_replace) is None
+
+    assert len([e for e in logs if e["event"] == "t1_handoff_claim_blocked"]) == 2
+
+
+def test_claim_picks_up_a_claimed_file_left_when_the_read_failed(tmp_path: Path) -> None:
+    """No live marker but an unconsumed CLAIMED file (a tick that could not read
+    it kept it): the next claim hands it back, so the handoff is retried."""
+    write_handoff_marker(111, new_session_id="kept", claude_pid=1, config_dir=tmp_path)
+    first = claim_handoff_marker(111, tmp_path)
+    assert first is not None
+
+    second = claim_handoff_marker(111, tmp_path)
+
+    assert second == first
+    marker = read_claimed_marker(second)
+    assert marker is not None and marker.new_session_id == "kept"
+
+
+def test_a_newer_live_marker_replaces_the_kept_claimed_file(tmp_path: Path) -> None:
+    write_handoff_marker(111, new_session_id="old", claude_pid=1, config_dir=tmp_path)
+    claimed = claim_handoff_marker(111, tmp_path)
+    write_handoff_marker(111, new_session_id="newer", claude_pid=1, config_dir=tmp_path)
+
+    again = claim_handoff_marker(111, tmp_path)
+
+    assert again == claimed
+    marker = read_claimed_marker(again)
+    assert marker is not None and marker.new_session_id == "newer"
+
+
+# ── reading a CLAIMED file: an OSError is not malformed content ────────────
+
+
+def _flaky_read(failures: int, text: str):
+    calls: list[Path] = []
+
+    def read(path: Path) -> str:
+        calls.append(path)
+        if len(calls) <= failures:
+            raise PermissionError(13, "sharing violation", str(path))
+        return text
+
+    return read, calls
+
+
+_GOOD = '{"new_session_id": "s", "claude_pid": 1, "written_at": 5.0}'
+
+
+def test_read_retrying_survives_a_brief_sharing_violation(tmp_path: Path) -> None:
+    claimed_path = claimed_marker_path(111, tmp_path)
+    read, calls = _flaky_read(2, _GOOD)
+    slept: list[float] = []
+
+    marker = read_claimed_marker_retrying(claimed_path, sleep=slept.append, read_text=read)
+
+    assert marker == HandoffMarker(new_session_id="s", claude_pid=1, written_at=5.0)
+    assert len(calls) == 3 and len(slept) == 2
+
+
+def test_read_retrying_raises_oserror_and_never_deletes_the_file(tmp_path: Path) -> None:
+    """A read that stays blocked is not "malformed": it raises (never None), and
+    the claimed file is still on disk for the next tick."""
+    write_handoff_marker(111, new_session_id="s", claude_pid=1, config_dir=tmp_path)
+    claimed_path = claim_handoff_marker(111, tmp_path)
+    read, calls = _flaky_read(10_000, _GOOD)
+
+    with structlog.testing.capture_logs() as logs:
+        with pytest.raises(PermissionError):
+            read_claimed_marker_retrying(claimed_path, sleep=lambda _s: None, read_text=read)
+        with pytest.raises(PermissionError):
+            read_claimed_marker_retrying(claimed_path, sleep=lambda _s: None, read_text=read)
+
+    assert claimed_path.exists()
+    assert len(calls) > 2
+    unreadable = [e for e in logs if e["event"] == "t1_handoff_claimed_unreadable"]
+    assert len(unreadable) == 1  # once per distinct error, not per tick
+    assert unreadable[0]["error_class"] == "PermissionError"
+
+
+def test_read_retrying_still_reads_malformed_content_as_none(tmp_path: Path) -> None:
+    claimed_path = claimed_marker_path(111, tmp_path)
+    read, _ = _flaky_read(0, "not json {{")
+    assert read_claimed_marker_retrying(claimed_path, read_text=read) is None
+
+
+# ── writing the marker: bounded retry, no temp file left behind ────────────
+
+
+def _tmp_leftovers(tmp_path: Path) -> list[str]:
+    return [p.name for p in tmp_path.iterdir() if p.name != "t1_handoff.111"]
+
+
+def test_write_retries_a_sharing_violation_on_windows(tmp_path: Path) -> None:
+    replace, calls = _flaky_replace(2)
+
+    write_handoff_marker(
+        111, new_session_id="s", claude_pid=1, config_dir=tmp_path,
+        platform="win32", sleep=lambda _s: None, replace=replace,
+    )
+
+    assert len(calls) == 3
+    marker = read_handoff_marker(111, tmp_path)
+    assert marker is not None and marker.new_session_id == "s"
+    assert _tmp_leftovers(tmp_path) == []
+
+
+def test_write_blocked_past_the_retries_raises_and_removes_its_temp_file(
+    tmp_path: Path,
+) -> None:
+    replace, calls = _flaky_replace(10_000)
+
+    with pytest.raises(ReplaceBlockedError):
+        write_handoff_marker(
+            111, new_session_id="s", claude_pid=1, config_dir=tmp_path,
+            platform="win32", sleep=lambda _s: None, replace=replace,
+        )
+
+    assert len(calls) == len(RETRY_DELAYS_S) + 1
+    assert not handoff_marker_path(111, tmp_path).exists()
+    assert _tmp_leftovers(tmp_path) == []
