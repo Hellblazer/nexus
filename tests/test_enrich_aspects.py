@@ -721,17 +721,23 @@ class TestDefaultExtraction:
         covered = note("bocft covered note")   # a row under its CHUNK HASH, which is neither file_path nor title
         gap = note("bocft gap note")           # no row at all: the control
         dup = note("bocft duplicated note")    # two rows, as writers left them before the one-row rule
-        # nexus-8ps97: the engine's unique index (aspects-006-2) refuses a second row for a document, and so does the
-        # import verb (it replaces). A store that holds duplicates is one from before the index, so the index is
-        # dropped here, and put back after step 3 has cleaned the duplicates.
-        from tests.upgrade._substrate_sql import psql  # noqa: PLC0415 — deferred: boots the substrate lazily
+        # nexus-8ps97: the engine's unique index (aspects-006-2) refuses a second row for a document, and every writer (the live
+        # upsert and both import verbs) replaces a document's other row. A store that holds duplicates is one from before the
+        # index, so the index is dropped here, the second row is copied in by SQL, and the index goes back after step 3 has
+        # cleaned the duplicates.
+        from tests.upgrade._substrate_sql import lit, psql  # noqa: PLC0415 — deferred: boots the substrate lazily
         psql("DROP INDEX IF EXISTS nexus.idx_doc_aspects_id_doc_id_uq")
         with T2Database(db_path) as db:
             assert db.document_aspects.upsert(_make_record(source_path="c" * 64, doc_id=covered)) is True
-            # Duplicates are planted with the IMPORT verb: the live upsert replaces a document's other rows.
-            for path, at in (("d" * 64, "2026-11-28T10:00:00+00:00"), ("bocft duplicated note", "2026-11-28T11:00:00+00:00")):
-                db.document_aspects.import_aspect(_record_to_body(
-                    dataclasses.replace(_make_record(source_path=path, doc_id=dup), extracted_at=at)))
+            db.document_aspects.import_aspect(_record_to_body(
+                dataclasses.replace(_make_record(source_path="d" * 64, doc_id=dup), extracted_at="2026-11-28T10:00:00+00:00")))
+        psql(
+            "INSERT INTO nexus.document_aspects (tenant_id, collection, collection_id, source_path, extracted_at, "
+            "model_version, extractor_name, source_uri, doc_id) "
+            f"SELECT tenant_id, collection, collection_id, {lit('bocft duplicated note')}, '2026-11-28T11:00:00+00:00', "
+            "model_version, extractor_name, source_uri, doc_id "
+            f"FROM nexus.document_aspects WHERE doc_id = {lit(dup)} AND source_path = {lit('d' * 64)}"
+        )
 
         # 1. gap-fill and --missing match on doc_id: the covered note is not paid for again.
         selected = {str(e.tumbler) for e in _select_entries(
