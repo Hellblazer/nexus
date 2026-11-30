@@ -257,7 +257,8 @@ jobs:
       # Linux pool (lab-16c16g). Runs on the pool only: a hosted fallback (NX_CI_POOL=off, a fork PR, a hosted
       # matrix leg) provisions its own tools. The list is kept here, next to the step;
       # tests/test_ci_host_probe.py keeps it non-empty. Why each name is listed:
-      #   bash git curl tar: checkout and the Maven wrapper; python3: scripts/ddl_ratchet.py after the suite
+      #   bash git curl tar: checkout and the Maven wrapper; python3: scripts/quarantine_report.py before each
+      #   mvnw test step (the -Dtest exclusion) and scripts/ddl_ratchet.py after the suite
       #   docker and a running daemon (docker info): Testcontainers' Postgres
       - name: Host binaries present (labrun-owz)
         if: runner.environment == 'self-hosted'
@@ -438,8 +439,9 @@ jobs:
         env:
           NX_JOOQ_CACHE: ${{ steps.jooqcache.outputs.dir || 'off' }}
         run: |
-          # nexus-2jomg.6 (Sam decided this on 2026-11-30): java tests listed in tests/quarantine.toml leave this gate; the
-          # quarantine nightly runs them. Empty registry: no -Dtest, the run is unchanged.
+          # nexus-2jomg.6 (Sam decided this on 2026-11-30): java tests listed in tests/quarantine.toml leave this step and
+          # the integration-group step below (both mvnw test steps); only the quarantine nightly runs them. Empty
+          # registry: no -Dtest, the run is unchanged.
           excl="$(python3 ../scripts/quarantine_report.py select --kind java --format surefire-exclude)"
           ./mvnw -q test ${excl:+"-Dtest=$excl"} -Dnexus.ddl.suite=main "-Dnexus.ddl.run=${NX_TEST_RUN_ID}-main" -Dnexus.test.forks=${{ runner.environment == 'github-hosted' && '1' || '4' }}
 
