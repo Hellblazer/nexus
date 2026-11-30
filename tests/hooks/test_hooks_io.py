@@ -121,6 +121,26 @@ def test_additional_context_envelope():
     )
 
 
+def test_additional_context_utf8_is_the_same_envelope_with_non_ascii_written_as_itself():
+    """RDR-261 Phase 1: the cap on a SubagentStart string is measured on the emitted JSON, whose unit is unknown, and a character
+    outside ASCII is six characters as an escape (twelve beyond the BMP). The two forms decode to the same object."""
+    text = "caf\u00e9 \u2014 \u2192 \U0001F600 \"quoted\"\nline"
+    plain, raw = _io.additional_context("SubagentStart", text), _io.additional_context_utf8("SubagentStart", text)
+    assert json.loads(plain) == json.loads(raw)
+    assert json.loads(raw)["hookSpecificOutput"]["additionalContext"] == text
+    assert "\u00e9" in raw and "\\u00e9" not in raw and "\\u00e9" in plain
+    assert len(plain) - len(raw) == 5 + 5 + 5 + 11, "each escape costs five more characters, the astral one eleven"
+    assert _io.additional_context_utf8("SubagentStart", "ascii only") == _io.additional_context("SubagentStart", "ascii only")
+
+
+def test_additional_context_utf8_falls_back_to_the_escaped_form_for_text_that_cannot_be_encoded():
+    """A lone surrogate (a file name that was not UTF-8) cannot be written as UTF-8; the escaped form can carry it."""
+    text = "name \udcff end"
+    out = _io.additional_context_utf8("SubagentStart", text)
+    assert out == _io.additional_context("SubagentStart", text)
+    out.encode("utf-8")  # the fallback is encodable
+
+
 # -- permission_request (the PermissionRequest behavior form) -----------------
 
 def test_permission_request_allow():

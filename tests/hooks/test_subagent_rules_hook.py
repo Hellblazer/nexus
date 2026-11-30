@@ -1,0 +1,278 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The SubagentStart rules hook, ``nexus.hooks.subagent_rules`` (RDR-261 Phase 1 Step 2, nexus-y1ijm.2).
+
+A project that names a rules file (``subagent_rules``) and lists agent types (``subagent_rules_agents``) in its tracked
+``.nexus/project.json`` gets the file's text, under a label, in a context string of its own. Every case of the injection table is a
+test here: the file is read from the checkout the payload's ``cwd`` sits in, cleaned, and held to an 8,000-character cap, and the
+hook's emitted JSON stays under 9,900 characters (Phase 0 Step 2: a 9,900-character text arrived whole, a 10,500-character one
+became a file path and a preview).
+
+In-process and storage-free: the hook reads two files and touches no tier.
+"""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import subprocess
+
+import pytest
+
+from nexus.hooks import _audience, subagent_rules
+from tests._audience_fixtures import broken_audience_import
+from tests._platform import posix_only
+
+RULES = ".nexus/subagent-rules.md"
+LISTED = (
+    "nexus-code-review-expert", "nexus-substantive-critic", "nexus-deep-analyst", "nexus-codebase-deep-analyzer",
+    "nexus-test-validator",
+)
+#: The agent_type a project agent's SubagentStart payload carries is its bare frontmatter name, with no plugin prefix and no
+#: "project:" marker (observed on Claude Code 2.1.332, T2 nexus/rdr261-project-agent-type-payload-2026-11-29).
+PROJECT_AGENT_PAYLOAD = {
+    "session_id": "s", "agent_id": "afbada778949d700f", "agent_type": "nexus-code-review-expert", "hook_event_name": "SubagentStart",
+}
+CAP_JSON = 9_900
+
+
+def _write_rules(repo: pathlib.Path, text: "str | bytes", name: str = RULES) -> pathlib.Path:
+    path = repo / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(text if isinstance(text, bytes) else text.encode("utf-8"))
+    return path
+
+
+def _inject(repo: pathlib.Path, agent_type: str = "nexus-code-review-expert") -> "tuple[str | None, str | None]":
+    """``(the emitted JSON, the decoded additionalContext)``; both None when the hook said nothing."""
+    result = subagent_rules.run({**PROJECT_AGENT_PAYLOAD, "agent_type": agent_type, "cwd": str(repo)})
+    if result.stdout is None:
+        return None, None
+    body = json.loads(result.stdout)["hookSpecificOutput"]
+    assert body["hookEventName"] == "SubagentStart" and set(body) == {"hookEventName", "additionalContext"}
+    return result.stdout, body["additionalContext"]
+
+
+@pytest.fixture
+def rules_repo(project_settings_repo):
+    return project_settings_repo(subagent_rules=RULES, subagent_rules_agents=list(LISTED))
+
+
+def test_a_listed_type_gets_the_rules_files_text_after_its_label(rules_repo):
+    _write_rules(rules_repo, "# Rules\n\n- one rule\n")
+    emitted, ctx = _inject(rules_repo)
+    label = _audience.provenance_label("subagent_rules", "project", RULES, checkout=os.path.realpath(rules_repo))
+    assert ctx == label + "\n\n# Rules\n\n- one rule\n"
+    assert emitted is not None and len(emitted) < CAP_JSON
+
+
+@pytest.mark.parametrize(
+    ("agent_type", "gets_rules"),
+    [
+        *[(name, True) for name in LISTED],
+        ("conexus:nexus-code-review-expert", True),
+        ("conexus:nexus-test-validator", True),
+        ("conexus:code-review-expert", False),
+        ("conexus:developer", False),
+        ("general-purpose", False),
+        ("my-nexus-code-review-expert-helper", False),
+        ("nexus-code-review-expert-2", False),
+        ("Nexus-Code-Review-Expert", False),
+        ("other:nexus-code-review-expert", False),
+        ("", False),
+    ],
+)
+def test_the_type_match_is_exact_on_the_bare_name(rules_repo, agent_type, gets_rules):
+    """A literal table, not read from any constant: a substring of a listed name, a case change and another plugin's prefix do
+    not match; ``conexus:`` is the only prefix stripped."""
+    _write_rules(rules_repo, "rules text\n")
+    _, ctx = _inject(rules_repo, agent_type)
+    assert (ctx is not None) is gets_rules, agent_type
+    if gets_rules:
+        assert ctx is not None and ctx.endswith("rules text\n")
+
+
+def test_a_payload_with_no_agent_type_gets_nothing(rules_repo):
+    _write_rules(rules_repo, "rules text\n")
+    result = subagent_rules.run({"cwd": str(rules_repo)})
+    assert result.stdout is None
+
+
+def test_a_plain_repo_injects_nothing_for_any_type(tmp_path):
+    repo = tmp_path / "plain"
+    (repo / ".git").mkdir(parents=True)
+    _write_rules(repo, "rules text\n")  # a file with no setting naming it
+    for agent_type in (*LISTED, "conexus:developer", "general-purpose", "Explore"):
+        assert _inject(repo, agent_type) == (None, None), agent_type
+
+
+def test_a_list_with_no_file_key_injects_nothing_and_check_reports_it(project_settings_repo):
+    repo = project_settings_repo(subagent_rules_agents=list(LISTED))
+    _write_rules(repo, "rules text\n")
+    assert _inject(repo) == (None, None)
+    (problem,) = [p for p in _audience.read_settings({"cwd": str(repo)}).problems if p.key == "subagent_rules_agents"]
+    assert "subagent_rules" in problem.what
+
+
+def test_a_key_with_no_list_injects_nothing(project_settings_repo):
+    repo = project_settings_repo(subagent_rules=RULES)
+    _write_rules(repo, "rules text\n")
+    assert _inject(repo) == (None, None)
+
+
+def test_a_missing_file_is_one_line_naming_the_path_and_the_reason(rules_repo):
+    _, ctx = _inject(rules_repo)
+    assert ctx is not None
+    assert ctx.count("\n") == 0, "one line"
+    assert f"`{RULES}`" in ctx and "does not exist" in ctx and "not injected" in ctx
+
+
+@pytest.mark.parametrize("kind", ["directory", "not-utf8"])
+def test_an_unreadable_file_is_one_line_naming_the_path_and_the_reason(rules_repo, kind):
+    if kind == "directory":
+        (rules_repo / RULES).mkdir(parents=True)
+    else:
+        _write_rules(rules_repo, b"ok \xff\xfe broken")
+    _, ctx = _inject(rules_repo)
+    assert ctx is not None and ctx.count("\n") == 0 and f"`{RULES}`" in ctx and "not injected" in ctx
+    assert ("not a regular file" if kind == "directory" else "not valid UTF-8") in ctx
+
+
+@pytest.mark.parametrize(
+    ("kind", "reason"),
+    [
+        pytest.param("dotdot", "has a .. part", id="dotdot"),
+        pytest.param("absolute", "is absolute", id="absolute"),
+        pytest.param("symlink", "resolves outside the repository", id="symlink-out", marks=posix_only("a symlink needs no privilege")),
+    ],
+)
+def test_a_refused_value_is_the_one_refused_line_with_the_reason_and_no_file_text(tmp_path, project_settings_repo, kind, reason):
+    repo = project_settings_repo(subagent_rules_agents=list(LISTED))
+    outside = tmp_path / "outside.md"
+    outside.write_text("SECRET OUTSIDE TEXT", encoding="utf-8")
+    value = {"dotdot": "../outside.md", "absolute": str(outside), "symlink": ".nexus/link.md"}[kind]
+    if kind == "symlink":
+        (repo / ".nexus" / "link.md").symlink_to(outside)
+    (repo / ".nexus" / "project.json").write_text(
+        json.dumps({"version": 1, "subagent_rules": value, "subagent_rules_agents": list(LISTED)}), encoding="utf-8")
+    _, ctx = _inject(repo)
+    assert ctx is not None and ctx.count("\n") == 0 and "refused" in ctx and reason in ctx
+    assert "SECRET OUTSIDE TEXT" not in ctx
+    (problem,) = [p for p in _audience.read_settings({"cwd": str(repo)}).problems if p.key == "subagent_rules"]
+    assert _audience.format_problem(problem) in ctx, "the line is `nx settings check`'s problem for the key"
+
+
+def test_the_text_is_cleaned_keeping_newlines_and_tabs_and_nothing_else_changes(rules_repo):
+    original = "# Tést\r\n\tindented‮ line​ one two\r\nend — \"quoted\" `code`\n"
+    _write_rules(rules_repo, original)
+    _, ctx = _inject(rules_repo)
+    assert ctx is not None
+    text = ctx.split("\n\n", 1)[1]
+    for gone in ("‮", "​", " ", "\r"):
+        assert gone not in text, repr(gone)
+    assert text == "# Tést\n\tindented line onetwo\nend — \"quoted\" `code`\n"
+    assert text.count("\n") == 3 and text.count("\t") == 1
+
+
+def _exactly(chars: int) -> str:
+    """Prose of exactly *chars* characters in lines of a hundred or so, with a few quotes and backticks and no escapes beyond \\n."""
+    line = "- Rule: keep the `change` small, and say \"why\" in one plain sentence of about eighty characters.\n"
+    body = (line * (chars // len(line) + 1))[:chars]
+    assert len(body) == chars
+    return body
+
+
+def test_a_file_of_exactly_8000_characters_is_injected_whole_under_the_json_cap(rules_repo):
+    _write_rules(rules_repo, _exactly(8_000))
+    emitted, ctx = _inject(rules_repo)
+    assert ctx is not None and ctx.endswith(_exactly(8_000)), "injected whole"
+    assert emitted is not None
+    print(f"8,000-character rules file: emitted JSON {len(emitted)} characters, decoded {len(ctx)}")
+    assert len(emitted) < CAP_JSON
+
+
+def test_a_file_of_8001_characters_gives_the_size_line_and_no_file_text(rules_repo):
+    _write_rules(rules_repo, _exactly(8_001))
+    _, ctx = _inject(rules_repo)
+    assert ctx is not None and ctx.count("\n") == 0
+    assert "8,001" in ctx and "8,000" in ctx and "not injected" in ctx and f"`{RULES}`" in ctx
+    assert "Rule: keep" not in ctx
+
+
+def test_the_cap_is_on_the_cleaned_text_which_is_what_the_agent_receives(rules_repo):
+    body = _exactly(8_000)
+    raw = body.replace("\n", "\r\n").replace(" ", " \u200b")  # CRLF endings and a zero-width space after every blank
+    assert len(raw) > 9_000
+    _write_rules(rules_repo, raw)
+    _, ctx = _inject(rules_repo)
+    assert ctx is not None and ctx.endswith(body), "the characters that are dropped do not count against the cap"
+    _write_rules(rules_repo, _exactly(8_001).replace("\n", "\r\n"))
+    _, ctx = _inject(rules_repo)
+    assert ctx is not None and ctx.count("\n") == 0 and "not injected" in ctx, "one character over, after cleaning"
+
+
+def test_a_file_whose_json_would_pass_the_emitted_cap_is_not_injected(rules_repo):
+    """The cap's unit is unknown (Phase 0 Step 2): the 8,000-character check is on the decoded text, and a text of quotes is half
+    that size again once escaped. The emitted JSON is the longer unit, so the hook holds that to 9,900 as well."""
+    _write_rules(rules_repo, '"' * 7_000)
+    emitted, ctx = _inject(rules_repo)
+    assert ctx is not None and ctx.count("\n") == 0 and "not injected" in ctx and '""""' not in ctx
+    assert emitted is not None and len(emitted) < CAP_JSON
+
+
+def _git(*args: str, cwd: pathlib.Path) -> None:
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=cwd, check=True, capture_output=True)
+
+
+def test_the_label_names_the_checkout_the_file_was_read_from_in_a_worktree_and_in_the_primary(tmp_path):
+    primary = tmp_path / "primary"
+    primary.mkdir()
+    _git("init", "-q", "-b", "main", cwd=primary)
+    project = {"version": 1, "subagent_rules": RULES, "subagent_rules_agents": list(LISTED)}
+    (primary / ".nexus").mkdir()
+    (primary / ".nexus" / "project.json").write_text(json.dumps(project), encoding="utf-8")
+    _write_rules(primary, "primary rules\n")
+    _git("add", ".nexus", cwd=primary)
+    _git("commit", "-q", "-m", "init", cwd=primary)
+    worktree = tmp_path / "wt"
+    _git("worktree", "add", "-q", str(worktree), "-b", "branch", cwd=primary)
+    _write_rules(worktree, "the branch's rules\n")  # the reviewed branch changes the rules file
+
+    _, in_primary = _inject(primary)
+    _, in_worktree = _inject(worktree)
+    assert in_primary is not None and in_worktree is not None
+    for ctx, checkout, text in ((in_primary, primary, "primary rules\n"), (in_worktree, worktree, "the branch's rules\n")):
+        label = _audience.provenance_label("subagent_rules", "project", RULES, checkout=os.path.realpath(checkout))
+        assert ctx == label + "\n\n" + text
+        assert os.path.realpath(checkout) in ctx and RULES in ctx
+    assert in_primary.split("\n\n")[0] != in_worktree.split("\n\n")[0], "each label names its own checkout"
+
+
+def test_a_worktree_whose_branch_predates_the_keys_gets_nothing_even_when_the_primary_names_them(tmp_path, monkeypatch):
+    primary = tmp_path / "primary"
+    primary.mkdir()
+    _git("init", "-q", "-b", "main", cwd=primary)
+    (primary / "README").write_text("x", encoding="utf-8")
+    _git("add", "README", cwd=primary)
+    _git("commit", "-q", "-m", "init", cwd=primary)
+    worktree = tmp_path / "wt"
+    _git("worktree", "add", "-q", str(worktree), "-b", "old", cwd=primary)
+    (primary / ".nexus").mkdir()
+    (primary / ".nexus" / "project.json").write_text(
+        json.dumps({"version": 1, "subagent_rules": RULES, "subagent_rules_agents": list(LISTED)}), encoding="utf-8")
+    _write_rules(primary, "primary rules\n")
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(primary))
+    assert _inject(worktree) == (None, None), "no key in the worktree, nothing"
+    # the key without the file: the one "missing" line
+    (worktree / ".nexus").mkdir()
+    (worktree / ".nexus" / "project.json").write_text(
+        json.dumps({"version": 1, "subagent_rules": RULES, "subagent_rules_agents": list(LISTED)}), encoding="utf-8")
+    _, ctx = _inject(worktree)
+    assert ctx is not None and "does not exist" in ctx and "primary rules" not in ctx
+
+
+def test_every_failure_of_the_audience_import_injects_nothing(rules_repo):
+    _write_rules(rules_repo, "rules text\n")
+    assert _inject(rules_repo)[1] is not None
+    with broken_audience_import(subagent_rules) as broken:
+        result = broken.run({**PROJECT_AGENT_PAYLOAD, "cwd": str(rules_repo)})
+    assert result.stdout is None
