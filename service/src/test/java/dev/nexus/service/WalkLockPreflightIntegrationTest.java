@@ -10,6 +10,7 @@ import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import dev.nexus.service.db.Chash;
 import dev.nexus.service.db.SchemaMigrator;
+import dev.nexus.service.db.WalkLockPreflight;
 import dev.nexus.service.db.SchemaMigrator.MigrationException;
 import dev.nexus.service.jooq.binding.Vector;
 import liquibase.Contexts;
@@ -94,7 +95,9 @@ class WalkLockPreflightIntegrationTest {
                         + " tenants x 2 tables)")
                     .hasMessageContaining("about " + estimate(leaves) + " relation locks")
                     .hasMessageContaining("has room for " + capacity)
-                    .hasMessageContaining("Set max_locks_per_transaction to at least");
+                    .hasMessageContaining("Set max_locks_per_transaction to at least")
+                    .as("the refusal's advice is raiseAdvice's, for the engine's own NX_PG_DATA_DIR")
+                    .hasMessageContaining(WalkLockPreflight.raiseAdvice(System.getenv("NX_PG_DATA_DIR")));
 
                 assertThat(walkApplied(pg)).as("the refused boot left the walk unapplied").isFalse();
                 assertThat(forceRls(pg, "chunks")).as("the count's NO FORCE was rolled back").isTrue();

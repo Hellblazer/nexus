@@ -17,7 +17,6 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.assertj.core.api.Assumptions.assumeThat;
 
 /**
  * nexus-6np86: the parts of {@link StorageReport} that need no database: the {@code pg_ls_waldir()} record text it sums,
@@ -149,15 +148,38 @@ class StorageReportTest {
         Files.createDirectory(data.resolve("pg_wal"));
         Files.setPosixFilePermissions(data, java.util.Set.of());
         try {
-            assumeThat(Files.isReadable(data.resolve("pg_wal")))
-                .as("running as a user that ignores file modes (root): the denial cannot be staged here").isFalse();
+            // not a skip: a run that cannot stage the denial (root ignores file modes) would pass without testing it
+            assertThat(Files.isReadable(data.resolve("pg_wal")))
+                .as("this test needs a user that file modes bind (not root): the denial cannot be staged here").isFalse();
             var free = StorageReport.freeSpaceOf(data.toString(), REAL);
             assertThat(free.available()).as("the data directory's own figure stands").isTrue();
             assertThat(free.walVolume()).isNull();
-            assertThat(free.walVolumeReason()).contains(data.resolve("pg_wal").toString()).contains("permission denied");
+            assertThat(free.walVolumeReason()).contains(data.resolve("pg_wal").toString()).contains("cannot be searched").contains("permission denied");
         } finally {
             Files.setPosixFilePermissions(data, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
         }
+    }
+
+    /** A symlinked pg_wal is how a WAL volume is attached; the link must be followed, never read as "not a directory". */
+    @Test
+    void aSymlinkedPgWalIsFollowed_andItsTargetsFilesystemIsTheWalVolume(@TempDir Path dir) throws IOException {
+        Path target = Files.createDirectory(dir.resolve("walvolume"));
+        Path data = Files.createDirectory(dir.resolve("pgdata"));
+        Path link = Files.createSymbolicLink(data.resolve("pg_wal"), target);
+        var other = new FakeStore(1_000L, 400L, 450L);
+        var free = StorageReport.freeSpaceOf(data.toString(), p -> p.equals(link) ? other : Files.getFileStore(p));
+        assertThat(free.walVolumeReason()).isNull();
+        assertThat(free.walVolume()).isEqualTo(new StorageReport.Volume(link.toString(), 1_000L, 400L, 450L));
+    }
+
+    @Test
+    void aSymlinkedPgWalOnTheSameFilesystemHasNeitherVolumeNorReason(@TempDir Path dir) throws IOException {
+        Path target = Files.createDirectory(dir.resolve("walvolume"));
+        Path data = Files.createDirectory(dir.resolve("pgdata"));
+        Files.createSymbolicLink(data.resolve("pg_wal"), target);
+        var free = StorageReport.freeSpaceOf(data.toString(), REAL);
+        assertThat(free.walVolume()).isNull();
+        assertThat(free.walVolumeReason()).isNull();
     }
 
     @Test

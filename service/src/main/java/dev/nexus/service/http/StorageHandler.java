@@ -41,7 +41,7 @@ import java.util.Map;
  *   "wal":        { "available": true, "bytes", "segments" } | { "available": false, "reason": "..." },
  *   "free_space": { "available": true, "exact": true, "path", "total_bytes", "usable_bytes", "free_bytes",
  *                   "wal_volume": {"path","total_bytes","usable_bytes","free_bytes"},   wal_volume only when pg_wal is on another filesystem
- *                   "wal_volume_reason": "..." }   only when pg_wal's filesystem could not be read; the figures above stand
+ *                   "wal_volume_reason": "..." }   only when pg_wal is missing, is not a directory, cannot be searched (permission denied) or its filesystem could not be read; the figures above stand
  *               | { "available": false, "reason": "...", "path": the NX_PG_DATA_DIR value, when set } }
  * </pre>
  * A part the deployment cannot give is {@code available: false} with the reason and a 200, never an error: the WAL read

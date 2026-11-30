@@ -434,8 +434,8 @@ public final class StorageReport {
                 } catch (NoSuchFileException e) {
                     why = walDir + " does not exist";
                 } catch (AccessDeniedException e) {
-                    why = walDir + " cannot be read: permission denied (the engine process is not allowed to look inside "
-                        + path + ", as when the data directory is private to the postgres user)";
+                    why = walDir + " cannot be searched: permission denied (the engine process may not look inside pg_wal or a "
+                        + "directory on the way to it, as when the data directory is private to the postgres user)";
                 }
                 if (why != null) {
                     walReason = why;

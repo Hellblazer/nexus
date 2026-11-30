@@ -154,34 +154,36 @@ public final class WalkLockPreflight {
     }
 
     /**
-     * Where to raise {@code max_locks_per_transaction}, for the refusal text; package-visible for the unit test.
-     * {@code NX_PG_DATA_DIR} alone does not say who runs the server: the local supervisor sets it to the bundled
-     * cluster's data directory, and a cloud engine has it name a bind mount of a cluster configured elsewhere. What the
-     * engine can tell apart is whether that directory holds a {@code postgresql.conf} it can read: the bundled cluster's
-     * is the engine user's own file, a cloud PGDATA (mode 0700, another uid) is not readable at all. Only the first
-     * case names the file and the local restart commands; every other case says to use the server's own configuration.
+     * Where to raise {@code max_locks_per_transaction}, for the refusal text; public for the integration test that
+     * pins the refusal to it. {@code NX_PG_DATA_DIR} alone does not say who runs the server: the local supervisor sets
+     * it to the bundled cluster's data directory, and a cloud engine has it name a bind mount of a cluster configured
+     * elsewhere. What the engine can tell apart is whether that directory holds a {@code postgresql.conf} it can both
+     * read and write (the advice is to edit it): the bundled cluster's is the engine user's own file; a cloud PGDATA
+     * (mode 0700, another uid) is unreadable and a read-only bind mount is not writable. Only a readable, writable
+     * regular file gets named, with the local restart commands; every other case says to use the server's own
+     * configuration.
      */
-    static String raiseAdvice(String dataDir) {
+    public static String raiseAdvice(String dataDir) {
         if (dataDir == null || dataDir.isBlank()) {
             return "in the server's configuration (postgresql.conf, or a managed database's parameters), restart "
                 + "Postgres, and start the engine again";
         }
         String dir = dataDir.strip();
-        boolean conf;
+        boolean editable;
         try {
             Path file = Path.of(dir).resolve("postgresql.conf");
-            conf = Files.isRegularFile(file) && Files.isReadable(file);
+            editable = Files.isRegularFile(file) && Files.isReadable(file) && Files.isWritable(file);
         } catch (RuntimeException e) {
-            conf = false;
+            editable = false;
         }
-        if (conf) {
+        if (editable) {
             return "in " + dir + "/postgresql.conf, then run "
                 + "'nx daemon service stop --with-pg' and 'nx daemon service start'";
         }
-        return "in the server's own configuration (" + LocalDiskPreflight.DATA_DIR_ENV + " names " + dir + ", but the engine cannot read a postgresql.conf "
-            + "there, so that is not a cluster this engine's host configures: set it however this server is configured, "
-            + "for example a managed database's parameters or the postgres container's configuration), restart "
-            + "Postgres, and start the engine again";
+        return "in the server's own configuration (" + LocalDiskPreflight.DATA_DIR_ENV + " names " + dir
+            + ", but the engine cannot use a postgresql.conf there, so set max_locks_per_transaction however this "
+            + "server is configured, for example a managed database's parameters or the postgres container's "
+            + "configuration), restart Postgres, and start the engine again";
     }
 
     /** The models the walk's step 2 partitions: registered, with a dimension that has a typed vector column. */
