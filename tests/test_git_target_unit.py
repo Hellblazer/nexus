@@ -28,7 +28,6 @@ from tests import _git_target_replay as REPLAY
 from tests.hooks.audience_harness import plain_home, write_user_settings
 
 import _git_target as G  # noqa: E402 -- the cases module puts the routing directory on sys.path
-import _git_target_gate as GATE  # noqa: E402
 import _git_target_oracle as O  # noqa: E402
 import _git_target_resolver as RS  # noqa: E402
 import _git_target_tables as T  # noqa: E402
@@ -223,8 +222,8 @@ def target_guard(world: World, monkeypatch):
 
 
 def _denies(c: C.Case) -> bool:
-    """Does the case table expect a deny (an ``escape-ruled`` case allows while the escape ruling is on)."""
-    return bool(c.row) and not ("escape-ruled" in c.tags and GATE.ESCAPE_OVERRIDES_OTHER_ROWS)
+    """Does the case table expect a deny (every row with a row name does; there is no escape under target)."""
+    return bool(c.row)
 
 
 def test_seatbelt_denials_are_a_subset_of_the_gates_denials_with_and_without_the_escape(world: World, target_guard, capsys) -> None:
@@ -246,21 +245,20 @@ def test_seatbelt_denials_are_a_subset_of_the_gates_denials_with_and_without_the
     assert len(pool) > 700 and denied > 40 and escaped > 40, (len(pool), denied, escaped)
 
 
-@pytest.mark.parametrize("ruling", [True, False])
-def test_both_escape_rulings_are_pinned_for_every_row_the_switch_governs(world: World, target_guard, capsys, monkeypatch, ruling: bool) -> None:
-    """Sam's ruling on the escape for rows other than B1 and FAIL is pending: with the switch on, each such row allows an
-    escaped command, with it off each denies. B1 and FAIL deny either way."""
-    monkeypatch.setattr(GATE, "ESCAPE_OVERRIDES_OTHER_ROWS", ruling)
+def test_no_escape_passes_any_row(world: World, target_guard, capsys) -> None:
+    """Sam's ruling (2026-11-30): a ``# routing-allow:`` comment passes no command under target, on any row. Every escape case
+    denies through the guard's ``body``, and the table has an escape case for each row and every ``escape-ruled`` one among them."""
     seen: set[str] = set()
+    ruled = 0
     for c in _applicable():
         if not any(t.startswith("escape:") for t in c.tags):
             continue
-        row = c.row
-        seen.add(str(row))
+        seen.add(str(c.row))
+        ruled += "escape-ruled" in c.tags
         got = _inproc(target_guard, world.expand(c.cmd), str(world.cwds[c.cwd]), capsys)
-        want = "allow" if (ruling and "escape-ruled" in c.tags) else "deny"
-        assert got == want, f"{c.cmd!r} ({row}) with the escape ruling {ruling}: {got}, expected {want}"
+        assert got == "deny", f"{c.cmd!r} ({c.row}) with an escape comment: {got}, expected deny"
     assert seen == {"A", "G", "W", "E", "B1", "B2", "B3", "B4", "B5", "B6", "B7", "C", "FAIL"}, seen
+    assert ruled >= 3, ruled
 
 
 @pytest.fixture(scope="module")

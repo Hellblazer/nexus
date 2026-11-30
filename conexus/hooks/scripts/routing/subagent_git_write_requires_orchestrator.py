@@ -49,6 +49,10 @@ default, denies a short list of irrecoverable forms and allows the rest (commit,
 rebase, merge...). A read error or a missing helper answers strict, so a broken helper restores
 this full rule.
 
+Under ``target`` and ``strict`` the target rule runs before every escape in this file, and no ``# routing-allow:`` comment
+passes a command it denies, on any row (Sam, 2026-11-30, RDR-260); the escapes named above apply only to the old
+scan's own verdicts.
+
 nexus-3c92m (2026-08-20), corrected root cause: the FIRST hypothesis here
 (that the incident guard was simply an older pinned plugin release predating
 nexus-ays2l) was REFUTED by the actual transcript — the three wiping Bash

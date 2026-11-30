@@ -454,9 +454,9 @@ A("git -C <common>/hooks status", "nested", "inside-common-read-is-primary-read"
 A("git -C <common> log --oneline -1", "nested", "inside-common-read-is-primary-read")
 
 # ---- the routing-allow escape (review of 670e2b6070) -------------------------------------------------------------------------------
-# B1 and FAIL never take it: the seatbelt has no escape and target is a deny-superset of the seatbelt. Every other row takes it
-# while ``_git_target_gate.ESCAPE_OVERRIDES_OTHER_ROWS`` is true (Sam's ruling pending); a case tagged ``escape-ruled`` carries its
-# deny row, and the test expects allow while the switch is on. Both rulings are pinned: the unit test flips the switch.
+# No row takes it under target (Sam's ruling, 2026-11-30, T2 ``nexus/sam-ruling-rdr260-escape-and-windows-ceiling-2026-11-30``):
+# the seatbelt has no escape and target is a deny-superset of it, and the ruling extends that to every other row. A case tagged
+# ``escape-ruled`` is one the review once left pending; it denies like the ``escape-never`` ones (B1, FAIL).
 _ESC = "  # routing-allow: the user asked for exactly this command"
 
 

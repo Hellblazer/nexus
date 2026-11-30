@@ -23,7 +23,6 @@ import pytest
 
 from tests import _git_target_cases as C
 import _git_target as _GT  # noqa: E402 -- the cases module puts the routing directory on sys.path
-import _git_target_gate as _GATE  # noqa: E402
 from tests import _git_target_repos as R
 from tests.hooks.audience_harness import plain_home
 
@@ -103,11 +102,6 @@ if WINDOWS:
     # A hung git needs a stub executable the Windows lookup (a real .exe only) cannot take, and a symlink needs a privilege; the
     # injected-resolver tests (tests/test_git_target_unit.py) cover a git that hangs on every platform.
     REQUIRED -= {"fail:git-hangs", "symlink", "fail:dubious", "physical:-C", "physical:env-C", "physical:--git-dir", "physical:--work-tree", "physical-picks-the-worktree"}
-
-
-def _expected(c: C.Case) -> "str | None":
-    """The expected row. An ``escape-ruled`` case denies, unless Sam's ruling (the module's one switch) lets the escape pass it."""
-    return None if "escape-ruled" in c.tags and _GATE.ESCAPE_OVERRIDES_OTHER_ROWS else c.row
 
 
 def _case_id(i: int, c: C.Case) -> str:
@@ -212,7 +206,7 @@ def world(tmp_path_factory: pytest.TempPathFactory):
 @pytest.mark.parametrize("case", PARAMS)
 def test_the_case_table_through_the_hook(world: World, case: C.Case) -> None:
     row, text, took = world.run(case)
-    expected = _expected(case)
+    expected = case.row  # an ``escape-ruled`` case denies too: no escape under target (Sam, 2026-11-30)
     assert row == expected, f"{case.cmd!r} from {case.cwd}: expected {expected or 'allow'}, got {row or 'allow'} ({text[:200]})"
     if row is not None:
         assert len(text.encode()) <= 400, f"the deny text is over 400 bytes ({len(text.encode())})"

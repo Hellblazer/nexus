@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The guard's call into the ``target`` rule (RDR-260 Decision 2): trigger, verdict, escape, oracle, deny.
+"""The guard's call into the ``target`` rule (RDR-260 Decision 2): trigger, verdict, oracle, deny.
 
 ``subagent_git_write_requires_orchestrator.body`` calls :func:`run` under ``target`` and ``strict``, and :func:`trigger`
 to decide whether the committed settings copy is worth reading. A deny exits through ``lib.deny``; a return means the
@@ -20,12 +20,10 @@ from _git_target_resolver import Budget, GitResolver, TOTAL_BUDGET_S, windows_bu
 #: The hook's single deadline, measured from the guard's start: the registration times out at 5 seconds.
 DEADLINE_S = 4.0
 
-#: The ``# routing-allow: <reason>`` escape. It NEVER overrides the rows in ``ESCAPE_NEVER``: the seatbelt has no escape, so
-#: ``target`` (a deny-superset of it) cannot have one for its rows, and a failure path stays closed. Whether it overrides
-#: every other row waits on Sam's ruling (nexus-h0krx.1 review, 2026-11-29): flip this one switch to end it. The case table
-#: and ``tests/test_git_target_unit.py`` pin both rulings.
-ESCAPE_OVERRIDES_OTHER_ROWS = True
-ESCAPE_NEVER: frozenset[str] = frozenset({"B1", "FAIL"})
+#: The ``# routing-allow: <reason>`` escape does not apply under ``target`` or ``strict``: no row, a failure path included, lets a
+#: command through on a comment (Sam, 2026-11-30, T2 ``nexus/sam-ruling-rdr260-escape-and-windows-ceiling-2026-11-30``). The
+#: seatbelt has no escape and ``target`` is a deny-superset of it; the ruling extends that to every row. The case table and
+#: ``tests/test_git_target_unit.py`` pin a deny for each row with the comment on the command.
 
 #: Text only: a git, gh or hub word, or an expansion as a command word (the shapes of a hidden command).
 _GIT_TRIGGER_RE = re.compile(
@@ -37,10 +35,6 @@ _GIT_TRIGGER_RE = re.compile(
 def trigger(command: str) -> bool:
     """Does *command* have the text of a git, gh or hub command, or of a hidden one."""
     return _GIT_TRIGGER_RE.search(command) is not None
-
-
-def escape_applies(row: str) -> bool:
-    return ESCAPE_OVERRIDES_OTHER_ROWS and row not in ESCAPE_NEVER
 
 
 def gate(
@@ -74,11 +68,6 @@ def gate(
         except BaseException:  # noqa: BLE001
             pass
     if v is None:
-        return
-    if lib.should_skip_for_reason(command) and escape_applies(v.row):
-        log(f"{mode}:target_escape_{v.row}", lib.extract_escape_reason(command))
-        if mode == "target":
-            lib.pass_through()
         return
     log(f"{mode}:target_deny_{v.row}", v.reason)
     clause = None

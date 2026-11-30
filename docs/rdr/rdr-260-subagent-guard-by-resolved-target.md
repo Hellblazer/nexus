@@ -1076,7 +1076,9 @@ reviewers' blockers are fixed; the change ships in a conexus PyPI release
 
 #### Step 1: Flip
 
-After the release is installed, one commit sets `.nexus/project.json`
+Before the flip, the Windows hook p95 is re-measured on an idle qwent (no CI leg or
+other run holding it) and recorded on the bead against the 1,000 ms ceiling
+(Decided at accept, item 10). After the release is installed, one commit sets `.nexus/project.json`
 `subagent_git` to `"target"`. Windows `--check` before the push.
 
 #### Step 2: The oracle
@@ -1237,6 +1239,16 @@ Sam then ruled on the three row C triggers the critiques added (T2
    primary's path. That reads the ruling as written and drops no cover.
 8. Loopback ssh: denied when the remote text names git, gh or hub and the
    primary's path; ssh-config aliases to this machine stay a named gap.
+
+Sam then ruled on the two items the Phase 1 review left open (T2 `nexus/sam-ruling-rdr260-escape-and-windows-ceiling-2026-11-30`), items 9 and 10:
+
+9. No escape under `target`: a `# routing-allow: <reason>` comment passes no
+   command the rule denies, on any row (the T2 title above, ruling 1; "No
+   escape under target"). `strict` runs the target rule first, so it takes the
+   same ruling.
+10. The Windows p95 ceiling stays 1,000 ms; it is re-measured on an idle host
+    before the soak (the T2 title above, ruling 2; "Keep 1,000 ms and
+    re-measure on an idle host before the soak").
 
 ## Test Plan
 
@@ -1432,3 +1444,4 @@ temporary log.
   oracle inside the 5-second bound and compared at SubagentStop. Also: `.git`
   interior paths count as the primary, the oracle's cost is not "nexus
   only", the spawn and line counts, and a stale history line.
+- 2026-11-30: Sam's rulings on the Phase 1 review's two open items (T2 `nexus/sam-ruling-rdr260-escape-and-windows-ceiling-2026-11-30`) applied: no escape under `target` (Decided at accept, item 9, and the guard's escape branch is removed), and the Windows ceiling stays 1,000 ms with an idle-host re-measure before the soak (item 10, Phase 2 Step 1).
