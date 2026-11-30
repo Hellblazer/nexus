@@ -756,10 +756,12 @@ def main(argv: Sequence[str] | None = None, *, run: Runner = subprocess.run,
     ssh call goes through *beat* (default :func:`run_with_heartbeat`); with an
     injected *run* and no *beat* it goes through *run*, as tests want."""
     watch: SummaryWatch | None = None
+    ran: list[bool] = []  # set once the remote run is invoked: --check and local refusals are never judged by a summary
     if beat is None and run is subprocess.run:
         watch = SummaryWatch()
 
         def beat(ssh_argv: Sequence[str]) -> int:
+            ran.append(True)
             return run_with_heartbeat(ssh_argv, tee=watch.feed)
     try:
         code = _main(argv, run=run, beat=beat)
@@ -769,7 +771,7 @@ def main(argv: Sequence[str] | None = None, *, run: Runner = subprocess.run,
     except (subprocess.CalledProcessError, OSError) as exc:
         _say(f"windows_hand_test: setup failed: {exc}", err=True)
         return SETUP_FAILED
-    if watch is not None:
+    if watch is not None and ran:
         watch.close()
         gaps = watch.unsummarised()
         if code == 0 and watch.started and not watch.seen:
