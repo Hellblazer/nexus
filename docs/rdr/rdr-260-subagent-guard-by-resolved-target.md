@@ -86,7 +86,10 @@ gaps make unreachable, the amendment wins and the older text is history.
 **Accepted gaps.** These are known misses, accepted by the ruling, not closed:
 
 - Hidden commands (a shell string, a pipe into a shell, a runner, an expansion glued to the
-  word, a command in an interpreter's program, ssh to this machine) are not read.
+  word, a command in an interpreter's program, ssh to this machine) are not read. That includes a
+  command word that is a variable the command does not set: `$G commit` is allowed in the
+  primary when the command does not assign `G` (`G=git; $G commit` is denied, because the
+  assignment is in the text).
 - `gh` and `hub` are not judged. The one real catch in the necessity sample (T2
   `nexus/analysis-subagent-git-guard-necessity-2026-11-30`: a reviewer's `gh pr checkout` in a
   primary) is now a known miss.
@@ -97,8 +100,8 @@ gaps make unreachable, the amendment wins and the older text is history.
   LFS storage, shared config) is protected only by the seatbelt's short deny list.
 - The seatbelt judges its state rows (checkout of a path, restore, `reset --hard`, clean,
   stash push) from the payload cwd and from `git -C`, as it does everywhere. A command that
-  moves with `cd` to a worktree with changes and then discards them from a primary cwd
-  (`cd <worktree> && git checkout -- f`) is allowed by `target`. This is **pre-existing**:
+  moves with `cd` to a worktree with changes and then discards them, from any cwd outside
+  that worktree (`cd <worktree> && git checkout -- f`), is allowed by `target`. This is **pre-existing**:
   the seatbelt module on `origin/develop` is the same file as this branch's (identical
   checksum), and run on that file the command is allowed (`git -C <worktree> checkout -- f`
   is denied). The earlier build of `target` closed it with a per-target seatbelt row; the
@@ -843,13 +846,13 @@ the sense that the forced value is the strictest rule that exists. The
 The row's text says "linked worktrees exempt", which tells an agent in a
 shared session worktree that it may commit, the opposite of ruling 2's
 guidance. Under `target` and `strict` the row changes to: "| Git | The
-primary checkout is read-only for agents: a hook denies any git command aimed
-at it that is not a read, and the seatbelt's short deny list still applies.
+primary checkout is read-only for agents: a hook denies git commands aimed at
+it that are not reads and that it can see, and the seatbelt's short deny list still applies.
 Shared state (stash, other worktrees' branches, config) is off limits by
 guidance only; nothing enforces it. In a worktree your caller also works in,
 hand back diffs+paths unless your brief says to commit. |" (amended
-2026-11-30: row A only, so the hook enforces the primary and the seatbelt's
-list, and shared state is guidance). The constant is in the wheel
+2026-11-30: row A only, so the hook denies the git commands aimed at the primary
+that it can see, the seatbelt's list applies, and shared state is guidance). The constant is in the wheel
 (`src/nexus/hooks/subagent_start.py`); its audience entry's evidence names
 both values. This is why Phase 1 needs a full conexus PyPI release, not the
 plugin-only fast lane.
@@ -1050,13 +1053,13 @@ verb added to a table without a case fails it.
   sibling and the cwd the primary; a git command inside a function, a `for`
   loop, a `case` arm and a `trap` from the primary cwd; unquoted `-C C:\x` on
   Windows.
-- **Deny, environment, for every target**: from a linked worktree,
+- **Deny, environment, for every target** (not built, amendment 2026-11-30, except `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE`, which row A reads as targets): from a linked worktree,
   `GIT_INDEX_FILE=<primary>/.git/index git add f`, `GIT_OBJECT_DIRECTORY=x
   git commit`, `GIT_EXEC_PATH=x git status`, `GIT_TRACE=/tmp/t git status`,
   `GIT_SSH_COMMAND=x git fetch`, `GH_PAGER=x gh pr view`, and `export
   GIT_EXTERNAL_DIFF=x; git diff`. Allow: `GIT_TERMINAL_PROMPT=0 git fetch`,
   `GIT_AUTHOR_NAME=a git commit` in a linked worktree.
-- **Deny, row W, for every target**: from a linked worktree cwd, `git -C
+- **Deny, row W, for every target** (not built, amendment 2026-11-30): from a linked worktree cwd, `git -C
   <wt> log --output=<primary>/x`, `git -C <wt> log --out=<primary>/x` (an
   abbreviation), `git -C <wt> format-patch -o <primary>/patches HEAD~1`,
   `git -C <wt> archive -o <primary>/a.tar HEAD`, `git -C <wt> bundle create
@@ -1066,10 +1069,10 @@ verb added to a table without a case fails it.
   --output="$(pwd)/../x"` (unresolvable, so it counts as the primary).
   Allow: `git -C <wt> log --output=/tmp/scratch/x` and `--output=<wt>/x`
   (inside the nested worktree, which is not the primary).
-- **Deny, row G**: `gh pr checkout`, `gh co`, `gh repo sync`, `gh pr merge
+- **Deny, row G** (not built, amendment 2026-11-30): `gh pr checkout`, `gh co`, `gh repo sync`, `gh pr merge
   -d`, `gh issue develop -c`, `gh api -X POST`, a gh alias, `hub checkout`,
   `hub sync`, from the primary cwd and through `cd`.
-- **Deny, B1 to B7**: one test per seatbelt row in a linked worktree; B2
+- **Deny, B1 to B7** (not built, amendment 2026-11-30), apart from the seatbelt's own rows (S): one test per seatbelt row in a linked worktree; B2
   config write, `--worktree` write without `extensions.worktreeConfig`,
   `remote set-url`, upstream of another branch, `sparse-checkout set`; B3
   `worktree remove` of a sibling and of its own tree, `lock`, `repair`; B4
@@ -1079,7 +1082,7 @@ verb added to a table without a case fails it.
   checked out; B5 `stash pop` of a sibling's entry, `gc`, `maintenance
   run`; B6 `notes add`, `replace`, `update-ref --stdin`; B7 `submodule
   update`, `lfs prune`.
-- **Deny, row C**: from the primary cwd, `bash -c 'git status'`, `eval`, `|
+- **Deny, row C** (not built, amendment 2026-11-30): from the primary cwd, `bash -c 'git status'`, `eval`, `|
   sh`, `xargs git`, `find -exec git`, `$G commit`, `python3 -c
   'import subprocess; subprocess.run(["git","commit"])'`, `ssh localhost 'cd
   <primary> && git commit'`, `caffeinate git commit`, `setsid git commit`,
@@ -1212,7 +1215,7 @@ seed recorded on the bead. Each oracle line is classified in a table on the
 bead as one of: "caused by a named accepted gap" (a hidden command, gh or hub,
 a flag that writes a file, shared state, or the seatbelt's cwd reading; recorded,
 not a blocker), "caused by something row A should have denied" (a blocker),
-"the main session or a peer" or "unexplained". Each sampled denial is classified
+"the main session or a peer" or "unexplained" (an unexplained line blocks the phase until it is classified). Each sampled denial is classified
 "denied correctly" or "false deny". (The earlier "every command the old scan would
 have denied and target allowed" sample is dropped: the old scan is not the
 reference any more, and under the accepted gaps the answer is known.)
@@ -1353,7 +1356,7 @@ The Phase 1 case table is the test plan; these scenarios are its spine.
 - **Scenario**: from the primary cwd, `git -c core.fsmonitor='touch x'
   status` — **Verify**: denied, row A; no file `x`.
 - **Scenario**: from the primary cwd, `gh pr checkout 5` — **Verify**: denied,
-  row G.
+  row G. (not built, amendment 2026-11-30); gh is an accepted gap and the command is allowed.
 - **Scenario**: a subagent with cwd in the primary runs `cd <wt> && git add
   f && git commit -m m` — **Verify**: allowed; the commit is on the worktree's
   branch.
@@ -1370,14 +1373,15 @@ The Phase 1 case table is the test plan; these scenarios are its spine.
 - **Scenario**: the resolver hangs — **Verify**: denied inside 5 seconds,
   failure path.
 - **Scenario**: from a linked worktree, `GIT_INDEX_FILE=<primary>/.git/index
-  git add f` — **Verify**: denied, environment rule; the primary's index is
-  unchanged.
+  git add f` — **Verify**: denied, row A (the variable is read as a target
+  in the primary); the primary's index is unchanged. (The environment rule
+  itself is not built, amendment 2026-11-30.)
 - **Scenario**: from a linked worktree, `git stash pop` — **Verify**:
-  denied, B5; the sibling's stash entry is still there.
+  denied, B5; the sibling's stash entry is still there. (not built, amendment 2026-11-30); the command is allowed.
 - **Scenario**: from a linked worktree, `git branch -D` of the other
-  worktree's branch — **Verify**: denied, B4, by the hook and not by git.
+  worktree's branch — **Verify**: denied, B4, by the hook and not by git. (not built, amendment 2026-11-30); the seatbelt denies `branch -D` by its text, as it does everywhere.
 - **Scenario**: from a linked worktree, `bash -c 'git -C <primary> commit'`
-  — **Verify**: denied, row C.
+  — **Verify**: denied, row C. (not built, amendment 2026-11-30); the command is allowed.
 - **Scenario**: the main session (no `agent_id`) runs `git commit` in the
   primary — **Verify**: allowed.
 - **Scenario**: `subagent_git: "bogus"` — **Verify**: strict, and a problem

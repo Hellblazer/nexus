@@ -452,6 +452,26 @@ def test_the_failure_path_trigger_names_every_git_verb_after_an_expansion() -> N
     assert not G.verdict_relevant("$CC -O2 main.c") and not G.verdict_relevant("ls -la")
 
 
+def test_raw_path_exists_checks_the_part_before_the_first_dotdot_on_every_os(monkeypatch) -> None:
+    """Win32 collapses ``X\\..`` before it looks, so ``lexists`` of the whole path says yes for a missing ``X``; the rule must say no.
+    ``os.path.lexists`` is faked to answer as Win32 does (the whole path exists, the prefix does not), so this runs on every OS."""
+    import _git_target_parse as P  # noqa: PLC0415
+
+    present = {"/scratch", "/scratch/real"}
+
+    def fake(path: str) -> bool:
+        collapsed = os.path.normpath(path)  # what Win32 does to ``..`` before it touches the disk
+        return collapsed in present or (path in present)
+
+    monkeypatch.setattr(P.os.path, "lexists", fake)
+    assert fake("/scratch/missing/..") and not fake("/scratch/missing"), "the fake answers as Win32 does"
+    assert P.raw_path_exists("/scratch/missing/..") is False, "a missing prefix before the first .. cannot be placed"
+    assert P.raw_path_exists("/scratch/missing/../real") is False
+    assert P.raw_path_exists("/scratch/real/..") is True
+    assert P.raw_path_exists("/scratch/real") is True
+    assert P.raw_path_exists("/scratch/nothing") is False
+
+
 def test_an_abbreviation_of_an_allowed_flag_is_not_on_the_allowlist() -> None:
     assert T.read_only_ok("diff", ["--stat"])[0] is True
     assert T.read_only_ok("diff", ["--sta"])[0] is False

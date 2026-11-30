@@ -346,12 +346,12 @@ def parse(command: str, cwd: str) -> Parsed:
     cdpath = "CDPATH" in os.environ
     out.home_reassigned = HOME_ASSIGN_RE.search(command) is not None
     out.makes_links = LINKS_RE.search(command) is not None
-    _parse_text(command, frozenset({cwd or None}), out, bodies, 0, False, cdpath)
+    _parse_text(command, frozenset({cwd or None}), out, bodies, 0, cdpath)
     return out
 
 
 def _parse_text(
-    text: str, start: frozenset, out: Parsed, bodies: list[str], depth: int, sub: bool, cdpath_env: bool,
+    text: str, start: frozenset, out: Parsed, bodies: list[str], depth: int, cdpath_env: bool,
 ) -> None:
     if depth > _sb._MAX_DEPTH:
         raise ParseFailure("substitution nesting")
@@ -361,9 +361,9 @@ def _parse_text(
         raise ParseFailure("tokenize")
     events = _events(toks)
     seen_dirs: set = set(start)
-    _interpret(events, start, out, bodies, sub, cdpath_env, seen_dirs)
+    _interpret(events, start, out, bodies, cdpath_env, seen_dirs)
     for body in sub_bodies:
-        _parse_text(body, frozenset(seen_dirs) or start, out, [], depth + 1, True, cdpath_env)
+        _parse_text(body, frozenset(seen_dirs) or start, out, [], depth + 1, cdpath_env)
 
 
 def _regions(events: list[tuple[str, object]]) -> list[bool]:
@@ -418,7 +418,7 @@ def _regions(events: list[tuple[str, object]]) -> list[bool]:
 
 
 def _interpret(
-    events: list[tuple[str, object]], start: frozenset, out: Parsed, bodies: list[str], sub: bool, cdpath_env: bool,
+    events: list[tuple[str, object]], start: frozenset, out: Parsed, bodies: list[str], cdpath_env: bool,
     seen_dirs: set,
 ) -> None:
     regions = _regions(events)

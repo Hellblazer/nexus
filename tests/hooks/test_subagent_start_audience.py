@@ -27,8 +27,8 @@ _ORCH_ROWS = (
     "wins |\n"
 )
 _GIT_ROW = (
-    "| Git | The primary checkout is read-only for agents: a hook denies any git command aimed at it "
-    "that is not a read, and the seatbelt's short deny list still applies. Shared state (stash, other "
+    "| Git | The primary checkout is read-only for agents: a hook denies git commands aimed at it that are "
+    "not reads and that it can see, and the seatbelt's short deny list still applies. Shared state (stash, other "
     "worktrees' branches, config) is off limits by guidance only; nothing enforces it. In a worktree "
     "your caller also works in, hand back diffs+paths unless your brief says to commit. |\n"
 )
