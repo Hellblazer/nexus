@@ -410,23 +410,23 @@ exactly these changes and copies every other byte:
 | R3 | `` Dispatch `<n>` `` or `` dispatch `<n>` `` | rename | code-review-expert.md:273, 282 |
 | R4 | `## Next Step: <n>` | rename | code-review-expert.md:292 |
 | R5 | `Use <n> for` or `Use <n> to` | rename | codebase-deep-analyzer.md:13-15 |
-| K1 | `agent="<n>"`, and "attributes this write to the `<n>` role" | keep | code-review-expert.md:76-77; substantive-critic.md:77-78; deep-analyst.md:77-78, 211, 223; codebase-deep-analyzer.md:77-78; test-validator.md:76-77 |
+| K1 | `agent="<n>"`, and "attributes this write to the <n> role" (bare) | keep | code-review-expert.md:76-77; substantive-critic.md:77-78; deep-analyst.md:77-78, 211, 223; codebase-deep-analyzer.md:77-78; test-validator.md:76-77 |
 | K2 | `created_by="<n>"` | keep | deep-analyst.md:30, 257; codebase-deep-analyzer.md:30, 246, 247 |
 | K3 | `"source_agent": "<n>"` | keep | deep-analyst.md:109; codebase-deep-analyzer.md:109 |
 | K4 | `<n>` inside a `tags="..."` value | keep | deep-analyst.md:222, 249; codebase-deep-analyzer.md:215 |
 | K5 | a Relationship line, `- **vs <n>**:` and the name in its text | keep | code-review-expert.md:358, 360; substantive-critic.md:243-244; deep-analyst.md:295-296; codebase-deep-analyzer.md:266, 268; test-validator.md:296 |
-| K6 | the role named as a peer, not a target: "the same convention `<n>` uses", "`<n>` emits", "`<n>` owns coverage analysis", "`<n>` findings link to" | keep | code-review-expert.md:263, 288, 310; deep-analyst.md:258 |
+| K6 | the role named as a peer, not a target: "the same convention \`<n>\` uses" and "\`<n>\` emits" (backticked in the source), "<n> owns coverage analysis" and "<n> findings link to" (bare) | keep | code-review-expert.md:263, 310 (backticked), 288 (bare); deep-analyst.md:258 (bare) |
 
-  Line 2 of each source, `name:`, is the frontmatter rule above, not a table
-  row. That is every occurrence of the five names in the five sources at
-  this tree (`grep -nE` for the five names over `conexus/agents/` and the five
-  files). Kept rows keep the plugin name on purpose: attributions keep T2
-  records, catalog links and the gate rollup slicing as before, and a
-  comparison names the role, not a copy to start. The rows' patterns, not
-  these line numbers, are what the generator applies; Phase 2 Step 4 writes
-  the fixed site list against the cut bodies, and an occurrence that matches
-  no row stops the generator with the file and line, so a body edit that adds
-  a name forces a row choice before the copies regenerate.
+Line 2 of each source, `name:`, is the frontmatter rule above, not a table
+row. With it, the table covers every occurrence of the five names in the
+five sources at this tree (`grep -nE` for the five names over the five files
+in `conexus/agents/`). Kept rows keep the plugin name on purpose: attributions keep T2
+records, catalog links and the gate rollup slicing as before, and a
+comparison names the role, not a copy to start. The rows' patterns, not
+these line numbers, are what the generator applies; Phase 2 Step 4 writes
+the fixed site list against the cut bodies, and an occurrence that matches
+no row stops the generator with the file and line, so a body edit that adds
+a name forces a row choice before the copies regenerate.
 
 `memory: user` is copied as is, so each copy keeps agent memory under its own
 name (`~/.claude/agent-memory/` keyed by the new name); the plugin agents'
