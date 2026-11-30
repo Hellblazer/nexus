@@ -30,8 +30,10 @@ follow from that:
   then ``source_path``: the order ``AspectRepository.getAspectByDocId`` returns
   them in), and the re-read that stops ``--apply`` deleting from a stale plan.
 
-No Liquibase uniqueness constraint backs this yet: that waits for the existing
-duplicates to be cleaned.
+The engine's unique index on ``(tenant_id, collection_id, doc_id)`` (changeset ``aspects-006-2``,
+nexus-8ps97) backs this from the engine release that carries it. It is built only on a store with no
+duplicate: a store that still holds some skips it at every boot and the engine logs one warning naming
+``nx enrich aspects-duplicates --apply``, which is the step that clears them.
 """
 from __future__ import annotations
 

@@ -150,16 +150,23 @@ final class Rdr229RenameSeeds {
         // NOT NULL now, reversing fk-001-2's nullable conversion -- the second row
         // used to be DOC-LESS (doc_id=NULL); that state is no longer representable,
         // so it is now a second row against the same doc, distinguished by source_path.
-        ctx.insertInto(DOCUMENT_ASPECTS, DOCUMENT_ASPECTS.TENANT_ID, DOCUMENT_ASPECTS.COLLECTION,
-                       DOCUMENT_ASPECTS.SOURCE_PATH, DOCUMENT_ASPECTS.EXTRACTED_AT, DOCUMENT_ASPECTS.MODEL_VERSION,
-                       DOCUMENT_ASPECTS.EXTRACTOR_NAME, DOCUMENT_ASPECTS.DOC_ID, DOCUMENT_ASPECTS.SOURCE_URI, DOCUMENT_ASPECTS.COLLECTION_ID)
-           .values(tenant, coll, "/p/a1.md", OffsetDateTime.now(), "v1", "docling", "rn-doc-1", "file:///p/a1.md", CollectionIds.require(ctx, tenant, coll))
-           .execute();
-        ctx.insertInto(DOCUMENT_ASPECTS, DOCUMENT_ASPECTS.TENANT_ID, DOCUMENT_ASPECTS.COLLECTION,
-                       DOCUMENT_ASPECTS.SOURCE_PATH, DOCUMENT_ASPECTS.EXTRACTED_AT, DOCUMENT_ASPECTS.MODEL_VERSION,
-                       DOCUMENT_ASPECTS.EXTRACTOR_NAME, DOCUMENT_ASPECTS.DOC_ID, DOCUMENT_ASPECTS.SOURCE_URI, DOCUMENT_ASPECTS.COLLECTION_ID)
-           .values(tenant, coll, "/p/a2.md", OffsetDateTime.now(), "v1", "docling", "rn-doc-1", "file:///p/a2.md", CollectionIds.require(ctx, tenant, coll))
-           .execute();
+        // nexus-8ps97: two aspect rows of one document, as a store before the unique index holds. The engine under test boots, completes the stamp
+        // move and walks again, and that walk builds the index; the drop and both inserts are one transaction, so a build cannot land between them
+        // (its SHARE lock waits for the commit, then finds the duplicate and is skipped).
+        ctx.transaction(cfg -> {
+            DSLContext t = cfg.dsl();
+            PgContainerHelper.allowLegacyDuplicateAspects(t);
+            t.insertInto(DOCUMENT_ASPECTS, DOCUMENT_ASPECTS.TENANT_ID, DOCUMENT_ASPECTS.COLLECTION,
+                           DOCUMENT_ASPECTS.SOURCE_PATH, DOCUMENT_ASPECTS.EXTRACTED_AT, DOCUMENT_ASPECTS.MODEL_VERSION,
+                           DOCUMENT_ASPECTS.EXTRACTOR_NAME, DOCUMENT_ASPECTS.DOC_ID, DOCUMENT_ASPECTS.SOURCE_URI, DOCUMENT_ASPECTS.COLLECTION_ID)
+               .values(tenant, coll, "/p/a1.md", OffsetDateTime.now(), "v1", "docling", "rn-doc-1", "file:///p/a1.md", CollectionIds.require(t, tenant, coll))
+               .execute();
+            t.insertInto(DOCUMENT_ASPECTS, DOCUMENT_ASPECTS.TENANT_ID, DOCUMENT_ASPECTS.COLLECTION,
+                           DOCUMENT_ASPECTS.SOURCE_PATH, DOCUMENT_ASPECTS.EXTRACTED_AT, DOCUMENT_ASPECTS.MODEL_VERSION,
+                           DOCUMENT_ASPECTS.EXTRACTOR_NAME, DOCUMENT_ASPECTS.DOC_ID, DOCUMENT_ASPECTS.SOURCE_URI, DOCUMENT_ASPECTS.COLLECTION_ID)
+               .values(tenant, coll, "/p/a2.md", OffsetDateTime.now(), "v1", "docling", "rn-doc-1", "file:///p/a2.md", CollectionIds.require(t, tenant, coll))
+               .execute();
+        });
         // document_highlights: 1. hygiene-001 step 3: source_uri is NOT NULL now too.
         ctx.insertInto(DOCUMENT_HIGHLIGHTS, DOCUMENT_HIGHLIGHTS.TENANT_ID, DOCUMENT_HIGHLIGHTS.DOC_ID,
                        DOCUMENT_HIGHLIGHTS.COLLECTION, DOCUMENT_HIGHLIGHTS.SOURCE_URI,

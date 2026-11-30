@@ -721,6 +721,11 @@ class TestDefaultExtraction:
         covered = note("bocft covered note")   # a row under its CHUNK HASH, which is neither file_path nor title
         gap = note("bocft gap note")           # no row at all: the control
         dup = note("bocft duplicated note")    # two rows, as writers left them before the one-row rule
+        # nexus-8ps97: the engine's unique index (aspects-006-2) refuses a second row for a document, and so does the
+        # import verb (it replaces). A store that holds duplicates is one from before the index, so the index is
+        # dropped here, and put back after step 3 has cleaned the duplicates.
+        from tests.upgrade._substrate_sql import psql  # noqa: PLC0415 — deferred: boots the substrate lazily
+        psql("DROP INDEX IF EXISTS nexus.idx_doc_aspects_id_doc_id_uq")
         with T2Database(db_path) as db:
             assert db.document_aspects.upsert(_make_record(source_path="c" * 64, doc_id=covered)) is True
             # Duplicates are planted with the IMPORT verb: the live upsert replaces a document's other rows.
@@ -765,6 +770,8 @@ class TestDefaultExtraction:
         assert left == ["bocft duplicated note"], "step 3: one row per document"
         again = json.loads(CliRunner().invoke(enrich, ["aspects-duplicates", "--collection", "knowledge__delos", "--json"]).stdout)
         assert again["duplicates"] == [], "step 3: clean"
+        psql("CREATE UNIQUE INDEX IF NOT EXISTS idx_doc_aspects_id_doc_id_uq "
+             "ON nexus.document_aspects (tenant_id, collection_id, doc_id)")
 
     def test_done_summary_reports_by_extractor_when_shape_routed(
         self, env, monkeypatch: pytest.MonkeyPatch,

@@ -638,6 +638,7 @@ class CatalogRenameCollectionTest {
         // NOT NULL now, reversing fk-001-2's nullable conversion -- the second row
         // used to be DOC-LESS (doc_id=NULL); that state is no longer representable,
         // so it is now a second row against the same doc, distinguished by source_path.
+        PgContainerHelper.allowLegacyDuplicateAspects(ctx);   // nexus-8ps97: two aspect rows of one document, as a store before the unique index holds
         ctx.insertInto(DOCUMENT_ASPECTS, DOCUMENT_ASPECTS.TENANT_ID, DOCUMENT_ASPECTS.COLLECTION,
                        DOCUMENT_ASPECTS.SOURCE_PATH, DOCUMENT_ASPECTS.EXTRACTED_AT, DOCUMENT_ASPECTS.MODEL_VERSION,
                        DOCUMENT_ASPECTS.EXTRACTOR_NAME, DOCUMENT_ASPECTS.DOC_ID, DOCUMENT_ASPECTS.SOURCE_URI, DOCUMENT_ASPECTS.COLLECTION_ID)

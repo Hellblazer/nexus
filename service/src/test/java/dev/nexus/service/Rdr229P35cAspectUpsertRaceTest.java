@@ -34,6 +34,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * RDR-229 P3.5c (nexus-p2m1x.25): the two-writer race on one switched upsert, {@code AspectRepository#upsertAspect} on
  * {@code document_aspects}, with the writers on opposite twins.
  *
+ * <p>nexus-8ps97: {@code upsertAspect} serializes the writers of ONE document behind an advisory lock
+ * ({@code AspectDocIdReplace#lockDocument}), and two of them on one document and one row would never reach the shared unique index
+ * together. So the two writers here write the same row for two DIFFERENT documents (the row ends with the later writer's, as it
+ * always did), which share no lock: the race is the twin keys', as before.
+ *
  * <p>One writer has gate 3 latched and arbitrates on the id key {@code (tenant_id, collection_id, source_path)}; the other still
  * arbitrates on the name key {@code (tenant_id, collection, source_path)} (an instance that has not seen the latch, or the same
  * install the moment before it). They write the same new row at once. Each one's speculative insert passes its own arbiter's check
@@ -59,6 +64,8 @@ class Rdr229P35cAspectUpsertRaceTest extends AtomicWriteTestBase {
         registerCollection(collection);
         String doc = "p35c.race." + seq.incrementAndGet();
         registerDoc(doc, collection);
+        String otherDoc = "p35c.race." + seq.incrementAndGet();
+        registerDoc(otherDoc, collection);
         var onId = new AspectRepository(tenantScope, () -> true);
         var onName = new AspectRepository(tenantScope, Gate3.never());
 
@@ -74,9 +81,8 @@ class Rdr229P35cAspectUpsertRaceTest extends AtomicWriteTestBase {
                     String path = "race-" + rounds + ".pdf";
                     var barrier = new CyclicBarrier(2);
                     List<Future<Throwable>> writers = new ArrayList<>();
-                    for (AspectRepository repo : List.of(onId, onName)) {
-                        writers.add(pool.submit(writer(repo, collection, path, doc, barrier)));
-                    }
+                    writers.add(pool.submit(writer(onId, collection, path, doc, barrier)));
+                    writers.add(pool.submit(writer(onName, collection, path, otherDoc, barrier)));
                     for (Future<Throwable> w : writers) {
                         assertThat(w.get(60, TimeUnit.SECONDS)).as("round %d: neither writer sees a 23505", rounds).isNull();
                     }

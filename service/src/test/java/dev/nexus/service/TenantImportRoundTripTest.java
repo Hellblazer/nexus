@@ -27,6 +27,7 @@ import org.junit.jupiter.api.TestInstance;
 
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
 import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
+import static dev.nexus.service.jooq.nexus.Tables.DOCUMENT_ASPECTS;
 
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
@@ -444,6 +445,51 @@ class TenantImportRoundTripTest {
         assertThat(runPlans(second)).isEqualTo(runPlans(SRC)).isNotEmpty();
         assertThat(topicRefs(second)).isEqualTo(topicRefs(SRC)).isNotEmpty();
         assertThat(resolution(second).stream().filter(r -> r.unresolved() > 0)).isEmpty();
+    }
+
+    /**
+     * nexus-8ps97: a file exported from an install that still held two aspect rows for one document cannot load while the unique
+     * index (aspects-006-2) stands: the load is a fidelity copy and does not choose which row to drop. It is refused by name,
+     * with the step that clears it on the source, and nothing of the file is written.
+     */
+    @Test
+    void aFileHoldingTwoAspectRowsForOneDocumentIsRefusedByName_whileTheUniqueIndexStands() throws Exception {
+        String source = "t-imp-rt-dupsrc";
+        String sourceToken = env.newTenant(source);
+        List<String> failures = new ArrayList<>();
+        env.su(ctx -> {
+            TenantExportBatteryTest.Seed.rows(ctx, source, 1, failures);
+            TenantExportBatteryTest.Seed.fillNulls(ctx, source, failures);
+            // the store of an install that predates the index: no index, one document with two rows
+            PgContainerHelper.allowLegacyDuplicateAspects(ctx);
+            var row = DOCUMENT_ASPECTS.as("row");
+            ctx.insertInto(DOCUMENT_ASPECTS, DOCUMENT_ASPECTS.TENANT_ID, DOCUMENT_ASPECTS.COLLECTION, DOCUMENT_ASPECTS.COLLECTION_ID,
+                    DOCUMENT_ASPECTS.SOURCE_PATH, DOCUMENT_ASPECTS.EXTRACTED_AT, DOCUMENT_ASPECTS.MODEL_VERSION,
+                    DOCUMENT_ASPECTS.EXTRACTOR_NAME, DOCUMENT_ASPECTS.SOURCE_URI, DOCUMENT_ASPECTS.DOC_ID)
+                .select(ctx.select(row.TENANT_ID, row.COLLECTION, row.COLLECTION_ID, DSL.concat(row.SOURCE_PATH, DSL.inline("-dup")),
+                        row.EXTRACTED_AT, row.MODEL_VERSION, row.EXTRACTOR_NAME, row.SOURCE_URI, row.DOC_ID)
+                    .from(row).where(row.TENANT_ID.eq(source)).orderBy(row.ID).limit(1))
+                .execute();
+            return null;
+        });
+        assertThat(failures).as("the seed").isEmpty();
+        var withDuplicate = env.export(sourceToken);
+        env.su(ctx -> {
+            ctx.deleteFrom(DOCUMENT_ASPECTS)
+                .where(DOCUMENT_ASPECTS.TENANT_ID.eq(source).and(DOCUMENT_ASPECTS.SOURCE_PATH.like("%-dup"))).execute();
+            ctx.createUniqueIndex("idx_doc_aspects_id_doc_id_uq").on(DOCUMENT_ASPECTS,
+                DOCUMENT_ASPECTS.TENANT_ID, DOCUMENT_ASPECTS.COLLECTION_ID, DOCUMENT_ASPECTS.DOC_ID).execute();
+            return null;
+        });
+
+        String tenant = "t-imp-rt-dupdst";
+        String token = env.newTenant(tenant);
+        JsonNode end = env.restore(token, withDuplicate);
+
+        assertThat(end.get("state").asText()).as(end.toString()).isEqualTo("failed");
+        assertThat(end.toString()).contains("more than one aspect row for document")
+            .contains("nx enrich aspects-duplicates --apply");
+        assertThat(env.count("document_aspects", tenant)).as("nothing of the file was written").isZero();
     }
 
     @Test

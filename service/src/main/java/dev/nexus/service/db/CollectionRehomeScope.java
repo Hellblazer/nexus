@@ -12,6 +12,7 @@ import org.jooq.impl.DSL;
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENTS;
 import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
+import static dev.nexus.service.jooq.nexus.Tables.DOCUMENT_ASPECTS;
 
 /**
  * Which rows a collection re-home reads and moves in each content table (RDR-229 P3.5a, bead nexus-p2m1x.23; linda's ruling
@@ -197,6 +198,16 @@ final class CollectionRehomeScope {
                     .eq((Field) t.table().field(f.getName())));
             }
             where = where.and(DSL.notExists(ctx.selectOne().from(peer).where(match)));
+        }
+        if ("document_aspects".equals(t.table().getName())) {
+            // nexus-8ps97: the unique index of aspects-006-2 (tenant, collection id, doc_id) is not a UniqueKey of the generated table, so
+            // the loop above cannot see it: a row whose document the target already holds a row of stays at the source, as a row at a
+            // path the target holds does.
+            var peer = DOCUMENT_ASPECTS.as("rehome_peer_doc");
+            where = where.and(DSL.notExists(ctx.selectOne().from(peer)
+                .where(of(peer.COLLECTION, peer.COLLECTION_ID, byId, target, targetId)
+                    .and(peer.TENANT_ID.eq(DOCUMENT_ASPECTS.TENANT_ID))
+                    .and(peer.DOC_ID.eq(DOCUMENT_ASPECTS.DOC_ID)))));
         }
         return where;
     }

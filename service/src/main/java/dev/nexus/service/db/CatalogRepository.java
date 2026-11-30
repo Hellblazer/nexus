@@ -7526,7 +7526,8 @@ public final class CatalogRepository {
      * no document cannot exist. {@code DocumentMoveTest#noDocLessSatelliteRowCanExist} pins that premise.
      *
      * <p>Where {@code target} already holds a row with the same unique key ({@code (tenant, collection,
-     * source_path)} for aspects), the target row stands and the source row is deleted.
+     * source_path)} for aspects), or a row of the same document under another path (the unique index of
+     * aspects-006-2, nexus-8ps97), the target row stands and the source row is deleted.
      * {@code document_highlights} is unique on {@code (tenant, doc_id)}, collection not included, so it
      * has no such case. {@code counts} receives the {@link #MOVE_SATELLITE_KEYS} counters.
      */
@@ -7561,7 +7562,9 @@ public final class CatalogRepository {
                    .and(DSL.exists(ctx.selectOne().from(targetAspects)
                        .where(targetAspects.TENANT_ID.eq(tenant)
                               .and(CollectionIdReads.is(gate3, tenant, targetAspects.COLLECTION, targetAspects.COLLECTION_ID, target))
-                              .and(targetAspects.SOURCE_PATH.eq(DOCUMENT_ASPECTS.SOURCE_PATH))))))
+                              // nexus-8ps97: or a row of this document under another path: one document, one row per collection
+                              // (aspects-006-2's unique index), so the target's row stands there too
+                              .and(targetAspects.SOURCE_PATH.eq(DOCUMENT_ASPECTS.SOURCE_PATH).or(targetAspects.DOC_ID.eq(docId)))))))
             .execute();
         counts[0] = ctx.update(DOCUMENT_ASPECTS)
             .set(DOCUMENT_ASPECTS.COLLECTION, target)

@@ -14,14 +14,16 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static dev.nexus.service.jooq.nexus.Tables.DOCUMENT_ASPECTS;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * nexus-bocft: {@code document_aspects.doc_id} is not unique (the key is tenant, collection, source_path), so a
  * document can hold several rows, and {@link AspectRepository#getAspectByDocId} had no {@code ORDER BY}: which row a
  * reader saw was arbitrary. It now returns the newest {@code extracted_at}, then the smallest {@code source_path}
- * ({@code nx enrich aspects-duplicates} keeps the same row). Real Postgres. The duplicates are planted with the import
- * verb, because the live upsert no longer leaves any.
+ * ({@code nx enrich aspects-duplicates} keeps the same row). Real Postgres. nexus-8ps97: the duplicates are those of a
+ * store from before the unique index of aspects-006-2 (no writer leaves one any more, the import verbs included), so the index
+ * is dropped and the rows are planted by SQL.
  *
  * <p>The rows go in oldest-first and the tie-break loser before the winner, so heap order (what an unordered SELECT
  * returns) is the WRONG answer: the test fails on the old query.
@@ -60,6 +62,9 @@ class AspectDocIdOrderTest {
         repo = new CatalogRepository(scope);
         aspects = new AspectRepository(scope);
         db = new MoveTestDb(pg);
+        try (Connection su = pg.createConnection("")) {
+            PgContainerHelper.allowLegacyDuplicateAspects(org.jooq.impl.DSL.using(su, org.jooq.SQLDialect.POSTGRES));
+        }
     }
 
     @AfterAll
@@ -83,18 +88,19 @@ class AspectDocIdOrderTest {
         return repo.registerDocument(TENANT, "1.1", f);
     }
 
-    /** Planted with the import verb: the live upsert replaces a document's other rows (nexus-bocft), a fidelity import does not. */
+    /** Planted by SQL, on a store with no unique index: no writer leaves a second row for a document any more. */
     private void plant(String docId, String sourcePath, String extractedAt) throws Exception {
-        Map<String, Object> b = new LinkedHashMap<>();
-        b.put("collection", COLL);
-        b.put("source_path", sourcePath);
-        b.put("doc_id", docId);
-        b.put("problem_formulation", "problem for " + sourcePath);
-        b.put("confidence", 0.9);
-        b.put("extracted_at", extractedAt);
-        b.put("model_version", "v1");
-        b.put("extractor_name", "test");
-        aspects.importAspect(TENANT, b);
+        try (Connection su = pg.createConnection("")) {
+            var ctx = org.jooq.impl.DSL.using(su, org.jooq.SQLDialect.POSTGRES);
+            ctx.insertInto(DOCUMENT_ASPECTS, DOCUMENT_ASPECTS.TENANT_ID, DOCUMENT_ASPECTS.COLLECTION, DOCUMENT_ASPECTS.COLLECTION_ID,
+                    DOCUMENT_ASPECTS.SOURCE_PATH, DOCUMENT_ASPECTS.EXTRACTED_AT, DOCUMENT_ASPECTS.MODEL_VERSION,
+                    DOCUMENT_ASPECTS.EXTRACTOR_NAME, DOCUMENT_ASPECTS.SOURCE_URI, DOCUMENT_ASPECTS.DOC_ID,
+                    DOCUMENT_ASPECTS.PROBLEM_FORMULATION, DOCUMENT_ASPECTS.CONFIDENCE)
+                .values(TENANT, COLL, CollectionIds.require(ctx, TENANT, COLL), sourcePath,
+                    java.time.OffsetDateTime.parse(extractedAt), "v1", "test", "file:///" + sourcePath, docId,
+                    "problem for " + sourcePath, 0.9)
+                .execute();
+        }
     }
 
     private Object pick(String docId) {

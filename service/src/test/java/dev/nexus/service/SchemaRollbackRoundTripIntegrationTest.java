@@ -1305,6 +1305,7 @@ class SchemaRollbackRoundTripIntegrationTest {
         ctx.insertInto(CATALOG_DOCUMENTS,
                 CATALOG_DOCUMENTS.TENANT_ID, CATALOG_DOCUMENTS.TUMBLER, CATALOG_DOCUMENTS.TITLE)
             .values(FIXTURE_TENANT, "cck6z.aspects.doc", "cck6z aspects fixture doc")
+            .values(FIXTURE_TENANT, "cck6z.aspects.doc2", "cck6z aspects fixture doc 2")   // nexus-8ps97: one row per document per collection
             .onConflict(CATALOG_DOCUMENTS.TENANT_ID, CATALOG_DOCUMENTS.TUMBLER)
             .doNothing()
             .execute();
@@ -1324,7 +1325,7 @@ class SchemaRollbackRoundTripIntegrationTest {
                 .set(DOCUMENT_ASPECTS.EXTRAS, aspect[0])
                 .set(DOCUMENT_ASPECTS.SALIENT_SENTENCES, aspect[1])
                 .set(DOCUMENT_ASPECTS.SOURCE_URI, first ? "file:///cck6z/doc1" : "file:///cck6z/doc2")
-                .set(DOCUMENT_ASPECTS.DOC_ID, "cck6z.aspects.doc")
+                .set(DOCUMENT_ASPECTS.DOC_ID, first ? "cck6z.aspects.doc" : "cck6z.aspects.doc2")
                 .execute();
         }
 

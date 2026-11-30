@@ -301,6 +301,11 @@ final class TenantImportLoad {
             }
         }
         checkSeededRowsMatch(ctx, tenant, tp, st);
+        if ("document_aspects".equals(e.name()) && tp.loadColumns().containsAll(List.of("collection", "doc_id"))) {
+            String duplicate = AspectDocIdReplace.stagedDuplicate(ctx, TenantImportStaging.stageTable(st),
+                tp.loadColumns().contains("collection_id"));   // nexus-8ps97
+            if (duplicate != null) throw new LoadFailedException(duplicate);
+        }
         if ("catalog_collections".equals(e.name())) refuseLiveTupleConflicts(ctx, tenant, tp, st);
 
         List<String> columns = new ArrayList<>(tp.loadColumns());

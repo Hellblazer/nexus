@@ -25,6 +25,7 @@ import java.util.Map;
 
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENTS;
 import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
+import static dev.nexus.service.jooq.nexus.Tables.DOCUMENT_ASPECTS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -344,6 +345,49 @@ class CollectionRehomeTest {
                 + "response would have told them")
             .isEqualTo(r.status().remainingRows());
         assertThat(after.done()).isTrue();
+    }
+
+    /**
+     * nexus-8ps97: a document holds one aspect row per collection (the unique index of aspects-006-2, which no generated key
+     * of the table names). A source row whose document the target already holds a row of, under ANOTHER path, would
+     * collide with it: it stays at the source and is counted, like a row at a path the target holds. A document the target
+     * holds nothing of moves.
+     */
+    @Test
+    @Order(26)
+    void aSourceAspectRowOfADocumentTheTargetAlreadyHoldsStaysBehind_theOthersMove() throws Exception {
+        try (Connection su = pg.createConnection("")) {
+            PgContainerHelper.ensureAspectDocIdIndex(DSL.using(su, SQLDialect.POSTGRES));   // the template's clone has no worker, so no stamp move completes
+        }
+        var p = freshPair("aspectdoc");
+        seedDocument("aspdoc-x", p.src());
+        seedDocument("aspdoc-y", p.src());
+        seedAspectRow("aspdoc-x", p.src(), "p/x-source.md");
+        seedAspectRow("aspdoc-x", p.dst(), "p/x-target.md");
+        seedAspectRow("aspdoc-y", p.src(), "p/y-source.md");
+
+        var r = catalogRepo.rehomeCollection(TENANT, p.src(), p.dst());
+
+        assertThat(r.leftBehindByTable()).as("the colliding row is reported, not dropped and not fatal")
+            .containsEntry("document_aspects", 1);
+        assertThat(aspectCollections("aspdoc-x")).containsExactlyInAnyOrder(p.src(), p.dst());
+        assertThat(aspectCollections("aspdoc-y")).as("a document the target holds nothing of moves").containsExactly(p.dst());
+        assertThat(r.status().done()).isTrue();
+    }
+
+    private void seedAspectRow(String docId, String collection, String sourcePath) {
+        tenantScope.withTenant(TENANT, ctx -> ctx
+            .insertInto(DOCUMENT_ASPECTS, DOCUMENT_ASPECTS.TENANT_ID, DOCUMENT_ASPECTS.COLLECTION, DOCUMENT_ASPECTS.COLLECTION_ID,
+                DOCUMENT_ASPECTS.SOURCE_PATH, DOCUMENT_ASPECTS.EXTRACTED_AT, DOCUMENT_ASPECTS.MODEL_VERSION,
+                DOCUMENT_ASPECTS.EXTRACTOR_NAME, DOCUMENT_ASPECTS.SOURCE_URI, DOCUMENT_ASPECTS.DOC_ID)
+            .values(TENANT, collection, dev.nexus.service.db.CollectionIds.require(ctx, TENANT, collection), sourcePath,
+                java.time.OffsetDateTime.now(), "v1", "test", "file:///" + sourcePath, docId)
+            .execute());
+    }
+
+    private List<String> aspectCollections(String docId) {
+        return tenantScope.withTenant(TENANT, ctx -> ctx.select(DOCUMENT_ASPECTS.COLLECTION).from(DOCUMENT_ASPECTS)
+            .where(DOCUMENT_ASPECTS.DOC_ID.eq(docId)).fetch(DOCUMENT_ASPECTS.COLLECTION));
     }
 
     /** Both registry rows survive; a re-home never creates, revives or retires one. */
