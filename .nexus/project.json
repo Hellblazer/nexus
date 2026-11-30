@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "subagent_git": "strict",
+  "subagent_git": "seatbelt",
   "preflight": "scripts/agent-worktree-preflight.sh",
   "ci_wait": "nx ci wait <sha> --branch develop",
   "commit_scope_audit": "bash tests/e2e/lib/commit_scope_audit.sh <session-start-ref>.. <intended pathspecs...>",
