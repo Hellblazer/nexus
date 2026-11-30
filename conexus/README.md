@@ -127,6 +127,7 @@ conexus/
 │       │                              # can serve the hook (3.12 floor, and the
 │       │                              # generation python that can import nexus)
 │       ├── _endpoint_resolve.py       # Shared helper: stdlib endpoint precedence
+│       ├── _append_atomic.py          # Shared helper: stdlib append to a shared log without losing lines (Windows)
 │       ├── _tuple_size_limits.py      # Shared helper: stdlib tuple size caps
 │       ├── _tuple_sender.py           # Shared helper: stdlib sender label, unverified / unattested / agent mail (mirror of nexus.tuple_sender)
 │       ├── _hook_logging.py           # Shared helper: configure logging before nexus imports

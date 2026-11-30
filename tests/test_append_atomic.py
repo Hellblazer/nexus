@@ -17,6 +17,7 @@ POSIX these tests pass and pin the contract; on Windows they are the regression.
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import logging
 import os
@@ -29,7 +30,7 @@ from pathlib import Path
 
 import pytest
 
-from nexus._append_atomic import open_append_atomic
+from nexus._append_atomic import open_append_atomic as _nexus_open_append_atomic
 from tests import _suite_lease
 
 REPO_ROOT: Path = Path(__file__).resolve().parent.parent
@@ -151,7 +152,23 @@ def test_the_helper_never_loses_or_tears_a_line_across_processes(tmp_path: Path,
     _assert_every_line_survived(log, _tag("w"), lines=LINES_PER_WORKER)
 
 
-def test_the_helper_refuses_to_create_over_an_existing_file_and_never_creates_when_told_not_to(tmp_path: Path) -> None:
+def _plugin_helper() -> Callable[..., int]:
+    """The plugin's stdlib-only copy, loaded by path as a hook script finds it."""
+    spec = importlib.util.spec_from_file_location("_plugin_append_atomic", SCRIPTS / "_append_atomic.py")
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.open_append_atomic
+
+
+@pytest.fixture(params=["nexus", "plugin"])
+def open_append_atomic(request: pytest.FixtureRequest) -> Callable[..., int]:
+    return _plugin_helper() if request.param == "plugin" else _nexus_open_append_atomic
+
+
+def test_the_helper_refuses_to_create_over_an_existing_file_and_never_creates_when_told_not_to(
+    tmp_path: Path, open_append_atomic: Callable[..., int],
+) -> None:
     target = tmp_path / "x.log"
     with pytest.raises(FileNotFoundError):
         open_append_atomic(target, create=False, mode=0o644)
@@ -223,7 +240,7 @@ def test_the_gc_record_never_loses_a_line_across_processes(tmp_path: Path) -> No
 
 
 def test_the_routing_hooks_dropped_event_record_never_loses_a_line_across_processes(tmp_path: Path) -> None:
-    """The hook script has no nexus dependency, so it carries its own stdlib-only mirror."""
+    """The hook script has no nexus dependency, so it imports the plugin's stdlib-only copy of the helper."""
     log = tmp_path / "config" / "dropped_writes.jsonl"
     _race(
         tmp_path,
@@ -285,11 +302,12 @@ def test_the_compact_checkpoints_hook_log_never_loses_a_line_across_processes(tm
 
 @pytest.mark.parametrize(
     "import_audience",
-    [_SCRIPT_PATH + "import _audience", "from nexus.hooks import _audience"],
+    ["import sys\nsys.modules['nexus'] = None\n" + _SCRIPT_PATH + "import _audience", "from nexus.hooks import _audience"],
     ids=["plugin-copy", "nexus-copy"],
 )
 def test_the_audience_helpers_hook_log_never_loses_a_line_across_processes(tmp_path: Path, import_audience: str) -> None:
-    """The two copies are one file; the plugin's finds the appender beside it and the nexus copy imports the wheel's."""
+    """The two copies are one file; the plugin's finds the appender beside it (nexus is blocked in that child, so a broken
+    sibling import loses lines instead of falling back) and the nexus copy imports the wheel's."""
     home = tmp_path / "home"
     (home / ".config" / "nexus" / "logs").mkdir(parents=True)
     _race(
@@ -363,7 +381,8 @@ def test_the_hook_log_handler_never_loses_a_line_across_processes(tmp_path: Path
 
 
 def test_the_hook_log_handler_still_rotates_and_keeps_every_line(tmp_path: Path) -> None:
-    """Rotation renames the live file; the handle the helper opens shares delete, so that works on Windows too."""
+    """Rotation renames the live file while a second handle on it is open: the helper's handle shares delete, so that works on
+    Windows too (the standard handler's rename fails there)."""
     from nexus.logging_setup import AppendRotatingFileHandler  # noqa: PLC0415
 
     path = tmp_path / "rotating.log"
@@ -371,14 +390,85 @@ def test_the_hook_log_handler_still_rotates_and_keeps_every_line(tmp_path: Path)
     handler.setFormatter(logging.Formatter("%(message)s"))
     logger = logging.Logger("rotation-test")
     logger.addHandler(handler)
+    held = _nexus_open_append_atomic(path, create=False, mode=0o666)  # another process's handle, open across every rename
     try:
         for i in range(300):
             logger.warning("line %03d \u00e9", i)
     finally:
         handler.close()
+        os.close(held)
     files = [path, *sorted(tmp_path.glob("rotating.log.*"))]
     assert len(files) >= 5, f"{len(files)} files: the log never rotated"
     assert all(f.stat().st_size < 500 + 20 for f in files), "a file grew past the cap"
     lines = [ln for f in files for ln in f.read_bytes().decode("utf-8").splitlines()]
     assert sorted(lines) == [f"line {i:03d} \u00e9" for i in range(300)]
     assert b"\r" not in path.read_bytes()
+
+
+_PEER = """
+import logging, sys, time
+from pathlib import Path
+from nexus.logging_setup import AppendRotatingFileHandler
+path, ctl = sys.argv[1], Path(sys.argv[2])
+handler = AppendRotatingFileHandler(path, maxBytes=10**6, backupCount=5, encoding="utf-8")
+handler.setFormatter(logging.Formatter("%(message)s"))
+log = logging.Logger("peer")
+log.addHandler(handler)
+log.warning("b-before")
+(ctl / "ready").touch()
+while not (ctl / "go").exists():
+    time.sleep(0.01)
+log.warning("b-after-1")
+log.warning("b-after-2")
+handler.close()
+"""
+
+
+def test_a_peer_that_held_the_log_open_across_a_rotation_writes_to_the_live_file(tmp_path: Path) -> None:
+    """Process A rotates ``hook.log`` while process B has its handler open on it. The rename now succeeds on Windows, so B
+    would keep writing into the renamed ``.1`` for the rest of its life; B has to notice and reopen the live file."""
+    from nexus.logging_setup import AppendRotatingFileHandler  # noqa: PLC0415
+
+    path = tmp_path / "hook.log"
+    ctl = tmp_path / "ctl"
+    ctl.mkdir()
+    mine = AppendRotatingFileHandler(path, maxBytes=10**6, backupCount=5, encoding="utf-8")
+    mine.setFormatter(logging.Formatter("%(message)s"))
+    log = logging.Logger("rotator")
+    log.addHandler(mine)
+    log.warning("a-before")
+    peer = subprocess.Popen([sys.executable, "-c", _PEER, str(path), str(ctl)], cwd=REPO_ROOT)
+    try:
+        deadline = time.monotonic() + 60
+        while not (ctl / "ready").exists():
+            assert time.monotonic() < deadline and peer.poll() is None, "the peer never started"
+            time.sleep(0.01)
+        mine.doRollover()  # the peer holds the file open: on Windows this rename needs the shared-delete handle
+        log.warning("a-after")
+        (ctl / "go").touch()
+        assert peer.wait(timeout=60) == 0
+    finally:
+        mine.close()
+        if peer.poll() is None:
+            peer.kill()
+        peer.wait()
+    live = path.read_bytes().decode("utf-8").splitlines()
+    rotated = (tmp_path / "hook.log.1").read_bytes().decode("utf-8").splitlines()
+    assert sorted(live) == ["a-after", "b-after-1", "b-after-2"], (live, rotated)
+    assert sorted(rotated) == ["a-before", "b-before"], (live, rotated)
+
+
+def test_the_handler_with_no_encoding_argument_writes_in_the_locales_encoding(tmp_path: Path) -> None:
+    """3.13's ``logging`` hands a handler built without ``encoding`` the string ``"locale"``, which ``str.encode`` rejects."""
+    import locale  # noqa: PLC0415
+
+    from nexus.logging_setup import AppendRotatingFileHandler  # noqa: PLC0415
+
+    path = tmp_path / "noenc.log"
+    handler = AppendRotatingFileHandler(path, maxBytes=10**6, backupCount=1)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    logger = logging.Logger("noenc")
+    logger.addHandler(handler)
+    logger.warning("caf\u00e9")
+    handler.close()
+    assert path.read_bytes() == "caf\u00e9\n".encode(locale.getpreferredencoding(False), "replace")
