@@ -551,7 +551,17 @@ def hook_subagent_rules(payload) -> HookResult:
 `_bare` strips a leading plugin prefix (`conexus:`) and compares exactly, so
 a substring of another type's name does not match. The section is the file's
 text after its provenance label (the reader change above gives the label's
-text). The cap and its margin: the file is
+text), cleaned first. `_audience.py` cleans file-controlled text before it
+prints it, but its cleaner cannot take a multi-line file: `clean_text`
+(`_audience.py:146-151`) drops every character in `_UNSAFE_CATEGORIES`
+(Cc, Cf, Zl, Zp, :122), and the newline and tab are Cc, and it cuts to a
+byte limit. So a second cleaner sits beside it, `clean_file_text(text)`,
+which drops every character in those four categories except `\n` and `\t`:
+bidi marks and zero-width characters (Cf) go, `\r` goes (a CRLF file
+arrives with LF endings), the line and paragraph separators U+2028 and
+U+2029 go, and it cuts nothing. The file is read as UTF-8 (a decode error is
+"unreadable"), cleaned, and the 8,000-character cap is checked on the
+cleaned text, which is what the agent receives. The cap and its margin: the file is
 injected only when it is at most 8,000 characters, which leaves 2,000
 characters of the 10,000 for the label and the notice lines; Appendix A is
 about 6.9 KB, so it has about 1,100 characters of room under the file cap and
@@ -929,7 +939,7 @@ item).
 #### Step 2: The rules hook
 
 The `hook_subagent_rules` tool and its registration, the bare-name match, the
-checkout resolution and the injection table.
+checkout resolution, `clean_file_text` and the injection table.
 
 #### Step 3: The protocol block
 
@@ -1085,6 +1095,11 @@ Phase 1 tests:
   file, the one "missing" line.
 - **Scenario**: key set, file missing; list set, key unset. — **Verify**: the
   one "missing" line; nothing, and a settings problem.
+- **Scenario**: a rules file holding a bidi mark (U+202E), a zero-width
+  space (U+200B), a tab, a line separator (U+2028) and CRLF line endings. —
+  **Verify**: the injected text has no U+202E, U+200B, U+2028 or `\r`, keeps
+  every `\n` and `\t`, and is otherwise the file's text character for
+  character.
 - **Scenario**: a rules file of exactly 8,000 characters, and one of 8,001. —
   **Verify**: the first is injected whole and the hook's string is at most
   10,000 characters; the second gives the size line and no file text.
