@@ -804,9 +804,11 @@ def test_a_nonzero_exit_is_kept_even_with_no_summary(monkeypatch: pytest.MonkeyP
     assert wht.main(["--session", "wren", "--", "t.py"], run=real_run_standin) == code
 
 
-def test_check_and_an_injected_runner_are_not_judged_by_a_summary(capsys) -> None:
+def test_check_and_an_injected_runner_are_not_judged_by_a_summary(capsys, monkeypatch) -> None:
     """Only a run whose output the client watched can be judged: --check never starts one."""
     assert wht.main(["--check"], run=_Recorder(on_origin=True)) in (0, 1)
+    monkeypatch.setattr(wht, "_check", lambda run: 1)  # the real default runner arms the watch; --check's 1 must survive it
+    assert wht.main(["--check"]) == 1
     rec = _Recorder(on_origin=True)
     assert wht.main(["--session", "wren", "--", "t.py"], run=rec, beat=lambda argv: 0) == 0
 
