@@ -178,6 +178,9 @@ final class TenantKeyedStateTables {
         // nexus-uwggq.2.3-.2.5, .1.5: the RDR-241 Phase 2 catalog read routes, one page or one parsed filter per request
         notKeyed.put("CatalogDocReads.Page.documents", RESULT);
         notKeyed.put("CatalogMoves.Counts.absorbedTumblers", RESULT);   // RDR-254: one move's absorbed rows
+        notKeyed.put("AspectDocIdReplace.Deduped.rows", RESULT);          // nexus-8ps97: one import call's rows after the keep rule
+        notKeyed.put("AspectDocIdReplace.Reconciled.losers", RESULT);     // nexus-8ps97: one import call's incoming rows a stored row beats
+        notKeyed.put("AspectDocIdIndexCheck.Report.firstGroups", RESULT); // nexus-8ps97: one boot's list of the first duplicate groups, logged and dropped
         notKeyed.put("CatalogMoves.Report.asMap", RESULT);              // RDR-254: one move's report
         notKeyed.put("CatalogMoves.lockOrderHookForTests", TEST_HOOK);
         notKeyed.put("CatalogMoves.afterWritesHookForTests", TEST_HOOK);
@@ -490,6 +493,7 @@ final class TenantKeyedStateTables {
             "ChunkReaper.refusedTotal",
             "ChunkReaper.statementBackoffTotal",
             "ChunkReaper.statementTimedOutTotal",
+            "AspectDocIdReplace.RACE_RETRIES",   // nexus-8ps97: the reruns of a write the unique index refused; a test reads it
             "DeadlockRetry.RETRY_ATTEMPTS",
             "EmbedActivityTracker.admissionRefusalsTotal",
             "EmbedActivityTracker.chunksDoneTotal",
