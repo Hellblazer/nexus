@@ -19,6 +19,7 @@ import pytest
 
 from nexus.db.fake_engine.constraints import CHECK, FOREIGN_KEY, NOT_NULL, UNIQUE, ConstraintLedger, ConstraintViolation, key
 from nexus.db.inmemory_pipeline import (
+    ANY_COLLECTION,
     _CHUNK_NOT_NULL,
     _PAGE_NOT_NULL,
     _PIPELINE_NOT_NULL,
@@ -54,8 +55,13 @@ def _chunk_row(pid: int = 1, **over: Any) -> dict[str, Any]:
     return row
 
 
+def _bare() -> InMemoryPipelineEngine:
+    """A twin with no registry (the probes write rows, not routes, so the registry is not what they test)."""
+    return InMemoryPipelineEngine(registered_collections=ANY_COLLECTION)
+
+
 def _engine_with_run() -> InMemoryPipelineEngine:
-    engine = InMemoryPipelineEngine()
+    engine = _bare()
     engine._insert_pipeline(_pipeline_row(1), 1)
     return engine
 
@@ -82,7 +88,7 @@ def refuses(sqlstate: str, *, constraint: str | None = None, column: str | None 
 def _not_null_pipeline(column: str) -> Callable[[], None]:
     def probe() -> None:
         with refuses(NOT_NULL, column=column):
-            InMemoryPipelineEngine()._insert_pipeline(_pipeline_row(1, **{column: None}), 1)
+            _bare()._insert_pipeline(_pipeline_row(1, **{column: None}), 1)
     return probe
 
 
@@ -99,7 +105,7 @@ def _document_uq() -> None:
 
 
 def _legacy_uq() -> None:
-    engine = InMemoryPipelineEngine()
+    engine = _bare()
     engine._insert_pipeline(_pipeline_row(1, keyed_by="content_hash", content_hash="same", pdf_path="/a.pdf"), 1)
     with refuses(UNIQUE, constraint="pdf_pipeline_legacy_uq"):
         engine._insert_pipeline(_pipeline_row(2, keyed_by="content_hash", content_hash="same", pdf_path="/b.pdf"), 1)
@@ -109,11 +115,11 @@ def _legacy_uq() -> None:
 
 def _keyed_by_chk() -> None:
     with refuses(CHECK, constraint="pdf_pipeline_keyed_by_chk"):
-        InMemoryPipelineEngine()._insert_pipeline(_pipeline_row(1, keyed_by="path"), 1)
+        _bare()._insert_pipeline(_pipeline_row(1, keyed_by="path"), 1)
 
 
 def _collection_id_check() -> None:
-    engine = InMemoryPipelineEngine()
+    engine = _bare()
     with refuses(CHECK, constraint="pdf_pipeline_collection_id_check"):
         engine._insert_pipeline(_pipeline_row(1, collection="docs__c"), None)  # a name with no id
     with refuses(CHECK, constraint="pdf_pipeline_collection_id_check"):
@@ -152,7 +158,7 @@ def _chunks_pk() -> None:
 
 def _pages_fk() -> None:
     with refuses(FOREIGN_KEY, constraint="pdf_pages_pipeline_fk"):
-        InMemoryPipelineEngine()._put_page(_page_row(99))
+        _bare()._put_page(_page_row(99))
     engine = _engine_with_run()
     engine._put_page(_page_row(1))
     engine.delete({"pipeline_id": 1})
@@ -161,7 +167,7 @@ def _pages_fk() -> None:
 
 def _chunks_fk() -> None:
     with refuses(FOREIGN_KEY, constraint="pdf_chunks_pipeline_fk"):
-        InMemoryPipelineEngine()._put_chunk(_chunk_row(99))
+        _bare()._put_chunk(_chunk_row(99))
     engine = _engine_with_run()
     engine._put_chunk(_chunk_row(1))
     engine.delete({"pipeline_id": 1})

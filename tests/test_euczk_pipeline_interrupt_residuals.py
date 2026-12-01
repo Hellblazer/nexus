@@ -29,7 +29,7 @@ from nexus.db.http_pipeline_client import HttpPipelineDB, PipelineConflictRunnin
 from nexus.db.inmemory_pipeline import InMemoryPipelineEngine
 from nexus.pdf_extractor import ExtractionResult
 from nexus.pipeline_stages import _release_interrupted_run, extractor_loop, pipeline_index_pdf
-from tests.pipeline_fake_engine import make_fake_engine_db
+from tests.pipeline_fake_engine import FakePipelineEngine, make_fake_engine_db
 
 #: The test clients' own timeout, the production client's 30 s, so a request that lost its cap
 #: reads differently from one that kept it (httpx's default, 5 s, equals the cap).
@@ -193,7 +193,7 @@ def test_an_interrupt_during_create_releases_the_row_it_made() -> None:
     """A Ctrl-C that lands while ``create_pipeline``'s HTTP call is in flight. Before the fix it
     raised inside the call, the client never learned the row's ids, and the row stayed
     ``running`` for the stale window; now the create finishes and the row is released."""
-    engine = InMemoryPipelineEngine()
+    engine = FakePipelineEngine()
     db = _interrupting_db(engine, [])
     with pytest.raises(KeyboardInterrupt):
         _index(db, "h-euczk-create")
@@ -205,7 +205,7 @@ def test_an_interrupt_during_create_releases_the_row_it_made() -> None:
 def test_an_interrupt_during_a_refused_create_sends_no_release() -> None:
     """The create was refused (another process runs the document), so this client names no row,
     and a release would name only the hash. Nothing is sent, and the live run is untouched."""
-    engine = InMemoryPipelineEngine()
+    engine = FakePipelineEngine()
     HttpPipelineDB(
         base_url="http://in-memory-pipeline", _token="in-memory",
         client=httpx.Client(transport=httpx.MockTransport(engine.handler)),
@@ -223,7 +223,7 @@ def test_an_interrupt_during_a_refused_create_sends_no_release() -> None:
 
 
 def test_the_release_sends_one_capped_request_and_reports_an_unreachable_engine() -> None:
-    engine = InMemoryPipelineEngine()
+    engine = FakePipelineEngine()
     fails: list[float | None] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -254,7 +254,7 @@ def _capturing_db(engine: InMemoryPipelineEngine, timeouts: dict[str, list], bla
 
 
 def test_the_release_flushes_buffered_pages_capped_and_still_fails_the_row() -> None:
-    engine, timeouts = InMemoryPipelineEngine(), {}
+    engine, timeouts = FakePipelineEngine(), {}
     db = _capturing_db(engine, timeouts, {"/v1/pipeline/pages"})
     db.create_pipeline("h-euczk-flush", "/a.pdf", "docs__test")
     db.write_page("h-euczk-flush", 0, "buffered, not yet sent")
@@ -268,7 +268,7 @@ def test_the_release_flushes_buffered_pages_capped_and_still_fails_the_row() -> 
 def test_the_stage_failure_cleanup_of_an_interrupted_run_is_capped_and_skips_the_stamp_when_unreached() -> None:
     """Every stage has finished when the interrupt lands after a stage failed: the WAL-wiping cleanup
     runs, capped, and an engine that does not answer skips the catalog stamp as the release does."""
-    engine, timeouts = InMemoryPipelineEngine(), {}
+    engine, timeouts = FakePipelineEngine(), {}
     db = _capturing_db(engine, timeouts, {"/v1/pipeline/fail"})
 
     class _FailingExtractor:

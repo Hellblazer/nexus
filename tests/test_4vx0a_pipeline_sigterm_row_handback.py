@@ -47,7 +47,7 @@ from nexus.db.inmemory_pipeline import InMemoryPipelineEngine
 from nexus.hook_registry import HookRegistry
 from nexus.pipeline_stages import _release_interrupted_run, pipeline_index_pdf
 from nexus.util.termination import TerminationRequested
-from tests.pipeline_fake_engine import make_fake_engine_db
+from tests.pipeline_fake_engine import FakePipelineEngine, make_fake_engine_db
 
 _CHILD = Path(__file__).parent / "_4vx0a_sigterm_child.py"
 _COLLECTION = "docs__4vx0a-sigterm__bge-base-en-v15-768__v1"
@@ -72,7 +72,7 @@ def _pid_alive(pid: int) -> bool:
 @pytest.fixture()
 def served_pipeline() -> Iterator[tuple[str, InMemoryPipelineEngine]]:
     """The in-memory pipeline stand-in behind a real HTTP server on 127.0.0.1, port 0."""
-    engine = InMemoryPipelineEngine()
+    engine = FakePipelineEngine()
 
     class _Handler(http.server.BaseHTTPRequestHandler):
         def _forward(self) -> None:
@@ -370,7 +370,7 @@ def test_the_release_waits_for_a_stage_threads_in_flight_page_flush() -> None:
     once, the re-delivered SIGTERM ended the process mid-POST (the stand-in logged a POST with an
     empty body) and the resume found no pages. The release's ``/fail`` must follow the in-flight
     pages; with the flush lock removed this sees ``/fail`` while the pages POST is still blocked."""
-    engine = InMemoryPipelineEngine()
+    engine = FakePipelineEngine()
     in_pages, let_pages_go = threading.Event(), threading.Event()
     order: list[str] = []
 
@@ -410,7 +410,7 @@ def test_the_release_stops_waiting_for_an_in_flight_flush_at_its_timeout() -> No
     """The flush lock must not undo nexus-euczk: with a stage thread's ``/pages`` POST stuck, the
     release's flush gives up at its timeout and ``mark_failed`` still sends ``/fail`` at once.
     With the bound dropped (an unbounded acquire) this waits for the stuck POST and fails."""
-    engine = InMemoryPipelineEngine()
+    engine = FakePipelineEngine()
     in_pages, let_pages_go = threading.Event(), threading.Event()
     order: list[str] = []
 

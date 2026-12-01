@@ -50,17 +50,55 @@ class Scan:
         return {k: v for k, v in self.constraints.items() if k.split(":", 1)[0] == table}
 
 
+_CDATA = re.compile(r"<!\[CDATA\[(.*?)\]\]>", re.S)
+_DO_BLOCK = re.compile(r"\bDO\s+(?:LANGUAGE\s+\w+\s+)?\$(\w*)\$(.*?)\$\1\$", re.S | re.I)
+_DDL_WORDS = re.compile(r"\b(ALTER\s+TABLE|CREATE\s+(?:UNIQUE\s+)?INDEX|CREATE\s+TABLE|DROP\s+(?:TABLE|INDEX|CONSTRAINT|COLUMN))\b", re.I)
+#: ``ALTER TABLE t VALIDATE CONSTRAINT c`` finishes a constraint added NOT VALID; it changes no definition
+_VALIDATE = re.compile(r"ALTER\s+TABLE\s+\S+\s+VALIDATE\s+CONSTRAINT\s+\S+", re.I)
+_LITERAL_MARK = re.compile(r"'\u0001(\d+)\u0001'")
+#: a statement that stands for DDL inside a ``DO`` block: ``_apply`` lists it as unparsed when a tracked table is named
+DO_DDL_PREFIX = "DO-BLOCK-DDL: "
+
+
+def _sql_text(body: str) -> str:
+    """A ``<sql>`` body as SQL text: a CDATA section is taken as written (its markers dropped, so the first statement is
+    not glued to ``<![CDATA[``), the rest has its XML entities decoded."""
+    parts, last = [], 0
+    for m in _CDATA.finditer(body):
+        parts.append(html.unescape(body[last:m.start()]))
+        parts.append(m.group(1))
+        last = m.end()
+    parts.append(html.unescape(body[last:]))
+    return "".join(parts)
+
+
 def _sql_statements(xml: str) -> list[str]:
+    """The statements of every ``<sql>`` body, each with its string literals as written.
+
+    Order matters and is tested: rollbacks and comments are cut from the XML first; a ``DO`` block is lifted out whole
+    (its DDL is reported, never run on the state); other dollar-quoted bodies go (a function's DDL runs when it is
+    called, not when the migration does); string literals are lifted next, so a ``--`` or a ``;`` inside one reads as
+    text; only then are SQL comments cut and the text split on ``;``. The literals go back into each statement, because a
+    CHECK that was widened is a changed constraint."""
     xml = _ROLLBACK.sub("", _COMMENT_TAG.sub("", _XML_COMMENT.sub("", xml)))
     out: list[str] = []
     for body in _SQL_BODY.findall(xml):
-        text = html.unescape(body)
-        text = _DOLLAR_BODY.sub("$$$$", _SQL_BLOCK_COMMENT.sub(" ", _SQL_LINE_COMMENT.sub(" ", text)))
-        text = _STRING.sub("''", text)
+        text = _sql_text(body)
+        do_ddl = [" ".join(m.group(2).split()) for m in _DO_BLOCK.finditer(text) if _DDL_WORDS.search(_VALIDATE.sub("", m.group(2)))]
+        text = _DOLLAR_BODY.sub("$$", text)
+        literals: list[str] = []
+
+        def lift(m: re.Match[str]) -> str:
+            literals.append(m.group(0))
+            return f"'\u0001{len(literals) - 1}\u0001'"
+
+        text = _STRING.sub(lift, text)
+        text = _SQL_BLOCK_COMMENT.sub(" ", _SQL_LINE_COMMENT.sub(" ", text))
         for stmt in text.split(";"):
             stmt = " ".join(stmt.split())
             if stmt:
-                out.append(stmt)
+                out.append(_LITERAL_MARK.sub(lambda m: literals[int(m.group(1))], stmt))
+        out.extend(DO_DDL_PREFIX + ddl for ddl in do_ddl)
     return out
 
 
@@ -108,6 +146,22 @@ def _drop_named(state: dict[str, str], table: str | None, name: str, kinds: tupl
             del state[k]
 
 
+def _drop_column(state: dict[str, str], table: str, column: str) -> None:
+    """PostgreSQL drops with a column every index and table constraint that involves it (a CHECK that names it, a UNIQUE or
+    PRIMARY KEY or FOREIGN KEY whose columns include it, a partial index whose predicate reads it), and its NOT NULL."""
+    state.pop(f"{table}:notnull:{column}", None)
+    word = re.compile(rf"(?<!\w){re.escape(column)}(?!\w)")
+    for k, definition in list(state.items()):
+        t, kind, _ = k.split(":", 2)
+        if t != table or kind == "notnull":
+            continue
+        own = _STRING.sub("''", definition)
+        if kind == "fk":  # its own columns precede REFERENCES; the referenced table's columns are another table's
+            own = re.split(r"\bREFERENCES\b", own, maxsplit=1, flags=re.I)[0]
+        if word.search(own):
+            del state[k]
+
+
 def _column_def(state: dict[str, str], table: str, item: str) -> None:
     m = re.match(r'"?(\w+)"?\s+(.*)$', item)
     if not m:
@@ -124,10 +178,16 @@ def _column_def(state: dict[str, str], table: str, item: str) -> None:
 
 
 def _apply(stmt: str, state: dict[str, str], tracked: set[str], scan: Scan, file: str) -> None:
-    def tracked_mention() -> bool:
-        return any(re.search(rf"(?<!\w){re.escape(t)}\b", stmt) for t in tracked)
+    bare = _STRING.sub("''", stmt)  # for reading the shape of a statement: its literals are not its words
 
-    if re.search(r"(?i)\b(?:TABLE|INDEX|ON)\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?(?!nexus\.)\"?[a-z_]+\"?\.\"?\w+", stmt):
+    def tracked_mention() -> bool:
+        return any(re.search(rf"(?<!\w){re.escape(t)}\b", bare) for t in tracked)
+
+    if stmt.startswith(DO_DDL_PREFIX):  # DDL a DO block runs: never read, never silent
+        if tracked_mention():
+            scan.unparsed.append((file, stmt))
+        return
+    if re.search(r"(?i)\b(?:TABLE|INDEX|ON)\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?(?!nexus\.)\"?[a-z_]+\"?\.\"?\w+", bare):
         return  # another schema's table (staging.*, pg_catalog.*): the engine's contract is the nexus schema
 
     if m := re.match(rf"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?{_T}\s*\((?P<body>.*)\)\s*(?:PARTITION\s+BY.*)?$", stmt, re.I):
@@ -164,7 +224,7 @@ def _apply(stmt: str, state: dict[str, str], tracked: set[str], scan: Scan, file
                 _drop_named(state, table, am.group("n"), ("pk", "unique", "fk", "check"))
                 continue
             if am := re.match(r'DROP\s+COLUMN\s+(?:IF\s+EXISTS\s+)?"?(?P<c>\w+)"?', action, re.I):
-                state.pop(f"{table}:notnull:{am.group('c')}", None)
+                _drop_column(state, table, am.group("c"))
                 continue
             if am := re.match(r'RENAME\s+CONSTRAINT\s+"?(?P<a>\w+)"?\s+TO\s+"?(?P<b>\w+)"?', action, re.I):
                 for k in [k for k in state if k.startswith(f"{table}:") and k.split(":", 2)[2] == am.group("a")]:

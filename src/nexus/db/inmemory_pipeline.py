@@ -39,11 +39,27 @@ from typing import Any, Callable
 
 import httpx
 
+from nexus.db.engine_reasons import UNREGISTERED_COLLECTION_REASON
 from nexus.db.fake_engine.constraints import (
     CHECK, FOREIGN_KEY, UNIQUE, ConstraintLedger, ConstraintViolation, key, require_not_null,
 )
-from nexus.db.engine_reasons import UNREGISTERED_COLLECTION_REASON
 from nexus.db.http_pipeline_client import STALE_THRESHOLD, HttpPipelineDB
+
+
+class _AnyCollection:
+    """The explicit waiver of the registry: every label is accepted and each gets an id on first sight."""
+
+    def __repr__(self) -> str:
+        return "ANY_COLLECTION"
+
+
+#: Pass as ``registered_collections=`` to waive the registry. The only caller that may is the PDF dry-run buffer
+#: (``pipeline_stages.pipeline_index_pdf``), which must send the engine nothing and so has no registry to read. Any
+#: other twin takes the registry its real writers registered into, and refuses a label outside it 422.
+ANY_COLLECTION = _AnyCollection()
+
+#: The tenant name of the single tenant the twin stands for, as the 422 body carries it.
+TENANT = "in-memory"
 
 _PROGRESS_FIELDS = {
     "total_pages", "pages_extracted", "chunks_created", "chunks_embedded", "chunks_uploaded",
@@ -67,22 +83,47 @@ _CHUNKS = "pdf_chunks"
 def _ledger() -> ConstraintLedger:
     enforced: dict[str, str] = {}
     waived: dict[str, str] = {}
+    defines: dict[str, str] = {}
     for table, columns in ((_PIPELINE, _PIPELINE_NOT_NULL), (_PAGES, _PAGE_NOT_NULL), (_CHUNKS, _CHUNK_NOT_NULL)):
         for column in columns:
             enforced[key(table, "notnull", column)] = "a row with None in the column is refused 23502"
         waived[key(table, "notnull", "tenant_id")] = "the fake is one tenant: rows carry no tenant_id"
-    enforced[key(_PIPELINE, "pk", "pdf_pipeline_pk")] = "pipeline_id is the row's key; an insert under a live id is refused 23505"
-    enforced[key(_PIPELINE, "unique", "pdf_pipeline_document_uq")] = "a second row for one (content_hash, collection, pdf_path) is refused 23505"
-    enforced[key(_PIPELINE, "unique_index", "pdf_pipeline_legacy_uq")] = "a second legacy-keyed row for one content_hash is refused 23505"
-    enforced[key(_PIPELINE, "check", "pdf_pipeline_keyed_by_chk")] = "keyed_by outside ('content_hash', 'document') is refused 23514"
-    enforced[key(_PIPELINE, "check", "pdf_pipeline_collection_id_check")] = (
-        "a row naming a collection without a collection_id (or the reverse) is refused 23514; the id is stamped from the "
-        "registry the engine was given, or by first sight when it was given none (the dry-run buffer has no registry)")
-    enforced[key(_PAGES, "pk", "pdf_pages_pk")] = "one row per (pipeline_id, page_index): a write of the same page replaces it"
-    enforced[key(_CHUNKS, "pk", "pdf_chunks_pk")] = "one row per (pipeline_id, chunk_index): a write of the same chunk is ignored"
-    enforced[key(_PAGES, "fk", "pdf_pages_pipeline_fk")] = "a page naming no pipeline row is refused 23503; deleting the run cascades"
-    enforced[key(_CHUNKS, "fk", "pdf_chunks_pipeline_fk")] = "a chunk naming no pipeline row is refused 23503; deleting the run cascades"
-    return ConstraintLedger("InMemoryPipelineEngine", (_PIPELINE, _PAGES, _CHUNKS), enforced, waived)
+
+    def enforce(table: str, kind: str, name: str, does: str, definition: str) -> None:
+        enforced[key(table, kind, name)] = does
+        defines[key(table, kind, name)] = definition
+
+    fk = "FOREIGN KEY (tenant_id, pipeline_id) REFERENCES nexus.pdf_pipeline (tenant_id, pipeline_id) ON DELETE CASCADE"
+    enforce(_PIPELINE, "pk", "pdf_pipeline_pk", "pipeline_id is the row's key; an insert under a live id is refused 23505",
+            "PRIMARY KEY (tenant_id, pipeline_id)")
+    enforce(_PIPELINE, "unique", "pdf_pipeline_document_uq",
+            "a second row for one (content_hash, collection, pdf_path) is refused 23505",
+            "UNIQUE (tenant_id, content_hash, collection, pdf_path)")
+    enforce(_PIPELINE, "unique_index", "pdf_pipeline_legacy_uq", "a second legacy-keyed row for one content_hash is refused 23505",
+            "(tenant_id, content_hash) WHERE keyed_by = 'content_hash'")
+    enforce(_PIPELINE, "check", "pdf_pipeline_keyed_by_chk", "keyed_by outside ('content_hash', 'document') is refused 23514",
+            "CHECK (keyed_by IN ('content_hash', 'document'))")
+    enforce(_PIPELINE, "check", "pdf_pipeline_collection_id_check",
+            "a row naming a collection without a collection_id (or the reverse) is refused 23514; the id comes from the registry "
+            "the twin was given (ANY_COLLECTION: from first sight, for the dry-run buffer that has no registry)",
+            "CHECK ((NULLIF(collection, '') IS NULL) = (collection_id IS NULL))")
+    enforce(_PAGES, "pk", "pdf_pages_pk", "one row per (pipeline_id, page_index): a write of the same page replaces it",
+            "PRIMARY KEY (tenant_id, pipeline_id, page_index)")
+    enforce(_CHUNKS, "pk", "pdf_chunks_pk", "one row per (pipeline_id, chunk_index): a write of the same chunk is ignored",
+            "PRIMARY KEY (tenant_id, pipeline_id, chunk_index)")
+    enforce(_PAGES, "fk", "pdf_pages_pipeline_fk", "a page naming no pipeline row is refused 23503; deleting the run cascades", fk)
+    enforce(_CHUNKS, "fk", "pdf_chunks_pipeline_fk", "a chunk naming no pipeline row is refused 23503; deleting the run cascades", fk)
+    return ConstraintLedger("InMemoryPipelineEngine", (_PIPELINE, _PAGES, _CHUNKS), enforced, waived, defines)
+
+
+def _strip_nul(text: str) -> str:
+    """``PgVectorRepository.stripNul``: Postgres ``text`` cannot hold ``0x00`` (SQLSTATE 22021)."""
+    return text.replace("\x00", "")
+
+
+def _metadata(value: object) -> str:
+    """``stripNul(meta instanceof String s ? s : "{}")``: anything but a string (a missing key, an explicit null) is ``{}``."""
+    return _strip_nul(value) if isinstance(value, str) else "{}"
 
 
 def _is_int(value: object) -> bool:
@@ -110,12 +151,21 @@ class _StaleRun(Exception):
         )
 
 
+class _DataException(Exception):
+    """A class-22 data exception (22021, a NUL in a text column): the engine answers it 422 with the SQLSTATE only."""
+
+    def __init__(self, sqlstate: str) -> None:
+        self.sqlstate = sqlstate
+        super().__init__(f"unrepresentable data rejected by the database ({sqlstate})")
+
+
 class _Unregistered(Exception):
     """Fake-engine twin of ``UnregisteredCollectionException``: the 422 a write to a collection with no registry row gets."""
 
     def __init__(self, collection: str) -> None:
         self.collection = collection
-        super().__init__(f"collection {collection!r} is not registered")
+        super().__init__(f"collection '{collection}' is not registered for tenant '{TENANT}' "
+                         "\u2014 register it first via POST /v1/catalog/collections/upsert")
 
 
 class _ConflictRunning(Exception):
@@ -156,13 +206,15 @@ class InMemoryPipelineEngine:
     CONSTRAINTS: ConstraintLedger = _ledger()
 
     def __init__(
-        self, clock: Callable[[], datetime] | None = None, *, registered_collections: Mapping[str, int] | None = None,
+        self, clock: Callable[[], datetime] | None = None, *, registered_collections: Mapping[str, int] | _AnyCollection,
     ) -> None:
-        """*registered_collections* is the engine's registry as ``{label: collection_id}``: ``/create`` for a label not in
-        it is refused 422 ``unregistered_collection``, as the engine does (RDR-229 P3.1). ``None`` (the PDF dry-run buffer,
-        which must send the engine nothing and so has no registry to consult) accepts any label and gives each its own id."""
+        """*registered_collections* is required, so nobody takes the waiver by leaving it out: the engine's registry as
+        ``{label: collection_id}`` (a ``/create`` for a label not in it is refused 422 ``unregistered_collection``, as
+        ``PipelineRepository.create`` does, RDR-229 P3.1), or :data:`ANY_COLLECTION` for the PDF dry-run buffer, which sends
+        the engine nothing and so has no registry to read. The mapping is read, never copied: a test that registers a label
+        after the twin was built is seen."""
         self.clock = clock or (lambda: datetime.now(UTC))
-        self._registry = dict(registered_collections) if registered_collections is not None else None
+        self._registry = registered_collections
         self._collection_ids: dict[str, int] = {}
         #: pipeline_id -> the row's collection_id column (kept off the row dict: it is not on the wire)
         self._row_collection_id: dict[int, int | None] = {}
@@ -260,11 +312,11 @@ class InMemoryPipelineEngine:
     def _collection_id(self, collection: str) -> int:
         """The registry id the engine stamps on a row (``CollectionRegistry.requireForWrite``): refused 422 for a label the
         registry does not hold; with no registry, each label gets an id on first sight."""
-        if self._registry is not None:
-            if collection not in self._registry:
-                raise _Unregistered(collection)
-            return self._registry[collection]
-        return self._collection_ids.setdefault(collection, len(self._collection_ids) + 1)
+        if isinstance(self._registry, _AnyCollection):
+            return self._collection_ids.setdefault(collection, len(self._collection_ids) + 1)
+        if collection not in self._registry:
+            raise _Unregistered(collection)
+        return self._registry[collection]
 
     def _insert_pipeline(self, row: dict[str, Any], collection_id: int | None) -> None:
         """INSERT one ``pdf_pipeline`` row: every NOT NULL, CHECK, PRIMARY KEY and UNIQUE of the table, in the order
@@ -307,7 +359,6 @@ class InMemoryPipelineEngine:
     def create(self, body: dict) -> dict:
         self._require_non_blank(body, "content_hash", "pdf_path", "collection")
         h = body["content_hash"]
-        collection_id = self._collection_id(body["collection"])  # the registry is read first, as the engine does
         identity = body.get("identity")
         if identity in (None, "content_hash"):
             document = False
@@ -315,6 +366,8 @@ class InMemoryPipelineEngine:
             document = True
         else:
             raise ValueError("'identity' must be \"document\" or \"content_hash\" when present")
+        # the handler's 400s come first; the registry is the repository's first read
+        collection_id = self._collection_id(body["collection"])
         now_dt = self.clock()
         now = now_dt.isoformat()
         ref = (
@@ -391,8 +444,8 @@ class InMemoryPipelineEngine:
         for p in pages:
             self._put_page({
                 "pipeline_id": pid, "page_index": int(p["page_index"]),
-                "page_text": p["page_text"],
-                "metadata_json": p.get("metadata_json", "{}"),
+                "page_text": _strip_nul(p["page_text"]),  # PipelineRepository.writePages strips NUL (nexus-yvzhz)
+                "metadata_json": _metadata(p.get("metadata_json")),
                 "created_at": now,
             })
         return {"written": len(pages)}
@@ -417,13 +470,17 @@ class InMemoryPipelineEngine:
                     or not isinstance(c.get("chunk_text"), str) or not isinstance(c.get("chunk_id"), str)):
                 raise ValueError("each chunk must carry integer 'chunk_index', string 'chunk_text' and 'chunk_id'")
         pid = self._require_run(body)
+        # chunk_text and chunk_id are identity, so unlike a page they are NOT sanitised: a NUL in either is Postgres 22021, and
+        # the one transaction rolls back every chunk of the request
+        if any("\x00" in c["chunk_text"] or "\x00" in c["chunk_id"] for c in chunks):
+            raise _DataException("22021")
         now = self.clock().isoformat()
         inserted = 0
         for c in chunks:
             if self._put_chunk({  # INSERT OR IGNORE / ON CONFLICT DO NOTHING
                 "pipeline_id": pid, "chunk_index": int(c["chunk_index"]),
                 "chunk_text": c["chunk_text"], "chunk_id": c["chunk_id"],
-                "metadata_json": c.get("metadata_json", "{}"),
+                "metadata_json": _metadata(c.get("metadata_json")),
                 "embedding": c.get("embedding"),  # wire form: None | "" | base64
                 "uploaded": 0, "created_at": now,
             }):
@@ -610,9 +667,14 @@ class InMemoryPipelineEngine:
             return httpx.Response(400, json={"error": str(exc)})
         except ConstraintViolation as exc:  # HttpUtil: a class-23 integrity violation is a typed 409 naming the constraint
             return httpx.Response(409, json=exc.body())
-        except _Unregistered as exc:
+        except _Unregistered as exc:  # UnregisteredCollectionException's body, field for field
             return httpx.Response(422, json={
-                "error": str(exc), "reason": UNREGISTERED_COLLECTION_REASON, "collection": exc.collection})
+                "error": str(exc), "reason": UNREGISTERED_COLLECTION_REASON, "tenant": TENANT,
+                "collection": exc.collection,
+                "remedy": "register the collection first via POST /v1/catalog/collections/upsert"})
+        except _DataException as exc:
+            return httpx.Response(422, json={
+                "error": "unrepresentable data rejected by the database", "sqlstate": exc.sqlstate})
         except _StaleRun as exc:
             return httpx.Response(409, json={
                 "error": str(exc),
@@ -639,14 +701,16 @@ class InMemoryPipelineEngine:
 
 
 def make_in_memory_pipeline_db(
-    clock: Callable[[], datetime] | None = None,
+    clock: Callable[[], datetime] | None = None, *, registered_collections: Mapping[str, int] | _AnyCollection,
 ) -> tuple[HttpPipelineDB, InMemoryPipelineEngine]:
     """A real ``HttpPipelineDB`` wired to a fresh :class:`InMemoryPipelineEngine`.
+
+    *registered_collections* is as the twin's: the PDF dry run passes :data:`ANY_COLLECTION`, a stage test its registry.
 
     The client's ``in_memory`` flag is set: a PDF dry run accepts no other pipeline buffer
     (``doc_indexer._require_throwaway_pipeline``), because a buffer on the engine is shared with a
     real run of the same file."""
-    engine = InMemoryPipelineEngine(clock=clock)
+    engine = InMemoryPipelineEngine(clock=clock, registered_collections=registered_collections)
     db = HttpPipelineDB(
         base_url="http://in-memory-pipeline", _token="in-memory",
         client=httpx.Client(transport=httpx.MockTransport(engine.handler)))
@@ -654,7 +718,3 @@ def make_in_memory_pipeline_db(
     db.in_memory = True
     return db, engine
 
-
-#: The names the stage tests were written against.
-FakePipelineEngine = InMemoryPipelineEngine
-make_fake_engine_db = make_in_memory_pipeline_db

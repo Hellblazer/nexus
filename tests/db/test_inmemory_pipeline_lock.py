@@ -12,11 +12,11 @@ import threading
 
 import httpx
 
-from nexus.db.inmemory_pipeline import InMemoryPipelineEngine
+from tests.pipeline_fake_engine import FakePipelineEngine
 
 
 def test_a_second_request_waits_for_the_first_to_finish() -> None:
-    engine = InMemoryPipelineEngine()
+    engine = FakePipelineEngine()
     inside = threading.Event()
     let_go = threading.Event()
     order: list[str] = []
@@ -50,7 +50,7 @@ def test_a_second_request_waits_for_the_first_to_finish() -> None:
 
 def test_a_handler_may_reenter_the_twin_from_its_own_thread() -> None:
     """The lock is reentrant: a route method that dispatches through ``handler`` does not deadlock."""
-    engine = InMemoryPipelineEngine()
+    engine = FakePipelineEngine()
 
     def nested(_payload: dict) -> dict:
         inner = engine.handler(httpx.Request("GET", "http://twin/v1/pipeline/list"))
