@@ -146,6 +146,40 @@ class Rdr229P35cSharedLabelAndHistoryTest extends AtomicWriteTestBase {
         assertThat(moved).isEqualTo(1);
     }
 
+    /**
+     * nexus-ba2xx: why the registration callers of {@code repointTombstonesNaming} cannot move to the by-id {@code repointTombstones}.
+     * The tombstone a delete left "retired, no successor" points at ITS OWN id, so the only "from" id a by-id call has for it is that
+     * tombstone's id, and every tombstone pointing at that id (a chain: T0 names T1) moves with it. The name path moves T1 alone.
+     */
+    @Test
+    void aSelfPointingTombstoneIsRepointedByLabelAloneAndByIdWouldDragItsChainAlong() throws Exception {
+        String y = label("rp-y");
+        long t1 = registerRetiredNoSuccessor(label("rp-t1"), y, "rp-owner-t1");
+        String t1Label = suString(d -> d.select(CATALOG_COLLECTIONS.NAME).from(CATALOG_COLLECTIONS)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(t1)).fetchOne(CATALOG_COLLECTIONS.NAME));
+        long t0 = registerRow(label("rp-t0"), t1Label, t1, "rp-owner-t0");
+        long newY = registerRow(y, "", null, "rp-owner-y");
+
+        int moved = repointNaming(y);
+
+        assertThat(supersededById(t1)).as("the self-pointing tombstone that names Y takes the new row").isEqualTo(newY);
+        assertThat(supersededById(t0)).as("T0 names T1, not Y: it stays on T1").isEqualTo(t1);
+        assertThat(moved).isEqualTo(1);
+
+        // the same state again, repointed by id from T1's own id: T0 is dragged onto Y's row and its text relabelled
+        String y2 = label("rp-y2");
+        long u1 = registerRetiredNoSuccessor(label("rp-u1"), y2, "rp-owner-u1");
+        String u1Label = suString(d -> d.select(CATALOG_COLLECTIONS.NAME).from(CATALOG_COLLECTIONS)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(u1)).fetchOne(CATALOG_COLLECTIONS.NAME));
+        long u0 = registerRow(label("rp-u0"), u1Label, u1, "rp-owner-u0");
+        long newY2 = registerRow(y2, "", null, "rp-owner-y2");
+
+        int byId = su(d -> d.transactionResult(cfg -> CollectionTombstones.repointTombstones(DSL.using(cfg), TENANT, u1, newY2)));
+
+        assertThat(byId).as("by id, the self-pointing tombstone and the one that names it both move").isEqualTo(2);
+        assertThat(supersededById(u0)).as("U0 named U1 and now names Y: the chain was rewritten").isEqualTo(newY2);
+    }
+
     // ---- Q3: a label shared by a live row and a tombstone --------------------------------------------------------------
 
     @Test

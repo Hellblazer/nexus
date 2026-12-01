@@ -310,14 +310,14 @@ public final class CollectionTombstones {
     }
 
     /**
-     * A registration of {@code names} in {@code tenant}: every tombstone whose {@code superseded_by} names one of them
-     * takes that row's id, replacing the self id ("retired, no successor") a delete of the earlier row gave it (or a
-     * stale one). Run in the registration's own transaction, after the insert, so the invariant (a row of the named
-     * successor exists, so its id) holds at commit. A tombstone that already has the right id is not written.
-     *
-     * <p>Only a tombstone whose {@code superseded_by_id} is NULL or dangling (no LIVE registry row holds it) is re-pointed (linda
-     * 2026-11-23): one whose id still names a live collection already has a true successor, whatever its text says, so a label that
-     * passes to a new collection never steals the tombstones of the one it left.
+     * A registration of {@code names} in {@code tenant}: every tombstone whose {@code superseded_by} names one of them takes that row's
+     * id, replacing the self id ("retired, no successor") a delete of the earlier row gave it (or a stale one), so the invariant holds at
+     * commit. Only a tombstone whose id is NULL or dangling (no LIVE row holds it) moves (linda 2026-11-23): a label that passes to a new
+     * collection never steals the tombstones of the one it left. Stays name-keyed, not {@link #repointTombstones} (nexus-ba2xx, until P4.0
+     * drops the text): the callers (CollectionRename:108, CollectionOneRowRename:177, CatalogRepository:10269, :14020, :14109) know the target id
+     * but there is no one FROM id: NULL cannot be matched, a self id differs per tombstone, and a by-id call from it also drags every
+     * tombstone that names that tombstone (pinned:
+     * Rdr229P35cSharedLabelAndHistoryTest#aSelfPointingTombstoneIsRepointedByLabelAloneAndByIdWouldDragItsChainAlong).
      *
      * @return the number of tombstones re-pointed
      */
@@ -342,7 +342,7 @@ public final class CollectionTombstones {
     /**
      * Re-points every tombstone of {@code tenant} that names {@code fromId} onto {@code toId}: {@code superseded_by_id} becomes
      * {@code toId} and {@code superseded_by} the registry's label of {@code toId}, in one statement that touches no other column or
-     * row. For P3.7's one-row rename (which replaces {@link #repointTombstonesNaming}, kept until it goes). The column has no foreign
+     * row. For a caller that knows both ids; the registration callers do not (see {@link #repointTombstonesNaming}). The column has no foreign
      * key, only the CHECK {@code (superseded_by = '') = (superseded_by_id IS NULL)}, which the statement keeps true, so the registry
      * row of {@code fromId} can be deleted before or after the call in one transaction.
      *
