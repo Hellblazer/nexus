@@ -3127,7 +3127,6 @@ jobs:
           ./mvnw -B -ntp -e -Pnative -Pprebuilt-jooq -DskipTests -Dnative.image.opt=-Ob -Dnative.image.maxheap=11g package 2>&1 | tee "$RUNNER_TEMP/native-build.log"
 
       - name: Check the embedded native resources (nexus-vwfc0)
-        continue-on-error: true  # TEMPORARY (nexus-clfse.4 proof): lets the boot step below run against the planted defect
         # Reads what the binary ACTUALLY embeds, not what the pom says it should.
         # Fails on a native library embedded from more than one origin, a
         # foreign-platform onnxruntime/djl path, .pdb/.dSYM debug symbols, a
@@ -3150,8 +3149,8 @@ jobs:
         # db/rdr229/p33a-fk-twins.tsv: JVM tests load it from the classpath, the embedded-resources check above reads a
         # list of names, and only a boot shows the engine reading it, so this was a release-leg-only gate until now.
         # No new native build and no new job: it rides this job's own path gate (`svc`), so it runs on exactly the
-        # pushes and PRs that already pay for the build, adding the pgvector pull and one boot (about 1-2 minutes of a
-        # job that takes about 25). The full smoke (real-client probes, voyage boot, boot shapes) stays at release.
+        # pushes and PRs that already pay for the build, adding the pgvector pull and one boot (measured on a hosted
+        # runner, PR 1694 run 46753149942: 11 s, in a job of 6.8 minutes). The full smoke (real-client probes, voyage boot, boot shapes) stays at release.
         # The job has no bge model and no Voyage key, so the stage boots the cloud shape (dummy key, empty model dir,
         # dead-port proxy; native-smoke.sh explains); the local onnx boot would exit with no_embedder_available.
         # linux-amd64 only per tip: mac and windows binaries are built at release (premium runners). What a tip covers
