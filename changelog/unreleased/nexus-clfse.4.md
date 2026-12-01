@@ -1,0 +1,3 @@
+### Changed
+
+- The engine's PR trip-wire (`engine-service native build`) now boots the native binary it has just built and fails when RDR-229's completion work does not start, as it did not in engine-service v0.1.200 to v0.1.202 (a resource missing from the binary, invisible to the JVM tests). It runs `service/native-smoke.sh` with the new stage `NATIVE_SMOKE_ONLY=completion`, which stops after the boot, the migration check and the completion check; until now that assert ran only on the release legs. The step rides the job's existing path gate and build, so it adds a pgvector pull and one boot (about 1 to 2 minutes). Linux amd64 only; the mac and windows binaries keep their release-leg smoke.
