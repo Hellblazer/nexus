@@ -170,13 +170,16 @@ final class CollectionRehomeScope {
     /**
      * What a table needs done at the target before its rows move (nexus-8ps97): for {@code document_aspects}, the target's rows of a
      * document that a source row of the same document beats under the keep rule are deleted, so the move does not meet the unique
-     * index and the newer extraction is the one that stays. Nothing for any other table. Returns the rows deleted.
+     * index and the newer extraction is the one that stays. Only a source row that can itself move may delete the target's: one whose path
+     * another document holds on the target stays at the source (the path rule), and the target's row is then not touched. Nothing for any
+     * other table. Returns the rows deleted.
      */
     int beforeMove(DSLContext ctx, CollectionScopedTable t) {
         if (!"document_aspects".equals(t.table().getName())) {
             return 0;
         }
         var src = DOCUMENT_ASPECTS.as("rehome_src_doc");
+        var other = DOCUMENT_ASPECTS.as("rehome_other_doc");
         return ctx.deleteFrom(DOCUMENT_ASPECTS)
             .where(of(DOCUMENT_ASPECTS.COLLECTION, DOCUMENT_ASPECTS.COLLECTION_ID, byId, target, targetId)
                 .and(DSL.exists(ctx.selectOne().from(src)
@@ -184,7 +187,13 @@ final class CollectionRehomeScope {
                         .and(src.TENANT_ID.eq(DOCUMENT_ASPECTS.TENANT_ID))
                         .and(src.DOC_ID.eq(DOCUMENT_ASPECTS.DOC_ID))
                         .and(AspectDocIdReplace.beats(src.EXTRACTED_AT, src.SOURCE_PATH,
-                            DOCUMENT_ASPECTS.EXTRACTED_AT, DOCUMENT_ASPECTS.SOURCE_PATH))))))
+                            DOCUMENT_ASPECTS.EXTRACTED_AT, DOCUMENT_ASPECTS.SOURCE_PATH))
+                        // the source row can move: no OTHER document holds its path on the target
+                        .and(DSL.notExists(ctx.selectOne().from(other)
+                            .where(of(other.COLLECTION, other.COLLECTION_ID, byId, target, targetId)
+                                .and(other.TENANT_ID.eq(src.TENANT_ID))
+                                .and(other.SOURCE_PATH.eq(src.SOURCE_PATH))
+                                .and(other.DOC_ID.ne(src.DOC_ID)))))))))
             .execute();
     }
 

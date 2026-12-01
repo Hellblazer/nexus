@@ -382,6 +382,32 @@ class CollectionRehomeTest {
         assertThat(r.status().done()).isTrue();
     }
 
+    /**
+     * nexus-8ps97 round 3: a source row that beats the target's row of its document by the keep rule, but whose path another document
+     * holds on the target, cannot move. It stays at the source and is counted; the target's older row of the document is NOT deleted for
+     * it (the document would otherwise lose the row that was deleted for a move that never happened).
+     */
+    @Test
+    @Order(27)
+    void aSourceRowBlockedByAnotherDocumentsPathDoesNotCostTheTargetItsOlderRow() throws Exception {
+        try (Connection su = pg.createConnection("")) {
+            PgContainerHelper.ensureAspectDocIdIndex(DSL.using(su, SQLDialect.POSTGRES));
+        }
+        var p = freshPair("aspectblock");
+        seedDocument("aspblk-x", p.src());
+        seedDocument("aspblk-y", p.dst());
+        seedAspectRow("aspblk-x", p.src(), "p/shared.md", NEWER);       // beats the target's row, but the path is taken on the target
+        seedAspectRow("aspblk-x", p.dst(), "p/x-target.md", OLDER);
+        seedAspectRow("aspblk-y", p.dst(), "p/shared.md", NEWER);       // another document's row at the source row's path
+
+        var r = catalogRepo.rehomeCollection(TENANT, p.src(), p.dst());
+
+        assertThat(r.leftBehindByTable()).containsEntry("document_aspects", 1);
+        assertThat(aspectRows("aspblk-x")).as("nothing was lost: the source row stays, the target's older row is kept")
+            .containsExactlyInAnyOrder(p.src() + "|p/shared.md", p.dst() + "|p/x-target.md");
+        assertThat(aspectRows("aspblk-y")).containsExactly(p.dst() + "|p/shared.md");
+    }
+
     private void seedAspectRow(String docId, String collection, String sourcePath, java.time.OffsetDateTime extractedAt) {
         tenantScope.withTenant(TENANT, ctx -> ctx
             .insertInto(DOCUMENT_ASPECTS, DOCUMENT_ASPECTS.TENANT_ID, DOCUMENT_ASPECTS.COLLECTION, DOCUMENT_ASPECTS.COLLECTION_ID,

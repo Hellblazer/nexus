@@ -647,17 +647,24 @@ public final class AspectRepository {
             // RDR-235 (nexus-5r2sc.2.6): the tuple row locks come before any document_aspects statement, the order
             // a claim-fenced aspect write takes them in.
             AspectTaskRefs.rewriteCollection(ctx, tenant, oldColl, newColl);
-            // nexus-8ps97: a document held on both sides keeps the row that wins the keep rule (newer extracted_at, then smaller
-            // source_path), so the UPDATE below never meets the unique index; what is left collides, if at all, on source_path only.
-            AspectDocIdReplace.resolveRenameCollisions(ctx, tenant, oldColl, newColl);
-            // Collision defense: delete conflicting new-side rows first
+            // Collision defense: delete conflicting new-side rows first. nexus-8ps97: only where ANOTHER document's old-side row holds the
+            // path (the old side wins it, as it always did); a same-document pair is the keep rule's, next, so a document is never left
+            // with no row by the keep rule deleting one of its rows and this rule the other.
+            var oldSide = DOCUMENT_ASPECTS.as("rename_path_old");
             ctx.deleteFrom(DOCUMENT_ASPECTS)
                .where(DOCUMENT_ASPECTS.COLLECTION.eq(newColl)
-                   .and(DOCUMENT_ASPECTS.SOURCE_PATH.in(
-                       select(DOCUMENT_ASPECTS.SOURCE_PATH)
-                           .from(DOCUMENT_ASPECTS)
-                           .where(DOCUMENT_ASPECTS.COLLECTION.eq(oldColl)))))
+                   .and(org.jooq.impl.DSL.exists(
+                       select(oldSide.ID).from(oldSide)
+                           .where(oldSide.COLLECTION.eq(oldColl)
+                               .and(oldSide.SOURCE_PATH.eq(DOCUMENT_ASPECTS.SOURCE_PATH))
+                               .and(oldSide.DOC_ID.ne(DOCUMENT_ASPECTS.DOC_ID))))))
                .execute();
+            // nexus-8ps97: a document held on both sides keeps the row that wins the keep rule (newer extracted_at, then smaller
+            // source_path), so the UPDATE below never meets the unique index.
+            int replacedByKeepRule = AspectDocIdReplace.resolveRenameCollisions(ctx, tenant, oldColl, newColl);
+            if (replacedByKeepRule > 0) {
+                log.info("event=aspect_rename_replaced old={} new={} rows={}", oldColl, newColl, replacedByKeepRule);
+            }
             return ctx.update(DOCUMENT_ASPECTS)
                 .set(DOCUMENT_ASPECTS.COLLECTION, newColl)
                 .set(DOCUMENT_ASPECTS.COLLECTION_ID, CollectionIds.idOf(tenant, newColl))
@@ -789,6 +796,7 @@ public final class AspectRepository {
             if (newest.dropped() > 0) {
                 log.info("event=aspect_import_batch_deduped dropped_in_batch={}", newest.dropped());
             }
+            final int notWritten = newest.dropped() + reconciled.losers().size();   // a row the keep rule dropped is not written, as importAspect says
 
             final int cols = 17;
             final int chunkSize = Math.max(1, MAX_BATCH_PARAMS / cols);
@@ -860,7 +868,7 @@ public final class AspectRepository {
                       .set(DOCUMENT_ASPECTS.COLLECTION_ID,          EX_COLLECTION_ID)
                       .execute(); });
             }
-            return kept.size();
+            return kept.size() - notWritten;
         })));
     }
 

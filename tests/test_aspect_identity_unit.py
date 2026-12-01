@@ -394,3 +394,51 @@ def test_the_scan_covers_every_registry_collection_not_only_those_with_a_live_do
 
     monkeypatch.setattr("nexus.catalog.factory.make_catalog_reader", lambda: Catalog())
     assert enrich_mod._aspect_scan_collections() == ["knowledge__live", "knowledge__trashed-only"]
+
+
+def test_two_collections_holding_the_same_rows_each_plan_their_own_duplicate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """nexus-8ps97: a row is identified with its collection. Two collections that hold an identical (document, path, instant) triple
+    are two sets of rows; keying the already-read rows without the collection made the second one look one row short and its real
+    duplicate was never planned."""
+    import nexus.commands.enrich as enrich_mod  # noqa: PLC0415 — deferred: heavy import, kept out of collection
+
+    other = "knowledge__other"
+    rows = [
+        Row("old-hash", "2026-11-28T10:00:00+00:00", doc_id="1.1.1", collection=c)
+        for c in (COLL, other)
+    ] + [
+        Row("/new.pdf", "2026-11-28T11:00:00+00:00", doc_id="1.1.1", collection=c)
+        for c in (COLL, other)
+    ]
+    store = FakeAspects(rows)
+    monkeypatch.setattr(enrich_mod, "_aspect_scan_collections", lambda: [COLL, other])
+    monkeypatch.setattr("nexus.mcp_infra.t2_index_write", lambda fn: fn(SimpleNamespace(document_aspects=store)))
+    report = json.loads(CliRunner().invoke(enrich_mod.enrich, ["aspects-duplicates", "--json"]).stdout)
+    assert sorted(g["collection"] for g in report["duplicates"]) == [COLL, other]
+    assert report["examined"] == {"collections": 2, "rows": 4}
+
+
+def test_a_collection_the_engine_cannot_read_is_named_and_counted_the_same_in_both_reports(monkeypatch: pytest.MonkeyPatch) -> None:
+    """nexus-8ps97: a retired registry row (404/409/410) is skipped, and the human and JSON reports agree on how many collections were
+    read and name the one that was not."""
+    import httpx  # noqa: PLC0415 — deferred: heavy import, kept out of collection
+
+    import nexus.commands.enrich as enrich_mod  # noqa: PLC0415 — deferred: heavy import, kept out of collection
+
+    retired = "knowledge__retired"
+
+    class Retired(FakeAspects):
+        def list_by_collection(self, collection: str, limit: int | None = None, offset: int = 0) -> list[Row]:
+            if collection == retired:
+                raise httpx.HTTPStatusError(
+                    "retired", request=httpx.Request("GET", "http://engine"), response=httpx.Response(409))
+            return super().list_by_collection(collection, limit, offset)
+
+    store = Retired(_planted().rows.values())
+    monkeypatch.setattr(enrich_mod, "_aspect_scan_collections", lambda: [COLL, retired])
+    monkeypatch.setattr("nexus.mcp_infra.t2_index_write", lambda fn: fn(SimpleNamespace(document_aspects=store)))
+    report = json.loads(CliRunner().invoke(enrich_mod.enrich, ["aspects-duplicates", "--json"]).stdout)
+    assert report["examined"] == {"collections": 1, "rows": 3} and report["unreadable_collections"] == [retired]
+    text = CliRunner().invoke(enrich_mod.enrich, ["aspects-duplicates"]).output
+    assert "in 1 collection(s)." in text, "the human count is the JSON count"
+    assert f"Could not read 1 collection(s): {retired}." in text

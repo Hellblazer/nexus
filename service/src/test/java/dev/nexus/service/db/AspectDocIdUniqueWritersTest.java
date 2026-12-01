@@ -200,7 +200,7 @@ class AspectDocIdUniqueWritersTest {
     }
 
     @Test
-    void aBatchImportKeepsTheLastRowOfADocument_andReplacesWhatIsStored() throws Exception {
+    void aBatchImportKeepsTheNewerRowOfADocument_andReplacesAnOlderStoredRow() throws Exception {
         String stored = doc("unique batch stored");
         String twice = doc("unique batch twice");
         String once = doc("unique batch once");
@@ -212,9 +212,10 @@ class AspectDocIdUniqueWritersTest {
             body(COLL, once, "once.md", AT),
             body(COLL, twice, "twice-last.md", "2026-06-02T10:00:00.000000Z")));
 
-        assertThat(written).as("the count of rows that passed the confidence gate, as before").isEqualTo(4);
+        assertThat(written).as("four rows passed the confidence gate; one lost to its document's other row in the file, so three were written")
+            .isEqualTo(3);
         assertThat(paths(stored, COLL)).as("the stored row is replaced by the batch's").containsExactly("stored-new.md");
-        assertThat(paths(twice, COLL)).as("within the batch the last row of a document wins").containsExactly("twice-last.md");
+        assertThat(paths(twice, COLL)).as("within the batch the newer row of a document wins").containsExactly("twice-last.md");
         assertThat(paths(once, COLL)).containsExactly("once.md");
     }
 
@@ -263,7 +264,7 @@ class AspectDocIdUniqueWritersTest {
         aspects.importAspect(TENANT, body(COLL, storedNewer, "sn-stored.md", NEWER));
         aspects.importAspect(TENANT, body(COLL, storedOlder, "so-stored.md", OLDER));
 
-        aspects.importAspectsBatch(TENANT, List.of(
+        int written = aspects.importAspectsBatch(TENANT, List.of(
             body(COLL, inFile, "if-newest.md", NEWER),                       // listed FIRST, and the newest
             body(COLL, inFile, "if-oldest.md", OLDER),
             body(COLL, storedNewer, "sn-incoming-old.md", OLDER),            // loses to the stored row
@@ -272,19 +273,33 @@ class AspectDocIdUniqueWritersTest {
         assertThat(paths(inFile, COLL)).as("the newest of the file, not the last").containsExactly("if-newest.md");
         assertThat(paths(storedNewer, COLL)).as("a newer stored row is never replaced by an older import").containsExactly("sn-stored.md");
         assertThat(paths(storedOlder, COLL)).containsExactly("so-incoming-new.md");
+        assertThat(written).as("four rows passed the gate; the file's older row and the incoming row a stored one beats were not written")
+            .isEqualTo(2);
     }
 
     @Test
     void theKeepRuleIsTheNewerExtractedAtThenTheSmallerSourcePath() {
         var row = (java.util.function.BiFunction<String, String, Map<String, Object>>) (path, at) -> body(COLL, "d", path, at);
         var kept = AspectDocIdReplace.newestPerDocument(List.of(
-            row.apply("b.md", AT), row.apply("a.md", AT), row.apply("old.md", OLDER), row.apply("z.md", NEWER)));
+            row.apply("b.md", AT), row.apply("a.md", AT), row.apply("old.md", "2026-05-01T10:00:00.000000Z"), row.apply("z.md", NEWER)));
         assertThat(kept.rows()).extracting(r -> r.get("source_path")).containsExactly("z.md");
         assertThat(kept.dropped()).isEqualTo(3);
         var tied = AspectDocIdReplace.newestPerDocument(List.of(row.apply("b.md", AT), row.apply("a.md", AT)));
         assertThat(tied.rows()).extracting(r -> r.get("source_path")).as("a tie goes to the smaller path").containsExactly("a.md");
         var noDoc = body(COLL, "", "x.md", AT);
         assertThat(AspectDocIdReplace.newestPerDocument(List.of(noDoc, noDoc)).rows()).as("a row with no document is outside the rule").hasSize(2);
+    }
+
+    /** The path tie-break is by code point, as PostgreSQL's "C" collation and Python's str comparison do: UTF-16 units would not agree. */
+    @Test
+    void thePathTieBreakIsByCodePoint_notByUtf16Unit() {
+        var at = java.time.OffsetDateTime.parse("2026-06-01T10:00:00Z");
+        String supplementary = new String(Character.toChars(0x1F600));   // two UTF-16 units, both below U+FFFD
+        assertThat("\uFFFD".compareTo(supplementary)).as("premise: String.compareTo puts the supplementary character first").isPositive();
+        assertThat(AspectDocIdReplace.beats(at, "\uFFFD", at, supplementary)).as("by code point U+FFFD is the smaller path").isTrue();
+        assertThat(AspectDocIdReplace.beats(at, supplementary, at, "\uFFFD")).isFalse();
+        assertThat(AspectDocIdReplace.beats(at, "B.md", at, "a.md")).as("upper case sorts before lower case, as in C").isTrue();
+        assertThat(AspectDocIdReplace.beats(at, "a.md", at, "a.md")).as("a row does not beat itself").isFalse();
     }
 
     // ── a collection rename onto a collection that holds the same document ───────────────────────
@@ -308,6 +323,29 @@ class AspectDocIdUniqueWritersTest {
         assertThat(paths(d2, dstColl)).as("the target's row was newer: it stays and the old side's goes").containsExactly("rn-dst-newer.md");
         assertThat(paths(d1, srcColl)).isEmpty();
         assertThat(paths(d2, srcColl)).isEmpty();
+    }
+
+    /**
+     * nexus-8ps97 round 3: the path rule comes before the keep rule. The new side holds X at p/shared.md (newer); the old side holds X at
+     * p/xo.md (older) and ANOTHER document's row at p/shared.md, which wins the path as it always has. If the keep rule ran first it would
+     * delete the old X, and the path rule would then delete the new X: no row. X keeps exactly one row, the old side's.
+     */
+    @Test
+    void aRenameWhoseWinnerIsBlockedByAnotherDocumentsPathLeavesTheDocumentOneRow() throws Exception {
+        String x = doc("unique rename blocked x");
+        String y = doc("unique rename blocked y");
+        String srcColl = "knowledge__aspectunique-rb-src__bge-base-en-v15-768__v1";
+        String dstColl = "knowledge__aspectunique-rb-dst__bge-base-en-v15-768__v1";
+        db.registerCollection(TENANT, srcColl);
+        db.registerCollection(TENANT, dstColl);
+        aspects.importAspect(TENANT, body(srcColl, y, "p/shared.md", AT));
+        aspects.importAspect(TENANT, body(srcColl, x, "p/xo.md", OLDER));
+        aspects.importAspect(TENANT, body(dstColl, x, "p/shared.md", NEWER));
+
+        aspects.renameAspectCollection(TENANT, srcColl, dstColl);
+
+        assertThat(paths(x, dstColl)).as("the document keeps exactly one row: the old side's").containsExactly("p/xo.md");
+        assertThat(paths(y, dstColl)).as("the other document's row won the path").containsExactly("p/shared.md");
     }
 
     // ── the lock and the rerun, each pinned on its own ───────────────────────────────────────────
