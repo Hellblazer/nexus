@@ -48,5 +48,7 @@ it is until moved back deliberately.
 ONE PATH PER BULLET, on the bullet's FIRST line.
 
 - `conexus/hooks/scripts/routing/_git_target.py`: the row A deny text says the target counts as a main checkout, not a linked worktree, and adds "do not reword or reroute"; message only, no decision changes. Inert until the next client release moves the conexus pin, nexus-h0krx.1.
+- `conexus/hooks/scripts/routing/_git_target_oracle.py`: the oracle's candidate line leads with its short decisive fields and ends with the long candidate command (the routing log cuts at 300 characters), logs one `target:oracle_error` line for a call it could not watch, and the SubagentStop comparison also writes its candidate line to the routing log; log lines only, no decision changes. Inert until the next client release moves the conexus pin, nexus-h0krx.2.
+- `conexus/hooks/scripts/routing/_git_target_gate.py`: a row A denial's routing-log reason also names the denied checkout (`commit [target: <path>]`); log line only, the deny text and decisions are unchanged. Inert until the next client release moves the conexus pin, nexus-h0krx.2.
 
 ## Deferred to the next client release

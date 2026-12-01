@@ -40,6 +40,11 @@ MAX_S = 1.0
 AT_STOP_S = 4.0
 FLOOR_S = 0.2
 DIRNAME = "git-oracle"
+#: The command the SubagentStop comparison stores and reports as having seen the change.
+STOP_COMMAND = "(subagent stop)"
+_RULE = "subagent_git_write_requires_orchestrator"
+#: What the routing log carries of an oracle line, in this order: the log cuts the text at 300 characters.
+_LOG_KEYS = ("event", "primary", "changed", "old_scan", "candidate_command")
 
 
 def _config_dir() -> "str | None":
@@ -121,13 +126,15 @@ def compare_and_store(
     if isinstance(previous, dict) and previous.get("format") == FORMAT and isinstance(previous.get("snapshot"), dict):
         changed = sorted(k for k in now if previous["snapshot"].get(k) != now[k])
         if changed:
+            # Key order is part of the line: the routing log cuts a line's text at 300 characters, so the short decisive
+            # fields come first and the long free text (candidate_command, up to 500 characters) last.
             line = {
-                "event": "candidate", "mode": mode, "changed": changed, "candidate_command": previous.get("command", ""),
-                "candidate_session": previous.get("session", ""), "seen_by": command[:200], "session": session,
-                "old_scan": legacy, "ts": time.time(), "primary": primary,
+                "event": "candidate", "primary": primary, "changed": changed, "old_scan": legacy, "mode": mode,
+                "candidate_session": previous.get("session", ""), "session": session, "ts": time.time(),
+                "seen_by": command[:200], "candidate_command": previous.get("command", ""),
             }
     elif previous is not None:
-        line = {"event": "format-skew", "mode": mode, "ts": time.time(), "primary": primary}
+        line = {"event": "format-skew", "primary": primary, "mode": mode, "ts": time.time()}
     _atomic_write(path, {"format": FORMAT, "snapshot": now, "command": command[:500], "session": session, "ts": time.time()})
     if line is not None:
         with open(os.path.join(folder, "oracle.log"), "a", encoding="utf-8") as handle:
@@ -135,11 +142,28 @@ def compare_and_store(
     return line
 
 
-def observe(payload: dict, command: str, resolver, left_s: float, legacy: "str | None", log) -> None:
-    """Called by the guard after the verdict, under ``target``: compare, store, and report through *log*. Never raises."""
+def _detail(line: dict) -> str:
+    return json.dumps({k: line[k] for k in _LOG_KEYS if k in line})
+
+
+def _error(log, cause: str) -> None:
+    """One ``target:oracle_error`` line so a call the oracle could not watch is countable. Never raises."""
     try:
-        if resolver is None or not resolver.has_session or resolver.primary is None:
-            return
+        log("target:oracle_error", cause[:120])
+    except BaseException:  # noqa: BLE001
+        pass
+
+
+def observe(payload: dict, command: str, resolver, left_s: float, legacy: "str | None", log) -> None:
+    """Called by the guard after the verdict, under ``target``: compare, store, and report through *log*. Never raises.
+    A call it cannot watch (no resolver, session or primary, a failed spawn, any error) logs one ``oracle_error`` line."""
+    try:
+        if resolver is None:
+            return _error(log, "no resolver")
+        if not resolver.has_session:
+            return _error(log, "no session repository")
+        if resolver.primary is None:
+            return _error(log, "no primary checkout")
         if left_s < FLOOR_S:
             log("target:oracle_skipped", "less than %.1f s left before the hook's deadline" % FLOOR_S)
             return
@@ -152,9 +176,9 @@ def observe(payload: dict, command: str, resolver, left_s: float, legacy: "str |
 
         line = compare_and_store(resolver.primary, run, command, str(payload.get("session_id") or ""), "target", legacy)
         if line is not None:
-            log("target:oracle_candidate", json.dumps({k: line[k] for k in ("event", "changed", "candidate_command", "old_scan") if k in line}))
-    except BaseException:  # noqa: BLE001 -- the oracle never denies and never raises
-        return
+            log("target:oracle_candidate", _detail(line))
+    except BaseException as exc:  # noqa: BLE001 -- the oracle never denies and never raises
+        _error(log, type(exc).__name__ + ": " + str(exc))
 
 
 def at_stop(payload: dict) -> None:
@@ -175,6 +199,22 @@ def at_stop(payload: dict) -> None:
             done = res.run(where, *args, step="oracle")
             return done.stdout if done is not None else ""
 
-        compare_and_store(res.primary, run, "(subagent stop)", str(payload.get("session_id") or ""), "target")
+        session = str(payload.get("session_id") or "")
+        line = compare_and_store(res.primary, run, STOP_COMMAND, session, "target")
+        if line is not None:
+            _stop_to_routing_log(session, line)
+    except BaseException:  # noqa: BLE001
+        return
+
+
+def _stop_to_routing_log(session: str, line: dict) -> None:
+    """RDR-260: the stop-time comparison also writes its line to the routing log, beside ``oracle.log``. ``_lib`` sits in
+    this directory (the guard imports it by name, and the shim appends this directory to its path); a missing or broken
+    one costs the routing line and nothing else. The mode prefix is the oracle's own: it only runs under ``target``."""
+    try:
+        import _lib  # noqa: PLC0415
+
+        _lib.log_routing_event(rule=_RULE, outcome="target:oracle_candidate", tool_name="SubagentStop",
+                               command_fragment=STOP_COMMAND, escape_reason=_detail(line), session_id=session)
     except BaseException:  # noqa: BLE001
         return

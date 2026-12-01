@@ -612,6 +612,193 @@ def test_the_shim_compares_at_a_subagent_stop_and_cannot_change_its_outcome(tmp_
     assert list((pathlib.Path(home) / ".config" / "nexus" / O.DIRNAME).glob("*.json"))
 
 
+# ---- the soak's routing-log lines (RDR-260 Phase 2, nexus-h0krx.2): the log cuts a line's text at 300 characters ----------------------
+
+
+def _home(tmp_path: pathlib.Path, monkeypatch) -> str:
+    home = plain_home(tmp_path / "home")
+    import _audience as aud  # noqa: PLC0415
+
+    monkeypatch.setattr(aud, "_ACCOUNT_HOME_OVERRIDE", home)
+    return home
+
+
+def test_the_oracle_orders_its_keys_so_the_decisive_fields_survive_the_log_cut(tmp_path: pathlib.Path, monkeypatch) -> None:
+    layout = R.build(tmp_path / "repos", settings={"subagent_git": "target"})
+    _home(tmp_path, monkeypatch)
+    p = str(layout.primary)
+    run = _git_runner(layout)
+    O.compare_and_store(p, run, "git status", "s1", "target")
+    (layout.primary / "f.txt").write_text("edited\n", encoding="utf-8")
+    line = O.compare_and_store(p, run, "git status " + "x" * 600, "s2", "target", legacy="allow")
+    assert line is not None
+    keys = list(line)
+    assert keys[:4] == ["event", "primary", "changed", "old_scan"] and keys[-1] == "candidate_command"
+    # what the guard sends: the routing log keeps the first 300 characters of it
+    seen: list[tuple[str, str]] = []
+    res = RS.GitResolver([p], RS.Budget(5.0))
+    (layout.primary / "g.txt").write_text("a new file\n", encoding="utf-8")
+    O.observe({"session_id": "s3"}, "git diff", res, 4.0, "deny", lambda outcome, detail="": seen.append((outcome, detail)))
+    assert seen and seen[0][0] == "target:oracle_candidate"
+    detail = seen[0][1]
+    assert list(json.loads(detail)) == ["event", "primary", "changed", "old_scan", "candidate_command"]
+    assert len(detail) > 300, "the candidate command is long enough that the log cuts the line"
+    cut = detail[:300]
+    assert '"changed"' in cut and '"old_scan": "deny"' in cut and json.dumps(p)[1:-1] in cut
+
+
+def _observe_log(resolver, tmp_path, monkeypatch, left_s: float = 4.0) -> list[tuple[str, str]]:
+    _home(tmp_path, monkeypatch)
+    seen: list[tuple[str, str]] = []
+    O.observe({"session_id": "s"}, "git status", resolver, left_s, None, lambda outcome, detail="": seen.append((outcome, detail)))
+    return seen
+
+
+def test_observe_logs_one_oracle_error_line_for_each_silent_exit(tmp_path: pathlib.Path, monkeypatch) -> None:
+    layout = R.build(tmp_path / "repos", settings={"subagent_git": "target"})
+    assert _observe_log(None, tmp_path, monkeypatch) == [("target:oracle_error", "no resolver")]
+    no_repo = RS.GitResolver([str(layout.scratch)], RS.Budget(5.0))
+    assert _observe_log(no_repo, tmp_path, monkeypatch) == [("target:oracle_error", "no session repository")]
+
+    class NoPrimary:
+        has_session = True
+        primary = None
+
+    assert _observe_log(NoPrimary(), tmp_path, monkeypatch) == [("target:oracle_error", "no primary checkout")]
+
+    class Spawn(RS.GitResolver):
+        def run(self, cwd, *args, step="git"):
+            raise RS.SpawnFailed("git timed out (oracle)")
+
+    seen = _observe_log(Spawn([str(layout.primary)], RS.Budget(5.0)), tmp_path, monkeypatch)
+    assert len(seen) == 1 and seen[0][0] == "target:oracle_error" and "SpawnFailed" in seen[0][1] and "timed out" in seen[0][1]
+    assert len(seen[0][1]) <= 120
+
+
+def test_observe_stays_silent_when_it_runs_cleanly_and_never_raises_when_the_log_does(tmp_path: pathlib.Path, monkeypatch) -> None:
+    layout = R.build(tmp_path / "repos", settings={"subagent_git": "target"})
+    ok = RS.GitResolver([str(layout.primary)], RS.Budget(5.0))
+    assert _observe_log(ok, tmp_path, monkeypatch) == [], "a first snapshot is not an error and not a candidate"
+
+    def broken(outcome, detail=""):
+        raise RuntimeError("the log is down")
+
+    O.observe({}, "git status", None, 4.0, None, broken)  # an error line whose own write fails still raises nothing
+
+
+class _Denied(Exception):
+    pass
+
+
+def _gate_lib(logged: list, denied: list):
+    class Lib:
+        @staticmethod
+        def log_routing_event(**kw):
+            logged.append(kw)
+
+        @staticmethod
+        def deny(message, summary=""):
+            denied.append(message)
+            raise _Denied
+
+    return Lib
+
+
+def test_row_a_denial_is_logged_with_the_target_and_the_deny_text_is_unchanged(tmp_path: pathlib.Path, monkeypatch) -> None:
+    import _git_target_gate as GATE  # noqa: PLC0415
+
+    layout = R.build(tmp_path / "repos", settings={"subagent_git": "target"})
+    _home(tmp_path, monkeypatch)
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(layout.primary))
+    cwd = str(layout.primary)
+    command = "git commit -m x"
+    logged: list[dict] = []
+    denied: list[str] = []
+    with pytest.raises(_Denied):
+        GATE.gate({"cwd": cwd, "session_id": "s"}, command, "target", _gate_lib(logged, denied), time.monotonic())
+    row = next(e for e in logged if e["outcome"] == "target:target_deny_A")
+    reason = row["escape_reason"]
+    v = G.verdict(command, cwd)
+    assert v is not None and v.row == "A"
+    assert reason.startswith(v.reason + " [target: ") and reason.endswith(v.target[-90:] + "]") and layout.primary.name in reason
+    assert len(reason) <= 300, "the log would cut it"
+    assert denied == [v.message], "the deny text is the row's own, untouched"
+
+
+def test_only_row_a_denials_carry_the_target_in_the_log(tmp_path: pathlib.Path, monkeypatch) -> None:
+    import _git_target_gate as GATE  # noqa: PLC0415
+
+    layout = R.build(tmp_path / "repos", settings={"subagent_git": "target"})
+    _home(tmp_path, monkeypatch)
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(layout.primary))
+    logged: list[dict] = []
+    with pytest.raises(_Denied):
+        GATE.gate({"cwd": str(layout.nested), "session_id": "s"}, "git reset --hard", "target", _gate_lib(logged, []), time.monotonic())
+    row = next(e for e in logged if e["outcome"].startswith("target:target_deny_"))
+    assert row["outcome"] == "target:target_deny_S" and "[target:" not in row["escape_reason"]
+
+
+def test_at_stop_also_writes_its_candidate_line_to_the_routing_log(tmp_path: pathlib.Path, monkeypatch) -> None:
+    import _lib  # noqa: PLC0415
+
+    layout = R.build(tmp_path / "repos", settings={"subagent_git": "target"})
+    home = _home(tmp_path, monkeypatch)
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(layout.primary))
+    calls: list[dict] = []
+    monkeypatch.setattr(_lib, "log_routing_event", lambda **kw: calls.append(kw))
+    payload = {"cwd": str(layout.primary), "session_id": "stop-session"}
+    O.at_stop(payload)
+    assert calls == [], "a first snapshot has nothing to compare with"
+    (layout.primary / "f.txt").write_text("edited between stops\n", encoding="utf-8")
+    O.at_stop(payload)
+    assert len(calls) == 1
+    call = calls[0]
+    assert call["rule"] == "subagent_git_write_requires_orchestrator" and call["outcome"] == "target:oracle_candidate"
+    assert call["command_fragment"] == "(subagent stop)" and call["session_id"] == "stop-session"
+    assert list(json.loads(call["escape_reason"])) == ["event", "primary", "changed", "old_scan", "candidate_command"]
+    log = pathlib.Path(home) / ".config" / "nexus" / O.DIRNAME / "oracle.log"
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 1, "oracle.log still gets its line"
+
+
+def test_at_stop_keeps_its_oracle_line_when_the_routing_log_cannot_be_reached(tmp_path: pathlib.Path, monkeypatch) -> None:
+    layout = R.build(tmp_path / "repos", settings={"subagent_git": "target"})
+    home = _home(tmp_path, monkeypatch)
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(layout.primary))
+    monkeypatch.setitem(sys.modules, "_lib", None)  # import _lib raises ImportError
+    payload = {"cwd": str(layout.primary), "session_id": "s"}
+    O.at_stop(payload)
+    (layout.primary / "f.txt").write_text("edited between stops\n", encoding="utf-8")
+    O.at_stop(payload)
+    log = pathlib.Path(home) / ".config" / "nexus" / O.DIRNAME / "oracle.log"
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 1
+
+
+def test_the_shim_context_reaches_the_routing_log_function(tmp_path: pathlib.Path) -> None:
+    layout = R.build(tmp_path / "repos", settings={"subagent_git": "target"})
+    home = plain_home(tmp_path / "home")
+    out = tmp_path / "routing-calls.jsonl"
+    code = (
+        "import json, os, sys\n"
+        f"sys.path.insert(0, {str(SCRIPTS)!r})\n"
+        "import _audience\n"
+        f"_audience._ACCOUNT_HOME_OVERRIDE = {home!r}\n"
+        "import nx_hook_shim as shim\n"
+        "payload = sys.stdin.buffer.read()\n"
+        "shim._compare_primary_at_stop(payload)\n"
+        f"open({str(layout.primary / 'f.txt')!r}, 'w').write('edited between stops')\n"
+        "import _lib  # the shim appended the routing directory to its path\n"
+        f"_lib.log_routing_event = lambda **kw: open({str(out)!r}, 'a').write(json.dumps(kw) + chr(10))\n"
+        "shim._compare_primary_at_stop(payload)\n"
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["CLAUDE_PROJECT_DIR"] = str(layout.primary)
+    done = subprocess.run([sys.executable, "-c", code], input=json.dumps({"cwd": str(layout.primary), "session_id": "s"}).encode(),
+                          capture_output=True, env=env, timeout=30)
+    assert done.returncode == 0, done.stderr
+    rows = [json.loads(x) for x in out.read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 1 and rows[0]["outcome"] == "target:oracle_candidate" and rows[0]["command_fragment"] == "(subagent stop)"
+
+
 # ---- latency (RDR-260 Phase 1 done-when: p95 at most 400 ms on macOS and 1,000 ms on native Windows) ---------------------------------
 
 

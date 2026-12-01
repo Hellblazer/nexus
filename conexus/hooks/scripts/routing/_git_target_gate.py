@@ -69,7 +69,10 @@ def gate(
             pass
     if v is None:
         return
-    log(f"{mode}:target_deny_{v.row}", v.reason)
+    # Row A names the checkout it denied (a resolved path, or why it could not be resolved) after the verb, so a sampled
+    # denial can be classified without a transcript. Short: the log cuts the reason at 300 characters.
+    where = v.target if len(v.target) <= 100 else "..." + v.target[-97:]  # a long path keeps its tail, the part that names the checkout
+    log(f"{mode}:target_deny_{v.row}", f"{v.reason} [target: {where}]" if v.row == "A" and v.target else v.reason)
     clause = None
     if forced_clause is not None and time.monotonic() - t0 < DEADLINE_S - 1.0:  # a strict that only a file that could not be read forced says so (RDR-259 Decision 4)
         try:

@@ -1,0 +1,3 @@
+### Changed
+
+- **The `subagent_git` target soak writes lines a reader can classify from the routing log alone.** The oracle's candidate line leads with the short decisive fields (event, primary, changed, old_scan) and ends with the long candidate command, so the routing log's 300-character cut no longer takes `old_scan`. A row A denial also logs the checkout it denied after the verb. A call the oracle could not watch (no resolver, session or primary, a failed or timed-out spawn, any error) logs one `target:oracle_error` line with the cause. The SubagentStop comparison writes its candidate line to the routing log as well as `oracle.log`. Log lines only: no decision and no deny text changes (nexus-h0krx.2).
