@@ -57,6 +57,7 @@ from typing import Callable
 
 import structlog
 
+from nexus.daemon.replace_guard import replace_with_retry
 from nexus.db.onnx_model_root import service_onnx_models_root
 
 _log = structlog.get_logger(__name__)
@@ -225,7 +226,7 @@ def _stream_once(url: str, dest: Path, headers: dict[str, str] | None = None) ->
                     written += len(chunk)
                     if meter is not None:
                         meter.update(written)
-        os.replace(tmp, dest)
+        replace_with_retry(tmp, dest, raise_original=True)
         if meter is not None:
             meter.finish()
     except BaseException:
@@ -365,7 +366,7 @@ def _decompress_verified(src: Path, dest: Path, expected: str, label: str) -> No
                 f"sha256 mismatch for {label} after decompression: expected {expected}, "
                 f"got {actual} (corrupt or tampered download from {BGE_ASSET_TAG})"
             )
-        os.replace(tmp, dest)
+        replace_with_retry(tmp, dest, raise_original=True)
     except lzma.LZMAError as exc:
         raise RuntimeError(f"{label} is not a readable xz file: {exc}") from exc
     finally:

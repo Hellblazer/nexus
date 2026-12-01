@@ -338,6 +338,20 @@ def prune(directory: Path, *, max_entries: int | None = None, max_bytes: int | N
     return removed
 
 
+def _publish(tmp: Path, path: Path) -> None:
+    """``os.replace``; on Windows a scanner's brief hold is retried first.
+
+    The retry helper imports ``structlog``, which module scope may not (this package
+    stays stdlib only), so it is reached only on Windows, inside the crash handler.
+    """
+    if not sys.platform.startswith("win"):
+        os.replace(tmp, path)
+        return
+    from nexus.daemon.replace_guard import replace_with_retry  # noqa: PLC0415 - deferred: stdlib-only package
+
+    replace_with_retry(tmp, path, replace=os.replace, raise_original=True)  # this module's own os, as a patched one is seen
+
+
 def record(
     hook: str,
     payload: Any,
@@ -405,7 +419,7 @@ def record(
         fd = open_private(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
         with os.fdopen(fd, "wb") as f:
             f.write(data)
-        os.replace(tmp, path)
+        _publish(tmp, path)
         tmp = None
         prune(directory, keep=path)
         return path if path.exists() else None

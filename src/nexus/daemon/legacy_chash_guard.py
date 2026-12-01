@@ -48,6 +48,7 @@ from pathlib import Path
 
 import structlog
 
+from nexus.daemon.replace_guard import replace_with_retry
 from nexus.daemon.legacy_chash_backup import (
     MANIFEST as MANIFEST,
     MAX_DUMPS_PER_ATTEMPT as MAX_DUMPS_PER_ATTEMPT,
@@ -187,7 +188,7 @@ def _write_json(path: Path, record: dict) -> None:
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     try:
         tmp.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-        os.replace(tmp, path)
+        replace_with_retry(tmp, path, raise_original=True)
     finally:
         with contextlib.suppress(OSError):
             tmp.unlink()

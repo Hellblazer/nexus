@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 
 from nexus import _locking
 from nexus._winsec import make_user_dir, open_private
+from nexus.daemon.replace_guard import replace_with_retry
 from nexus.db.t2 import T2Database
 
 
@@ -920,7 +921,7 @@ def publish_t1_session_lease(
         os.write(fd, payload)
     finally:
         os.close(fd)
-    os.replace(str(tmp), str(path))
+    replace_with_retry(str(tmp), str(path), raise_original=True)
 
 
 def read_t1_session_lease(session_id: str, config_dir: Path) -> str | None:

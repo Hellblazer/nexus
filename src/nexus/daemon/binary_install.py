@@ -56,7 +56,7 @@ from nexus.daemon.binary_lifecycle import (
     WINDOWS_RUNTIME_DLLS,
     well_known_binary_path,
 )
-from nexus.daemon.replace_guard import place_set_with_rollback
+from nexus.daemon.replace_guard import place_set_with_rollback, replace_with_retry
 from nexus.db.pg_bundle import current_platform_tag
 from nexus.engine_version import REQUIRED_ENGINE_VERSION
 
@@ -1201,7 +1201,7 @@ def _atomic_copy(src: Path, dest: Path, *, executable: bool) -> None:
                 out.write(block)
         if executable:
             os.chmod(tmp_name, 0o755)
-        os.replace(tmp_name, dest)
+        replace_with_retry(tmp_name, dest, raise_original=True)
     except Exception:
         try:
             os.unlink(tmp_name)
@@ -1217,7 +1217,7 @@ def _atomic_write_json(dest: Path, data: dict) -> None:
     try:
         with os.fdopen(tmp_fd, "w", encoding="utf-8") as out:
             json.dump(data, out, indent=2)
-        os.replace(tmp_name, dest)
+        replace_with_retry(tmp_name, dest, raise_original=True)
     except Exception:
         try:
             os.unlink(tmp_name)

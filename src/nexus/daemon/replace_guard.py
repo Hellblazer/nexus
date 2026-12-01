@@ -68,8 +68,8 @@ def replace_with_retry(
     dst: str | os.PathLike[str],
     *,
     platform: str | None = None,
-    sleep: Callable[[float], None] = time.sleep,
-    replace: Callable[[str | os.PathLike[str], str | os.PathLike[str]], object] = os.replace,
+    sleep: Callable[[float], None] | None = None,
+    replace: Callable[[str | os.PathLike[str], str | os.PathLike[str]], object] | None = None,
     delays: Sequence[float] | None = None,
     raise_original: bool = False,
 ) -> None:
@@ -85,6 +85,11 @@ def replace_with_retry(
     propagates at once; only a sharing violation or a scanner's hold (WinError
     32, WinError 5) is worth waiting for.
     """
+    # Resolved at call time, so a test that patches this module's ``os`` or ``time`` is seen.
+    if replace is None:
+        replace = os.replace
+    if sleep is None:
+        sleep = time.sleep
     if not _is_windows(platform):
         replace(src, dst)
         return

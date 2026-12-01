@@ -123,12 +123,14 @@ def entry(
 
 def write(config_dir: Path, record: dict[str, Any]) -> None:
     """Replace the record atomically. Never raises."""
+    from nexus.daemon.replace_guard import replace_with_retry  # noqa: PLC0415 - deferred: this module is stdlib only at import
+
     path = status_path(config_dir)
     tmp = path.with_name(f".{FILE_NAME}.{os.getpid()}.tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp.write_text(json.dumps(record), encoding="utf-8")
-        os.replace(tmp, path)
+        replace_with_retry(tmp, path, raise_original=True)
     except OSError:
         try:
             tmp.unlink()

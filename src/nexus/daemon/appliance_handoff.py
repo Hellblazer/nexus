@@ -50,6 +50,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from nexus._winsec import ensure_owner_only, open_private
+from nexus.daemon.replace_guard import replace_with_retry
 
 #: The unit sets this to /var/lib/nexus/appliance/endpoint.json. Unset (every
 #: non-appliance install), no handoff file is written and nothing is issued.
@@ -118,7 +119,7 @@ def _atomic_write(target: Path, data: bytes) -> None:
             os.fsync(fd)
         finally:
             os.close(fd)
-        os.replace(tmp, target)
+        replace_with_retry(tmp, target, raise_original=True)
     except BaseException:
         with contextlib.suppress(OSError):
             tmp.unlink()
@@ -367,7 +368,7 @@ class ApplianceProjector:
         cred = self._config_dir / MINT_CREDENTIAL_FILENAME
         try:
             try:
-                os.replace(cred, marker)        # durable: survives restarts and DB restores
+                replace_with_retry(cred, marker, raise_original=True)        # durable: survives restarts and DB restores
             except FileNotFoundError:
                 _atomic_write(marker, f"state={self._dead}\n".encode())
             with contextlib.suppress(OSError):
