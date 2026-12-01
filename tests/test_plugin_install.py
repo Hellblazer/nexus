@@ -218,8 +218,22 @@ def test_required_files_and_dirs_present_after_install(installed_plugin: Path) -
 # ── $CLAUDE_PLUGIN_ROOT refs resolve in installed clone ───────────────────────
 
 
-def _collect_all_plugin_root_refs(plugin_root: Path) -> list[tuple[str, str]]:
-    """Scan every file in the installed plugin for $CLAUDE_PLUGIN_ROOT/... refs."""
+def _nested_plugin_root(src_file: Path, top: Path) -> Path:
+    """The nearest directory at or above ``src_file``, under ``top/evals/``, that
+    holds ``.claude-plugin/plugin.json``: a ref inside an eval case's own
+    mini-plugin means that plugin's root. Any other nested manifest is ignored;
+    ``top`` is the fallback."""
+    for parent in src_file.parents:
+        if parent == top:
+            break
+        if (parent / ".claude-plugin" / "plugin.json").is_file() and parent.relative_to(top).parts[0] == "evals":
+            return parent
+    return top
+
+
+def _collect_all_plugin_root_refs(plugin_root: Path) -> list[tuple[str, str, Path]]:
+    """Scan every file in the installed plugin for $CLAUDE_PLUGIN_ROOT/... refs,
+    each with the root it resolves against (the nearest enclosing nested plugin)."""
     results = []
     for src_file in sorted(plugin_root.rglob("*")):
         if not src_file.is_file():
@@ -229,8 +243,9 @@ def _collect_all_plugin_root_refs(plugin_root: Path) -> list[tuple[str, str]]:
         except UnicodeDecodeError:
             continue
         label = str(src_file.relative_to(plugin_root))
-        for match in re.finditer(r"\$\{?CLAUDE_PLUGIN_ROOT\}?/([^\s'\"`)}\]]+)", text):
-            results.append((label, match.group(1)))
+        root = _nested_plugin_root(src_file, plugin_root)
+        for match in re.finditer(r"\$\{?CLAUDE_PLUGIN_ROOT\}?/([^\s'\"`)}\]\\]+)", text):
+            results.append((label, match.group(1), root))
     return results
 
 
@@ -238,9 +253,12 @@ def test_all_plugin_root_refs_resolve_after_install(installed_plugin: Path) -> N
     """Every $CLAUDE_PLUGIN_ROOT/... reference in the installed plugin must resolve."""
     refs = _collect_all_plugin_root_refs(installed_plugin)
     assert refs, "No $CLAUDE_PLUGIN_ROOT references found — something is wrong"
+    assert any(r[2] != installed_plugin for r in refs), (
+        "no $CLAUDE_PLUGIN_ROOT ref resolved against a nested eval plugin root"
+    )
     missing = []
-    for source, rel_path in refs:
-        full = installed_plugin / rel_path
+    for source, rel_path, ref_root in refs:
+        full = ref_root / rel_path
         if not full.exists():
             missing.append(f"  {source}: $CLAUDE_PLUGIN_ROOT/{rel_path}")
     assert not missing, (

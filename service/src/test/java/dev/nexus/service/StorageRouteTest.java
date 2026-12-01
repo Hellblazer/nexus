@@ -234,9 +234,11 @@ class StorageRouteTest {
         assertThat(wal.path("available").asBoolean()).as(wal.toString()).isTrue();
         assertThat(keys(wal)).containsExactly("available", "bytes", "segments");
 
-        // both shapes of free_space, each unconditionally: NX_PG_DATA_DIR set, and unset
+        // both shapes of free_space, each unconditionally: NX_PG_DATA_DIR set, and unset. The fixture data directory holds
+        // no pg_wal, so the optional wal_volume_reason is present (wal_volume is absent): a WAL volume the engine cannot
+        // report is never dropped without a reason
         assertThat(keys(body.path("free_space")))
-            .containsExactly("available", "exact", "path", "total_bytes", "usable_bytes", "free_bytes");
+            .containsExactly("available", "exact", "path", "total_bytes", "usable_bytes", "free_bytes", "wal_volume_reason");
         assertThat(keys(rootBody(serviceWithoutDataDir).path("free_space"))).containsExactly("available", "reason");
     }
 
@@ -331,6 +333,8 @@ class StorageRouteTest {
         assertThat(free.path("usable_bytes").asLong())
             .isBetween(Math.max(0L, store.getUsableSpace() - (256L << 20)), store.getUsableSpace() + (256L << 20));
         assertThat(free.has("wal_volume")).as("no pg_wal under the data directory, so no second volume").isFalse();
+        assertThat(free.path("wal_volume_reason").asText()).as("and it says why, not nothing")
+            .contains(dataDir.resolve("pg_wal").toString()).contains("does not exist");
     }
 
     @Test

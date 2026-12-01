@@ -1,3 +1,0 @@
-### Fixed
-
-- **A Windows `/clear` handoff is no longer silently dropped when a scanner briefly holds the marker.** The MCP server's handoff watcher claimed, read and the SessionStart hook wrote the T1 handoff marker with a bare `os.replace` or read, and any `OSError` (on Windows a sharing violation) read as "no marker" or as a malformed one that was then deleted, so the server stayed on the old session id. The claim and the write now retry through the shared replace guard, the claim and read run off the event loop, an unreadable claimed marker is kept and retried on the next tick instead of deleted, a blocked claim logs once with the error class and errno, and a failed marker write is a warning.

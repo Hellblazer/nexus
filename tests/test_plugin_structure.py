@@ -134,7 +134,20 @@ def _collect_tier_discipline_links() -> list[tuple[Path, str]]:
     return results
 
 
-def _collect_plugin_root_refs() -> list[tuple[str, str]]:
+def _nested_plugin_root(src_file: Path, top: Path) -> Path:
+    """The nearest directory at or above ``src_file``, under ``top/evals/``, that
+    holds ``.claude-plugin/plugin.json``: a ref inside an eval case's own
+    mini-plugin means that plugin's root. Any other nested manifest is ignored;
+    ``top`` is the fallback."""
+    for parent in src_file.parents:
+        if parent == top:
+            break
+        if (parent / ".claude-plugin" / "plugin.json").is_file() and parent.relative_to(top).parts[0] == "evals":
+            return parent
+    return top
+
+
+def _collect_plugin_root_refs() -> list[tuple[str, str, Path]]:
     results = []
     for src_file in sorted(PLUGIN_DIR.rglob("*")):
         if not src_file.is_file():
@@ -144,8 +157,9 @@ def _collect_plugin_root_refs() -> list[tuple[str, str]]:
         except UnicodeDecodeError:
             continue
         label = str(src_file.relative_to(PLUGIN_DIR))
-        for match in re.finditer(r"\$\{?CLAUDE_PLUGIN_ROOT\}?/([^\s'\"`)}\]]+)", text):
-            results.append((label, match.group(1)))
+        root = _nested_plugin_root(src_file, PLUGIN_DIR)
+        for match in re.finditer(r"\$\{?CLAUDE_PLUGIN_ROOT\}?/([^\s'\"`)}\]\\]+)", text):
+            results.append((label, match.group(1), root))
     return results
 
 
@@ -285,9 +299,12 @@ class TestRecoverProtocol:
     def test_the_hook_carries_the_recover_steps_the_bodies_dropped(self) -> None:
         from nexus.hooks import subagent_start
 
-        text = subagent_start._AGENT_PROTOCOL
-        assert "recover before you ask" in text and ".beads/" in text and "naming each assumption" in text
-        assert text.index("search T3, then T2 memory, then T1 scratch") < text.index("flag the gap")
+        # The bd step rides only the beads variant: outside a beads project the block never names bd (plugin behaviour leg).
+        for text in (subagent_start._AGENT_PROTOCOL, subagent_start._AGENT_PROTOCOL_BEADS):
+            assert "recover before you ask" in text and "naming each assumption" in text
+            assert text.index("search T3, then T2 memory, then T1 scratch") < text.index("flag the gap")
+        assert "bd list --status=in_progress" in subagent_start._AGENT_PROTOCOL_BEADS
+        assert "bd list" not in subagent_start._AGENT_PROTOCOL
 
 
 class TestCliSyntax:
@@ -1108,8 +1125,10 @@ class TestPluginLinksResolve:
                 )
         root_refs = _collect_plugin_root_refs()
         assert len(root_refs) >= 5, f"only {len(root_refs)} $CLAUDE_PLUGIN_ROOT refs examined"
-        for source, rel_path in root_refs:
-            if not (PLUGIN_DIR / rel_path).exists():
+        nested = [r for r in root_refs if r[2] != PLUGIN_DIR]
+        assert nested, "no $CLAUDE_PLUGIN_ROOT ref resolved against a nested eval plugin root"
+        for source, rel_path, ref_root in root_refs:
+            if not (ref_root / rel_path).exists():
                 offenders.append(f"$CLAUDE_PLUGIN_ROOT ref: {source}: {rel_path} missing")
         assert not offenders, "\n".join(offenders)
 

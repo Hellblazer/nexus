@@ -45,7 +45,7 @@ uv run pytest tests/test_indexer.py   # single file
 uv run pytest -k "test_frecency"      # by name pattern
 ```
 
-Unit tests use `InMemoryVectorClient` + bundled ONNX MiniLM model — no accounts needed. The default selection (`-m 'not integration and not slow and not lint'`) leaves out the integration, slow and lint buckets, so a bare `uv run pytest` is not everything CI runs. After a pull, a rebase, or any edit under `service/`, run `scripts/build-gate-jar.sh` before the first substrate-backed test; a session refuses to start on a stale jar (exit 75). [test-running](agents/test-running.md) has the hand-run rules and the engine-substrate details.
+Unit tests use `InMemoryVectorClient` + bundled ONNX MiniLM model — no accounts needed. The default selection (`-m 'not integration and not slow and not lint and not quarantine'`) leaves out the integration, slow, lint and quarantine buckets, so a bare `uv run pytest` is not everything CI runs. After a pull, a rebase, or any edit under `service/`, run `scripts/build-gate-jar.sh` before the first substrate-backed test; a session refuses to start on a stale jar (exit 75). [test-running](agents/test-running.md) has the hand-run rules and the engine-substrate details.
 
 For integration tests: copy `.env.example` to `.env`, fill in your keys, then:
 

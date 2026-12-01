@@ -121,6 +121,68 @@ class StorageReportTest {
     }
 
     @Test
+    void aMissingPgWalSaysSoInTheWalVolumeReason_notSilence(@TempDir Path dir) {
+        var free = StorageReport.freeSpaceOf(dir.toString(), REAL);
+        assertThat(free.available()).as("the data directory's figure stands").isTrue();
+        assertThat(free.walVolume()).isNull();
+        assertThat(free.walVolumeReason()).contains(dir.resolve("pg_wal").toString()).contains("does not exist");
+    }
+
+    @Test
+    void aPgWalThatIsAFileNotADirectorySaysSoInTheWalVolumeReason(@TempDir Path dir) throws IOException {
+        Files.writeString(dir.resolve("pg_wal"), "x");
+        var free = StorageReport.freeSpaceOf(dir.toString(), REAL);
+        assertThat(free.available()).isTrue();
+        assertThat(free.walVolume()).isNull();
+        assertThat(free.walVolumeReason()).contains(dir.resolve("pg_wal").toString()).contains("not a directory");
+    }
+
+    /**
+     * The cloud shape: PGDATA is mode 0700 and owned by postgres, the engine runs as another uid, so it can stat the data
+     * directory itself but not look inside it. Before nexus-6np86's follow-up the check read false there and the WAL volume
+     * vanished with no reason.
+     */
+    @Test
+    void aPgWalInsideADirectoryTheEngineCannotSearchSaysPermissionDeniedInTheWalVolumeReason(@TempDir Path dir) throws IOException {
+        Path data = Files.createDirectory(dir.resolve("pgdata"));
+        Files.createDirectory(data.resolve("pg_wal"));
+        Files.setPosixFilePermissions(data, java.util.Set.of());
+        try {
+            // not a skip: a run that cannot stage the denial (root ignores file modes) would pass without testing it
+            assertThat(Files.isReadable(data.resolve("pg_wal")))
+                .as("this test needs a user that file modes bind (not root): the denial cannot be staged here").isFalse();
+            var free = StorageReport.freeSpaceOf(data.toString(), REAL);
+            assertThat(free.available()).as("the data directory's own figure stands").isTrue();
+            assertThat(free.walVolume()).isNull();
+            assertThat(free.walVolumeReason()).contains(data.resolve("pg_wal").toString()).contains("cannot be searched").contains("permission denied");
+        } finally {
+            Files.setPosixFilePermissions(data, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
+        }
+    }
+
+    /** A symlinked pg_wal is how a WAL volume is attached; the link must be followed, never read as "not a directory". */
+    @Test
+    void aSymlinkedPgWalIsFollowed_andItsTargetsFilesystemIsTheWalVolume(@TempDir Path dir) throws IOException {
+        Path target = Files.createDirectory(dir.resolve("walvolume"));
+        Path data = Files.createDirectory(dir.resolve("pgdata"));
+        Path link = Files.createSymbolicLink(data.resolve("pg_wal"), target);
+        var other = new FakeStore(1_000L, 400L, 450L);
+        var free = StorageReport.freeSpaceOf(data.toString(), p -> p.equals(link) ? other : Files.getFileStore(p));
+        assertThat(free.walVolumeReason()).isNull();
+        assertThat(free.walVolume()).isEqualTo(new StorageReport.Volume(link.toString(), 1_000L, 400L, 450L));
+    }
+
+    @Test
+    void aSymlinkedPgWalOnTheSameFilesystemHasNeitherVolumeNorReason(@TempDir Path dir) throws IOException {
+        Path target = Files.createDirectory(dir.resolve("walvolume"));
+        Path data = Files.createDirectory(dir.resolve("pgdata"));
+        Files.createSymbolicLink(data.resolve("pg_wal"), target);
+        var free = StorageReport.freeSpaceOf(data.toString(), REAL);
+        assertThat(free.walVolume()).isNull();
+        assertThat(free.walVolumeReason()).isNull();
+    }
+
+    @Test
     void unsetOrBlankIsUnavailable_withAReasonThatNamesTheVariableAndTheMount() {
         for (String blank : new String[] {null, "", "  "}) {
             var free = StorageReport.freeSpaceOf(blank, REAL);

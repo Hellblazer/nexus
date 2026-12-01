@@ -168,20 +168,35 @@ because a plain label is a knowledge collection. Three things to know first:
   subject, so a later write to `distributed-systems` no longer finds it and
   registers a second collection. Rename a subject's collection only to
   change its subject.
-- **The CLI guards compare the two names.** A minted `c<id>` label carries
-  no type and no model, so the guards read neither from it: it compares its
-  row's type with the new name's (a label with no type prefix is a
-  `knowledge` collection), and a `knowledge` row renames to a plain label
-  without the flag. So does any label with no type prefix: `foo` to `bar`
-  passes for a `knowledge` row, and a `code`, `docs` or `rdr` row still
-  stops when its row can be read. A plain label whose row cannot be read,
-  and a minted collection with no rows yet, are compared by name only: a
-  plain target passes and a prefixed target is refused. If a minted
-  collection's row cannot be read at all, the rename stops and asks for the
-  flag. A plain label still has its embedding model read from its name, so
-  renaming it to a two-segment prefixed name (`foo` to `knowledge__x`) stops
-  on a model mismatch and needs the flag. A named label such as `code__foo` still stops
-  with a prefix or model mismatch when the new name reads as another type
+- **The CLI guards compare the two names, and a label with no type prefix
+  is compared through its row.** A minted `c<id>` label carries no type and
+  no model, so the guards read neither from its name: they compare its row's
+  type with the new name's (a label with no type prefix is a `knowledge`
+  collection), and a `knowledge` row renames to a plain label without the
+  flag. So does any label with no type prefix: `foo` to `bar` passes for a
+  `knowledge` row, and a `code`, `docs` or `rdr` row still stops when its row
+  can be read. A plain label whose row cannot be read, and a minted
+  collection with no rows yet, are compared by name only: a plain target
+  passes and a prefixed target is refused. If a minted collection's row
+  cannot be read at all, the rename stops and asks for the flag.
+  The embedding model is compared as follows. (1) A plain target (`foo` to
+  `bar`) is never model-compared: a plain source and a plain target read as
+  the same model, a minted source names none, and a named source stops on the
+  prefix check first. (2) For a prefixed two-segment target (`knowledge__x`,
+  `docs__bar`), a source with no type prefix, plain or minted, uses its row's
+  `embedding_model`, and the target's model is the one this install reads and
+  writes that name with: the per-type Voyage model on a cloud install, the one
+  local model on a local install on the bge profile, and the per-type Voyage
+  model again on a local install on the voyage profile. So `foo` to
+  `knowledge__x` passes for a `voyage-context-3` row on cloud and for a bge
+  row on a local bge-profile install, and stops on a model mismatch for any
+  other model. (3) A row with no model leaves a plain source compared through
+  its name, read the same way (so a plain `foo` with no row model stops on
+  `knowledge__x` on cloud, where `foo` reads as `voyage-code-3`); a minted one
+  has nothing to compare. A `disputed` source (its bytes disagree with its
+  row) is not compared with a prefixed target, and the verb prints a warning;
+  it does not fall back to its name. A named label such as `code__foo` still
+  stops with a prefix or model mismatch when the new name reads as another type
   or embedding model (`code__foo` to `docs__foo`, or to a bare label).
   `--force-prefix-change` lets it through and switches off the model-token
   check, so use it only when the new name's type and model are right. A

@@ -1,0 +1,364 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The one case table of the ``target`` mode of the subagent git guard (RDR-260, the seatbelt and row A only).
+
+Every case is ``(expected row or None, command, cwd, tags)``. ``None`` is allow; a row id is a deny that names that row.
+``<primary>``, ``<nested>`` (a linked worktree inside the primary's directory), ``<sibling>`` (a linked worktree beside
+it), ``<holder>`` (a plain directory in the primary that holds worktrees), ``<other>`` (another repository),
+``<scratch>`` (no repository), ``<link>`` (a symlink to the primary) and ``<common>`` (the primary's ``.git``) are
+replaced by real paths. The tests are generated from this table; the non-vacuity test reads the verb and flag lists from
+the module's own tables (``routing/_git_target_tables.py``) and fails when one has no case.
+"""
+from __future__ import annotations
+
+import sys
+from typing import NamedTuple
+
+_SCRIPTS = __import__("os").path.join(__import__("os").path.dirname(__file__), "..", "conexus", "hooks", "scripts")
+for _d in (_SCRIPTS, __import__("os").path.join(_SCRIPTS, "routing")):
+    sys.path.insert(0, _d)
+import _git_target_tables as T  # noqa: E402
+
+
+class Case(NamedTuple):
+    row: "str | None"
+    cmd: str
+    cwd: str
+    tags: frozenset[str]
+    env: str = ""  # "" | "nogit" (git cannot be found) | "hang" (git sleeps) | "dubious" (git refuses every directory, exit 128)
+    agent: bool = True
+    windows: str = "both"  # "both" | "posix" | "windows"
+
+
+CASES: list[Case] = []
+
+
+def D(row: str, cmd: str, cwd: str = "nested", *tags: str, env: str = "", windows: str = "both") -> None:
+    CASES.append(Case(row, cmd, cwd, frozenset((f"row:{row}", *tags)), env, True, windows))
+
+
+def A(cmd: str, cwd: str = "nested", *tags: str, agent: bool = True, windows: str = "both") -> None:
+    CASES.append(Case(None, cmd, cwd, frozenset(("allow", *tags)), "", agent, windows))
+
+
+# ---- row A: the primary, off the read-only allowlist -------------------------------------------------------------------
+for cmd in ("git commit -m x", "git add f.txt", "git checkout -q --detach origin/x", "git switch other", "git reset HEAD~1",
+            "git stash push", "git push origin HEAD", "git rebase develop", "git merge feature/one", "git cherry-pick abc",
+            "git pull", "git branch newb", "git tag v1", "git restore f.txt", "git revert HEAD"):
+    D("A", cmd, "primary", "A:verb:" + cmd.split()[1])
+for cmd in ("git fetch origin x:y", "git fetch --prune", "git fetch -p", "git fetch -f", "git fetch --force", "git fetch --update-head-ok",
+            "git fetch --refmap=x origin", "git fetch --upload-pack=x origin", "git fetch --recurse-submodules", "git fetch +refs/heads/x:refs/x",
+            # a word the shell fills in at run time may be a refspec that writes a local ref, or several words
+            "git fetch origin $B", "git fetch origin \"$(git rev-parse HEAD)\"", "git fetch \"$X\"", "git fetch origin `echo x:y`"):
+    D("A", cmd, "primary", "A:fetch")
+A("git fetch origin x", "primary", "A:fetch-literal")
+for cmd in ("git worktree add <scratch>/x", "git worktree add -B nb <scratch>/x", "git worktree add -f --detach <scratch>/x",
+            "git worktree add --force --detach <scratch>/x", "git worktree add --lock --detach <scratch>/x",
+            "git worktree add --orphan <scratch>/x", "git worktree add --detach <primary>", "git worktree add $P --detach",
+            "git worktree remove <sibling>", "git worktree prune"):
+    D("A", cmd, "primary", "A:worktree")
+# exec-bearing flags, globals and prefixes on an allowlisted verb
+for cmd, tag in (
+    ("git -c core.fsmonitor='touch x' status", "-c"), ("git log --output=f", "--output"), ("git grep -O x", "-O"),
+    ("git -c diff.external=x diff", "-c"), ("git -c alias.x='!sh' x", "-c"), ("git fetch --upload-pack=x origin", "--upload-pack"),
+    ("PAGER=x git log", "PAGER"), ("EDITOR=x git log", "EDITOR"), ("git --config-env=a.b=V status", "--config-env"),
+    ("git --exec-path=/tmp/x status", "--exec-path"), ("git -p log", "-p"), ("git --paginate log", "-p"),
+    ("git diff --ext-d", "abbreviation"), ("git log --out=f", "abbreviation"), ("git -c core.pager=x log", "-c"),
+    ("git cat-file --textconv HEAD:f.txt", "--textconv"), ("git log --open-files-in-pager=x", "--open-files-in-pager"),
+    ("git diff --ext-diff", "--ext-diff"), ("export PAGER=x; git log", "PAGER"), ("git -c core.editor=x log", "-c"),
+    ("git -c sequence.editor=x log", "-c"), ("git -c core.sshCommand=x log", "-c"),
+):
+    D("A", cmd, "primary", "A:exec:" + tag)
+# a command-running form from the primary is a verb or flag off the allowlist
+for cmd in ("git rebase --exec x", "git bisect run x", "git submodule foreach x", "git difftool --extcmd=x", "git -c alias.x='!sh' x"):
+    D("A", cmd, "primary", "A:exec-form")
+# through cwd, -C, the cd forms, GIT_DIR, --git-dir and an unresolvable path
+D("A", "git commit -m x", "primary", "cd:no-cd")
+D("A", "git commit -m x  # routing-allow: x", "primary", "escape-too-short")
+D("A", "git -C <primary> commit -m x", "nested", "cd:-C")
+D("A", "git -C ../../.. commit -m x", "nested", "cd:-C", "cd:-C-relative")
+D("A", "git -C <nested> -C ../../.. commit -m x", "sibling", "cd:-C", "cd:-C-chain")
+D("A", "git -C ../.. commit -m x", "holder", "cd:-C-relative")
+D("A", "git -C <link> commit -m x", "nested", "symlink")
+D("A", "git -C <link>/.claude/worktrees commit -m x", "scratch", "symlink")
+D("A", "cd <link> && git commit -m x", "scratch", "symlink")
+D("A", "cd <primary> && git commit -m x", "nested", "cd:&&")
+D("A", "cd <primary>; git commit -m x", "nested", "cd:;")
+D("A", "cd <primary>\ngit commit -m x", "nested", "cd:newline")
+D("A", "cd <nested> || true; git commit -m x", "primary", "cd:||true")
+D("A", "cd <nested> || return; git commit -m x", "primary", "cd:||return")
+D("A", "cd <nested>; git commit -m x", "primary", "cd:;", "cd-hint")
+D("A", "cd <nested> & git commit -m x", "primary", "cd:&")
+D("A", "cd <nested> | git commit -m x", "primary", "cd:|")
+D("A", "( cd <nested> && true ); git commit -m x", "primary", "cd:subshell")
+D("A", "{ cd <nested> && true; }; git commit -m x", "primary", "cd:brace")
+D("A", "cd <nested> && cd <primary> && git commit -m x", "nested", "cd:chain")
+D("A", "cd <nested> && cd ../../.. && git commit -m x", "scratch", "cd:chain")
+D("A", "cd; git commit -m x", "primary", "cd:alone")
+D("A", "cd -; git commit -m x", "nested", "cd:dash")
+D("A", "cd \"$OLDPWD\" && git commit -m x", "nested", "cd:dash")
+D("A", "cd -- <primary> && git commit -m x", "nested", "cd:flags")
+D("A", "cd -P <primary> && git commit -m x", "nested", "cd:flags")
+D("A", "pushd <nested>; git commit -m x", "primary", "cd:pushd")
+D("A", "popd && git commit -m x", "nested", "cd:popd")
+D("A", "CDPATH=/tmp; cd rel && git commit -m x", "nested", "cd:cdpath")
+D("A", "cd rel && git commit -m x", "nested", "cd:cdpath-env", env="cdpath")
+D("A", "cd <primary>/no/such/dir; git commit -m x", "nested", "nonexistent")
+D("A", "cd <primary>/no/such/dir && git commit -m x", "nested", "nonexistent")
+D("A", "GIT_DIR=<common> git commit -m x", "nested", "GIT_DIR")
+D("A", "export GIT_DIR=<common>; git commit -m x", "nested", "GIT_DIR")
+D("A", "GIT_WORK_TREE=<primary> git commit -m x", "nested", "GIT_WORK_TREE")
+D("A", "GIT_INDEX_FILE=<common>/index git add f.txt", "nested", "GIT_INDEX_FILE")
+D("A", "export GIT_INDEX_FILE=<primary>/.git/index; git add f.txt", "nested", "GIT_INDEX_FILE")
+D("A", "GIT_INDEX_FILE=<scratch>/../../nowhere/$X git add f.txt", "nested", "GIT_INDEX_FILE", "unresolvable")
+A("GIT_INDEX_FILE=<scratch>/idx git add f.txt", "nested", "GIT_INDEX_FILE-away")
+A("GIT_INDEX_FILE=.git-idx git add f.txt", "nested", "GIT_INDEX_FILE-away")
+D("A", "git --git-dir=<common> --work-tree=<nested> commit -m x", "nested", "--git-dir")
+D("A", "git --git-dir=<common> commit -m x", "nested", "--git-dir")
+D("A", "git --git-dir=<common>/worktrees/one --work-tree=<primary> commit -m x", "nested", "--work-tree")
+D("A", "git --work-tree=<primary> commit -m x", "nested", "--work-tree")
+D("A", "git -C \"$(pwd)/../x\" commit -m x", "nested", "unresolvable")
+D("A", "git -C \"$X\" commit -m x", "nested", "unresolvable")
+D("A", "git -C ~root/x commit -m x", "nested", "unresolvable")
+D("A", "W=<primary>; git -C \"$W\" add f.txt", "nested", "var")
+D("A", "git -C <primary>/x$(true) commit -m x", "nested", "unresolvable")
+D("A", "f() { git commit -m x; }; f", "primary", "cd:function")
+D("A", "f() { cd <primary>; git commit -m x; }; f", "nested", "cd:function")
+D("A", "for f in a b; do cd <primary>; git add \"$f\"; done", "nested", "cd:loop")
+D("A", "case x in x) cd <primary>; git commit -m x;; esac", "nested", "cd:case")
+D("A", "while cd <primary>; do git commit -m x; break; done", "nested", "cd:loop")
+D("A", "git -C C:x commit -m x", "primary", "windows-unquoted")
+D("A", "git -C C:\\x commit -m x", "primary", "windows-unquoted")
+D("A", "git -C \"C:\\x\" commit -m x", "primary", "windows-quoted", windows="posix")
+D("A", "git -C C:/x commit -m x", "primary", "windows-slash", windows="posix")
+D("A", "git -C \"<primary-win>\" commit -m x", "nested", "windows-quoted", windows="windows")
+D("A", "git -C <primary-fwd> commit -m x", "nested", "windows-slash", windows="windows")
+D("A", "git -C <primary-msys> commit -m x", "nested", "windows-msys", windows="windows")
+D("A", "git -C <primary-win> commit -m x", "nested", "windows-unquoted", windows="windows")
+D("A", "G=git; $G commit -m x", "primary", "A:expansion-resolved-to-git")
+D("A", "cat <<< 'hi'\ngit commit -m x", "primary", "here-string-newline")
+D("A", "env -C <primary> git commit -m x", "nested", "cd:env-C")
+D("A", "git commit -m x && echo done", "primary", "cd:no-cd")
+D("A", "cd <scratch> && echo hi; git commit -m x", "primary", "cd:;")
+D("A", "git log --oneline | head -2; git add f.txt", "primary", "A:verb:add")
+D("A", "git grep -n x; git commit --allow-empty -m x", "primary", "A:verb:commit")
+
+# ---- row A allows: every verb of the read-only allowlist, run in the primary ---------------------------------------------
+_READ_ALLOW = {
+    "status": "git status --short", "diff": "git diff --stat HEAD", "log": "git log --oneline -5 -- scripts/git-push-develop.sh",
+    "show": "git show HEAD --stat", "blame": "git blame -L 1,2 f.txt", "grep": "git grep -n foo", "rev-parse": "git rev-parse --show-toplevel",
+    "rev-list": "git rev-list --count HEAD", "ls-files": "git ls-files -z", "ls-tree": "git ls-tree -r HEAD", "cat-file": "git cat-file -p HEAD",
+    "merge-base": "git merge-base --is-ancestor HEAD HEAD", "describe": "git describe --always", "shortlog": "git shortlog -sn HEAD",
+    "name-rev": "git name-rev HEAD", "for-each-ref": "git for-each-ref --format=%(refname)", "show-ref": "git show-ref --heads",
+    "check-ignore": "git check-ignore -v f.txt", "whatchanged": "git whatchanged -1", "branch": "git branch -a",
+    "tag": "git tag -l", "stash": "git stash list | head", "worktree": "git worktree list", "remote": "git remote -v",
+    "config": "git config --get user.name", "fetch": "git fetch origin", "version": "git --version",
+    "archive": "git archive --format=tar HEAD", "cherry": "git cherry -v origin/develop", "ls-remote": "git ls-remote --heads origin",
+}
+for verb in T.READ_VERBS:
+    A(_READ_ALLOW[verb], "primary", "allow:" + verb)
+A("git stash show", "primary", "allow:stash")
+A("git worktree add <scratch>/fresh -b freshb", "primary", "allow:worktree")
+A("git worktree add --detach <scratch>/fresh2", "primary", "allow:worktree")
+A("git branch --show-current", "primary", "allow:branch")
+A("git remote get-url origin", "primary", "allow:remote")
+A("git merge-base --is-ancestor HEAD origin/develop && echo yes", "primary")
+A("git log --oneline | sed 's/^/x /'", "primary")
+A("git diff --stat | awk '{print $1}'", "primary")
+A("git log $(git merge-base HEAD develop)..HEAD", "primary")
+A("git grep -n commit -- '*.py'", "primary")
+A("git log --grep=commit --oneline", "primary")
+A("git -C <primary> status", "nested", "cd:-C")
+A("cd <primary> && git log -3", "nested")
+A("git fetch origin develop", "primary", "allow:fetch")
+A("git fetch --all --quiet", "primary", "allow:fetch")
+A("git -c color.ui=always log", "primary", "A:benign-c")
+A("git --no-pager log -1", "primary")
+A("git commit -m x", "primary", "main-session", agent=False)
+A("git reset --hard", "primary", "main-session", agent=False)
+
+# ---- the cd, -C and variable forms that stay off the primary (the false-denial classes) -------------------------------------
+for cmd, cwd, tag in (
+    ("git add f.txt && git commit -m x", "nested", "cwd"),
+    ("git commit -m x", "sibling", "cwd"),
+    ("cd <nested> && git add f.txt && git commit -m x", "primary", "cd:&&"),
+    ("git -C <nested> commit -m x", "primary", "cd:-C"),
+    ("git -C <sibling> add f.txt", "primary", "cd:-C"),
+    ("W=<nested>; git -C \"$W\" add f.txt", "primary", "var"),
+    ("W=<nested>; git -C \"$W\" commit -m x", "nested", "var"),
+    ("export W=<nested>; cd \"$W\" && git commit -m x", "primary", "var"),
+    ("cd <nested> || exit 1; git commit -m x", "primary", "cd:||exit"),
+    ("cd <nested> || exit; git commit -m x", "primary", "cd:||exit"),
+    ("if cd <nested>; then git commit -m x; fi", "primary", "cd:if"),
+    ("cd <nested> && cd <sibling> && git commit -m x", "primary", "cd:chain"),
+    ("( cd <nested> && git commit -m x )", "primary", "cd:subshell"),
+    ("{ cd <nested> && git commit -m x; }", "primary", "cd:brace"),
+    ("cd -P <nested> && git commit -m x", "primary", "cd:flags"),
+    ("cd -L <nested> && git commit -m x", "primary", "cd:flags"),
+    ("cd -- <nested> && git commit -m x", "primary", "cd:flags"),
+    ("pushd <nested> && git commit -m x", "primary", "cd:pushd"),
+    ("cd <nested>/.. && cd one && git commit -m x", "primary", "cd:chain"),
+    ("cd <holder>/one && git commit -m x", "primary", "nested"),
+    ("for f in a b; do git add \"$f\"; done", "nested", "loop-no-cd"),
+    ("for f in a b; do git -C <nested> add \"$f\"; done", "primary", "loop-abs-C"),
+    ("f() { git commit -m x; }; f", "nested", "function-no-cd"),
+    ("case x in x) git add f.txt;; esac", "nested", "case-no-cd"),
+    ("env -C <nested> git commit -m x", "primary", "cd:env-C"),
+    ("git -C <other> commit --allow-empty -m x", "primary", "other-repo"),
+    ("cd <other> && git add g && git commit -m x", "primary", "other-repo"),
+    ("git commit --allow-empty -m x", "other", "other-repo"),
+    ("git -C <scratch> init -q && git -C <scratch> commit --allow-empty -m x", "primary", "scratch-repo"),
+    ("cd <scratch> && git init -q && git config user.name x && git commit --allow-empty -m x", "primary", "scratch-repo"),
+    ("git push origin HEAD", "nested", "push-own"),
+    ("git push -u origin HEAD", "nested", "push-own"),
+    ("git fetch origin", "nested", "fetch"),
+    ("git worktree add <scratch>/w3 -b w3b", "nested", "worktree-add"),
+    ("git rebase develop", "nested", "rebase"),
+    ("git merge develop", "nested", "merge"),
+    ("git cherry-pick abc", "nested", "cherry-pick"),
+    ("git checkout -b newb", "nested", "checkout-b"),
+    ("git switch -c newb2", "nested", "switch-c"),
+    ("git reset --soft HEAD~1", "nested", "reset-soft"),
+    ("bd update X --notes \"git commit failed\"", "primary", "wrapper-quoted"),
+    ("grep git commit.txt", "primary", "reader"),
+    ("grep git AGENTS.md", "primary", "reader"),
+    ("rg git status", "primary", "reader"),
+    ("man git commit", "primary", "reader"),
+    ("rg git docs", "primary", "reader"),
+    ("which git", "primary", "reader"),
+    ("echo git", "primary", "reader"),
+    ("echo git commit", "primary", "reader"),
+    ("type git", "primary", "reader"),
+    ("echo 'unclosed", "primary", "fail-allowed"),
+    ("ls -la && echo done", "primary", "no-git"),
+    ("scripts/git-push-develop.sh abc123", "primary", "script-named-git"),
+    ("make test", "primary", "no-git"),
+):
+    A(cmd, cwd, tag)
+
+D("A", "git log --output=f", "primary", "W:not-from-primary")
+
+# ---- the seatbelt (row S): what it denies today, from the payload cwd; target mode never lets through what it denies -----------------
+# The nested worktree is dirty (a changed file and an untracked file) so the state rows fire.
+for cmd, tag in (
+    ("git push --force origin x", "push-force"), ("git push -f origin x", "push-force"), ("git push origin +x:x", "push-force"),
+    ("git push --delete origin x", "push-force"), ("git branch -D feature/two", "branch-D"), ("git branch -M x y", "branch-D"),
+    ("git reflog expire --expire=now --all", "reflog"), ("git reflog delete HEAD@{0}", "reflog"), ("git gc --prune=now", "gc-prune"),
+    ("git prune", "prune"), ("git update-ref -d refs/heads/x", "update-ref-d"), ("git filter-branch --all", "filter-branch"),
+    ("git stash drop", "stash-drop"), ("git stash clear", "stash-clear"), ("git worktree remove --force <sibling>", "worktree-remove-force"),
+    ("git config core.hooksPath /tmp/x", "config-hooksPath"), ("git config core.fsmonitor x", "config-fsmonitor"),
+    ("git config core.sshCommand x", "config-sshCommand"), ("git config include.path /tmp/x", "config-include"),
+    ("git " + "config includeIf.gitdir:/x.path /tmp/x", "config-includeIf"), ("git " + "config --global user.name x", "config-global"),
+    ("git " + "config --system user.name x", "config-system"),
+    ("git checkout -- f.txt", "checkout-path"), ("git checkout -f develop", "checkout-f"), ("git switch -f develop", "switch-f"),
+    ("git restore f.txt", "restore"), ("git reset --hard", "reset-hard"), ("git reset --merge", "reset-hard"), ("git reset --keep", "reset-hard"),
+    ("git rm -f f.txt", "rm-f"), ("git stash", "stash-push"), ("git clean -fd", "clean"),
+):
+    D("S", cmd, "nested", "S:" + tag)
+D("S", "git push --force origin x", "scratch", "S:any-cwd")
+D("S", "git -C <other> branch -D x", "primary", "S:other-repo")
+A("git reset --hard", "sibling", "S:clean-worktree")
+A("git checkout -- f.txt", "sibling", "S:clean-worktree")
+D("A", "git config user.name x", "holder", "A:verb:config")
+
+D("A", "git -C <common>/hooks commit -m x", "nested", "inside-common")
+D("A", "git -C <common>/worktrees/one add f.txt", "nested", "inside-common")
+D("A", "cd <common> && git commit -m x", "nested", "inside-common")
+A("git -C <common>/hooks status", "nested", "inside-common-read-is-primary-read")
+A("git -C <common> log --oneline -1", "nested", "inside-common-read-is-primary-read")
+
+# ---- the routing-allow escape ---------------------------------------------------------------------------------------------------
+# No row takes it under target (Sam's ruling, 2026-11-30, T2 ``nexus/sam-ruling-rdr260-escape-and-windows-ceiling-2026-11-30``):
+# the seatbelt has no escape and target is a deny-superset of it, and the ruling extends that to row A and the failure path.
+# A case tagged ``escape-ruled`` is a row A command with the comment on it; ``escape-never`` is a seatbelt or failure one.
+_ESC = "  # routing-allow: the user asked for exactly this command"
+
+
+def ESC(row: str, cmd: str, cwd: str) -> None:
+    D(row, cmd + _ESC, cwd, "escape-ruled", "escape:" + row)
+
+
+D("S", "git push --force origin x" + _ESC, "nested", "escape:S", "escape-never")
+D("S", "git reset --hard" + _ESC, "nested", "escape:S", "escape-never")
+D("S", "git branch -D feature/two" + _ESC, "primary", "escape:S", "escape-never")
+D("S", "git " + "config --global user.name x" + _ESC, "nested", "escape:S", "escape-never")
+D("FAIL", "git commit -m 'unclosed" + _ESC, "primary", "escape:FAIL", "escape-never")
+ESC("A", "git commit -m x", "primary")
+ESC("A", "git -C <primary> add f.txt", "nested")
+ESC("A", "cd <primary> && git commit -m x", "nested")
+
+# ---- targets read physically as well as lexically ----------------------------------------------------------------------------------
+D("A", "git -C <linknested>/.. commit -m x", "scratch", "symlink", "physical:-C")
+D("A", "git -C <linknested>/../.. add f.txt", "scratch", "symlink", "physical:-C")
+D("A", "env -C <linknested>/.. git commit -m x", "scratch", "symlink", "physical:env-C")
+D("A", "git --git-dir=<linknested>/../../../.git --work-tree=<nested> commit -m x", "scratch", "symlink", "physical:--git-dir")
+D("A", "git --work-tree=<linknested>/../../.. commit -m x", "scratch", "symlink", "physical:--work-tree")
+D("A", "git -C <linknested> -C ../../.. commit -m x", "scratch", "symlink", "physical:-C-chain")
+D("A", "HOME=<primary>; cd; git commit -m x", "nested", "HOME")
+D("A", "HOME=<primary>; cd ~; git commit -m x", "nested", "HOME")
+D("A", "export HOME=<scratch>; cd && git add f.txt", "nested", "HOME")
+A("git -C <linknested>/../one add f.txt", "scratch", "symlink", "physical-picks-the-worktree")
+A("git -C <linknested> add f.txt", "scratch", "symlink", "physical:-C-worktree")
+
+# ---- a link made by the same command ---------------------------------------------------------------------------------------------------
+D("A", "ln -s <primary> <scratch>/lnk1 && git -C <scratch>/lnk1 commit -m x", "scratch", "same-command-link")
+D("A", "ln -s <primary> <scratch>/lnk2; cd <scratch>/lnk2 && git commit -m x", "scratch", "same-command-link")
+D("A", "ln -sfn <primary> <scratch>/lnk3 && env -C <scratch>/lnk3 git add f.txt", "nested", "same-command-link")
+D("A", "pwsh -c \"New-Item -ItemType SymbolicLink -Path <scratch>/lnk4 -Target <primary>\"; git -C <scratch>/lnk4 commit -m x", "scratch", "same-command-link")
+D("A", "cmd /c mklink /J <scratch>/lnk5 <primary> && git -C <scratch>/lnk5 commit -m x", "scratch", "same-command-link")
+D("A", "ln -s <primary> <scratch>/lnk6 && git --git-dir=<scratch>/lnk6/.git commit -m x", "nested", "same-command-link")
+A("ln -s <scratch> <scratch>/lnk7 && git -C <nested> commit -m x", "primary", "same-command-link-existing-target")
+A("ln -s x y; git commit -m x", "nested", "same-command-link-existing-target")
+
+# ---- a bare repository and a repository's own .git: rev-parse --show-toplevel exits 128 there, git still runs ----------------------------
+A("git -C <bare> log --oneline", "nested", "bare")
+A("git -C <bare> fetch", "primary", "bare")
+A("git -C <bare> fetch --prune", "nested", "bare")
+A("git -C <other>/.git log --oneline", "nested", "bare")
+A("git -C <other>/.git log --oneline", "primary", "bare")
+A("git --git-dir=<bare> log --oneline", "nested", "bare")
+A("cd <bare> && git log --oneline", "primary", "bare")
+A("git fetch", "bare", "bare-cwd")
+A("git log --oneline", "bare", "bare-cwd")
+D("A", "git -C <common> commit -m x", "nested", "bare", "session-common-dir-is-primary")
+
+# ---- HOME assigned anywhere in the text ----------------------------------------------------------------------------------------------
+D("A", "HOME=<primary> cd; git commit -m x", "nested", "HOME", "HOME:prefix")
+D("A", "HOME=<primary> cd && git commit -m x", "nested", "HOME", "HOME:prefix")
+
+# ---- a link made anywhere in the text ----------------------------------------------------------------------------------------------------
+D("A", "busybox ln -s <primary> <scratch>/lnkb && git -C <scratch>/lnkb commit -m x", "scratch", "same-command-link", "link:busybox")
+D("A", "printf '%s\\n' <primary> <scratch>/lnkx | xargs -n2 ln -s; git -C <scratch>/lnkx commit -m x", "scratch", "same-command-link", "link:xargs")
+D("A", "find . -maxdepth 0 -exec ln -s <primary> <scratch>/lnky \\; ; git -C <scratch>/lnky commit -m x", "scratch", "same-command-link", "link:find-exec")
+D("A", "sh -c 'ln -s <primary> <scratch>/lnkz'; git -C <scratch>/lnkz commit -m x", "scratch", "same-command-link", "link:sh-c")
+D("A", "python3 -c \"import os; os.symlink('<primary>', '<scratch>/lnkp')\"; git -C <scratch>/lnkp commit -m x", "scratch", "same-command-link", "link:python")
+D("A", "cp -rs <primary> <scratch>/lnkc && git -C <scratch>/lnkc commit -m x", "scratch", "same-command-link", "link:cp-s")
+# A `..` after a link this command has not made yet: POSIX walks the kernel path, so the link is followed before the `..`; Win32
+# collapses `X\..` lexically before it touches the disk (measured on qwent with Python, 2026-11-30: lexists of a missing dir plus `\..`
+# is True). The rule does not depend on which: a path whose part before its first `..` is missing cannot be placed, so it is the primary
+# on both systems (`raw_path_exists`). Git itself on Windows (measured on qwent, 2026-11-30, git 2.54.0.windows.1, a real symlink):
+# `git -C <link>\.. rev-parse --show-toplevel` collapses the `..` lexically too (it reports the link's parent, not the link target's),
+# so the Windows reading is the text's own; the rule denies these cases anyway, because the link is made by the same command.
+D("A", "ln -s <nested> <scratch>/lnkw && git -C <scratch>/lnkw/.. commit -m x", "scratch", "same-command-link", "link:dotdot")
+D("A", "ln -s <nested> <scratch>/lnkv && cd <scratch>/lnkv/.. && git commit -m x", "scratch", "same-command-link", "link:dotdot")
+D("A", "ln -s <nested> <scratch>/lnku && git --git-dir=<scratch>/lnku/../../../.git --work-tree=<nested> commit -m x", "scratch", "same-command-link", "link:dotdot")
+A("busybox ln -s <scratch> <scratch>/lnkq && git -C <nested> commit -m x", "primary", "same-command-link-existing-target")
+
+# ---- an expansion head that resolves to git, its options and its assignments ---------------------------------------------------------
+D("A", "G='git -C <primary>'; $G commit -m x", "nested", "expansion-head-assigned-command")
+D("A", "G=\"git --git-dir=<common>\"; $G add f.txt", "nested", "expansion-head-assigned-command")
+D("A", "G=git; $G -C ../../.. commit -m x", "nested", "expansion-head-assigned-command")
+
+# ---- failure paths -------------------------------------------------------------------------------------------------------------------
+D("FAIL", "git commit -m 'unclosed", "primary", "fail:unclosed")
+D("FAIL", "git status \"x", "nested", "fail:unclosed")
+D("FAIL", "cd ../../.. && git commit -m x\necho 'unclosed", "nested", "fail:later-line")
+D("FAIL", "git status", "primary", "fail:git-missing", env="nogit")
+D("FAIL", "git status", "nested", "fail:git-missing", env="nogit")
+D("FAIL", "git status", "primary", "fail:git-hangs", env="hang", windows="posix")
+D("FAIL", "git commit -m x", "nested", "fail:git-hangs", env="hang", windows="posix")
+
+# ---- exit 128 on a directory that exists: a failure path, not "elsewhere" ----------------------------------------------------------------
+D("FAIL", "git status", "primary", "fail:dubious", env="dubious", windows="posix")
+D("FAIL", "git commit -m x", "nested", "fail:dubious", env="dubious", windows="posix")
+D("FAIL", "git -C <scratch> status", "primary", "fail:dubious", env="dubious", windows="posix")
+D("FAIL", "git status", "scratch", "fail:dubious", env="dubious", windows="posix")

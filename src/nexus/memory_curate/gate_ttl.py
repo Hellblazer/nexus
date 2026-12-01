@@ -84,38 +84,62 @@ _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _ROUND = re.compile(r"-r(\d+)(?=-|$)")
 
 
-def order_key(entry: dict[str, Any], content: str) -> tuple[str, int]:
-    """``(date, round)`` of a record, ascending is older.
-
-    The date is the header ``date:`` field; a record with no header is dated from the first ``YYYY-MM-DD`` in its
-    title, else from its timestamp's day. The round is the title's last ``-r<N>`` followed by ``-`` or the end
-    (live titles put it before the date, ``confirm-<bead>-r2-2026-11-15``), read with the record's own bead id removed
-    from the title so an id whose suffix is ``r`` and digits is no round; 0 when there is none, so a record with no round sorts
-    before ``-r1``. ``gate_record`` writes no round field, so the title is the only place a round lives. The first live
-    dry run (nexus-1gdv0.2.17) read a mid-title round as 0 and let an ``-r1`` partial tie an ``-r2`` justified.
-    The row's timestamp is not used: a re-put re-stamps a row, so it would let an edited older record pass."""
-    head = gr.header_fields(content).get("date", "")
-    if _DATE.fullmatch(head):
-        date = head
-    elif (m := _DATE.search(entry["title"])) is not None:
-        date = m.group(0)
-    else:
-        date = (entry.get("timestamp") or "")[:10]
+def _explicit_round(entry: dict[str, Any]) -> int | None:
+    """The round the title names (its last ``-r<N>`` followed by ``-`` or the end), read with the record's own bead id
+    removed so an id whose suffix is ``r`` and digits is no round; ``None`` when it names none."""
     title = entry["title"]
     if bead := entry.get("bead"):
         title = title.replace(bead, "")
     rounds = _ROUND.findall(title)
-    return date, int(rounds[-1]) if rounds else 0
+    return int(rounds[-1]) if rounds else None
+
+
+def _date_of(entry: dict[str, Any], content: str) -> str:
+    head = gr.header_fields(content).get("date", "")
+    if _DATE.fullmatch(head):
+        return head
+    if (m := _DATE.search(entry["title"])) is not None:
+        return m.group(0)
+    return (entry.get("timestamp") or "")[:10]
+
+
+def ranked(entries: list[dict[str, Any]], contents: dict[str, str]) -> list[tuple[tuple[str, float, int], dict[str, Any]]]:
+    """``(key, entry)`` for each record, ascending is older; the key is ``(date, round position, row id)``.
+
+    The date is the header ``date:`` field; a record with no header is dated from the first ``YYYY-MM-DD`` in its
+    title, else from its timestamp's day. The round is the title's last ``-r<N>`` followed by ``-`` or the end (live
+    titles put it before the date, ``confirm-<bead>-r2-2026-11-15``), read with the record's own bead id removed so an
+    id whose suffix is ``r`` and digits is no round. ``gate_record`` writes no round field, so the title is the only
+    place a round lives. The first live dry run (nexus-1gdv0.2.17) read a mid-title round as 0 and let an ``-r1``
+    partial tie an ``-r2`` justified.
+
+    A record with a round keeps it. A record with none has no round to compare, so it is placed by the row's ``id``:
+    assigned at the row's first insert and kept by a re-put, an import upsert and a TTL write, but fresh for a
+    delete then recreate, or an import of a row not yet present. It takes half a round above the highest round of
+    its own date that has a lower id, else 0, and two such records of the same position are ordered by id. The upsert's
+    ``DO UPDATE`` leaves the ``id`` out, which is why a re-put keeps it; the row's timestamp is re-stamped by a re-put,
+    so it orders nothing here: it would let an edited older record pass (RDR-209 Step 2.3). A record with no ``id``
+    ranks oldest. Records that share a key (the same round, or no id on either side) have no order: :func:`chain`
+    lets the worse verdict decide."""
+    base = [(_date_of(e, contents[e["title"]]), _explicit_round(e), e.get("id"), e) for e in entries]
+    out: list[tuple[tuple[str, float, int], dict[str, Any]]] = []
+    for date, rnd, rid, e in base:
+        if rnd is not None:
+            out.append(((date, float(rnd), 0), e))
+            continue
+        before = [r for d, r, i, _ in base if d == date and r is not None and rid is not None and i is not None and i < rid]
+        out.append(((date, max(before) + 0.5 if before else 0.0, rid or 0), e))
+    return out
 
 
 def chain(entries: list[dict[str, Any]], contents: dict[str, str]) -> tuple[str, list[dict[str, Any]]]:
     """``(verdict, newest records)`` of one bead's records.
 
-    The newest are those sharing the greatest ``(date, round)`` (:func:`order_key`). When more than one does, the
+    The newest are those sharing the greatest key of :func:`ranked` (date, round position, row id). When more than one does, the
     worse verdict decides the chain (``not-justified`` over ``partial`` over ``justified``), because dates are
     day-granular and the round is optional, so two records of one day can have no order. The newest records are
     returned by title."""
-    keyed = [(order_key(e, contents[e["title"]]), e) for e in entries]
+    keyed = ranked(entries, contents)
     top = max(k for k, _ in keyed)
     newest = sorted((e for k, e in keyed if k == top), key=lambda e: e["title"])
     return max((e["verdict"] for e in newest), key=SEVERITY.__getitem__), newest
@@ -275,6 +299,11 @@ def record_count(mem: Any, project: str, scope: gr.Scope, candidates: list[dict[
     return title
 
 
+#: What a refusal tells the caller to pass: the dry run's ``count:`` line, never the candidate total beside it.
+_PASS_COUNT = ("pass --counted with the number on the `count:` line of the dry run (the records the next expire sweep "
+               "would quarantine), not the candidate total. Read it from the dry run; it is not repeated here.")
+
+
 def check_guard(rows: list[dict[str, Any]], scope: gr.Scope, candidates: list[dict[str, Any]], counted: int | None,
                 now: datetime) -> None:
     """Refuse a real run that would write a TTL unless this scope's dry-run count is recorded, the caller passes
@@ -289,15 +318,14 @@ def check_guard(rows: list[dict[str, Any]], scope: gr.Scope, candidates: list[di
     if rec is None:
         raise gr.GateRollupError(
             f"no dry-run count is recorded for {scope.label}: run it with --dry-run first and report the count it "
-            "prints to the project maintainer, then run again with --counted <that count>. Nothing was written.")
+            "prints to the project maintainer, then run again with --counted <its `count:` line>. Nothing was written.")
     if counted is None:
         raise gr.GateRollupError(
-            f"{scope.label} has a dry-run count; pass --counted N, the number the dry run reported ('would be "
-            "quarantined by the next expire sweep'). Nothing was written.")
+            f"{scope.label} has a dry-run count; {_PASS_COUNT} Nothing was written.")
     if counted != rec.count:
         raise gr.GateRollupError(
-            f"--counted {counted} is not the recorded count for {scope.label}; run --dry-run again, or pass the "
-            "number it reported. Nothing was written.")
+            f"--counted {counted} is not the recorded count for {scope.label}; run --dry-run again, or "
+            f"{_PASS_COUNT} Nothing was written.")
     new = [e["title"] for e in candidates if e["title"] not in rec.titles]
     if new:
         raise gr.GateRollupError(
@@ -390,8 +418,15 @@ def dry_run_lines(candidates: list[dict[str, Any]], by_title: dict[str, dict[str
         count = int(row.get("access_count") or 0)
         out.append(f"  candidate  {row.get('timestamp') or 'no timestamp'}  access_count={count}  effective TTL "
                    f"{effective_ttl_days(count):.1f} d  {'past' if is_past else 'within'} its effective TTL  {e['title']}")
-    out.append(f"would be quarantined by the next expire sweep: {past} of {len(candidates)} candidate record(s)")
+    note = "" if past == len(candidates) else f", not {len(candidates)}"
+    out.append(f"would be quarantined by the next expire sweep: {past} of {len(candidates)} candidate record(s); "
+               f"the real run takes --counted {past}, the `count:` line below{note}")
     return out, past
+
+
+def count_line(past: int) -> str:
+    """The dry run's last line: the one number a real run passes as ``--counted``, in the field the guard names."""
+    return f"count: {past}"
 
 
 def run(mem: Any, *, project: str, scope: gr.Scope, dry_run: bool, accept_open: tuple[str, ...],
@@ -448,6 +483,7 @@ def run(mem: Any, *, project: str, scope: gr.Scope, dry_run: bool, accept_open: 
         title = record_count(mem, project, scope, candidates, past, now, head)
         res.lines.append(f"count recorded: {project}/{title}")
         res.lines.append("dry run: archives, the pointer write and its read-back skipped; no TTL and no T3 note written")
+        res.lines.append(count_line(past))
         return res
     check_guard(rows, scope, candidates, counted, now)
 

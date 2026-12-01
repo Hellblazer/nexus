@@ -252,6 +252,7 @@ registrations:
   - subagent-stop-t1-nudge
   modules:
   - hooks/scripts/nx_hook_shim.py
+  - hooks/scripts/routing/_git_target_oracle.py
   - nexus.hooks.subagent_stop_t1_nudge
   audience: EVERY-USER
   gate: none
@@ -501,6 +502,34 @@ modules:
   hooks/scripts/routing/_git_admit.py:
     wrapper: none
     predicates: []
+  hooks/scripts/routing/_git_target.py:
+    wrapper: none
+    predicates: []
+  hooks/scripts/routing/_git_target_gate.py:
+    wrapper: none
+    predicates: []
+  hooks/scripts/routing/_git_target_oracle.py:
+    wrapper: local_try
+    predicates:
+    - guard_mode
+  hooks/scripts/routing/_git_target_parse.py:
+    wrapper: none
+    predicates: []
+  hooks/scripts/routing/_git_target_resolver.py:
+    wrapper: none
+    predicates: []
+  hooks/scripts/routing/_git_target_tables.py:
+    wrapper: none
+    predicates: []
+    not_injected:
+      _DIFF: the flag names of a read-only allowlist row; matched against the command, never injected
+      _LOG: the flag names of a read-only allowlist row; matched against the command, never injected
+      _READ: the flag names of a read-only allowlist row; matched against the command, never injected
+      _BRANCH_LIST: the flag names of a read-only allowlist row; matched against the command, never injected
+      _TAG_LIST: the flag names of a read-only allowlist row; matched against the command, never injected
+      _FETCH_OK: the flag names of a read-only allowlist row; matched against the command, never injected
+      _WORKTREE_ADD: the flag names of a read-only allowlist row; matched against the command, never injected
+      _CONFIG_READ: the flag names of a read-only allowlist row; matched against the command, never injected
   hooks/scripts/_audience.py:
     wrapper: none
     predicates: []
@@ -550,6 +579,24 @@ constants:
   evidence: 'RDR-261: the tier reads, the relay table and recovery, the write-back and the tool-absent skip every agent body repeated, sent once; for conexus: agent types, the types a project lists and a user-scope agent nx agents install composed from a conexus body, in place of the relay table alone'
   target_state: as is
   phase: '-'
+- id: nexus.hooks.subagent_start:_PROTOCOL_HEAD
+  audience: EVERY-USER
+  gate: none
+  evidence: 'RDR-261: the first part of _AGENT_PROTOCOL (the tier reads, the relay table, the recovery sentence up to its last always-sent step)'
+  target_state: as is
+  phase: '-'
+- id: nexus.hooks.subagent_start:_PROTOCOL_BD_STEP
+  audience: EVERY-USER
+  gate: data
+  evidence: 'nexus-y1ijm.2: the bd recovery step is sent only where the payload project has a .beads/ directory (_agent_protocol); a user repository has no beads'
+  target_state: as is
+  phase: '-'
+- id: nexus.hooks.subagent_start:_PROTOCOL_TAIL
+  audience: EVERY-USER
+  gate: none
+  evidence: 'RDR-261: the end of _AGENT_PROTOCOL (flag the gap, the write-back)'
+  target_state: as is
+  phase: '-'
 - id: nexus.hooks.subagent_start:_ORCH_HEAD
   audience: EVERY-USER
   gate: none
@@ -571,8 +618,8 @@ constants:
 - id: nexus.hooks.subagent_start:_ORCH_GIT
   audience: SETTING:subagent_git
   gate: setting
-  evidence: The prompt half of the strict subagent git guard, injected where the project or the user sets subagent_git to strict
-  target_state: the Git row only where the full guard runs
+  evidence: The prompt half of the subagent git guard (RDR-260 Decision 4), the primary is read-only to subagent git commands the hook can see, the seatbelt list applies, shared state is guidance only, injected where the project or the user sets subagent_git to target or strict
+  target_state: the Git row only where the target rule or the full guard runs
   phase: '3'
 - id: nexus.hooks.subagent_start:_ORCH_SEARCH_SCOPE
   audience: EVERY-USER
@@ -850,8 +897,8 @@ rules:
   module: hooks/scripts/routing/subagent_git_write_requires_orchestrator.py
   audience: SETTING:subagent_git
   gate: setting
-  evidence: 'The strict subagent git guard: a subagent may not write git state in a shared checkout; the seatbelt is the default (D1)'
-  target_state: the full guard only where subagent_git is strict in the project or the user settings
+  evidence: 'The target and strict subagent git guard: a subagent may not run a git command it can see that is not a read in the primary checkout, and the seatbelt''s short deny list applies; shared state is guidance, not enforced; the seatbelt is the default (D1, RDR-260)'
+  target_state: the target rule or the full guard only where subagent_git is target or strict in the project or the user settings
   phase: '3'
   decision: D1
 - id: U1b

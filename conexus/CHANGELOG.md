@@ -1,5 +1,24 @@
 # Changelog
 
+## [8.5.13] - 2026-11-30
+
+Plugin version aligned with conexus 8.5.13. These plugin changes become live at this pin; the list below is the ledger `conexus/PENDING_RELEASE.md` carried.
+
+- `conexus/agents/` (architect-planner, code-review-expert, codebase-deep-analyzer, debugger, deep-analyst, developer, substantive-critic) -- the agent bodies stop saying the agent lacks the Agent tool; dispatch stays the caller's job, and the developer's stranded-turn rule hands back through SubagentHandback where it exists (nexus-y1ijm.2).
+- `conexus/skills/orchestration/SKILL.md`, `conexus/skills/peer-messaging/SKILL.md` -- the Review Gate no longer says reviewers cannot dispatch; a dispatched agent reports through SubagentHandback where it has the tool, else SendMessage (nexus-y1ijm.2).
+- `conexus/hooks/scripts/routing/subagent_git_write_requires_orchestrator.py` -- the strict-mode deny says to stop and hand back to the caller, and that hiding a denied command behind a symlink, script or wrapper is a violation (it said rephrase); the hand-back advice names SubagentHandback first (nexus-y1ijm.2).
+- `sn/hooks/scripts/subagent_start.py` -- an agent type that is a plain file name has its Serena and Context7 sections dropped when its own `.claude/agents/<type>.md` denies the server in `disallowedTools` (nexus-y1ijm.4).
+
+## [8.5.12] - 2026-11-30
+
+Plugin version aligned with conexus 8.5.12. These plugin changes become live at this pin; the list below is the ledger `conexus/PENDING_RELEASE.md` carried, grouped.
+
+- `conexus/hooks/hooks.json`, `conexus/hooks/scripts/_audience.py` -- the SubagentStart hook `hook_subagent_rules` and the settings keys `subagent_rules` and `subagent_rules_agents` in `.nexus/project.json` (RDR-261 Phase 1, nexus-y1ijm.2).
+- `conexus/agents/` (architect-planner, code-review-expert, codebase-deep-analyzer, debugger, deep-analyst, deep-research-synthesizer, developer, strategic-planner, substantive-critic, test-validator) -- the agent bodies are cut to their keep-lists; the shared Pre-flight, Post-flight and Tool Reference text is sent once by the SubagentStart protocol block.
+- `conexus/skills/asks/SKILL.md` -- a reply that changes any answer holds every answer and echoes the revised set again for confirmation.
+- `conexus/hooks/scripts/_append_atomic.py` -- the Windows append-only open goes through `_winapi.CreateFile`, falling back to ctypes.
+- `conexus/hooks/scripts/routing/subagent_git_write_requires_orchestrator.py`, `routing/_git_target*.py`, `routing/registry.yaml`, `nx_hook_shim.py` -- RDR-260 row A: `subagent_git: target` is the seatbelt plus a rule that makes the primary checkout read-only to subagent git (resolved target, fail closed, no escape comment); deny texts say to stop and hand back (nexus-h0krx.1).
+
 ## [8.5.11] - 2026-11-29
 
 Plugin version aligned with conexus 8.5.11. These plugin changes become live at this pin.

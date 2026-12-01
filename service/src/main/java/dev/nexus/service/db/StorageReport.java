@@ -13,7 +13,10 @@ import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.nio.file.FileStore;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -115,8 +118,10 @@ public final class StorageReport {
      * The data directory's filesystem, exact: {@code path}, {@code totalBytes}, {@code usableBytes} (to this process),
      * {@code freeBytes}; else the reason. {@code path} is the directory {@value LocalDiskPreflight#DATA_DIR_ENV} names,
      * when it is set. {@code walVolume} is the filesystem of {@code <path>/pg_wal} when that is a different one, else null.
-     * {@code walVolumeReason} is non-null only when {@code <path>/pg_wal} exists and its filesystem could not be read: the
-     * data directory's own figures stand, and only the WAL volume is unavailable.
+     * {@code walVolumeReason} is non-null when {@code <path>/pg_wal} cannot be reported as a volume of its own because it is
+     * absent, not a directory, not searchable by the engine's user (the cloud's private PGDATA) or its filesystem could not
+     * be read: the data directory's own figures stand, and only the WAL volume is unavailable. Null with a null
+     * {@code walVolume} means {@code pg_wal} is on the data directory's own filesystem.
      */
     public record FreeSpace(boolean available, String reason, String path, Long totalBytes, Long usableBytes, Long freeBytes,
                             Volume walVolume, String walVolumeReason) {}
@@ -418,7 +423,23 @@ public final class StorageReport {
             String walReason = null;
             Path walDir = dir.path().resolve("pg_wal");
             try {
-                if (Files.isDirectory(walDir)) {
+                // readAttributes, not isDirectory: isDirectory answers false for "absent", "not a directory" and "cannot
+                // look inside the data directory" alike. The cloud is the last case (PGDATA is 0700, owned by postgres, the
+                // engine runs as another uid), and it must say so instead of dropping the WAL volume without a word.
+                String why = null;
+                try {
+                    if (!Files.readAttributes(walDir, BasicFileAttributes.class).isDirectory()) {
+                        why = walDir + " is not a directory";
+                    }
+                } catch (NoSuchFileException e) {
+                    why = walDir + " does not exist";
+                } catch (AccessDeniedException e) {
+                    why = walDir + " cannot be searched: permission denied (the engine process may not look inside pg_wal or a "
+                        + "directory on the way to it, as when the data directory is private to the postgres user)";
+                }
+                if (why != null) {
+                    walReason = why;
+                } else {
                     FileStore walStore = stores.of(walDir);
                     if (!walStore.equals(store)) {
                         wal = new Volume(walDir.toString(), walStore.getTotalSpace(), walStore.getUsableSpace(),

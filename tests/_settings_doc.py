@@ -43,7 +43,7 @@ def _type_cell(s: "aud.Setting") -> str:
     if s.kind == "int":
         text = "integer, 1 or more"
     elif s.kind == "enum":
-        text = f'`"{aud.STRICT}"` or `"{aud.SEATBELT}"`'
+        text = f'`"{aud.STRICT}"`, `"{aud.TARGET}"` or `"{aud.SEATBELT}"`'
     elif s.kind == "ids":
         text = "list of advice row ids"
     elif s.kind == "lines":

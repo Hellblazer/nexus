@@ -311,7 +311,8 @@ _RETIRED_T2_SUBSTRATES: dict[str, str] = {
 
 
 #: Markers whose tests the storage-touch census never ran: the default addopts
-#: deselect them (``-m 'not integration and not slow and not lint'``), so no
+#: deselect them (``-m 'not integration and not slow and not lint and not
+#: quarantine'``), so no
 #: census says which of them touch storage. They keep a tenant per test, as the
 #: whole suite did before the opt-in default, until a census taken with
 #: ``-m integration`` / ``-m slow`` / ``-m lint`` marks them
@@ -320,10 +321,12 @@ _RETIRED_T2_SUBSTRATES: dict[str, str] = {
 #: ``NX_TEST_T2_SUBSTRATE=none``: the ``test-docs-readers`` job
 #: (``-o addopts=""``) and a local ``pytest -m lint`` run lint-marked tests under
 #: the default env, and no census covered them. The cost is nil where the
-#: default addopts apply, because they deselect the marker. Every marker the
-#: addopts deselect must be listed
+#: default addopts apply, because they deselect the marker. ``quarantine`` is
+#: here because quarantined tests leave the default selection (nexus-2jomg.6), so
+#: no default-selection census examines them; the nightly runs them with
+#: ``-o addopts= -m quarantine``. Every marker the addopts deselect must be listed
 #: (``test_every_marker_the_default_addopts_deselect_is_uncensused``).
-_UNCENSUSED_MARKERS: tuple[str, ...] = ("integration", "slow", "lint")
+_UNCENSUSED_MARKERS: tuple[str, ...] = ("integration", "slow", "lint", "quarantine")
 
 
 def _selected_t2_substrate_boots_engine() -> bool:

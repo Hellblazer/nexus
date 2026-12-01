@@ -762,7 +762,11 @@ from __future__ import annotations
 #: log-only by default on managed and local launches, enforce opt-in by
 #: NX_CHUNK_KEY_CHECK_MODE. Not additive (abdbfc579a), so the pin rises with it
 #: and the deploy pairs with this release.
-REQUIRED_ENGINE_VERSION: tuple[int, int, int] = (0, 1, 205)
+#: 0.1.206 (conexus 8.5.12): pairs with engine-service-v0.1.206. It carries the
+#: additive operator route GET /v1/admin/storage (nexus-6np86), the engine half
+#: of the Storage rows in nx doctor. Additive (3e702d6c26): the pin rises with it,
+#: and the deploy pairs with this release at the tag push.
+REQUIRED_ENGINE_VERSION: tuple[int, int, int] = (0, 1, 206)
 
 #: nexus-5uoxu: the first engine version whose telemetry trim honors the
 #: ``dry_run`` field (the 3-arg ``trimSearchTelemetry`` overload, re-landed

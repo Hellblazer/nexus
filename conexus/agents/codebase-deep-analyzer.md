@@ -131,7 +131,7 @@ When your analysis reveals work that needs to be planned (e.g., refactoring, new
 
 **Condition**: When analysis reveals actionable work
 **Rationale**: Analysis findings inform planning
-**Mechanism**: You do not have the Agent tool — your caller orchestrates the chain. Include this block at the end of your output when applicable:
+**Mechanism**: Your caller orchestrates the chain; you do not dispatch agents. Include this block at the end of your output when applicable:
 
 ```
 ## Next Step: strategic-planner

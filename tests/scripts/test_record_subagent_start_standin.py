@@ -63,7 +63,7 @@ def test_recording_leaves_the_process_cwd_and_environment_alone():
 def test_write_then_check_agrees_and_a_changed_mock_is_drift(evals: Path, capsys: pytest.CaptureFixture[str]):
     assert rec.main(["--evals-dir", str(evals)]) == 0
     written = {c: (evals / c / rec.MOCK_RELPATH).read_text(encoding="utf-8") for c in (*rec.CASE_AGENTS, rec.EMPTY_CASE)}
-    assert len(written) == 6 and all(written.values())
+    assert len(written) == 9 and all(written.values())
     assert _context(written[rec.EMPTY_CASE]) == ""  # the control says nothing
     assert all(_context(t) for c, t in written.items() if c != rec.EMPTY_CASE)
     capsys.readouterr()

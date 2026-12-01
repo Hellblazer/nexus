@@ -32,8 +32,9 @@ def _head(root: Path) -> str:
               help="Let a bead through whose newest record is not justified (repeatable; the pointer records it). "
                    "Pass it only with the user's stamp for that bead")
 @click.option("--counted", type=click.IntRange(min=0), default=None,
-              help="The count a --dry-run reported ('would be quarantined by the next expire sweep'); a real run that "
-                   "writes a TTL needs it, and refuses unless it equals the count that dry run recorded")
+              help="The `count:` line a --dry-run printed last (the records the next expire sweep would quarantine, not "
+                   "the candidate total); a real run that writes a TTL needs it, and refuses unless it equals the "
+                   "count that dry run recorded")
 @click.option("--project", "-p", default=None, help="The repository's T2 project (default: this repository)")
 @click.option("--dry-run", is_flag=True, default=False, help="Print the listing and the count a real run would need; writes one T2 count row, no TTL and no T3 note")
 def gate_rollup_cmd(rdr: int, phase: str | None, beads: str | None, all_phases: bool, accept_open: tuple[str, ...],

@@ -188,6 +188,22 @@ def test_order_a_terminal_partial_stops_the_run_like_not_justified(db: T2Databas
     assert "--accept-open" in out and documents_by_title(POINTER_P3) == []
 
 
+def test_order_a_re_put_keeps_the_row_id_the_ordering_rests_on(db: T2Database) -> None:
+    """The ordering of records with no round is by row ``id`` because the engine's upsert leaves ``id`` out of its
+    ``DO UPDATE``: put A, put B, re-put A with new content, and A keeps the lower id (and gets the newer timestamp),
+    so B is still the newest record of the bead."""
+    a = _gate(db, "nexus-idp", sha="aaa1111", outcome="partial", date="2026-11-10", body="first text", age_days=3)
+    b = _gate(db, "nexus-idp", sha="bbb2222", outcome="justified", date="2026-11-10")
+    before = _rows(db)
+    _gate(db, "nexus-idp", sha="aaa1111", outcome="partial", date="2026-11-10", body="edited text")
+    after = _rows(db)
+    assert after[a]["content"].endswith("edited text") and after[a]["timestamp"] > before[a]["timestamp"]
+    assert after[a]["id"] == before[a]["id"] < after[b]["id"] == before[b]["id"]
+    sel = gr.select_records(list(after.values()), project=REPO, rdr=RDR, beads=("nexus-idp",), phase="3")
+    verdict, newest = gt.verdict_chains(sel)["nexus-idp"]
+    assert verdict == "justified" and [e["title"] for e in newest] == [b]
+
+
 # ── Step 3: the 30-day TTL (nexus-1gdv0.2.8) ─────────────────────────────────────
 
 def _same_but_ttl(row: dict) -> dict:
@@ -578,6 +594,7 @@ def test_guard_a_dry_run_records_one_count_row_in_repo_only_and_the_real_run_the
     before_rdr = _rows(db, f"{REPO}_rdr", with_counts=True)
     out = _phase3("nexus-g2", "--dry-run")
     assert "quarantined by the next expire sweep: 1 of 2" in out and f"count recorded: {REPO}/{COUNT_P3}" in out
+    assert out.rstrip().splitlines()[-1] == "count: 1", "the dry run ends on the one number a real run passes"
     counts = [t for t in _rows(db, with_counts=True) if t.startswith("gate-rollup-count-")]
     assert counts == [COUNT_P3]
     assert _rows(db, f"{REPO}_rdr", with_counts=True) == before_rdr
@@ -592,7 +609,7 @@ def test_guard_the_counted_number_must_be_given_and_equal_the_recorded_count(db:
     name = _gate(db, "nexus-g3", age_days=40)
     _phase3("nexus-g3", "--dry-run")                                  # records a count of 1
     out = _run_raw("--phase", "3", "--beads", "nexus-g3", expect=1)
-    assert "--counted" in out and "the number the dry run reported" in out
+    assert "`count:` line" in out and "not the candidate total" in out and "--counted 1" not in out
     out = _run_raw("--phase", "3", "--beads", "nexus-g3", "--counted", "0", expect=1)
     assert "--counted 0" in out and "recorded count" in out
     assert _rows(db)[name]["ttl"] is None and documents_by_title(POINTER_P3) == []

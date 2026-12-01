@@ -329,11 +329,24 @@ take_over_lock() {
 # in a lock a take-over has handed to someone else). A mkdir that made the directory but cannot
 # write into it (no `owner` anywhere) is a filesystem error, not contention: the directory is
 # dropped and the job falls back, as hold_lock does for its heartbeat.
+#
+# A FAILED MKDIR WITH NO DIRECTORY AFTER IT IS NOT YET A FAULT: mkdir fails on a held lock (EEXIST),
+# and the holder can release it before the `[ -d ]` look, which then finds nothing. Read as a fault,
+# that release made the waiter fall back to its own sync (develop red at c7a36fb51f, CI shard 3:
+# one of three waiters used=false). So the mkdir is tried again: contention lets a retry succeed or
+# fail on a lock that is there, while a real fault (an unwritable or full venvs dir) fails every try.
+# Three tries, 0.1 s apart: reading contention as a fault on all three needs three separate
+# claim-and-release cycles by other jobs, each landing in one of these gaps, and the pause keeps
+# the tries from running back to back inside one burst of releases. A fault costs 0.2 s before the
+# fallback, and a wrong fallback costs only this job's own uv sync, never a wrong venv.
 claim_lock() {
-  if ! mkdir -- "$lockdir" 2>/dev/null; then
-    [ -d "$lockdir" ] || warn_fallback "cannot create the build lock $lockdir"   # not a held lock: a real fault
-    return 1
-  fi
+  local tries=0
+  until mkdir -- "$lockdir" 2>/dev/null; do
+    [ -d "$lockdir" ] && return 1                 # held by another job: the caller waits
+    tries=$((tries + 1))
+    [ "$tries" -lt 3 ] || warn_fallback "cannot create the build lock $lockdir"   # not a held lock: a real fault
+    sleep 0.1
+  done
   (set -C; printf '%s\n' "$me" > "$lockdir/owner") 2>/dev/null && return 0
   # A mkdir that "succeeded" for a lost race can find the directory already released and gone (the
   # winner built and removed it first): that is a lost claim, not a fault, and the caller re-checks.

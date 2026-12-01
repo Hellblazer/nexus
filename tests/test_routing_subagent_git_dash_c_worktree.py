@@ -66,6 +66,7 @@ def _isolate_log(tmp_path, monkeypatch):
     monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path / "isolated-nexus-config"))
     monkeypatch.delenv("NX_SERVICE_URL", raising=False)
     monkeypatch.delenv("NX_REMOTE_TEST_HOSTS", raising=False)
+    monkeypatch.setenv("NX_TEST_STRICT_LEGACY_ONLY", "1")  # RDR-260: these test the old scan alone
     monkeypatch.setenv("NX_DROPPED_WRITES_LOG_PATH", str(tmp_path / "dropped_writes.jsonl"))
 
 
@@ -261,6 +262,15 @@ def test_the_deny_message_gives_the_working_shape(primary):
     assert "git -C <absolute worktree root>" in allowed, allowed
     assert "'HEAD~1'" in allowed and "-F <file>" in allowed, allowed
     assert reason.splitlines()[0].startswith("Denied:"), reason
+
+
+def test_the_deny_message_says_stop_and_hand_back_not_rephrase(primary):
+    """nexus-y1ijm.2: the strict-mode deny said "rephrase"; it says what the target deny says."""
+    reason = _verdict(f"git -C {shell_path(primary)} commit -m x", primary)["permissionDecisionReason"]
+    low = reason.lower()
+    assert "stop and hand back to the caller" in low and "do not reword or reroute" in low, reason
+    assert "hiding a denied command behind a symlink, script file or wrapper is a violation" in low, reason
+    assert "rephrase" not in low, reason
 
 
 def test_reads_are_untouched(primary, worktree):

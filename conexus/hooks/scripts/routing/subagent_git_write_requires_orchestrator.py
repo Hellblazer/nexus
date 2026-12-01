@@ -49,6 +49,10 @@ default, denies a short list of irrecoverable forms and allows the rest (commit,
 rebase, merge...). A read error or a missing helper answers strict, so a broken helper restores
 this full rule.
 
+Under ``target`` and ``strict`` the target rule runs before every escape in this file, and no ``# routing-allow:`` comment
+passes a command it denies, on any row (Sam, 2026-11-30, RDR-260); the escapes named above apply only to the old
+scan's own verdicts.
+
 nexus-3c92m (2026-08-20), corrected root cause: the FIRST hypothesis here
 (that the incident guard was simply an older pinned plugin release predating
 nexus-ays2l) was REFUTED by the actual transcript — the three wiping Bash
@@ -634,6 +638,7 @@ import functools
 import re
 import shlex
 import subprocess
+import time
 from collections.abc import Callable
 from typing import Any, NamedTuple
 
@@ -685,6 +690,8 @@ except BaseException:  # noqa: BLE001
     _git_admit = None
 
 RULE_NAME = "subagent_git_write_requires_orchestrator"
+#: The hook's start, for the single deadline the ``target`` rule and its oracle share (RDR-260).
+_T0 = time.monotonic()
 
 #: Index/history writers. These are a HYGIENE concern: ``git add`` mutates
 #: only the index and destroys nothing, ``git commit`` makes history the
@@ -4126,7 +4133,9 @@ def _deny_message(agent_type: str, verb_names: str, *,
     head = (
         f"Denied: subagent `{agent_type or 'unknown'}` may not run git write verbs ({verb_names}) "
         f"in the shared tree. The guard reads the raw command text, not the command's shape: a "
-        f"verb word that an interpreter, a pipe, a file or a variable could run denies; rephrase.\n"
+        f"verb word that an interpreter, a pipe, a file or a variable could run denies. "
+        f"Stop and hand back to the caller; do not reword or reroute. Hiding a denied command behind a "
+        f"symlink, script file or wrapper is a violation, not a workaround.\n"
         f"Allowed shape, in a linked worktree you were given: `git -C <absolute worktree root> "
         f"<verb> ...`, or `cd <worktree root> && git <verb> ...` (a `cd <wt>` counts only before "
         f"`&&`), calls chained with `&&`; verb add, commit, rm, mv, switch -c, reset "
@@ -4136,9 +4145,8 @@ def _deny_message(agent_type: str, verb_names: str, *,
         f"HEAD` of that worktree's own branch. Or dispatch with isolation: worktree.\n"
         f"Not from a subagent: checkout, stash, restore, reset --hard, clean, or any write in "
         f"the primary checkout (`gh pr checkout` and `gh repo sync` too). "
-        f"Ask the orchestrator (the session that dispatched you): hand back diffs and paths (a background agent does that via SubagentHandback or "
-        f"SendMessage before idling; a foreground agent's final message is the hand-back) and "
-        f"it commits."
+        f"Ask the orchestrator (the session that dispatched you): hand back diffs and paths (SubagentHandback, else SendMessage, else your final message) "
+        f"and it commits."
     )
     if "config" in verb_names.split(", "):
         head += (
@@ -4685,6 +4693,37 @@ def _user_mode(payload: dict[str, Any], command: str) -> None:
     )
 
 
+def _git_trigger(command: str) -> bool:
+    """Does *command* have the text of a git command, or an expansion that may be one (RDR-260: ``_git_target_gate.trigger``). The
+    rule's own module is imported inside this handler; one that cannot be imported answers yes for any command naming git."""
+    try:
+        import _git_target_gate  # noqa: PLC0415
+
+        return _git_target_gate.trigger(command)
+    except BaseException:  # noqa: BLE001
+        return re.search(r"\bgit\b", command, re.I) is not None
+
+
+def _target_gate(payload: dict[str, Any], command: str, mode: str) -> None:
+    """The target rule (RDR-260): inside this guard's own handler, because ``run_hook(fail_closed=False)`` would allow on a
+    crash. An import error or any exception denies a command that has a git word, as the rule's own failure path does."""
+    try:
+        import _git_target_gate  # noqa: PLC0415 -- lazy: an import error is caught here
+        legacy = (lambda: any((_scan_command(command, _normalize_for_primary_scan(command))[0:2]))) if mode == "target" else None
+        _git_target_gate.gate(payload, command, mode, _lib, _T0, legacy, (lambda: _forced_strict_clause(payload, head=True)) if mode == "strict" else None)
+    except SystemExit:
+        raise
+    except BaseException as exc:  # noqa: BLE001
+        _note_hook_error(payload, f"target rule raised {type(exc).__name__}")
+        if re.search(r"\bgit\b", command, re.I):
+            _lib.deny(
+                "The guard could not read this command's state (an error in the rule), so a git command in it is denied. "
+                "Stop and hand back to the caller; do not reword or reroute the command. "
+                "Hiding a denied command behind a symlink, script file or wrapper is a violation, not a workaround.",
+                summary="subagent git command denied: the target rule failed.",
+            )
+
+
 def body(payload: dict[str, Any]) -> None:
     agent_id = str(payload.get("agent_id") or "")
 
@@ -4695,20 +4734,25 @@ def body(payload: dict[str, Any]) -> None:
     if not command:
         _lib.pass_through()
 
-    # Everything below is the full rule, run only when the project or the user set ``subagent_git`` to
-    # strict. Otherwise the short seatbelt answers: it denies or passes and never falls through, unless
-    # the seatbelt module could not be imported.
-    if _guard_mode(payload) != "strict" and _user_git_seatbelt is not None:
+    # ``subagent_git``: seatbelt (a short deny list, the default), target (the resolved-target rule, RDR-260) or strict (the
+    # proximity scan below AND the target rule). The seatbelt module missing runs the full scan for everyone.
+    mode = _guard_mode(payload)
+    if mode == "seatbelt" and _user_git_seatbelt is not None:
         _user_mode(payload, command)  # a deny exits; a return means the seatbelt passes the command
-        # RDR-259 Decision 1: the committed project settings file can say strict where the working tree does not. Ask
-        # HEAD only when the answer can change: the strict scan would deny this command. Any other call (nearly all of
-        # them) never starts the read, and a repository with no settings file starts no process at all.
-        if _remote_test_host_command(command) is not None:
+        # RDR-259 Decision 1: the committed project settings file can say target or strict where the working tree does not.
+        # Ask HEAD only when the answer can change what runs: the text has a git, gh or hub word or a hidden-command shape.
+        # Any other call (nearly all of them) never starts the read, and a repository with no settings file starts no process.
+        if not _git_trigger(command):
             _lib.pass_through()
-        _spliced, _primary, _relaxed, _view = _scan_command(command, _normalize_for_primary_scan(command))
-        if not _spliced and _primary is None:
+        mode = _guard_mode(payload, head=True)
+        if mode == "seatbelt":
             _lib.pass_through()
-        if _guard_mode(payload, head=True) != "strict":
+    elif mode == "target" and _git_trigger(command):
+        mode = _guard_mode(payload, head=True)  # the committed copy may say strict
+    legacy_alone = mode == "strict" and getattr(sys.modules.get("_audience"), "TARGET_IN_STRICT_OVERRIDE", None) is False
+    if mode in ("target", "strict") and not legacy_alone:
+        _target_gate(payload, command, mode)  # a deny exits; a return means the rule found nothing
+        if mode == "target":
             _lib.pass_through()
 
     # The chas carve-out (nexus-yc7fs): one ssh command whose git runs on the

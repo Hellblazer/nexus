@@ -53,6 +53,7 @@ def _isolate(tmp_path, monkeypatch):
     monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path / "isolated-nexus-config"))
     monkeypatch.delenv("NX_SERVICE_URL", raising=False)
     monkeypatch.delenv("NX_REMOTE_TEST_HOSTS", raising=False)
+    monkeypatch.setenv("NX_TEST_STRICT_LEGACY_ONLY", "1")  # RDR-260: these test the old scan alone
     monkeypatch.setenv("NX_DROPPED_WRITES_LOG_PATH", str(tmp_path / "dropped_writes.jsonl"))
 
 
@@ -117,8 +118,14 @@ def _denied(cmd: str, cwd: pathlib.Path) -> bool:
     return _verdict(cmd, cwd).get("permissionDecision") == "deny"
 
 
+def _text(path: object) -> str:
+    """A path as a command text spells it. Git Bash reads an unquoted backslash as an escape, so a Windows path is written with
+    forward slashes (``C:/Users/...``); on POSIX this is ``str``."""
+    return path.as_posix() if isinstance(path, pathlib.PurePath) else str(path)
+
+
 def _fill(cmds: list[str], **places: object) -> list[str]:
-    return [c.format(**{k: str(v) for k, v in places.items()}) for c in cmds]
+    return [c.format(**{k: _text(v) for k, v in places.items()}) for c in cmds]
 
 
 @pytest.fixture(scope="module")
@@ -422,15 +429,30 @@ def test_a_planted_write_in_each_worktree_shape_stays_denied(primary, worktree, 
     assert not leaked, leaked
 
 
+def _posix_sh() -> str:
+    """A POSIX ``sh``: the one on PATH, or on Windows the one that ships with Git for Windows beside ``git.exe`` (``bash.exe`` on
+    PATH there is WSL's, which reads paths another way)."""
+    found = shutil.which("sh")
+    if found:
+        return found
+    git = shutil.which("git")
+    if git:
+        for rel in (("..", "usr", "bin", "sh.exe"), ("..", "..", "usr", "bin", "sh.exe")):
+            cand = pathlib.Path(git).parent.joinpath(*rel).resolve()
+            if cand.is_file():
+                return str(cand)
+    pytest.fail("no POSIX sh on PATH or beside git: the test runs a real shell")
+
+
 def test_the_cd_form_never_reaches_the_primary_checkout_for_real(primary, worktree):
     """The claim behind the cd rule, run with real git: a shell whose cd fails stays in the
     primary, and the plain-write forms are exactly the ones the guard refuses."""
-    ok = f"cd {worktree} && git add -A"
-    risky = f"cd {worktree}; git add -A"
+    ok = f"cd {_text(worktree)} && git add -A"
+    risky = f"cd {_text(worktree)}; git add -A"
     assert not _denied(ok, primary)
     assert _denied(risky, primary)
     (worktree / "g.txt").write_text("y")
-    done = subprocess.run(["sh", "-c", ok], cwd=primary, capture_output=True, text=True)
+    done = subprocess.run([_posix_sh(), "-c", ok], cwd=primary, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
     staged_in_primary = subprocess.run(
         ["git", "diff", "--cached", "--name-only"], cwd=primary, capture_output=True, text=True
@@ -640,8 +662,8 @@ def test_a_push_that_is_not_the_agents_own_branch_stays_denied(primary, worktree
 def test_a_detached_worktree_has_no_own_branch_to_push(primary, tmp_path):
     detached = tmp_path / "detached"
     _git("worktree", "add", "-q", "--detach", str(detached), cwd=primary)
-    assert _denied(f"git -C {detached} push origin HEAD", primary)
-    assert _denied(f"cd {detached} && git push origin HEAD", primary)
+    assert _denied(f"git -C {_text(detached)} push origin HEAD", primary)
+    assert _denied(f"cd {_text(detached)} && git push origin HEAD", primary)
 
 
 # ---------------------------------------------------------------------------
@@ -710,7 +732,7 @@ def test_every_admitted_shape_refuses_a_write_planted_beside_it(primary, worktre
     """For each command the admission passes, the same command with a primary-tree write added after it, before it
     and behind a ``cd <primary>`` is denied. A shape that lets any of them through admits a write nobody proved."""
     admitted = (
-        [c.replace("{S}", str(scratch)) for c in _READ_ADMITTED]
+        [c.replace("{S}", _text(scratch)) for c in _READ_ADMITTED]
         + list(CATALOGUE_NOW_ADMITTED)
         + _fill(_WT_ADMITTED, wt=worktree)
         + _FETCH_PASSES
@@ -720,7 +742,7 @@ def test_every_admitted_shape_refuses_a_write_planted_beside_it(primary, worktre
     )
     admitted = [c for c in admitted if "<<" not in c and "\n" not in c]
     assert len(admitted) >= 110, len(admitted)
-    p = str(primary)
+    p = _text(primary)
     plants = [
         "{c} && git checkout f.txt",
         "{c}; git -C " + p + " add -A",

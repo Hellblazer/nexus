@@ -113,7 +113,7 @@ A run that was disturbed (a peer deleted its temp directory, a process under it 
 
 ## Review Gate (caller side, MANDATORY on every implementation)
 
-The reviewers cannot dispatch and the developer does not commit unless its brief tells it to, so you drive the gate. Do not stop at the developer's return.
+The reviewers do not dispatch each other and the developer does not commit unless its brief tells it to, so you drive the gate. Do not stop at the developer's return.
 
 1. **State the acceptance bar** in the relay's Context Notes before either reviewer runs: "Ship when <X>." X is the condition that ends the gate, never "no criticals" (unfalsifiable). Example: "Ship when an upgrade cannot wedge an install."
 2. **Run both reviewers**; they catch different, non-overlapping classes. `code-review-expert`: line-level bugs, security, missing edge cases, convention violations. `substantive-critic`: unvalidated assumptions, silent scope reduction, vacuous test assertions, spec-vs-implementation drift. A clean code review never excuses skipping the critic.

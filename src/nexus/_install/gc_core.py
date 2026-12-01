@@ -287,6 +287,55 @@ def gc_log_path() -> Path:
     return base / "logs" / GC_LOG_NAME
 
 
+#: The Windows file calls, chosen on the first Windows call and reused: ``(create, close)``, where
+#: ``create(path, disposition)`` returns a CreateFileW handle (append-only, shared read/write/delete)
+#: or raises ``OSError`` and ``close(handle)`` releases it. ``_winapi`` is the route taken: measured
+#: on qwent (Python 3.13, n=200) it is within noise of a plain ``O_APPEND`` open (-6.7 and +2.9 ms),
+#: where ``import ctypes`` plus the kernel32 load cost +14.1 ms per process that appends. A build without
+#: ``_winapi.CreateFile`` falls back to ctypes, never to the CRT's lossy ``O_APPEND``. Stays None on
+#: POSIX, which imports neither. Two threads racing the first call store equivalent pairs.
+_WIN32_API: "tuple | None" = None
+
+
+def _win32_api() -> tuple:
+    global _WIN32_API
+    if _WIN32_API is None:
+        try:
+            from _winapi import CloseHandle, CreateFile  # noqa: PLC0415 -- Windows only
+        except ImportError:
+            _WIN32_API = _ctypes_win32_api()
+        else:
+            def create(path: str, disposition: int) -> int:
+                return CreateFile(path, 0x0004, 0x0007, 0, disposition, 0x80, 0)
+
+            _WIN32_API = (create, CloseHandle)
+    return _WIN32_API
+
+
+def _ctypes_win32_api() -> tuple:
+    """The same pair through ctypes, for a Python without ``_winapi.CreateFile``."""
+    import ctypes  # noqa: PLC0415 -- Windows fallback only
+    from ctypes import wintypes  # noqa: PLC0415 -- Windows fallback only
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    create_file = kernel32.CreateFileW
+    create_file.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                            wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    create_file.restype = wintypes.HANDLE
+    close_handle = kernel32.CloseHandle
+    close_handle.argtypes = (wintypes.HANDLE,)
+    close_handle.restype = wintypes.BOOL
+    invalid = wintypes.HANDLE(-1).value
+
+    def create(path: str, disposition: int) -> int:
+        handle = create_file(path, 0x0004, 0x0007, None, disposition, 0x80, None)
+        if handle is None or handle == invalid:
+            raise ctypes.WinError(ctypes.get_last_error())  # ERROR_FILE_EXISTS becomes FileExistsError
+        return handle
+
+    return create, close_handle
+
+
 def _open_append(path: Path, mode: int) -> int:
     """A write descriptor on *path*, created if absent, whose every ``os.write`` lands at the end.
 
@@ -296,27 +345,23 @@ def _open_append(path: Path, mode: int) -> int:
     ``O_APPEND``. On Windows the CRT's ``O_APPEND`` is a seek then a separate ``WriteFile``
     and concurrent runs overwrite each other's lines, so the file opens with
     ``FILE_APPEND_DATA`` access only and the kernel places each write at the end. Change the
-    three together; ``tests/test_append_atomic.py`` drives this one from several processes.
+    three together; ``tests/test_append_atomic.py`` drives this one from several processes. The
+    handle comes from ``_winapi.CreateFile`` (ctypes only as a fallback): see the canonical copy for why.
     """
     if sys.platform != "win32":
         return os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, mode)
-    import ctypes  # noqa: PLC0415 -- Windows only
     import msvcrt  # noqa: PLC0415 -- Windows only
-    from ctypes import wintypes  # noqa: PLC0415 -- Windows only
 
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    create_file = kernel32.CreateFileW
-    create_file.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
-                            wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
-    create_file.restype = wintypes.HANDLE
+    open_handle, close_handle = _win32_api()
     # FILE_APPEND_DATA, share read|write|delete, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL
-    handle = create_file(os.fspath(path), 0x0004, 0x0007, None, 4, 0x80, None)
-    if handle is None or handle == wintypes.HANDLE(-1).value:
-        raise ctypes.WinError(ctypes.get_last_error())
+    handle = open_handle(os.fspath(path), 4)
     try:
         return msvcrt.open_osfhandle(handle, 0)  # binary, and no CRT seek
     except BaseException:
-        kernel32.CloseHandle(wintypes.HANDLE(handle))
+        try:
+            close_handle(handle)
+        except OSError:  # _winapi.CloseHandle raises; the open_osfhandle failure is the error to report
+            pass
         raise
 
 

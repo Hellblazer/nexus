@@ -125,18 +125,16 @@ class TestSubagentStartHook:
         rows — Completion (Gap 1), Inbox (Gap 2), Git (Gap 4) — ride the
         live injection path into every subagent's initial context.
 
-        nexus-cnzei.2 (C4): the Completion row is now scoped by
-        background/foreground, not a single unconditional instruction.
-        The SubagentStart payload carries no background flag (audit
-        finding), so the wording is a conditional the agent evaluates
-        itself rather than a blanket "always SendMessage before idling"
-        that a foreground agent's own contract (final message IS the
-        hand-back) contradicts."""
+        nexus-y1ijm.2: the Completion row names SubagentHandback as the hand-back where the tool exists (plain final text is not
+        delivered there) and falls back to SendMessage, then the final message. The payload carries no background flag, so the
+        wording is a conditional the agent evaluates itself."""
         result = _run_hook()
         ctx = json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
         assert "| Completion |" in ctx
-        assert "Background: SubagentHandback (or SendMessage)" in ctx  # nexus-4xo3k: the hand-back is the report
-        assert "Foreground: final message IS the hand-back" in ctx
+        # nexus-y1ijm.2: SubagentHandback is the hand-back where the tool exists; plain final text is not delivered there
+        assert "Before idling, SubagentHandback full result" in ctx
+        assert "plain final text is not delivered. If absent: SendMessage, else final message." in ctx
+        assert "IS the hand-back" not in ctx
         assert "| Inbox |" in ctx
         assert "Re-check inbox right before composing any hand-back" in ctx
 

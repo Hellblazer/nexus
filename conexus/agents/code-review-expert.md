@@ -216,7 +216,7 @@ not verification.
 
 **Condition**: diff touches tests beyond what you could falsify by reading, or the review flagged vacuity you could not resolve yourself
 **Rationale**: test-validator owns coverage analysis at a scale you cannot read in one turn; it is not a routine second look at findings you already reported
-**Mechanism**: You do not have the Agent tool, your caller orchestrates the chain. Include this block at the end of your output only when the condition fires:
+**Mechanism**: Your caller orchestrates the chain; you do not dispatch agents. Include this block at the end of your output only when the condition fires:
 
 ```
 ## Next Step: test-validator

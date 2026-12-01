@@ -1330,7 +1330,7 @@ def _conexus_denials() -> dict[str, set[str]]:
     agents = sorted((REPO_ROOT / "conexus" / "agents").glob("*.md"))
     assert len(agents) >= 10, f"only {len(agents)} conexus agents examined"
     for path in agents:
-        fm = path.read_text().split("\n---\n", 1)[0]
+        fm = path.read_text(encoding="utf-8").split("\n---\n", 1)[0]
         m = re.search(r"(?m)^disallowedTools: \[(.*)\]$", fm)
         out[f"conexus:{path.stem}"] = {x.strip() for x in m.group(1).split(",")} if m else set()
     return out
@@ -1348,7 +1348,7 @@ class TestDeniedServersGetNoSection:
 
     def test_no_conexus_agent_body_points_at_serena(self) -> None:
         for path in sorted((REPO_ROOT / "conexus" / "agents").glob("*.md")):
-            body = path.read_text().split("\n---\n", 1)[1]
+            body = path.read_text(encoding="utf-8").split("\n---\n", 1)[1]
             assert "mcp__plugin_sn_serena" not in body and "serena-code-nav" not in body, path.name
 
     def test_a_denying_agent_gets_neither_section_it_cannot_use(self) -> None:

@@ -131,13 +131,18 @@ def test_the_guard_does_not_read_head_when_the_working_tree_already_says_strict(
     assert out.get("permissionDecision") == "deny" and cat == []
 
 
-def test_the_guard_does_not_read_head_for_a_command_the_scan_would_pass(tmp_path: Path, shim: GitShim) -> None:
-    """The committed copy says strict, but nothing here could be denied: the answer cannot change, so no read."""
+def test_the_guard_reads_head_only_for_a_command_with_a_git_word(tmp_path: Path, shim: GitShim) -> None:
+    """RDR-260 Decision 2: the trigger is the text (a git word, or an expansion that may be one; gh and hub are not judged), because the scan that used
+    to decide it is going away. A command with none never starts the read; one with a git word starts exactly one, and the
+    committed strict then runs the full rule, which passes a read."""
     repo = init_repo(tmp_path / "r", {PROJECT: _j(subagent_git="strict")})
     _set_wt(repo, _j())
-    for command in ("ls -la", "git status", "git log --oneline -3", "pytest tests/ -q"):
+    for command in ("ls -la", "pytest tests/ -q", "echo hello", "python3 -c 'print(1)'"):
         out, cat = _guard(command, repo, tmp_path, shim)
         assert out == {} and cat == [], (command, out, cat)
+    for n, command in enumerate(("git status", "git log --oneline -3", "git diff --stat"), start=1):
+        out, cat = _guard(command, repo, tmp_path, shim)
+        assert out == {} and len(cat) == n, (command, out, cat)  # the shim's record is cumulative: one more read per call
 
 
 def test_the_seatbelt_still_denies_without_a_head_read(tmp_path: Path, shim: GitShim) -> None:

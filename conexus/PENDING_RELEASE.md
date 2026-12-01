@@ -43,33 +43,8 @@ above -- still declared there is correct, not stale -- and stays exactly where
 it is until moved back deliberately.
 
 ---
-## Awaiting the next release (pinned: v8.5.11)
+## Awaiting the next release (pinned: v8.5.13)
 
 ONE PATH PER BULLET, on the bullet's FIRST line.
-
-- `conexus/hooks/hooks.json`: registers the SubagentStart hook `hook_subagent_rules` (RDR-261 Phase 1 Step 4, nexus-y1ijm.2); inert until the next client release ships.
-
-- `conexus/hooks/scripts/_audience.py`: the settings reader gains the subagent-rules keys (`subagent_rules`, `subagent_rules_agents`) and their protocol block (RDR-261 Phase 1 Step 1, nexus-y1ijm.2); inert until the next client release ships.
-
-- `conexus/agents/architect-planner.md`: the body is cut to its keep-list: the shared Pre-flight, Post-flight and Tool Reference text is gone, because the SubagentStart hook's agent protocol block sends it once. It ships only with the client release that carries that block (src/nexus/hooks/subagent_start.py), never in a plugin-only cut, nexus-y1ijm.3.
-
-- `conexus/agents/code-review-expert.md`: the body is cut to its keep-list: the shared Pre-flight, Post-flight and Tool Reference text is gone, because the SubagentStart hook's agent protocol block sends it once. It ships only with the client release that carries that block (src/nexus/hooks/subagent_start.py), never in a plugin-only cut, nexus-y1ijm.3.
-
-- `conexus/agents/codebase-deep-analyzer.md`: the body is cut to its keep-list: the shared Pre-flight, Post-flight and Tool Reference text is gone, because the SubagentStart hook's agent protocol block sends it once. It ships only with the client release that carries that block (src/nexus/hooks/subagent_start.py), never in a plugin-only cut, nexus-y1ijm.3.
-
-- `conexus/agents/debugger.md`: the body is cut to its keep-list: the shared Pre-flight, Post-flight and Tool Reference text is gone, because the SubagentStart hook's agent protocol block sends it once. It ships only with the client release that carries that block (src/nexus/hooks/subagent_start.py), never in a plugin-only cut, nexus-y1ijm.3.
-
-- `conexus/agents/deep-analyst.md`: the body is cut to its keep-list: the shared Pre-flight, Post-flight and Tool Reference text is gone, because the SubagentStart hook's agent protocol block sends it once. It ships only with the client release that carries that block (src/nexus/hooks/subagent_start.py), never in a plugin-only cut, nexus-y1ijm.3.
-
-- `conexus/agents/deep-research-synthesizer.md`: the body is cut to its keep-list: the shared Pre-flight, Post-flight and Tool Reference text is gone, because the SubagentStart hook's agent protocol block sends it once. It ships only with the client release that carries that block (src/nexus/hooks/subagent_start.py), never in a plugin-only cut, nexus-y1ijm.3.
-
-- `conexus/agents/developer.md`: the body is cut to its keep-list: the shared Pre-flight, Post-flight and Tool Reference text is gone, because the SubagentStart hook's agent protocol block sends it once. It ships only with the client release that carries that block (src/nexus/hooks/subagent_start.py), never in a plugin-only cut, nexus-y1ijm.3.
-
-- `conexus/agents/strategic-planner.md`: the body is cut to its keep-list: the shared Pre-flight, Post-flight and Tool Reference text is gone, because the SubagentStart hook's agent protocol block sends it once. It ships only with the client release that carries that block (src/nexus/hooks/subagent_start.py), never in a plugin-only cut, nexus-y1ijm.3.
-
-- `conexus/agents/substantive-critic.md`: the body is cut to its keep-list: the shared Pre-flight, Post-flight and Tool Reference text is gone, because the SubagentStart hook's agent protocol block sends it once. It ships only with the client release that carries that block (src/nexus/hooks/subagent_start.py), never in a plugin-only cut, nexus-y1ijm.3.
-
-- `conexus/agents/test-validator.md`: the body is cut to its keep-list: the shared Pre-flight, Post-flight and Tool Reference text is gone, because the SubagentStart hook's agent protocol block sends it once. It ships only with the client release that carries that block (src/nexus/hooks/subagent_start.py), never in a plugin-only cut, nexus-y1ijm.3.
-- `conexus/skills/asks/SKILL.md`: a reply that changes any answer sends nothing, not even the asks it left unchanged and even when it also says to send; the skill echoes the whole revised set again and waits for confirmation. Text only, nexus-y1ijm.3.
 
 ## Deferred to the next client release

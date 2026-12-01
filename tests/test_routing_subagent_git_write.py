@@ -140,6 +140,7 @@ def _isolate_log(tmp_path, monkeypatch):
     # The exempt-host list is the session's setting; no case may inherit it. The
     # ssh carve-out tests below set it themselves (``remote_hosts``).
     monkeypatch.delenv("NX_REMOTE_TEST_HOSTS", raising=False)
+    monkeypatch.setenv("NX_TEST_STRICT_LEGACY_ONLY", "1")  # RDR-260: these test the old scan alone
     monkeypatch.setenv("NX_DROPPED_WRITES_LOG_PATH", str(tmp_path / "dropped_writes.jsonl"))
 
 
@@ -1671,10 +1672,11 @@ def test_the_deny_message_gives_the_hand_back_protocol(shared_repo):
     for needle in ("hand back diffs", "it commits", "git show head:", "diff <scratch>"):
         assert needle in low, f"deny message lost {needle!r}: {reason}"
     # The escape is named for an operator, never handed to the gated agent
-    # (nexus-cnzei.2 S8), and the completion wording scopes SendMessage to
-    # background agents (C4).
+    # (nexus-cnzei.2 S8), and the hand-back goes through SubagentHandback where the agent has it (nexus-y1ijm.2); the deny says to
+    # stop and hand back, never to rephrase, and that hiding a denied command is a violation.
     assert "routing-allow" in reason and "not yours to reach for" in reason, reason
-    assert "background" in low and "foreground" in low, reason
+    assert "subagenthandback, else sendmessage, else your final message" in low, reason
+    assert "stop and hand back to the caller" in low and "is a violation, not a workaround" in low and "rephrase" not in low, reason
     # nexus-7mgnd/0l6zh review: the tool call's cwd decides the worktree
     # exemption, so a cd inside the command must not be read as one; the one
     # literal `git -C <worktree>` shape is the named carve-out (2026-11-18).
