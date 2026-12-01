@@ -56,6 +56,9 @@ def _wrap_write_batch_with_fk_seed(t3):
 from tests.conftest import set_credentials
 from tests.conftest import make_vector_test_client
 
+#: the collection labels this file's writers register in the pipeline twin's registry (nexus-clfse.3)
+_LABELS = ("docs__test__voyage-context-3__v1",)
+
 
 # RDR-109 Phase 2: local-token in test collection names varies by whether
 # fastembed is installed (tier 1: bge-base-en-v15-768, else tier 0:
@@ -70,7 +73,7 @@ def _fake_pipeline_engine(monkeypatch):
     across same-test index_pdf calls so resume/staleness state persists)."""
     from tests.pipeline_fake_engine import make_fake_engine_db
 
-    db, engine = make_fake_engine_db()
+    db, engine = make_fake_engine_db(collections=_LABELS)
     monkeypatch.setattr("nexus.pipeline_stages.HttpPipelineDB", lambda: db)
     return engine
 

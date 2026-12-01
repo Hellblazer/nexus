@@ -29,6 +29,9 @@ import pytest
 from nexus.db.http_vector_client import HttpVectorClient
 from tests._chunk_seed import collection_id_sql
 
+#: the collection labels this file's writers register in the pipeline twin's registry (nexus-clfse.3)
+_LABELS = ("docs__gone", "docs__keep", "knowledge__delos")
+
 pytestmark = pytest.mark.t2_tenant
 
 
@@ -298,7 +301,7 @@ class TestPipelineDeleteCascade:
         with T2Database(db_path):
             pass  # schema initialized
 
-        pdb, engine = make_fake_engine_db()
+        pdb, engine = make_fake_engine_db(collections=_LABELS)
         # Two rows targeting the doomed collection; one that must survive.
         pdb.create_pipeline("hA", "/a.pdf", "knowledge__delos")
         pdb.write_page("hA", 0, "a")
@@ -357,7 +360,7 @@ class TestPipelineDeleteCascade:
         with T2Database(db_path):
             pass
 
-        pdb, engine = make_fake_engine_db()
+        pdb, engine = make_fake_engine_db(collections=_LABELS)
         pdb.create_pipeline("orphan_h", "/o.pdf", "docs__gone")
 
         # make_t3()/_t3() return the service-backed HttpVectorClient

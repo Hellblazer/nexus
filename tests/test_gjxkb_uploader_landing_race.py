@@ -27,6 +27,11 @@ from tests._bounded_polling import bound_the_polling
 from tests._owner_write_double import install_streaming_writer
 from tests.pipeline_fake_engine import make_fake_engine_db
 
+from tests.pipeline_fake_engine import DOCS_TEST
+
+#: the collection labels this file's writers register in the pipeline twin's registry (nexus-clfse.3)
+_LABELS = (DOCS_TEST,)
+
 H = "h1"
 
 
@@ -43,7 +48,7 @@ def writer(monkeypatch: pytest.MonkeyPatch):
 
 @pytest.fixture()
 def db() -> HttpPipelineDB:
-    store, _engine = make_fake_engine_db()
+    store, _engine = make_fake_engine_db(collections=_LABELS)
     store.create_pipeline(H, "/a.pdf", "docs__test")
     store.update_progress(H, total_pages=1, pages_extracted=1)
     return store

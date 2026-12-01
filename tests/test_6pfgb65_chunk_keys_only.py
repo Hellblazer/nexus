@@ -34,6 +34,9 @@ from nexus.metadata_schema import (
 from nexus.tables import chunk_metadata_keys as ckm
 from tests.test_6pfgb65_positions_split import _CASES, _RecordingCat, _observe
 
+#: the collection labels this file's writers register in the pipeline twin's registry (nexus-clfse.3)
+_LABELS = ("docs__pin65__voyage-context-3__v1", "knowledge__x")
+
 pytestmark = pytest.mark.usefixtures("named_collection_rows")  # RDR-229 P2.9: prefix-named fixtures get a catalog row
 
 _CHUNK = ckm.keys_of("CHUNK")
@@ -218,7 +221,7 @@ def test_the_streaming_pipeline_tail_writes_no_chunk_row_and_leaves_the_title_to
 
     pdf = Path(tmp_path / "x.pdf")
     pdf.write_bytes(b"%PDF-1.4 chunk keys\n")
-    db, _engine = make_fake_engine_db()
+    db, _engine = make_fake_engine_db(collections=_LABELS)
     t3 = MagicMock()
     extraction = MagicMock()
     extraction.text = "# A heading\n\nbody text of the document."
@@ -276,7 +279,7 @@ def test_the_streaming_pipeline_tells_the_catalog_hook_whether_the_title_is_the_
 
     pdf = Path(tmp_path / f"{stem}.pdf")
     pdf.write_bytes(b"%PDF-1.4 title source\n")
-    db, _engine = make_fake_engine_db()
+    db, _engine = make_fake_engine_db(collections=_LABELS)
     extraction = MagicMock()
     extraction.text = text
     extraction.metadata = {"extraction_method": "mineru", "page_count": 1, **metadata}

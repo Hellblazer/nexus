@@ -700,21 +700,25 @@ class InMemoryPipelineEngine:
             })
 
 
-def make_in_memory_pipeline_db(
-    clock: Callable[[], datetime] | None = None, *, registered_collections: Mapping[str, int] | _AnyCollection,
-) -> tuple[HttpPipelineDB, InMemoryPipelineEngine]:
-    """A real ``HttpPipelineDB`` wired to a fresh :class:`InMemoryPipelineEngine`.
-
-    *registered_collections* is as the twin's: the PDF dry run passes :data:`ANY_COLLECTION`, a stage test its registry.
+def pipeline_db_over(engine: InMemoryPipelineEngine) -> HttpPipelineDB:
+    """A real ``HttpPipelineDB`` wired to *engine* (a subclass is fine: the stage tests' twin adds ``register``).
 
     The client's ``in_memory`` flag is set: a PDF dry run accepts no other pipeline buffer
     (``doc_indexer._require_throwaway_pipeline``), because a buffer on the engine is shared with a
     real run of the same file."""
-    engine = InMemoryPipelineEngine(clock=clock, registered_collections=registered_collections)
     db = HttpPipelineDB(
         base_url="http://in-memory-pipeline", _token="in-memory",
         client=httpx.Client(transport=httpx.MockTransport(engine.handler)))
     db._clock = engine.clock  # one clock on both sides (deterministic staleness)
     db.in_memory = True
-    return db, engine
+    return db
 
+
+def make_in_memory_pipeline_db(
+    clock: Callable[[], datetime] | None = None, *, registered_collections: Mapping[str, int] | _AnyCollection,
+) -> tuple[HttpPipelineDB, InMemoryPipelineEngine]:
+    """A real ``HttpPipelineDB`` wired to a fresh :class:`InMemoryPipelineEngine` (see :func:`pipeline_db_over`).
+
+    *registered_collections* is as the twin's: the PDF dry run passes :data:`ANY_COLLECTION`, a stage test its registry."""
+    engine = InMemoryPipelineEngine(clock=clock, registered_collections=registered_collections)
+    return pipeline_db_over(engine), engine

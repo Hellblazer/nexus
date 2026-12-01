@@ -27,6 +27,9 @@ from tests._mineru_rearm import mineru_importorskip
 from tests.conftest import set_credentials
 from tests._mineru_cache import shared_mineru_extraction  # noqa: F401 - the fixture, opted into below
 
+#: the collection labels this file's writers register in the pipeline twin's registry (nexus-clfse.3)
+_LABELS = ("docs__test__voyage-context-3__v1", "docs__pdf-subsystem-git", "docs__pdf-subsystem-force")
+
 
 
 
@@ -37,7 +40,7 @@ def _fake_pipeline_engine(monkeypatch):
     across same-test index_pdf calls so resume/staleness state persists)."""
     from tests.pipeline_fake_engine import make_fake_engine_db
 
-    db, engine = make_fake_engine_db()
+    db, engine = make_fake_engine_db(collections=_LABELS)
     monkeypatch.setattr("nexus.pipeline_stages.HttpPipelineDB", lambda: db)
     return engine
 

@@ -85,7 +85,7 @@ def _tc(*specs: tuple[str, int, dict]) -> list[TextChunk]:
 
 @pytest.fixture()
 def db() -> HttpPipelineDB:
-    store, _engine = make_fake_engine_db()
+    store, _engine = make_fake_engine_db(collections=_LABELS)
     return store
 
 
@@ -143,6 +143,11 @@ def mock_t3() -> MagicMock:
 
 
 from tests._bounded_polling import bound_the_polling as _bound_the_polling  # noqa: E402 — shared with the journeys
+
+from tests.pipeline_fake_engine import DOCS_TEST
+
+#: the collection labels this file's writers register in the pipeline twin's registry (nexus-clfse.3)
+_LABELS = (DOCS_TEST, "docs__rdr102-stream__minilm-l6-v2-384__v1", "docs__rdr102-stream-b__minilm-l6-v2-384__v1")
 
 
 def _pop_pages(db: HttpPipelineDB, h: str, n: int) -> None:
@@ -1134,7 +1139,7 @@ class TestPipelineIndexPdf:
 
         monkeypatch.setattr(RefreshableHttpStoreMixin, "_post", _post)
         monkeypatch.setattr(RefreshableHttpStoreMixin, "_get", _get)
-        engine_db, engine = make_fake_engine_db()     # stands for the real engine's buffer
+        engine_db, engine = make_fake_engine_db(collections=_LABELS)     # stands for the real engine's buffer
         _pop_killed_upload(engine_db, "h1", 6, 4, counter=4)
         before = engine.counts({"content_hash": "h1"}) if hasattr(engine, "counts") else None
         seen.clear()

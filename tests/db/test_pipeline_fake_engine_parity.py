@@ -18,6 +18,11 @@ import pytest
 from nexus.db.http_pipeline_client import PipelineConflictRunning, PipelineRunFenced
 from tests.pipeline_fake_engine import FakePipelineEngine, make_fake_engine_db
 
+from tests.pipeline_fake_engine import DOCS_TEST
+
+#: the collection labels this file's writers register in the pipeline twin's registry (nexus-clfse.3)
+_LABELS = (DOCS_TEST, "docs__keep", "docs__gone", "knowledge__delos")
+
 _T0 = datetime(2026, 7, 18, 12, 0, 0, tzinfo=UTC)
 
 
@@ -41,7 +46,7 @@ def clock() -> _Clock:
 
 @pytest.fixture()
 def rig(clock: _Clock):
-    return make_fake_engine_db(clock=clock)
+    return make_fake_engine_db(collections=_LABELS, clock=clock)
 
 
 @pytest.fixture()
@@ -381,7 +386,7 @@ class TestPerRowIdentity:
     contract."""
 
     def test_two_documents_sharing_a_hash_get_their_own_rows_and_wals(self, db, engine):
-        other, _ = make_fake_engine_db()
+        other, _ = make_fake_engine_db(collections=_LABELS)
         other._client = db._client
         assert db.create_pipeline("h1", "/a.pdf", "docs__test") == "created"
         assert other.create_pipeline("h1", "/b.pdf", "docs__test") == "created"
@@ -398,7 +403,7 @@ class TestPerRowIdentity:
         assert db.read_uploadable_chunks("h1") == []  # A's one chunk is uploaded
 
     def test_one_rows_cleanup_leaves_the_siblings_wal(self, db, engine):
-        other, _ = make_fake_engine_db()
+        other, _ = make_fake_engine_db(collections=_LABELS)
         other._client = db._client
         db.create_pipeline("h1", "/a.pdf", "docs__test")
         other.create_pipeline("h1", "/b.pdf", "docs__test")
@@ -421,7 +426,7 @@ class TestPerRowIdentity:
         assert straggler.status_code == 200, "a no-op answers as a write does"
         (row,) = engine.rows_for("h1")
         assert row["status"] == "failed"
-        again, _ = make_fake_engine_db()
+        again, _ = make_fake_engine_db(collections=_LABELS)
         again._client = db._client
         assert again.create_pipeline("h1", "/a.pdf", "docs__test") == "resuming"
         assert [p["page_index"] for p in again.read_pages("h1")] == [0], "the released buffer is resumed, not wiped"
@@ -429,10 +434,10 @@ class TestPerRowIdentity:
     def test_force_delete_names_the_document(self, db, engine):
         db.create_pipeline("h1", "/a.pdf", "docs__test")
         db.mark_completed("h1")
-        other, _ = make_fake_engine_db()
+        other, _ = make_fake_engine_db(collections=_LABELS)
         other._client = db._client
         other.create_pipeline("h1", "/b.pdf", "docs__test")
-        fresh, _ = make_fake_engine_db()
+        fresh, _ = make_fake_engine_db(collections=_LABELS)
         fresh._client = db._client
         assert fresh.delete_pipeline_data("h1", collection="docs__test", pdf_path="/b.pdf") is True
         assert [r["pdf_path"] for r in engine.rows_for("h1")] == ["/a.pdf"]
@@ -514,7 +519,7 @@ class TestPerRowIdentity:
         db.create_pipeline("h1", "/a.pdf", "docs__test")
         held = db.pipeline_id_for("h1")
         db.mark_completed("h1")
-        other, _ = make_fake_engine_db()
+        other, _ = make_fake_engine_db(collections=_LABELS)
         other._client = db._client
         other.create_pipeline("h1", "/b.pdf", "docs__test")
         assert db.delete_pipeline_data("h1", collection="docs__test", pdf_path="/b.pdf") is True
@@ -522,7 +527,7 @@ class TestPerRowIdentity:
 
     def test_scan_deletes_the_listed_row_only(self, db, engine, clock):
         db.create_pipeline("h1", "/nonexistent/a.pdf", "docs__test")
-        other, _ = make_fake_engine_db(clock=clock)
+        other, _ = make_fake_engine_db(collections=_LABELS, clock=clock)
         other._client = db._client
         other.create_pipeline("h1", __file__, "docs__test")
         assert db.scan_orphaned_pipelines(delete=True) == ["h1"]
@@ -531,7 +536,7 @@ class TestPerRowIdentity:
     def test_delete_collection_keeps_the_sibling_in_another_collection(self, db, engine):
         db.create_pipeline("h1", "/a.pdf", "docs__gone")
         db.write_page("h1", 0, "a")
-        other, _ = make_fake_engine_db()
+        other, _ = make_fake_engine_db(collections=_LABELS)
         other._client = db._client
         other.create_pipeline("h1", "/a.pdf", "docs__keep")
         other.write_page("h1", 0, "k")
@@ -557,17 +562,17 @@ class TestRunEpoch:
         assert db.create_pipeline("h1", "/a.pdf", "docs__test") == "created"
         assert db.run_epoch_for("h1") == 0
         clock.advance(minutes=6)
-        other, _ = make_fake_engine_db(clock=clock)
+        other, _ = make_fake_engine_db(collections=_LABELS, clock=clock)
         other._client = db._client
         assert other.create_pipeline("h1", "/a.pdf", "docs__test") == "resuming"
         assert other.run_epoch_for("h1") == 1
         other.mark_failed("h1", "x")
-        third, _ = make_fake_engine_db(clock=clock)
+        third, _ = make_fake_engine_db(collections=_LABELS, clock=clock)
         third._client = db._client
         assert third.create_pipeline("h1", "/a.pdf", "docs__test") == "resuming"
         assert third.run_epoch_for("h1") == 2
         third.mark_completed("h1")
-        fourth, _ = make_fake_engine_db(clock=clock)
+        fourth, _ = make_fake_engine_db(collections=_LABELS, clock=clock)
         fourth._client = db._client
         assert fourth.create_pipeline("h1", "/a.pdf", "docs__test") == "created"
         assert fourth.run_epoch_for("h1") == 3, "a leftover reset bumps, never returns to 0"
@@ -576,7 +581,7 @@ class TestRunEpoch:
         db.create_pipeline("h1", "/a.pdf", "docs__test")
         pid = db.pipeline_id_for("h1")
         clock.advance(minutes=6)
-        owner, _ = make_fake_engine_db(clock=clock)
+        owner, _ = make_fake_engine_db(collections=_LABELS, clock=clock)
         owner._client = db._client
         assert owner.create_pipeline("h1", "/a.pdf", "docs__test") == "resuming"
         owner.write_page("h1", 0, "owner")

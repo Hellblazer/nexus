@@ -23,7 +23,7 @@ import pytest
 from nexus.db.fake_engine.constraints import CHECK, NOT_NULL, ConstraintLedger, ConstraintViolation
 from nexus.db.inmemory_pipeline import ANY_COLLECTION, InMemoryPipelineEngine, make_in_memory_pipeline_db
 from tests._fake_constraint_probes import LEDGERS, PROBES
-from tests.pipeline_fake_engine import FakePipelineEngine, RegisteringRegistry, make_fake_engine_db
+from tests.pipeline_fake_engine import FakePipelineEngine, make_fake_engine_db, registry_of
 
 
 @pytest.mark.parametrize("constraint", sorted(k for ledger in LEDGERS for k in ledger.enforced))
@@ -64,7 +64,7 @@ def _post(engine: InMemoryPipelineEngine, path: str, body: dict) -> httpx.Respon
 
 
 def _twin() -> InMemoryPipelineEngine:
-    return FakePipelineEngine()
+    return FakePipelineEngine(collections=("docs__c",))
 
 
 def _run(engine: InMemoryPipelineEngine) -> int:
@@ -95,15 +95,6 @@ def test_a_twin_with_a_registry_refuses_an_unregistered_label_the_way_the_engine
     assert engine.pipelines == {}
 
 
-def test_the_stage_test_twin_a_non_dry_run_buffer_refuses_an_unregistered_label_through_the_client() -> None:
-    db, engine = make_fake_engine_db(registered_collections={"docs__known": 1})
-    assert db.create_pipeline("h", "/a.pdf", "docs__known") == "created"
-    with pytest.raises(httpx.HTTPStatusError) as refused:
-        db.create_pipeline("h2", "/b.pdf", "docs__never_registered")
-    assert refused.value.response.status_code == 422
-    assert [r["collection"] for r in engine.pipelines.values()] == ["docs__known"]
-
-
 def test_a_registered_label_stamps_its_id_and_a_label_registered_later_is_seen() -> None:
     registry = {"docs__c": 7}
     engine = InMemoryPipelineEngine(registered_collections=registry)
@@ -114,12 +105,26 @@ def test_a_registered_label_stamps_its_id_and_a_label_registered_later_is_seen()
     assert late.status_code == 200 and engine._row_collection_id[late.json()["pipeline_id"]] == 9
 
 
-def test_the_registering_registry_registers_what_the_writer_names_and_says_which() -> None:
-    db, _ = make_fake_engine_db()
-    assert db.create_pipeline("h", "/a.pdf", "docs__one") == "created"
-    assert db.create_pipeline("h2", "/b.pdf", "docs__two") == "created"
-    registry = RegisteringRegistry()
-    assert [registry["x"], registry["y"], registry["x"]] == [1, 2, 1] and registry.registered == {"x": 1, "y": 2}
+def test_a_stage_test_twin_starts_with_an_empty_registry_and_refuses_every_label() -> None:
+    """The behaviour the stage tests stand on: no label is registered until a test names it."""
+    db, engine = make_fake_engine_db()
+    with pytest.raises(httpx.HTTPStatusError) as refused:
+        db.create_pipeline("h", "/a.pdf", "docs__x")
+    assert refused.value.response.status_code == 422
+    assert refused.value.response.json()["reason"] == "unregistered_collection"
+    assert engine.pipelines == {}
+
+
+def test_a_stage_test_twin_takes_the_labels_a_test_names_and_those_registered_later() -> None:
+    db, engine = make_fake_engine_db(collections=("docs__x", "docs__y"))
+    assert db.create_pipeline("h", "/a.pdf", "docs__x") == "created"
+    assert db.create_pipeline("h2", "/b.pdf", "docs__y") == "created"
+    assert [engine._row_collection_id[pid] for pid in engine.pipelines] == [1, 2]
+    with pytest.raises(httpx.HTTPStatusError):
+        db.create_pipeline("h3", "/c.pdf", "docs__z")
+    engine.register("docs__z", "docs__x")  # a label already held keeps its id
+    assert db.create_pipeline("h3", "/c.pdf", "docs__z") == "created"
+    assert registry_of(["a", "b", "a"]) == {"a": 1, "b": 2}
 
 
 def test_the_dry_run_buffer_waives_the_registry_by_name_and_accepts_any_label() -> None:

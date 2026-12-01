@@ -26,6 +26,9 @@ from nexus.corpus import index_model_for_collection
 from nexus.doc_indexer import index_pdf
 from nexus.indexer import _index_pdf_file
 
+#: the collection labels this file's writers register in the pipeline twin's registry (nexus-clfse.3)
+_LABELS = ("docs__pdf-e2e-multipage__voyage-context-3__v1", "docs__pdf-e2e-staleness__voyage-context-3__v1", "docs__pdf-e2e-git__voyage-context-3__v1", "docs__pdf-e2e-simple__voyage-context-3__v1")
+
 pytestmark = pytest.mark.t2_tenant
 
 _local_ef = DefaultEmbeddingFunction()
@@ -40,7 +43,7 @@ def _fake_pipeline_engine(monkeypatch):
     across same-test index_pdf calls so resume/staleness state persists)."""
     from tests.pipeline_fake_engine import make_fake_engine_db
 
-    db, engine = make_fake_engine_db()
+    db, engine = make_fake_engine_db(collections=_LABELS)
     monkeypatch.setattr("nexus.pipeline_stages.HttpPipelineDB", lambda: db)
     return engine
 
