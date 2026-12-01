@@ -4,8 +4,8 @@
 Split from tests/test_windows_release_legs_workflow.py, which is at its file-size cap. The switch and
 pull_request properties that hold for every job on the win-release label are pinned there; this pins the
 job's own shape. The three routing files are spawn-bound (about 17,000 process starts, 1753 s serially on
-native Windows), so they run under xdist in a job of their own rather than in conformance's serial set; the two
-RDR-260 target-rule files run in the same step.
+native Windows), so they run under xdist in a job of their own rather than in conformance's serial set; the three
+RDR-260 target-rule files (unit, oracle, rule) run in the same step.
 """
 from __future__ import annotations
 
@@ -60,12 +60,12 @@ def test_the_git_guard_tests_run_natively_under_xdist_in_a_job_of_their_own_with
     assert f"def {pinned}(" in (REPO / unit).read_text(encoding="utf-8"), "a renamed test makes the deselect vacuous"
     # Each target-rule file is required by name, so one dropped from the step fails the floor, not just the count.
     named = re.findall(r"--require-passed (\S+)", floor["run"])
-    assert sorted(named) == ["tests.test_git_target_rule", "tests.test_git_target_unit"]
+    assert sorted(named) == ["tests.test_git_target_oracle", "tests.test_git_target_rule", "tests.test_git_target_unit"]
     for pattern in named:
         file = f"{pattern.replace('.', '/')}.py"
         assert file in WINDOWS_XDIST_SET and file in run, file
     # They ride along: a test-only edit to them must not start this job (the guard code under conexus/hooks/** does).
     paths = _triggers(_doc(REHEARSAL))["push"]["paths"]
-    for target in (unit, "tests/test_git_target_rule.py"):
+    for target in (unit, "tests/test_git_target_oracle.py", "tests/test_git_target_rule.py"):
         assert target in RIDES_ALONG and target not in paths, target
     assert "conexus/hooks/**" in paths
