@@ -9,6 +9,8 @@
 #   NX_DB_URL / NX_DB_USER / NX_DB_PASS  — point at an existing Postgres.
 #       When unset, a throwaway pgvector/pgvector:pg17 container is started.
 #   BIN  — path to the native binary (default: target/nexus-service)
+#   NATIVE_SMOKE_ONLY=completion  — stop after the boot, the migration check and the RDR-229
+#       completion check (ci.yml's PR trip-wire, nexus-clfse.4). Unset runs everything.
 #
 # The two "real Python client" probes below (T1, then memory/plans/taxonomy/
 # chash) live in service/smoke-probes/*.py, not inline here (nexus-cm5km) --
@@ -19,6 +21,8 @@ set -uo pipefail
 cd "$(dirname "$0")"
 BIN="${BIN:-target/nexus-service}"
 [ -x "$BIN" ] || { echo "FAIL: native binary not found/executable at $BIN"; exit 2; }
+# nexus-clfse.4: any value but the one stage is a typo that would otherwise run the whole smoke, so refuse it.
+case "${NATIVE_SMOKE_ONLY:-}" in ""|completion) ;; *) echo "FAIL: NATIVE_SMOKE_ONLY='$NATIVE_SMOKE_ONLY' is not a stage (the only one is: completion)"; exit 2 ;; esac
 
 # nexus-eex5m: every scratch file (service logs, curl bodies, SIGTERM-probe exit
 # codes) lives in ONE per-run private dir. Fixed /tmp names broke a shared box:
@@ -283,6 +287,16 @@ else
   echo "  FAIL /v1/status has no rdr229_completion field after 60 s; the completion work did not start:"
   cw_status=$(curl -s "${A[@]}" "$U/v1/status" 2>/dev/null || true)
   echo "${cw_status:0:600}"; fail=1
+fi
+
+# nexus-clfse.4: NATIVE_SMOKE_ONLY=completion stops here. ci.yml's PR trip-wire runs this much against the quick-build
+# binary it has just built (the boot, the migration check and the completion check above), so a native binary that cannot
+# start RDR-229's completion work fails on the stack tip and not at the release. The rest of the script (the real-client
+# probes, the voyage and boot-shape boots) stays a release gate: it needs uv, the ONNX models and minutes more.
+if [ "${NATIVE_SMOKE_ONLY:-}" = "completion" ]; then
+  if [ "$fail" != "0" ]; then echo "native-smoke (completion only): FAILED"; exit 1; fi
+  echo "native-smoke (completion only): ok, stopped before the jOOQ runtime path"
+  exit 0
 fi
 
 echo "jOOQ runtime path:"
