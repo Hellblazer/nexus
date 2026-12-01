@@ -16,6 +16,7 @@ short-circuit at the ``select_config`` step.
 """
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import os
@@ -721,50 +722,95 @@ class TestDefaultExtraction:
         covered = note("bocft covered note")   # a row under its CHUNK HASH, which is neither file_path nor title
         gap = note("bocft gap note")           # no row at all: the control
         dup = note("bocft duplicated note")    # two rows, as writers left them before the one-row rule
-        with T2Database(db_path) as db:
-            assert db.document_aspects.upsert(_make_record(source_path="c" * 64, doc_id=covered)) is True
-            # Duplicates are planted with the IMPORT verb: the live upsert replaces a document's other rows.
-            for path, at in (("d" * 64, "2026-11-28T10:00:00+00:00"), ("bocft duplicated note", "2026-11-28T11:00:00+00:00")):
+        # nexus-8ps97: the engine's unique index (aspects-006-2) refuses a second row for a document, and every writer (the live
+        # upsert and both import verbs) replaces a document's other row. A store that holds duplicates is one from before the
+        # index, so the index is dropped here, the second row is copied in by SQL, and the index goes back after step 4 has
+        # cleaned the duplicates.
+        from tests.upgrade._substrate_sql import lit, psql  # noqa: PLC0415 — deferred: boots the substrate lazily
+        had_index = psql("SELECT to_regclass('nexus.idx_doc_aspects_id_doc_id_uq') IS NOT NULL").strip() == "t"
+        psql("DROP INDEX IF EXISTS nexus.idx_doc_aspects_id_doc_id_uq")
+        try:
+            with T2Database(db_path) as db:
+                assert db.document_aspects.upsert(_make_record(source_path="c" * 64, doc_id=covered)) is True
                 db.document_aspects.import_aspect(_record_to_body(
-                    dataclasses.replace(_make_record(source_path=path, doc_id=dup), extracted_at=at)))
+                    dataclasses.replace(_make_record(source_path="d" * 64, doc_id=dup), extracted_at="2026-11-28T10:00:00+00:00")))
+            psql(
+                "INSERT INTO nexus.document_aspects (tenant_id, collection, collection_id, source_path, extracted_at, "
+                "model_version, extractor_name, source_uri, doc_id) "
+                f"SELECT tenant_id, collection, collection_id, {lit('bocft duplicated note')}, '2026-11-28T11:00:00+00:00', "
+                "model_version, extractor_name, source_uri, doc_id "
+                f"FROM nexus.document_aspects WHERE doc_id = {lit(dup)} AND source_path = {lit('d' * 64)}"
+            )
 
-        # 1. gap-fill and --missing match on doc_id: the covered note is not paid for again.
-        selected = {str(e.tumbler) for e in _select_entries(
-            collection="knowledge__delos", re_extract=False, extractor_version="1")}
-        assert gap in selected, "step 1: the control note has no row and must be selected"
-        assert covered not in selected and dup not in selected, "step 1: a row under another source_path covers the note"
-        listed = CliRunner().invoke(aspects_list_cmd, ["--collection", "knowledge__delos", "--missing", "--json"])
-        assert listed.exit_code == 0, listed.output
-        missing = json.loads(listed.stdout)
-        assert {g["tumbler"] for g in missing["gaps"]} == selected, "step 1: the two verbs agree on what is missing"
-        assert "c" * 64 not in missing["orphaned_aspect_rows"], "step 1: the hash-keyed row has a live entry; not an orphan"
+            # 1. gap-fill and --missing match on doc_id: the covered note is not paid for again.
+            selected = {str(e.tumbler) for e in _select_entries(
+                collection="knowledge__delos", re_extract=False, extractor_version="1")}
+            assert gap in selected, "step 1: the control note has no row and must be selected"
+            assert covered not in selected and dup not in selected, "step 1: a row under another source_path covers the note"
+            listed = CliRunner().invoke(aspects_list_cmd, ["--collection", "knowledge__delos", "--missing", "--json"])
+            assert listed.exit_code == 0, listed.output
+            missing = json.loads(listed.stdout)
+            assert {g["tumbler"] for g in missing["gaps"]} == selected, "step 1: the two verbs agree on what is missing"
+            assert "c" * 64 not in missing["orphaned_aspect_rows"], "step 1: the hash-keyed row has a live entry; not an orphan"
 
-        # 2. aspects-show finds a title-only, hash-keyed note (it used to refuse an entry with no file_path).
-        shown = CliRunner().invoke(enrich, ["aspects-show", covered, "--json"])
-        assert shown.exit_code == 0, shown.output
-        assert json.loads(shown.stdout)["source_path"] == "c" * 64, "step 2: aspects-show reads by doc_id"
+            # 2. aspects-show finds a title-only, hash-keyed note (it used to refuse an entry with no file_path).
+            shown = CliRunner().invoke(enrich, ["aspects-show", covered, "--json"])
+            assert shown.exit_code == 0, shown.output
+            assert json.loads(shown.stdout)["source_path"] == "c" * 64, "step 2: aspects-show reads by doc_id"
 
-        # 3. aspects-duplicates: refuses an unknown collection, says what it examined, reports then cleans.
-        bogus = CliRunner().invoke(enrich, ["aspects-duplicates", "--collection", "knowledge__no-such-collection"])
-        assert bogus.exit_code != 0 and "No catalog rows in" in bogus.output, "step 3: an unknown collection is refused"
-        report = CliRunner().invoke(enrich, ["aspects-duplicates", "--json"])
-        assert report.exit_code == 0, report.output
-        out = json.loads(report.stdout)
-        assert out["examined"]["rows"] >= 5, "step 3: the report counts what it looked at (p1, p2, covered and two of dup)"
-        groups = {g["doc_id"]: g for g in out["duplicates"] if g["collection"] == "knowledge__delos"}
-        assert set(groups) == {dup}, "step 3: exactly the duplicated note"
-        assert groups[dup]["keep"]["source_path"] == "bocft duplicated note", "step 3: the newer row is kept"
-        assert [d["source_path"] for d in groups[dup]["drop"]] == ["d" * 64]
-        with T2Database(db_path) as db:
-            assert len([r for r in db.document_aspects.list_by_collection("knowledge__delos") if r.doc_id == dup]) == 2
-        applied = CliRunner().invoke(enrich, ["aspects-duplicates", "--collection", "knowledge__delos", "--apply"])
-        assert applied.exit_code == 0, applied.output
-        assert "d" * 64 in applied.output, "step 3: names what it deleted"
-        with T2Database(db_path) as db:
-            left = [r.source_path for r in db.document_aspects.list_by_collection("knowledge__delos") if r.doc_id == dup]
-        assert left == ["bocft duplicated note"], "step 3: one row per document"
-        again = json.loads(CliRunner().invoke(enrich, ["aspects-duplicates", "--collection", "knowledge__delos", "--json"]).stdout)
-        assert again["duplicates"] == [], "step 3: clean"
+            # 3. aspects-duplicates: refuses an unknown collection, says what it examined, reports then cleans.
+            bogus = CliRunner().invoke(enrich, ["aspects-duplicates", "--collection", "knowledge__no-such-collection"])
+            assert bogus.exit_code != 0 and "No catalog rows in" in bogus.output, "step 3: an unknown collection is refused"
+            report = CliRunner().invoke(enrich, ["aspects-duplicates", "--json"])
+            assert report.exit_code == 0, report.output
+            out = json.loads(report.stdout)
+            assert out["examined"]["rows"] >= 5, "step 3: the report counts what it looked at (p1, p2, covered and two of dup)"
+            groups = {g["doc_id"]: g for g in out["duplicates"] if g["collection"] == "knowledge__delos"}
+            assert set(groups) == {dup}, "step 3: exactly the duplicated note"
+            assert groups[dup]["keep"]["source_path"] == "bocft duplicated note", "step 3: the newer row is kept"
+            assert [d["source_path"] for d in groups[dup]["drop"]] == ["d" * 64]
+            with T2Database(db_path) as db:
+                assert len([r for r in db.document_aspects.list_by_collection("knowledge__delos") if r.doc_id == dup]) == 2
+            applied = CliRunner().invoke(enrich, ["aspects-duplicates", "--collection", "knowledge__delos", "--apply"])
+            assert applied.exit_code == 0, applied.output
+            assert "d" * 64 in applied.output, "step 3: names what it deleted"
+            with T2Database(db_path) as db:
+                left = [r.source_path for r in db.document_aspects.list_by_collection("knowledge__delos") if r.doc_id == dup]
+            assert left == ["bocft duplicated note"], "step 3: one row per document"
+            again = json.loads(CliRunner().invoke(enrich, ["aspects-duplicates", "--collection", "knowledge__delos", "--json"]).stdout)
+            assert again["duplicates"] == [], "step 3: clean"
+
+            # 4. a collection whose documents are ALL trashed holds rows the unique index still counts: the verb scans the registry, not
+            # only the collections a live document names (nexus-8ps97).
+            ghost_collection = "knowledge__trashed-only"
+            ghost = str(cat.register(owner, "bocft trashed-only note", content_type="paper", physical_collection=ghost_collection))
+            with T2Database(db_path) as db:
+                db.document_aspects.import_aspect(_record_to_body(dataclasses.replace(
+                    _make_record(source_path="t" * 64, doc_id=ghost), collection=ghost_collection,
+                    extracted_at="2026-11-28T10:00:00+00:00")))
+            psql(
+                "INSERT INTO nexus.document_aspects (tenant_id, collection, collection_id, source_path, extracted_at, "
+                "model_version, extractor_name, source_uri, doc_id) "
+                f"SELECT tenant_id, collection, collection_id, {lit('bocft trashed note')}, '2026-11-28T11:00:00+00:00', "
+                "model_version, extractor_name, source_uri, doc_id "
+                f"FROM nexus.document_aspects WHERE doc_id = {lit(ghost)} AND source_path = {lit('t' * 64)}"
+            )
+            assert cat.delete_document(ghost), "step 4: the document is trashed"
+            assert ghost_collection not in cat.distinct_doc_collections(), "step 4 non-vacuity: no live document names the collection"
+            seen = json.loads(CliRunner().invoke(enrich, ["aspects-duplicates", "--json"]).stdout)
+            found = {g["doc_id"]: g for g in seen["duplicates"]}
+            assert ghost in found and found[ghost]["collection"] == ghost_collection, "step 4: the trashed-only collection is scanned"
+            applied = CliRunner().invoke(enrich, ["aspects-duplicates", "--collection", ghost_collection, "--apply"])
+            assert applied.exit_code == 0 and "t" * 64 in applied.output, applied.output
+            with T2Database(db_path) as db:
+                left = [r.source_path for r in db.document_aspects.list_by_collection(ghost_collection) if r.doc_id == ghost]
+            assert left == ["bocft trashed note"], "step 4: one row per document"
+
+        finally:
+            if had_index:   # put back only an index the store had, and never fail the cleanup of a test that already failed
+                with contextlib.suppress(AssertionError):
+                    psql("CREATE UNIQUE INDEX IF NOT EXISTS idx_doc_aspects_id_doc_id_uq "
+                         "ON nexus.document_aspects (tenant_id, collection_id, doc_id)")
 
     def test_done_summary_reports_by_extractor_when_shape_routed(
         self, env, monkeypatch: pytest.MonkeyPatch,

@@ -27,6 +27,7 @@ import org.junit.jupiter.api.TestInstance;
 
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
 import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
+import static dev.nexus.service.jooq.nexus.Tables.DOCUMENT_ASPECTS;
 
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
@@ -444,6 +445,62 @@ class TenantImportRoundTripTest {
         assertThat(runPlans(second)).isEqualTo(runPlans(SRC)).isNotEmpty();
         assertThat(topicRefs(second)).isEqualTo(topicRefs(SRC)).isNotEmpty();
         assertThat(resolution(second).stream().filter(r -> r.unresolved() > 0)).isEmpty();
+    }
+
+    /**
+     * nexus-8ps97: a file exported from an install that still held two aspect rows for one document loads, one row per document: the
+     * row the keep rule favours (newer extracted_at, then smaller source_path, what aspects-duplicates keeps) is loaded, the other is
+     * dropped from the staged copy and counted in the table's dropped rows, and the source tenant's own rows are untouched. A backup
+     * from before the sweep is the one thing a disaster recovery has, so the load never refuses it.
+     */
+    @Test
+    void aFileHoldingTwoAspectRowsForOneDocumentLoadsTheNewerRow_andReportsTheDroppedOne() throws Exception {
+        String source = "t-imp-rt-dupsrc";
+        String sourceToken = env.newTenant(source);
+        List<String> failures = new ArrayList<>();
+        String doc = env.su(ctx -> {
+            TenantExportBatteryTest.Seed.rows(ctx, source, 1, failures);
+            TenantExportBatteryTest.Seed.fillNulls(ctx, source, failures);
+            // the store of an install that predates the index: no index, one document with two rows, the second one newer
+            PgContainerHelper.allowLegacyDuplicateAspects(ctx);
+            var row = DOCUMENT_ASPECTS.as("row");
+            ctx.insertInto(DOCUMENT_ASPECTS, DOCUMENT_ASPECTS.TENANT_ID, DOCUMENT_ASPECTS.COLLECTION, DOCUMENT_ASPECTS.COLLECTION_ID,
+                    DOCUMENT_ASPECTS.SOURCE_PATH, DOCUMENT_ASPECTS.EXTRACTED_AT, DOCUMENT_ASPECTS.MODEL_VERSION,
+                    DOCUMENT_ASPECTS.EXTRACTOR_NAME, DOCUMENT_ASPECTS.SOURCE_URI, DOCUMENT_ASPECTS.DOC_ID)
+                .select(ctx.select(row.TENANT_ID, row.COLLECTION, row.COLLECTION_ID, DSL.concat(row.SOURCE_PATH, DSL.inline("-dup")),
+                        DSL.inline(OffsetDateTime.parse("2099-01-01T00:00:00Z")), row.MODEL_VERSION, row.EXTRACTOR_NAME, row.SOURCE_URI, row.DOC_ID)
+                    .from(row).where(row.TENANT_ID.eq(source)).orderBy(row.ID).limit(1))
+                .execute();
+            return ctx.select(DOCUMENT_ASPECTS.DOC_ID).from(DOCUMENT_ASPECTS)
+                .where(DOCUMENT_ASPECTS.TENANT_ID.eq(source).and(DOCUMENT_ASPECTS.SOURCE_PATH.like("%-dup"))).fetchOne(DOCUMENT_ASPECTS.DOC_ID);
+        });
+        assertThat(failures).as("the seed").isEmpty();
+        var withDuplicate = env.export(sourceToken);
+        long sourceRows = env.count("document_aspects", source);
+        env.su(ctx -> {
+            // the store the file is loaded into has the unique index, which cannot stand over the source tenant's two rows: the
+            // source's duplicate goes (after the export), then the index; a load that kept both rows of the file would fail on it
+            ctx.deleteFrom(DOCUMENT_ASPECTS)
+                .where(DOCUMENT_ASPECTS.TENANT_ID.eq(source).and(DOCUMENT_ASPECTS.SOURCE_PATH.like("%-dup"))).execute();
+            PgContainerHelper.ensureAspectDocIdIndex(ctx);
+            return null;
+        });
+
+        String tenant = "t-imp-rt-dupdst";
+        String token = env.newTenant(tenant);
+        JsonNode end = env.restore(token, withDuplicate);
+
+        assertThat(end.get("status").asText()).as(end.toString()).isEqualTo("committed");
+        assertThat(env.count("document_aspects", tenant)).as("one row for the duplicated document, none lost besides it")
+            .isEqualTo(sourceRows - 1);
+        List<String> paths = env.su(ctx -> ctx.select(DOCUMENT_ASPECTS.SOURCE_PATH).from(DOCUMENT_ASPECTS)
+            .where(DOCUMENT_ASPECTS.TENANT_ID.eq(tenant).and(DOCUMENT_ASPECTS.DOC_ID.eq(doc))).fetch(DOCUMENT_ASPECTS.SOURCE_PATH));
+        assertThat(paths).as("the newer row of the document").singleElement().asString().endsWith("-dup");
+        long dropped = 0;
+        for (JsonNode t : end.get("report").get("tables")) {
+            if ("document_aspects".equals(t.get("table").asText())) dropped = t.get("dropped").asLong();
+        }
+        assertThat(dropped).as("the dropped row is counted in the report").isEqualTo(1);
     }
 
     @Test

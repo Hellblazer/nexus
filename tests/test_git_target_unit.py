@@ -14,6 +14,7 @@ import json
 import os
 import pathlib
 import shutil
+import statistics
 import subprocess
 import sys
 import time
@@ -602,43 +603,180 @@ def _p95(xs: list[float]) -> float:
     return xs[max(0, int(len(xs) * 0.95) - 1)]
 
 
-def test_the_hook_answers_inside_the_latency_ceiling_and_the_windows_start_up_leaves_the_rule_its_budget(tmp_path, capsys) -> None:
-    """Runs the hook as a subprocess over an allow case that needs no git (the start-up) and over allow cases that do (the
-    rule), under target AND under the seatbelt in a repository with a tracked project file (the HEAD-ask cost). The figures
-    print with ``-s``; a p95 over the RDR's ceiling WARNS (it is a fact for the reviewer), over twice the ceiling it fails (a
-    loaded CI host is not a regression). The derived Windows budget is 4 s less the start-up p95, floor 1.5 s."""
+# A no-op interpreter start on a quiet host (macOS measures 15 to 20 ms; a native Windows start is slower, 60 ms is an
+# estimate no run has confirmed). It is the unit the load factor is read in: a host whose no-op takes NOOP_REF_S is quiet,
+# one whose no-op takes twice that is twice as loaded. The hook runs about 7 times a no-op quiet (106 ms against 15 ms), and
+# the ceiling is about 20 times one, so the loaded warn level leaves the hook roughly 3x of load that hits it harder than
+# the no-op, and the hard bound twice that. A smaller figure here is more lenient on a loaded host, a larger one stricter.
+NOOP_REF_S = 0.02 if not WINDOWS else 0.06
+LATENCY_SAMPLES = 12  # per label; the hook samples and the no-op samples alternate, one each
+START_UP_SAMPLES = 15  # the print-only Windows start-up measure (RDR-260; the resolver's WINDOWS_START_P95_S comes from it)
+HARD_FACTOR = 2.0  # the hard bound is twice the warn level, as the test has always been (warn over 1x, fail over 2x)
+LOAD_FACTOR_CAP = 8.0  # a no-op this many times its quiet reference or more is a broken host; the bound stops growing there
+
+
+def _load_factor(noop_median: float) -> float:
+    """``min(8, max(1, noop_median / NOOP_REF_S))``: how many times slower than quiet this host starts an interpreter. The
+    median, not the p95, of the no-op samples, so one stalled spawn does not read as load; the cap, so a hook that is slow on
+    its own cannot buy itself headroom on a host whose no-op is just as slow."""
+    return min(LOAD_FACTOR_CAP, max(1.0, noop_median / NOOP_REF_S))
+
+
+def _latency_warn_level(ceiling: float, noop_median: float) -> float:
+    """``ceiling * min(8, max(1, noop_median / NOOP_REF_S))``: the RDR-260 ceiling scaled by the load the no-op shows. On a
+    quiet host (no-op median at or under NOOP_REF_S) it is the ceiling itself; a host that slows a no-op interpreter start
+    by a factor F above that gets F times the ceiling, because the same load slows the hook by about the same factor."""
+    return ceiling * _load_factor(noop_median)
+
+
+def _latency_bound(ceiling: float, noop_median: float) -> float:
+    """The hard p95 bound, ``2 * ceiling * min(8, max(1, noop_median / NOOP_REF_S))``: twice the warn level."""
+    return HARD_FACTOR * _latency_warn_level(ceiling, noop_median)
+
+
+def _check_latency(label: str, hook_samples: list[float], noop_samples: list[float], ceiling: float) -> None:
+    """The shipped latency check, shared by the test and its planted control. Prints the figures (visible with ``-s``),
+    warns when the hook's p95 is over the load-scaled warn level, and raises AssertionError when it is over the hard bound."""
+    hook_p95, noop_median = _p95(hook_samples), statistics.median(noop_samples)
+    warn_at, bound = _latency_warn_level(ceiling, noop_median), _latency_bound(ceiling, noop_median)
+    sys.stdout.write(f"\nlatency {label}: hook p95 {hook_p95 * 1000:.0f} ms, no-op median {noop_median * 1000:.0f} ms "
+                     f"(ceiling {ceiling * 1000:.0f} ms, no-op reference {NOOP_REF_S * 1000:.0f} ms), warn {warn_at * 1000:.0f} ms, "
+                     f"bound {bound * 1000:.0f} ms\n")
+    if hook_p95 > warn_at:
+        warnings.warn(f"RDR-260 latency: {label} p95 {hook_p95 * 1000:.0f} ms is over the {warn_at * 1000:.0f} ms load-scaled "
+                      f"ceiling (no-op median {noop_median * 1000:.0f} ms, bound {bound * 1000:.0f} ms)", stacklevel=2)
+    assert hook_p95 <= bound, (label, hook_p95, noop_median, bound)
+
+
+def _hook_runner(layout: R.Layout, home: str):
+    """``(timed_hook, timed_noop)`` for one layout: both spawn the same interpreter the same way (a subprocess, the same
+    env, cwd and capture), so a load that slows one slows the other. *sleep* delays the hook's start (the planted control)."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update({"CLAUDE_PROJECT_DIR": str(layout.primary), "NX_HOOK_PYTHON": sys.executable})
+    run = {"capture_output": True, "text": True, "encoding": "utf-8", "timeout": 60, "env": env, "cwd": str(layout.scratch)}
+    delayed = ("import runpy, sys, time; time.sleep(float(sys.argv[1])); sys.argv = sys.argv[2:]; "
+               "runpy.run_path(sys.argv[0], run_name='__main__')")
+
+    def timed_hook(cmd: str, cwd: pathlib.Path, sleep: float = 0.0) -> float:
+        payload = {"tool_name": "Bash", "tool_input": {"command": cmd}, "agent_id": "a1", "agent_type": "w", "cwd": str(cwd)}
+        argv = [sys.executable, str(HARNESS), home, str(GUARD)]
+        if sleep:
+            argv = [sys.executable, "-c", delayed, str(sleep), str(HARNESS), home, str(GUARD)]
+        t0 = time.perf_counter()
+        done = subprocess.run(argv, input=json.dumps(payload), **run)
+        elapsed = time.perf_counter() - t0
+        assert done.returncode == 0, done.stderr
+        return elapsed
+
+    def timed_noop() -> float:
+        t0 = time.perf_counter()
+        done = subprocess.run([sys.executable, "-c", "pass"], input="", **run)
+        elapsed = time.perf_counter() - t0
+        assert done.returncode == 0, done.stderr
+        return elapsed
+
+    return timed_hook, timed_noop
+
+
+def _interleaved(timed_hook, timed_noop, cases, sleep: float = 0.0) -> tuple[list[float], list[float]]:
+    """One no-op sample beside each hook sample, alternating which goes first, so both see the same load."""
+    hook: list[float] = []
+    noop: list[float] = []
+    for i, (cmd, cwd) in enumerate(cases):
+        if i % 2:
+            hook.append(timed_hook(cmd, cwd, sleep))
+            noop.append(timed_noop())
+        else:
+            noop.append(timed_noop())
+            hook.append(timed_hook(cmd, cwd, sleep))
+    return hook, noop
+
+
+def _rule_cases(layout: R.Layout) -> list[tuple[str, pathlib.Path]]:
+    nested = layout.nested.as_posix() if WINDOWS else str(layout.nested)
+    cmds = ("git status --short", "git log --oneline -3", f"git -C {nested} add f.txt && git -C {nested} commit -m x")
+    return [(c, layout.primary) for c in cmds * (LATENCY_SAMPLES // len(cmds))]
+
+
+_LATENCY_LABELS = (("target", {"subagent_git": "target"}), ("seatbelt", {"preflight": "true"}))
+
+
+def test_the_hook_answers_inside_the_load_normalised_latency_ceiling(tmp_path) -> None:
+    """RDR-260 Phase 1 done-when: the hook's p95 over allow cases that need git (the rule), under ``target`` AND under the
+    seatbelt in a repository with a tracked project file (the HEAD-ask cost), is at most 400 ms (1,000 ms on native Windows).
+
+    A loaded CI shard slowed the hook to p95 0.8 to 0.9 s while it measures 110 to 140 ms quiet, so the bound is read
+    against a no-op measured in the same run. Per label, 12 hook samples alternate with 12 no-op samples (the same
+    interpreter, spawned the same way, doing nothing), so both see the same load. The hard assertion, unchanged in
+    shape from the old test (warn over the ceiling, fail over twice it), is::
+
+        p95(hook samples) <= 2 * ceiling * min(8, max(1, median(no-op samples) / NOOP_REF_S))
+
+    and the warning level is the same without the 2. On a quiet host the no-op median is at or under NOOP_REF_S, so the
+    factor is 1: the hook warns over the RDR ceiling and fails over twice it, as before. A load that slows the no-op start
+    by a factor F (up to 8) multiplies both by F, the factor it slows the hook by, so shared-pool load does not fail the
+    test. A hook that gets slower on its own leaves the no-op alone, so its p95 climbs past the bound; the check is
+    ``_check_latency``, and ``test_the_latency_check_raises_on_a_hook_slowed_past_its_bound`` runs that same function over
+    a slowed hook and requires it to raise. The figures print with ``-s``; a p95 over the warn level WARNS.
+
+    The hook's start-up p95 (an allow case that needs no git, 15 runs) prints beside the Windows budget derived from it,
+    with no assertion: it is the instrument ``WINDOWS_START_P95_S`` in ``_git_target_resolver`` was measured with."""
     ceiling = 0.4 if not WINDOWS else 1.0
-    out = sys.stdout.write
-    results: dict[str, float] = {}
-    start_up: list[float] = []
-    for label, settings in (("target", {"subagent_git": "target"}), ("seatbelt, tracked project file", {"preflight": "true"})):
-        layout = R.build(tmp_path / label.split(",")[0] / "repos", settings=settings)
-        home = plain_home(tmp_path / label.split(",")[0] / "home")
-        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-        env.update({"CLAUDE_PROJECT_DIR": str(layout.primary), "NX_HOOK_PYTHON": sys.executable})
+    for label, settings in _LATENCY_LABELS:
+        layout = R.build(tmp_path / label / "repos", settings=settings)
+        home = plain_home(tmp_path / label / "home")
+        timed_hook, timed_noop = _hook_runner(layout, home)
+        timed_hook("ls -la", layout.nested)  # a warm-up: the first spawn pays the disk cache
+        timed_noop()
+        if label == _LATENCY_LABELS[0][0]:
+            start_up = _p95([timed_hook("ls -la", layout.nested) for _ in range(START_UP_SAMPLES)])
+            sys.stdout.write(f"\nhook start-up p95 {start_up * 1000:.0f} ms ({START_UP_SAMPLES} runs); "
+                             f"Windows budget would be {RS.windows_budget(start_up):.2f} s\n")
+        hook, noop = _interleaved(timed_hook, timed_noop, _rule_cases(layout))
+        _check_latency(label, hook, noop, ceiling)
 
-        def timed(cmd: str, cwd: pathlib.Path) -> float:
-            payload = {"tool_name": "Bash", "tool_input": {"command": cmd}, "agent_id": "a1", "agent_type": "w", "cwd": str(cwd)}
-            t0 = time.perf_counter()
-            done = subprocess.run([sys.executable, str(HARNESS), home, str(GUARD)], input=json.dumps(payload), capture_output=True,
-                                  text=True, encoding="utf-8", timeout=30, env=env, cwd=str(layout.scratch))
-            assert done.returncode == 0, done.stderr
-            return time.perf_counter() - t0
 
-        if not start_up:
-            start_up = [timed("ls -la", layout.nested) for _ in range(15)]
-        nested = layout.nested.as_posix() if WINDOWS else str(layout.nested)
-        rule = [timed(c, layout.primary) for c in ("git status --short", "git log --oneline -3", f"git -C {nested} add f.txt && git -C {nested} commit -m x") * 4]
-        results[label] = _p95(rule)
-    with capsys.disabled():
-        out(f"\nhook start-up p95 {_p95(start_up) * 1000:.0f} ms; "
-            + "; ".join(f"{k} p95 {v * 1000:.0f} ms" for k, v in results.items())
-            + f" (ceiling {ceiling * 1000:.0f} ms); Windows budget would be {RS.windows_budget(_p95(start_up)):.2f} s\n")
-    for label, p95 in results.items():
-        if p95 > ceiling:
-            warnings.warn(f"RDR-260 latency: {label} p95 {p95 * 1000:.0f} ms is over the {ceiling * 1000:.0f} ms ceiling", stacklevel=1)
-        assert p95 <= 2 * ceiling, (label, p95)
-    assert RS.windows_budget(_p95(start_up)) >= RS.WINDOWS_BUDGET_FLOOR_S
+def test_the_latency_bound_reads_load_off_the_no_op_and_nothing_else() -> None:
+    """The formula on fixed figures: no clock, no spawn. A quiet no-op leaves the warn level at the ceiling and the hard
+    bound at twice it (the old test's 1x and 2x); a 4x-loaded no-op gives 4x of each; a no-op faster than the reference
+    never tightens either; and the factor stops at 8, so a no-op 20x its reference gets 8x, not 20x."""
+    assert _latency_warn_level(0.4, NOOP_REF_S / 2) == pytest.approx(0.4)
+    assert _latency_bound(0.4, NOOP_REF_S / 2) == pytest.approx(0.8)
+    assert _latency_bound(0.4, NOOP_REF_S) == pytest.approx(0.8)
+    assert _latency_warn_level(0.4, NOOP_REF_S * 4) == pytest.approx(1.6)
+    assert _latency_bound(0.4, NOOP_REF_S * 4) == pytest.approx(3.2)
+    assert _latency_warn_level(0.4, NOOP_REF_S * 8) == pytest.approx(3.2)
+    assert _latency_warn_level(0.4, NOOP_REF_S * 20) == pytest.approx(3.2), "the load factor is capped at 8"
+    assert _latency_bound(0.4, NOOP_REF_S * 20) == pytest.approx(6.4)
+    quiet_hook, loaded_hook = 0.14, 0.14 * 6  # each slowed as much as its no-op: both pass
+    assert quiet_hook <= _latency_bound(0.4, NOOP_REF_S / 2)
+    assert loaded_hook <= _latency_bound(0.4, NOOP_REF_S * 6)
+    assert 0.9 > _latency_bound(0.4, NOOP_REF_S / 2), "a hook at 0.9 s beside a quiet no-op is a regression, not load"
+
+
+def test_the_latency_check_raises_on_a_hook_slowed_past_its_bound(tmp_path) -> None:
+    """The planted control, through the shipped check. The run's own no-op samples give the bound once; the real hook,
+    started late by 1.25 times that bound, is one sample (its time includes the sleep, so it is over the bound whatever the
+    host does); the same ``_check_latency`` the main test calls must raise on it. Loosen or drop that check and this
+    test goes red."""
+    ceiling = 0.4 if not WINDOWS else 1.0
+    layout = R.build(tmp_path / "repos", settings={"subagent_git": "target"})
+    timed_hook, timed_noop = _hook_runner(layout, plain_home(tmp_path / "home"))
+    timed_hook("ls -la", layout.nested)
+    noop = [timed_noop() for _ in range(3)]
+    bound = _latency_bound(ceiling, statistics.median(noop))
+    cmd, cwd = _rule_cases(layout)[0]
+    slowed = [timed_hook(cmd, cwd, sleep=1.25 * bound)]
+    with pytest.raises(AssertionError):
+        _check_latency("planted", slowed, noop, ceiling)
+
+
+def test_the_windows_budget_never_exceeds_four_seconds_or_falls_below_its_floor() -> None:
+    """The derived Windows budget stays between its floor and 4 s at any start-up, however slow or fast; a fact about the
+    formula, no measurement. The exact-value test above (``test_the_windows_budget_is_four_seconds_less_the_startup_with_a_floor``)
+    pins the max, so this one only holds the range."""
+    for start_up in (0.0, 0.27, 1.0, 2.5, 3.9, 10.0, 60.0):
+        assert RS.WINDOWS_BUDGET_FLOOR_S <= RS.windows_budget(start_up) <= 4.0, start_up
 
 
 def test_the_stop_comparison_leaves_the_hooks_own_timeout_a_margin() -> None:

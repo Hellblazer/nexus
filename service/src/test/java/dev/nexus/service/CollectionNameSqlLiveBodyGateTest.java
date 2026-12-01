@@ -166,7 +166,9 @@ class CollectionNameSqlLiveBodyGateTest {
     // hybrid_search twin, and chunk_live_owners_by_id); the name functions they twin stay live until P4.1.
     // 165 -> 168: nexus-p2m1x.24/.25, vectors-084 adds the by-id overloads of taxonomy_ann_query_<dim> (see ALLOWED_OVERLOADS), three live
     // signatures beside the three names the key count equalled before; the name count is unchanged.
-    static final int LIVE_FUNCTIONS_PIN = 168;
+    // 168 -> 169: nexus-8ps97, aspects-006-1 adds document_aspects_doc_id_duplicates_unscoped (a read-only counter over document_aspects.collection_id;
+    // it reads no name column and parses no name).
+    static final int LIVE_FUNCTIONS_PIN = 169;
 
     /**
      * The only live overloads: vectors-084's by-id taxonomy_ann_query_<dim> (a trailing {@code p_collection_id bigint}, the form A plan fix)

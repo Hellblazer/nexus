@@ -177,3 +177,12 @@ The gate also reads a registering INSERT's `verification`, in the form § Regist
 #### When a change needs a boot-time rewrite
 
 Do not add DML to a changeset. Register a move (one INSERT), add the owner-read policy changeset if the driving table needs it, write the readers to cope with a move in progress, and write the finishing step as `on_complete` or a later changeset with the completion precondition. If a changeset touches only a table that does not grow, give it the exemption line. The frozen list is closed.
+
+#### Going back to an older engine: the `document_aspects` index (nexus-8ps97)
+
+From the release that carries `aspects-006-2`, `nexus.document_aspects` has a unique index `idx_doc_aspects_id_doc_id_uq` on `(tenant_id, collection_id, doc_id)`. Every older engine, `engine-service-v0.1.205` included, writes an aspect row first and deletes the document's other row after it, so on a database that has the index it answers a re-write of a document under a new `source_path` with a unique violation (HTTP 500 or 409): the very case nexus-bocft fixed. Before running an older engine on such a database:
+
+1. As the migration role, `DROP INDEX nexus.idx_doc_aspects_id_doc_id_uq`. Nothing else changes; no row is touched.
+2. Going forward again, the changeset is recorded in `databasechangelog` and Liquibase never runs a recorded changeset a second time, so the next boot does not rebuild the index. The boot log says so (`event=document_aspects_doc_id_index_missing_after_build`): run `nx enrich aspects-duplicates --apply` if a document may hold two rows, then `DELETE FROM public.databasechangelog WHERE id = 'aspects-006-2'` and restart the engine; that boot builds the index.
+
+A rolling deploy has the same window. The index is built by the new engine's boot, and an older engine that still serves after that boot (the singleton lock is off, `NX_ENGINE_SINGLETON_LOCK=off`, or the pooler skips it) refuses the re-write above until it stops. Stop the old engine before the new one boots, or drop the index for the overlap.
