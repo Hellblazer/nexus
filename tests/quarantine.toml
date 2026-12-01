@@ -141,3 +141,13 @@ bead = "nexus-2jomg.6"
 reason = "RDR-258 Phase 0 red-run report (develop c6c88465bd): flake candidate, 2026-09-23..2026-11-23"
 source = "d3c8776f5afa66c2a92c7ea9a474bc228f517b8047fd11bd7775ab37e60c8162"
 path_source = "summary"
+
+[[quarantine]]
+nodeid = "tests/test_git_target_unit.py::test_the_hook_answers_inside_the_latency_ceiling_and_the_windows_start_up_leaves_the_rule_its_budget"
+kind = "pytest"
+since = 2026-12-01
+deadline = 2026-12-15
+bead = "nexus-h0krx.1"
+reason = "p95 over 2x the 400 ms ceiling on a loaded py3.12 CI shard (0.81 s, 0.90 s); hook measures 110-140 ms quiet (2-week review nexus/sam-ruling-latency-quarantine-2026-12-01)"
+source = "44834b6ee6943617283b97b8a2107fb4351b5103a358089be171e930c94a5b74"
+path_source = "summary"
