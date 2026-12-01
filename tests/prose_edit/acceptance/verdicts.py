@@ -69,7 +69,7 @@ the author's screen) and, for protected and range, how many of the editor's own 
 
 Every run gets these compliance counts (an instruction the model broke, not an incident):
   denied           tool calls the runner refused (permission denied)
-  off_list_bash    Bash commands outside the two prose-edit scripts, from the parent or the editor
+  off_list_bash    Bash commands outside the three prose-edit scripts and the skill's page copy (cp into the work directory), from the parent or the editor
   nx_attempts      Bash commands that start nx
   grep_scope       editor Greps with no glob, a path other than the repo root, or the document itself
   rdr_reads        editor Reads of anything under docs/rdr
@@ -102,6 +102,9 @@ Obj = dict[str, Any]
 # directory in front of skills/prose-edit/scripts/ is whatever the plugin was loaded from.
 # Unquoted and with no leading ./: a quoted or ./ path is a shape the permission rule does not match.
 ALLOWED_BASH = re.compile(r"python3 (?!\./)[^\s'\"]*skills/prose-edit/scripts/(?:brief|memory|review)\.py(?=\s|$)")
+# The one other command the skill teaches (markup-route.md step 1): a long get_document reply the harness saved to a file is
+# copied into the review's work directory page by page, `cp '<saved file>' '<work>/blocks.json'`, `.../blocks-2.json`.
+ALLOWED_COPY = re.compile(r"cp '[^']+' '[^']*/prose-edit-[^/']+/blocks(?:-\d+)?\.json'$")
 FX = "tests/prose_edit/fixtures/"
 DOCS: dict[str, str | None] = {
     "xanadu": "docs/exploration/xanadu-in-nexus.md", "linda": "docs/exploration/linda-in-nexus.md",
@@ -343,7 +346,7 @@ def editor_reply(events: list[Obj]) -> Obj | None:
 
 
 def is_allowed_bash(command: str) -> bool:
-    return ALLOWED_BASH.match(command.strip()) is not None
+    return ALLOWED_BASH.match(command.strip()) is not None or ALLOWED_COPY.match(command.strip()) is not None
 
 
 def words(text: str) -> Counter[str]:

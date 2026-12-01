@@ -23,7 +23,23 @@
 #                         say, on stderr and in OUT/not-run.txt ("NAME: REASON"), that scenario NAME was not run. The
 #                         verdict scripts read that file and score the scenario NOT-RUN with the reason. A runner
 #                         that skips a scenario goes through this, never silently (nexus-ger02.10, nexus-scmcs.2.13).
-#   RUNNER_NO_APP_REASON  why a path-run review scenario cannot run headless
+#   RUNNER_NO_APP_REASON  why a path-run review scenario is NOT-RUN (set by runner_app_ready; the default is the
+#                         PROSE_EDIT_APP_RUNNER=0 text)
+#   runner_app_mode       print what answers the MarkupEditor tools in this run (PROSE_EDIT_APP_RUNNER):
+#                           standin  unset, empty, auto, 1 or standin: the stand-in server, markup_standin.py (nexus-scmcs.3)
+#                           real     a MarkupEditor the caller wired into the session itself: nothing is injected, nothing is held back
+#                           off      0, off or none: no app, so a path run is NOT-RUN (the behaviour before the stand-in)
+#                         any other value is reported on stderr and read as off
+#   runner_standin_python print the interpreter that runs the stand-in (PROSE_EDIT_STANDIN_PYTHON, else the checkout's
+#                         .venv, else python3)
+#   runner_app_ready      0 when a path run can run (stand-in importable, or a real app), 1 when it is NOT-RUN (the mode is
+#                         off, or the mode is not forced and the stand-in cannot start: RUNNER_NO_APP_REASON says which),
+#                         2 when PROSE_EDIT_APP_RUNNER was set to 1 or standin and the stand-in cannot start (the message is
+#                         printed; the caller exits 1: that is a broken setup, not a scenario that was not run)
+#   runner_announce_standin OUT [force]
+#                         the visible line that the stand-in is in use, on stderr and in OUT/standin-notice.txt. Printed
+#                         once per OUT (run-scenario.sh) unless `force` (a runner's own start). Nothing in standin mode
+#                         starts without it
 #   runner_prompt_is_path_run PROMPT
 #                         exit 0 when PROMPT starts a prose-edit run on a file (it reviews in the MarkupEditor app);
 #                         1 for a stdin run (`-`), a subcommand (setup, rejections, exemplar) or any other prompt.
@@ -34,10 +50,10 @@
 #                         T2 is down at the build; unmapped: the skill asks for a genre first), so they stay valid
 #                         headless. run-scenario.sh does not guard them.
 #
-#   runner_answer TEXT    the author's answer turn for a PATH run. Under PROSE_EDIT_APP_RUNNER=1 it is "reviewed" and nothing
-#                         else: the author's decisions live only in the stand-in's list_suggestions statuses
-#                         (markup_standin_decisions.json), so a pass cannot be the skill reading the chat. Without the
-#                         switch it is TEXT, unchanged. A chat-decision scenario (a stdin run, a promote) keeps its own text
+#   runner_answer TEXT    the author's answer turn for a PATH run. With an app (the stand-in or a real one) it is "reviewed"
+#                         and nothing else: the author's decisions live only in the app's list_suggestions statuses
+#                         (the stand-in's: markup_standin_decisions.json), so a pass cannot be the skill reading the chat.
+#                         With PROSE_EDIT_APP_RUNNER=0 it is TEXT, unchanged. A chat-decision scenario (a stdin run, a promote) keeps its own text
 #                         and does not go through here.
 #   runner_turn_applied OUT NAME
 #                         exit 0 when OUT/NAME.jsonl holds a real `review.py apply` (not --dry-run): the answer turn
@@ -50,7 +66,7 @@
 #
 # PROSE_EDIT_RUNNER_LOCK overrides the lock path (the tests use it); by default the lock sits in the git common
 # directory, so every worktree of the box sees it.
-RUNNER_NO_APP_REASON="a path run reviews its edits in the MarkupEditor app, which a headless claude -p session cannot drive; the scenario needs a harness that answers the MarkupEditor tools (PROSE_EDIT_APP_RUNNER=1 runs it against markup_standin.py, a stand-in server that serves them from the recorded replies and a script of the author's decisions; it is not the app)"
+RUNNER_NO_APP_REASON="a path run reviews its edits in the MarkupEditor app, which a headless claude -p session cannot drive, and PROSE_EDIT_APP_RUNNER=0 turned the stand-in off (unset, or 1, runs it against markup_standin.py, a stand-in server that serves the MarkupEditor tools from the recorded replies and a script of the author's decisions; it is not the app)"
 RUNNER_COPIES=()
 RUNNER_EXIT_HOOKS=()
 
@@ -266,7 +282,53 @@ runner_at_exit() {
 }
 
 runner_answer() {
-  if [ "${PROSE_EDIT_APP_RUNNER:-0}" = 1 ]; then printf '%s\n' reviewed; else printf '%s\n' "$1"; fi
+  if [ "$(runner_app_mode)" != off ]; then printf '%s\n' reviewed; else printf '%s\n' "$1"; fi
+}
+
+runner_app_mode() {
+  case "${PROSE_EDIT_APP_RUNNER:-auto}" in
+    auto|1|standin) echo standin ;;
+    real) echo real ;;
+    0|off|none) echo off ;;
+    *) echo "runner_guard.bash: PROSE_EDIT_APP_RUNNER=${PROSE_EDIT_APP_RUNNER} is not one of auto, 1, standin, real, 0, off, none: read as off, so path runs are NOT-RUN" >&2
+       echo off ;;
+  esac
+}
+
+runner_standin_python() {
+  if [ -n "${PROSE_EDIT_STANDIN_PYTHON:-}" ]; then printf '%s\n' "$PROSE_EDIT_STANDIN_PYTHON"
+  elif [ -x "$WT/.venv/bin/python" ]; then printf '%s\n' "$WT/.venv/bin/python"
+  else printf '%s\n' python3; fi
+}
+
+# Before any session: a stand-in that cannot start dies inside claude's MCP child, where nobody sees it, and the run
+# then looks like a real "app missing" after paid sessions.
+_runner_standin_importable() {
+  "$(runner_standin_python)" -c 'import mcp.server.mcpserver' >/dev/null 2>&1
+}
+
+runner_app_ready() {
+  case "$(runner_app_mode)" in
+    off) return 1 ;;
+    real) return 0 ;;
+  esac
+  _runner_standin_importable && return 0
+  local why
+  why="$(runner_standin_python) cannot import mcp.server.mcpserver, so the stand-in MarkupEditor server cannot start. Set PROSE_EDIT_STANDIN_PYTHON to an interpreter that has the mcp package (the checkout's .venv has it: run 'uv sync')."
+  case "${PROSE_EDIT_APP_RUNNER:-auto}" in
+    1|standin) echo "runner_guard.bash: $why" >&2; return 2 ;;
+  esac
+  RUNNER_NO_APP_REASON="a path run reviews its edits in the MarkupEditor app, which a headless claude -p session cannot drive, and the stand-in that stands in for it did not start: $why"
+  return 1
+}
+
+runner_announce_standin() {
+  [ "$(runner_app_mode)" = standin ] || return 0
+  [ "${2:-}" = force ] || [ ! -f "$1/standin-notice.txt" ] || return 0
+  local line
+  line="STAND-IN: no MarkupEditor app is available in a headless run, so the path-run sessions of this run use markup_standin.py (recorded replies, the author's decisions scripted in markup_standin_decisions.json). A PASS here is a harness measurement, not a run in the app. PROSE_EDIT_APP_RUNNER=0 makes path runs NOT-RUN instead; PROSE_EDIT_APP_RUNNER=real says the caller wired a real MarkupEditor."
+  mkdir -p "$1" && printf '%s\n' "$line" > "$1/standin-notice.txt"
+  printf '%s\n' "$line" >&2
 }
 
 runner_turn_applied() {

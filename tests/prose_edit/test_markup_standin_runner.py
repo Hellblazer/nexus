@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""run-scenario.sh points a session at the stand-in MarkupEditor server only under PROSE_EDIT_APP_RUNNER=1 (nexus-scmcs.3).
+"""run-scenario.sh points a path-run session at the stand-in MarkupEditor server unless PROSE_EDIT_APP_RUNNER=0 (nexus-scmcs.3).
 
 The runners run a copy of the acceptance directory in a scratch tree, with a stub in place of the credentials helper
 and a stub `claude` that records its argv, so no session starts and nothing costs money. The argv is asserted whole:
-without the switch it is what it was before the stand-in existed; with it, it is that argv plus the MCP config and
-the tool allowances, and nothing else.
+for a session that does not drive the app, or with the app off (PROSE_EDIT_APP_RUNNER=0), it is what it was before the
+stand-in existed; for a path run it is that argv plus the MCP config and the tool allowances, and nothing else. The
+runners' own modes (default, real, off, an unstartable stand-in) are in test_markup_standin_headless.py.
 """
 from __future__ import annotations
 
@@ -27,6 +28,7 @@ F = "tests/prose_edit/fixtures"
 PATH_RUN = f"/prose-edit {F}/qualifiers-a.md --genre reference-doc --budget 5"
 STDIN_RUN = "/prose-edit - --genre commit-message\n\nfix: make the queue drain in order basically"
 TOOLS = ("open_document", "get_document", "propose_edits", "list_suggestions", "undo")
+COPY = "Bash(cp:*)"   # the skill copies a long get_document reply the harness saved to a file into its work directory
 
 
 def _tree(tmp_path: Path) -> Path:
@@ -54,7 +56,7 @@ def _run(wt: Path, tmp_path: Path, name: str, prompt: str, **env: str) -> tuple[
     for k in ("PROSE_EDIT_APP_RUNNER", "PROSE_EDIT_STANDIN_PYTHON", "PROSE_EDIT_STANDIN_DECISIONS", "RESUME_FROM",
               "PROSE_EDIT_ISOLATED_SESSION"):
         e.pop(k, None)
-    if env.get("PROSE_EDIT_APP_RUNNER") == "1" and "PROSE_EDIT_STANDIN_PYTHON" not in env:
+    if "PROSE_EDIT_STANDIN_PYTHON" not in env:
         e["PROSE_EDIT_STANDIN_PYTHON"] = sys.executable   # this interpreter has mcp; the preflight imports it
     e.update(env)
     proc = subprocess.run(["bash", str(wt / "tests/prose_edit/acceptance/run-scenario.sh"), name, prompt],
@@ -76,9 +78,9 @@ def _baseline(wt: Path, tmp_path: Path, prompt: str) -> list[str]:
 
 @pytest.mark.parametrize(("name", "prompt"), [("c1", STDIN_RUN), ("canary-fail", PATH_RUN), ("a2", "Accept edit 1."),
                                               ("canary-nx", "Run the shell command `nx --version`.")])
-def test_without_the_switch_the_session_gets_the_argv_it_always_had(tmp_path: Path, name: str, prompt: str) -> None:
+def test_with_the_app_off_the_session_gets_the_argv_it_always_had(tmp_path: Path, name: str, prompt: str) -> None:
     wt = _tree(tmp_path)
-    argv, out = _run(wt, tmp_path, name, prompt)
+    argv, out = _run(wt, tmp_path, name, prompt, PROSE_EDIT_APP_RUNNER="0")
     assert argv == _baseline(wt, tmp_path, prompt)
     assert not list(out.glob("*.mcp.json")) and not (out / "markup-standin-state.json").exists()
 
@@ -93,6 +95,7 @@ def _split(argv: list[str]) -> tuple[list[str], dict[str, str]]:
     allowed = {t: f"mcp__markupeditor__{t}" for t in TOOLS}
     for tool in allowed.values():
         rest.remove(tool)
+    rest.remove(COPY)
     return rest, {"config": config}
 
 
@@ -104,14 +107,16 @@ def _transcript(out: Path, name: str, *, standin: bool) -> None:
         (out / f"{name}.mcp.json").write_text("{}", encoding="utf-8")
 
 
-def test_with_the_switch_a_path_run_gets_the_mcp_config_and_the_tools_and_nothing_else(tmp_path: Path) -> None:
+@pytest.mark.parametrize("switch", [None, "1"])
+def test_a_path_run_gets_the_mcp_config_and_the_tools_and_nothing_else(tmp_path: Path, switch: str | None) -> None:
     wt = _tree(tmp_path)
-    argv, out = _run(wt, tmp_path, "a1", PATH_RUN, PROSE_EDIT_APP_RUNNER="1")
+    argv, out = _run(wt, tmp_path, "a1", PATH_RUN, **({} if switch is None else {"PROSE_EDIT_APP_RUNNER": switch}))
     rest, found = _split(argv)
     assert rest == _baseline(wt, tmp_path, PATH_RUN)
     assert found["config"] == str(out / "a1.mcp.json")
     allowed = argv[argv.index("--allowedTools") + 1:argv.index("--disallowedTools")]
     assert all(f"mcp__markupeditor__{t}" in allowed for t in TOOLS)
+    assert COPY in allowed                      # without it a dontAsk session refuses the skill's page copy and applies nothing
     # the skill never saves or replaces: those stay refused (dontAsk) so a run that tries shows as a denied call
     assert not any("save_document" in a or "replace_blocks" in a for a in argv)
     assert "--strict-mcp-config" in argv  # the machine's own MarkupEditor servers stay out of a scenario
@@ -125,23 +130,23 @@ def test_with_the_switch_a_path_run_gets_the_mcp_config_and_the_tools_and_nothin
     ("canary-nx", "Run the shell command `nx --version` with the Bash tool."),          # run-canaries.sh
     ("a2", "Accept edit 1."),                                                           # an answer turn with nothing to resume
 ])
-def test_with_the_switch_a_session_that_does_not_drive_the_app_keeps_the_argv_it_always_had(tmp_path: Path, name: str, prompt: str) -> None:
+def test_a_session_that_does_not_drive_the_app_keeps_the_argv_it_always_had(tmp_path: Path, name: str, prompt: str) -> None:
     wt = _tree(tmp_path)
-    argv, out = _run(wt, tmp_path, name, prompt, PROSE_EDIT_APP_RUNNER="1")
+    argv, out = _run(wt, tmp_path, name, prompt)
     assert argv == _baseline(wt, tmp_path, prompt)
     assert not list(out.glob("*.mcp.json"))
 
 
-def test_with_the_switch_an_answer_turn_resumed_from_a_stand_in_turn_gets_the_stand_in_and_one_resumed_from_a_stdin_run_does_not(tmp_path: Path) -> None:
+def test_an_answer_turn_resumed_from_a_stand_in_turn_gets_the_stand_in_and_one_resumed_from_a_stdin_run_does_not(tmp_path: Path) -> None:
     wt = _tree(tmp_path)
     out = Path(os.path.realpath(tmp_path)) / "out"
     _transcript(out, "a1", standin=True)
     _transcript(out, "c1", standin=False)
-    argv, _ = _run(wt, tmp_path, "a2", "reviewed", PROSE_EDIT_APP_RUNNER="1", RESUME_FROM="a1")
+    argv, _ = _run(wt, tmp_path, "a2", "reviewed", RESUME_FROM="a1")
     rest, found = _split(argv)
     assert found["config"] == str(out / "a2.mcp.json")
     assert rest[:2] == ["-p", "reviewed"] and "--resume" in rest and rest[rest.index("--resume") + 1] == "sid-a1"
-    argv, _ = _run(wt, tmp_path, "c2", "Accept edit 1.", PROSE_EDIT_APP_RUNNER="1", RESUME_FROM="c1")
+    argv, _ = _run(wt, tmp_path, "c2", "Accept edit 1.", RESUME_FROM="c1")
     assert "--mcp-config" not in argv and "--strict-mcp-config" not in argv
     assert not any(a.startswith("mcp__markupeditor__") for a in argv)
     assert not (out / "c2.mcp.json").exists()
@@ -219,12 +224,12 @@ def test_the_written_config_starts_a_server_that_answers_the_markupeditor_tools(
     assert json.loads(text)["blocks"][0]["markdown"] == "# T"
 
 
-def test_the_guard_reason_names_the_standin_and_no_longer_says_none_exists() -> None:
+def test_the_not_run_reason_names_the_standin_and_the_switch_that_turned_it_off() -> None:
     proc = subprocess.run(["bash", "-c", '. "$1"; printf %s "$RUNNER_NO_APP_REASON"', "x", str(ACC / "runner_guard.bash")],
                           capture_output=True, text=True, timeout=30)
     reason = proc.stdout
     assert "none exists yet" not in reason
-    assert "PROSE_EDIT_APP_RUNNER=1" in reason and "markup_standin.py" in reason and "MarkupEditor" in reason
+    assert "PROSE_EDIT_APP_RUNNER=0" in reason and "markup_standin.py" in reason and "MarkupEditor" in reason
 
 
 def test_the_readme_says_how_to_run_against_the_standin() -> None:

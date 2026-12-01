@@ -8,7 +8,7 @@
 #
 #   LABEL-<k>-1  /prose-edit <copy> --genre reference-doc --budget 5
 #   LABEL-<k>-2  $ANSWER (default "Accept none. Reject all the edits."; the skill echoes: apply --dry-run). Under
-#                PROSE_EDIT_APP_RUNNER=1 it is just "reviewed": the author's decisions are the stand-in's statuses
+#                an app (the default stand-in) it is just "reviewed": the author's decisions are the stand-in's statuses
 #                (markup_standin_decisions.json: every edit rejected for a -2 turn), and an App-decided run applies in
 #                this turn
 #   LABEL-<k>-3  "Yes, apply."                          (stores the rejections); only when turn 2 did not already apply
@@ -26,7 +26,7 @@
 # is a sibling document of these; exit 75 when another holds it), sweeps the leftovers of an older runner and
 # removes $DIR on exit. The copies sit in a nested directory no built-in genre maps, so they are in no "Genre
 # paths:" list and the editor's Grep never meets them.
-# Under PROSE_EDIT_APP_RUNNER=1 the shipped decision table rejects every edit of a -2 turn, so a custom ANSWER would
+# With the stand-in (the default) the shipped decision table rejects every edit of a -2 turn, so a custom ANSWER would
 # disagree with the app: the run exits 1 when ANSWER is set without PROSE_EDIT_STANDIN_DECISIONS (a table that says the
 # same). GATE_JOBS above 1 exits 1 too: the sessions of one run share one stand-in state file. A stand-in gate batch is
 # a harness measurement, not a run of the preregistered gate (README.md).
@@ -49,26 +49,30 @@ runner_lock run-memory-gate.sh
 export TMPDIR="${TMPDIR:?set TMPDIR to a directory outside the repository}"
 export PROSE_EDIT_PROJECT_PREFIX="${PROSE_EDIT_PROJECT_PREFIX:-zzprose216_}"
 # Every session is a path run, reviewed in the MarkupEditor app, which a headless session cannot drive
-# (nexus-scmcs.2.13): NOT-RUN, recorded in $OUT/not-run.txt, exit 3. PROSE_EDIT_APP_RUNNER=1, set only by a
-# harness that answers the MarkupEditor tools, runs the gate.
-if [ "${PROSE_EDIT_APP_RUNNER:-0}" != 1 ]; then
-  runner_not_run "$OUT" "memory-gate $LABEL" "$RUNNER_NO_APP_REASON"
-  exit 3
-fi
+# (nexus-scmcs.2.13). With the stand-in (the default) or a real app the gate runs; with PROSE_EDIT_APP_RUNNER=0, or an
+# unforced stand-in that cannot start, it is NOT-RUN, recorded in $OUT/not-run.txt, exit 3.
+runner_app_ready
+case $? in
+  0) ;;
+  1) runner_not_run "$OUT" "memory-gate $LABEL" "$RUNNER_NO_APP_REASON"; exit 3 ;;
+  *) exit 1 ;;
+esac
 DIR=docs/zz-memgate  # nested, so no built-in genre maps it: --genre is passed
-if [ "${PROSE_EDIT_APP_RUNNER:-0}" = 1 ]; then
+if [ "$(runner_app_mode)" = standin ]; then
   if [ "$JOBS" != 1 ]; then
-    echo "run-memory-gate.sh: GATE_JOBS=$JOBS is refused under PROSE_EDIT_APP_RUNNER=1: the sessions of one run share one stand-in state file (read and written without a lock), so the jobs would mix their suggestions and ids. Run one at a time." >&2
+    echo "run-memory-gate.sh: GATE_JOBS=$JOBS is refused with the stand-in MarkupEditor server (the default; PROSE_EDIT_APP_RUNNER=0 turns it off): the sessions of one run share one stand-in state file (read and written without a lock), so the jobs would mix their suggestions and ids. Run one at a time." >&2
     exit 1
   fi
   if [ -n "${ANSWER_SET:-}" ] && [ -z "${PROSE_EDIT_STANDIN_DECISIONS:-}" ]; then
-    echo "run-memory-gate.sh: ANSWER is set under PROSE_EDIT_APP_RUNNER=1 without PROSE_EDIT_STANDIN_DECISIONS. The shipped table rejects every edit of a -2 turn and the turn says only \"reviewed\", so a custom answer would disagree with what the app decides. Name a decision table that says what ANSWER says, or unset ANSWER." >&2
+    echo "run-memory-gate.sh: ANSWER is set with the stand-in MarkupEditor server (the default; PROSE_EDIT_APP_RUNNER=0 turns it off) and no PROSE_EDIT_STANDIN_DECISIONS. The shipped table rejects every edit of a -2 turn and the turn says only \"reviewed\", so a custom answer would disagree with what the app decides. Name a decision table that says what ANSWER says, or unset ANSWER." >&2
     exit 1
   fi
 fi
 mkdir -p "$OUT" || exit 1
 OUT="$(cd "$OUT" && pwd)"   # absolute before the cd "$WT" below, as run-cut.sh does
 runner_standin_reset "$OUT"
+rm -f "$OUT/standin-notice.txt"
+runner_announce_standin "$OUT" force
 cd "$WT" || exit 1
 [ -f "$SOURCE" ] || { echo "no such source: $SOURCE" >&2; exit 1; }
 local_engine_start run-memory-gate.sh
