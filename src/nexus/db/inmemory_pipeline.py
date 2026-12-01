@@ -33,16 +33,61 @@ from __future__ import annotations
 
 import json
 import threading
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any, Callable
 
 import httpx
 
+from nexus.db.engine_constraints import (
+    CHECK, FOREIGN_KEY, UNIQUE, ConstraintLedger, ConstraintViolation, key, require_not_null,
+)
+from nexus.db.engine_reasons import UNREGISTERED_COLLECTION_REASON
 from nexus.db.http_pipeline_client import STALE_THRESHOLD, HttpPipelineDB
 
 _PROGRESS_FIELDS = {
     "total_pages", "pages_extracted", "chunks_created", "chunks_embedded", "chunks_uploaded",
 }
+
+# The columns the engine's tables declare NOT NULL, read from the changelogs by
+# ``tests/_engine_constraint_scan.py`` and held to :data:`CONSTRAINTS` by
+# ``tests/db/test_fake_engine_constraint_parity.py``.
+_PIPELINE_NOT_NULL = (
+    "content_hash", "pdf_path", "collection", "pages_extracted", "chunks_uploaded", "status", "error",
+    "extraction_meta", "started_at", "updated_at", "keyed_by", "run_epoch",
+)
+_PAGE_NOT_NULL = ("pipeline_id", "page_index", "page_text", "metadata_json", "created_at")
+_CHUNK_NOT_NULL = ("pipeline_id", "chunk_index", "chunk_text", "chunk_id", "metadata_json", "uploaded", "created_at")
+
+_PIPELINE = "pdf_pipeline"
+_PAGES = "pdf_pages"
+_CHUNKS = "pdf_chunks"
+
+
+def _ledger() -> ConstraintLedger:
+    enforced: dict[str, str] = {}
+    waived: dict[str, str] = {}
+    for table, columns in ((_PIPELINE, _PIPELINE_NOT_NULL), (_PAGES, _PAGE_NOT_NULL), (_CHUNKS, _CHUNK_NOT_NULL)):
+        for column in columns:
+            enforced[key(table, "notnull", column)] = "a row with None in the column is refused 23502"
+        waived[key(table, "notnull", "tenant_id")] = "the fake is one tenant: rows carry no tenant_id"
+    enforced[key(_PIPELINE, "pk", "pdf_pipeline_pk")] = "pipeline_id is the row's key; an insert under a live id is refused 23505"
+    enforced[key(_PIPELINE, "unique", "pdf_pipeline_document_uq")] = "a second row for one (content_hash, collection, pdf_path) is refused 23505"
+    enforced[key(_PIPELINE, "unique_index", "pdf_pipeline_legacy_uq")] = "a second legacy-keyed row for one content_hash is refused 23505"
+    enforced[key(_PIPELINE, "check", "pdf_pipeline_keyed_by_chk")] = "keyed_by outside ('content_hash', 'document') is refused 23514"
+    enforced[key(_PIPELINE, "check", "pdf_pipeline_collection_id_check")] = (
+        "a row naming a collection without a collection_id (or the reverse) is refused 23514; the id is stamped from the "
+        "registry the engine was given, or by first sight when it was given none (the dry-run buffer has no registry)")
+    enforced[key(_PAGES, "pk", "pdf_pages_pk")] = "one row per (pipeline_id, page_index): a write of the same page replaces it"
+    enforced[key(_CHUNKS, "pk", "pdf_chunks_pk")] = "one row per (pipeline_id, chunk_index): a write of the same chunk is ignored"
+    enforced[key(_PAGES, "fk", "pdf_pages_pipeline_fk")] = "a page naming no pipeline row is refused 23503; deleting the run cascades"
+    enforced[key(_CHUNKS, "fk", "pdf_chunks_pipeline_fk")] = "a chunk naming no pipeline row is refused 23503; deleting the run cascades"
+    return ConstraintLedger("InMemoryPipelineEngine", (_PIPELINE, _PAGES, _CHUNKS), enforced, waived)
+
+
+def _is_int(value: object) -> bool:
+    """``instanceof Number`` on the Java side: a JSON number, never a bool or a string."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 class _StaleRun(Exception):
@@ -63,6 +108,14 @@ class _StaleRun(Exception):
             f"pipeline_id={pipeline_id} (content_hash={content_hash}) is at run_epoch "
             f"{current_epoch}, this write carried {run_epoch} — {self.REMEDY}"
         )
+
+
+class _Unregistered(Exception):
+    """Fake-engine twin of ``UnregisteredCollectionException``: the 422 a write to a collection with no registry row gets."""
+
+    def __init__(self, collection: str) -> None:
+        self.collection = collection
+        super().__init__(f"collection {collection!r} is not registered")
 
 
 class _ConflictRunning(Exception):
@@ -99,8 +152,20 @@ class InMemoryPipelineEngine:
     ``(pipeline_id, idx)``.
     """
 
-    def __init__(self, clock: Callable[[], datetime] | None = None) -> None:
+    #: What this twin owes the engine's tables (nexus-clfse.3); ``tests/db/test_fake_engine_constraint_parity.py``.
+    CONSTRAINTS: ConstraintLedger = _ledger()
+
+    def __init__(
+        self, clock: Callable[[], datetime] | None = None, *, registered_collections: Mapping[str, int] | None = None,
+    ) -> None:
+        """*registered_collections* is the engine's registry as ``{label: collection_id}``: ``/create`` for a label not in
+        it is refused 422 ``unregistered_collection``, as the engine does (RDR-229 P3.1). ``None`` (the PDF dry-run buffer,
+        which must send the engine nothing and so has no registry to consult) accepts any label and gives each its own id."""
         self.clock = clock or (lambda: datetime.now(UTC))
+        self._registry = dict(registered_collections) if registered_collections is not None else None
+        self._collection_ids: dict[str, int] = {}
+        #: pipeline_id -> the row's collection_id column (kept off the row dict: it is not on the wire)
+        self._row_collection_id: dict[int, int | None] = {}
         self.pipelines: dict[int, dict[str, Any]] = {}
         self.pages: dict[tuple[int, int], dict[str, Any]] = {}
         self.chunks: dict[tuple[int, int], dict[str, Any]] = {}
@@ -183,8 +248,66 @@ class InMemoryPipelineEngine:
 
     # ── endpoint semantics ──────────────────────────────────────────────────
 
+    # ── the engine's schema, as rows (nexus-clfse.3) ────────────────────────
+
+    @staticmethod
+    def _require_non_blank(body: dict, *names: str) -> None:
+        """``PipelineRepository.requireNonBlank``: a missing, non-string or blank name is a 400."""
+        for name in names:
+            if not isinstance(body.get(name), str) or not body[name].strip():
+                raise ValueError(f"'{name}' is required")
+
+    def _collection_id(self, collection: str) -> int:
+        """The registry id the engine stamps on a row (``CollectionRegistry.requireForWrite``): refused 422 for a label the
+        registry does not hold; with no registry, each label gets an id on first sight."""
+        if self._registry is not None:
+            if collection not in self._registry:
+                raise _Unregistered(collection)
+            return self._registry[collection]
+        return self._collection_ids.setdefault(collection, len(self._collection_ids) + 1)
+
+    def _insert_pipeline(self, row: dict[str, Any], collection_id: int | None) -> None:
+        """INSERT one ``pdf_pipeline`` row: every NOT NULL, CHECK, PRIMARY KEY and UNIQUE of the table, in the order
+        PostgreSQL evaluates them (NOT NULLs, then CHECKs, then the unique keys)."""
+        require_not_null(_PIPELINE, row, _PIPELINE_NOT_NULL)
+        if row["keyed_by"] not in ("content_hash", "document"):
+            raise ConstraintViolation(CHECK, constraint="pdf_pipeline_keyed_by_chk", table=_PIPELINE)
+        if (not row["collection"]) != (collection_id is None):  # (NULLIF(collection, '') IS NULL) = (collection_id IS NULL)
+            raise ConstraintViolation(CHECK, constraint="pdf_pipeline_collection_id_check", table=_PIPELINE)
+        pid = row["pipeline_id"]
+        if pid in self.pipelines:
+            raise ConstraintViolation(UNIQUE, constraint="pdf_pipeline_pk", table=_PIPELINE)
+        for other in self.pipelines.values():
+            if (other["content_hash"], other["collection"], other["pdf_path"]) == (
+                    row["content_hash"], row["collection"], row["pdf_path"]):
+                raise ConstraintViolation(UNIQUE, constraint="pdf_pipeline_document_uq", table=_PIPELINE)
+            if row["keyed_by"] == "content_hash" == other["keyed_by"] and other["content_hash"] == row["content_hash"]:
+                raise ConstraintViolation(UNIQUE, constraint="pdf_pipeline_legacy_uq", table=_PIPELINE)
+        self.pipelines[pid] = row
+        self._row_collection_id[pid] = collection_id
+
+    def _put_page(self, row: dict[str, Any]) -> None:
+        """UPSERT one ``pdf_pages`` row (``ON CONFLICT ... DO UPDATE``: the page's key replaces)."""
+        require_not_null(_PAGES, row, _PAGE_NOT_NULL)
+        if row["pipeline_id"] not in self.pipelines:
+            raise ConstraintViolation(FOREIGN_KEY, constraint="pdf_pages_pipeline_fk", table=_PAGES)
+        self.pages[(row["pipeline_id"], row["page_index"])] = row
+
+    def _put_chunk(self, row: dict[str, Any]) -> bool:
+        """INSERT one ``pdf_chunks`` row (``ON CONFLICT DO NOTHING``): False when the key was already there."""
+        require_not_null(_CHUNKS, row, _CHUNK_NOT_NULL)
+        if row["pipeline_id"] not in self.pipelines:
+            raise ConstraintViolation(FOREIGN_KEY, constraint="pdf_chunks_pipeline_fk", table=_CHUNKS)
+        key_ = (row["pipeline_id"], row["chunk_index"])
+        if key_ in self.chunks:
+            return False
+        self.chunks[key_] = row
+        return True
+
     def create(self, body: dict) -> dict:
+        self._require_non_blank(body, "content_hash", "pdf_path", "collection")
         h = body["content_hash"]
+        collection_id = self._collection_id(body["collection"])  # the registry is read first, as the engine does
         identity = body.get("identity")
         if identity in (None, "content_hash"):
             document = False
@@ -205,7 +328,7 @@ class InMemoryPipelineEngine:
         if pid is None:
             pid = self._next_id
             self._next_id += 1
-            self.pipelines[pid] = {
+            self._insert_pipeline({
                 "pipeline_id": pid,
                 "content_hash": h, "pdf_path": body["pdf_path"],
                 "collection": body["collection"],
@@ -216,7 +339,7 @@ class InMemoryPipelineEngine:
                 "chunks_embedded": None, "chunks_uploaded": 0,
                 "status": "running", "error": "", "extraction_meta": "",
                 "started_at": now, "updated_at": now,
-            }
+            }, collection_id)
             return {"status": "created", "pipeline_id": pid, "run_epoch": 0}
         row = self.pipelines[pid]
         if row["status"] == "completed":
@@ -257,16 +380,22 @@ class InMemoryPipelineEngine:
         return {"pipeline": dict(row) if row else None}
 
     def write_pages(self, body: dict) -> dict:
+        pages = body.get("pages")
+        if not isinstance(pages, list) or not pages:
+            raise ValueError("'pages' must be a non-empty array")
+        for p in pages:  # PipelineHandler.handlePages: the body is checked before any row is touched
+            if not isinstance(p, dict) or not _is_int(p.get("page_index")) or not isinstance(p.get("page_text"), str):
+                raise ValueError("each page must be an object with integer 'page_index' and string 'page_text'")
         pid = self._require_run(body)
         now = self.clock().isoformat()
-        for p in body["pages"]:
-            self.pages[(pid, int(p["page_index"]))] = {
+        for p in pages:
+            self._put_page({
                 "pipeline_id": pid, "page_index": int(p["page_index"]),
                 "page_text": p["page_text"],
                 "metadata_json": p.get("metadata_json", "{}"),
                 "created_at": now,
-            }
-        return {"written": len(body["pages"])}
+            })
+        return {"written": len(pages)}
 
     def read_pages(self, params: dict) -> dict:
         pid = self.resolve(params)
@@ -280,21 +409,25 @@ class InMemoryPipelineEngine:
         return {"pages": rows}
 
     def write_chunks(self, body: dict) -> dict:
+        chunks = body.get("chunks")
+        if not isinstance(chunks, list) or not chunks:
+            raise ValueError("'chunks' must be a non-empty array")
+        for c in chunks:  # PipelineHandler.handleChunks: the body is checked before any row is touched
+            if (not isinstance(c, dict) or not _is_int(c.get("chunk_index"))
+                    or not isinstance(c.get("chunk_text"), str) or not isinstance(c.get("chunk_id"), str)):
+                raise ValueError("each chunk must carry integer 'chunk_index', string 'chunk_text' and 'chunk_id'")
         pid = self._require_run(body)
         now = self.clock().isoformat()
         inserted = 0
-        for c in body["chunks"]:
-            key = (pid, int(c["chunk_index"]))
-            if key in self.chunks:
-                continue  # INSERT OR IGNORE / ON CONFLICT DO NOTHING
-            self.chunks[key] = {
+        for c in chunks:
+            if self._put_chunk({  # INSERT OR IGNORE / ON CONFLICT DO NOTHING
                 "pipeline_id": pid, "chunk_index": int(c["chunk_index"]),
                 "chunk_text": c["chunk_text"], "chunk_id": c["chunk_id"],
                 "metadata_json": c.get("metadata_json", "{}"),
                 "embedding": c.get("embedding"),  # wire form: None | "" | base64
                 "uploaded": 0, "created_at": now,
-            }
-            inserted += 1
+            }):
+                inserted += 1
         return {"inserted": inserted}
 
     def read_chunks(self, params: dict) -> dict:
@@ -318,6 +451,9 @@ class InMemoryPipelineEngine:
         bad = set(fields) - _PROGRESS_FIELDS
         if bad:
             raise ValueError(f"Unknown progress fields: {bad}")
+        for name, value in fields.items():  # PipelineHandler.handleProgress: every value is a number
+            if not _is_int(value):
+                raise ValueError(f"progress field '{name}' must be an integer")
         pid = self._lock_run(body)
         row = self.pipelines.get(pid) if pid is not None else None
         if row is not None:
@@ -423,6 +559,7 @@ class InMemoryPipelineEngine:
             return {"deleted": False}
         self._delete_wal(pid)  # the FK cascade
         self.pipelines.pop(pid, None)
+        self._row_collection_id.pop(pid, None)
         return {"deleted": True}
 
     def delete_collection(self, body: dict) -> dict:
@@ -471,6 +608,11 @@ class InMemoryPipelineEngine:
             return httpx.Response(200, json=result)
         except ValueError as exc:
             return httpx.Response(400, json={"error": str(exc)})
+        except ConstraintViolation as exc:  # HttpUtil: a class-23 integrity violation is a typed 409 naming the constraint
+            return httpx.Response(409, json=exc.body())
+        except _Unregistered as exc:
+            return httpx.Response(422, json={
+                "error": str(exc), "reason": UNREGISTERED_COLLECTION_REASON, "collection": exc.collection})
         except _StaleRun as exc:
             return httpx.Response(409, json={
                 "error": str(exc),
