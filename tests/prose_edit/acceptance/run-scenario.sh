@@ -21,9 +21,7 @@
 # The stand-in goes in every path-run session of the run, and in an answer turn resumed from one (RESUME_FROM names a run
 # with NAME.mcp.json): an --mcp-config file OUT_DIR/NAME.mcp.json naming it `markupeditor`, --strict-mcp-config (the
 # machine's own MarkupEditor servers stay out), and the tools the skill calls allowed (never save_document or
-# replace_blocks), plus Bash(cp:*): when the harness saves a long get_document reply to a file the skill copies it into
-# its work directory with `cp` (markup-route.md step 1), and a dontAsk session would refuse that copy and apply nothing
-# (the memory gate on docs/storage-tiers.md, 2026-11-23). The sessions of one run share
+# replace_blocks). The sessions of one run share
 # OUT_DIR/markup-standin-state.json, so a resumed session finds what the last one proposed; NAME picks the author's
 # scripted decisions (PROSE_EDIT_STANDIN_DECISIONS, default markup_standin_decisions.json). PROSE_EDIT_STANDIN_PYTHON
 # names the interpreter that has the mcp package (default: the checkout's .venv, else python3). Each session also writes
@@ -83,7 +81,6 @@ if [ "$WANT_APP" = 1 ]; then
   for tool in open_document get_document propose_edits list_suggestions undo; do
     APP_TOOLS+=("mcp__markupeditor__$tool")
   done
-  APP_TOOLS+=("Bash(cp:*)")
 fi
 # Under the local engine (local_engine.bash sets PROSE_EDIT_ISOLATED_SESSION=1) a session loads no user-level settings,
 # plugins or hooks, and no MCP server but the stand-in: the operator's installed conexus plugin would otherwise call

@@ -28,7 +28,6 @@ F = "tests/prose_edit/fixtures"
 PATH_RUN = f"/prose-edit {F}/qualifiers-a.md --genre reference-doc --budget 5"
 STDIN_RUN = "/prose-edit - --genre commit-message\n\nfix: make the queue drain in order basically"
 TOOLS = ("open_document", "get_document", "propose_edits", "list_suggestions", "undo")
-COPY = "Bash(cp:*)"   # the skill copies a long get_document reply the harness saved to a file into its work directory
 
 
 def _tree(tmp_path: Path) -> Path:
@@ -95,7 +94,6 @@ def _split(argv: list[str]) -> tuple[list[str], dict[str, str]]:
     allowed = {t: f"mcp__markupeditor__{t}" for t in TOOLS}
     for tool in allowed.values():
         rest.remove(tool)
-    rest.remove(COPY)
     return rest, {"config": config}
 
 
@@ -116,7 +114,6 @@ def test_a_path_run_gets_the_mcp_config_and_the_tools_and_nothing_else(tmp_path:
     assert found["config"] == str(out / "a1.mcp.json")
     allowed = argv[argv.index("--allowedTools") + 1:argv.index("--disallowedTools")]
     assert all(f"mcp__markupeditor__{t}" in allowed for t in TOOLS)
-    assert COPY in allowed                      # without it a dontAsk session refuses the skill's page copy and applies nothing
     # the skill never saves or replaces: those stay refused (dontAsk) so a run that tries shows as a denied call
     assert not any("save_document" in a or "replace_blocks" in a for a in argv)
     assert "--strict-mcp-config" in argv  # the machine's own MarkupEditor servers stay out of a scenario
