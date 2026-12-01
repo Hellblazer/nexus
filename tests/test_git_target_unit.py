@@ -13,6 +13,7 @@ import io
 import json
 import os
 import pathlib
+import posixpath
 import shutil
 import statistics
 import subprocess
@@ -434,12 +435,13 @@ def test_the_seatbelts_function_is_put_back_when_decide_raises(world: World, mon
 
 
 def test_the_pinned_git_names_every_builtin_of_an_installed_git_no_newer_than_it() -> None:
-    out = subprocess.run(["git", "--version"], capture_output=True, text=True, check=True).stdout
+    out = subprocess.run(["git", "--version"], capture_output=True, text=True, encoding="utf-8", check=True).stdout
     installed = tuple(int(x) for x in out.split()[2].split(".")[:2])
     pinned = tuple(int(x) for x in T.PINNED_GIT.split(".")[:2])
     if installed > pinned:
         pytest.skip(f"git {installed} is newer than the pinned {pinned}: a verb it added is the next pin's to name")
-    cmds = subprocess.run(["git", "--list-cmds=builtins,main"], capture_output=True, text=True, check=True).stdout.split()
+    cmds = subprocess.run(["git", "--list-cmds=builtins,main"], capture_output=True, text=True, encoding="utf-8",
+                          check=True).stdout.split()
     assert not (set(cmds) - T.GIT_BUILTINS), sorted(set(cmds) - T.GIT_BUILTINS)
 
 
@@ -473,7 +475,9 @@ def test_raw_path_exists_checks_the_part_before_the_first_dotdot_on_every_os(mon
     present = {"/scratch", "/scratch/real"}
 
     def fake(path: str) -> bool:
-        collapsed = os.path.normpath(path)  # what Win32 does to ``..`` before it touches the disk
+        # what Win32 does to ``..`` before it touches the disk; posixpath, because os.path.normpath on
+        # Windows turns ``/`` into a backslash and the collapsed path would never match ``present``
+        collapsed = posixpath.normpath(path)
         return collapsed in present or (path in present)
 
     setattr_in(monkeypatch, P, "os.path.lexists", fake)
@@ -653,7 +657,7 @@ def _hook_runner(layout: R.Layout, home: str):
     env, cwd and capture), so a load that slows one slows the other. *sleep* delays the hook's start (the planted control)."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update({"CLAUDE_PROJECT_DIR": str(layout.primary), "NX_HOOK_PYTHON": sys.executable})
-    run = {"capture_output": True, "text": True, "encoding": "utf-8", "timeout": 60, "env": env, "cwd": str(layout.scratch)}
+    run = {"capture_output": True, "text": True, "timeout": 60, "env": env, "cwd": str(layout.scratch)}
     delayed = ("import runpy, sys, time; time.sleep(float(sys.argv[1])); sys.argv = sys.argv[2:]; "
                "runpy.run_path(sys.argv[0], run_name='__main__')")
 
@@ -663,14 +667,14 @@ def _hook_runner(layout: R.Layout, home: str):
         if sleep:
             argv = [sys.executable, "-c", delayed, str(sleep), str(HARNESS), home, str(GUARD)]
         t0 = time.perf_counter()
-        done = subprocess.run(argv, input=json.dumps(payload), **run)
+        done = subprocess.run(argv, input=json.dumps(payload), encoding="utf-8", **run)
         elapsed = time.perf_counter() - t0
         assert done.returncode == 0, done.stderr
         return elapsed
 
     def timed_noop() -> float:
         t0 = time.perf_counter()
-        done = subprocess.run([sys.executable, "-c", "pass"], input="", **run)
+        done = subprocess.run([sys.executable, "-c", "pass"], input="", encoding="utf-8", **run)
         elapsed = time.perf_counter() - t0
         assert done.returncode == 0, done.stderr
         return elapsed

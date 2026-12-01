@@ -568,8 +568,8 @@ jobs:
         run: |
           uv run --python 3.13 --frozen python scripts/check_junit_floor.py windows-tests-junit.xml --min-passed 5910 --max-skipped 211 --require-passed tests.test_winsec.TestRealWindows --require-passed tests.test_winproc_core.TestRealWindowsKernel --require-passed tests.test_os_trust_store.TestRealWindows --require-passed tests.test_install_generation_real_windows.TestRealWindows --require-passed tests.test_install_lease_windows.TestRealWindows --require-passed tests.daemon.test_pid_alive_windows.TestRealWindowsKernel --require-passed tests.test_session_end_real_windows.TestRealWindows --require-passed tests.test_mcp_win_stdin_real_windows.TestRealWindows --require-passed test_hard_killing_the_supervisor_takes_its_job_engine_with_it --require-passed tests.test_mcpb_bootstrap.TestRealWindows --require-passed test_the_credential_guard_still_denies_through_the_launcher --require-passed test_auto_approve_pretooluse_allows_through_uv_and_the_shim --require-passed tests.test_pg_ctl_console_isolation_real_windows.TestRealWindows --require-passed tests.test_off_cwd_resolver_real_windows.TestRealWindows --require-passed tests.hooks.test_hook_launcher_cwd_real_windows.TestRealWindows --require-passed test_both_hooks_read_the_cache_as_utf8_under_a_non_utf8_locale --require-passed test_help_states_the_autostart_default_and_installs_nothing --require-passed test_the_server_outlives_the_desktop_extensions_job
 
-  # The git-guard routing tests, natively, in a job of their own with xdist workers. They are spawn-bound: 522
-  # tests start about 17,000 processes (4,168 guard interpreters at 200-340 ms each on native Windows, about 12,000
+  # The git-guard routing tests, natively, in a job of their own with xdist workers. They are spawn-bound: the 522
+  # routing tests start about 17,000 processes (4,168 guard interpreters at 200-340 ms each on native Windows, about 12,000
   # git calls at about 40 ms, 427 Git bash), against 212 s for all of them on macOS. Serially they took 1753 s on
   # qwent's Windows side (scripts/windows_hand_test.py, 2026-11-27); inside the conformance job's one pytest they
   # pushed it past its 30-minute limit on every develop run from 83f83fcf7f on (six cancelled at about 30:10).
@@ -580,6 +580,11 @@ jobs:
   # against the job timeout: 10 min of wait plus about 21 min of run (1117-1247 s in 8 develop runs) plus about 1.5 of
   # checkout and post steps, with margin, is 40. The pytest step has its own 30-minute bound. At a job timeout of 30
   # it was cancelled in run 46400580099 (2026-11-30): 10 min in Set up runner, then 500 passed in 19:15.
+  # The RDR-260 target-rule tests (tests/test_git_target_unit.py and tests/test_git_target_rule.py, 373 tests,
+  # nexus-h0krx.1) run in this step too: their fakes of Win32 path behaviour failed natively while no Windows job
+  # ran them. They are not on.push.paths (RIDES_ALONG in tests/test_windows_release_legs_workflow.py): a test-only
+  # edit to them must not start this job, so they run with the next change to something that is, and the guard code
+  # under conexus/hooks/** is one.
   # Nothing in these files shares state across tests (each builds its repos under tmp_path), and the main unit
   # suite runs them under xdist on every develop commit. Same gate, runner and triggers as conformance, and
   # nothing waits on either: a red here turns the run red exactly as a red there does.
@@ -617,14 +622,18 @@ jobs:
       - name: Windows git-guard tests (xdist)
         timeout-minutes: 30
         run: |
-          uv run --python 3.13 --frozen pytest tests/test_routing_subagent_git_write.py tests/test_routing_subagent_git_write_gaps.py tests/test_routing_subagent_git_dash_c_worktree.py -n 8 -p no:cacheprovider -q -rs --durations=0 --junitxml=windows-git-guard-junit.xml
+          uv run --python 3.13 --frozen pytest tests/test_routing_subagent_git_write.py tests/test_routing_subagent_git_write_gaps.py tests/test_routing_subagent_git_dash_c_worktree.py tests/test_git_target_unit.py tests/test_git_target_rule.py --deselect tests/test_git_target_unit.py::test_the_pinned_git_names_every_builtin_of_an_installed_git_no_newer_than_it -n 8 -p no:cacheprovider -q -rs --durations=0 --junitxml=windows-git-guard-junit.xml
 
-      # Their own floor: about 90% of the 522 that pass natively (470), and a ceiling of no skip, since none of
-      # these tests skips on native Windows today.
+      # Their own floor: about 90% of the 895 that pass natively (522 routing + 373 RDR-260 target-rule tests),
+      # 805, and a ceiling of no skip, since none of these tests skips on native Windows today. The deselected
+      # test compares the host's git builtins with the pinned git and skips whenever the host's git is newer
+      # (qwent's is); it is a host-version check that Linux CI runs, not a Windows path. Each target-rule file is
+      # also named, so a run that collected none of its tests (a file dropped from the step) fails here even if the
+      # count stays above the floor.
       - name: Git-guard non-vacuity floor
         if: ${{ !cancelled() }}
         run: |
-          uv run --python 3.13 --frozen python scripts/check_junit_floor.py windows-git-guard-junit.xml --min-passed 470 --max-skipped 0
+          uv run --python 3.13 --frozen python scripts/check_junit_floor.py windows-git-guard-junit.xml --min-passed 805 --max-skipped 0 --require-passed tests.test_git_target_rule --require-passed tests.test_git_target_unit
 
   # RDR-229 P3.6 (nexus-21kr3): the label test against the real engine on native Windows. It cannot ride the
   # conformance job's pytest step: that step runs NX_TEST_T2_SUBSTRATE=none under the default addopts, which
