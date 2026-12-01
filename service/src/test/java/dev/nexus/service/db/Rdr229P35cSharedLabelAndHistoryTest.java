@@ -178,6 +178,9 @@ class Rdr229P35cSharedLabelAndHistoryTest extends AtomicWriteTestBase {
 
         assertThat(byId).as("by id, the self-pointing tombstone and the one that names it both move").isEqualTo(2);
         assertThat(supersededById(u0)).as("U0 named U1 and now names Y: the chain was rewritten").isEqualTo(newY2);
+        assertThat(suString(d -> d.select(CATALOG_COLLECTIONS.SUPERSEDED_BY).from(CATALOG_COLLECTIONS)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(u0)).fetchOne(CATALOG_COLLECTIONS.SUPERSEDED_BY)))
+            .as("and its text now names Y").isEqualTo(y2);
     }
 
     // ---- Q3: a label shared by a live row and a tombstone --------------------------------------------------------------
