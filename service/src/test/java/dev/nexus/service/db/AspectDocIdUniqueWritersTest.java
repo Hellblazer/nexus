@@ -326,6 +326,30 @@ class AspectDocIdUniqueWritersTest {
     }
 
     /**
+     * nexus-v7mn: on a rename a same-path collision goes to the SOURCE side, whatever the document and whichever row is newer. The
+     * keep rule decides only between rows at different paths. Here the target's row at the shared path is the newer one and still loses.
+     */
+    @Test
+    void aRenameGivesASamePathCollisionToTheSourceSide_evenForTheSameDocumentAndEvenWhenTheTargetIsNewer() throws Exception {
+        String d = doc("unique rename same path doc");
+        String srcColl = "knowledge__aspectunique-rs-src__bge-base-en-v15-768__v1";
+        String dstColl = "knowledge__aspectunique-rs-dst__bge-base-en-v15-768__v1";
+        db.registerCollection(TENANT, srcColl);
+        db.registerCollection(TENANT, dstColl);
+        aspects.importAspect(TENANT, body(srcColl, d, "rs/shared.md", OLDER));
+        aspects.importAspect(TENANT, body(dstColl, d, "rs/shared.md", NEWER));
+
+        int moved = aspects.renameAspectCollection(TENANT, srcColl, dstColl);
+
+        assertThat(moved).as("the source row moved").isEqualTo(1);
+        var rows = aspects.listByCollection(TENANT, dstColl, 0, 0).stream().filter(r -> d.equals(r.get("doc_id"))).toList();
+        assertThat(rows).hasSize(1);
+        assertThat(rows.get(0).get("source_path")).isEqualTo("rs/shared.md");
+        assertThat(String.valueOf(rows.get(0).get("extracted_at"))).as("it is the source side's row, the older one").startsWith("2026-06-01");
+        assertThat(paths(d, srcColl)).isEmpty();
+    }
+
+    /**
      * nexus-8ps97 round 3: the path rule comes before the keep rule. The new side holds X at p/shared.md (newer); the old side holds X at
      * p/xo.md (older) and ANOTHER document's row at p/shared.md, which wins the path as it always has. If the keep rule ran first it would
      * delete the old X, and the path rule would then delete the new X: no row. X keeps exactly one row, the old side's.

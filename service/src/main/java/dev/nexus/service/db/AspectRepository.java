@@ -647,20 +647,19 @@ public final class AspectRepository {
             // RDR-235 (nexus-5r2sc.2.6): the tuple row locks come before any document_aspects statement, the order
             // a claim-fenced aspect write takes them in.
             AspectTaskRefs.rewriteCollection(ctx, tenant, oldColl, newColl);
-            // Collision defense: delete conflicting new-side rows first. nexus-8ps97: only where ANOTHER document's old-side row holds the
-            // path (the old side wins it, as it always did); a same-document pair is the keep rule's, next, so a document is never left
-            // with no row by the keep rule deleting one of its rows and this rule the other.
+            // Collision defense (nexus-v7mn): delete every new-side row whose source_path an old-side row holds, whatever the document
+            // and whichever is newer: the source side wins a same-path collision. It runs BEFORE the keep rule below, so a document is
+            // never left with no row by the keep rule deleting one of its rows and this rule the other (nexus-8ps97).
             var oldSide = DOCUMENT_ASPECTS.as("rename_path_old");
             ctx.deleteFrom(DOCUMENT_ASPECTS)
                .where(DOCUMENT_ASPECTS.COLLECTION.eq(newColl)
                    .and(org.jooq.impl.DSL.exists(
                        select(oldSide.ID).from(oldSide)
                            .where(oldSide.COLLECTION.eq(oldColl)
-                               .and(oldSide.SOURCE_PATH.eq(DOCUMENT_ASPECTS.SOURCE_PATH))
-                               .and(oldSide.DOC_ID.ne(DOCUMENT_ASPECTS.DOC_ID))))))
+                               .and(oldSide.SOURCE_PATH.eq(DOCUMENT_ASPECTS.SOURCE_PATH))))))
                .execute();
-            // nexus-8ps97: a document held on both sides keeps the row that wins the keep rule (newer extracted_at, then smaller
-            // source_path), so the UPDATE below never meets the unique index.
+            // nexus-8ps97: a document still held on both sides, at different paths, keeps the row that wins the keep rule (newer
+            // extracted_at, then smaller source_path), so the UPDATE below never meets the unique index.
             int replacedByKeepRule = AspectDocIdReplace.resolveRenameCollisions(ctx, tenant, oldColl, newColl);
             if (replacedByKeepRule > 0) {
                 log.info("event=aspect_rename_replaced old={} new={} rows={}", oldColl, newColl, replacedByKeepRule);

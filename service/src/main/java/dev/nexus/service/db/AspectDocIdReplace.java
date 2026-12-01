@@ -264,8 +264,9 @@ final class AspectDocIdReplace {
 
     /**
      * A collection rename onto a collection that already holds rows of the same documents: for each document held on both sides the row
-     * that {@link #beats} the other stays and the other is deleted, so the rename's UPDATE never meets the unique index. Label-keyed, as the
-     * name-path rename is. Returns the rows deleted.
+     * that {@link #beats} the other stays and the other is deleted, so the rename's UPDATE never meets the unique index. The caller has
+     * already deleted every new-side row whose source_path an old-side row holds (the source side wins a same-path collision, nexus-v7mn),
+     * so this decides only between rows at different paths. Label-keyed, as the name-path rename is. Returns the rows deleted.
      */
     static int resolveRenameCollisions(DSLContext ctx, String tenant, String oldColl, String newColl) {
         var o = DOCUMENT_ASPECTS.as("rename_old");
