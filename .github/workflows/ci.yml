@@ -3127,6 +3127,7 @@ jobs:
           ./mvnw -B -ntp -e -Pnative -Pprebuilt-jooq -DskipTests -Dnative.image.opt=-Ob -Dnative.image.maxheap=11g package 2>&1 | tee "$RUNNER_TEMP/native-build.log"
 
       - name: Check the embedded native resources (nexus-vwfc0)
+        continue-on-error: true  # TEMPORARY (nexus-clfse.4 proof): lets the boot step below run against the planted defect
         # Reads what the binary ACTUALLY embeds, not what the pom says it should.
         # Fails on a native library embedded from more than one origin, a
         # foreign-platform onnxruntime/djl path, .pdb/.dSYM debug symbols, a
