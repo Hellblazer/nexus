@@ -13,9 +13,11 @@ and ``tests/daemon/test_windows_upgrade_replace.py``.
 from __future__ import annotations
 
 import hashlib
+import http.server
 import json
 import lzma
 import os
+import threading
 from pathlib import Path
 
 import pytest
@@ -27,7 +29,7 @@ from nexus.daemon.appliance_handoff import _atomic_write
 from nexus.daemon.binary_install import _atomic_copy, _atomic_write_json
 from nexus.daemon.legacy_chash_guard import _write_json
 from nexus.db import t1
-from nexus.db.service_bge_model import _decompress_verified
+from nexus.db.service_bge_model import _decompress_verified, _stream_once
 from nexus.identity.token_file import TokenFile, _publish
 from tests._module_seam import setattr_in
 
@@ -133,14 +135,54 @@ def test_failure_ring_record(
     assert [p.name for p in tmp_path.iterdir()] == [written.name]
 
 
-def test_config_set_credential(
+def test_config_writes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flaky: _Flaky,
 ) -> None:
-
+    """All four config.yml writers (set_config_value, set_credential, unset_credential,
+    unset_config_value) publish through the retry; each survives two refused replaces."""
     monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path / "cfg"))
-    config.set_credential("voyage_api_key", "k-1")
-    assert flaky.calls == 3
-    assert "k-1" in (tmp_path / "cfg" / "config.yml").read_text()
+    cfg = tmp_path / "cfg" / "config.yml"
+
+    def refused_twice(op) -> None:
+        flaky.calls = 0
+        op()
+        assert flaky.calls == 3
+
+    refused_twice(lambda: config.set_config_value("pdf.mode", "fast"))
+    assert "fast" in cfg.read_text()
+    refused_twice(lambda: config.set_credential("voyage_api_key", "k-1"))
+    assert "k-1" in cfg.read_text()
+    refused_twice(lambda: config.unset_credential("voyage_api_key"))
+    assert "k-1" not in cfg.read_text()
+    refused_twice(lambda: config.unset_config_value("pdf.mode"))
+    assert "fast" not in cfg.read_text()
+
+
+class _Serve(http.server.BaseHTTPRequestHandler):
+    def do_GET(self) -> None:  # noqa: N802 - http.server's name
+        body = b"model-bytes" * 50
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+
+def test_service_bge_model_stream_once(tmp_path: Path, flaky: _Flaky) -> None:
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Serve)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        dest = tmp_path / "model.xz"
+        _stream_once(f"http://127.0.0.1:{server.server_address[1]}/m", dest)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+    assert flaky.calls == 3 and dest.read_bytes() == b"model-bytes" * 50
+    assert not (tmp_path / "model.xz.part").exists()
 
 
 def test_t1_session_lease(tmp_path: Path, flaky: _Flaky) -> None:
