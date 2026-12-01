@@ -175,6 +175,10 @@ if os.environ["FAKE_BIN_MODE"] == "hang-naming-a-taken-port":  # alive, never se
         f.write(f"{os.getpid()}\\n")
     signal.pause()
 MODE = os.environ["FAKE_BIN_MODE"]
+if os.environ.get("FAKE_ENV_LOG"):  # what the script handed this engine to boot with
+    import json
+    with open(os.environ["FAKE_ENV_LOG"], "a") as f:
+        f.write(json.dumps({k: os.environ.get(k) for k in ("NX_VOYAGE_API_KEY", "NX_ONNX_MODEL_DIR", "HTTPS_PROXY")}) + "\\n")
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         # "completion-*": an engine that has migrated; /v1/status carries rdr229_completion only when
@@ -206,6 +210,7 @@ srv.serve_forever()
 def _run(
     tmp_path: Path, *, mode: str, run_rc: int = 0, ready_rc: int = 0, bind_retry_s: float = 20.0, port_held_for: float = 0.0,
     hold_binds: int = 1, port_thief: bool = False, docker_port_taken_once: bool = False, only: str | None = None,
+    wait_s: int | None = None, env_extra: dict[str, str] | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], list[str], list[int]]:
     stubs = tmp_path / "stubs"
     stubs.mkdir(parents=True)
@@ -230,9 +235,15 @@ def _run(
     )
     if docker_port_taken_once:
         env["DOCKER_RUN_PORT_TAKEN_ONCE"] = str(tmp_path / "docker.port-taken")
-    env.pop("NATIVE_SMOKE_ONLY", None)  # an ambient value must not pick the stage
+    # an ambient value must not pick the stage, the wait or the engine's embedder
+    for ambient in ("NATIVE_SMOKE_ONLY", "NATIVE_SMOKE_COMPLETION_WAIT_S", "NX_VOYAGE_API_KEY", "NX_ONNX_MODEL_DIR", "HTTPS_PROXY"):
+        env.pop(ambient, None)
+    env["FAKE_ENV_LOG"] = str(tmp_path / "engine.env")
     if only is not None:
         env["NATIVE_SMOKE_ONLY"] = only
+    if wait_s is not None:
+        env["NATIVE_SMOKE_COMPLETION_WAIT_S"] = str(wait_s)
+    env.update(env_extra or {})
     proc = subprocess.run(["bash", str(SMOKE)], cwd=SERVICE, env=env, capture_output=True, text=True, timeout=180)
     calls = log.read_text().splitlines() if log.exists() else []
     started = [int(p) for p in pids.read_text().split()] if pids.exists() else []
@@ -303,14 +314,69 @@ def test_completion_only_fails_on_an_engine_whose_completion_work_never_started(
     """The v0.1.200 to v0.1.202 shape: the engine boots and migrates, FkTwins' static holder throws "is not on the
     classpath", the log carries rdr229_completion_not_started and /v1/status never names rdr229_completion. Both
     halves of the assert see it; the run exits 1 and does not go on to the jOOQ path. This is the check proven red."""
-    proc, calls, started = _run(tmp_path, mode="completion-not-started", only="completion")
+    proc, calls, started = _run(tmp_path, mode="completion-not-started", only="completion", wait_s=3)
     out = proc.stdout + proc.stderr
     try:
         assert proc.returncode == 1, out
         assert "FAIL svc.log has 1 RDR-229 completion start failure line(s)" in out, out
-        assert "FAIL /v1/status has no rdr229_completion field after 60 s" in out, out
+        assert "FAIL /v1/status has no rdr229_completion field after 3 s" in out, out
         assert "native-smoke (completion only): FAILED" in out and "jOOQ runtime path:" not in out, out
         assert calls[-1] == f"rm -f {_container(calls)}", calls
+    finally:
+        for pid in started:
+            kill_if_identity(pid, str(tmp_path / "nexus-service"))
+
+
+def _engine_envs(tmp_path: Path) -> list[dict[str, str | None]]:
+    import json
+
+    log = tmp_path / "engine.env"
+    return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+
+def test_the_completion_stage_boots_the_cloud_shape_with_no_embedder_provisioned(tmp_path: Path) -> None:
+    """nexus-clfse.4 review: the trip-wire job has no bge model and no Voyage key, and an engine with neither exits at
+    boot (event=no_embedder_available, Main.java), so the stage hands the engine a dummy key, an EMPTY model directory
+    and a proxy on a dead port, in the engine's own environment only."""
+    proc, calls, started = _run(tmp_path, mode="completion-ok", only="completion")
+    out = proc.stdout + proc.stderr
+    try:
+        assert proc.returncode == 0, out
+        (env,) = _engine_envs(tmp_path)
+        assert env["NX_VOYAGE_API_KEY"] == "dummy-smoke-key", env
+        model_dir = Path(env["NX_ONNX_MODEL_DIR"] or "")
+        assert model_dir.name == "no-onnx-models" and model_dir.parent.parent == tmp_path / "tmp", env
+        assert re.fullmatch(r"http://127\.0\.0\.1:\d+", env["HTTPS_PROXY"] or ""), env
+    finally:
+        for pid in started:
+            kill_if_identity(pid, str(tmp_path / "nexus-service"))
+
+
+def test_the_completion_stage_keeps_a_voyage_key_the_caller_set(tmp_path: Path) -> None:
+    proc, calls, started = _run(tmp_path, mode="completion-ok", only="completion", env_extra={"NX_VOYAGE_API_KEY": "caller-key"})
+    try:
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert [e["NX_VOYAGE_API_KEY"] for e in _engine_envs(tmp_path)] == ["caller-key"]
+    finally:
+        for pid in started:
+            kill_if_identity(pid, str(tmp_path / "nexus-service"))
+
+
+def test_a_full_smoke_boots_the_local_shape_and_leaves_the_embedder_environment_alone(tmp_path: Path) -> None:
+    """Only the completion stage is the cloud shape; the whole smoke's first boot is still the local onnx one."""
+    proc, calls, started = _run(tmp_path, mode="health")
+    try:
+        assert proc.returncode == 1 and "FAIL: migration did not apply" in proc.stdout + proc.stderr
+        assert _engine_envs(tmp_path) == [{"NX_VOYAGE_API_KEY": None, "NX_ONNX_MODEL_DIR": None, "HTTPS_PROXY": None}]
+    finally:
+        for pid in started:
+            kill_if_identity(pid, str(tmp_path / "nexus-service"))
+
+
+def test_a_completion_wait_that_is_not_a_number_is_refused(tmp_path: Path) -> None:
+    proc, calls, started = _run(tmp_path, mode="completion-ok", only="completion", env_extra={"NATIVE_SMOKE_COMPLETION_WAIT_S": "soon"})
+    try:
+        assert proc.returncode == 2 and "NATIVE_SMOKE_COMPLETION_WAIT_S='soon' is not a whole number" in proc.stdout + proc.stderr
     finally:
         for pid in started:
             kill_if_identity(pid, str(tmp_path / "nexus-service"))

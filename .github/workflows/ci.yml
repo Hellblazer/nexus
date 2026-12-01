@@ -3151,8 +3151,14 @@ jobs:
         # No new native build and no new job: it rides this job's own path gate (`svc`), so it runs on exactly the
         # pushes and PRs that already pay for the build, adding the pgvector pull and one boot (about 1-2 minutes of a
         # job that takes about 25). The full smoke (real-client probes, voyage boot, boot shapes) stays at release.
-        # linux-amd64 only: mac and windows binaries are built at release (premium runners), and the resource set is
-        # platform-independent (resource-config.json is shared), so the release legs keep their own smoke.
+        # The job has no bge model and no Voyage key, so the stage boots the cloud shape (dummy key, empty model dir,
+        # dead-port proxy; native-smoke.sh explains); the local onnx boot would exit with no_embedder_available.
+        # linux-amd64 only per tip: mac and windows binaries are built at release (premium runners). What a tip covers
+        # for them: resource-config.json (the db/rdr229 and db/vendor patterns) is shared by every platform, so this
+        # boot and ResourceConfigCensusTest speak for it; the per-platform pom resources (the onnxruntime and DJL
+        # libraries each native-libs-* profile embeds) are covered per tip only by tests/test_native_image_embedded_libs.py,
+        # a text pin of the pom, not a build. The mac and linux release legs run the full smoke, and the Windows leg
+        # (scripts/engine_windows_smoke.py) asserts the same completion start on the Windows exe.
         working-directory: service
         env:
           NATIVE_SMOKE_ONLY: completion
