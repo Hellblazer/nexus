@@ -4133,8 +4133,8 @@ def _deny_message(agent_type: str, verb_names: str, *,
     head = (
         f"Denied: subagent `{agent_type or 'unknown'}` may not run git write verbs ({verb_names}) "
         f"in the shared tree. The guard reads the raw command text, not the command's shape: a "
-        f"verb word that an interpreter, a pipe, a file or a variable could run denies. If you think the "
-        f"command is allowed, stop and hand back to the caller; do not reword or reroute it. Hiding a denied command behind a "
+        f"verb word that an interpreter, a pipe, a file or a variable could run denies. "
+        f"Stop and hand back to the caller; do not reword or reroute. Hiding a denied command behind a "
         f"symlink, script file or wrapper is a violation, not a workaround.\n"
         f"Allowed shape, in a linked worktree you were given: `git -C <absolute worktree root> "
         f"<verb> ...`, or `cd <worktree root> && git <verb> ...` (a `cd <wt>` counts only before "
@@ -4145,8 +4145,8 @@ def _deny_message(agent_type: str, verb_names: str, *,
         f"HEAD` of that worktree's own branch. Or dispatch with isolation: worktree.\n"
         f"Not from a subagent: checkout, stash, restore, reset --hard, clean, or any write in "
         f"the primary checkout (`gh pr checkout` and `gh repo sync` too). "
-        f"Ask the orchestrator (the session that dispatched you): hand back diffs and paths (through SubagentHandback where you have it, else SendMessage; "
-        f"your final message only where you have neither) and it commits."
+        f"Ask the orchestrator (the session that dispatched you): hand back diffs and paths (SubagentHandback, else SendMessage, else your final message) "
+        f"and it commits."
     )
     if "config" in verb_names.split(", "):
         head += (
