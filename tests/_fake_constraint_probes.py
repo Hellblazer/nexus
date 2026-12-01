@@ -2,7 +2,7 @@
 """One probe per constraint a fake claims to enforce (nexus-clfse.3).
 
 A probe builds a fresh fake, makes the write the engine's constraint refuses and asserts the fake refuses it the way the
-engine does (``nexus.db.engine_constraints.ConstraintViolation``: the SQLSTATE and, for a named constraint, its name).
+engine does (``nexus.db.fake_engine.constraints.ConstraintViolation``: the SQLSTATE and, for a named constraint, its name).
 ``PROBES`` maps a ledger's constraint key to its probe. ``tests/db/test_fake_engine_constraints.py`` runs every probe, and
 ``tests/db/test_fake_engine_constraint_parity.py`` fails when a ledger marks a constraint enforced that has no probe here,
 so "enforced" is a claim a test has checked and not a word in a dict.
@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from nexus.db.engine_constraints import CHECK, FOREIGN_KEY, NOT_NULL, UNIQUE, ConstraintLedger, ConstraintViolation, key
+from nexus.db.fake_engine.constraints import CHECK, FOREIGN_KEY, NOT_NULL, UNIQUE, ConstraintLedger, ConstraintViolation, key
 from nexus.db.inmemory_pipeline import (
     _CHUNK_NOT_NULL,
     _PAGE_NOT_NULL,

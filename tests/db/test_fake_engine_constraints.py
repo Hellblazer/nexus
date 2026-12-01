@@ -14,7 +14,7 @@ import json
 import httpx
 import pytest
 
-from nexus.db.engine_constraints import CHECK, NOT_NULL, ConstraintLedger, ConstraintViolation
+from nexus.db.fake_engine.constraints import CHECK, NOT_NULL, ConstraintLedger, ConstraintViolation
 from nexus.db.inmemory_pipeline import InMemoryPipelineEngine, make_in_memory_pipeline_db
 from tests._fake_constraint_probes import LEDGERS, PROBES
 

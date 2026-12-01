@@ -39,7 +39,7 @@ from typing import Any, Callable
 
 import httpx
 
-from nexus.db.engine_constraints import (
+from nexus.db.fake_engine.constraints import (
     CHECK, FOREIGN_KEY, UNIQUE, ConstraintLedger, ConstraintViolation, key, require_not_null,
 )
 from nexus.db.engine_reasons import UNREGISTERED_COLLECTION_REASON

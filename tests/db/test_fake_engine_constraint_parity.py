@@ -3,7 +3,7 @@
 
 Incident: STEP-6 of the 0.1.202/0.1.203 cut. Its simulator took every write; the real 0.1.203 engine refused them (the
 live-tuple unique index, the ``collection_id`` NOT NULL/CHECK, the id foreign keys), and the first run that met the
-engine was the production one. Each fake that stores rows declares a ``ConstraintLedger`` (``nexus.db.engine_constraints``):
+engine was the production one. Each fake that stores rows declares a ``ConstraintLedger`` (``nexus.db.fake_engine.constraints``):
 every constraint the changelogs put on the tables it fakes, ENFORCED (and probed, ``tests/_fake_constraint_probes.py``) or
 WAIVED with a reason. ``tests/_engine_constraint_scan.py`` reads the net constraints out of the Liquibase changelogs.
 
@@ -27,7 +27,7 @@ import functools
 
 import pytest
 
-from nexus.db.engine_constraints import ConstraintLedger
+from nexus.db.fake_engine.constraints import ConstraintLedger
 from tests._engine_constraint_scan import Scan, scan
 from tests._fake_constraint_probes import LEDGERS, PROBES
 

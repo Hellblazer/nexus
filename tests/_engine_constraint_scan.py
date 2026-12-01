@@ -4,7 +4,7 @@
 ``scan({"pdf_pages", ...})`` walks ``db.changelog-master.xml`` in include order, takes the SQL of every ``<sql>`` body
 (never a ``<rollback>``, never a comment, never a dollar-quoted function body) and replays the statements that make or
 unmake a constraint, so the answer is the net set a fresh migration leaves, not every constraint that ever existed.
-Keys are ``<table>:<kind>:<name>`` as ``nexus.db.engine_constraints`` defines them.
+Keys are ``<table>:<kind>:<name>`` as ``nexus.db.fake_engine.constraints`` defines them.
 
 What it reads: ``CREATE TABLE`` (column NOT NULL, inline and named table constraints), ``ALTER TABLE`` ``ADD CONSTRAINT``
 (PRIMARY KEY, UNIQUE, FOREIGN KEY, CHECK), ``ADD COLUMN ... NOT NULL``, ``ALTER COLUMN ... SET/DROP NOT NULL``,
