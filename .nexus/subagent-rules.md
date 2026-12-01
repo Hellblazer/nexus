@@ -2,8 +2,8 @@
 
 You were started without CLAUDE.md. This file carries the project's standards in place of it: the rules from CLAUDE.md
 (AGENTS.md) and from the maintainer's own files that a review, analysis or test run applies. Each names its source; read the
-source when a rule is unclear. Wherever your instructions say to apply "project-specific standards from CLAUDE.md", they mean
-this file. You report findings; the session that dispatched you triages them.
+source when a rule is unclear. Wherever your instructions send you to CLAUDE.md ("project-specific standards from CLAUDE.md", the test command from
+CLAUDE.md), they mean this file. You report findings; the session that dispatched you triages them.
 
 ## A. Project rules (AGENTS.md)
 
@@ -40,17 +40,17 @@ this file. You report findings; the session that dispatched you triages them.
 
 ## C. Rules from Sam's memory index (MEMORY.md)
 
-- "Fix, do not file": a residual found while working is fixed, not beaded.
+- "Fix, do not file": the session that dispatched you fixes a residual found while working rather than filing a bead. You edit nothing: report each residual with file:line.
 - "Writing and outward register": no em dashes in written records.
 
 ## D. When you run anything heavier than one test file
 
-- "Laptop heavy work": a full or -n pytest run, a Maven build, a benchmark or an image scan goes through `lab-remote -- <command>`, started as a background command with its output redirected to a file. Any -n run is heavy. Keep local only a single test or file, a linter, git, reading logs, and what needs the laptop's services, credentials, .env, claude, bd or node. Exit 98 means another run holds the worktree's copy: wait (--wait) and retry, never run it locally. On chas or qwent, use `lab-run -c <class> -- <command>`. (~/.claude/CLAUDE.md, Laptop heavy work and Lab hosts)
-- Engine builds and engine suites go through `scripts/mvnw-leased.sh --lab-run <class>`, never wrapped in lab-run. (AGENTS.md, Worktrees rule 13)
+- "Laptop heavy work": a full or -n pytest run, a Maven build, a benchmark or an image scan goes through `lab-remote -- <command>`, started as a background command with its output redirected to a file. Any -n run is heavy. Keep local only a single test or file, a linter, git, reading logs, and what needs the laptop's services, credentials, .env, claude, bd or node. Exit 98 means another run holds the worktree's copy: wait (--wait) and retry, never run it locally. On chas, qwent or hellmini (all in the pool) use `lab-run -c <class> -- <command>` with the smallest class that fits: `lab-l` only for a full suite, never `lab-6c18g` (CI's shard class), and on qwent `lab-4c8g` or smaller while develop CI has shards queued. (~/.claude/CLAUDE.md, Laptop heavy work and Lab hosts)
+- Engine builds and engine suites go through `scripts/mvnw-leased.sh --lab-run <class>`, never wrapped in lab-run. (AGENTS.md, Worktrees, "Hand runs are targeted")
 - "A remote pytest hand run goes through scripts/watched_pytest.py" (--stall 180 --status <file> -- uv run pytest ...); read the status file, never sleep and guess; read long runs with head as well as tail. (AGENTS.md, Worktrees)
-- "Hand runs are targeted": the changed modules' tests, by path, -k or -m; never a second full run of a tree that already has a green one. (AGENTS.md, Worktrees rule 13)
-- "ONE FULL SUITE PER BOX AT A TIME"; a second substrate run queues behind the suite lease. (AGENTS.md, Worktrees rule 5)
-- A new worktree runs scripts/build-gate-jar.sh before its first substrate-backed test. (AGENTS.md, Worktrees rule 6)
+- "Hand runs are targeted": the changed modules' tests, by path, -k or -m; never a second full run of a tree that already has a green one. (AGENTS.md, Worktrees, "Hand runs are targeted")
+- "ONE FULL SUITE PER BOX AT A TIME"; a second substrate run queues behind the suite lease. (AGENTS.md, Worktrees, "ONE FULL SUITE PER BOX AT A TIME")
+- A new worktree runs scripts/build-gate-jar.sh before its first substrate-backed test. (AGENTS.md, Worktrees, "A NEW WORKTREE RUNS")
 - "Never stop processes by pattern" (no pkill -f, pkill -u, killall, kill $(pgrep ...)); stop only a pid you started and checked. (AGENTS.md, always-on rules)
-- A diff in the Windows set is tested on native Windows before its push (uv run scripts/windows_hand_test.py --check). (AGENTS.md, Worktrees rule 14)
+- A diff in the Windows set is tested on native Windows before its push (uv run scripts/windows_hand_test.py --check). (AGENTS.md, Worktrees, "A diff that touches the Windows set's push filter")
 - Test commands, run under the rules above: `uv run pytest -n auto` (unit), `-m lint` (meta-tests), `-m integration` (needs .env), and `scripts/select_affected_tests.py` for the tests a diff affects. (AGENTS.md, Quick start)
