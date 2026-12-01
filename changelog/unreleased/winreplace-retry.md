@@ -1,0 +1,3 @@
+### Fixed
+
+- Provisioning no longer fails when Windows holds a freshly written file for a moment. Every atomic temp-then-replace write in `pg_provision` (the credentials file and its token and diagnostic backfills, the secret file, `pg_hba.conf`, the managed conf) now retries `os.replace` up to five times over about a second on Windows when it gets `PermissionError` (WinError 5 or 32, a virus scanner or indexer holding the temp file), then raises the original error. POSIX is still one bare call. Seen as the `test_binary_not_found_raises` failure in Windows rehearsal run 46740296752. The retry is `nexus.daemon.replace_guard.replace_with_retry`, which gained `delays` and `raise_original`.

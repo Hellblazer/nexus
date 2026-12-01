@@ -70,29 +70,38 @@ def replace_with_retry(
     platform: str | None = None,
     sleep: Callable[[float], None] = time.sleep,
     replace: Callable[[str | os.PathLike[str], str | os.PathLike[str]], object] = os.replace,
+    delays: Sequence[float] = RETRY_DELAYS_S,
+    raise_original: bool = False,
 ) -> None:
     """``os.replace(src, dst)``; on Windows a ``PermissionError`` is retried.
 
-    POSIX: one call, exactly as before. Windows: up to ``len(RETRY_DELAYS_S) +
-    1`` attempts, then :class:`ReplaceBlockedError` chained from the last
-    ``PermissionError``. Any other error propagates at once; only a sharing
-    violation is worth waiting for.
+    POSIX: one call, exactly as before. Windows: up to ``len(delays) + 1``
+    attempts, sleeping ``delays[i]`` after the i-th failure, then
+    :class:`ReplaceBlockedError` chained from the last ``PermissionError``, or
+    that ``PermissionError`` itself when *raise_original* (a caller whose error
+    is not about an installed file, such as a credentials write, where the
+    "stop the storage service" remedy would mislead). Any other error
+    propagates at once; only a sharing violation or a scanner's hold (WinError
+    32, WinError 5) is worth waiting for.
     """
     if not _is_windows(platform):
         replace(src, dst)
         return
     last: PermissionError | None = None
-    for attempt in range(len(RETRY_DELAYS_S) + 1):
+    for attempt in range(len(delays) + 1):
         try:
             replace(src, dst)
             return
         except PermissionError as exc:
             last = exc
-            if attempt < len(RETRY_DELAYS_S):
+            if attempt < len(delays):
                 _log.info(
                     "replace_retry", dst=str(dst), attempt=attempt + 1, error=str(exc),
                 )
-                sleep(RETRY_DELAYS_S[attempt])
+                sleep(delays[attempt])
+    if raise_original:
+        assert last is not None
+        raise last
     raise ReplaceBlockedError(
         f"cannot replace {dst}: it is held open ({last}). {_REMEDY}"
     ) from last

@@ -120,6 +120,7 @@ from nexus._smart_app_control import execution_blocked as _sac_execution_blocked
 from nexus._smart_app_control import state as smart_app_control_state
 from nexus._winsec import grant_user_tree_access, restrict_to_owner
 from nexus.bounded_subprocess import run_bounded
+from nexus.daemon.replace_guard import replace_with_retry
 from nexus.db.pg_auth import (
     SCRAM,
     cluster_auth_state,
@@ -1493,23 +1494,20 @@ def _configure_cluster(pgdata: Path, port: int) -> None:
 #: Age past which a staged conf file is taken to be a killed writer's (nexus-bt46b).
 _STALE_STAGING_S: float = 600.0
 
-#: Windows: ``os.replace`` needs delete access to the conf, so a handle another
-#: process holds without delete sharing (an indexer, antivirus) fails it with a
-#: sharing violation for a moment. Bounded retries before giving up.
-_REPLACE_RETRIES: int = 5
-_REPLACE_RETRY_SLEEP_S: float = 0.1
+#: Windows: ``os.replace`` needs delete access to its target, so a handle another
+#: process holds without delete sharing (an indexer, antivirus scanning the file
+#: just written, WinError 5 or 32) fails it for a moment. Five attempts over about
+#: a second, then the original error; POSIX is one bare call.
+_REPLACE_DELAYS_S: tuple[float, ...] = (0.1, 0.2, 0.3, 0.4)
 
 
-def _replace_retrying(src: str, dst: Path) -> None:
-    """``os.replace``, retried briefly on a Windows sharing violation."""
-    for attempt in range(_REPLACE_RETRIES):
-        try:
-            os.replace(src, dst)
-            return
-        except PermissionError:
-            if os.name != "nt" or attempt == _REPLACE_RETRIES - 1:
-                raise
-            time.sleep(_REPLACE_RETRY_SLEEP_S)
+def _replace_retrying(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+    """``os.replace`` for every atomic temp-then-replace write in this module,
+    retried briefly on Windows (Windows flake run 46740296752)."""
+    replace_with_retry(
+        src, dst, sleep=time.sleep, replace=os.replace,
+        delays=_REPLACE_DELAYS_S, raise_original=True,
+    )
 
 
 def _replace_conf(conf_path: Path, text: str) -> None:
@@ -2740,7 +2738,7 @@ def _write_credentials(
         with os.fdopen(tmp_fd, "w", encoding="utf-8") as fh:
             restrict_to_owner(tmp_path)  # before any secret byte is written; os.fchmod does not exist on Windows
             fh.write(content)
-        os.replace(tmp_path, creds_path)
+        _replace_retrying(tmp_path, creds_path)
     except Exception:
         try:
             os.unlink(tmp_path)
@@ -2774,7 +2772,7 @@ def _persist_service_token(creds_path: Path, service_token: str) -> None:
         with os.fdopen(tmp_fd, "w", encoding="utf-8") as fh:
             restrict_to_owner(tmp_path)  # before any secret byte is written; os.fchmod does not exist on Windows
             fh.write(content)
-        os.replace(tmp_path, creds_path)
+        _replace_retrying(tmp_path, creds_path)
     except Exception:
         try:
             os.unlink(tmp_path)
@@ -2807,7 +2805,7 @@ def _persist_diag_credentials(creds_path: Path, diag_pass: str) -> None:
         with os.fdopen(tmp_fd, "w", encoding="utf-8") as fh:
             restrict_to_owner(tmp_path)  # before any secret byte is written; os.fchmod does not exist on Windows
             fh.write(content)
-        os.replace(tmp_path, creds_path)
+        _replace_retrying(tmp_path, creds_path)
     except Exception:
         try:
             os.unlink(tmp_path)
@@ -2828,7 +2826,7 @@ def _write_secret_file(path: Path, content: str) -> None:
         with os.fdopen(tmp_fd, "w", encoding="utf-8") as fh:
             restrict_to_owner(tmp_path)
             fh.write(content)
-        os.replace(tmp_path, path)
+        _replace_retrying(tmp_path, path)
     except Exception:
         with contextlib.suppress(OSError):
             os.unlink(tmp_path)
@@ -2931,7 +2929,7 @@ def _replace_hba(hba: Path, data: bytes) -> None:
             fh.write(data)
         with contextlib.suppress(OSError):
             shutil.copymode(hba, tmp_path)
-        os.replace(tmp_path, hba)
+        _replace_retrying(tmp_path, hba)
     except Exception:
         with contextlib.suppress(OSError):
             os.unlink(tmp_path)
