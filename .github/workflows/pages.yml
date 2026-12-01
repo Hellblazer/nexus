@@ -11,13 +11,16 @@
 # (cancel-in-progress stays false: a half-cancelled Pages deploy can leave
 # the environment pointing at a torn artifact). Publish-only, no tests.
 #
-# deploy-pages is tried twice in the same attempt (nexus-uybfq). It lists the
-# run's artifacts right after upload-pages-artifact, and that listing is
-# eventually consistent: it has returned "No artifacts named github-pages"
-# one second after the upload step succeeded (runs 45454959108, 45463915362,
-# 45467150726). The failure is before any deployment is created, so a second
-# try is safe, and it must not re-upload: a rerun of the run uploads a second
-# artifact and deploy-pages then refuses ("Multiple artifacts ... count is 2").
+# deploy-pages is tried up to three times in the same attempt (nexus-uybfq).
+# It lists the run's artifacts right after upload-pages-artifact, and that
+# listing is eventually consistent: it has returned "No artifacts named
+# github-pages" one second after the upload step succeeded (runs 45454959108,
+# 45463915362, 45467150726; upstream actions/deploy-pages#451 reports lags up
+# to ~46 s). A retry runs only when the previous try failed before creating a
+# deployment (empty page_url), so no second deployment is made, and nothing
+# re-uploads: a rerun of the run uploads a second artifact and deploy-pages
+# then refuses ("Multiple artifacts ... count is 2"). Every try continues on
+# error; the last step fails the job unless one try succeeded.
 name: Pages
 
 on:
@@ -43,7 +46,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: github-pages
-      url: ${{ steps.deployment_retry.outputs.page_url || steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment_retry2.outputs.page_url || steps.deployment_retry.outputs.page_url || steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/configure-pages@v5
@@ -53,9 +56,26 @@ jobs:
       - id: deployment
         uses: actions/deploy-pages@v4
         continue-on-error: true
-      - name: Wait for the artifact listing to catch up
-        if: steps.deployment.outcome == 'failure'
-        run: sleep 30
+      - name: Wait for the artifact listing to catch up (20 s)
+        if: steps.deployment.outcome == 'failure' && steps.deployment.outputs.page_url == ''
+        run: |
+          echo "::warning::deploy-pages found no artifact on try 1; retrying in 20 s (nexus-uybfq)"
+          sleep 20
       - id: deployment_retry
-        if: steps.deployment.outcome == 'failure'
+        if: steps.deployment.outcome == 'failure' && steps.deployment.outputs.page_url == ''
         uses: actions/deploy-pages@v4
+        continue-on-error: true
+      - name: Wait for the artifact listing to catch up (60 s)
+        if: steps.deployment_retry.outcome == 'failure' && steps.deployment_retry.outputs.page_url == ''
+        run: |
+          echo "::warning::deploy-pages found no artifact on try 2; retrying in 60 s (nexus-uybfq)"
+          sleep 60
+      - id: deployment_retry2
+        if: steps.deployment_retry.outcome == 'failure' && steps.deployment_retry.outputs.page_url == ''
+        uses: actions/deploy-pages@v4
+        continue-on-error: true
+      - name: Fail unless a deploy try succeeded
+        if: steps.deployment.outcome != 'success' && steps.deployment_retry.outcome != 'success' && steps.deployment_retry2.outcome != 'success'
+        run: |
+          echo "::error::every deploy-pages try failed (nexus-uybfq); remedy: gh workflow run pages.yml --ref develop, never a rerun"
+          exit 1
