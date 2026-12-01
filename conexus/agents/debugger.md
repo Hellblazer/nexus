@@ -116,7 +116,7 @@ Your final output MUST include a clearly labeled next-step recommendation for th
 
 **Condition**: ALWAYS after identifying root cause
 **Rationale**: Bugs must be fixed after diagnosis
-**Mechanism**: You do not have the Agent tool, your caller orchestrates the chain. Include this block at the end of your output:
+**Mechanism**: Your caller orchestrates the chain; you do not dispatch agents. Include this block at the end of your output:
 
 ```
 ## Next Step: developer

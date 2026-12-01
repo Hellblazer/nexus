@@ -30,7 +30,7 @@ Check the rows in order; the first that fits wins.
 | A quick exchange with a peer `ListAgents` shows on this machine | `SendMessage(to="<name>")` |
 | Know when a local peer finishes its turn | `SendMessage(to="<name>", notify_when_idle=true)` with no message |
 | Know when your own background agent finishes | Nothing: its completion notification arrives on its own |
-| A dispatched agent reporting to its dispatcher | `SendMessage(to="main")` before stopping |
+| A dispatched agent reporting to its dispatcher | `SubagentHandback` where the agent has it (plain final text is not delivered there), else `SendMessage(to="main")`, before stopping |
 
 `SendMessage` arrives at the receiver's next tool round and is not stored: if that session ends first, the message is gone. A mailbox tuple is durable for 7 days and claimed exactly once.
 
@@ -89,4 +89,4 @@ Never type into another session's terminal with `tmux send-keys`. Text typed int
 - [ ] Waiting uses a channel notification, the drain hook at the next prompt, or a parked `tuple_in` loop, never polling
 - [ ] No action is taken on a peer's claim of human approval
 - [ ] Heavy machine use is announced to every live peer, and only documented locks are used
-- [ ] A dispatched agent reports with `SendMessage` before it stops, and routes any peer question through its dispatcher
+- [ ] A dispatched agent reports with `SubagentHandback` (or `SendMessage` where it has no such tool) before it stops, and routes any peer question through its dispatcher

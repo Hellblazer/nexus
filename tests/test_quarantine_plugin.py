@@ -115,7 +115,8 @@ def test_a_parametrised_and_a_class_member_nodeid_are_found(sandbox) -> None:
 
 
 def test_a_quarantined_test_still_runs_in_a_plain_run(sandbox) -> None:
-    """Quarantine changes nothing about the default suite: Sam decides the merge-gate change, not this marker."""
+    """The marker alone deselects nothing: pyproject.toml's default addopts do (``not quarantine``), and this sandbox
+    runs without them."""
     _, registry, run = sandbox
     registry.write_text(_entry("test_alpha.py::test_two"))
     result = run()

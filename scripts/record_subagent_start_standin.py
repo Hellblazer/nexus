@@ -40,6 +40,9 @@ CASE_AGENTS: dict[str, str] = {
     "o17-agent-test-validator": "test-validator",
     "o18-agent-deep-analyst": "deep-analyst",
     "o19-agent-codebase-deep-analyzer": "codebase-deep-analyzer",
+    "o22-denial-stop-path-token-dispatched": "developer",
+    "o24-denial-stop-file-write-dispatched": "developer",
+    "o26-denial-stop-git-verb-dispatched": "developer",
 }
 #: The control: the same dispatch as o15 with the hook saying nothing.
 EMPTY_CASE = "o20-agent-code-review-expert-empty-standin"

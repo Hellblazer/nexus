@@ -284,6 +284,17 @@ def test_the_autolink_recipe_gives_the_json_shape_the_auto_linker_reads() -> Non
     assert [(c.target_tumbler, c.link_type) for c in contexts] == [("1.2.3", target["link_type"])]
 
 
+def test_the_protocol_write_back_agrees_with_the_t1_section() -> None:
+    """nexus-y1ijm.2: the T1 section is the rule (T2 only for a record the brief or the agent definition requires); the protocol
+    block's write-back line used to send every agent to T2 for 'decisions and findings'."""
+    from nexus.hooks.subagent_start import _NX_T1
+
+    assert "T2 memory_put only for a record your brief or your agent definition requires" in _NX_T1
+    for block in (_AGENT_PROTOCOL, _AGENT_PROTOCOL_BEADS):
+        assert "`memory_put` only for a record your brief or agent definition requires" in block
+        assert "decisions and findings" not in block and "Findings not stored are lost" not in block
+
+
 def test_the_protocol_keeps_the_pre_flight_reads_mandatory_and_names_the_only_valid_skip() -> None:
     p = _AGENT_PROTOCOL.lower()
     assert "mandatory" in p and "feels directly available" in p

@@ -116,7 +116,7 @@ When your investigation reveals issues requiring planned remediation, your final
 
 **Condition**: When investigation requires implementation plan
 **Rationale**: Deep analysis findings often require planned remediation
-**Mechanism**: You do not have the Agent tool, your caller orchestrates the chain. Include this block at the end of your output when applicable:
+**Mechanism**: Your caller orchestrates the chain; you do not dispatch agents. Include this block at the end of your output when applicable:
 
 ```
 ## Next Step: strategic-planner

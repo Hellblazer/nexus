@@ -264,6 +264,15 @@ def test_the_deny_message_gives_the_working_shape(primary):
     assert reason.splitlines()[0].startswith("Denied:"), reason
 
 
+def test_the_deny_message_says_stop_and_hand_back_not_rephrase(primary):
+    """nexus-y1ijm.2: the strict-mode deny said "rephrase"; it says what the target deny says."""
+    reason = _verdict(f"git -C {shell_path(primary)} commit -m x", primary)["permissionDecisionReason"]
+    low = reason.lower()
+    assert "stop and hand back to the caller" in low and "do not reword or reroute" in low, reason
+    assert "hiding a denied command behind a symlink, script file or wrapper is a violation" in low, reason
+    assert "rephrase" not in low, reason
+
+
 def test_reads_are_untouched(primary, worktree):
     """Control: read-only git passes without the carve-out, as before."""
     assert _allowed(f"git -C {shell_path(worktree)} status --short", primary)

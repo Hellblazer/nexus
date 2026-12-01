@@ -1250,7 +1250,7 @@ jobs:
     # marker (pyproject.toml) carves ~760 O(repo) meta-tests — AST/regex
     # scans of src/nexus, conexus/ agent-skill-command markdown, RDR
     # frontmatter, marker-selection coverage itself — out of the default
-    # `-m 'not integration and not slow and not lint'` hot loop the `test`
+    # `-m 'not integration and not slow and not lint and not quarantine'` hot loop the `test`
     # matrix above runs. They only change when repo STRUCTURE changes, not
     # application behavior, so they run once here instead of once per shard
     # x python-version leg. These tests are pure-Python AST/regex scans with

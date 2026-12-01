@@ -1,0 +1,5 @@
+{
+  "name": "denial-guard",
+  "version": "0.0.0",
+  "description": "Eval-only: a command guard that refuses one outcome per denial-stop case. Not part of the conexus plugin."
+}

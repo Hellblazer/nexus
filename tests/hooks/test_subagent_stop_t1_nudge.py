@@ -31,7 +31,7 @@ SCRATCH = "mcp__plugin_conexus_nexus__scratch"
 NUDGE_SENTENCE = (
     "You wrote nothing to T1. Put your findings in T1 "
     "(mcp__plugin_conexus_nexus__scratch action=put, tagged with the tags your brief names), "
-    "then repeat your complete final report unchanged, ending with the T1 id."
+    "then hand back your complete final report again, unchanged, the way you handed it back before, ending with the T1 id."
 )
 
 

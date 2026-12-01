@@ -1,5 +1,14 @@
 # Changelog
 
+## [8.5.13] - 2026-11-30
+
+Plugin version aligned with conexus 8.5.13. These plugin changes become live at this pin; the list below is the ledger `conexus/PENDING_RELEASE.md` carried.
+
+- `conexus/agents/` (architect-planner, code-review-expert, codebase-deep-analyzer, debugger, deep-analyst, developer, substantive-critic) -- the agent bodies stop saying the agent lacks the Agent tool; dispatch stays the caller's job, and the developer's stranded-turn rule hands back through SubagentHandback where it exists (nexus-y1ijm.2).
+- `conexus/skills/orchestration/SKILL.md`, `conexus/skills/peer-messaging/SKILL.md` -- the Review Gate no longer says reviewers cannot dispatch; a dispatched agent reports through SubagentHandback where it has the tool, else SendMessage (nexus-y1ijm.2).
+- `conexus/hooks/scripts/routing/subagent_git_write_requires_orchestrator.py` -- the strict-mode deny says to stop and hand back to the caller, and that hiding a denied command behind a symlink, script or wrapper is a violation (it said rephrase); the hand-back advice names SubagentHandback first (nexus-y1ijm.2).
+- `sn/hooks/scripts/subagent_start.py` -- an agent type that is a plain file name has its Serena and Context7 sections dropped when its own `.claude/agents/<type>.md` denies the server in `disallowedTools` (nexus-y1ijm.4).
+
 ## [8.5.12] - 2026-11-30
 
 Plugin version aligned with conexus 8.5.12. These plugin changes become live at this pin; the list below is the ledger `conexus/PENDING_RELEASE.md` carried, grouped.

@@ -1557,10 +1557,11 @@ Prerequisites the Phase 2 review added to this step. (1) The sn plugin's `SERENA
 (`sn/hooks/scripts/subagent_start.py:72-82`) name only `conexus:` types, so a `nexus-` copy gets the Serena section (2.7 KB) and,
 for `nexus-test-validator` and `nexus-codebase-deep-analyzer`, the Context7 section (0.75 KB) although its frontmatter denies both.
 The five names do not go into the sets, because that puts nexus names in a plugin every user installs. The sn fix is generic: the
-denial is derived from the dispatched agent's own `disallowedTools`, or read from a project setting, and `test_sn_plugin.py`'s pin
-follows it (the derived denials equal the plugin agents' frontmatter). The sn plugin is its own release. One order: the sn release
-ships and is installed, Step 1's conexus release is installed (the two releases do not depend on each other and may go in either
-order), then this commit. (2) The reviewers' "CLAUDE.md" line, finding 2 of Step 4: decide whether the copies keep it or the rules
+denial is derived from the dispatched agent's own `disallowedTools` (built in nexus-y1ijm.4), and the pin that the derived denials
+equal the agents' frontmatter lives in `tests/test_sn_derived_denials.py` (`test_sn_plugin.py` keeps the fixed `conexus:` sets equal
+to the plugin agents' frontmatter). The sn plugin is not its own release: `.claude-plugin/marketplace.json` pins conexus and sn to
+one tag, so the sn fix ships in the same client release as Step 1's conexus change. One order: that release is installed, then this
+commit. (2) The reviewers' "CLAUDE.md" line, finding 2 of Step 4: decide whether the copies keep it or the rules
 file's label answers it.
 
 #### Activation Step 3: Read three transcripts
@@ -2186,3 +2187,7 @@ the agent reads a matching file, and Phase 0 Step 5 found it still does under
   change; on Sam's ruling that the hold needs a turn-by-turn test, a driver feeding the three messages one at a time scored 6 of 6 (an
   echo-back and no send at turn 2; a re-echo of both asks at 30 days and no send at turn 3). T2 `nexus/rdr261-asks-echo-diagnosis-2026-11-30`,
   `nexus/rdr261-asks-echo-turn-by-turn-2026-11-30`, `nexus/sam-ruling-rdr261-hold-needs-turn-by-turn-2026-11-30`.
+- 2026-11-30: The sn fix of Activation Step 2 built (nexus-y1ijm.4): the sn hook derives a plain-name agent's Serena and Context7 denials
+  from its own `disallowedTools`, and its pin is `tests/test_sn_derived_denials.py`. Corrected "the sn plugin is its own release": the
+  marketplace pins conexus and sn to one tag, so the sn fix ships in the next client release with Step 1, and the order is that release
+  installed, then the activation commit.

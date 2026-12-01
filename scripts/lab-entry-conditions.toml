@@ -59,7 +59,7 @@ note = "Checklist item 1 (the whole engine suite). Runs the upgrade rehearsal an
 workflow = "service-ci.yml"
 job = "java-test-and-drift-guard"
 step = "Run Java test suite"
-run_contains = "./mvnw -q test -Dnexus.ddl.suite=main"
+run_contains = '-Dnexus.ddl.suite=main "-Dnexus.ddl.run='
 ci_flags = ["-Dnexus.ddl.suite=main"]
 command = [
   "rm -rf service/target/surefire-reports",
@@ -311,6 +311,13 @@ reason = "A per-shard passed-count floor over CI's own shard output; a hand run 
 # Every script or test file a CI run block invokes that is not a [[check]] or [[prerequisite]] above. `reason` says why no
 # lab twin is listed; `ci_workflow`, `ci_job` and `ci_step` name the step that runs it (checked); `hand_path`, where
 # there is one, is how a lane already runs it.
+
+[[excluded]]
+script = "scripts/quarantine_report.py"
+ci_workflow = "service-ci.yml"
+ci_job = "java-test-and-drift-guard"
+ci_step = "Run Java test suite"
+reason = "Computes the -Dtest exclusion that drops the java entries of tests/quarantine.toml from the two mvnw test steps (nexus-2jomg.6). The hand commands of engine-main-suite and engine-integration-group pass no exclusion and run the whole suite, which is the stricter gate; a lane that wants CI's selection runs the script itself."
 
 [[excluded]]
 script = "scripts/check_engine_release_floor.py"
