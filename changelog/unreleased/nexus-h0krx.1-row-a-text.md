@@ -1,0 +1,3 @@
+### Changed
+
+- **The `subagent_git` strict and target row A deny text says the target counts as a main checkout, not a linked worktree, and tells the agent not to reword or reroute.** "Primary checkout" named the wrong thing for a plain repository; "counts as" also covers a target the guard could not resolve and counted as a main checkout. The text still says to stop and hand back, and is no longer than the old text (158 bytes against 160), so the forced-strict clause (a settings file that could not be read) keeps the room it had under the 400-byte cap. Message only, no change to what is denied (nexus-h0krx.1).

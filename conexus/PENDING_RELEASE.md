@@ -47,4 +47,6 @@ it is until moved back deliberately.
 
 ONE PATH PER BULLET, on the bullet's FIRST line.
 
+- `conexus/hooks/scripts/routing/_git_target.py`: the row A deny text says the target counts as a main checkout, not a linked worktree, and adds "do not reword or reroute"; message only, no decision changes. Inert until the next client release moves the conexus pin, nexus-h0krx.1.
+
 ## Deferred to the next client release

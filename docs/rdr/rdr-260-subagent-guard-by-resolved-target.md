@@ -74,9 +74,11 @@ separate step under T2 `nexus/sam-ruling-retire-strict-guard-2026-11-30`.
 Two rulings still apply to row A. The escape: a `# routing-allow: <reason>` comment
 passes no command under `target` (Decided at accept, item 9). The Windows ceiling: the
 hook's p95 on native Windows stays 1,000 ms, to be re-measured on an idle host before the
-soak (item 10). Both are in T2 `nexus/sam-ruling-rdr260-escape-and-windows-ceiling-2026-11-30`. The Phase 1 deny text for row A names the primary
-as the judged target, does not tell the agent to reword the command, and tells it to stop
-and hand back when it thinks the target is allowed.
+soak (item 10). Both are in T2 `nexus/sam-ruling-rdr260-escape-and-windows-ceiling-2026-11-30`. The Phase 1 deny text for row A says that
+the target counts as a main checkout, not a linked worktree (which covers the fail-closed
+placements, where the guard could not resolve the target and counts it as a main checkout),
+tells the agent to stop and hand back when it thinks the target is allowed, and tells it not to
+reword or reroute (T2 `nexus/sam-ruling-8513-shakeout-followups-2026-12-01`).
 
 **Precedence.** This amendment governs wherever later text disagrees with it. The sections
 below describe the design that was accepted on 2026-11-29; where they name a row, a
