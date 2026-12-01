@@ -6,6 +6,18 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [8.5.13] - 2026-11-30
+
+Pairs with engine-service-v0.1.206 (`REQUIRED_ENGINE_VERSION` (0, 1, 206), unchanged from 8.5.12). Client-only: no engine change and no wire-ledger entry.
+
+### Changed
+
+- **The sn SubagentStart hook drops the Serena and Context7 sections for any agent whose own file denies the server.** Until now only the ten `conexus:` agent types in two fixed sets lost those sections, so an agent from a project's `.claude/agents/` or the user's agents directory that denies `mcp__plugin_sn_serena` or `mcp__plugin_sn_context7` still received 2.7 KB and 0.75 KB of guidance for tools it cannot call. A dispatched type that is a plain file name is now looked up as `.claude/agents/<type>.md` in the closest directory walking up from the working directory to the first `.git`, then under `CLAUDE_PROJECT_DIR`, then in the user's agents directory (`CLAUDE_CONFIG_DIR` or `~/.claude`), and its `disallowedTools` frontmatter decides. Only a server-level entry (`mcp__plugin_sn_serena`, or `mcp__plugin_sn_serena__*`) counts; a `tools:` allowlist is not read. A file that is missing, unreadable, not a regular file, too long to close its frontmatter inside 8 KB, or named differently from its type leaves the fixed sets in charge, and a `conexus:` type is never looked up. An installed `worktree-developer` (the opt-in per-worktree Serena agent, which denies the shared Serena) now loses the shared Serena section; its worktree section is unchanged. The plugin names no project's agents. Ships in the next client release, which moves the sn pin. (nexus-y1ijm.4)
+
+### Fixed
+
+- **The SubagentStart Completion row, the agent bodies and the strict-mode git deny no longer contradict the tools and rules they sit beside (nexus-y1ijm.2).** The Completion row said a foreground agent's final message is the hand-back; where `SubagentHandback` exists, plain final text is not delivered to the caller, so the row now says to hand back through `SubagentHandback`, else `SendMessage`, else the final message, and `peer-messaging` and the developer's stranded-turn rule say the same. The developer agent no longer says it has no Agent tool (it holds all tools but Serena; dispatching reviewers, a debugger or a planner stays the caller's job), and the six other agent bodies lose the same stale `Mechanism` claim. The injected agent protocol block no longer sends a dispatched agent to T2 for "decisions and findings": it follows the T1 section above it, T2 only for a record the brief or the agent definition requires. The strict-mode deny text of the RDR-260 guard said "rephrase"; it now says to stop and hand back to the caller and that hiding a denied command behind a symlink, script or wrapper is a violation, as the target-mode deny does. The SubagentStart output does not grow (the five seeded and capped worst cases are each smaller than before), and the eight eval stand-in mocks are re-recorded. Plugin-surface edits ship in the next plugin release; the hook text ships with the next client release.
+
 ## [8.5.12] - 2026-11-30
 
 Pairs with engine-service-v0.1.206 (`REQUIRED_ENGINE_VERSION` (0, 1, 206)). The engine half is `GET /v1/admin/storage` (nexus-6np86); the cloud deploy is the one paired with 8.5.12, at the tag push.
