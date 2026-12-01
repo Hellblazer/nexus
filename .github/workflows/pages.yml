@@ -10,6 +10,14 @@
 # predicate, so a page edit skips the pytest matrix); a concurrency group so back-to-back edits do not stack deploys
 # (cancel-in-progress stays false: a half-cancelled Pages deploy can leave
 # the environment pointing at a torn artifact). Publish-only, no tests.
+#
+# deploy-pages is tried twice in the same attempt (nexus-uybfq). It lists the
+# run's artifacts right after upload-pages-artifact, and that listing is
+# eventually consistent: it has returned "No artifacts named github-pages"
+# one second after the upload step succeeded (runs 45454959108, 45463915362,
+# 45467150726). The failure is before any deployment is created, so a second
+# try is safe, and it must not re-upload: a rerun of the run uploads a second
+# artifact and deploy-pages then refuses ("Multiple artifacts ... count is 2").
 name: Pages
 
 on:
@@ -35,7 +43,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment_retry.outputs.page_url || steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/configure-pages@v5
@@ -43,4 +51,11 @@ jobs:
         with:
           path: web/
       - id: deployment
+        uses: actions/deploy-pages@v4
+        continue-on-error: true
+      - name: Wait for the artifact listing to catch up
+        if: steps.deployment.outcome == 'failure'
+        run: sleep 30
+      - id: deployment_retry
+        if: steps.deployment.outcome == 'failure'
         uses: actions/deploy-pages@v4
