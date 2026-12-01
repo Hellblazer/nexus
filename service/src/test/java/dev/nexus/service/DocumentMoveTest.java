@@ -489,6 +489,26 @@ class DocumentMoveTest {
         assertThat(satellites(r)).containsEntry("document_aspects_moved", 0).containsEntry("document_aspects_replaced", 1);
     }
 
+    /**
+     * nexus-8ps97 round 3: on exactly equal extracted_at the smaller path wins by code point (the SQL form is COLLATE "C"), so mixed-case paths
+     * order as Java and Python order them. 'B.md' is smaller than 'a.md' in C and larger in a case-insensitive collation; a flipped comparison
+     * leaves the target's row.
+     */
+    @Test
+    void anEqualExtractedAtGoesToTheSmallerPathByCodePoint() {
+        su(ctx -> { PgContainerHelper.ensureAspectDocIdIndex(ctx); return null; });
+        Fx fx = pair("tiebreak");
+        String doc = seedDocs(fx, 1, 2).get(0);
+        seedAspect(fx.tgt(), doc, "a.md", "target-larger-path", NEWER);
+        seedAspect(fx.src(), doc, "B.md", "source-smaller-path", NEWER);
+
+        Map<String, Object> r = move(fx, List.of(doc));
+
+        assertThat(failedIds(r)).isEmpty();
+        assertThat(aspectRows(doc)).containsExactly(fx.tgt() + "|B.md|source-smaller-path");
+        assertThat(satellites(r)).containsEntry("document_aspects_moved", 1).containsEntry("document_aspects_replaced", 1);
+    }
+
     /** The other way: the source row is the newer extraction, so it moves and the target's older row goes (S6: the newer extraction is not deleted). */
     @Test
     void aTargetRowOfTheSameDocumentUnderAnotherPath_newerSourceMoves_targetRowIsReplaced() {
@@ -503,6 +523,30 @@ class DocumentMoveTest {
         assertThat(failedIds(r)).as("the move is not refused by the index").isEmpty();
         assertThat(aspectRows(doc)).containsExactly(fx.tgt() + "|p/s.md|source-wins");
         assertThat(satellites(r)).containsEntry("document_aspects_moved", 1).containsEntry("document_aspects_replaced", 1);
+    }
+
+    /**
+     * nexus-8ps97 round 3: the keep rule must not run before the path collision. The target holds X at p/xt.md (older) and ANOTHER
+     * document's row at p/shared.md; the source holds X at p/shared.md (newer). The newer X would win the keep rule, but its path is
+     * taken by the other document on the target, so it cannot move and is dropped by the path rule; if the keep rule had already deleted
+     * the target's older X, X would end with no row at all. X keeps exactly one row, the target's.
+     */
+    @Test
+    void aWinnerBlockedByAnotherDocumentsRowAtItsPath_leavesTheDocumentItsOtherRow() {
+        su(ctx -> { PgContainerHelper.ensureAspectDocIdIndex(ctx); return null; });
+        Fx fx = pair("blocked");
+        List<String> docs = seedDocs(fx, 2, 2);
+        String x = docs.get(0);
+        String y = docs.get(1);
+        seedAspect(fx.tgt(), x, "p/xt.md", "x-target-older", OLDER);
+        seedAspect(fx.src(), x, "p/shared.md", "x-source-newer", NEWER);
+        seedAspect(fx.tgt(), y, "p/shared.md", "y-target", NEWER);
+
+        Map<String, Object> r = move(fx, List.of(x));
+
+        assertThat(failedIds(r)).as("the move is not refused").isEmpty();
+        assertThat(aspectRows(x)).as("the document keeps exactly one row: the target's").containsExactly(fx.tgt() + "|p/xt.md|x-target-older");
+        assertThat(aspectRows(y)).as("the other document's row at the contested path stands").containsExactly(fx.tgt() + "|p/shared.md|y-target");
     }
 
     /**

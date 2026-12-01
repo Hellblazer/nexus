@@ -4235,7 +4235,7 @@ def aspects_duplicates_cmd(collection: str, apply: bool, as_json: bool) -> None:
         # a name that is an older label of a collection already read answers the same rows: count them once
         fresh = []
         for r in rows:
-            key = (r.doc_id, r.source_path, str(r.extracted_at))
+            key = (r.collection, r.doc_id, r.source_path, str(r.extracted_at))   # rows carry the collection's current label
             if key not in seen_rows:
                 seen_rows.add(key)
                 fresh.append(r)
@@ -4264,10 +4264,12 @@ def aspects_duplicates_cmd(collection: str, apply: bool, as_json: bool) -> None:
                         click.echo(f"Deleted {g.collection} {g.doc_id} {r.source_path}")
 
     examined = {"collections": len(collections) - len(unreadable), "rows": rows_examined}
+    not_read = f" Could not read {len(unreadable)} collection(s): {', '.join(unreadable)}." if unreadable else ""
     if as_json:
         click.echo(json.dumps({
             "applied": apply,
             "examined": examined,
+            "unreadable_collections": unreadable,
             "duplicates": [
                 {
                     "collection": g.collection, "doc_id": g.doc_id,
@@ -4280,7 +4282,7 @@ def aspects_duplicates_cmd(collection: str, apply: bool, as_json: bool) -> None:
         }, indent=2, default=str))
         return
 
-    scope = f"Examined {rows_examined} aspect row(s) in {len(collections)} collection(s)."
+    scope = f"Examined {rows_examined} aspect row(s) in {examined['collections']} collection(s).{not_read}"
     if not groups:
         click.echo(f"{scope} No document holds more than one aspect row.")
         return

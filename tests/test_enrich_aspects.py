@@ -724,7 +724,7 @@ class TestDefaultExtraction:
         dup = note("bocft duplicated note")    # two rows, as writers left them before the one-row rule
         # nexus-8ps97: the engine's unique index (aspects-006-2) refuses a second row for a document, and every writer (the live
         # upsert and both import verbs) replaces a document's other row. A store that holds duplicates is one from before the
-        # index, so the index is dropped here, the second row is copied in by SQL, and the index goes back after step 3 has
+        # index, so the index is dropped here, the second row is copied in by SQL, and the index goes back after step 4 has
         # cleaned the duplicates.
         from tests.upgrade._substrate_sql import lit, psql  # noqa: PLC0415 — deferred: boots the substrate lazily
         had_index = psql("SELECT to_regclass('nexus.idx_doc_aspects_id_doc_id_uq') IS NOT NULL").strip() == "t"

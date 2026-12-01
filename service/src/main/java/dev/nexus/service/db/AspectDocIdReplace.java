@@ -122,17 +122,38 @@ final class AspectDocIdReplace {
     /**
      * The one rule that says which of a document's two rows in a collection survives wherever a write is not a plain replace
      * (the import verbs, a document move, a collection re-home or rename, a tenant load): the newer {@code extracted_at}, then the
-     * smaller {@code source_path}. It is what {@code nx enrich aspects-duplicates} keeps and what {@code CatalogMoves.moveAspects}
-     * keeps. A live write is not judged by it: the extraction just made replaces what is stored.
+     * smaller {@code source_path}. It is what {@code nx enrich aspects-duplicates} keeps. (The document-absorb move
+     * {@code CatalogMoves.moveAspects} decides by role, the absorbing document's row against the absorbed one's, and compares nothing.)
+     * A live write is not judged by it: the extraction just made replaces what is stored.
+     *
+     * <p>The path comparison is by code point, in all three places that apply the rule: here, the SQL form below ({@code COLLATE "C"},
+     * which is code point order in a UTF-8 database whatever the cluster's default collation), and the Python {@code keep_order}.
+     * {@code String.compareTo} compares UTF-16 units and would put a supplementary character before U+E000..U+FFFF, so it is not used.
      */
     static boolean beats(OffsetDateTime aAt, String aPath, OffsetDateTime bAt, String bPath) {
         int c = aAt.toInstant().compareTo(bAt.toInstant());
-        return c > 0 || (c == 0 && aPath.compareTo(bPath) < 0);
+        return c > 0 || (c == 0 && compareCodePoints(aPath, bPath) < 0);
     }
 
-    /** SQL form of {@link #beats}: {@code a} beats {@code b} (the caller aliases the two row sets). */
+    /** Order by Unicode code point (what PostgreSQL's {@code "C"} collation gives a UTF-8 text, and Python's {@code str} comparison). */
+    static int compareCodePoints(String a, String b) {
+        int i = 0;
+        int j = 0;
+        while (i < a.length() && j < b.length()) {
+            int ca = a.codePointAt(i);
+            int cb = b.codePointAt(j);
+            if (ca != cb) {
+                return Integer.compare(ca, cb);
+            }
+            i += Character.charCount(ca);
+            j += Character.charCount(cb);
+        }
+        return Integer.compare(a.length() - i, b.length() - j);
+    }
+
+    /** SQL form of {@link #beats}: {@code a} beats {@code b} (the caller aliases the two row sets); the path tie-break is {@code COLLATE "C"}. */
     static Condition beats(Field<OffsetDateTime> aAt, Field<String> aPath, Field<OffsetDateTime> bAt, Field<String> bPath) {
-        return aAt.gt(bAt).or(aAt.eq(bAt).and(aPath.lt(bPath)));
+        return aAt.gt(bAt).or(aAt.eq(bAt).and(aPath.collate(DSL.name("C")).lt(bPath)));
     }
 
     /** A bulk import's rows after the keep rule: one row per (collection, doc_id), and how many were dropped. */
