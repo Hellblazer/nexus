@@ -80,15 +80,20 @@ def world(tmp_path_factory: pytest.TempPathFactory):
 
 
 def _applicable(layout: "R.Layout | None" = None) -> list[C.Case]:
-    """The cases for this OS. Given *layout*, a ``symlink`` case is dropped when the layout has no links: without the privilege
-    (a Windows account without it, as on the CI runner) ``build`` names a path that does not exist, the command cannot reach
-    the primary, and the table's row does not hold."""
-    links = layout is None or (layout.link.is_symlink() and layout.link_nested.is_symlink())
-    return [
+    """The cases for this OS. Given *layout*, a ``symlink`` case is dropped when the layout has no links (neither a symlink
+    nor, on Windows, a junction could be made): ``build`` then names a path that does not exist, the command cannot reach the
+    primary, and the table's row does not hold. The drop is never silent: it prints the count and warns."""
+    cases = [
         c for c in C.CASES
         if c.agent and not c.env and c.windows in ("both", "windows" if WINDOWS else "posix") and "cd:cdpath-env" not in c.tags
-        and (links or "symlink" not in c.tags)
     ]
+    if layout is None or R.has_links(layout):
+        return cases
+    kept = [c for c in cases if "symlink" not in c.tags]
+    note = f"no symlink or junction could be made: {len(cases) - len(kept)} symlink cases dropped"
+    print(note)
+    warnings.warn(note, stacklevel=2)
+    return kept
 
 
 # ---- the classification (RDR-260 A2.2 and A2.5, on the git of this machine) ------------------------------------------------------
@@ -123,7 +128,7 @@ def test_each_directory_classifies_by_gits_own_answer_not_by_a_path_prefix(world
     assert res.classify(str(L.common / "worktrees" / "one")) == "primary"
     assert res.classify(str(L.nested / "no" / "such" / "dir")) == "worktree"
     assert res.classify(str(L.primary / "no" / "such")) == "primary"
-    if L.link.is_symlink():
+    if R.has_links(L):
         assert res.classify(str(L.link)) == "primary"
     assert res.classify_gitdir(str(L.common)) == "primary"
     assert res.classify_gitdir(str(L.common / "worktrees" / "one")) == "worktree"
