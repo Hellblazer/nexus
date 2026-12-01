@@ -79,8 +79,16 @@ def world(tmp_path_factory: pytest.TempPathFactory):
             os.environ["CLAUDE_PROJECT_DIR"] = old
 
 
-def _applicable() -> list[C.Case]:
-    return [c for c in C.CASES if c.agent and not c.env and c.windows in ("both", "windows" if WINDOWS else "posix") and "cd:cdpath-env" not in c.tags]
+def _applicable(layout: "R.Layout | None" = None) -> list[C.Case]:
+    """The cases for this OS. Given *layout*, a ``symlink`` case is dropped when the layout has no links: without the privilege
+    (a Windows account without it, as on the CI runner) ``build`` names a path that does not exist, the command cannot reach
+    the primary, and the table's row does not hold."""
+    links = layout is None or (layout.link.is_symlink() and layout.link_nested.is_symlink())
+    return [
+        c for c in C.CASES
+        if c.agent and not c.env and c.windows in ("both", "windows" if WINDOWS else "posix") and "cd:cdpath-env" not in c.tags
+        and (links or "symlink" not in c.tags)
+    ]
 
 
 # ---- the classification (RDR-260 A2.2 and A2.5, on the git of this machine) ------------------------------------------------------
@@ -319,7 +327,7 @@ def test_target_denials_are_a_subset_of_strict_denials(strict_world: World, monk
     home = plain_home(strict_world.layout.root / "home")
     monkeypatch.setattr(aud, "_ACCOUNT_HOME_OVERRIDE", home)
     examined = 0
-    for c in _applicable():
+    for c in _applicable(strict_world.layout):
         if not _denies(c):
             continue
         cmd, cwd = strict_world.expand(c.cmd), str(strict_world.cwds[c.cwd])
