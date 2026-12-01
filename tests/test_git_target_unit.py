@@ -644,7 +644,8 @@ def test_the_oracle_orders_its_keys_so_the_decisive_fields_survive_the_log_cut(t
     assert list(json.loads(detail)) == ["event", "primary", "changed", "old_scan", "candidate_command"]
     assert len(detail) > 300, "the candidate command is long enough that the log cuts the line"
     cut = detail[:300]
-    assert '"changed"' in cut and '"old_scan": "deny"' in cut and json.dumps(p)[1:-1] in cut
+    # the primary as the line records it (normcased on Windows: c:\\users\\...), escaped as the JSON escapes it
+    assert '"changed"' in cut and '"old_scan": "deny"' in cut and json.dumps(json.loads(detail)["primary"])[1:-1] in cut
 
 
 def _observe_log(resolver, tmp_path, monkeypatch, left_s: float = 4.0) -> list[tuple[str, str]]:
