@@ -67,7 +67,7 @@ export const meta = {
   description:
     'Run several reviewers with distinct lenses against a target and a spec, adversarially verify every finding by majority vote, then synthesize a ranked, deduplicated verdict.',
   whenToUse:
-    'Before committing a change that carries real risk of a silent revert or a spec-fidelity gap: a diff implementing a verbatim directive, a design decision with more than one defensible reading, or any change under a "no more reverts" directive. Not for routine, low-risk edits — dispatch the two standing reviewers (code-review-expert, substantive-critic) for those instead; this workflow is heavier by design.',
+    'Before committing a change that carries real risk of a silent revert or a spec-fidelity gap: a diff implementing a verbatim directive, a design decision with more than one defensible reading, or any change under a "no more reverts" directive. Not for routine, low-risk edits — dispatch the two standing reviewers (nexus-code-review-expert, nexus-substantive-critic) for those instead; this workflow is heavier by design.',
   // One entry per progress group, titles matched exactly against the `phase`
   // passed in each agent() call.
   phases: [

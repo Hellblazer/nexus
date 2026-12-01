@@ -745,12 +745,14 @@ sent exactly as today. Counted in characters, the unit of the cap:
 `_RELAY` is 429 characters (`subagent_start.py:165-176`, measured with
 `len()` on this tree), and the block is about 1,500 as designed, so the
 string grows by about 1,071 net; built, `_AGENT_PROTOCOL` was 1,502
-characters, a net of 1,073 over `_RELAY`. The Phase 2 review restored two
+characters at first build, a net of 1,073 over `_RELAY`. Measured with `len()` on the tree of conexus 8.5.13,
+`_AGENT_PROTOCOL` is 1,580 characters and `_AGENT_PROTOCOL_BEADS` (the variant for a project with a `.beads/` directory)
+is 1,621, a net of 1,151 and 1,192 over `_RELAY`. The Phase 2 review restored two
 clauses the cut bodies had carried (the pre-flight reads are mandatory even when
 the answer feels available, and structural inapplicability is the only valid
 skip), and the auto-link recipe (`_NX_AUTOLINK`, sent to the types that get the
 storage docs) gained the link-context JSON shape `catalog/auto_linker.py` reads:
-the block is now 1,665 characters, a net of 1,236 over `_RELAY`, and the recipe
+the block was then 1,665 characters, a net of 1,236 over `_RELAY`, and the recipe
 557. The largest case that carries the block is not `general-purpose`,
 which keeps `_RELAY`, nor a code-review type, which skips the storage docs
 (`_classify`, `subagent_start.py:534-547`, applied at :665-675). It is
@@ -1561,8 +1563,9 @@ denial is derived from the dispatched agent's own `disallowedTools` (built in ne
 equal the agents' frontmatter lives in `tests/test_sn_derived_denials.py` (`test_sn_plugin.py` keeps the fixed `conexus:` sets equal
 to the plugin agents' frontmatter). The sn plugin is not its own release: `.claude-plugin/marketplace.json` pins conexus and sn to
 one tag, so the sn fix ships in the same client release as Step 1's conexus change. One order: that release is installed, then this
-commit. (2) The reviewers' "CLAUDE.md" line, finding 2 of Step 4: decide whether the copies keep it or the rules
-file's label answers it.
+commit. (2) The reviewers' "CLAUDE.md" line, finding 2 of Step 4: decided (nexus-y1ijm.4). The copies keep the line, since the
+generator copies every other byte, and the rules file's opening answers it: it says it carries the project's standards in
+place of CLAUDE.md and that "project-specific standards from CLAUDE.md" means the file.
 
 #### Activation Step 3: Read three transcripts
 
