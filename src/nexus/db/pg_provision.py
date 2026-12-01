@@ -1494,20 +1494,15 @@ def _configure_cluster(pgdata: Path, port: int) -> None:
 #: Age past which a staged conf file is taken to be a killed writer's (nexus-bt46b).
 _STALE_STAGING_S: float = 600.0
 
-#: Windows: ``os.replace`` needs delete access to its target, so a handle another
-#: process holds without delete sharing (an indexer, antivirus scanning the file
-#: just written, WinError 5 or 32) fails it for a moment. Five attempts over about
-#: a second, then the original error; POSIX is one bare call.
-_REPLACE_DELAYS_S: tuple[float, ...] = (0.1, 0.2, 0.3, 0.4)
-
-
 def _replace_retrying(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
-    """``os.replace`` for every atomic temp-then-replace write in this module,
-    retried briefly on Windows (Windows flake run 46740296752)."""
-    replace_with_retry(
-        src, dst, sleep=time.sleep, replace=os.replace,
-        delays=_REPLACE_DELAYS_S, raise_original=True,
-    )
+    """``os.replace`` for every atomic temp-then-replace write in this module.
+
+    On Windows a handle another process holds for a moment (a scanner on the file
+    just written, WinError 5 or 32) is retried on
+    :data:`~nexus.daemon.replace_guard.RETRY_DELAYS_S`, then the original error
+    is raised; POSIX is one bare call (Windows flake run 46740296752).
+    """
+    replace_with_retry(src, dst, sleep=time.sleep, replace=os.replace, raise_original=True)
 
 
 def _replace_conf(conf_path: Path, text: str) -> None:

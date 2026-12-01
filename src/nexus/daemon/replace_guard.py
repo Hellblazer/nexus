@@ -70,13 +70,14 @@ def replace_with_retry(
     platform: str | None = None,
     sleep: Callable[[float], None] = time.sleep,
     replace: Callable[[str | os.PathLike[str], str | os.PathLike[str]], object] = os.replace,
-    delays: Sequence[float] = RETRY_DELAYS_S,
+    delays: Sequence[float] | None = None,
     raise_original: bool = False,
 ) -> None:
     """``os.replace(src, dst)``; on Windows a ``PermissionError`` is retried.
 
     POSIX: one call, exactly as before. Windows: up to ``len(delays) + 1``
-    attempts, sleeping ``delays[i]`` after the i-th failure, then
+    attempts, sleeping ``delays[i]`` after the i-th failure (``delays`` defaults
+    to :data:`RETRY_DELAYS_S`, read at call time), then
     :class:`ReplaceBlockedError` chained from the last ``PermissionError``, or
     that ``PermissionError`` itself when *raise_original* (a caller whose error
     is not about an installed file, such as a credentials write, where the
@@ -87,6 +88,8 @@ def replace_with_retry(
     if not _is_windows(platform):
         replace(src, dst)
         return
+    if delays is None:
+        delays = RETRY_DELAYS_S  # read at call time, so a patched module global applies
     last: PermissionError | None = None
     for attempt in range(len(delays) + 1):
         try:
