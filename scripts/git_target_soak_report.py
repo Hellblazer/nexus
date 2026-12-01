@@ -326,6 +326,15 @@ def _norm_primary(value: Any) -> str:
     return str(value or "").rstrip("/")
 
 
+def _primary_matches(logged: Any, wanted: str) -> bool:
+    """Is a line's primary the wanted one. A routing line tail-caps a long primary (``...`` and the last characters); it matches
+    when the wanted path ends with that tail."""
+    have, want = _norm_primary(logged), _norm_primary(wanted)
+    if have.startswith("..."):
+        return want.endswith(have[3:])
+    return have == want
+
+
 def build_report(rows: Iterable[Any], since: datetime, until: datetime, *, seed: int | None = None, sample_size: int = DEFAULT_SAMPLE,
                  zone: tzinfo = timezone.utc, oracle_log: dict | None = None, primary: str | None = None, read_cut: bool = False,
                  rerun: str | None = None) -> dict:
@@ -343,7 +352,7 @@ def build_report(rows: Iterable[Any], since: datetime, until: datetime, *, seed:
     merged = merge_oracle(routing_oracle_items(windowed), log_items)
     unattributed = 0
     if primary is not None:
-        kept = [i for i in merged if i["primary"] is not None and _norm_primary(i["primary"]) == _norm_primary(primary)]
+        kept = [i for i in merged if i["primary"] is not None and _primary_matches(i["primary"], primary)]
         unattributed = sum(1 for i in merged if i["primary"] is None)  # an older or cut routing line carries no primary
         merged = kept
     by_source = Counter(i["source"] for i in merged)

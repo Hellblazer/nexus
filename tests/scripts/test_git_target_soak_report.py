@@ -32,11 +32,12 @@ def row(outcome: str, *, days_ago: float = 1.0, rule: str = soak.RULE, session: 
 
 
 def oracle_reason(changed=("head",), candidate="git commit -m y", old_scan="allow", primary=None) -> str:
-    """The routing-log detail in the order the oracle writes it (1849696ad1): the short fields first, the candidate last."""
-    detail: dict[str, object] = {"event": "candidate"}
+    """The routing-log detail in the order the oracle writes it (nexus-h0krx.2 round 2): the short fields first, then the
+    primary (tail-capped by the oracle when long), the candidate last."""
+    detail: dict[str, object] = {"event": "candidate", "changed": list(changed), "old_scan": old_scan}
     if primary is not None:
         detail["primary"] = primary
-    detail.update({"changed": list(changed), "old_scan": old_scan, "candidate_command": candidate})
+    detail["candidate_command"] = candidate
     return json.dumps(detail)
 
 
@@ -508,6 +509,20 @@ def test_the_primary_filter_keeps_that_primary_and_leaves_out_routing_rows_it_ca
     assert rep["oracle_unattributed"] == 1
     assert "1 lines left out because a routing line that names no primary cannot be placed" in soak.render(rep)
     assert len(report(routing, oracle_log=log)["oracle"]) == 4
+
+
+def test_a_tail_capped_primary_is_read_and_matches_the_primary_filter(tmp_path):
+    full = "C:\\Users\\someone\\a\\very\\long\\path\\" * 6 + "primary"
+    capped = "..." + full[-117:]
+    reason = oracle_reason(("head",), "git commit -m y", "allow", primary=capped)
+    o = soak.parse_oracle(reason)
+    assert o["primary"] == capped and o["old_scan"] == "allow"
+    cut = soak.parse_oracle(reason[:300])
+    assert cut["primary"] == capped and cut["old_scan"] == "allow", "the capped primary leaves the line whole at 300"
+    routing = [row("target:oracle_candidate", session="r", reason=reason), row("target:oracle_candidate", session="o", reason=oracle_reason(primary="/other"))]
+    rep = report(routing, primary=full)
+    assert [i["session"] for i in rep["oracle"]] == ["r"] and rep["oracle_unattributed"] == 0
+    assert report(routing, primary=full + "x")["oracle"] == [], "a different path does not end with the tail"
 
 
 def test_the_oracle_log_status_is_printed_either_way(tmp_path):

@@ -641,11 +641,26 @@ def test_the_oracle_orders_its_keys_so_the_decisive_fields_survive_the_log_cut(t
     O.observe({"session_id": "s3"}, "git diff", res, 4.0, "deny", lambda outcome, detail="": seen.append((outcome, detail)))
     assert seen and seen[0][0] == "target:oracle_candidate"
     detail = seen[0][1]
-    assert list(json.loads(detail)) == ["event", "primary", "changed", "old_scan", "candidate_command"]
+    assert list(json.loads(detail)) == ["event", "changed", "old_scan", "primary", "candidate_command"]
     assert len(detail) > 300, "the candidate command is long enough that the log cuts the line"
     cut = detail[:300]
-    # the primary as the line records it (normcased on Windows: c:\\users\\...), escaped as the JSON escapes it
+    # the primary as the line records it (normcased on Windows: c:\\users\\...; tail-capped when long), escaped as the JSON escapes it
     assert '"changed"' in cut and '"old_scan": "deny"' in cut and json.dumps(json.loads(detail)["primary"])[1:-1] in cut
+
+
+def test_a_long_primary_is_tail_capped_in_the_routing_detail_so_changed_and_old_scan_survive_the_cut() -> None:
+    primary = "C:\\Users\\someone\\" + "deep\\" * 60 + "checkout"  # 300+ characters, every backslash doubled by the JSON
+    line = {"event": "candidate", "primary": primary, "changed": ["config", "head", "index", "refs", "stash", "status", "worktrees"],
+            "old_scan": "allow", "mode": "target", "candidate_command": "git commit -m " + "y" * 400}
+    detail = O._detail(line)
+    parsed = json.loads(detail)
+    assert list(parsed) == ["event", "changed", "old_scan", "primary", "candidate_command"]
+    assert parsed["primary"] == "..." + primary[-117:] and len(parsed["primary"]) == 120, "a long path keeps its tail"
+    assert line["primary"] == primary, "oracle.log keeps the primary whole"
+    cut = detail[:300]
+    assert '"changed": ["config", "head", "index", "refs", "stash", "status", "worktrees"]' in cut and '"old_scan": "allow"' in cut
+    assert O._detail({**line, "primary": "/short/primary"}).count("/short/primary") == 1, "a short primary is untouched"
+    assert json.loads(O._detail({**line, "primary": "p" * 120}))["primary"] == "p" * 120, "120 characters is the cap, not over it"
 
 
 def _observe_log(resolver, tmp_path, monkeypatch, left_s: float = 4.0) -> list[tuple[str, str]]:
@@ -685,6 +700,64 @@ def test_observe_stays_silent_when_it_runs_cleanly_and_never_raises_when_the_log
         raise RuntimeError("the log is down")
 
     O.observe({}, "git status", None, 4.0, None, broken)  # an error line whose own write fails still raises nothing
+
+
+def test_observe_logs_an_error_when_there_is_no_account_home_to_keep_a_snapshot_in(tmp_path: pathlib.Path, monkeypatch) -> None:
+    layout = R.build(tmp_path / "repos", settings={"subagent_git": "target"})
+    ok = RS.GitResolver([str(layout.primary)], RS.Budget(5.0))
+    _home(tmp_path, monkeypatch)
+    monkeypatch.setattr(O, "_config_dir", lambda: None)
+    with pytest.raises(O.NoStore):
+        O.compare_and_store(str(layout.primary), _git_runner(layout), "git status", "s", "target")
+    seen: list[tuple[str, str]] = []
+    O.observe({"session_id": "s"}, "git status", ok, 4.0, None, lambda outcome, detail="": seen.append((outcome, detail)))
+    assert seen == [("target:oracle_error", "no oracle store")]  # without it the call returned None and was silent
+
+
+def test_a_git_command_that_exits_non_zero_is_an_oracle_error_and_nothing_is_stored(tmp_path: pathlib.Path, monkeypatch) -> None:
+    layout = R.build(tmp_path / "repos", settings={"subagent_git": "target"})
+    home = _home(tmp_path, monkeypatch)
+
+    class StatusFails(RS.GitResolver):
+        def run(self, cwd, *args, step="git"):
+            return None if "status" in args else super().run(cwd, *args, step=step)  # git ran and exited non-zero
+
+    seen: list[tuple[str, str]] = []
+    O.observe({"session_id": "s"}, "git status", StatusFails([str(layout.primary)], RS.Budget(5.0)), 4.0, None,
+              lambda outcome, detail="": seen.append((outcome, detail)))
+    assert len(seen) == 1 and seen[0][0] == "target:oracle_error" and "GitFailed" in seen[0][1] and "status" in seen[0][1]
+    assert not list((pathlib.Path(home) / ".config" / "nexus" / O.DIRNAME).glob("*.json")), "a blank digest was not stored"
+
+
+def test_an_unborn_head_is_still_a_snapshot_not_an_error(tmp_path: pathlib.Path) -> None:
+    empty = tmp_path / "unborn"
+    empty.mkdir()
+    R.git(empty, "init", "-q")
+    res = RS.GitResolver([str(empty)], RS.Budget(5.0))
+    snap = O.take(str(empty), O._runner(res))  # rev-parse HEAD exits non-zero here; without the allowance take raises GitFailed
+    assert snap["head"] == "" and set(snap) == {"head", "index", "status", "stash", "worktrees", "refs", "config"}
+    assert O.take(str(empty), O._runner(res)) == snap, "and it is stable"
+
+
+def test_a_failed_oracle_log_append_does_not_consume_the_change(tmp_path: pathlib.Path, monkeypatch) -> None:
+    layout = R.build(tmp_path / "repos", settings={"subagent_git": "target"})
+    home = _home(tmp_path, monkeypatch)
+    p = str(layout.primary)
+    run = _git_runner(layout)
+    O.compare_and_store(p, run, "git status", "s1", "target")
+    folder = pathlib.Path(home) / ".config" / "nexus" / O.DIRNAME
+    (folder / "oracle.log").mkdir()  # an append to a directory fails
+    (layout.primary / "f.txt").write_text("edited\n", encoding="utf-8")
+    seen: list[tuple[str, str]] = []
+    res = RS.GitResolver([p], RS.Budget(5.0))
+    O.observe({"session_id": "s2"}, "git log", res, 4.0, None, lambda outcome, detail="": seen.append((outcome, detail)))
+    assert len(seen) == 1 and seen[0][0] == "target:oracle_error"
+    stored = json.loads(next(folder.glob("*.json")).read_text(encoding="utf-8"))
+    assert stored["command"] == "git status", "the old snapshot is still the stored one"
+    (folder / "oracle.log").rmdir()
+    line = O.compare_and_store(p, run, "git log", "s2", "target")
+    assert line is not None and line["candidate_command"] == "git status" and "status" in line["changed"], "the change is found again"  # fails when the snapshot is stored first
+    assert len((folder / "oracle.log").read_text(encoding="utf-8").splitlines()) == 1
 
 
 class _Denied(Exception):
@@ -739,6 +812,91 @@ def test_only_row_a_denials_carry_the_target_in_the_log(tmp_path: pathlib.Path, 
     assert row["outcome"] == "target:target_deny_S" and "[target:" not in row["escape_reason"]
 
 
+def _gate_with_verdict(tmp_path: pathlib.Path, monkeypatch, mode: str, verdict) -> tuple[list, list]:
+    """Run ``gate`` with the rule's answer replaced by *verdict*; returns (routing rows, deny texts)."""
+    import _git_target_gate as GATE  # noqa: PLC0415
+
+    layout = R.build(tmp_path / "repos", settings={"subagent_git": mode})
+    _home(tmp_path, monkeypatch)
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(layout.primary))
+    monkeypatch.setattr(G, "verdict", lambda *a, **k: verdict)
+    logged: list[dict] = []
+    denied: list[str] = []
+    with pytest.raises(_Denied):
+        GATE.gate({"cwd": str(layout.primary), "session_id": "s"}, "git commit -m x", mode, _gate_lib(logged, denied), time.monotonic())
+    return logged, denied
+
+
+@pytest.mark.parametrize("mode", ["target", "strict"])
+def test_a_long_row_a_target_is_logged_as_its_last_97_characters_under_target_and_strict(tmp_path: pathlib.Path, monkeypatch, mode: str) -> None:
+    target = "".join(chr(97 + i % 26) for i in range(300))
+    fake = G.Verdict("A", target, "commit on the primary", "the deny text")
+    logged, denied = _gate_with_verdict(tmp_path, monkeypatch, mode, fake)
+    row = next(e for e in logged if e["outcome"] == f"{mode}:target_deny_A")
+    assert row["escape_reason"] == f"{fake.reason} [target: ...{target[-97:]}]"  # fails if `where` is the plain target
+    assert len(row["escape_reason"]) <= 300 and denied == ["the deny text"]
+    whole = G.Verdict("A", "t" * 100, "commit on the primary", "m")
+    logged, _ = _gate_with_verdict(tmp_path / "again", monkeypatch, mode, whole)
+    assert next(e for e in logged if e["outcome"].endswith("target_deny_A"))["escape_reason"] == f"{whole.reason} [target: {'t' * 100}]"
+
+
+def test_a_target_that_cannot_be_formatted_logs_the_plain_reason_and_still_denies(tmp_path: pathlib.Path, monkeypatch) -> None:
+    import _git_target_gate as GATE  # noqa: PLC0415
+
+    bad = G.Verdict("A", 12345, "commit on the primary", "the deny text")  # len() of an int raises
+    assert GATE.logged_reason(bad) == bad.reason
+    assert GATE.logged_reason(G.Verdict("A", "", "r", "m")) == "r" and GATE.logged_reason(G.Verdict("S", "/x", "r", "m")) == "r"
+    logged, denied = _gate_with_verdict(tmp_path, monkeypatch, "target", bad)  # without the fallback the TypeError escapes the gate
+    assert next(e for e in logged if e["outcome"] == "target:target_deny_A")["escape_reason"] == bad.reason
+    assert denied == ["the deny text"]
+
+
+@pytest.fixture
+def crashing_guard(target_guard, monkeypatch):
+    """The guard with a rule that raises; ``deny`` raises _Denied and the routing lines are collected."""
+    import _git_target_gate as GATE  # noqa: PLC0415
+
+    def boom(*a, **k):
+        raise RuntimeError("the rule broke")
+
+    logged: list[dict] = []
+    denied: list[str] = []
+    monkeypatch.setattr(GATE, "gate", boom)
+    monkeypatch.setattr(target_guard, "_note_hook_error", lambda *a, **k: None)
+    monkeypatch.setattr(target_guard._lib, "log_routing_event", lambda **kw: logged.append(kw))
+    monkeypatch.setattr(target_guard._lib, "deny", lambda message, summary="": (denied.append(message), (_ for _ in ()).throw(_Denied))[1])
+    return target_guard, logged, denied
+
+
+@pytest.mark.parametrize("mode", ["target", "strict"])
+def test_a_crash_of_the_rule_logs_one_deny_crash_line_and_still_denies(crashing_guard, mode: str) -> None:
+    mod, logged, denied = crashing_guard
+    with pytest.raises(_Denied):
+        mod._target_gate({"cwd": "/x", "session_id": "s"}, "git status", mode)
+    assert len(logged) == 1 and logged[0]["outcome"] == f"{mode}:target_deny_CRASH"  # fails without the line
+    assert logged[0]["escape_reason"] == "RuntimeError" and logged[0]["rule"] == "subagent_git_write_requires_orchestrator"
+    assert len(denied) == 1 and "could not read this command's state" in denied[0] and len(denied[0].encode()) <= 400
+
+
+def test_a_crash_with_no_git_word_allows_and_logs_a_crash_allow_line(crashing_guard) -> None:
+    mod, logged, denied = crashing_guard
+    mod._target_gate({"cwd": "/x", "session_id": "s"}, "$X status", "target")  # the rule's trigger fires on the expansion; the failure path has no git word
+    assert [e["outcome"] for e in logged] == ["target:target_crash_allow"] and denied == []
+
+
+def test_a_routing_log_that_raises_on_the_crash_path_changes_nothing(crashing_guard, monkeypatch) -> None:
+    mod, _logged, denied = crashing_guard
+
+    def down(**kw):
+        raise OSError("the log is down")
+
+    monkeypatch.setattr(mod._lib, "log_routing_event", down)
+    with pytest.raises(_Denied):
+        mod._target_gate({"cwd": "/x", "session_id": "s"}, "git status", "target")
+    assert len(denied) == 1
+    mod._target_gate({"cwd": "/x", "session_id": "s"}, "$X status", "target")  # the allow stays an allow
+
+
 def test_at_stop_also_writes_its_candidate_line_to_the_routing_log(tmp_path: pathlib.Path, monkeypatch) -> None:
     import _lib  # noqa: PLC0415
 
@@ -756,7 +914,7 @@ def test_at_stop_also_writes_its_candidate_line_to_the_routing_log(tmp_path: pat
     call = calls[0]
     assert call["rule"] == "subagent_git_write_requires_orchestrator" and call["outcome"] == "target:oracle_candidate"
     assert call["command_fragment"] == "(subagent stop)" and call["session_id"] == "stop-session"
-    assert list(json.loads(call["escape_reason"])) == ["event", "primary", "changed", "old_scan", "candidate_command"]
+    assert list(json.loads(call["escape_reason"])) == ["event", "changed", "old_scan", "primary", "candidate_command"]
     log = pathlib.Path(home) / ".config" / "nexus" / O.DIRNAME / "oracle.log"
     assert len(log.read_text(encoding="utf-8").splitlines()) == 1, "oracle.log still gets its line"
 

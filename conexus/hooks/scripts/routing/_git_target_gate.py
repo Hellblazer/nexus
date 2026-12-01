@@ -37,6 +37,19 @@ def trigger(command: str) -> bool:
     return _GIT_TRIGGER_RE.search(command) is not None
 
 
+def logged_reason(v: Any) -> str:
+    """The reason a denial's routing line carries. Row A names the checkout it denied (a resolved path, or why it could not be
+    resolved) after the verb, so a sampled denial can be classified without a transcript; the log cuts the reason at 300
+    characters, so a long path keeps its tail (the part that names the checkout). Any error here gives the plain reason."""
+    try:
+        if v.row == "A" and v.target:
+            where = v.target if len(v.target) <= 100 else "..." + v.target[-97:]
+            return f"{v.reason} [target: {where}]"
+    except BaseException:  # noqa: BLE001 -- a log helper never costs the deny
+        pass
+    return v.reason
+
+
 def gate(
     payload: "dict[str, Any]", command: str, mode: str, lib: Any, t0: float,
     legacy: "Callable[[], bool] | None" = None, forced_clause: "Callable[[], str | None] | None" = None,
@@ -69,10 +82,7 @@ def gate(
             pass
     if v is None:
         return
-    # Row A names the checkout it denied (a resolved path, or why it could not be resolved) after the verb, so a sampled
-    # denial can be classified without a transcript. Short: the log cuts the reason at 300 characters.
-    where = v.target if len(v.target) <= 100 else "..." + v.target[-97:]  # a long path keeps its tail, the part that names the checkout
-    log(f"{mode}:target_deny_{v.row}", f"{v.reason} [target: {where}]" if v.row == "A" and v.target else v.reason)
+    log(f"{mode}:target_deny_{v.row}", logged_reason(v))
     clause = None
     if forced_clause is not None and time.monotonic() - t0 < DEADLINE_S - 1.0:  # a strict that only a file that could not be read forced says so (RDR-259 Decision 4)
         try:

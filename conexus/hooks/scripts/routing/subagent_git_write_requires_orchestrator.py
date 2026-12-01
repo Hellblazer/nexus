@@ -4715,7 +4715,15 @@ def _target_gate(payload: dict[str, Any], command: str, mode: str) -> None:
         raise
     except BaseException as exc:  # noqa: BLE001
         _note_hook_error(payload, f"target rule raised {type(exc).__name__}")
-        if re.search(r"\bgit\b", command, re.I):
+        has_git = re.search(r"\bgit\b", command, re.I) is not None
+        try:  # the crash path leaves a routing line, so a soak can count it; this never raises and never changes the answer
+            _lib.log_routing_event(
+                rule=RULE_NAME, outcome=f"{mode}:target_deny_CRASH" if has_git else f"{mode}:target_crash_allow",
+                tool_name="Bash", command_fragment=command, escape_reason=type(exc).__name__[:60],
+            )
+        except BaseException:  # noqa: BLE001
+            pass
+        if has_git:
             _lib.deny(
                 "The guard could not read this command's state (an error in the rule), so a git command in it is denied. "
                 "Stop and hand back to the caller; do not reword or reroute the command. "
