@@ -10,7 +10,9 @@
 #       When unset, a throwaway pgvector/pgvector:pg17 container is started.
 #   BIN  — path to the native binary (default: target/nexus-service)
 #   NATIVE_SMOKE_ONLY=completion  — stop after the boot, the migration check and the RDR-229
-#       completion check (ci.yml's PR trip-wire, nexus-clfse.4). Unset runs everything.
+#       completion check (ci.yml's PR trip-wire, nexus-clfse.4), booted in the cloud shape (dummy
+#       Voyage key unless NX_VOYAGE_API_KEY is set, empty model dir, dead-port proxy). Unset runs everything.
+#   NATIVE_SMOKE_COMPLETION_WAIT_S  — seconds the completion poll waits (default 60).
 #
 # The two "real Python client" probes below (T1, then memory/plans/taxonomy/
 # chash) live in service/smoke-probes/*.py, not inline here (nexus-cm5km) --
@@ -157,8 +159,20 @@ mkdir -p "$SMOKE_TMP/jtmp"
 
 # nexus-9gaj7: -Duser.timezone=UTC defense-in-depth alongside Main.main's
 # in-process TimeZone.setDefault(UTC) pin (asserted at boot, fails loud).
+# nexus-clfse.4: the completion stage runs where nothing is provisioned (ci.yml's trip-wire job has no primed bge model and no
+# Voyage key), and an engine with neither family built exits at boot with event=no_embedder_available. So that stage boots the
+# cloud shape the voyage-mode phase below uses: a dummy key, an EMPTY model directory (a box with the real models in ~/.cache
+# stays Voyage-only), and an HTTPS_PROXY on a dead port so nothing leaves the box. The completion sample does not depend on the
+# embedder, so what it asserts is the same. Scoped to the engine's own environment (env), never exported: the script's curls
+# and the probes below read the process environment. Other runs keep the local onnx shape.
+SVC_ENV=()
+if [ "${NATIVE_SMOKE_ONLY:-}" = "completion" ]; then
+  mkdir -p "$SMOKE_TMP/no-onnx-models"
+  CW_DEADPORT=$(python3 -c "import socket;s=socket.socket();s.bind(('',0));print(s.getsockname()[1]);s.close()")
+  SVC_ENV=("NX_ONNX_MODEL_DIR=$SMOKE_TMP/no-onnx-models" "NX_VOYAGE_API_KEY=${NX_VOYAGE_API_KEY:-dummy-smoke-key}" "HTTPS_PROXY=http://127.0.0.1:${CW_DEADPORT}")
+fi
 start_service() {
-  "$BIN" -Duser.timezone=UTC -Djava.io.tmpdir="$SMOKE_TMP/jtmp" > "$SMOKE_TMP/svc.log" 2>&1 &
+  env ${SVC_ENV[@]+"${SVC_ENV[@]}"} "$BIN" -Duser.timezone=UTC -Djava.io.tmpdir="$SMOKE_TMP/jtmp" > "$SMOKE_TMP/svc.log" 2>&1 &
   SVCPID=$!
   U="http://localhost:${SVCPORT}"
 }
@@ -267,7 +281,10 @@ A=(-H "Authorization: Bearer smoketoken"); J=(-H "Content-Type: application/json
 # event=rdr229_completion_not_started) and the work never ran (v0.1.200 to v0.1.202). Its first sample is taken at start(), so
 # GET /v1/status carries "rdr229_completion":{"gate1":... once it runs; the field is absent until then. Bounded poll, no skip.
 echo "RDR-229 completion work (nexus-p2m1x):"
-cw_deadline=$(( $(date +%s) + 60 ))
+# NATIVE_SMOKE_COMPLETION_WAIT_S bounds the poll (default 60); a test of the failing engine sets it low.
+CW_WAIT="${NATIVE_SMOKE_COMPLETION_WAIT_S:-60}"
+case "$CW_WAIT" in ''|*[!0-9]*) echo "FAIL: NATIVE_SMOKE_COMPLETION_WAIT_S='$CW_WAIT' is not a whole number of seconds"; exit 2 ;; esac
+cw_deadline=$(( $(date +%s) + CW_WAIT ))
 cw_seen=0
 while [ "$(date +%s)" -lt "$cw_deadline" ]; do
   cw_status=$(curl -fsS "${A[@]}" "$U/v1/status" 2>/dev/null || true)
@@ -284,7 +301,7 @@ fi
 if [ "$cw_seen" = "1" ]; then
   echo "  ok   /v1/status reports rdr229_completion (the completion check ran its first sample)"
 else
-  echo "  FAIL /v1/status has no rdr229_completion field after 60 s; the completion work did not start:"
+  echo "  FAIL /v1/status has no rdr229_completion field after ${CW_WAIT} s; the completion work did not start:"
   cw_status=$(curl -s "${A[@]}" "$U/v1/status" 2>/dev/null || true)
   echo "${cw_status:0:600}"; fail=1
 fi
