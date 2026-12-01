@@ -174,11 +174,20 @@ if os.environ["FAKE_BIN_MODE"] == "hang-naming-a-taken-port":  # alive, never se
     with open(os.environ["FAKE_SETTLED"], "a") as f:
         f.write(f"{os.getpid()}\\n")
     signal.pause()
+MODE = os.environ["FAKE_BIN_MODE"]
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        # "completion-*": an engine that has migrated; /v1/status carries rdr229_completion only when
+        # the completion work started ("completion-ok"), as the engine's does after its first sample.
+        body = b"{}"
+        if MODE.startswith("completion-"):
+            if self.path == "/version":
+                body = b'{"schema_changeset_count":3}'
+            elif self.path == "/v1/status" and MODE == "completion-ok":
+                body = b'{"rdr229_completion":{"gate1":{"state":"open"}}}'
         self.send_response(200)
         self.end_headers()
-        self.wfile.write(b"{}")
+        self.wfile.write(body)
     def log_message(self, *args):
         pass
 srv = bind_service_port(H, float(os.environ["FAKE_BIND_RETRY_S"]), float(os.environ["FAKE_PORT_HELD_FOR"]),
@@ -186,6 +195,8 @@ srv = bind_service_port(H, float(os.environ["FAKE_BIND_RETRY_S"]), float(os.envi
                         os.environ["FAKE_PORT_THIEF"] == "1",
                         lambda: open(os.environ["FAKE_SETTLED"], "a").write(f"{os.getpid()}\\n"))
 print(f"event=service_started port={srv.server_address[1]}", flush=True)  # as NexusService.start() logs it
+if MODE == "completion-not-started":  # what FkTwins' static holder did in the v0.1.200 to v0.1.202 binaries
+    print("event=rdr229_completion_not_started error=ExceptionInInitializerError cause=db/rdr229/p33a-fk-twins.tsv is not on the classpath", flush=True)
 with open(os.environ["FAKE_SETTLED"], "a") as f:  # serving: the sleep stub's ticks count from here
     f.write(f"{os.getpid()}\\n")
 srv.serve_forever()
@@ -194,7 +205,7 @@ srv.serve_forever()
 
 def _run(
     tmp_path: Path, *, mode: str, run_rc: int = 0, ready_rc: int = 0, bind_retry_s: float = 20.0, port_held_for: float = 0.0,
-    hold_binds: int = 1, port_thief: bool = False, docker_port_taken_once: bool = False,
+    hold_binds: int = 1, port_thief: bool = False, docker_port_taken_once: bool = False, only: str | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], list[str], list[int]]:
     stubs = tmp_path / "stubs"
     stubs.mkdir(parents=True)
@@ -219,6 +230,9 @@ def _run(
     )
     if docker_port_taken_once:
         env["DOCKER_RUN_PORT_TAKEN_ONCE"] = str(tmp_path / "docker.port-taken")
+    env.pop("NATIVE_SMOKE_ONLY", None)  # an ambient value must not pick the stage
+    if only is not None:
+        env["NATIVE_SMOKE_ONLY"] = only
     proc = subprocess.run(["bash", str(SMOKE)], cwd=SERVICE, env=env, capture_output=True, text=True, timeout=180)
     calls = log.read_text().splitlines() if log.exists() else []
     started = [int(p) for p in pids.read_text().split()] if pids.exists() else []
@@ -265,6 +279,48 @@ def test_a_binary_that_dies_at_boot_fails_and_removes_its_container(tmp_path: Pa
     assert len(started) == 1, "the binary ran once"
     assert "was taken before the engine bound it" not in out, "a failure that is not a taken port is not retried"
     assert "logs kept in" in out, "a failed run keeps its scratch dir and says where"
+
+
+def test_completion_only_stops_after_the_completion_check_when_the_engine_started_it(tmp_path: Path) -> None:
+    """nexus-clfse.4: ci.yml's PR trip-wire runs NATIVE_SMOKE_ONLY=completion on the quick-build binary. An engine
+    that reports rdr229_completion in /v1/status and logs no start failure passes, and the script stops before the
+    jOOQ runtime path (which needs the real client, the models and minutes more)."""
+    proc, calls, started = _run(tmp_path, mode="completion-ok", only="completion")
+    out = proc.stdout + proc.stderr
+    try:
+        assert proc.returncode == 0, out
+        assert "ok   /v1/status reports rdr229_completion" in out
+        assert "ok   svc.log has no ExceptionInInitializerError" in out
+        assert "native-smoke (completion only): ok" in out and "jOOQ runtime path:" not in out, out
+        assert calls[-1] == f"rm -f {_container(calls)}", calls
+        assert len(started) == 1 and _gone(started[0]), "the cleanup trap killed the engine"
+    finally:
+        for pid in started:
+            kill_if_identity(pid, str(tmp_path / "nexus-service"))
+
+
+def test_completion_only_fails_on_an_engine_whose_completion_work_never_started(tmp_path: Path) -> None:
+    """The v0.1.200 to v0.1.202 shape: the engine boots and migrates, FkTwins' static holder throws "is not on the
+    classpath", the log carries rdr229_completion_not_started and /v1/status never names rdr229_completion. Both
+    halves of the assert see it; the run exits 1 and does not go on to the jOOQ path. This is the check proven red."""
+    proc, calls, started = _run(tmp_path, mode="completion-not-started", only="completion")
+    out = proc.stdout + proc.stderr
+    try:
+        assert proc.returncode == 1, out
+        assert "FAIL svc.log has 1 RDR-229 completion start failure line(s)" in out, out
+        assert "FAIL /v1/status has no rdr229_completion field after 60 s" in out, out
+        assert "native-smoke (completion only): FAILED" in out and "jOOQ runtime path:" not in out, out
+        assert calls[-1] == f"rm -f {_container(calls)}", calls
+    finally:
+        for pid in started:
+            kill_if_identity(pid, str(tmp_path / "nexus-service"))
+
+
+def test_an_unknown_native_smoke_stage_is_refused_before_anything_starts(tmp_path: Path) -> None:
+    """A typo in NATIVE_SMOKE_ONLY must not quietly run (or skip) the whole smoke."""
+    proc, calls, started = _run(tmp_path, mode="exit", only="completon")
+    assert proc.returncode == 2 and "NATIVE_SMOKE_ONLY='completon' is not a stage" in proc.stdout + proc.stderr
+    assert calls == [] and started == []
 
 
 _RETRY_LINE = re.compile(r"retry:? +port (\d+) was taken before the engine bound it \(Address already in use\); one more boot on a fresh port")

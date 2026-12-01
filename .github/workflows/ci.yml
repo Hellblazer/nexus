@@ -3143,6 +3143,21 @@ jobs:
             --build-log "$RUNNER_TEMP/native-build.log" \
             --platform linux-amd64
 
+      - name: Boot the native binary; RDR-229 completion work must start (nexus-clfse.4)
+        # The binary this job just built, booted against a throwaway pgvector (Docker, present on ubuntu-latest), stopped
+        # after native-smoke.sh's completion check (NATIVE_SMOKE_ONLY=completion). 0.1.202's binaries lacked
+        # db/rdr229/p33a-fk-twins.tsv: JVM tests load it from the classpath, the embedded-resources check above reads a
+        # list of names, and only a boot shows the engine reading it, so this was a release-leg-only gate until now.
+        # No new native build and no new job: it rides this job's own path gate (`svc`), so it runs on exactly the
+        # pushes and PRs that already pay for the build, adding the pgvector pull and one boot (about 1-2 minutes of a
+        # job that takes about 25). The full smoke (real-client probes, voyage boot, boot shapes) stays at release.
+        # linux-amd64 only: mac and windows binaries are built at release (premium runners), and the resource set is
+        # platform-independent (resource-config.json is shared), so the release legs keep their own smoke.
+        working-directory: service
+        env:
+          NATIVE_SMOKE_ONLY: completion
+        run: ./native-smoke.sh
+
   write-seam-gate:
     # nexus-h29w1 — Behavioural cross-boundary write-seam CI gate (F1 closure).
     #
