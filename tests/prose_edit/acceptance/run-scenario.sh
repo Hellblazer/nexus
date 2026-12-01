@@ -12,8 +12,10 @@
 # A path run reviews its edits in the MarkupEditor app, which a headless session cannot drive (nexus-scmcs.2.13), so
 # the run needs something that answers the MarkupEditor tools. PROSE_EDIT_APP_RUNNER says what (runner_guard.bash,
 # runner_app_mode): unset, auto or 1 put the stand-in MarkupEditor server (markup_standin.py, nexus-scmcs.3) in the
-# session and print one visible line saying so; `real` means the caller wired a real MarkupEditor and nothing is
-# injected; 0 is the old behaviour: such a scenario is recorded in OUT_DIR/not-run.txt with the reason, no session
+# session and print one visible line saying so; `real` means the caller wired a real MarkupEditor: nothing is
+# injected, the five tools of mcp__${PROSE_EDIT_APP_SERVER:-markupeditor}__ are allowed in its path-run sessions (and the answer turns
+# resumed from them), and the isolated session keeps the caller's MCP servers (no --strict-mcp-config); an unknown value
+# exits 1 naming it; 0 is the old behaviour: such a scenario is recorded in OUT_DIR/not-run.txt with the reason, no session
 # starts, and the exit is 3 (verdicts.py scores it NOT-RUN). An unforced (not 1) stand-in that cannot start (the mcp
 # package is missing) is NOT-RUN with that reason, never silent; forced with 1 it exits 1. canary-fail and unmapped
 # stop before the app by design and run (runner_guard.bash).
@@ -42,6 +44,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WT="$(cd "$HERE/../../.." && pwd)"
 export TMPDIR="${TMPDIR:-/tmp}"
 . "$HERE/runner_guard.bash"
+runner_app_valid || exit 1
 APP_MODE="$(runner_app_mode)"
 if runner_prompt_is_path_run "$PROMPT" && ! runner_stops_before_the_app "$NAME"; then
   runner_app_ready
@@ -66,6 +69,24 @@ if [ "$APP_MODE" = standin ]; then
     WANT_APP=1
   fi
 fi
+# A real app (PROSE_EDIT_APP_RUNNER=real) is in the caller's own MCP wiring: nothing is injected. The session that drives
+# it still needs the five tools allowed (dontAsk refuses the rest) and, under the isolated session below, no
+# --strict-mcp-config, which would drop the caller's server. NAME.real marks such a session so that an answer turn
+# resumed from it gets the same.
+WANT_REAL=0
+if [ "$APP_MODE" = real ]; then
+  if runner_prompt_is_path_run "$PROMPT"; then
+    WANT_REAL=1
+  elif [ -n "${RESUME_FROM:-}" ] && [ -f "$OUT/$RESUME_FROM.real" ]; then
+    WANT_REAL=1
+  fi
+fi
+if [ "$WANT_REAL" = 1 ]; then
+  : > "$OUT/$NAME.real"
+  for tool in open_document get_document propose_edits list_suggestions undo; do
+    APP_TOOLS+=("mcp__${PROSE_EDIT_APP_SERVER:-markupeditor}__$tool")
+  done
+fi
 if [ "$WANT_APP" = 1 ]; then
   OUT_ABS="$(cd "$OUT" && pwd)" || exit 1
   STANDIN_PY="$(runner_standin_python)"
@@ -89,7 +110,7 @@ fi
 ISO_ARGS=()
 if [ "${PROSE_EDIT_ISOLATED_SESSION:-0}" = 1 ]; then
   ISO_ARGS=(--setting-sources project,local)
-  [ ${#APP_ARGS[@]} -gt 0 ] || ISO_ARGS+=(--strict-mcp-config)
+  [ ${#APP_ARGS[@]} -gt 0 ] || [ "$WANT_REAL" = 1 ] || ISO_ARGS+=(--strict-mcp-config)
 fi
 cd "$WT" || exit 1
 RESUME_ARGS=()

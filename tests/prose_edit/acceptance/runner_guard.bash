@@ -27,15 +27,21 @@
 #                         PROSE_EDIT_APP_RUNNER=0 text)
 #   runner_app_mode       print what answers the MarkupEditor tools in this run (PROSE_EDIT_APP_RUNNER):
 #                           standin  unset, empty, auto, 1 or standin: the stand-in server, markup_standin.py (nexus-scmcs.3)
-#                           real     a MarkupEditor the caller wired into the session itself: nothing is injected, nothing is held back
+#                           real     a MarkupEditor the caller wired into the session itself (its own MCP config, a project's
+#                                    .mcp.json): no stand-in is injected, no path run is held back, --strict-mcp-config is not
+#                                    added, and run-scenario.sh allows the five tools mcp__<server>__open_document, get_document,
+#                                    propose_edits, list_suggestions and undo (PROSE_EDIT_APP_SERVER names the server,
+#                                    default markupeditor)
 #                           off      0, off or none: no app, so a path run is NOT-RUN (the behaviour before the stand-in)
-#                         any other value is reported on stderr and read as off
+#                           invalid  any other value: a config error, never read as off (runner_app_valid, runner_app_ready)
+#   runner_app_valid      0 when PROSE_EDIT_APP_RUNNER is one of the values above; otherwise print one line naming the
+#                         value on stderr and return 2 (the caller exits 1)
 #   runner_standin_python print the interpreter that runs the stand-in (PROSE_EDIT_STANDIN_PYTHON, else the checkout's
 #                         .venv, else python3)
 #   runner_app_ready      0 when a path run can run (stand-in importable, or a real app), 1 when it is NOT-RUN (the mode is
 #                         off, or the mode is not forced and the stand-in cannot start: RUNNER_NO_APP_REASON says which),
-#                         2 when PROSE_EDIT_APP_RUNNER was set to 1 or standin and the stand-in cannot start (the message is
-#                         printed; the caller exits 1: that is a broken setup, not a scenario that was not run)
+#                         2 for a broken setup (an unknown PROSE_EDIT_APP_RUNNER, or 1 or standin with a stand-in that cannot
+#                         start): the message is printed and the caller exits 1, because it is not a scenario that was not run
 #   runner_announce_standin OUT [force]
 #                         the visible line that the stand-in is in use, on stderr and in OUT/standin-notice.txt. Printed
 #                         once per OUT (run-scenario.sh) unless `force` (a runner's own start). Nothing in standin mode
@@ -282,7 +288,7 @@ runner_at_exit() {
 }
 
 runner_answer() {
-  if [ "$(runner_app_mode)" != off ]; then printf '%s\n' reviewed; else printf '%s\n' "$1"; fi
+  if [ "$(runner_app_mode)" = standin ] || [ "$(runner_app_mode)" = real ]; then printf '%s\n' reviewed; else printf '%s\n' "$1"; fi
 }
 
 runner_app_mode() {
@@ -290,9 +296,14 @@ runner_app_mode() {
     auto|1|standin) echo standin ;;
     real) echo real ;;
     0|off|none) echo off ;;
-    *) echo "runner_guard.bash: PROSE_EDIT_APP_RUNNER=${PROSE_EDIT_APP_RUNNER} is not one of auto, 1, standin, real, 0, off, none: read as off, so path runs are NOT-RUN" >&2
-       echo off ;;
+    *) echo invalid ;;
   esac
+}
+
+runner_app_valid() {
+  [ "$(runner_app_mode)" != invalid ] && return 0
+  echo "runner_guard.bash: PROSE_EDIT_APP_RUNNER=${PROSE_EDIT_APP_RUNNER} is not one of auto, 1, standin, real, 0, off, none. Nothing ran: an unknown value is a typo, and reading it as one of the others would run the wrong thing." >&2
+  return 2
 }
 
 runner_standin_python() {
@@ -308,6 +319,7 @@ _runner_standin_importable() {
 }
 
 runner_app_ready() {
+  runner_app_valid || return 2
   case "$(runner_app_mode)" in
     off) return 1 ;;
     real) return 0 ;;
@@ -326,7 +338,7 @@ runner_announce_standin() {
   [ "$(runner_app_mode)" = standin ] || return 0
   [ "${2:-}" = force ] || [ ! -f "$1/standin-notice.txt" ] || return 0
   local line
-  line="STAND-IN: no MarkupEditor app is available in a headless run, so the path-run sessions of this run use markup_standin.py (recorded replies, the author's decisions scripted in markup_standin_decisions.json). A PASS here is a harness measurement, not a run in the app. PROSE_EDIT_APP_RUNNER=0 makes path runs NOT-RUN instead; PROSE_EDIT_APP_RUNNER=real says the caller wired a real MarkupEditor."
+  line="STAND-IN: no MarkupEditor app is available in a headless run, so the path-run sessions of this run use markup_standin.py (recorded replies, the author's decisions scripted in markup_standin_decisions.json). A PASS here is a harness measurement, not a run in the app. PROSE_EDIT_APP_RUNNER=0 makes path runs NOT-RUN instead; PROSE_EDIT_APP_RUNNER=real says the caller wired a real MarkupEditor into the session."
   mkdir -p "$1" && printf '%s\n' "$line" > "$1/standin-notice.txt"
   printf '%s\n' "$line" >&2
 }

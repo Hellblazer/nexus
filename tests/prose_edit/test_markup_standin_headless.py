@@ -225,7 +225,7 @@ def test_the_memory_gate_runs_headless_and_every_edit_of_turn_2_is_rejected_by_t
 
 @pytest.mark.parametrize(("value", "mode"), [
     (None, "standin"), ("", "standin"), ("auto", "standin"), ("1", "standin"), ("standin", "standin"),
-    ("real", "real"), ("0", "off"), ("off", "off"), ("none", "off")])
+    ("real", "real"), ("0", "off"), ("off", "off"), ("none", "off"), ("yes", "invalid"), ("Real", "invalid")])
 def test_the_mode_is_the_stand_in_unless_the_caller_says_otherwise(value: str | None, mode: str) -> None:
     env = {k: v for k, v in os.environ.items() if k != "PROSE_EDIT_APP_RUNNER"}
     if value is not None:
@@ -235,10 +235,35 @@ def test_the_mode_is_the_stand_in_unless_the_caller_says_otherwise(value: str | 
     assert proc.stdout.strip() == mode and proc.stderr == ""
 
 
-def test_an_unknown_value_is_read_as_off_and_says_so() -> None:
-    proc = subprocess.run(["bash", "-c", '. "$1"; runner_app_mode', "x", str(ACC / "runner_guard.bash")],
+def test_an_unknown_value_is_invalid_and_the_mode_function_says_nothing_about_it() -> None:
+    proc = subprocess.run(["bash", "-c", '. "$1"; runner_app_mode; runner_app_valid; echo "rc=$?"', "x", str(ACC / "runner_guard.bash")],
                           capture_output=True, text=True, env={**os.environ, "PROSE_EDIT_APP_RUNNER": "yes"}, timeout=30)
-    assert proc.stdout.strip() == "off" and "PROSE_EDIT_APP_RUNNER=yes" in proc.stderr
+    assert proc.stdout.split() == ["invalid", "rc=2"]
+    assert proc.stderr.count("PROSE_EDIT_APP_RUNNER=yes") == 1       # the one line comes from runner_app_valid, not from every call
+
+
+@pytest.mark.parametrize(("runner", "args"), [
+    ("run-review.sh", ["SCENARIOS=c"]),                       # even the group that needs no app: the value is wrong either way
+    ("run-teach.sh", []),
+    ("run-memory-gate.sh", ["g", "tests/prose_edit/fixtures/review-scenario.md", "1"])])
+def test_an_unknown_value_stops_every_runner_before_any_session_and_names_the_value_once(tmp_path: Path, runner: str, args: list[str]) -> None:
+    box = Box(tmp_path)
+    env = dict(a.split("=", 1) for a in args if a.startswith("SCENARIOS="))
+    pos = [a for a in args if not a.startswith("SCENARIOS=")]
+    proc = _run(box, runner, *pos, PROSE_EDIT_APP_RUNNER="stand-in", **env)
+    assert proc.returncode == 1, proc.stderr
+    assert proc.stderr.count("PROSE_EDIT_APP_RUNNER=stand-in") == 1 and "not one of" in proc.stderr
+    assert not (box.ctrl / "prompts.txt").exists()            # no session started
+    assert not (box.out / "not-run.txt").exists()             # and it is not recorded as NOT-RUN: nothing was decided
+
+
+def test_run_scenario_refuses_an_unknown_value_even_for_a_prompt_that_needs_no_app(tmp_path: Path) -> None:
+    box = Box(tmp_path)
+    proc = subprocess.run(["bash", str(box.wt / "tests/prose_edit/acceptance/run-scenario.sh"), "c1", "/prose-edit - --genre commit-message\n\nx"],
+                          capture_output=True, text=True, cwd=box.wt, timeout=60,
+                          env=box.env(CLAUDE_BIN=str(_author(box)), PROSE_EDIT_APP_RUNNER="maybe"))
+    assert proc.returncode == 1 and proc.stderr.count("PROSE_EDIT_APP_RUNNER=maybe") == 1
+    assert not (box.ctrl / "prompts.txt").exists()
 
 
 def test_with_the_app_off_the_three_runners_are_not_run_and_no_notice_is_printed(tmp_path: Path) -> None:

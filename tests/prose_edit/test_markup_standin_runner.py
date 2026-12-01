@@ -361,7 +361,9 @@ def test_the_readme_states_what_the_standin_does_not_reproduce_and_what_it_imita
     for source in (text, doc):
         assert "quirk g" in source and "reference links" in source          # the serializer rewrites are not reproduced
         assert "Reload from Disk" in source and "imitation" in source       # the unsaved-document replies are not recorded
-    assert "a1`, `a2`, `d1` and `d2` PASS" in text and "`a3` and `a4` NOT-MEASURABLE" in text and "have not run live" in text
+    assert "`a1`, `a2`, `d1` and `d2` PASS" in text and "`a3` and `a4` NOT-MEASURABLE" in text
+    assert "`b4`, the card, `a2`, `b2` and `b3` PASS" in text and "0 of 10 measurable" in text   # the live record, bead comments to 2026-11-27
+    assert "A runner's exit 0 means its sessions ran" in text and "a stand-in batch that would exit 0 exits 3" in text
     assert "restores these scenarios" not in text
     assert "NO_PROXY=127.0.0.1,localhost" in text and "PYTHONUTF8=1" in text and "and nothing else, so no" in text
     assert "no-op" in text and "code block" in text                          # the recorded refusals are listed as recorded
@@ -377,3 +379,66 @@ def test_a_runner_makes_out_absolute_before_it_moves_into_the_checkout(runner: s
     reset = next(i for i, line in enumerate(lines) if line.startswith("runner_standin_reset"))
     cd_wt = next(i for i, line in enumerate(lines) if line.strip() == 'cd "$WT" || exit 1')
     assert absolute < reset and absolute < cd_wt, runner
+
+
+# ---------------------------------------------------------------------------
+# PROSE_EDIT_APP_RUNNER=real: a MarkupEditor the caller wired into the session (nexus-scmcs.3, review round 1)
+# ---------------------------------------------------------------------------
+
+
+def _real_tools(server: str = "markupeditor") -> list[str]:
+    return [f"mcp__{server}__{t}" for t in TOOLS]
+
+
+def _expected_real(wt: Path, tmp_path: Path, prompt: str, server: str = "markupeditor") -> list[str]:
+    """The baseline argv with the five tools allowed after Agent, and nothing else."""
+    base = _baseline(wt, tmp_path, prompt)
+    i = base.index("--disallowedTools")
+    return base[:i] + _real_tools(server) + base[i:]
+
+
+def test_a_real_app_gets_its_five_tools_allowed_and_no_stand_in_config(tmp_path: Path) -> None:
+    wt = _tree(tmp_path)
+    argv, out = _run(wt, tmp_path, "a1", PATH_RUN, PROSE_EDIT_APP_RUNNER="real")
+    assert argv == _expected_real(wt, tmp_path, PATH_RUN)
+    assert not list(out.glob("*.mcp.json")) and not (out / "standin-notice.txt").exists()
+    assert (out / "a1.real").is_file()
+
+
+def test_a_real_app_survives_the_isolated_session_which_no_longer_adds_strict_mcp_config(tmp_path: Path) -> None:
+    wt = _tree(tmp_path)
+    argv, _ = _run(wt, tmp_path, "a1", PATH_RUN, PROSE_EDIT_APP_RUNNER="real", PROSE_EDIT_ISOLATED_SESSION="1")
+    assert "--strict-mcp-config" not in argv and "--mcp-config" not in argv        # the caller's own server stays in reach
+    assert argv.count("--setting-sources") == 1                                     # the user's settings, plugins and hooks stay out
+    assert _without_iso(argv) == _expected_real(wt, tmp_path, PATH_RUN)
+    # a session that does not drive the app keeps --strict-mcp-config even in real mode
+    argv, _ = _run(wt, tmp_path, "c1", STDIN_RUN, PROSE_EDIT_APP_RUNNER="real", PROSE_EDIT_ISOLATED_SESSION="1")
+    assert argv.count("--strict-mcp-config") == 1 and not any(a.startswith("mcp__") for a in argv)
+
+
+def test_a_real_apps_server_name_is_the_callers_to_set(tmp_path: Path) -> None:
+    wt = _tree(tmp_path)
+    argv, _ = _run(wt, tmp_path, "a1", PATH_RUN, PROSE_EDIT_APP_RUNNER="real", PROSE_EDIT_APP_SERVER="markupeditor-dev")
+    assert argv == _expected_real(wt, tmp_path, PATH_RUN, "markupeditor-dev")
+
+
+def test_an_answer_turn_resumed_from_a_real_app_session_gets_the_tools_and_one_resumed_from_a_stdin_run_does_not(tmp_path: Path) -> None:
+    wt = _tree(tmp_path)
+    out = Path(os.path.realpath(tmp_path)) / "out"
+    _transcript(out, "a1", standin=False)
+    (out / "a1.real").write_text("", encoding="utf-8")
+    _transcript(out, "c1", standin=False)
+    argv, _ = _run(wt, tmp_path, "a2", "reviewed", PROSE_EDIT_APP_RUNNER="real", RESUME_FROM="a1")
+    assert all(t in argv for t in _real_tools()) and "--mcp-config" not in argv
+    argv, _ = _run(wt, tmp_path, "c2", "Accept edit 1.", PROSE_EDIT_APP_RUNNER="real", RESUME_FROM="c1")
+    assert not any(a.startswith("mcp__") for a in argv)
+
+
+def test_record_run_marks_a_real_app_session_real_and_a_stand_in_one_standin(tmp_path: Path) -> None:
+    wt = _git_tree(tmp_path)
+    out = tmp_path / "out"
+    _transcript(out, "a1", standin=False)
+    (out / "a1.real").write_text("", encoding="utf-8")
+    subprocess.run(["bash", str(wt / "tests/prose_edit/acceptance/record-run.sh"), str(out), "a1"], check=True, capture_output=True,
+                   text=True, timeout=60)
+    assert (out / "a1.app").read_text(encoding="utf-8").strip() == "real"

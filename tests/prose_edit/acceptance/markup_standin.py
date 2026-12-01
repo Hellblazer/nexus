@@ -408,6 +408,9 @@ class Standin:
     def propose_edits(self, edits: list[dict[str, Any]]) -> dict[str, Any]:
         state = self._open()
         results: list[dict[str, Any]] = []
+        if not 1 <= len(edits) <= MAX_EDITS:   # the schema says "1 to 200" without a bound, so the tool refuses it
+            self._invent("error text: an edit count outside 1 to 200")
+            raise StandinError(f"edits holds {len(edits)} edits; propose 1 to {MAX_EDITS} at a time")
         for index, edit in enumerate(edits):   # all of them first: a bad entry must leave the state as it was
             if not isinstance(edit, dict):
                 self._invent("error text: an edit that is not an object")
@@ -442,6 +445,9 @@ class Standin:
             raise _Refused(IS_CODE.format(block=block), recorded=True)
         if find == replace:
             raise _Refused(NO_OP, recorded=True)
+        for field, text in (("replace", replace), ("note", edit.get("note") or "")):
+            if len(text) > MAX_TEXT:
+                raise _Refused(f"{field} is {len(text)} characters; at most {MAX_TEXT}")
         expected = edit.get("expected")
         if expected is not None and expected != block_hash(blocks[block]["markdown"]):
             raise _Refused(f"block {block} changed since it was read (expected hash {expected}, it is now "
@@ -582,13 +588,8 @@ SAVE_DESCRIPTION = ("Save the open document to its existing file, the same as Fi
                     "the source view.")
 
 
-class Edit(TypedDict):
-    """One edit of propose_edits, as the app's schema has it: block, expected, find and replace are required, note is not."""
-    block: int
-    expected: str
-    find: str
-    replace: str
-    note: NotRequired[str]
+MAX_EDITS = 200       # "The edits to suggest, 1 to 200." The app's schema has no minItems or maxItems: the tool checks the count
+MAX_TEXT = 2000       # "at most 2000 characters" for a note and for a replace (their descriptions)
 
 
 def build_server(app: Standin) -> Any:
@@ -600,6 +601,18 @@ def build_server(app: Standin) -> Any:
 
     server = MCPServer("markupeditor-standin")
     kw_only = inspect.Parameter.KEYWORD_ONLY
+    # The app's per-field descriptions, word for word (fixtures/markupeditor/tools.json). Built with the functional form so that
+    # every annotation is an object, not a string this module's globals would have to resolve.
+    Edit = TypedDict("Edit", {
+        "block": Annotated[int, Field(description="Index of the block that holds the text.")],
+        "expected": Annotated[str, Field(description="The block's hash as get_document returned it.")],
+        "find": Annotated[str, Field(description="The visible text to replace, as get_document shows it; must occur exactly once in "
+                                                 "the block, exact and case-sensitive, within one run of formatting, without Markdown "
+                                                 "syntax (inline code matches without its backticks). It has no length limit.")],
+        "note": NotRequired[Annotated[str, Field(description="Why, shown to the user with the suggestion, at most 2000 characters. Optional.")]],
+        "replace": Annotated[str, Field(description="Literal plain text to put in its place, at most 2000 characters; Markdown typed in it "
+                                                    "is saved as escaped text. Empty to suggest deleting the text.")],
+    })
 
     def tool(fn: Any, description: str, *params: inspect.Parameter) -> Any:
         """Register `fn` under its name with the app's description and an explicit signature (no string annotations)."""
@@ -634,8 +647,7 @@ def build_server(app: Standin) -> Any:
     def propose_edits(edits: list[Edit]) -> dict[str, Any]:
         return app.propose_edits([dict(e) for e in edits])
     tool(propose_edits, PROPOSE_DESCRIPTION,
-         inspect.Parameter("edits", kw_only, annotation=Annotated[list[Edit], Field(description="The edits to suggest, 1 to 200.",
-                                                                                    min_length=1, max_length=200)]))
+         inspect.Parameter("edits", kw_only, annotation=Annotated[list[Edit], Field(description="The edits to suggest, 1 to 200.")]))
 
     def list_suggestions() -> dict[str, Any]:
         return app.list_suggestions()

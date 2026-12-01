@@ -59,32 +59,71 @@ async def _tools(tmp_path: Path) -> dict[str, Any]:
         return {t.name: t for t in (await session.list_tools()).tools}
 
 
-def test_the_server_names_the_apps_tools_with_the_apps_descriptions_and_no_app_state(tmp_path: Path) -> None:
+APP_TOOLS = json.loads((ACC.parent / "fixtures" / "markupeditor" / "tools.json").read_text(encoding="utf-8"))["tools"]
+
+
+def _normal(schema: Any, defs: dict[str, Any] | None = None) -> Any:
+    """A JSON schema as the app writes it: `$ref`s inlined, and the keys pydantic adds (`title`, `default`, `$defs`) dropped; a
+    missing `required` is an empty one, which is how the app writes an object with parameters but none required."""
+    if defs is None:
+        defs = schema.get("$defs", {}) if isinstance(schema, dict) else {}
+    if isinstance(schema, dict):
+        if "$ref" in schema:
+            return _normal(defs[schema["$ref"].rsplit("/", 1)[1]], defs)
+        out = {k: _normal(v, defs) for k, v in schema.items() if k not in ("title", "default", "$defs")}
+        if out.get("type") == "object" and out.get("properties"):
+            out.setdefault("required", [])
+        return out
+    if isinstance(schema, list):
+        return [_normal(v, defs) for v in schema]
+    return schema
+
+
+def test_the_server_serves_the_apps_six_tools_with_the_apps_descriptions_and_no_app_state(tmp_path: Path) -> None:
     tools = asyncio.run(_tools(tmp_path))
     # app_state is a Debug-build tool the released app does not serve, and the skill is told not to call it
-    assert set(tools) == {"open_document", "get_document", "propose_edits", "list_suggestions", "undo", "save_document"}
-    for name, text in (("open_document", standin.OPEN_DESCRIPTION), ("get_document", standin.GET_DESCRIPTION),
-                       ("propose_edits", standin.PROPOSE_DESCRIPTION), ("list_suggestions", standin.LIST_DESCRIPTION),
-                       ("undo", standin.UNDO_DESCRIPTION), ("save_document", standin.SAVE_DESCRIPTION)):
-        assert tools[name].description == text, name
-    assert "pending (waiting for the user), accepted, rejected, or stale" in tools["list_suggestions"].description
-    assert "expected (that block's hash)" in tools["propose_edits"].description
+    assert set(tools) == {t["name"] for t in APP_TOOLS} == {"open_document", "get_document", "propose_edits", "list_suggestions",
+                                                            "undo", "save_document"}
+    for app in APP_TOOLS:
+        assert tools[app["name"]].description == app["description"], app["name"]
 
 
-def test_the_input_schemas_are_the_apps_expected_hash_required_and_from_limit_format_on_get_document(tmp_path: Path) -> None:
+def test_the_input_schemas_are_the_apps_own_field_by_field(tmp_path: Path) -> None:
     tools = asyncio.run(_tools(tmp_path))
-    schema = tools["propose_edits"].input_schema
-    edit = schema["$defs"]["Edit"]
-    assert schema["required"] == ["edits"]
-    assert schema["properties"]["edits"]["minItems"] == 1 and schema["properties"]["edits"]["maxItems"] == 200
-    assert sorted(edit["required"]) == ["block", "expected", "find", "replace"]
-    assert {k: v["type"] for k, v in edit["properties"].items()} == {"block": "integer", "expected": "string", "find": "string",
-                                                                    "replace": "string", "note": "string"}
-    assert set(tools["get_document"].input_schema["properties"]) == {"from", "limit", "format"}
-    assert tools["get_document"].input_schema.get("required", []) == []
-    assert tools["open_document"].input_schema["required"] == ["path"]
-    for name in ("list_suggestions", "undo", "save_document"):
-        assert tools[name].input_schema["properties"] == {}
+    for app in APP_TOOLS:
+        assert _normal(tools[app["name"]].input_schema) == _normal(app["inputSchema"]), app["name"]
+    # what the stand-in's own constants once got wrong: the app's schema has no minItems or maxItems
+    edits = tools["propose_edits"].input_schema["properties"]["edits"]
+    assert "minItems" not in edits and "maxItems" not in edits
+
+
+def _fixture_edit(app: Any) -> dict[str, Any]:
+    block = app.get_document()["blocks"][1]
+    return {"block": 1, "expected": block["hash"], "find": "basically ordered", "replace": "ordered", "note": "Edit 1: hedge"}
+
+
+def test_the_edit_count_is_checked_by_the_tool_the_way_the_app_refuses_it(tmp_path: Path) -> None:
+    app = standin.Standin()
+    app.open_document(str(_write_fixture_doc(tmp_path)))
+    one = _fixture_edit(app)
+    with pytest.raises(standin.StandinError, match="0 edits"):
+        app.propose_edits([])
+    with pytest.raises(standin.StandinError, match="201 edits"):
+        app.propose_edits([one] * 201)
+    assert app.list_suggestions()["suggestions"] == []        # a refused call proposes nothing
+    assert app.propose_edits([one])["results"][0]["status"] == "proposed"
+
+
+def test_a_note_or_a_replace_over_2000_characters_is_refused_for_that_edit_alone(tmp_path: Path) -> None:
+    app = standin.Standin()
+    app.open_document(str(_write_fixture_doc(tmp_path)))
+    good = _fixture_edit(app)
+    results = app.propose_edits([{**good, "replace": "x" * 2001}, {**good, "note": "n" * 2001}, good])["results"]
+    assert [r["status"] for r in results] == ["refused", "refused", "proposed"]
+    assert "replace" in results[0]["reason"] and "note" in results[1]["reason"]
+    other = {"block": 2, "expected": app.get_document()["blocks"][2]["hash"], "find": "really quite simply ", "replace": "x" * 2000,
+             "note": "n" * 2000}
+    assert app.propose_edits([other])["results"][0]["status"] == "proposed"      # 2000 is within the limit
 
 
 def test_an_edit_without_expected_is_refused_by_the_schema_and_nothing_is_proposed(tmp_path: Path) -> None:
