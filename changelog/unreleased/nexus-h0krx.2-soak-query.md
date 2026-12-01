@@ -1,0 +1,3 @@
+### Added
+
+- **`scripts/git_target_soak_report.py` reads the RDR-260 Phase 2 soak counts from the routing log.** For a window (default the last 14 days) it prints the days covered, the `target`-mode guard denials per day and their average against the bar of fewer than 10 a day, every `target`-mode oracle line with the old scan's verdict as logged, and a sample of 50 denials drawn with a required `--seed` for hand classification. Only lines whose outcome carries the mode `target` count, so a session still on an older plugin, or a strict or seatbelt copy of the file, does not move a number. It reads the engine's `routing_events` table through the same client call as `nx hook routing-stats --from-store` (nexus-h0krx.2).
