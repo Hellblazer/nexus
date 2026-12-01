@@ -432,6 +432,76 @@ class TestServiceChange:
         assert any("no wire route" in n for n in got.notes)
 
 
+class TestServiceTableReaders:
+    """A repository-layer Java file names a table, not a route (1513c49b46: an AspectRepository change broke
+    tests/test_collection_rename.py, which reaches the table through ``T2Database(...).document_aspects`` and
+    names no ``/v1`` route). The tests that name a table the changed file reads or writes are selected."""
+
+    REPO = "service/src/main/java/dev/nexus/service/db/WidgetRepository.java"
+
+    @pytest.fixture()
+    def table_tree(self, tree: pathlib.Path) -> pathlib.Path:
+        _write(tree, "service/src/main/resources/db/changelog/widgets-001.xml",
+               "<sql>CREATE TABLE IF NOT EXISTS nexus.widget_rows (id text);\nCREATE TABLE nexus.gadgets (id text);\nCREATE TABLE nexus.gadget_log (id text);</sql>\n")
+        _write(tree, self.REPO,
+               "class WidgetRepository {\n"
+               "  // the old gadget_log notes are not read here\n"
+               "  void rename() { dsl.update(WIDGET_ROWS).set(WIDGET_ROWS.COLLECTION, x); }\n"
+               "  void gadgets() { dsl.fetch(GADGETS); }\n"
+               "}\n")
+        # reaches the table through an attribute and names no route
+        _write(tree, "tests/test_widget_store.py", "def test_x(db):\n    assert db.widget_rows.rename('a', 'b')\n")
+        # reaches it through SQL text
+        _write(tree, "tests/test_widget_sql.py", "def test_x(cur):\n    cur.execute('SELECT * FROM nexus.widget_rows')\n")
+        # a docstring is prose, not a reach
+        _write(tree, "tests/test_widget_prose.py", '"""widget_rows are renamed."""\n\ndef test_x():\n    pass\n')
+        _write(tree, "tests/test_gadget_log.py", "def test_x(db):\n    assert db.gadget_log\n")
+        # a one-word table name is too common to be a link
+        _write(tree, "tests/test_gadgets.py", "def test_x(db):\n    assert db.gadgets\n")
+        return tree
+
+    def test_a_repository_only_change_selects_the_tests_that_name_its_table(self, table_tree: pathlib.Path) -> None:
+        got = _sel(table_tree, [self.REPO]).files
+        assert "tests/test_widget_store.py" in got
+        assert "tests/test_widget_sql.py" in got
+        assert any("widget_rows" in w for w in got["tests/test_widget_store.py"])
+
+    def test_a_table_only_named_in_prose_selects_nothing(self, table_tree: pathlib.Path) -> None:
+        got = _sel(table_tree, [self.REPO]).files
+        assert "tests/test_widget_prose.py" not in got
+        assert "tests/test_gadget_log.py" not in got  # the Java file names it in a comment only
+        assert "tests/test_gadgets.py" not in got
+        assert "tests/test_direct.py" not in got
+
+    def test_the_table_rule_survives_the_cap(self, table_tree: pathlib.Path) -> None:
+        got = _sel(table_tree, [self.REPO], cap_pct=1.0)
+        assert got.capped
+        assert "tests/test_widget_store.py" in got.files
+
+    def test_a_table_named_by_too_many_tests_is_skipped_and_says_so(
+        self, table_tree: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(sat, "TABLE_READERS_MAX", 1)
+        got = _sel(table_tree, [self.REPO])
+        assert "tests/test_widget_store.py" not in got.files
+        assert any("widget_rows" in n and "too many" in n for n in got.notes)
+
+    def test_a_service_change_that_reads_no_table_says_so(self, table_tree: pathlib.Path) -> None:
+        _write(table_tree, "service/src/main/java/dev/nexus/service/Util.java", "class Util {}\n")
+        got = _sel(table_tree, ["service/src/main/java/dev/nexus/service/Util.java"])
+        assert any("no table" in n for n in got.notes)
+
+    def test_the_real_tree_reaches_the_rename_collision_test_from_aspect_repository(self) -> None:
+        """The incident, on this checkout: an AspectRepository change names the red test by its table, in the
+        direct tier too (the engine-booting set that held it in a small selection is dropped there)."""
+        path = "service/src/main/java/dev/nexus/service/db/AspectRepository.java"
+        got = sat.select(REPO_ROOT, [path], base="HEAD", use_meta=False, use_docs=False, cap_pct=1.0)
+        assert got.capped
+        assert any("document_aspects" in w for w in got.files["tests/test_collection_rename.py"]), got.files.get("tests/test_collection_rename.py")
+        by_table = [f for f, whys in got.files.items() if any(w.startswith("names table") for w in whys)]
+        assert 10 < len(by_table) < 150, len(by_table)
+
+
 class TestCensusTests:
     """The RDR-229 censuses scan the engine tree from a subprocess, so no import or path literal in the test
     reaches what they scan (nexus-bocft: an AspectRepository.java change failed two of them on develop)."""
