@@ -36,7 +36,7 @@ from tests._fake_constraint_probes import LEDGERS, PROBES
 pytestmark = pytest.mark.lint
 
 #: Non-vacuity floors: a scan that read fewer changelogs or statements than this read the wrong directory or lost its
-#: splitter. They sit just under what the tree holds today (269 files, 2327 statements, 2026-12-01) and are raised by hand
+#: splitter. They sit just under what the tree holds today (269 files, 2291 statements, 2026-12-01) and are raised by hand
 #: with it, never lowered to make a run pass.
 MIN_CHANGELOG_FILES = 250
 MIN_STATEMENTS = 2000
