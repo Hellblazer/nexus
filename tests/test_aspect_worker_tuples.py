@@ -43,6 +43,7 @@ import httpx
 import pytest
 
 from nexus.aspect_extractor import AspectRecord, ExtractFail
+from nexus import aspect_worker_tuples as wt
 from nexus.aspect_worker import AspectExtractionWorker
 from tests._catalog_fixture_ops import register_real_doc_id
 
@@ -629,3 +630,93 @@ def _a_task_that_keeps_answering_409_is_nacked_dead_on_the_second(
     rows = _tasks(db)
     assert len(rows) == 1 and rows[0].claim_state == "dead", "S10: bounded: dead on the second 409"
     assert db.document_aspects.get_by_doc_id(doc) is None
+
+
+def test_a_task_whose_file_is_on_another_host_is_handed_back_not_counted(
+    db: Any, tuple_events: list[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two hosts share one tenant, so they share the queue; a task for a file only the other
+    host holds must not die on this one (Sam's laptop and qwent, rdr__ doc 1.115.40: the laptop
+    claimed a ``D:\\git\\Augur\\...`` task, minted no ``source_uri`` and dead-lettered it, every
+    time ``nx aspects requeue-failed`` revived it). One journey on the real engine queue:
+
+    - H1: four tasks in a file-routed collection, the extractor minting no ``source_uri`` (what a
+      POSIX host does for a drive-letter path or a relative path with no root). The two that name a
+      file elsewhere are RELEASED: attempts 0, not dead, not held. The chunk-hash source (never
+      placeable on any host) and the extractor that raises (a real failure) keep today's
+      verdict: dead, attempt counted.
+    - H2: the hand-back cannot spin hot. A release carries no delay, so the worker pauses after a
+      batch that handed everything back, 30 s doubling to a 300 s cap; six cycles later the tasks
+      are still at attempts 0 (the template's max_attempts is 6, so a counted hand-back would
+      have dead-lettered them), and a batch that did other work resets the pause.
+    - H3: a worker on the right host (the extractor now mints the ``source_uri``) takes the very
+      same task, persists it and acks it.
+    """
+    coll = f"rdr__nxhb-{uuid.uuid4().hex[:8]}__bge-base-en-v15-768__v1"
+    foreign = "D:\\git\\Augur\\docs\\rdr\\RDR-001-oracle-v2-cockpit-conductor.md"
+    relative = "docs/rdr/RDR-002-no-root-registered-here.md"
+    chash = "ab" * 32
+    raises = "/repo/docs/rdr/RDR-003-raises.md"
+    docs = {p: _doc(f"h-{i}", coll) for i, p in enumerate((foreign, relative, chash, raises))}
+    for path, doc in docs.items():
+        _out(db, doc, collection=coll, source=path)
+    right_host = {"yes": False}
+
+    def fake(content=None, source_path=None, collection=None, **kw: Any):
+        if source_path == raises:
+            raise ValueError("a real failure")
+        uri = f"file://{source_path}" if right_host["yes"] and source_path == foreign else None
+        return _record(collection, source_path, source_uri=uri)
+
+    monkeypatch.setattr("nexus.aspect_worker._extract_aspects", fake)
+    monkeypatch.setattr(  # a batch of two or more takes the batch extractor
+        "nexus.aspect_worker._extract_aspects_batch",
+        lambda items, **kw: [fake(None, s, c) for (c, s, *_rest) in items],
+    )
+    side = _worker()._tuple_side
+
+    # ── H1: handed back vs dead-lettered ────────────────────────────────────────
+    claims, _ = side.claim_batch(park=False)
+    assert len(claims) == 4
+    for claim in claims:  # one at a time: a lone claim takes the single-document extractor
+        side.process([claim])
+    rows = _by_path(db)
+    for path in (foreign, relative):
+        assert rows[path].attempts == 0 and rows[path].claim_state != "dead", f"H1 {path}: handed back, not counted"
+        assert rows[path].claim_state != "claimed", f"H1 {path}: released, not held until the lease lapses"
+    for path in (chash, raises):
+        assert rows[path].claim_state == "dead" and rows[path].attempts == 1, f"H1 {path}: a real failure, as before"
+    assert tuple_events.count("aspect_worker_source_not_on_this_host") == 2, tuple_events
+    assert tuple_events.count("aspect_worker_unattributable_identity") == 1, "H1: only the chunk hash is unattributable"
+    for doc in docs.values():
+        assert db.document_aspects.get_by_doc_id(doc) is None, "H1: nothing persisted"
+
+    # ── H2: all-handback batches pause, doubling to the cap; any other work resets it ──
+    pauses = []
+    for _ in range(6):
+        again, _ = side.claim_batch(park=False)
+        assert {c.row.source_path for c in again if c.row} == {foreign, relative}, "H2: both come straight back"
+        assert {c.attempts for c in again} == {0}, "H2: no attempt was counted by the earlier hand-backs"
+        side.process(again)
+        pauses.append(side.handback_pause_s())
+    assert pauses == [30.0, 60.0, 120.0, 240.0, 300.0, 300.0], pauses
+    assert (wt.HANDBACK_BACKOFF_BASE_S, wt.HANDBACK_BACKOFF_CAP_S) == (30.0, 300.0)
+    rows = _by_path(db)
+    assert all(rows[p].attempts == 0 and rows[p].claim_state != "dead" for p in (foreign, relative)), (
+        "H2: six cycles later the tasks are still live, at attempts 0"
+    )
+    ok_doc = _doc("h-ok")
+    _out(db, ok_doc, source="/ok.md")  # a knowledge__ task the worker CAN finish
+    mixed, _ = side.claim_batch(park=False)
+    assert len(mixed) == 3
+    side.process(mixed)
+    assert side.handback_pause_s() == 0.0, "H2: a batch that did other work resets the pause"
+    assert db.document_aspects.get_by_doc_id(ok_doc) is not None
+
+    # ── H3: the right host takes the same task ───────────────────────────────────
+    right_host["yes"] = True
+    claims3, _ = side.claim_batch(park=False)
+    assert {c.row.source_path for c in claims3 if c.row} == {foreign, relative}
+    side.process([c for c in claims3 if c.row.source_path == foreign])
+    assert db.document_aspects.get_by_doc_id(docs[foreign]) is not None, "H3: persisted by the host that has the file"
+    assert foreign not in _by_path(db), "H3: acked"

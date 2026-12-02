@@ -2037,13 +2037,24 @@ class TestTupleVerdictMap:
         assert nack[3] == {"retry_after_s": None, "dead": True}
 
     def test_an_unattributable_row_is_dead(self, tuple_env, monkeypatch) -> None:  # noqa: ANN001
-        # a file-routed collection with no source_uri and no resolvable doc
-        rec = _record_for("rdr__nx", "/p0.md")
+        # a file-routed collection with no source_uri and no resolvable doc, whose source is a
+        # chunk hash (an MCP store_put): no host can ever place it, so it is a real failure
+        chash = "ab" * 32
+        body = {**_task_body(0, collection="rdr__nx"), "source_path": chash}
         tuples, db = self._run(
-            tuple_env, monkeypatch, rec, body=_task_body(0, collection="rdr__nx"),
+            tuple_env, monkeypatch, _record_for("rdr__nx", chash), body=body,
         )
         (nack,) = tuples.ops("nack")
         assert nack[3]["dead"] is True and db.completed == []
+
+    def test_an_unplaceable_path_is_released_not_counted(self, tuple_env, monkeypatch) -> None:  # noqa: ANN001
+        # the same shape with a PATH as its source: the file is on another host, so the claim goes
+        # back (release, no attempt) for a worker there; nothing is nacked or completed
+        tuples, db = self._run(
+            tuple_env, monkeypatch, _record_for("rdr__nx", "/p0.md"),
+            body=_task_body(0, collection="rdr__nx"),
+        )
+        assert len(tuples.ops("release")) == 1 and tuples.ops("nack") == [] and db.completed == []
 
     def test_a_malformed_body_is_dead_and_never_extracted(
         self, tuple_env, monkeypatch,  # noqa: ANN001

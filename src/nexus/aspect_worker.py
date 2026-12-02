@@ -693,6 +693,9 @@ class AspectExtractionWorker:
                 break
             if claims:
                 side.process(claims)
+                # A batch of nothing but tasks whose source is on another host: pause (release has no delay).
+                if pause := side.handback_pause_s():
+                    self._wait_for_wake_or_timeout(pause)
                 continue
             if parked:
                 continue  # the park was the wait

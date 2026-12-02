@@ -26,7 +26,13 @@ its batch form); this module owns the rest:
   ladder; a permanent failure -> ``nack`` dead; a retired collection name
   (409) -> ``release`` once, ``nack`` dead on a repeat; a lapsed claim (404 or
   403) -> drop the result, write nothing, do not ack; a self fault -> release
-  every held claim and stand down.
+  every held claim and stand down;
+* a task whose source this host cannot name (a file-routed collection, a path-shaped
+  ``source_path``, and no ``source_uri`` here: a drive-letter path on POSIX, a relative path whose
+  repo root is not registered here) -> ``release``, no attempt counted, so a worker on the right
+  host takes it. A worker whose whole batch was handed back pauses before its next claim
+  (``HANDBACK_BACKOFF_BASE_S``, doubling to ``HANDBACK_BACKOFF_CAP_S``): ``release`` carries no
+  delay, so without the pause the same worker would re-claim the task at once.
 
 The ladder index is the claimed tuple's own ``attempts`` (``TupleRow.attempts``
 is the number of earlier failed attempts: 0 on a first claim, +1 for each nack
@@ -63,6 +69,13 @@ KEYS: dict[str, str] = {"queue": "aspects"}
 #: template's ``default_lease_seconds`` is the same 600, and ``max_lease_seconds``
 #: is 900 (``LeaseTooLongError`` above it).
 LEASE_S: int = 600
+#: The pause before the next claim after a batch in which EVERY task was handed back because its
+#: source is not on this host (``release`` has no ``retry_after_s``, and the engine orders claims by
+#: creation time, so a released task is the next claim). The first all-handback batch pauses the base,
+#: each further one doubles it up to the cap; a batch that did any other work resets it. A same-box
+#: enqueue still wakes the wait early (the worker's wake file).
+HANDBACK_BACKOFF_BASE_S: float = 30.0
+HANDBACK_BACKOFF_CAP_S: float = 300.0
 #: Slot 0's parked ``in`` (the engine's own cap is 25 s a call).
 PARK_TIMEOUT_S: int = 25
 #: How often the renewer renews, against the 600 s lease.
@@ -99,6 +112,23 @@ class ExtractRaised:
     """An extraction call raised; carried per row so the verdict map can route it."""
 
     exc: BaseException
+
+
+def source_unplaceable_here(source_path: str) -> bool:
+    """True when *source_path* names a file (not a chunk hash or a bare title) that this host could
+    not turn into a ``source_uri``: with no catalog ``source_uri`` for the document, an absolute path
+    of another OS (``D:\\git\\x.md`` on POSIX) and a relative path with no registered repo root both
+    land here (``file_routed_uri`` returns ``None`` for each). Such a task is a fact about WHERE the
+    worker runs, not about the document, so it is handed back, never dead-lettered. A chunk hash
+    (an MCP ``store_put`` into a file-routed collection) or a name with no separator and no extension
+    can never be placed on any host and stays on the dead-letter path."""
+    import os.path  # noqa: PLC0415 — deferred, as in aspect_readers
+
+    from nexus import aspect_worker as w  # noqa: PLC0415 — deferred: aspect_worker imports this module lazily
+
+    if not source_path or w._CHASH_RE.match(source_path):
+        return False
+    return "/" in source_path or "\\" in source_path or bool(os.path.splitext(source_path)[1])
 
 
 def worker_id(tenant: str, *, pid: int, nonce: str) -> str:
@@ -274,6 +304,8 @@ class TupleQueueSide:
         self._superseded: OrderedDict[str, int] = OrderedDict()
         self._unsupported_until: float | None = None
         self._abandon = threading.Event()
+        self._handed_back: set[str] = set()
+        self._handback_streak = 0
         self.parked = False
 
     # ── claiming ──────────────────────────────────────────────────────────
@@ -388,10 +420,19 @@ class TupleQueueSide:
             held=self._is_held,
         )
         renewer.start()
+        self._handed_back.clear()
         try:
             self._serve(claims)
         finally:
             renewer.stop()
+        # A batch that did nothing but hand tasks back is the signal to pause; any other batch made progress.
+        self._handback_streak = self._handback_streak + 1 if len(self._handed_back) == len(claims) else 0
+
+    def handback_pause_s(self) -> float:
+        """Seconds the worker waits before its next claim: 0 unless the last batch handed every task back."""
+        if self._handback_streak <= 0:
+            return 0.0
+        return min(HANDBACK_BACKOFF_CAP_S, HANDBACK_BACKOFF_BASE_S * 2 ** (self._handback_streak - 1))
 
     def _serve(self, claims: list[HeldClaim]) -> None:
         ready: list[HeldClaim] = []
@@ -493,6 +534,15 @@ class TupleQueueSide:
 
         attributed = w._attributed(result, row)
         if w._is_unattributable(attributed):
+            if source_unplaceable_here(row.source_path):
+                _log.info(
+                    "aspect_worker_source_not_on_this_host",
+                    collection=row.collection, source_path=row.source_path, task_id=claim.task_id,
+                    action="released, no attempt counted: a worker on the host that holds the file takes it",
+                )
+                if self._release(claim):
+                    self._handed_back.add(claim.claim_id)
+                return
             _log.warning(
                 "aspect_worker_unattributable_identity",
                 collection=row.collection, source_path=row.source_path,
