@@ -27,6 +27,10 @@ __all__ = ["MAX_BYTES", "append", "path"]
 #: Past this size the file rotates (about 6,000 lines at the size of a ``brief_load`` line with its ids).
 MAX_BYTES = 1_000_000
 
+#: Windows retry delays for the rotation, about 0.75 s in all (the helper's default is 3.9 s): this runs inside SessionStart,
+#: and a scanner's hold on the fresh ``.1`` file clears in well under that. Past it the error is swallowed and the next call retries.
+_ROTATE_DELAYS_S: tuple[float, ...] = (0.05, 0.1, 0.2, 0.4)
+
 
 def path() -> Path:
     override = os.environ.get("NEXUS_CONFIG_DIR", "").strip()
@@ -39,7 +43,9 @@ def append(event: str, **fields: object) -> None:
     try:
         target = path()
         if target.exists() and target.stat().st_size > MAX_BYTES:
-            target.replace(target.with_name(target.name + ".1"))
+            from nexus.daemon.replace_guard import replace_with_retry  # noqa: PLC0415 - deferred: rare path, keeps the hook's imports stdlib
+
+            replace_with_retry(target, target.with_name(target.name + ".1"), delays=_ROTATE_DELAYS_S)
         target.parent.mkdir(parents=True, exist_ok=True)
         record = {"ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "event": event, **fields}
         fd = open_append_atomic(target, create=True, exclusive=False, mode=0o666)

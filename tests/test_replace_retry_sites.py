@@ -30,6 +30,7 @@ from nexus.daemon.binary_install import _atomic_copy, _atomic_write_json
 from nexus.daemon.legacy_chash_guard import _write_json
 from nexus.db import t1
 from nexus.db.service_bge_model import _decompress_verified, _stream_once
+from nexus.hooks import usage_log
 from nexus.identity.token_file import TokenFile, _publish
 from tests._module_seam import setattr_in
 
@@ -190,3 +191,16 @@ def test_t1_session_lease(tmp_path: Path, flaky: _Flaky) -> None:
     t1.publish_t1_session_lease("sess-1", "tok-1", tmp_path)
     assert flaky.calls == 3
     assert t1.read_t1_session_lease("sess-1", tmp_path) == "tok-1"
+
+
+def test_usage_log_rotation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flaky: _Flaky) -> None:
+    """The append swallows every error, so a refused rotation was a silent no-rotation (Windows flake 46867197156)."""
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path))
+    log = tmp_path / "logs" / "brief.log"
+    log.parent.mkdir()
+    full = "x" * (usage_log.MAX_BYTES + 1)
+    log.write_text(full, encoding="utf-8")
+    usage_log.append("session_start", session_id="s", repo="r", source="startup")
+    assert flaky.calls == 3
+    assert log.with_name("brief.log.1").read_text(encoding="utf-8") == full
+    assert json.loads(log.read_text(encoding="utf-8"))["event"] == "session_start"
