@@ -668,6 +668,27 @@ def test_a_pytest_check_with_no_pytest_in_the_interpreter_and_no_uv_is_a_gate_er
     assert "PUSH_REFUSED_CHECK_GATE_ERROR" in proc.stdout and "no pytest" in proc.stdout
 
 
+def test_a_python_without_the_trees_declared_dependencies_is_a_gate_error_never_a_red_check(armed, fake_nx) -> None:
+    """The 8.5.13 and 8.5.14 back-merges: a release worktree with no .venv fell back to a system python3.13 that had pytest and
+    not structlog, and the cloud-leg and plugin-ledger checks reported red ("ModuleNotFoundError: No module named 'structlog'"
+    while loading tests/conftest.py). The tree's pyproject names the dependency; the interpreter lacks it: the gate cannot run
+    the checks, which is a gate error with the skip escape, not a verdict on the tree."""
+    origin, work = armed
+    before = _git("rev-parse", "refs/heads/develop", cwd=origin)
+    absent = "nexus-push-gate-absent-dist"
+    declared = f'[project]\nname = "x"\nversion = "0"\ndependencies = ["{absent}>=1"]\n\n[tool.ruff]'
+    sha = _commit_paths(work, "a doc and a dependency", {
+        "docs/notes.md": "words\n",
+        "pyproject.toml": RUFF_PYPROJECT.replace("[tool.ruff]", declared, 1),
+        "tests/conftest.py": f"import {absent.replace('-', '_')}  # a conftest that dies on the dependency the interpreter lacks\n",
+    })
+    proc = _push(work, fake_nx, sha)
+    assert proc.returncode == 15, proc.stdout + proc.stderr
+    assert "PUSH_REFUSED_CHECK_GATE_ERROR" in proc.stdout and absent in proc.stdout, proc.stdout
+    assert "PUSH_REFUSED_CLOUD_LEG" not in proc.stdout and "ModuleNotFoundError" not in proc.stdout + proc.stderr
+    assert _git("rev-parse", "refs/heads/develop", cwd=origin) == before
+
+
 # ── where it sits ────────────────────────────────────────────────────────────
 
 def test_a_remote_branch_with_no_gate_script_is_not_armed_and_says_so(repos, fake_nx) -> None:
