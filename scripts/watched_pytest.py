@@ -71,6 +71,14 @@ EXIT_MAX_TOTAL: int = 126
 _RESULT = re.compile(r"\b(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)\b")
 _NODEID = re.compile(r"^(?:\[gw\d+\]\s+)?(\S+\.py::\S+)")
 _TAIL_LINES: int = 40
+#: The headers of pytest's end-of-session sections. Past one, nodeid-shaped lines are report text (a warning's test, a
+#: failure's name), not tests running, so the current test is cleared and stays cleared.
+_END_SECTION = re.compile(
+    r"^=+ (?:warnings summary|FAILURES|ERRORS|PASSES|short test summary info)(?: \(.*\))? =+$")
+_SHORT_SUMMARY = re.compile(r"^=+ short test summary info =+$")
+#: A ``FAILED``/``ERROR`` line of the short test summary (``FAILED t.py::test_x - AssertionError``).
+_FAILED_LINE = re.compile(r"^(?:FAILED|ERROR) (\S+\.py\S*)")
+_NAMED_FAILURES: int = 3
 #: pytest's final counts line (``== 131 passed, 1 skipped in 12.6s ==``): a count and a verdict word, then the timing.
 _SUMMARY = re.compile(r"\b\d+ (?:passed|failed|errors?|skipped|xfailed|xpassed|deselected)\b")
 
@@ -93,6 +101,8 @@ class Status:
     tree_dirty: bool | None = None
     summary: str | None = None
     host: str | None = None
+    #: The ``FAILED``/``ERROR`` nodeids of pytest's short test summary, in order (empty until a run prints one).
+    failed_tests: list[str] = field(default_factory=list)
 
 
 class _Watch:
@@ -106,6 +116,9 @@ class _Watch:
         self.last_result_line: str | None = None
         self.tail: deque[str] = deque(maxlen=_TAIL_LINES)
         self.summary: str | None = None
+        self.failed_tests: list[str] = []
+        self._ended = False
+        self._in_short_summary = False
         self._partial = ""
 
     def feed(self, text: str) -> None:
@@ -126,6 +139,15 @@ class _Watch:
             self.tail.append(text)
             if _SUMMARY.search(text) and " in " in text:
                 self.summary = text.strip("= ").strip()
+            if _END_SECTION.match(text):
+                self._ended = True
+                self.current_test = None
+                self._in_short_summary = _SHORT_SUMMARY.match(text) is not None
+                return
+            if self._in_short_summary and (failed := _FAILED_LINE.match(text)):
+                self.failed_tests.append(failed.group(1))
+        if self._ended:
+            return
         match = _NODEID.match(text)
         if match is None:
             return
@@ -141,6 +163,10 @@ class _Watch:
     def last_summary(self) -> str | None:
         with self._lock:
             return self.summary
+
+    def failures(self) -> list[str]:
+        with self._lock:
+            return list(self.failed_tests)
 
     def snapshot(self) -> tuple[float, str | None, str | None, list[str]]:
         with self._lock:
@@ -400,7 +426,15 @@ def _notify(url: str, status: Status) -> str | None:
 
 
 def _summary(status: Status) -> str:
-    where = f" in {status.current_test}" if status.current_test else ""
+    if status.current_test:
+        where = f" in {status.current_test}"
+    elif status.exit_code and status.failed_tests:
+        # A finished run: name what pytest's short test summary reported, never a test its warnings summary mentioned.
+        shown = ", ".join(status.failed_tests[:_NAMED_FAILURES])
+        more = len(status.failed_tests) - _NAMED_FAILURES
+        where = f": {len(status.failed_tests)} failed, {shown}" + (f" (+{more} more)" if more > 0 else "")
+    else:
+        where = ""
     return f"{status.state} (exit {status.exit_code}) after {status.elapsed_s:.0f}s{where}"
 
 
@@ -454,6 +488,7 @@ def run(args: argparse.Namespace, out: IO[str]) -> int:
     status.elapsed_s, status.last_output_age_s = time.monotonic() - t0, age
     status.current_test, status.last_result_line, status.tail = current, last_result, tail
     status.summary = watch.last_summary()
+    status.failed_tests = watch.failures()
     # What the run saw must still be what is there: a tree that moved or was edited while it ran is not the tree it proves.
     end_tree, end_dirty = tree_state(args.cwd, own_files)
     if status.tree is not None and (end_tree != status.tree or end_dirty):

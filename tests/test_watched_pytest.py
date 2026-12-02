@@ -184,6 +184,54 @@ def test_the_hung_test_is_tracked_from_v_lines() -> None:
     assert watch.current_test == "t.py::test_c"
 
 
+_END_OF_RUN = """\
+t.py ..F                                                                 [100%]
+=================================== FAILURES ===================================
+___________________________________ test_bad ___________________________________
+=============================== warnings summary ===============================
+t.py::test_warns
+  /x/t.py:3: UserWarning: careful
+=========================== short test summary info ============================
+FAILED t.py::test_bad - assert 0
+FAILED t.py::test_worse[1] - assert 0
+ERROR t.py::test_setup - RuntimeError
+FAILED t.py::test_fourth - assert 0
+========= 3 failed, 1 passed, 1 warning, 1 error in 0.10s =========
+"""
+
+
+def test_the_end_of_run_sections_never_name_the_current_test() -> None:
+    watch = wp._Watch(io.StringIO())
+    watch.feed("t.py::test_a \n")
+    assert watch.current_test == "t.py::test_a"
+    watch.feed(_END_OF_RUN)
+    assert watch.current_test is None
+    assert watch.failures() == ["t.py::test_bad", "t.py::test_worse[1]", "t.py::test_setup", "t.py::test_fourth"]
+
+
+def test_a_failed_run_names_the_failed_tests_not_the_warnings_test() -> None:
+    watch = wp._Watch(io.StringIO())
+    watch.feed(_END_OF_RUN)
+    status = wp.Status(state="failed", command=["pytest"], started_at=0.0, exit_code=1, elapsed_s=3.0,
+                       current_test=watch.snapshot()[1], failed_tests=watch.failures())
+    line = wp._summary(status)
+    assert "t.py::test_bad" in line and "t.py::test_warns" not in line
+    assert "4 failed" in line and "(+1 more)" in line and "test_fourth" not in line
+
+
+def test_a_real_failing_run_with_a_warning_names_the_failed_test(tmp_path: Path) -> None:
+    body = (
+        "import warnings\n"
+        "def test_warns():\n    warnings.warn('careful')\n"
+        "def test_bad():\n    assert 0\n"
+    )
+    code, status, out = _watch(tmp_path, body)
+    assert code == 1
+    assert status["failed_tests"] == ["test_case.py::test_bad"]
+    assert status["current_test"] is None
+    assert "test_case.py::test_bad" in out and "test_warns" not in out.split("watched_pytest:")[-1]
+
+
 def _status(state: str) -> "wp.Status":
     return wp.Status(state=state, command=["pytest"], started_at=0.0, elapsed_s=12.0,
                      exit_code=124, current_test="t.py::test_hangs", detail="no output for 180s",
