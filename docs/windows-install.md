@@ -214,11 +214,9 @@ nx doctor
 nx daemon service status
 ```
 
-`nx doctor` ends with "All checks passed", followed by a warning count when some
-rows are amber. An amber row is a soft warning and does not fail the run. Right
-after `nx self install`, "Orphan uv install" is the one to expect. Any other
-amber or red row is worth reading. `status` should show `health: ok` and
-`pg: up`.
+No `nx doctor` line may show ✗. Read every ⚠ line. A ⚠ line is a soft warning
+and does not fail the run. Right after `nx self install`, "Orphan uv install" is
+the one to expect. `status` should show `health: ok` and `pg: up`.
 
 ### 4. Claude Code and the plugin
 
