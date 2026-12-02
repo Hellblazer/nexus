@@ -311,7 +311,15 @@ def test_a_real_passing_run_with_a_warning_reports_no_test_and_no_failures(tmp_p
     assert " in test_case" not in out
 
 
-def test_nested_pytest_output_in_a_failing_tests_stdout_names_only_the_real_failures(tmp_path: Path) -> None:
+#: pytest prints short-summary messages untruncated when $CI or $BUILD_NUMBER is non-empty (``_pytest.compat.running_on_ci``),
+#: so each nested case runs in both modes, set here rather than inherited from whoever runs the suite (develop CI sets CI=true).
+_CI_MODES = {"ci-off": {"CI": "", "BUILD_NUMBER": ""}, "ci-on": {"CI": "true", "BUILD_NUMBER": ""}}
+
+
+@pytest.mark.parametrize("ci", sorted(_CI_MODES))
+def test_nested_pytest_output_in_a_failing_tests_stdout_names_only_the_real_failures(tmp_path: Path, ci: str) -> None:
+    # ci-on: the first FAILED line's message carries the CompletedProcess repr, inner stdout and its "2 failed in" text included,
+    # on a continuation line before the second FAILED line. That line is not the session's counts line.
     body = (
         "import subprocess, sys\n"
         "def test_runs_nested_pytest():\n"
@@ -322,9 +330,10 @@ def test_nested_pytest_output_in_a_failing_tests_stdout_names_only_the_real_fail
         "    assert r.returncode == 0\n"
         "def test_real_second(): assert 0\n"
     )
-    code, status, out = _watch(tmp_path, body)
+    code, status, out = _watch(tmp_path, body, env=_CI_MODES[ci])
     assert code == 1
     assert status["failed_tests"] == ["test_case.py::test_runs_nested_pytest", "test_case.py::test_real_second"], out
+    assert status["summary"].startswith("2 failed in "), status["summary"]
     assert status["failed_count"] == 2 and "inner" not in out.split("watched_pytest:")[-1]
 
 

@@ -93,6 +93,10 @@ _COUNT_ERROR = re.compile(r"\b(\d+) errors?\b")
 _NAMED_FAILURES: int = 3
 #: pytest's final counts line (``== 131 passed, 1 skipped in 12.6s ==``): a count and a verdict word, then the timing.
 _SUMMARY = re.compile(r"\b\d+ (?:passed|failed|errors?|skipped|xfailed|xpassed|deselected)\b")
+#: The whole final counts line: separators, the counts, ``in <N>s`` and pytest's optional ``(h:mm:ss)``. Anchored because on CI
+#: (``$CI``/``$BUILD_NUMBER`` set) or at ``-vv`` pytest prints each short-summary message untruncated, so a continuation line
+#: such as `` +  where 1 = CompletedProcess(..., stdout='... 2 failed in 0.05s ...')`` sits between the session's FAILED lines.
+_FINAL_LINE = re.compile(r"^=+ (.+ in \d+(?:\.\d+)?s(?: \([^)]*\))?) =+$")
 
 
 @dataclass
@@ -179,8 +183,8 @@ class _Watch:
 
     def _line_of_report(self, text: str) -> bool:
         """Track pytest's session boundaries, sections and counts on one complete line. True for a section header."""
-        if _SUMMARY.search(text) and " in " in text:
-            self.summary = text.strip("= ").strip()
+        if (final := _FINAL_LINE.match(text)) and _SUMMARY.search(final.group(1)):
+            self.summary = final.group(1).strip()
             self._counts = (int(m.group(1)) if (m := _COUNT_FAILED.search(text)) else 0,
                             int(m.group(1)) if (m := _COUNT_ERROR.search(text)) else 0)
             self._section = None
