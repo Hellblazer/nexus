@@ -88,7 +88,7 @@ The plan library has new names: the MCP tools are `answer_plan_save`, `answer_pl
 
 Since 8.5.9, a saved token goes only to the service it was issued for. A project's `.claude/settings.json` can set `NX_SERVICE_URL`, and `nx` used to attach your saved token to whatever host that named. Now each credential is tied to one origin, and when the URL in use is another origin, nothing is sent and the command stops with a message that names the fix. Plain `http` to a host that is not this machine is refused whenever a token would be sent. A request that carries a token also ignores the proxy and CA variables of the environment. It reads `network.https_proxy` and `network.ca_bundle` from your own `config.yml`, which you set with `nx config set`.
 
-The plugin's guards write two kinds of usage record, routing events and the agent-dispatch record. Since 8.5.9, telemetry is off unless you turn it on, which is a change from 8.1.x, where they were sent. They are sent to your engine only when `telemetry` is true in your own `conexus.json`, and a project file cannot turn it on.
+The plugin's guards write two kinds of usage record, routing events and the agent-dispatch record. In 8.1.x both went to your engine. Since 8.5.9 they go only when `telemetry` is true in your own `conexus.json`, and a project file cannot turn it on.
 
 ## If you run several sessions on one repository
 
