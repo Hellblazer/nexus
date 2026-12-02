@@ -24,6 +24,8 @@ def _no_ambient_oracle_log(monkeypatch, tmp_path):
     """main() reads the account's real oracle.log and drop meter by default; a test never does."""
     monkeypatch.setattr(soak, "default_oracle_log", lambda: (None, "no log in tests"))
     monkeypatch.setenv(soak.DROP_ENV, str(tmp_path / "no-such-dropped-writes.jsonl"))
+    monkeypatch.setattr(soak, "account_home", lambda: str(tmp_path / "no-such-home"))
+    monkeypatch.delenv("NEXUS_CONFIG_DIR", raising=False)
 
 
 def row(outcome: str, *, days_ago: float = 1.0, rule: str = soak.RULE, session: str = "s1", command: str = "git commit -m x",
@@ -636,12 +638,14 @@ def test_oracle_errors_are_counted_by_day_and_cause_and_are_never_candidates_or_
 
 def test_oracle_errors_on_more_than_a_tenth_of_the_days_withhold_the_pass():
     # full_soak has target-mode lines on 14 UTC days: one error day is 1/14 (under a tenth), two are 2/14 (over it)
-    one = report(full_soak() + [row(soak.ORACLE_ERROR, days_ago=3.2, reason="SpawnFailed: timeout")], oracle_log=mem_log())
+    # (a single error day is not blind, but it is a day to review by hand: it withholds the pass until --reviewed-days names it)
+    one = report(full_soak() + [row(soak.ORACLE_ERROR, days_ago=3.2, reason="SpawnFailed: timeout")], oracle_log=mem_log(), reviewed_days=["2026-12-12"])
     two = report(full_soak() + [row(soak.ORACLE_ERROR, days_ago=3.2, reason="SpawnFailed: timeout"),
-                                row(soak.ORACLE_ERROR, days_ago=5.5, reason="SpawnFailed: timeout")], oracle_log=mem_log())
+                                row(soak.ORACLE_ERROR, days_ago=5.5, reason="SpawnFailed: timeout")], oracle_log=mem_log(),
+                 reviewed_days=["2026-12-12", "2026-12-09", "2026-12-10"])
     assert len(one["days_with_target_lines"]) == 14
     assert not one["oracle_error_blind"] and "MEETS" in one["verdict"]
-    assert two["oracle_error_blind"] and "BLIND" in two["verdict"] and "MEETS" not in two["verdict"]
+    assert two["oracle_error_blind"] and "BLIND" in two["verdict"] and "MEETS" not in two["verdict"]  # reviewed days do not clear the blind rule
 
 
 def test_a_subagent_stop_routing_row_and_its_oracle_log_line_count_once(tmp_path):
