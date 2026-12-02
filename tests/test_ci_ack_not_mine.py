@@ -361,6 +361,6 @@ def test_the_help_says_what_the_engine_does_with_a_disclaim() -> None:
     text = " ".join(result.output.split())
     assert "--not-mine" in text and "--note" in text
     assert "hands the red on at once" in text and "0.1.201" in text
-    assert "a fix pushed after it does not count" in text and "can be you again" in text
+    assert "a fix pushed after the red commit does not count" in text and "can be you again" in text
     assert "cannot be addressed to a chosen session" in text and "tell that session" not in text
     assert "does not act on it yet" not in text and "engine cut that reads it" not in text

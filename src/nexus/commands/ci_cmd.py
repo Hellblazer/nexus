@@ -349,8 +349,8 @@ def _disclaim_fate(latest: dict[str, Any], subspace: str, sha: str) -> str:
               help="Say the red is not yours instead of acknowledging it: post a `disclaim` row for SHA. A disclaim "
                    "from the red's current owner hands the red on at once, as a missed deadline does (engine 0.1.201 "
                    "and later; an older engine only records it), and one from anyone else is ignored. The first "
-                   "hand-on goes to next up: the pusher of a later suspect commit (a suspect is a commit pushed "
-                   "before the red's verdict; a fix pushed after it does not count), if that pusher is a live member "
+                   "hand-on goes to next up: the pusher of a later suspect commit (a suspect is a push after the last "
+                   "green up to and including the red commit; a fix pushed after the red commit does not count), if that pusher is a live member "
                    "other than the owner; else the leader if live and not the owner; else the first live member in "
                    "join order other than the owner. With none, or on a second disclaim, or for a red the stamper "
                    "could not evaluate (reason stamper_error), it escalates to the leader if live, else the first "
@@ -366,9 +366,10 @@ def ci_ack_cmd(sha: str, base: str | None, topic: str | None, not_mine: bool, no
     With --not-mine the row is a `disclaim` instead: "this red is not mine". The engine (0.1.201 and later; an older one
     only records the row) hands the red on at once when its current owner disclaims, without waiting for the
     acknowledgement deadline. The first hand-on goes to next up: the pusher of a later suspect commit (a suspect is a
-    commit pushed before the red's verdict; a fix pushed after the verdict does not make its pusher next up), if that
+    push after the last green up to and including the red commit; a fix pushed after the red commit does not make its
+    pusher next up), if that
     pusher is a live member other than the owner; else the leader if live and not the owner; else the first live member
-    in join order other than the owner. With no next up, on a second disclaim, on a missed deadline, or for a red the
+    in join order other than the owner. With no next up, on a second disclaim, on a missed deadline after a hand-on, or for a red the
     stamper could not evaluate (reason stamper_error), the red escalates to the leader if live, else the first live
     member, which can be the session that disclaimed it earlier or the original owner. A red that is already
     escalated is not handed on by a disclaim; the command refuses it. A red cannot be addressed to a chosen session:
