@@ -2037,24 +2037,59 @@ class TestTupleVerdictMap:
         assert nack[3] == {"retry_after_s": None, "dead": True}
 
     def test_an_unattributable_row_is_dead(self, tuple_env, monkeypatch) -> None:  # noqa: ANN001
-        # a file-routed collection with no source_uri and no resolvable doc, whose source is a
-        # chunk hash (an MCP store_put): no host can ever place it, so it is a real failure
-        chash = "ab" * 32
-        body = {**_task_body(0, collection="rdr__nx"), "source_path": chash}
+        # a file-routed collection with no source_uri and no resolvable doc: an absolute POSIX path
+        # that this host should have placed is a defect of the record, not of the host, so it
+        # dead-letters (a hand-back would cycle on it until the task's retention ended)
+        rec = _record_for("rdr__nx", "/p0.md")
         tuples, db = self._run(
-            tuple_env, monkeypatch, _record_for("rdr__nx", chash), body=body,
+            tuple_env, monkeypatch, rec, body=_task_body(0, collection="rdr__nx"),
         )
         (nack,) = tuples.ops("nack")
         assert nack[3]["dead"] is True and db.completed == []
 
-    def test_an_unplaceable_path_is_released_not_counted(self, tuple_env, monkeypatch) -> None:  # noqa: ANN001
-        # the same shape with a PATH as its source: the file is on another host, so the claim goes
-        # back (release, no attempt) for a worker there; nothing is nacked or completed
-        tuples, db = self._run(
-            tuple_env, monkeypatch, _record_for("rdr__nx", "/p0.md"),
-            body=_task_body(0, collection="rdr__nx"),
+    @pytest.mark.skipif(os.name == "nt", reason="a drive-letter path is this host's own absolute form on Windows")
+    @pytest.mark.parametrize("collection", ["rdr__nx", "docs__nx"])
+    def test_a_task_for_another_oss_absolute_path_is_released_before_extraction(
+        self, tuple_env, monkeypatch, collection,  # noqa: ANN001
+    ) -> None:
+        # the file may be on another host: no source_uri from file_routed_uri (a drive-letter path is
+        # relative on POSIX) and none in the catalog row, so the claim goes back (release, no attempt)
+        # and the extractor, which for an opted-in docs__ collection is an LLM call, is never reached
+        monkeypatch.setattr("nexus.aspect_extractor._docs_opt_in_patterns", lambda: ["docs__*"])
+        calls: list = []
+        monkeypatch.setattr("nexus.aspect_worker._extract_aspects", lambda **kw: calls.append(kw))
+        monkeypatch.setattr(
+            "nexus.aspect_worker._extract_aspects_batch", lambda items, **kw: calls.append(items),
         )
+        body = {**_task_body(0, collection=collection), "source_path": "D:\\repo\\docs\\a.md"}
+        tuples = _FakeTuples([body])
+        db = _FakeTupleDb(tuples)
+        tuple_env.install(db)
+        side = _tuple_worker()._tuple_side
+        claims, _ = side.claim_batch(park=False)
+        assert [c.elsewhere for c in claims] == [True]
+        side.process(claims)
         assert len(tuples.ops("release")) == 1 and tuples.ops("nack") == [] and db.completed == []
+        assert calls == [], "no extractor call for a task this host cannot place"
+        assert side.handback_pause_s() > 0
+
+    @pytest.mark.skipif(os.name == "nt", reason="a drive-letter path is this host's own absolute form on Windows")
+    @pytest.mark.parametrize(("foreign", "reaches_local"), [(63, True), (70, False)])
+    def test_the_walk_past_other_hosts_tasks_stops_at_its_limit(
+        self, tuple_env, monkeypatch, foreign, reaches_local,  # noqa: ANN001
+    ) -> None:
+        from nexus.aspect_worker_tuples import ELSEWHERE_WALK_LIMIT
+
+        bodies = [
+            {**_task_body(i, collection="rdr__nx"), "source_path": f"D:\\r\\{i}.md"} for i in range(foreign)
+        ]
+        bodies.append(_task_body(foreign, collection="knowledge__delos"))  # the local task, newest
+        db = _FakeTupleDb(_FakeTuples(bodies))
+        tuple_env.install(db)
+        claims, _ = _tuple_worker()._tuple_side.claim_batch(park=False)
+        assert any(not c.elsewhere for c in claims) is reaches_local
+        assert sum(c.elsewhere for c in claims) == min(foreign, ELSEWHERE_WALK_LIMIT)
+        assert len({c.claimant for c in claims}) == len(claims), "every claim is under a claimant of its own"
 
     def test_a_malformed_body_is_dead_and_never_extracted(
         self, tuple_env, monkeypatch,  # noqa: ANN001
