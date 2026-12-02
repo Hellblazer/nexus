@@ -1052,7 +1052,7 @@ def test_the_lock_text_says_what_the_lock_guarantees_and_what_it_does_not(rig: R
     assert "refuses while the storage service or the old postgresql server is running and stops neither" in helped
     assert "stop the service and the old server" not in helped
     repo = Path(__file__).resolve().parents[1]
-    for doc in ("docs/cli-reference.md", "docs/migration-runbook.md"):
+    for doc in ("docs/cli-reference.md", "docs/runbooks/local-cluster-older-than-pg17.md"):
         text = " ".join((repo / doc).read_text(encoding="utf-8").split())
         assert "spawn lock" in text and "Nothing locks the service" not in text, doc
         assert "refuses while the storage service" in text and "(`--apply` stops it" not in text, doc
@@ -1293,7 +1293,7 @@ def test_the_untested_limit_is_shown_where_a_user_sees_it(rig: Rig) -> None:
     helped = CliRunner().invoke(main, ["daemon", "service", "pg-upgrade", "--help"]).output
     assert note.lower() in " ".join(helped.split()).lower()
     repo = Path(__file__).resolve().parents[1]
-    for doc in ("docs/cli-reference.md", "docs/migration-runbook.md"):
+    for doc in ("docs/cli-reference.md", "docs/runbooks/local-cluster-older-than-pg17.md"):
         assert note.lower() in " ".join((repo / doc).read_text(encoding="utf-8").split()).lower().replace("**", ""), doc
 
 

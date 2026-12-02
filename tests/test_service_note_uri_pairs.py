@@ -27,7 +27,7 @@ from nexus.db.pg_provision import PgBinaries, windows_superuser_name
 PASSWORD = "S3cr3t-pw-VALUE-9f2c"
 SID = "S-1-5-21-1111111111-2222222222-3333333333-1001"
 REPO = Path(__file__).resolve().parent.parent
-RUNBOOK = REPO / "docs" / "migration-runbook.md"
+RUNBOOK = REPO / "docs" / "runbooks" / "rdr-231-note-uri-backfill-halt.md"
 BACKFILL_XML = REPO / "service" / "src" / "main" / "resources" / "db" / "changelog" / "note-uri-001-backfill.xml"
 
 #: What the bundled server (scram on every hba line) answers for a role that does not exist: the same text as a wrong
@@ -462,9 +462,8 @@ def test_cli_with_no_local_cluster_exits_one_with_a_message(tmp_path):
 
 def _runbook_section() -> str:
     text = RUNBOOK.read_text(encoding="utf-8")
-    start = text.index("## If the RDR-231 note-URI backfill halts startup")
-    end = text.index("\n## ", start + 10) if "\n## " in text[start + 10:] else len(text)
-    return text[start:end]
+    assert text.startswith("# If the RDR-231 note-URI backfill halts startup"), "the runbook's title moved"
+    return text
 
 
 def test_runbook_cloud_query_is_the_verbs_query():
@@ -472,7 +471,7 @@ def test_runbook_cloud_query_is_the_verbs_query():
     blocks = re.findall(r"```sql\n(.*?)```", _runbook_section(), re.S)
     assert blocks, "the runbook's query block is gone"
     norm = lambda s: re.sub(r"\s+", " ", s).strip()  # noqa: E731
-    assert any(norm(b) == norm(PAIR_SQL) for b in blocks), "docs/migration-runbook.md and PAIR_SQL have drifted"
+    assert any(norm(b) == norm(PAIR_SQL) for b in blocks), "the RDR-231 runbook and PAIR_SQL have drifted"
 
 
 def test_runbook_local_steps_use_the_verb_and_hand_no_credentials_except_to_an_older_client():

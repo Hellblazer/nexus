@@ -105,8 +105,9 @@ def test_the_row_is_registered_in_the_doctor_run() -> None:
 
 def test_the_runbook_s_initdb_options_are_the_ones_nx_provisions_with() -> None:
     """The upgrade's new cluster must match what nx makes, or pg_upgrade --check refuses it."""
-    runbook = (_REPO / "docs" / "migration-runbook.md").read_text(encoding="utf-8")
-    section = runbook.split("## A local cluster older than PostgreSQL 17", 1)[1].split("\n## ", 1)[0]
+    runbook = (_REPO / "docs" / "runbooks" / "local-cluster-older-than-pg17.md").read_text(encoding="utf-8")
+    assert runbook.startswith("# A local cluster older than PostgreSQL 17"), "the runbook's title moved"
+    section = runbook
     provision = (_REPO / "src" / "nexus" / "db" / "pg_provision.py").read_text(encoding="utf-8")
     assert '"--no-locale", "-E", "UTF8",' in provision, "_init_cluster's options moved: update the runbook too"
     assert "--no-locale -E UTF8" in section

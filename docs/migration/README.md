@@ -2,18 +2,11 @@
 
 ## Historical index
 
-Every guide in this directory documents a **completed, historical** migration.
-None is a live, currently-followable operator procedure — for the current
-upgrade path see [`docs/migration-runbook.md`](../migration-runbook.md)
-(the `nx upgrade` rungs and the per-release notes) and
-[`cli-reference.md` § nx upgrade](../cli-reference.md#nx-upgrade) (the
-one-command user path).
-
-- **[Upgrading to 4.34.x](upgrading-to-4.34.md)** — RDR-120 storage
-  substrate split (2026, pre-6.0): the T2/T3 daemon model, the daemon
-  install command, schema-version handshake, container/Cowork integration,
-  rollback. The daemons this guide describes are themselves retired since
-  RDR-152/RDR-155.
+Every record in this directory documents a **completed, historical** migration.
+None is a live, followable operator procedure. For the current upgrade path see
+[Upgrading nexus](../migration-runbook.md) (`nx self install`, then `nx upgrade`,
+and the runbooks for one release or one incident) and
+[`cli-reference.md` § nx upgrade](../cli-reference.md#nx-upgrade).
 
 ## Historical forensic records
 
@@ -28,12 +21,6 @@ Everything below is a frozen engineering artifact from the RDR-101 event-sourced
 | `rdr-101-phase4-audit-2026-05-02.md` | Wiring audit prompted by the "everything looks like an orphan" observation; verifies which write paths emit `doc_id`. |
 | `rdr-101-phase4-fire-chains-audit.md` | Catalogue of every consumer of `fire_post_document_hooks` that read `source_path`, with per-consumer migration disposition. |
 | `rdr-101-phase4-reader-audit.md` | Six-key reader audit (which T3 metadata keys were dropped vs migrated vs kept under Phase 4). |
-
-## What was deleted (and why)
-
-- `rdr-101.md` (operator migration guide): the migration is done; the guide instructed operators to run retired verbs.
-- `rdr-101-phase4-orphan-recovery.md` (operator runbook): same shape; remediation steps pointed at retired verbs.
-- `scripts/validate/rdr-101-migration-e2e.sh` + `rdr-101-migration-e2e-scaled.sh` (validation harnesses): called retired verbs and could no longer execute.
 
 ## Where the current authoritative record lives
 

@@ -10,7 +10,7 @@ a write through ``nx-mcp``'s ``memory_put`` is visible to a subsequent
 ever breaks, the bridge cannot work regardless of the SDK channel.
 
 This pins the bidirectional sentinel pattern documented in
-``docs/desktop-deployment.md`` § Verification so a substrate regression
+``docs/runbooks/desktop-surface-checks.md`` so a substrate regression
 is caught even though the bridge itself is not unit-testable.
 
 T2 is redirected to a tmp SQLite DB (no daemon, no network).
