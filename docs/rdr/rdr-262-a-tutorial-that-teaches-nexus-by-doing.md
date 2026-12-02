@@ -286,11 +286,16 @@ from the working tree while drafting.
   (`/conexus:setup`, the command-context and RDR preamble scripts, the asks
   skill) keep their own state; none keeps a learner's progress, so the
   tutorial needs its own record. *Source: T2 `nexus_rdr/262-research-10`.*
-- **⚠️ Assumed** (from memory, not fetched) — Interactive tutorials that stick
-  (vimtutor, rustlings, gittutorial) share four patterns: the learner acts on
-  a real artifact in a sandbox, a checker says pass or fail after each step,
-  progress persists so a session can stop and resume, and each lesson is
-  small. *Source: T2 `nexus_rdr/262-research-11`.*
+- **⚠️ Documented** (docs only, fetched) — Two well-used interactive
+  tutorials share the patterns this design copies. vimtutor has the learner
+  practise on a copy of its file ("If you only read the text, you will forget
+  the commands!") in small numbered lessons that each end in a summary.
+  rustlings reruns an exercise every time its file is saved and keeps a done or
+  pending status per exercise, with a reset. Together: act on a real artifact
+  in a sandbox, check after each step, keep progress, keep lessons small.
+  *Source: T2 `nexus_rdr/262-research-13` (vim `runtime/tutor/tutor1`;
+  rustlings.rust-lang.org/usage), which replaces the from-memory
+  `262-research-11`.*
 
 Two facts found while drafting, beyond the recorded findings:
 
@@ -325,11 +330,11 @@ Two facts found while drafting, beyond the recorded findings:
   its Undo deletes both by exact title. The rule now reads: no lesson writes
   to a learner's project except these two named records, and none reads or
   changes anything the learner wrote. — **Method**: Source Search
-- [ ] Tutorial patterns from vimtutor, rustlings and gittutorial (sandbox,
-  checker, persisted progress, small lessons) carry over to a model-run
-  tutorial. — **Status**: Unverified (262-research-11 is from memory). The
-  Minimum Viable Validation tests the pattern directly on lesson 1. —
-  **Method**: Docs Only
+- [ ] Tutorial patterns from vimtutor and rustlings (sandbox, checker,
+  persisted progress, small lessons) carry over to a model-run tutorial. —
+  **Status**: The patterns themselves are documented (262-research-13); that
+  they work when a model runs the lesson is unverified. The Minimum Viable
+  Validation tests it directly on lesson 1. — **Method**: Docs Only; MVV
 - [ ] A skill can read a sibling file named `${CLAUDE_PLUGIN_ROOT}/skills/tutorial/lessons/<file>.md`
   in an installed plugin. — **Status**: Unverified for this skill; the
   pattern is in use (`writing-nx-skills` reads `promotion.md`). Phase 1 Step 1
@@ -973,8 +978,9 @@ principles and the proposed solution.
 
 Seven critical assumptions. One is verified by source search (lesson files
 count toward the budget). Two were found false as stated and are decided in
-Critical Assumptions (website as the only depth source; no real projects). One rests on memory (tutorial
-patterns) and is tested by the MVV. Three are checked by spikes in Phase 1
+Critical Assumptions (website as the only depth source; no real projects).
+One rests on documented patterns from other tutorials (262-research-13) and is
+tested for a model-run tutorial by the MVV. Three are checked by spikes in Phase 1
 Step 1, Phase 1 Step 3 and Activation Step 2 before the work that depends on
 them.
 
@@ -1023,7 +1029,7 @@ guessing. Nothing to trim before locking.
 
 ## References
 
-- T2 `nexus_rdr/262-research-1` to `262-research-11`; T2
+- T2 `nexus_rdr/262-research-1` to `262-research-13`; T2
   `nexus/sam-ruling-tutorial-rdr-2026-12-02`; bead nexus-c3y18.
 - `web/getting-started.html`, `web/index.html` ("Add the plugin"),
   `web/coordination.html`, `web/how-agents-ship.html`.
