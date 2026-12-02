@@ -39,8 +39,9 @@ What it adds to the command:
   ``test session starts`` header after the run's own opens a nested block, and nothing inside it (result lines, section headers,
   FAILED/ERROR lines, collection headers) is read until the block's own counts line.
   Limits: a nested block that never closes (the child was killed) hides the rest of the report, so the run reports counts only; a
-  second real pytest session in one command is read as a nested block; with ``log_cli`` (result lines carry no test id) and at
-  ``-vv`` shapes this script does not know, the names are dropped and the counts reported; a nested run's output that carries no
+  second real pytest session in one command is read as a nested block; a nested run whose last line is not a counts line
+  (``--collect-only``, "no tests ran") never closes its block; with result-line shapes this script does not know, the names are
+  dropped and the counts reported (``log_cli``'s id-less result lines are read through the running test); a nested run's output that carries no
   session header is not recognised. Counts and ``summary`` always come from the last counts line of the stream, which is the
   run's own because pytest prints it last.
 * A notification of the final status (ntfy, the same channel Beszel alerts
