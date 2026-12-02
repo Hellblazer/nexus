@@ -368,8 +368,8 @@ the Claude Code hooks reference, and a reading of `conexus/agents/*.md`,
 - [x] An eval grader can read a dispatched agent's hand-back (the Agent tool
   result in the parent's transcript). — **Status**: Verified for an llm
   grader with `focus: trace` only (Phase 0 Step 6) — **Method**: Spike
-- [ ] The rules a reviewer applies fit in 8,000 characters. — **Status**:
-  Verified for the draft in Appendix A — **Method**: Source Search
+- [x] The rules a reviewer applies fit in 8,000 characters. — **Status**:
+  Verified for the draft in Appendix A; the shipped `.nexus/subagent-rules.md` is 7,865 characters — **Method**: Source Search
 
 ## Proposed Solution
 
@@ -1070,9 +1070,9 @@ enforces the read. If Phase 1 is delayed, it is the fallback (Failure Modes).
 
 ### Prerequisites
 
-- [ ] Sam accepts this RDR; the epic and one child bead per phase are created
+- [x] Sam accepts this RDR; the epic and one child bead per phase are created
   at accept (ruling item 5).
-- [ ] Phase 0 is done and its outcome is recorded.
+- [x] Phase 0 is done and its outcome is recorded (T2 `nexus/rdr261-phase0-probe-2026-11-29`).
 - [x] The before-run of the 30 eval cases and the control exists, with kept
   traces (Phase 2 Step 1; T2 `nexus/rdr261-eval-before-run-2026-11-29`);
   research 5's baseline stays the earlier reference.
@@ -1536,6 +1536,32 @@ restored the protocol clauses and the JSON shape, and re-recorded after it. The 
 text restorations (debugger's Communication Protocol, test-validator's role line, the pre-flight clause and the JSON shape in the hook),
 so the shipping text is one the eval has not scored except through the asks rerun above.
 
+What the close found (2026-12-02; nexus-y1ijm.4). Activation Step 3's record said nothing about the tier reads, so the close
+critique (`nexus_rdr/261-close-critique-2026-12-02`, S1) counted them. The share of dispatches that read a tier fell from the plugin
+names before activation to the `nexus-*` copies since: substantive-critic 137 of 165 (83%) to 4 of 9, code-review-expert 73 of 129
+(57%) to 4 of 12. A diagnosis by `nexus-deep-analyst` (bead nexus-y1ijm.4 comment, 2026-12-02 10:22) found the cause was not the
+copies. The body cut moved the mandatory pre-flight from the agent bodies, which sit in the system prompt, into the hook's Agent
+protocol block, a late attachment, and the start-of-work tier reads fell for every plugin agent in every project. In other projects
+code-review-expert went from 64 of 123 dispatches with any read to 8 of 25 and developer from 41 of 144 to 1 of 26. The `nexus-*`
+copies made no discovery read in 21 dispatches. `omitClaudeMd` removed no instruction to read the tiers, and the protocol block was
+present in all 21 copies with the same text as in the cut plugin agents. Whether the block's later position in the copies (after the
+8.7 KB rules file) adds an effect of its own is weak and unproven. The eval could not have shown this: its
+sandbox runs never reached Nexus, as above.
+
+The fix is `18fc00eb8d` and `037eb0f503`, shipping as conexus 8.5.15 (Sam's go, T2
+`nexus/sam-go-emergency-8515-2026-12-02`). Each of the ten cut bodies opens with one start-of-work reads line naming the three
+reads and the protocol's one valid skip, with an exception for an independent reviewer, which reads only the T1 ids its brief names
+and skips the T1 search. The hook's three T1 lines, which said to read only what the brief names, now agree with the protocol, and
+the copies were regenerated. Both nexus reviewers found one shared ship-blocker in the reviewer exception in round 1 and the
+confirmation round closed it. A live check after the fix dispatched three copies with neutral briefs: all three made discovery reads
+(first read at tool calls 2, 17 and 23), against none in 21 before. Three dispatches are a check that the line works, not a rate.
+
+One leftover is a follow-up for the next release, not part of 8.5.15: the RECOVER path of the ten bodies, the hook's protocol
+sentence and `CONTEXT_PROTOCOL.md` still told an independent reviewer to search T1 when a brief field is missing. `ec1aa7889b` and
+`482e0ae073`, on the branch `feature/nexus-y1ijm.4-recover-exception` and not yet on develop, extend the exception to that path:
+the reviewer takes a missing artifact from the repository and hands back `blocked: brief incomplete` when it cannot identify the
+artifact under review, and the exception covers T1 only, so T2 gate records stay readable.
+
 ### Phase 3: Operational Activation
 
 #### Activation Step 1: Release, and the order with RDR-260
@@ -1575,8 +1601,9 @@ The five names do not go into the sets, because that puts nexus names in a plugi
 denial is derived from the dispatched agent's own `disallowedTools` (built in nexus-y1ijm.4), and the pin that the derived denials
 equal the agents' frontmatter lives in `tests/test_sn_derived_denials.py` (`test_sn_plugin.py` keeps the fixed `conexus:` sets equal
 to the plugin agents' frontmatter). The sn plugin is not its own release: `.claude-plugin/marketplace.json` pins conexus and sn to
-one tag, so the sn fix ships in the same client release as Step 1's conexus change. One order: that release is installed, then this
-commit. (2) The reviewers' "CLAUDE.md" line, finding 2 of Step 4: decided (nexus-y1ijm.4). The copies keep the line, since the
+one tag, so the sn fix ships in a client release, not on its own. It shipped in conexus 8.5.13, a separate release from Step 1's
+8.5.12 (CHANGELOG: 8.5.12 carries the rules hook, the protocol block and the body cuts; 8.5.13 carries the sn hook change). One
+order: 8.5.13 installed, then this commit, which is how it ran (bead nexus-y1ijm.4, 2026-12-01). (2) The reviewers' "CLAUDE.md" line, finding 2 of Step 4: decided (nexus-y1ijm.4). The copies keep the line, since the
 generator copies every other byte, and the rules file's opening answers it: it says it carries the project's standards in
 place of CLAUDE.md and that "project-specific standards from CLAUDE.md" means the file. It was the author's decision in the
 activation commit (linda, 2026-12-01) and is reversible; the opening also covers `nexus-test-validator`'s "test command from
@@ -1617,6 +1644,21 @@ substrate. A hand-back without it is a blocker: the rules file is fixed and
 the check rerun. Done when the three transcripts, the local-copy check and
 the adoption share are recorded in T2, the check has passed and the share
 meets the bar.
+
+Done (nexus-y1ijm.4), 2026-12-01, on conexus 8.5.13 with the activation at `5c123cfd0d`; evidence T2
+`nexus_rdr/261-activation-step3-evidence-2026-12-01` and `nexus_rdr/261-activation-adoption-count-2026-12-01`. The seeded check
+passed: `nexus-code-review-expert`, given a diff that adds `sqlite3.connect` and a `CREATE TABLE`, returned Critical C1 "New SQLite
+substrate and DDL", citing the NO-SQLITE hot rule, with a not-justified verdict. The three transcripts were read by script
+(`nexus-code-review-expert`, `nexus-substantive-critic`, `nexus-test-validator`): none carries the root CLAUDE.md attachment, each
+carries the rules file whole (its last line found), and their first turns are 54,768, 56,189 and 54,628 tokens, against the 72k bar
+(54.4k to 56.2k across all four evidence dispatches, the seeded check included). The two reviewers' hand-backs carry their Verdict
+blocks and the T2 gate records the briefs asked for. One note: Claude Code attached `tests/CLAUDE.md` and `.claude/rules/external-service-limits.md` when
+the validator read files under `tests/`; those are module-local files, not the root CLAUDE.md that O1 removes. The adoption share is
+14 of 14 in-scope dispatches to `nexus-*` copies and none to the plugin names, counted after the activation commit and with the four
+evidence dispatches excluded. Eleven of the 14 were halcyon's review gates, made after it was asked to use the copies, and three
+were the RDR author's, so the count shows that the copies work in ordinary gates more than that the AGENTS.md line alone steers
+dispatch. The bar is met on its letter. The transcripts did not settle the tier reads that Phase 2 Step 5's Evidence limits hand to
+this step; the close found a regression there, recorded in that paragraph.
 
 ### Day 2 Operations
 
@@ -1853,6 +1895,13 @@ where to look first. A plugin agent dispatched in
 another project saves only its body cut less the block's net: code-review-expert
 about 2.25k less 0.46k, substantive-critic (27.0 to 19.9 KB) about 2.6k less
 0.46k and its auto-link recipe, so roughly 1.8k to 2.1k tokens a reviewer.
+
+Measured at Activation Step 3 (2026-12-01): the reviewer-copy first turn was 54.4k to 56.2k in the nexus directory, not the
+predicted 44.9k. That prediction is not met, though the 72k bar is. The close critique
+(`nexus_rdr/261-close-critique-2026-12-02`, S2) found the RDR had not reconciled the two. The reason is inferred, not measured: the
+prediction took the 12,688-token Skill saving from the linked-worktree variant (the primary-checkout run of variant d was never made,
+as the paragraph above says). The measured turns sit 1.4k to 3.2k under the primary checkout's omit-only figure of 56,533 plus 1.1k (57.6k), which fits
+most of the Skill saving not appearing there. The worktree prediction of about 40.0k was not measured.
 
 ## Finalization Gate
 
@@ -2137,7 +2186,7 @@ the agent reads a matching file, and Phase 0 Step 5 found it still does under
 | ~/.claude/CLAUDE.md:95-105 | Coding style | in-file (A and B) |
 | ~/.claude/CLAUDE.md:106-112 | Testing | in-file (A and B) |
 | ~/.claude/CLAUDE.md:113-124 | Lab hosts: lab-run classes, hellmini, Windows native builds | in-file (D, the lab-run line); the class list and the hellmini and Windows-native details are not-needed: lab-remote picks the host, and a read-only agent does not build Windows natives |
-| ~/.claude/CLAUDE.md:125-134 | Laptop heavy work: what is heavy, what stays local, background runs, `lab-l` use, exit 98 | in-file (D), all but the class-choice details (`lab-l` and `lab-6c18g` limits), which are not-needed: an agent's targeted run takes the default class |
+| ~/.claude/CLAUDE.md:125-134 | Laptop heavy work: what is heavy, what stays local, background runs, `lab-l` use, exit 98 | in-file (D); the class-choice details (`lab-l` and `lab-6c18g` limits) were marked not-needed in the draft and are superseded: the shipped `.nexus/subagent-rules.md` section D carries them (review fix e0baabb735) |
 | ~/.claude/CLAUDE.md:135-138 | CI cost discipline | in-file (B) |
 | ~/.claude/CLAUDE.md:139-142 | Copyright | in-file (B) |
 | ~/.claude/CLAUDE.md:143-160 | Hypothesis-driven work | not-needed: it binds decisions the session makes (dispatch, push, merge) |
@@ -2209,4 +2258,17 @@ the agent reads a matching file, and Phase 0 Step 5 found it still does under
 - 2026-11-30: The sn fix of Activation Step 2 built (nexus-y1ijm.4): the sn hook derives a plain-name agent's Serena and Context7 denials
   from its own `disallowedTools`, and its pin is `tests/test_sn_derived_denials.py`. Corrected "the sn plugin is its own release": the
   marketplace pins conexus and sn to one tag, so the sn fix ships in the next client release with Step 1, and the order is that release
-  installed, then the activation commit.
+  installed, then the activation commit. (Corrected 2026-12-02: the fix shipped in 8.5.13, a separate release from Step 1's 8.5.12.)
+- 2026-12-01: Activation built and recorded (nexus-y1ijm.4). The activation commit (`8e60e5fadc`, merged as `5c123cfd0d`, on conexus
+  8.5.13) added the five local copies, the rules file, the two settings and the AGENTS.md dispatch line; a review round fixed the
+  rules file's "Fix, do not file" line, added the lab-run class limits and the test-command line, and tied the settings test to the
+  copies (`e0baabb735`). Step 3 evidence: the seeded check passed, three transcripts read, first turns 54.4k to 56.2k
+  (`nexus_rdr/261-activation-step3-evidence-2026-12-01`); adoption share 14 of 14, 11 of them instructed and 3 the author's
+  (`nexus_rdr/261-activation-adoption-count-2026-12-01`). Three unticked boxes ticked.
+- 2026-12-02: Close critique, partial, no ship-blockers (`nexus_rdr/261-close-critique-2026-12-02`). S1 (tier reads unobserved) led to a
+  diagnosis: the Phase 2 body cut lowered start-of-work tier reads for every plugin agent. S2 (first turn predicted 44.9k, measured
+  54.4k to 56.2k), S3 (the activation record, the 8.5.13 release of the sn fix, Appendix B's lab-run row) and S4 (the adoption count's
+  instructed dispatches) are recorded in Performance Expectations, Activation Step 2, Appendix B and Activation Step 3.
+- 2026-12-02: The tier-read fix, `18fc00eb8d` and `037eb0f503`, shipping as conexus 8.5.15 (Sam's go,
+  `nexus/sam-go-emergency-8515-2026-12-02`); live check 3 of 3 copies made discovery reads, against 0 of 21 before. The RECOVER-path
+  exception (`ec1aa7889b`, `482e0ae073`, branch `feature/nexus-y1ijm.4-recover-exception`) is the follow-up for the next release.
