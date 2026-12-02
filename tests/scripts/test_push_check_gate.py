@@ -8,8 +8,10 @@ that the write-seam path list is ci.yml's own.
 from __future__ import annotations
 
 import importlib.util
+import io
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -353,31 +355,45 @@ def _fake_tool(path: Path, body: str) -> Path:
 ABSENT_DIST = "nexus-push-gate-absent-dist"
 
 
+@pytest.fixture(autouse=True)
+def _no_named_python_or_uv_target(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The caller's NX_PUSH_CHECK_PYTHON (no fallback) and UV_PROJECT_ENVIRONMENT would change which candidates these tests reach."""
+    monkeypatch.delenv("NX_PUSH_CHECK_PYTHON", raising=False)
+    monkeypatch.delenv("UV_PROJECT_ENVIRONMENT", raising=False)
+
+
 def _checkout(path: Path, *dependencies: str, venv: bool = True) -> Path:
-    """A checkout stand-in: a pyproject declaring *dependencies* and, when *venv*, a project environment directory."""
+    """A checkout stand-in: a pyproject declaring *dependencies* (default: pytest) and, when *venv*, a real-looking environment."""
     path.mkdir(parents=True, exist_ok=True)
-    listed = ", ".join(f'"{d}"' for d in dependencies)
+    listed = ", ".join(f'"{d}"' for d in (dependencies or ("pytest",)))
     (path / "pyproject.toml").write_text(f'[project]\nname = "x"\nversion = "0"\ndependencies = [{listed}]\n')
     if venv:
         (path / ".venv").mkdir(exist_ok=True)
+        (path / ".venv" / "pyvenv.cfg").write_text("home = /usr/bin\n")
     return path
+
+
+def _with_tools_first(monkeypatch: pytest.MonkeyPatch, tools: Path) -> None:
+    monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ.get('PATH', '')}")
 
 
 def test_the_uv_fallback_is_frozen_and_no_sync_and_is_checked_before_it_is_trusted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     log = tmp_path / "uv.log"
     bare = _fake_tool(tmp_path / "bare-python", 'exit 1\n')                       # a python with no pytest
     _fake_tool(tmp_path / "uv", f'echo "$@" >> {log}\nexit 0\n')
-    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ.get('PATH', '')}")
+    _with_tools_first(monkeypatch, tmp_path)
     checkout = _checkout(tmp_path / "checkout")
-    cmd = gate.pytest_python(checkout, str(bare))
+    err = io.StringIO()
+    cmd = gate.pytest_python(checkout, str(bare), err=err)
     assert cmd[1:6] == ["run", "--frozen", "--no-sync", "--project", str(checkout)] and cmd[-1] == "python"
     assert "--frozen --no-sync" in log.read_text(), "the import probe went through the same frozen, no-sync command"
+    assert f"PUSH_CHECK_NOTE pytest checks run under {shlex.join(cmd)}" in err.getvalue(), "a different interpreter is announced"
 
 
 def test_a_uv_environment_without_pytest_is_a_gate_error_not_a_sync(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     bare = _fake_tool(tmp_path / "bare-python", 'exit 1\n')
     _fake_tool(tmp_path / "uv", 'exit 1\n')
-    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ.get('PATH', '')}")
+    _with_tools_first(monkeypatch, tmp_path)
     with pytest.raises(gate.GateError, match="uv sync"):
         gate.pytest_python(_checkout(tmp_path / "checkout"), str(bare))
 
@@ -386,59 +402,171 @@ def test_a_uv_environment_without_pytest_is_a_gate_error_not_a_sync(tmp_path: Pa
 # A release worktree has no .venv, so the gate falls back to a system python3.13 that has pytest and nothing else: the pytest
 # import probe passed, and tests/conftest.py then died on `import structlog`, reported as the check's own red.
 
-def test_declared_dependencies_are_names_only_and_a_marker_line_is_left_out(tmp_path: Path) -> None:
+def test_declared_dependencies_are_names_in_order_markers_included(tmp_path: Path) -> None:
     tree = _checkout(tmp_path / "t", "click>=8.1,<9", "Foo_Bar[extra]>=1.0", "pywin32>=3; sys_platform == 'win32'", "pyyaml==6.0")
-    assert gate.declared_dependencies(tree) == ["click", "Foo_Bar", "pyyaml"]
-    assert gate.declared_dependencies(tmp_path / "no-pyproject") == []
+    assert gate.declared_dependencies(tree) == ["click", "Foo_Bar", "pywin32", "pyyaml"]
+    assert gate.declared_requirements(tree)[2] == "pywin32>=3; sys_platform == 'win32'"
+
+
+def test_the_real_pyproject_declares_the_dependency_that_started_this() -> None:
+    assert "structlog" in gate.declared_dependencies(REPO_ROOT), "tests/conftest.py imports structlog: the probe must be told so"
+
+
+@pytest.mark.parametrize("pyproject", [None, "[project\nname = ", '[project]\nname = "x"\nversion = "0"\n',
+                                       '[project]\nname = "x"\ndynamic = ["dependencies", "version"]\n', "[tool.ruff]\n"])
+def test_a_pyproject_that_gives_no_dependencies_is_a_gate_error_not_a_pytest_only_probe(tmp_path: Path, pyproject: str | None) -> None:
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    if pyproject is not None:
+        (tree / "pyproject.toml").write_text(pyproject)
+    with pytest.raises(gate.GateError, match="pyproject.toml"):
+        gate.pytest_python(_checkout(tmp_path / "checkout"), sys.executable, tree)
 
 
 def test_a_python_with_pytest_but_not_the_declared_dependencies_is_not_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _fake_tool(tmp_path / "uv", "exit 1\n")
-    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ.get('PATH', '')}")
+    _with_tools_first(monkeypatch, tmp_path)
     tree = _checkout(tmp_path / "tree", "pytest", ABSENT_DIST)
-    with pytest.raises(gate.GateError, match=ABSENT_DIST):                          # this very interpreter imports pytest
+    with pytest.raises(gate.GateError, match=ABSENT_DIST) as raised:               # this very interpreter imports pytest
+        gate.pytest_python(_checkout(tmp_path / "checkout"), sys.executable, tree)
+    message = str(raised.value)
+    for escape in ("--skip-cloud-leg", "--skip-plugin-ledger", "--skip-pg-cluster", "--skip-check-gate", "uv sync"):
+        assert escape in message, (escape, message)
+    assert "--skip-docs-readers" not in message and "--skip-ruff" not in message, "only the checks that need the interpreter are named"
+
+
+def test_a_python_that_holds_pytest_and_every_declared_dependency_is_used_without_a_note(tmp_path: Path) -> None:
+    tree = _checkout(tmp_path / "tree", "pytest>=7")
+    err = io.StringIO()
+    assert gate.pytest_python(_checkout(tmp_path / "checkout"), sys.executable, tree, err=err) == [sys.executable]
+    assert err.getvalue() == ""
+
+
+def test_an_installed_version_outside_the_specifier_is_not_taken_for_a_match(tmp_path: Path) -> None:
+    tree = _checkout(tmp_path / "tree", "pytest>=9999")
+    with pytest.raises(gate.GateError, match=r"pytest \S+ \(needs >=9999\)"):
         gate.pytest_python(_checkout(tmp_path / "checkout"), sys.executable, tree)
 
 
-def test_a_python_that_holds_pytest_and_every_declared_dependency_is_used(tmp_path: Path) -> None:
-    tree = _checkout(tmp_path / "tree", "pytest>=7")
-    assert gate.pytest_python(_checkout(tmp_path / "checkout"), sys.executable, tree) == [sys.executable]
+def test_a_marker_is_evaluated_not_skipped(tmp_path: Path) -> None:
+    holds = _checkout(tmp_path / "off", "pytest", f"{ABSENT_DIST}; python_version < '3'")        # does not apply here: left out
+    assert gate.pytest_python(_checkout(tmp_path / "c1"), sys.executable, holds) == [sys.executable]
+    applies = _checkout(tmp_path / "on", "pytest", f"{ABSENT_DIST}; python_version >= '3'")        # applies here: missing
+    with pytest.raises(gate.GateError, match=ABSENT_DIST):
+        gate.pytest_python(_checkout(tmp_path / "c2"), sys.executable, applies)
+
+
+def test_without_packaging_the_probe_says_so_and_checks_names_only(tmp_path: Path) -> None:
+    wrapper = _fake_tool(tmp_path / "no-packaging-python",
+                         'code="$2"; shift 2\n'
+                         f'exec {sys.executable} -c "import sys; sys.modules[\'packaging\'] = None; exec(sys.argv.pop(1))" "$code" "$@"\n')
+    tree = _checkout(tmp_path / "tree", "pytest>=9999", f"{ABSENT_DIST}; python_version < '3'")
+    err = io.StringIO()
+    assert gate.pytest_python(_checkout(tmp_path / "checkout"), str(wrapper), tree, err=err) == [str(wrapper)]
+    assert "PUSH_CHECK_NOTE versions and markers of the declared dependencies are not checked" in err.getvalue()
+    assert str(wrapper) in err.getvalue()
+
+
+def test_a_named_interpreter_is_used_with_no_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    log = tmp_path / "uv.log"
+    _fake_tool(tmp_path / "uv", f'echo "$@" >> {log}\nexit 0\n')
+    _with_tools_first(monkeypatch, tmp_path)
+    monkeypatch.setenv("NX_PUSH_CHECK_PYTHON", sys.executable)
+    tree = _checkout(tmp_path / "tree", "pytest", ABSENT_DIST)
+    with pytest.raises(gate.GateError, match="no fallback"):
+        gate.pytest_python(_checkout(tmp_path / "checkout"), sys.executable, tree)
+    assert not log.exists(), "uv was never asked"
 
 
 def test_the_project_environment_serves_when_the_given_python_lacks_a_dependency(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     log = tmp_path / "uv.log"
     _fake_tool(tmp_path / "uv", f'echo "$@" >> {log}\nexit 0\n')
-    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ.get('PATH', '')}")
+    _with_tools_first(monkeypatch, tmp_path)
     tree = _checkout(tmp_path / "tree", "pytest", ABSENT_DIST)
-    cmd = gate.pytest_python(_checkout(tmp_path / "checkout"), sys.executable, tree)
+    err = io.StringIO()
+    cmd = gate.pytest_python(_checkout(tmp_path / "checkout"), sys.executable, tree, err=err)
     assert cmd[1:3] == ["run", "--frozen"] and cmd[-1] == "python"
     assert ABSENT_DIST in log.read_text(), "uv's interpreter was asked for the dependencies too, not just pytest"
+    assert "PUSH_CHECK_NOTE pytest checks run under" in err.getvalue()
 
 
-def test_uv_is_not_run_in_a_checkout_with_no_environment_because_it_would_create_an_empty_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("env_dir", [None, "empty-venv-dir"])
+def test_uv_is_not_run_where_there_is_no_virtual_environment_because_it_would_create_one(
+        env_dir: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     log = tmp_path / "uv.log"
     bare = _fake_tool(tmp_path / "bare-python", "exit 1\n")
     _fake_tool(tmp_path / "uv", f'echo "$@" >> {log}\nexit 0\n')
-    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ.get('PATH', '')}")
-    monkeypatch.delenv("UV_PROJECT_ENVIRONMENT", raising=False)
-    with pytest.raises(gate.GateError, match="uv sync"):
-        gate.pytest_python(_checkout(tmp_path / "checkout", venv=False), str(bare))
-    assert not log.exists(), "`uv run --no-sync` makes an empty .venv when there is none: the gate must not leave one behind"
+    _with_tools_first(monkeypatch, tmp_path)
+    checkout = _checkout(tmp_path / "checkout", venv=False)
+    if env_dir is None:
+        (checkout / ".venv").mkdir()                                              # a .venv directory with no pyvenv.cfg is not one
+    else:
+        (checkout / env_dir).mkdir()
+        monkeypatch.setenv("UV_PROJECT_ENVIRONMENT", env_dir)                     # relative: the project's; the target, not .venv
+        (checkout / ".venv").mkdir()
+        (checkout / ".venv" / "pyvenv.cfg").write_text("x\n")                    # a valid .venv that uv would not use
+    with pytest.raises(gate.GateError, match="uv sync") as raised:
+        gate.pytest_python(checkout, str(bare))
+    assert "no pyvenv.cfg" in str(raised.value)
+    assert not log.exists(), "`uv run --no-sync` makes an empty environment where there is none: the gate must not leave one behind"
 
 
-def test_a_worktree_with_no_environment_uses_the_main_checkouts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_relative_uv_project_environment_with_a_pyvenv_cfg_is_admitted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_tool(tmp_path / "uv", "exit 0\n")
+    bare = _fake_tool(tmp_path / "bare-python", "exit 1\n")
+    _with_tools_first(monkeypatch, tmp_path)
+    checkout = _checkout(tmp_path / "checkout", venv=False)
+    (checkout / "env").mkdir()
+    (checkout / "env" / "pyvenv.cfg").write_text("x\n")
+    monkeypatch.setenv("UV_PROJECT_ENVIRONMENT", "env")
+    assert gate.pytest_python(checkout, str(bare))[1:3] == ["run", "--frozen"]
+
+
+def test_a_probe_that_fails_without_a_sentinel_is_reported_as_a_failed_probe_with_its_last_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    broken = _fake_tool(tmp_path / "broken-python", 'echo "first" >&2\necho "boom: the interpreter itself is broken" >&2\nexit 3\n')
+    monkeypatch.setenv("PATH", f"{tmp_path / 'nobin'}{os.pathsep}/usr/bin{os.pathsep}/bin")          # no uv
+    with pytest.raises(gate.GateError, match=r"probe failed \(rc 3\): boom: the interpreter itself is broken"):
+        gate.pytest_python(_checkout(tmp_path / "checkout"), str(broken))
+
+
+def test_the_probe_runs_from_a_neutral_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    where = tmp_path / "cwd.txt"
+    spy = _fake_tool(tmp_path / "spy-python", f'pwd -P > {where}\nexit 0\n')
+    checkout = _checkout(tmp_path / "checkout")
+    monkeypatch.chdir(checkout)
+    assert gate.pytest_python(checkout, str(spy)) == [str(spy)]
+    assert Path(where.read_text().strip()) != checkout.resolve(), "an import must not be satisfied by the checkout's own files"
+
+
+def _worktree_of(tmp_path: Path) -> tuple[Path, Path]:
     main = tmp_path / "main"
     main.mkdir()
     subprocess.run(["git", "init", "-q", str(main)], check=True)
     subprocess.run(["git", "-C", str(main), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"], check=True)
     wt = tmp_path / "wt"
     subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", "--detach", str(wt)], check=True)
+    return main, wt
+
+
+def test_a_worktree_with_no_environment_uses_the_main_checkouts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    main, wt = _worktree_of(tmp_path)
     venv_python = main / ".venv" / "bin" / "python"
     venv_python.parent.mkdir(parents=True)
     _fake_tool(venv_python, "exit 0\n")                                              # holds pytest and every dependency
     bare = _fake_tool(tmp_path / "bare-python", "exit 1\n")
     monkeypatch.setenv("PATH", f"{tmp_path / 'nobin'}{os.pathsep}/usr/bin{os.pathsep}/bin")   # no uv: the main .venv or nothing
-    assert gate.pytest_python(wt, str(bare)) == [str(venv_python)]
+    err = io.StringIO()
+    assert gate.pytest_python(wt, str(bare), _checkout(tmp_path / "tree"), err=err) == [str(venv_python)]
+    assert f"PUSH_CHECK_NOTE pytest checks run under {venv_python}" in err.getvalue()
+
+
+def test_a_worktree_whose_primary_has_no_environment_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    main, wt = _worktree_of(tmp_path)
+    bare = _fake_tool(tmp_path / "bare-python", "exit 1\n")
+    monkeypatch.setenv("PATH", f"{tmp_path / 'nobin'}{os.pathsep}/usr/bin{os.pathsep}/bin")
+    with pytest.raises(gate.GateError, match="the primary checkout .* has no .venv") as raised:
+        gate.pytest_python(wt, str(bare), _checkout(tmp_path / "tree"))
+    assert f"uv sync` in {main}" in str(raised.value), "the remedy names the primary checkout, where the environment belongs"
 
 
 @pytest.mark.parametrize("leg", ["docs-readers", "write-seam"])

@@ -499,101 +499,178 @@ def _excerpt(text: str) -> str:
     return out[-MAX_REPORT_CHARS:]
 
 
-#: Run by a candidate interpreter (``-c``, the declared distribution names as arguments): prints the names it cannot find (``pytest``
-#: included) on stderr and exits 1. It reads installed metadata, so it imports none of the project's code.
+#: Run by a candidate interpreter (``-c``, the declared requirement strings as arguments). It prints sentinel lines on stderr and
+#: exits 1 when anything is wrong: ``NX-MISSING: a b`` (``pytest`` included), one ``NX-VERSION: <name> <found> (needs <spec>)`` per
+#: installed distribution outside its specifier, and ``NX-NOPACKAGING`` (any exit) when ``packaging`` cannot be imported, in which
+#: case it checks presence by name only and leaves out requirements with a marker. It reads installed metadata and imports none of
+#: the project's code.
 _DEPS_PROBE = (
-    "import sys\n"
+    "import re, sys\n"
     "from importlib import metadata\n"
-    "missing = []\n"
+    "missing, wrong = [], []\n"
     "try:\n"
     "    import pytest\n"
     "except ImportError:\n"
     "    missing.append('pytest')\n"
-    "for name in sys.argv[1:]:\n"
+    "try:\n"
+    "    from packaging.requirements import Requirement\n"
+    "except ImportError:\n"
+    "    Requirement = None\n"
+    "    print('NX-NOPACKAGING', file=sys.stderr)\n"
+    "for text in sys.argv[1:]:\n"
+    "    if Requirement is not None:\n"
+    "        req = Requirement(text)\n"
+    "        if req.marker is not None and not req.marker.evaluate({'extra': ''}):\n"
+    "            continue\n"
+    "        name, spec = req.name, req.specifier\n"
+    "    else:\n"
+    "        if ';' in text:\n"
+    "            continue\n"
+    "        name, spec = re.match(r'\\s*([A-Za-z0-9][A-Za-z0-9._-]*)', text).group(1), None\n"
     "    try:\n"
-    "        metadata.version(name)\n"
+    "        found = metadata.version(name)\n"
     "    except metadata.PackageNotFoundError:\n"
     "        missing.append(name)\n"
+    "        continue\n"
+    "    if spec is not None and not spec.contains(found, prereleases=True):\n"
+    "        wrong.append(f'{name} {found} (needs {spec})')\n"
     "if missing:\n"
-    "    print(' '.join(missing), file=sys.stderr)\n"
-    "    sys.exit(1)\n"
+    "    print('NX-MISSING: ' + ' '.join(missing), file=sys.stderr)\n"
+    "for item in wrong:\n"
+    "    print('NX-VERSION: ' + item, file=sys.stderr)\n"
+    "sys.exit(1 if missing or wrong else 0)\n"
 )
 _REQ_NAME = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 
 
-def declared_dependencies(tree: Path) -> list[str]:
-    """The distribution names ``[project].dependencies`` of *tree*'s pyproject.toml declares, in order (``[]`` for none or no
-    file). A requirement with an environment marker (``; sys_platform == ...``) is left out: whether it applies here is the
-    installer's call, and a missing one must not be read as a missing environment."""
+def declared_requirements(tree: Path) -> list[str]:
+    """The requirement strings ``[project].dependencies`` of *tree*'s pyproject.toml declares, in order. A file that is missing,
+    unreadable or malformed, or that declares none (dynamic dependencies), is a GateError: with no list to hold an interpreter
+    to, the probe would check pytest alone, which is the hole this exists to close."""
+    path = tree / "pyproject.toml"
     try:
-        data = tomllib.loads((tree / "pyproject.toml").read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError):
-        return []
-    names: list[str] = []
-    for req in data.get("project", {}).get("dependencies", []):
-        if ";" in req or not (m := _REQ_NAME.match(req)):
-            continue
-        names.append(m.group(1))
-    return names
-
-
-def _probe(cmd: list[str], names: list[str]) -> str | None:
-    """None when *cmd*'s interpreter holds pytest and every one of *names*; else why not, in a few words."""
-    try:
-        proc = subprocess.run([*cmd, "-c", _DEPS_PROBE, *names], capture_output=True, text=True, env=_env(), check=False)
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
     except OSError as exc:
-        return f"could not start ({exc})"
+        raise GateError(f"the tip's pyproject.toml cannot be read ({exc}), so the dependencies its tests need are unknown") from exc
+    except tomllib.TOMLDecodeError as exc:
+        raise GateError(f"the tip's pyproject.toml is not valid TOML ({exc}), so the dependencies its tests need are unknown") from exc
+    reqs = data.get("project", {}).get("dependencies")
+    if not isinstance(reqs, list) or not reqs:
+        raise GateError("the tip's pyproject.toml declares no [project].dependencies (dynamic dependencies?), so the gate cannot "
+                        "tell which interpreter holds what its tests need")
+    return [str(r) for r in reqs]
+
+
+def declared_dependencies(tree: Path) -> list[str]:
+    """The distribution names of :func:`declared_requirements`, markers and all."""
+    return [m.group(1) for r in declared_requirements(tree) if (m := _REQ_NAME.match(r))]
+
+
+def _probe(cmd: list[str], requirements: list[str]) -> tuple[str | None, bool]:
+    """``(why, no_packaging)``: *why* is None when *cmd*'s interpreter holds pytest and satisfies every requirement (version and
+    marker), else a few words saying what it lacks; *no_packaging* is True when it could not check versions and markers. A
+    probe that fails without a sentinel line is reported as such, with the last line it wrote. It runs from a neutral directory,
+    so the checkout's own files cannot satisfy an import. Dev-group plugins (pytest-asyncio, syrupy, xdist, ...) are not probed:
+    the legs that need an interpreter (cloud-leg, plugin-ledger, pg-cluster) use none of them, and a leg that came to need one
+    would turn red on its own import, loudly."""
+    argv = [*cmd, "-c", _DEPS_PROBE, *requirements]
+    if os.sep in argv[0] and not os.path.isabs(argv[0]):
+        argv[0] = os.path.abspath(argv[0])
+    try:
+        with tempfile.TemporaryDirectory() as neutral:
+            proc = subprocess.run(argv, capture_output=True, text=True, env=_env(), cwd=neutral, check=False)
+    except OSError as exc:
+        return f"could not start ({exc})", False
+    lines = proc.stderr.splitlines()
+    no_packaging = "NX-NOPACKAGING" in lines
     if proc.returncode == 0:
-        return None
-    missing = proc.stderr.split()
-    if not missing or missing == ["pytest"]:
-        return "has no pytest"
-    return f"lacks {', '.join(missing)}"
+        return None, no_packaging
+    missing = [w for ln in lines if ln.startswith("NX-MISSING:") for w in ln.split()[1:]]
+    wrong = [ln.removeprefix("NX-VERSION: ") for ln in lines if ln.startswith("NX-VERSION: ")]
+    if missing == ["pytest"] and not wrong:
+        return "has no pytest", no_packaging
+    if missing or wrong:
+        return "; ".join(filter(None, [f"lacks {', '.join(missing)}" if missing else "", f"has {', '.join(wrong)}" if wrong else ""])), no_packaging
+    last = next((ln for ln in reversed(lines) if ln.strip() and ln != "NX-NOPACKAGING"), "no output")
+    return f"probe failed (rc {proc.returncode}): {last}", no_packaging
 
 
-def _main_checkout_python(repo: Path) -> str | None:
-    """The interpreter of the primary checkout's .venv when *repo* is a linked worktree (a release or agent worktree has no
-    environment of its own), else None. The git common dir names the primary: its parent is the checkout."""
+def _primary_checkout(repo: Path) -> Path | None:
+    """The primary checkout when *repo* is a linked worktree of it, else None (the git common dir's parent)."""
     common = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False).strip()
     if not common or Path(common).name != ".git":
         return None
     main = Path(common).parent
-    if main.resolve() == repo.resolve():
-        return None
-    for rel in (".venv/bin/python", ".venv/Scripts/python.exe"):
-        if (main / rel).is_file():
-            return str(main / rel)
-    return None
+    return None if main.resolve() == repo.resolve() else main
 
 
-def pytest_python(repo: Path, python: str, tree: Path | None = None) -> list[str]:
-    """The interpreter command that can run *tree*'s tests (default *repo*): one holding pytest AND every dependency the tree's
-    pyproject declares, never pytest alone (a system python with pytest died on ``import structlog`` in tests/conftest.py, and
-    that reported as the check's own red). Tried in order: *python*; the primary checkout's .venv when *repo* is a linked
-    worktree; ``uv run --frozen --no-sync --project <repo> python`` (it never touches the lock file or the environment, and is
-    left alone where *repo* has no .venv, which ``--no-sync`` would otherwise create empty). A GateError naming each one's
-    reason when none will serve: the gate cannot run, which is a refusal with the skip escape, not a verdict on the tree."""
-    names = declared_dependencies(tree if tree is not None else repo)
-    failures: list[str] = []
-    candidates = [[python]]
-    if (main_python := _main_checkout_python(repo)) is not None and main_python != python:
-        candidates.append([main_python])
-    for cmd in candidates:
-        if (why := _probe(cmd, names)) is None:
-            return cmd
-        failures.append(f"{cmd[0]} {why}")
+def _uv_environment(repo: Path) -> Path:
+    """Where ``uv run --project <repo>`` keeps the environment: ``$UV_PROJECT_ENVIRONMENT`` (a relative path is the project's),
+    else ``<repo>/.venv``."""
+    target = os.environ.get("UV_PROJECT_ENVIRONMENT", "").strip()
+    if target:
+        return Path(target) if Path(target).is_absolute() else repo / target
+    return repo / ".venv"
+
+
+#: The checks that need an interpreter with the project's dependencies: the narrow skips a refusal names.
+PYTEST_CHECKS = tuple(n for n in ORDER if SPECS[n].kind == "run" and SPECS[n].min_passed)
+
+
+def pytest_python(repo: Path, python: str, tree: Path | None = None, err=sys.stderr) -> list[str]:
+    """The interpreter command that can run *tree*'s tests (default *repo*): one holding pytest AND every requirement the tree's
+    pyproject declares, version and marker included, never pytest alone (a system python with pytest died on ``import
+    structlog`` in tests/conftest.py, and that reported as the check's own red). With ``NX_PUSH_CHECK_PYTHON`` set the named
+    interpreter is the only candidate, with no fallback (the contract git-push-develop.sh states for it). Otherwise, in order:
+    *python*; the primary checkout's .venv when *repo* is a linked worktree; ``uv run --frozen --no-sync --project <repo>
+    python``, admitted only where the project's environment has a ``pyvenv.cfg`` (``--no-sync`` creates an empty one where there
+    is none). Any other choice than *python* is announced with a ``PUSH_CHECK_NOTE`` line on *err*. A GateError naming each
+    candidate's reason when none will serve: the gate cannot run, which is a refusal with its escapes, not a verdict on the
+    tree."""
+    requirements = declared_requirements(tree if tree is not None else repo)
+
+    def chosen(cmd: list[str], no_packaging: bool) -> list[str]:
+        if cmd != [python]:
+            print(f"PUSH_CHECK_NOTE pytest checks run under {shlex.join(cmd)}: {python} did not hold the project's dependencies", file=err)
+        if no_packaging:
+            print(f"PUSH_CHECK_NOTE versions and markers of the declared dependencies are not checked: `packaging` cannot be imported "
+                  f"in {shlex.join(cmd)}", file=err)
+        return cmd
+
+    skips = " ".join(f"--skip-{n}" for n in PYTEST_CHECKS)
+    escapes = f"Narrow escapes, on the record: {skips} '<reason>'; the whole gate: --skip-check-gate '<reason>'"
+    why, no_packaging = _probe([python], requirements)
+    if why is None:
+        return chosen([python], no_packaging)
+    if os.environ.get("NX_PUSH_CHECK_PYTHON", "").strip():
+        raise GateError(f"NX_PUSH_CHECK_PYTHON ({python}) {why}, and a named interpreter is used with no fallback: install the "
+                        f"project's dependencies in it, or name one that has them. {escapes}")
+    failures = [f"{python} {why}"]
+    primary = _primary_checkout(repo)
+    if primary is not None:
+        main_python = next((str(primary / rel) for rel in (".venv/bin/python", ".venv/Scripts/python.exe") if (primary / rel).is_file()), None)
+        if main_python is None:
+            failures.append(f"the primary checkout {primary} has no .venv")
+        elif main_python != python:
+            why, no_packaging = _probe([main_python], requirements)
+            if why is None:
+                return chosen([main_python], no_packaging)
+            failures.append(f"{main_python} {why}")
     uv = shutil.which("uv")
+    env_dir = _uv_environment(repo)
     if uv is None:
         failures.append("uv is not on PATH")
-    elif not ((repo / ".venv").is_dir() or os.environ.get("UV_PROJECT_ENVIRONMENT")):
-        failures.append(f"{repo} has no .venv for uv to use")
+    elif not (env_dir / "pyvenv.cfg").is_file():
+        failures.append(f"{env_dir} is not a virtual environment (no pyvenv.cfg), and `uv run --no-sync` would create an empty one")
     else:
         via_uv = [uv, "run", "--frozen", "--no-sync", "--project", str(repo), "python"]
-        if (why := _probe(via_uv, names)) is None:
-            return via_uv
+        why, no_packaging = _probe(via_uv, requirements)
+        if why is None:
+            return chosen(via_uv, no_packaging)
         failures.append(f"{repo}'s environment (uv run --frozen --no-sync) {why}")
-    raise GateError("no interpreter can run this tree's tests: " + "; ".join(failures) + f". Run `uv sync` in {repo}, or set "
-                    "NX_PUSH_CHECK_PYTHON to an interpreter that has pytest and the project's dependencies")
+    raise GateError("no interpreter can run this tree's tests: " + "; ".join(failures) + f". Run `uv sync` in {primary or repo}"
+                    " (a linked worktree uses the primary checkout's environment), or set NX_PUSH_CHECK_PYTHON to an interpreter that "
+                    f"has pytest and the project's dependencies. {escapes}")
 
 
 def command_for(name: str, python: list[str], pytest_cmd: list[str], base: str = "", tip: str = "") -> list[str]:
@@ -1091,7 +1168,7 @@ def run_gate(repo: Path, base: str, tip: str, proofs: list[Path], skips: dict[st
         proof_legs = [n for n in selected if SPECS[n].kind == "proof"]
         pytest_cmd = [python]
         if any(SPECS[n].min_passed and n not in skips for n in runnable):
-            pytest_cmd = pytest_python(repo, python, tree)
+            pytest_cmd = pytest_python(repo, python, tree, err)
         specs = {n: SPECS[n] for n in selected}
         # What ruff lints: the changed src .py files the tip still has (a deleted one is selected but has nothing to lint).
         # A change to the ruff config or the pin lints all of src/, as CI does, whatever else changed.

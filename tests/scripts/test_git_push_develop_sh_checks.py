@@ -124,6 +124,9 @@ STUB_PLUGIN_ALWAYS_SKIPS = STUB_PLUGIN_LEDGER.replace(
 # The ruff check reads the pin from the tip's ci.yml; the stand-in holds the pin line of the real ci.yml, so a bump there is followed here.
 RUFF_PIN = re.search(r"uvx ruff@(\d+\.\d+\.\d+) check src/", (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")).group(1)
 RUFF_CI_STUB = f"jobs:\n  lint:\n    steps:\n      - run: uvx ruff@{RUFF_PIN} check src/\n"
+# The armed tree's pyproject also names its one dependency: the gate refuses a tip that declares none (its pytest checks could
+# otherwise run under an interpreter that holds pytest and nothing the tests import).
+PROJECT_TABLE = '[project]\nname = "x"\nversion = "0"\ndependencies = ["pytest"]\n\n'
 RUFF_PYPROJECT = '[tool.ruff]\ntarget-version = "py312"\n\n[tool.ruff.lint]\nselect = ["PLC0415"]\n'
 LAZY_IMPORT = "def run():\n    import json\n    return json.dumps({})\n"
 # RDR-258 Phase 3: each entry is the file's size at the last review (the stand-in tree's own), and the alarm line is large.
@@ -182,7 +185,7 @@ def armed(repos) -> tuple[Path, Path]:
     files["src/nexus/__init__.py"] = ""                    # the size ratchet refuses a tree with no source or no test files
     files["service/src/main/java/dev/nexus/service/Main.java"] = "class Main {}\n"
     files[".github/workflows/ci.yml"] = RUFF_CI_STUB                 # the ruff job: the check reads its pin from the tip's copy
-    files["pyproject.toml"] = RUFF_PYPROJECT
+    files["pyproject.toml"] = PROJECT_TABLE + RUFF_PYPROJECT
     files["tests/_engine_substrate.py"] = SUBSTRATE_STUB
     files["tests/test_integration_pg_cluster.py"] = CLUSTER_STUB
     files["CHANGELOG.md"] = "# Changelog\n\n## [Unreleased]\n\n## [1.0.0]\n"
@@ -659,7 +662,7 @@ def test_a_temp_directory_that_cannot_be_made_is_a_gate_error(armed, fake_nx) ->
 def test_a_pytest_check_with_no_pytest_in_the_interpreter_and_no_uv_is_a_gate_error(armed, fake_nx, tmp_path: Path) -> None:
     _origin, work = armed
     bare = tmp_path / "bare-python"                                      # a python that cannot import pytest
-    bare.write_text('#!/bin/sh\nif [ "$1" = "-c" ] && echo "$2" | grep -q "import pytest"; then exit 1; fi\nexec ' + sys.executable + ' "$@"\n')
+    bare.write_text('#!/bin/sh\nif [ "$1" = "-c" ] && echo "$2" | grep -q "import pytest"; then echo "NX-MISSING: pytest" >&2; exit 1; fi\nexec ' + sys.executable + ' "$@"\n')
     bare.chmod(0o755)
     sha = _commit_paths(work, "a doc", {"docs/notes.md": "words\n"})
     no_uv = os.pathsep.join(p for p in os.environ["PATH"].split(os.pathsep) if not (Path(p) / "uv").exists())
@@ -668,24 +671,50 @@ def test_a_pytest_check_with_no_pytest_in_the_interpreter_and_no_uv_is_a_gate_er
     assert "PUSH_REFUSED_CHECK_GATE_ERROR" in proc.stdout and "no pytest" in proc.stdout
 
 
-def test_a_python_without_the_trees_declared_dependencies_is_a_gate_error_never_a_red_check(armed, fake_nx) -> None:
-    """The 8.5.13 and 8.5.14 back-merges: a release worktree with no .venv fell back to a system python3.13 that had pytest and
-    not structlog, and the cloud-leg and plugin-ledger checks reported red ("ModuleNotFoundError: No module named 'structlog'"
-    while loading tests/conftest.py). The tree's pyproject names the dependency; the interpreter lacks it: the gate cannot run
-    the checks, which is a gate error with the skip escape, not a verdict on the tree."""
-    origin, work = armed
-    before = _git("rev-parse", "refs/heads/develop", cwd=origin)
+def _tree_with_an_absent_dependency(work: Path) -> tuple[str, str]:
+    """A commit whose pyproject declares a dependency no interpreter has and whose conftest imports it, then the WORKING checkout's
+    pyproject (uncommitted) put back to a pytest-only list: what the tip declares and what the checkout declares differ, so a
+    gate that read the checkout's pyproject would accept an interpreter the tip's tests cannot import under. Returns
+    (the absent distribution's name, the commit's sha)."""
     absent = "nexus-push-gate-absent-dist"
-    declared = f'[project]\nname = "x"\nversion = "0"\ndependencies = ["{absent}>=1"]\n\n[tool.ruff]'
+    declared = f'[project]\nname = "x"\nversion = "0"\ndependencies = ["pytest", "{absent}>=1"]\n\n[tool.ruff]'
     sha = _commit_paths(work, "a doc and a dependency", {
         "docs/notes.md": "words\n",
         "pyproject.toml": RUFF_PYPROJECT.replace("[tool.ruff]", declared, 1),
         "tests/conftest.py": f"import {absent.replace('-', '_')}  # a conftest that dies on the dependency the interpreter lacks\n",
     })
+    (work / "pyproject.toml").write_text(PROJECT_TABLE + RUFF_PYPROJECT)
+    return absent, sha
+
+
+def test_a_python_without_the_trees_declared_dependencies_is_a_gate_error_never_a_red_check(armed, fake_nx) -> None:
+    """The 8.5.13 and 8.5.14 back-merges: a release worktree with no .venv fell back to a system python3.13 that had pytest and
+    not structlog, and the cloud-leg and plugin-ledger checks reported red ("ModuleNotFoundError: No module named 'structlog'"
+    while loading tests/conftest.py). The tip's pyproject names the dependency; the interpreter lacks it: the gate cannot run
+    the checks, which is a gate error with its escapes, not a verdict on the tree. The tip's pyproject is the one read, not the
+    working checkout's (which here declares pytest alone)."""
+    origin, work = armed
+    before = _git("rev-parse", "refs/heads/develop", cwd=origin)
+    absent, sha = _tree_with_an_absent_dependency(work)
     proc = _push(work, fake_nx, sha)
     assert proc.returncode == 15, proc.stdout + proc.stderr
     assert "PUSH_REFUSED_CHECK_GATE_ERROR" in proc.stdout and absent in proc.stdout, proc.stdout
+    assert "--skip-cloud-leg" in proc.stdout and "--skip-check-gate" in proc.stdout, "the narrow and the whole escapes are named"
     assert "PUSH_REFUSED_CLOUD_LEG" not in proc.stdout and "ModuleNotFoundError" not in proc.stdout + proc.stderr
+    assert _git("rev-parse", "refs/heads/develop", cwd=origin) == before
+    retried = _push(work, fake_nx, "--skip-check-gate", "no interpreter with the tip's dependencies on this host", sha)
+    assert retried.returncode == 0, retried.stdout + retried.stderr
+    assert "PUSH_CHECK_SKIPPED check-gate reason=no interpreter with the tip's dependencies on this host" in retried.stdout
+    assert _git("rev-parse", "refs/heads/develop", cwd=origin) == sha
+
+
+def test_a_tip_that_declares_no_dependencies_is_a_gate_error_not_a_pytest_only_probe(armed, fake_nx) -> None:
+    origin, work = armed
+    before = _git("rev-parse", "refs/heads/develop", cwd=origin)
+    sha = _commit_paths(work, "a doc and no dependency list", {"docs/notes.md": "words\n", "pyproject.toml": RUFF_PYPROJECT})
+    proc = _push(work, fake_nx, sha)
+    assert proc.returncode == 15, proc.stdout + proc.stderr
+    assert "PUSH_REFUSED_CHECK_GATE_ERROR" in proc.stdout and "declares no [project].dependencies" in proc.stdout, proc.stdout
     assert _git("rev-parse", "refs/heads/develop", cwd=origin) == before
 
 
