@@ -118,7 +118,7 @@ supply one.
 Production is log-only. The default became log-only in engine-service-v0.1.205,
 with the enforce mode of commit abdbfc579a. The client CHANGELOG entry for
 8.5.10 (2026-11-29) says "Step 2c ships log-only everywhere." Conexus
-commit 2d8821a (2026-11-30) makes the STEP-6 gate assert log-only through
+PR #754 (2026-11-30) makes the STEP-6 gate assert log-only through
 `chunk_key_mode_check`. Production runs engine-service-v0.1.207 since
 2026-12-01, and that deploy's STEP-6 run read `want=log-only got=log-only`
 (T2 `conexus/engine-0.1.207-step6-2026-12-01`).
