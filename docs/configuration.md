@@ -37,11 +37,11 @@ Nexus auto-detects local mode when cloud credentials are absent. The recommended
 
 `nx init` offers no migration and never re-embeds or deletes a collection. Clean up by hand: `nx doctor` flags the dimension mismatch, `nx collection reindex <name>` rebuilds one from source, and `nx collection delete <name>` removes an orphan.
 
-## Install and upgrade
+## Install, upgrade and background-run settings
 
-These variables change where `nx` installs and how `nx self install` and `nx upgrade` build. Set one on the command (`NX_INSTALL_UNPINNED=1 nx self install`), or in your shell for a standing change. Do not export `NX_INSTALL_UNPINNED` in a shell profile: the background upgrades the session hook starts would inherit it.
+These settings change where `nx` installs, how `nx self install` and `nx upgrade` build, and how the session hook's background runs behave. Set one on the command (`NX_INSTALL_UNPINNED=1 nx self install`), or in your shell for a standing change. Do not export `NX_INSTALL_UNPINNED` in a shell profile: the background upgrades the session hook starts would inherit it.
 
-| Env var | Default | Description |
+| Setting | Default | Description |
 |---|---|---|
 | `NX_TOOLS_DIR` | `~/.local/share/nexus/tools` | The generation root: the `gen-*` directories, the `current` pointer and the receipts. It must be an absolute path (a leading `~` is expanded). A relative path is refused; an empty value counts as unset. |
 | `NX_BIN_DIR` | `~/.local/bin` | The directory the `nx` shims are written into on macOS and Linux. Same path rules as `NX_TOOLS_DIR`. On Windows the user PATH gets `<tools>\bin` instead; see [Installing nexus on Windows](windows-install.md). |
@@ -345,7 +345,7 @@ A batch (the indexer's flush) is one `out` per document, at most eight at a time
 
 ## Daemon environment variables
 
-T2 and T3 both route through the single native `nexus-service` (`nx daemon service`, RDR-152/RDR-155), discovered via `~/.config/nexus/storage_service_addr.<uid>` and overridden with `NX_SERVICE_URL` (see [Managed-Cloud Credentials](#managed-cloud-credentials)). This unified the earlier RDR-120 (conexus 4.34.0) split, where the CLI and MCP server routed T2 through a separate T2 daemon publishing `~/.config/nexus/t2_addr.<uid>`; that daemon and discovery file are retired (RDR-158 — see the `NX_T2_ADDR`/`NX_T2_SOCK` note below). Clients honour these env-var overrides:
+T2 and T3 both route through the single native `nexus-service` (`nx daemon service`), discovered via `~/.config/nexus/storage_service_addr.<uid>` and overridden with `NX_SERVICE_URL` (see [Managed-Cloud Credentials](#managed-cloud-credentials)). Clients honour these env-var overrides:
 
 | Variable | Effect | Default |
 |----------|--------|---------|

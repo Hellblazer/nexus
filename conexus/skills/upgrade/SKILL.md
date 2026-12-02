@@ -20,11 +20,12 @@ symlink the `nx` shims resolve through, so it is safe with live sessions
 attached — holders keep running from their own generation and converge at their
 next spawn. On a box that still has the older `uv tool install` copy, the same
 command moves it onto the generation layout and keeps its extras. Do not use
-`uv tool upgrade conexus` to upgrade: it does not touch a generation install.
+`uv tool upgrade conexus` or `uv tool install --force conexus` to upgrade. They do not upgrade a
+generation install and can take the `nx` shims back; `nx self install` puts them back.
 
 `nx upgrade` installs the engine this version pins (and, on a local install, the
 PostgreSQL bundle), carries PDF support forward, restarts a running storage
-service on the new version, and updates the plugins. It then walks one ordered
+service on the new version (an interactive run; the session's background upgrade does not), and updates the plugins. It then walks one ordered
 ladder that auto-applies whichever data migrations the install actually needs.
 (The ChromaDB → Postgres+pgvector move is NOT among them on a current release:
 see "Installs that predate Postgres" below.) Each rung detects, converges, and

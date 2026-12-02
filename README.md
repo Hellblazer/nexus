@@ -57,9 +57,9 @@ In Claude Desktop, install `uv`, open Customize → Plugins, add the marketplace
 | CLI only | Install the CLI and decide about a service later | about 0.5 GB down (0.6 GB on Linux); 1.9 to 2.2 GB on disk |
 | Not now | Nothing is installed | none |
 
-These sizes include PDF support (MinerU and torch), which the script and the setup tool install by default. The script's `--slim` and the setup tool's `slim` leave it out. That takes about 0.3 GB off the download and 1 GB off the disk on macOS (0.4 GB and 1.3 GB on Linux). A slim install gets PDF support the first time you index a PDF. A bare `uv tool install conexus` gets it after `nx self install`. The Claude Desktop extension gets it from its Include PDF support setting, which is off by default. The model weights (about 1.2 GB) download with the first PDF index. [PDF support](docs/getting-started.md#pdf-support-installs-on-first-use) has the details: installing it ahead of time, working offline, and the exit codes.
+These sizes include PDF support (MinerU and torch), which the script and the setup tool install by default. They were measured on 7.89.0 on macOS and Linux; Windows was not measured. The script's `--slim` and the setup tool's `slim` leave PDF support out, which takes about 0.27 GB less off the download on macOS (0.37 GB on Linux) and 1.0 GB less off the disk on macOS (1.3 GB on Linux). A slim install gets PDF support the first time you index a PDF: about 272 MB down on macOS and 374 MB on Linux, and 1.0 GB on disk on macOS and 1.3 GB on Linux. A bare `uv tool install conexus` gets it after `nx self install`. The Claude Desktop extension gets it from its Include PDF support setting, which is off by default. The model weights (about 1.2 GB) download with the first PDF index. [PDF support](docs/getting-started.md#pdf-support-installs-on-first-use) has the details: installing it ahead of time, working offline, and the exit codes.
 
-`uv` also keeps a download cache that shares most files with the install; `uv cache clean` empties it. The [install guide](https://hellblazer.github.io/nexus/#before) has the requirements, the Windows path, the Claude Desktop extension, and how to index your first repository.
+`uv` also keeps a download cache that shares most files with the install, about 2.1 GB on Linux and 1.9 GB on macOS after a first install (running the macOS script adds about 0.83 GB for its throwaway bootstrap environment). `uv cache clean` empties it but frees only the files the install does not share. The [install guide](https://hellblazer.github.io/nexus/#before) has the requirements, the Windows path, the Claude Desktop extension, and how to index your first repository.
 
 ## Install by hand
 
@@ -69,12 +69,12 @@ Use these commands when a route above fails, or when you want each step yourself
 uv tool install conexus --python 3.12   # install nx; Python 3.12 and 3.13 work, 3.14 does not yet
 nx self install                         # move nx to the layout Nexus manages
 nx init                                 # download and start the storage service; answer yes to start at each login (route one defaults to no)
-nx doctor                               # must end with "All checks passed"
+nx doctor                               # no line may show ✗; read every ⚠ line
 ```
 
 The commands are the same on every platform. A bare `uv tool install conexus` carries no torch, so Linux needs no extra flag here; the PDF install described above names the CPU build of torch for you.
 
-A ⚠ row in `nx doctor` is a soft warning. Right after `nx self install`, `Orphan uv install` is expected: it clears when a later `nx self install` or `nx self gc` removes the old uv copy once nothing runs from it.
+No line of `nx doctor` may show ✗; read every ⚠ line. A ⚠ row is a soft warning and does not change the exit code. Right after `nx self install`, `Orphan uv install` is expected: it clears when a later `nx self install` or `nx self gc` removes the old uv copy once nothing runs from it.
 
 If `nx` is not found after the first command, put `~/.local/bin` on your PATH (`uv tool update-shell` does it). On Windows, `nx self install` adds `tools\bin` to your user PATH, so open a new PowerShell window afterwards and restart Claude Code if it was open.
 
@@ -82,7 +82,7 @@ Then add the plugin with the two lines from route two.
 
 ## Update, remove, problems
 
-- **Update:** run `nx self install` (it builds the new version beside the running one), then `nx upgrade` (it updates the engine, the data and the plugins, and restarts the storage service on the new version). Do not update with `uv tool install conexus` or `--force`: on a generation install that rebuilds the uv tree and takes the `nx` shims back, and it drops the `[local]` extra. Details: [Update Nexus](https://hellblazer.github.io/nexus/#update).
+- **Update:** run `nx self install` (it builds the new version beside the running one), then `nx upgrade` (it updates the engine, the data and the plugins, and, when you run it yourself, restarts a running storage service on the new version). Do not update with `uv tool install conexus`: it builds a second copy that Nexus does not use, and with `--force` it also takes the `nx` shims back and drops the `[local]` extra. Details: [Update Nexus](https://hellblazer.github.io/nexus/#update).
 - **Remove:** [Remove Nexus completely](https://hellblazer.github.io/nexus/#uninstall) covers exporting your knowledge first, removing the Claude integration, and deleting the service and data.
 - **Problems:** see [Problems](https://hellblazer.github.io/nexus/#problems). If nothing there helps, paste the [recovery runbook](https://gist.github.com/Hellblazer/08f0a615e3d73e47d8062bce4829b611) as the first message of a Claude Code session. It checks the install step by step and asks before it changes any data.
 
