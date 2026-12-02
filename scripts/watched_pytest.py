@@ -28,6 +28,10 @@ What it adds to the command:
   or any untracked, unignored file exists (at the start or at the end of the run), except a run's own ``*.json`` / ``*.log`` at
   the root or under output/ and lab-out/) and ``summary`` (pytest's final counts line, ``131 passed, 1 skipped in 12.6s``). Outside a git repository ``tree``
   and ``tree_dirty`` are null, which no proof accepts.
+* What a finished, failed run failed: ``failed_tests`` and ``error_tests`` (the ``FAILED`` and ``ERROR`` names of pytest's last short
+  test summary, or the ``ERROR at setup of`` / ``ERROR collecting`` headers of its ERRORS section when the summary has no ERROR
+  lines) and ``failed_count`` and ``error_count`` (from pytest's final counts line). A name list that disagrees with its count is
+  dropped and only the count is reported, so output a test printed can never name a test that did not fail.
 * A notification of the final status (ntfy, the same channel Beszel alerts
   use, or any JSON webhook) when a URL is configured for the host.
 
@@ -71,13 +75,21 @@ EXIT_MAX_TOTAL: int = 126
 _RESULT = re.compile(r"\b(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)\b")
 _NODEID = re.compile(r"^(?:\[gw\d+\]\s+)?(\S+\.py::\S+)")
 _TAIL_LINES: int = 40
-#: The headers of pytest's end-of-session sections. Past one, nodeid-shaped lines are report text (a warning's test, a
-#: failure's name), not tests running, so the current test is cleared and stays cleared.
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+#: The headers of pytest's end-of-session sections. Past one, a bare nodeid line is a warnings-summary header or report text,
+#: not a test running, so it never becomes the current test (a result line or an xdist progress line, which only a running
+#: session prints, lifts the gate).
 _END_SECTION = re.compile(
-    r"^=+ (?:warnings summary|FAILURES|ERRORS|PASSES|short test summary info)(?: \(.*\))? =+$")
-_SHORT_SUMMARY = re.compile(r"^=+ short test summary info =+$")
-#: A ``FAILED``/``ERROR`` line of the short test summary (``FAILED t.py::test_x - AssertionError``).
-_FAILED_LINE = re.compile(r"^(?:FAILED|ERROR) (\S+\.py\S*)")
+    r"^=+ (warnings summary|FAILURES|ERRORS|PASSES|short test summary info)(?: \(.*\))? =+$")
+_SESSION_START = re.compile(r"^=+ test session starts =+$")
+#: An xdist progress line (``[gw0] [ 25%] PASSED t.py::x``).
+_PROGRESS = re.compile(r"^\[gw\d+\]\s+\[\s*\d+%\]")
+#: A ``FAILED``/``ERROR`` line of the short test summary: the id runs to `` - `` or the end of the line (ids can hold spaces).
+_FAILED_LINE = re.compile(r"^(FAILED|ERROR) (.+?)(?: - .*)?$")
+#: An ERRORS section header (``_____ ERROR at setup of test_x _____``, ``_____ ERROR collecting t.py _____``).
+_ERROR_HEAD = re.compile(r"^_+ ERROR (?:at (?:setup|teardown) of|collecting) (.+?) _+$")
+_COUNT_FAILED = re.compile(r"\b(\d+) failed\b")
+_COUNT_ERROR = re.compile(r"\b(\d+) errors?\b")
 _NAMED_FAILURES: int = 3
 #: pytest's final counts line (``== 131 passed, 1 skipped in 12.6s ==``): a count and a verdict word, then the timing.
 _SUMMARY = re.compile(r"\b\d+ (?:passed|failed|errors?|skipped|xfailed|xpassed|deselected)\b")
@@ -101,8 +113,11 @@ class Status:
     tree_dirty: bool | None = None
     summary: str | None = None
     host: str | None = None
-    #: The ``FAILED``/``ERROR`` nodeids of pytest's short test summary, in order (empty until a run prints one).
+    #: What a finished run failed (see the module docstring): verified names, and pytest's own counts.
     failed_tests: list[str] = field(default_factory=list)
+    error_tests: list[str] = field(default_factory=list)
+    failed_count: int | None = None
+    error_count: int | None = None
 
 
 class _Watch:
@@ -116,9 +131,12 @@ class _Watch:
         self.last_result_line: str | None = None
         self.tail: deque[str] = deque(maxlen=_TAIL_LINES)
         self.summary: str | None = None
-        self.failed_tests: list[str] = []
         self._ended = False
-        self._in_short_summary = False
+        self._section: str | None = None
+        self._short_failed: list[str] = []
+        self._short_errors: list[str] = []
+        self._section_errors: list[str] = []
+        self._counts: tuple[int, int] | None = None
         self._partial = ""
 
     def feed(self, text: str) -> None:
@@ -134,19 +152,14 @@ class _Watch:
             if self._partial:
                 self._see(self._partial.rstrip("\r"), complete=False)
 
-    def _see(self, text: str, *, complete: bool) -> None:
+    def _see(self, raw: str, *, complete: bool) -> None:
+        text = _ANSI.sub("", raw)
         if complete:
-            self.tail.append(text)
-            if _SUMMARY.search(text) and " in " in text:
-                self.summary = text.strip("= ").strip()
-            if _END_SECTION.match(text):
-                self._ended = True
-                self.current_test = None
-                self._in_short_summary = _SHORT_SUMMARY.match(text) is not None
+            self.tail.append(raw)
+            if self._line_of_report(text):
                 return
-            if self._in_short_summary and (failed := _FAILED_LINE.match(text)):
-                self.failed_tests.append(failed.group(1))
-        if self._ended:
+        if _PROGRESS.match(text):
+            self._ended = False
             return
         match = _NODEID.match(text)
         if match is None:
@@ -154,19 +167,59 @@ class _Watch:
         if _RESULT.search(text):
             if complete:
                 self.last_result_line = text
+            self._ended = False
             # A -v line that carries its result names a finished test.
             if self.current_test == match.group(1):
                 self.current_test = None
+        elif self._ended and (complete or not text.endswith(" ")):
+            return  # a warnings-summary header or report text; a running -v test is an open line ending in a space
         else:
+            self._ended = False
             self.current_test = match.group(1)
+
+    def _line_of_report(self, text: str) -> bool:
+        """Track pytest's session boundaries, sections and counts on one complete line. True for a section header."""
+        if _SUMMARY.search(text) and " in " in text:
+            self.summary = text.strip("= ").strip()
+            self._counts = (int(m.group(1)) if (m := _COUNT_FAILED.search(text)) else 0,
+                            int(m.group(1)) if (m := _COUNT_ERROR.search(text)) else 0)
+            self._section = None
+            return False
+        if _SESSION_START.match(text):
+            self._ended, self._section, self._counts = False, None, None
+            self._short_failed, self._short_errors, self._section_errors = [], [], []
+            self.current_test = None
+            return False
+        if header := _END_SECTION.match(text):
+            self._ended = True
+            self._section = header.group(1)
+            # The last block of a name list is the session's own: output a test printed (a nested pytest run) came earlier.
+            if self._section == "short test summary info":
+                self._short_failed, self._short_errors = [], []
+            elif self._section == "ERRORS":
+                self._section_errors = []
+            return True
+        if self._section == "short test summary info" and (line := _FAILED_LINE.match(text)):
+            (self._short_failed if line.group(1) == "FAILED" else self._short_errors).append(line.group(2))
+        elif self._section == "ERRORS" and (head := _ERROR_HEAD.match(text)):
+            self._section_errors.append(head.group(1))
+        return False
 
     def last_summary(self) -> str | None:
         with self._lock:
             return self.summary
 
-    def failures(self) -> list[str]:
+    def failures(self) -> tuple[list[str], list[str], int | None, int | None]:
+        """``(failed names, error names, failed count, error count)``. A name list whose length disagrees with pytest's final
+        counts line is dropped: the names then came from output a test printed, and only the count can be trusted."""
         with self._lock:
-            return list(self.failed_tests)
+            failed = list(self._short_failed)
+            errors = list(self._short_errors) or list(self._section_errors)
+            if self._counts is None:
+                return failed, errors, (len(failed) or None), (len(errors) or None)
+            n_failed, n_error = self._counts
+            return (failed if len(failed) == n_failed else [], errors if len(errors) == n_error else [],
+                    n_failed, n_error)
 
     def snapshot(self) -> tuple[float, str | None, str | None, list[str]]:
         with self._lock:
@@ -393,7 +446,7 @@ def notify_request(url: str, status: Status, host: str) -> urllib.request.Reques
         # With a named test the tail is mostly faulthandler frames from the bottom of
         # pytest's stack; the log and the status file carry them. Without one, the
         # tail is the only clue.
-        lines.append(f"log: {status.log}" if status.current_test else "\n".join(status.tail[-5:]))
+        lines.append(f"log: {status.log}" if status.current_test or status.failed_count or status.error_count else "\n".join(status.tail[-5:]))
     message = "\n".join(lines)
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme == "ntfy":
@@ -425,16 +478,26 @@ def _notify(url: str, status: Status) -> str | None:
         return f"notify failed: {type(exc).__name__}"
 
 
+def _failure_clause(status: Status) -> str:
+    """``2 failed, 1 error: a, b, c (+1 more)``: the counts pytest printed, and the names that agree with them."""
+    n_failed, n_error = status.failed_count or 0, status.error_count or 0
+    counts = [f"{n_failed} failed"] * bool(n_failed) + [f"{n_error} {'error' if n_error == 1 else 'errors'}"] * bool(n_error)
+    if not counts:
+        return ""
+    names = [*status.failed_tests, *status.error_tests]
+    shown = ", ".join(names[:_NAMED_FAILURES])
+    more = f" (+{len(names) - _NAMED_FAILURES} more)" if len(names) > _NAMED_FAILURES else ""
+    return ", ".join(counts) + (f": {shown}{more}" if names else "")
+
+
 def _summary(status: Status) -> str:
+    """The one-line verdict. A stalled, timed-out or console-broken run names the test in flight; a failed or errored run also
+    names what pytest reported as failed (an interrupted run, exit 2, names both)."""
+    clause = _failure_clause(status) if status.state in ("failed", "error") and status.exit_code else ""
     if status.current_test:
-        where = f" in {status.current_test}"
-    elif status.exit_code and status.failed_tests:
-        # A finished run: name what pytest's short test summary reported, never a test its warnings summary mentioned.
-        shown = ", ".join(status.failed_tests[:_NAMED_FAILURES])
-        more = len(status.failed_tests) - _NAMED_FAILURES
-        where = f": {len(status.failed_tests)} failed, {shown}" + (f" (+{more} more)" if more > 0 else "")
+        where = f" in {status.current_test}" + (f"; {clause}" if clause else "")
     else:
-        where = ""
+        where = f": {clause}" if clause else ""
     return f"{status.state} (exit {status.exit_code}) after {status.elapsed_s:.0f}s{where}"
 
 
@@ -486,9 +549,11 @@ def run(args: argparse.Namespace, out: IO[str]) -> int:
     state, code = classify(proc.returncode, stalled=stalled, over_total=over_total)
     status.state, status.exit_code = state, code
     status.elapsed_s, status.last_output_age_s = time.monotonic() - t0, age
+    if state in ("passed", "failed"):
+        current = None  # pytest ran to its own end: nothing is in flight, whatever the report text looked like
     status.current_test, status.last_result_line, status.tail = current, last_result, tail
     status.summary = watch.last_summary()
-    status.failed_tests = watch.failures()
+    status.failed_tests, status.error_tests, status.failed_count, status.error_count = watch.failures()
     # What the run saw must still be what is there: a tree that moved or was edited while it ran is not the tree it proves.
     end_tree, end_dirty = tree_state(args.cwd, own_files)
     if status.tree is not None and (end_tree != status.tree or end_dirty):
