@@ -323,7 +323,7 @@ def test_crashes_explained_passes_the_crash_control_and_the_verdict_names_what_w
     assert "MEETS the bar" in rep["verdict"] and "--crashes-explained covers 3 crash lines" in rep["verdict"]
     text = soak.render(rep)
     assert "--crashes-explained says they have one." in text and "crash 2026-12-13" in text  # still listed
-    assert text.splitlines()[-1] == "controls: all controls clear"
+    assert text.splitlines()[-1] == "controls: all controls clear; quiet days to read by hand: 2026-12-02"
 
 
 # ---- G-E: skipped oracle lines per day, and the days to review by hand -----------------------------------------------------------------
@@ -352,16 +352,27 @@ def test_a_day_to_review_withholds_the_pass_until_reviewed_days_names_it():
     assert "review by hand (a day with oracle_error or oracle_skipped): 2026-12-10, 2026-12-12 (reviewed)" in soak.render(part)
     done = report(full_soak() + errors, oracle_log=mem_log(), reviewed_days=["2026-12-10", " 2026-12-12 "])
     assert "MEETS the bar" in done["verdict"] and "--reviewed-days 2026-12-10,2026-12-12 covers the days 2026-12-10, 2026-12-12" in done["verdict"]
-    assert soak.render(done).splitlines()[-1] == "controls: all controls clear"
+    assert soak.render(done).splitlines()[-1] == "controls: all controls clear; quiet days to read by hand: 2026-12-02"
 
 
 def test_the_controls_line_lists_every_withheld_reason_and_says_all_clear_otherwise():
     both = report(full_soak() + crash_rows() + [row(soak.ORACLE_ERROR, days_ago=3.2, reason="x")], oracle_log=mem_log())
     last = soak.render(both).splitlines()[-1]
     assert last.startswith("controls: withheld: 3 guard crash lines not explained") and "; 1 days with oracle_error or oracle_skipped not reviewed" in last
-    assert soak.render(passing()).splitlines()[-1] == "controls: all controls clear"
+    assert soak.render(passing()).splitlines()[-1] == "controls: all controls clear; quiet days to read by hand: 2026-12-02"
+    every_day = [row("target:target_deny_A", days_ago=13.75)] + [row("target:target_deny_A", days_ago=d + 0.2) for d in range(14)] + [live_oracle(days_ago=0.3)]
+    assert soak.render(report(every_day, oracle_log=mem_log())).splitlines()[-1] == "controls: all controls clear"
     # a verdict that is not a pass for another reason still lists the controls
     assert soak.render(report([row("target:target_deny_A", days_ago=2.0)])).splitlines()[-1].startswith("controls: withheld: ")
+
+
+def test_the_controls_line_never_says_all_clear_under_an_unfinished_verdict():
+    incomplete = soak.build_report([row("target:target_deny_A", days_ago=2.5), live_oracle()], NOW - timedelta(days=3), NOW, oracle_log=mem_log())
+    assert "INCOMPLETE" in incomplete["verdict"] and incomplete["withheld"] == []
+    last = soak.render(incomplete).splitlines()[-1]
+    assert last == "controls: no withheld reason, but the verdict is INCOMPLETE; quiet days to read by hand: 2026-12-12, 2026-12-15"
+    nodata = soak.build_report([], NOW - timedelta(days=3), NOW, oracle_log=mem_log())
+    assert soak.render(nodata).splitlines()[-1].startswith("controls: no withheld reason, but the verdict is NO DATA")
 
 
 def test_reviewed_days_and_crashes_explained_are_in_the_rerun_command_and_a_bad_day_is_refused(tmp_path, capsys):
@@ -427,7 +438,12 @@ def test_canary_lines_are_counted_and_left_out_of_the_denial_and_oracle_totals(t
     assert rep["canary_routing"] == 6 and rep["canary_log"] == 1 and rep["canary_drops"] == 2 and rep["canary_excluded"] == 9
     for key in ("denials", "oracle_skips", "oracle_errors", "crash_allow", "crash_deny", "drops_rule", "drops_no_rule"):
         assert rep[key] == clean[key] == (0 if key.startswith("drops") else clean[key]), key
-    assert "MEETS the bar" in rep["verdict"]
+    assert rep["canary_drops_rule"] == 1  # one of the two canary records names the rule (the other has no rule)
+    assert "MEETS" not in rep["verdict"] and "1 canary routing events of the rule were dropped before the engine" in rep["verdict"]
+    text = soak.render(rep)
+    assert f"WARNING: 1 canary routing events of {soak.RULE} were dropped before the engine" in text and "canary routing events of the rule" in text.splitlines()[-1]
+    only_norule = report(full_soak(), oracle_log=mem_log(), drop_meter=meter_of(tmp_path, [drop(2.0, rule=None, session="canary-7")]))
+    assert only_norule["canary_drops"] == 1 and "MEETS the bar" in only_norule["verdict"]  # a canary drop with no rule does not name the rule
     assert len(rep["oracle"]) == len(clean["oracle"]) == 1 and rep["by_row"] == clean["by_row"]
     assert "excluded from the denial and oracle totals: 9 (routing 6, oracle.log 1, drop meter 2)" in soak.render(rep)
     assert "excluded from the denial and oracle totals: 0 (routing 0, oracle.log 0, drop meter 0)" in soak.render(clean)

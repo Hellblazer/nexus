@@ -65,7 +65,7 @@ CANARY_PREFIX = "canary-"  # session ids of the soak's own canary lines
 DROP_ENV, DROP_NAME = "NX_DROPPED_WRITES_LOG_PATH", "dropped_writes.jsonl"
 LATE_START = timedelta(days=1)  # a first target-mode line later than this after --since: the flip was not live
 BAD_LINES_SHOWN = 20  # line numbers named per file before "..."
-ERROR_DAY_SHARE = 0.10# oracle_error lines on more than this share of the days that carry a target-mode line: the oracle is blind
+ERROR_DAY_SHARE = 0.10  # oracle_error lines on more than this share of the days that carry a target-mode line: the oracle is blind
 TARGET_MARK = " [target: "  # a row A denial's reason is "<verb> [target: <label>]" (the writer cuts reasons at 300 characters)
 REASON_CUT = 300
 BAR_PER_DAY = 10.0
@@ -358,15 +358,16 @@ def read_drop_meters(paths: list[str], why: str = "") -> dict:
     return merge_meters([read_drop_meter(p) for p in paths], why)
 
 
-def drops_in_window(meter: dict, since: datetime, until: datetime) -> tuple[list[dict], list[dict], int]:
+def drops_in_window(meter: dict, since: datetime, until: datetime) -> tuple[list[dict], list[dict], list[dict]]:
     """(drops of the guard's rule, drops with no rule, canary drops) among the meter's records in [since, until). A record of a canary
-    session is a canary drop and neither of the others. A no-rule record counts only when it came from the routing writer (hook
-    ``routing_events``, or no hook named): another producer's drop is not a lost guard line."""
+    session is a canary drop and neither of the others (it is counted apart, and one of the rule still withholds the pass: the
+    pipeline lost a line). A no-rule record counts only when it came from the routing writer (hook ``routing_events``, or no hook
+    named): another producer's drop is not a lost guard line."""
     inside = [r for r in meter["records"] if since <= r["_dt"] < until]
     canary = [r for r in inside if is_canary(r.get("session"))]
     real = [r for r in inside if not is_canary(r.get("session"))]
     return ([r for r in real if r["rule"] == RULE],
-            [r for r in real if not r["rule"] and r["hook"] in (None, "", "routing_events")], len(canary))
+            [r for r in real if not r["rule"] and r["hook"] in (None, "", "routing_events")], canary)
 
 
 def read_oracle_log(path: str | None, why: str = "") -> dict:
@@ -503,8 +504,8 @@ def build_report(rows: Iterable[Any], since: datetime, until: datetime, *, seed:
         "first_line_delay": first_delay, "late_start": first_delay is not None and first_delay > LATE_START, "days_without_target_lines": no_line_days,
         "last_line_gap": last_gap, "early_end": last_gap is not None and last_gap > LATE_START,
         "other_mode_rows": len(other_mode), "other_mode_per_day": other_per_day, "silent_days": silent_days,
-        "canary_excluded": len(canary_routing) + len(canary_log) + canary_drops, "canary_routing": len(canary_routing), "canary_log": len(canary_log),
-        "canary_drops": canary_drops,
+        "canary_excluded": len(canary_routing) + len(canary_log) + len(canary_drops), "canary_routing": len(canary_routing), "canary_log": len(canary_log),
+        "canary_drops": len(canary_drops), "canary_drops_rule": sum(1 for r in canary_drops if r["rule"] == RULE),
         "crash_allow": sum(1 for r in crash_lines if r["outcome"] == CRASH_ALLOW), "crash_deny": sum(1 for r in crash_lines if r["outcome"] == CRASH_DENY),
         "crash_lines": [{"ts": r["_dt"], "outcome": r["outcome"], "command": r.get("command_fragment") or "", "reason": r.get("escape_reason") or ""}
                         for r in crash_lines], "crashes_explained": crashes_explained, "reviewed_days": reviewed,
@@ -584,6 +585,8 @@ def withheld_reasons(rep: dict) -> list[str]:
     meter = rep["drop_meter"]
     if rep["drops_rule"]:
         out.append(f"{rep['drops_rule']} guard routing events were dropped before the engine (drop meter)")
+    if rep["canary_drops_rule"]:
+        out.append(f"{rep['canary_drops_rule']} canary routing events of the rule were dropped before the engine (the pipeline lost a line)")
     if meter["unreadable"]:
         out.append(f"{meter['unreadable']} drop meter files unreadable (a drop of the rule may hide in them)")
     if meter["bad"]:
@@ -613,7 +616,16 @@ def controls_line(rep: dict) -> str:
         reasons.append("the oracle shows zero lines")
     if rep["oracle_error_blind"]:
         reasons.append(f"oracle_error on {rep['oracle_error_days']} days (BLIND)")
-    return "controls: " + ("withheld: " + "; ".join(reasons) if reasons else "all controls clear")
+    unfinished = next((label for label in ("NO DATA", "NOT A VERDICT", "INCOMPLETE") if label in rep["verdict"]), None)
+    if reasons:
+        text = "withheld: " + "; ".join(reasons)
+    elif unfinished:
+        text = f"no withheld reason, but the verdict is {unfinished}"
+    else:
+        text = "all controls clear"
+    if rep["days_without_target_lines"]:
+        text += "; quiet days to read by hand: " + ", ".join(rep["days_without_target_lines"])
+    return "controls: " + text
 
 
 def _fmt(dt: datetime, zone: tzinfo) -> str:
@@ -691,6 +703,9 @@ def render(rep: dict) -> str:
     if rep["drops_rule"]:
         out.append(f"WARNING: {rep['drops_rule']} routing events of {RULE} were dropped before the engine in this window: the routing table is "
                    "missing lines; the pass is withheld.")
+    if rep["canary_drops_rule"]:
+        out.append(f"WARNING: {rep['canary_drops_rule']} canary routing events of {RULE} were dropped before the engine in this window: the "
+                   "pipeline lost a line; the pass is withheld.")
     out.append(rep["verdict"])
     if rep["review_days"]:
         out.append("review by hand (a day with oracle_error or oracle_skipped): "
