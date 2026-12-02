@@ -30,11 +30,19 @@ What it adds to the command:
   and ``tree_dirty`` are null, which no proof accepts.
 * What a finished, failed run failed: ``failed_tests`` and ``error_tests`` and ``failed_count`` and ``error_count`` (from pytest's
   final counts line). A name is reported only when the run also showed that test's own result: a ``-v`` result line
-  (``t.py::test_x FAILED`` or the xdist ``[gw0] [ 50%] FAILED t.py::test_x``) before the report sections, or, for a collection error
-  (which has no result line), the ``ERROR collecting <id>`` header of the ERRORS section. The names come from pytest's short test
-  summary; when it lists no ``ERROR`` lines (``-rf``) the errors named are the ones whose result line or collection header the run
-  showed. A name list that disagrees with its count is dropped and only the count is reported, so output a test printed (a nested
-  pytest run's report inside a failure message) can never name a test that did not fail.
+  (``t.py::test_x FAILED``, or the xdist ``[gw0] [ 50%] FAILED t.py::test_x``, with the progress column of the default,
+  ``count`` and ``times`` console styles) before the report sections, or, for a collection error (which has no result line), the
+  ``ERROR collecting <id>`` header of the ERRORS section. The names come from pytest's short test summary; when it lists no ``ERROR``
+  lines (``-rf``) the errors named are the ones whose result line or collection header the run showed. A name list that disagrees
+  with its count is dropped and only the count is reported.
+  A nested pytest run's report (a test that prints a child run's stdout, or lets it inherit the console) is skipped: every
+  ``test session starts`` header after the run's own opens a nested block, and nothing inside it (result lines, section headers,
+  FAILED/ERROR lines, collection headers) is read until the block's own counts line.
+  Limits: a nested block that never closes (the child was killed) hides the rest of the report, so the run reports counts only; a
+  second real pytest session in one command is read as a nested block; with ``log_cli`` (result lines carry no test id) and at
+  ``-vv`` shapes this script does not know, the names are dropped and the counts reported; a nested run's output that carries no
+  session header is not recognised. Counts and ``summary`` always come from the last counts line of the stream, which is the
+  run's own because pytest prints it last.
 * A notification of the final status (ntfy, the same channel Beszel alerts
   use, or any JSON webhook) when a URL is configured for the host.
 
@@ -84,7 +92,10 @@ _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 #: session prints, lifts the gate).
 _END_SECTION = re.compile(
     r"^=+ (warnings summary|FAILURES|ERRORS|PASSES|short test summary info)(?: \(.*\))? =+$")
-_SESSION_START = re.compile(r"^=+ test session starts =+$")
+#: The header may follow text on its line: ``-v`` leaves ``t.py::test_x `` open while the test runs, and a child that inherits the
+#: console starts its report on that line; a short-summary message that begins with a child's report starts on the FAILED line.
+#: Group 1 is that text. Any other prefix (``E       ===...``, a failure's quoted source) is not a header.
+_SESSION_START = re.compile(r"^(?:(?P<before>(?:\S+\.py::|FAILED |ERROR ).*?\s)|)=+ test session starts =+$")
 #: An xdist progress line (``[gw0] [ 25%] PASSED t.py::x``).
 _PROGRESS = re.compile(r"^\[gw\d+\]\s+\[\s*\d+%\]")
 #: A ``FAILED``/``ERROR`` line of the short test summary: the id runs to `` - `` or the end of the line (ids can hold spaces).
@@ -93,8 +104,12 @@ _FAILED_LINE = re.compile(r"^(FAILED|ERROR) (.+?)(?: - .*)?$")
 #: result line. Setup and teardown errors have result lines, so their headers (which name the function, not the id) are not read.
 _COLLECT_HEAD = re.compile(r"^_+ ERROR collecting (.+?) _+$")
 #: A ``-v`` result line of a failing test, serial (``t.py::test_x FAILED  [ 50%]``) or xdist (``[gw0] [ 50%] FAILED t.py::test_x``).
-_SERIAL_RESULT = re.compile(r"^(\S+\.py::.+?)\s+(FAILED|ERROR)(?:\s+\[\s*\d+%\])?\s*$")
-_XDIST_RESULT = re.compile(r"^\[gw\d+\]\s+\[\s*\d+%\]\s+(FAILED|ERROR)\s+(\S.*?)\s*$")
+#: The progress column is ``[ 50%]`` (default), ``[1/3]`` (``console_output_style=count``) or a time such as ``213.0us`` (``times``).
+_COLUMN = r"(?:\[[^\]]*\]|[\d.]+[a-zµ]+)"
+_SERIAL_RESULT = re.compile(rf"^(\S+\.py::.+?)\s+(FAILED|ERROR)(?:\s+{_COLUMN})?\s*$")
+#: The result of a test that printed while it ran: its id stayed on the open line above, and the word and column come alone.
+_BARE_RESULT = re.compile(rf"^(FAILED|ERROR)(?:\s+{_COLUMN})?\s*$")
+_XDIST_RESULT = re.compile(rf"^\[gw\d+\]\s+(?:{_COLUMN}\s+)?(FAILED|ERROR)\s+(\S.*?)\s*$")
 _COUNT_FAILED = re.compile(r"\b(\d+) failed\b")
 _COUNT_ERROR = re.compile(r"\b(\d+) errors?\b")
 _NAMED_FAILURES: int = 3
@@ -154,6 +169,9 @@ class _Watch:
         self._ran_errors: list[str] = []
         #: False once a report section header has been seen: from there on, text is pytest's report or a message, never a run.
         self._running = True
+        #: The run's own ``test session starts`` header has been seen; every later one opens a nested block (``_nested`` deep).
+        self._started = False
+        self._nested = 0
         self._counts: tuple[int, int] | None = None
         self._partial = ""
 
@@ -174,9 +192,17 @@ class _Watch:
         text = _ANSI.sub("", raw)
         if complete:
             self.tail.append(raw)
+            if (start := _SESSION_START.match(text)) and start.group("before") and not self._nested:
+                # The text before a nested header is its own line: the running test's open line, or a short-summary FAILED line
+                # whose message begins with a child's report.
+                self._line_of_report(start.group("before").rstrip())
+                self._see(start.group("before"), complete=False)
             if self._line_of_report(text):
                 return
-            self._note_result(text)
+            if not self._nested:
+                self._note_result(text)
+        if self._nested:
+            return                                          # a nested run's lines are not this run's tests
         if _PROGRESS.match(text):
             self._ended = False
             return
@@ -205,21 +231,32 @@ class _Watch:
             word, test_id = match.groups()
         elif match := _SERIAL_RESULT.match(text):
             test_id, word = match.groups()
+        elif (match := _BARE_RESULT.match(text)) and self.current_test:
+            word, test_id = match.group(1), self.current_test
         else:
             return
         (self._ran_failed if word == "FAILED" else self._ran_errors).append(test_id)
 
     def _line_of_report(self, text: str) -> bool:
-        """Track pytest's session boundaries, sections and counts on one complete line. True for a section header."""
+        """Track pytest's session boundaries, sections and counts on one complete line. True for a section header.
+
+        A nested pytest run's report (``test session starts`` ... its counts line) is skipped: inside one, no header, name line or
+        result line is read. Counts and summary are the exception: the last counts line of the stream wins, and pytest prints the
+        run's own last, so a nested block that never closes cannot take them."""
         if (final := _FINAL_LINE.match(text)) and _SUMMARY.search(final.group(1)):
-            # Not the end of the report: a nested run's final line, printed in a message, matches too. The next one wins.
             self.summary = final.group(1).strip()
             self._counts = (int(m.group(1)) if (m := _COUNT_FAILED.search(text)) else 0,
                             int(m.group(1)) if (m := _COUNT_ERROR.search(text)) else 0)
+            self._nested = max(0, self._nested - 1)
             return False
         if _SESSION_START.match(text):
-            if self._running:        # past the report sections it is a nested run's header: keep what this session showed
+            if self._started:
+                self._nested += 1
+            else:
+                self._started = True
                 self._ended, self._section, self._counts = False, None, None
+            return False
+        if self._nested:
             return False
         if header := _END_SECTION.match(text):
             self._ended = True
@@ -313,9 +350,24 @@ def tree_state(cwd: str | None, ignore: tuple[Path, ...] = ()) -> tuple[str | No
     return tree.stdout.strip(), False
 
 
-#: ``-q``, ``-qq``, ``-xq`` ...: a short-option cluster holding ``q``. Every level hides which test is running (and at ``-qq`` pytest
-#: drops the ``=`` separators of the counts line this script reads).
-_QUIET_CLUSTER = re.compile(r"^-[A-Za-z]*q[A-Za-z]*$")
+#: Short options that take a value, attached to them in a cluster (``-kquick`` is ``-k quick``).
+_VALUE_SHORT = frozenset("kmpocnWrX")
+
+
+def _is_quiet(arg: str) -> bool:
+    """``--quiet`` (or an abbreviation of it), or a short-option cluster that reaches a ``q`` before any value-taking option:
+    ``-q``, ``-qq``, ``-xq``, ``-qk``; not ``-kquick`` or ``-mquick``, whose ``q`` is part of a value. Every level hides which
+    test is running, and at ``-qq`` pytest drops the ``=`` separators of the counts line this script reads."""
+    if arg.startswith("--"):
+        return len(arg) > 3 and "--quiet".startswith(arg)
+    if not re.fullmatch(r"-[A-Za-z]+", arg):
+        return False
+    for letter in arg[1:]:
+        if letter == "q":
+            return True
+        if letter in _VALUE_SHORT:
+            return False
+    return False
 
 
 def build_command(command: list[str], faulthandler_s: float) -> list[str]:
@@ -324,7 +376,7 @@ def build_command(command: list[str], faulthandler_s: float) -> list[str]:
     Appended, not inserted: pytest takes options after its paths, and the
     launcher in front of ``pytest`` (``uv run``, a venv path) is left alone.
     """
-    if any(arg == "--quiet" or _QUIET_CLUSTER.match(arg) for arg in command):
+    if any(_is_quiet(arg) for arg in command):
         raise ValueError("-q hides which test is running; drop it (this script adds -v)")
     return [*command, "-v", "-o", f"faulthandler_timeout={int(faulthandler_s)}"]
 

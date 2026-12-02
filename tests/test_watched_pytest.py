@@ -116,14 +116,17 @@ def test_max_total_caps_a_run_that_keeps_talking(tmp_path: Path) -> None:
     assert (code, status["state"]) == (wp.EXIT_MAX_TOTAL, "timeout")
 
 
-@pytest.mark.parametrize("quiet", [["-q"], ["-qq"], ["-qqq"], ["--quiet"], ["--quiet", "--quiet"], ["-xq"], ["-qx"]])
+@pytest.mark.parametrize("quiet", [["-q"], ["-qq"], ["-qqq"], ["--quiet"], ["--quiet", "--quiet"], ["--qui"], ["-xq"], ["-qx"], ["-qk"]])
 def test_quiet_output_is_refused(quiet: list[str]) -> None:
     with pytest.raises(ValueError, match="-q"):
         wp.build_command(["pytest", "t.py", *quiet], 10)
 
 
-def test_options_that_only_contain_a_q_are_not_quiet() -> None:
-    command = ["pytest", "-k", "quick", "-m", "not q", "-rfE", "--tb=short", "-p", "no:cacheprovider", "-o", "addopts=", "-x"]
+@pytest.mark.parametrize("command", [
+    ["pytest", "-k", "quick", "-m", "not q", "-rfE", "--tb=short", "-p", "no:cacheprovider", "-o", "addopts=", "-x"],
+    ["pytest", "-kquick"], ["pytest", "-kquery"], ["pytest", "-mquick"], ["pytest", "-xkquick"], ["pytest", "-n4", "-kq"],
+])
+def test_a_q_inside_an_option_value_is_not_quiet(command: list[str]) -> None:
     assert wp.build_command(command, 10)[:len(command)] == command
 
 
@@ -366,6 +369,66 @@ def test_nested_pytest_output_under_xdist_names_only_the_real_failures(tmp_path:
     code, status, out = _watch(tmp_path, _nested_body("raise"), env=_CI_MODES["ci-on"], pytest_args=("-n", "2"))
     status["failed_tests"].sort(key=lambda name: name != "test_case.py::test_runs_nested_pytest")  # workers finish in any order
     _assert_only_the_real_failures(code, status, out)
+
+
+_INHERITED_CHILD = (
+    "import subprocess, sys\n"
+    "def test_only(tmp_path):\n"
+    "    (tmp_path / 'inner_t.py').write_text('def test_i1(): assert 0\\ndef test_i3(): pass\\n')\n"
+    "    subprocess.run([sys.executable, '-m', 'pytest', 'inner_t.py', '-p', 'no:cacheprovider', '-o', 'addopts=', '-v'], cwd=tmp_path)\n"
+    "    assert 0\n"
+)
+
+
+@pytest.mark.parametrize("capture", ["-s", "--capture=sys"])
+def test_a_nested_run_that_inherits_the_console_does_not_name_its_tests(tmp_path: Path, capture: str) -> None:
+    # Without capture the child's whole report reaches the outer log in the RUN phase, before the outer's own report headers.
+    code, status, out = _watch(tmp_path, _INHERITED_CHILD, env=_CI_MODES["ci-on"], pytest_args=(capture,))
+    assert code == 1
+    assert (status["failed_tests"], status["failed_count"]) == (["test_case.py::test_only"], 1), out
+    assert status["summary"].startswith("1 failed in "), status["summary"]
+
+
+def test_a_fixture_printing_a_nested_collection_error_does_not_name_the_nested_file(tmp_path: Path) -> None:
+    # -rf leaves the short summary without ERROR lines, so the errors come from result lines and collection headers; the nested
+    # run's "ERROR collecting inner_t.py" header sits at column 0 in the ERRORS section's captured stdout.
+    body = (
+        "import subprocess, sys\nimport pytest\n"
+        "@pytest.fixture\ndef fx(tmp_path):\n"
+        "    (tmp_path / 'inner_t.py').write_text('import nonexistent_zz\\ndef test_i(): pass\\n')\n"
+        "    r = subprocess.run([sys.executable, '-m', 'pytest', 'inner_t.py', '-p', 'no:cacheprovider', '-o', 'addopts='],\n"
+        "                       cwd=tmp_path, capture_output=True, text=True)\n"
+        "    print(r.stdout)\n    raise RuntimeError('x')\n"
+        "def test_e(fx): pass\n"
+    )
+    code, status, out = _watch(tmp_path, body, env=_CI_MODES["ci-on"], pytest_args=("-rf",))
+    assert code == 1
+    assert (status["error_tests"], status["error_count"], status["failed_tests"]) == (["test_case.py::test_e"], 1, []), out
+
+
+@pytest.mark.parametrize("workers", [(), ("-n", "2")], ids=["serial", "xdist"])
+@pytest.mark.parametrize("style", ["count", "times"])
+def test_failures_are_named_under_the_count_and_times_console_styles(tmp_path: Path, style: str, workers: tuple[str, ...]) -> None:
+    if workers:
+        pytest.importorskip("xdist")
+    body = "import pytest\ndef test_a(): assert 0\ndef test_b(): pass\n@pytest.fixture\ndef boom(): raise RuntimeError\ndef test_c(boom): pass\n"
+    code, status, out = _watch(tmp_path, body, pytest_args=("-o", f"console_output_style={style}", *workers))
+    assert code == 1
+    assert (status["failed_tests"], status["failed_count"]) == (["test_case.py::test_a"], 1), out
+    assert (status["error_tests"], status["error_count"]) == (["test_case.py::test_c"], 1), out
+
+
+def test_a_nested_block_that_never_closes_still_leaves_the_runs_own_counts() -> None:
+    # The child was killed: its header opens a block with no counts line. The run's own counts line is the stream's last.
+    watch = _fed("=== test session starts ===\nt.py::test_a FAILED  [100%]\n=== short test summary info ===\n"
+                 "FAILED t.py::test_a - boom\n=== test session starts ===\nFAILED inner.py::test_i\n=== 1 failed in 0.1s ===\n")
+    assert (watch.last_summary(), watch.failures()) == ("1 failed in 0.1s", (["t.py::test_a"], [], 1, 0))
+    # a closed nested block in the short summary, then more of the run's own report
+    closed = _fed("=== test session starts ===\nt.py::test_a FAILED  [ 50%]\nt.py::test_b FAILED  [100%]\n"
+                  "=== short test summary info ===\nFAILED t.py::test_a - boom\n=== test session starts ===\n"
+                  "inner.py::test_i FAILED  [100%]\n=== ERRORS ===\n___ ERROR collecting inner.py ___\n"
+                  "FAILED inner.py::test_i\n=== 1 failed in 0.1s ===\nFAILED t.py::test_b - x\n=== 2 failed in 0.3s ===\n")
+    assert (closed.last_summary(), closed.failures()) == ("2 failed in 0.3s", (["t.py::test_a", "t.py::test_b"], [], 2, 0))
 
 
 def test_a_name_in_the_short_summary_without_a_result_line_is_not_named() -> None:
