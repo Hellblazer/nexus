@@ -7526,7 +7526,9 @@ public final class CatalogRepository {
      * no document cannot exist. {@code DocumentMoveTest#noDocLessSatelliteRowCanExist} pins that premise.
      *
      * <p>Where {@code target} already holds a row with the same unique key ({@code (tenant, collection,
-     * source_path)} for aspects), the target row stands and the source row is deleted.
+     * source_path)} for aspects), or a row of the same document under another path (the unique index of
+     * aspects-006-2, nexus-8ps97), the row the keep rule favours (newer {@code extracted_at}, then smaller
+     * {@code source_path}) stands and the other is deleted; a different document's row at the same path stands.
      * {@code document_highlights} is unique on {@code (tenant, doc_id)}, collection not included, so it
      * has no such case. {@code counts} receives the {@link #MOVE_SATELLITE_KEYS} counters.
      */
@@ -7554,14 +7556,44 @@ public final class CatalogRepository {
             throw new TombstonedDocumentException(docId, "move refused: document is tombstoned: " + docId);
         }
         var targetAspects = DOCUMENT_ASPECTS.as("move_target_aspects");
-        counts[1] = ctx.deleteFrom(DOCUMENT_ASPECTS)
+        // nexus-8ps97, in this order, so a document is never left with no row:
+        // (1) the path rule, as it always was: a source row whose path ANOTHER document holds on the target does not move, and goes;
+        // (2) the keep rule over what is left: a target row of this document that a surviving source row beats (newer extracted_at, then
+        //     smaller source_path) goes, and that source row then moves;
+        // (3) what is left of the target's rows of this document beats or ties every source row, so the source's go.
+        var otherDocsAtTarget = DOCUMENT_ASPECTS.as("move_other_doc_aspects");
+        int pathBlocked = ctx.deleteFrom(DOCUMENT_ASPECTS)
+            .where(DOCUMENT_ASPECTS.TENANT_ID.eq(tenant)
+                   .and(CollectionIdReads.is(gate3, tenant, DOCUMENT_ASPECTS.COLLECTION, DOCUMENT_ASPECTS.COLLECTION_ID, source))
+                   .and(DOCUMENT_ASPECTS.DOC_ID.eq(docId))
+                   .and(DSL.exists(ctx.selectOne().from(otherDocsAtTarget)
+                       .where(otherDocsAtTarget.TENANT_ID.eq(tenant)
+                              .and(CollectionIdReads.is(gate3, tenant, otherDocsAtTarget.COLLECTION, otherDocsAtTarget.COLLECTION_ID, target))
+                              .and(otherDocsAtTarget.SOURCE_PATH.eq(DOCUMENT_ASPECTS.SOURCE_PATH))
+                              .and(otherDocsAtTarget.DOC_ID.ne(docId))))))
+            .execute();
+        var sourceAspects = DOCUMENT_ASPECTS.as("move_source_aspects");
+        int beaten = ctx.deleteFrom(DOCUMENT_ASPECTS)
+            .where(DOCUMENT_ASPECTS.TENANT_ID.eq(tenant)
+                   .and(CollectionIdReads.is(gate3, tenant, DOCUMENT_ASPECTS.COLLECTION, DOCUMENT_ASPECTS.COLLECTION_ID, target))
+                   .and(DOCUMENT_ASPECTS.DOC_ID.eq(docId))
+                   .and(DSL.exists(ctx.selectOne().from(sourceAspects)
+                       .where(sourceAspects.TENANT_ID.eq(tenant)
+                              .and(CollectionIdReads.is(gate3, tenant, sourceAspects.COLLECTION, sourceAspects.COLLECTION_ID, source))
+                              .and(sourceAspects.DOC_ID.eq(docId))
+                              .and(AspectDocIdReplace.beats(sourceAspects.EXTRACTED_AT, sourceAspects.SOURCE_PATH,
+                                  DOCUMENT_ASPECTS.EXTRACTED_AT, DOCUMENT_ASPECTS.SOURCE_PATH))))))
+            .execute();
+        counts[1] = pathBlocked + beaten + ctx.deleteFrom(DOCUMENT_ASPECTS)
             .where(DOCUMENT_ASPECTS.TENANT_ID.eq(tenant)
                    .and(CollectionIdReads.is(gate3, tenant, DOCUMENT_ASPECTS.COLLECTION, DOCUMENT_ASPECTS.COLLECTION_ID, source))
                    .and(DOCUMENT_ASPECTS.DOC_ID.eq(docId))
                    .and(DSL.exists(ctx.selectOne().from(targetAspects)
                        .where(targetAspects.TENANT_ID.eq(tenant)
                               .and(CollectionIdReads.is(gate3, tenant, targetAspects.COLLECTION, targetAspects.COLLECTION_ID, target))
-                              .and(targetAspects.SOURCE_PATH.eq(DOCUMENT_ASPECTS.SOURCE_PATH))))))
+                              // one document, one row per collection (aspects-006-2's unique index): the target's row of this document
+                              // stands, on any path (the path rule above already took the other documents' paths)
+                              .and(targetAspects.DOC_ID.eq(docId))))))
             .execute();
         counts[0] = ctx.update(DOCUMENT_ASPECTS)
             .set(DOCUMENT_ASPECTS.COLLECTION, target)
@@ -12240,6 +12272,10 @@ public final class CatalogRepository {
                                 Long targetId, Map<String, Integer> leftBehind) {
         final String source = scope.source();
         final String target = scope.target();
+        int replacedAtTarget = scope.beforeMove(ctx, t);   // nexus-8ps97: the target's rows a movable source row of the same document beats go first (document_aspects only)
+        if (replacedAtTarget > 0) {
+            log.info("event=rehome_aspect_rows_replaced source={} target={} replaced_at_target={}", source, target, replacedAtTarget);
+        }
         Condition where = scope.movable(ctx, t);
         var set = ctx.update(t.table()).set(t.collection(), target).set(t.collectionId(), targetId);
         Field<String> uri = noteUriColumn(t);

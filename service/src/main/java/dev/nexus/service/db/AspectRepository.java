@@ -274,12 +274,12 @@ public final class AspectRepository {
                 }
                 return -1L;
             }
-            return DeadlockRetry.run("aspect.upsert " + valid.collection(),
-                () -> tenantScope.withTenant(tenant, ctx -> writeAspect(ctx, tenant, body, valid)));
+            return DeadlockRetry.run("aspect.upsert " + valid.collection(), () -> AspectDocIdReplace.retryOnRace("aspect.upsert",
+                () -> tenantScope.withTenant(tenant, ctx -> writeAspect(ctx, tenant, body, valid))));
         }
         // Fenced: the claim is looked up and locked FIRST, so a lapsed or foreign claim answers 404 or 403
         // whatever the payload is (nexus-eyynd M1); the payload gates run after it, in the same transaction.
-        return DeadlockRetry.run("aspect.upsert fenced", () -> tenantScope.withTenant(tenant, ctx -> {
+        return DeadlockRetry.run("aspect.upsert fenced", () -> AspectDocIdReplace.retryOnRace("aspect.upsert fenced", () -> tenantScope.withTenant(tenant, ctx -> {
             // Lock order (the javadoc above): the registry row FOR KEY SHARE first, then the tuples row (shared with the
             // rename helper, nexus-5r2sc.2.6: it rewrites task bodies before its document_aspects update), then the catalog
             // row (RDR-254) and document_aspects; the DeadlockRetry around this transaction covers the rest.
@@ -291,7 +291,7 @@ public final class AspectRepository {
                 return -1L;   // nothing to write; the registry read at the head of this transaction already consumed a named id
             }
             return writeAspect(ctx, tenant, body, valid);
-        }));
+        })));
     }
 
     /** An upsert body that passed the confidence, required-field and doc_id gates. */
@@ -350,8 +350,14 @@ public final class AspectRepository {
         double confidence = v.confidence();
         OffsetDateTime extractedAtTs = v.extractedAt();
         // RDR-254: a doc_id naming a trashed or alias document never replaces the row's doc_id (AspectDocIdAttribution).
-        Field<String> docIdOnConflict = AspectDocIdAttribution.onConflict(ctx, tenant, docId, EX_DOC_ID_COALESCE);
+        boolean namesNonLive = AspectDocIdAttribution.namesNonLiveDocument(ctx, tenant, docId);
+        Field<String> docIdOnConflict = namesNonLive ? DOCUMENT_ASPECTS.DOC_ID : EX_DOC_ID_COALESCE;
         Long collectionId = CollectionIds.require(ctx, tenant, collection);   // RDR-229 P3.1: read after the registration above
+        // nexus-8ps97: the document's other rows go BEFORE this write, so the unique index on (tenant, collection_id, doc_id) never
+        // refuses it; the doc_id compared is the one the row will END with (AspectDocIdReplace).
+        String intendedDocId = AspectDocIdReplace.intendedDocId(ctx, tenant, collection, collectionId, sourcePath, docId, namesNonLive);
+        AspectDocIdReplace.lockDocument(ctx, tenant, collectionId, intendedDocId);   // a second writer of the document waits here
+        int droppedBefore = AspectDocIdReplace.dropSiblings(ctx, tenant, collection, collectionId, intendedDocId, sourcePath);
         var insert = ctx.insertInto(DOCUMENT_ASPECTS,
                 DOCUMENT_ASPECTS.TENANT_ID,
                 DOCUMENT_ASPECTS.COLLECTION,
@@ -418,38 +424,20 @@ public final class AspectRepository {
             .fetch(); });
         if (result.isEmpty()) return -1L;
         long id = result.get(0).get(DOCUMENT_ASPECTS.ID);
-        // nexus-bocft: doc_id is the identity of an aspect row, source_path only its upsert key, and writers
-        // choose different source_paths for one document (chunk hash, title, a new path after a re-index). The row
-        // just written REPLACES the document's other rows in this collection, in this transaction: the live write
-        // only, never the import verbs (a fidelity copy keeps what it was given). The doc_id compared is the
-        // WRITTEN row's, so an upsert whose doc_id named a trashed or alias document (AspectDocIdAttribution kept the
-        // row's own doc_id) never deletes the other document's rows. A unique index waits for the existing duplicates
-        // to be cleaned (nx enrich aspects-duplicates --apply). Same shape as CatalogMoves.moveAspects.
-        //
-        // The collection is matched by id, or by the label when the sibling's collection_id is NULL: that column is
-        // nullable, vectors-068 added it with a NOT VALID check, and the rows written before RDR-229 are stamped by the
-        // data move rdr229-stamp-document_aspects (vectors-070), which runs after boot and has no NOT NULL promotion
-        // behind it. Until it has run a sibling can still carry only its label, and an id-only match would leave it.
+        // nexus-bocft: doc_id is the identity of an aspect row, source_path only its upsert key, and writers choose different
+        // source_paths for one document (chunk hash, title, a new path after a re-index). The row just written REPLACES the
+        // document's other rows in this collection, in this transaction: the live write only, never the import verbs' fidelity
+        // copy of a row. The doc_id compared is the WRITTEN row's, so an upsert whose doc_id named a trashed or alias document
+        // (AspectDocIdAttribution kept the row's own doc_id) never deletes the other document's rows. nexus-8ps97: the same step
+        // ran above, before the insert, so the unique index (aspects-006-2) never refuses this write; this one is the backstop
+        // for an install that has no index yet, and for a sibling that landed between the two. Same shape as CatalogMoves.moveAspects.
+        // The match is by id, or by label while the sibling's collection_id is NULL (AspectDocIdReplace.inCollection).
         String writtenDocId = result.get(0).get(DOCUMENT_ASPECTS.DOC_ID);
-        if (writtenDocId != null && !writtenDocId.isBlank()) {
-            // Two steps, so the DELETE is keyed by the rows' primary keys: it removes the rows of ONE document, not a
-            // collection's work, so it is not a collection-keyed site that must also act on the collection's aspect
-            // tasks (AspectTaskRefsParityTest); the collection only picks which of the document's rows are siblings.
-            List<Long> siblingIds = ctx.select(DOCUMENT_ASPECTS.ID)
-                .from(DOCUMENT_ASPECTS)
-                .where(DOCUMENT_ASPECTS.TENANT_ID.eq(tenant)
-                    .and(DOCUMENT_ASPECTS.COLLECTION_ID.eq(collectionId)
-                        .or(DOCUMENT_ASPECTS.COLLECTION_ID.isNull().and(DOCUMENT_ASPECTS.COLLECTION.eq(collection))))
-                    .and(DOCUMENT_ASPECTS.DOC_ID.eq(writtenDocId))
-                    .and(DOCUMENT_ASPECTS.ID.ne(id)))
-                .fetch(DOCUMENT_ASPECTS.ID);
-            int dropped = siblingIds.isEmpty() ? 0
-                : ctx.deleteFrom(DOCUMENT_ASPECTS).where(DOCUMENT_ASPECTS.ID.in(siblingIds)).execute();
-            if (dropped > 0) {
-                // inside the transaction: DeadlockRetry reruns it, so on a retry this line repeats for one commit
-                log.info("event=aspect_upsert_replaced_siblings in_transaction_attempt=true collection={} doc_id={} kept_source_path={} dropped={}",
-                    collection, writtenDocId, sourcePath, dropped);
-            }
+        int dropped = droppedBefore + AspectDocIdReplace.dropSiblings(ctx, tenant, collection, collectionId, writtenDocId, sourcePath);
+        if (dropped > 0) {
+            // inside the transaction: DeadlockRetry reruns it, so on a retry this line repeats for one commit
+            log.info("event=aspect_upsert_replaced_siblings in_transaction_attempt=true collection={} doc_id={} kept_source_path={} dropped={}",
+                collection, writtenDocId, sourcePath, dropped);
         }
         return id;
     }
@@ -529,8 +517,9 @@ public final class AspectRepository {
     /**
      * Get an aspect record by doc_id (catalog tumbler).
      *
-     * <p>doc_id is not unique in {@code document_aspects} (the key is tenant, collection,
-     * source_path), so a document can hold several rows. nexus-bocft: the answer is
+     * <p>The upsert key is (tenant, collection, source_path); a document holds one row per collection
+     * from the engine release that carries aspects-006-2 (nexus-8ps97), but a store that still holds
+     * duplicates from before it can have several. nexus-bocft: the answer is
      * deterministic, the newest {@code extracted_at} first, then {@code source_path}, then the
      * collection id as the last tiebreak. {@code nx enrich aspects-duplicates} keeps the same row.
      */
@@ -658,14 +647,23 @@ public final class AspectRepository {
             // RDR-235 (nexus-5r2sc.2.6): the tuple row locks come before any document_aspects statement, the order
             // a claim-fenced aspect write takes them in.
             AspectTaskRefs.rewriteCollection(ctx, tenant, oldColl, newColl);
-            // Collision defense: delete conflicting new-side rows first
+            // Collision defense (nexus-v7mn): delete every new-side row whose source_path an old-side row holds, whatever the document
+            // and whichever is newer: the source side wins a same-path collision. It runs BEFORE the keep rule below, so a document is
+            // never left with no row by the keep rule deleting one of its rows and this rule the other (nexus-8ps97).
+            var oldSide = DOCUMENT_ASPECTS.as("rename_path_old");
             ctx.deleteFrom(DOCUMENT_ASPECTS)
                .where(DOCUMENT_ASPECTS.COLLECTION.eq(newColl)
-                   .and(DOCUMENT_ASPECTS.SOURCE_PATH.in(
-                       select(DOCUMENT_ASPECTS.SOURCE_PATH)
-                           .from(DOCUMENT_ASPECTS)
-                           .where(DOCUMENT_ASPECTS.COLLECTION.eq(oldColl)))))
+                   .and(org.jooq.impl.DSL.exists(
+                       select(oldSide.ID).from(oldSide)
+                           .where(oldSide.COLLECTION.eq(oldColl)
+                               .and(oldSide.SOURCE_PATH.eq(DOCUMENT_ASPECTS.SOURCE_PATH))))))
                .execute();
+            // nexus-8ps97: a document still held on both sides, at different paths, keeps the row that wins the keep rule (newer
+            // extracted_at, then smaller source_path), so the UPDATE below never meets the unique index.
+            int replacedByKeepRule = AspectDocIdReplace.resolveRenameCollisions(ctx, tenant, oldColl, newColl);
+            if (replacedByKeepRule > 0) {
+                log.info("event=aspect_rename_replaced old={} new={} rows={}", oldColl, newColl, replacedByKeepRule);
+            }
             return ctx.update(DOCUMENT_ASPECTS)
                 .set(DOCUMENT_ASPECTS.COLLECTION, newColl)
                 .set(DOCUMENT_ASPECTS.COLLECTION_ID, CollectionIds.idOf(tenant, newColl))
@@ -729,12 +727,15 @@ public final class AspectRepository {
     }
 
     /**
-     * Fidelity ETL import — idempotent, complete-overwrite on (tenant_id, collection, source_path).
+     * ETL import — idempotent, complete-overwrite on (tenant_id, collection, source_path).
      * Confidence gate: rows with confidence &lt; MIN_CONFIDENCE are skipped.
-     * extracted_at is preserved verbatim (EXCLUDED.*). Returns count imported.
+     * extracted_at is preserved verbatim (EXCLUDED.*). nexus-8ps97: a collection holds one row per document
+     * (the unique index of aspects-006-2), so a row of the same document already stored under another
+     * source_path is kept or replaced by {@link AspectDocIdReplace#beats} (newer extracted_at, then smaller
+     * source_path); an incoming row that loses is not written and the call returns 0. Returns count imported.
      */
     public int importAspect(String tenant, Map<String, Object> body) {
-        return tenantScope.withTenant(tenant, ctx -> doImportAspect(ctx, tenant, body));
+        return AspectDocIdReplace.retryOnRace("aspect.import", () -> tenantScope.withTenant(tenant, ctx -> doImportAspect(ctx, tenant, body)));
     }
 
     /** PG Int16 bind-count limit is 32767; keep a safety margin (nexus-1usso). */
@@ -758,7 +759,7 @@ public final class AspectRepository {
      */
     public int importAspectsBatch(String tenant, List<Map<String, Object>> rows) {
         if (rows == null || rows.isEmpty()) return 0;
-        return DeadlockRetry.run("aspects.importAspectsBatch", () -> tenantScope.withTenant(tenant, ctx -> {
+        return DeadlockRetry.run("aspects.importAspectsBatch", () -> AspectDocIdReplace.retryOnRace("aspects.importAspectsBatch", () -> tenantScope.withTenant(tenant, ctx -> {
             List<Map<String, Object>> kept = new ArrayList<>();
             for (var body : rows) {
                 double confidence = body.containsKey("confidence") && body.get("confidence") != null
@@ -785,7 +786,16 @@ public final class AspectRepository {
             for (var body : kept) {
                 unique.put(body.get("collection") + "\u0000" + body.get("source_path"), body);
             }
-            List<Map<String, Object>> deduped = List.copyOf(unique.values());
+            // nexus-8ps97: one row per document per collection (the unique index of aspects-006-2), by the keep rule (newer extracted_at,
+            // then smaller source_path) within the batch and against the rows already stored under another source_path: the loser is
+            // dropped (a stored loser is deleted, an incoming loser is not written) and the counts are logged.
+            var newest = AspectDocIdReplace.newestPerDocument(List.copyOf(unique.values()));
+            var reconciled = AspectDocIdReplace.reconcileImport(ctx, tenant, collectionIds, newest.rows());
+            List<Map<String, Object>> deduped = newest.rows().stream().filter(r -> !reconciled.losers().contains(r)).toList();
+            if (newest.dropped() > 0) {
+                log.info("event=aspect_import_batch_deduped dropped_in_batch={}", newest.dropped());
+            }
+            final int notWritten = newest.dropped() + reconciled.losers().size();   // a row the keep rule dropped is not written, as importAspect says
 
             final int cols = 17;
             final int chunkSize = Math.max(1, MAX_BATCH_PARAMS / cols);
@@ -857,8 +867,8 @@ public final class AspectRepository {
                       .set(DOCUMENT_ASPECTS.COLLECTION_ID,          EX_COLLECTION_ID)
                       .execute(); });
             }
-            return kept.size();
-        }));
+            return kept.size() - notWritten;
+        })));
     }
 
     private int doImportAspect(DSLContext ctx, String tenant, Map<String, Object> body) {
@@ -872,6 +882,14 @@ public final class AspectRepository {
 
         {
             ensureCollectionRegisteredAllowingSuperseded(ctx, tenant, (String) body.get("collection"));
+            final Long importCollectionId = CollectionIds.require(ctx, tenant, (String) body.get("collection"));   // RDR-229 P3.1
+            // nexus-8ps97: one row per document per collection (aspects-006-2's unique index), by the keep rule: a stored row of the document
+            // under another source_path that beats this one keeps its place and this row is not written; otherwise it is deleted.
+            var reconciled = AspectDocIdReplace.reconcileImport(ctx, tenant,
+                Map.of((String) body.get("collection"), importCollectionId), List.of(body));
+            if (reconciled.losers().contains(body)) {
+                return 0;
+            }
             var insert = ctx.insertInto(DOCUMENT_ASPECTS,
                     DOCUMENT_ASPECTS.TENANT_ID,
                     DOCUMENT_ASPECTS.COLLECTION,
@@ -909,7 +927,7 @@ public final class AspectRepository {
                     NoteUri.canonical(nne((String) body.get("source_uri"))),
                     jsonbOrNull((String) body.get("salient_sentences")),
                     nullIfBlank((String) body.get("doc_id")),
-                    CollectionIds.require(ctx, tenant, (String) body.get("collection")));   // RDR-229 P3.1
+                    importCollectionId);
             final boolean byId3 = ck().byId();
             return TwinKeyUpsert.run(ctx, "document_aspects", byId3 ? TwinKeyUpsert.Arbiter.ID_KEY : TwinKeyUpsert.Arbiter.NAME_KEY,
                 c -> { Field<?>[] key = byId3 ? ASPECT_ID_KEY : ASPECT_NAME_KEY; return insert

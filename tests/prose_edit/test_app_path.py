@@ -444,11 +444,12 @@ def _bash(body: str, **env: str) -> subprocess.CompletedProcess[str]:
                           env={**os.environ, **env}, timeout=30)
 
 
-def test_runner_answer_is_reviewed_under_the_switch_and_the_chat_text_without_it() -> None:
+def test_runner_answer_is_reviewed_with_an_app_and_the_chat_text_with_the_app_off() -> None:
     assert _bash('runner_answer "Accept edit 1."', PROSE_EDIT_APP_RUNNER="1").stdout == "reviewed\n"
     assert _bash('runner_answer "Accept edit 1."', PROSE_EDIT_APP_RUNNER="0").stdout == "Accept edit 1.\n"
     unset = _bash('unset PROSE_EDIT_APP_RUNNER; runner_answer "Hold every edit; accept none."')
-    assert unset.stdout == "Hold every edit; accept none.\n"
+    assert unset.stdout == "reviewed\n"                       # unset is the stand-in now: the app decides
+    assert _bash('runner_answer "Accept edit 1."', PROSE_EDIT_APP_RUNNER="real").stdout == "reviewed\n"
 
 
 def test_runner_turn_applied_reads_a_real_apply_and_not_a_dry_run_or_a_missing_transcript(tmp_path: Path) -> None:
@@ -477,8 +478,8 @@ def test_a_path_run_answer_turn_says_only_reviewed_under_the_switch_and_a_stdin_
     assert (box.out / "d2.mcp.json").is_file() and (box.out / "d2c.mcp.json").is_file()   # the confirmation resumes the app session
 
 
-def test_the_chat_wording_runs_without_the_switch_for_the_one_group_that_runs(box: Box) -> None:
-    proc = _run_runner(box, "run-review.sh", SCENARIOS="c", PROSE_EDIT_LOCAL_ENGINE="0")
+def test_the_chat_wording_runs_with_the_app_off_for_the_one_group_that_runs(box: Box) -> None:
+    proc = _run_runner(box, "run-review.sh", SCENARIOS="c", PROSE_EDIT_LOCAL_ENGINE="0", PROSE_EDIT_APP_RUNNER="0")
     assert proc.returncode == 0, proc.stderr
     prompts = _prompts(box)
     assert "Accept edit 1." in prompts and "reviewed" not in prompts and prompts[-1] == "Yes, apply."

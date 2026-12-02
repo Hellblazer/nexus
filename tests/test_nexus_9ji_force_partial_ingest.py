@@ -27,6 +27,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+#: the collection labels this file's writers register in the pipeline twin's registry (nexus-clfse.3)
+_LABELS = ("knowledge__test", "knowledge__reproducer")
+
 
 class _FakeServiceCollection:
     """Test double matching the REAL ``_ServiceCollectionStub`` contract
@@ -79,20 +82,20 @@ class TestPipelineStateBypass:
         engine resets it and answers "created")."""
         from tests.pipeline_fake_engine import make_fake_engine_db
 
-        db, engine = make_fake_engine_db()
+        db, engine = make_fake_engine_db(collections=_LABELS)
         h = "a" * 64
         path_a = str(tmp_path / "fake.pdf")
         db.create_pipeline(h, path_a, "knowledge__test")
         db.mark_completed(h)
         engine.row_for(h)["updated_at"] = "2026-04-15T00:00:00+00:00"
         # A sibling document with the same bytes, on its own instance.
-        sibling, _ = make_fake_engine_db()
+        sibling, _ = make_fake_engine_db(collections=_LABELS)
         sibling._client = db._client
         assert sibling.create_pipeline(h, str(tmp_path / "copy.pdf"), "knowledge__test") == "created"
         assert len(engine.rows_for(h)) == 2
 
         # The force pre-flight names the document: only A's row goes.
-        fresh, _ = make_fake_engine_db()
+        fresh, _ = make_fake_engine_db(collections=_LABELS)
         fresh._client = db._client
         assert fresh.delete_pipeline_data(h, collection="knowledge__test", pdf_path=path_a) is True
         remaining = engine.rows_for(h)
@@ -110,7 +113,7 @@ class TestPipelineStateBypass:
         "created" with an empty WAL."""
         from tests.pipeline_fake_engine import make_fake_engine_db
 
-        db, engine = make_fake_engine_db()
+        db, engine = make_fake_engine_db(collections=_LABELS)
         h = "a" * 64
         path_a = str(tmp_path / "fake.pdf")
         db.create_pipeline(h, path_a, "knowledge__test")
@@ -119,7 +122,7 @@ class TestPipelineStateBypass:
         db.mark_completed(h)
         assert engine.row_for(h)["status"] == "completed"
 
-        rerun, _ = make_fake_engine_db()
+        rerun, _ = make_fake_engine_db(collections=_LABELS)
         rerun._client = db._client
         assert rerun.create_pipeline(h, path_a, "knowledge__test") == "created"
         row = engine.row_for(h)
@@ -167,7 +170,7 @@ class TestPipelineIndexPdfForce:
         from nexus.pipeline_stages import pipeline_index_pdf
         from tests.pipeline_fake_engine import make_fake_engine_db
 
-        db, engine = make_fake_engine_db()
+        db, engine = make_fake_engine_db(collections=_LABELS)
         h = "b" * 64
         self._seed_prior_completed(db, engine, h, fake_pdf)
 
@@ -196,7 +199,7 @@ class TestPipelineIndexPdfForce:
         from nexus.pipeline_stages import pipeline_index_pdf
         from tests.pipeline_fake_engine import make_fake_engine_db
 
-        db, engine = make_fake_engine_db()
+        db, engine = make_fake_engine_db(collections=_LABELS)
         h = "c" * 64
         self._seed_prior_completed(db, engine, h, fake_pdf)
 
@@ -261,7 +264,7 @@ class TestPipelineIndexPdfForce:
         from nexus.pipeline_stages import pipeline_index_pdf
         from tests.pipeline_fake_engine import make_fake_engine_db
 
-        db, _engine = make_fake_engine_db()
+        db, _engine = make_fake_engine_db(collections=_LABELS)
         h = "d" * 64
 
         fake_col = _FakeServiceCollection({
@@ -306,7 +309,7 @@ class TestPipelineIndexPdfForce:
         from nexus.pipeline_stages import pipeline_index_pdf
         from tests.pipeline_fake_engine import make_fake_engine_db
 
-        db, _engine = make_fake_engine_db()
+        db, _engine = make_fake_engine_db(collections=_LABELS)
         h = "f" * 64
 
         fake_col = _FakeServiceCollection({
@@ -346,7 +349,7 @@ class TestPipelineIndexPdfForce:
         from nexus.pipeline_stages import pipeline_index_pdf
         from tests.pipeline_fake_engine import make_fake_engine_db
 
-        db, _engine = make_fake_engine_db()
+        db, _engine = make_fake_engine_db(collections=_LABELS)
         h = "g" * 64
 
         fake_col = MagicMock()

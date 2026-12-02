@@ -74,7 +74,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 SCAN_ROOTS = ("src/nexus", "tests", "scripts", "conexus")
 SKIP_DIRS = {"__pycache__", ".venv", "node_modules", ".git", "output", ".pytest_cache", "fixtures_big"}
 CACHE_REL = ".pytest_cache/select_affected_index.json"
-CACHE_VERSION = 9
+CACHE_VERSION = 11
 #: Paths whose change selects every test.
 RUN_EVERYTHING = ("tests/conftest.py", "pyproject.toml", "uv.lock", "pytest.ini", "tox.ini", "setup.cfg")
 #: A single-segment directory literal selects only for these (a bare ``"docs"`` or ``"src"`` is a collection
@@ -136,6 +136,13 @@ _DOTTED_RE = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$")
 #: A test file that asks for the engine substrate: the tenant marker or fixtures, or the substrate helpers.
 _SUBSTRATE_RE = re.compile(r"t2_tenant|t2_service_env|_engine_substrate|fresh_tenant|substrate_env|ensure_engine")
 _WORD_RE = re.compile(r"[A-Za-z][\w-]{1,40}")
+_CREATE_TABLE_RE = re.compile(r"create\s+table(?:\s+if\s+not\s+exists)?\s+(?:nexus\.)?([a-z][a-z0-9_]*)", re.I)
+#: a Java string literal or a comment, in the order a scan meets them: a comment is dropped, a string is kept
+_JAVA_LEX_RE = re.compile(r'"(?:\\.|[^"\\\n])*"|//[^\n]*|/\*.*?\*/', re.S)
+_IDENT_RE = re.compile(r"[A-Za-z_]\w*")
+_SNAKE_RE = re.compile(r"[a-z][a-z0-9_]*")
+#: a table that more test files than this name is skipped: a name that common says nothing about the change
+TABLE_READERS_MAX = 100
 #: A file with this many ``add_command`` calls registers a CLI: it imports every command at top level, so a
 #: plain import closure through it reaches every test that imports the CLI.
 REGISTRAR_MIN = 10
@@ -268,7 +275,7 @@ def _div_parts(node: ast.AST, acc: list[ast.Constant | None], skip: set[int]) ->
 
 def extract_facts(text: str, rel: str) -> dict:
     """Imports, dotted-module strings and path-ish tokens of one Python file."""
-    facts: dict = {"imports": [], "modrefs": [], "tokens": [], "mentions": [], "scans": False, "spawns_nx": False, "words": [], "registrar": {}, "substrate": False}
+    facts: dict = {"imports": [], "modrefs": [], "tokens": [], "mentions": [], "scans": False, "spawns_nx": False, "words": [], "idents": [], "registrar": {}, "substrate": False}
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -287,11 +294,18 @@ def extract_facts(text: str, rel: str) -> dict:
     # "scripts" in it is a path segment, not a literal naming the whole directory
     in_run: set[int] = set()
     words: set[str] = set()
+    #: snake_case names a test uses, lower-cased: a name, an attribute, a keyword, or a word of any string (no length
+    #: cap, any case: a table named in a long SQL text or in upper case). A table reached by attribute is named here.
+    idents: set[str] = set()
     is_test = rel.startswith("tests/")
     symmod: dict[str, str] = {}
     adds: list[tuple[str, str | None]] = []
     uses_subprocess = "subprocess" in text
     for node in ast.walk(tree):
+        if is_test and isinstance(node, (ast.Name, ast.Attribute, ast.keyword)):
+            ident = node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else node.arg
+            if ident and "_" in ident[1:-1]:
+                idents.add(ident.lower())
         if isinstance(node, ast.Import):
             imports.update(a.name for a in node.names)
         elif isinstance(node, ast.ImportFrom):
@@ -308,6 +322,8 @@ def extract_facts(text: str, rel: str) -> dict:
                     symmod[a.asname or a.name] = mod
         elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in doc:
             s = node.value
+            if is_test:
+                idents.update(w for w in _SNAKE_RE.findall(s.lower()) if "_" in w[1:-1] and len(w) <= 60)
             if is_test and len(s) <= 300:
                 words.update(_WORD_RE.findall(s))
             if s in ("nx", "nx-mcp", "nx-mcp-catalog") and uses_subprocess:
@@ -350,6 +366,7 @@ def extract_facts(text: str, rel: str) -> dict:
                 reg.setdefault(mod, set()).update({sym, sym.replace("_", "-"), *([cmd] if cmd else [])})
         facts["registrar"] = {m: sorted(w | {m.rsplit(".", 1)[-1], m.rsplit(".", 1)[-1].replace("_", "-")}) for m, w in reg.items()}
     facts["words"] = sorted(words)[:4000]
+    facts["idents"] = sorted(idents)
     facts["substrate"] = is_test and bool(_SUBSTRATE_RE.search(text))
     facts["imports"] = sorted(imports)
     facts["modrefs"] = sorted(modrefs)
@@ -584,6 +601,41 @@ def _service_routes(repo: Path, java: list[str]) -> dict[str, str]:
     return routes
 
 
+def _engine_tables(repo: Path) -> set[str]:
+    """The snake_case tables the engine's changesets create. A one-word name (``chunks``, ``tuples``) is left out:
+    it is an ordinary identifier in any Python file, so naming it links nothing to the Java that reads it."""
+    found: set[str] = set()
+    for x in sorted((repo / "service/src/main/resources/db/changelog").rglob("*.xml")):
+        try:
+            found.update(_CREATE_TABLE_RE.findall(x.read_text(encoding="utf-8", errors="replace")))
+        except OSError:
+            continue
+    return {t for t in found if "_" in t[1:-1]}
+
+
+_XML_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
+
+
+def _service_tables(repo: Path, sources: list[str], tables: set[str]) -> dict[str, str]:
+    """table -> the changed engine file that names it. A Java file names it in code or in a string (a jOOQ constant
+    ``DOCUMENT_ASPECTS``, ``"nexus.document_aspects"`` in raw SQL); a changeset (xml, sql) names it in its
+    statements. A comment names nothing."""
+    found: dict[str, str] = {}
+    for rel in sources:
+        try:
+            text = (repo / rel).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if rel.endswith(".java"):
+            code = _JAVA_LEX_RE.sub(lambda m: m.group(0) if m.group(0).startswith('"') else " ", text)
+        else:
+            code = _XML_COMMENT_RE.sub(" ", text)
+        for name in set(_IDENT_RE.findall(code)):
+            if name.lower() in tables:
+                found.setdefault(name.lower(), rel)
+    return found
+
+
 def census_covers(patterns: tuple[str, ...], path: str) -> bool:
     """True when ``path`` is one of ``patterns`` (an exact file) or sits under one (a pattern ending in "/")."""
     return any(path.startswith(p) if p.endswith("/") else path == p for p in patterns)
@@ -598,7 +650,8 @@ def _census(changed: list[str], sel: Selection) -> None:
 
 
 def _service(
-    repo: Path, idx: Index, changed: list[str], sel: Selection, seeds: dict[str, str], service_substrate: bool, wide: Selection
+    repo: Path, idx: Index, changed: list[str], sel: Selection, seeds: dict[str, str], service_substrate: bool, wide: Selection,
+    tbl: Selection,
 ) -> None:
     svc = [c for c in changed if c.startswith("service/")]
     if not svc:
@@ -638,6 +691,8 @@ def _service(
                 f"service/ main changed: {len(subs)} Python test file(s) boot the engine substrate and run against the "
                 "changed engine; not selected (--no-service-substrate; the routes below are the cheap derivation)"
             )
+    table_sources = main_java + [c for c in svc if c.startswith("service/src/main/resources/db/") and c.endswith((".xml", ".sql"))]
+    _service_table_readers(repo, idx, table_sources, sel, tbl)
     routes = _service_routes(repo, main_java)
     if not routes:
         sel.notes.append("service/ change names no wire route in a changed Java source: no Python route readers selected")
@@ -651,6 +706,36 @@ def _service(
                         sel.add(f, why)
                     else:
                         seeds.setdefault(f, why)
+
+
+def _service_table_readers(repo: Path, idx: Index, sources: list[str], sel: Selection, tbl: Selection) -> None:
+    """A repository or DB-layer Java file serves no route, and the tests that exercise its tables often name none
+    (``T2Database(...).document_aspects``): select the test files that name a table the changed Java or changeset
+    reads or writes (a name or a word of a string, any case), and the test files that import a src module whose file
+    name carries the table. They go in ``tbl``: kept in both tiers, left out of the size the cutoff judges."""
+    if not sources:
+        sel.notes.append("service/ change has no main Java source or db changeset: the table rule has nothing to read")
+        return
+    tables = _service_tables(repo, sources, _engine_tables(repo))
+    if not tables:
+        sel.notes.append("service/ change names no table of the engine schema in a changed Java source or changeset: no Python table readers selected")
+        return
+    modules = sorted(f for f in idx.files if f.startswith("src/") and not is_test_file(f))
+    for table, src in sorted(tables.items()):
+        readers = sorted(f for f, facts in idx.files.items() if is_test_file(f) and table in facts.get("idents", ()))
+        if len(readers) > TABLE_READERS_MAX:
+            sel.notes.append(f"service/ table {table} is named by too many test files ({len(readers)} over {TABLE_READERS_MAX}): not used to select")
+            continue
+        for f in readers:
+            tbl.add(f, f"names table {table}, read or written by {src}")
+        for mod in modules:
+            if table not in mod.rsplit("/", 1)[-1][:-3]:
+                continue
+            name = module_names(mod)[0]
+            for imp in sorted(idx.importers.get(name, ())):
+                if is_test_file(imp):
+                    tbl.add(imp, f"imports {name}, named for table {table}, read or written by {src}")
+    sel.notes.append(f"service/ change names table(s) {', '.join(sorted(tables))}: the Python test files naming them are selected")
 
 
 def closure(idx: Index, seeds: dict[str, str], max_depth: int | None = None) -> dict[str, str | None]:
@@ -715,6 +800,9 @@ def select(
     #: through a directory or a glob (lints that walk the tree), and every test that boots the engine substrate
     #: when service/src/main changed (a few hundred files; the wire-route readers stay in the direct tier)
     wide = Selection()
+    #: the tests that name a table a changed engine file reads or writes (nexus-8ps97): in both tiers, and not part
+    #: of the size the cutoff judges, or a few of them tip a selection over it and drop the whole engine-booting set
+    tbl = Selection()
     seeds: dict[str, str] = {}
     #: the seeds that are themselves changed (a changed module, a module beside changed package data). The rest
     #: of ``seeds`` are non-test modules that read a changed file or serve a changed route: changed for the full
@@ -747,7 +835,7 @@ def select(
                 # seed its whole import closure on every docs or plugin edit.
                 seeds.setdefault(f, why)
 
-    _service(repo, idx, changed, sel, seeds, service_substrate, wide)
+    _service(repo, idx, changed, sel, seeds, service_substrate, wide, tbl)
     _census(changed, sel)
 
     cl_files, cl_everything = _closure_tier(idx, seeds, max_depth, direct=False)
@@ -764,9 +852,12 @@ def select(
     if use_meta:
         _meta(repo, changed, base, late, include_always)
 
-    def assemble(tier: dict[str, list[str]], everything: str | None, with_wide: bool) -> Selection:
+    def assemble(tier: dict[str, list[str]], everything: str | None, with_wide: bool, with_tables: bool = True) -> Selection:
         out = Selection(files={f: list(w) for f, w in sel.files.items()}, everything=sel.everything or everything,
                         notes=list(sel.notes), changed=changed)
+        for f, whys in tbl.files.items() if with_tables else ():
+            for why in whys:
+                out.add(f, why)
         for f, whys in wide.files.items() if with_wide else ():
             for why in whys:
                 out.add(f, why)
@@ -786,7 +877,8 @@ def select(
 
     full = assemble(cl_files, cl_everything, True)
     total = sum(1 for f in idx.files if is_test_file(f))
-    size = total if full.everything else len(full.files)
+    # the cutoff judges the selection without the table readers: they are chosen by name, not by reach
+    size = total if full.everything else len(assemble(cl_files, cl_everything, True, with_tables=False).files)
     if cap_pct is None or not total or size * 100 <= cap_pct * total:
         return full
     d_files, _ = _closure_tier(idx, own, 1, direct=True)

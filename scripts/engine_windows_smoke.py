@@ -21,6 +21,10 @@ the same job. Pass means all of:
     drives the whole native path the exe exists for: the DJL tokenizers JNI, the
     ONNX Runtime JNI and onnxruntime.dll (which is the library that imports
     msvcp140.dll and msvcp140_1.dll);
+  * RDR-229's boot-time completion work STARTED (nexus-clfse.4): ``GET /v1/status`` carries
+    ``rdr229_completion`` within ``COMPLETION_WAIT_S``, and the log has none of the start-failure lines
+    (a resource missing from the binary made FkTwins throw "is not on the classpath" in engine-service
+    v0.1.200 to v0.1.202; native-smoke.sh asserts the same on the Linux legs);
   * the engine process then has vcruntime140.dll and msvcp140.dll loaded, every
     VC++ runtime module from the engine directory (not System32): proof that the
     shipped copies are what the process actually used;
@@ -154,6 +158,8 @@ def continue_list_ids(path: Path) -> list[str]:
 FRESH_BOOT_PENDING: dict[str, str] = {
     "collections-001-2": "the live-tuple unique index waits for the rdr229-reown-repo-stems-from-curator move "
                          "(RDR-229 P3.8), which runs after the first boot; applied on a later boot",
+    "aspects-006-2": "the document_aspects unique doc_id index waits for the rdr229-stamp-document_aspects move "
+                     "(nexus-8ps97), which runs after the first boot; applied on a later boot",
     **{cid: "P3.5b: CONTINUE-gated on the gate 3 state a fresh install reaches after its first boot; retried at every boot"
        for cid in continue_list_ids(P35B_CONTINUE_LIST)},
 }
@@ -279,6 +285,59 @@ def check_version(text: str, expected: int) -> str:
         raise SmokeError(f"schema_changeset_count is {got}, the database records {expected} applied changesets: /version disagrees with the migration journal")
     release = body.get("release_version") if isinstance(body, dict) else None
     return f"changesets {got}/{expected}, release_version={release}"
+
+
+COMPLETION_WAIT_S = 60
+# The lines the engine logs when RDR-229's completion work cannot start; the same four native-smoke.sh greps.
+_COMPLETION_FAILED = (
+    "ExceptionInInitializerError",
+    "is not on the classpath",
+    "event=rdr229_completion_not_started",
+    "event=leaf_index_pass_not_started",
+)
+
+
+def check_completion_status(text: str) -> bool:
+    """True once ``/v1/status`` carries the completion block (its first sample is taken at start())."""
+    try:
+        body = json.loads(text)
+    except ValueError:
+        return False
+    block = body.get("rdr229_completion") if isinstance(body, dict) else None
+    return isinstance(block, dict) and "gate1" in block
+
+
+def check_completion_log(text: str) -> None:
+    bad = [line for line in text.splitlines() if any(marker in line for marker in _COMPLETION_FAILED)]
+    if bad:
+        raise SmokeError(
+            f"the engine log has {len(bad)} RDR-229 completion start failure line(s), the shape of a resource "
+            f"missing from the binary:\n" + "\n".join(bad[:6])
+        )
+
+
+def wait_completion(
+    http: Http, base: str, auth: dict[str, str], log: Path, *, timeout_s: int, sleep: Callable[[float], None]
+) -> None:
+    """nexus-clfse.4: bounded poll, no skip. The log is read after the poll, so a failure line the engine wrote
+    while the poll ran is the reason reported rather than a bare timeout."""
+    seen = False
+    waited = 0
+    while True:
+        status, text = http.get(f"{base}/v1/status", auth)
+        if status == 200 and check_completion_status(text):
+            seen = True
+            break
+        if waited >= timeout_s:
+            break
+        sleep(1)
+        waited += 1
+    check_completion_log(read_log(log))
+    if not seen:
+        raise SmokeError(
+            f"/v1/status has no rdr229_completion after {timeout_s}s: the completion work did not start; "
+            f"log tail:\n{_tail(log, 1500)}"
+        )
 
 
 def check_embedding(text: str) -> int:
@@ -589,6 +648,7 @@ def run(
     ports: tuple[int, int] | None = None,
     keep: bool = False,
     health_timeout_s: int = 120,
+    completion_timeout_s: int = COMPLETION_WAIT_S,
     fresh_boot_pending: Mapping[str, str] = FRESH_BOOT_PENDING,
 ) -> None:
     declared = changeset_ids(changelog_dir)
@@ -683,6 +743,8 @@ def run(
         emit(f"SMOKE embed: {check_embedding(text)}-dimensional bge vector (DJL tokenizers JNI + ONNX Runtime JNI ran)")
         check_ort_native_log(read_log(log))
         emit("SMOKE ort native: ONNX Runtime loaded from the shared per-version directory (event=ort_native_dir)")
+        wait_completion(http, base, auth, log, timeout_s=completion_timeout_s, sleep=sleep)
+        emit("SMOKE completion: /v1/status reports rdr229_completion and the log has no start failure (nexus-clfse.4)")
 
         if platform.windows:
             rc, listing = runner.capture(
@@ -740,6 +802,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--workdir", type=Path)
     p.add_argument("--keep", action="store_true")
     p.add_argument("--health-timeout", type=int, default=120)
+    p.add_argument("--completion-timeout", type=int, default=COMPLETION_WAIT_S)
     p.add_argument("--no-model-download", action="store_true", help="fail instead of fetching a missing model")
     args = p.parse_args(argv)
     model_root = args.model_root or (Path.home() / ".cache" / "nexus" / "onnx_models")
@@ -754,6 +817,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             changelog_dir=args.changelog_dir, workdir=args.workdir, platform=sm.Platform.current(),
             runner=sm.Runner(), launcher=ProcessLauncher(), http=UrllibHttp(), base_env=os.environ,
             keep=args.keep, health_timeout_s=args.health_timeout,
+            completion_timeout_s=args.completion_timeout,
         )
     except SmokeError as exc:
         print(f"SMOKE FAILED: {exc}", file=sys.stderr)

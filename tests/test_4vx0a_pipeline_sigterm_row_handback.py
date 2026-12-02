@@ -47,7 +47,12 @@ from nexus.db.inmemory_pipeline import InMemoryPipelineEngine
 from nexus.hook_registry import HookRegistry
 from nexus.pipeline_stages import _release_interrupted_run, pipeline_index_pdf
 from nexus.util.termination import TerminationRequested
-from tests.pipeline_fake_engine import make_fake_engine_db
+from tests.pipeline_fake_engine import FakePipelineEngine, make_fake_engine_db
+
+from tests.pipeline_fake_engine import DOCS_TEST
+
+#: the collection labels this file's writers register in the pipeline twin's registry (nexus-clfse.3)
+_LABELS = (DOCS_TEST, "docs__4vx0a-sigterm__bge-base-en-v15-768__v1")
 
 _CHILD = Path(__file__).parent / "_4vx0a_sigterm_child.py"
 _COLLECTION = "docs__4vx0a-sigterm__bge-base-en-v15-768__v1"
@@ -72,7 +77,7 @@ def _pid_alive(pid: int) -> bool:
 @pytest.fixture()
 def served_pipeline() -> Iterator[tuple[str, InMemoryPipelineEngine]]:
     """The in-memory pipeline stand-in behind a real HTTP server on 127.0.0.1, port 0."""
-    engine = InMemoryPipelineEngine()
+    engine = FakePipelineEngine(collections=_LABELS)
 
     class _Handler(http.server.BaseHTTPRequestHandler):
         def _forward(self) -> None:
@@ -198,7 +203,7 @@ def test_an_interrupt_during_the_drain_after_a_stage_failure_propagates_and_keep
     running at that moment, so the WAL is not wiped under it (a straggler's page write after the
     wipe would leave a counter that skips pages on resume): the row is released with its buffer
     kept, and the record names both the interrupt and the stage's error."""
-    db, engine = make_fake_engine_db()
+    db, engine = make_fake_engine_db(collections=_LABELS)
     uploader_may_finish = threading.Event()
 
     class _FailingExtractor:
@@ -252,7 +257,7 @@ def test_a_straggler_stage_after_an_interrupted_drain_never_writes_over_a_wiped_
     replays). The chunker here is the real one, held inside its embed call until the bookkeeping
     is done. With the release-instead-of-wipe guard the pages it chunked from are still there when
     its chunks land; with the guard removed they are gone."""
-    db, _engine = make_fake_engine_db()
+    db, _engine = make_fake_engine_db(collections=_LABELS)
     h = "h4vx0a-straggler"
     page_text = "alpha beta gamma delta. " * 260
     in_flight, release = threading.Event(), threading.Event()
@@ -370,7 +375,7 @@ def test_the_release_waits_for_a_stage_threads_in_flight_page_flush() -> None:
     once, the re-delivered SIGTERM ended the process mid-POST (the stand-in logged a POST with an
     empty body) and the resume found no pages. The release's ``/fail`` must follow the in-flight
     pages; with the flush lock removed this sees ``/fail`` while the pages POST is still blocked."""
-    engine = InMemoryPipelineEngine()
+    engine = FakePipelineEngine(collections=_LABELS)
     in_pages, let_pages_go = threading.Event(), threading.Event()
     order: list[str] = []
 
@@ -410,7 +415,7 @@ def test_the_release_stops_waiting_for_an_in_flight_flush_at_its_timeout() -> No
     """The flush lock must not undo nexus-euczk: with a stage thread's ``/pages`` POST stuck, the
     release's flush gives up at its timeout and ``mark_failed`` still sends ``/fail`` at once.
     With the bound dropped (an unbounded acquire) this waits for the stuck POST and fails."""
-    engine = InMemoryPipelineEngine()
+    engine = FakePipelineEngine(collections=_LABELS)
     in_pages, let_pages_go = threading.Event(), threading.Event()
     order: list[str] = []
 
@@ -445,10 +450,10 @@ def test_a_fenced_run_does_not_mark_the_new_owners_row() -> None:
     nexus-8vu8p) must not move that row: the engine refuses the stale write and
     the release reports it fenced, so the caller leaves the catalog fence alone."""
     now = [datetime(2026, 10, 25, 12, 0, tzinfo=UTC)]
-    old_run, engine = make_fake_engine_db(clock=lambda: now[0])
+    old_run, engine = make_fake_engine_db(collections=_LABELS, clock=lambda: now[0])
     old_run.create_pipeline("h4vx0a", "/a.pdf", "docs__test")
     now[0] += timedelta(minutes=6)
-    new_owner, _ = make_fake_engine_db(clock=lambda: now[0])
+    new_owner, _ = make_fake_engine_db(collections=_LABELS, clock=lambda: now[0])
     new_owner._client = old_run._client
     assert new_owner.create_pipeline("h4vx0a", "/a.pdf", "docs__test") == "resuming"
 
@@ -459,7 +464,7 @@ def test_a_fenced_run_does_not_mark_the_new_owners_row() -> None:
 
 
 def test_release_reports_an_unfenced_release() -> None:
-    db, engine = make_fake_engine_db()
+    db, engine = make_fake_engine_db(collections=_LABELS)
     db.create_pipeline("h4vx0a-ok", "/a.pdf", "docs__test")
     assert _release_interrupted_run(db, "h4vx0a-ok", KeyboardInterrupt()) == "released"
     (row,) = engine.rows_for("h4vx0a-ok")

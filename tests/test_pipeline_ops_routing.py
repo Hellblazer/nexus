@@ -17,6 +17,9 @@ from nexus.commands.doctor import doctor_cmd
 from nexus.health import _check_orphan_pipelines
 from tests.pipeline_fake_engine import make_fake_engine_db
 
+#: the collection labels this file's writers register in the pipeline twin's registry (nexus-clfse.3)
+_LABELS = ("docs__t",)
+
 
 def _seed_orphan(db) -> None:
     db.create_pipeline("gone" * 8, "/nonexistent/gone.pdf", "docs__t")
@@ -26,7 +29,7 @@ def _seed_orphan(db) -> None:
 
 class TestDoctorCleanPipelines:
     def test_clean_pipelines_deletes_orphans_via_engine(self):
-        db, engine = make_fake_engine_db()
+        db, engine = make_fake_engine_db(collections=_LABELS)
         _seed_orphan(db)
         with patch("nexus.db.http_pipeline_client.HttpPipelineDB", return_value=db):
             result = CliRunner().invoke(doctor_cmd, ["--clean-pipelines"])
@@ -36,7 +39,7 @@ class TestDoctorCleanPipelines:
         assert "live" * 8 in engine.hashes()
 
     def test_clean_pipelines_none_found(self):
-        db, _engine = make_fake_engine_db()
+        db, _engine = make_fake_engine_db(collections=_LABELS)
         with patch("nexus.db.http_pipeline_client.HttpPipelineDB", return_value=db):
             result = CliRunner().invoke(doctor_cmd, ["--clean-pipelines"])
         assert result.exit_code == 0, result.output
@@ -57,7 +60,7 @@ class TestDoctorCleanPipelines:
 
 class TestHealthOrphanPipelines:
     def test_reports_orphans_with_fix_suggestion(self):
-        db, _engine = make_fake_engine_db()
+        db, _engine = make_fake_engine_db(collections=_LABELS)
         _seed_orphan(db)
         with patch("nexus.db.http_pipeline_client.HttpPipelineDB", return_value=db):
             results = _check_orphan_pipelines()
@@ -66,7 +69,7 @@ class TestHealthOrphanPipelines:
         assert any("--clean-pipelines" in s for s in results[0].fix_suggestions)
 
     def test_clean_state_reports_ok(self):
-        db, _engine = make_fake_engine_db()
+        db, _engine = make_fake_engine_db(collections=_LABELS)
         db.create_pipeline("live" * 8, __file__, "docs__t")
         with patch("nexus.db.http_pipeline_client.HttpPipelineDB", return_value=db):
             results = _check_orphan_pipelines()

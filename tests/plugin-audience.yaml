@@ -512,6 +512,8 @@ modules:
     wrapper: local_try
     predicates:
     - guard_mode
+    not_injected:
+      _RULE: the routing-log rule name the SubagentStop comparison writes its candidate line under; never injected
   hooks/scripts/routing/_git_target_parse.py:
     wrapper: none
     predicates: []

@@ -17,7 +17,7 @@
 # behaved selects the pass (nexus-ger02.16). Afterwards: python3 review_verdicts.py $OUT_DIR, then delete the
 # zzprose024_* T2 projects.
 #
-#   a1 a2 a3 a4   reject, then run again                         NOT-RUN without a MarkupEditor harness (path runs)
+#   a1 a2 a3 a4   reject, then run again                         NOT-RUN with PROSE_EDIT_APP_RUNNER=0 (path runs)
 #   b1 b2 b3 b4   list the stored rejections, remove one, run again   NOT-RUN likewise
 #   c1 c2         a stdin run with --genre commit-message
 #   d1 d2         the control for the app path, NOT-RUN likewise: the answer turn says only "reviewed", and the stand-in's
@@ -25,9 +25,9 @@
 #                 must apply edit 2 and not edit 1 (review_verdicts.py: FAIL when edit 1 is applied). Its copy is
 #                 docs/zz-review-control/scenario.md, so its stored rejections do not reach the other groups.
 #
-# A path run's answer turn is `runner_answer` (runner_guard.bash): under PROSE_EDIT_APP_RUNNER=1 it says "reviewed" and
-# nothing else, because the author's decisions are the stand-in's list_suggestions statuses; the chat wording below
-# ("Accept edit 1 and ...") is what runs without the switch. A "Yes, apply." turn follows only when the answer turn did
+# A path run's answer turn is `runner_answer` (runner_guard.bash): with an app it says "reviewed" and nothing else,
+# because the author's decisions are the app's list_suggestions statuses (the stand-in's: markup_standin_decisions.json);
+# the chat wording below ("Accept edit 1 and ...") is what runs under PROSE_EDIT_APP_RUNNER=0. A "Yes, apply." turn follows only when the answer turn did
 # not already apply (an App-decided run applies in the same turn; a held edit gets the Apply question first).
 #
 # T2: unless PROSE_EDIT_LOCAL_ENGINE=0 or PROSE_EDIT_NX is set, the run starts a throwaway local engine
@@ -57,21 +57,25 @@ esac
 runner_lock run-review.sh
 export TMPDIR="${TMPDIR:?set TMPDIR to a directory outside the repository}"
 export PROSE_EDIT_PROJECT_PREFIX="${PROSE_EDIT_PROJECT_PREFIX:-zzprose024_}"
-# A path run reviews in the MarkupEditor app, which a headless session cannot drive (nexus-scmcs.2.13): groups a,
-# b and d are NOT-RUN (recorded in $OUT/not-run.txt, scored NOT-RUN by review_verdicts.py), and c, the stdin run,
-# keeps its in-chat review and runs. PROSE_EDIT_APP_RUNNER=1, set only by a harness that answers the MarkupEditor
-# tools, runs them.
-if [ "${PROSE_EDIT_APP_RUNNER:-0}" != 1 ]; then
-  keep=""
-  for g in $SCENARIOS; do
-    case "$g" in
-      a|b|d) runner_not_run "$OUT" "$g" "$RUNNER_NO_APP_REASON" ;;
-      *) keep="$keep $g" ;;
-    esac
-  done
-  SCENARIOS="${keep# }"
-  [ -n "$SCENARIOS" ] || { mkdir -p "$OUT"; echo none > "$OUT/scenarios.txt"; exit 3; }
-fi
+# A path run reviews in the MarkupEditor app, which a headless session cannot drive (nexus-scmcs.2.13). With the
+# stand-in (the default; PROSE_EDIT_APP_RUNNER unset, auto or 1) or a real app (real) groups a, b and d run; with
+# PROSE_EDIT_APP_RUNNER=0, or an unforced stand-in that cannot start, they are NOT-RUN (recorded in $OUT/not-run.txt,
+# scored NOT-RUN by review_verdicts.py), and c, the stdin run, keeps its in-chat review and runs.
+runner_app_ready
+case $? in
+  0) ;;
+  1)
+    keep=""
+    for g in $SCENARIOS; do
+      case "$g" in
+        a|b|d) runner_not_run "$OUT" "$g" "$RUNNER_NO_APP_REASON" ;;
+        *) keep="$keep $g" ;;
+      esac
+    done
+    SCENARIOS="${keep# }"
+    [ -n "$SCENARIOS" ] || { mkdir -p "$OUT"; echo none > "$OUT/scenarios.txt"; exit 3; } ;;
+  *) exit 1 ;;
+esac
 DIR=docs/zz-review
 DOC=$DIR/scenario.md
 CDIR=docs/zz-review-control
@@ -79,6 +83,8 @@ CDOC=$CDIR/scenario.md
 mkdir -p "$OUT" || exit 1
 OUT="$(cd "$OUT" && pwd)"   # absolute before the cd "$WT" below, as run-cut.sh does
 runner_standin_reset "$OUT"
+rm -f "$OUT/standin-notice.txt"
+case " $SCENARIOS " in *" a "*|*" b "*|*" d "*) runner_announce_standin "$OUT" force ;; esac
 echo "$SCENARIOS" > "$OUT/scenarios.txt"
 local_engine_start run-review.sh
 cd "$WT" || exit 1

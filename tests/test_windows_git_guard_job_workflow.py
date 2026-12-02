@@ -3,14 +3,17 @@
 
 Split from tests/test_windows_release_legs_workflow.py, which is at its file-size cap. The switch and
 pull_request properties that hold for every job on the win-release label are pinned there; this pins the
-job's own shape. The three files are spawn-bound (about 17,000 process starts, 1753 s serially on native
-Windows), so they run under xdist in a job of their own rather than in conformance's serial set.
+job's own shape. The three routing files are spawn-bound (about 17,000 process starts, 1753 s serially on
+native Windows), so they run under xdist in a job of their own rather than in conformance's serial set; the three
+RDR-260 target-rule files (unit, oracle, rule) run in the same step.
 """
 from __future__ import annotations
 
 import re
 
-from tests.test_windows_release_legs_workflow import LABEL, REHEARSAL, SWITCH, WINDOWS_XDIST_SET, _doc
+from tests.test_windows_release_legs_workflow import (
+    LABEL, REHEARSAL, REPO, RIDES_ALONG, SWITCH, WINDOWS_XDIST_SET, _doc, _triggers,
+)
 
 
 def test_the_git_guard_tests_run_natively_under_xdist_in_a_job_of_their_own_with_a_floor() -> None:
@@ -46,6 +49,23 @@ def test_the_git_guard_tests_run_natively_under_xdist_in_a_job_of_their_own_with
     [floor] = [s for s in steps if "check_junit_floor.py" in s.get("run", "")]
     assert floor.get("if") == "${{ !cancelled() }}", "a red pytest step still reports its floor"
     assert "windows-git-guard-junit.xml" in floor["run"]
-    # About 90% of the 522 that pass natively, and none of them skips there.
-    assert int(re.search(r"--min-passed (\d+)", floor["run"]).group(1)) >= 470
+    # About 90% of the 895 that pass natively (522 routing + 373 RDR-260 target-rule), and none of them skips there.
+    assert int(re.search(r"--min-passed (\d+)", floor["run"]).group(1)) >= 805
     assert int(re.search(r"--max-skipped (\d+)", floor["run"]).group(1)) == 0
+    # The git-builtins pin test skips whenever the host's git is newer than the pin, which a ceiling of 0 would turn
+    # red on qwent; it runs on Linux CI, so the job deselects it. The deselect must name a test that exists.
+    unit = "tests/test_git_target_unit.py"
+    pinned = "test_the_pinned_git_names_every_builtin_of_an_installed_git_no_newer_than_it"
+    assert f"--deselect {unit}::{pinned}" in run
+    assert f"def {pinned}(" in (REPO / unit).read_text(encoding="utf-8"), "a renamed test makes the deselect vacuous"
+    # Each target-rule file is required by name, so one dropped from the step fails the floor, not just the count.
+    named = re.findall(r"--require-passed (\S+)", floor["run"])
+    assert sorted(named) == ["tests.test_git_target_oracle", "tests.test_git_target_rule", "tests.test_git_target_unit"]
+    for pattern in named:
+        file = f"{pattern.replace('.', '/')}.py"
+        assert file in WINDOWS_XDIST_SET and file in run, file
+    # They ride along: a test-only edit to them must not start this job (the guard code under conexus/hooks/** does).
+    paths = _triggers(_doc(REHEARSAL))["push"]["paths"]
+    for target in (unit, "tests/test_git_target_oracle.py", "tests/test_git_target_rule.py"):
+        assert target in RIDES_ALONG and target not in paths, target
+    assert "conexus/hooks/**" in paths

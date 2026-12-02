@@ -23,7 +23,7 @@ import pytest
 
 from nexus import correlation
 from nexus.chunk_batcher import ChunkBatcher
-from nexus.db.inmemory_pipeline import make_in_memory_pipeline_db
+from nexus.db.inmemory_pipeline import ANY_COLLECTION, make_in_memory_pipeline_db
 from nexus.db.t2.http_aspect_queue import HttpAspectQueue
 from nexus.db.t2.http_tuple_store import HttpTupleStore
 from nexus.indexer_utils import run_file_loop
@@ -113,7 +113,7 @@ def test_pdf_pipeline_stage_workers_see_the_bound_id(bound_id: str, monkeypatch:
     monkeypatch.setattr("nexus.pipeline_stages.chunker_loop", stage)
     monkeypatch.setattr("nexus.pipeline_stages.uploader_loop", stage)
 
-    db, _engine = make_in_memory_pipeline_db()
+    db, _engine = make_in_memory_pipeline_db(registered_collections=ANY_COLLECTION)
     with pytest.raises(RuntimeError, match="stop after recording"):
         pipeline_index_pdf(
             Path("/corr/doc.pdf"), "corrhash1", "docs__test", throwaway_t3(),

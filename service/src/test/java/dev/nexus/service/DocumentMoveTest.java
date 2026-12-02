@@ -330,10 +330,14 @@ class DocumentMoveTest {
     // ── satellites ──────────────────────────────────────────────────────────────
 
     void seedAspect(String collection, String docId, String path, String marker) {
+        seedAspect(collection, docId, path, marker, OffsetDateTime.now());
+    }
+
+    void seedAspect(String collection, String docId, String path, String marker, OffsetDateTime extractedAt) {
         su(ctx -> ctx.insertInto(DOCUMENT_ASPECTS, DOCUMENT_ASPECTS.TENANT_ID, DOCUMENT_ASPECTS.COLLECTION,
                 DOCUMENT_ASPECTS.SOURCE_PATH, DOCUMENT_ASPECTS.EXTRACTED_AT, DOCUMENT_ASPECTS.MODEL_VERSION,
                 DOCUMENT_ASPECTS.EXTRACTOR_NAME, DOCUMENT_ASPECTS.DOC_ID, DOCUMENT_ASPECTS.SOURCE_URI, DOCUMENT_ASPECTS.COLLECTION_ID)
-            .values(TENANT, collection, path, OffsetDateTime.now(), marker, "docling", docId, "file:///" + path, CollectionIds.require(ctx, TENANT, collection))
+            .values(TENANT, collection, path, extractedAt, marker, "docling", docId, "file:///" + path, CollectionIds.require(ctx, TENANT, collection))
             .execute());
     }
 
@@ -431,20 +435,118 @@ class DocumentMoveTest {
     // acceptance: the target row with the same unique key stands
     // ═════════════════════════════════════════════════════════════════════════════
 
+    private static final OffsetDateTime OLDER = OffsetDateTime.parse("2026-06-01T10:00:00Z");
+    private static final OffsetDateTime NEWER = OffsetDateTime.parse("2026-06-02T10:00:00Z");
+
     @Test
     void sameUniqueKeyTargetRowStands_sourceRowIsDeleted() {
         Fx fx = pair("stands");
         String doc = seedDocs(fx, 1, 2).get(0);
-        // the unique key of aspects is (tenant, collection, source_path)
-        seedAspect(fx.tgt(), doc, "p/a.md", "target-wins");
-        seedAspect(fx.src(), doc, "p/a.md", "source-loses");
-        seedAspect(fx.src(), doc, "p/b.md", "source-moves");
+        // the unique key of aspects is (tenant, collection, source_path); a document holds one row per collection (nexus-8ps97),
+        // and the row with the newer extracted_at stays (the rule aspects-duplicates and CatalogMoves.moveAspects keep)
+        seedAspect(fx.tgt(), doc, "p/a.md", "target-wins", NEWER);
+        seedAspect(fx.src(), doc, "p/a.md", "source-loses", OLDER);
 
         Map<String, Object> r = move(fx, List.of(doc));
 
         assertThat(failedIds(r)).isEmpty();
-        assertThat(aspectRows(doc)).containsExactly(fx.tgt() + "|p/a.md|target-wins", fx.tgt() + "|p/b.md|source-moves");
+        assertThat(aspectRows(doc)).containsExactly(fx.tgt() + "|p/a.md|target-wins");
+        assertThat(satellites(r)).containsEntry("document_aspects_moved", 0).containsEntry("document_aspects_replaced", 1);
+    }
+
+    /** nexus-8ps97: the same key, and the SOURCE row is the newer extraction: it replaces the target's and moves. */
+    @Test
+    void sameUniqueKeyNewerSourceRowReplacesTheTargetRow() {
+        Fx fx = pair("standsnew");
+        String doc = seedDocs(fx, 1, 2).get(0);
+        seedAspect(fx.tgt(), doc, "p/a.md", "target-loses", OLDER);
+        seedAspect(fx.src(), doc, "p/a.md", "source-wins", NEWER);
+
+        Map<String, Object> r = move(fx, List.of(doc));
+
+        assertThat(failedIds(r)).isEmpty();
+        assertThat(aspectRows(doc)).containsExactly(fx.tgt() + "|p/a.md|source-wins");
         assertThat(satellites(r)).containsEntry("document_aspects_moved", 1).containsEntry("document_aspects_replaced", 1);
+    }
+
+    /**
+     * nexus-8ps97: the target already holds a row of THIS document under another path. A document holds one row per
+     * collection (the unique index of aspects-006-2), so the move cannot add the source's row beside it: the newer
+     * extraction stays, whichever side it is on. Here the target's is newer.
+     */
+    @Test
+    void aTargetRowOfTheSameDocumentUnderAnotherPath_newerTargetStands_sourceRowIsDeleted() {
+        su(ctx -> { PgContainerHelper.ensureAspectDocIdIndex(ctx); return null; });   // the template's clone has no worker, so no stamp move completes
+        Fx fx = pair("standsdoc");
+        String doc = seedDocs(fx, 1, 2).get(0);
+        seedAspect(fx.tgt(), doc, "p/t.md", "target-wins", NEWER);
+        seedAspect(fx.src(), doc, "p/s.md", "source-loses", OLDER);
+
+        Map<String, Object> r = move(fx, List.of(doc));
+
+        assertThat(failedIds(r)).as("the move is not refused by the index").isEmpty();
+        assertThat(aspectRows(doc)).containsExactly(fx.tgt() + "|p/t.md|target-wins");
+        assertThat(satellites(r)).containsEntry("document_aspects_moved", 0).containsEntry("document_aspects_replaced", 1);
+    }
+
+    /**
+     * nexus-8ps97 round 3: on exactly equal extracted_at the smaller path wins by code point (the SQL form is COLLATE "C"), so mixed-case paths
+     * order as Java and Python order them. 'B.md' is smaller than 'a.md' in C and larger in a case-insensitive collation; a flipped comparison
+     * leaves the target's row.
+     */
+    @Test
+    void anEqualExtractedAtGoesToTheSmallerPathByCodePoint() {
+        su(ctx -> { PgContainerHelper.ensureAspectDocIdIndex(ctx); return null; });
+        Fx fx = pair("tiebreak");
+        String doc = seedDocs(fx, 1, 2).get(0);
+        seedAspect(fx.tgt(), doc, "a.md", "target-larger-path", NEWER);
+        seedAspect(fx.src(), doc, "B.md", "source-smaller-path", NEWER);
+
+        Map<String, Object> r = move(fx, List.of(doc));
+
+        assertThat(failedIds(r)).isEmpty();
+        assertThat(aspectRows(doc)).containsExactly(fx.tgt() + "|B.md|source-smaller-path");
+        assertThat(satellites(r)).containsEntry("document_aspects_moved", 1).containsEntry("document_aspects_replaced", 1);
+    }
+
+    /** The other way: the source row is the newer extraction, so it moves and the target's older row goes (S6: the newer extraction is not deleted). */
+    @Test
+    void aTargetRowOfTheSameDocumentUnderAnotherPath_newerSourceMoves_targetRowIsReplaced() {
+        su(ctx -> { PgContainerHelper.ensureAspectDocIdIndex(ctx); return null; });
+        Fx fx = pair("standsdoc2");
+        String doc = seedDocs(fx, 1, 2).get(0);
+        seedAspect(fx.tgt(), doc, "p/t.md", "target-loses", OLDER);
+        seedAspect(fx.src(), doc, "p/s.md", "source-wins", NEWER);
+
+        Map<String, Object> r = move(fx, List.of(doc));
+
+        assertThat(failedIds(r)).as("the move is not refused by the index").isEmpty();
+        assertThat(aspectRows(doc)).containsExactly(fx.tgt() + "|p/s.md|source-wins");
+        assertThat(satellites(r)).containsEntry("document_aspects_moved", 1).containsEntry("document_aspects_replaced", 1);
+    }
+
+    /**
+     * nexus-8ps97 round 3: the keep rule must not run before the path collision. The target holds X at p/xt.md (older) and ANOTHER
+     * document's row at p/shared.md; the source holds X at p/shared.md (newer). The newer X would win the keep rule, but its path is
+     * taken by the other document on the target, so it cannot move and is dropped by the path rule; if the keep rule had already deleted
+     * the target's older X, X would end with no row at all. X keeps exactly one row, the target's.
+     */
+    @Test
+    void aWinnerBlockedByAnotherDocumentsRowAtItsPath_leavesTheDocumentItsOtherRow() {
+        su(ctx -> { PgContainerHelper.ensureAspectDocIdIndex(ctx); return null; });
+        Fx fx = pair("blocked");
+        List<String> docs = seedDocs(fx, 2, 2);
+        String x = docs.get(0);
+        String y = docs.get(1);
+        seedAspect(fx.tgt(), x, "p/xt.md", "x-target-older", OLDER);
+        seedAspect(fx.src(), x, "p/shared.md", "x-source-newer", NEWER);
+        seedAspect(fx.tgt(), y, "p/shared.md", "y-target", NEWER);
+
+        Map<String, Object> r = move(fx, List.of(x));
+
+        assertThat(failedIds(r)).as("the move is not refused").isEmpty();
+        assertThat(aspectRows(x)).as("the document keeps exactly one row: the target's").containsExactly(fx.tgt() + "|p/xt.md|x-target-older");
+        assertThat(aspectRows(y)).as("the other document's row at the contested path stands").containsExactly(fx.tgt() + "|p/shared.md|y-target");
     }
 
     /**

@@ -447,6 +447,7 @@ class CatalogDeleteCollectionCascadeTest {
         // cascade cannot reach) can no longer be discriminated here: the doc-less
         // state cannot exist, so both rows go by their `collection` tag
         // (deleteCollectionTxn step 5), ahead of the doc_id-keyed cascade (step 6).
+        PgContainerHelper.allowLegacyDuplicateAspects(ctx);   // nexus-8ps97: two aspect rows of one document, as a store before the unique index holds
         ctx.insertInto(DOCUMENT_ASPECTS, DOCUMENT_ASPECTS.TENANT_ID, DOCUMENT_ASPECTS.COLLECTION,
                        DOCUMENT_ASPECTS.SOURCE_PATH, DOCUMENT_ASPECTS.EXTRACTED_AT, DOCUMENT_ASPECTS.MODEL_VERSION,
                        DOCUMENT_ASPECTS.EXTRACTOR_NAME, DOCUMENT_ASPECTS.DOC_ID, DOCUMENT_ASPECTS.SOURCE_URI, DOCUMENT_ASPECTS.COLLECTION_ID)

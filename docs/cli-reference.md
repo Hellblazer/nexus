@@ -844,7 +844,7 @@ The report prints how many rows and collections it examined, so an empty result 
 
 | Flag | Description |
 |------|-------------|
-| `--collection NAME` | Check one collection (refused when the catalog does not know it). Default: every collection the catalog's live documents live in |
+| `--collection NAME` | Check one collection (refused when the catalog does not know it). Default: every collection of the registry, a collection whose documents are all trashed included (the engine's unique index counts those rows too) |
 | `--apply` | Delete every duplicate row but the one reported as kept, group by group, after re-reading it |
 | `--json` | Emit `{applied, examined: {collections, rows}, duplicates: [{collection, doc_id, keep, drop: [...]}], deleted: [...], skipped: [...]}` |
 

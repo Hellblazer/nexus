@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    Bead nexus-8ps97 (follows nexus-bocft): a document holds one aspect row per collection.
+
+    THE INDEX. nexus.document_aspects gets
+        UNIQUE (tenant_id, collection_id, doc_id)         idx_doc_aspects_id_doc_id_uq
+    doc_id is the identity of an aspect row (nexus-bocft); source_path is only the upsert key, and writers chose different
+    source_paths for one document (a chunk hash, a title, a path after a re-index), so one document could hold several rows.
+    The writer fix (AspectRepository.writeAspect replaces the document's other rows in the upsert's own transaction) shipped in
+    engine-service-v0.1.205, and the cloud store was swept to 0 duplicate groups on 2026-11-30. This index is the backstop: a
+    second row for a document is refused by the database, and every aspect writer replaces instead of colliding (the writers
+    are listed in AspectRepository, CatalogRepository.completeMove and CollectionRehomeScope.movable, and each is pinned by a test).
+
+    THE KEY IS THE COLLECTION ID, not the label. The id is the identity of a collection (RDR-229); a one-row rename leaves the
+    label on the rows it had and writes the new label on new rows, so a key on the label would let one document hold a row under
+    each. collection_id is nullable until the stamp move rdr229-stamp-document_aspects (vectors-070, which runs AFTER boot) has
+    reached a row, and a unique index treats NULLs as distinct, so a row the stamp has not reached is outside the index (the
+    writer still replaces it: its sibling match takes a row by id, or by label while its id is NULL). That is why aspects-006-2
+    WAITS FOR THE STAMP MOVE: built over rows the stamp has not reached, the index would hold none of them, and a duplicate pair
+    among them would collide the moment the stamp gave both the same id and fail the move. Once the move has completed every row
+    of a registered collection carries its id, so the counter below, which reads collection_id and no name column, is exact. doc_id
+    is NOT NULL since hygiene-001, so the index carries no predicate on it. No partial predicate means the index is also a valid
+    arbiter for an INSERT ... ON CONFLICT (tenant_id, collection_id, doc_id) later.
+
+    THE INDEX WAITS (Sam 2026-11-10: no boot-time data migration; nexus-8ps97). A local install may still hold duplicates from
+    before engine-service-v0.1.205, and neither building a unique index over them nor deleting the extra rows at boot is
+    acceptable (the first fails the boot, the second is a data rewrite). Same shape as collections-001-2:
+      - aspects-006-1 creates a plain read-only counter, nexus.document_aspects_doc_id_duplicates_unscoped(), the number of
+        (tenant, collection id, doc_id) groups that hold more than one row;
+      - aspects-006-2 is a preCondition with onFail="CONTINUE" onError="CONTINUE" on the stamp move having completed and that counter
+        being 0 (one sqlCheck: the counter is reached only once the move has completed, as in collections-001-2), and failOnError="false"
+        on the body. A skip writes NO DATABASECHANGELOG row (never MARK_RAN, which would stop the retry; never HALT, which
+        crash-loops an install), so every boot re-evaluates it and the index lands the first boot there is no duplicate.
+        This changeset DELETES NOTHING and UPDATES NOTHING. The visible user step that clears the duplicates is
+        `nx enrich aspects-duplicates`, run with its apply flag.
+      - The operator-visible half is not here: Liquibase drops notices. SchemaMigrator calls AspectDocIdIndexCheck after the
+        walk, which logs ONE warning naming `nx enrich aspects-duplicates` and its apply flag while the index is absent.
+
+    BOTH CHANGESETS WAIT. aspects-006-1 is skipped unrecorded (CONTINUE) on a schema that has no collection_id on document_aspects,
+    because a SQL function body is validated when it is created and the boot must never fail on it; aspects-006-2
+    is then skipped too, its counter being absent (onError CONTINUE).
+
+    THE COUNTER IS A PLAIN, READ-ONLY SQL FUNCTION AND LIFTS NOTHING. nexus.document_aspects is FORCE ROW LEVEL SECURITY and the
+    migration role owns it with no BYPASSRLS, so with no tenant GUC a count by that role reads every tenant's rows only through
+    document_aspects_owner_read (catalog-050-2, a policy FOR SELECT TO CURRENT_USER USING (true), skipped in a single-role
+    posture). The counter is SECURITY INVOKER, runs as the migration role and reads through that policy; this file creates no
+    policy and changes no table setting (lifting FORCE for a count would take ACCESS EXCLUSIVE on a table the service writes, on
+    every boot). Where the policy is absent the counter answers 0 and the build below refuses on a real duplicate: it raises,
+    is rolled back and logged (failOnError="false"), nothing is recorded, and the next boot retries. The build reads the heap
+    and is not subject to RLS, so it sees every tenant's rows.
+
+    LOCKS. The counter reads (ACCESS SHARE). The build takes SHARE on nexus.document_aspects only, under
+    SET LOCAL lock_timeout = '5s': SHARE waits behind every open writer of the table, and a boot must not wait behind one
+    for ever. A build that cannot get its lock in time fails, is rolled back and logged, and the next boot retries it. No
+    statement here asks for ACCESS EXCLUSIVE, and none names a chunk table, a chunk leaf, a partition helper or the index
+    builder (tests/test_changelog_continue_precondition_chunks_lint.py allows the CONTINUE changeset).
+
+    ROLLBACK. Drops the index and the function. An engine older than this change (engine-service-v0.1.205 included), run against a
+    database that has the index, would meet a unique violation on a second row for a document (its writer deletes the sibling after
+    the insert): drop the index first (DROP INDEX nexus.idx_doc_aspects_id_doc_id_uq) when going back. Going forward again, this
+    changeset is RECORDED once the index is built, so a boot does not rebuild a dropped index: delete its DATABASECHANGELOG row
+    (id aspects-006-2) and restart; the boot log says so while the index is absent (AspectDocIdIndexCheck). The release runbook,
+    docs/agents/engine-service-release.md, carries the same steps and the rolling-deploy overlap.
+
+    DATA EFFECT: none. aspects-006-1 creates a function and aspects-006-2 builds an index; no row is read for writing or
+    written by either, and a duplicate is never resolved by this file.
+
+    Placed after vectors-081 and before the grants-nexus-svc.xml runAlways block (the D0.1 late-append convention).
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <!-- ── Changeset 1: the duplicate counter ───────────────────────────────────────────────────────── -->
+    <changeSet id="aspects-006-1" author="nexus-8ps97">
+        <preConditions onFail="CONTINUE" onError="CONTINUE">
+            <sqlCheck expectedResult="1">SELECT count(*) FROM information_schema.columns WHERE table_schema = 'nexus' AND table_name = 'document_aspects' AND column_name = 'collection_id'</sqlCheck>
+        </preConditions>
+        <comment>Create nexus.document_aspects_doc_id_duplicates_unscoped(): the number of (tenant_id, collection_id, doc_id) groups that more than one row of nexus.document_aspects holds (rows with a NULL collection_id are outside the index and not counted; aspects-006-2 waits for the stamp move that sets it). A plain read-only SECURITY INVOKER SQL function: it runs as the migration role and reads every tenant's rows through catalog-050-2's owner-read policy document_aspects_owner_read; it changes no table setting and takes no lock beyond a read. Where that policy is absent it reads no row and answers 0. Used by aspects-006-2's precondition and by AspectDocIdIndexCheck. Guarded by a preCondition with onFail="CONTINUE" onError="CONTINUE" that document_aspects carries collection_id (vectors-068): a SQL function body is checked when it is created, so on a schema that lacks the column (a walk that skipped vectors-068) creating it would fail the boot; the changeset is skipped unrecorded instead and retried at every boot, and aspects-006-2 then waits with it. DATA EFFECT: none (a function is created; no row is read or written by the changeset).</comment>
+        <sql splitStatements="false" stripComments="false">
+CREATE OR REPLACE FUNCTION nexus.document_aspects_doc_id_duplicates_unscoped() RETURNS bigint
+LANGUAGE sql STABLE SECURITY INVOKER
+AS $fn$
+    SELECT count(*) FROM (
+        SELECT 1
+          FROM nexus.document_aspects
+         WHERE collection_id IS NOT NULL
+         GROUP BY tenant_id, collection_id, doc_id
+        HAVING count(*) &gt; 1
+    ) d
+$fn$;
+
+REVOKE ALL ON FUNCTION nexus.document_aspects_doc_id_duplicates_unscoped() FROM PUBLIC;
+        </sql>
+        <rollback>
+            DROP FUNCTION IF EXISTS nexus.document_aspects_doc_id_duplicates_unscoped();
+        </rollback>
+    </changeSet>
+
+    <!-- ── Changeset 2: the index, once no duplicate is left ─────────────────────────────────────────── -->
+    <changeSet id="aspects-006-2" author="nexus-8ps97" failOnError="false">
+        <preConditions onFail="CONTINUE" onError="CONTINUE">
+            <sqlCheck expectedResult="0">SELECT CASE WHEN to_regclass('nexus.idx_doc_aspects_id_doc_id_uq') IS NOT NULL THEN 0 WHEN EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-stamp-document_aspects' AND completed_at IS NOT NULL) THEN nexus.document_aspects_doc_id_duplicates_unscoped() ELSE -1 END</sqlCheck>
+        </preConditions>
+        <comment>Create the UNIQUE index idx_doc_aspects_id_doc_id_uq on nexus.document_aspects (tenant_id, collection_id, doc_id): a document holds one aspect row per collection (nexus-8ps97). Guarded by a preCondition with onFail="CONTINUE" onError="CONTINUE": the data move rdr229-stamp-document_aspects has completed (every row of a registered collection then carries its collection_id) and nexus.document_aspects_doc_id_duplicates_unscoped() is 0 (or the index already exists). Otherwise the changeset is skipped, boot continues, and the changeset is NOT recorded as run (a precondition skip records nothing, and a failed build with failOnError="false" is not recorded either), so it is retried at every boot, never HALT and never MARK_RAN. It deletes no row: `nx enrich aspects-duplicates --apply` is the visible step that clears duplicates. DATA EFFECT: none; an index is built and no row is read for writing or written.</comment>
+        <sql splitStatements="true" stripComments="false">
+SET LOCAL lock_timeout = '5s';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_doc_aspects_id_doc_id_uq
+    ON nexus.document_aspects (tenant_id, collection_id, doc_id);
+        </sql>
+        <rollback>
+            DROP INDEX IF EXISTS nexus.idx_doc_aspects_id_doc_id_uq;
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>

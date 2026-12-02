@@ -296,7 +296,7 @@ def test_set_in_main_runs_the_ci_set_and_its_floor() -> None:
 
 def test_set_also_runs_the_git_guard_xdist_step_and_its_floor_after_the_set() -> None:
     """CI runs the git-guard tests under xdist in a job of their own (git-guard-windows) with a floor of their own;
-    --set is the whole Windows suite, so a hand run that left them out would call a tree green that CI then runs 522
+    --set is the whole Windows suite, so a hand run that left them out would call a tree green that CI then runs 895
     more tests on."""
     rec = _Recorder(on_origin=True)
     assert wht.main(["--session", "wren", "--set"], run=rec) == 0

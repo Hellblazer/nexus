@@ -36,6 +36,11 @@ from nexus.pipeline_stages import pipeline_index_pdf
 from tests._owner_write_double import install_streaming_writer
 from tests.pipeline_fake_engine import make_fake_engine_db
 
+from tests.pipeline_fake_engine import DOCS_TEST
+
+#: the collection labels this file's writers register in the pipeline twin's registry (nexus-clfse.3)
+_LABELS = (DOCS_TEST,)
+
 _P_EXT = "nexus.pipeline_stages.PDFExtractor"
 _P_CHK = "nexus.pipeline_stages.PDFChunker"
 _H = "abc123"
@@ -43,7 +48,7 @@ _H = "abc123"
 
 @pytest.fixture()
 def db():
-    store, _engine = make_fake_engine_db()
+    store, _engine = make_fake_engine_db(collections=_LABELS)
     return store
 
 

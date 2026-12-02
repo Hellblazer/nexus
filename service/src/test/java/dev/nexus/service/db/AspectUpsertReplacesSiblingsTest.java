@@ -25,8 +25,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * nexus-bocft: {@code doc_id} is the identity of an aspect row, {@code source_path} only its upsert key, and writers
  * choose different source paths for one document (chunk hash, title, a new path after a re-index). The live upsert
  * ({@link AspectRepository#upsertAspect}) now REPLACES the document's other rows in the same collection, in its own
- * transaction. Not the import verbs: a fidelity copy keeps what it was given, and the duplicates this class needs
- * are planted with {@link AspectRepository#importAspect}. Real Postgres. No unique index: that waits for the
+ * transaction. Real Postgres. nexus-8ps97: the import verbs replace a document's row too now (the unique index of
+ * aspects-006-2, see {@link AspectDocIdUniqueWritersTest}); the one test here that needs duplicates drops the index first, as an
+ * install that predates it holds them. Formerly: no unique index, which waits for the
  * existing duplicates to be cleaned.
  *
  * <p>Fails on the old writer: the second upsert leaves two rows.
@@ -165,13 +166,26 @@ class AspectUpsertReplacesSiblingsTest {
         assertThat(paths(d, COLL)).as("the unstamped sibling is replaced").containsExactly("stamped-new.md");
     }
 
+    /**
+     * A store that holds duplicates from before engine-service-v0.1.205 has no index (aspects-006-2 waits for them to be
+     * cleaned), and a live write there still collapses them to the one it wrote. The index is dropped to be that store.
+     */
     @Test
-    void theImportVerbsKeepWhatTheyAreGiven() throws Exception {
+    void onAStoreWithoutTheIndex_aLiveWriteCollapsesLegacyDuplicates() throws Exception {
         String d = doc("replace import doc");
-        aspects.importAspect(TENANT, body(COLL, d, "imp-1.md", "2026-06-01T10:00:00.000000Z"));
-        aspects.importAspect(TENANT, body(COLL, d, "imp-2.md", "2026-06-02T10:00:00.000000Z"));
-        assertThat(paths(d, COLL)).as("a fidelity import plants duplicates and replaces nothing")
-            .containsExactly("imp-1.md", "imp-2.md");
+        try (Connection su = pg.createConnection("")) {
+            var ctx = DSL.using(su, SQLDialect.POSTGRES);
+            PgContainerHelper.allowLegacyDuplicateAspects(ctx);
+            for (String path : List.of("imp-1.md", "imp-2.md")) {   // planted in the table: the import verbs replace a document's row now
+                ctx.insertInto(DOCUMENT_ASPECTS, DOCUMENT_ASPECTS.TENANT_ID, DOCUMENT_ASPECTS.COLLECTION, DOCUMENT_ASPECTS.COLLECTION_ID,
+                        DOCUMENT_ASPECTS.SOURCE_PATH, DOCUMENT_ASPECTS.EXTRACTED_AT, DOCUMENT_ASPECTS.MODEL_VERSION,
+                        DOCUMENT_ASPECTS.EXTRACTOR_NAME, DOCUMENT_ASPECTS.SOURCE_URI, DOCUMENT_ASPECTS.DOC_ID)
+                    .values(TENANT, COLL, CollectionIds.require(ctx, TENANT, COLL), path, java.time.OffsetDateTime.now(), "v1", "test",
+                        "file:///" + path, d)
+                    .execute();
+            }
+        }
+        assertThat(paths(d, COLL)).as("legacy duplicates").containsExactly("imp-1.md", "imp-2.md");
 
         // Then the first live write for the document collapses them to the one it wrote.
         aspects.upsertAspect(TENANT, body(COLL, d, "live.md", "2026-06-03T10:00:00.000000Z"));

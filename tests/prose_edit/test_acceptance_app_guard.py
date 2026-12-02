@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""run-scenario.sh reports a path run NOT-RUN when no MarkupEditor harness is in place (nexus-scmcs.2.14, critic C2).
+"""run-scenario.sh reports a path run NOT-RUN when PROSE_EDIT_APP_RUNNER=0 turned the app off (nexus-scmcs.2.14, critic C2).
 
 A path run stops at step 6b of the skill in a headless session (no MarkupEditor tools), leaves no `brief.py filter`
 output, and verdicts.py used to score the per-kind scenarios NOT-MEASURABLE with no reason. Now the runner records
-the scenario in not-run.txt with the reason and exits 3, and verdicts.py prints NOT-RUN for it.
+the scenario in not-run.txt with the reason and exits 3, and verdicts.py prints NOT-RUN for it. Since nexus-scmcs.3 the
+default is the stand-in MarkupEditor server with a visible line saying so (test_markup_standin_headless.py); NOT-RUN is what
+PROSE_EDIT_APP_RUNNER=0, or an unforced stand-in that cannot start, gives.
 """
 from __future__ import annotations
 
@@ -64,6 +66,7 @@ def run_scenario(tmp_path: Path, name: str, prompt: str, **env: str) -> subproce
     stub.chmod(0o755)
     e = child_env_with_tmpdir({**os.environ, "OUT_DIR": str(tmp_path / "out"), "CLAUDE_BIN": str(stub)}, tmp_path)
     e.pop("PROSE_EDIT_APP_RUNNER", None)
+    e["PROSE_EDIT_STANDIN_PYTHON"] = sys.executable   # this interpreter has mcp; the stand-in's start check imports it
     e.update(env)
     return subprocess.run(["bash", str(ACC / "run-scenario.sh"), name, prompt], capture_output=True, text=True,
                           env=e, timeout=60)
@@ -71,8 +74,9 @@ def run_scenario(tmp_path: Path, name: str, prompt: str, **env: str) -> subproce
 
 @pytest.mark.parametrize("name", ["xanadu-1", "linda-1", "refrain-1", "qa-1", "qb-1", "qc-1", "protected-1", "budget-1",
                                   "range-1", "compression-1"])
-def test_a_per_kind_scenario_is_not_run_without_a_harness_and_says_why(tmp_path: Path, name: str) -> None:
-    proc = run_scenario(tmp_path, name, f"/prose-edit {F}/qualifiers-a.md --genre reference-doc --budget 5")
+def test_a_per_kind_scenario_is_not_run_with_the_app_off_and_says_why(tmp_path: Path, name: str) -> None:
+    proc = run_scenario(tmp_path, name, f"/prose-edit {F}/qualifiers-a.md --genre reference-doc --budget 5",
+                        PROSE_EDIT_APP_RUNNER="0")
     assert proc.returncode == 3, proc.stderr
     assert not (tmp_path / "claude-was-called").exists()  # no session, so no tokens
     recorded = (tmp_path / "out" / "not-run.txt").read_text(encoding="utf-8")
@@ -128,7 +132,8 @@ def test_a_failed_run_still_wins_over_a_not_run_scenario(tmp_path: Path) -> None
 
 def test_the_readme_names_the_per_kind_scenarios_in_its_not_run_table() -> None:
     text = (ACC / "README.md").read_text(encoding="utf-8")
-    table = text[text.index("## Path-run review is NOT-RUN"):text.index("## One runner at a time")]
+    table = text[text.index("## Path-run review: the stand-in by default, NOT-RUN with the app off"):text.index("## One runner at a time")]
+    assert "STAND-IN: no MarkupEditor app is available" in table and "`real`" in table and "PROSE_EDIT_APP_RUNNER=0" in table
     assert "run-scenario.sh" in table and "PROSE_EDIT_APP_RUNNER" in table
     for kind in ("xanadu", "qa", "compression"):
         assert kind in table, kind

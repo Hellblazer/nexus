@@ -34,6 +34,11 @@ from tests._owner_write_double import install_streaming_writer
 from tests.pipeline_fake_engine import FakePipelineEngine, make_fake_engine_db
 from tests.test_pipeline_stages import _P_CHK, _P_EXT, _embed, _er, _fx, _tc
 
+from tests.pipeline_fake_engine import DOCS_TEST
+
+#: the collection labels this file's writers register in the pipeline twin's registry (nexus-clfse.3)
+_LABELS = (DOCS_TEST, "docs__one", "docs__two")
+
 _HASH = "same-bytes-" + "0" * 53
 
 
@@ -61,12 +66,12 @@ def writer(monkeypatch: pytest.MonkeyPatch):
 
 @pytest.fixture()
 def engine() -> FakePipelineEngine:
-    return make_fake_engine_db()[1]
+    return make_fake_engine_db(collections=_LABELS)[1]
 
 
 def _client_for(engine: FakePipelineEngine) -> HttpPipelineDB:
     """A fresh instance sharing *engine* (one instance per run, as production)."""
-    db, _ = make_fake_engine_db()
+    db, _ = make_fake_engine_db(collections=_LABELS)
     db._client = httpx.Client(transport=httpx.MockTransport(engine.handler))
     db._clock = engine.clock
     return db

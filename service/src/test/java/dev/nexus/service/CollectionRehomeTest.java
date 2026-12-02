@@ -25,6 +25,7 @@ import java.util.Map;
 
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENTS;
 import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
+import static dev.nexus.service.jooq.nexus.Tables.DOCUMENT_ASPECTS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -344,6 +345,84 @@ class CollectionRehomeTest {
                 + "response would have told them")
             .isEqualTo(r.status().remainingRows());
         assertThat(after.done()).isTrue();
+    }
+
+    private static final java.time.OffsetDateTime OLDER = java.time.OffsetDateTime.parse("2026-06-01T10:00:00Z");
+    private static final java.time.OffsetDateTime NEWER = java.time.OffsetDateTime.parse("2026-06-02T10:00:00Z");
+
+    /**
+     * nexus-8ps97: a document holds one aspect row per collection (the unique index of aspects-006-2, which no generated key
+     * of the table names), and where a re-home meets two rows of one document the keep rule decides (newer extracted_at, then
+     * smaller source_path). A source row the target's row beats stays at the source and is counted; a source row that beats the
+     * target's moves and the target's goes (the newer extraction is not deleted); a document the target holds nothing of moves.
+     */
+    @Test
+    @Order(26)
+    void aSourceAspectRowTheTargetsRowBeatsStaysBehind_aNewerOneMovesAndReplaces_theOthersMove() throws Exception {
+        try (Connection su = pg.createConnection("")) {
+            PgContainerHelper.ensureAspectDocIdIndex(DSL.using(su, SQLDialect.POSTGRES));   // the template's clone has no worker, so no stamp move completes
+        }
+        var p = freshPair("aspectdoc");
+        seedDocument("aspdoc-x", p.src());
+        seedDocument("aspdoc-y", p.src());
+        seedDocument("aspdoc-z", p.src());
+        seedAspectRow("aspdoc-x", p.src(), "p/x-source.md", OLDER);
+        seedAspectRow("aspdoc-x", p.dst(), "p/x-target.md", NEWER);     // the target's is newer: the source's stays behind
+        seedAspectRow("aspdoc-y", p.src(), "p/y-source.md", NEWER);     // the target holds nothing of y: it moves
+        seedAspectRow("aspdoc-z", p.src(), "p/z-source.md", NEWER);
+        seedAspectRow("aspdoc-z", p.dst(), "p/z-target.md", OLDER);     // the source's is newer: it moves, the target's is replaced
+
+        var r = catalogRepo.rehomeCollection(TENANT, p.src(), p.dst());
+
+        assertThat(r.leftBehindByTable()).as("the beaten row is reported, not dropped and not fatal")
+            .containsEntry("document_aspects", 1);
+        assertThat(aspectRows("aspdoc-x")).containsExactlyInAnyOrder(p.src() + "|p/x-source.md", p.dst() + "|p/x-target.md");
+        assertThat(aspectRows("aspdoc-y")).as("a document the target holds nothing of moves").containsExactly(p.dst() + "|p/y-source.md");
+        assertThat(aspectRows("aspdoc-z")).as("the newer extraction stays, the older goes").containsExactly(p.dst() + "|p/z-source.md");
+        assertThat(r.status().done()).isTrue();
+    }
+
+    /**
+     * nexus-8ps97 round 3: a source row that beats the target's row of its document by the keep rule, but whose path another document
+     * holds on the target, cannot move. It stays at the source and is counted; the target's older row of the document is NOT deleted for
+     * it (the document would otherwise lose the row that was deleted for a move that never happened).
+     */
+    @Test
+    @Order(27)
+    void aSourceRowBlockedByAnotherDocumentsPathDoesNotCostTheTargetItsOlderRow() throws Exception {
+        try (Connection su = pg.createConnection("")) {
+            PgContainerHelper.ensureAspectDocIdIndex(DSL.using(su, SQLDialect.POSTGRES));
+        }
+        var p = freshPair("aspectblock");
+        seedDocument("aspblk-x", p.src());
+        seedDocument("aspblk-y", p.dst());
+        seedAspectRow("aspblk-x", p.src(), "p/shared.md", NEWER);       // beats the target's row, but the path is taken on the target
+        seedAspectRow("aspblk-x", p.dst(), "p/x-target.md", OLDER);
+        seedAspectRow("aspblk-y", p.dst(), "p/shared.md", NEWER);       // another document's row at the source row's path
+
+        var r = catalogRepo.rehomeCollection(TENANT, p.src(), p.dst());
+
+        assertThat(r.leftBehindByTable()).containsEntry("document_aspects", 1);
+        assertThat(aspectRows("aspblk-x")).as("nothing was lost: the source row stays, the target's older row is kept")
+            .containsExactlyInAnyOrder(p.src() + "|p/shared.md", p.dst() + "|p/x-target.md");
+        assertThat(aspectRows("aspblk-y")).containsExactly(p.dst() + "|p/shared.md");
+    }
+
+    private void seedAspectRow(String docId, String collection, String sourcePath, java.time.OffsetDateTime extractedAt) {
+        tenantScope.withTenant(TENANT, ctx -> ctx
+            .insertInto(DOCUMENT_ASPECTS, DOCUMENT_ASPECTS.TENANT_ID, DOCUMENT_ASPECTS.COLLECTION, DOCUMENT_ASPECTS.COLLECTION_ID,
+                DOCUMENT_ASPECTS.SOURCE_PATH, DOCUMENT_ASPECTS.EXTRACTED_AT, DOCUMENT_ASPECTS.MODEL_VERSION,
+                DOCUMENT_ASPECTS.EXTRACTOR_NAME, DOCUMENT_ASPECTS.SOURCE_URI, DOCUMENT_ASPECTS.DOC_ID)
+            .values(TENANT, collection, dev.nexus.service.db.CollectionIds.require(ctx, TENANT, collection), sourcePath,
+                extractedAt, "v1", "test", "file:///" + sourcePath, docId)
+            .execute());
+    }
+
+    /** {@code collection|source_path} per aspect row of the document, sorted. */
+    private List<String> aspectRows(String docId) {
+        return tenantScope.withTenant(TENANT, ctx -> ctx.select(DOCUMENT_ASPECTS.COLLECTION, DOCUMENT_ASPECTS.SOURCE_PATH)
+            .from(DOCUMENT_ASPECTS).where(DOCUMENT_ASPECTS.DOC_ID.eq(docId))
+            .fetch(r -> r.value1() + "|" + r.value2()).stream().sorted().toList());
     }
 
     /** Both registry rows survive; a re-home never creates, revives or retires one. */

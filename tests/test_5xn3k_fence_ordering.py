@@ -31,6 +31,11 @@ from nexus.catalog.types import ManifestRow
 
 from nexus.errors import IndexRunVerifyRefused
 
+from tests.pipeline_fake_engine import DOCS_TEST
+
+#: the collection labels this file's writers register in the pipeline twin's registry (nexus-clfse.3)
+_LABELS = (DOCS_TEST,)
+
 CONTENT_HASH = "c" * 64
 COLLECTION = "docs__testowner__voyage-context-3__v1"
 TARGET_MODEL = "voyage-context-3"
@@ -481,7 +486,7 @@ def _run_pipeline(db, seq: list, fence: _RecordingFenceWriter, *, pages: int = 2
 @pytest.fixture()
 def db():
     from tests.pipeline_fake_engine import make_fake_engine_db
-    store, _engine = make_fake_engine_db()
+    store, _engine = make_fake_engine_db(collections=_LABELS)
     return store
 
 

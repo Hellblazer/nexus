@@ -52,7 +52,7 @@ def test_the_project_file_is_the_one_nexus_settings_file() -> None:
     assert not (ROOT / ".nexus" / "dev-process.json").exists(), "the Phase 2 file is deleted (Decision 7)"
     body = json.loads(PROJECT_FILE.read_text(encoding="utf-8"))
     assert body["version"] == 1 and "schema" not in body
-    assert body["subagent_git"] == "seatbelt"
+    assert body["subagent_git"] == "target"
     assert body["integration_branch"] == "develop"
     assert body["brief_questions"] == [_QUESTION]
     assert body["ci_wait"].startswith("nx ci wait ") and "--branch develop" in body["ci_wait"]
@@ -71,11 +71,13 @@ def test_the_reader_finds_no_problem_in_the_file(nexus_payload) -> None:
     assert _audience.settings_problems(nexus_payload) == []
 
 
-def test_a_nexus_session_gets_the_seatbelt_the_preflight_row_and_the_question(nexus_payload) -> None:
-    # Sam 2026-11-30 retired strict for nexus (T2 nexus/sam-ruling-retire-strict-guard-2026-11-30): the
-    # seatbelt runs, and the Git row, which only strict adds to the dispatch instructions, is gone.
-    assert _audience.guard_mode(nexus_payload) == "seatbelt"
-    assert "| Git |" not in subagent_start._orchestration(nexus_payload)
+def test_a_nexus_session_gets_row_a_the_preflight_row_and_the_question(nexus_payload) -> None:
+    # Sam 2026-11-30 retired strict for nexus and shrank RDR-260 to row A beside the seatbelt (T2
+    # nexus/sam-ruling-retire-strict-guard-2026-11-30, nexus/sam-ruling-rdr260-row-a-only-2026-11-30); RDR-260 Phase 2
+    # (nexus-h0krx.2) switches nexus to target, whose Git row says the primary checkout is read-only to agents.
+    assert _audience.guard_mode(nexus_payload) == "target"
+    orchestration = subagent_start._orchestration(nexus_payload)
+    assert "| Git |" in orchestration and "primary checkout is read-only" in orchestration
     row = subagent_start._worktree_preflight_row(nexus_payload)
     assert row.startswith("| Preflight |") and "scripts/agent-worktree-preflight.sh" in row
     brief = subagent_start._brief_check(nexus_payload)

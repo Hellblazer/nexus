@@ -26,10 +26,44 @@ class Layout(NamedTuple):
     holder: pathlib.Path  # a plain directory inside the primary that holds worktrees
     other: pathlib.Path  # another repository
     scratch: pathlib.Path  # no repository
-    link: pathlib.Path  # a symlink to the primary
+    link: pathlib.Path  # a symlink (on Windows without the privilege, a junction) to the primary
     common: pathlib.Path  # the primary's .git
-    link_nested: pathlib.Path  # a symlink to the nested worktree
+    link_nested: pathlib.Path  # the same to the nested worktree
     bare: pathlib.Path  # a bare repository (``git rev-parse --show-toplevel`` exits 128 in it)
+
+
+#: Set to 1 to skip the symlink and test the junction fallback on a Windows account that holds the symlink privilege.
+NO_SYMLINK_ENV = "NX_TEST_GIT_TARGET_NO_SYMLINK"
+
+
+def _link(link: pathlib.Path, target: pathlib.Path, missing: pathlib.Path) -> pathlib.Path:
+    """A symlink at *link* to the directory *target*; on Windows without the symlink privilege (the CI runner's account), a
+    directory junction, which needs none and which ``realpath`` and git both follow. Where neither can be made, *missing*:
+    a path that does not exist, and the cases that need a link are dropped by :func:`has_links`, with a count printed."""
+    if os.environ.get(NO_SYMLINK_ENV) != "1":
+        try:
+            link.symlink_to(target, target_is_directory=True)
+            return link
+        except (OSError, NotImplementedError):
+            pass
+    if os.name == "nt":
+        import _winapi  # noqa: PLC0415 -- Windows only
+
+        try:
+            _winapi.CreateJunction(os.fspath(target), os.fspath(link))
+            return link
+        except OSError:
+            pass
+    return missing
+
+
+def _is_link(p: pathlib.Path) -> bool:
+    return p.is_symlink() or bool(getattr(p, "is_junction", lambda: False)())
+
+
+def has_links(layout: "Layout") -> bool:
+    """Both links of *layout* exist, as symlinks or junctions."""
+    return _is_link(layout.link) and _is_link(layout.link_nested)
 
 
 def git(cwd: "os.PathLike[str] | str", *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -74,18 +108,10 @@ def build(root: pathlib.Path, settings: "dict | None" = None) -> Layout:
     _init(other, "main")
     scratch = root / "scratch"
     scratch.mkdir()
-    link = root / "link_to_primary"
-    try:
-        link.symlink_to(primary, target_is_directory=True)
-    except (OSError, NotImplementedError):  # no symlink privilege: the cases that need it are skipped by name
-        link = root / "no_link"
+    link = _link(root / "link_to_primary", primary, root / "no_link")
     bare = root / "bare.git"
     git(root, "clone", "-q", "--bare", os.fspath(other), os.fspath(bare))
-    link_nested = root / "link_to_nested"
-    try:
-        link_nested.symlink_to(nested, target_is_directory=True)
-    except (OSError, NotImplementedError):
-        link_nested = root / "no_link_nested"
+    link_nested = _link(root / "link_to_nested", nested, root / "no_link_nested")
     return Layout(root, primary, nested, sibling, primary / ".claude" / "worktrees", other, scratch, link, primary / ".git", link_nested, bare)
 
 

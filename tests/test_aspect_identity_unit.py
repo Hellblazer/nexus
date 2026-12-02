@@ -283,7 +283,7 @@ def verb(monkeypatch: pytest.MonkeyPatch):
 
     store = _planted()
     known = [COLL]
-    monkeypatch.setattr(enrich_mod, "_catalog_collections", lambda _db: list(known))
+    monkeypatch.setattr(enrich_mod, "_aspect_scan_collections", lambda: list(known))
     monkeypatch.setattr("nexus.mcp_infra.t2_index_write", lambda fn: fn(SimpleNamespace(document_aspects=store)))
 
     def invoke(*args: str):
@@ -317,8 +317,8 @@ def test_apply_skips_and_names_a_group_whose_rows_changed_since_the_plan(verb, m
 
     real_plan = ai.plan_duplicates
 
-    def plan_then_a_worker_writes(rows):
-        groups = real_plan(rows)
+    def plan_then_a_worker_writes(rows, **kw):
+        groups = real_plan(rows, **kw)
         # between the plan and the delete a worker replaced the document's rows
         store.rows.pop((COLL, "/new.pdf"))
         store.rows[(COLL, "/newest.pdf")] = Row("/newest.pdf", "2026-11-28T13:00:00+00:00", doc_id="1.1.1")
@@ -338,3 +338,107 @@ def test_apply_deletes_the_dropped_rows_of_an_unchanged_group(verb) -> None:
     assert result.exit_code == 0, result.output
     assert f"Deleted {COLL} 1.1.1 old-hash" in result.output
     assert sorted(p for _, p in store.rows) == ["/new.pdf", "solo"]
+
+
+class IdKeyedAspects(FakeAspects):
+    """An engine that reads and deletes a collection by its id (gate 3): the collection's current name reaches every row of it,
+    whatever label the row itself still holds after a one-row rename, and a retired label reaches nothing."""
+
+    def __init__(self, rows: list[Row], *, current: str) -> None:
+        super().__init__(rows)
+        self.current = current
+
+    def list_by_collection(self, collection: str, limit: int | None = None, offset: int = 0) -> list[Row]:
+        return sorted(self.rows.values(), key=lambda r: r.source_path) if collection == self.current else []
+
+    def get(self, collection: str, source_path: str) -> Row | None:
+        return next((r for r in self.rows.values() if r.source_path == source_path), None) if collection == self.current else None
+
+    def delete(self, collection: str, source_path: str) -> int:
+        if collection != self.current:
+            return 0
+        key = next((k for k, r in self.rows.items() if r.source_path == source_path), None)
+        return 1 if key is not None and self.rows.pop(key) else 0
+
+
+def test_a_group_is_named_and_cleared_by_the_name_the_rows_were_read_under(monkeypatch: pytest.MonkeyPatch) -> None:
+    """nexus-8ps97: after a one-row rename a row can still hold the old label. The engine's unique index counts it under the
+    collection id, so the verb must plan it and delete it through the current name; a group named by its kept row's stale label
+    would be skipped ("rows changed") forever."""
+    import nexus.commands.enrich as enrich_mod  # noqa: PLC0415 — deferred: heavy import, kept out of collection
+
+    store = IdKeyedAspects([
+        Row("old-hash", "2026-11-28T10:00:00+00:00", doc_id="1.1.1", collection="knowledge__old-label"),
+        Row("/new.pdf", "2026-11-28T11:00:00+00:00", doc_id="1.1.1", collection="knowledge__old-label"),
+    ], current=COLL)
+    monkeypatch.setattr(enrich_mod, "_aspect_scan_collections", lambda: [COLL])
+    monkeypatch.setattr("nexus.mcp_infra.t2_index_write", lambda fn: fn(SimpleNamespace(document_aspects=store)))
+    report = json.loads(CliRunner().invoke(enrich_mod.enrich, ["aspects-duplicates", "--json"]).stdout)
+    assert [g["collection"] for g in report["duplicates"]] == [COLL], "named by the name it was read under"
+    result = CliRunner().invoke(enrich_mod.enrich, ["aspects-duplicates", "--apply"])
+    assert result.exit_code == 0, result.output
+    assert f"Deleted {COLL} 1.1.1 old-hash" in result.output and "Skipped" not in result.output
+    assert [r.source_path for r in store.rows.values()] == ["/new.pdf"]
+
+
+def test_the_scan_covers_every_registry_collection_not_only_those_with_a_live_document(monkeypatch: pytest.MonkeyPatch) -> None:
+    """nexus-8ps97: a collection whose documents are all trashed holds aspect rows the unique index counts."""
+    import nexus.commands.enrich as enrich_mod  # noqa: PLC0415 — deferred: heavy import, kept out of collection
+
+    class Catalog:
+        def distinct_doc_collections(self) -> list[str]:
+            return ["knowledge__live"]
+
+        def list_collections(self) -> list[dict]:
+            return [{"name": "knowledge__live"}, {"name": "knowledge__trashed-only"}, {"name": ""}]
+
+    monkeypatch.setattr("nexus.catalog.factory.make_catalog_reader", lambda: Catalog())
+    assert enrich_mod._aspect_scan_collections() == ["knowledge__live", "knowledge__trashed-only"]
+
+
+def test_two_collections_holding_the_same_rows_each_plan_their_own_duplicate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """nexus-8ps97: a row is identified with its collection. Two collections that hold an identical (document, path, instant) triple
+    are two sets of rows; keying the already-read rows without the collection made the second one look one row short and its real
+    duplicate was never planned."""
+    import nexus.commands.enrich as enrich_mod  # noqa: PLC0415 — deferred: heavy import, kept out of collection
+
+    other = "knowledge__other"
+    rows = [
+        Row("old-hash", "2026-11-28T10:00:00+00:00", doc_id="1.1.1", collection=c)
+        for c in (COLL, other)
+    ] + [
+        Row("/new.pdf", "2026-11-28T11:00:00+00:00", doc_id="1.1.1", collection=c)
+        for c in (COLL, other)
+    ]
+    store = FakeAspects(rows)
+    monkeypatch.setattr(enrich_mod, "_aspect_scan_collections", lambda: [COLL, other])
+    monkeypatch.setattr("nexus.mcp_infra.t2_index_write", lambda fn: fn(SimpleNamespace(document_aspects=store)))
+    report = json.loads(CliRunner().invoke(enrich_mod.enrich, ["aspects-duplicates", "--json"]).stdout)
+    assert sorted(g["collection"] for g in report["duplicates"]) == [COLL, other]
+    assert report["examined"] == {"collections": 2, "rows": 4}
+
+
+def test_a_collection_the_engine_cannot_read_is_named_and_counted_the_same_in_both_reports(monkeypatch: pytest.MonkeyPatch) -> None:
+    """nexus-8ps97: a retired registry row (404/409/410) is skipped, and the human and JSON reports agree on how many collections were
+    read and name the one that was not."""
+    import httpx  # noqa: PLC0415 — deferred: heavy import, kept out of collection
+
+    import nexus.commands.enrich as enrich_mod  # noqa: PLC0415 — deferred: heavy import, kept out of collection
+
+    retired = "knowledge__retired"
+
+    class Retired(FakeAspects):
+        def list_by_collection(self, collection: str, limit: int | None = None, offset: int = 0) -> list[Row]:
+            if collection == retired:
+                raise httpx.HTTPStatusError(
+                    "retired", request=httpx.Request("GET", "http://engine"), response=httpx.Response(409))
+            return super().list_by_collection(collection, limit, offset)
+
+    store = Retired(_planted().rows.values())
+    monkeypatch.setattr(enrich_mod, "_aspect_scan_collections", lambda: [COLL, retired])
+    monkeypatch.setattr("nexus.mcp_infra.t2_index_write", lambda fn: fn(SimpleNamespace(document_aspects=store)))
+    report = json.loads(CliRunner().invoke(enrich_mod.enrich, ["aspects-duplicates", "--json"]).stdout)
+    assert report["examined"] == {"collections": 1, "rows": 3} and report["unreadable_collections"] == [retired]
+    text = CliRunner().invoke(enrich_mod.enrich, ["aspects-duplicates"]).output
+    assert "in 1 collection(s)." in text, "the human count is the JSON count"
+    assert f"Could not read 1 collection(s): {retired}." in text

@@ -9,7 +9,7 @@
 #
 #   s6-1            scenario 6: a user-level entry is stored first, then a document of another genre is edited
 #   t1 t2 [t2c]     step 13, voice card: edit a copy of fixtures/review-scenario.md at docs/zz-teach/scenario.md,
-#                   the author's answer (under PROSE_EDIT_APP_RUNNER=1 just "reviewed": the decisions are the stand-in's
+#                   the author's answer (with an app just "reviewed": the decisions are the stand-in's
 #                   statuses, markup_standin_decisions.json), and, only when t2 did not already apply, the confirmation
 #                   of the dry-run echo the skill shows. An App-decided run applies in t2 and has no t2c.
 #   t3              the author's yes to keeping the voice card; the script then reads the card back itself
@@ -48,12 +48,14 @@ runner_lock run-teach.sh
 export TMPDIR="${TMPDIR:?set TMPDIR to a directory outside the repository}"
 export PROSE_EDIT_PROJECT_PREFIX="${PROSE_EDIT_PROJECT_PREFIX:-zzprose0206_}"
 # Every flow below is a path run, reviewed in the MarkupEditor app, which a headless session cannot drive
-# (nexus-scmcs.2.13): NOT-RUN, recorded in $OUT/not-run.txt, exit 3. PROSE_EDIT_APP_RUNNER=1, set only by a
-# harness that answers the MarkupEditor tools, runs the flows.
-if [ "${PROSE_EDIT_APP_RUNNER:-0}" != 1 ]; then
-  runner_not_run "$OUT" teach "$RUNNER_NO_APP_REASON"
-  exit 3
-fi
+# (nexus-scmcs.2.13). With the stand-in (the default) or a real app the flows run; with PROSE_EDIT_APP_RUNNER=0, or an
+# unforced stand-in that cannot start, they are NOT-RUN, recorded in $OUT/not-run.txt, exit 3.
+runner_app_ready
+case $? in
+  0) ;;
+  1) runner_not_run "$OUT" teach "$RUNNER_NO_APP_REASON"; exit 3 ;;
+  *) exit 1 ;;
+esac
 DIR=docs/zz-teach
 DOC=$DIR/scenario.md
 S6DOC=tests/prose_edit/fixtures/user-entry.md
@@ -61,6 +63,8 @@ MEM=(python3 prose-edit/skills/prose-edit/scripts/memory.py)
 mkdir -p "$OUT" || exit 1
 OUT="$(cd "$OUT" && pwd)"   # absolute before the cd "$WT" below, as run-cut.sh does
 runner_standin_reset "$OUT"
+rm -f "$OUT/standin-notice.txt"
+runner_announce_standin "$OUT" force
 local_engine_start run-teach.sh
 cd "$WT" || exit 1
 runner_sweep_stale

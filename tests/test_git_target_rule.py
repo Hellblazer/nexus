@@ -186,8 +186,8 @@ def test_the_case_table_through_the_hook(world: World, case: C.Case) -> None:
         assert "stop and hand back" in low, f"{row}: {text}"
         assert not any(w in low for w in ("rephrase", "run it again", "spell it", "try again")), f"{row}: {text}"
     if row == "A":
-        assert "primary checkout" in text, "row A names the primary as the judged target"
-        assert "reword" not in text.lower()
+        assert "main checkout" in text and "not a linked worktree" in text, "row A says its target counts as a main checkout, not a linked worktree"
+        assert "do not reword or reroute" in text.lower(), "row A says not to reword or reroute, as the failure path does"
     if case.env == "hang":
         assert took < 5.0, f"the hook took {took:.1f} s: a hung git must end inside the 5-second registration timeout"
 
@@ -202,6 +202,21 @@ def test_the_table_is_not_vacuous() -> None:
     assert len({p.id for p in PARAMS}) == len(PARAMS), "case ids are unique"
     deny = sum(1 for c in APPLICABLE if c.row)
     assert 150 < deny < len(APPLICABLE) - 60, f"{deny} deny cases of {len(APPLICABLE)}: both directions need cases"
+
+
+def test_row_a_leaves_room_for_the_forced_strict_clause(tmp_path: pathlib.Path) -> None:
+    """A project settings file that cannot be read forces ``strict``; the gate appends ``the full guard applies because <file>
+    could not be read`` only when 40 or more bytes of the 400-byte cap are left (RDR-259 Decision 4, RDR-260). Row A's own
+    text, with a full-length clipped target, must leave that room, so the clause is not silently dropped."""
+    layout = R.build(tmp_path / "repos")  # no settings file is committed
+    (layout.primary / ".nexus").mkdir()
+    (layout.primary / ".nexus" / "project.json").write_text("{not json", encoding="utf-8")
+    w = World(layout, pathlib.Path(plain_home(tmp_path / "home")), tmp_path)
+    case = C.Case("A", "git commit -m x", "primary", frozenset(), "", True)
+    row, text, _ = w.run(case)
+    assert row == "A", (row, text)
+    assert len(text.encode()) <= 400, len(text.encode())
+    assert "the full guard applies because" in text, f"row A's text left no room for the forced-strict clause: {text}"
 
 
 def test_the_main_session_is_never_denied(world: World) -> None:

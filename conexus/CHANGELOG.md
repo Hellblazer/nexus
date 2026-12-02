@@ -1,5 +1,12 @@
 # Changelog
 
+## [8.5.14] - 2026-12-01
+
+Plugin version aligned with conexus 8.5.14. These plugin changes become live at this pin; the list below is the ledger `conexus/PENDING_RELEASE.md` carried.
+
+- `conexus/hooks/scripts/routing/_git_target.py` -- the row A deny text names the target as a main checkout, not a linked worktree, and says to stop and hand back without rewording or rerouting (nexus-h0krx.1).
+- `conexus/hooks/scripts/routing/_git_target_oracle.py`, `routing/_git_target_gate.py`, `routing/subagent_git_write_requires_orchestrator.py` -- logging only for the RDR-260 Phase 2 soak: the oracle and gate log the denied target and reason in a form that survives the routing log cut, and a crash of the target rule logs one routing line; nothing changes what the guard denies (nexus-h0krx.2).
+
 ## [8.5.13] - 2026-11-30
 
 Plugin version aligned with conexus 8.5.13. These plugin changes become live at this pin; the list below is the ledger `conexus/PENDING_RELEASE.md` carried.

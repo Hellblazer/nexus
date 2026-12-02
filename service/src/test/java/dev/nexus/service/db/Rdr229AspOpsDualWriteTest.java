@@ -74,7 +74,7 @@ class Rdr229AspOpsDualWriteTest {
             for (String name : List.of(COLL, COLL2, "")) {
                 PgContainerHelper.insertCollection(dsl, T, name);
             }
-            for (String tumbler : List.of("1.1.1", "1.1.2", "1.1.3", "1.1.4", "1.1.5")) {
+            for (String tumbler : List.of("1.1.1", "1.1.2", "1.1.3", "1.1.4", "1.1.5", "1.1.6")) {
                 dsl.insertInto(CATALOG_DOCUMENTS)
                     .set(CATALOG_DOCUMENTS.TENANT_ID, T)
                     .set(CATALOG_DOCUMENTS.TUMBLER, tumbler)
@@ -160,7 +160,7 @@ class Rdr229AspOpsDualWriteTest {
     @Test
     void importAspectsBatch_setsEachRowsOwnCollectionId() throws Exception {
         new AspectRepository(scope).importAspectsBatch(T, List.of(
-            aspect(COLL, "b1.pdf", "1.1.3"), aspect(COLL2, "b2.pdf", "1.1.3"), aspect(COLL, "b3.pdf", "1.1.3")));
+            aspect(COLL, "b1.pdf", "1.1.3"), aspect(COLL2, "b2.pdf", "1.1.3"), aspect(COLL, "b3.pdf", "1.1.6")));   // one row per document per collection (nexus-8ps97)
         assertThat(aspectId(COLL, "b1.pdf")).isEqualTo(id1);
         assertThat(aspectId(COLL2, "b2.pdf")).isEqualTo(id2);
         assertThat(aspectId(COLL, "b3.pdf")).isEqualTo(id1);

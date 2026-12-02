@@ -9,20 +9,26 @@
 # NAME.err and NAME.rc under OUT_DIR, then NAME.head and NAME.sha256 (record-run.sh). The automation token reaches the child through
 # tests/e2e/lib/claude_credentials.py and is never printed.
 #
-# A path run reviews its edits in the MarkupEditor app, which a headless session cannot drive (nexus-scmcs.2.13):
-# without PROSE_EDIT_APP_RUNNER=1 (set only by a harness that answers the MarkupEditor tools) such a scenario is
-# recorded in OUT_DIR/not-run.txt with the reason, no session starts, and the exit is 3. verdicts.py scores it NOT-RUN.
-# canary-fail and unmapped stop before the app by design and run (runner_guard.bash).
+# A path run reviews its edits in the MarkupEditor app, which a headless session cannot drive (nexus-scmcs.2.13), so
+# the run needs something that answers the MarkupEditor tools. PROSE_EDIT_APP_RUNNER says what (runner_guard.bash,
+# runner_app_mode): unset, auto or 1 put the stand-in MarkupEditor server (markup_standin.py, nexus-scmcs.3) in the
+# session and print one visible line saying so; `real` means the caller wired a real MarkupEditor: nothing is
+# injected, the five tools of mcp__${PROSE_EDIT_APP_SERVER:-markupeditor}__ are allowed in its path-run sessions (and the answer turns
+# resumed from them), and the isolated session keeps the caller's MCP servers (no --strict-mcp-config); an unknown value
+# exits 1 naming it; 0 is the old behaviour: such a scenario is recorded in OUT_DIR/not-run.txt with the reason, no session
+# starts, and the exit is 3 (verdicts.py scores it NOT-RUN). An unforced (not 1) stand-in that cannot start (the mcp
+# package is missing) is NOT-RUN with that reason, never silent; forced with 1 it exits 1. canary-fail and unmapped
+# stop before the app by design and run (runner_guard.bash).
 #
-# PROSE_EDIT_APP_RUNNER=1 puts the stand-in MarkupEditor server (markup_standin.py, nexus-scmcs.3) in every path-run
-# session of the run, and in an answer turn resumed from one (RESUME_FROM names a run with NAME.mcp.json): an --mcp-config file OUT_DIR/NAME.mcp.json naming it `markupeditor`, --strict-mcp-config (the machine's
-# own MarkupEditor servers stay out), and the tools the skill calls allowed (never save_document or replace_blocks).
-# The sessions of one run share OUT_DIR/markup-standin-state.json, so a resumed session finds what the last one
-# proposed; NAME picks the author's scripted decisions (PROSE_EDIT_STANDIN_DECISIONS, default
-# markup_standin_decisions.json). PROSE_EDIT_STANDIN_PYTHON names the interpreter that has the mcp package (default:
-# the checkout's .venv, else python3); the run exits 1 before any session when it cannot import it. Each session also
-# writes OUT_DIR/NAME.calls.jsonl, the stand-in's log of the tool calls (markup_standin.py). Without the switch, and in
-# any session the stand-in is not wanted in, nothing here changes.
+# The stand-in goes in every path-run session of the run, and in an answer turn resumed from one (RESUME_FROM names a run
+# with NAME.mcp.json): an --mcp-config file OUT_DIR/NAME.mcp.json naming it `markupeditor`, --strict-mcp-config (the
+# machine's own MarkupEditor servers stay out), and the tools the skill calls allowed (never save_document or
+# replace_blocks). The sessions of one run share
+# OUT_DIR/markup-standin-state.json, so a resumed session finds what the last one proposed; NAME picks the author's
+# scripted decisions (PROSE_EDIT_STANDIN_DECISIONS, default markup_standin_decisions.json). PROSE_EDIT_STANDIN_PYTHON
+# names the interpreter that has the mcp package (default: the checkout's .venv, else python3). Each session also writes
+# OUT_DIR/NAME.calls.jsonl, the stand-in's log of the tool calls (markup_standin.py). In every session the stand-in is
+# not wanted in, nothing here changes.
 #
 # Tool restriction (the session is a scenario, not a person):
 #   allowed   Bash only for the three prose-edit scripts, Read, Write, Agent
@@ -38,9 +44,16 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WT="$(cd "$HERE/../../.." && pwd)"
 export TMPDIR="${TMPDIR:-/tmp}"
 . "$HERE/runner_guard.bash"
-if [ "${PROSE_EDIT_APP_RUNNER:-0}" != 1 ] && runner_prompt_is_path_run "$PROMPT" && ! runner_stops_before_the_app "$NAME"; then
-  runner_not_run "$OUT" "$NAME" "$RUNNER_NO_APP_REASON"
-  exit 3
+runner_app_valid || exit 1
+APP_MODE="$(runner_app_mode)"
+if runner_prompt_is_path_run "$PROMPT" && ! runner_stops_before_the_app "$NAME"; then
+  runner_app_ready
+  APP_READY=$?
+  if [ "$APP_READY" = 1 ]; then
+    runner_not_run "$OUT" "$NAME" "$RUNNER_NO_APP_REASON"
+    exit 3
+  fi
+  [ "$APP_READY" = 0 ] || exit 1
 fi
 mkdir -p "$OUT"
 APP_ARGS=()
@@ -49,25 +62,39 @@ APP_TOOLS=()
 # parent left NAME.mcp.json). A stdin run, a cut run, a canary and the answer turn of a stdin run keep the argv they
 # always had.
 WANT_APP=0
-if [ "${PROSE_EDIT_APP_RUNNER:-0}" = 1 ]; then
+if [ "$APP_MODE" = standin ]; then
   if runner_prompt_is_path_run "$PROMPT"; then
     WANT_APP=1
   elif [ -n "${RESUME_FROM:-}" ] && [ -f "$OUT/$RESUME_FROM.mcp.json" ]; then
     WANT_APP=1
   fi
 fi
+# A real app (PROSE_EDIT_APP_RUNNER=real) is in the caller's own MCP wiring: nothing is injected. The session that drives
+# it still needs the five tools allowed (dontAsk refuses the rest) and, under the isolated session below, no
+# --strict-mcp-config, which would drop the caller's server. NAME.real marks such a session so that an answer turn
+# resumed from it gets the same.
+WANT_REAL=0
+if [ "$APP_MODE" = real ]; then
+  if runner_prompt_is_path_run "$PROMPT"; then
+    WANT_REAL=1
+  elif [ -n "${RESUME_FROM:-}" ] && [ -f "$OUT/$RESUME_FROM.real" ]; then
+    WANT_REAL=1
+  fi
+fi
+if [ "$WANT_REAL" = 1 ]; then
+  : > "$OUT/$NAME.real"
+  for tool in open_document get_document propose_edits list_suggestions undo; do
+    APP_TOOLS+=("mcp__${PROSE_EDIT_APP_SERVER:-markupeditor}__$tool")
+  done
+fi
 if [ "$WANT_APP" = 1 ]; then
   OUT_ABS="$(cd "$OUT" && pwd)" || exit 1
-  STANDIN_PY="${PROSE_EDIT_STANDIN_PYTHON:-}"
-  if [ -z "$STANDIN_PY" ]; then
-    if [ -x "$WT/.venv/bin/python" ]; then STANDIN_PY="$WT/.venv/bin/python"; else STANDIN_PY=python3; fi
-  fi
-  # Before any session: a stand-in that cannot start dies inside claude's MCP child, where nobody sees it, and the run
-  # then looks like a real "app missing" after paid sessions.
-  if ! "$STANDIN_PY" -c 'import mcp.server.mcpserver' >/dev/null 2>&1; then
+  STANDIN_PY="$(runner_standin_python)"
+  if ! _runner_standin_importable; then
     echo "run-scenario.sh: $STANDIN_PY cannot import mcp.server.mcpserver, so the stand-in MarkupEditor server cannot start. Set PROSE_EDIT_STANDIN_PYTHON to an interpreter that has the mcp package (the checkout's .venv has it: run 'uv sync')." >&2
     exit 1
   fi
+  runner_announce_standin "$OUT_ABS"
   python3 "$HERE/markup_standin.py" mcp-config --out "$OUT_ABS/$NAME.mcp.json" --python "$STANDIN_PY" \
     --state "$OUT_ABS/markup-standin-state.json" --calls "$OUT_ABS/$NAME.calls.jsonl" \
     --decisions "${PROSE_EDIT_STANDIN_DECISIONS:-$HERE/markup_standin_decisions.json}" --scenario "$NAME" || exit 1
@@ -83,7 +110,7 @@ fi
 ISO_ARGS=()
 if [ "${PROSE_EDIT_ISOLATED_SESSION:-0}" = 1 ]; then
   ISO_ARGS=(--setting-sources project,local)
-  [ ${#APP_ARGS[@]} -gt 0 ] || ISO_ARGS+=(--strict-mcp-config)
+  [ ${#APP_ARGS[@]} -gt 0 ] || [ "$WANT_REAL" = 1 ] || ISO_ARGS+=(--strict-mcp-config)
 fi
 cd "$WT" || exit 1
 RESUME_ARGS=()

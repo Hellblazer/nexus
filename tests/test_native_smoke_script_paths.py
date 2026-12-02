@@ -174,11 +174,24 @@ if os.environ["FAKE_BIN_MODE"] == "hang-naming-a-taken-port":  # alive, never se
     with open(os.environ["FAKE_SETTLED"], "a") as f:
         f.write(f"{os.getpid()}\\n")
     signal.pause()
+MODE = os.environ["FAKE_BIN_MODE"]
+if os.environ.get("FAKE_ENV_LOG"):  # what the script handed this engine to boot with
+    import json
+    with open(os.environ["FAKE_ENV_LOG"], "a") as f:
+        f.write(json.dumps({k: os.environ.get(k) for k in ("NX_VOYAGE_API_KEY", "NX_ONNX_MODEL_DIR", "HTTPS_PROXY")}) + "\\n")
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        # "completion-*": an engine that has migrated; /v1/status carries rdr229_completion only when
+        # the completion work started ("completion-ok"), as the engine's does after its first sample.
+        body = b"{}"
+        if MODE.startswith("completion-"):
+            if self.path == "/version":
+                body = b'{"schema_changeset_count":3}'
+            elif self.path == "/v1/status" and MODE == "completion-ok":
+                body = b'{"rdr229_completion":{"gate1":{"state":"open"}}}'
         self.send_response(200)
         self.end_headers()
-        self.wfile.write(b"{}")
+        self.wfile.write(body)
     def log_message(self, *args):
         pass
 srv = bind_service_port(H, float(os.environ["FAKE_BIND_RETRY_S"]), float(os.environ["FAKE_PORT_HELD_FOR"]),
@@ -186,6 +199,8 @@ srv = bind_service_port(H, float(os.environ["FAKE_BIND_RETRY_S"]), float(os.envi
                         os.environ["FAKE_PORT_THIEF"] == "1",
                         lambda: open(os.environ["FAKE_SETTLED"], "a").write(f"{os.getpid()}\\n"))
 print(f"event=service_started port={srv.server_address[1]}", flush=True)  # as NexusService.start() logs it
+if MODE == "completion-not-started":  # what FkTwins' static holder did in the v0.1.200 to v0.1.202 binaries
+    print("event=rdr229_completion_not_started error=ExceptionInInitializerError cause=db/rdr229/p33a-fk-twins.tsv is not on the classpath", flush=True)
 with open(os.environ["FAKE_SETTLED"], "a") as f:  # serving: the sleep stub's ticks count from here
     f.write(f"{os.getpid()}\\n")
 srv.serve_forever()
@@ -194,7 +209,8 @@ srv.serve_forever()
 
 def _run(
     tmp_path: Path, *, mode: str, run_rc: int = 0, ready_rc: int = 0, bind_retry_s: float = 20.0, port_held_for: float = 0.0,
-    hold_binds: int = 1, port_thief: bool = False, docker_port_taken_once: bool = False,
+    hold_binds: int = 1, port_thief: bool = False, docker_port_taken_once: bool = False, only: str | None = None,
+    wait_s: int | None = None, env_extra: dict[str, str] | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], list[str], list[int]]:
     stubs = tmp_path / "stubs"
     stubs.mkdir(parents=True)
@@ -219,6 +235,15 @@ def _run(
     )
     if docker_port_taken_once:
         env["DOCKER_RUN_PORT_TAKEN_ONCE"] = str(tmp_path / "docker.port-taken")
+    # an ambient value must not pick the stage, the wait or the engine's embedder
+    for ambient in ("NATIVE_SMOKE_ONLY", "NATIVE_SMOKE_COMPLETION_WAIT_S", "NX_VOYAGE_API_KEY", "NX_ONNX_MODEL_DIR", "HTTPS_PROXY"):
+        env.pop(ambient, None)
+    env["FAKE_ENV_LOG"] = str(tmp_path / "engine.env")
+    if only is not None:
+        env["NATIVE_SMOKE_ONLY"] = only
+    if wait_s is not None:
+        env["NATIVE_SMOKE_COMPLETION_WAIT_S"] = str(wait_s)
+    env.update(env_extra or {})
     proc = subprocess.run(["bash", str(SMOKE)], cwd=SERVICE, env=env, capture_output=True, text=True, timeout=180)
     calls = log.read_text().splitlines() if log.exists() else []
     started = [int(p) for p in pids.read_text().split()] if pids.exists() else []

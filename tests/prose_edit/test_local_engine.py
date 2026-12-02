@@ -431,14 +431,14 @@ def test_run_review_with_its_own_command_leaves_it_alone(box: Box) -> None:
 
 
 def test_run_review_that_has_nothing_to_run_starts_no_engine(box: Box) -> None:
-    proc = _run_runner(box, "run-review.sh", SCENARIOS="a")           # a path run, NOT-RUN without the switch
+    proc = _run_runner(box, "run-review.sh", SCENARIOS="a", PROSE_EDIT_APP_RUNNER="0")   # a path run, NOT-RUN with the app off
     assert proc.returncode == 3, proc.stderr
     assert box.calls() == [] and box.sandboxes() == [] and not (box.out / "local-engine-init.log").exists()
 
 
 @pytest.mark.parametrize(("name", "args"), [("run-teach.sh", []), ("run-memory-gate.sh", ["x", "tests/prose_edit/fixtures/review-scenario.md", "1"])])
-def test_teach_and_the_gate_are_not_run_without_the_switch_and_start_no_engine(box: Box, name: str, args: list[str]) -> None:
-    proc = _run_runner(box, name, *args)
+def test_teach_and_the_gate_are_not_run_with_the_app_off_and_start_no_engine(box: Box, name: str, args: list[str]) -> None:
+    proc = _run_runner(box, name, *args, PROSE_EDIT_APP_RUNNER="0")
     assert proc.returncode == 3, proc.stderr
     assert box.calls() == [] and box.sandboxes() == []
 
@@ -470,7 +470,7 @@ def test_the_runners_remove_a_leftover_standin_state_file_at_start(box: Box) -> 
 def test_the_memory_gate_refuses_more_than_one_job_under_the_switch_before_any_engine(box: Box) -> None:
     proc = _run_runner(box, "run-memory-gate.sh", "g", "tests/prose_edit/fixtures/review-scenario.md", "2",
                        PROSE_EDIT_APP_RUNNER="1", GATE_JOBS="2")
-    assert proc.returncode == 1 and "GATE_JOBS=2" in proc.stderr and "PROSE_EDIT_APP_RUNNER=1" in proc.stderr
+    assert proc.returncode == 1 and "GATE_JOBS=2" in proc.stderr and "stand-in" in proc.stderr
     assert box.calls() == [] and box.sandboxes() == [] and _claude_nx(box) == [] and not box.lock.exists()
 
 

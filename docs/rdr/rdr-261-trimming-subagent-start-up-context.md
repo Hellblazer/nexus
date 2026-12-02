@@ -648,8 +648,8 @@ registration in `conexus/hooks/hooks.json`, an `mcp_tool` hook calling a new
 tool `hook_subagent_rules` on the conexus server, returns only the rules
 section. It is separate from the existing hook because the cap is per string
 (research 17): the existing conexus string is about 7.5 KB at its seeded
-worst case (research 9), and the rules file (Appendix A, about 6.9 KB) beside
-it would pass 10,000 characters. On its own string, the rules section has the
+worst case (research 9), and the rules file (Appendix A drafted it at about 6.9 KB; as
+shipped it is 7,865 characters) beside it would pass 10,000 characters. On its own string, the rules section has the
 full cap.
 
 ```text
@@ -686,9 +686,9 @@ U+2029 go, and it cuts nothing. The file is read as UTF-8 (a decode error is
 cleaned text, which is what the agent receives. The cap and its margin: the file is
 injected only when it is at most 8,000 characters, which leaves 1,900
 characters under 9,900, the low end of the measured threshold (Phase 0 Step
-2), for the label and the notice lines; Appendix A is about 6.9 KB, so it has
-about 1,100 characters of room under the file cap and about 3,000 under
-9,900.
+2), for the label and the notice lines; Appendix A drafted the file at about 6.9 KB, and as
+shipped (`.nexus/subagent-rules.md`) it is 7,865 characters, so it has 135
+characters of room under the file cap and about 2,000 under 9,900.
 
 The 8,000-character cap is necessary but not sufficient, because the unit of
 the per-string cap is unknown (Phase 0 Step 2 bracketed it with ASCII text).
@@ -745,13 +745,20 @@ sent exactly as today. Counted in characters, the unit of the cap:
 `_RELAY` is 429 characters (`subagent_start.py:165-176`, measured with
 `len()` on this tree), and the block is about 1,500 as designed, so the
 string grows by about 1,071 net; built, `_AGENT_PROTOCOL` was 1,502
-characters, a net of 1,073 over `_RELAY`. The Phase 2 review restored two
+characters at first build, a net of 1,073 over `_RELAY`. Measured with `len()` on the tree of conexus 8.5.13,
+`_AGENT_PROTOCOL` is 1,580 characters and `_AGENT_PROTOCOL_BEADS` (the variant for a project with a `.beads/` directory)
+is 1,621, a net of 1,151 and 1,192 over `_RELAY`. The Phase 2 review restored two
 clauses the cut bodies had carried (the pre-flight reads are mandatory even when
 the answer feels available, and structural inapplicability is the only valid
 skip), and the auto-link recipe (`_NX_AUTOLINK`, sent to the types that get the
 storage docs) gained the link-context JSON shape `catalog/auto_linker.py` reads:
-the block is now 1,665 characters, a net of 1,236 over `_RELAY`, and the recipe
-557. The largest case that carries the block is not `general-purpose`,
+the block was then 1,665 characters, a net of 1,236 over `_RELAY`, and the recipe
+557. The 1,665 is the block as of that review round; the 1,580 above is smaller for two
+later changes: `4808d74e11` (nexus-y1ijm.2) moved the `bd` recovery step out of the
+default block into `_AGENT_PROTOCOL_BEADS` (1,665 to 1,584 for a project without
+`.beads/`, 1,625 with), and `a9b3f97afe` reworded the write-back sentence (1,580 and
+1,621). The figures below that derive from 1,665 are as of the review round, and the
+current ones follow them. The largest case that carries the block is not `general-purpose`,
 which keeps `_RELAY`, nor a code-review type, which skips the storage docs
 (`_classify`, `subagent_start.py:534-547`, applied at :665-675). It is
 `conexus:developer`, which gets the storage docs and, as an implementer type
@@ -762,9 +769,14 @@ skips is `nexus-substantive-critic`, which gets the storage docs but not the
 brief check. With the net added, `conexus:developer` at caps was 8,831
 characters decoded (9,136 after the review round). In the cap's own unit, the
 emitted string (see "The emission form"), it was 9,040 characters and 9,352
-UTF-8 bytes, and is now 9,359 characters and 9,671 UTF-8 bytes, 229 bytes under
-9,900, the low end of the threshold Phase 0 Step 2 measured; a test holds every
-one of these cases under 9,900 in characters and in bytes (Test Plan).
+UTF-8 bytes, and after the review round 9,359 characters and 9,671 UTF-8 bytes, 229
+bytes under 9,900, the low end of the threshold Phase 0 Step 2 measured. Measured
+again on `5c123cfd0d`, with the block at 1,580 and the other rows as they now are:
+`conexus:developer` at caps is 9,378 characters and 9,690 UTF-8 bytes, 210 bytes
+under 9,900, and 9,040 and 9,076 at the seeded worst case. With a `.beads/`
+directory (the 1,621 variant) at caps it is 9,419 characters and 9,731 bytes, 169
+under, the tightest case. A test holds every one of these cases under 9,900 in
+characters and in bytes (Test Plan).
 
 **The emission form.** The cap test's unit is the emitted JSON, and
 `json.dumps` writes every non-ASCII character as a six-character escape
@@ -776,10 +788,13 @@ Phase 1 block); decoded they were 8,831 and 7,758, and are 9,136 and 7,900 now. 
 (`additional_context_utf8` in `_io.py`; the decoded text is unchanged), with
 the escaped form as the fallback for text that cannot be encoded as UTF-8, a
 lone surrogate from a file name. Measured at caps in that form after the
-Phase 2 review round: `conexus:developer` 9,359 characters and 9,671 UTF-8
+Phase 2 review round (block 1,665, as of then): `conexus:developer` 9,359 characters and 9,671 UTF-8
 bytes, `general-purpose` 8,117, `nexus-substantive-critic` 8,084, a code-review
 type 5,071; at the seeded worst case 9,021, 7,779, 8,030 and 5,017 (Phase 1:
-9,040 and 9,352 bytes, 7,961, 7,765, 4,908; 8,702, 7,623, 7,711, 4,854). A
+9,040 and 9,352 bytes, 7,961, 7,765, 4,908; 8,702, 7,623, 7,711, 4,854). On
+`5c123cfd0d` (block 1,580), at caps: 9,378 characters and 9,690 bytes, 8,221 and
+8,533, 8,103 and 8,210, 5,090 and 5,197; seeded: 9,040 and 9,076, 7,883 and 7,919,
+8,049 and 8,085, 5,036 and 5,072 (characters and bytes, in the order above). A
 composed `worktree-developer` measures as `conexus:developer` and has its own
 cap cases. All are under 9,900 in characters and in bytes. The rules hook is the exception and stays
 escaped, for the reason in the cap paragraph above: its text is a project's
@@ -905,8 +920,8 @@ enforces the read. If Phase 1 is delayed, it is the fallback (Failure Modes).
 
 - **Hand-maintained copies**: two copies of five bodies drift; the generator
   and the drift test exist to stop that.
-- **The rules file inside the existing conexus string**: 7.5 KB plus about
-  6.9 KB passes the cap.
+- **The rules file inside the existing conexus string**: 7.5 KB plus the
+  file (about 6.9 KB drafted, 7.9 KB shipped) passes the cap.
 - **`omitClaudeMd` on the code-writing agents too**: outside Sam's ruling
   (item 7 names the five), and those agents use most of CLAUDE.md.
 - **A user-level rules key**: a second merge rule in RDR-259's table; a later
@@ -1449,7 +1464,7 @@ read it from a project setting. `test_sn_plugin.py`'s pin (the sets equal the pl
 pins that the derived denials equal the plugin agents' frontmatter. Second, `code-review-expert.md` (the role paragraph) tells the
 reviewer to check "compliance with project-specific standards from CLAUDE.md files", and a copy starts without CLAUDE.md, so on a
 copy that line points at a file the agent does not have; the rules file carries the project's standards there. The generator copies
-every other byte, so the line stays unless Sam decides otherwise (it is plugin text, which names no nexus file). Third, the copies
+every other byte, so the line stays; the author decided that in the activation commit (linda, 2026-12-01, nexus-y1ijm.4), and it can be reversed by editing the plugin body (it is plugin text, which names no nexus file). The rules file's opening also covers `nexus-test-validator`'s "test command from CLAUDE.md" line. Third, the copies
 keep the plugin's `${CLAUDE_PLUGIN_ROOT}/resources/agent-shared/` links, which nothing substitutes in a project agent; they are
 references the hook's text already carries, and the design copies every other byte.
 
@@ -1561,8 +1576,11 @@ denial is derived from the dispatched agent's own `disallowedTools` (built in ne
 equal the agents' frontmatter lives in `tests/test_sn_derived_denials.py` (`test_sn_plugin.py` keeps the fixed `conexus:` sets equal
 to the plugin agents' frontmatter). The sn plugin is not its own release: `.claude-plugin/marketplace.json` pins conexus and sn to
 one tag, so the sn fix ships in the same client release as Step 1's conexus change. One order: that release is installed, then this
-commit. (2) The reviewers' "CLAUDE.md" line, finding 2 of Step 4: decide whether the copies keep it or the rules
-file's label answers it.
+commit. (2) The reviewers' "CLAUDE.md" line, finding 2 of Step 4: decided (nexus-y1ijm.4). The copies keep the line, since the
+generator copies every other byte, and the rules file's opening answers it: it says it carries the project's standards in
+place of CLAUDE.md and that "project-specific standards from CLAUDE.md" means the file. It was the author's decision in the
+activation commit (linda, 2026-12-01) and is reversible; the opening also covers `nexus-test-validator`'s "test command from
+CLAUDE.md" line, which points at a file the copy does not have in the same way.
 
 #### Activation Step 3: Read three transcripts
 
@@ -1820,13 +1838,14 @@ Skill disallow takes another 12,688 in the worktree (51,603 to 38,915).
 Phase 1 and Phase 2 then change three things, at about 2.7 bytes a token
 (research 14): the body cut takes code-review-expert from 24.8 to 18.7 KB as built
 (6,067 bytes, about 2.25k tokens off; the design estimated about 15 KB and
-3.6k), and the rules file (Appendix A, about 6.9 KB, about 2.6k tokens) and the
+3.6k), and the rules file (Appendix A drafted it at about 6.9 KB, about 2.6k tokens;
+as shipped it is 7,865 bytes, about 2.9k) and the
 protocol block's net of 1.24 KB (about 0.46k; a code-review type skips the
-storage docs, so it gets no auto-link recipe) come back, a net of about 0.8k
-tokens on, not off. Predicted first turns in the nexus directory: a reviewer
-copy (omit and no Skill) about 44.6k, from 56,533 less 12,688 plus 0.8k, since
+storage docs, so it gets no auto-link recipe) come back, a net of about 1.1k
+tokens on as shipped (0.8k as drafted), not off. Predicted first turns in the nexus directory: a reviewer
+copy (omit and no Skill) about 44.9k, from 56,533 less 12,688 plus 1.1k, since
 the primary-checkout run of variant d was not made and the worktree's Skill
-saving is carried over; in a linked worktree about 39.7k (38,915 plus 0.8k). An analyst copy keeps Skill, so it lands near
+saving is carried over; in a linked worktree about 40.0k (38,915 plus 1.1k). An analyst copy keeps Skill, so it lands near
 its omit-only figure, about 56k in the nexus directory for a body the size of
 code-review-expert's, less its own body cut. Activation Step 3's check is
 "below 72k": above that, the trim did not land, and the Phase 0 table is
@@ -1999,14 +2018,14 @@ quoted from that record, and where the body carries it:
 
 ## Appendix A: first draft of `.nexus/subagent-rules.md`
 
-The file the rules hook injects into nexus's five local agent copies. Each
+The file the rules hook injects into nexus's five local agent copies. This is the draft; the shipped `.nexus/subagent-rules.md` supersedes it (it cites sections by name rather than by line, and adds clauses such as the lab-run class limits, the reading of "fix, do not file" for a read-only reviewer, and a CLAUDE.md opening that also covers the test command), and at 7,865 characters it is the final size, not about 6.9 KB. Each
 rule quotes its source rule's lead-in where it has one and gives the line at
 develop `cf57a36f81`, or in ~/.claude/CLAUDE.md as read on 2026-11-29; line
 numbers drift, and the quoted lead-in is what to search for. ~/.claude/CLAUDE.md
 is Sam's file; this copies from it and does not replace it. Phase 0's outcome
 is O1, so the rules file carries sections A to D. Appendix B is the walk that
 chose these rules.
-About 6.9 KB as drafted, under the 8,000-character cap.
+About 6.9 KB as drafted, under the 8,000-character cap; the shipped file is 7,865 characters, 135 under it.
 
 ```markdown
 # Rules for reviewers in this repository

@@ -272,11 +272,15 @@ class FakeLauncher:
         return proc
 
 
+GOOD_STATUS = '{"embedding_mode":"onnx-local","rdr229_completion":{"gate1":{"state":"open"}}}'
+
+
 class FakeHttp:
-    def __init__(self, *, health_after: int = 1, version: str, embed: str) -> None:
+    def __init__(self, *, health_after: int = 1, version: str, embed: str, status: str = GOOD_STATUS) -> None:
         self.health_after = health_after
         self.version = version
         self.embed = embed
+        self.status = status
         self.calls: list[tuple[str, str]] = []
         self._h = 0
 
@@ -288,6 +292,9 @@ class FakeHttp:
         if url.endswith("/version"):
             assert headers.get("Authorization") == "Bearer smoketoken"
             return 200, self.version
+        if url.endswith("/v1/status"):
+            assert headers.get("Authorization") == "Bearer smoketoken"
+            return 200, self.status
         return 404, ""
 
     def post_json(self, url: str, headers: dict[str, str], payload: dict) -> tuple[int, str]:
@@ -422,7 +429,7 @@ def test_the_happy_path_runs_every_stage_in_order(tmp_path: Path, windows: bool)
     assert pg_calls[1][-1] == "start" and pg_calls[-1][-1] == "stop"
     assert all("public.databasechangelog" in c[-1] for c in pg_calls if Path(c[0]).name == f"psql{exe}")
     kinds = [(m, u.rsplit("/", 1)[-1]) for m, u in http.calls]
-    first = [("GET", "health"), ("GET", "version"), ("POST", "embed")]
+    first = [("GET", "health"), ("GET", "version"), ("POST", "embed"), ("GET", "status")]
     reboot = [("GET", "health"), ("GET", "version")]
     assert kinds == (first + reboot if windows else first)
     assert (len([c for c in runner.calls if "powershell" in str(c[0]).lower()]) == 1) is windows
@@ -595,6 +602,44 @@ def test_a_run_whose_engine_never_logs_the_ort_native_event_fails(tmp_path: Path
 
     with pytest.raises(es.SmokeError, match="lacks event=ort_native_dir"):
         _run(tmp_path, windows=True, launcher=Silent(), runner=_ListingRunner(Silent()))
+
+
+# --------------------------------------------------------------------------- #
+# nexus-clfse.4: RDR-229's completion work must start in the engine the smoke boots
+# --------------------------------------------------------------------------- #
+
+
+def test_the_completion_status_is_read_from_the_rdr229_completion_block() -> None:
+    assert es.check_completion_status(GOOD_STATUS)
+    for text in ("{}", "", "not json", '{"rdr229_completion":null}', '{"rdr229_completion":{}}', "[1]"):
+        assert not es.check_completion_status(text), text
+
+
+def test_a_run_whose_status_never_reports_the_completion_work_fails(tmp_path: Path) -> None:
+    """The v0.1.200 to v0.1.202 shape on a Windows binary: the engine boots, migrates and embeds, and /v1/status
+    never carries rdr229_completion. The wait is bounded (2 ticks here) and the failure names the field."""
+    http = FakeHttp(version=GOOD_VERSION, embed=GOOD_EMBED, status="{}")
+    launcher = FakeLauncher()
+    with pytest.raises(es.SmokeError, match="/v1/status has no rdr229_completion after 2s"):
+        _run(tmp_path, windows=True, http=http, launcher=launcher, runner=_ListingRunner(launcher), completion_timeout_s=2)
+    assert [u for m, u in http.calls if u.endswith("/v1/status")] == ["http://127.0.0.1:55002/v1/status"] * 3
+
+
+@pytest.mark.parametrize("line", [
+    "event=rdr229_completion_not_started cause=java.lang.ExceptionInInitializerError",
+    "Caused by: java.lang.IllegalStateException: db/rdr229/p33a-fk-twins.tsv is not on the classpath",
+    "event=leaf_index_pass_not_started reason=no_completion_check",
+])
+def test_a_start_failure_line_in_the_log_fails_even_when_the_status_reports_the_completion(tmp_path: Path, line: str) -> None:
+    class Noisy(FakeLauncher):
+        def start(self, argv, env, log):  # noqa: ANN001
+            proc = super().start(argv, env, log)
+            log.write_text(log.read_text() + line + "\n")
+            return proc
+
+    launcher = Noisy()
+    with pytest.raises(es.SmokeError, match="RDR-229 completion start failure line"):
+        _run(tmp_path, windows=True, launcher=launcher, runner=_ListingRunner(launcher))
 
 
 def test_engine_env_keeps_only_the_os_basics_and_the_nx_settings() -> None:
@@ -837,6 +882,18 @@ def test_every_fresh_boot_pending_entry_is_a_changeset_of_the_real_changelog() -
     assert es.FRESH_BOOT_PENDING, "the allowlist is checked, never empty by accident"
     assert set(es.FRESH_BOOT_PENDING) <= ids
     assert "collections-001-2" in es.FRESH_BOOT_PENDING
+    assert "aspects-006-2" in es.FRESH_BOOT_PENDING, "nexus-8ps97: a fresh boot leaves it unrecorded until the stamp move completes"
+
+
+def test_a_fresh_boot_that_leaves_the_aspects_index_unrecorded_passes_the_applied_check() -> None:
+    """nexus-8ps97: aspects-006-2 waits for the stamp move, so a fresh boot's database lacks it. The real changelog's id set minus
+    every allowed deferral passes, and the same set minus one changeset that is not allowed fails."""
+    ids = es.changeset_ids(CHANGELOG)
+    fresh = ids - set(es.FRESH_BOOT_PENDING)
+    assert "aspects-006-2" not in fresh and "aspects-006-1" in fresh
+    es.check_applied(fresh, ids)
+    with pytest.raises(es.SmokeError, match="did not apply 1 changeset"):
+        es.check_applied(fresh - {"aspects-006-1"}, ids)
 
 
 def test_continue_list_ids_reads_ids_and_skips_comments_blanks_and_an_absent_file(tmp_path: Path) -> None:

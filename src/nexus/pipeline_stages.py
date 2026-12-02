@@ -2240,9 +2240,10 @@ def pipeline_index_pdf(
             # A preview sends the engine nothing, so its buffer is in memory: the same stages run
             # against it, it never shares (or flags, or resets) a real run's row for these bytes,
             # and a preview that dies leaves nothing behind.
-            from nexus.db.inmemory_pipeline import make_in_memory_pipeline_db  # noqa: PLC0415 - deferred: only a dry run needs the twin
+            from nexus.db.inmemory_pipeline import ANY_COLLECTION, make_in_memory_pipeline_db  # noqa: PLC0415 - deferred: only a dry run needs the twin
 
-            db, _ = make_in_memory_pipeline_db()
+            # The one caller that waives the registry: a preview reads no registry because it sends the engine nothing.
+            db, _ = make_in_memory_pipeline_db(registered_collections=ANY_COLLECTION)
         else:
             _require_throwaway_pipeline(db, "pipeline_index_pdf")
     if db is None:

@@ -12,6 +12,7 @@ import org.jooq.impl.DSL;
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENTS;
 import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
+import static dev.nexus.service.jooq.nexus.Tables.DOCUMENT_ASPECTS;
 
 /**
  * Which rows a collection re-home reads and moves in each content table (RDR-229 P3.5a, bead nexus-p2m1x.23; linda's ruling
@@ -167,6 +168,36 @@ final class CollectionRehomeScope {
     }
 
     /**
+     * What a table needs done at the target before its rows move (nexus-8ps97): for {@code document_aspects}, the target's rows of a
+     * document that a source row of the same document beats under the keep rule are deleted, so the move does not meet the unique
+     * index and the newer extraction is the one that stays. Only a source row that can itself move may delete the target's: one whose path
+     * another document holds on the target stays at the source (the path rule), and the target's row is then not touched. Nothing for any
+     * other table. Returns the rows deleted.
+     */
+    int beforeMove(DSLContext ctx, CollectionScopedTable t) {
+        if (!"document_aspects".equals(t.table().getName())) {
+            return 0;
+        }
+        var src = DOCUMENT_ASPECTS.as("rehome_src_doc");
+        var other = DOCUMENT_ASPECTS.as("rehome_other_doc");
+        return ctx.deleteFrom(DOCUMENT_ASPECTS)
+            .where(of(DOCUMENT_ASPECTS.COLLECTION, DOCUMENT_ASPECTS.COLLECTION_ID, byId, target, targetId)
+                .and(DSL.exists(ctx.selectOne().from(src)
+                    .where(of(src.COLLECTION, src.COLLECTION_ID, byId, source, sourceId)
+                        .and(src.TENANT_ID.eq(DOCUMENT_ASPECTS.TENANT_ID))
+                        .and(src.DOC_ID.eq(DOCUMENT_ASPECTS.DOC_ID))
+                        .and(AspectDocIdReplace.beats(src.EXTRACTED_AT, src.SOURCE_PATH,
+                            DOCUMENT_ASPECTS.EXTRACTED_AT, DOCUMENT_ASPECTS.SOURCE_PATH))
+                        // the source row can move: no OTHER document holds its path on the target
+                        .and(DSL.notExists(ctx.selectOne().from(other)
+                            .where(of(other.COLLECTION, other.COLLECTION_ID, byId, target, targetId)
+                                .and(other.TENANT_ID.eq(src.TENANT_ID))
+                                .and(other.SOURCE_PATH.eq(src.SOURCE_PATH))
+                                .and(other.DOC_ID.ne(src.DOC_ID)))))))))
+            .execute();
+    }
+
+    /**
      * The WHERE that selects rows at the source this operation CAN move: everything at the source except rows whose move would
      * collide with a row already at the target. The collision predicate is DERIVED from the table's own unique keys: for each key
      * that contains the collection column, a row is excluded when the target already holds a row agreeing on every OTHER column of
@@ -197,6 +228,19 @@ final class CollectionRehomeScope {
                     .eq((Field) t.table().field(f.getName())));
             }
             where = where.and(DSL.notExists(ctx.selectOne().from(peer).where(match)));
+        }
+        if ("document_aspects".equals(t.table().getName())) {
+            // nexus-8ps97: the unique index of aspects-006-2 (tenant, collection id, doc_id) is not a UniqueKey of the generated table, so
+            // the loop above cannot see it. A row moves only when the keep rule (newer extracted_at, then smaller source_path) gives it
+            // the place over the target's row of the same document; beforeMove deleted the target rows such a row beats, so a row that
+            // is left behind is one a target row beats or ties.
+            var peer = DOCUMENT_ASPECTS.as("rehome_peer_doc");
+            where = where.and(DSL.notExists(ctx.selectOne().from(peer)
+                .where(of(peer.COLLECTION, peer.COLLECTION_ID, byId, target, targetId)
+                    .and(peer.TENANT_ID.eq(DOCUMENT_ASPECTS.TENANT_ID))
+                    .and(peer.DOC_ID.eq(DOCUMENT_ASPECTS.DOC_ID))
+                    .and(DSL.not(AspectDocIdReplace.beats(DOCUMENT_ASPECTS.EXTRACTED_AT, DOCUMENT_ASPECTS.SOURCE_PATH,
+                        peer.EXTRACTED_AT, peer.SOURCE_PATH))))));
         }
         return where;
     }

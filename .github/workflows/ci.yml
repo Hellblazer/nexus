@@ -1649,6 +1649,9 @@ jobs:
             --require "tests/test_cli_runner_output_invariant::test_no_json_loads_on_result_output=1" \
             --require "tests/test_tmp_root::TestChildEnvWithTmpdir::test_every_tmpdir_override_in_the_tests_goes_through_the_helper_or_is_exempt_with_a_reason=1" \
             --require "tests/test_z0o2p24_client_version_header::test_every_http_call_site_is_a_sender_or_a_named_non_sender=1" \
+            --require "tests/db/test_fake_engine_constraint_parity::test_the_engine_holds_no_constraint_a_fake_ledger_does_not_name=1" \
+            --require "tests/db/test_fake_engine_constraint_parity::test_the_scan_read_the_changelogs_and_every_ledger_table_has_constraints=1" \
+            --require "tests/db/test_fake_engine_constraint_parity::test_no_statement_on_a_ledger_table_is_in_a_shape_the_scan_cannot_read=1" \
             --items-out class-a-items.json \
             -- uv run pytest -m class_a -q -p no:cacheprovider
 
@@ -3142,6 +3145,27 @@ jobs:
             --report service/target/embedded-resources.json \
             --build-log "$RUNNER_TEMP/native-build.log" \
             --platform linux-amd64
+
+      - name: Boot the native binary; RDR-229 completion work must start (nexus-clfse.4)
+        # The binary this job just built, booted against a throwaway pgvector (Docker, present on ubuntu-latest), stopped
+        # after native-smoke.sh's completion check (NATIVE_SMOKE_ONLY=completion). 0.1.202's binaries lacked
+        # db/rdr229/p33a-fk-twins.tsv: JVM tests load it from the classpath, the embedded-resources check above reads a
+        # list of names, and only a boot shows the engine reading it, so this was a release-leg-only gate until now.
+        # No new native build and no new job: it rides this job's own path gate (`svc`), so it runs on exactly the
+        # pushes and PRs that already pay for the build, adding the pgvector pull and one boot (measured on a hosted
+        # runner, PR 1694 run 46753149942: 11 s, in a job of 6.8 minutes). The full smoke (real-client probes, voyage boot, boot shapes) stays at release.
+        # The job has no bge model and no Voyage key, so the stage boots the cloud shape (dummy key, empty model dir,
+        # dead-port proxy; native-smoke.sh explains); the local onnx boot would exit with no_embedder_available.
+        # linux-amd64 only per tip: mac and windows binaries are built at release (premium runners). What a tip covers
+        # for them: resource-config.json (the db/rdr229 and db/vendor patterns) is shared by every platform, so this
+        # boot and ResourceConfigCensusTest speak for it; the per-platform pom resources (the onnxruntime and DJL
+        # libraries each native-libs-* profile embeds) are covered per tip only by tests/test_native_image_embedded_libs.py,
+        # a text pin of the pom, not a build. The mac and linux release legs run the full smoke, and the Windows leg
+        # (scripts/engine_windows_smoke.py) asserts the same completion start on the Windows exe.
+        working-directory: service
+        env:
+          NATIVE_SMOKE_ONLY: completion
+        run: ./native-smoke.sh
 
   write-seam-gate:
     # nexus-h29w1 — Behavioural cross-boundary write-seam CI gate (F1 closure).

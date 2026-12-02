@@ -44,6 +44,9 @@ from nexus.index_context import IndexContext
 from nexus.metadata_schema import POSITION_FIELDS
 from tests._module_seam import module_time
 
+#: the collection labels this file's writers register in the pipeline twin's registry (nexus-clfse.3)
+_LABELS = ("docs__pin65__voyage-context-3__v1",)
+
 _DOC = "1.9.65"
 _MODEL = "voyage-context-3"
 _CCE = "docs__pin65__voyage-context-3__v1"
@@ -377,7 +380,7 @@ def _drive_stream_route(
 
     monkeypatch.setattr("nexus.pipeline_stages._POLL_INTERVAL", 0.01)
     writer = install_streaming_writer(monkeypatch)
-    db, _engine = make_fake_engine_db()
+    db, _engine = make_fake_engine_db(collections=_LABELS)
     h = "pin65" + "0" * 59
     db.create_pipeline(h, "/pin.pdf", _CCE)
     pages = [_PDF_TEXT[b["start_char"]: b["start_char"] + b["page_text_length"]] for b in _pdf_boundaries()]

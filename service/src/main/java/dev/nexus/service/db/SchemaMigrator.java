@@ -638,6 +638,8 @@ public final class SchemaMigrator {
                 // nexus-s9wav: the operator-visible outcome of vectors-034-2 (a skipped leaf, a leaf with
                 // autovacuum disabled); Liquibase drops notices and a WARNING reaches only the server log.
                 ChunksLeafAutovacuumCheck.checkAndLog(conn);
+                // nexus-8ps97: aspects-006-2 waits, unrecorded, while a document holds two aspect rows; this names the remedy once.
+                AspectDocIdIndexCheck.checkAndLog(conn);
 
                 if (orderExecutedWatermark == null) {
                     return countsUnavailableOutcome(pending);
