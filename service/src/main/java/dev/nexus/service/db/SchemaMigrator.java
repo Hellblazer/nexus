@@ -1397,7 +1397,7 @@ public final class SchemaMigrator {
                 + "Liquibase (would crash-loop on VALIDATE CONSTRAINT): " + String.join("; ", violations)
                 + ". Remediate the violating rows per "
                 + "https://github.com/Hellblazer/nexus/blob/main/docs/migration-runbook.md"
-                + "#if-the-service-will-not-start before retrying.",
+                + "#81-recovering-a-store-that-already-migrated-legacy-ids-nexus-pnwu0 before retrying.",
                 null);
         }
     }

@@ -268,16 +268,21 @@ class TestArmedDetection:
     def test_first_hop_clause_names_what_the_user_must_do(self) -> None:
         """The banner, the doctor remedy and the retired-sqlite message all print
         LOCAL_ENGINE_CLAUSE. It must name the config key (a cloud-mode strandee's
-        endpoint is the config.yml service_url, not the env var), say how to clear
-        it (there is no `nx config unset`), name NX_LOCAL=1 as REQUIRED alongside
+        endpoint is the config service_url, not the env var), say how to clear
+        it (`nx config unset` with the current client, before the pin is
+        installed: the pin has none), name NX_LOCAL=1 as REQUIRED alongside
         clearing it (at 6.18.1 the pin's provisioning refuses unless
         is_local_mode() is true, and NX_LOCAL=1 by itself does not override a
         configured service_url), carry the note-the-values, clear-the-endpoint-env
         and Voyage-key preconditions, and point at the runbook. It must NOT offer
         NX_LOCAL=1 as an alternative to clearing service_url."""
         c = stranded_install.LOCAL_ENGINE_CLAUSE
-        assert "service_url" in c and "config.yml" in c
-        assert "no `nx config unset`" in c
+        assert "service_url" in c
+        assert "`nx config unset service_url`" in c
+        assert "`nx config unset service_token`" in c
+        assert "before you install the pin" in c
+        assert "the pin has no `nx config unset`" in c
+        assert "config.yml" not in c
         assert "`export NX_LOCAL=1`" in c
         assert "needed in addition" in c
         assert "does not by itself override a configured service_url" in c
