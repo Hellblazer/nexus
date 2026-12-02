@@ -1695,6 +1695,15 @@ _REAL_CONFIG_DIR_ALLOWLIST_PREFIXES: tuple[str, ...] = (
     # peer session's compaction ADDED, MODIFIED and REMOVED three files under it, with no test
     # involved; the 2295-pass run exited 1 on that alone. No unit test names this directory.
     "compact-checkpoints/",
+    # The RDR-260 git-target oracle (conexus/hooks/scripts/routing/_git_target_oracle.py) of any live
+    # session on the box writes ``git-oracle/<repo-key>.json`` by atomic rename after each subagent git
+    # command, and appends ``git-oracle/oracle.log``, in the real config dir of a session without
+    # NEXUS_CONFIG_DIR, whenever subagent_git resolves to target. MEASURED 2026-12-02 (the 8.5.15
+    # release preflight, three runs): after the box moved to target for the RDR-260 soak, a peer's
+    # subagent git call MODIFIED git-oracle/571b8edd44967547.json during the mandatory-pins leg, which
+    # exited 1 on that alone with every test green. No unit test names this directory; the oracle's
+    # own tests use a tmp account home.
+    "git-oracle/",
     # Live aspect-worker daemon's own address/heartbeat registration file
     # (``ttl=3.0``-second heartbeat_epoch bump, same size every write).
     # MEASURED directly (nexus-pfuns round 1): ran `uv run pytest tests/
