@@ -23,7 +23,14 @@ It prints, for the Done-when of RDR-260 Phase 2 (Step 3), every number from targ
   SubagentStop) merged with the routing table's ``oracle_candidate`` rows and deduplicated on (session, changed, candidate[:150]),
   with counts of log-only, routing-only and both, a per-day count (zero oracle lines is flagged as a blind oracle) and a summary by
   the ``changed`` set;
-* a seeded sample of the denials (50 by default) for hand classification, with the seed printed.
+* a seeded sample of the denials (50 by default) for hand classification, with the seed printed;
+* the soak's live-ness: the first target-mode line's delay after ``--since`` and the days with no line (a first line more than a day
+  late withholds MEETS), the lines of ``canary-`` sessions (counted, and left out of every other number), the guard's crash
+  lines (``target_crash_allow`` and ``target_deny_CRASH``, warned, MEETS not withheld by them), the oracle_error and oracle_skipped
+  days to review by hand, the routing-only oracle lines (no ``oracle.log`` match: a warning that withholds MEETS), and the routing-event
+  drop meter (``$NX_DROPPED_WRITES_LOG_PATH``, else ``$NEXUS_CONFIG_DIR/dropped_writes.jsonl``, else the account's
+  ``.config/nexus/dropped_writes.jsonl``): a drop of this rule in the window, or an unreadable meter line, warns and withholds MEETS; a missing meter is "not found".
+  With ``--primary`` the unfiltered totals and the primary spellings seen in ``oracle.log`` are printed beside the filtered ones.
 
 A read that fails, a page of ``--limit`` rows that came back full, a row whose ``ts`` cannot be read and an ``oracle.log`` line that
 cannot be parsed each say so; the first two are not a count, the last two exit 3. Exit codes: 0 report, 1 read failed, 2 bad
@@ -49,7 +56,12 @@ DENY_PREFIX = f"{MODE}:target_deny_"
 ORACLE_CANDIDATE = f"{MODE}:oracle_candidate"
 ORACLE_SKIPPED = f"{MODE}:oracle_skipped"
 ORACLE_ERROR = f"{MODE}:oracle_error"  # observe could not watch a call; the reason is a short cause
-ERROR_DAY_SHARE = 0.10  # oracle_error lines on more than this share of the days that carry a target-mode line: the oracle is blind
+CRASH_ALLOW = f"{MODE}:target_crash_allow"  # the guard crashed and let the call through (no git word in it)
+CRASH_DENY = f"{DENY_PREFIX}CRASH"  # the guard crashed and denied (a git word in it); also counted as a denial
+CANARY_PREFIX = "canary-"  # session ids of the soak's own canary lines
+DROP_ENV, DROP_NAME = "NX_DROPPED_WRITES_LOG_PATH", "dropped_writes.jsonl"
+LATE_START = timedelta(days=1)  # a first target-mode line later than this after --since: the flip was not live
+ERROR_DAY_SHARE = 0.10 # oracle_error lines on more than this share of the days that carry a target-mode line: the oracle is blind
 TARGET_MARK = " [target: "  # a row A denial's reason is "<verb> [target: <label>]" (the writer cuts reasons at 300 characters)
 REASON_CUT = 300
 BAR_PER_DAY = 10.0
@@ -152,6 +164,10 @@ def deny_row(outcome: str) -> str:
     return outcome[len(DENY_PREFIX):] or "?"
 
 
+def is_canary(session: Any) -> bool:
+    return str(session or "").startswith(CANARY_PREFIX)
+
+
 def day_of(row: dict, zone: tzinfo) -> str:
     return row["_dt"].astimezone(zone).date().isoformat()
 
@@ -244,9 +260,8 @@ def routing_oracle_items(windowed: Iterable[dict]) -> list[dict]:
              "seen_by": r.get("command_fragment") or "", "source": "routing"} for r in oracle_lines(windowed)]
 
 
-def default_oracle_log() -> tuple[str | None, str]:
-    """(path, why-not): the guard's oracle.log, ``<account home>/.config/nexus/git-oracle/oracle.log``, where the account home is the
-    passwd entry's (as ``_audience.account_home`` has it) and not the environment's ``HOME``."""
+def account_home() -> str | None:
+    """The account's home: the passwd entry's (as ``_audience.account_home`` has it), not the environment's ``HOME``; None when unknown."""
     home: str | None = None
     if os.name == "nt":
         home = os.path.expanduser("~")
@@ -257,9 +272,69 @@ def default_oracle_log() -> tuple[str | None, str]:
             home = pwd.getpwuid(os.getuid()).pw_dir or None
         except (KeyError, ImportError, OSError):
             home = None
-    if not home or home == "~":
+    return None if not home or home == "~" else home
+
+
+def default_oracle_log() -> tuple[str | None, str]:
+    """(path, why-not): the guard's oracle.log, ``<account home>/.config/nexus/git-oracle/oracle.log``."""
+    home = account_home()
+    if home is None:
         return None, "no account home"
     return os.path.join(home, ".config", "nexus", ORACLE_DIR, "oracle.log"), ""
+
+
+def drop_meter_path(env: Any = None) -> tuple[str | None, str]:
+    """(path, why-not): the routing-event drop meter, resolved as ``_record_dropped_routing_event`` writes it: ``$NX_DROPPED_WRITES_LOG_PATH``,
+    else ``$NEXUS_CONFIG_DIR/dropped_writes.jsonl``, else ``<account home>/.config/nexus/dropped_writes.jsonl``."""
+    env = os.environ if env is None else env
+    override = str(env.get(DROP_ENV, "") or "").strip()
+    if override:
+        return override, ""
+    cfg = str(env.get("NEXUS_CONFIG_DIR", "") or "").strip()
+    if cfg:
+        return os.path.join(cfg, DROP_NAME), ""
+    home = account_home()
+    if home is None:
+        return None, "no account home"
+    return os.path.join(home, ".config", "nexus", DROP_NAME), ""
+
+
+def read_drop_meter(path: str | None, why: str = "") -> dict:
+    """The drop meter's records. ``status`` is ``read`` or ``not found`` (a missing or unreadable file is not an error: the meter exists
+    only once a drop has been written). ``bad`` counts non-empty lines that are not a JSON object or carry no readable ts."""
+    base: dict[str, Any] = {"path": path, "status": "not found", "why": why or "no path", "lines": 0, "bad": 0, "records": []}
+    if not path:
+        return base
+    try:
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+    except OSError as exc:
+        return {**base, "why": f"{type(exc).__name__}: {exc.strerror or exc}"}
+    records, bad, lines = [], 0, 0
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        lines += 1
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            bad += 1
+            continue
+        dt = parse_ts(rec.get("ts")) if isinstance(rec, dict) else None
+        if dt is None:
+            bad += 1
+            continue
+        records.append({"_dt": dt, "hook": rec.get("hook"), "rule": rec.get("rule") or "", "outcome": rec.get("outcome") or "",
+                        "cause": rec.get("cause") or ""})
+    return {**base, "status": "read", "why": "", "lines": lines, "bad": bad, "records": records}
+
+
+def drops_in_window(meter: dict, since: datetime, until: datetime) -> tuple[list[dict], list[dict]]:
+    """(drops of the guard's rule, drops with no rule) among the meter's records in [since, until). A no-rule record counts only when it
+    came from the routing writer (hook ``routing_events``, or no hook named): another producer's drop is not a lost guard line."""
+    inside = [r for r in meter["records"] if since <= r["_dt"] < until]
+    return ([r for r in inside if r["rule"] == RULE],
+            [r for r in inside if not r["rule"] and r["hook"] in (None, "", "routing_events")])
 
 
 def read_oracle_log(path: str | None, why: str = "") -> dict:
@@ -337,33 +412,59 @@ def _primary_matches(logged: Any, wanted: str) -> bool:
 
 def build_report(rows: Iterable[Any], since: datetime, until: datetime, *, seed: int | None = None, sample_size: int = DEFAULT_SAMPLE,
                  zone: tzinfo = timezone.utc, oracle_log: dict | None = None, primary: str | None = None, read_cut: bool = False,
-                 rerun: str | None = None) -> dict:
+                 rerun: str | None = None, drop_meter: dict | None = None) -> dict:
     """Everything the Done-when needs, from rows already read. Pure: no engine, no clock. Every count is of target-mode lines at or
-    after *since*; lines before it are only counted as a warning."""
+    after *since*; lines before it are only counted as a warning. Lines of a canary session (``canary-...``) count nowhere but their
+    own count line: not the first line, the days with a line, nor the denial, oracle, skip, error or crash totals."""
     stamped, unreadable = stamp(rows)
     windowed = in_window(stamped, since, until)
-    tgt = target_rows(windowed)
-    deny = denials(windowed)
-    before = [r for r in target_rows(stamped) if r["_dt"] < since]
+    canary_routing = [r for r in target_rows(windowed) if is_canary(r.get("session_id"))]
+    real = [r for r in windowed if not is_canary(r.get("session_id"))]
+    tgt = target_rows(real)
+    deny = denials(real)
+    before = [r for r in target_rows(stamped) if r["_dt"] < since and not is_canary(r.get("session_id"))]
     n_days = window_days(since, until, zone)
     first = min((r["_dt"] for r in tgt), default=None)
+    first_delay = None if first is None else first - since
+    no_line_days = [day for day, n in daily_counts(tgt, since, until, zone) if n == 0]
     log = oracle_log if oracle_log is not None else read_oracle_log(None, "not asked for")
-    log_items = [i for i in log["records"] if since <= i["_dt"] < until]
-    merged = merge_oracle(routing_oracle_items(windowed), log_items)
+    log_in = [i for i in log["records"] if since <= i["_dt"] < until]
+    canary_log = [i for i in log_in if is_canary(i["session"])]
+    log_items = [i for i in log_in if not is_canary(i["session"])]
+    merged = merge_oracle(routing_oracle_items(real), log_items)
+    merged_all = merged
     unattributed = 0
     if primary is not None:
         kept = [i for i in merged if i["primary"] is not None and _primary_matches(i["primary"], primary)]
         unattributed = sum(1 for i in merged if i["primary"] is None)  # an older or cut routing line carries no primary
         merged = kept
     by_source = Counter(i["source"] for i in merged)
-    errors = oracle_errors(windowed)
+    by_source_all = Counter(i["source"] for i in merged_all)
+    spellings = Counter("(none)" if i["primary"] is None else str(i["primary"]) for i in log_items)
+    errors = oracle_errors(real)
+    skips = oracle_skips(real)
     error_days = sorted({day_of(r, zone) for r in errors})
+    skip_days = sorted({day_of(r, zone) for r in skips})
     days_with = sorted({day_of(r, zone) for r in tgt})
     avg = len(deny) / n_days
     complete = soak_complete(since, until)
+    meter = drop_meter if drop_meter is not None else read_drop_meter(None, "not asked for")
+    drops_rule, drops_norule = drops_in_window(meter, since, until)
     report: dict[str, Any] = {
-        "since": since, "until": until, "tz": str(zone), "window_days": n_days, "rows_in_window": len(windowed),
+        "since": since, "until": until, "tz": str(zone), "window_days": n_days, "rows_in_window": len(real),
         "target_rows": len(tgt), "days_with_target_lines": days_with, "first_target_line": first,
+        "first_line_delay": first_delay, "late_start": first_delay is not None and first_delay > LATE_START, "days_without_target_lines": no_line_days,
+        "canary_excluded": len(canary_routing) + len(canary_log), "canary_routing": len(canary_routing), "canary_log": len(canary_log),
+        "crash_allow": sum(1 for r in real if r.get("outcome") == CRASH_ALLOW and r.get("rule") == RULE),
+        "crash_deny": sum(1 for r in deny if r["outcome"] == CRASH_DENY),
+        "oracle_counts_all": {"log_only": by_source_all["oracle.log"], "routing_only": by_source_all["routing"], "both": by_source_all["both"]},
+        "oracle_all": len(merged_all), "routing_rows_all": by_source_all["routing"] + by_source_all["both"],
+        "routing_rows": by_source["routing"] + by_source["both"], "primary_spellings": sorted(spellings.items(), key=lambda kv: (-kv[1], kv[0])),
+        "primary_matched_nothing": primary is not None and not merged and bool(merged_all),
+        "oracle_skips_per_day": daily_counts(skips, since, until, zone), "review_days": sorted(set(error_days) | set(skip_days)),
+        "drop_meter": {k: meter[k] for k in ("path", "status", "why", "lines", "bad")},
+        "drops_rule": len(drops_rule), "drops_rule_outcomes": sorted(Counter(r["outcome"] or "?" for r in drops_rule).items()),
+        "drops_no_rule": len(drops_norule),
         "target_before_since": len(before), "earliest_before_since": min((r["_dt"] for r in before), default=None),
         "soak_complete": complete, "soak_label": soak_label(since, until), "unreadable": unreadable + log["bad"], "unreadable_rows": unreadable,
         "read_cut": read_cut, "denials": len(deny), "per_day": daily_counts(deny, since, until, zone), "average_per_day": avg,
@@ -372,7 +473,7 @@ def build_report(rows: Iterable[Any], since: datetime, until: datetime, *, seed:
             "log_only": by_source["oracle.log"], "routing_only": by_source["routing"], "both": by_source["both"]},
         "oracle_unattributed": unattributed, "primary": primary,
         "oracle_by_changed": sorted(Counter(", ".join(i["changed"]) or f"({i['event']})" for i in merged).items(), key=lambda kv: (-kv[1], kv[0])),
-        "oracle_log": {k: log[k] for k in ("path", "status", "why", "lines", "bad")}, "oracle_skips": len(oracle_skips(windowed)),
+        "oracle_log": {k: log[k] for k in ("path", "status", "why", "lines", "bad")}, "oracle_skips": len(skips),
         "oracle_errors": len(errors), "oracle_errors_per_day": daily_counts(errors, since, until, zone), "oracle_error_days": len(error_days),
         "oracle_error_causes": sorted(Counter(str(r.get("escape_reason") or "?") for r in errors).items(), key=lambda kv: (-kv[1], kv[0])),
         "oracle_error_blind": bool(days_with) and len(error_days) / len(days_with) > ERROR_DAY_SHARE,
@@ -407,6 +508,17 @@ def verdict(rep: dict) -> str:
     if rep["oracle_error_blind"]:
         return head + (f"the denial bar is met but the oracle logged oracle_error on {rep['oracle_error_days']} of "
                        f"{len(rep['days_with_target_lines'])} days with a target-mode line (BLIND): not a pass")
+    withheld = []
+    if rep["late_start"]:
+        withheld.append(f"the first target-mode line came {rep['first_line_delay'] / timedelta(days=1):.1f} days after --since (the flip was not live)")
+    if rep["oracle_counts_all"]["routing_only"]:
+        withheld.append(f"{rep['oracle_counts_all']['routing_only']} routing oracle lines have no oracle.log line (oracle.log on this host is missing lines)")
+    if rep["drops_rule"]:
+        withheld.append(f"{rep['drops_rule']} guard routing events were dropped before the engine (drop meter)")
+    if rep["drop_meter"]["bad"]:
+        withheld.append(f"{rep['drop_meter']['bad']} drop meter lines could not be read (a drop of the rule may hide in them)")
+    if withheld:
+        return head + "the denial bar is met but " + "; ".join(withheld) + ": not a pass"
     return head + "MEETS the bar"
 
 
@@ -429,6 +541,15 @@ def render(rep: dict) -> str:
     if first is None:
         out.append("WARNING: no target-mode line at or after --since; nothing here says the guard ran under target (telemetry off, the flip "
                    "not made, or --since is wrong).")
+    else:
+        out.append(f"first target-mode line came {rep['first_line_delay'] / timedelta(days=1):.2f} days after --since")
+        if rep["late_start"]:
+            out.append(f"WARNING: the first target-mode line is more than {LATE_START / timedelta(days=1):g} day after --since: the flip was not "
+                       "live from --since; the pass is withheld (move --since to the first line, or find out why the guard was quiet).")
+    if rep["days_without_target_lines"]:
+        out.append(f"days with no target-mode line ({len(rep['days_without_target_lines'])}): " + ", ".join(rep["days_without_target_lines"]))
+    out.append(f"canary lines (session {CANARY_PREFIX}...) excluded from the denial and oracle totals: {rep['canary_excluded']} "
+               f"(routing {rep['canary_routing']}, oracle.log {rep['canary_log']})")
     if rep["target_before_since"]:
         out.append(f"WARNING: {rep['target_before_since']} target-mode lines predate --since (earliest {_fmt(rep['earliest_before_since'], zone)}); "
                    "right for a restart after a false allow, a wrong --since if this is the first soak. They are not counted.")
@@ -440,15 +561,39 @@ def render(rep: dict) -> str:
         out.append(f"WARNING: {rep['oracle_log']['bad']} oracle.log lines could not be read (not JSON, or no ts); exit 3.")
     out += ["", f"== guard denials under target: {rep['denials']} (by row: {rep['by_row'] or 'none'}) =="]
     out += [f"  {day}  {n}" for day, n in rep["per_day"]]
+    out.append(f"guard crashes: {CRASH_DENY} {rep['crash_deny']} (counted above as a denial), {CRASH_ALLOW} {rep['crash_allow']} (not a denial)")
+    if rep["crash_deny"] or rep["crash_allow"]:
+        out.append("WARNING: the guard crashed under target in this window: each crash needs an explanation on the bead (this does not by "
+                   "itself withhold the pass).")
+    meter = rep["drop_meter"]
+    if meter["status"] != "read":
+        out.append(f"drop meter: not found ({meter['path'] or meter['why']})")
+    else:
+        out.append(f"drop meter: {meter['lines']} lines read ({meter['path']}); drops of {RULE} in the window: {rep['drops_rule']}"
+                   + (f" (by outcome: {dict(rep['drops_rule_outcomes'])})" if rep["drops_rule"] else "")
+                   + f"; drops with no rule in the window: {rep['drops_no_rule']}")
+        if meter["bad"]:
+            out.append(f"WARNING: {meter['bad']} drop meter lines could not be read (not JSON, or no ts); a drop of the rule may hide in them; the pass is withheld.")
+    if rep["drops_rule"]:
+        out.append(f"WARNING: {rep['drops_rule']} routing events of {RULE} were dropped before the engine in this window: the routing table is "
+                   "missing lines; the pass is withheld.")
     out.append(rep["verdict"])
     log = rep["oracle_log"]
     c = rep["oracle_counts"]
     out += ["", f"== oracle lines under target: {len(rep['oracle'])} (skipped for lack of time: {rep['oracle_skips']}) =="]
     out.append(f"oracle.log: {log['lines']} lines read ({log['path']})" if log["status"] == "read" else f"oracle.log: not read ({log['why']})")
     out.append(f"log-only {c['log_only']}, routing-only {c['routing_only']}, both {c['both']}")
+    if rep["oracle_counts_all"]["routing_only"]:
+        out.append(f"WARNING: {rep['oracle_counts_all']['routing_only']} routing oracle_candidate rows have no oracle.log line: oracle.log on this "
+                   "host is missing lines (written on another host, or an append was lost); the pass is withheld.")
     if rep["primary"] is not None:
         out.append(f"--primary {rep['primary']}: oracle lines of that primary only; {rep['oracle_unattributed']} lines left out because "
                    "a routing line that names no primary cannot be placed")
+        out.append(f"  oracle lines: {len(rep['oracle'])} kept, {rep['oracle_all']} unfiltered; routing rows: {rep['routing_rows']} kept, "
+                   f"{rep['routing_rows_all']} unfiltered")
+        out.append("  primaries seen in oracle.log: " + (", ".join(f"{p} x{n}" for p, n in rep["primary_spellings"]) or "none"))
+        if rep["primary_matched_nothing"]:
+            out.append(f"WARNING: --primary matched nothing: check its spelling against {', '.join(p for p, _ in rep['primary_spellings']) or 'the lines above (none in oracle.log)'}")
     if not rep["oracle"]:
         out.append("WARNING: zero oracle lines in the window: a busy soak with none means the oracle is blind (or oracle.log was not read).")
     errs = rep["oracle_errors"]
@@ -459,6 +604,12 @@ def render(rep: dict) -> str:
     if rep["oracle_error_blind"]:
         out.append(f"WARNING: oracle_error on {rep['oracle_error_days']} of {len(rep['days_with_target_lines'])} days with a target-mode line "
                    f"(more than {ERROR_DAY_SHARE:.0%}): the oracle was blind on those days.")
+    out.append(f"oracle_skipped lines (the oracle ran out of time on a call): {rep['oracle_skips']} on "
+               f"{sum(1 for _, n in rep['oracle_skips_per_day'] if n)} days")
+    if rep["oracle_skips"]:
+        out += ["  per day: " + ", ".join(f"{day} {n}" for day, n in rep["oracle_skips_per_day"] if n)]
+    if rep["review_days"]:
+        out.append("review by hand (a day with oracle_error or oracle_skipped): " + ", ".join(rep["review_days"]))
     out.append("oracle lines per day:")
     out += [f"  {day}  {n}" for day, n in rep["oracle_per_day"]]
     out.append("by changed set:")
@@ -579,8 +730,9 @@ def main(argv: list[str] | None = None, now: datetime | None = None) -> int:
         return 1
     if cut:
         print(f"WARNING: --limit {args.limit}: a page came back full and was cut; the oldest rows are missing", file=sys.stderr)  # noqa: T201
+    meter = read_drop_meter(*drop_meter_path())  # a missing meter is "not found", never an error
     rep = build_report(rows, since, until, seed=args.seed, sample_size=args.sample_size, zone=zone, oracle_log=log, primary=args.primary,
-                       read_cut=cut, rerun=rerun_command(since, until, args))
+                       read_cut=cut, rerun=rerun_command(since, until, args), drop_meter=meter)
     print(render(rep))  # noqa: T201 -- the report is the output
     return 3 if rep["unreadable"] else 0
 

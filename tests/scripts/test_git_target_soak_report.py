@@ -20,9 +20,10 @@ REAL_DEFAULT_ORACLE_LOG = soak.default_oracle_log
 
 
 @pytest.fixture(autouse=True)
-def _no_ambient_oracle_log(monkeypatch):
-    """main() reads the account's real oracle.log by default; a test never does."""
+def _no_ambient_oracle_log(monkeypatch, tmp_path):
+    """main() reads the account's real oracle.log and drop meter by default; a test never does."""
     monkeypatch.setattr(soak, "default_oracle_log", lambda: (None, "no log in tests"))
+    monkeypatch.setenv(soak.DROP_ENV, str(tmp_path / "no-such-dropped-writes.jsonl"))
 
 
 def row(outcome: str, *, days_ago: float = 1.0, rule: str = soak.RULE, session: str = "s1", command: str = "git commit -m x",
@@ -60,6 +61,15 @@ def log_of(tmp_path, recs=(), raw=()) -> dict:
 
 def report(rows, **kw):
     return soak.build_report(rows, SINCE, NOW, **kw)
+
+
+def mem_log() -> dict:
+    """An oracle.log already read, holding the one line ``live_oracle()`` has in the routing table: with it no oracle line is
+    routing-only, which withholds the pass."""
+    dt = NOW - timedelta(days=2)
+    rec = {"event": "candidate", "changed": ["head"], "candidate_command": "git commit -m y", "old_scan": "allow", "truncated": False, "ts": dt, "_dt": dt,
+           "session": "s1", "seen_by": "git status", "primary": "/repo", "source": "oracle.log"}
+    return {"path": "oracle.log", "status": "read", "why": "", "lines": 1, "bad": 0, "records": [rec]}
 
 
 def full_soak(n: int = 28) -> list[dict]:
@@ -136,7 +146,7 @@ def test_an_epoch_number_ts_is_read():
 
 def test_per_day_counts_include_empty_days_and_the_average_is_over_the_window():
     rows = [row("target:target_deny_A", days_ago=13.5)] * 28 + [row("target:target_deny_A", days_ago=0.5)] * 14 + [live_oracle()]
-    rep = report(rows)
+    rep = report(rows, oracle_log=mem_log())
     assert rep["window_days"] == 14
     assert len(rep["per_day"]) == 15  # 12:00 to 12:00 touches 15 calendar days
     assert sum(n for _, n in rep["per_day"]) == 42
@@ -147,10 +157,10 @@ def test_per_day_counts_include_empty_days_and_the_average_is_over_the_window():
 
 def test_the_bar_is_strict_less_than_ten_a_day():
     at_bar = [row("target:target_deny_A", days_ago=(i % 14) + 0.1) for i in range(140)] + [live_oracle()]
-    rep = report(at_bar)
+    rep = report(at_bar, oracle_log=mem_log())
     assert rep["average_per_day"] == 10.0
     assert "FAILS the bar" in soak.render(rep)
-    assert "MEETS the bar" in soak.render(report(at_bar[:139] + [live_oracle()]))
+    assert "MEETS the bar" in soak.render(report(at_bar[:139] + [live_oracle()], oracle_log=mem_log()))
 
 
 def test_a_strict_flood_does_not_move_the_average():
@@ -202,7 +212,7 @@ def test_one_second_short_of_fourteen_days_is_incomplete_and_reads_thirteen_poin
 
 
 def test_exactly_fourteen_days_is_complete_and_can_meet_the_bar():
-    rep = report([row("target:target_deny_A", days_ago=1), live_oracle()])
+    rep = report([row("target:target_deny_A", days_ago=13.5), live_oracle()], oracle_log=mem_log())
     assert rep["soak_complete"] is True and "MEETS the bar" in soak.render(rep)
 
 
@@ -589,7 +599,8 @@ def test_main_reads_rows_from_a_file_prints_the_rerun_command_first_and_the_coun
 def test_main_with_a_full_soak_meets_the_bar(tmp_path, capsys):
     path = tmp_path / "rows.json"
     path.write_text(json.dumps(full_soak()), encoding="utf-8")
-    assert soak.main(["--since", SINCE.isoformat(), "--rows-json", str(path)], now=NOW) == 0
+    log = log_of(tmp_path, [log_rec()])
+    assert soak.main(["--since", SINCE.isoformat(), "--rows-json", str(path), "--oracle-log", log["path"]], now=NOW) == 0
     assert "MEETS the bar" in capsys.readouterr().out
 
 
@@ -625,9 +636,9 @@ def test_oracle_errors_are_counted_by_day_and_cause_and_are_never_candidates_or_
 
 def test_oracle_errors_on_more_than_a_tenth_of_the_days_withhold_the_pass():
     # full_soak has target-mode lines on 14 UTC days: one error day is 1/14 (under a tenth), two are 2/14 (over it)
-    one = report(full_soak() + [row(soak.ORACLE_ERROR, days_ago=3.2, reason="SpawnFailed: timeout")])
+    one = report(full_soak() + [row(soak.ORACLE_ERROR, days_ago=3.2, reason="SpawnFailed: timeout")], oracle_log=mem_log())
     two = report(full_soak() + [row(soak.ORACLE_ERROR, days_ago=3.2, reason="SpawnFailed: timeout"),
-                                row(soak.ORACLE_ERROR, days_ago=5.5, reason="SpawnFailed: timeout")])
+                                row(soak.ORACLE_ERROR, days_ago=5.5, reason="SpawnFailed: timeout")], oracle_log=mem_log())
     assert len(one["days_with_target_lines"]) == 14
     assert not one["oracle_error_blind"] and "MEETS" in one["verdict"]
     assert two["oracle_error_blind"] and "BLIND" in two["verdict"] and "MEETS" not in two["verdict"]
