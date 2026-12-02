@@ -269,13 +269,20 @@ def test_the_xdist_shape_names_the_failure_and_no_running_test() -> None:
     assert wp._summary(_verdict(watch)) == "failed (exit 1) after 3s: 1 failed: t.py::test_bad"
 
 
-def test_a_header_a_test_printed_mid_run_does_not_hide_the_hung_test(tmp_path: Path) -> None:
-    # The critic's repro (-s): a test prints a header at the start of a line, the next test hangs. The stall report must still
-    # name the hung test, as it did before the end-section handling existed.
-    body = ("import time\n"
-            "def test_printer():\n    print('\\n' + '=' * 30 + ' warnings summary ' + '=' * 30, flush=True)\n"
-            "def test_hang():\n    time.sleep(60)\n")
-    code, status, out = _watch(tmp_path, body, "--stall", "10", "--faulthandler-timeout", "1", pytest_args=("-s",))
+_PRINTED_HEADERS = {
+    "warnings": ("def test_printer():\n    print('\\n' + '=' * 30 + ' warnings summary ' + '=' * 30, flush=True)\n"
+                 "def test_hang():\n    time.sleep(60)\n"),
+    "session-start": ("def test_hang():\n    print('\\n' + '=' * 25 + ' test session starts ' + '=' * 25, flush=True)\n"
+                      "    time.sleep(60)\n"),
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_PRINTED_HEADERS))
+def test_a_header_a_test_printed_mid_run_does_not_hide_the_hung_test(tmp_path: Path, shape: str) -> None:
+    # The critic's repros (-s): a test prints an end-section or session-start header at the start of a line while the run is
+    # live. The stall report must still name the hung test, as it did before the header handling existed.
+    code, status, out = _watch(tmp_path, "import time\n" + _PRINTED_HEADERS[shape], "--stall", "10",
+                               "--faulthandler-timeout", "1", pytest_args=("-s",))
     assert (code, status["state"]) == (wp.EXIT_STALLED, "stalled"), out
     assert status["current_test"] == "test_case.py::test_hang", out
     assert "in test_case.py::test_hang" in out

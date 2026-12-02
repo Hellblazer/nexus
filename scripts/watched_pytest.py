@@ -188,7 +188,6 @@ class _Watch:
         if _SESSION_START.match(text):
             self._ended, self._section, self._counts = False, None, None
             self._short_failed, self._short_errors, self._section_errors = [], [], []
-            self.current_test = None
             return False
         if header := _END_SECTION.match(text):
             self._ended = True
@@ -446,7 +445,7 @@ def notify_request(url: str, status: Status, host: str) -> urllib.request.Reques
         # With a named test the tail is mostly faulthandler frames from the bottom of
         # pytest's stack; the log and the status file carry them. Without one, the
         # tail is the only clue.
-        lines.append(f"log: {status.log}" if status.current_test or status.failed_count or status.error_count else "\n".join(status.tail[-5:]))
+        lines.append(f"log: {status.log}" if status.current_test else "\n".join(status.tail[-5:]))
     message = "\n".join(lines)
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme == "ntfy":
