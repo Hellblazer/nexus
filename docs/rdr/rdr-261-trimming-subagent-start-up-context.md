@@ -82,6 +82,18 @@ each agent's own Next Step target, research 14; codebase-deep-analyzer's role
 text under Relay Reception). The rest is near-identical across all ten agents
 and repeats what the SubagentStart hook already injects (research 4).
 
+*Superseded at close (2026-12-02).* The reasoning above is kept as the
+record of what was believed. Two parts of it did not hold. First, the hook
+did not already inject the tier-read order for every type: it skips the
+storage blocks for the code-review and code-nav types (research 4), so for
+the reviewers the order was in the body and nowhere in the hook before the
+cut. Second, moving the protocol to the hook alone lowered the agents' own
+tier reads (the close finding, Phase 2, "What the close found"). The
+start-of-work reads line is therefore repeated on purpose at the top of
+each of the ten bodies (8.5.15), and the protocol now has several homes:
+those ten lines, the hook's protocol block and its T1 lines, and
+`CONTEXT_PROTOCOL.md`.
+
 #### Gap 3: The trim must not lose a rule a reviewer applies
 
 Dropping CLAUDE.md from a reviewer drops the project rules it checks a diff
@@ -406,6 +418,14 @@ the Claude Code hooks reference, and a reading of `conexus/agents/*.md`,
 5. **The protocol block** (`_AGENT_PROTOCOL`) in the existing conexus
    SubagentStart string, for `conexus:` agent types, the local copies and a user-scope agent `nx agents
    install` composed from a conexus body.
+
+   *Superseded at close (2026-12-02), items 4 and 5.* Item 4 as written moves
+   all the shared protocol text out of the bodies. At close the start-of-work
+   reads line was put back at the top of each of the ten bodies, because the
+   hook channel alone lowered the agents' own tier reads (the close finding,
+   Phase 2, "What the close found"; fix `18fc00eb8d` and `037eb0f503`,
+   conexus 8.5.15). The protocol block is no longer the only home of that
+   rule.
 
 There is no CLAUDE.md fallback: a project without the setting has no agent
 with `omitClaudeMd`, so it has nothing to restore.
@@ -807,6 +827,17 @@ because the hook's text is always in the first turn and a file is read only
 when the agent chooses to read it. The audit is the evidence on choosing: 30
 of 40 conexus skills had no call in 19 days.
 
+*Superseded at close (2026-12-02).* The comparison above is between a hook
+and a file the agent must choose to read. It left out a third place, the
+agent body, and the close found that the place matters. The body sits in the
+system prompt; the hook's text arrives as a late attachment. After the body
+cut moved the pre-flight reads into the hook's block, the reads fell
+(`nexus-deep-analyst`'s diagnosis, bead nexus-y1ijm.4 comment, 2026-12-02
+10:22, recorded in the close finding, Phase 2). The later position as the
+cause is that diagnosis's reading, not an isolated test; the three-dispatch
+check after the fix shows the body line works, not a rate. "Always in the
+first turn" did not make the hook's text equal to the body's in effect.
+
 **The bodies.** Each plugin body keeps:
 
 - its frontmatter, its role (what it checks, how it reasons), its Ship-when
@@ -875,6 +906,12 @@ any project can do the same with its own copies. Putting the shared protocol
 in the hook replaces up to ten copies with one and uses a channel that is
 already in every first turn.
 
+*Superseded at close (2026-12-02).* The last sentence no longer describes
+the design. The hook channel alone lowered self-initiated tier reads (the
+close finding, Phase 2), so each of the ten bodies again opens with a
+start-of-work reads line, repeated on purpose (8.5.15). The rest of the
+paragraph still holds.
+
 ## Alternatives Considered
 
 ### Alternative 1: Trim only the hook and the bodies, keep CLAUDE.md
@@ -938,6 +975,11 @@ enforces the read. If Phase 1 is delayed, it is the fallback (Failure Modes).
   nexus directory.
 - Positive: the shared protocol has one home, so a protocol change is one
   edit.
+  *Superseded at close (2026-12-02).* It has several homes now: the
+  start-of-work line in each of the ten bodies, the hook's protocol block and
+  its T1 lines, and `CONTEXT_PROTOCOL.md`. A change to the tier-read rule is
+  an edit in each of them. The repetition is the cost of the fix for the
+  lowered reads (the close finding, Phase 2).
 - For other plugin users: their agents keep CLAUDE.md. What changes for them
   is the body cuts and the protocol block, with the saving those bring and
   one cost: in the version-skew window (a plugin that updated while the nx
@@ -1004,6 +1046,18 @@ enforces the read. If Phase 1 is delayed, it is the fallback (Failure Modes).
   the upgrade at the first session that has it, so the cost is one session
   per skew, while a pointer would add text to every first turn of all ten
   agents, for every user, for good, to cover that one session.
+  *Superseded at close (2026-12-02).* Two claims in this risk were
+  falsified. The exposure was not limited to skew sessions: with the hook
+  and the bodies in lockstep, the hook channel alone still lowered the
+  agents' own tier reads (the close finding, Phase 2, "What the close
+  found"). And the rejection of a per-body line did not stand: 8.5.15
+  (`18fc00eb8d`, `037eb0f503`) put a start-of-work reads line at the top of
+  each of the ten bodies. It is not a pointer to the block; it names the
+  three reads and the one valid skip itself. The cost this paragraph weighed
+  (added text in the first turn of all ten agents, for every user) was
+  accepted. That the line also narrows the skew window, because a body that
+  carries it does not depend on the hook for the reads, is inferred, not
+  measured.
 - **Risk**: a Claude Code client older than 2.1.271 rejects the unknown key
   on a project agent.
   **Mitigation**: Phase 0 Step 1 checks this before any code. Only nexus
@@ -1900,10 +1954,28 @@ about 2.25k less 0.46k, substantive-critic (27.0 to 19.9 KB) about 2.6k less
 
 Measured at Activation Step 3 (2026-12-01): the reviewer-copy first turn was 54.4k to 56.2k in the nexus directory, not the
 predicted 44.9k. That prediction is not met, though the 72k bar is. The close critique
-(`nexus_rdr/261-close-critique-2026-12-02`, S2) found the RDR had not reconciled the two. The reason is inferred, not measured: the
-prediction took the 12,688-token Skill saving from the linked-worktree variant (the primary-checkout run of variant d was never made,
-as the paragraph above says). The measured turns sit 1.4k to 3.2k under the primary checkout's omit-only figure of 56,533 plus 1.1k (57.6k), which fits
-most of the Skill saving not appearing there. The worktree prediction of about 40.0k was not measured.
+(`nexus_rdr/261-close-critique-2026-12-02`, S2) found the RDR had not reconciled the two. An earlier version of this paragraph gave a
+reason, that the prediction took the 12,688-token Skill saving from the linked-worktree variant, and marked it inferred. The second
+close critique (`nexus_rdr/261-close-critique-2026-12-02-r2`, S4) checked the Activation Step 3 transcripts, and they do not fit that
+reason. What they show, read from the four subagent transcripts of session 82180959-b94a-4da8-9878-2fdf7d8da0ca (agents af3e8e25b4a8e20e9
+and a66a3d984fcc9f6e4, nexus-code-review-expert; a1d9a68527b33dada, nexus-substantive-critic; ada59e12f953f4411, nexus-test-validator;
+all started 2026-12-01 about 19:27 UTC), is:
+
+- The reviewer copies did drop the skill listing. The test-validator copy, which keeps Skill, carries a `skill_listing` attachment: 68,516
+  characters as the transcript records the attachment (the listing text in it is 30,169 characters, for 154 skills). The three
+  reviewer-copy transcripts carry none.
+- Their first turns did not come out below the validator's. The first call's `cache_creation_input_tokens` are 54,766 and 54,424
+  (code-review-expert) and 56,187 (substantive-critic), against 54,626 for the test-validator.
+- Disallowing Skill makes the Artifact tool's description carry the artifact-design skill's contract inline (the text says the skill "is not
+  available in this session, so its rules follow here"): 32,713 characters in the reviewer copies' request, 21,983 in the validator's.
+  That is 10,730 characters, about 4k tokens at the 2.7 bytes a token used above (inferred from that ratio, not tokenised).
+- The reviewer copies keep the two Context7 tools (`resolve-library-id`, `query-docs`: 1,839 and 784 characters of description); the
+  validator's request has neither.
+
+So the Skill disallow does remove the listing, and part of what it saves comes back through the Artifact description and the Context7
+tools. The net saving of the Skill disallow on a reviewer copy is unmeasured: no pair of transcripts differs in that one setting. This bears
+on accept ruling 1 below, which chose the disallow on the strength of the probe's listing measurement, and leaves the ruling as it is. The
+worktree prediction of about 40.0k was not measured either.
 
 ## Finalization Gate
 
