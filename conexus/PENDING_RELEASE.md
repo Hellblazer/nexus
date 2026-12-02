@@ -43,28 +43,8 @@ above -- still declared there is correct, not stale -- and stays exactly where
 it is until moved back deliberately.
 
 ---
-## Awaiting the next release (pinned: v8.5.14)
+## Awaiting the next release (pinned: v8.5.15)
 
 ONE PATH PER BULLET, on the bullet's FIRST line.
-
-- `conexus/agents/architect-planner.md`: the body opens with one line telling the agent to run the Agent protocol's start-of-work reads (T3 search, T2 memory_search, T1 scratch search) before substantive work. It pairs with the SubagentStart hook's T1 wording (src/nexus/hooks/subagent_start.py) and ships with the client release that carries it, nexus-y1ijm.4.
-
-- `conexus/agents/code-review-expert.md`: the body opens with one line telling the agent to run the Agent protocol's start-of-work reads (T3 search, T2 memory_search, T1 scratch search) before substantive work. It pairs with the SubagentStart hook's T1 wording (src/nexus/hooks/subagent_start.py) and ships with the client release that carries it, nexus-y1ijm.4.
-
-- `conexus/agents/codebase-deep-analyzer.md`: the body opens with one line telling the agent to run the Agent protocol's start-of-work reads (T3 search, T2 memory_search, T1 scratch search) before substantive work. It pairs with the SubagentStart hook's T1 wording (src/nexus/hooks/subagent_start.py) and ships with the client release that carries it, nexus-y1ijm.4.
-
-- `conexus/agents/debugger.md`: the body opens with one line telling the agent to run the Agent protocol's start-of-work reads (T3 search, T2 memory_search, T1 scratch search) before substantive work. It pairs with the SubagentStart hook's T1 wording (src/nexus/hooks/subagent_start.py) and ships with the client release that carries it, nexus-y1ijm.4.
-
-- `conexus/agents/deep-analyst.md`: the body opens with one line telling the agent to run the Agent protocol's start-of-work reads (T3 search, T2 memory_search, T1 scratch search) before substantive work. It pairs with the SubagentStart hook's T1 wording (src/nexus/hooks/subagent_start.py) and ships with the client release that carries it, nexus-y1ijm.4.
-
-- `conexus/agents/deep-research-synthesizer.md`: the body opens with one line telling the agent to run the Agent protocol's start-of-work reads (T3 search, T2 memory_search, T1 scratch search) before substantive work. It pairs with the SubagentStart hook's T1 wording (src/nexus/hooks/subagent_start.py) and ships with the client release that carries it, nexus-y1ijm.4.
-
-- `conexus/agents/developer.md`: the body opens with one line telling the agent to run the Agent protocol's start-of-work reads (T3 search, T2 memory_search, T1 scratch search) before substantive work. It pairs with the SubagentStart hook's T1 wording (src/nexus/hooks/subagent_start.py) and ships with the client release that carries it, nexus-y1ijm.4.
-
-- `conexus/agents/strategic-planner.md`: the body opens with one line telling the agent to run the Agent protocol's start-of-work reads (T3 search, T2 memory_search, T1 scratch search) before substantive work. It pairs with the SubagentStart hook's T1 wording (src/nexus/hooks/subagent_start.py) and ships with the client release that carries it, nexus-y1ijm.4.
-
-- `conexus/agents/substantive-critic.md`: the body opens with one line telling the agent to run the Agent protocol's start-of-work reads (T3 search, T2 memory_search, T1 scratch search) before substantive work. It pairs with the SubagentStart hook's T1 wording (src/nexus/hooks/subagent_start.py) and ships with the client release that carries it, nexus-y1ijm.4.
-
-- `conexus/agents/test-validator.md`: the body opens with one line telling the agent to run the Agent protocol's start-of-work reads (T3 search, T2 memory_search, T1 scratch search) before substantive work. It pairs with the SubagentStart hook's T1 wording (src/nexus/hooks/subagent_start.py) and ships with the client release that carries it, nexus-y1ijm.4.
 
 ## Deferred to the next client release

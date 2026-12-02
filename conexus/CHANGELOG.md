@@ -1,5 +1,11 @@
 # Changelog
 
+## [8.5.15] - 2026-12-02
+
+Plugin version aligned with conexus 8.5.15. These plugin changes become live at this pin; the list below is the ledger `conexus/PENDING_RELEASE.md` carried.
+
+- `conexus/agents/` (architect-planner, code-review-expert, codebase-deep-analyzer, debugger, deep-analyst, deep-research-synthesizer, developer, strategic-planner, substantive-critic, test-validator) -- each cut body opens with the start-of-work reads line again (T3, T2 and T1 before substantive work), with the independent-reviewer exception for T1; since 8.5.12 the line lived only in the SubagentStart protocol block and agents skipped it (nexus-y1ijm.4).
+
 ## [8.5.14] - 2026-12-01
 
 Plugin version aligned with conexus 8.5.14. These plugin changes become live at this pin; the list below is the ledger `conexus/PENDING_RELEASE.md` carried.
