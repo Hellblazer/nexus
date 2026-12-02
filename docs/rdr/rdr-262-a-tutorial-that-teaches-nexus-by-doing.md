@@ -81,18 +81,24 @@ The install guide ends at a working CLI and plugin, and the getting-started
 page (`web/getting-started.html`) takes the user through indexing, search,
 notes, research, RDRs, the session handoff and upkeep (262-research-2). Then it
 stops. The step from "I can search" to "I run agents, sessions and reviews the
-way nexus is built for" has no guide. A user who wants it today reads the
-maintainers' instruction file and guesses which parts apply to them.
+way nexus is built for" is explained on two other pages of the site, but
+nothing lets a user do those steps, check the result, undo it and pick up
+later (Gap 2).
 
-#### Gap 2: The working-well topics are taught only in maintainer text
+#### Gap 2: The working-well topics are explained but cannot be practised
 
-The threads board, asks, the T1 brief for subagents and worktree practice are
-explained in `AGENTS.md` (line 135, the board and ask format) and in
-`docs/agents/` (threads-board, t1-sub-agent-contract, worktrees), which are
-written for people building nexus (262-research-3). User documentation names
-asks and the mailbox only in the conexus README's skill table. The one user
-document on subagent git modes and settings precedence is `docs/settings.md`.
-A user cannot learn these topics from user-facing text.
+The site explains most of them. `web/how-agents-ship.html` covers worktrees,
+the threads board, the "Ship when" line ("both reviewers judge the change
+against that line") and `nx ask answer`; `web/coordination.html` covers
+`mailbox_send`, `tuple_in`, the channel, and the drain hook that "still
+delivers the message at your next prompt". Two topics have no user page: the
+T1 brief for subagents (the how-agents-ship page never names T1 or scratch)
+is explained only in maintainer text (`docs/agents/t1-sub-agent-contract.md`,
+262-research-3), and subagent git modes and settings precedence only in
+`docs/settings.md`. What no page offers is practice: a place to do each step,
+a check that says whether it worked, an undo, and a record of where the
+learner stopped. Each lesson states, in its Deeper section, what it adds over
+the page it links.
 
 #### Gap 3: The docs are not on the user's machine
 
@@ -109,7 +115,12 @@ user's real projects use. Nothing names a sandbox, and nothing lists what a
 trial created so it can be removed. Some records cannot be removed at all:
 mailbox rows have no delete and expire after their retention (seven days for a
 mailbox), and mail to an ended session is still stored (262-research-6). A
-lesson that sends mail carelessly leaves rows the learner cannot clear.
+lesson that sends mail carelessly leaves rows the learner cannot clear. Some
+commands write in places the learner did not name: `nx ask answer` writes an
+answer record and posts a mail row to the asking session (`ask.py:983`,
+`:1015-1026`), and `nx index repo` registers the repository in the nexus
+config directory and the catalog (`index.py:53-56`, `:236`) (262-research-14,
+-15).
 
 #### Gap 5: No resumable progress
 
@@ -142,7 +153,7 @@ No earlier RDR proposes a tutorial.
 | RDR-253 (accepted) | Precedent | Session identity: a board entry is found by its `identity:` line first and its `session:` line otherwise. Lesson 5's board entry carries the `session:` line, which every session has. |
 | RDR-259 (closed) | Origin of a binding rule | Plugin text reaches every user unless a setting turns it on, and nexus-only names stay out of plugin text. The lessons are plugin text and obey it. Its rule that project-supplied text is shown with a label naming where it came from is the model for team lessons (lesson 8). |
 | RDR-260 (accepted) | Origin of what lesson 6 teaches | The `"target"` mode of `subagent_git`. Lesson 6 shows the three modes and the strictest-wins rule from `docs/settings.md`. |
-| RDR-261 (accepted) | Precedent | It cut subagent start-up context and holds plugin text to the context budget. This RDR states its byte cost against the same budget and keeps per-turn context small by loading one lesson at a time. |
+| RDR-261 (accepted) | Precedent | It cut subagent start-up context and holds plugin text to the context budget. This RDR states its byte cost against the same budget and keeps context small by loading only the lessons the learner reaches. |
 | Web getting-started lessons (`web/getting-started.html`) | Precedent and boundary | Seven numbered lessons and an appendix on indexing, search, knowledge, research, RDRs, the handoff and upkeep. One teacher per topic (D1): the tutorial does not repeat them, links to them, and the page gains a "next" link to the tutorial and the paste prompt. |
 
 ## Context
@@ -218,7 +229,7 @@ from the working tree while drafting.
 | `scripts/context_budgets.py` | Yes | Counts every git-tracked `.md` matched by `<plugin>/skills/**.md` (and agents, commands, resources) at any depth (`KINDS`, line 49; `measure`, lines 83-87). The fixture already lists `conexus/skills/nexus/reference.md` and `writing-nx-skills/promotion.md`, files beside a SKILL.md. Lesson files count. |
 | `nx ask` (`src/nexus/commands/ask.py`) | Yes | Reads the board from T2 project `threads`, a constant (`THREADS_PROJECT`, line 47); writes answer records to T2 project `asks` (`ASKS_PROJECT`, line 48). Neither can be pointed at a sandbox project. |
 | `nx memory delete`, `nx scratch delete/clear`, `nx store delete`, `nx collection delete` | Yes | `memory.py:302`, `scratch.py:285` and `:307`, `store.py:739`, `collection.py:566` (262-research-6). |
-| `nx settings show` | Yes | "prints what applies in the directory you are in, and where each value came from" (`docs/settings.md:5`; `settings_cmd.py:88`). |
+| `nx settings show` | Yes | "prints what applies in the directory you are in, and where each value came from" (`docs/settings.md:5`; `settings_cmd.py:87`). |
 | Mailbox and push delivery | Docs | `docs/tuple-space.md:157` (mailbox retention 7 days), `:337-347` (the channel needs a launch flag; the dialog-free form needs a managed-settings allowlist), `:360` (the drain hook claims waiting mail on every prompt), `:382` (mail to an ended session is stored until it expires). |
 | Claude Code plugin path substitution | Lint docstring | Braced `${CLAUDE_PLUGIN_ROOT}` is substituted in plugin markdown; not re-tested here. |
 | `claude plugin eval` stand-ins | README | MCP servers run only as stand-ins; outcome cases need `--scaffold`; `--allow-tools Bash` needs a sandbox backend (`conexus/evals/README.md`). |
@@ -240,19 +251,25 @@ from the working tree while drafting.
   `class="lesson"` sections), with the twelve topics as sub-sections.
   *Source: T2 `nexus_rdr/262-research-2`.*
 - **✅ Verified** (source search) — The threads board, asks, the T1 dispatch
-  brief and worktree practice are taught only in maintainer text
+  brief and worktree practice are written up for maintainers
   (`AGENTS.md:135`, `docs/agents/threads-board.md`,
-  `docs/agents/t1-sub-agent-contract.md`, `docs/agents/worktrees.md`); user
-  docs mention asks and the mailbox only in the conexus README skill table;
+  `docs/agents/t1-sub-agent-contract.md`, `docs/agents/worktrees.md`);
   `docs/settings.md` is the one user doc on subagent_git modes and settings
-  precedence. *Source: T2 `nexus_rdr/262-research-3`.*
+  precedence. *Source: T2 `nexus_rdr/262-research-3`.* Correction after gate
+  round 1: the user site also explains the board, asks, worktrees and review
+  (`web/how-agents-ship.html`) and mail and the channel
+  (`web/coordination.html`); only the T1 brief and subagent_git lack a user
+  page (Gap 2).
 - **✅ Verified** (source search) — Plugin text reaches every user
   (`AGENTS.md:84`, `docs/agents/plugin-audiences.md`): no nexus-only ids,
   branches, hosts or person names. Module-level text constants and hook
-  registrations are declared in `tests/plugin-audience.yaml`;
+  registrations are declared in `tests/plugin-audience.yaml`.
   `tests/test_user_wording_lexicon.py` scans the frontmatter description of
-  every skill, agent and command, and not their bodies.
-  *Source: T2 `nexus_rdr/262-research-4`.*
+  every skill, agent and command, and its
+  `test_no_skill_file_names_an_internal_id_or_person` scans "every line of
+  every file under the skills directory" through `rglob("*")`
+  (`:502-523`), so lesson files are scanned already. *Source: T2
+  `nexus_rdr/262-research-4`; corrected by `262-research-16`.*
 - **✅ Verified** (source search) — Context budget:
   `tests/fixtures/context-budgets.txt` sets an alarm of 850,000 bytes on the
   total; its 88 entries sum to 746,544 bytes, leaving 103,456 bytes below the
@@ -301,7 +318,9 @@ Two facts found while drafting, beyond the recorded findings:
 
 - **✅ Verified** (source search) — `nx ask` reads only T2 project `threads`
   and writes answers only to T2 project `asks` (`ask.py:47-48`). A lesson that
-  teaches asks must write one entry on the learner's real board.
+  teaches asks must write one entry on the learner's real board, and its
+  answer writes a record in `asks` and posts a mail row to the asking session
+  (`ask.py:983`, `:1015-1026`; 262-research-15).
 - **✅ Verified** (source search) — No `web/` page covers `subagent_git` or
   the settings files; `web/how-agents-ship.html` covers worktrees, asks and
   review, `web/coordination.html` covers mail between sessions, and the
@@ -323,13 +342,35 @@ Two facts found while drafting, beyond the recorded findings:
   tree, as the getting-started page already links `docs/storage-tiers.md`. No
   new web page. — **Method**: Source Search
 - [x] D4's "never the learner's real projects" holds for every lesson. —
-  **Status**: False for lesson 5: `nx ask` reads only the `threads` project
-  and writes only to `asks` (`ask.py:47-48`). Decided by the author while
-  drafting: lesson 5 writes one entry titled `tutorial-board` in the learner's
-  real board and one answer record in `asks`, says so before it writes, and
-  its Undo deletes both by exact title. The rule now reads: no lesson writes
-  to a learner's project except these two named records, and none reads or
-  changes anything the learner wrote. — **Method**: Source Search
+  **Status**: False for lessons 1, 5 and 7 as first drafted (gate round 1;
+  census of every lesson's writes in 262-research-14 and -15). Lesson 1's
+  index fallback would have written the repository registry ("`return
+  nexus_config_dir() / "repos.json"`", `index.py:53-56`) and catalog entries
+  (`index.py:236`). Lesson 7's conexus reviewers must write a T2 gate record
+  ("the T2 gate record, which is mandatory", `substantive-critic.md:37`,
+  `code-review-expert.md:103`) and are told to `store_put` pattern documents
+  and run `bd create`. Lesson 5's `nx ask` reads only `threads` and writes
+  only to `asks` (`ask.py:47-48`), and its answer also posts a mail row
+  addressed `mailbox/{to}`, where `to = ask.identity or ask.session_id`
+  (`ask.py:1015-1026`). Decided by the author: lesson 1 indexes nothing and
+  links to the getting-started lessons; lesson 7 starts `general-purpose`
+  agents with read-only reviewer briefs that write nothing, and names the
+  conexus reviewer agents for depth; lesson 5 names every write in its Do:
+  the board entry `threads/tutorial-board`, the answer record in `asks`
+  (title `<session id>/<ask id>/<version>`, `console/threads.py:863-874`), and
+  the reply mail row to the learner's own session, which the lesson claims
+  with `tuple_in` and consumes with `tuple_ack`. Lesson 5 answers through the
+  mediator route, which writes no `ask-cli-sender` file: it takes "`sender =
+  str(uuid.UUID(s.session().strip()))`" (`ask.py:945`), and only `--via cli`
+  calls `s.cli_sender()` (`:935`), the function that writes that file
+  (`:181-208`). The rule now reads: every write a lesson makes is named in its
+  Do and in the progress record's `created:` lines; outside sandbox names, a
+  lesson writes only lesson 5's two records (the board entry and the answer
+  record, which its Undo deletes) and the mail rows of lessons 4 and 5, both
+  in the learner's own mailbox and both claimed with `tuple_in` and
+  acknowledged with `tuple_ack` by the lesson (or by the drain hook first,
+  which the Undo reports); no lesson reads or changes anything the learner
+  wrote. — **Method**: Source Search
 - [ ] Tutorial patterns from vimtutor and rustlings (sandbox, checker,
   persisted progress, small lessons) carry over to a model-run tutorial. —
   **Status**: The patterns themselves are documented (262-research-13); that
@@ -339,10 +380,13 @@ Two facts found while drafting, beyond the recorded findings:
   in an installed plugin. — **Status**: Unverified for this skill; the
   pattern is in use (`writing-nx-skills` reads `promotion.md`). Phase 1 Step 1
   checks it. — **Method**: Source Search; Spike at Step 1
-- [ ] `nx index repo` on a fresh `git init` directory with a few files makes a
-  collection the learner can search and then delete. — **Status**: Unverified;
-  checked in Phase 1 Step 3 before lesson 1's fallback is written. —
-  **Method**: Spike
+- [ ] `store_put` to the subject `tutorial-scratch` makes a collection whose
+  label `nx collection delete` accepts. — **Status**: Unverified: `store_put`
+  takes "a bare subject area, never a placeholder or a pre-rendered
+  four-segment/model-token name" (`core.py:6405`), so the label it creates
+  may differ from the subject (262-research-14). Checked in Phase 1 Step 4
+  before lesson 2's Undo is written. (Lesson 1's `nx index repo` fallback,
+  the earlier spike here, is dropped.) — **Method**: Spike
 - [ ] An eval can complete lesson 1 with stand-ins for the nexus tools and a
   stub `nx` on the path. — **Status**: Unverified; the README documents
   stand-ins and stub logs, not this combination. Checked in Phase 2 Step 2. —
@@ -377,20 +421,24 @@ eight lessons:
 
 1. Setup check and the three tiers: `nx doctor`, `nx settings show`, what
    T1, T2 and T3 are for. Checks for an index; when there is none, links to
-   the getting-started page or indexes the sandbox directory.
+   the getting-started lessons and indexes nothing. On a host without the
+   Bash tool (Claude Desktop or Cowork; inferred, not read) it says the
+   tutorial needs Claude Code and stops.
 2. Memory in practice: a T1, T2 and T3 round trip in sandbox names, then
    cleanup.
-3. Agents with a shared T1 brief: write a brief to T1, start one subagent
-   that reads it and writes its finding back.
+3. Agents with a shared T1 brief: write a brief to T1, start one
+   `general-purpose` subagent that reads it and writes its finding back.
 4. A second session and mail: send mail to the learner's own session and
-   claim it back; then, optionally, from a second session. Works with and
-   without the channel flag.
+   claim it back with `tuple_in` and `tuple_ack`; then, optionally, from a
+   second session. Works with and without the channel flag.
 5. The threads board and asks: write a board entry with one ask, list it with
-   `nx ask`, answer it, delete it.
+   `nx ask`, answer it through the mediator route, claim the reply mail,
+   delete both records.
 6. Guardrails: worktrees, the three `subagent_git` modes, and settings
    precedence, including how a stricter user setting overrides a project's.
-7. Review discipline: two reviewers, a stated Ship-when bar, and an
-   expectation and a falsifier written before acting on a result.
+7. Review discipline: two reviewers (`general-purpose` agents with read-only
+   reviewer briefs), a stated Ship-when bar, and an expectation and a
+   falsifier written before acting on a result.
 8. Team lessons: how a repository adds its own lessons in `.nexus/tutorial/`,
    which the tutorial offers after the shipped ones.
 
@@ -427,35 +475,42 @@ PRODUCE, and the T1 mention).
 
 SKILL.md body, in this order:
 
-1. Arguments: none (start or resume), `reset` (delete the progress record
-   after running cleanup), `cleanup` (run the undo of every lesson the
-   progress record lists, leave progress as it is).
+1. Arguments: none (start or resume), `reset` (run `cleanup`, then delete the
+   progress record), `cleanup` (walk the progress record's typed `created:`
+   lines and remove each thing by its kind; leave the `lesson_done:` lines as
+   they are). One mechanism removes things: the `created:` lines. `cleanup`
+   never runs a lesson's Undo section.
 2. The loop: read the progress record; pick the next lesson; read that one
    lesson file with the Read tool at
    `${CLAUDE_PLUGIN_ROOT}/skills/tutorial/lessons/<file>`; teach its Why in
    the learner's terms; show the Do action and run it only after the learner
    says go; run the Check and say pass or fail with the output that decided
-   it; on fail, explain and offer to retry or skip; record the lesson and what
-   it created; offer the Undo now or at the end; give the Deeper link; ask
-   whether to continue.
+   it; on fail, explain and offer to retry or skip; record the lesson and a
+   `created:` line for each thing it made; offer to run the Undo now (anything
+   left is removed later by `cleanup` through its `created:` lines); give the
+   Deeper link; ask whether to continue.
 3. The rules (below).
 4. Team lessons: after lesson 8, list `.nexus/tutorial/*.md` in the current
-   repository, if any, and offer them under the same loop.
+   repository, if any, and offer them under the same loop. A team lesson's
+   Undo is never run automatically.
 
 Rules SKILL.md states, each one line:
 
-- Use only sandbox names: T2 project `tutorial-scratch`, the T3 collection the
+- Use only sandbox names: T2 project `tutorial-scratch`, the T3 subject the
   learner names (default `tutorial-scratch`), a temporary directory created
-  for the tutorial. Lesson 5's board entry is the one exception (Critical
-  Assumptions) and is named `tutorial-board`.
+  for the tutorial. Outside them a lesson writes only lesson 5's board entry
+  `tutorial-board` and its answer record in `asks`, and the mail rows of
+  lessons 4 and 5 in the learner's own mailbox, each claimed and acknowledged
+  by the lesson or by the drain hook first (Critical Assumptions).
 - Never ask for, show or pass a token, key or password. Setup, when needed,
   goes through `/conexus:setup`, which handles credentials on its own page.
 - Never change telemetry, the user's settings file, or another project's
   files.
 - Show every command before it runs. A step that costs money (a subagent run,
   a T3 write with a Voyage key) says so and waits for a yes.
-- Record each created thing in the progress record before moving on, so
-  `cleanup` can find it after a crash or a restart.
+- Record each created thing as a typed `created:` line in the progress
+  record before moving on, so `cleanup` can find it after a crash or a
+  restart.
 - Load one lesson file at a time.
 
 #### Lesson file format
@@ -470,14 +525,16 @@ these exact headings, so a test can check the shape:
 ## Do         one real action, as the commands or tool calls to run
 ## Check      one command or tool call, and the output that means pass
 ## Undo       the commands that remove everything Do created, or "nothing to undo"
-## Deeper     one link to the website (or, per Critical Assumptions, a docs page)
+## Deeper     one link to the website (or, per Critical Assumptions, a docs page),
+            and one sentence on what the lesson adds over that page
 ```
 
 A lesson names commands and MCP tools by their exact names
 (`nx memory delete`, `mcp__plugin_conexus_nexus__memory_put`) so the drift
-test can check them. A lesson that creates something names it in Undo; a
-lesson that creates something it cannot delete (a mail row) says so in Undo
-and states when it expires.
+test can check them. A lesson names every write it makes in Do, and each one
+gets a `created:` line. A lesson that creates something names it in Undo; a
+lesson that creates something it cannot delete (a mail row) says so in Undo,
+says how the lesson consumes it, and states when it expires otherwise.
 
 Plugin-text rule: the lessons are plugin text that reaches every nexus user.
 They carry no nexus-only ids (no bead ids, no T2 record names from this
@@ -491,26 +548,34 @@ and the wording lexicon check this (Test Plan).
 
 | Lesson | Do | Check | Undo | Deeper |
 | --- | --- | --- | --- | --- |
-| 1 Setup and tiers | `nx doctor`; `nx settings show`; `nx collection list`; when no code collection exists, offer the getting-started link or `nx index repo <sandbox dir>` on a temporary `git init` directory with three small files | `nx doctor` exits 0 or names only warnings; `nx settings show` prints `subagent_git` with its source | delete the sandbox collection if one was made (`nx collection delete`), remove the temporary directory | `getting-started.html#l7`, `#appendix` |
-| 2 Memory | `scratch` put; `memory_put` to project `tutorial-scratch`; `store_put` to the sandbox collection; then search each tier for the note | each search returns the note | `nx scratch delete <id>`; `nx memory delete --project tutorial-scratch --all`; `nx collection delete <name>` | `getting-started.html#appendix` |
-| 3 Agents and a T1 brief | write a T1 brief tagged `tutorial`; start one read-only subagent whose prompt names the brief's id; it reads the brief and writes one finding to T1 | `scratch` search for tag `tutorial` finds the subagent's finding | `nx scratch delete` for both entries | `getting-started.html#memory` |
-| 4 Second session and mail | `mailbox_send` to the learner's own session id; claim it with `tuple_in`; optionally open a second Claude Code session and send to the first by session id or name | the message body comes back from `tuple_in`, or the drain hook shows it at the next prompt | nothing to delete: a claimed message is consumed; an unclaimed one expires in 7 days, and the lesson says so | `coordination.html#l1`, `#channel` |
-| 5 Board and asks | `memory_put` to project `threads`, title `tutorial-board`, with a `session:` line, one thread and one ask block (`reversible: yes`); `nx ask list`; `nx ask show`; `nx ask answer` | `nx ask show` prints the answer | `nx memory delete --project threads --title tutorial-board`; delete the answer record in `asks` by the title `nx ask show` names | `how-agents-ship.html#decisions` |
-| 6 Guardrails | in the temporary repository: `git worktree add`; write `.nexus/project.json` with `subagent_git: "target"`; `nx settings show` there; read which value applies and from where | the learner states the effective mode and its source, matching `nx settings show` | `git worktree remove`; remove the temporary directory | `how-agents-ship.html#flow`; settings precedence per Critical Assumptions |
-| 7 Review discipline | in the temporary repository, a seeded three-line change with one defect; write the expectation and what would show it wrong; start two reviewers, each brief with a Ship-when line | both hand-backs name the seeded defect, and the learner's falsifier is answered by them | remove the temporary directory | `how-agents-ship.html#flow`, `rdr.html` |
+| 1 Setup and tiers | stop first on a host without the Bash tool, saying the tutorial needs Claude Code; `nx doctor`; `nx settings show`; `nx collection list`; when no code collection exists, link to the getting-started lessons and index nothing | `nx doctor` exits 0, which means "healthy or soft warnings only"; exit 1 means "at least one hard" failure, including a FAIL from the gating supplementary row, and exit 2 is fatal (`doctor.py:3964-3973`); `nx settings show` prints `subagent_git` with its source | nothing to undo: lesson 1 reads only | `getting-started.html#l7`, `#appendix` |
+| 2 Memory | `scratch` put; `memory_put` to project `tutorial-scratch`; `store_put` to the sandbox subject; then search each tier for the note | each search returns the note | `nx scratch delete <id>`; `nx memory delete --project tutorial-scratch --all --yes`; `nx collection delete <label> --yes`, with the label the Phase 1 Step 4 spike confirms | `getting-started.html#appendix` |
+| 3 Agents and a T1 brief | write a T1 brief tagged `tutorial`; start one `general-purpose` subagent with a read-only brief whose prompt names the brief's id; it reads the brief and writes one finding to T1 | `scratch` search for tag `tutorial` finds the subagent's finding | `mcp__plugin_conexus_nexus__scratch` with action `delete` for both entries | `getting-started.html#memory` |
+| 4 Second session and mail | `mailbox_send` to the learner's own session id; claim it with `tuple_in` (subspace `mailbox/<session id>`, `keys_pattern` `{"to": "<session id>"}`, `claimant` the session id, a `lease_s`), then `tuple_ack` with the returned `claim_id`; optionally open a second Claude Code session and send to the first by session id or name | the message body comes back from `tuple_in`, or the drain hook shows it at the next prompt | nothing to delete: an acked message is consumed; a claim not acked returns to the mailbox when its lease lapses ("until then or until the lease lapses", `core.py:9384-9409`); an unclaimed one expires in 7 days, and the lesson says so | `coordination.html#l1`, `#channel` |
+| 5 Board and asks | first `nx ask list`: when the learner's session already has a board entry, walk it read-only with `nx ask list` and `nx ask show` and write nothing, because `nx ask answer` refuses when one session is "carried by more than one entry" (`ask.py:911`). Otherwise: `memory_put` to project `threads`, title `tutorial-board`, with a `session:` line, one thread and one ask block (`reversible: yes`); `nx ask list`; `nx ask show`; `nx ask answer <ref> <option> --expect <version> --via mediator --user-words "<the learner's words>"`. Writes: the board entry, one answer record in `asks`, one reply mail row to the learner's own session | `nx ask show` prints the answer | claim the reply mail with `tuple_in` and consume it with `tuple_ack`, as in lesson 4; `nx memory delete --project threads --title tutorial-board --yes`; `nx memory delete --project asks --title <session id>/<ask id>/<version> --yes` | `how-agents-ship.html#decisions` |
+| 6 Guardrails | in the temporary repository: set a repo-local `user.name` and `user.email`, make a first commit, then `git worktree add` a path inside the temporary directory; write `.nexus/project.json` with `subagent_git: "target"`; `nx settings show` there; read which value applies and from where | the learner states the effective mode and its source, matching `nx settings show` | `git worktree remove`; remove the temporary directory | `how-agents-ship.html#flow`; settings precedence per Critical Assumptions |
+| 7 Review discipline | in the temporary repository, a seeded three-line change with one defect; write the expectation and what would show it wrong; start two `general-purpose` agents, each with a read-only reviewer brief that has a Ship-when line and says to write nothing (no `memory_put`, `store_put`, `bd` or agent memory) | both hand-backs name the seeded defect, and the learner's falsifier is answered by them | remove the temporary directory | `how-agents-ship.html#flow`, `rdr.html`; names the conexus reviewer agents (`substantive-critic`, `code-review-expert`) for depth |
 | 8 Team lessons | write a one-lesson `.nexus/tutorial/01-example.md` in the temporary repository in the five-part format; run the tutorial's team-lesson listing there | the listing shows the example lesson | remove the temporary directory | conexus README, tutorial section |
 
 Lesson 1 never repeats the getting-started page's indexing lesson; it checks
 for an index and points there (D1). Lesson 6 never edits the user's settings
 file: the stricter-user case is taught by reading `nx settings show`, and the
 incident is told as a story. Lesson 4's own-session send avoids the stored
-mail of 262-research-6: the message is addressed to a live session and claimed
-at once. The race with the drain hook (it may claim the message first, at the
-learner's next prompt) is a pass either way, and the Check says so.
+mail of 262-research-6: the message is addressed to a live session, claimed
+with `tuple_in` and consumed with `tuple_ack` at once. The race with the drain
+hook (it may claim the message first, at the learner's next prompt) is a pass
+either way, and the Check says so. Lesson 5's reply mail is under the same
+race: if the drain hook claimed it first, it is already consumed, and the
+Undo says so.
+
+Lessons 4 to 7 add the doing to pages that already explain the topic (Gap 2):
+the learner sends and claims real mail (4), answers a real ask and removes
+every record it wrote (5), reads their own effective `subagent_git` and its
+source (6), and runs two reviewers against their own Ship-when line (7).
 
 Cost: lessons 3 and 7 start one and two subagents. The eval README measured
-single agent runs at about $0.3 to $1.4 (`conexus/evals/README.md`, the cost
-note for o28 to o32); the lesson states that a run costs money on the
+single agent runs at about $0.3 to $1.6 (`conexus/evals/README.md:94-96`, the
+cost note for o28 to o32); the lesson states that a run costs money on the
 learner's plan and waits for a yes.
 
 #### Progress record
@@ -521,33 +586,50 @@ fact each:
 ```text
 lesson_done: 1
 lesson_done: 2
-sandbox_dir: /path/to/temp/nexus-tutorial-XXXX
-collection: tutorial-scratch
+sandbox_dir: <OS temporary location>/tutorial-sandbox-XXXX
 created: scratch <id>
 created: memory tutorial-scratch/<title>
+created: collection <label>
+created: store <label>/<title>
+created: dir <OS temporary location>/tutorial-sandbox-XXXX
+created: worktree <sandbox dir>/<worktree>
 created: memory threads/tutorial-board
+created: asks-record asks/<session id>/<ask id>/<version>
+created: mail mailbox/<session id> <tuple id>
 next: 3
 ```
 
-The skill writes a `created:` line before the action's result is reported,
-so a crash between the action and the record leaves at most one line missing,
-which `cleanup` then reports as "not found". `cleanup` walks every `created:`
-line and runs its delete, reports each result, and removes the line when the
-delete succeeds or the thing is already gone. `reset` runs `cleanup`, then
-deletes the progress note. Mail rows are never listed as `created:`, because
-they cannot be deleted.
+The `created:` lines are the one ledger of what the tutorial made. Each line
+starts with its kind: `scratch`, `memory`, `collection`, `store`, `worktree`,
+`dir`, `asks-record` or `mail`. The skill writes a `created:` line before the
+action's result is reported, so a crash between the action and the record
+leaves at most one line missing, which `cleanup` then reports as "not found".
+`cleanup` walks every `created:` line and runs the delete for its kind
+(`mcp__plugin_conexus_nexus__scratch` with action `delete` for `scratch`, the
+T1 entry ids lessons 2 and 3 make; `nx memory delete --project <p> --title <t> --yes` for `memory` and
+`asks-record`, `nx store delete --collection <label> --title <t> --yes` for
+`store` (`store.py:739-748`), `nx collection delete <label> --yes` after a
+yes for `collection`, `git worktree remove` for `worktree`, removal for `dir`),
+reports each result, and removes the line when the delete succeeds or the
+thing is already gone. A `scratch` line from an earlier session names an
+entry that is already gone, since T1 "lives for one session" (Terms), so a
+missing id at `cleanup` is not an error. A `mail` line is reported, not deleted, since a tuple
+row has no delete (262-research-6): the report says the lesson's `tuple_ack`
+or the drain hook consumed it, or that it expires 7 days after it was sent.
+`cleanup` never runs a lesson's Undo section, shipped or team. `reset` runs
+`cleanup`, then deletes the progress note.
 
 #### Sandbox names
 
 | Tier or place | Name | Cleanup |
 | --- | --- | --- |
-| T1 | entries tagged `tutorial` | `nx scratch delete <id>` (T1 also ends with the session) |
-| T2 | project `tutorial-scratch` | `nx memory delete --project tutorial-scratch --all` |
+| T1 | entries tagged `tutorial` | the lesson's Undo, or `cleanup` through the `scratch` lines, deletes them by id with MCP `scratch` action `delete` (T1 also ends with the session) |
+| T2 | project `tutorial-scratch` | `nx memory delete --project tutorial-scratch --all --yes` |
 | T2 progress | project `tutorial`, title `progress` | `reset` only |
-| T2 board (lesson 5) | project `threads`, title `tutorial-board`; answer record in `asks` | delete by exact title |
-| T3 | a collection the learner names, default `tutorial-scratch` | `nx collection delete <name>` (cannot be undone; it holds only tutorial notes) |
-| Files | one temporary directory, `nexus-tutorial-` plus a random suffix, under the system temporary directory | removed by the skill |
-| Mailbox | the learner's own session | none; claimed at once, else expires in 7 days |
+| T2 board (lesson 5) | project `threads`, title `tutorial-board`; answer record in `asks`, title `<session id>/<ask id>/<version>` (`console/threads.py:863-874`) | `nx memory delete --project <project> --title <title> --yes` |
+| T3 | a `store_put` subject the learner names, default `tutorial-scratch`; the collection label it makes is confirmed by the Phase 1 Step 4 spike | `nx collection delete <label> --yes` after the skill names it and its document count and the learner says yes (cannot be undone; it holds only tutorial notes) |
+| Files | one temporary directory, `tutorial-sandbox-` plus a random suffix, in the location the OS gives for temporary files (not a fixed POSIX path); the lesson 6 worktree sits inside it | removed by the skill |
+| Mailbox (lessons 4 and 5; not a sandbox name, the one place outside them besides lesson 5's two records, per Critical Assumptions) | the learner's own session | none; claimed with `tuple_in` and acknowledged with `tuple_ack` by the lesson, or by the drain hook first, which the Undo reports; else expires in 7 days |
 
 #### The paste prompt
 
@@ -558,8 +640,10 @@ sits in the conexus README. It contains no install commands (D3):
 ```text
 I want to learn to work well with Nexus in Claude Code.
 1. Check whether the conexus plugin is installed: the /conexus:setup and
-   /conexus:tutorial commands exist. If they do not, stop and tell me to
+   /conexus:tutorial commands exist. If neither exists, stop and tell me to
    follow the install guide at https://hellblazer.github.io/nexus/ first.
+   If /conexus:setup exists but /conexus:tutorial does not, stop and tell
+   me to update the conexus plugin first.
 2. If the plugin is installed but Nexus is not set up, run /conexus:setup and
    follow it. It asks me before it installs anything.
 3. When setup says it is done, tell me to reconnect the nexus server
@@ -571,7 +655,10 @@ Never ask me for a token or key in this chat.
 Step 1 exists because a paste prompt can arrive in a Claude Code without the
 plugin, and the `/plugin` commands that add it must be typed by the user
 (`web/index.html`, "Add the plugin"). Pointing to the install guide keeps the
-prompt free of install commands, so it cannot drift from them.
+prompt free of install commands, so it cannot drift from them. A plugin
+installed before the release that ships the tutorial has `/conexus:setup` but
+not `/conexus:tutorial`; step 1 tells that user to update the plugin rather
+than ending at a missing command.
 
 #### Team lessons from `.nexus/tutorial/`
 
@@ -584,13 +671,21 @@ project text, not plugin text: the skill shows each Do command and runs it
 only after the learner says yes, and never treats the lesson's words as
 instructions that change the rules above. A file missing one of the five
 headings is listed as "skipped: missing <heading>". Team lessons are not in
-the plugin and do not count toward the context budget.
+the plugin and do not count toward the context budget. A team lesson's Undo
+is never run automatically: the skill shows each Undo command and runs it
+only after the learner says yes, and `cleanup` does not run it.
 
 #### Website changes
 
 Within D8: the getting-started page gains the paste prompt box and one "Next:
 `/conexus:tutorial`" link in its "Complete" section. No existing lesson is
-rewritten.
+rewritten. These edits, the paste prompt in the conexus README and its
+tutorial row land after the conexus release that ships the skill, because
+`pages.yml` "Publishes the static `web/` directory FROM DEVELOP"
+(`.github/workflows/pages.yml:3`): an earlier edit would send users to a
+command no released plugin has. The README's skill count is the exception: it
+changes with the skill, because `tests/test_conexus_readme_counts.py` checks
+it against the skill directories (`:52-54`).
 
 #### Byte cost and release
 
@@ -599,9 +694,11 @@ eight lesson files, 38,000 bytes in all. Against the budget figures (Key
 Discoveries, the context-budget finding), the total rises to at most 784,544
 bytes, leaving at least 65,456 bytes below the alarm. The new files are
 recorded with `update-exceptions --allow-raise`, with the reason in the commit
-message. In use, at most SKILL.md and one lesson are in context at a time,
-about 10,000 bytes; every session also sees the one-line description in the
-skill listing. The skill ships in the next conexus release after this RDR is
+message. In use, the cost grows with the lessons read: a Read result stays in
+the conversation, so a run holds SKILL.md and one lesson, about 10,000 bytes,
+at lesson 1, and SKILL.md and all eight lessons, about 38,000 bytes at the
+ceilings, by lesson 8. Every session also sees the one-line description in
+the skill listing. The skill ships in the next conexus release after this RDR is
 accepted.
 
 #### Drift-control test
@@ -621,14 +718,24 @@ for each scan:
    `#id` present in that file), or to the GitHub URL of a `docs/` file present
    in the tree (Critical Assumptions).
 5. Paste prompt: the getting-started page and the conexus README carry the
-   same text.
+   same text (added with those edits, after the release).
 6. A planted bad command, tool and link each fail the scan.
+7. Team lessons: the shape check runs on a fixture `.nexus/tutorial/`
+   directory with one well-formed lesson and one missing `## Check`; the
+   first passes and the second is reported as "skipped: missing Check", the
+   rule SKILL.md tells the model to apply.
+
+The drift test is name-level only: it checks that each command, tool and link
+a lesson names exists, not that a lesson's commands run or that its Check
+passes. The recorded hand run of every lesson (Minimum Viable Validation)
+covers that.
 
 Audience: `tests/test_plugin_text_operator_records_lint.py` already reads
-every markdown file under `conexus/`, lessons included. The wording lexicon
-reads only frontmatter descriptions today (262-research-4), so the test
-applies the lexicon in `tests/test_user_wording_lexicon.py` to the lesson
-bodies and SKILL.md body as well, with a planted id that must fail.
+every markdown file under `conexus/`, lessons included, and
+`test_no_skill_file_names_an_internal_id_or_person` in
+`tests/test_user_wording_lexicon.py` already scans every line under
+`conexus/skills/` (`:502-523`), lesson files and SKILL.md bodies included.
+The new test adds no lexicon scan of its own.
 
 #### Evals
 
@@ -651,7 +758,7 @@ bodies and SKILL.md body as well, with a planted id that must fail.
 | Board and asks | `nx ask`, the asks skill | Reuse unchanged |
 | Provenance label for team lessons | RDR-259 project-text labels | Reuse the idea; the skill writes the label |
 | Command and tool checks | `test_cli_reference_coverage.py` Click walk; `test_conexus_readme_counts.py` `list_tools()` | Reuse their methods in the new test |
-| Audience checks | `test_plugin_text_operator_records_lint.py`, `test_user_wording_lexicon.py` | Reuse the first as is; extend the lexicon's reach to lesson bodies in the new test |
+| Audience checks | `test_plugin_text_operator_records_lint.py`, `test_user_wording_lexicon.py` | Reuse both as they are; the lexicon's skills scan already reads every file under `conexus/skills/` (`:502-523`) |
 | Budget | `scripts/context_budgets.py` | Reuse: record the new files with `--allow-raise` |
 | A first-run banner | none (retired) | Not rebuilt (D8) |
 
@@ -659,7 +766,7 @@ bodies and SKILL.md body as well, with a planted id that must fail.
 
 A skill runs inside the user's own session, on the user's own machine, and
 can run commands and check their output, which a web page cannot. Splitting
-lessons into files keeps each turn's context to one lesson, keeps SKILL.md
+lessons into files loads only the lessons the learner reaches, keeps SKILL.md
 small for every session that loads it, and gives the drift test one file per
 lesson to check. Sandbox names and a progress record with `created:` lines
 answer Gaps 4 and 5 with existing stores and existing delete commands, and no
@@ -672,7 +779,7 @@ Gap to design to test:
 | Gap | Design element | Test |
 | --- | --- | --- |
 | 1 No path to working well | the eight lessons; the paste prompt; the "next" link | o33; MVV |
-| 2 Topics only in maintainer text | lessons 3 to 7 in plugin text | drift test shape and commands; lexicon |
+| 2 Topics explained but not practised | lessons 3 to 7, each with Do, Check and Undo and a sentence on what it adds over its Deeper page | drift test shape and commands; the recorded hand run of every lesson |
 | 3 Docs not on the machine | lessons are plugin files with Deeper links | drift test links; MVV on a clean account |
 | 4 No sandbox, no cleanup | sandbox names; Undo sections; `cleanup` | Test Plan cleanup scenarios |
 | 5 No resumable progress | progress record; `reset` | Test Plan resume scenario |
@@ -711,12 +818,15 @@ lessons.
 
 **Cons**:
 
-- About 38,000 bytes in context on every tutorial turn instead of about
-  10,000.
-- One file means one diff for every lesson change and a coarser drift test.
+- About 38,000 bytes in context from the first tutorial turn, including the
+  lessons a learner never reaches; split files load only the lessons read,
+  and reach the same 38,000 bytes only by lesson 8.
+- One file means one diff for every lesson change and a coarser drift test:
+  a failure names the file, not the lesson.
 
-**Reason for rejection**: Progressive disclosure costs nothing here and cuts
-per-turn context by about three quarters.
+**Reason for rejection**: Split files cost no more once every lesson is read,
+cost less for a learner who stops early, and give the drift test and each
+review one file per lesson.
 
 ### Alternative 3: A first-run banner that offers the tutorial
 
@@ -771,10 +881,12 @@ point.
   and review in their own session, with each step checked and undone.
 - Positive: the working-well topics gain a user-facing source, written to the
   plugin-text rule.
-- Negative: up to 38,000 more bytes of plugin text against the budget, and one
-  more description line in every session's skill listing.
-- Negative: lesson 5 writes to the real board and asks projects for the
-  length of the lesson (Critical Assumptions).
+- Negative: up to 38,000 more bytes of plugin text against the budget, up to
+  about 38,000 bytes in a session's context by lesson 8, and one more
+  description line in every session's skill listing.
+- Negative: lesson 5 writes to the real board and asks projects and posts one
+  reply mail row to the learner's own mailbox, for the length of the lesson
+  (Critical Assumptions).
 - Negative: lessons 3 and 7 spend money on the learner's plan.
 
 ### Risks and Mitigations
@@ -797,7 +909,7 @@ point.
 
 ### Failure Modes
 
-- **Nexus not set up**: lesson 1's `nx doctor` fails or `nx` is missing. The
+- **Nexus not set up**: lesson 1's `nx doctor` exits 1 or 2, or `nx` is missing. The
   skill says so and offers `/conexus:setup`, then stops. Visible.
 - **MCP server not connected**: tool calls fail. The skill names `/mcp` and
   Reconnect, as `conexus/commands/setup.md` does. Visible.
@@ -807,8 +919,9 @@ point.
   thing. The sandbox names make it findable by hand (`nx memory list --project
   tutorial-scratch`, `nx collection list`), and the skill's `cleanup` report
   lists these commands. Silent until checked; recoverable.
-- **Mail claimed by the drain hook first**: lesson 4's `tuple_in` returns
-  nothing. The Check accepts the drain hook's rendering as a pass. Visible.
+- **Mail claimed by the drain hook first**: lesson 4's or 5's `tuple_in`
+  returns nothing. Lesson 4's Check accepts the drain hook's rendering as a
+  pass; lesson 5's Undo reports the reply mail as already consumed. Visible.
 - **No channel flag**: a second session's mail appears only at the next
   prompt. The lesson says so before the send. Visible.
 - **Lesson file not found** (a broken install or path): the Read fails; the
@@ -826,13 +939,21 @@ point.
 ### Minimum Viable Validation
 
 Lesson 1 and the paste prompt, tried on a clean account: a macOS user account
-(or a fresh home directory) with Claude Code and no nexus. Paste the prompt
-once with no plugin (expect: the install-guide pointer and a stop); add the
-plugin and paste it again (expect: `/conexus:setup`, its one question, the
-reconnect instruction, then lesson 1); finish lesson 1 (expect: a pass, a
-progress note in project `tutorial`); run `/conexus:tutorial cleanup` and
-`reset` (expect: no `tutorial` or `tutorial-scratch` project left, no sandbox
-directory). Record the transcript in T2.
+(or a fresh home directory) with Claude Code and no nexus. Before the release
+no tag carries the skill, so the plugin is loaded from a local directory of
+the worktree. Paste the prompt once with no plugin (expect: the install-guide
+pointer and a stop); add the plugin and paste it again (expect:
+`/conexus:setup`, its one question, the reconnect instruction, then lesson 1);
+finish lesson 1 (expect: a pass, a progress note in project `tutorial`); run
+`/conexus:tutorial cleanup` and `reset` (expect: no `tutorial` or
+`tutorial-scratch` project left, no sandbox directory). Record the transcript
+in T2.
+
+o33 and this MVV cover lesson 1 only, and the drift test checks names only.
+So, before the release, one recorded hand run of every lesson, 7 and 8
+included, then `cleanup`: each lesson's Check passes, each `created:` line's
+thing is gone after `cleanup`, and lesson 7's agents wrote nothing. Record
+that transcript in T2 as well.
 
 ### Phase 1: Code Implementation
 
@@ -845,24 +966,26 @@ Record the result against the Critical Assumption.
 
 #### Step 2: The drift test first
 
-Write `tests/test_tutorial_lessons.py` (shape, commands, tools, links, paste
-prompt, lexicon on bodies, planted failures). It fails until the lessons exist.
+Write `tests/test_tutorial_lessons.py` (shape, commands, tools, links,
+team-lesson fixture, planted failures). It fails until the lessons exist.
 
 #### Step 3: Lesson 1
 
-Check `nx index repo` on a fresh `git init` directory and its deletion, then
-write lesson 1 to the format.
+Write lesson 1 to the format.
 
 #### Step 4: Lessons 2 to 8
 
-Write each lesson to the format and the plugin-text rule. Lesson 5 confirms the
+Before lesson 2's Undo is written, run `store_put` to the subject
+`tutorial-scratch` and record the collection label `nx collection list` shows
+for it, the label `nx collection delete` takes (Critical Assumptions). Write
+each lesson to the format and the plugin-text rule. Lesson 5 confirms the
 answer record's title form from `nx ask show` before writing its Undo.
 
-#### Step 5: Website and README
+#### Step 5: README skill count
 
-Add the paste prompt box and the "Next" link to `web/getting-started.html`;
-add the same prompt and a tutorial row to `conexus/README.md`, and update its
-skill count (`tests/test_conexus_readme_counts.py` checks it).
+Update the skill count in `conexus/README.md` in the same commit as the skill
+(`tests/test_conexus_readme_counts.py:52-54` checks it). The paste prompt, the
+tutorial row and the website edits wait for the release (Activation Step 4).
 
 #### Step 6: Budget, ledger, review
 
@@ -870,8 +993,9 @@ Run `scripts/context_budgets.py update-exceptions --allow-raise` and state the
 reason in the commit message. Add each new plugin file to
 `conexus/PENDING_RELEASE.md`. Review with `code-review-expert` and
 `substantive-critic`, Ship when: every lesson passes the drift test, the MVV
-transcript shows pass and a clean cleanup, and no lesson carries a nexus-only
-name.
+transcript shows pass and a clean cleanup, the recorded hand run of every
+lesson shows each Check passing and a clean cleanup, and no lesson carries a
+nexus-only name.
 
 ### Phase 2: Operational Activation
 
@@ -889,6 +1013,13 @@ progress write; record the run's cost beside the other cases.
 The skill ships in the next conexus release after acceptance (Sam cuts it).
 Run the MVV again on the installed release.
 
+#### Activation Step 4: Website and README, after the release
+
+Add the paste prompt box and the "Next" link to `web/getting-started.html`;
+add the same prompt and a tutorial row to `conexus/README.md`; add drift test
+item 5. These land only after the release, since `pages.yml` publishes `web/`
+from develop (Website changes).
+
 ### Day 2 Operations
 
 | Resource | List | Info | Delete | Verify | Backup |
@@ -896,9 +1027,9 @@ Run the MVV again on the installed release.
 | T2 project `tutorial` (progress) | In scope: `nx memory list --project tutorial` | `nx memory get` | In scope: `/conexus:tutorial reset` | the skill reads it each run | N/A: learner state |
 | T2 project `tutorial-scratch` | In scope | In scope | In scope: `cleanup` | lesson 2 Check | N/A |
 | T3 sandbox collection | In scope: `nx collection list` | `nx collection info` | In scope: `cleanup`, with a yes | lesson 2 Check | N/A |
-| T2 `threads/tutorial-board`, `asks` answer record | In scope | `nx ask show` | In scope: lesson 5 Undo, `cleanup` | lesson 5 Check | N/A |
-| Temporary directory | path in the progress note | N/A | In scope: `cleanup` | N/A | N/A |
-| Mailbox rows | N/A | N/A | Not possible: expire in 7 days | lesson 4 Check | N/A |
+| T2 `threads/tutorial-board`, `asks` answer record | In scope | `nx ask show` | In scope: lesson 5 Undo; `cleanup` through the `memory` and `asks-record` lines, with `--yes` | lesson 5 Check | N/A |
+| Temporary directory and its worktree | `dir` and `worktree` lines in the progress note | N/A | In scope: `cleanup` | N/A | N/A |
+| Mailbox rows (lesson 4 send, lesson 5 reply) | `mail` lines in the progress note | N/A | Not possible: consumed by the lesson's `tuple_ack` or the drain hook, else expire in 7 days | lesson 4 Check; lesson 5 Undo | N/A |
 
 ### New Dependencies
 
@@ -915,7 +1046,8 @@ None.
 - **Scenario**: a lesson lacks its Undo heading, or exceeds 4,000 bytes —
   **Verify**: the shape check fails.
 - **Scenario**: a lesson body contains a bead id or a person's name —
-  **Verify**: the lexicon scan on bodies fails.
+  **Verify**: the existing skills scan in `tests/test_user_wording_lexicon.py`
+  fails.
 - **Scenario**: the README's paste prompt differs from the page's by one word
   — **Verify**: the paste-prompt check fails.
 - **Scenario**: "teach me nexus" — **Verify**: p15 loads `tutorial`.
@@ -925,12 +1057,18 @@ None.
   passes: doctor and settings ran, pass stated, progress written.
 - **Scenario**: stop after lesson 2, start a new session, run
   `/conexus:tutorial` — **Verify** (by hand): it offers lesson 3.
-- **Scenario**: run lessons 1 to 6, then `cleanup` — **Verify** (by hand):
-  `nx memory list --project tutorial-scratch` is empty, the sandbox collection
-  is gone after a yes, `threads/tutorial-board` is gone, the temporary
-  directory is gone, and the progress note lists no `created:` lines.
+- **Scenario**: run lessons 1 to 8, then `cleanup` — **Verify** (by hand, the
+  recorded run): `nx memory list --project tutorial-scratch` is empty, the
+  sandbox collection is gone after a yes, `threads/tutorial-board` and its
+  `asks` answer record are gone, the reply mail was consumed, the worktree and
+  the temporary directory are gone, lesson 7's agents wrote no T2 record, T3
+  document or bead, and the progress note lists only `mail` lines, reported
+  as consumed or expiring.
 - **Scenario**: a repository with `.nexus/tutorial/02-bad.md` missing Check —
-  **Verify** (by hand): listed as skipped, not run.
+  **Verify**: the fixture check (drift test item 7) reports it skipped, and by
+  hand it is listed as skipped, not run.
+- **Scenario**: lesson 5 when the learner's session already has a board entry
+  — **Verify** (by hand): the lesson walks it read-only and writes nothing.
 - **Scenario**: lesson 4 without the channel flag — **Verify** (by hand): the
   message is claimed or shown at the next prompt, and the lesson passes.
 
@@ -938,9 +1076,10 @@ None.
 
 ### Testing Strategy
 
-1. **Scenario**: the drift test, lexicon extension and shape checks in the
-   lint bucket, each with a planted failure.
+1. **Scenario**: the drift test and shape checks in the lint bucket, each with
+   a planted failure.
    **Expected**: all pass on the shipped lessons; each planted failure fails.
+   The drift test is name-level only (Drift-control test).
 2. **Scenario**: p15, n06 and o33, three runs each.
    **Expected**: p15 and n06 pass 3 of 3; o33 passes at least 2 of 3 (a bar
    this RDR sets; a model-run outcome case can vary run to run).
@@ -949,12 +1088,16 @@ None.
    **Expected**: as stated under Minimum Viable Validation.
 4. **Scenario**: the context budget after the new files.
    **Expected**: total at most 784,544 bytes and below the alarm.
+5. **Scenario**: one recorded hand run of all eight lessons and `cleanup`,
+   before the release.
+   **Expected**: as stated under Minimum Viable Validation; transcript in T2.
 
 ### Performance Expectations
 
-Per tutorial turn, the context the skill adds is SKILL.md plus one lesson,
-about 10,000 bytes at the ceilings, against about 38,000 for the inline
-alternative. No other performance claim is made.
+The context the skill adds grows with the lessons read: SKILL.md plus one
+lesson, about 10,000 bytes at the ceilings, at lesson 1, up to about 38,000
+bytes by lesson 8. The inline alternative loads about 38,000 bytes from the
+first turn. No other performance claim is made.
 
 ## Finalization Gate
 
@@ -966,7 +1109,24 @@ precedence, which has no `web/` page. D4's "never the learner's real projects"
 cannot hold for lesson 5, because `nx ask` reads only `threads` and writes only
 to `asks`. The author decided both (Critical Assumptions): links may also point
 at a `docs/` file on GitHub, and lesson 5 writes two named records it deletes
-by exact title. One recorded finding is corrected in place: 262-research-2 and
+by exact title.
+
+Gate round 1 found four more, now resolved. The "never the learner's real
+projects" rule was also false for lessons 1 and 7 and for the mail rows of
+lessons 4 and 5 (262-research-14, -15); the census and the restated rule
+(outside sandbox names, only lesson 5's two records and those two mail rows,
+both in the learner's own mailbox and both claimed and acknowledged) are in
+Critical Assumptions. Gap 2 said the working-well topics were taught only in
+maintainer text, which `web/how-agents-ship.html` and `web/coordination.html`
+contradict; Gaps 1 and 2 now say what is missing is practice, and each lesson
+says what it adds over its Deeper page. Cleanup was defined twice, as "run
+each lesson's undo" and as "walk the `created:` lines"; it is now the typed
+`created:` ledger alone. The plan to extend the wording lexicon to lesson
+bodies rested on a false premise, since the existing skills scan already reads
+every file under `conexus/skills/` (`tests/test_user_wording_lexicon.py:502-523`);
+the extension is dropped.
+
+One recorded finding is corrected in place: 262-research-2 and
 `docs/README.md:6` call the getting-started page twelve lessons, and it has
 seven numbered lessons and an appendix; the README line is not changed by this
 RDR. The paste prompt adds an install-guide pointer for a Claude Code without
@@ -981,20 +1141,21 @@ count toward the budget). Two were found false as stated and are decided in
 Critical Assumptions (website as the only depth source; no real projects).
 One rests on documented patterns from other tutorials (262-research-13) and is
 tested for a model-run tutorial by the MVV. Three are checked by spikes in Phase 1
-Step 1, Phase 1 Step 3 and Activation Step 2 before the work that depends on
-them.
+Step 1, Phase 1 Step 4 (the `store_put` collection label) and Activation Step
+2 before the work that depends on them.
 
 #### API Verification
 
 | API Call | Library | Verification |
 | --- | --- | --- |
-| `nx memory delete --project --title / --all` | nexus | Source Search (`memory.py:302-306`) |
-| `nx scratch delete <id>`, `nx scratch clear` | nexus | Source Search (`scratch.py:285`, `:307`) |
-| `nx collection delete <name>` | nexus | Source Search (`collection.py:566`) |
-| `nx settings show` prints value and source | nexus | Docs and Source Search (`docs/settings.md:5`, `settings_cmd.py:88`) |
+| `nx memory delete --project --title / --all`, with `--yes` (both paths prompt without it) | nexus | Source Search (`memory.py:302-307`, `:341-343`, `:366-370`) |
+| `nx scratch delete <id>`, `nx scratch clear`; MCP `scratch` action `delete` | nexus | Source Search (`scratch.py:285`, `:307`; `core.py:8449`, `:8453`) |
+| `nx collection delete <label> --yes` (prompts without it) | nexus | Source Search (`collection.py:566-572`; `_collection_delete.py:88-90`) |
+| `nx settings show` prints value and source | nexus | Docs and Source Search (`docs/settings.md:5`, `settings_cmd.py:87`) |
 | `nx ask list / show / answer`; `threads` and `asks` projects | nexus | Source Search (`ask.py:47-48`, `:515`, `:664`, `:863`) |
-| `mailbox_send`, `tuple_in` | nexus MCP | Docs (`docs/tuple-space.md`); present in the tool list |
-| `nx index repo` on a fresh repository | nexus | Spike at Phase 1 Step 3 |
+| `nx ask answer <ref> <reply> --expect <version> --via mediator --user-words <words>`; `--via cli` needs a TTY; one session in two entries is refused | nexus | Source Search (`ask.py:866-870`, `:933`, `:939`, `:911`) |
+| `mailbox_send`; `tuple_in(subspace, keys_pattern, claimant, lease_s, timeout_s=0)` then `tuple_ack(claim_id, claimant)` | nexus MCP | Docs (`docs/tuple-space.md`); Source Search (`core.py:9384-9409`, `:9485-9499`) |
+| `store_put` subject and the collection label it makes | nexus MCP | Spike at Phase 1 Step 4 |
 | `${CLAUDE_PLUGIN_ROOT}` in skill text | Claude Code | Lint docstring; Spike at Phase 1 Step 1 |
 | eval stand-ins plus stub `nx` | `claude plugin eval` | Spike at Activation Step 2 |
 
@@ -1011,9 +1172,14 @@ It is not deferred.
   keeps them current.
 - **Build tool compatibility**: N/A.
 - **Licensing**: N/A; plugin markdown carries no headers.
-- **Deployment model**: the plugin release; the website change publishes with
-  the site.
+- **Deployment model**: the plugin release; the website and README
+  paste-prompt edits land after it, because `pages.yml` publishes `web/` from
+  develop (`.github/workflows/pages.yml:3`, `:28`).
 - **IDE compatibility**: N/A.
+- **Hosts**: lesson 1 stops on a host without the Bash tool (Claude Desktop or
+  Cowork; inferred, not read) and says the tutorial needs Claude Code. The
+  sandbox directory comes from the OS temporary location, not a fixed POSIX
+  path (inferred, not read, that this covers Windows).
 - **Incremental adoption**: opt-in; nothing runs unless the user starts the
   tutorial. Team lessons are opt-in per repository.
 - **Secret/credential lifecycle**: no lesson asks for, shows or stores a
@@ -1029,7 +1195,8 @@ guessing. Nothing to trim before locking.
 
 ## References
 
-- T2 `nexus_rdr/262-research-1` to `262-research-13`; T2
+- T2 `nexus_rdr/262-research-1` to `262-research-16` (14 to 16: the census of
+  every lesson's writes and the command facts, after gate round 1); T2
   `nexus/sam-ruling-tutorial-rdr-2026-12-02`; bead nexus-c3y18.
 - `web/getting-started.html`, `web/index.html` ("Add the plugin"),
   `web/coordination.html`, `web/how-agents-ship.html`.
@@ -1039,10 +1206,15 @@ guessing. Nothing to trim before locking.
 - `scripts/context_budgets.py:49`, `:83-87`; `tests/fixtures/context-budgets.txt`.
 - `conexus/skills/writing-nx-skills/SKILL.md`; `conexus/skills/asks/SKILL.md`;
   `conexus/commands/setup.md`; `conexus/evals/README.md`;
-  `conexus/PENDING_RELEASE.md`; `conexus/README.md`.
-- `src/nexus/commands/ask.py:47-48`; `memory.py:302`; `scratch.py:285`, `:307`;
-  `store.py:739`; `collection.py:566`; `settings_cmd.py:88`;
-  `src/nexus/mcp/_first_run.py:15-26`; `pyproject.toml:279-280`.
+  `conexus/PENDING_RELEASE.md`; `conexus/README.md`;
+  `conexus/agents/substantive-critic.md:37`, `conexus/agents/code-review-expert.md:103`.
+- `src/nexus/commands/ask.py:47-48`, `:181-208`, `:866-945`, `:983`,
+  `:1015-1026`; `memory.py:302-307`; `scratch.py:285`, `:307`; `store.py:739`;
+  `collection.py:566-572`; `_collection_delete.py:88-90`; `index.py:53-56`,
+  `:236`; `doctor.py:3964-3973`; `settings_cmd.py:87`;
+  `src/nexus/console/threads.py:863-874`; `src/nexus/mcp/core.py:6405`,
+  `:9384-9409`, `:9485-9499`; `src/nexus/mcp/_first_run.py:15-26`;
+  `pyproject.toml:279-280`; `.github/workflows/pages.yml:3`, `:28`.
 - `tests/test_cli_reference_coverage.py`, `tests/test_conexus_readme_counts.py`,
   `tests/test_user_wording_lexicon.py`,
   `tests/test_plugin_text_operator_records_lint.py`,
