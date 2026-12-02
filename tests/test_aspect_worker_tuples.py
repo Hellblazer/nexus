@@ -657,8 +657,8 @@ def test_a_task_whose_file_is_on_another_host_is_handed_back_not_counted(
     - H3: no starvation. The engine hands out the oldest task first, so six released tasks fill
       a batch of five and hide a local task behind them; ``claim_batch`` walks past them and the local task
       is extracted and acked, while the six stay queued at attempts 0 for the host that holds the files.
-    - H4: when the catalog row gets a ``source_uri`` (the repair for a client that registered without one),
-      the very same task is placed here, persisted and acked.
+    - H4: when the catalog row gets a ``source_uri`` (the repair for the empty one the Linux engine derives
+      from a Windows absolute path), the very same task is placed here, persisted and acked.
     """
     coll = f"rdr__nxhb-{uuid.uuid4().hex[:8]}__bge-base-en-v15-768__v1"
     elsewhere = [f"D:\\repo\\docs\\rdr\\RDR-00{i}-other-host.md" for i in range(6)]

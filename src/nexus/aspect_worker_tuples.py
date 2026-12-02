@@ -28,14 +28,19 @@ its batch form); this module owns the rest:
   403) -> drop the result, write nothing, do not ack; a self fault -> release
   every held claim and stand down;
 * a task this host cannot place (a file-routed collection whose ``source_path`` has another OS's
-  absolute form, a drive letter or UNC on POSIX or a POSIX path on Windows, with no ``source_uri``
-  from ``file_routed_uri`` and none in the catalog row) is decided BEFORE extraction and ``release``d,
-  no attempt counted and no extractor call, so a worker on the right host takes it. ``release``
+  absolute form, a drive letter or UNC on POSIX or a POSIX path on Windows, and whose catalog row
+  holds no ``source_uri``) is decided BEFORE extraction and ``release``d, no attempt counted and no
+  extractor call, so a worker on the right host takes it. Why the row holds none: the cloud engine
+  runs on Linux, and its ``CatalogRepository.deriveSourceUri`` reads the path with ``java.nio``
+  ``Paths``, for which ``D:\\x`` is not absolute, so a Windows absolute path derives an empty
+  ``source_uri`` and the extractor has no identity to give it on another OS. (The follow-up is on the
+  engine: derive the identity from the path's own form, not the engine host's. ``nx catalog
+  backfill-source-uri`` repairs only ``chroma://`` residue, not an empty ``source_uri``.) ``release``
   carries no delay and the engine hands out the oldest task first, so ``claim_batch`` walks past
   such tasks (up to ``ELSEWHERE_WALK_LIMIT``, each held by a claimant of its own until
-  ``process()`` releases it) to reach a local task behind them, and a worker whose whole batch was
-  handed back pauses before its next claim (``HANDBACK_BACKOFF_BASE_S``, doubling to
-  ``HANDBACK_BACKOFF_CAP_S``).
+  ``_serve`` releases it, after that claim's own gone and sensitive checks) to reach a local task
+  behind them, and a worker whose whole batch was handed back pauses before its next claim
+  (``HANDBACK_BACKOFF_BASE_S``, doubling to ``HANDBACK_BACKOFF_CAP_S``).
 
 The ladder index is the claimed tuple's own ``attempts`` (``TupleRow.attempts``
 is the number of earlier failed attempts: 0 on a first claim, +1 for each nack
@@ -82,7 +87,7 @@ LEASE_S: int = 600
 HANDBACK_BACKOFF_BASE_S: float = 30.0
 HANDBACK_BACKOFF_CAP_S: float = 300.0
 #: The most tasks for another host one ``claim_batch`` holds while it walks past them to a local task. Each
-#: is a claim under its own claimant, released when ``process()`` starts, so the other host's worker can
+#: is a claim under its own claimant, released by ``process()`` (each after its own gone and sensitive checks), so the other host's worker can
 #: take it a moment later. Past this many at the head of the queue a local task behind them is not reached
 #: until the other host takes them or ``release`` can carry a delay.
 ELSEWHERE_WALK_LIMIT: int = 64
@@ -136,33 +141,100 @@ def source_unplaceable_here(source_path: str, *, windows: bool | None = None) ->
     handed them back would cycle on them until the task's retention ended.
 
     A string test cannot say the task is unplaceable; :func:`placed_on_another_host` adds the two
-    facts ``_attributed`` uses (``file_routed_uri`` and the catalog row's ``source_uri``)."""
+    fact ``_attributed`` uses besides the file route: the catalog row's ``source_uri``."""
     if not source_path:
         return False
     if windows is None:
         windows = os.name == "nt"
     if windows:
-        return source_path.startswith("/")
+        # ``//host/share`` is a UNC path on Windows, so it is local there. The shape test is the whole
+        # answer on this branch: ``ntpath.isabs('/x')`` is True on Python 3.12 and False on 3.13, so
+        # nothing that asks ``os.path.isabs`` (``file_routed_uri``) can decide it the same on both.
+        return source_path.startswith("/") and not source_path.startswith("//")
     return bool(_WINDOWS_ABSOLUTE.match(source_path))
 
 
 def placed_on_another_host(collection: str, source_path: str, doc_id: str) -> bool:
     """True when this host cannot place the task and nothing else gives it an identity: the source
-    path has another OS's absolute form, ``file_routed_uri`` gives it no ``file://`` identity here, the
-    collection is file-routed, and the catalog row of *doc_id* holds no ``source_uri``. These are the
-    inputs ``aspect_worker._attributed`` uses, so a task that passes here would have ended as
+    path has another OS's absolute form, the collection is file-routed, and the catalog row of
+    *doc_id* holds no ``source_uri``. (``file_routed_uri`` is not asked: for this shape it gives no
+    ``file://`` identity on POSIX, and on Windows it answers by ``os.path.isabs``, which differs
+    between Python 3.12 and 3.13.) A task that passes here would have ended as
     ``aspect_worker_unattributable_identity``. The cheap string test runs first: an ordinary task
     costs no catalog call."""
     from nexus import aspect_worker as w  # noqa: PLC0415 — deferred: aspect_worker imports this module lazily
-    from nexus.aspect_readers import file_routed_uri, is_file_routed_collection  # noqa: PLC0415 — deferred: heavy module
+    from nexus.aspect_readers import is_file_routed_collection  # noqa: PLC0415 — deferred: heavy module
 
     if not source_unplaceable_here(source_path):
-        return False
-    if file_routed_uri(collection, source_path):
         return False
     if not is_file_routed_collection(collection):
         return False
     return not w._resolve_source_uri_from_doc_id(collection, doc_id)
+
+
+def other_host_available_tasks(tuples: Any) -> int:
+    """How many never-claimed ``aspects`` tasks name a ``source_path`` in another OS's absolute form
+    (:func:`source_unplaceable_here`, the shape test only: no catalog call). A drain does not wait on
+    them: no worker on this host will serve them, and they sit available until the other host's worker
+    does. Pages the subspace by ``since=(created_at, id)`` (an engine that ignored ``since`` ends the scan
+    on the repeated cursor). A read that fails counts none, so a drain waits on every task rather than
+    drop one it could not read."""
+    count = 0
+    since: tuple[str, str] | None = None
+    try:
+        while True:
+            page = tuples.rd(SUBSPACE, dict(KEYS), n=300, since=since)
+            if not page:
+                break
+            for row in page:
+                if row.claim_state is not None:
+                    continue
+                try:
+                    body = json.loads(row.body or "")
+                except ValueError:
+                    continue
+                path = body.get("source_path") if isinstance(body, dict) else None
+                if isinstance(path, str) and source_unplaceable_here(path):
+                    count += 1
+            cursor = (page[-1].created_at, page[-1].id)
+            if cursor == since:
+                break
+            since = cursor
+    except Exception:  # noqa: BLE001 — an unreadable scan must not end a drain early
+        _log.debug("aspect_drain_other_host_scan_failed", exc_info=True)
+        return 0
+    return count
+
+
+class OtherHostTasks:
+    """The drain's count of available tasks it does not wait on, rescanned at most every *rescan_s*
+    seconds (a scan pages the whole subspace) and only while some task is available."""
+
+    def __init__(self, *, rescan_s: float = 5.0, clock: Callable[[], float] = time.monotonic) -> None:
+        self.count = 0
+        self._rescan_s = rescan_s
+        self._clock = clock
+        self._scanned_at: float | None = None
+        self._logged = 0
+
+    def not_awaited(self, tuples: Any, available: int) -> int:
+        """Of the *available* tasks, how many another host's worker owns (0 when none is available)."""
+        if available <= 0:
+            self.count = 0
+            self._scanned_at = None
+            return 0
+        now = self._clock()
+        if self._scanned_at is None or now - self._scanned_at >= self._rescan_s:
+            self.count = other_host_available_tasks(tuples)
+            self._scanned_at = now
+        held = min(self.count, available)
+        if held and held != self._logged:
+            self._logged = held
+            _log.info(
+                "aspect_drain_other_host_tasks_not_awaited", count=held,
+                action="not waited on: their source_path is another host's form, so only a worker there serves them",
+            )
+        return held
 
 
 def worker_id(tenant: str, *, pid: int, nonce: str) -> str:
@@ -339,6 +411,8 @@ class TupleQueueSide:
         self._unsupported_until: float | None = None
         self._abandon = threading.Event()
         self._handed_back: set[str] = set()
+        #: Hand-backs whose ``release`` failed this batch; ``process`` retries each once.
+        self._handback_failed: list[HeldClaim] = []
         self._handback_streak = 0
         self.parked = False
 
@@ -465,6 +539,13 @@ class TupleQueueSide:
                 held_elsewhere += 1
             else:
                 local += 1
+        if local == 0 and held_elsewhere >= ELSEWHERE_WALK_LIMIT:
+            _log.warning(
+                "aspect_worker_walk_limit_reached",
+                held_elsewhere=held_elsewhere, limit=ELSEWHERE_WALK_LIMIT,
+                action="no task this host can place was reached: a local task behind them waits until the "
+                       "other host's worker takes these (is it running?)",
+            )
 
     # ── finishing ─────────────────────────────────────────────────────────
 
@@ -480,22 +561,41 @@ class TupleQueueSide:
         self._abandon.clear()
         if not claims:
             return
+        # The deadline is sized by the tasks that will be extracted: a walked batch holds up to
+        # ELSEWHERE_WALK_LIMIT claims for other hosts, released before extraction, that add no work.
         renewer = ClaimRenewer(
             claims, self._renew_one,
             interval_s=self._renew_every_s,
-            deadline_s=self._deadline_s(len(claims)),
+            deadline_s=self._deadline_s(max(1, sum(not c.elsewhere for c in claims))),
             lapse_errors=_lapse_errors(),
             clock=self._clock,
             held=self._is_held,
         )
         renewer.start()
         self._handed_back.clear()
+        self._handback_failed.clear()
+        served = False
         try:
             self._serve(claims)
+            served = True
         finally:
             renewer.stop()
+            self._settle(claims, crashed=not served)
         # A batch that did nothing but hand tasks back is the signal to pause; any other batch made progress.
         self._handback_streak = self._handback_streak + 1 if len(self._handed_back) == len(claims) else 0
+
+    def _settle(self, claims: list[HeldClaim], *, crashed: bool) -> None:
+        """After ``_serve``: retry once the hand-backs whose ``release`` failed (a walk claimant is
+        visited only when a walk happens, so nothing else would come back for them, and a lapse would
+        count an attempt on a task that must stay at none); when ``_serve`` raised, release every claim
+        of the batch still held, no attempt counted, instead of leaving up to 69 to lapse."""
+        try:
+            pending = list(claims) if crashed else list(self._handback_failed)
+            for claim in pending:
+                if self._is_held(claim) and self._release(claim):
+                    self._handed_back.add(claim.claim_id)
+        except Exception:  # noqa: BLE001 — a settle failure must not mask the error that got us here
+            _log.warning("aspect_worker_settle_failed", exc_info=True)
 
     def handback_pause_s(self) -> float:
         """Seconds the worker waits before its next claim: 0 unless the last batch handed every task back."""
@@ -734,6 +834,8 @@ class TupleQueueSide:
         )
         if self._release(claim):
             self._handed_back.add(claim.claim_id)
+        else:
+            self._handback_failed.append(claim)
 
     def _gone_verdict(self, claim: HeldClaim) -> None:
         """The catalog answered and has no such document (nexus-1o3ft). The tuple
