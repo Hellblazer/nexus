@@ -80,7 +80,7 @@ Claude Code also compacts a session that has been idle for about an hour. Since 
 
 ## If you are upgrading from 7.6.x
 
-First get the new `nx`. On 7.6.x, run `uv tool upgrade conexus`, and then `nx self install`, which moves the install onto the side-by-side layout and keeps PDF support. Then run `nx upgrade`, which does most of the work. It moves the engine to the pinned version of the release, and updates the database roles and grants, the running service, the plugin and the plan library. `nx upgrade` only reports on the package, so it never installs a new `nx` itself. Then it runs the data steps that fill the new catalog fields. You can safely repeat every step. The engine migrates its own schema on the first boot. The service changes the local cluster to password authentication on its next start.
+First get the new `nx`. On 7.6.x, run `uv tool upgrade conexus`, and then `nx self install`, which moves the install onto the side-by-side layout and keeps PDF support. Then run `nx upgrade`, which does most of the work. It moves the engine to the pinned version of the release, and updates the database roles and grants, the running service, the plugin and the plan library. Then it runs the data steps that fill the new catalog fields. `nx upgrade` only reports on the package, so it never installs a new `nx` itself. You can safely repeat every step. The engine migrates its own schema on the first boot. The service changes the local cluster to password authentication on its next start.
 
 A few things may need you:
 
