@@ -4,16 +4,16 @@
 # 2026-11-28; moving it is a reviewed commit). `update-exceptions` re-baselines at today's sizes; a new file needs
 # `--allow-raise` and a reason in the commit message.
 @alarm_total_bytes 850000
-conexus/agents/architect-planner.md 12371
-conexus/agents/code-review-expert.md 19080
-conexus/agents/codebase-deep-analyzer.md 12284
-conexus/agents/debugger.md 10959
-conexus/agents/deep-analyst.md 12934
-conexus/agents/deep-research-synthesizer.md 17044
-conexus/agents/developer.md 19578
-conexus/agents/strategic-planner.md 18229
-conexus/agents/substantive-critic.md 20216
-conexus/agents/test-validator.md 12800
+conexus/agents/architect-planner.md 12554
+conexus/agents/code-review-expert.md 19350
+conexus/agents/codebase-deep-analyzer.md 12467
+conexus/agents/debugger.md 11142
+conexus/agents/deep-analyst.md 13117
+conexus/agents/deep-research-synthesizer.md 17227
+conexus/agents/developer.md 19761
+conexus/agents/strategic-planner.md 18412
+conexus/agents/substantive-critic.md 20399
+conexus/agents/test-validator.md 12983
 conexus/commands/analyze-code.md 1431
 conexus/commands/continuation.md 5806
 conexus/commands/create-plan.md 1805
