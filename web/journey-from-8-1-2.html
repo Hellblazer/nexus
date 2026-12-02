@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="From 8.1.2 to 8.5.15: what changed in Nexus between 10 November and 2 December 2026, theme by theme, and what an upgrade from 8.1.x needs.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%94%AD%3C/text%3E%3C/svg%3E">
+<title>From 8.1.2 to 8.5.15</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+:root{
+  --bg:#EEF1F4; --paper:#FFFFFF; --ink:#1B2430; --ink-2:#4A5666; --ink-3:#7A8697;
+  --line:#D5DBE3; --brass:#A87A22; --brass-soft:#F3EAD3; --blue:#24466B; --blue-soft:#E1E9F3;
+  --ok:#2E7D4F; --ok-soft:#E3F1E8; --warn:#9A6A12; --code-bg:#1B2430; --code-fg:#E9EDF2; --code-cmt:#8A97A8;
+  --t1:#B96E2B; --t2:#24466B; --t3:#2E7D4F;
+  --radius:6px;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#131920; --paper:#1B232D; --ink:#E6EAF0; --ink-2:#B3BDCA; --ink-3:#7F8B9A;
+    --line:#2C3743; --brass:#D9A441; --brass-soft:#2B2618; --blue:#8FB4DD; --blue-soft:#1E2C3C;
+    --ok:#6CC58F; --ok-soft:#1B2E22; --warn:#E0B24C; --code-bg:#0E1319; --code-fg:#E6EAF0; --code-cmt:#7F8B9A;
+    --t1:#E0955A; --t2:#8FB4DD; --t3:#6CC58F;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#131920; --paper:#1B232D; --ink:#E6EAF0; --ink-2:#B3BDCA; --ink-3:#7F8B9A;
+  --line:#2C3743; --brass:#D9A441; --brass-soft:#2B2618; --blue:#8FB4DD; --blue-soft:#1E2C3C;
+  --ok:#6CC58F; --ok-soft:#1B2E22; --warn:#E0B24C; --code-bg:#0E1319; --code-fg:#E6EAF0; --code-cmt:#7F8B9A;
+  --t1:#E0955A; --t2:#8FB4DD; --t3:#6CC58F;
+}
+*{box-sizing:border-box}
+/* Code blocks scroll sideways inside their column. A grid or flex child defaults to min-width:auto, which lets a long <pre> line widen the track and the page; min-width:0 on every wrapper between the track and the <pre> stops that. */
+.wrap,.wrap>*,main,.step,.cmd,.tbl,.further,.callout,.lesson{min-width:0}
+pre{max-width:100%}
+
+html{margin:0}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:"IBM Plex Sans",system-ui,-apple-system,Segoe UI,sans-serif;font-size:16px;line-height:1.55;padding-inline:clamp(16px,4vw,40px);padding-block:40px 80px;}
+.wrap{max-width:1040px;margin:0 auto;display:grid;grid-template-columns:220px minmax(0,1fr);gap:48px;align-items:start}
+@media (max-width:820px){.wrap{grid-template-columns:1fr;gap:24px}.rail{position:static!important}}
+h1,h2,h3{font-family:"Source Serif 4",Georgia,"Times New Roman",serif;font-weight:600;line-height:1.15;text-wrap:balance;margin:0}
+h1{font-size:clamp(34px,5vw,46px);letter-spacing:-.01em}
+h2{font-size:27px}
+h3{font-size:18px;margin-top:26px}
+p{margin:12px 0;max-width:68ch}
+.lede{font-size:18px;color:var(--ink-2);max-width:62ch}
+.topnav{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:12px}
+.topnav a{font-size:14px;font-weight:500;text-decoration:none}
+.topnav a:hover{text-decoration:underline}
+.eyebrow{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--brass);font-weight:600;margin-bottom:12px}
+a{color:var(--blue)}
+code{font-family:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.92em;background:var(--blue-soft);padding:1px 5px;border-radius:4px}
+.hidden{display:none!important}
+
+/* rail */
+.rail{position:sticky;top:24px}
+.rail .eyebrow{margin-bottom:8px}
+.rail ol{list-style:none;padding:0;margin:0;display:grid;gap:2px}
+.rail a{display:block;padding:7px 8px;border-radius:4px;color:var(--ink-2);text-decoration:none;font-size:14px;line-height:1.35}
+.rail a:hover{background:var(--paper)}
+.rail .meta{font-size:12px;color:var(--ink-3);margin-top:14px;line-height:1.5}
+
+/* lessons */
+.lesson{padding:36px 0 8px;border-top:1px solid var(--line);scroll-margin-top:16px}
+.lesson:first-of-type{border-top:0;padding-top:8px}
+.lhead{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
+.lnum{font-family:"Source Serif 4",Georgia,serif;font-size:30px;font-weight:600;color:var(--brass);line-height:1}
+.ltime{font-size:13px;color:var(--ink-3);margin-left:auto}
+.why{border-left:3px solid var(--brass);padding:2px 0 2px 14px;color:var(--ink-2);margin:16px 0 10px;max-width:66ch}
+pre{margin:0;background:var(--code-bg);color:var(--code-fg);border-radius:var(--radius);padding:14px 16px;font-family:"IBM Plex Mono",ui-monospace,Menlo,monospace;font-size:14px;line-height:1.6;overflow-x:auto}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;padding-right:76px}
+pre .c{color:var(--code-cmt)}
+.cmd{position:relative;margin:12px 0}
+.copy{position:absolute;top:8px;right:8px;font:inherit;font-size:12px;font-weight:500;padding:4px 9px;border-radius:4px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.06);color:var(--code-fg);cursor:pointer}
+.copy:hover{background:rgba(255,255,255,.14)}
+.copy:focus-visible{outline:2px solid var(--brass)}
+.see{margin:10px 0 4px;font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3);font-weight:600}
+pre.out{background:var(--paper);color:var(--ink-2);border:1px dashed var(--line);font-size:13px}
+pre.out b{color:var(--ink);font-weight:500}
+.note{font-size:14px;color:var(--ink-2);margin:8px 0;max-width:68ch}
+.callout{border-left:3px solid var(--brass);background:var(--brass-soft);padding:12px 16px;border-radius:0 var(--radius) var(--radius) 0;margin:18px 0;font-size:15px;max-width:68ch}
+.callout p{margin:4px 0}
+.callout.rule{border-color:var(--blue);background:var(--blue-soft)}
+
+.ph{color:var(--brass);font-style:italic}
+pre .ph{color:#E0B24C}
+
+
+/* figures */
+figure.fig{margin:18px 0;max-width:68ch}
+figure.fig svg{width:100%;height:auto;display:block;color:var(--ink)}
+figure.fig figcaption{font-size:13px;color:var(--ink-3);margin-top:6px}
+figure.fig text{font-family:"IBM Plex Sans",system-ui,sans-serif;font-size:12.5px;fill:currentColor}
+figure.fig .sm{font-size:10.5px;fill:var(--ink-3);letter-spacing:.05em;text-transform:uppercase}
+figure.fig .lbl{font-size:11px;fill:var(--ink-2)}
+figure.fig rect.box{fill:var(--paper);stroke:currentColor;stroke-width:1}
+figure.fig rect.you{fill:var(--brass-soft);stroke:var(--brass);stroke-width:1.2}
+figure.fig line,figure.fig path{stroke:currentColor;stroke-width:1.2;fill:none}
+figure.fig .you-edge{stroke:var(--brass)}
+figure.fig .dash{stroke-dasharray:4 3}
+
+/* investigate further */
+.further{margin:22px 0 6px;border:1px solid var(--line);border-left:3px solid var(--blue);border-radius:0 var(--radius) var(--radius) 0;background:var(--paper);padding:12px 16px;max-width:68ch}
+.further h4{margin:0 0 6px;font-family:"Source Serif 4",Georgia,serif;font-size:16px;font-weight:600;color:var(--blue)}
+.further ul{margin:0;padding-left:20px;font-size:15px;color:var(--ink-2)}
+.further li{margin:4px 0}
+
+/* tier diagram */
+.tiers{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:18px 0;max-width:68ch}
+@media (max-width:560px){.tiers{grid-template-columns:1fr}}
+.tier{background:var(--paper);border:1px solid var(--line);border-top:4px solid var(--tc);border-radius:var(--radius);padding:12px 14px}
+.tier b{font-family:"Source Serif 4",Georgia,serif;font-size:20px;font-weight:600;color:var(--tc);display:block}
+.tier small{display:block;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3);margin-bottom:6px}
+.tier p{font-size:14px;margin:4px 0;color:var(--ink-2)}
+.tier code{font-size:.85em}
+.arrowrow{font-size:13px;color:var(--ink-3);margin:-6px 0 14px;max-width:68ch}
+
+/* entry table */
+table{border-collapse:collapse;width:100%;font-size:15px;margin:14px 0;max-width:68ch}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3);font-weight:600}
+.tbl{overflow-x:auto}
+.gloss-wrap{margin:22px 0 8px;max-width:68ch}
+details.gloss{border:1px solid var(--line);border-radius:var(--radius);background:var(--paper);margin:6px 0}
+details.gloss summary{cursor:pointer;padding:10px 14px;font-weight:500;list-style:none;display:flex;justify-content:space-between}
+details.gloss summary::after{content:"+";color:var(--brass);font-family:"IBM Plex Mono",monospace}
+details.gloss[open] summary::after{content:"–"}
+details.gloss table{margin:0;font-size:14px}
+details.gloss td:first-child{font-weight:500;white-space:nowrap;width:9em}
+details.gloss tr:last-child td{border-bottom:0}
+ol.plain,ul.plain{margin:6px 0 10px;padding-left:22px;max-width:66ch}
+ol.plain li,ul.plain li{margin:3px 0}
+.finish{border:1px solid var(--line);background:var(--paper);border-radius:var(--radius);padding:18px 20px;margin-top:40px;max-width:68ch}
+.finish h2{font-size:24px}
+.footer{margin-top:60px;font-size:13px;color:var(--ink-3)}
+@media (prefers-reduced-motion:reduce){.copy{transition:none}}
+</style>
+<style>
+main{max-width:68ch}
+main h2{margin-top:36px}
+main h3{margin-top:24px}
+main p,main li{font-size:16.5px;line-height:1.6}
+main ul{padding-left:1.2em}
+main li{margin:6px 0}
+main ol li{margin:8px 0}
+main code{font-size:.9em}
+</style>
+<script data-goatcounter="https://hellblazer-nexus.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
+</head>
+<body>
+<div class="wrap">
+
+<nav class="rail" aria-label="Sections">
+  <div class="eyebrow">From 8.1.2 to 8.5.15</div>
+  <ol id="toc">
+    <li><a href="#install-and-upgrade">Install and upgrade</a></li>
+    <li><a href="#windows">Windows</a></li>
+    <li><a href="#collections-have-ids">Collections have ids</a></li>
+    <li><a href="#background-data-work">Background data work</a></li>
+    <li><a href="#backup-and-restore">Backup and restore</a></li>
+    <li><a href="#doctor-and-disk">Doctor and disk</a></li>
+    <li><a href="#search-and-answers">Search and answers</a></li>
+    <li><a href="#moved-files-keep-their-identity">Moved files keep their identity</a></li>
+    <li><a href="#sessions-keep-their-identity">Sessions keep their identity</a></li>
+    <li><a href="#the-threads-board-and-asks">The threads board and asks</a></li>
+    <li><a href="#after-compaction-and-after-clear">After compaction and after /clear</a></li>
+    <li><a href="#ci-and-pushes">CI and pushes</a></li>
+    <li><a href="#agents-and-the-plugin">Agents and the plugin</a></li>
+    <li><a href="#credentials-and-telemetry">Credentials and telemetry</a></li>
+    <li><a href="#if-you-are-upgrading-from-8-1-x">If you are upgrading from 8.1.x</a></li>
+    <li><a href="#further-reading">Further reading</a></li>
+  </ol>
+  <div class="meta"><a href="./">← Install guide</a><br><a href="getting-started.html">← Getting started</a><br><a href="rdr.html">← Working with RDRs</a><br><a href="research.html">← Research with Nexus</a><br><a href="research-in-nexus.html">← Research in Nexus</a><br><a href="tuple-space.html">The tuple space →</a><br><a href="coordination.html">Coordination →</a><br><a href="how-agents-ship.html">How agents ship →</a><br><a href="journey-from-7-6-1.html">← From 7.6.1 to 8.1.2</a></div>
+</nav>
+
+<main>
+<div class="topnav"><span class="eyebrow" style="margin:0">Nexus · exploration</span><a href="./">← Install guide</a></div>
+<h1 id="from-8-1-2-to-8-5-15">From 8.1.2 to 8.5.15</h1>
+<p>Nexus shipped twenty-five releases in the twenty-two days after 8.1.2 (10 November), so you are allowed to have missed a few. The Windows install no longer depends on directory junctions, which a security setting can block. Every collection has an id, and <code>nx backup</code> now reaches a cloud tenant and can restore into one. A Claude session keeps its identity across <code>/clear</code>. The conexus agents are shorter, and two settings files decide the plugin's optional behaviour. Large data rewrites run as background jobs that you can watch, not as work the engine does while it starts.</p>
+<p>This page continues <a href="journey-from-7-6-1.html">From 7.6.1 to 8.1.2</a>. It groups the changes by what you notice, not by release, and each change names the release where you first see it. Near the end, a short list says what an upgrade from 8.1.x does by itself and what it leaves for you.</p>
+<h2 id="install-and-upgrade">Install and upgrade</h2>
+<p>The two-step upgrade is the same: <code>nx self install</code> builds the new client, and <code>nx upgrade</code> moves the engine and the data to match. Each client release names the engine it needs. 8.1.2 pinned engine 0.1.187, 8.5.15 pins 0.1.207, and <code>nx upgrade</code> downloads the pinned one.</p>
+<p>Since 8.1.3, both commands say more when something goes wrong. <code>nx self install</code> ends with the one command your machine needs next. That is <code>nx upgrade</code> on a machine that is set up and <code>nx init</code> on one that is not. A failed <code>nx init</code> or <code>/conexus:setup</code> says what to fix and where the log is.</p>
+<p>Cleanup of old builds is safer. A long Claude session can keep running from an older generation of the install, and a cleanup that removed it would pull the files from under the session. Since 8.5.6, each new generation carries a lease that every Python started from it holds for as long as it runs, and cleanup never removes a generation whose lease is held. Each cleanup also appends to <code>install-gc.log</code> in the logs folder of your config directory, so a generation that disappears leaves a trace. Generations built before 8.5.6 have no lease, and the process check alone protects them until their processes restart.</p>
+<p>PDF indexing gets its models from a new place. Since 8.5.6, the first PDF command downloads the 20 MinerU model files, about 1.26 GB, from a release of the Nexus repository instead of Hugging Face. It shows the download as a visible step before the first page. Each file is checked by size and SHA-256. If a Hugging Face cache already holds the same files, Nexus links or copies them. <code>NX_MINERU_WEIGHTS_BASE_URL</code> points the download at a mirror, for a machine where GitHub is blocked.</p>
+<h2 id="windows">Windows</h2>
+<p>Since 8.5.10, an upgrade on Windows 11 cannot break the launchers. Before, <code>nx self install</code> pointed <code>tools\current</code> and <code>tools\previous</code> at a generation with directory junctions. When the RedirectionGuard mitigation is enforced, Windows refuses to follow a junction that a process without administrator rights made, and <code>nx</code>, <code>nx-hook</code> and <code>nx-mcp</code> stopped resolving. Now <code>current</code> and <code>previous</code> are plain files that name a generation. Your user PATH names <code>tools\bin</code>, a folder of small launchers that read <code>current</code> and start that generation's own program. A flip replaces one file, so it works while the MCP server or a hook is running.</p>
+<p>The cost is time at the prompt. Each <code>nx</code> that you type starts Python twice, which added 110 to 140 ms on the machine measured. The plugin's hooks and the MCP server read the pointer themselves and do not pay it.</p>
+<p>An install from before 8.5.10 converts the next time you run <code>nx self install</code> from 8.5.10 or later. An upgrade that an older <code>nx</code> drives still flips with junctions, and changes nothing else. After the conversion, open a new terminal and restart Claude Code and any MCP host, because the ones that are open still have the old PATH entry. A rollback to a generation from the junction era works, but that generation's own <code>nx</code> cannot upgrade, and it says so. Run <code>nx self install</code> from a newer release to leave it. The next flip replaces a damaged pointer file, and if <code>nx</code> cannot find a generation at all it prints the repair command, <code>uv tool run --from conexus nx self install --bootstrap</code>.</p>
+<p>Two smaller Windows fixes: log files no longer lose lines when several processes write at once (8.5.11). A <code>/clear</code> handoff is no longer dropped when a virus scanner briefly holds its marker file (8.5.12).</p>
+<h2 id="collections-have-ids">Collections have ids</h2>
+<p>Since 8.5.6, every collection has an id, a number that the engine assigns and never reuses. <code>nx collection list</code> shows it in a new <code>ID</code> column. The name you type is now a label on that row. When you write to a new knowledge subject such as <code>distributed-systems</code>, Nexus registers the collection by its attributes. The engine mints a label made of <code>c</code> and the id, for example <code>c4812</code>. Your subject appears in the <code>OWNER</code> column, so look there before you create a second collection for it. A subject that already has a collection keeps writing into it.</p>
+<p>Commands still take the label: <code>c4812</code> is a label, and a bare <code>4812</code> is never read as an id. The one exception is <code>nx collection delete --id 4812</code>, since 8.5.9. A label names one live collection, and a delete by label refuses a retired label whose successor is live. Most code paths now read a collection's content type and embedding model from its row and no longer parse the name. A label that a reader would misread, such as <code>all</code>, can be named by quoting it (8.5.10).</p>
+<p>The id has a purpose. Once the engine has stamped ids on every table, <code>nx collection rename</code> rewrites one row and the collection keeps its id. Before, a rename rewrote the tables and gave the collection a new id. The stamping itself is background work, described next.</p>
+<h2 id="background-data-work">Background data work</h2>
+<p>Since 8.4.0, the engine keeps a registry of data moves and works them in the background, in small batches that each commit, so a restart resumes where the last batch stopped. A move that fails for a passing reason is retried by itself, with a wait that grows to 15 minutes. Since 8.5.6, a move that keeps failing becomes a red <code>nx doctor</code> row that names the move, the step and the bound it missed. That means 20 passing failures in a row, or three lock or statement timeouts in a row when the move completes. <code>nx upgrade</code>, <code>nx doctor</code> and <code>nx daemon service status</code> also print what the engine is working on and what stopping it would cost (8.1.3).</p>
+<p>The first large job is the id stamp. After you reach 8.5.6, the engine fills the new id column of up to sixteen tables, one move per table. Search, store and indexing keep working. On a production-size store the chunks move takes about 38 hours at its throttle. <code>nx doctor</code> shows the <code>Data move</code> rows, a <code>Collection ids</code> row and an <code>RDR-229 completion</code> row that reads <code>N of 3 gates hold</code>. Once every stamp move has finished, the engine lists <code>restart the engine once</code> as boot work. On a local install, <code>nx daemon service stop</code> and then <code>nx daemon service start</code> does it, and nothing is lost by waiting.</p>
+<p>The moves need the <code>pg_background</code> extension, which the bundled PostgreSQL carries on all four platforms since 8.2.1. A local <code>nx upgrade</code> replaces an older bundle that lacks it (8.5.4).</p>
+<h2 id="backup-and-restore">Backup and restore</h2>
+<p>In 8.1.2, <code>nx backup</code> dumped a local database. Since 8.2.3, it also backs up a cloud tenant. It reads your own tenant page by page from one consistent snapshot and writes one <code>.nxtenant</code> file under <code>~/nexus-backups/</code>, readable only by you. It needs a tenant or data token, and it refuses the engine's root token. <code>nx backup --check FILE</code> verifies a file without a network.</p>
+<p>Since 8.3.0, <code>nx backup restore FILE</code> loads a file into your own empty tenant. It verifies the whole file first and sends nothing from a damaged one. The engine stages the file in parts of at most 8 MiB and loads it in one transaction, so the load lands completely or not at all. The restored rows get fresh ids. Do not use the tenant until the command reports the outcome, because a write during the upload makes the engine refuse the load. On a local install, the restore asks the engine for a short-lived token for the <code>default</code> tenant, which must be empty. A file whose collections use a Voyage embedding model restores only into an engine that holds a Voyage key. Otherwise the engine refuses it before anything is sent.</p>
+<p>Nothing runs a backup for you. Run one before the upgrade.</p>
+<h2 id="doctor-and-disk">Doctor and disk</h2>
+<p><code>nx doctor</code> reads less and says more. Since 8.1.3, a default run no longer reads the whole catalog, and later releases moved its other checks onto engine routes that answer a bounded question (8.2.0, 8.4.0, 8.5.1). When an answer is capped or unavailable, the row reads <code>not checked</code> with the cause, and a <code>not checked</code> row never fails the run.</p>
+<p><code>nx doctor --fix</code> runs the dead-tuple VACUUM (8.2.0) and starts the engine's job that validates the chash width checks (8.2.1), which the engine no longer does at boot. Since 8.4.0, <code>nx doctor</code> warns when the recall canary reads red.</p>
+<p>Since 8.5.12, the engine reports its own disk headroom. <code>nx doctor</code> shows <code>Storage: databases</code>, <code>Storage: WAL</code> and <code>Storage: free space</code>. The last one warns when usable space is under twice the largest index plus the WAL, with a floor of 1 GiB. <code>nx store expire</code> names each note it retires and has a <code>--dry-run</code> (8.5.9).</p>
+<h2 id="search-and-answers">Search and answers</h2>
+<p>Searches take the batched path again by default, because the per-collection route measured about twice as slow on many small collections. Since 8.2.0, <code>NX_SEARCH_PER_COLLECTION=1</code> opts back in. The MCP <code>search</code> tool shows an identical chunk once and names the other collections that hold it on an <code>also in:</code> line (8.2.0). Since 8.2.3, a text hit carries a short chunk id that <code>store_get_many</code> accepts, and a hit whose documents are all superseded says <code>superseded by &lt;title&gt;</code> and ranks lower.</p>
+<p>A search across code and prose collections at a loose distance threshold no longer drops the prose rows before ranking, because the comparison now uses calibrated distances (8.5.2). <code>--corpus</code> resolves a short form of a collection name by the collection's catalog row before it tries the name prefix (8.5.4).</p>
+<p>Since 8.3.0, the engine reindexes a per-collection vector index when it has degraded, not on a timer. It looks at the bytes per row, the share of deleted rows and the recall canary, and <code>NX_SEARCH_PCI_REINDEX=0</code> stops the reindex and the VACUUM that follows a delete, and nothing else.</p>
+<p>Answers to lookup questions read 20 retrieved chunks instead of 6 (8.2.0). On a multi-hop set, F1 rose from 0.500 to 0.764. <code>nx upgrade</code> reconciles the builtin plan library against the release, which is how an install picks up the new default.</p>
+<h2 id="moved-files-keep-their-identity">Moved files keep their identity</h2>
+<p>A moved file or a renamed repository used to look like new documents, with none of the old links and aspects. <code>nx catalog owners --execute move</code> keeps the old identity (8.5.3). With <code>--document</code> and <code>--new-path</code> it re-points the old document at the file's new path, and with <code>--owner</code> and <code>--new-root</code> it re-roots a repository. It is a dry run until you add <code>--no-dry-run --confirm</code>. Since 8.5.4, <code>nx index pdf</code>, <code>nx index md</code> and <code>nx index repo</code> print the dry-run form of the command when they notice a move.</p>
+<h2 id="sessions-keep-their-identity">Sessions keep their identity</h2>
+<p>A Claude session used to be known by its session id, which changes on <code>/clear</code>. Since 8.5.0, the conexus plugin binds each session to an identity at start, and <code>nx identity show</code> names it. A session launched with <code>NX_SEAT</code>, or with a <code>-n</code> name that matches a seat, takes that seat, which is a long-lived identity. Any other session gets an ephemeral identity named after its <code>-n</code>. <code>/clear</code> and a fork keep the identity and change only the session id, <code>resume</code> rebinds the identity of the resumed session, and compaction changes nothing.</p>
+<p>Things now follow the identity. Its threads board entry carries an <code>identity: i&lt;n&gt;</code> line beside <code>session:</code>. <code>nx scratch --scope identity</code> keeps session notes that survive <code>/clear</code> and a restart, and <code>nx memory put --mine</code> writes to a project named for the identity. <code>nx identity claim SEAT --take-over</code> moves a seat to the session you are in, and <code>create</code>, <code>release</code>, <code>rename</code>, <code>promote</code> and <code>purge</code> manage seats. A session can register work that it owns with <code>nx identity work</code>, and a row goes stale when its process is gone (8.5.3). Cloud installs keep seats too (8.5.1).</p>
+<h2 id="the-threads-board-and-asks">The threads board and asks</h2>
+<p>A thread on the board takes a <code>due:</code> date and a <code>worktree:</code> line (8.2.3). Once a date has come, every SessionStart prints one line for each due thread of that session's own entry, and <code>nx console</code> highlights it. The asks that a session writes for a person got a few corrections. The mailbox frame that relays your answer no longer names a person (8.5.10). The flag that carries the answer's words is now <code>--user-words</code>, and the old spelling is a hidden alias that prints a deprecation line. The asks skill holds every answer when you change one, even if the same reply says to send, and waits for a fresh confirmation (8.5.12).</p>
+<h2 id="after-compaction-and-after-clear">After compaction and after /clear</h2>
+<p>Since 8.2.3, the compaction checkpoint checks the board against the facts. It resolves each <code>ref:</code> and <code>waiting_on:</code> line: a bead closed, a CI run finished, a due date past, a worktree gone. It names worktrees that hold unlanded work no thread mentions, and it lists the session's background tasks, the processes in its worktrees and its durable crons. It counts unlanded work against your default branch, or against the <code>integration_branch</code> that a project names (8.5.9). After a compaction, once the session has done what you last asked, the checkpoint tells it to act on any open item that has nothing to wait on. It never starts work that you held back, that needs your approval or that another session owns (8.5.2).</p>
+<p>After <code>/clear</code>, SessionStart prints one line that says where the session left off: the current thread, its worktree, its <code>state:</code> and its <code>waiting_on:</code> (8.5.3). SessionStart also prints about half as much on a resume, a clear or a fork (8.5.3). It carries the rules and this session's state, and the reference context loads on demand with <code>nx brief [TOPIC]</code>, whose topics are <code>memory</code>, <code>beads</code>, <code>caps</code>, <code>map</code>, <code>rdr</code> and <code>me</code>.</p>
+<h2 id="ci-and-pushes">CI and pushes</h2>
+<p>This section applies to a repository that a CI board covers. <code>nx ci wait</code> reads the repository from the <code>origin</code> remote, where before it read one fixed board (8.5.6). <code>--latest-attempt</code> follows a re-run (8.5.1), and a release or feature branch, which the board does not watch, is waited on through GitHub's check runs (8.4.0).</p>
+<p>A red develop now has an owner, which the engine names from the push records. <code>nx ci ack SHA</code> acknowledges the red, and <code>nx ci ack --not-mine SHA</code> hands it to the next session in line. The engine nudges when half the acknowledgement deadline passes with no ack (engine 0.1.201 and later). <code>nx ci check-hold</code> says whether a push should wait. A managed <code>pre-push</code> hook for these repositories refuses a push to a branch the board tracks while a red that the pusher did not cause is open (8.5.9). <code>NX_PUSH_RED_FIX='&lt;reason&gt;' git push</code> is the way through for a push that is the fix. <code>nx hooks install --pre-push</code> installs only that hook.</p>
+<p>A session can also turn on auras (8.3.0), small programs that react to a board post and write one line on the session's threads entry. <code>nx aura list</code> shows which are on, and each is off by default. The shipped <code>ci_develop_red</code> shows a red develop, and <code>ci_develop_nudge</code> wakes the next session in line when the owner has not acknowledged it.</p>
+<h2 id="agents-and-the-plugin">Agents and the plugin</h2>
+<p>Two releases stopped the API safety classifier from interrupting subagents. The SubagentStart hook lost its "Sequential Thinking" section (8.2.2), and ten agent definitions stopped asking the model to make its reasoning visible (8.3.1).</p>
+<p>The ten conexus agent bodies shrank from 224,541 to 151,736 bytes in 8.5.12. The SubagentStart hook now sends the shared protocol once. It covers reading the T3, T2 and T1 tiers before work, the relay's fields, the write-back before returning, and the skip when the nexus tools are absent. The cut had a side effect, because the reads moved to the hook's late attachment and discovery reads fell. So 8.5.15 puts one line at the top of each trimmed agent that tells it to run the start-of-work reads before substantive work. An independent reviewer whose brief says so is exempt from the T1 search, so it never reads sibling findings.</p>
+<p>Two more changes concern what an agent may do. A subagent may commit, add, push, rebase and merge in your repositories, and a short deny list covers the forms that cannot be undone (8.5.7). Agents run <code>bd</code> only where a <code>.beads/</code> directory exists, and they skip their nexus-tool steps when those tools are absent.</p>
+<p>The plugin's optional behaviour now comes from two settings files (8.5.9). A project's tracked <code>.nexus/project.json</code> can tighten a rule or add text, and never loosen a rule. Your own <code>~/.config/nexus/conexus.json</code> holds your choices, for example <code>subagent_git</code>, <code>t1_nudge</code> and <code>telemetry</code>. <code>nx settings show</code> prints what applies and where each value came from, and <code>nx settings check</code> prints only the problems. The first prompt of a session tells you when a file has one.</p>
+<p>The plan library has new names: the MCP tools are <code>answer_plan_save</code>, <code>answer_plan_search</code> and <code>answer_plan_delete</code>, and the CLI group is <code>nx answer-plan</code>. The old names still work for now and print a deprecation line. conexus no longer answers Claude Code's permission dialog for its own tools, so a rule of yours that asks before running one of them prompts again (8.5.8).</p>
+<h2 id="credentials-and-telemetry">Credentials and telemetry</h2>
+<p>Since 8.5.9, a saved token goes only to the service it was issued for. A project's <code>.claude/settings.json</code> can set <code>NX_SERVICE_URL</code>, and <code>nx</code> used to attach your saved token to whatever host that named. Now each credential is tied to one origin, and when the URL in use is another origin, nothing is sent and the command stops with a message that names the fix. Plain <code>http</code> to a host that is not this machine is refused whenever a token would be sent. A request that carries a token also ignores the proxy and CA variables of the environment. It reads <code>network.https_proxy</code> and <code>network.ca_bundle</code> from your own <code>config.yml</code>, which you set with <code>nx config set</code>. 8.5.10 adds an explicit TLS 1.2 floor.</p>
+<p>Nothing is sent to your engine unless you say so. The routing events and the agent-dispatch record that the plugin's guards write are sent only when <code>telemetry</code> is true in <code>conexus.json</code>, and a project file cannot turn it on.</p>
+<h2 id="if-you-are-upgrading-from-8-1-x">If you are upgrading from 8.1.x</h2>
+<p>Run <code>nx self install</code> and then <code>nx upgrade</code>. <code>nx self install</code> builds 8.5.15 as a new generation beside the one that you run and keeps your extras. On an install made with <code>uv tool install</code>, it moves you onto the generation layout at the newest release. Live sessions keep their old tree and move at their next spawn. Do not use <code>uv tool upgrade conexus</code> on a generation install, because it takes the <code>nx</code> shims back.</p>
+<p><code>nx upgrade</code> moves the engine to 0.1.207, restarts the service, updates the plugin and the generated agents, and walks the data ladder. Each step is safe to repeat, and <code>nx upgrade --dry-run</code> reports what is pending without changing anything. A few things may need you:</p>
+<ul>
+<li><strong>A local store with old chunk rows.</strong> Since 8.2.1, an engine start that would delete chunk rows of an old width is refused, with exit 75, until a complete backup exists. This applies only to the bundled PostgreSQL, and only to a store that last ran an engine before 0.1.91. Run <code>nx backup</code>, then <code>nx daemon service start</code>, and not <code>nx upgrade</code> again.</li>
+<li><strong>Windows.</strong> Run <code>nx self install</code> a second time from the new release, so that it converts the pointers and the PATH. Then open a new terminal and restart Claude Code and any MCP host.</li>
+<li><strong>The id stamp.</strong> For hours on a large store, <code>nx doctor</code> shows <code>Data move</code> warnings and <code>N of 3 gates hold</code>. Read them and do not clear them. When the engine lists <code>restart the engine once</code>, restart it.</li>
+<li><strong>A local install and the retired-key sweep.</strong> <code>nx upgrade</code> has a new step that strips the chunk metadata keys that the catalog replaced. At session start the unattended <code>nx upgrade --auto</code> runs it too, so it is a real write. The sweep keeps no copy of a removed key. It never accepts a leftover for you: it defers, names each count and says what accepting it would destroy. On a managed service this is an operator step, and <code>nx upgrade</code> defers it.</li>
+<li><strong>Two aspect rows for one document.</strong> Engine 0.1.207 refuses a second one. A local store that holds such duplicates deletes nothing at boot, and the engine logs one warning that names <code>nx enrich aspects-duplicates --apply</code>.</li>
+<li><strong>A proxy or a private CA.</strong> If you reach the service through one and set <code>HTTPS_PROXY</code> or <code>SSL_CERT_FILE</code> for it, move them with <code>nx config set network.https_proxy</code> and <code>nx config set network.ca_bundle</code>.</li>
+<li><strong>The first PDF index.</strong> It downloads the model files, about 1.26 GB, unless a Hugging Face cache already has them.</li>
+</ul>
+<p>Then run <code>nx doctor</code>. Warnings are worth reading, because each names its own remedy. The migration runbook has the detail for each step.</p>
+<h2 id="further-reading">Further reading</h2>
+<ul>
+<li><a href="https://github.com/Hellblazer/nexus/blob/main/docs/migration-runbook.md">Migration runbook</a>, every upgrade step and how to check it</li>
+<li><a href="https://github.com/Hellblazer/nexus/blob/main/docs/collections.md">Choosing and naming collections</a>, ids, labels and the rules for a subject</li>
+<li><a href="https://github.com/Hellblazer/nexus/blob/main/docs/operations/backup-restore.md">Backup and restore</a>, what <code>nx backup</code> writes and how to restore it</li>
+<li><a href="https://github.com/Hellblazer/nexus/blob/main/docs/windows-install.md">Windows install</a>, the native Windows path</li>
+<li><a href="https://github.com/Hellblazer/nexus/blob/main/docs/settings.md">conexus plugin settings</a>, the two settings files and every key</li>
+<li><a href="https://github.com/Hellblazer/nexus/blob/main/docs/auras.md">Auras</a>, what ships, and how to turn one on</li>
+<li><a href="how-agents-ship.html">How agents ship</a> and <a href="coordination.html">Coordination</a>, how sessions hand off work and wait for CI</li>
+<li><a href="https://github.com/Hellblazer/nexus/blob/main/CHANGELOG.md">CHANGELOG</a>, every release in this window, with the details this essay leaves out</li>
+</ul>
+<p class="footer">Source: <a href="https://github.com/Hellblazer/nexus/blob/main/docs/exploration/journey-from-8-1-2.md">docs/exploration/journey-from-8-1-2.md</a> in <a href="https://github.com/Hellblazer/nexus">Hellblazer/nexus</a>.</p>
+</main>
+</div>
+</body>
+</html>
