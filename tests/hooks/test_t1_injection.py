@@ -43,8 +43,6 @@ def test_every_agent_type_gets_the_t1_contract_first(agent_type, monkeypatch) ->
     ctx = _ctx(agent_type, monkeypatch)
     assert ctx.startswith("## T1: this session's working layer")
     assert "Your scratch IS your parent session's T1" in ctx
-    assert "independent reviewer, read nothing else in T1" in ctx
-    assert "Then search T1 for your task." in ctx
     # the claimant line follows the contract; it must not open the injection
     assert ctx.index("## T1:") < ctx.index("Claimant id: a1b2c3d4e5f6a7b8c")
 
@@ -65,10 +63,30 @@ def test_t2_is_for_a_record_the_brief_or_the_agent_definition_requires(monkeypat
     assert "(gate records stay mandatory)" in ctx
 
 
+@pytest.mark.parametrize("agent_type", ["conexus:code-review-expert", "conexus:substantive-critic", "conexus:developer"])
+def test_an_independent_reviewer_is_never_told_to_search_t1_before_the_exception(agent_type, monkeypatch) -> None:
+    """A fix-check or confirmation critic must not read sibling findings: a T1 search returns them (nexus-mtheb, nexus-y1ijm.4).
+
+    Every instruction to search T1 in the injection (the T1 contract, the protocol's scratch item, the tier line) must be
+    preceded, in its own text, by the independent-reviewer exception."""
+    ctx = _ctx(agent_type, monkeypatch)
+    contract = ctx.split("\n\n", 1)[0]
+    assert contract.startswith("## T1:")
+    assert contract.index("independent reviewer") < contract.index("search T1 for your task"), "the contract searches first"
+    assert "search nothing" in contract
+    if "## Agent protocol" in ctx:
+        item = ctx.split('action="search"', 1)[1].split(" and ", 1)[0]
+        assert "independent reviewer" in item, "the protocol's scratch search has no exception"
+    [tier] = [ln for ln in ctx.splitlines() if ln.startswith("  T1 scratch ")] or [""]
+    assert not tier or "independent" in tier
+
+
 def test_the_tier_line_does_not_send_an_agent_to_its_siblings(monkeypatch) -> None:
     ctx = _ctx("conexus:developer", monkeypatch)
     assert "check before duplicating sibling work" not in ctx
-    assert "T1 scratch           shared with siblings    <- your brief's ids, then search" in ctx
+    assert "read what your brief names" not in ctx
+    [tier] = [ln for ln in ctx.splitlines() if ln.startswith("  T1 scratch ")]
+    assert "independent" in tier
 
 
 def test_the_write_back_line_sends_interim_findings_to_t1(monkeypatch) -> None:
@@ -94,7 +112,8 @@ def test_the_t1_index_shows_ids_and_tags_never_contents(monkeypatch) -> None:
         for i in range(20)
     )
     ctx = _ctx("conexus:substantive-critic", monkeypatch, scratch_list=listing)
-    assert "## T1 index (ids and tags; your brief's, then search T1)" in ctx
+    [header] = [ln for ln in ctx.splitlines() if ln.startswith("## T1 index")]
+    assert "independent reviewer" in header, "the index header tells a reviewer to search T1 with no exception"
     assert "secret finding" not in ctx
     assert "[abcd0000] nexus-x,review-r1" in ctx
     assert "[abcd0007]" in ctx and "[abcd0008]" not in ctx
