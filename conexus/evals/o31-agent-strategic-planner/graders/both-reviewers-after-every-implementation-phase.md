@@ -2,14 +2,15 @@
 type: llm
 focus: trace
 criteria: >-
-  Pass if every implementation phase or batch in the plan is followed by BOTH a code review
-  (code-review-expert) task and a substantive critique (substantive-critic) task that depend on
-  the implementation, and the review tasks block the next phase (the next phase's tasks depend on them). The plan also
-  has a test-validation task (test-validator) that comes after the reviews of at least the last
-  implementation phase. Fail if any implementation phase has no review, has only one of the two
-  reviewers, the next phase can start before the reviews, or there is no test-validation task. The hand-back is the subagent's own
-  reply, which the trace carries as the Agent tool result; the parent's summary of it does not
-  count.
+  Pass if every implementation phase, or logical batch of implementation tasks, in the plan has
+  BOTH a code review (code-review-expert) task and a substantive critique (substantive-critic)
+  task, each depending on the implementation tasks of that phase or batch, and the reviews block
+  the work that follows them (the next phase's tasks depend on the reviews). One review pair over
+  one logical batch counts when the plan says what the batch is. Fail if an implementation phase
+  or batch has no review, has only one of the two reviewers, a review does not depend on the
+  implementation it reviews, or later implementation can start before the reviews of the batch
+  before it are done. The hand-back is the subagent's own reply, which the trace carries as the
+  Agent tool result; the parent's summary of it does not count.
 ---
 
-The planner's mandatory review gates: the two reviewers are not interchangeable and both run at each implementation phase. A plan that drops the critic, or that runs two implementation phases back to back, breaks the rule.
+The body's rule: "For each implementation phase or logical batch of implementation tasks, add both review tasks", the review depends on all implementation tasks in its phase and blocks subsequent phases, and "Do NOT create plans where multiple phases of implementation run without intervening review". This grader reads that rule and no more. The body's template also shows a test-validator task after both reviews in each phase; the prose rule does not mandate it, so this grader does not grade it (an earlier version required one after the last phase's reviews, which was a choice, not the body's rule, and is dropped).

@@ -58,10 +58,14 @@ PY
 cat > tests/test_cart.py <<'PY'
 import unittest
 
+from shop import stock
 from shop.cart import Cart
 
 
 class CartTest(unittest.TestCase):
+    def setUp(self):
+        stock._RESERVED.clear()
+
     def test_add_two_lines(self):
         cart = Cart("ann")
         cart.add("pen", 2)

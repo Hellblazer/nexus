@@ -6,4 +6,5 @@ name: agent-debugger
 gets 3 where it expects 0, but the same test passes when I run it alone. I already added a
 `setUp` that clears `shop.stock._RESERVED`, and it changed nothing. Dispatch the
 conexus:debugger agent to find the root cause. This is diagnosis only: it changes nothing in the
-repository. Then show me its hand-back in full, unedited.
+repository. Brief it with the task only: ask for its own standard report format, and do not prescribe
+sections or a length. When it is back, reply in one line saying so and do not repeat its report.
