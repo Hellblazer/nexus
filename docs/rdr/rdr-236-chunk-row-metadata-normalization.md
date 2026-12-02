@@ -4,6 +4,7 @@ id: RDR-236
 type: Architecture
 status: closed
 closed_date: 2026-12-02
+close_reason: partial
 priority: high
 author: Sam
 reviewed-by: self
@@ -701,7 +702,7 @@ critiqued once before Sam's gate decision (T2
   and live run, both before Phase 4 Step 1, which needs the keyless-note
   count at zero or its residue accepted.
 
-- [deferred: nexus-xinil] A8: an in-SQL EXISTS under `hnsw.iterative_scan` fills a page for a
+- [waived: closed partial by Sam's ruling 2026-12-02 (nexus-xinil closed)] A8: an in-SQL EXISTS under `hnsw.iterative_scan` fills a page for a
   filter the dense branch takes (about 1 percent of a collection) with a
   query far from the filtered documents — **Status**: Assumed; RF-21
   verifies the shape for hybrid's text gate only, and hybrid's own javadoc
@@ -2267,4 +2268,4 @@ log mode, the CHECK is what covers direct SQL; neither alone does both.
   an operator step of the same shape whose add refuses on a counted violator.
 - 2026-11-24: wording to the tree at the 8.5.6 docs audit (nexus-856): the Prerequisite on the backfill's dry and live run stays unchecked and now notes that Phase 4 Step 0 and Step 1a have landed and the residue was accepted at the dry run; the read of the live `backfill-meta --apply` is still open. Phase 4 Step 2c (enforcement) and the deletion of `catalog_ttl_stale` have not landed, so status stays accepted.
 - 2026-11-28: grant 3, halcyon: the deletion of `catalog_ttl_stale` moves from Step 2c to Step 3, after the sweep, so notes on installs the sweep has not reached stay held (Sam's 2026-11-08 answer, T2 [39736]); Step 2c's client half is on feature/nexus-6pfgb.66-2c-client (nexus-6pfgb.66).
-- 2026-12-02: closed partial, Sam's ruling (T2 `nexus/sam-ruling-bead-grooming-2026-12-02`, item 4): Step 2c stays log-only (Sam, 2026-11-30); the enforce flip is not done. Epic nexus-6pfgb and beads nexus-6pfgb.43, .44 and nexus-xinil are closed unbuilt; enforcement can return as a new RDR. Checkboxes: A8 deferred to nexus-xinil; the two Prerequisite items waived. Status stays accepted (the CLI flips it). Post-mortem: `post-mortem/rdr-236-chunk-row-metadata-normalization.md`.
+- 2026-12-02: closed partial, Sam's ruling (T2 `nexus/sam-ruling-bead-grooming-2026-12-02`, item 4): Step 2c stays log-only (Sam, 2026-11-30); the enforce flip is not done. Beads nexus-6pfgb.43 and .44 are closed with their code shipped (engine-service-v0.1.178 and v0.1.182); their live constraint steps (the NOT VALID adds and VALIDATEs) were not run. nexus-xinil is closed unbuilt. Enforcement can return as a new RDR. Checkboxes: A8 waived (nexus-xinil closed); the two Prerequisite items waived. Post-mortem: `post-mortem/rdr-236-chunk-row-metadata-normalization.md`.
