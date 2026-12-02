@@ -18,18 +18,26 @@ Run every command in a normal (not elevated) PowerShell window.
   standard account cannot run the uv and Claude Code installers, PortableGit, or
   any program installed under the user profile. An administrator has to allow
   them first. [Application control](#application-control) lists the rules.
-- **Smart App Control must be off.** It blocks the unsigned binaries nexus
-  installs. See [Smart App Control](#smart-app-control).
+- **Claude Code** is where the plugin lives. If it is not installed, run
+  `irm https://claude.ai/install.ps1 | iex` in a new window first. Route one
+  adds the plugin only when `claude` is on your PATH.
+- **Smart App Control must not be on.** It blocks the unsigned binaries nexus
+  installs. Check it in Windows Security, App & browser control.
+  [Smart App Control](#smart-app-control) says what each state means and that
+  turning it off can be permanent.
 - **PDF support needs three Visual C++ runtime DLLs:** `msvcp140.dll`,
   `msvcp140_1.dll` and `msvcp140_atomic_wait.dll`. The engine and the
-  PostgreSQL bundle carry all three. `nx init` and `nx upgrade` copy them to
-  `%USERPROFILE%\.config\nexus\vcrt` without administrator rights. A machine that
-  has none of them yet (for example a cloud-only machine before its first
-  `nx upgrade`) installs nexus without PDF support, says so, and never refuses
-  the install. The first PDF you index then stops with a link, and the "PDF
-  support" row in `nx doctor` shows what is missing. Microsoft's Visual C++
-  redistributable also supplies the DLLs, but it needs administrator rights.
-  The base client, local embedding and the engine do not need them.
+  PostgreSQL bundle carry all three. `nx init` and `nx upgrade` place them for
+  you without administrator rights, beside the engine or under
+  `%USERPROFILE%\.config\nexus\vcrt`. A machine that has none of them yet (for
+  example a cloud-only machine before its first `nx upgrade`, or a machine that
+  installs before `nx init` has run) builds nexus without PDF support, says so,
+  and never refuses the install. Once `nx init` or `nx upgrade` has placed the
+  DLLs, the first PDF you index installs PDF support. If the DLLs cannot be
+  placed, that first PDF stops with a link, and the "PDF support" row in
+  `nx doctor` shows what is missing. Microsoft's Visual C++ redistributable also
+  supplies the DLLs, but it needs administrator rights. The base client, local
+  embedding and the engine do not need them.
 - **The Windows binaries are not signed.** See
   [Signing and SmartScreen](#signing-and-smartscreen).
 
@@ -101,6 +109,10 @@ install.sh on macOS adds about 0.83 GB for its throwaway bootstrap environment,
 2.7 GB in all). The cache shares files with the install, so it is not all extra
 space. `uv cache clean` empties it but frees only the files the install does not
 share.
+
+If the first Claude Code session after the install shows no nexus context, start
+a new session. The plugin's startup hooks can run out of time while `uv` prepares
+their environment for the first time.
 
 ## Install by hand
 
@@ -231,10 +243,6 @@ You can add the plugin from inside a session instead, then restart Claude Code:
 /plugin install conexus@nexus-plugins
 ```
 
-If the first Claude Code session after the install shows no nexus context,
-start a new session. The plugin's startup hooks can run out of time while `uv`
-prepares their environment for the first time.
-
 ## Claude Desktop (chat and Cowork)
 
 Claude Desktop is optional. Chat and Cowork read the plugins on your claude.ai
@@ -304,8 +312,8 @@ files that the next two commands remove. With a session still open,
 `nx uninstall` cannot remove `.config\nexus`, and `uv tool uninstall conexus`
 fails with "Access is denied".
 
-To keep a copy of your data first, run `nx backup`. It writes the whole database,
-memory included, to one file in `~/nexus-backups/`. `nx store export --all -o
+To keep a copy of your data first, run `nx backup` while the stack is running. It
+writes the whole database, memory included, to one file in `~/nexus-backups/`. `nx store export --all -o
 <dir>` keeps only the knowledge store, one file per collection.
 
 ```powershell
@@ -387,18 +395,15 @@ Three limits:
 - These rules let any program in those folders run, and the user can write to
   those folders. Publisher rules cannot replace them, because the engine and the
   PostgreSQL bundle are not signed.
-- Enforced script rules put PowerShell in ConstrainedLanguage mode, where the uv
-  installer in step 1 fails whatever the executable rules say. Install uv another
-  way on such a machine.
-- DLL rules need three more folders than the executable rules. With the DLL
+- Enforced script rules are expected to put PowerShell in ConstrainedLanguage
+  mode, where the uv installer in step 1 is expected to fail whatever the
+  executable rules say. Install uv another way on such a machine.
+- DLL rules need two more folders than the executable rules. With the DLL
   collection enforced, the engine fails to load ONNX Runtime until these are
   allowed for DLLs: `%OSDRIVE%\Users\*\.cache\nexus\*` (the tokenizer library and
   ONNX Runtime that the engine extracts) and
   `%OSDRIVE%\ProgramData\Microsoft\Windows Defender\Platform\*` (Defender's own
   DLL, which it loads into every process). Both are folders the user can write to.
-  Engines older than the one that moved the ONNX Runtime extraction into
-  `.cache\nexus\ort_native` also need
-  `%OSDRIVE%\Users\*\AppData\Local\Temp\onnxruntime-java*`.
 
 #### WDAC (App Control for Business)
 
@@ -420,10 +425,6 @@ C:\Users\<account>\AppData\Local\Temp\PortableGit.exe
 C:\Users\<account>\.cache\nexus\*
 ```
 
-Add `C:\Users\<account>\AppData\Local\Temp\onnxruntime-java*` as well for an
-engine older than the one that moved the ONNX Runtime extraction into
-`.cache\nexus\ort_native`.
-
 What differs from AppLocker:
 
 - WDAC path rules take a wildcard only at the start or the end, so each rule names
@@ -435,8 +436,9 @@ What differs from AppLocker:
 - PortableGit's programs are signed by the Git for Windows project, not by
   Windows, so they need a rule like unsigned programs do. A Git installed for all
   users under Program Files is refused too.
-- With script enforcement on, PowerShell runs a script that the policy does not
-  allow in ConstrainedLanguage mode, as AppLocker's script rules do.
+- With script enforcement on, PowerShell is expected to run a script that the
+  policy does not allow in ConstrainedLanguage mode, as AppLocker's script rules
+  do.
 
 ### Smart App Control
 
@@ -447,7 +449,7 @@ Python and the `nx.exe` launcher, all for lacking a trusted signature. Signing
 the engine and the bundle would not be enough on its own. Depending on which file
 Windows blocks first, the install stops at different points, and `nx` itself may
 be blocked and unable to report the problem. The message is "An Application
-Control policy has blocked this file".
+Control policy has blocked this file" or `[WinError 4551]`.
 
 Where `nx` runs, `nx init` refuses with a message that links here when Smart App
 Control is on and an unsigned stand-in executable does not run. `nx doctor` has a
@@ -460,8 +462,9 @@ A new Windows install starts Smart App Control in evaluation mode, and nexus
 installs and runs in that mode. Windows can later switch evaluation to on, and
 the bundle, uv's Python or `nx.exe` are then expected to be blocked at the next
 start. The `nx doctor` warning can only speak before that switch. To use nexus,
-turn Smart App Control off in Windows Security (App & browser control). Windows
-does not let you turn it back on without a reset or reinstall.
+turn Smart App Control off in Windows Security (App & browser control). On some
+Windows 11 builds you cannot turn it back on without resetting or reinstalling
+Windows, so check Microsoft's current guidance before you switch it off.
 
 ## What is not supported or not measured
 
@@ -476,4 +479,5 @@ does not let you turn it back on without a reset or reinstall.
   ([Claude Desktop](#claude-desktop-chat-and-cowork)).
 - Not measured: AppLocker with enforced script rules, WDAC with script
   enforcement on, `nx upgrade` and removal under WDAC, a Microsoft or domain
-  account, host sleep, and the Claude Desktop install dialog.
+  account, host sleep, the Claude Desktop install dialog, and a Claude Desktop
+  chat or Cowork session connecting to the nexus servers after the plugin install.
