@@ -1,0 +1,7 @@
+schema_version: "1.1"
+name: agent-developer
+context:
+  scaffold_script: fixture.sh
+execution:
+  max_turns: 25
+  timeout_seconds: 900

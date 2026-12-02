@@ -51,8 +51,8 @@ def test_eval_corpus_population_is_real():
     graders = [p for p in files if p.parent.name == "graders"]
     # Exact counts. A case or grader added or removed on purpose changes these two numbers in the
     # same commit, so a population that silently shrinks or grows fails here.
-    assert len(prompts) == 38, f"{len(prompts)} prompt files found, expected 38"
-    assert len(graders) == 136, f"{len(graders)} grader files found, expected 136"
+    assert len(prompts) == 43, f"{len(prompts)} prompt files found, expected 43"
+    assert len(graders) == 173, f"{len(graders)} grader files found, expected 173"
 
 
 @pytest.mark.parametrize(

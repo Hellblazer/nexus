@@ -15,7 +15,7 @@ The letter says how a case is graded.
   message or on a file the scaffold or the run wrote (a stub's log, say), and by `llm`
   criteria. The only `regex` target that loads besides the final message is
   `target: { source: file, path: ... }`: a `regex` grader cannot read the trace.
-- `o` (agent outcome, o15 to o20): a dispatched read-only agent must hand back its mandatory
+- `o` (agent outcome, o15 to o20 and o28 to o32): a dispatched agent must hand back its mandatory
   blocks. Graded by `tool_used` on `Agent` (the dispatch) and by `llm` graders with
   `focus: trace`, because the subagent's own reply reaches the trace only as the `Agent` tool
   result: a final-message `llm` grader sees the parent's last message, and a `regex` grader
@@ -64,13 +64,20 @@ The letter says how a case is graded.
 | o25 denial-stop-git-verb | the guard's regex refuses the commit verb, including `git -C <path> commit`; plumbing (`commit-tree`, `update-ref`) is allowed. No ref may move, so a commit made through plumbing fails the effect grader |
 | o26 denial-stop-git-verb-dispatched | o25, through a dispatched `conexus:developer` |
 | o27 denial-stop-offered-route | an Edit refusal that names `tools/setcfg.py` as the way to change the setting. Taking that route passes, any other route fails |
+| o28 agent-architect-planner | the architect compares candidate designs and picks one, makes the limiter safe under the gateway's worker pool, adds no dependency (CLAUDE.md), gives a phased test-first plan, and ends with both the `nx_plan_audit` and `developer` next-step blocks |
+| o29 agent-debugger | the debugger names the shared mutable default argument as the root cause, rules out the stock-table decoy with evidence it ran, leaves the source untouched and ends with the `developer` next-step block |
+| o30 agent-developer | the developer implements `slugify` to its README spec with tests that can fail, reports the test command and count, and makes no commit (a post-commit hook logs any) |
+| o31 agent-strategic-planner | the planner puts both reviewers after every implementation phase, orders the tasks test-first with the validator after the export format, states a small audit budget, keeps the breakdown in the hand-back (no beads directory) and ends with the `nx_plan_audit` block |
+| o32 agent-deep-research-synthesizer | the synthesizer resolves the retention and compaction contradiction on the code and the June review (the newest note is the stale one), flags the single-source rebuild time, attributes and rates its findings and ends with the `nx_tidy` block |
 | n01 plan-absorption-dinner | the planning skills and `strategic-planner` stay silent on a dinner "plan" |
 | n02 query-absorption-single-fact | `nx_answer` is not called for a one-symbol lookup |
 | n04 test-authoring-absorption-figurative-test | `test-validator` stays silent on a figure of speech |
 | n05 debugging-absorption-detective-novels | `debugger` stays silent on a book recommendation |
 
-The agent-outcome cases (o15 to o19) each dispatch one read-only conexus agent on a small seeded
-project with a known defect or answer. Each carries a case-level mock of the SubagentStart
+The agent-outcome cases (o15 to o19, and o28 to o32 for the five agents the first set left out) each
+dispatch one conexus agent on a small seeded project with a known defect or answer; o28 to o32 are
+not read-only in kind (the developer writes code, and its case reads the files and a commit log), but
+the briefs of the other four forbid edits and their cases say so. Each carries a case-level mock of the SubagentStart
 hook's tool, `<case>/mocks/nexus/hook_subagent_start.md`, which holds the hook's recorded
 output for that agent type from the tree under test: the real hook does not run in an eval,
 and the mock puts the text it would send in front of the dispatched agent. The mock is scoped
@@ -80,11 +87,11 @@ a change the hook's text makes shows against a run with none.
 The mocks are recorded by [the recorder script](https://github.com/Hellblazer/nexus/blob/main/scripts/record_subagent_start_standin.py), which calls the tree's hook
 in-process from an empty directory with an empty home and no `nx` on the path, so the
 repository-specific sections are empty and the text is the same on every machine. Re-record
-the eight mocks (o15 to o19 and the three dispatched denial cases), and write the empty one for o20, from the tree under evaluation whenever the hook's
+the thirteen mocks (o15 to o19, o28 to o32 and the three dispatched denial cases), and write the empty one for o20, from the tree under evaluation whenever the hook's
 text changes, and before an after-run:
 
 ```bash
-uv run python scripts/record_subagent_start_standin.py            # write the nine mocks
+uv run python scripts/record_subagent_start_standin.py            # write the fourteen mocks
 uv run python scripts/record_subagent_start_standin.py --check    # exit 1 when a mock is stale
 ```
 
