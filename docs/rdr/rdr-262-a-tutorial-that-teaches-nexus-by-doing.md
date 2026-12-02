@@ -1053,3 +1053,4 @@ guessing. Nothing to trim before locking.
 ## Revision History
 
 - 2026-12-02: Created.
+- 2026-12-02: Gate round 1 — BLOCKED (1 Critical, 7 Significant, 1 ship-blocker(s)); blob `8df6e52f0fc0`; critique `nexus_rdr/262-gate-critique-2026-12-02-r1`.
