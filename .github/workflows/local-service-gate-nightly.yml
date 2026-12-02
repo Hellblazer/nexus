@@ -130,7 +130,7 @@ jobs:
         # The gate rebuilds the dev jar; the runner's default JDK 17 cannot run
         # the jOOQ codegen (class-file 65 = Java 21+). Same toolchain as ci.yml's
         # write-seam job / service-ci.
-        uses: graalvm/setup-graalvm@5298d94fb55a4f185c602eeac5de1b553882abe2  # v1
+        uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90  # v1
         with:
           java-version: "25.0.3"
           distribution: "graalvm"
@@ -410,7 +410,7 @@ jobs:
         # The gate rebuilds the dev jar; the runner's default JDK 17 cannot run
         # the jOOQ codegen (class-file 65 = Java 21+). Same toolchain as ci.yml's
         # write-seam job / service-ci.
-        uses: graalvm/setup-graalvm@5298d94fb55a4f185c602eeac5de1b553882abe2  # v1
+        uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90  # v1
         with:
           java-version: "25.0.3"
           distribution: "graalvm"
@@ -547,7 +547,7 @@ jobs:
 
       - name: Upload the census items (kept 30 days)
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: class-a-items-census-nightly
           path: class-a-items-census-nightly.json
@@ -629,7 +629,7 @@ jobs:
 
       - name: Upload the failing items (kept 30 days)
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: class-a-items-nightly
           path: class-a-items-nightly.json
