@@ -211,7 +211,7 @@ _PROTOCOL_HEAD = (
     "\n## Agent protocol\n\n"
     "Before substantive work, read the tiers, widest first: T3 `mcp__plugin_conexus_nexus__search` (all projects), T2 "
     "`mcp__plugin_conexus_nexus__memory_search` (this project), T1 `mcp__plugin_conexus_nexus__scratch` with "
-    'action="search" (sibling agents in this session may have done the work) and '
+    'action="search" (sibling agents in this session may have done the work; not independent reviewers) and '
     "`mcp__plugin_conexus_nexus__answer_plan_search` (saved retrieval plans). These reads are mandatory even when the "
     "answer feels directly available; the only valid skip is structural inapplicability (a tier cannot hold what you need), and a "
     "search with no match still counts as a check. Skip the steps that call nexus tools when those tools are absent, and say so in "
@@ -314,9 +314,9 @@ _NX_T1 = (
     "## T1: this session's working layer\n"
     "Your scratch IS your parent session's T1, shared with every sibling agent; the "
     "parent can read it while you run.\n"
-    "- Read the T1 id your brief names first: mcp__plugin_conexus_nexus__scratch"
-    '(action="get", entry_id=...). If your brief says you are an independent '
-    "reviewer, read nothing else in T1.\n"
+    "- If your brief says you are an independent reviewer, read only its T1 ids and search nothing. "
+    "Otherwise get the id it names, mcp__plugin_conexus_nexus__scratch"
+    '(action="get", entry_id=...), then search T1 for your task.\n'
     "- Interim findings and working notes go to T1: scratch put, with the tags your "
     'brief names (for example tags="my-task,review-r1") and agent="<your role>".\n'
     "- T2 memory_put only for a record your brief or your agent definition requires "
@@ -333,7 +333,7 @@ _NX_TIERS = (
     "Read widest -> narrowest BEFORE any work; check before duplicating effort:\n"
     "  T3 search            all sessions/projects   <- check before researching\n"
     "  T2 memory            project-scoped          <- check before project work\n"
-    "  T1 scratch           shared with siblings    <- read what your brief names\n"
+    "  T1 scratch           shared with siblings    <- brief's ids, then search; not independent\n"
 )
 
 _NX_TOOLS = (
@@ -682,7 +682,8 @@ def _t1_scratch_section(env: dict[str, str]) -> str:
     every entry's first 120 characters into every subagent, which is noise
     once T1 is in use and breaks independent review: a fix-check critic briefed
     to read no sibling findings was handed them anyway. An agent reads the
-    entries its brief names, by id or tag.
+    entries its brief names, by id or tag, then searches T1 for its task, unless its brief says it is an independent reviewer, who
+    reads only the ids named and searches nothing.
     """
     if shutil.which("nx") is None:
         return ""
@@ -706,7 +707,7 @@ def _t1_scratch_section(env: dict[str, str]) -> str:
     more = len(index) - len(shown)
     body = "\n".join(shown) + (f"\n... ({more} more)" if more else "")
     return (
-        "\n## T1 index (ids and tags; read only what your brief names)\n"
+        "\n## T1 index (ids and tags; search T1 unless an independent reviewer)\n"
         f"{body}\n\n"
     )
 

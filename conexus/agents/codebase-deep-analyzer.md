@@ -8,6 +8,8 @@ effort: medium
 disallowedTools: [mcp__plugin_sn_serena, mcp__plugin_sn_context7]
 ---
 
+Before substantive work, run the Agent protocol's start-of-work reads: T3 `mcp__plugin_conexus_nexus__search`, T2 `mcp__plugin_conexus_nexus__memory_search`, and T1 `mcp__plugin_conexus_nexus__scratch` with action="search" (the protocol adds `answer_plan_search` and the skip for absent nexus tools). They are mandatory even when the answer feels directly available; the only other skip is a tier that structurally cannot hold the answer. An independent reviewer whose brief says so reads only the T1 ids it names and skips the T1 search.
+
 ## Usage Examples
 
 - **Pre-Refactoring Analysis**: Understanding complex multi-module Maven project before architectural changes -> Use codebase-deep-analyzer for comprehensive structure analysis

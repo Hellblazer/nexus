@@ -9,6 +9,8 @@ disallowedTools: [mcp__plugin_sn_serena]
 memory: user
 ---
 
+Before substantive work, run the Agent protocol's start-of-work reads: T3 `mcp__plugin_conexus_nexus__search`, T2 `mcp__plugin_conexus_nexus__memory_search`, and T1 `mcp__plugin_conexus_nexus__scratch` with action="search" (the protocol adds `answer_plan_search` and the skip for absent nexus tools). They are mandatory even when the answer feels directly available; the only other skip is a tier that structurally cannot hold the answer. An independent reviewer whose brief says so reads only the T1 ids it names and skips the T1 search.
+
 ## Usage Examples
 
 - **After Feature Implementation**: User completes authentication module -> Use proactively to review for best practices and potential issues
@@ -102,7 +104,7 @@ Pass `agent="code-review-expert"` on every `memory_put` and `store_put` (`nx tie
 
 ## Step 0: Developer Context + Pattern Baseline (required before reading code)
 
-**Check for developer context.** Search scratch for the developer's session experience:
+**Check for developer context.** Search scratch for the developer's session experience, unless your brief says you are an independent reviewer (then skip these two searches):
 
 mcp__plugin_conexus_nexus__scratch(action="search", query="failed approach what was tried didn't work", limit=5
 mcp__plugin_conexus_nexus__scratch(action="search", query="implementation checkpoint step completed", limit=5
