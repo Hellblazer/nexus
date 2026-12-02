@@ -116,9 +116,15 @@ def test_max_total_caps_a_run_that_keeps_talking(tmp_path: Path) -> None:
     assert (code, status["state"]) == (wp.EXIT_MAX_TOTAL, "timeout")
 
 
-def test_quiet_output_is_refused(tmp_path: Path) -> None:
+@pytest.mark.parametrize("quiet", [["-q"], ["-qq"], ["-qqq"], ["--quiet"], ["--quiet", "--quiet"], ["-xq"], ["-qx"]])
+def test_quiet_output_is_refused(quiet: list[str]) -> None:
     with pytest.raises(ValueError, match="-q"):
-        wp.build_command(["pytest", "-q"], 10)
+        wp.build_command(["pytest", "t.py", *quiet], 10)
+
+
+def test_options_that_only_contain_a_q_are_not_quiet() -> None:
+    command = ["pytest", "-k", "quick", "-m", "not q", "-rfE", "--tb=short", "-p", "no:cacheprovider", "-o", "addopts=", "-x"]
+    assert wp.build_command(command, 10)[:len(command)] == command
 
 
 @pytest.mark.parametrize("command", [
@@ -216,7 +222,8 @@ ERROR t.py::test_setup - RuntimeError
 FAILED t.py::test_fourth - assert 0
 ========= 3 failed, 1 passed, 1 warning, 1 error in 0.10s =========
 """
-_V_RUN = "t.py::test_warns PASSED  [ 25%]\nt.py::test_bad FAILED  [ 50%]\n"
+_V_RUN = ("t.py::test_warns PASSED  [ 20%]\nt.py::test_bad FAILED  [ 40%]\nt.py::test_worse[1] FAILED  [ 60%]\n"
+          "t.py::test_setup ERROR  [ 80%]\nt.py::test_fourth FAILED  [100%]\n")
 
 
 def test_a_passing_run_with_a_warnings_summary_names_no_test() -> None:
@@ -232,10 +239,10 @@ def test_a_failed_run_names_its_failures_not_the_warnings_test() -> None:
 
 
 def test_failed_and_error_lines_are_counted_apart_and_a_disagreeing_name_list_is_dropped() -> None:
-    names = _fed(_SHORT)
+    names = _fed(_V_RUN + _SHORT)
     assert names.failures()[:2] == (["t.py::test_bad", "t.py::test_worse[1]", "t.py::test_fourth"], ["t.py::test_setup"])
     # a short summary of 3 names under a counts line that says 2 failed: the names came from somewhere else
-    lied = _fed(_SHORT.replace("3 failed", "2 failed"))
+    lied = _fed(_V_RUN + _SHORT.replace("3 failed", "2 failed"))
     assert lied.failures() == ([], ["t.py::test_setup"], 2, 1)
     assert wp._summary(_verdict(lied)).endswith(": 2 failed, 1 error: t.py::test_setup")
 
@@ -249,7 +256,8 @@ def test_ansi_coloured_headers_and_lines_are_read_like_plain_ones() -> None:
 
 
 def test_a_test_id_with_spaces_is_named_whole() -> None:
-    watch = _fed("=== short test summary info ===\nFAILED t.py::test_x[a b] - boom\nFAILED t.py::test_y[d e]\n"
+    watch = _fed("t.py::test_x[a b] FAILED  [ 50%]\nt.py::test_y[d e] FAILED  [100%]\n"
+                 "=== short test summary info ===\nFAILED t.py::test_x[a b] - boom\nFAILED t.py::test_y[d e]\n"
                  "=== 2 failed in 0.1s ===\n")
     assert watch.failures()[0] == ["t.py::test_x[a b]", "t.py::test_y[d e]"]
 
@@ -311,39 +319,94 @@ def test_a_real_passing_run_with_a_warning_reports_no_test_and_no_failures(tmp_p
     assert " in test_case" not in out
 
 
-#: pytest prints short-summary messages untruncated when $CI or $BUILD_NUMBER is non-empty (``_pytest.compat.running_on_ci``),
-#: so each nested case runs in both modes, set here rather than inherited from whoever runs the suite (develop CI sets CI=true).
+#: pytest prints short-summary messages untruncated and UNINDENTED when $CI or $BUILD_NUMBER is non-empty
+#: (``_pytest.compat.running_on_ci``), so a failure message that carries a nested pytest run's stdout puts that run's own
+#: ``=== short test summary info ===``, ``FAILED inner...`` and ``=== 2 failed in ... ===`` lines at column 0 in the outer short
+#: summary. Each case runs in both modes, set here rather than inherited from whoever runs the suite (develop CI sets CI=true).
 _CI_MODES = {"ci-off": {"CI": "", "BUILD_NUMBER": ""}, "ci-on": {"CI": "true", "BUILD_NUMBER": ""}}
+#: How the failing test hands the nested run's stdout to pytest.
+_CARRIERS = {
+    "print-then-assert": "    print(r.stdout)\n    assert r.returncode == 0\n",
+    "raise": "    raise AssertionError(r.stdout)\n",
+    "pytest-fail": "    pytest.fail(r.stdout)\n",
+}
 
 
-@pytest.mark.parametrize("ci", sorted(_CI_MODES))
-def test_nested_pytest_output_in_a_failing_tests_stdout_names_only_the_real_failures(tmp_path: Path, ci: str) -> None:
-    # ci-on: the first FAILED line's message carries the CompletedProcess repr, inner stdout and its "2 failed in" text included,
-    # on a continuation line before the second FAILED line. That line is not the session's counts line.
-    body = (
+def _nested_body(carrier: str) -> str:
+    return (
         "import subprocess, sys\n"
+        "import pytest\n"
         "def test_runs_nested_pytest():\n"
         "    open('inner_t.py', 'w').write('def test_inner_fail(): assert 0\\ndef test_inner_two(): assert 0\\n')\n"
-        "    r = subprocess.run([sys.executable, '-m', 'pytest', 'inner_t.py', '-p', 'no:cacheprovider', '-rA', '-o', 'addopts='],\n"
+        "    r = subprocess.run([sys.executable, '-m', 'pytest', 'inner_t.py', '-v', '-p', 'no:cacheprovider', '-rA', '-o', 'addopts='],\n"
         "                       capture_output=True, text=True)\n"
-        "    print(r.stdout)\n"
-        "    assert r.returncode == 0\n"
+        + _CARRIERS[carrier] +
         "def test_real_second(): assert 0\n"
     )
-    code, status, out = _watch(tmp_path, body, env=_CI_MODES[ci])
+
+
+def _assert_only_the_real_failures(code: int, status: dict, out: str) -> None:
     assert code == 1
     assert status["failed_tests"] == ["test_case.py::test_runs_nested_pytest", "test_case.py::test_real_second"], out
     assert status["summary"].startswith("2 failed in "), status["summary"]
-    assert status["failed_count"] == 2 and "inner" not in out.split("watched_pytest:")[-1]
+    assert (status["failed_count"], status["error_tests"], status["error_count"]) == (2, [], 0)
+    assert "inner" not in out.split("watched_pytest:")[-1]
 
 
-def test_rf_with_a_fixture_error_falls_back_to_the_errors_sections_header(tmp_path: Path) -> None:
+@pytest.mark.parametrize("ci", sorted(_CI_MODES))
+@pytest.mark.parametrize("carrier", sorted(_CARRIERS))
+def test_nested_pytest_output_in_a_failing_tests_message_names_only_the_real_failures(
+        tmp_path: Path, carrier: str, ci: str) -> None:
+    # The nested run fails 2 tests and the outer run fails 2, so a wrong list of nested names also passes the count check.
+    _assert_only_the_real_failures(*_watch(tmp_path, _nested_body(carrier), env=_CI_MODES[ci]))
+
+
+def test_nested_pytest_output_under_xdist_names_only_the_real_failures(tmp_path: Path) -> None:
+    pytest.importorskip("xdist")
+    code, status, out = _watch(tmp_path, _nested_body("raise"), env=_CI_MODES["ci-on"], pytest_args=("-n", "2"))
+    status["failed_tests"].sort(key=lambda name: name != "test_case.py::test_runs_nested_pytest")  # workers finish in any order
+    _assert_only_the_real_failures(code, status, out)
+
+
+def test_a_name_in_the_short_summary_without_a_result_line_is_not_named() -> None:
+    # A message lists a FAILED line for a test this session never ran. With one real failure the unevidenced name is left out;
+    # with a count of 2 the one evidenced name disagrees and only the count is reported.
+    short = ("t.py::test_a FAILED  [ 50%]\n=== short test summary info ===\n"
+             "FAILED t.py::test_a - boom\nFAILED inner.py::test_never_ran\n")
+    assert _fed(short + "=== 1 failed in 0.1s ===\n").failures() == (["t.py::test_a"], [], 1, 0)
+    assert _fed(short + "=== 2 failed in 0.1s ===\n").failures() == ([], [], 2, 0)
+    # A result line printed after the report sections began (a nested -v run in a message) is not evidence either.
+    late = _fed("t.py::test_a FAILED  [ 50%]\n=== short test summary info ===\nFAILED t.py::test_a - boom\n"
+                "inner.py::test_never_ran FAILED  [100%]\nFAILED inner.py::test_never_ran\n=== 2 failed in 0.1s ===\n")
+    assert late.failures() == ([], [], 2, 0)
+
+
+def test_an_error_is_named_by_its_result_line_or_its_collection_header() -> None:
+    watch = _fed("t.py::test_setup ERROR  [ 50%]\n=== ERRORS ===\n___ ERROR at setup of test_setup ___\n"
+                 "___ ERROR collecting bad.py ___\n=== short test summary info ===\n"
+                 "ERROR t.py::test_setup - boom\nERROR bad.py - ImportError\nERROR other.py::test_fake - x\n"
+                 "=== 3 errors in 0.1s ===\n")
+    assert watch.failures()[1] == []  # three listed, but one has no evidence: the list is dropped against the count of 3
+    two = _fed("t.py::test_setup ERROR  [ 50%]\n=== ERRORS ===\n___ ERROR collecting bad.py ___\n"
+               "=== short test summary info ===\nERROR t.py::test_setup - boom\nERROR bad.py - ImportError\n"
+               "ERROR other.py::test_fake - x\n=== 2 errors in 0.1s ===\n")
+    assert two.failures()[1] == ["t.py::test_setup", "bad.py"]  # the unevidenced third is left out and 2 agrees with the count
+
+
+def test_a_real_collection_error_is_named(tmp_path: Path) -> None:
+    code, status, out = _watch(tmp_path, "import module_that_does_not_exist_xyz\ndef test_x(): pass\n")
+    assert code != 0
+    assert (status["error_tests"], status["error_count"], status["failed_tests"]) == (["test_case.py"], 1, []), out
+
+
+def test_rf_with_a_fixture_error_falls_back_to_the_error_result_line(tmp_path: Path) -> None:
     body = ("import pytest\n@pytest.fixture\ndef boom(): raise RuntimeError('x')\n"
             "def test_needs_boom(boom): pass\ndef test_fine(): pass\n")
     code, status, out = _watch(tmp_path, body, pytest_args=("-rf",))
     assert code == 1
-    assert (status["failed_tests"], status["error_tests"], status["error_count"]) == ([], ["test_needs_boom"], 1), out
-    assert "1 error: test_needs_boom" in out
+    assert (status["failed_tests"], status["error_tests"], status["error_count"]) == (
+        [], ["test_case.py::test_needs_boom"], 1), out
+    assert "1 error: test_case.py::test_needs_boom" in out
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX arm: the interrupt is a SIGINT to the pytest process")
