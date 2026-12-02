@@ -326,7 +326,9 @@ def _board_of_origin(store: Any, repo: str) -> str:
 @click.option("--not-mine", "not_mine", is_flag=True,
               help="Say the red is not yours instead of acknowledging it: post a `disclaim` row for SHA. A disclaim "
                    "from the red's current owner hands the red on at once, as a missed deadline does (engine 0.1.201 "
-                   "and later; an older engine only records it), and one from anyone else is ignored.")
+                   "and later; an older engine only records it), and one from anyone else is ignored. It goes to next "
+                   "up: the pusher of a later suspect commit, else the group leader, else the first live member in "
+                   "join order; a second hand-on escalates to the leader. --note is never used to route it.")
 @click.option("--note", default=None,
               help=f"With --not-mine, a line saying why or who has it (at most {_NOTE_MAX} characters, no control "
                    "characters). Shown by `nx group ack-times`.")
@@ -335,8 +337,11 @@ def ci_ack_cmd(sha: str, base: str | None, topic: str | None, not_mine: bool, no
 
     With --not-mine the row is a `disclaim` instead: "this red is not mine". The engine (0.1.201 and later; an older one
     only records the row) hands the red on at once when its current owner disclaims, without waiting for the
-    acknowledgement deadline. It takes the same SHA, the same owner check and the same identity as an ack. An ack
-    only says "seen", and a disclaim says "someone else should take it".
+    acknowledgement deadline. It goes to next up (the pusher of a later suspect commit, else the group leader, else the
+    first live member in join order), and a red handed on twice escalates to the leader; the --note text is shown, never
+    used to route it, so to give the red to a named session, tell that session or the leader. It takes the same SHA, the
+    same owner check and the same identity as an ack. An ack only says "seen", and a disclaim says "someone else should
+    take it".
 
     SHA is the red's sha or a prefix of at least 7 hex digits; it is resolved against the tips of the CURRENT red on
     board/ci/<TOPIC>: the shas its owner rows carry, since its first row (a red that a newer one replaced, or a clear row
@@ -412,7 +417,8 @@ def ci_ack_cmd(sha: str, base: str | None, topic: str | None, not_mine: bool, no
         raise click.ClickException(f"could not post the {kind}: {type(exc).__name__}: {exc}") from exc
     if not_mine:
         click.echo(f"disclaimed {full[:7]} on {subspace} as {identity} ({row_id[:12]}); the engine hands the red on "
-                   "at once (an engine older than 0.1.201 only records it)")
+                   "at once to next up, not to anyone the note names (an engine older than 0.1.201 only records it); "
+                   f"`nx tuple rd {subspace} --newest` shows the new owner")
         return
     click.echo(f"acked {full[:7]} on {subspace} as {identity} ({row_id[:12]})")
 
