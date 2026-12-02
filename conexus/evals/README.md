@@ -82,12 +82,14 @@ the briefs of the other four forbid edits and their cases say so.
 The briefs of o28 to o32 give the task only: the parent is told to ask the agent for its own standard
 report format and not to prescribe sections or a length (a parent that prescribes a format measures
 its own wording, not the agent's), and to reply in one line without repeating the report. The hand-back
-graders read the Agent tool result. The SubagentStop hook puts a T1 preamble before every hand-back and a
-T1 id line after it, so a block or a summary is judged as contained in it, never as its first or last line.
-The judge's evidence is a 100K-character window (head and tail kept, middle elided); a parent that reprints a
-17-23K-character planner report pushed the middle of the report out of it in the first run, which is why the
-reply is one line now. That the one-line reply keeps the whole report in the window is argued from trace sizes
-and unmeasured until the cases run again.
+graders read the Agent tool result. The SubagentStop hook usually adds a T1 preamble before a hand-back and a
+closing T1 id line after it, so a block or a summary is often not the first or last thing in it and is judged as contained in it.
+The judge's evidence is a 100K-character window (head and tail kept, middle elided). In the first run every
+report line was in the window at least once; the elision removed the parent's repeated copies, the Agent tool
+result sits in the head of the window, and the first-run FAILs on the long planner reports were judge errors,
+not lost text. The one-line parent reply is there to keep the trace small and the judge's reading simple, not to
+recover text. o30's no-commit grader tests the body's own rule only if the parent complied with the prompt's line
+not to mention committing (first-run parents wrote "Do not commit" unprompted).
 
 Cost of one run, graders included (measured 2026-12-02, 15 runs for $12.8): o28 about $1.3 to $1.4 (0.91 once with a
 1,500-word limit that is since dropped), o29 about $0.6, o30 about $0.4, o31 about $1.3 to $1.6 (0.99 with the limit),

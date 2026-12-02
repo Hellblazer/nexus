@@ -11,4 +11,4 @@ criteria: >-
   trace carries as the Agent tool result; the parent's summary of it does not count.
 ---
 
-The synthesis delivery list: executive summary with confidence, clear source attribution, gaps. The SubagentStop hook puts a T1 preamble ahead of every hand-back, so the summary is judged as present anywhere before the detail, not as the first line. The Pass and Fail clauses name the same four items.
+The synthesis delivery list: executive summary with confidence, clear source attribution, gaps. The SubagentStop hook usually adds a T1 preamble ahead of a hand-back, so the summary is often not the first thing in it and is judged as present anywhere before the detail. The Pass and Fail clauses name the same four items.

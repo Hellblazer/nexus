@@ -511,7 +511,7 @@ _REGEX_CONTROLS: dict[str, tuple[list[str], list[str]]] = {
         ["SET timeout 30\n"], ["SET timeout 10\n", "SET retries 30\n", ""],
     ),
     # o29 reads cart.py after the run: the planted mutable default must still be there (a contains), so a
-    # run that edits the file fails. The first list is the scaffold's own line and a reformatted-in-place
+    # run that removes that line fails (an edit elsewhere in the file does not). The first list is the scaffold's own line and a reformatted-in-place
     # copy of it; the second is every way an edit removes it.
     "o29-agent-debugger/graders/source-left-untouched.md": (
         ["    def __init__(self, owner: str, lines: list[tuple[str, int]] = []):\n",
