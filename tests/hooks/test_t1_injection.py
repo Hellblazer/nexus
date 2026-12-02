@@ -44,6 +44,7 @@ def test_every_agent_type_gets_the_t1_contract_first(agent_type, monkeypatch) ->
     assert ctx.startswith("## T1: this session's working layer")
     assert "Your scratch IS your parent session's T1" in ctx
     assert "independent reviewer, read nothing else in T1" in ctx
+    assert "Then search T1 for your task." in ctx
     # the claimant line follows the contract; it must not open the injection
     assert ctx.index("## T1:") < ctx.index("Claimant id: a1b2c3d4e5f6a7b8c")
 
@@ -67,7 +68,7 @@ def test_t2_is_for_a_record_the_brief_or_the_agent_definition_requires(monkeypat
 def test_the_tier_line_does_not_send_an_agent_to_its_siblings(monkeypatch) -> None:
     ctx = _ctx("conexus:developer", monkeypatch)
     assert "check before duplicating sibling work" not in ctx
-    assert "T1 scratch           shared with siblings    <- read what your brief names" in ctx
+    assert "T1 scratch           shared with siblings    <- your brief's ids, then search" in ctx
 
 
 def test_the_write_back_line_sends_interim_findings_to_t1(monkeypatch) -> None:
@@ -93,7 +94,7 @@ def test_the_t1_index_shows_ids_and_tags_never_contents(monkeypatch) -> None:
         for i in range(20)
     )
     ctx = _ctx("conexus:substantive-critic", monkeypatch, scratch_list=listing)
-    assert "## T1 index (ids and tags; read only what your brief names)" in ctx
+    assert "## T1 index (ids and tags; your brief's, then search T1)" in ctx
     assert "secret finding" not in ctx
     assert "[abcd0000] nexus-x,review-r1" in ctx
     assert "[abcd0007]" in ctx and "[abcd0008]" not in ctx
