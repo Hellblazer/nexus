@@ -244,13 +244,21 @@ def _hook_log(tmp_path: Path) -> str:
         return "<absent>"
 
 
+#: Longer than ``_run``'s 300 s subprocess bound, so the lease cannot expire inside one test. Nothing
+#: heartbeats it: at the old 30 s a loaded pool shard spent longer than that between this write and the
+#: child's read (closure walk, interpreter start), the child read the lease as stale, reaped it and
+#: reported "no local supervisor lease" (8.5.15 release CI run 46870146587, shard 2, calls of 35.5 s and
+#: 40.2 s). A test about a stale lease writes its own record with an old heartbeat.
+_TEST_LEASE_TTL_S = 3600.0
+
+
 def _write_storage_lease(config_dir: Path, *, host: str, port: int) -> None:
     record = {
         "scope_key": service_identity(),
         "generation": 1,
         "owner_token": "test-owner",
         "heartbeat_epoch": time.time(),
-        "ttl": 30.0,
+        "ttl": _TEST_LEASE_TTL_S,
         "endpoint": {"host": host, "port": port, "token": "local-supervisor-token"},
         "version": "test",
         "payload": {},
