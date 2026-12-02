@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Upgrade a local nx cluster made by PostgreSQL below 17 with the bundle's ``pg_upgrade`` (nexus-j738q).
 
-The design of record is the runbook section "A local cluster older than PostgreSQL 17"
-(``docs/migration-runbook.md``); this module is that script with its failure paths made code:
+The design of record is the runbook "A local cluster older than PostgreSQL 17"
+(``docs/runbooks/local-cluster-older-than-pg17.md``); this module is that script with its failure paths made code:
 
 * the old server must already be down (checked with the OLD ``pg_ctl``) and so must the service: both are refused, not stopped;
 * the new cluster is made with :func:`nexus.db.pg_provision._initdb_argv`, the options ``nx`` creates its own
@@ -72,8 +72,7 @@ _PG_CTL_NOT_RUNNING = 3
 _PG_CTL_DOWN = frozenset({3, 4})
 
 _RUNBOOK = (
-    "https://github.com/Hellblazer/nexus/blob/main/docs/migration-runbook.md "
-    "(section 'A local cluster older than PostgreSQL 17')"
+    "https://github.com/Hellblazer/nexus/blob/main/docs/runbooks/local-cluster-older-than-pg17.md"
 )
 
 #: The limit of what is known about this command. Shown in the help, the docs, the dry run and before the move.

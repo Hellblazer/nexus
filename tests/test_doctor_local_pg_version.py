@@ -36,7 +36,7 @@ def test_a_cluster_below_the_floor_fails_naming_the_version_the_floor_and_the_up
     [row] = _check_local_pg_version(_cluster(tmp_path, "16"))
     assert row.ok is False
     assert "PostgreSQL 16" in row.detail and "17" in row.detail and "pg_version_below_floor" in row.detail
-    assert any("migration-runbook.md" in fix for fix in row.fix_suggestions)
+    assert any("local-cluster-older-than-pg17.md" in fix for fix in row.fix_suggestions)
 
 
 @pytest.mark.parametrize("version", ["17", "18"])
@@ -107,11 +107,10 @@ def test_the_runbook_s_initdb_options_are_the_ones_nx_provisions_with() -> None:
     """The upgrade's new cluster must match what nx makes, or pg_upgrade --check refuses it."""
     runbook = (_REPO / "docs" / "runbooks" / "local-cluster-older-than-pg17.md").read_text(encoding="utf-8")
     assert runbook.startswith("# A local cluster older than PostgreSQL 17"), "the runbook's title moved"
-    section = runbook
     provision = (_REPO / "src" / "nexus" / "db" / "pg_provision.py").read_text(encoding="utf-8")
     assert '"--no-locale", "-E", "UTF8",' in provision, "_init_cluster's options moved: update the runbook too"
-    assert "--no-locale -E UTF8" in section
-    assert "pg-bundle/bundle/bin" in section and 'return extract_root / "bundle" / "bin"' in (
+    assert "--no-locale -E UTF8" in runbook
+    assert "pg-bundle/bundle/bin" in runbook and 'return extract_root / "bundle" / "bin"' in (
         _REPO / "src" / "nexus" / "db" / "pg_bundle.py").read_text(encoding="utf-8")
 
 

@@ -54,5 +54,6 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `conexus/agents/test-validator.md`: its RECOVER line exempts an independent reviewer from the T1 search and says what an exempt reviewer does with an incomplete brief, and a new acceptance-bar section gives it the NO ACCEPTANCE BAR rule. It pairs with the SubagentStart hook's T1 wording (src/nexus/hooks/subagent_start.py) and ships with the client release that carries it, nexus-y1ijm.4.
 
 - `conexus/resources/agent-shared/CONTEXT_PROTOCOL.md`: the T1 search steps (search order, sibling context, RECOVER) now exempt an independent reviewer whose brief says so, say what an exempt reviewer does with an incomplete brief, and state that the exception covers T1 only. It pairs with the SubagentStart hook's RECOVER sentence (src/nexus/hooks/subagent_start.py) and ships with the client release that carries it, nexus-y1ijm.4.
+- `conexus/skills/upgrade/SKILL.md`: the pointer to the list of what does not reach the managed cloud now names docs/runbooks/installs-that-predate-postgres.md, where the migration runbook's per-incident content moved. It ships with the client release that carries the same docs change.
 
 ## Deferred to the next client release

@@ -667,7 +667,7 @@ five data rungs today (the RDR-192 manifest backfill, `note-tags-array`,
 preconditions; the
 substrate rung that once carried Chroma onto pgvector died with the Chroma read
 path at RDR-155 P4b (see [migration-runbook.md](migration-runbook.md) for the
-operator's manual order of operations).
+order of operations).
 
 ## Taxonomy
 

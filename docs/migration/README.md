@@ -10,12 +10,13 @@ and the runbooks for one release or one incident) and
 
 ## Historical forensic records
 
-Everything below is a frozen engineering artifact from the RDR-101 event-sourced catalog migration (Phases 0-6, shipped April-May 2026). The migration is complete; the verbs these docs reference (`synthesize-log`, `t3-backfill-doc-id`, `repair-orphan-chunks`, `prune-deprecated-keys`, `migrate`) were retired in nexus-iftc (PR #496+#497).
+Every file below is frozen. `upgrading-to-4.34.md` is the pre-6.0 upgrade guide; the rest are engineering artifacts from the RDR-101 event-sourced catalog migration (Phases 0-6, shipped April-May 2026). The migration is complete; the verbs these docs reference (`synthesize-log`, `t3-backfill-doc-id`, `repair-orphan-chunks`, `prune-deprecated-keys`, `migrate`) were retired in nexus-iftc (PR #496+#497).
 
 ## What's here
 
 | File | What it is |
 |------|------------|
+| `upgrading-to-4.34.md` | Upgrade guide for the RDR-120 storage split (pre-6.0). Historical: the T2 and T3 daemons it describes are retired. |
 | `rdr-101-e2e-validation.md` | 2026-05-01 sandbox e2e validation report (against the now-deleted `scripts/validate/rdr-101-migration-e2e.sh` harness). |
 | `rdr-101-live-migration-postmortem.md` | First-run forensic post-mortem of the actual production cutover, captures what the synthetic harnesses missed. |
 | `rdr-101-phase4-audit-2026-05-02.md` | Wiring audit prompted by the "everything looks like an orphan" observation; verifies which write paths emit `doc_id`. |

@@ -1603,7 +1603,7 @@ def refuse_cluster_below_floor(pgdata: Path) -> None:
         f"newer, so it was not started. Upgrade it with 'nx daemon service pg-upgrade --old-bin <bin dir>' "
         "(pg_upgrade), or move it aside and re-run nx init if you "
         "do not need its data: see 'A local cluster older than PostgreSQL 17' in "
-        "https://github.com/Hellblazer/nexus/blob/main/docs/migration-runbook.md . "
+        "https://github.com/Hellblazer/nexus/blob/main/docs/runbooks/local-cluster-older-than-pg17.md . "
         f"Data directory: {pgdata}"
     )
 

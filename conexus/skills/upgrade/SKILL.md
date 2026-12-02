@@ -154,8 +154,8 @@ and carries less than the old direct path: T2 plans, taxonomy, `document_aspects
 the aspect queue, `frecency` and `relevance_log`, the telemetry stores, DEVONthink
 highlights, curated catalog metadata and owner tumblers are re-minted, and T2
 memory moves only by hand (`nx memory list`, `nx memory get`, then `nx memory put`
-in the cloud, BEFORE the switch). The migration runbook
-(https://github.com/Hellblazer/nexus/blob/main/docs/migration-runbook.md), § Getting
+in the cloud, BEFORE the switch). The runbook
+(https://github.com/Hellblazer/nexus/blob/main/docs/runbooks/installs-that-predate-postgres.md), § Getting
 that data into the managed cloud, has the full list. Pick by user type:
 
 - Local-ONNX collections (bge-768): not expected to import into a Voyage cloud, and

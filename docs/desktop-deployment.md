@@ -80,12 +80,12 @@ Update with two commands in a terminal, in this order:
 
 ```bash
 nx self install   # the new program
-nx upgrade        # the engine, your data, the plugins
+nx upgrade        # the engine, your data, the Claude Code plugins
 ```
 
 The plugin runs whichever CLI is installed, so `nx self install` updates what the plugin runs. A Desktop-only user has no hook that runs `nx upgrade`, because Desktop's hooks run in a cloud workspace. Nothing else runs it, and the engine and your data stay on the old release until you do. [Upgrading nexus](migration-runbook.md) says what each command does.
 
-The plugin copy itself does not follow release tags. To refresh it after a new release, remove the `Hellblazer/nexus` marketplace in Customize → Plugins and add it again. An account marketplace that was added earlier stays at the release it was added at, and Desktop does not move it forward.
+The plugin copy itself does not follow release tags. To refresh it after a new release, remove the `Hellblazer/nexus` marketplace in Customize → Plugins and add it again. An account marketplace that was added earlier stays at the release it was added at, and Desktop does not move it forward. `nx upgrade` does not refresh the account plugin.
 
 Having both the account plugin and the CLI plugin is fine. The Code tab logs that the plugin exists in both places and uses the account copy, so there is one set of tools.
 
@@ -192,7 +192,7 @@ So the update is a manual, idempotent re-install:
 
 What the update does **not** touch: the host storage service (`nexus-service` + Postgres), the T3 store, the catalog, and all stored data are owned by the OS / user account and shared across the CLI, the Claude Code plugin, and the Desktop extension. Re-installing the bundle swaps only the bundle files and its venv. The service is not restarted by an extension update.
 
-**Version skew is expected and tolerated.** The Desktop connector (its venv) and the host CLI are independent installs that can briefly differ, since they update on different triggers (a `.mcpb` re-install vs a CLI update). Both are clients of the same `nexus-service` over HTTP, so align them by updating whichever is behind. After a release, update both: the CLI with `nx self install` and then `nx upgrade`, and the Desktop extension with the re-install above. `nx upgrade` is the step that updates the engine and your data, and an extension re-install does not run it. `nx self install` builds a new generation under `~/.local/share/nexus/tools`, switches the `current` pointer to it and rewrites the shims. `uv tool upgrade conexus` does not touch a generation install at all, and is the right command only on a box still on the legacy uv tree. The engine is a separate artifact on its own release cadence; `nx doctor` reports when it is below the version this client expects.
+**Version skew is expected and tolerated.** The Desktop connector (its venv) and the host CLI are independent installs that can briefly differ, since they update on different triggers (a `.mcpb` re-install vs a CLI update). Both are clients of the same `nexus-service` over HTTP, so align them by updating whichever is behind. After a release, update both: the CLI with `nx self install` and then `nx upgrade`, and the Desktop extension with the re-install above. `nx upgrade` is the step that updates the engine and your data, and an extension re-install does not run it. `nx self install` builds a new generation under `~/.local/share/nexus/tools`, switches the `current` pointer to it and rewrites the shims. Do not use uv to update a generation install: when uv still has its own `conexus` tool, `uv tool upgrade conexus` (once a newer release exists) and `uv tool install --force conexus` replace the `nx` shims with uv's, and `nx upgrade` then repairs them. On a box still on the legacy uv tree, `nx self install` converts it. The engine is a separate artifact on its own release cadence; `nx doctor` reports when it is below the version this client expects.
 
 ## Uninstall
 
@@ -215,19 +215,19 @@ Remove `conexus` (and the `Hellblazer/nexus` marketplace, if you want it gone) i
 ### Service and data
 
 ```
-nx backup                          # optional: write your data to one file in ~/nexus-backups/
+nx backup                          # optional: write your data to one file in ~/nexus-backups/ (a local backup needs the service running)
 nx uninstall                       # DRY RUN: preview what would be removed
 nx uninstall --yes                 # stop the service and remove the autostart unit; keeps your data
 nx uninstall --yes --remove-data   # the same, and also delete the local data
 ```
 
-Do not delete `~/.config/nexus` by hand while the service runs: it holds the live Postgres data directory. `nx uninstall` stops the service first.
+Copy the backup file off this computer before you remove the data. Do not delete `~/.config/nexus` by hand while the service runs: it holds the live Postgres data directory. `nx uninstall` stops the service before it removes anything. Read its warnings: if it says the service did not stop, stop it with `nx daemon service stop` and run `nx uninstall` again before you delete anything by hand.
 
-`nx uninstall` is a dry run until you pass `--yes`. With `--remove-data` it also wipes the local nexus data directory (irreversible; a shallow-path guard refuses a misconfigured `NEXUS_CONFIG_DIR`) and the model cache at `~/.cache/nexus`. On a local install it stops the engine-service and Postgres stack, removes the OS autostart unit, and clears the first-run marker. On a managed-only client there is no local service to stop: it clears the local endpoint config (`service_url` and `service_token`) and never touches the remote tenant's data.
+`nx uninstall` is a dry run until you pass `--yes`. With `--remove-data` it also wipes the local nexus data directory (irreversible; a shallow-path guard refuses a misconfigured `NEXUS_CONFIG_DIR`) and the model cache at `~/.cache/nexus`. The data directory also holds `config.yml`, so `--remove-data` removes your saved settings and credentials. On a local install it stops the engine-service and Postgres stack, removes the OS autostart unit, and clears the first-run marker. On a managed-only client there is no local service to stop: it clears the local endpoint config (`service_url` and `service_token`) and never touches the remote tenant's data.
 
 The `daemon_uninstall` MCP tool does the equivalent teardown in one step for in-chat use (`confirm=true` to act, plus `remove_data=true` for the data wipe; `confirm=false` only describes what would be removed).
 
-These commands leave the `nx` program itself in place. The site's [Remove Nexus completely](https://hellblazer.github.io/nexus/#uninstall) section lists the full order, including removing the program.
+On Windows, `nx uninstall --yes` also takes the `nx` directory off your user PATH. Elsewhere these commands leave the `nx` program in place. The site's [Remove Nexus completely](https://hellblazer.github.io/nexus/#uninstall) section lists the full order, including removing the program.
 
 ## Failure modes
 

@@ -1,8 +1,8 @@
 # Upgrading nexus
 
-Upgrading takes two commands. `nx self install` installs the new `nx` program. `nx upgrade` then brings everything that program manages up to date: the engine, the local PostgreSQL bundle, your stored data, the plugins, and a service that still runs the old version. You need no maintenance window and no special order of other steps.
+Upgrading takes two commands. `nx self install` installs the new `nx` program. `nx upgrade` then brings everything that program manages up to date: the engine, the local PostgreSQL bundle, your stored data, the plugins, and a service that still runs the old version. You need no maintenance window, though `nx upgrade` briefly restarts a local service that still runs the old version.
 
-One upgrade asks for a patient wait: from 8.5.5 or earlier to 8.5.6 or later. The engine fills a new collection-id column in the background, and on a managed or self-run engine it needs one restart. See [Upgrading from 8.5.5 to 8.5.6](runbooks/upgrade-8-5-5-to-8-5-6.md).
+One upgrade asks for a patient wait: from 8.5.5 or earlier to 8.5.6 or later (many hours on a large store, with search and indexing working throughout). The engine fills a new collection-id column in the background, and on a managed or self-run engine it needs one restart. See [Upgrading from 8.5.5 to 8.5.6](runbooks/upgrade-8-5-5-to-8-5-6.md).
 
 ## The normal path
 
@@ -11,28 +11,29 @@ nx self install   # the new program
 nx upgrade        # the engine, the data, the plugins
 ```
 
-`nx self install` installs the newest release as a new generation beside the old one and switches `nx` to it. It keeps the extras you installed. A box that still has a `uv tool install conexus` install is converted to the generation layout. Never use `uv tool upgrade conexus` on a generation install: it takes the `nx` shims back.
+`nx self install` installs the newest release as a new generation beside the old one and switches `nx` to it. It keeps the extras you installed. A box that still has a `uv tool install conexus` install is converted to the generation layout. Do not update a generation install with uv. When uv still has its own `conexus` tool, `uv tool upgrade conexus` (once a newer release exists) and `uv tool install --force conexus` rebuild it and replace the `nx` shims with uv's. A plain `uv tool install conexus` leaves the shims alone. `nx upgrade` finds this and repairs the shims, and `nx self install` rewrites them.
 
-`nx upgrade` does not install a new client. It runs these steps, each safe to run again. A run that reports nothing to do has nothing to do.
+`nx upgrade` does not move you to a newer release; `nx self install` does that. `nx upgrade` runs these steps, each safe to run again. If a step fails, run `nx upgrade` again. A run that reports nothing to do has nothing to do.
 
 | Step | What `nx upgrade` does |
 |---|---|
 | uv takeover | Repairs the `nx` shims when a stray `uv tool install --force conexus` took them over |
 | VC++ runtime | On Windows, places the Microsoft C++ runtime DLLs the client needs when they are missing |
-| PDF support | Carries PDF support (the `pdf` extra) onto the current generation, so an existing install keeps it |
-| Installer rebuild | Rebuilds a generation that an older installer built |
+| PDF support | Builds a new generation that adds PDF support (the `pdf` extra) when the current one lacks it, so an existing install keeps it |
+| Installer rebuild | Rebuilds the current generation, at the same version, when an older installer built it |
 | `engine` | Installs the engine binary this release pins |
 | `pg-bundle` | On a local install, replaces an extracted PostgreSQL bundle that lacks `pg_background`, so data moves are not blocked |
 | `process` | Restarts a running service that still runs the old version |
 | `plan-library` | Reconciles the built-in plan templates against disk |
 | Data ladder | Walks the five upgrade rungs, one runbook each, below |
-| Plugins | Updates the conexus and sn plugins (not under `--auto`) |
+| Plugins | Updates the conexus and sn plugins in Claude Code (not under `--auto`) |
+| Repos and agents | Refreshes the nexus git hooks in registered repos and the generated agents (not under `--auto`) |
 
 Three more checks only report. `package` shows the installed `conexus` version, and `nx self install` is what installs one. `provisioning` shows whether the service is set up, and `nx init` is what sets it up. `plugin-lockstep` shows a plugin and CLI version skew, and the plugin update step above fixes it.
 
-The Claude Code plugin's session-start hook runs `nx upgrade --auto`. That run installs no engine and restarts no service. When `nx doctor` says the engine or the service is behind, run `nx upgrade` yourself.
+The Claude Code plugin's session-start hook runs `nx upgrade --auto`. That run installs no engine, restarts no service and updates no plugin. On a local engine it still walks the data rungs for a limited time, and on a managed service it skips the large ones ([`nx upgrade --auto`](runbooks/upgrade-auto.md)). When `nx doctor` says the engine or the service is behind, run `nx upgrade` yourself.
 
-The data ladder has five rungs: `rdr192-manifest-backfill`, `note-tags-array`, `manifest-section-labels`, `manifest-span-fill` and `retire-keys-sweep`. `nx upgrade --dry-run` lists the pending ones and writes nothing.
+The data ladder has five rungs: [`rdr192-manifest-backfill`](runbooks/upgrade-rdr192-manifest-backfill.md), [`note-tags-array`](runbooks/upgrade-note-tags-array.md), [`manifest-section-labels`](runbooks/upgrade-manifest-section-labels.md), [`manifest-span-fill`](runbooks/upgrade-manifest-span-fill.md) and [`retire-keys-sweep`](runbooks/upgrade-retire-keys-sweep.md). `nx upgrade --dry-run` lists the pending ones and writes nothing.
 
 ## Verifying
 
@@ -45,13 +46,16 @@ reflexively — each one names its own remedy.
 
 ## Installs that predate Postgres
 
-An install from before the move to Postgres is detected and refused with a redirect, because the machinery that migrated that data no longer ships. The data moves in two hops through the last release that can do it, `conexus==6.18.1`:
+An install from before the move to Postgres is detected and refused with a redirect, because the machinery that migrated that data no longer ships. The data moves in two hops through the last release that can do it, `conexus==6.18.1`. Two conditions come first:
+
+- The pinned release must talk to a local engine only. Write down your `service_url` and `service_token` if you have them, because the cloud hop needs them again. Then run `nx config unset service_url` and `nx config unset service_token` with the current client (the pinned release has no `nx config unset`), unset `NX_SERVICE_URL`, `NX_SERVICE_TOKEN`, `NX_SERVICE_HOST` and `NX_SERVICE_PORT`, export `NX_LOCAL=1`, and stop any current local service.
+- If an engine of release 7.x or later has already run on this box, do not point the pinned release at that PostgreSQL data directory. Read the data-directory condition in the [runbook](runbooks/installs-that-predate-postgres.md) before step 2.
 
 1. Install that release. The refusal banner names the right command for your layout: `nx self install --version 6.18.1` on a generation install, `uv tool install conexus==6.18.1` on a legacy uv install. The version must be in the command, because a bare `nx self install` installs the newest release.
-2. Run `nx upgrade` there. It copies the data into a local PostgreSQL service and leaves the old directory untouched. The pinned release must talk to a local engine only: clear `service_url` and `service_token`, unset `NX_SERVICE_URL`, `NX_SERVICE_TOKEN`, `NX_SERVICE_HOST` and `NX_SERVICE_PORT`, export `NX_LOCAL=1`, and stop any current local service first.
+2. Run `nx upgrade` there. It copies the data into a local PostgreSQL service and leaves the old directory untouched.
 3. Run `nx self install`, then `nx upgrade`, to reach the current release.
 
-The old Chroma directories are not a way back. Nothing in the current release reads them. The runbook has the full conditions for step 2 (a data directory no newer engine has used, Voyage-embedded data) and the path to the managed cloud: [Installs that predate Postgres](runbooks/installs-that-predate-postgres.md).
+The old Chroma directories are not a way back. Nothing in the current release reads them. The runbook has the full conditions for step 2 (including Voyage-embedded data) and the path to the managed cloud: [Installs that predate Postgres](runbooks/installs-that-predate-postgres.md).
 
 ### Getting that data into the managed cloud
 
@@ -99,7 +103,7 @@ Two causes have their own runbooks, listed below: a local cluster older than Pos
 
 ## Runbooks for one release or one incident
 
-Each of these is a runbook of its own under [`runbooks/`](runbooks/). The headings keep their old names so existing links still land here.
+Each of these is a runbook of its own under [`runbooks/`](runbooks/). The headings keep their old names so existing links still land here. Shipped clients, the engine's error text and tests cite these headings and their anchors, so do not rename or delete a stub.
 
 ### The `rdr192-manifest-backfill` rung
 
@@ -139,8 +143,8 @@ Each of these is a runbook of its own under [`runbooks/`](runbooks/). The headin
 
 ### If the RDR-231 note-URI backfill halts startup
 
-[Runbook](runbooks/rdr-231-note-uri-backfill-halt.md): an engine that stops at the note-URI backfill, and how to merge the twin note rows.
+[Runbook](runbooks/rdr-231-note-uri-backfill-halt.md): an engine that stops at the note-URI backfill. Start the previous engine binary, merge the twin note rows, then restart on the new engine.
 
 ### Restoring a `pg_dump` into a scratch cluster
 
-[Runbook](runbooks/pg-dump-restore.md): a forensic restore from a `pg_dump`.
+[Runbook](runbooks/pg-dump-restore.md): a forensic restore from a `pg_dump` into a scratch cluster. For a routine reinstall, use `nx catalog export` and `nx catalog import` instead.

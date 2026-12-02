@@ -1,0 +1,3 @@
+### Docs
+
+- **The upgrade guide is two commands and one page.** `docs/migration-runbook.md` now says `nx self install`, then `nx upgrade`, what `nx upgrade` converges and what it only reports, and how to verify. The per-release and per-incident runbooks moved to `docs/runbooks/`; the guide keeps a stub heading for each so shipped clients, the engine's error text and tests that cite its anchors still resolve. The desktop guide's uninstall now stops the service before data goes, and its update recipe runs `nx upgrade`. The `nx upgrade` and `nx service` help epilogs and the doctor and provisioning messages point at the runbook that holds the content.

@@ -32,7 +32,7 @@ def _nx_service(verb: str, config_dir: Path) -> int:
 
 @click.command(
     "pg-upgrade",
-    epilog=link_epilog("Upgrading a local cluster older than PostgreSQL 17", "migration-runbook.md"),
+    epilog=link_epilog("Upgrading a local cluster older than PostgreSQL 17", "runbooks/local-cluster-older-than-pg17.md"),
 )
 @click.option(
     "--old-bin",

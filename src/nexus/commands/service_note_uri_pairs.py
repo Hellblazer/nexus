@@ -20,7 +20,7 @@ CHECK_EXIT_PAIRS = 3
 
 @click.command(
     "note-uri-pairs",
-    epilog=link_epilog("If the note-URI backfill halts startup", "migration-runbook.md"),
+    epilog=link_epilog("If the note-URI backfill halts startup", "runbooks/rdr-231-note-uri-backfill-halt.md"),
 )
 @click.option("--config-dir", "config_dir_str", default=None, help="Config directory override.")
 @click.option(

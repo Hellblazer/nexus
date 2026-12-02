@@ -111,7 +111,7 @@ machinery that performed that migration no longer ships:
 
 Frozen Chroma directories left on disk after that copy are relics, not a
 rollback option: nothing in this release reads them, and there is no path
-back to the Chroma/SQLite era.
+back to the Chroma/SQLite era (Sam, 2026-08-29).
 
 ## Getting that data into the managed cloud
 
@@ -172,7 +172,7 @@ engine's data is unreachable from the client.
    cannot trust the engine's migration record, so every command banners and
    `nx doctor` fails until you either run `nx stranded ack` (attests that this
    machine's pre-PG data was migrated) or move the pre-PG files the banner names
-   aside. They are relics.
+   aside. They are relics (Sam, 2026-08-29).
 5. **Re-index from source first, then load.** `nx index repo` / `nx index pdf`
    for the content you are re-indexing; then `nx store import FILE` for each
    `.nxexp` you are carrying; then `nx catalog import recovery.jsonl` LAST. The

@@ -5414,10 +5414,13 @@ invokes uv or pip.
 
 **Relationship to uv.** A box with no `nx` at all gets its first install from
 the install script or the plugin's setup tool (`--bootstrap` above), not from
-`uv tool install conexus`. `uv tool upgrade conexus` and
-`uv tool install --reinstall conexus` do **not** touch a generation install; the
-latter rebuilds the legacy uv tree and re-symlinks over the nexus-owned shims,
-which `nx self install` (or `scripts/reinstall-tool.sh`) rewrites. `uv tool
+`uv tool install conexus`. When uv still has its own `conexus` tool,
+`uv tool upgrade conexus` (once a newer release exists) and
+`uv tool install --force conexus` rebuild uv's tree and
+re-symlink over the nexus-owned shims on a generation install, which
+`nx upgrade` repairs (`repair_uv_takeover` in `commands/self_cmd.py`) and
+`nx self install` (or `scripts/reinstall-tool.sh`) rewrites. A plain
+`uv tool install conexus` leaves the shims alone. `uv tool
 uninstall conexus` remains the way to reap a legacy uv tree once nothing is
 running from it.
 

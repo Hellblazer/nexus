@@ -120,9 +120,9 @@ present in this release.** On the current release, a pre-PG install is
 redirected to the pinned last migration-capable release instead, where it runs
 `nx upgrade` to perform the move described above (against a local engine, never
 a managed endpoint), then upgrades forward. See
-[migration-runbook.md](../migration-runbook.md) for the rungs, what an upgrade
-does after a release such as 8.5.6, and the redirect for installs that predate
-Postgres (it is no longer the operator's manual for a Chroma migration).
+[migration-runbook.md](../migration-runbook.md) for what `nx upgrade` does, the
+per-release runbooks it links, and the redirect for installs that predate
+Postgres (it does not cover a Chroma migration).
 
 When to upgrade: whenever you update the code — `nx upgrade` converges whatever
 that install actually needs, whether that is one schema migration or a five-year
