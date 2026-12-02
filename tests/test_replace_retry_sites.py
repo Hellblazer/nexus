@@ -204,3 +204,19 @@ def test_usage_log_rotation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fla
     assert flaky.calls == 3
     assert log.with_name("brief.log.1").read_text(encoding="utf-8") == full
     assert json.loads(log.read_text(encoding="utf-8"))["event"] == "session_start"
+
+
+def test_usage_log_rotation_that_never_succeeds_does_not_raise(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flaky: _Flaky,
+) -> None:
+    """Retries exhausted: append still returns, and the file is left as it was for the next call to rotate."""
+    flaky.failures = 10_000
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path))
+    log = tmp_path / "logs" / "brief.log"
+    log.parent.mkdir()
+    full = "x" * (usage_log.MAX_BYTES + 1)
+    log.write_text(full, encoding="utf-8")
+    usage_log.append("session_start", session_id="s", repo="r", source="startup")
+    assert flaky.calls == len(replace_guard.RETRY_DELAYS_S) + 1
+    assert not log.with_name("brief.log.1").exists()
+    assert log.read_text(encoding="utf-8") == full
