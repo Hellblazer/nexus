@@ -1558,7 +1558,7 @@ confirmation round closed it. A live check after the fix dispatched three copies
 
 One leftover is a follow-up for the next release, not part of 8.5.15: the RECOVER path of the ten bodies, the hook's protocol
 sentence and `CONTEXT_PROTOCOL.md` still told an independent reviewer to search T1 when a brief field is missing. `ec1aa7889b` and
-`482e0ae073`, on the branch `feature/nexus-y1ijm.4-recover-exception` and not yet on develop, extend the exception to that path:
+`482e0ae073`, on develop for the release after 8.5.15, extend the exception to that path:
 the reviewer takes a missing artifact from the repository and hands back `blocked: brief incomplete` when it cannot identify the
 artifact under review, and the exception covers T1 only, so T2 gate records stay readable.
 
@@ -2271,4 +2271,4 @@ the agent reads a matching file, and Phase 0 Step 5 found it still does under
   instructed dispatches) are recorded in Performance Expectations, Activation Step 2, Appendix B and Activation Step 3.
 - 2026-12-02: The tier-read fix, `18fc00eb8d` and `037eb0f503`, shipping as conexus 8.5.15 (Sam's go,
   `nexus/sam-go-emergency-8515-2026-12-02`); live check 3 of 3 copies made discovery reads, against 0 of 21 before. The RECOVER-path
-  exception (`ec1aa7889b`, `482e0ae073`, branch `feature/nexus-y1ijm.4-recover-exception`) is the follow-up for the next release.
+  exception (`ec1aa7889b`, `482e0ae073`, on develop) is the follow-up for the release after 8.5.15.
