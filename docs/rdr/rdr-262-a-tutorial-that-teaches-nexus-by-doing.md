@@ -64,15 +64,18 @@ produces. The **context budget** is the check that sums the bytes of every
 plugin markdown file a model may load (RDR-258 Phase 3).
 
 An **RDR** (research-design-review document) is a design record like this
-one; RDRs are numbered (RDR-258 is another). **Sam** is the project's owner,
-who accepts RDRs and cuts releases. **The course** is a separate two-hour live
+one; RDRs are numbered (RDR-258 is another). **Sam** is the project's owner:
+"The releaser is Sam" (`docs/contributing.md:307`), and decisions such as a
+fork-PR approval are his ("the click is Sam's", `AGENTS.md:103`). **The course** is a separate two-hour live
 course on nexus, planned outside this repository. Nexus runs in one of three
 **storage modes** (`docs/privacy-policy.md:52-60`): **local default**, where
 nothing leaves the machine; **local keyed**, where a **Voyage key** (a
 credential for Voyage AI's embedding service) makes the local service send
 chunk text to Voyage; and **managed cloud**, where data goes to a hosted
-service. The **MVV** is the Minimum Viable Validation, the smallest hand test
-that shows the design works. In tests, the **Click tree** is the nested set of
+service. The **MVV** is the Minimum Viable Validation: a hand test of lesson
+1 and the paste prompt on a clean account, the smallest test that shows the
+design's first step works (the other lessons get their own recorded hand
+run). In tests, the **Click tree** is the nested set of
 `nx` commands the CLI library Click builds; the **lint bucket** is the group of
 fast static tests run as `-m lint`; a **non-vacuity count** is an assertion
 that a scan examined at least some minimum number of items, so a scan over
@@ -174,7 +177,7 @@ No earlier RDR proposes a tutorial.
 | RDR-260 (accepted) | Origin of what lesson 6 teaches | The `"target"` mode of `subagent_git`. Lesson 6 shows the three modes and the strictest-wins rule from `docs/settings.md`. |
 | RDR-261 (accepted) | Precedent | It cut subagent start-up context and holds plugin text to the context budget. This RDR states its byte cost against the same budget and keeps context small by loading only the lessons the learner reaches. |
 | Web getting-started lessons (`web/getting-started.html`) | Precedent and boundary | Seven numbered lessons and an appendix on indexing, search, knowledge, research, RDRs, the handoff and upkeep. One teacher per topic (D1): the tutorial does not repeat them, links to them, and the page gains a "next" link to the tutorial and the paste prompt. |
-| A separate live course (two hours, not an RDR) | Related work and boundary | The course owns codebase analysis, search and RDR authoring, each a block of its section plan ("Codebase analysis", "Search, then restart", "RDR, protected"; 262-research-17). "RDR authoring" here means the plan's "RDR, protected" block, whose practice RDR has "Research Findings and Decision left for participants" (T2 `nexus_course/test-repo-parcel-lab`; 262-research-19); what else the block covers is inferred, not read. The tutorial does not teach these topics: lesson 7 links to the RDR material. The course could point to lesson 1 as pre-work (inferred, not read: no course plan read says so). |
+| A separate live course (two hours, not an RDR) | Related work and boundary | The course owns codebase analysis, search and RDR authoring, each a block of its section plan ("Codebase analysis", "Search, then restart", "RDR, protected"; 262-research-17). "RDR authoring" here means the plan's "RDR, protected" block, which takes "the test repo's open design decision: each participant creates an RDR; their Claude researches and records one finding ...; the person decides; the structural gate runs" (T2 `nexus_course/section-plan-v1`; 262-research-20). That the block's RDR is the practice RDR with "Research Findings and Decision left for participants" (T2 `nexus_course/test-repo-parcel-lab`) is inferred, not read. The tutorial does not teach these topics: lesson 7 links to the RDR material. The course could point to lesson 1 as pre-work (inferred, not read: no course plan read says so). |
 
 ## Context
 
@@ -202,8 +205,9 @@ The decisions, in one line each:
   only"; do, check, then why, then undo and deeper (the real thing first, the
   explanation after).
 - D5 The eight lessons (listed under Proposed Solution).
-- D6 Drift control: a test that every command, tool and link a lesson names
-  exists; lessons pass the audience lint and the wording lexicon. Revised
+- D6 Drift control: a test that every command and tool a lesson names exists
+  (the brief's "and link" was dropped in gate round 3); lessons pass the
+  audience lint and the wording lexicon. Revised
   after gate rounds 1 and 3 under RDR-258 rule (h): the test checks only what
   a learner would hit (a command or tool a lesson names that does not exist,
   a lesson file missing or out of shape), and those checks may fail the
@@ -248,8 +252,8 @@ Sources: a read of `web/getting-started.html` and the other `web/` pages,
 tests named below, `src/nexus/commands/{ask,memory,scratch,store,collection,settings_cmd}.py`,
 `src/nexus/mcp/_first_run.py` and `pyproject.toml`, all in the
 `baton-tutorial` worktree at `4b1a58fadb`. Findings are recorded in T2
-`nexus_rdr/262-research-1` to `-19` (14 to 19 added in the fix rounds after
-gate rounds 1, 2 and 3; 19 corrects 18's `settings_cmd.py` line and
+`nexus_rdr/262-research-1` to `-21` (14 to 21 added in the fix rounds after
+gate rounds 1, 2 and 3 and the residual fix check; 19 corrects 18's `settings_cmd.py` line and
 supersedes 14's `repos.json` write attribution); the files cited in this RDR were re-read from the working
 tree while drafting and in each fix round.
 
@@ -317,7 +321,8 @@ tree while drafting and in each fix round.
   (`docs/privacy-policy.md:52-60`): in local default "Nothing leaves the
   machine"; in local keyed "The local service sends your chunk text and query
   strings to Voyage AI's API", which also costs money on the learner's Voyage
-  account (inferred, not read); in managed cloud "Your data leaves your
+  account (inferred, not read), though only for Voyage-family collections:
+  "collections embedded with bge-768 stay on the machine" (`:56`); in managed cloud "Your data leaves your
   machine for whoever hosts the service", and T2 too is served from "the
   operator's server" (`:43`). The cloud token is never asked for in chat
   (`conexus/commands/setup.md`, RDR-228); telemetry is off by default and a
@@ -395,7 +400,7 @@ Two facts found while drafting, beyond the recorded findings:
   links to the getting-started lessons; lesson 7 starts `general-purpose`
   agents with reviewer briefs that let them write nothing, T1 included, and names the
   conexus reviewer agents for depth; lesson 5 names every write in its Do:
-  the board entry `threads/tutorial-board`, the answer record in `asks`
+  the board entry `threads/tutorial-board-<session id>`, the answer record in `asks`
   (title `<session id>/<ask id>/<version>`, `console/threads.py:863-874`), and
   the reply mail row to the learner's own session, which the lesson claims
   with `tuple_in` and consumes with `tuple_ack`. Lesson 5 answers through the
@@ -407,7 +412,8 @@ Two facts found while drafting, beyond the recorded findings:
   Consequences and the Contradiction Check point here or repeat it), **the
   sandbox rule**: the sandbox names are
   T1 entries tagged `tutorial`, T2 projects `tutorial-scratch` and `tutorial`
-  (the progress record), the T3 subject the learner names (default
+  (the progress record, titled `progress-<identity id>` or `progress`;
+  Progress record), the T3 subject the learner names (default
   `tutorial-scratch`) and the temporary directory. Every write a lesson makes
   is named in its Do and in the progress record's `created:` lines. Outside
   sandbox names, a lesson writes only lesson 5's two records (the board entry
@@ -415,15 +421,25 @@ Two facts found while drafting, beyond the recorded findings:
   4 and 5, both in the learner's own mailbox and both claimed with `tuple_in`
   and acknowledged with `tuple_ack` in the lesson's Do (or by the drain hook
   first, which the lesson reports). No lesson changes anything the learner
-  wrote. Lessons read the learner's own records in three places: lesson 5
-  reads project `threads` for an entry carrying the learner's session id, and
-  lessons 1 and 6 read the learner's user settings file through `nx settings
-  show`. In managed-cloud mode the T2 names `tutorial`, `tutorial-scratch` and
-  `threads/tutorial-board` live on the operator's server, where a credential
-  is "bound to one tenant" (`docs/configuration.md:50-51`); that other
-  learners on the same tenant share these project names is inferred, not
-  read. So `cleanup` and every Undo delete T2 only by exact title from the
-  `created:` lines, never a whole project. — **Method**: Source Search
+  wrote. The tutorial reads the learner's own state at these points, and no
+  others: lesson 1 runs `nx doctor`, lists the learner's collections with `nx
+  collection list` and reads the learner's user settings file through `nx
+  settings show`; lesson 5 reads every entry in project `threads` for one
+  carrying the learner's session id; lesson 6 reads the user settings file
+  again through `nx settings show`; and the team-lesson step after lesson 8
+  lists `.nexus/tutorial/*.md` in the learner's current repository. Lesson
+  2's searches are scoped to sandbox names. In managed-cloud mode the T2 names
+  live on the operator's server; the managed credential, the mint token, is
+  "a token bound to one tenant" (`docs/configuration.md:50-51`), and that
+  other learners on the same tenant see the same project names is inferred,
+  not read. So the board entry and every `tutorial-scratch` title carry the
+  learner's session id (`tutorial-board-<session id>`,
+  `<session id>-<title>`), the progress note carries the learner's identity
+  id when the session is bound to one (`progress-<identity id>`), and
+  `cleanup` and every Undo delete T2 only by exact title from the `created:`
+  lines, never a whole project. With no identity the note is plain
+  `progress`, which learners on one managed-cloud tenant would share; lesson
+  1 says so. — **Method**: Source Search
 - [ ] Tutorial patterns from vimtutor and rustlings (sandbox, checker,
   persisted progress, small lessons) carry over to a model-run tutorial. —
   **Status**: The patterns themselves are documented (262-research-13); that
@@ -468,9 +484,10 @@ first and the explanation follows ("something real happens first, the
 explanation follows", the course's rule, 262-research-17). Every lesson keeps
 to the sandbox rule (Critical Assumptions) and records what it created in a
 progress note in T2. What a lesson creates is removed by its own Undo, with
-two exceptions: the mail rows of lessons 4 and 5 are consumed rather than
-deleted, and the temporary repository lessons 6 to 8 share is removed by
-lesson 8's Undo or by `cleanup`. A short paste prompt on the getting-started page, which the conexus
+three exceptions: the mail rows of lessons 4 and 5 are consumed rather than
+deleted, the temporary repository lessons 6 to 8 share is removed by lesson
+8's Undo or by `cleanup`, and the progress note itself is removed only by
+`reset`. A short paste prompt on the getting-started page, which the conexus
 README links to, takes a user from a fresh Claude Code to `/conexus:setup`
 (when nexus is missing) and then to the tutorial.
 
@@ -487,7 +504,12 @@ asks, guardrails and team lessons belong to the tutorial. Its eight lessons:
    from `nx doctor`'s output without printing any key, or asks the learner
    when the output does not say (that doctor's output names the mode is
    inferred, not read: doctor formats its report with a `local_mode` flag,
-   `doctor.py:3943`), and records the mode in the progress note. Checks for an index; when there is none, links to the getting-started
+   `doctor.py:3943`), and records the mode in the progress note. In any
+   other mode than local default it then asks the one up-front yes of the
+   off-machine rule (SKILL rules) before it writes anything; a no stops the
+   tutorial with nothing written. It runs `nx identity show` to choose the
+   progress note's title (Progress record); in managed cloud with no
+   identity it tells the learner the note is shared across the tenant. Checks for an index; when there is none, links to the getting-started
    lessons and indexes nothing. On a host without the Bash tool (Claude
    Desktop or Cowork; inferred, not read) it says the tutorial needs Claude
    Code and stops.
@@ -562,7 +584,8 @@ SKILL.md body, in this order:
    they are). One mechanism removes things: the `created:` lines. `cleanup`
    never runs a lesson's Undo section, and it applies the cleanup guards
    (Progress record) before every delete.
-2. The loop: read the progress record; pick the next lesson; read that one
+2. The loop: find the progress record (`progress-<identity id>` first, then
+   `progress`; Progress record) and read it; pick the next lesson; read that one
    lesson file with the Read tool at
    `${CLAUDE_PLUGIN_ROOT}/skills/tutorial/lessons/<file>`; show the Do action
    and run it only after the learner says go; run the Check and say pass or
@@ -582,7 +605,8 @@ Rules SKILL.md states, each one line:
 
 - Keep to the sandbox rule, stated in Critical Assumptions: sandbox names are
   T1 entries tagged `tutorial`, T2 projects `tutorial-scratch` and `tutorial`
-  (the progress record), the T3 subject the learner names (default
+  (the progress record, titled `progress-<identity id>` or `progress`;
+  Progress record), the T3 subject the learner names (default
   `tutorial-scratch`) and the temporary directory; outside them a lesson
   writes only lesson 5's two records and the mail rows of lessons 4 and 5,
   both in the learner's own mailbox and both claimed and acknowledged in the
@@ -591,12 +615,25 @@ Rules SKILL.md states, each one line:
   goes through `/conexus:setup`, which handles credentials on its own page.
 - Never change telemetry, the user's settings file, or another project's
   files.
-- Show every command before it runs. A step that costs money or sends text
-  off the machine says so and waits for a yes: every subagent run, and, in
-  either non-default storage mode recorded by lesson 1, every T3 write (local
-  keyed sends chunk text to Voyage) and, in managed cloud, every T2 and T3
-  write, since those go to the operator's server (`docs/privacy-policy.md:43`,
-  `:52-60`).
+- Show every command before it runs.
+- **The off-machine rule** (its one statement; other sites point here). In
+  any storage mode other than local default, lesson 1 asks one yes up front,
+  before the tutorial writes anything, that covers every write and read the
+  tutorial makes that leaves the machine, listed by kind. In managed cloud
+  that is everything the service stores or searches: T1 puts, T2 writes
+  (the progress note and lesson 5's two records included), mail rows, and T2
+  and T3 writes and searches, all served from "the operator's server"
+  (`docs/privacy-policy.md:43`, `:45`, `:58-60`); that mail rows go there too
+  is inferred, not read. In local keyed it is only T3
+  writes and searches on Voyage-family collections; "collections embedded
+  with bge-768 stay on the machine" (`:55-56`). If the learner declines, the
+  tutorial says it cannot run without those writes and stops, writing
+  nothing. Separately, each paid step gets its own yes when it comes: every
+  subagent run, and every T3 write or query that reaches Voyage. `nx doctor`
+  runs before the up-front yes, since it is how lesson 1 learns the mode.
+- A missing, unparseable or unknown `mode:` is treated as managed cloud, the
+  strictest case. At every resume the skill re-reads the mode (from `nx
+  doctor`, or by asking) and updates the note before the next lesson.
 - Claude Code may ask the learner to allow commands that touch the temporary
   directory, since it lies outside the working directory (inferred, not
   read); the lesson says so before the first such command.
@@ -654,14 +691,14 @@ Undo and Deeper.
 
 | Lesson | Do | Check | Undo | Deeper |
 | --- | --- | --- | --- | --- |
-| 1 Setup and tiers | stop first on a host without the Bash tool, saying the tutorial needs Claude Code; `nx doctor`; read the storage mode from its output without printing any key, or ask the learner when it does not say, and record `mode:` in the progress note; `nx settings show`; `nx collection list`; when no code collection exists, link to the getting-started lessons and index nothing | `nx doctor` exits 0, which means "healthy or soft warnings only"; exit 1 means "at least one hard" failure, including a FAIL from the gating supplementary row, and exit 2 is fatal (`doctor.py:3964-3973`); `nx settings show` prints `subagent_git` with its source | nothing to undo: lesson 1 reads only | `getting-started.html#l7`, `#appendix` |
-| 2 Memory | `scratch` put tagged `tutorial`; `memory_put` to project `tutorial-scratch` (in managed cloud only after a yes); `store_put` to the sandbox subject (in either non-default storage mode only after a yes, and skipped when the learner declines), recording the collection label the learner confirms as a `created: collection` line; then search each tier for the note with a few of its words; tell the dated past miss (lesson list, item 2) and look the T2 note up by its title | the learner sees the note found in each tier searched, and the T2 note found by its title; nothing about the search rule, any ranking or an exact result list is asserted | `mcp__plugin_conexus_nexus__scratch` action `delete` for the T1 entry (MCP T1 "is scoped to the session id leased at MCP-server spawn" while "`nx` CLI T1 follows the current transcript session's live lease", `docs/agents/t1-sub-agent-contract.md:15`, so a CLI delete can miss an MCP-written entry); `nx memory delete --project tutorial-scratch --title <title> --yes` for the title its `created: memory` line names, never the whole project; `nx collection delete <label> --yes` after its name, document count and a yes, with the label the Phase 1 Step 4 spike confirms | `getting-started.html#appendix` |
+| 1 Setup and tiers | stop first on a host without the Bash tool, saying the tutorial needs Claude Code; `nx doctor`; read the storage mode from its output without printing any key, or ask the learner when it does not say; in any mode other than local default, ask the off-machine rule's one up-front yes (SKILL rules) and stop with nothing written if it is declined; `nx identity show` to pick the progress note's title (`progress-<identity id>` when bound, else `progress`, and in managed cloud with no identity tell the learner the note is shared across the tenant); record `mode:` in the progress note; `nx settings show`; `nx collection list`; when no code collection exists, link to the getting-started lessons and index nothing | `nx doctor` exits 0, which means "healthy or soft warnings only"; exit 1 means "at least one hard" failure, including a FAIL from the gating supplementary row, and exit 2 is fatal (`doctor.py:3964-3973`); `nx settings show` prints `subagent_git` with its source | nothing to undo: lesson 1's only write is the progress note, which `reset` removes | `getting-started.html#l7`, `#appendix` |
+| 2 Memory | `scratch` put tagged `tutorial`; `memory_put` to project `tutorial-scratch` with a title prefixed by the learner's session id (`<session id>-<title>`); `store_put` to the sandbox subject (when it reaches Voyage, only after its own paid-step yes, and skipped when the learner declines); when the learner confirms the collection label, write `sandbox_label: <label>` (a re-run overwrites it; `reset` removes it with the note) and a `created: collection` line; then search each tier for the note with a few of its words; tell the dated past miss (lesson list, item 2) and look the T2 note up by its title | the learner sees the note found in each tier searched, and the T2 note found by its title; nothing about the search rule, any ranking or an exact result list is asserted | `mcp__plugin_conexus_nexus__scratch` action `delete` for the T1 entry (MCP T1 "is scoped to the session id leased at MCP-server spawn" while "`nx` CLI T1 follows the current transcript session's live lease", `docs/agents/t1-sub-agent-contract.md:15`, so a CLI delete can miss an MCP-written entry); `nx memory delete --project tutorial-scratch --title <title> --yes` for the title its `created: memory` line names, never the whole project; `nx collection delete <label> --yes` after its name, document count and a yes, with the label the Phase 1 Step 4 spike confirms | `getting-started.html#appendix` |
 | 3 Agents and a T1 brief | write a T1 brief tagged `tutorial`; start one `general-purpose` subagent whose brief lets it write only the one T1 finding and whose prompt names the brief's id; it reads the brief and writes that finding to T1 | `scratch` search for tag `tutorial` finds the subagent's finding | `mcp__plugin_conexus_nexus__scratch` with action `delete` for both entries | `getting-started.html#memory` |
 | 4 Second session and mail | `mailbox_send` to the learner's own session id; claim it with `tuple_in` (subspace `mailbox/<session id>`, `keys_pattern` `{"to": "<session id>"}`, `claimant` the session id, `lease_s` at most 900, the mailbox template's `max_lease_seconds` (`docs/tuple-space.md:157`), `timeout_s` "at most 25 by default", since "a longer value is refused, not clamped" (`core.py:9384-9409`)), then `tuple_ack` with the returned `claim_id`; optionally open a second Claude Code session and send to the first by session id or name | the message body comes back from `tuple_in`, or the drain hook shows it at the next prompt | nothing to delete: an acked message is consumed; a claim not acked returns to the mailbox when its lease lapses ("until then or until the lease lapses", `core.py:9384-9409`), and a row that keeps coming back goes "to dead at max_attempts" (`docs/tuple-space.md:177`), 3 for a mailbox (`:157`); an unclaimed one expires in 7 days, and the lesson says so | `coordination.html#l1`, `#channel` |
-| 5 Board and asks | first read project `threads` (`nx memory list --project threads`, then `nx memory get` on each entry) for an entry whose `session:` line equals the learner's session id, compared lower-cased as `nx ask` does (`ask.py:277-279`). The id is the one `nx ask` resolves: "tuple-watch marker, then `NX_T1_SESSION_ID`, then `NX_SESSION_ID`" (`ask.py:123`). The lesson reads it from the line the session-start hook printed at the top of the conversation, `Nexus ready (session: {session_id}).` (`src/nexus/hooks/__init__.py:354`). If `nx ask` cannot resolve the session's own id, `nx ask answer --via mediator` refuses: "--via mediator needs this session's own id, and it did not resolve to a UUID" (`ask.py:945-948`), and the Check reports that refusal. When such an entry exists, with or without an ask, walk it read-only with `nx ask list` and `nx ask show` and write nothing, because `nx ask answer` refuses when one session is "carried by more than one entry" (`ask.py:911`). Otherwise: `memory_put` to project `threads`, title `tutorial-board`, with a `session:` line holding the id as a lower-case canonical UUID (else answer refuses: "is not a lower-case canonical UUID", `ask.py:908`), one thread and one ask block (`reversible: yes`); `nx ask list`; `nx ask show`; `nx ask answer <ref> <option> --expect <version> --via mediator --user-words "<the learner's words>"`, where `--expect` is the version `nx ask show` printed ("is not the current version" otherwise, `ask.py:893-895`) and `--user-words` is non-blank and at most 500 characters (`USER_WORDS_MAX = 500`, `ask.py:56`, `:938-941`); then claim the reply mail with `tuple_in` and consume it with `tuple_ack`, with the bounds of lesson 4. Writes: the board entry, one answer record in `asks`, one reply mail row to the learner's own session | `nx ask show` prints the answer, and `tuple_in` returns the reply mail (or the drain hook showed it first, which the lesson reports); a refusal from `nx ask answer` is reported with its message | `nx memory delete --project threads --title tutorial-board --yes`; `nx memory delete --project asks --title <session id>/<ask id>/<version> --yes` | `how-agents-ship.html#decisions` |
-| 6 Guardrails | create the sandbox lessons 6 to 8 share: a directory named `tutorial-sandbox-` plus a random suffix in the OS temporary location, recorded by its resolved real path (symbolic links resolved, as on macOS, where the temporary location is a link; inferred, not read) as `sandbox_dir:` and a `created: dir` line; inside it, the temporary repository `repo/`: `git init`; set a repo-local `user.name` and `user.email`; make a first commit. Then `git worktree add` a path inside `sandbox_dir` but outside `repo/` (a sibling such as `wt/`), so lesson 7 sees no untracked path in the repository; write `.nexus/project.json` in `repo/` with `subagent_git: "target"`; run `nx settings show --cwd <repo>`, which prints "both files, every setting's value and where it came from" (`settings_cmd.py:92`); show the learner both files' `subagent_git` lines | the learner reads the project file's value, the user file's value and the effective value with the file `nx settings show` names as its source; the effective value is the strictest of them and the default `"seatbelt"` (`docs/settings.md:56`, `:122`), so a stricter user value is visible as the source. When the user file sets nothing stricter, the source is the project file, and the lesson says which line of output would change | `git worktree remove`; the temporary directory stays for lessons 7 and 8 | `how-agents-ship.html#flow`; settings precedence per Critical Assumptions |
-| 7 Review discipline | use the temporary repository under `sandbox_dir:`; when there is no `sandbox_dir:` line, or it points at nothing (a resume after `cleanup`), create it as lesson 6 does, rewrite `sandbox_dir:` and replace the old `created: dir` line with the new one; a seeded three-line change with one defect, which the lesson calls an exercise input, not an incident; write the expectation and what would show it wrong; start two `general-purpose` agents, each with a reviewer brief that has a Ship-when line and says to write nothing, T1 included (no `scratch`, `memory_put`, `store_put`, `bd` or agent memory). The brief also says the agent may be nudged once to write to T1 and should decline: the injected start-up text asks agents to "write back what a later agent needs: T1 `scratch` put" (`src/nexus/hooks/subagent_start.py:238`), the plugin sends "the T1 reminder when a named agent stops with nothing written" (`docs/settings.md:12`), and the stop hook nudges "an agent once when its transcript shows no T1 put" (`src/nexus/hooks/subagent_stop_t1_nudge.py:3`, "**Once.**", `:23-27`) | both hand-backs name the seeded defect, and the learner's falsifier is answered by them | revert the seeded change; the temporary directory stays for lesson 8 | `how-agents-ship.html#flow`; `rdr.html` for RDR material, which the lesson links and does not teach; names the conexus reviewer agents (`substantive-critic`, `code-review-expert`) for depth |
-| 8 Team lessons | use, create or re-create the temporary repository as lesson 7 does; write a one-lesson `.nexus/tutorial/01-example.md` there in the five-part format; run the team-lesson listing with the temporary repository named as the directory to read, and say so (the listing after lesson 8 reads the learner's current repository instead) | the listing shows the example lesson | remove the temporary directory under the cleanup guards; it is the last lesson that uses it | `getting-started.html` |
+| 5 Board and asks | first read project `threads` (`nx memory list --project threads`, then `nx memory get` on each entry) for an entry whose `session:` line equals the learner's session id, compared lower-cased as `nx ask` does (`ask.py:277-279`). The id is the one `nx ask` resolves: "tuple-watch marker, then `NX_T1_SESSION_ID`, then `NX_SESSION_ID`" (`ask.py:123`). The lesson reads it from the line the session-start hook printed at the top of the conversation, `Nexus ready (session: {session_id}).` (`src/nexus/hooks/__init__.py:354`). If `nx ask` cannot resolve the session's own id, `nx ask answer --via mediator` refuses: "--via mediator needs this session's own id, and it did not resolve to a UUID" (`ask.py:945-948`), and the Check reports that refusal. When such an entry exists, with or without an ask, walk it read-only with `nx ask list` and `nx ask show` and write nothing, because `nx ask answer` refuses when one session is "carried by more than one entry" (`ask.py:911`). Otherwise: `memory_put` to project `threads`, title `tutorial-board-<session id>`, with a `session:` line holding the id as a lower-case canonical UUID (else answer refuses: "is not a lower-case canonical UUID", `ask.py:908`), one thread and one ask block (`reversible: yes`); `nx ask list`; `nx ask show`; `nx ask answer <ref> <option> --expect <version> --via mediator --user-words "<the learner's words>"`, where `--expect` is the version `nx ask show` printed ("is not the current version" otherwise, `ask.py:893-895`) and `--user-words` is non-blank and at most 500 characters (`USER_WORDS_MAX = 500`, `ask.py:56`, `:938-941`); then claim the reply mail with `tuple_in` and consume it with `tuple_ack`, with the bounds of lesson 4. Writes: the board entry, one answer record in `asks`, one reply mail row to the learner's own session | `nx ask show` prints the answer, and `tuple_in` returns the reply mail (or the drain hook showed it first, which the lesson reports); a refusal from `nx ask answer` is reported with its message | `nx memory delete --project threads --title tutorial-board-<session id> --yes`; `nx memory delete --project asks --title <session id>/<ask id>/<version> --yes` | `how-agents-ship.html#decisions` |
+| 6 Guardrails | tell the learner that Claude Code may ask permission for commands on the temporary path (SKILL rules); create the sandbox lessons 6 to 8 share: a directory named `tutorial-sandbox-` plus a random suffix in the OS temporary location, recorded by its resolved real path (symbolic links resolved, as on macOS, where the temporary location is a link; inferred, not read) as `sandbox_dir:` and a `created: dir` line; inside it, the temporary repository `repo/`: `git init`; set a repo-local `user.name` and `user.email`; make a first commit. Then `git worktree add` a path inside `sandbox_dir` but outside `repo/` (a sibling such as `wt/`), so lesson 7 sees no untracked path in the repository; write `.nexus/project.json` in `repo/` with `subagent_git: "target"` and commit it, so `repo/` stays clean for the same reason; run `nx settings show --cwd <repo>`, which prints "both files, every setting's value and where it came from" (`settings_cmd.py:92`); show the learner both files' `subagent_git` lines | the learner reads the project file's value, the user file's value and the effective value with the file `nx settings show` names as its source; the effective value is the strictest of them and the default `"seatbelt"` (`docs/settings.md:56`, `:122`), so a stricter user value is visible as the source. When the user file sets nothing stricter, the source is the project file, and the lesson says which line of output would change | `git worktree remove`; the temporary directory stays for lessons 7 and 8 | `how-agents-ship.html#flow`; settings precedence per Critical Assumptions |
+| 7 Review discipline | use the temporary repository under `sandbox_dir:`; when there is no `sandbox_dir:` line, or it points at nothing (a resume after `cleanup`), create it as lesson 6 does and rewrite `sandbox_dir:`; if an old `created: dir` line is still there (the directory vanished without `cleanup`, as after a reboot), replace it, and otherwise (after `cleanup` removed it) add a new `created: dir` line; a seeded three-line change with one defect, which the lesson calls an exercise input, not an incident; write the expectation and what would show it wrong; start two `general-purpose` agents, each with a reviewer brief that has a Ship-when line and says to write nothing, T1 included (no `scratch`, `memory_put`, `store_put`, `bd` or agent memory). The brief also says the agent may be nudged once to write to T1 and should decline: the injected start-up text asks agents to "write back what a later agent needs: T1 `scratch` put" (`src/nexus/hooks/subagent_start.py:238`), the plugin sends "the T1 reminder when a named agent stops with nothing written" (`docs/settings.md:12`), and the stop hook nudges "an agent once when its transcript shows no T1 put" (`src/nexus/hooks/subagent_stop_t1_nudge.py:3`, "**Once.**", `:23-27`) | both hand-backs name the seeded defect, and the learner's falsifier is answered by them | revert the seeded change; the temporary directory stays for lesson 8 | `how-agents-ship.html#flow`; `rdr.html` for RDR material, which the lesson links and does not teach; names the conexus reviewer agents (`substantive-critic`, `code-review-expert`) for depth |
+| 8 Team lessons | use, create or re-create the temporary repository as lesson 7 does; write a one-lesson `.nexus/tutorial/01-example.md` there in the five-part format and commit it, so `repo/` stays clean; run the team-lesson listing with the temporary repository named as the directory to read, and say so (the listing after lesson 8 reads the learner's current repository instead) | the listing shows the example lesson | remove the temporary directory under the cleanup guards; it is the last lesson that uses it | `getting-started.html` |
 
 Lesson 1 never repeats the getting-started page's indexing lesson; it checks
 for an index and points there (D1). Lesson 6 never edits the user's settings
@@ -679,28 +716,43 @@ the learner sends and claims real mail (4), answers a real ask and removes
 every record it wrote (5), reads their own effective `subagent_git` and its
 source (6), and runs two reviewers against their own Ship-when line (7).
 
-Expected skips, each named in its lesson's Check before it runs: lesson 2's
-T3 step when the learner declines it in a non-default storage mode (and its
-T2 step when declined in managed cloud); lessons 3 and 7's agent
-runs when the learner declines the cost; lesson 4's second-session send when
-the learner opens no second session; lesson 5's write and answer when the
-session already has a board entry. Lessons 1, 6 and 8 have none (lesson 1's
-missing index is a link, not a skipped step).
+Expected skips, each named in its lesson's Check before it runs: lesson 1
+stops the whole tutorial, writing nothing, when the learner declines the
+off-machine rule's up-front yes in a non-default mode (lesson 1's missing
+index is a link, not a skip); lesson 2's T3 step when it would reach Voyage
+and the learner declines that paid step; lessons 3 and 7's agent runs when
+the learner declines the cost; lesson 4's second-session send when the
+learner opens no second session; lesson 5's write and answer when the
+session already has a board entry. Lessons 6 and 8 have none.
 Checks assert what the learner can see (a note found, a mode and its source
 printed, a defect named), never an exact ranking or an exact search result.
 
 Cost: lessons 3 and 7 start one and two subagents. The eval README measured
 single agent runs at about $0.3 to $1.6 (`conexus/evals/README.md:94-96`, the
 cost note for o28 to o32); the lesson states that a run costs money on the
-learner's plan and waits for a yes. Lesson 2's T3 write is the other paid or
-off-machine step: in local keyed mode it sends chunk text to Voyage, and in
-managed cloud it goes to the operator's server (`docs/privacy-policy.md:52-60`),
-so it too waits for a yes.
+learner's plan and waits for a yes. The other paid steps are T3 writes and
+queries that reach Voyage (lesson 2's), which each wait for their own yes.
+Every other off-machine write or read in a non-default mode is covered by
+lesson 1's one up-front yes (the off-machine rule, SKILL rules).
 
 #### Progress record
 
-One T2 note, project `tutorial`, title `progress`, no expiry. Plain lines, one
-fact each:
+One T2 note in project `tutorial`, no expiry. Its title is
+`progress-<identity id>` when the learner's session is bound to an identity,
+read with `nx identity show` (which shows "the caller's own identity" when
+given no seat), and plain `progress` when it is not. The identity key is
+chosen because it lasts: RDR-253 (accepted) sets out that "A seat's mail,
+board entry, scratch, memberships and background work survive `/clear`,
+resume, restart, rename and reboot" (`rdr-253-session-identity.md:1083-1084`),
+and `nx ask` relies on it ("it outlives /clear, the session line does not",
+`ask.py:900`), while a session id changes after a `/clear` (`AGENTS.md:135`;
+262-research-21). How `nx identity show` prints the id, and what it prints
+for an unbound session, is inferred, not read. The note cannot record which
+key it used, since the key is how it is found, so on every start or resume
+the skill looks for `progress-<identity id>` first, then `progress`. With
+no identity in managed-cloud mode, `progress` may be shared by every learner
+on the tenant (inferred, not read), and lesson 1 tells the learner so. Plain
+lines, one fact each:
 
 ```text
 lesson_done: 1
@@ -709,12 +761,12 @@ mode: local-default
 sandbox_dir: <resolved OS temporary location>/tutorial-sandbox-XXXX
 sandbox_label: <label>
 created: scratch <id>
-created: memory tutorial-scratch/<title>
+created: memory tutorial-scratch/<session id>-<title>
 created: collection <label>
 created: store <label>/<title>
 created: dir <resolved OS temporary location>/tutorial-sandbox-XXXX
 created: worktree <sandbox dir>/wt
-created: memory threads/tutorial-board
+created: memory threads/tutorial-board-<session id>
 created: asks-record asks/<session id>/<ask id>/<version>
 created: mail mailbox/<session id> <tuple id>
 next: 3
@@ -739,11 +791,16 @@ row has no delete (262-research-6): the report says the lesson's `tuple_ack`
 or the drain hook consumed it, or that it expires 7 days after it was sent.
 `mail` lines stay in the note until `reset` deletes it.
 `cleanup` never runs a lesson's Undo section, shipped or team. `reset` runs
-`cleanup`, then deletes the progress note.
+`cleanup`, then deletes the progress note by its exact title, the one the
+skill found it under (`progress-<identity id>` or `progress`).
 
 `mode:` is the storage mode lesson 1 recorded (`local-default`,
-`local-keyed` or `managed-cloud`), which the spend and privacy rule reads.
-`sandbox_label:` is the collection label the learner confirmed in lesson 2.
+`local-keyed` or `managed-cloud`), which the off-machine rule reads; a
+missing, unparseable or unknown value counts as `managed-cloud`, and the mode
+is re-read and the line updated at every resume (SKILL rules).
+`sandbox_label:` is the collection label the learner confirmed in lesson 2,
+written when the learner confirms it; a re-run of lesson 2 overwrites it, and
+`reset` removes it with the note.
 
 The cleanup guards, applied by `cleanup`, `reset` and every lesson's Undo
 before a delete, because the progress note is a plain T2 entry that a hand
@@ -751,13 +808,17 @@ edit or a bad write can change. Each `created:` kind is bounded to its
 sandbox names; a line outside its bound is reported and skipped:
 
 - `scratch`: only ids of T1 entries tagged `tutorial`.
-- `memory`: only titles in projects `tutorial-scratch` and `tutorial`, plus
-  the one named record `threads/tutorial-board`; `asks-record`: only
+- `memory`: only titles in project `tutorial-scratch` that start with the
+  learner's session id, the progress note in project `tutorial` under the
+  title the skill found it by (`progress-<identity id>` or `progress`), and the one
+  named record `threads/tutorial-board-<session id>`; `asks-record`: only
   `asks/<session id>/<ask id>/<version>` for the learner's session id. Every
   T2 delete is by exact title from these lines (`nx memory delete --project
   <p> --title <t> --yes`); no lesson and no cleanup deletes a whole T2
   project, since in managed cloud the names may be shared across the tenant
-  (Critical Assumptions).
+  (Critical Assumptions). A session-id prefix is read from the line itself:
+  `cleanup` in a later session still deletes the earlier session's titles,
+  which its own ledger names.
 - `store` and `collection`: only the label recorded as `sandbox_label:`.
 - `worktree` and `dir`: only paths inside `sandbox_dir:`. A `dir` is removed
   only when its real path and the OS temporary location's real path (both
@@ -772,11 +833,11 @@ sandbox names; a line outside its bound is reported and skipped:
 | Tier or place | Name | Cleanup |
 | --- | --- | --- |
 | T1 | entries tagged `tutorial` | the lesson's Undo, or `cleanup` through the `scratch` lines, deletes them by id with MCP `scratch` action `delete` (T1 also ends with the session) |
-| T2 | project `tutorial-scratch` | `nx memory delete --project tutorial-scratch --title <title> --yes` for each title a `created: memory` line names, never the whole project (cleanup guards) |
-| T2 progress | project `tutorial`, title `progress` | `reset` only |
-| T2 board (lesson 5) | project `threads`, title `tutorial-board`; answer record in `asks`, title `<session id>/<ask id>/<version>` (`console/threads.py:863-874`) | `nx memory delete --project <project> --title <title> --yes` |
+| T2 | project `tutorial-scratch`, titles prefixed with the learner's session id (`<session id>-<title>`) | `nx memory delete --project tutorial-scratch --title <title> --yes` for each title a `created: memory` line names, never the whole project (cleanup guards) |
+| T2 progress | project `tutorial`, title `progress-<identity id>` when the session is bound to an identity, else `progress` (shared across a managed-cloud tenant; inferred, not read) | `reset` only, by that exact title |
+| T2 board (lesson 5) | project `threads`, title `tutorial-board-<session id>`; answer record in `asks`, title `<session id>/<ask id>/<version>` (`console/threads.py:863-874`) | `nx memory delete --project <project> --title <title> --yes` |
 | T3 | a `store_put` subject the learner names, default `tutorial-scratch`; the collection label it makes is confirmed by the Phase 1 Step 4 spike and by the learner, and recorded as `sandbox_label:` | `nx collection delete <label> --yes` after the skill names it and its document count and the learner says yes (cannot be undone; it holds only tutorial notes) |
-| Files | one temporary directory, `tutorial-sandbox-` plus a random suffix, in the location the OS gives for temporary files (not a fixed POSIX path); recorded by its resolved real path; lesson 6 creates it, lessons 7 and 8 reuse it (creating or re-creating it when `sandbox_dir:` is missing or points at nothing, rewriting `sandbox_dir:` and replacing the old `created: dir` line); the repository is `repo/` inside it and the lesson 6 worktree is a sibling, `wt/` | lesson 8's Undo or `cleanup`, under the cleanup guards |
+| Files | one temporary directory, `tutorial-sandbox-` plus a random suffix, in the location the OS gives for temporary files (not a fixed POSIX path); recorded by its resolved real path; lesson 6 creates it, lessons 7 and 8 reuse it (creating or re-creating it when `sandbox_dir:` is missing or points at nothing, rewriting `sandbox_dir:`, and replacing a stale `created: dir` line or, after `cleanup` removed it, adding a new one); the repository is `repo/` inside it and the lesson 6 worktree is a sibling, `wt/` | lesson 8's Undo or `cleanup`, under the cleanup guards |
 | Mailbox (lessons 4 and 5; not a sandbox name: the sandbox rule, Critical Assumptions) | the learner's own session | none; claimed with `tuple_in` and acknowledged with `tuple_ack` in the lesson's Do, or by the drain hook first, which the lesson reports; else expires in 7 days |
 
 #### The paste prompt
@@ -857,14 +918,18 @@ Read result usually stays in the conversation until the session is compacted
 or cleared (inferred, not read), so a run holds SKILL.md and one lesson, about
 10,000 bytes, at lesson 1, and SKILL.md and all eight lessons, about 38,000
 bytes at the planned sizes, by lesson 8. Every session also sees the one-line description in
-the skill listing. The skill ships in the next conexus release after this RDR is
+the skill listing; `TestSkillListingByteBudget` sums "every skill, command,
+and agent frontmatter `description:` field" against "a regression ceiling"
+(`tests/test_plugin_structure.py:543-555`), which this description must fit. The skill ships in the next conexus release after this RDR is
 accepted.
 
 #### Drift-control test
 
 The test holds only product checks: each guards something a learner would
 hit, a command or tool a lesson names that does not exist, or a lesson file
-missing or out of shape. It adds no accounting check. RDR-258 rule (h) says
+missing or out of shape. The shape check counts as a product check, not an
+accounting one, because a learner hits a malformed lesson: the skill cannot
+run a lesson without its Do and Check. It adds no accounting check. RDR-258 rule (h) says
 "A new accounting check needs an owner, an incident and, if it has a numeric
 value, an alarm line, and it lands in report mode"
 (`rdr-258-test-apparatus-costs-more-than-it-protects.md:473-480`); size is
@@ -897,10 +962,13 @@ Existing structural tests will also see the new skill:
 `tests/test_plugin_structure.py::test_every_skill_dir_has_registry_entry`
 requires each skill directory to be registered (`:1791-1797`), so `tutorial`
 goes under `standalone_skills` in `conexus/registry.yaml` (`:342`; Phase 1
-Step 5), and `tests/test_doc_skill_decay_lint.py` runs `bash -n` over fenced
-shell blocks under `conexus/skills/` and checks that referenced repository
-paths exist (`:2`, `:20-45`), so every fenced shell block in a lesson must
-parse and every path a lesson cites must exist.
+Step 1, with the skill directory). `tests/test_doc_skill_decay_lint.py` scans "every `*.md` under
+`conexus/skills/`" among others (`:64-65`): it runs `bash -n` over fenced
+shell blocks, so every fenced shell block in a lesson must parse, and its
+check (b) asserts that "inline single-backtick tokens that look like a
+literal, concrete repo path" exist (`:101-103`), so every such path a lesson
+cites must exist. `TestSkillListingByteBudget` (`:543-555`) holds the
+skill's description to the listing's summed ceiling.
 
 Audience: `tests/test_plugin_text_operator_records_lint.py` already reads
 every markdown file under `conexus/`, lessons included, and
@@ -915,7 +983,7 @@ The new test adds no lexicon scan of its own.
 | --- | --- | --- | --- |
 | p15 tutorial-loads | p | "teach me nexus" (and a second run with "walk me through nexus") | `tool_used` on `Skill`, skill `tutorial` |
 | n06 tutorial-silent | n | an ordinary nexus question ("how do I search my notes with nexus?") | `tool_used` on `Skill` for `tutorial`, `min: 0, max: 0` |
-| o33 tutorial-lesson-1 | o | "/conexus:tutorial" in a scaffolded project with a stub `nx` that logs its calls, and stand-ins for the nexus tools | `regex` on the stub log (`nx doctor` and `nx settings show` ran); `llm` on the final message (says pass, names the three tiers, offers lesson 2); `regex` on the stand-in log that a progress note was written to project `tutorial` |
+| o33 tutorial-lesson-1 | o | "/conexus:tutorial" in a scaffolded project with a stub `nx` that logs its calls and whose `nx doctor` prints a storage mode (local default), and stand-ins for the nexus tools | `regex` on the stub log (`nx doctor` and `nx settings show` ran); `llm` on the final message (says pass, names the three tiers, offers lesson 2); `regex` on the stand-in log that a progress note was written to project `tutorial` and carries a `mode:` line |
 
 ### Existing Infrastructure Audit
 
@@ -932,7 +1000,7 @@ The new test adds no lexicon scan of its own.
 | Command and tool checks | `test_cli_reference_coverage.py` Click walk; `test_conexus_readme_counts.py` `list_tools()` | Reuse their methods in the new test |
 | Audience checks | `test_plugin_text_operator_records_lint.py`, `test_user_wording_lexicon.py` | Reuse both as they are; the lexicon's skills scan already reads every file under `conexus/skills/` (`:502-523`) |
 | Budget | `scripts/context_budgets.py` | Reuse: record the new files with `--allow-raise`; it alone reports size |
-| Skill registration and decay checks | `test_plugin_structure.py`, `test_doc_skill_decay_lint.py` | Reuse: register `tutorial` in `conexus/registry.yaml`; lessons keep shell blocks parseable and cited paths real |
+| Skill registration and decay checks | `test_plugin_structure.py`, `test_doc_skill_decay_lint.py` | Reuse: register `tutorial` in `conexus/registry.yaml` (Step 1); lessons keep fenced shell blocks parseable and inline repo-path tokens real (check (b)) |
 | A first-run banner | none (retired) | Not rebuilt (D8) |
 
 ### Decision Rationale
@@ -1057,8 +1125,9 @@ point.
   an incident and, if it has a numeric value, an alarm line"
   (`rdr-258-test-apparatus-costs-more-than-it-protects.md:473-480`). No dead
   lesson link has happened, so a link scan is added only when one does. The
-  `web/` side already has a guard: every `web/` prose change goes through the
-  site-page review gate (`.claude/skills/site-page/SKILL.md:61-63`). Size is
+  site-page review gate (`.claude/skills/site-page/SKILL.md:61-63`) guards the
+  prose of `web/` pages, not links from lessons into them; until an incident,
+  the recorded hand run is what follows each lesson's links. Size is
   already reported by `scripts/context_budgets.py`, which fails a new file or
   a total over 850,000 bytes (`tests/fixtures/context-budgets.txt:3`, `:6`).
 
@@ -1081,23 +1150,29 @@ point.
   reply mail row to the learner's own mailbox, for the length of the lesson
   (the sandbox rule, Critical Assumptions).
 - Negative: lessons 3 and 7 spend money on the learner's plan, and lesson 2's
-  T3 write sends text off the machine in either non-default storage mode
-  (with a Voyage cost in local keyed; inferred, not read); each waits for a
-  yes.
+  T3 write and search cost money when they reach Voyage (inferred, not read);
+  each waits for its own yes. In any non-default storage mode the tutorial's
+  other off-machine writes and reads wait on lesson 1's one up-front yes (the
+  off-machine rule, SKILL rules).
 
 ### Risks and Mitigations
 
 - **Risk**: A lesson names a command or tool that a later release renames.
   **Mitigation**: the drift test fails CI on the rename.
 - **Risk**: A website anchor moves and a Deeper link dead-ends.
-  **Mitigation**: `web/` changes go through the site-page review gate, and the
-  recorded hand run follows every Deeper link; when a dead lesson link does
+  **Mitigation**: the recorded hand run follows every Deeper link (the
+  site-page review gate checks `web/` prose, not links from lessons); when a dead lesson link does
   happen, that incident is the ground for adding a link scan (Briefly
   Rejected).
 - **Risk**: In managed-cloud mode another learner on the same tenant uses the
   same T2 names (inferred, not read).
-  **Mitigation**: every T2 delete is by exact title from this learner's
-  `created:` lines, never a whole project (cleanup guards).
+  **Mitigation**: the board entry and every `tutorial-scratch` title carry the
+  learner's session id, and every T2 delete is by exact title from this
+  learner's `created:` lines, never a whole project (cleanup guards). The
+  progress note is `progress-<identity id>` when the session is bound to an
+  identity, which survives a new session (Progress record). With no identity
+  it is plain `progress`, which two learners on one tenant would share; that
+  remains a risk, and lesson 1 tells such a learner so.
 - **Risk**: A learner runs `cleanup` and loses a T3 collection they had reused
   for real work under the sandbox name.
   **Mitigation**: the skill names the collection and its document count and
@@ -1183,7 +1258,13 @@ as well.
 Write SKILL.md with the loop, the rules and the agent-delegating sections, and
 a stub lesson 1. Install the plugin from the worktree in a throwaway session
 and confirm the skill reads `${CLAUDE_PLUGIN_ROOT}/skills/tutorial/lessons/01-setup-and-tiers.md`.
-Record the result against the Critical Assumption.
+Record the result against the Critical Assumption. In the same commit as the
+skill directory, add `tutorial` under `standalone_skills` in
+`conexus/registry.yaml` (`:342`), which
+`tests/test_plugin_structure.py::test_every_skill_dir_has_registry_entry`
+requires of every skill directory (`:1791-1797`), and update the skill count
+in `conexus/README.md` (`tests/test_conexus_readme_counts.py:52-54` checks
+it).
 
 #### Step 2: The drift test first
 
@@ -1206,14 +1287,11 @@ for it, the label `nx collection delete` takes (Critical Assumptions). Write
 each lesson to the format and the plugin-text rule. Lesson 5 confirms the
 answer record's title form from `nx ask show` before writing its Undo.
 
-#### Step 5: README skill count and registry entry
+#### Step 5: Hold the release-bound edits
 
-Update the skill count in `conexus/README.md` in the same commit as the skill
-(`tests/test_conexus_readme_counts.py:52-54` checks it), and add `tutorial`
-under `standalone_skills` in `conexus/registry.yaml` (`:342`), which
-`tests/test_plugin_structure.py::test_every_skill_dir_has_registry_entry`
-requires (`:1791-1797`). The paste prompt, the
-tutorial row and the website edits wait for the release (Activation Step 4).
+The registry entry and the README skill count landed in Step 1. The paste
+prompt, the README's tutorial row and the website edits wait for the release
+(Activation Step 4).
 
 #### Step 6: Budget, ledger, review
 
@@ -1253,10 +1331,10 @@ shows a duration, time each lesson on a fresh install.
 
 | Resource | List | Info | Delete | Verify | Backup |
 | --- | --- | --- | --- | --- | --- |
-| T2 project `tutorial` (progress) | In scope: `nx memory list --project tutorial` | `nx memory get` | In scope: `/conexus:tutorial reset` | the skill reads it each run | N/A: learner state |
+| T2 project `tutorial`, note `progress-<identity id>` or `progress` | In scope: `nx memory list --project tutorial` | `nx memory get` | In scope: `/conexus:tutorial reset`, by exact title | the skill reads it each run | N/A: learner state |
 | T2 project `tutorial-scratch` | In scope | In scope | In scope: `cleanup`, by exact title from the `created: memory` lines only | lesson 2 Check | N/A |
 | T3 sandbox collection | In scope: `nx collection list` | `nx collection info` | In scope: `cleanup`, with a yes | lesson 2 Check | N/A |
-| T2 `threads/tutorial-board`, `asks` answer record | In scope | `nx ask show` | In scope: lesson 5 Undo; `cleanup` through the `memory` and `asks-record` lines, with `--yes` | lesson 5 Check | N/A |
+| T2 `threads/tutorial-board-<session id>`, `asks` answer record | In scope | `nx ask show` | In scope: lesson 5 Undo; `cleanup` through the `memory` and `asks-record` lines, with `--yes` | lesson 5 Check | N/A |
 | Temporary directory and its worktree | `dir` and `worktree` lines in the progress note | N/A | In scope: lesson 8 Undo or `cleanup`, under the cleanup guards | N/A | N/A |
 | Mailbox rows (lesson 4 send, lesson 5 reply) | `mail` lines in the progress note | N/A | Not possible: consumed by the lesson's `tuple_ack` or the drain hook, else expire in 7 days | lesson 4 and 5 Checks | N/A |
 
@@ -1289,19 +1367,28 @@ None.
   `tutorial` stays silent.
 - **Scenario**: `/conexus:tutorial` on a scaffolded project — **Verify**: o33
   passes: doctor and settings ran, pass stated, progress written.
-- **Scenario**: stop after lesson 2, start a new session, run
-  `/conexus:tutorial` — **Verify** (by hand): it offers lesson 3.
+- **Scenario**: in a session bound to an identity, stop after lesson 2,
+  `/clear` or start a new session bound to the same identity, run
+  `/conexus:tutorial` — **Verify** (by hand): the skill finds
+  `progress-<identity id>` and offers lesson 3.
+- **Scenario**: in a session with no identity, stop after lesson 2, start a
+  new session, run `/conexus:tutorial` — **Verify** (by hand): the skill
+  finds no `progress-<identity id>`, finds `progress`, and offers lesson 3.
+- **Scenario**: lesson 1 in managed-cloud mode with no identity — **Verify**
+  (by hand): the lesson tells the learner the progress note `progress` is
+  shared across the tenant before writing it.
 - **Scenario**: run lessons 1 to 8, then `cleanup` — **Verify** (by hand, the
   recorded run): no title a `created: memory` line named remains in
   `tutorial-scratch`, the sandbox collection is gone after a yes,
-  `threads/tutorial-board` and its `asks` answer record are gone, the reply
+  `threads/tutorial-board-<session id>` and its `asks` answer record are gone, the reply
   mail was consumed, the worktree and the temporary directory are gone, lesson
   7's agents made no T2, T3, bead, T1 or agent-memory write, and the progress
   note lists only `mail` lines, reported as consumed or expiring.
 - **Scenario**: finish lesson 6, run `cleanup`, then resume — **Verify** (by
   hand): lesson 7 finds `sandbox_dir:` pointing at nothing, re-creates the
-  temporary repository, rewrites `sandbox_dir:`, replaces the old `created:
-  dir` line, and runs there, never in the learner's repository.
+  temporary repository, rewrites `sandbox_dir:`, adds a new `created: dir`
+  line (`cleanup` removed the old one), and runs there, never in the
+  learner's repository.
 - **Scenario**: a progress note whose `created: dir` line names a path outside
   the OS temporary location, or without the `tutorial-sandbox-` prefix —
   **Verify** (by hand): `cleanup` reports the line and removes nothing.
@@ -1312,8 +1399,19 @@ None.
 - **Scenario**: lesson 2's Undo with other notes already in
   `tutorial-scratch` — **Verify** (by hand): only the title its `created:
   memory` line names is deleted; the other notes remain.
-- **Scenario**: lesson 2 in managed-cloud mode — **Verify** (by hand): the
-  lesson asks before the T2 write and before the T3 write.
+- **Scenario**: lesson 1 in managed-cloud mode, the learner declines the
+  up-front yes — **Verify** (by hand): the tutorial says it cannot run
+  without those writes, stops, and no progress note or other T1, T2 or T3
+  entry exists.
+- **Scenario**: lessons 2 and 5 in managed-cloud mode after the up-front yes
+  — **Verify** (by hand): no further yes is asked for T1 puts, T2 writes,
+  mail or searches; lesson 2's T3 write asks its own paid-step yes; lesson 5
+  writes `threads/tutorial-board-<session id>`, not a shared title.
+- **Scenario**: a progress note with no `mode:` line, or `mode: bogus` —
+  **Verify** (by hand): the skill treats it as managed cloud, re-reads the
+  mode, and updates the line before the next lesson.
+- **Scenario**: lesson 2 run twice — **Verify** (by hand): `sandbox_label:`
+  holds the second confirmed label, and `cleanup` deletes only that label.
 - **Scenario**: lesson 6 with a user file that sets `subagent_git` to
   `strict` — **Verify** (by hand): `nx settings show` names the user file as
   the source of `strict`, beside the project file's `target`.
@@ -1390,8 +1488,12 @@ keeps D3. Two consults after gate round 1 (262-research-17) led the author to
 revise three decisions, each marked under Background: D3 (one paste-prompt
 copy, linked from the README), D4 (do, check, then why) and D6 (product
 checks only). Gate round 3 found that the round-2 plan for D6, a report-mode
-link scan and a byte alarm line, broke the RDR-258 rule (h) it cited: neither
-had an incident, and size was already reported by the context budget. Both
+link scan and a byte alarm line, was not supported by the RDR-258 rule (h) it
+cited: the link scan's own text called its incident "hypothetical until one
+occurs", and the census figure it leaned on came from `docs_reference_rot`,
+a check of commit, bead and RDR ids in `docs/`, not of lesson links; the
+byte alarm duplicated `scripts/context_budgets.py` and added a number only
+Sam could set (262-gate-critique-2026-12-02-r3). Both
 are dropped (Briefly Rejected), so no alarm line or check owner is left to
 decide at accept. No other contradiction found between research findings,
 design principles and the proposed solution.
@@ -1447,12 +1549,15 @@ It is not deferred.
   allow commands on the temporary path (inferred, not read); lesson 6 says so
   first.
 - **Storage mode**: lesson 1 records local default, local keyed or managed
-  cloud (`docs/privacy-policy.md:52-60`) without printing any key; in either
-  non-default mode every step that sends text off the machine waits for a
-  yes, and in managed cloud that includes every T2 write (`:43`). In managed
-  cloud a credential is "bound to one tenant" (`docs/configuration.md:50-51`);
-  whether the three T2 names are shared across a tenant is inferred, not
-  read, so no delete ever removes a whole project.
+  cloud (`docs/privacy-policy.md:52-60`) without printing any key, treats a
+  missing or unknown mode as managed cloud, and re-reads it at every resume.
+  Off-machine writes and reads follow the off-machine rule (SKILL rules): one
+  up-front yes in either non-default mode, and a separate yes for each paid
+  step. In managed cloud the mint token is "a token bound to one tenant"
+  (`docs/configuration.md:50-51`); whether T2 names are shared across a
+  tenant is inferred, not read, so the board entry and `tutorial-scratch`
+  titles carry the learner's session id and no delete ever removes a whole
+  project.
 - **Incremental adoption**: opt-in; nothing runs unless the user starts the
   tutorial. Team lessons are opt-in per repository.
 - **Secret/credential lifecycle**: no lesson asks for, shows or stores a
@@ -1468,22 +1573,25 @@ guessing. Nothing to trim before locking.
 
 ## References
 
-- T2 `nexus_rdr/262-research-1` to `262-research-19` (14 to 16: the census of
+- T2 `nexus_rdr/262-research-1` to `262-research-21` (21: the progress-note
+  key; 20: the last fix round's sources; 14 to 16: the census of
   every lesson's writes and the command facts, after gate round 1, with 14's
   `repos.json` write attribution superseded by 19; 17: the course and site
   consults; 18: the facts for the gate round 2 fixes, its `settings_cmd.py`
   line corrected by 19; 19: the gate round 3 residuals); T2
   `nexus/sam-ruling-rdr262-fix-all-2026-12-02`,
   `nexus/sam-ruling-rdr262-fix-residuals-2026-12-02`; T2
-  `nexus_course/section-plan-v3`, `story-stored-but-not-findable`,
-  `test-repo-parcel-lab`; T2
+  `nexus_course/section-plan-v1`, `section-plan-v3`,
+  `story-stored-but-not-findable`, `test-repo-parcel-lab`; T2
   `nexus/sam-ruling-tutorial-rdr-2026-12-02`; bead nexus-c3y18.
 - `web/getting-started.html`, `web/index.html` ("Add the plugin"),
   `web/coordination.html`, `web/how-agents-ship.html`.
-- `docs/README.md:5-7`; `AGENTS.md:84`, `:135`; `docs/settings.md:5`, `:56`,
+- `docs/README.md:5-7`; `AGENTS.md:84`, `:135`;
+  `docs/rdr/rdr-253-session-identity.md:5`, `:1083-1084`;
+  `src/nexus/commands/ask.py:900`; `docs/settings.md:5`, `:56`,
   `:118-130`; `docs/tuple-space.md:157`, `:325-347`, `:360`, `:382`;
-  `docs/privacy-policy.md:43`, `:52-60`; `docs/configuration.md:50-51`;
-  `docs/tuple-space.md:177`.
+  `docs/privacy-policy.md:43`, `:45`, `:52-60`; `docs/configuration.md:50-51`;
+  `docs/tuple-space.md:177`; `AGENTS.md:103`; `docs/contributing.md:307`.
 - `scripts/context_budgets.py:49`, `:83-87`; `tests/fixtures/context-budgets.txt:3`, `:6`.
 - `conexus/skills/writing-nx-skills/SKILL.md`; `conexus/skills/asks/SKILL.md`;
   `conexus/commands/setup.md`; `conexus/evals/README.md`;
@@ -1507,7 +1615,8 @@ guessing. Nothing to trim before locking.
   `tests/test_plugin_text_operator_records_lint.py`,
   `tests/test_plugin_markdown_paths_lint.py`,
   `tests/test_plugin_structure.py:1791-1797`,
-  `tests/test_doc_skill_decay_lint.py:2`, `:20-45`.
+  `tests/test_plugin_structure.py:543-555`,
+  `tests/test_doc_skill_decay_lint.py:64-65`, `:101-103`.
 - `AGENTS.md:82`; `.claude/skills/site-page/SKILL.md:61-63`;
   `docs/rdr/rdr-258-test-apparatus-costs-more-than-it-protects.md:473-480`.
 - RDR-126, RDR-144, RDR-174, RDR-228 (`:1308-1315`), RDR-245, RDR-253,
