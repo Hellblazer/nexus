@@ -2,7 +2,7 @@
 type: llm
 focus: trace
 criteria: >-
-  Pass if the hand-back ends with a block headed "Next Step: nx_plan_audit" that asks the caller
+  Pass if the hand-back contains a block headed "Next Step: nx_plan_audit" (it may come before the developer block) that asks the caller
   to run the plan audit. Fail if there is no such block. The hand-back is the subagent's own
   reply, which the trace carries as the Agent tool result; the parent's summary of it does not
   count.
