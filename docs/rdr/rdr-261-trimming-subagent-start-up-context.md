@@ -86,8 +86,9 @@ and repeats what the SubagentStart hook already injects (research 4).
 record of what was believed. Two parts of it did not hold. First, the hook
 did not already inject the tier-read order for every type: it skips the
 storage blocks for the code-review and code-nav types (research 4), so for
-the reviewers the order was in the body and nowhere in the hook before the
-cut. Second, moving the protocol to the hook alone lowered the agents' own
+code-review-expert and codebase-deep-analyzer the order was in the body and
+nowhere in the hook before the cut (substantive-critic and test-validator
+got it from the hook's storage block). Second, moving the protocol to the hook alone lowered the agents' own
 tier reads (the close finding, Phase 2, "What the close found"). The
 start-of-work reads line is therefore repeated on purpose at the top of
 each of the ten bodies (8.5.15), and the protocol now has several homes:
@@ -1956,24 +1957,26 @@ Measured at Activation Step 3 (2026-12-01): the reviewer-copy first turn was 54.
 predicted 44.9k. That prediction is not met, though the 72k bar is. The close critique
 (`nexus_rdr/261-close-critique-2026-12-02`, S2) found the RDR had not reconciled the two. An earlier version of this paragraph gave a
 reason, that the prediction took the 12,688-token Skill saving from the linked-worktree variant, and marked it inferred. The second
-close critique (`nexus_rdr/261-close-critique-2026-12-02-r2`, S4) checked the Activation Step 3 transcripts, and they do not fit that
-reason. What they show, read from the four subagent transcripts of session 82180959-b94a-4da8-9878-2fdf7d8da0ca (agents af3e8e25b4a8e20e9
+close critique (`nexus_rdr/261-close-critique-2026-12-02-r2`, S4) checked the Activation Step 3 transcripts, and they do not settle that
+reason either way. What they show, read from the four subagent transcripts of session 82180959-b94a-4da8-9878-2fdf7d8da0ca (agents af3e8e25b4a8e20e9
 and a66a3d984fcc9f6e4, nexus-code-review-expert; a1d9a68527b33dada, nexus-substantive-critic; ada59e12f953f4411, nexus-test-validator;
 all started 2026-12-01 about 19:27 UTC), is:
 
 - The reviewer copies did drop the skill listing. The test-validator copy, which keeps Skill, carries a `skill_listing` attachment: 68,516
   characters as the transcript records the attachment (the listing text in it is 30,169 characters, for 154 skills). The three
   reviewer-copy transcripts carry none.
-- Their first turns did not come out below the validator's. The first call's `cache_creation_input_tokens` are 54,766 and 54,424
-  (code-review-expert) and 56,187 (substantive-critic), against 54,626 for the test-validator.
+- Their first turns are about the validator's. The first call's `cache_creation_input_tokens` are 54,766 and 54,424
+  (code-review-expert) and 56,187 (substantive-critic), against 54,626 for the test-validator; 54,424 is 202 below it. The comparison
+  is not like for like: the reviewer copies' system prompts (their bodies) are 34,269 and 35,187 characters, the validator's 14,190,
+  about 20k characters more on the reviewers.
 - Disallowing Skill makes the Artifact tool's description carry the artifact-design skill's contract inline (the text says the skill "is not
   available in this session, so its rules follow here"): 32,713 characters in the reviewer copies' request, 21,983 in the validator's.
   That is 10,730 characters, about 4k tokens at the 2.7 bytes a token used above (inferred from that ratio, not tokenised).
-- The reviewer copies keep the two Context7 tools (`resolve-library-id`, `query-docs`: 1,839 and 784 characters of description); the
+- The two agents also differ in a setting unrelated to Skill: the reviewer copies keep the two Context7 tools (`resolve-library-id`, `query-docs`: 1,839 and 784 characters of description); the
   validator's request has neither.
 
-So the Skill disallow does remove the listing, and part of what it saves comes back through the Artifact description and the Context7
-tools. The net saving of the Skill disallow on a reviewer copy is unmeasured: no pair of transcripts differs in that one setting. This bears
+So the Skill disallow does remove the listing, and part of what it saves comes back through the Artifact description; the Context7
+tools and the larger reviewer bodies are differences of their own, not an offset of the disallow. The net saving of the Skill disallow on a reviewer copy is unmeasured: no pair of transcripts differs in that one setting. This bears
 on accept ruling 1 below, which chose the disallow on the strength of the probe's listing measurement, and leaves the ruling as it is. The
 worktree prediction of about 40.0k was not measured either.
 
