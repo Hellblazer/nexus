@@ -314,6 +314,28 @@ def _board_of_origin(store: Any, repo: str) -> str:
                                "another board, name it with --base")
 
 
+def _disclaim_fate(latest: dict[str, Any], subspace: str, sha: str) -> str:
+    """Where the engine sends a red its owner disclaims, read off the current owner row *latest* (OwnerDecision.handOn):
+    an `escalated` row is not handed on at all (the engine ignores the disclaim), so it is refused here; a row already
+    handed on once, or a `stamper_error` row, escalates; the first hand-on goes to next up, or escalates with none."""
+    reason = latest.get("reason")
+    try:
+        handoffs = int(latest.get("handoffs") or 0)
+    except (TypeError, ValueError):
+        handoffs = 0
+    if reason == "escalated":
+        raise click.ClickException(
+            f"the red on {subspace} is already escalated, and a disclaim does not hand an escalated red on (the engine "
+            f"ignores it); fix it, or acknowledge it with `nx ci ack {sha}`")
+    if handoffs >= 1 or reason == "stamper_error":
+        return ("the red has been handed on once already (or the stamper could not evaluate it), so this disclaim "
+                "escalates it to the group leader if live, else the first live member, which can be a session that "
+                "disclaimed it earlier or the original owner")
+    return ("the red goes to next up (the pusher of a later suspect commit, else the leader, else the first live "
+            "member in join order, never you), or escalates to the leader if live, else the first live member, when "
+            "there is no next up")
+
+
 @ci_group.command(name="ack")
 @click.argument("sha")
 @click.option("--base", default=None,
@@ -326,9 +348,15 @@ def _board_of_origin(store: Any, repo: str) -> str:
 @click.option("--not-mine", "not_mine", is_flag=True,
               help="Say the red is not yours instead of acknowledging it: post a `disclaim` row for SHA. A disclaim "
                    "from the red's current owner hands the red on at once, as a missed deadline does (engine 0.1.201 "
-                   "and later; an older engine only records it), and one from anyone else is ignored. It goes to next "
-                   "up: the pusher of a later suspect commit, else the group leader, else the first live member in "
-                   "join order; a second hand-on escalates to the leader. --note is never used to route it.")
+                   "and later; an older engine only records it), and one from anyone else is ignored. The first "
+                   "hand-on goes to next up: the pusher of a later suspect commit (a suspect is a commit pushed "
+                   "before the red's verdict; a fix pushed after it does not count), if that pusher is a live member "
+                   "other than the owner; else the leader if live and not the owner; else the first live member in "
+                   "join order other than the owner. With none, or on a second disclaim, or for a red the stamper "
+                   "could not evaluate (reason stamper_error), it escalates to the leader if live, else the first "
+                   "live member, which can be you again. A red that is already escalated is not handed on by a "
+                   "disclaim, and the command refuses. A red cannot be addressed to a chosen session; --note is "
+                   "never used to route it.")
 @click.option("--note", default=None,
               help=f"With --not-mine, a line saying why or who has it (at most {_NOTE_MAX} characters, no control "
                    "characters). Shown by `nx group ack-times`.")
@@ -337,11 +365,15 @@ def ci_ack_cmd(sha: str, base: str | None, topic: str | None, not_mine: bool, no
 
     With --not-mine the row is a `disclaim` instead: "this red is not mine". The engine (0.1.201 and later; an older one
     only records the row) hands the red on at once when its current owner disclaims, without waiting for the
-    acknowledgement deadline. It goes to next up (the pusher of a later suspect commit, else the group leader, else the
-    first live member in join order), and a red handed on twice escalates to the leader; the --note text is shown, never
-    used to route it, so to give the red to a named session, tell that session or the leader. It takes the same SHA, the
-    same owner check and the same identity as an ack. An ack only says "seen", and a disclaim says "someone else should
-    take it".
+    acknowledgement deadline. The first hand-on goes to next up: the pusher of a later suspect commit (a suspect is a
+    commit pushed before the red's verdict; a fix pushed after the verdict does not make its pusher next up), if that
+    pusher is a live member other than the owner; else the leader if live and not the owner; else the first live member
+    in join order other than the owner. With no next up, on a second disclaim, on a missed deadline, or for a red the
+    stamper could not evaluate (reason stamper_error), the red escalates to the leader if live, else the first live
+    member, which can be the session that disclaimed it earlier or the original owner. A red that is already
+    escalated is not handed on by a disclaim; the command refuses it. A red cannot be addressed to a chosen session:
+    the --note text is shown, never used to route it. It takes the same SHA, the same owner check and the same identity
+    as an ack. An ack only says "seen", and a disclaim says "someone else should take it".
 
     SHA is the red's sha or a prefix of at least 7 hex digits; it is resolved against the tips of the CURRENT red on
     board/ci/<TOPIC>: the shas its owner rows carry, since its first row (a red that a newer one replaced, or a clear row
@@ -401,6 +433,7 @@ def ci_ack_cmd(sha: str, base: str | None, topic: str | None, not_mine: bool, no
     if owner != identity:
         named = f"{owner} ({latest['owner_alias']})" if latest.get("owner_alias") else str(owner)
         raise click.ClickException(f"the red is owned by {named}; {what} from {identity} {fate}")
+    disclaim_fate = _disclaim_fate(latest, subspace, sha) if not_mine else ""
     tips = {str((row.dims or {}).get("sha") or "").lower() for _, row, _ in red.rows}
     tips = {t for t in tips if re.fullmatch(r"[0-9a-f]{7,64}", t)}
     found = sorted(t for t in tips if t.startswith(sha.lower()))
@@ -416,9 +449,9 @@ def ci_ack_cmd(sha: str, base: str | None, topic: str | None, not_mine: bool, no
     except Exception as exc:  # noqa: BLE001 -- CLI boundary: one line and exit 1
         raise click.ClickException(f"could not post the {kind}: {type(exc).__name__}: {exc}") from exc
     if not_mine:
-        click.echo(f"disclaimed {full[:7]} on {subspace} as {identity} ({row_id[:12]}); the engine hands the red on "
-                   "at once to next up, not to anyone the note names (an engine older than 0.1.201 only records it); "
-                   f"`nx tuple rd {subspace} --newest` shows the new owner")
+        click.echo(f"disclaimed {full[:7]} on {subspace} as {identity} ({row_id[:12]}); {disclaim_fate}. The note does "
+                   "not route the red. Once the engine has acted (an engine older than 0.1.201 only records the "
+                   f"disclaim), its owner row shows where the red went: `nx tuple rd {subspace} --newest -n 3`")
         return
     click.echo(f"acked {full[:7]} on {subspace} as {identity} ({row_id[:12]})")
 
