@@ -30,13 +30,13 @@ Since 8.5.6, every collection has an id, a number that the engine assigns and ne
 
 Commands still take the label: `c4812` is a label, and a bare `4812` is never read as an id. The one exception is `nx collection delete --id 4812`, since 8.5.9. A label names one live collection, and a delete by label refuses a retired label whose successor is live. Most code paths now read a collection's content type and embedding model from its row and no longer parse the name.
 
-After the stamp has finished and the engine has restarted once, `nx collection rename` rewrites one row and the collection keeps its id. For a short while after that restart the engine refuses a rename and says what it waits for. Until then a rename works the old way and gives the collection a new id. The stamping is background work, described next.
+After the stamp has finished and the engine has restarted once, `nx collection rename` rewrites one row and the collection keeps its id. For a while after that restart the engine refuses a rename and says what it waits for: a few seconds on a small store, longer behind an index build. Until then a rename works the old way and gives the collection a new id. The stamping is background work, described next.
 
 ## Background data work
 
 Since 8.4.0, the engine keeps a registry of data moves and works them in the background, in small batches that each commit, so a restart resumes where the last batch stopped. A move that fails for a passing reason is retried by itself, with a wait that grows to 15 minutes. Since 8.5.6, a move that keeps failing becomes a red `nx doctor` row that names the move, the step and the bound it missed. That means 20 passing failures in a row, or three lock or statement timeouts in a row when the move completes. `nx upgrade`, `nx doctor` and `nx daemon service status` also print what the engine is working on and what stopping it would cost (8.1.3).
 
-The first large job is the id stamp. After you reach 8.5.6, the engine fills the new id column of up to sixteen tables, one move per table. Search, store and indexing keep working. The chunks move is the long one: the project measured about 38 hours on its largest store at the default pause, so expect a rough scaling with your chunk count. Leave `NX_DATA_MOVE_SLEEP_MS` unset, because it replaces every move's pause. Once every stamp move has finished, `nx doctor` and `nx daemon service status` say `The engine needs one restart`. On a local install, `nx daemon service stop` and then `nx daemon service start` does it, and nothing is lost by waiting.
+The first large job is the id stamp. After you reach 8.5.6, the engine fills the new id column of up to sixteen tables, one move per table. Search, store and indexing keep working. The chunks move is the long one. Each batch of 100 chunks is followed by a 20-second pause, which came to about 38 hours on the project's production-size store, so your time grows with your chunk count. Leave `NX_DATA_MOVE_SLEEP_MS` unset, because it replaces every move's pause. Once every stamp move has finished, `nx doctor` and `nx daemon service status` say `The engine needs one restart`. On a local install, `nx daemon service stop` and then `nx daemon service start` does it, and nothing is lost by waiting.
 
 The moves need the `pg_background` extension, which the bundled PostgreSQL carries on all four platforms since 8.2.1. A local `nx upgrade` replaces an older bundle that lacks it (8.5.4).
 
@@ -80,7 +80,7 @@ After `/clear`, SessionStart prints one line that says where the session left of
 
 ## Settings, permissions and credentials
 
-Subagents are no longer stopped by the API safety classifier, which interrupted some conexus agents on 8.3.0 (8.2.2 and 8.3.1). A subagent may commit, add, push, rebase and merge in your repositories, and a short deny list covers the forms that cannot be undone (8.5.7). Agents run `bd` only where a `.beads/` directory exists, and they skip their nexus-tool steps when those tools are absent.
+conexus no longer sends the text that made the API safety classifier stop some subagents (8.2.2 and 8.3.1). A subagent may commit, add, push, rebase and merge in your repositories, and a short deny list covers the forms that cannot be undone (8.5.7). Agents run `bd` only where a `.beads/` directory exists, and they skip their nexus-tool steps when those tools are absent.
 
 The plugin's optional behaviour now comes from two settings files (8.5.9). A project's tracked `.nexus/project.json` can tighten a rule or add text, and never loosen a rule. Your own `~/.config/nexus/conexus.json` holds your choices, for example `subagent_git`, `t1_nudge` and `telemetry`. `nx settings show` prints what applies and where each value came from, and `nx settings check` prints only the problems. The first prompt of a session tells you when a file has one.
 
@@ -88,11 +88,11 @@ The plan library has new names: the MCP tools are `answer_plan_save`, `answer_pl
 
 Since 8.5.9, a saved token goes only to the service it was issued for. A project's `.claude/settings.json` can set `NX_SERVICE_URL`, and `nx` used to attach your saved token to whatever host that named. Now each credential is tied to one origin, and when the URL in use is another origin, nothing is sent and the command stops with a message that names the fix. Plain `http` to a host that is not this machine is refused whenever a token would be sent. A request that carries a token also ignores the proxy and CA variables of the environment. It reads `network.https_proxy` and `network.ca_bundle` from your own `config.yml`, which you set with `nx config set`.
 
-The plugin's guards write two kinds of usage record, routing events and the agent-dispatch record. They are sent to your engine only when `telemetry` is true in your own `conexus.json`, and a project file cannot turn it on.
+The plugin's guards write two kinds of usage record, routing events and the agent-dispatch record. Since 8.5.9, telemetry is off unless you turn it on, which is a change from 8.1.x, where they were sent. They are sent to your engine only when `telemetry` is true in your own `conexus.json`, and a project file cannot turn it on.
 
 ## If you run several sessions on one repository
 
-Sessions keep a status entry on a threads board and can raise asks for a person, and `nx ci wait` lets a session wait for a commit's CI without polling. A session can also turn on auras, small programs that write one line on its entry when a board post arrives. Each aura is off by default, and `nx aura list` shows them. [Auras](../auras.md) and [How agents ship](https://hellblazer.github.io/nexus/how-agents-ship.html) describe the whole set.
+Sessions keep a status entry on a threads board and can raise asks for a person, and `nx ci wait` lets a session wait for a commit's CI without polling. A session can also turn on auras, small programs that write one line on its entry when a board post arrives. Each aura is off by default, and `nx aura list` shows them. [Auras](../auras.md) lists what ships, and [How agents ship](https://hellblazer.github.io/nexus/how-agents-ship.html) covers the board, asks and CI waits.
 
 ## If you are upgrading from 8.1.x
 
@@ -107,10 +107,10 @@ Run `nx self install` and then `nx upgrade`. `nx self install` builds 8.5.15 as 
 - **A proxy or a private CA.** If you reach the service through one and set `HTTPS_PROXY` or `SSL_CERT_FILE` for it, move them with `nx config set network.https_proxy` and `nx config set network.ca_bundle`.
 - **Scripts that edit the catalog.** `nx catalog unlink` needs `--type`. A catalog filter that is empty or only spaces is refused with exit 2, where it used to act on every row. `nx catalog list --sensitive` refuses a `--type` or `--meta` listing above 10,000 sensitive documents, and names `--owner` to narrow it.
 - **A service address from the environment.** If you set `NX_SERVICE_URL`, `NX_SERVICE_HOST` or `NX_SERVICE_PORT` to reach an engine that your saved token was not issued for, export `NX_SERVICE_TOKEN` for it, or save the address with `nx config set service_url`. Plain `http` to a host that is not this machine is refused when a token would be sent, so use `https` or a loopback address.
-- **Saved plans.** `nx_answer` no longer reuses a grown plan because of the label its request carried. A grown plan serves nothing until a reviewed decision trusts its route.
+- **Saved plans.** `nx_answer` no longer reuses a grown plan, a plan that it saved from an earlier answer, because of the label its request carried. Such a plan serves nothing until a reviewed decision trusts its route.
 - **The first PDF index.** It downloads the model files, about 1.26 GB, unless a Hugging Face cache already has them.
 
-Then run `nx doctor`. Warnings are worth reading, because each names its own remedy. The migration runbook has the detail for each step.
+Then run `nx doctor`. Warnings are worth reading, because most name what to do. The migration runbook has the detail for each step.
 
 ## Further reading
 
