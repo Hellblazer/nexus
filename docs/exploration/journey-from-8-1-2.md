@@ -12,7 +12,7 @@ Since 8.1.3, both commands say more when something goes wrong. `nx self install`
 
 Cleanup of old builds is safer. A long Claude session can keep running from an older generation of the install, and a cleanup that removed it would delete files that the session still reads. Since 8.5.6, each new generation carries a lease that every Python started from it holds for as long as it runs, and cleanup never removes a generation whose lease is held. Each cleanup also appends to `install-gc.log` in the logs folder of your config directory, so a generation that disappears leaves a trace. Generations built before 8.5.6 have no lease, and the process check alone protects them until their processes restart.
 
-PDF indexing gets its models from a new place. Since 8.5.6, the first PDF command downloads the 20 MinerU model files, about 1.26 GB, from a release of the Nexus repository instead of Hugging Face. It shows the download as a visible step before the first page. Each file is checked by size and SHA-256. If a Hugging Face cache already holds the same files, Nexus links or copies them. `NX_MINERU_WEIGHTS_BASE_URL` points the download at a mirror, for a machine where GitHub is blocked.
+PDF indexing gets its models from a new place. Since 8.5.6, the first PDF command downloads the 20 MinerU model files, about 1.26 GB, from a release of the Nexus repository instead of Hugging Face. It shows the download as a step before the first page. Each file is checked by size and SHA-256. If a Hugging Face cache already holds the same files, Nexus links or copies them. `NX_MINERU_WEIGHTS_BASE_URL` points the download at a mirror, for a machine where GitHub is blocked.
 
 ## Windows
 
@@ -30,7 +30,7 @@ Since 8.5.6, every collection has an id, a number that the engine assigns and ne
 
 Commands still take the label: `c4812` is a label, and a bare `4812` is never read as an id. The one exception is `nx collection delete --id 4812`, since 8.5.9. A label names one live collection, and a delete by label refuses a retired label whose successor is live. Most code paths now read a collection's content type and embedding model from its row and no longer parse the name.
 
-The id has a purpose. After the stamp has finished and the engine has restarted once, `nx collection rename` rewrites one row and the collection keeps its id. For a short while after that restart the engine refuses a rename and says what it waits for. Until then a rename works the old way and gives the collection a new id. The stamping is background work, described next.
+After the stamp has finished and the engine has restarted once, `nx collection rename` rewrites one row and the collection keeps its id. For a short while after that restart the engine refuses a rename and says what it waits for. Until then a rename works the old way and gives the collection a new id. The stamping is background work, described next.
 
 ## Background data work
 
@@ -92,7 +92,7 @@ The plugin's guards write two kinds of usage record, routing events and the agen
 
 ## If you run several sessions on one repository
 
-A few features serve people who run many sessions against one repository. Sessions keep a status entry on a threads board and can raise asks for a person, and `nx ci wait` lets a session wait for a commit's CI without polling. A session can also turn on auras, small programs that write one line on its entry when a board post arrives. Each aura is off by default, and `nx aura list` shows them. [Auras](../auras.md) and [How agents ship](https://hellblazer.github.io/nexus/how-agents-ship.html) describe the whole set.
+Sessions keep a status entry on a threads board and can raise asks for a person, and `nx ci wait` lets a session wait for a commit's CI without polling. A session can also turn on auras, small programs that write one line on its entry when a board post arrives. Each aura is off by default, and `nx aura list` shows them. [Auras](../auras.md) and [How agents ship](https://hellblazer.github.io/nexus/how-agents-ship.html) describe the whole set.
 
 ## If you are upgrading from 8.1.x
 
