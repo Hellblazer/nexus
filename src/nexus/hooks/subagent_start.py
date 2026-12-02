@@ -209,8 +209,8 @@ _RELAY = (
 #: target and condition differ, so each body keeps its own.
 _PROTOCOL_HEAD = (
     "\n## Agent protocol\n\n"
-    "Before substantive work, read the tiers, widest first: T3 `mcp__plugin_conexus_nexus__search`, T2 "
-    "`mcp__plugin_conexus_nexus__memory_search`, T1 `mcp__plugin_conexus_nexus__scratch` with "
+    "Before substantive work, read the tiers, widest first: T3 `mcp__plugin_conexus_nexus__search` (all projects), T2 "
+    "`mcp__plugin_conexus_nexus__memory_search` (this project), T1 `mcp__plugin_conexus_nexus__scratch` with "
     'action="search" (sibling agents in this session may have done the work; not independent reviewers) and '
     "`mcp__plugin_conexus_nexus__answer_plan_search` (saved retrieval plans). These reads are mandatory even when the "
     "answer feels directly available; the only valid skip is structural inapplicability (a tier cannot hold what you need), and a "
@@ -224,8 +224,8 @@ _PROTOCOL_HEAD = (
     "| Input Artifacts | nx store, nx memory, nx scratch, files |\n"
     "| Deliverable | What the agent should produce |\n"
     "| Quality Criteria | Checkbox list |\n\n"
-    "When a field is missing, recover before you ask: search T3, then T2 memory, then T1 scratch (an independent reviewer whose "
-    "brief says so reads only the T1 ids it names and skips the T1 search) for the missing context"
+    "When a field is missing, recover before you ask: search T3, then T2 memory, then T1 scratch (not an independent reviewer, "
+    "as above) for the missing context"
 )
 
 #: The one clause only a beads project gets (nexus-y1ijm.2): a user's repository has no beads, and the plugin behaviour leg forbids

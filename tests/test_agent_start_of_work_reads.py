@@ -48,8 +48,8 @@ def _sections(path: Path) -> list[str]:
     return path.read_text(encoding="utf-8").split("\n## ")
 
 
-def _t1_search_sites(text: str) -> tuple[int, list[str]]:
-    """The lines outside code fences that tell the reader to search T1 with no independent-reviewer exception in the line or the
+def _t1_search_sites(text: str, needle: str = EXCEPTION) -> tuple[int, list[str]]:
+    """The lines outside code fences that tell the reader to search T1 with no ``needle`` (the exception) in the line or the
     three lines above it (a bare tool-call line sits under its prose). Returns (lines examined, offenders)."""
     lines, in_fence, examined, offenders = text.split("\n"), False, 0, []
     for i, line in enumerate(lines):
@@ -59,7 +59,7 @@ def _t1_search_sites(text: str) -> tuple[int, list[str]]:
         if in_fence or not T1_SEARCH.search(line):
             continue
         examined += 1
-        if EXCEPTION not in "\n".join(lines[max(0, i - 3) : i + 1]):
+        if needle not in "\n".join(lines[max(0, i - 3) : i + 1]):
             offenders.append(line.strip()[:110])
     return examined, offenders
 
@@ -96,26 +96,39 @@ def test_a_reviewer_recover_line_exempts_and_says_what_an_exempt_reviewer_does(p
     line = _recover_line(path)
     assert RECOVER_EXCEPTION in line, f"{path.name}: the RECOVER line searches T1 with no reviewer exception"
     assert FALLBACK in line and "NO ACCEPTANCE BAR" in line and "not from T1" in line, f"{path.name}: the RECOVER line lacks the exempt reviewer's fallback"
+    assert f"first line says `{FALLBACK}`" in line, f"{path.name}: the blocked hand-back is not a first-line marker"
+    if "test-validator" in path.name:
+        assert "Verdict of NEEDS WORK" in line and "never PASS" in line
+    else:
+        assert "outcome partial, confidence low" in line and "(never justified)" in line
 
 
 @pytest.mark.parametrize("path", [p for p in SOURCES + COPIES if not any(r in p.name for r in REVIEWERS)], ids=lambda p: p.name)
-def test_a_non_reviewer_recover_line_is_unchanged(path: Path) -> None:
+def test_a_non_reviewer_recover_line_carries_no_reviewer_exception(path: Path) -> None:
     assert RECOVER_EXCEPTION not in _recover_line(path)
 
 
 @pytest.mark.parametrize("path", [p for p in SOURCES + COPIES if "test-validator" in p.name], ids=lambda p: p.name)
-def test_the_test_validator_has_the_no_acceptance_bar_rule(path: Path) -> None:
-    assert 'NO ACCEPTANCE BAR: the relay has no "Ship when <X>"' in path.read_text(encoding="utf-8")
+def test_the_test_validator_acceptance_bar_is_stated_in_its_own_terms(path: Path) -> None:
+    """With no "Ship when" it prints the NO ACCEPTANCE BAR line first and a FAIL-level gap blocks (verdict FAIL); with a bar it
+    judges PASS / NEEDS WORK / FAIL against it and prints no such line. It has no Critical or ship_blockers vocabulary."""
+    section = path.read_text(encoding="utf-8").split("## The acceptance bar", 1)[1].split("\n## ", 1)[0]
+    no_bar, bar = [b for b in section.split("\n- ") if b.strip()][:2]
+    assert 'the first line of your response says `NO ACCEPTANCE BAR: the relay has no "Ship when <X>"`' in no_bar
+    assert "FAIL-level gap" in no_bar and "blocking" in no_bar and "Verdict is FAIL" in no_bar
+    assert "judge PASS, NEEDS WORK or FAIL against it" in bar and "do not print the `NO ACCEPTANCE BAR` line" in bar
+    assert "ship-blocker" not in section and "Critical counts" not in section
 
 
 def test_the_shared_context_protocol_exempts_the_reviewer_everywhere_it_searches_t1() -> None:
     text = CONTEXT_PROTOCOL.read_text(encoding="utf-8")
-    examined, offenders = _t1_search_sites(text)
+    examined, offenders = _t1_search_sites(text, RECOVER_EXCEPTION)
     assert examined >= 4, f"the scan found {examined} T1-search lines in CONTEXT_PROTOCOL.md; the detection is vacuous"
-    assert not offenders, f"CONTEXT_PROTOCOL.md: lines that tell a reviewer to search T1 with no exception: {offenders}"
+    assert not offenders, f"CONTEXT_PROTOCOL.md: lines that tell a reviewer to search T1 without the pinned exception: {offenders}"
     recover = text.split("## RECOVER", 1)[1].split("\n## ", 1)[0]
     assert RECOVER_EXCEPTION in recover and FALLBACK in recover and "NO ACCEPTANCE BAR" in recover
-    assert text.count("covers T1 only") == 1 and "T2 gate records stay readable" in text
+    assert f"first line says `{FALLBACK}`" in recover and "never reads as justified or PASS" in recover
+    assert "covers T1 only" in recover and "T2 holds the durable records" in recover and "skips the gate records" in recover
 
 
 def test_the_agent_protocol_and_the_t1_contract_carry_the_exception() -> None:
@@ -126,8 +139,8 @@ def test_the_agent_protocol_and_the_t1_contract_carry_the_exception() -> None:
         assert examined >= 2, f"the scan found {examined} T1-search lines in the Agent protocol; the detection is vacuous"
         assert not offenders, f"the Agent protocol tells an agent to search T1 with no exception: {offenders}"
         recover = protocol.split("When a field is missing", 1)[1].split("\n", 1)[0]
-        assert RECOVER_EXCEPTION in recover, "the protocol's RECOVER sentence searches T1 with no exception"
-        assert recover.index(RECOVER_EXCEPTION) < recover.index("for the missing context"), "the exception sits outside the T1 element"
+        assert EXCEPTION in recover, "the protocol's RECOVER sentence searches T1 with no exception"
+        assert recover.index(EXCEPTION) < recover.index("for the missing context"), "the exception sits outside the T1 element"
     contract = subagent_start._NX_T1
     assert EXCEPTION in contract and "search T1" in contract
     assert contract.index(EXCEPTION) < contract.index("search T1"), "the T1 contract searches before it exempts"

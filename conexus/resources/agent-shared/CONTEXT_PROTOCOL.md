@@ -345,7 +345,7 @@ If expected context not received:
 5. Document assumption in bead notes (or in your hand-back where there are no beads)
 6. Flag incomplete context in downstream relay
 
-An exempt reviewer with an incomplete brief takes a missing artifact from the repository (diff, log, files), not from T1; with no acceptance bar it follows its NO ACCEPTANCE BAR rule; it names the gap in its hand-back, and if it cannot identify the artifact under review it hands back "blocked: brief incomplete". The exception covers T1 only: T2 gate records stay readable, because a confirmation round reads the prior round's records by design.
+An exempt reviewer with an incomplete brief takes a missing artifact from the repository (diff, log, files), not from T1; with no acceptance bar it follows its NO ACCEPTANCE BAR rule; it names the gap in its hand-back, and if it cannot identify the artifact under review its first line says `blocked: brief incomplete`, followed by its canonical sections and a Verdict that never reads as justified or PASS (partial, confidence low, that summary; NEEDS WORK for a test validator). The exception covers T1 only: T2 holds the durable records (rulings, prior gate records) that a confirmation round reads by design. A first-pass independent reviewer skips the gate records sibling reviewers wrote for the same commit.
 
 ## Beads Integration
 
