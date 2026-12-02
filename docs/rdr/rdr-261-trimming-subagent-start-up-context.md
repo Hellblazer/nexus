@@ -1538,8 +1538,8 @@ so the shipping text is one the eval has not scored except through the asks reru
 
 What the close found (2026-12-02; nexus-y1ijm.4). Activation Step 3's record said nothing about the tier reads, and the close
 critique (`nexus_rdr/261-close-critique-2026-12-02`, S1) raised that. The counts are the author's follow-up count, recorded in that
-critique record. A discovery read is a search (`search`, `memory_search`, `query`, `scratch` search), as against reading a record the
-brief names; "any read" counts both. The share of dispatches with any tier read fell from the plugin names before activation to the
+critique record. A discovery read is a search or list (`search`, `memory_search`, `query`, `answer_plan_search`, `scratch` search or list), as
+against a directed read, a get by title or id (`memory_get`, `scratch` get, `store_get`); "any read" counts both. The share of dispatches with any tier read fell from the plugin names before activation to the
 `nexus-*` copies since: substantive-critic 137 of 165 (83%) to 4 of 9, code-review-expert 73 of 129 (57%) to 4 of 12. A diagnosis by `nexus-deep-analyst` (bead nexus-y1ijm.4 comment, 2026-12-02 10:22) found the cause was not the
 copies. The body cut moved the mandatory pre-flight from the agent bodies, which sit in the system prompt, into the hook's Agent
 protocol block, a late attachment, and the start-of-work tier reads fell for the agents measured, the reviewers and the developer, in the projects measured. In other projects
@@ -1584,7 +1584,8 @@ client-version constraint.
 #### Activation Step 2: The nexus commit
 
 After the combined release of Step 1 is installed (accept ruling 4): one
-nexus commit with the five local copies,
+nexus commit (as it ran, the copies, the generator and the drift test had already landed in `182bb7a708`, Phase 2 Step 4)
+with the five local copies,
 the drift test, the generator, the two settings in `.nexus/project.json`, the
 rules file `.nexus/subagent-rules.md` (Appendix A, sections A to D under
 outcome O1)
@@ -1655,8 +1656,8 @@ carries the rules file whole (its last line found), and their first turns are 54
 (54.4k to 56.2k across all four evidence dispatches, the seeded check included). The two reviewers' hand-backs carry their Verdict
 blocks and the T2 gate records the briefs asked for. One note: Claude Code attached `tests/CLAUDE.md` and `.claude/rules/external-service-limits.md` when
 the validator read files under `tests/`; those are module-local files, not the root CLAUDE.md that O1 removes. The adoption share is
-14 of 14 in-scope dispatches to `nexus-*` copies and none to the plugin names, counted after the restart onto 8.5.14 and with the four
-evidence dispatches excluded. Eleven of the 14 were halcyon's review gates, made after it was asked to use the copies, and three
+14 of 14 in-scope dispatches to `nexus-*` copies and none to the plugin names, counted from the activation commit (subagent files modified after 11:00 PST on 2026-12-01), recorded after the restart onto
+8.5.14, and with the four evidence dispatches excluded. Eleven of the 14 were halcyon's review gates, made after it was asked to use the copies, and three
 were the RDR author's, so the count shows that the copies work in ordinary gates more than that the AGENTS.md line alone steers
 dispatch. The bar is met on its letter. The transcripts did not settle the tier reads that Phase 2 Step 5's Evidence limits hand to
 this step; the close found a regression there, recorded in that paragraph.
@@ -2186,7 +2187,7 @@ the agent reads a matching file, and Phase 0 Step 5 found it still does under
 | ~/.claude/CLAUDE.md:87-94 | Memory files, board | not-needed: session bookkeeping |
 | ~/.claude/CLAUDE.md:95-105 | Coding style | in-file (A and B) |
 | ~/.claude/CLAUDE.md:106-112 | Testing | in-file (A and B) |
-| ~/.claude/CLAUDE.md:113-124 | Lab hosts: lab-run classes, hellmini, Windows native builds | in-file (D, the lab-run line); the class list and hellmini details were marked not-needed in the draft and are superseded: the shipped rules file section D carries the class limits and names hellmini as in the pool (review fix e0baabb735); the Windows-native details stay not-needed, as a read-only agent does not build Windows natives |
+| ~/.claude/CLAUDE.md:113-124 | Lab hosts: lab-run classes, hellmini, Windows native builds | in-file (D, the lab-run line); the class limits and hellmini's pool membership, marked not-needed in the draft, are superseded: the shipped rules file section D carries them (review fix e0baabb735); the full class list, hellmini's classes and ssh path, and the Windows-native details stay not-needed, as a read-only agent does not build Windows natives |
 | ~/.claude/CLAUDE.md:125-134 | Laptop heavy work: what is heavy, what stays local, background runs, `lab-l` use, exit 98 | in-file (D); the class-choice details (`lab-l` and `lab-6c18g` limits) were marked not-needed in the draft and are superseded: the shipped `.nexus/subagent-rules.md` section D carries them (review fix e0baabb735) |
 | ~/.claude/CLAUDE.md:135-138 | CI cost discipline | in-file (B) |
 | ~/.claude/CLAUDE.md:139-142 | Copyright | in-file (B) |
@@ -2265,7 +2266,7 @@ the agent reads a matching file, and Phase 0 Step 5 found it still does under
   settings, the AGENTS.md dispatch line and the three dispatch-site edits; a review round fixed the
   rules file's "Fix, do not file" line, added the lab-run class limits and the test-command line, and tied the settings test to the
   copies (`e0baabb735`). Step 3 evidence: the seeded check passed, three transcripts read, first turns 54.4k to 56.2k
-  (`nexus_rdr/261-activation-step3-evidence-2026-12-01`); adoption share 14 of 14 (counted after the restart onto 8.5.14), 11 of them instructed and 3 the author's
+  (`nexus_rdr/261-activation-step3-evidence-2026-12-01`); adoption share 14 of 14 (counted from the activation commit, recorded after the restart onto 8.5.14), 11 of them instructed and 3 the author's
   (`nexus_rdr/261-activation-adoption-count-2026-12-01`). Three unticked boxes ticked.
 - 2026-12-02: Close critique, partial, no ship-blockers (`nexus_rdr/261-close-critique-2026-12-02`). S1 (tier reads unobserved) led to a
   diagnosis: the Phase 2 body cut lowered start-of-work tier reads for the reviewers and the developer, in the projects measured. S2 (first turn predicted 44.9k, measured
