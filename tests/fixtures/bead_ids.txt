@@ -2280,6 +2280,7 @@ nexus-8ool4
 nexus-8ooxn
 nexus-8ooxn.1
 nexus-8oxsb
+nexus-8ps97
 nexus-8ptg4
 nexus-8pwos
 nexus-8pwos.1
