@@ -766,7 +766,7 @@ from __future__ import annotations
 #: additive operator route GET /v1/admin/storage (nexus-6np86), the engine half
 #: of the Storage rows in nx doctor. Additive (3e702d6c26): the pin rises with it,
 #: and the deploy pairs with this release at the tag push.
-REQUIRED_ENGINE_VERSION: tuple[int, int, int] = (0, 1, 206)
+REQUIRED_ENGINE_VERSION: tuple[int, int, int] = (0, 1, 207)
 
 #: nexus-5uoxu: the first engine version whose telemetry trim honors the
 #: ``dry_run`` field (the 3-arg ``trimSearchTelemetry`` overload, re-landed
