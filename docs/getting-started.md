@@ -1,74 +1,14 @@
-# Getting Started with Nexus
+# Install and First Steps
 
 ## Prerequisites
 
-- **Python 3.12 or 3.13** (3.14 is not yet supported — [upstream dependency issue](https://github.com/pydantic/pydantic/issues))
-- **[uv](https://docs.astral.sh/uv/)** — Python package manager. Route one under [Install](#install) installs it for you; route two needs it first.
-- **git**
+- **Python 3.12 or 3.13.** Python 3.14 is not supported yet. You do not need to install Python yourself: the install command names its interpreter (`--python 3.12`) and `uv` downloads it.
+- **[uv](https://docs.astral.sh/uv/)**, the Python package manager. Route one under [Install](#install) installs it for you; route two needs it first.
+- **git**, to index repositories and for Claude Code to fetch the plugin. The CLI and the service run without it.
+- **A supported machine**: an Apple Silicon Mac on macOS 14 or later, Linux on x86-64 or arm64, or Windows 11 on x64. Nexus ships its own PostgreSQL and never uses one you installed. The bundle exists for those four targets only, so an Intel Mac or Windows on ARM cannot run a local install: `nx init` stops and says so. macOS 14 is the floor because the embedder runtime (onnxruntime) ships only macOS 14 wheels from version 1.24 on. On macOS 13 or earlier the install fails with a platform-tag error. Windows has its own limits: see [Installing nexus on Windows](windows-install.md) and [What is not supported or not measured](windows-install.md#what-is-not-supported-or-not-measured).
+- **Memory.** Plan for about 1 GB of RAM when the service is idle and 4 to 5 GB while you index a large repository. The engine process holds almost all of it.
 
-- **Hardware** — an Apple Silicon Mac (arm64) on **macOS 14 or later**, Linux on x86-64 or arm64, or
-  Windows 11 on x64.
-  Nexus ships its own PostgreSQL and **never** uses a host install: there is
-  no fallback leg (`_NO_HOST_FALLBACK`, `nexus.db.pg_provision`), because the
-  bundle is a specific PG17 carrying pgvector and a Homebrew or distro
-  PostgreSQL is a different server with a different contrib set. The bundle
-  is built for those four targets only, so an **Intel Mac** or **Windows on
-  ARM** cannot run a local install: `nx init` stops with an error naming how to
-  get a bundle, rather than falling back to anything.
-  macOS 14 is the floor because onnxruntime, the embedder runtime, ships only
-  macOS 14 wheels from version 1.24 on, and Apple patches only recent releases;
-  on macOS 13 or earlier the install fails resolving with a platform-tag error.
-  Native Windows x64 works through the same two steps as the other platforms,
-  `uv tool install conexus` and `nx init`, using the published
-  windows-x64 engine and PostgreSQL bundle. It passed a test from PyPI on a
-  clean Windows 11 x64 machine (conexus 7.72.1: `nx init`, a live
-  Claude Code session with MCP store and search, hooks, stop and restart).
-  Windows 11 x64 is supported, with the limits listed in
-  [What is not supported or not measured](windows-install.md#what-is-not-supported-or-not-measured).
-  The step-by-step path, with what was and was not measured, is
-  [Installing nexus on Windows](windows-install.md). Known limits: the
-  `conexus.mcpb` Desktop Extension is not a working route on Windows (chat and
-  Cowork get conexus from the plugin marketplace); the Windows binaries are not
-  code-signed (nexus-dj01b); Smart App Control on is not supported (in both
-  measured installs with it on, Windows blocked files the setup needs);
-  AppLocker and WDAC need an administrator's path rules; Windows 10 and Windows
-  on ARM are not supported.
-  No GPU is required, and none is used by default. Search embeds through a
-  bundled ONNX model on CPU (`CPUExecutionProvider` is the only provider in
-  the tree). A bare `uv tool install conexus` carries no torch: torch arrives
-  only with PDF support (the `pdf` extra), which the installers add by default
-  and `nx` adds on the first PDF index or with `nx self install --extras pdf`.
-  Those builds name the CPU build of torch on Linux, so a box with an NVIDIA GPU
-  does not download the CUDA tree (about 4.3 GB and 15 nvidia packages plus
-  triton, measured 2026-10-07 in a fresh ubuntu:24.04 container, against 688 MB
-  with the CPU build). Set `NX_TORCH_BACKEND` to opt a GPU box back in at
-  `nx self install`. The default is `cpu`; `auto` picks a build from the NVIDIA
-  driver. A driver that supports CUDA 12.6 to 12.8 needs `cu126`; a newer
-  driver can use `cu129` or `cu130`. `cu128` does not exist for this torch
-  (2.13), so `auto` on a CUDA 12.8-only driver can fail to resolve: name
-  `cu126` instead. macOS and Windows wheels carry no CUDA payload, so nothing
-  is pinned there.
-
-  **Memory.** Measured on an Apple Silicon Mac, sampling the local-stack
-  processes' own RSS (never a whole-machine reading, which a shared box's
-  other work would contaminate — a path-keyed sampler, as the since-deleted
-  local-index memory gate used): idle, right after `nx init` starts the service, the
-  three local processes (bundled PostgreSQL, the daemon supervisor, the
-  engine) together hold about **1.2 GB**. Running `nx index repo` against
-  this repository (~2,500 files) rises to and plateaus around **4.2-4.5 GB**,
-  almost all of it the engine process — it holds the loaded bge-768 ONNX
-  embedder, the ms-marco cross-encoder reranker, and the JVM heap; the
-  bundled PostgreSQL itself stays under 20 MB at this corpus size. Both
-  figures are upper bounds: summed RSS double-counts shared pages between
-  processes.
-
-Check your Python version:
-
-```bash
-python3 --version
-```
-
-If you're on 3.14+, nothing extra is needed: the install command below names its own interpreter (`--python 3.12`) and uv downloads it.
+No GPU is needed, and none is used. Search embeds with a bundled model on the CPU.
 
 ## Install
 
@@ -96,7 +36,9 @@ The `iex` form cannot take flags, so on Windows run the script as a script block
 & ([scriptblock]::Create((irm https://hellblazer.github.io/nexus/install.ps1))) --local --no-autostart
 ```
 
-When the script asks whether the service should start at login, the answer is No unless you type `y`. The script itself does not need Git, but Claude Code fetches the plugin with Git, so on Windows install Git first if you want the script to add the plugin. If you press Enter at the question, or the script has no terminal, it installs the `nx` command only. `/conexus:setup` in Claude Code, or `nx init` (Local) or `nx config init` (Cloud) in a terminal, sets up a service later. On Linux the script asks `uv` for the CPU build of torch, because the GPU build adds about 4.5 GB that Nexus does not use. If the build stops with "unexpected argument '--torch-backend'", your `uv` is too old for that option: run `uv self update` and run the script again.
+When the script asks whether the service should start at login, the answer is No unless you type `y`. If you press Enter at the question, or the script has no terminal, it installs the `nx` command only. `/conexus:setup` in Claude Code, or `nx init` (Local) or `nx config init` (Cloud) in a terminal, sets up a service later.
+
+The script does not need Git, but Claude Code fetches the plugin with Git, so install Git first if you want the script to add the plugin. The script installs PDF support too; add `--slim` to leave it out. If the build stops with "unexpected argument '--torch-backend'", your `uv` is too old for that option: run `uv self update` and run the script again.
 
 **Route two: install `uv`, add the plugin, answer one question.** Install `uv` (and git, if you do not have it), then add the plugin in Claude Code:
 
@@ -107,7 +49,7 @@ When the script asks whether the service should start at login, the answer is No
 
 When the install finishes, run `/reload-plugins` or start a new session. In that session Claude tells you that Nexus is not installed and asks the question. If you want to answer later, type `/conexus:setup`. Setup runs in the background. When Claude says it is done, reconnect the `nexus` server (`/mcp`, the server, Reconnect) or start a new session.
 
-In Claude Desktop, add the plugin in Customize → Plugins, then say "Set up Nexus" in a conversation. When setup is done, quit Desktop fully and open it again; a new conversation keeps the old server. If you added `Hellblazer/nexus` before, remove it and add it again first. An older copy has no setup tool. Do not type `/conexus:setup` in Desktop; it lists the plugin's skills, not its commands (seen on Claude Desktop 2.42304.0 on macOS). To update the plugin in Desktop, remove the `Hellblazer/nexus` marketplace and add it again.
+In Claude Desktop, add the plugin in Customize → Plugins, then say "Set up Nexus" in a conversation. When setup is done, quit Desktop fully and open it again; a new conversation keeps the old server. If you added `Hellblazer/nexus` before, remove it and add it again first. An older copy has no setup tool. Do not type `/conexus:setup` in Desktop; it lists the plugin's skills, not its commands. To update the plugin in Desktop, remove the `Hellblazer/nexus` marketplace and add it again.
 
 **The question.** Route two asks it with these four choices. The script asks the same question without Not now, because typing the command is your permission to install:
 
@@ -118,13 +60,73 @@ In Claude Desktop, add the plugin in Customize → Plugins, then say "Set up Nex
 | CLI only | Install the CLI and decide about a service later | about 0.5 GB down (0.6 GB on Linux), 1.9 to 2.2 GB on disk |
 | Not now | Nothing is installed | none |
 
-These sizes include PDF support (MinerU and torch), which the script and the setup tool install by default; the script's `--slim` and the setup tool's `slim` leave it out (about 0.27 GB less down on macOS, 0.37 GB on Linux; 1.0 GB less on disk on macOS, 1.3 GB on Linux) and the first PDF you index then fetches it. The sizes are measured on 7.89.0 on macOS and Linux (2026-10-29): the download is the wheels in the lock, the Python and, for Local, the service and its models; the sizes on disk are the install itself. Windows was not measured. `uv` also keeps a download cache, about 2.1 GB on Linux and 1.9 GB on macOS after a first install (running install.sh on macOS adds about 0.83 GB for its throwaway bootstrap environment, 2.7 GB in all) (an earlier 7.81.0 measurement found 4.8 GB on Windows). On Linux the cache and the install together measured about 2.3 GB, not 4.3 GB, because they share files, so the cache is not all extra space. `uv cache clean` empties it but frees only the files the install does not share. The service is the **nexus-service**: the native Postgres + pgvector + bge-768 backend that serves every persistent tier. Check the result with `nx doctor`. The commands the routes run for you are under [Install by hand](#install-by-hand) in Troubleshooting. The [Getting started lessons on the site](https://hellblazer.github.io/nexus/getting-started.html) cover the work you do next, and updating is covered at the end of this page.
+These sizes include PDF support (MinerU and torch), which the script and the setup tool install by default. The script's `--slim` and the setup tool's `slim` leave it out, which takes about 0.3 GB off the download and 1 GB off the disk on macOS (0.4 GB and 1.3 GB on Linux). The first PDF you index then installs it; see [PDF support](#pdf-support-installs-on-first-use). `uv` also keeps a download cache that shares most files with the install; `uv cache clean` empties it. The service is the **nexus-service**: the native Postgres + pgvector + bge-768 backend that serves every persistent tier.
 
-Once you have a working install, come back here for repo indexing, the storage-tier CLIs, and troubleshooting below. If you're upgrading an *existing* pre-6.0 install rather than installing fresh, skip to [Upgrading an existing install](#upgrading-an-existing-install-skip-this-if-this-is-your-first-install) at the end of this document — pre-PG installs need a **two-hop** upgrade via `conexus==6.18.1` (the last migration-capable release); a direct jump to current migrates nothing.
+### Install by hand
+
+Use these commands when a route above fails, or when you want each step yourself.
+
+```bash
+uv tool install conexus --python 3.12   # Python 3.12 and 3.13 work, 3.14 does not yet
+nx self install                         # move nx to the layout Nexus manages
+nx init                                 # download and start the storage service
+nx doctor                               # must end with "All checks passed"
+```
+
+The commands are the same on every platform. Then add the plugin with the two lines from route two. To have the Python-side bge-768 embedder as well, install `"conexus[local]"` in the first command; the extra carries across `nx self install`. See [Embedding models](#embedding-models-optional).
+
+`nx` must be on your PATH. On macOS and Linux that means `~/.local/bin`; if `nx` is not found after the first command, `uv tool update-shell` puts it there. On Windows, `nx self install` adds `tools\bin` to your user PATH, so open a new PowerShell window afterwards and restart Claude Code if it was open. [Installing nexus on Windows](windows-install.md) has that platform's prerequisites.
+
+`nx doctor` ends with "All checks passed", or "All checks passed, with N warning(s)". A `⚠` row is a soft warning and does not fail the run. Right after `nx self install`, `Orphan uv install` is expected: the old uv copy is registered for removal, and a later `nx self install` or `nx self gc` removes it once nothing runs from it. Fix anything marked `✗`.
 
 ### PDF support installs on first use
 
-The script and the setup tool install PDF support (MinerU and torch) with everything else. A slim install (`--slim`) gets it the first time you index a PDF. A bare `uv tool install conexus` does not: its first PDF index stops with exit 69 and "Run: nx self install", which moves the tree onto the generation layout and brings PDF support with it. The Claude Desktop extension gets it from its Include PDF support setting instead (off by default, applied at the extension's next start). Where `nx` installs it on first use, it installs it into a new generation and re-runs your command there; you see one line on stderr naming the size (about 272 MB on macOS, 374 MB on Linux, 1.0 GB on disk on macOS and 1.3 GB on Linux) and uv's progress. It is kept by every later upgrade, and an install that already had it keeps it. To install it ahead of time, for instance before going offline, run `nx self install --extras pdf`. If the install cannot run, the PDF command stops before writing anything: exit 69 with the command to run (the install was refused, or this is a source checkout, where `uv sync` carries it), 75 when the network failed (retry), 70 when the installer failed. A background run, such as the post-commit hook, never starts the download: it indexes code and prose, names the PDFs it held back, and exits 69; `nx doctor` counts them under "PDF support".
+The script and the setup tool install PDF support (MinerU and torch) with everything else. A slim install gets it the first time you index a PDF. A bare `uv tool install conexus` does not: its first PDF index stops with exit 69 and "Run: nx self install", which moves the tree onto the generation layout and brings PDF support with it. The Claude Desktop extension gets it from its Include PDF support setting instead (off by default, applied at the extension's next start).
+
+Where `nx` installs it on first use, it installs it into a new generation and runs your command again there. You see one line on stderr naming the size (about 270 MB down on macOS and 370 MB on Linux; about 1 GB on disk on macOS and 1.3 GB on Linux) and uv's progress. Later upgrades keep it. To install it ahead of time, for instance before going offline, run `nx self install --extras pdf`. That installs the stack and fetches no model weights.
+
+The model weights (about 1.2 GB, from a Nexus release asset into `~/.cache/nexus/mineru`) download as a visible step before the first page of the first PDF index. To fetch them ahead of time, run `nx mineru start` once or index one PDF. Offline with no weights, the command exits 75. Where GitHub is blocked, set `NX_MINERU_WEIGHTS_BASE_URL` to a mirror that holds the release assets.
+
+If the install cannot run, the PDF command stops before it writes anything:
+
+| Exit | Meaning |
+|---|---|
+| 69 | The install was refused, and the message names the command to run. Causes: a source checkout (`uv sync` carries the stack there), the Desktop extension with its setting off, a `uv tool` tree not yet moved to generations, a Windows machine without the Visual C++ runtime, or `NX_PDF_STACK=refuse` |
+| 75 | The network failed. Retry |
+| 70 | The installer failed |
+
+A background run, such as the post-commit hook, never starts the download. It indexes code and prose, names the PDFs it held back, and exits 69. `nx doctor` counts them under "PDF support".
+
+**GPU boxes.** torch arrives only with PDF support. On Linux the installers ask `uv` for the CPU build, so a box with an NVIDIA GPU does not download the CUDA build (about 4.5 GB more). Set `NX_TORCH_BACKEND` before `nx self install` to choose another build. The default is `cpu`, and `auto` picks a build from the NVIDIA driver. A driver that supports CUDA 12.6 to 12.8 needs `cu126`; a newer driver can use `cu129` or `cu130`. There is no `cu128` build for the torch Nexus pins, so `auto` on a driver that supports only CUDA 12.8 can fail to resolve: name `cu126` instead. macOS and Windows wheels carry no CUDA payload, so nothing is chosen there.
+
+## Upgrading an existing install
+
+<a id="upgrading-an-existing-install-skip-this-if-this-is-your-first-install"></a>
+
+```bash
+nx self install               # 1. install the new version (keeps your extras, e.g. [local])
+nx upgrade                    # 2. update the engine, the data and the plugins
+```
+
+Run both steps, every time. Step 1 builds a new generation under `~/.local/share/nexus/tools/gen-<stamp>` and repoints `current`. Running processes keep their old tree and move to the new one at their next start, so it is safe with Claude Code sessions open, the service up, and an index in flight.
+
+Step 2 installs the engine the new version pins, carries PDF support forward, restarts a running storage service on the new version, walks any pending data step, and updates the plugins. You can run it again safely. `nx doctor` shows what is pending; `nx upgrade --dry-run` previews without changing anything.
+
+If this nx is still the older `uv tool install` copy, step 1 moves it onto the generation layout: it builds the first generation, repoints the `nx` shims, and registers the uv copy for removal. `nx doctor`'s *Generation layout* row tells you which layout you have.
+
+Do not upgrade with `uv tool install conexus`, `uv tool upgrade conexus` or `--force`. On a generation install they rebuild the uv tree and take the `nx` shims back, and a fresh `uv tool install` drops the `[local]` extra. If that happened, run `nx self install`: it puts the shims back and keeps the extra. Never run `uv tool uninstall conexus` on a generation install. Search over existing collections does not depend on the extra, because the service embeds on its own side.
+
+`nx upgrade` decides everything itself. A step that would bill you for re-embedding would ask first (`--yes` or `NX_ASSUME_YES=1` pre-approves it); none does today. A source collection that has vanished is deferred, not guessed, and rollback is always yours to invoke.
+
+If you update the plugin with `/plugin update`, the next Claude Code session upgrades the CLI to match. Run both steps yourself to do it now.
+
+### Upgrading from a pre-Postgres install
+
+An install that still holds a ChromaDB store (5.x, or 6.x that never migrated) cannot go straight to a current release. A current release detects it and prints the path: migrate on `conexus==6.18.1`, the last release that carries the migration, against a local engine, then upgrade to current. The message names the exact install command for your layout. Do not run `nx upgrade` on a current release over a pre-Postgres store: it migrates nothing and searches look empty, but nothing is lost. [Migration Runbook § Installs that predate Postgres](migration-runbook.md#installs-that-predate-postgres) has the steps and the settings to clear first, and [§ Getting that data into the managed cloud](migration-runbook.md#getting-that-data-into-the-managed-cloud) covers a move to the cloud.
+
+### Beads (`bd`) task tracking (optional)
+
+If `bd` (or its Claude Code plugin) is on this machine, both `nx init` and `nx upgrade` install or refresh a small, generic `PRIME.md` at `bd`'s machine-wide user config path. `bd` reads it when a repo has no `.beads/PRIME.md` of its own (which always wins when present). This applies to **every beads repo on this machine**, not just this one, and `bd` 1.2.x still appends its own `bd remember` memories after this file. Nexus never overwrites a file you edited by hand. Opt out with `--no-beads-prime` on either command, or persistently with `nx config set beads_prime.manage false`; deleting the file restores `bd`'s own default. See [CLI Reference](https://github.com/Hellblazer/nexus/blob/main/docs/cli-reference.md#nx-init) § nx init for the full contract.
 
 ## Use it (no API keys needed)
 
@@ -141,6 +143,18 @@ nx taxonomy review           # curate topic labels interactively (optional)
 ```
 
 After indexing, Nexus automatically discovers topics across your codebase and groups search results by them. If the `claude` CLI is available, topics are also auto-labeled with human-readable names. Run `nx taxonomy status` to see what was discovered.
+
+Auto-labeling is on by default (`taxonomy.auto_label: true` in `.nexus.yml`). To turn it off, or to exclude specific collections (for example code collections when running locally):
+
+```yaml
+# .nexus.yml
+taxonomy:
+  auto_label: false                          # disable AI label generation
+  local_exclude_collections:                 # skip these in local mode
+    - code__myrepo
+```
+
+Common search flags: `--n 20` (result count; also `-m` and `--max-results`), `--json`, `--files` (paths only), `-c` (show matched text), `--corpus code` (which collection group to search: `code`, `docs`, `knowledge`, ...). `--hybrid` blends git frecency into the ranking for code corpora. `--lexical` adds exact-text hits to the results, which finds a rare identifier that a semantic search misses. They do different jobs despite the similar names.
 
 ### Scratch — ephemeral inter-agent context (T1)
 
@@ -166,13 +180,17 @@ nx catalog show "auth module"  # full entry with all links
 nx catalog links "paper X"     # explore the citation/implementation graph
 ```
 
-The catalog tracks every indexed document and the relationships between them. It's populated automatically when you index repos and PDFs — there is no separate init/setup step (`nx catalog setup` / `init` are retired guided refusals; the nexus service owns the catalog).
+The catalog tracks every indexed document and the relationships between them. It is populated automatically when you index repos and PDFs; there is no separate init or setup step (`nx catalog setup` and `init` are retired and only explain this). The catalog lives in the nexus service's Postgres, the same database that holds T2 and (for local-service users) T3, so it is as durable as that service's storage.
 
 The enhanced `query` MCP tool uses catalog metadata for scoped search — `query(question="...", author="Fagin")` searches only that author's collections in a single call.
 
-The catalog lives in the nexus service's Postgres — the same database that holds T2 and (for local-service users) T3 — so it's as durable as that service's storage, with no separate local git/JSONL layer to configure (`nx catalog sync` / `pull` are retired).
-
 See [Document Catalog](catalog.md) for details.
+
+### Embedding models (optional)
+
+Local mode embeds with the on-device bge-768 model (768 dimensions) that the service provisions by default. A bundled minilm-384 model stays as a fallback that needs no download. A local install can embed with Voyage AI instead: see [CLI reference § Local mode with Voyage](cli-reference.md#nx-init). Set the API key and also switch `local.embed_model`. Setting only the key mismatches the client and the service, and every request fails with HTTP 422. One running service embeds with one model at a time. Both modes rerank on the server: bge-768 mode with an `ms-marco-MiniLM` cross-encoder, Voyage mode with `rerank-2.5`.
+
+The Python-side bge-768 embedder is a separate thing. Only non-service local indexing paths use it; the service embeds with bge-768 on its own side. To add it to an existing install, run `nx self install --extras local`. It merges with the extras already installed. To have it from the first install on the by-hand route, install `"conexus[local]"` in the first command (`uv tool install "conexus[local]" --python 3.12`) and then run `nx self install`; the extra carries across. The generation's receipt records the extra, and every later `nx self install` carries it forward.
 
 ## Claude Code plugin (optional)
 
@@ -195,9 +213,7 @@ claude --plugin-dir ./conexus
 
 ## Cloud mode (optional)
 
-Local mode embeds with the on-device bge-768 ONNX model (768-dim) the service provisions by default; the bundled minilm-384 remains a zero-download fallback. A local install can also embed with Voyage AI instead (nexus-umm29 opt-in) — see [CLI reference § Local mode with Voyage](cli-reference.md#nx-init) for the exact steps; setting the API key alone without also switching `local.embed_model` mismatches the client and the service and everything 422s (GH #1461). One running service embeds with one model at a time, so this is not "both at once" yet. The managed-cloud deployment always embeds server-side with Voyage AI (1024d) and cross-chunk context (CCE). Both modes rerank server-side (RDR-188): bge-768-mode with an `ms-marco-MiniLM` cross-encoder, Voyage-mode with `rerank-2.5`.
-
-In managed-cloud mode there is no local service and no local Postgres: `nx` talks HTTPS to a hosted nexus service that owns its cloud Postgres + pgvector and embeds with Voyage AI server-side. You do not create a ChromaDB Cloud account or supply a Voyage key yourself (the service owns it).
+In managed-cloud mode there is no local service and no local Postgres. `nx` talks HTTPS to a hosted nexus service that owns its cloud Postgres + pgvector and embeds on the server with Voyage AI (1024 dimensions, with cross-chunk context). You do not supply a Voyage key; the service owns it. [Managed service onboarding](managed-onboarding.md) has the full setup.
 
 ### 1. Point nx at the managed service
 
@@ -208,7 +224,7 @@ export NX_SERVICE_URL=https://api.conexus-nexus.com   # or your provider's URL
 export NX_SERVICE_TOKEN=<your-managed-service-token>
 ```
 
-Both are required — mode detection never consults the token by itself, so a box that exports only `NX_SERVICE_TOKEN` resolves to local mode and the token is silently ignored. `NX_SERVICE_URL` is what switches `nx` into managed mode; the URL is deliberately never defaulted for mode resolution, even on the default deployment. (These are read from the environment; persist them in your shell profile or your process manager.)
+Both are required with a static token. An account that holds a mint credential sets `NX_MINT_TOKEN` and `NX_MINT_TENANT` instead; see [Managed-Cloud Credentials](configuration.md#managed-cloud-credentials). Mode detection never reads the token by itself, so a box that exports only `NX_SERVICE_TOKEN` resolves to local mode and the token is silently ignored. `NX_SERVICE_URL` is what switches `nx` into managed mode; the URL is deliberately never defaulted for mode resolution, even on the default deployment. `nx` reads both from the environment, so persist them in your shell profile or your process manager. To force local mode even when cloud credentials exist, set `NX_LOCAL=1`.
 
 ### 2. Verify
 
@@ -216,14 +232,14 @@ Both are required — mode detection never consults the token by itself, so a bo
 nx doctor
 ```
 
-All items should show `✓`. A `⚠` row is a soft warning and does not fail the run (for example `Orphan uv install` right after `nx self install`, which clears once the uv copy is reaped). Fix anything marked `✗` before proceeding.
+Read the result as described under [Install by hand](#install-by-hand): fix anything marked `✗`.
 
 ### 3. Index and search
 
 ```bash
 nx index repo .
 nx search "how does authentication work"
-nx search "retry logic" --corpus code   # corpus = which collection group to search (code, docs, knowledge, ...)
+nx search "retry logic" --corpus code
 nx search "API changelog" --corpus docs
 nx search "database pool" --hybrid       # semantic, re-ranked by git frecency
 nx search "resolve_active_session_id" --lexical   # semantic + exact-text hits
@@ -231,119 +247,32 @@ nx search "resolve_active_session_id" --lexical   # semantic + exact-text hits
 
 Topics are discovered and labeled automatically after indexing. Search results are grouped and boosted by topic. Check `nx taxonomy status` to see the topic map for each collection.
 
-Common flags: `--n 20` (result count; also `-m` and `--max-results`), `--json`, `--files` (paths only), `-c` (show matched text). `--hybrid` blends git frecency into the RANKING for code corpora; `--lexical` ADDS exact-text hits to the results, which is what finds a rare identifier a semantic search misses. Different jobs despite the similar-sounding names.
-
-### Upgrade local embedding quality (optional)
-
-For the Python-side bge-768 embedder (used by non-service local indexing paths;
-the `nx init` service stack already embeds with bge-768 server-side). Ask for the
-extra when you install the CLI:
-
-```bash
-uv tool install "conexus[local]"
-```
-
-The extra then travels with the install and you do not ask for it again: on the
-generation layout it is recorded in the generation's receipt and `nx self install`
-carries it into every later generation; on the older uv-tool layout `uv tool
-upgrade conexus` retains the spec you installed with. What loses it is re-running
-a bare `uv tool install conexus` — see the warning under
-[Upgrading an existing install](#upgrading-an-existing-install-skip-this-if-this-is-your-first-install).
-
-Adding the extra to an install that did not ask for it is a uv-tool-layout
-operation — `uv tool install --reinstall "conexus[local]"`. On a generation box
-that command rebuilds the uv tree and takes the shims back, so run it only if
-`nx doctor` reports no generation install.
-
-To force local mode even when cloud credentials exist: `NX_LOCAL=1`.
-
-### Taxonomy config (optional)
-
-Auto-labeling is on by default (`taxonomy.auto_label: true` in `.nexus.yml`). To turn it off, or to exclude specific collections (e.g., code collections when running locally):
-
-```yaml
-# .nexus.yml
-taxonomy:
-  auto_label: false                          # disable AI label generation
-  local_exclude_collections:                 # skip these in local mode
-    - code__myrepo
-```
-
 ## Troubleshooting
-
-### Install by hand
-
-Use these commands when a route under [Install](#install) fails, or when you want each step yourself.
-
-```bash
-uv tool install conexus --python 3.12
-nx self install
-nx init
-nx doctor
-```
-
-The commands are the same on Windows; [Installing nexus on Windows](windows-install.md) has that platform's prerequisites. Then add the plugin with the two lines from route two.
 
 **The plugin is added but Claude shows no Nexus tools** — The `nx` command is not installed, or setup has not finished. In Claude Code type `/conexus:setup`. In Claude Desktop say "Set up Nexus". After setup is done, in Claude Code reconnect the `nexus` server (`/mcp`) or start a new session; in Claude Desktop quit the app fully and open it again, because a new conversation keeps the old server.
 
-### Other problems
+**`nx` command not found** — On macOS and Linux, make sure `~/.local/bin` is on your PATH; that is where the `nx` entry point lives (`NX_BIN_DIR` moves it). On Windows, `nx` comes from `%USERPROFILE%\.local\share\nexus\tools\bin`: open a new window after `nx self install`, because terminals that were already open keep the old PATH. If the directory is on PATH and `nx` still does not resolve, `ls -l ~/.local/bin/nx` says which layout you are on. A small shell script is a nexus-owned generation shim. A symlink into `~/.local/share/uv/tools/` is the older uv-tool layout. Run `nx self install` from any working `nx`, or `uv tool install conexus --python 3.12` if nothing is installed yet.
 
-**`nx` command not found** — Make sure `~/.local/bin` is on your PATH; that is
-where both layouts put the `nx` entry point (`NX_BIN_DIR` overrides it on the
-generation layout). If it is on PATH and `nx` still does not resolve, `ls -l
-~/.local/bin/nx` says which layout you are on: a small shell script is a
-nexus-owned generation shim, a symlink into `~/.local/share/uv/tools/` is the
-uv-tool layout. Reinstall accordingly — `nx self install` from any working `nx`,
-`scripts/reinstall-tool.sh` from a checkout, or `uv tool install conexus --python 3.12`
-if nothing is installed yet.
+**`nx` resolves but nothing starts** — On the generation layout every command reads `~/.local/share/nexus/tools/current` when it starts, so a missing or dangling `current` breaks all of them at once. The shims exit 70 and say "no current generation". `nx doctor`'s *Generation layout* row names the fault. To repair it, run `nx self install` with the newest generation's own program, `~/.local/share/nexus/tools/gen-<stamp>/bin/nx self install`, which builds a generation and repoints `current`. On Windows, see [Installing nexus on Windows](windows-install.md).
 
-**`nx` resolves but nothing starts** — On the generation layout every command
-resolves `~/.local/share/nexus/tools/current` at spawn, so a missing or dangling
-`current` breaks all of them at once (the shims exit 70 to say so). `nx doctor`'s
-*Generation layout* row names the fault; `scripts/reinstall-tool.sh` from a
-checkout rebuilds a generation and repoints `current`.
-
-**Crash on startup (Python 3.14)** — Nexus requires Python 3.12–3.13. This is a
-uv-tool-layout symptom: a generation install builds its own virtualenv at a
-supported Python every time, so it cannot land on 3.14. Check which interpreter
-your install actually uses with `nx doctor`, or `head -1 $(which nx)` on the
-uv-tool layout. If it reports 3.14, rebuild the uv environment:
+**Crash on startup (Python 3.14)** — Nexus needs Python 3.12 or 3.13. This is a symptom of the older uv-tool layout only: a generation install builds its own virtualenv at a supported Python every time, so it cannot land on 3.14. Check which interpreter your install uses with `head -1 $(which nx)` on the uv-tool layout. If it reports 3.14, rebuild the uv environment and then move onto a generation:
 
 ```bash
 uv tool install conexus --force --python 3.12   # use "conexus[local]" here if you rely on the bge-768 embedder
 nx self install                                 # moves onto a generation, installed at the versions the release's uv.lock resolved
 ```
 
-A bare `uv tool install` resolves the dependencies afresh, unpinned; the `nx self install` after it is what pins them.
+A bare `uv tool install` resolves the dependencies afresh, unpinned; the `nx self install` after it is what pins them. `uv tool upgrade` reuses the existing environment's Python, so it does not switch from 3.14 to 3.12; that is why this one case needs `--force`. Because `--force` rebuilds from scratch, it drops optional extras, so name `"conexus[local]"` again if you use the bge-768 embedder. Do not use this on a generation install: it rebuilds the uv tree and takes the shims back without fixing anything, since the generation's own interpreter is already supported.
 
-Note: `uv tool upgrade` reuses the existing environment's Python — it won't
-switch from 3.14 to 3.12 automatically, which is why this one case wants
-`--force`. Because `--force` rebuilds from scratch it drops optional extras, so
-re-include `[local]` (i.e. install `"conexus[local]"`) if you use the bge-768
-embedder. Do not reach for this on a generation box: it rebuilds the uv tree and
-takes the shims back without fixing anything, since the generation's own
-interpreter is already supported.
+**`import voyageai` or Pydantic v1 error** — The tool is running under Python 3.14, so this is the same uv-tool-layout case as *Crash on startup* above and has the same fix.
 
-**`nx doctor` reports credentials not set** — Expected for local mode. Only needed for managed-cloud mode — export `NX_SERVICE_URL` + `NX_SERVICE_TOKEN` in the environment.
-
-**`nx index repo .` fails with a service-auth error** — In managed-cloud mode, indexing requires a reachable service and a valid `NX_SERVICE_TOKEN`. Export the token (`export NX_SERVICE_TOKEN=…`) and confirm the endpoint with `nx doctor`, or use local mode (run `nx daemon service start`, no token needed).
-
-**`import voyageai` or Pydantic v1 error** — The tool is running under Python 3.14, so this is the same uv-tool-layout case as *Crash on startup* above and takes the same fix: `uv tool install conexus --force --python 3.12` (re-include `[local]` — `"conexus[local]"` — if you use the bge-768 embedder, since `--force` drops extras), then run `nx self install` so the install is a generation pinned to the release's lock.
+**`nx index repo .` fails with a service-auth error** — In managed-cloud mode, indexing needs a reachable service and a valid `NX_SERVICE_TOKEN`. Export the token (`export NX_SERVICE_TOKEN=…`) and confirm the endpoint with `nx doctor`, or use local mode (run `nx daemon service start`, no token needed).
 
 **First index is slow or hits a rate limit** — Large repos may take a few minutes. Add `--monitor` for per-file progress. Re-running is safe — unchanged files are skipped.
 
 **`nx search` returns no results** — Run `nx doctor` to verify connectivity. If indexing was interrupted, re-run `nx index repo .` to resume.
 
-**`T2DaemonNotReachableError` / `T2SchemaVersionMismatchError`** — These no
-longer occur: the SQLite T2 daemon they came from is retired, along with the
-`nx daemon t2` verb group. T2 is served by the nexus-service. If a storage
-error mentions the service instead, `nx doctor` is the diagnostic.
-
-**A `com.nexus.t2` LaunchAgent / `nexus-t2.service` unit keeps failing at
-boot** — It is a leftover from a pre-retirement install trying to run
-`nx daemon t2 start`, which no longer exists. `nx upgrade` removes it on the
-next run; to check by hand, `launchctl list | grep com.nexus.t2` (macOS) or
-`systemctl --user list-unit-files | grep nexus-t2` (Linux).
+**A `com.nexus.t2` LaunchAgent or `nexus-t2.service` unit fails at boot** — It is left over from an old install. `nx upgrade` removes it.
 
 **Upgrading from an earlier version — topics missing from search** — Topic discovery runs automatically on new indexes. To populate topics for collections indexed before this feature was added, run:
 
@@ -359,104 +288,3 @@ nx taxonomy discover --all
 - [Configuration](https://github.com/Hellblazer/nexus/blob/main/docs/configuration.md) — config keys, environment variables, tuning
 - [Taxonomy](https://github.com/Hellblazer/nexus/blob/main/docs/catalog.md#topic-taxonomy) — topic discovery, auto-labeling, and search clustering
 - [RDR Overview](https://github.com/Hellblazer/nexus/blob/main/docs/rdr.md) — decision tracking with Research-Design-Review
-
-## Upgrading an existing install (skip this if this is your first install)
-
-```bash
-nx self install               # 1. update the code (keeps your extras, e.g. [local])
-nx upgrade                    # 2. converge the data
-```
-
-Both steps, every time. Step 1 builds a new generation under
-`~/.local/share/nexus/tools/gen-<stamp>` and repoints `current`; running
-processes keep their old tree and converge at their next spawn, so it is safe
-with Claude Code sessions open, the service up, and an index in flight. Step 2
-converges the package, engine, and service, then walks any pending data rung.
-It is resumable and idempotent. `nx doctor` shows what is pending;
-`nx upgrade --dry-run` previews without changing anything.
-
-If `nx self install` says this nx is not running from a generation, the box is
-on the older uv-tool layout and step 1 is `uv tool upgrade conexus`. `nx doctor`'s
-*Generation layout* row tells you which you have.
-
-Do not upgrade with `uv tool install conexus` or `--force`. That resets the
-environment and drops `[local]`, and on a generation box it rebuilds the uv tree
-and takes the shims back. Search over existing collections is not affected by the
-extra, because the service embeds server-side. On a
-uv-tool box recover with `uv tool install --reinstall "conexus[local]"` and then run
-`nx self install` so the install is pinned to the release's lock; on a
-generation box `nx self install` rewrites the shims. Never `uv tool uninstall
-conexus` on a generation box.
-
-`nx upgrade` decides everything itself. A step that would bill you for
-re-embedding would ask first (`--yes` or `NX_ASSUME_YES=1` pre-approves it); none
-does today. A source collection that has vanished is deferred, not guessed, and
-rollback is always yours to invoke.
-
-After `/plugin update`, run both steps so the CLI matches the plugin.
-
-### Beads (`bd`) task tracking (optional)
-
-If `bd` (or its Claude Code plugin) is on this machine, both `nx init` and
-`nx upgrade` install or refresh a small, generic `PRIME.md` at `bd`'s
-machine-wide user config path — the fallback it reads when a repo has no
-`.beads/PRIME.md` of its own (which always wins when present). This
-applies to **every beads repo on this machine**, not just this one, and
-`bd` 1.2.x still appends its own `bd remember` memories after this file —
-installing it does not stop that. It never overwrites a file you edited by
-hand. Opt out with `--no-beads-prime` on either command, or persistently
-with `nx config set beads_prime.manage false`; deleting the file restores
-`bd`'s own default. See [CLI Reference](https://github.com/Hellblazer/nexus/blob/main/docs/cli-reference.md#nx-init) § nx init for the full contract.
-
-### Upgrading from a pre-PG install
-
-An install still on ChromaDB (5.x, or 6.x that never migrated) must hop
-through the last release that carries the migration. Current releases detect
-this at startup and print the same path.
-
-**Do this before running `nx upgrade` at the pin (the second command in the
-block below).** First, stop any local service a 7.x install left running
-(`nx daemon service stop`). Second, make the pin run against a **local** engine,
-not a managed one. Write down your `service_url` and `service_token` values
-first (the cloud steps need both again), then `unset NX_SERVICE_URL
-NX_SERVICE_TOKEN NX_SERVICE_HOST NX_SERVICE_PORT`, clear the saved
-`service_url` (`nx config unset service_url`, and `nx config unset service_token`
-if one is saved; a client too old to have `unset` needs the lines under
-`credentials:` in `~/.config/nexus/config.yml` deleted by hand), and
-`export NX_LOCAL=1` for the hop.
-`nx config get service_url` prints `service_url: not set` when it is clear.
-`NX_LOCAL=1` is needed in addition: it does not by itself override a configured
-`service_url`, and without it the pin's provisioning refuses to start a local
-engine when `NX_LOCAL=0` is set, `install.mode` is `managed`, or the box holds
-a ChromaDB Cloud key with no mode record. (Read from conexus 6.18.1's source;
-not run at the pin.) Never run the pin's `nx guided-upgrade --service-url ...`
-or aim it at a managed endpoint; that path is unsupported. If the data is
-Voyage-embedded, run the local engine with `NX_VOYAGE_API_KEY` reaching it, or
-those collections are refused or re-embedded to bge and are not expected to
-import into a Voyage cloud. When you go on to the cloud, `unset NX_LOCAL`
-before `nx config set service_url` (`NX_LOCAL=1` wins over `service_url` in
-current clients too). Full detail: [Migration Runbook § Installs that predate
-Postgres](migration-runbook.md#installs-that-predate-postgres).
-
-```bash
-nx self install --version 6.18.1  # 1. pin to the last migration-capable release
-nx upgrade                        # 2. migrate there (copy, not move; Chroma left untouched)
-nx self install                   # 3. forward to current
-nx upgrade
-```
-
-On a uv-tool box use `uv tool install conexus==6.18.1` for step 1 and
-`uv tool upgrade conexus` for step 3. Running `nx upgrade` on a current release
-over a pre-PG store migrates nothing and searches look empty; nothing is lost,
-follow the hops above.
-
-To end up on the managed cloud, finish steps 1 to 3 locally, then move the data
-with the current client. Hand-carry any T2 memory you need BEFORE you switch to
-the cloud (`nx memory` has no export verb, and by hand it does not scale past
-tens of entries). That second hop has not been rehearsed end to end (nexus-xbqh9)
-and carries less than the old direct path did: no T2 plans, taxonomy,
-document aspects, frecency or relevance log (a note's TTL included), telemetry,
-DEVONthink highlights or curated catalog metadata. For code, docs and rdr
-content, re-indexing from source in the cloud is cheaper. See [Migration Runbook
-§ Getting that data into the managed
-cloud](migration-runbook.md#getting-that-data-into-the-managed-cloud).

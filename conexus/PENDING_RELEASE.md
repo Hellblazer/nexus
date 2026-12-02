@@ -55,4 +55,6 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 
 - `conexus/resources/agent-shared/CONTEXT_PROTOCOL.md`: the T1 search steps (search order, sibling context, RECOVER) now exempt an independent reviewer whose brief says so, say what an exempt reviewer does with an incomplete brief, and state that the exception covers T1 only. It pairs with the SubagentStart hook's RECOVER sentence (src/nexus/hooks/subagent_start.py) and ships with the client release that carries it, nexus-y1ijm.4.
 
+- `conexus/skills/upgrade/SKILL.md`: the upgrade skill says `nx self install` moves a legacy `uv tool install` copy onto the generation layout (it no longer says the command refuses there and `uv tool upgrade conexus` is the step), and it describes `nx upgrade` by what it does (engine, PDF carry-forward, service restart, data rungs, plugins). The skill text is the only change; it ships with the next client release.
+
 ## Deferred to the next client release
