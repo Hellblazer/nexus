@@ -315,8 +315,8 @@ _NX_T1 = (
     "Your scratch IS your parent session's T1, shared with every sibling agent; the "
     "parent can read it while you run.\n"
     "- Read the T1 id your brief names first: mcp__plugin_conexus_nexus__scratch"
-    '(action="get", entry_id=...). If your brief says you are an independent '
-    "reviewer, read nothing else in T1.\n"
+    '(action="get", entry_id=...). Then search T1 for your task. '
+    "If your brief says you are an independent reviewer, read nothing else in T1.\n"
     "- Interim findings and working notes go to T1: scratch put, with the tags your "
     'brief names (for example tags="my-task,review-r1") and agent="<your role>".\n'
     "- T2 memory_put only for a record your brief or your agent definition requires "
@@ -333,7 +333,7 @@ _NX_TIERS = (
     "Read widest -> narrowest BEFORE any work; check before duplicating effort:\n"
     "  T3 search            all sessions/projects   <- check before researching\n"
     "  T2 memory            project-scoped          <- check before project work\n"
-    "  T1 scratch           shared with siblings    <- read what your brief names\n"
+    "  T1 scratch           shared with siblings    <- your brief's ids, then search\n"
 )
 
 _NX_TOOLS = (
@@ -682,7 +682,7 @@ def _t1_scratch_section(env: dict[str, str]) -> str:
     every entry's first 120 characters into every subagent, which is noise
     once T1 is in use and breaks independent review: a fix-check critic briefed
     to read no sibling findings was handed them anyway. An agent reads the
-    entries its brief names, by id or tag.
+    entries its brief names, by id or tag, and searches T1 for its task.
     """
     if shutil.which("nx") is None:
         return ""
@@ -706,7 +706,7 @@ def _t1_scratch_section(env: dict[str, str]) -> str:
     more = len(index) - len(shown)
     body = "\n".join(shown) + (f"\n... ({more} more)" if more else "")
     return (
-        "\n## T1 index (ids and tags; read only what your brief names)\n"
+        "\n## T1 index (ids and tags; your brief's, then search T1)\n"
         f"{body}\n\n"
     )
 

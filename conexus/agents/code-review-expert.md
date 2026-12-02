@@ -9,6 +9,8 @@ disallowedTools: [mcp__plugin_sn_serena]
 memory: user
 ---
 
+Before substantive work, run the Agent protocol's start-of-work reads: T3 `mcp__plugin_conexus_nexus__search`, T2 `mcp__plugin_conexus_nexus__memory_search`, and T1 `mcp__plugin_conexus_nexus__scratch` with action="search". They are mandatory even when the answer feels directly available; the only skip is a tier that structurally cannot hold the answer.
+
 ## Usage Examples
 
 - **After Feature Implementation**: User completes authentication module -> Use proactively to review for best practices and potential issues

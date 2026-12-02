@@ -8,6 +8,8 @@ effort: high
 disallowedTools: [mcp__plugin_sn_serena]
 ---
 
+Before substantive work, run the Agent protocol's start-of-work reads: T3 `mcp__plugin_conexus_nexus__search`, T2 `mcp__plugin_conexus_nexus__memory_search`, and T1 `mcp__plugin_conexus_nexus__scratch` with action="search". They are mandatory even when the answer feels directly available; the only skip is a tier that structurally cannot hold the answer.
+
 ## Usage Examples
 
 - **Performance Investigation**: Data structure insertion 10x slower despite similar algorithms -> Use to investigate performance discrepancy and identify contributing factors
