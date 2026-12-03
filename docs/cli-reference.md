@@ -3421,7 +3421,9 @@ What is kept: the payload as the hook received it, so prompts, command lines and
 
 First-run setup for local mode. Distinct from `nx config init` (the
 cloud-credentials wizard): `nx init` provisions the local service stack and the
-bge-768 embedding model it reads.
+bge-768 embedding model it reads. Run it after the `nx` command is installed:
+the install script runs `nx self install --bootstrap` for you, and by hand you
+run `uv tool install conexus --python 3.12` and then `nx self install`.
 
 ```
 nx init                       # local: provision + interactively offer autostart (default yes)
@@ -3437,15 +3439,15 @@ nx init --service             # DEPRECATED — plain `nx init` now does this by 
 | `--yes` / `-y` | Register the autostart entry without asking: it starts the storage service each time you log in (local mode). The autostart unit is installed as the **sole** starter; `nx init` waits for it to come up rather than also starting a session supervisor. |
 | `--no-autostart` | Do not register the autostart unit; start a session supervisor only (local mode). Takes precedence over `--yes`. |
 | `--service` | **DEPRECATED** (RDR-174 P3.1) — plain `nx init` now provisions the local service backend by default; the flag still works (and prints a deprecation notice) but will be removed in a future release. Provisions the local Postgres + pgvector cluster the RDR-152 service backend uses, stamps the embedder as bge-768 (keeping an existing `voyage-*` `local.embed_model`), acquires + verifies the native service binary, fetches the bge-768 ONNX, and starts the service. Idempotent. The binary + PG bundle are acquired automatically from the wheel's pinned engine tag (override: `NEXUS_SERVICE_TAG` env or a prior `nx daemon service install-binary`). |
-| `--no-beads-prime` | Skip installing/refreshing the user-level beads PRIME.md this run (nexus-cnzei.8) — see below. Explicit decline always wins, like `--no-autostart`. For a standing opt-out (every future run, every command) use `nx config set beads_prime.manage false` instead. |
+| `--no-beads-prime` | Skip installing/refreshing the user-level beads PRIME.md this run — see below. Explicit decline always wins, like `--no-autostart`. For a standing opt-out (every future run, every command) use `nx config set beads_prime.manage false` instead. |
 
-**First-run ladder convergence (nexus-9xfx5):** once the backend is serving,
+**First-run ladder convergence:** once the backend is serving,
 `nx init` converges the upgrade ladder as its final step, so a virgin box's
 first `nx doctor` shows no pending rungs and the diagnostic views exist. A
 convergence failure never fails init — it defers with a pointer at
 `nx upgrade` (idempotent).
 
-**Builtin plan-template seeding (nexus-e1ti4):** immediately after the
+**Builtin plan-template seeding:** immediately after the
 ladder converges, `nx init` also seeds/reconciles the builtin plan-template
 library (the same reconcile `nx answer-plan reseed` runs). Before this, a virgin
 install left the global plan tier at zero rows — only the manual
@@ -3474,8 +3476,8 @@ Voyage only. MiniLM is never served locally, and a collection the running
 engine cannot embed for is refused (422). A fresh, bge or minilm
 `local.embed_model` is stamped `BAAI/bge-base-en-v1.5` (one-time ~140 MB model
 download). If `local.embed_model` already holds a `voyage-*` value, `nx init`
-keeps it and says so, adding a second line when no Voyage key is configured
-(nexus-ddmfg); rerunning `nx init`, or the upgrade
+keeps it and says so, adding a second line when no Voyage key is configured;
+rerunning `nx init`, or the upgrade
 ladder's provision step, does not reset a local-Voyage install to bge-768.
 
 In local mode `nx init` also:
@@ -3509,7 +3511,7 @@ points you at `nx config init` for credentials.
 the degraded case where `local.embed_model` is `BAAI/bge-base-en-v1.5` but the `[local]`
 extra is missing (so search silently runs at 384-dim).
 
-**Local mode with Voyage (nexus-35ok4 / GH #1461).** `nx init` stamps
+**Local mode with Voyage.** `nx init` stamps
 bge-768, but a local install CAN use Voyage instead: set `local.embed_model` to
 a voyage-shaped value and configure a key (`nx init` then keeps that value) —
 
@@ -3534,7 +3536,7 @@ collections beside the Voyage ones depends on the bge model files, which
 `nx init` fetches: with them, an engine at or above `engine-service-v0.1.161`
 boots `dual`; without them it serves Voyage only (no local ONNX fallback).
 
-**When the supervisor passes the key (nexus-wypwq).** The supervisor reads the
+**When the supervisor passes the key.** The supervisor reads the
 tag of the engine binary it is about to spawn from the install receipt beside
 `nexus-service`. At or above `engine-service-v0.1.161` it passes the key from
 the credential chain whenever there is one, whatever `local.embed_model` says,
@@ -3542,8 +3544,8 @@ so a bge choice with a key boots a dual engine too: Voyage-named collections
 are served, and a query that touches them calls Voyage. Below that tag, or
 with no verified receipt (a `NEXUS_SERVICE_BIN` or `NEXUS_SERVICE_JAR`
 launch, a missing or unreadable receipt), the older rule stands: the key
-passes only when `local.embed_model` names a Voyage model or records none
-(nexus-r5f3c), because a key flips an older engine Voyage-only. An explicit
+passes only when `local.embed_model` names a Voyage model or records none,
+because a key flips an older engine Voyage-only. An explicit
 `NX_VOYAGE_API_KEY` in your environment always passes through.
 
 **What happens to a corpus you already indexed under bge/minilm** depends
@@ -3575,15 +3577,15 @@ The first keyed write creates the voyage collection, and the single-name
 resolver picks it from then on. Reads look in every live sibling of a
 shorthand name such as `art` or `knowledge__art` (found by the collections'
 catalog rows): the MCP `search`, `query`, `store_get`, `store_list` and
-`store_get_many` tools (nexus-50uw6), `nx search --corpus`, and `nx store get`,
+`store_get_many` tools, `nx search --corpus`, and `nx store get`,
 which names the sibling it found the entry in, and `nx store list`, which pages
-the picked collection and names its siblings so you can list one by name
-(nexus-9ts7n). `nx store delete` and MCP `store_delete` stay in the one
+the picked collection and names its siblings so you can list one by name.
+`nx store delete` and MCP `store_delete` stay in the one
 collection they resolve; when an `--id` or a `--title` is not there but a sibling
 holds it, the error names the `--collection` to pass. The Voyage-only flip after a restart
-(nexus-ddmfg) now applies only to an engine that cannot serve both families.
+now applies only to an engine that cannot serve both families.
 
-**Re-running `nx init` keeps this opt-in (nexus-ddmfg).** When `local.embed_model`
+**Re-running `nx init` keeps this opt-in.** When `local.embed_model`
 already holds a `voyage-*` value, `nx init` and the upgrade ladder's provision
 leg leave it alone and say so (with a second line when no Voyage key is
 configured); they used to write it back to
@@ -3596,7 +3598,7 @@ serving depends on the restarted engine: one that is dual (a tag of
 key, the bge files) serves both families, and any other boots with one family
 and answers 422 for the other's collections until you switch back.
 
-**Beads PRIME.md (user-level)** (nexus-cnzei.8). Runs unconditionally,
+**Beads PRIME.md (user-level)**. Runs unconditionally,
 independent of the local/managed/cloud dispatch above: when `bd` is on
 `PATH` or the beads Claude Code plugin is installed (either of its two real
 layouts — a marketplace checkout under `plugins/marketplaces/<name>/plugins/
@@ -4660,7 +4662,7 @@ Storage daemon lifecycle (RDR-120). Every command that touches persistent state 
 For a brand-new install the recommended setup is:
 
 ```
-curl -LsSf https://hellblazer.github.io/nexus/install.sh | sh    # the nx CLI and its layout (Windows: irm https://hellblazer.github.io/nexus/install.ps1 | iex)
+curl -LsSf https://hellblazer.github.io/nexus/install.sh | sh    # the nx CLI and its layout, built with `nx self install --bootstrap` (Windows: irm https://hellblazer.github.io/nexus/install.ps1 | iex)
 nx init                    # acquire the pinned signed engine + PG bundle, provision Postgres+pgvector, fetch bge-768, start the service, offer autostart
 ```
 
@@ -4691,7 +4693,7 @@ really does happen.
 
 It also reports where this install came from, which explains why an upgrade did
 or did not move. On a generation install that answer comes from the CURRENT
-generation's own receipt (nexus-0za6e) and reads one of: `local checkout
+generation's own receipt and reads one of: `local checkout
 (<path>)` — `nx self install` rebuilds from that checkout, so a new PyPI release
 will not move it; `PyPI, built with --version X` — that pin was one-shot, `nx
 self install` resolves the current release; or plain `PyPI` — `nx self install`
@@ -4700,7 +4702,7 @@ to uv's receipt in uv's own vocabulary (`local checkout` / `PyPI, PINNED (==X)`,
 where `uv tool upgrade` will never move past the pin / `PyPI, unpinned`) — the
 answer a box that has not migrated actually needs.
 
-**Engine convergence (nexus-cfgo9).** The same pass also converges the
+**Engine convergence.** The same pass also converges the
 installed engine-service binary to this release's engine — the exact
 version the release was built and tested with. If the on-disk install
 provenance shows a different engine, the release's pinned tag is
@@ -4715,7 +4717,7 @@ T2 daemon that exits instantly by design, forever. Each leg is
 independent — a failure in one (even a missing `ps` binary on minimal
 containers) never blocks the others.
 
-The engine leg prints one `engine:` line when it has no convergence action to report, and that line describes the running service as well as the disk (nexus-bivz3.25). It says `engine: converged` only when the running service reports the release's engine version. With the service down it prints `engine: installed engine is vX (the release dependency); the service is not running (<reason>). Start it with nx daemon service start (its output names the reason if the engine halts at startup).` A service that answers with another version prints `engine: not converged`, naming both versions. A service that answers without a version prints `convergence is unverified`. Either of those two exits the verb 1 (nexus-n8gpr), after every other leg has run and only if the running service is still off the release's engine then, since the autostart leg can cycle it; a stopped service and a stack the leg does not apply to exit 0. When a convergence cycle runs and the service does not come back on the release's engine, the verb prints one of these `NEEDS HUMAN` lines:
+The engine leg prints one `engine:` line when it has no convergence action to report, and that line describes the running service as well as the disk. It says `engine: converged` only when the running service reports the release's engine version. With the service down it prints `engine: installed engine is vX (the release dependency); the service is not running (<reason>). Start it with nx daemon service start (its output names the reason if the engine halts at startup).` A service that answers with another version prints `engine: not converged`, naming both versions. A service that answers without a version prints `convergence is unverified`. Either of those two exits the verb 1, after every other leg has run and only if the running service is still off the release's engine then, since the autostart leg can cycle it; a stopped service and a stack the leg does not apply to exit 0. When a convergence cycle runs and the service does not come back on the release's engine, the verb prints one of these `NEEDS HUMAN` lines:
 
 - `the storage service did not start (nx daemon service start exited N); the engine is NOT converged to vX. Its reason: <start output>`. An engine that halts at a schema migration and whose supervisor exits shows its reason here. The reason is the start output after its `Error:` marker, up to 1000 characters, so the migration RAISE and its runbook URL are shown.
 - `nx daemon service start returned N and nothing answers yet; the service may still be migrating, so convergence to vX is UNVERIFIED. Its output: <reason>`. This is used when the supervisor is alive but the engine has not answered within start's 60-second window.
@@ -4802,7 +4804,7 @@ in (all under `~/.config/nexus/` unless noted):
 | `logs/storage_service.log` | Supervisor lifecycle (rotating): start/exit breadcrumbs, service exit codes, restart attempts, PG recoveries, crash backstop. |
 | `logs/storage_service_native.log` | The native service's stdout/stderr (banners, fatal errors). Size-rotated at respawn. |
 | `logs/storage_service.crash.log` | Pre-startup failures of the detached supervisor (import errors, bad argv) and interpreter-fatal tracebacks. Quiet in healthy operation. |
-| `logs/hs_err_<pid>.log` | JVM crash report from a development `NEXUS_SERVICE_JAR` launch (`-XX:ErrorFile`, nexus-o5xyx.2); the shipped native launch writes none. The supervisor's `storage_service_exit_detected` warning names it when one exists; each launch keeps the newest 5. |
+| `logs/hs_err_<pid>.log` | JVM crash report from a development `NEXUS_SERVICE_JAR` launch (`-XX:ErrorFile`); the shipped native launch writes none. The supervisor's `storage_service_exit_detected` warning names it when one exists; each launch keeps the newest 5. |
 | `<pg_data>/pg.log` | The nx-managed Postgres cluster log (`pg_ctl`). |
 
 A supervisor death without a `storage_service_supervisor_exit` breadcrumb
@@ -4824,7 +4826,7 @@ On Windows (RDR-224), `stop` sends the supervisor CTRL_BREAK and waits;
 a supervisor that does not exit in time is ended through its Job Object, which
 takes the engine with it. A supervisor running in another logon session is
 refused, never killed. At sign-out, restart or shutdown the supervisor stops
-the engine and PostgreSQL itself (nexus-f9bgu.51).
+the engine and PostgreSQL itself.
 
 | Flag | Description |
 |------|-------------|
@@ -4853,7 +4855,7 @@ published lease host stays loopback by design (it is the host-side connect
 address), and the service port is OS-allocated. A container must therefore set
 `NX_SERVICE_HOST` / `NX_SERVICE_PORT` / `NX_SERVICE_TOKEN` explicitly (it cannot
 read the host's lease file). A fixed/known-port mechanism for the full container
-flow is tracked in `nexus-ddvjy`. (This does **not** apply to Claude Cowork,
+flow is not available yet. (This does **not** apply to Claude Cowork,
 which uses SDK transport to a host-resident MCP server per RDR-126.)
 
 ### nx daemon service install --autostart
@@ -4873,7 +4875,7 @@ systemd unit restarts on a non-zero exit (`Restart=on-failure` +
 removes the give-up threshold). The launchd plist uses `KeepAlive` with
 `SuccessfulExit=false` and a 30 s `ThrottleInterval`, so it restarts the service
 after a crash or any non-zero exit, and a graceful `nx daemon service stop` (exit
-0) stays stopped (nexus-6bmph). To keep a service that keeps failing down, use
+0) stays stopped. To keep a service that keeps failing down, use
 `nx daemon service uninstall --autostart` (or `launchctl bootout`). `nx init` runs this for you when you
 accept the autostart prompt (decide-first — the unit is the sole starter, no
 session supervisor underneath it). `--force` overwrites an existing unit whose
@@ -4896,16 +4898,12 @@ is not in the task's job), so run `nx daemon service stop` as well. `nx doctor`
 reports the task through the `Service autostart unit` row (registered, enabled,
 and its definition current).
 
-> **Fixed (nexus-oyo2g):** `nx daemon service stop` used to decide what to
-> signal purely from the discovery lease (15s TTL) — a supervisor whose
-> heartbeat had stalled was alive and serving while invisible to that check,
-> so `stop` could report "already stopped" having signalled nothing, and a
-> following `start` would short-circuit once the heartbeat revived. `stop`
-> now falls back to the OS process table (the same mechanism `nx upgrade`'s
-> engine convergence already used) whenever the lease is absent, and always
-> sweeps for a surviving engine child even after a lease-named supervisor is
-> signalled — it never reports "already stopped" while a matching process is
-> still running.
+`nx daemon service stop` does not rely on the discovery lease alone (15 s TTL),
+because a supervisor whose heartbeat has stalled is alive and serving but
+invisible to it. When the lease is absent, `stop` reads the OS process table. It
+also sweeps for a surviving engine child after it signals a lease-named
+supervisor, so it never reports "already stopped" while a matching process is
+still running.
 
 | Flag | Description |
 |------|-------------|
@@ -5075,13 +5073,13 @@ and stages the bundle first, through the same install-and-extract function, and 
 usual way: this verb is the explicit one). A swap that would change the PostgreSQL major version or drop
 pg_background is refused with exit 2 and no stop. Before this
 change the stop applied to Windows only; on macOS and Linux the old engine kept
-serving until a manual `stop` and `start` (nexus-86aaz).
+serving until a manual `stop` and `start`.
 
 | Flag | Description |
 |------|-------------|
-| `--pg-bundle/--no-pg-bundle` | Also acquire + verify the relocatable PostgreSQL bundle from the same release (default on), and extract it into `~/.config/nexus/pg-bundle`, where the storage service finds PostgreSQL. The archive already extracted is left alone (the same bytes, by SHA-256 recorded in the extraction marker, not the same file); a different one is extracted beside the running tree and swapped in (the service and PostgreSQL stop only for the swap and start again after it). Through 7.78.0 the archive was placed but not extracted, so the next start kept the old PostgreSQL (nexus-f9bgu.56). `--no-pg-bundle` installs only the service binary (e.g. a cloud habitat with a managed Postgres). |
+| `--pg-bundle/--no-pg-bundle` | Also acquire + verify the relocatable PostgreSQL bundle from the same release (default on), and extract it into `~/.config/nexus/pg-bundle`, where the storage service finds PostgreSQL. The archive already extracted is left alone (the same bytes, by SHA-256 recorded in the extraction marker, not the same file); a different one is extracted beside the running tree and swapped in (the service and PostgreSQL stop only for the swap and start again after it). `--no-pg-bundle` installs only the service binary (e.g. a cloud habitat with a managed Postgres). |
 | `--config-dir` | Config directory override. |
-| `--force` | Override the chash-poison pre-check (nexus-pnwu0 / GH #1414). The gate classifies the store first: width-non-conformant rows REFUSE the install (re-index the affected collections and confirm `nx doctor` clears before swapping engines — see [migration-runbook.md](migration-runbook.md)); an unverifiable store (service/PG not up) proceeds with a loud UNVERIFIED warning — install-binary is the designated recovery tool for the will-not-boot class. Use `--force` ONLY after remediating. |
+| `--force` | Override the chash-poison pre-check (GH #1414). The gate classifies the store first: width-non-conformant rows REFUSE the install (re-index the affected collections and confirm `nx doctor` clears before swapping engines — see [migration-runbook.md](migration-runbook.md)); an unverifiable store (service/PG not up) proceeds with a loud UNVERIFIED warning — install-binary is the designated recovery tool for the will-not-boot class. Use `--force` ONLY after remediating. |
 
 ### nx daemon aspect-worker start
 
@@ -5100,7 +5098,7 @@ predecessor (one owner survives).
 |------|-------------|
 | `--config-dir` | Config directory override (default: `~/.config/nexus/`) |
 | `--tenant` | Tenant scope for the lease (default `default`). Per-tenant only — per-host would need `BYPASSRLS`, forbidden by RDR-152 |
-| `--engine-unreachable-exit-seconds` | Exit when the engine has not answered for this long (default `3600`; `0` turns it off; negative values are refused). The clock starts at the first failed claim round trip and any later claim round trip that is answered clears it. The `--stale-timeout-seconds` flag and the daemon's reclaim sweep are gone with the aspect queue table (nexus-hbnml): a claim lives and dies by its lease, and the engine returns a lapsed one on the next claim. The worker outlives `nx daemon service stop` by design, so the bound is far longer than a restart; the next enqueue spawns a new worker if the engine returns |
+| `--engine-unreachable-exit-seconds` | Exit when the engine has not answered for this long (default `3600`; `0` turns it off; negative values are refused). The clock starts at the first failed claim round trip and any later claim round trip that is answered clears it. The `--stale-timeout-seconds` flag and the daemon's reclaim sweep are gone with the aspect queue table: a claim lives and dies by its lease, and the engine returns a lapsed one on the next claim. The worker outlives `nx daemon service stop` by design, so the bound is far longer than a restart; the next enqueue spawns a new worker if the engine returns |
 
 The worker also exits within a few seconds of its config directory being
 removed (two consecutive heartbeats that find it gone), and does not re-create it: a gate's scratch directory deleted under a
@@ -5183,7 +5181,7 @@ swapped underneath a running process — a live holder keeps executing its own
 generation byte-identically and converges at its next spawn, so no session has
 to be closed and there is nothing to force.
 
-**On native Windows (nexus-f9bgu.47)** `current` and `previous` are plain
+**On native Windows** `current` and `previous` are plain
 files that name a generation (a directory junction made without administrator
 rights is refused by Windows 11's RedirectionGuard, WinError 448, and a symlink
 needs Developer Mode). There are no shim files in `~\.local\bin`: the user PATH
@@ -5198,7 +5196,7 @@ terminal and restart the host. A legacy `uv tool install` tree is migrated
 on the first run and its old launchers are removed by `nx self gc` once
 nothing runs them. The installer runs in Python there, never through `bash`.
 
-**Dependency versions follow the release's `uv.lock` (nexus-2k66t.4.1).** Every
+**Dependency versions follow the release's `uv.lock`.** Every
 generation build installs the versions the release locked, not a fresh package-index
 resolution. The wheel ships `nexus/_install/constraints.txt`, generated from
 `uv.lock` by `scripts/regen-install-constraints.sh` (runtime set plus every extra,
@@ -5225,7 +5223,7 @@ driver. A CUDA 12.6 to 12.8 driver needs `cu126`; newer drivers can use `cu129`
 or `cu130`. `cu128` no longer exists for this torch (2.13): `auto` on a
 CUDA 12.8-only driver can fail to resolve, so name `cu126`.
 
-**`--extras pdf` installs PDF support now (nexus-2k66t.4.2).** The extra merges with the receipt's, like any other. The on-demand install in `nx index pdf` is this command with `--extras pdf --version <running version>`, run for you. Use it directly to fetch the stack before going offline. Not available on a directory-source generation (use `NX_REINSTALL_EXTRAS=pdf scripts/reinstall-tool.sh`), a legacy uv tree (run `nx self install` first) or a dev checkout (`uv sync`, whose dev group carries the stack).
+**`--extras pdf` installs PDF support now.** The extra merges with the receipt's, like any other. The on-demand install in `nx index pdf` is this command with `--extras pdf --version <running version>`, run for you. Use it directly to fetch the stack before going offline. Not available on a directory-source generation (use `NX_REINSTALL_EXTRAS=pdf scripts/reinstall-tool.sh`), a legacy uv tree (run `nx self install` first) or a dev checkout (`uv sync`, whose dev group carries the stack).
 
 **Taking a dependency fix ahead of a release: `NX_INSTALL_UNPINNED=1`.** Set it
 on the command (`NX_INSTALL_UNPINNED=1 nx self install`), never exported in a shell
@@ -5237,7 +5235,7 @@ transitive dependency has a security fix the release's lock does not yet carry.
 An explicit `--constraints` file (the checkout flow) still wins. The next plain
 `nx self install` pins again.
 
-**Building with the running release's installer: `NX_INSTALL_RUNNING_INSTALLER=1`** (nexus-2k66t.4.3). An upgrade builds the new generation with the installer the release being installed ships (fetched first for a registry source, read from the checkout or wheel for a directory source), so a release that changes how it installs is installed its own way; a release that ships no usable installer is built with the running one, and the command says so. Set this on the command to skip the fetch and build with the running release's installer, for example when the fetch fails or the new installer's build does. Upgrades from 7.85.0 and earlier are built by their own installer, since they predate this.
+**Building with the running release's installer: `NX_INSTALL_RUNNING_INSTALLER=1`**. An upgrade builds the new generation with the installer the release being installed ships (fetched first for a registry source, read from the checkout or wheel for a directory source), so a release that changes how it installs is installed its own way; a release that ships no usable installer is built with the running one, and the command says so. Set this on the command to skip the fetch and build with the running release's installer, for example when the fetch fails or the new installer's build does.
 
 **macOS 14 or later on Apple Silicon.** The pinned dependency set includes
 onnxruntime (the embedder runtime), which ships only macOS 14 wheels from 1.24 on,
@@ -5245,7 +5243,7 @@ and Apple patches only recent releases. On macOS 13 or earlier, or an Intel Mac,
 the install fails resolving with a platform-tag error, and `nx self install` says
 macOS 14 or later is required.
 
-**First install from nothing: `--bootstrap` (RDR-228, nexus-sv2wx.14).** The
+**First install from nothing: `--bootstrap` (RDR-228).** The
 plain command refuses a program that is not a generation or a packaged
 install, which includes the throwaway `uv` environment that
 `uv tool run --from conexus==X nx ...` runs from. `--bootstrap` is the one way
@@ -5256,8 +5254,7 @@ process runs. The command the plugin runs is:
 uv tool run --python 3.12 --from conexus==<version> nx self install --bootstrap --extras pdf
 ```
 
-(`--extras pdf` is what the one-line installers and the plugin's setup pass since
-nexus-2k66t.4.9, so a new install has PDF support as 7.85.0 did; the throwaway
+(`--extras pdf` is what the one-line installers and the plugin's setup pass, so a new install has PDF support; the throwaway
 environment that runs the command stays slim, and only the generation gets the
 extra. Leave it off, or pass `--slim` to the installers, for an install without
 MinerU and torch; the first PDF index then fetches them.)
@@ -5318,14 +5315,14 @@ run the plain command:
   version. The installer scripts (`web/install.sh`, `web/install.ps1`) build the
   CLI with this command and without the plugin's setup, which writes the same
   marker after its own checked build; without it the hook falls back to
-  the CLI's own `nx --version` on every session (nexus-sv2wx.28). A dry run, a
+  the CLI's own `nx --version` on every session. A dry run, a
   refusal and a failed build write nothing, and a marker that cannot be written is a warning,
   not a failure.
 
 Two bootstraps running at once are not guarded here; the setup process's lock
 (RDR-228 P2.2) covers that.
 
-**Adding an extra (nexus-pffc4):** `nx self install --extras local` builds the
+**Adding an extra:** `nx self install --extras local` builds the
 new generation with that extra ADDED — the flag MERGES with the extras the
 receipt already carries, never replaces them (repeatable, or comma-separated:
 `--extras local,dt`). This is the supported way to get `[local]` (bge-768)
@@ -5336,7 +5333,7 @@ the nexus-owned shims on a generation box and must not be used there.
 box, converge first (`nx self install` with no flags), then re-run with the
 flag.
 
-**A uv takeover self-repairs (7.21.0).** Measured against uv 0.8: on a
+**A uv takeover self-repairs.** On a
 generation box a plain `uv tool install conexus` rebuilds uv's tree (a
 `[local]`-less copy) but refuses to overwrite the nexus shims; `--force`
 takes them, and then every spawn resolves through uv's tree — wrong install,
@@ -5360,7 +5357,7 @@ half-built tree is never mistaken for a working one.
 |------|-------------|
 | `--keep N` | Generations to retain (default 3). The five never-delete rules still apply on top of it: the generation `current` points at, the previous one (free rollback), any generation with a live holder (a process the census sees, or a live interpreter holding the generation's lease), and the generation hosting the running installer. |
 | `--version X.Y.Z` | Install this version instead of whatever the source resolves to. **One-shot** — the pin is not sticky, and the next bare `nx self install` resolves the current release. Downgrades are safe by construction here: they build a new generation and flip, leaving the old tree for its holders. |
-| `--extras NAME` | Extra(s) to add, repeatable or comma-separated. Merged with the extras the receipt already carries, never replacing them (nexus-pffc4; see above). |
+| `--extras NAME` | Extra(s) to add, repeatable or comma-separated. Merged with the extras the receipt already carries, never replacing them (see above). |
 | `--dry-run` | Print the build command and stop. |
 
 Extras travel in the generation's receipt and are threaded into the build
@@ -5368,7 +5365,7 @@ explicitly, so an upgrade never silently drops `[local]` (and with it the
 768-dim embedder). An existing generation's extras never change; `--extras`
 adds one by building the next generation with it.
 
-**A build that cannot reach the package index says so (nexus-12pyx).** When
+**A build that cannot reach the package index says so.** When
 the generation build fails with a network-shaped error (DNS, connect,
 timeout, retry exhaustion), the command prints, above uv's own output: the
 index URL uv tried (scheme, host, port and path only; credentials, query and
@@ -5383,15 +5380,12 @@ upgrade also downloads the pinned engine from GitHub releases, which the same
 network may block. Resolver failures and other errors print uv's output as
 before.
 
-It distinguishes THREE sites, not two (nexus-gu9zo). From a generation it
-builds the next one, as above. From a **legacy `uv tool install conexus`
-layout** it CONVERGES that install onto the generation layout — this is the
-only supported route from a packaged install, and before 7.20.0 there was
-none: the command refused everywhere that was not already a generation, so it
-could upgrade a generation box and never create the first one. Measured on a
-fresh `uv tool install conexus` of 7.19.0: uv-owned symlinks, no `gen-*`, no
-`current`, no `<tools>` directory at all — i.e. no packaged install of any age
-had the layout, and every generation box in existence was checkout-driven.
+It distinguishes three sites. From a generation it builds the next one, as
+above. From a **legacy `uv tool install conexus` layout** it converges that
+install onto the generation layout. This is the supported route from a packaged
+install: a fresh `uv tool install conexus` has uv-owned symlinks and no `gen-*`
+directory, no `current` and no `<tools>` directory at all, and the command
+builds all three.
 
 The converge builds the new generation side-by-side and never uninstalls: the
 legacy tree is registered as a pseudo-generation and reaped by a LATER, separate
@@ -5405,12 +5399,13 @@ packaged scripts (`nexus/_install/*.sh`). One installer, not two. A packaged
 install is no longer mistaken for a checkout: the packaged-vs-checkout question
 is answered by `upgrade_finish.running_from_tool_install()`, and "where is uv's
 tool dir" now has ONE resolver, `install_layout.uv_tool_root()`, honouring
-`UV_TOOL_DIR` then `$XDG_DATA_HOME/uv/tools` then `~/.local/share/uv/tools`
-(nexus-orhp5).
+`UV_TOOL_DIR` then `$XDG_DATA_HOME/uv/tools` then `~/.local/share/uv/tools`.
 
-This upgrades the BINARY only. [`nx upgrade`](#nx-upgrade) walks the migration
-ladder; they are two commands on purpose (RDR-143 CA-2) and `nx upgrade` never
-invokes uv or pip.
+This installs the new program only. [`nx upgrade`](#nx-upgrade) updates the
+engine and the data and walks the migration ladder; they are two commands on
+purpose. `nx upgrade` does not install a newer release. It can rebuild the
+current one with the same builder when PDF support or a newer installer needs
+it.
 
 **Relationship to uv.** A box with no `nx` at all gets its first install from
 the install script or the plugin's setup tool (`--bootstrap` above), not from
@@ -5420,9 +5415,9 @@ the install script or the plugin's setup tool (`--bootstrap` above), not from
 re-symlink over the nexus-owned shims on a generation install, which
 `nx upgrade` repairs (`repair_uv_takeover` in `commands/self_cmd.py`) and
 `nx self install` (or `scripts/reinstall-tool.sh`) rewrites. A plain
-`uv tool install conexus` leaves the shims alone. `uv tool
-uninstall conexus` remains the way to reap a legacy uv tree once nothing is
-running from it.
+`uv tool install conexus` leaves the shims alone. `nx self install` and
+`nx self gc` reap a legacy uv tree once nothing is running from it. Do not run
+`uv tool uninstall conexus` on a generation install.
 
 ---
 
@@ -5433,17 +5428,15 @@ running from it.
 nx self gc [--keep N] [--dry-run] [--prune-uv-cache]
 ```
 
-Reap old generations without installing one (7.39.0, nexus-xn84f). It is the
+Reap old generations without installing one. It is the
 same reap `nx self install` runs last, with the same keep window (default 3)
 and the same five never-delete rules, and it is what turns a held generation
 back into free disk: a generation held by a long-lived `nx-mcp` at install
-time was never reclaimed until the next install, and on a box whose sessions
-live for days every generation since those sessions started was held at every
-install, so the tree grew by one 1.7 GB generation per upgrade for as long as
-the sessions lived. The plugin's SessionStart hook runs this, so a tree goes
+time is not reclaimed until the reap runs again, so on a box whose sessions
+live for days the tree grows by one generation per upgrade until they end.
+The plugin's SessionStart hook runs this, so a tree goes
 the moment its holders are gone. Every held tree the reap keeps is printed
-(`kept <gen>: held by <pids>`), from both this verb and `nx self install`,
-where the reap used to say nothing about them. A generation kept because a live
+(`kept <gen>: held by <pids>`), from both this verb and `nx self install`. A generation kept because a live
 interpreter holds its lease (below) prints `kept <gen>: leased: ...`. `nx doctor`'s
 Holders row names each held generation's size on disk and the remedy (end those
 sessions, then `nx self gc`), and reports the lease-held generations and the lease
@@ -5477,7 +5470,7 @@ rotates to `install-gc.log.1` past 1 MB.
 |------|-------------|
 | `--keep N` | Generations to retain (default 3); the five rules still apply on top. |
 | `--dry-run` | Report what would go; delete nothing. |
-| `--prune-uv-cache` | Also run `uv cache prune`. Every generation build unpacks its wheels into uv's archive cache and nothing else ever removes them (82 GB measured on a box that had upgraded for months); `nx self install` runs the prune after every successful flip. |
+| `--prune-uv-cache` | Also run `uv cache prune`. Every generation build unpacks its wheels into uv's archive cache and nothing else ever removes them; `nx self install` runs the prune after every successful flip. |
 
 `--keep N` bounds the unheld generations, not the total: a held generation
 is retained outside the window by rule, so a box with many long-lived
@@ -5498,23 +5491,7 @@ Silent and exit 0 on a box with no generation layout.
 
 The single trigger for the upgrade ladder ([RDR-185](rdr/rdr-185-single-ladder-convergent-upgrade.md)).
 
-Upgrading nexus is: update the code ([`nx self install`](#nx-self-install)), then run `nx upgrade`. That single trigger
-converges everything else — it brings the package, engine (and, on a local
-install, the extracted PostgreSQL bundle, when it predates pg_background), and process
-preconditions current, then walks one ordered ladder that auto-applies whichever
-data migrations your install actually needs (the ladder holds five rungs:
-`rdr192-manifest-backfill`, `note-tags-array`, `manifest-section-labels`,
-`manifest-span-fill` and `retire-keys-sweep`, each described in the
-[migration runbook](migration-runbook.md#the-normal-path). RDR-155 P4b retired the T2-schema and
-Chroma→pgvector substrate rungs together with the migration machinery — a
-pre-PG install is redirected to the pinned last migration-capable release by
-the stranded-install detector), each rung detecting, converging, and verifying
-before it records completion, resumable and idempotent. There is nothing to
-sequence by hand and no era to know: `nx doctor` reports pending rungs
-read-only, `nx upgrade` walks them, and an install that has been dormant for a
-year converges the same way a current one no-ops. A step that would bill you
-for re-embedding asks first (a cost preview before anything charges); no step
-in the current release bills, so `nx upgrade` asks nothing.
+Upgrading nexus is two commands: install the new program ([`nx self install`](#nx-self-install)), then run `nx upgrade`. `nx upgrade` installs the engine the new version pins (and, on a local install, the extracted PostgreSQL bundle when it predates pg_background), carries PDF support forward, restarts a running storage service on the new version (an interactive run does; `--auto` does not), and checks the process and plugin state. It then walks one ordered ladder that applies whichever data migrations your install needs. The ladder holds five rungs: `rdr192-manifest-backfill`, `note-tags-array`, `manifest-section-labels`, `manifest-span-fill` and `retire-keys-sweep`, each described in the [migration runbook](migration-runbook.md#the-normal-path). A pre-Postgres install is not on the ladder: a current release detects it and redirects it to the last release that carries the migration. Each rung detects, converges, and verifies before it records completion, and each is resumable and idempotent. There is nothing to sequence by hand and no era to know: `nx doctor` reports pending rungs read-only, `nx upgrade` walks them, and an install that has been dormant for a year converges the same way a current one does nothing. A step that would bill you for re-embedding asks first, with a cost preview before anything charges. No step in the current release bills, so `nx upgrade` asks nothing.
 
 ```
 nx upgrade                        # Converge: preconditions, then every pending rung
@@ -5525,13 +5502,13 @@ nx upgrade --yes                  # Unattended: pre-approve a billed re-embed (=
 
 | Flag | Description |
 |------|-------------|
-| `--dry-run` | Report pending ladder rungs without executing — each rung's read-only `detect()`. Nothing is written; a rung's `detect()` may READ the completion ledger (`rdr192-manifest-backfill` does, and takes no census), so an unreachable engine reports the rung pending with the reason. (`--force` was removed with the local T2 migration chain in RDR-158 P4 Stage 4 — there is no version gate left to reset) |
+| `--dry-run` | Report pending ladder rungs without executing — each rung's read-only `detect()`. Nothing is written; a rung's `detect()` may READ the completion ledger (`rdr192-manifest-backfill` does, and takes no census), so an unreachable engine reports the rung pending with the reason. (`--force` no longer exists: there is no version gate left to reset) |
 | `--auto` | Quiet mode for the SessionStart hook. The engine install and the PostgreSQL bundle replacement are skipped (hook timeout budget; a bundle without pg_background is only reported); exit 0 always. Stops starting new work at safe points (between census calls, backfill collections and ladder rungs) after `NX_UPGRADE_AUTO_DEADLINE_SECONDS` seconds (default `900`, minimum `60`); the next session resumes. It does not bound a census call in flight (up to its HTTP timeout), one collection's whole backfill once started (it can run well past the limit on a large collection), the finish pass before the upgrade, or the service restart after the ladder (see [configuration](configuration.md)). On a local engine it can write unattended: the `retire-keys-sweep` rung runs at every session start until the install is swept, and defers, writing nothing, when a precondition stands in its way |
 | `--skip-t3` | Skips the precondition stage's engine install and process cycle (verdicts are still reported), the storage-service restart, the PDF stack carry-forward, the installer rebuild and the collection-name check. The old service keeps running until you run a plain `nx upgrade`. The data steps still run |
 | `--yes` | Pre-approve a billed re-embedding of your collections, for an unattended run (same as `NX_ASSUME_YES=1`). Not a blanket "say yes to everything": a vanished source still defers rather than guessing, and rollback is never automatic. Nothing in `nx upgrade` asks for this today, so the flag currently changes nothing |
-| `--no-beads-prime` | Skip installing/refreshing the user-level beads PRIME.md this run (nexus-cnzei.8) — see [`nx init`](#nx-init). For a standing opt-out use `nx config set beads_prime.manage false` instead |
+| `--no-beads-prime` | Skip installing/refreshing the user-level beads PRIME.md this run — see [`nx init`](#nx-init). For a standing opt-out use `nx config set beads_prime.manage false` instead |
 
-**The PostgreSQL bundle (nexus-f3yqd.2.23).** A local install keeps the bundle it was first set up with, and
+**The PostgreSQL bundle.** A local install keeps the bundle it was first set up with, and
 pg_background first shipped in the bundle at engine-service-v0.1.190 (conexus 8.2.1), so an install first set up
 on 8.2.0 or earlier has none and every registered data move stays blocked. A plain `nx upgrade` now takes the
 pinned release's bundle and swaps it in when the engine version changes, and when the engine is already the
@@ -5560,7 +5537,7 @@ long-lived `nx-mcp` server (one per Claude Code session) and every hook-spawned 
 runs the old code is refused on its first note or document write. See
 [Ownerless writes](#nx-doctor) and `docs/operations/ownerless-write-cutover.md`.
 
-**Plugin update (nexus-2uwag).** After the ladder, `nx upgrade` reads
+**Plugin update.** After the ladder, `nx upgrade` reads
 Claude Code's plugin registry (`~/.claude/plugins/installed_plugins.json`)
 and, for each installed `conexus` / `sn` plugin strictly behind this wheel,
 runs `claude plugin update <plugin>@<marketplace> -s <scope> -y` at the
@@ -5579,14 +5556,12 @@ reported without running under `--dry-run`. This is the reverse of the
 RDR-143 hook, which drives `nx self install` + `nx upgrade` from a plugin
 update; together they make either entry point converge all three.
 
-**Generated agents follow the plugins (7.50.0).** Right after plugin
+**Generated agents follow the plugins.** Right after plugin
 lockstep, and under the same `--auto`/`--dry-run` gating, the upgrade
 regenerates the opt-in user-scope agents that are composed FROM the
 installed plugins (`worktree-developer`, the one `nx agents install`
 produces) when the installed file lags them; an absent agent means nothing
-to do. Before this the plugin advance left the generated file stale until
-someone read `nx doctor`'s warning and ran `nx agents install` by hand
-(found by the 7.49.0 post-release shakedown, not by the upgrade that caused it).
+to do.
 
 **Plan-library precondition runs on every invocation, never skipped.**
 Beside package/engine/process/lockstep, `nx upgrade` also converges the
@@ -5598,7 +5573,7 @@ edits a template, so it is re-derived every time rather than gated behind a
 flag. Failure is non-fatal and reported (a stale plan library degrades
 retrieval; it does not block the upgrade or fail the invocation).
 
-**Beads PRIME.md (user-level)** (nexus-cnzei.8). Same install/refresh as
+**Beads PRIME.md (user-level)**. Same install/refresh as
 [`nx init`](#nx-init) — see there for the full contract — gated the same
 way as the git-hooks refresh: only when `not --auto` and `not --dry-run`.
 Best-effort; a failure prints a one-line warning and never fails the
@@ -5608,7 +5583,7 @@ upgrade.
 
 **Auto-upgrade**: `nx upgrade --auto` runs as the first SessionStart hook in the Claude Code plugin — pending ladder rungs and preconditions converge silently on every session start. Long rungs run only via explicit `nx upgrade`.
 
-**Local T2 migrations are RETIRED** (RDR-158 P4 Stage 4, nexus-i711w): the client-side migration chain (`src/nexus/db/migrations.py`, `MIGRATIONS`, `T3UpgradeStep`) is deleted. Schema is engine-owned via Liquibase in every mode; the local `.db` files are a frozen migration source that `nx upgrade` never touches. New schema changes go through Liquibase changesets in the engine; a new DATA axis becomes a ladder rung in `src/nexus/upgrade_ladder/rungs/`, registered in `registry.py` — not a new verb.
+**Local T2 migrations are retired.** The client-side migration chain is gone. Schema is engine-owned via Liquibase in every mode; the local `.db` files are a frozen migration source that `nx upgrade` never touches. New schema changes go through Liquibase changesets in the engine; a new DATA axis becomes a ladder rung in `src/nexus/upgrade_ladder/rungs/`, registered in `registry.py` — not a new verb.
 
 ### Internal upgrade primitives
 

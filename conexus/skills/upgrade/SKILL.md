@@ -6,29 +6,31 @@ effort: low
 
 # Upgrade
 
-Upgrading nexus is: update the code, then run `nx upgrade`. There is no
-sequence to hold and no era to identify.
+Upgrading nexus is two commands: `nx self install` installs the new program,
+then `nx upgrade` brings the engine, the data and the plugins to match. There is
+no sequence to hold and no era to identify.
 
 ```bash
-nx self install            # 1. update the code (PRESERVES extras like [local])
-nx upgrade                 # 2. converge the data
+nx self install            # 1. install the new program (PRESERVES extras like [local])
+nx upgrade                 # 2. converge the engine, the data and the plugins
 ```
 
 `nx self install` builds a new side-by-side generation and flips the `current`
 symlink the `nx` shims resolve through, so it is safe with live sessions
 attached — holders keep running from their own generation and converge at their
-next spawn. `uv tool upgrade conexus` does not touch a generation install; it is
-the code-update step only on a box that has not migrated to generations yet,
-where `nx self install` refuses rather than doing the wrong thing.
+next spawn. On a box that still has the older `uv tool install` copy, the same
+command moves it onto the generation layout and keeps its extras. Do not use
+`uv tool upgrade conexus` or `uv tool install --force conexus` to upgrade. They do not upgrade a
+generation install and can take the `nx` shims back; `nx self install` puts them back.
 
-`nx upgrade` brings the package, engine, process, and provisioning
-preconditions current, then walks one ordered ladder that auto-applies whichever
-data migrations the install actually needs — T2 schema, legacy chunk
-identity, embedder era. (The ChromaDB → Postgres+pgvector move is NOT among
-them on a current release: see "Installs that predate Postgres" below.) Each
-rung detects, converges, and verifies before completion is recorded; the walk is
-idempotent and resumable. An install dormant since 5.x converges the same way a current
-one no-ops.
+`nx upgrade` installs the engine this version pins (and, on a local install, the
+PostgreSQL bundle), carries PDF support forward, restarts a running storage
+service on the new version (an interactive run; the session's background upgrade does not), and updates the plugins. It then walks one ordered
+ladder that auto-applies whichever data migrations the install actually needs.
+(The ChromaDB → Postgres+pgvector move is NOT among them on a current release:
+see "Installs that predate Postgres" below.) Each rung detects, converges, and
+verifies before completion is recorded; the walk is idempotent and resumable. An
+install dormant since 5.x converges the same way a current one no-ops.
 
 ## Reporting before running
 

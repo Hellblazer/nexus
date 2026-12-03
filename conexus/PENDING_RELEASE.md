@@ -56,4 +56,8 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `conexus/resources/agent-shared/CONTEXT_PROTOCOL.md`: the T1 search steps (search order, sibling context, RECOVER) now exempt an independent reviewer whose brief says so, say what an exempt reviewer does with an incomplete brief, and state that the exception covers T1 only. It pairs with the SubagentStart hook's RECOVER sentence (src/nexus/hooks/subagent_start.py) and ships with the client release that carries it, nexus-y1ijm.4.
 - `conexus/skills/upgrade/SKILL.md`: the pointer to the list of what does not reach the managed cloud now names docs/runbooks/installs-that-predate-postgres.md, where the migration runbook's per-incident content moved. It ships with the client release that carries the same docs change.
 
+- `conexus/commands/setup.md`: the instruction for a CLI too old to carry the setup tools now says that only a CLI older than 7.20.0 on the `uv tool install` layout needs `uv tool upgrade conexus` first; from 7.20.0 `nx self install` moves it onto the generation layout itself. The text is the only change; it ships with the next client release.
+
+- `conexus/skills/upgrade/SKILL.md`: the upgrade skill says `nx self install` moves a legacy `uv tool install` copy onto the generation layout (it no longer says the command refuses there and `uv tool upgrade conexus` is the step), and it describes `nx upgrade` by what it does (engine, PDF carry-forward, service restart on an interactive run, data rungs, plugins), and it warns that `uv tool upgrade conexus` and `uv tool install --force conexus` can take the `nx` shims back. The skill text is the only change; it ships with the next client release.
+
 ## Deferred to the next client release
