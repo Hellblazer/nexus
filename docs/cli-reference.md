@@ -6256,7 +6256,7 @@ The restart script's `--status` table and the readiness ask list each target's r
 nx identity purge IDENTITY --operator
 ```
 
-Remove the fenced state of `IDENTITY` (board entry, mailbox, scratch, memberships). Refused for a live or unheld identity and for a lapsed one with no recorded `gone`; allowed when it has ended, or lapsed with its holder recorded gone. The engine audit-logs it with the caller.
+Remove the fenced state of `IDENTITY` (board entry, mailbox, scratch, memberships). Refused for a live or unheld identity and for a lapsed one with no recorded `gone`; allowed when it has ended, or lapsed with its holder recorded gone. The engine audit-logs it with the caller. The engine's purge does not remove T2 notes, and a seat's `identity/<id>` notes (its `startup` note) are permanent, so they stay. When the identity is a seat the command reads that project and prints `notes in identity/i12 stay (the purge does not remove them): startup; list them with: nx memory list -p identity/i12`; if the read fails it says the notes stay and how to list them. The read waits a few seconds at most and the purge is never undone by it.
 
 | Flag | Description |
 |------|-------------|

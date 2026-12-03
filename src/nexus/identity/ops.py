@@ -293,7 +293,36 @@ def purge(env: IdentityEnv, ref: str) -> list[str]:
             f"{view['id']} is lapsed with no recorded gone: a sleeping host may still wake and renew it. "
             f"'nx identity alive' records a verdict for a holder on this host.")
     answer = _call(env.client.purge, view["id"])
-    return [f"purged {view['id']}: {answer}"]
+    return [f"purged {view['id']}: {answer}", *_leftover_notes(env, str(view["id"]), str(view.get("kind") or ""))]
+
+
+#: The bound on the note read after a purge: the purge has happened, so the read must not hold the command.
+_NOTES_READ_TIMEOUT_SECONDS = 5.0
+
+
+def _leftover_notes(env: IdentityEnv, identity: str, kind: str) -> list[str]:
+    """What the purge leaves in T2 project ``identity/<id>`` (GH #1686): the engine's purge does not remove memory notes, and
+    a seat's identity notes are permanent (RDR-253), so they stay. The line names them and the read-only command that lists
+    them; it names no removal, because no path is offered for one. Only a seat keeps notes (the client refuses an
+    ``identity/<id>`` write from an ephemeral or delegated identity), so another kind skips the read. Best effort and
+    bounded (one try, a few seconds): the purge is done, so a failed read is a line, never an error."""
+    if kind and kind != "seat":
+        return []
+    from nexus.db.t2.http_memory_store import IDENTITY_PROJECT_PREFIX  # noqa: PLC0415 — deferred: CLI startup cost
+
+    project = f"{IDENTITY_PROJECT_PREFIX}{identity}"
+    stay = f"notes in {project} stay (the purge does not remove them)"
+    listing = f"list them with: nx memory list -p {project}"
+    if env.board_memory is None:
+        return [f"{stay}; {listing}"]
+    try:
+        with env.board_memory() as memory:
+            rows = list(memory.list_entries(project=project, timeout=_NOTES_READ_TIMEOUT_SECONDS, retry_read_timeout=False))
+    except Exception as exc:  # noqa: BLE001 — the purge is done; no T2 handle never undoes it
+        return [f"{stay}; could not read them ({type(exc).__name__}: {exc}); {listing}"]
+    if not rows:
+        return []
+    return [f"{stay}: {', '.join(str(row['title']) for row in rows)}; {listing}"]
 
 
 # ── show ────────────────────────────────────────────────────────────────────

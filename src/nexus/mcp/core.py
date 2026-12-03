@@ -224,6 +224,17 @@ def _mcp_tool_error(tool: str, e: Exception) -> str:
         _log.warning(f"mcp_{tool}_service_not_ready", error=text)
         return _fail(f"Error: {text}")
 
+    # GH #1686: the engine's identity fence (not_owner, identity_token_required, ...) refused a write. It is the caller's
+    # to read, not a fault in this tool or the service, so one warning without a traceback and the plain reason.
+    import httpx  # noqa: PLC0415 — deferred: only the error path pays
+
+    if isinstance(e, httpx.HTTPStatusError):
+        from nexus.identity.refusal import identity_refusal  # noqa: PLC0415 — deferred: only the error path pays
+
+        if (refusal := identity_refusal(e)) is not None:
+            _log.warning(f"mcp_{tool}_identity_refused", error=refusal)
+            return _fail(f"Error: {refusal}")
+
     _log.error(f"mcp_{tool}_failed", error=text, exc_info=True)
 
     from nexus.db.http_scratch_store import (  # noqa: PLC0415 — deferred import; only paid on the (rare) error path

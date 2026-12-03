@@ -185,7 +185,8 @@ def purge_cmd(ctx: click.Context, identity: str, operator: bool) -> None:
     """Remove the fenced state of IDENTITY (its board entry, mailbox, scratch, memberships).
 
     Refused for a live or unheld identity; allowed when it ended, or lapsed with its holder recorded gone. The engine
-    audit-logs it.
+    audit-logs it. T2 notes in identity/<id> (a seat's startup note) are permanent and stay: the command says so and
+    names `nx memory list -p identity/<id>` to see them.
     """
     from nexus.identity import ops  # noqa: PLC0415
 
