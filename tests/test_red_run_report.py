@@ -353,9 +353,35 @@ def test_commit_mix_counts_the_fixture_history(history: tuple[Path, dict[str, st
     repo, _ = history
     mix = rrr.commit_mix(repo, "2000-01-01", "2037-12-31", ref="origin/develop")
     assert mix["total"] == 7 and mix["product"] == 3        # c1 c2 c6 touch src/ or service/src/main
-    assert mix["tests_only"] == 3 and mix.get("ledger_or_ceiling", 0) == 0 and mix["other"] == 1   # c3 c4 c5; c0
+    assert mix["tests_only"] == 2 and mix["ledger_or_ceiling"] == 1 and mix["other"] == 1   # c3 c5; c4 (ceiling toml only); c0
     with pytest.raises(RuntimeError, match="no commit"):
         rrr.commit_mix(repo, "2000-01-01", "2000-01-02", ref="origin/develop")
+
+
+@pytest.mark.parametrize("files, kind", [
+    (["tests/storage_touch_ceiling.toml"], "ledger_or_ceiling"),
+    (["tests/ddl_ceiling.toml", "tests/test_x.py"], "ledger_or_ceiling"),
+    (["changelog/unreleased/nexus-abc.md"], "ledger_or_ceiling"),
+    (["conexus/changelog/unreleased/nexus-abc.md", "tests/test_x.py"], "ledger_or_ceiling"),
+    (["CHANGELOG.md"], "ledger_or_ceiling"),
+    (["docs/wire-contract-pending.md", "tests/test_x.py"], "ledger_or_ceiling"),
+    (["tests/test_x.py", "tests/conftest.py"], "tests_only"),
+    (["service/src/test/Foo.java"], "tests_only"),
+    (["changelog/unreleased/nexus-abc.md", "docs/other.md"], "other"),
+    (["src/nexus/x.py", "tests/ddl_ceiling.toml"], "product"),
+    ([], "other"),
+])
+def test_commit_kind_checks_the_ledger_rule_before_tests_only(files: list[str], kind: str) -> None:
+    assert rrr.commit_kind(files) == kind
+
+
+def test_the_changelog_files_count_toward_the_commit_share_but_not_red_attribution() -> None:
+    assert not rrr.is_ledger_file("CHANGELOG.md")
+    assert not rrr.is_ledger_file("changelog/unreleased/nexus-abc.md")
+    assert rrr.is_ledger_file("tests/ddl_ceiling.toml")
+    assert rrr.is_commit_share_ledger_file("CHANGELOG.md")
+    assert rrr.is_commit_share_ledger_file("changelog/unreleased/nexus-abc.md")
+    assert rrr.is_commit_share_ledger_file("tests/ddl_ceiling.toml")
 
 
 def test_is_table_line_separates_data_from_logic() -> None:

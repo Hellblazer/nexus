@@ -118,6 +118,11 @@ NON_GUARD_FILES: tuple[str, ...] = (
     "tests/storage_touch_ceiling.toml",
     "scripts/file-size-exceptions.txt",
 )
+#: The commit share's ledger set: NON_GUARD_FILES plus the changelog. The changelog is a ledger
+#: for the share (CHANGELOG.md, and the fragments that replaced its [Unreleased] bullets on
+#: 2026-11-08) but stays out of NON_GUARD_FILES, so red attribution does not move.
+COMMIT_SHARE_LEDGER_FILES: tuple[str, ...] = (*NON_GUARD_FILES, "CHANGELOG.md")
+COMMIT_SHARE_LEDGER_PREFIXES: tuple[str, ...] = ("changelog/unreleased/", "conexus/changelog/unreleased/")
 #: Data files (not code) whose name marks them as a ledger, ceiling or allowlist.
 NON_GUARD_RE: re.Pattern[str] = re.compile(
     r"(allowlist|ceiling|exceptions)[^/]*\.(toml|txt|md|json|ya?ml|csv)$", re.I)
@@ -1037,6 +1042,28 @@ def red_hours(an: Mapping[str, Any], workflow: str = "CI") -> dict[str, float]:
     return {**{k: round(v, 2) for k, v in hours.items()}, "_total": round(total, 2)}
 
 
+def is_commit_share_ledger_file(path: str) -> bool:
+    """A ledger or ceiling file, or a changelog file, for the commit share."""
+    return path in COMMIT_SHARE_LEDGER_FILES or path.startswith(COMMIT_SHARE_LEDGER_PREFIXES)
+
+
+def commit_kind(files: Sequence[str]) -> str:
+    """Class of one non-merge commit by the files it touches.
+
+    product (any product path) | ledger_or_ceiling (at least one ledger file, nothing but ledger
+    files and tests; checked before tests_only, so a ceiling-toml-only commit is a ledger commit)
+    | tests_only | other.
+    """
+    if any(is_product(f) for f in files):
+        return "product"
+    if any(map(is_commit_share_ledger_file, files)) and all(
+            is_commit_share_ledger_file(f) or f.startswith(TEST_PREFIXES) for f in files):
+        return "ledger_or_ceiling"
+    if files and all(f.startswith(TEST_PREFIXES) for f in files):
+        return "tests_only"
+    return "other"
+
+
 def commit_mix(repo: Path, since: str, until: str, ref: str = "origin/develop") -> dict[str, int]:
     """Non-merge commit mix over a window: product, tests-only, ledger-only, other."""
     out = _git(repo, "log", "--no-merges", "--no-renames", "--name-only", "--format=@@%H",
@@ -1045,14 +1072,7 @@ def commit_mix(repo: Path, since: str, until: str, ref: str = "origin/develop") 
     files: list[str] = []
 
     def flush() -> None:
-        if any(is_product(f) for f in files):
-            mix["product"] += 1
-        elif files and all(f.startswith(TEST_PREFIXES) for f in files):
-            mix["tests_only"] += 1
-        elif files and all(f in NON_GUARD_FILES or f.startswith(TEST_PREFIXES) for f in files):
-            mix["ledger_or_ceiling"] += 1
-        else:
-            mix["other"] += 1
+        mix[commit_kind(files)] += 1
         mix["total"] += 1
 
     started = False
