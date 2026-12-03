@@ -42,9 +42,6 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import patch
 
-import pytest
-
-from nexus import brief
 from nexus.hooks import identity_notes, session_context, t2_prefix_scan
 
 #: Sam's ceilings (T2 nexus/sam-ruling-clear-start-bytes-2026-11-20): 3,200 B for every start but /clear, 3,600 B for /clear,
@@ -233,20 +230,6 @@ def test_the_resume_line_on_clear_is_counted_and_composes_with_the_other_new_lin
     assert clear <= _CLEAR_COMBINED_BUDGET_BYTES, f"a /clear start is {clear}B, over Sam's {_CLEAR_COMBINED_BUDGET_BYTES}B"
     for source in ("startup", "resume", "compact", "fork"):
         assert resume_line.with_resume_line("", {"source": source}, open_store=lambda: Store()) == "", f"no line on {source}"
-
-
-@pytest.mark.parametrize("topic", ["memory", "beads", "caps", "map", "rdr", "me"])
-def test_every_moved_block_is_reachable_through_a_brief_topic_the_index_names(topic: str) -> None:
-    """The index line is the only pointer SessionStart leaves. The topic names are spelled out here, not read back from the same
-    tuple the code uses (an alias of itself cannot fail): each must be a rendered topic of ``nexus.brief`` AND named, with a gloss,
-    in the index line."""
-    assert topic in brief._RENDERERS, f"{topic} is named at session start but nothing renders it"
-    assert f"{topic} (" in session_context.BRIEF_INDEX_LINE, f"{topic} is rendered but the index line does not name it"
-
-
-def test_no_topic_is_rendered_that_the_index_does_not_name() -> None:
-    named = {t for t in brief._RENDERERS if f"{t} (" in session_context.BRIEF_INDEX_LINE}
-    assert named == set(brief._RENDERERS) == {"memory", "beads", "caps", "map", "rdr", "me"}
 
 
 def test_each_conditional_line_at_its_cap_stays_inside_its_allowance(monkeypatch, tmp_path: Path) -> None:

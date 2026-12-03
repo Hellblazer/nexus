@@ -162,7 +162,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 
 ## The table
 
-344 modules: 129 class U, 215 class A.
+345 modules: 130 class U, 215 class A.
 
 | Module | Class | Owner | Why |
 | --- | --- | --- | --- |
@@ -228,6 +228,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/hooks/test_audience_parity.py` | U | plugin | the settings helper copies installed on user boxes must stay equal |
 | `tests/hooks/test_heredoc_pipe_budget.py` | U | plugin | a hook script whose heredoc body passes 512 bytes deadlocks on a user's macOS box under pipe pressure and the session hangs (nexus-2gcqk) |
 | `tests/hooks/test_nx_hook_shim.py` | U | plugin | behaviour of a shipped hook shim: an older CLI must not block a user's session |
+| `tests/hooks/test_session_start_brief_topics_reachable.py` | U | plugin | the SessionStart index names `nx brief` topics; a name nothing renders is a dead instruction a user receives at every start (nexus-h33x8.5) |
 | `tests/hooks/test_session_start_combined_budget.py` | A | plugin | a byte ceiling on what SessionStart injects (Sam's 3,200 / 3,600 B ruling): a size count that creeps, not a failure a user receives; low confidence, the output is shipped hook text |
 | `tests/hooks/test_t2_prefix_scan.py` | A | plugin | the marked check forbids a hook opening a SQLite file (the no-SQLite shape); the other tests are product tests, outside the class system |
 | `tests/lua_runtime/test_runtime_origin.py` | U | client | no run path takes script source from a caller: a security property of the shipped runtime |
