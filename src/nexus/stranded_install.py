@@ -130,16 +130,17 @@ ACK_CONSENT_TEXT = (
 #: provisioning refuses unless ``is_local_mode()`` is true, which it is not under
 #: ``NX_LOCAL=0``, ``install.mode: managed``, or a ChromaDB Cloud key with no
 #: mode record, so ``NX_LOCAL=1`` (precedence step 1) is needed as well. It does
-#: not change the Chroma source read. There is no ``nx config unset``, so the
-#: config key is cleared by editing the file. Plain text: it is printed verbatim.
+#: not change the Chroma source read. The current client has ``nx config unset``
+#: and the pin does not, so the keys are cleared with the current client before
+#: the pin is installed. Plain text: it is printed verbatim.
 LOCAL_ENGINE_CLAUSE = (
     "against a LOCAL engine, never a managed endpoint: stop any running local "
     "service (`nx daemon service stop`); note your service_url and service_token "
-    "first, because the cloud steps need both again; clear NX_SERVICE_URL, "
-    "NX_SERVICE_TOKEN, NX_SERVICE_HOST and NX_SERVICE_PORT; delete the service_url "
-    "line under credentials: in ~/.config/nexus/config.yml (there is no "
-    "`nx config unset`); and `export NX_LOCAL=1` for the hop. NX_LOCAL=1 is "
-    "needed in addition: it does not by itself override a configured "
+    "first, because the cloud steps need both again; before you install the pin, "
+    "run `nx config unset service_url` and `nx config unset service_token` (the "
+    "pin has no `nx config unset`); clear NX_SERVICE_URL, NX_SERVICE_TOKEN, "
+    "NX_SERVICE_HOST and NX_SERVICE_PORT; and `export NX_LOCAL=1` for the hop. "
+    "NX_LOCAL=1 is needed in addition: it does not by itself override a configured "
     "service_url, and without it the pin can refuse to start a local engine. "
     "Set NX_VOYAGE_API_KEY if the data is Voyage-embedded. Steps: "
     "https://github.com/Hellblazer/nexus/blob/main/docs/migration-runbook.md, 'Installs that predate Postgres'"

@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-84a6; tests
+# class: A
 """nexus-84a6 / nexus-3xi4x: source-level guard preventing the
 ``json.loads(<CliRunner Result>.output)`` anti-pattern from reappearing.
 

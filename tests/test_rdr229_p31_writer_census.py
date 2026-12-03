@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: engine
+# guards: nexus-p2m1x.17, RDR-229; service/src/main/java
+# class: U
 """RDR-229 P3.1 (nexus-p2m1x.17), code review F2: the committed writer census is a fresh run of its script.
 
 ``service/src/test/resources/rdr229/p31-writer-census.tsv`` lists every write site that must set ``collection_id`` (jOOQ writes

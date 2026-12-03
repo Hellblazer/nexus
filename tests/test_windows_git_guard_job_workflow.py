@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: ci
+# guards: nexus-h0krx.1,nexus-h0krx.2; .github/workflows/windows-pg-bundle-rehearsal.yml
+# class: A
 """The git-guard routing tests' native-Windows job (git-guard-windows in windows-pg-bundle-rehearsal.yml).
 
 Split from tests/test_windows_release_legs_workflow.py, which is at its file-size cap. The switch and

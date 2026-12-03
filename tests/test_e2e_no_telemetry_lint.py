@@ -1,3 +1,6 @@
+# owner: test-harness
+# guards: nexus-tb01a; tests/cc-validation
+# class: A
 """nexus-tb01a / nexus-cf3p2 — every harness that boots nexus in a fresh
 config dir opts out of the anonymous install ping.
 

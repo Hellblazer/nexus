@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-cnzei.4, RDR-205; mcpb/manifest.json,mcpb/pyproject.toml,conexus/.claude-plugin
+# class: U
 import json
 import re
 import tomllib
@@ -894,8 +897,8 @@ class TestCommandStructure:
         assert "setup_status" in text and "`setup` tool" in text
         assert "older than the release that carries the setup tools" in text
         getting_started = (REPO_ROOT / "docs" / "getting-started.md").read_text()
-        assert "nx self install               # 1. update the code" in getting_started
-        assert "nx upgrade                    # 2. converge the data" in getting_started
+        assert "nx self install               # 1. install the new version" in getting_started
+        assert "nx upgrade                    # 2. update the engine, the data and the plugins" in getting_started
         assert re.search(r"(?m)^nx self install$", text) and re.search(r"(?m)^nx upgrade$", text)
         assert "uv tool upgrade conexus" in text and "uv tool upgrade conexus" in getting_started
         assert "ASK THE USER FIRST" in text and "Do not call `setup` before the user has answered" in text

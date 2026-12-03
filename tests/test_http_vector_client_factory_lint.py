@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-4m6i0.4; src/nexus
+# class: U
 """nexus-4m6i0.4: ban production ``HttpVectorClient()`` construction outside
 the gated factory.
 

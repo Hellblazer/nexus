@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: docs
+# guards: nexus-sa187; docs/configuration.md,web/index.html,tests/e2e/fresh-install-mvv.sh
+# class: U
 """The documented first-install command names its interpreter, and the gate
 that proves that command runs the same one (nexus-sa187).
 

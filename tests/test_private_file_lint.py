@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: windows
+# guards: nexus-f9bgu.22, RDR-224; conexus/hooks/scripts,src/nexus
+# class: U
 """A ``0o600`` credential write goes through ``nexus._winsec`` (RDR-224, nexus-f9bgu.22).
 
 On Windows ``os.open(path, flags, 0o600)`` and ``os.chmod(path, 0o600)`` restrict

@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-3ya9d; conexus/hooks/hooks.json
+# class: U
 """Every SessionStart entry's timeout leaves room for uv's cold start (nexus-3ya9d).
 
 Every conexus hook command is ``uv tool run --directory ${CLAUDE_PLUGIN_ROOT}

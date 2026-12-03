@@ -1,3 +1,6 @@
+# owner: plugin
+# guards: nexus-dg7i6.1; scripts/skill_routing_census.py
+# class: A
 """Tests for scripts/skill_routing_census.py (bead nexus-dg7i6.1).
 
 The census is the baseline instrument for the skill-routing epic

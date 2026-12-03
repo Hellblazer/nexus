@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-9tmvy, RDR-237; tests
+# class: A
 """A test enters its patches on its own thread, never inside a thread it starts (nexus-9tmvy).
 
 A ``patch`` entered in a worker thread is left by that thread. When the test's ``join`` times

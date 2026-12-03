@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: ci
+# guards: commit-5c97e7ae; .github/workflows,.github/actions/maven-cache
+# class: A
 """Every workflow job that can run Maven on a GitHub-hosted runner restores the Maven cache first.
 
 ``.github/actions/maven-cache`` restores a per-class ``~/.m2`` (repository and wrapper) and sets the resolver's

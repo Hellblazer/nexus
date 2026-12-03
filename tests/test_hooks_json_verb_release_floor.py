@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-t9klx; conexus/hooks/hooks.json,src/nexus/_hook_runtime/entry.py,conexus/hooks/scripts/nx_hook_shim.py
+# class: U
 """``hooks.json``'s ``nx-hook`` verbs must resolve in the PREVIOUS RELEASED
 wheel, not merely this dev tree (nexus-t9klx, the 7.58.0 release blocker).
 

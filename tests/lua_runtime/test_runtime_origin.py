@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: client
+# guards: nexus-mdbds.5, RDR-242; src/nexus
+# class: U
 """RDR-242 gate r3 S1 (nexus-mdbds.5): nothing under ``src/nexus/`` takes script source from a caller.
 
 RDR-242 Technical Design 2: "no run path takes source". The run path is

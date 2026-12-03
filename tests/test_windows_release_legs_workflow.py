@@ -1,23 +1,22 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: ci
+# guards: nexus-f9bgu.5,nexus-f9bgu.14; .github/workflows/engine-service-release.yml,.github/workflows/pg-bundle-cache-seed.yml,.github/workflows/windows-pg-bundle-rehearsal.yml,.github/actions/windows-engine-leg
+# class: A
 """RDR-224 P2.2 (nexus-f9bgu.14) and P0.5a (nexus-f9bgu.5): the Windows release legs.
 
-The legs run on ``win-release``, a self-hosted runner on a host that is inside the
-release trust boundary, and they only ever have a runner once Sam registers one.
-So the properties that matter are structural and are pinned here:
+The legs run on ``win-release``, a self-hosted runner on a host that is inside the release trust boundary, and they only
+ever have a runner once Sam registers one. So the properties that matter are structural and are pinned here:
 
-* every job on that label, in ANY workflow under .github/workflows, is behind the
-  NX_WINDOWS_RELEASE_LEGS switch: its `if` is EVALUATED with the switch off, for every
-  result of every job it needs, and must be False. (Asserting that the switch's text
-  appears in the `if` cannot catch `||` for `&&`.) So with the variable unset a tag run
-  queues nothing and promotion expects no Windows asset;
-* no workflow that names the label can run on ``pull_request`` (public repo, self-hosted
-  box), and no composite action that names it can be called from a job that is not on it;
-* the release and seed legs compute the cache key the same way, so a tag restores what
-  main seeded;
+* every job on that label, in ANY workflow under .github/workflows, is behind the NX_WINDOWS_RELEASE_LEGS switch: its `if`
+  is EVALUATED with the switch off, for every result of every job it needs, and must be False. (Asserting that the switch's
+  text appears in the `if` cannot catch `||` for `&&`.) So with the variable unset a tag run queues nothing and promotion
+  expects no Windows asset;
+* no workflow that names the label can run on ``pull_request`` (public repo, self-hosted box), and no composite action that
+  names it can be called from a job that is not on it;
+* the release and seed legs compute the cache key the same way, so a tag restores what main seeded;
 * promotion is skipped-tolerant only while the switch is off.
 
-A workflow that is YAML-valid and has none of these still runs; these tests are what
-would notice.
+A workflow that is YAML-valid and has none of these still runs; these tests are what would notice.
 """
 from __future__ import annotations
 

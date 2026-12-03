@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: commit-5957a005; src/nexus/_install
+# class: U
 """The snapshot command asks for unlimited width, and only one place runs it.
 
 procps truncates a piped command column to ``COLUMNS`` when that variable is

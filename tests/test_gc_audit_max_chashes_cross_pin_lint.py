@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: engine
+# guards: nexus-sybbh; service/src/main/java/dev/nexus/service/db/CatalogRepository.java,service/src/main/resources/db/changelog/catalog-033-gc-audit-producers.xml
+# class: U
 """Cross-pin: ``GC_AUDIT_MAX_CHASHES`` must agree across its 3 live copies.
 
 Substantive-critic finding (crit-fix pile review, 2026-08-19, nexus-sybbh):

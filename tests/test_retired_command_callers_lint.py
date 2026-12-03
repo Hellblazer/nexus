@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-0hqez, RDR-215; conexus/hooks/scripts,tests/_nx_shell_lint.py
+# class: U
 """Nothing may INVOKE an `nx` command that can only refuse.
 
 Origin (nexus-01, RDR-215 bead .13, 2026-09-19). ``nx catalog sync`` has

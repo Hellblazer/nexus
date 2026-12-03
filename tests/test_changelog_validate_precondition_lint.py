@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: engine
+# guards: nexus-4m6i0.2; service/src/main/resources/db/changelog
+# class: U
 """nexus-4m6i0.2: Liquibase VALIDATE CONSTRAINT precondition-guard CI lint.
 
 Provenance: nexus-ms57z (2026-07-09, GH #1390) — engine-service v0.1.36

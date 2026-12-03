@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-dxsjc; src/nexus
+# class: A
 """No module in ``src/nexus`` binds one top-level function or class name twice.
 
 A second ``def`` of a name at module level silently replaces the first for every caller, including callers

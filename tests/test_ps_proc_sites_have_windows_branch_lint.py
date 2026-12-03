@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: windows
+# guards: nexus-f9bgu.21, RDR-224; src/nexus
+# class: U
 """A function that asks ``ps`` or ``/proc`` who a process is must carry a
 Windows branch, or sit on a path that does (RDR-224, nexus-f9bgu.21).
 

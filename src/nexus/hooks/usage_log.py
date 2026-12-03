@@ -27,7 +27,6 @@ __all__ = ["MAX_BYTES", "append", "path"]
 #: Past this size the file rotates (about 6,000 lines at the size of a ``brief_load`` line with its ids).
 MAX_BYTES = 1_000_000
 
-
 def path() -> Path:
     override = os.environ.get("NEXUS_CONFIG_DIR", "").strip()
     config = Path(override) if override else Path.home() / ".config" / "nexus"
@@ -39,7 +38,10 @@ def append(event: str, **fields: object) -> None:
     try:
         target = path()
         if target.exists() and target.stat().st_size > MAX_BYTES:
-            target.replace(target.with_name(target.name + ".1"))
+            # Windows can hold either file for a moment (a scanner on the 1 MB file just written is the likelier); the helper retries it.
+            from nexus.daemon.replace_guard import replace_with_retry  # noqa: PLC0415 - deferred: import cost on a rare path
+
+            replace_with_retry(target, target.with_name(target.name + ".1"))
         target.parent.mkdir(parents=True, exist_ok=True)
         record = {"ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "event": event, **fields}
         fd = open_append_atomic(target, create=True, exclusive=False, mode=0o666)

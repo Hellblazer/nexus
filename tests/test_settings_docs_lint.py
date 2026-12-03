@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: docs
+# guards: nexus-sby49.19, RDR-259; docs/settings.md,conexus/hooks/scripts/_audience.py
+# class: U
 """docs/settings.md agrees with ``SETTINGS`` (RDR-259 Decision 11, Stage 3 ship-when; nexus-sby49.19).
 
 The key table on the page is compared row by row with the table in ``_audience.py``: key, type and limits, default, project

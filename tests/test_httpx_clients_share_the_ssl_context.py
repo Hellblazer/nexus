@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-ec37o; src/nexus
+# class: U
 """Every ``httpx`` client in ``src/nexus`` is built on the process-wide SSL context.
 
 ``httpx.Client()``, ``httpx.AsyncClient()``, ``httpx.HTTPTransport()`` and the

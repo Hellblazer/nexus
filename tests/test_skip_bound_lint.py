@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-q6zww, RDR-186; .github/workflows/ci.yml,conexus/plans/builtin,scripts/native_trip_wire_svc.py
+# class: A
 """nexus-q6zww (plan N6, nexus-moht0): environment-keyed skips have no bound.
 
 A census (T2 nexus/remediation-plan-intrastate-priors-2026-09-17 N6) found

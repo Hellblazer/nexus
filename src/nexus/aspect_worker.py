@@ -693,6 +693,9 @@ class AspectExtractionWorker:
                 break
             if claims:
                 side.process(claims)
+                # A batch of nothing but tasks whose source is on another host: pause (release has no delay).
+                if pause := side.handback_pause_s():
+                    self._wait_for_wake_or_timeout(pause)
                 continue
             if parked:
                 continue  # the park was the wait
@@ -1129,14 +1132,19 @@ def drain_worker(
 
     from nexus.db.t2.http_aspect_queue import aspects_census  # noqa: PLC0415 — deferred (optional service dep)
     from nexus.db.t2.http_tuple_store import HttpTupleStore  # noqa: PLC0415 — deferred (optional service dep)
+    from nexus.aspect_worker_tuples import OtherHostTasks  # noqa: PLC0415 — deferred: this module imports aspect_worker_tuples lazily
     tuples: HttpTupleStore | None = None
+    other_host = OtherHostTasks()
 
     def _tuple_live() -> int:
         """Tasks that still need a worker: available + claimed on ``aspects``
         (0 on an engine with no such template). Dead tasks do not count. A read
         that fails raises: an unreadable side is never read as drained."""
         census = aspects_census(tuples)
-        return 0 if census is None else census.available + census.claimed
+        if census is None:
+            return 0
+        # Tasks whose file is on another host stay available until that host's worker takes them.
+        return census.available + census.claimed - other_host.not_awaited(tuples, census.available)
 
     def _drained() -> bool:
         return _tuple_live() == 0
@@ -1184,7 +1192,10 @@ def drain_worker(
 
         # Timeout: count the live tasks for the error message.
         census = aspects_census(tuples)
-        tasks_live = 0 if census is None else census.available + census.claimed
+        tasks_live = (
+            0 if census is None
+            else census.available + census.claimed - other_host.not_awaited(tuples, census.available)
+        )
         detail = None
         if tasks_live:
             # A lapsed claim is still counted as claimed; the next claim
@@ -1197,6 +1208,11 @@ def drain_worker(
                 "aspect-worker start', or it spawns on the next aspect "
                 "enqueue), then retry the drain."
             )
+            if other_host.count:
+                detail += (
+                    f" Of the available tasks, {min(other_host.count, census.available)} name a file on "
+                    "another host and are not counted: only a worker there serves them."
+                )
         raise DrainTimeoutError(stuck_count=tasks_live, timeout=timeout, detail=detail)
     finally:
         if tuples is not None:

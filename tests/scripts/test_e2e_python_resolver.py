@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-u67ow; tests/e2e/lib/python.sh,tests/e2e/lib/python_test.sh
+# class: A
 """nexus-u67ow: the e2e harness must not run on a bare ``python3`` of unknown age.
 
 On hellmini ``/usr/bin/python3`` is 3.9.6. A harness module that used ``match`` (3.10+) made

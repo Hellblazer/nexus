@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: docs
+# guards: nexus-tpuct; docs/exploration,docs/rdr,scripts/refresh_bead_id_manifest.py
+# class: A
 """nexus-tpuct: commit SHAs, bead ids and RDR ids cited in docs/ must resolve.
 
 A hex-token sweep of docs/rdr on 2026-09-01 found 147 commit-shaped

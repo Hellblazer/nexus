@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-whh61.3; src/nexus
+# class: A
 """nexus-whh61.3: structlog event-name snake_case lint.
 
 The ls88v ruff audit wanted "event-name snake_case" enforcement: the first

@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-3ceda.12; conexus/agents,conexus/commands,conexus/resources
+# class: A
 """nexus-3ceda.12: every plugin skill, agent and command file has a byte baseline; RDR-258 Phase 3 made the check report
 mode (tests/scripts/test_context_budgets_report_mode.py pins the verdicts), so what is pinned here is scope, parsing and the
 new-file rule.

@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: release
+# guards: nexus-0j6gy; tests/e2e/migration-rehearsal/run.sh
+# class: A
 """``--package-upgrade``'s ``docker run -e`` allowlist must forward
 ``UV_HTTP_TIMEOUT`` into the container (nexus-0j6gy).
 

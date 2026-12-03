@@ -1351,11 +1351,14 @@ while the engine serves:
   with no successor (R7; P1.2 counts those, T2 `229-research-50`). The
   invariant: `superseded_by_id` is the id of the row its `superseded_by`
   names in the same tenant, and the row's own `collection_id` when none
-  does; a live row keeps NULL. Three writers move a tombstone's id: the
+  does; a live row keeps NULL (one exception: a tombstone whose id still names a
+  live row keeps it when a later row takes the label its text names; that id is its true successor, and
+  `invariantViolations` counts it). Three writers move a tombstone's id: the
   stamp; the successor-delete repair
   (`CollectionTombstones.deleteRegistryRows`), which gives a surviving tombstone its own id when its successor is
   deleted; and the registration of a name, which re-points every tombstone
-  naming it to the new row's id (`repointTombstonesNaming`). A supersede, a
+  naming it whose id is NULL or dangling (its own id included) to the new row's id
+  (`repointTombstonesNaming`; by label, because those tombstones have no one id to move from). A supersede, a
   rename and a registry upsert set the id in their own statement (the
   engine's `CatalogIdStamps`, and the SQL functions of vectors-069). The
   column is `vectors-068-2`, which never waits, because the

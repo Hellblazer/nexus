@@ -120,6 +120,7 @@ from nexus._smart_app_control import execution_blocked as _sac_execution_blocked
 from nexus._smart_app_control import state as smart_app_control_state
 from nexus._winsec import grant_user_tree_access, restrict_to_owner
 from nexus.bounded_subprocess import run_bounded
+from nexus.daemon.replace_guard import replace_with_retry
 from nexus.db.pg_auth import (
     SCRAM,
     cluster_auth_state,
@@ -1493,23 +1494,15 @@ def _configure_cluster(pgdata: Path, port: int) -> None:
 #: Age past which a staged conf file is taken to be a killed writer's (nexus-bt46b).
 _STALE_STAGING_S: float = 600.0
 
-#: Windows: ``os.replace`` needs delete access to the conf, so a handle another
-#: process holds without delete sharing (an indexer, antivirus) fails it with a
-#: sharing violation for a moment. Bounded retries before giving up.
-_REPLACE_RETRIES: int = 5
-_REPLACE_RETRY_SLEEP_S: float = 0.1
+def _replace_retrying(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+    """``os.replace`` for every atomic temp-then-replace write in this module.
 
-
-def _replace_retrying(src: str, dst: Path) -> None:
-    """``os.replace``, retried briefly on a Windows sharing violation."""
-    for attempt in range(_REPLACE_RETRIES):
-        try:
-            os.replace(src, dst)
-            return
-        except PermissionError:
-            if os.name != "nt" or attempt == _REPLACE_RETRIES - 1:
-                raise
-            time.sleep(_REPLACE_RETRY_SLEEP_S)
+    On Windows a handle another process holds for a moment (a scanner on the file
+    just written, WinError 5 or 32) is retried on
+    :data:`~nexus.daemon.replace_guard.RETRY_DELAYS_S`, then the original error
+    is raised; POSIX is one bare call (Windows flake run 46740296752).
+    """
+    replace_with_retry(src, dst, sleep=time.sleep, replace=os.replace, raise_original=True)
 
 
 def _replace_conf(conf_path: Path, text: str) -> None:
@@ -1610,7 +1603,7 @@ def refuse_cluster_below_floor(pgdata: Path) -> None:
         f"newer, so it was not started. Upgrade it with 'nx daemon service pg-upgrade --old-bin <bin dir>' "
         "(pg_upgrade), or move it aside and re-run nx init if you "
         "do not need its data: see 'A local cluster older than PostgreSQL 17' in "
-        "https://github.com/Hellblazer/nexus/blob/main/docs/migration-runbook.md . "
+        "https://github.com/Hellblazer/nexus/blob/main/docs/runbooks/local-cluster-older-than-pg17.md . "
         f"Data directory: {pgdata}"
     )
 
@@ -2740,7 +2733,7 @@ def _write_credentials(
         with os.fdopen(tmp_fd, "w", encoding="utf-8") as fh:
             restrict_to_owner(tmp_path)  # before any secret byte is written; os.fchmod does not exist on Windows
             fh.write(content)
-        os.replace(tmp_path, creds_path)
+        _replace_retrying(tmp_path, creds_path)
     except Exception:
         try:
             os.unlink(tmp_path)
@@ -2774,7 +2767,7 @@ def _persist_service_token(creds_path: Path, service_token: str) -> None:
         with os.fdopen(tmp_fd, "w", encoding="utf-8") as fh:
             restrict_to_owner(tmp_path)  # before any secret byte is written; os.fchmod does not exist on Windows
             fh.write(content)
-        os.replace(tmp_path, creds_path)
+        _replace_retrying(tmp_path, creds_path)
     except Exception:
         try:
             os.unlink(tmp_path)
@@ -2807,7 +2800,7 @@ def _persist_diag_credentials(creds_path: Path, diag_pass: str) -> None:
         with os.fdopen(tmp_fd, "w", encoding="utf-8") as fh:
             restrict_to_owner(tmp_path)  # before any secret byte is written; os.fchmod does not exist on Windows
             fh.write(content)
-        os.replace(tmp_path, creds_path)
+        _replace_retrying(tmp_path, creds_path)
     except Exception:
         try:
             os.unlink(tmp_path)
@@ -2828,7 +2821,7 @@ def _write_secret_file(path: Path, content: str) -> None:
         with os.fdopen(tmp_fd, "w", encoding="utf-8") as fh:
             restrict_to_owner(tmp_path)
             fh.write(content)
-        os.replace(tmp_path, path)
+        _replace_retrying(tmp_path, path)
     except Exception:
         with contextlib.suppress(OSError):
             os.unlink(tmp_path)
@@ -2931,7 +2924,7 @@ def _replace_hba(hba: Path, data: bytes) -> None:
             fh.write(data)
         with contextlib.suppress(OSError):
             shutil.copymode(hba, tmp_path)
-        os.replace(tmp_path, hba)
+        _replace_retrying(tmp_path, hba)
     except Exception:
         with contextlib.suppress(OSError):
             os.unlink(tmp_path)

@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: ci
+# guards: nexus-sz651; service/src/main/resources/db/changelog,tests/_ddl_counter.py,tests/_engine_substrate.py
+# class: A
 """Fail when a test run wrote more bytes, or ran more DDL, than its committed ceiling (nexus-sz651).
 
     ddl_ratchet.py check  --suite python_unit      --report <dir>/nx-ddl-report.json --advisory

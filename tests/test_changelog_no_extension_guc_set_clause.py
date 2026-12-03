@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: engine
+# guards: nexus-f3yxx; service/src/main/resources/db/changelog
+# class: U
 """nexus-f3yxx: no Liquibase function may attach an extension GUC as a
 function-level SET clause.
 

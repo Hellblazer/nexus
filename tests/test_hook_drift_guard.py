@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: RDR-095; src/nexus/hook_registry.py,src/nexus/aspect_worker.py,src/nexus/mcp/core.py
+# class: A
 """RDR-095 drift guard: registered batch hooks must only be referenced
 inside their definition modules and the single registration site
 (``src/nexus/hook_registry.py``'s ``install_default_hooks``).

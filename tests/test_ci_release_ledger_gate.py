@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: release
+# guards: nexus-55r6o; .github/workflows/ci.yml,scripts/check_engine_release_floor.py
+# class: A
 """nexus-55r6o: ci.yml must catch a blocking wire-contract-ledger
 entry on any PR targeting main, before any tag exists, not just at publish
 time.

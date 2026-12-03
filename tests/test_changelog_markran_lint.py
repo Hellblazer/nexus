@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: engine
+# guards: nexus-ixsxa; service/src/main/resources/db/changelog
+# class: U
 """A ``runAlways`` changeset must not gate on ``onFail/onError="MARK_RAN"``.
 
 WHY THIS EXISTS (nexus-ixsxa, found 2026-07-27 by the first-ever execution of a

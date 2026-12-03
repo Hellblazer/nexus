@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-9meyc; service/src/test/java
+# class: A
 """Ratchets timeout-less ``java.net.http`` use in the engine test tree.
 
 nexus-9meyc. A ``java.net.http`` request with no timeout sits on a socket read

@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: docs
+# guards: nexus-mdbds.2.19, RDR-239; docs,service
+# class: A
 """A template doc block cites only repository paths and RDR ids that exist.
 
 RDR-239 Phase 3 (bead nexus-mdbds.2.19, review round nexus-mdbds.2.17 M1/S-C).

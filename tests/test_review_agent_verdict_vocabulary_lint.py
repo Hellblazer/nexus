@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-4hoc0, RDR-069; conexus/agents
+# class: A
 """Both review agents mandate one terminal verdict block and one vocabulary.
 
 ``substantive-critic`` has carried a mandated ``- **outcome**:`` block with

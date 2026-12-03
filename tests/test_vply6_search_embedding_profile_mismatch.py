@@ -4,7 +4,7 @@
 serve a targeted collection's registered model must raise a named error,
 never come back as an empty or quietly-partial result.
 
-``docs/desktop-deployment.md:262`` is the canonical repro: a GUI-launched
+``docs/desktop-deployment.md`` (Failure modes) is the canonical repro: a GUI-launched
 subprocess with no shell environment resolves the LOCAL bge-768 embedder
 against ``voyage-*``-registered collections. The engine already refuses
 this loudly PER COLLECTION (422 ``EmbeddingModelUnavailableException`` —

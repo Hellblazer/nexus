@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-zjaht, RDR-158; src/nexus/commands
+# class: U
 """nexus-zjaht: `--help` must not name retired substrates.
 
 The live 7.9.0 CLI told users `nx memory search` was "FTS5 keyword search"

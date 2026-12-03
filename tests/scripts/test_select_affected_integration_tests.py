@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: ci
+# guards: nexus-rpaat; scripts/select_affected_integration_tests.py,src/nexus/db/__init__.py,.github/workflows
+# class: A
 """nexus-rpaat: the affected-integration selector that ci.yml runs per push.
 
 Default addopts deselect ``-m integration``, so before this selector the

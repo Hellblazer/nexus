@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: ci
+# guards: RDR-188; service/src/test/java/dev/nexus/service/vectors/CrossEncoderRerankerInferenceTest.java
+# class: A
 """Assert the cross-encoder REAL-inference rerank tests actually ran (not skipped).
 
 RDR-188 P1 critic finding (T2 nexus/rdr188-p1-substantive-critique-2026-07-22):

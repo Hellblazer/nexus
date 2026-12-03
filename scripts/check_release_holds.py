@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: release
+# guards: nexus-3wh8d.28, RDR-225; service/src/main/resources/db/changelog
+# class: U
 """Refuse an engine release whose tree carries a held changeset (nexus-3wh8d.28).
 
 An engine tag is cut from develop's tip, so a changeset that has landed on develop ahead of its release gates

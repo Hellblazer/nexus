@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: docs
+# guards: nexus-pplwc, RDR-158; conexus/skills,conexus/agents,conexus/commands,conexus/README.md,sn
+# class: U
 """Shipped text describes the storage nexus has, not the one it retired (nexus-pplwc).
 
 T2 is PostgreSQL behind the engine and memory_search is PostgreSQL full-text search with no query grammar; SQLite

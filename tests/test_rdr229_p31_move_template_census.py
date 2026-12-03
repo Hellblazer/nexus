@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: engine
+# guards: nexus-p2m1x.17, RDR-229; service/src/main/resources/db/changelog,scripts/rdr229_p31_move_template_census.py
+# class: U
 """RDR-229 P3.1 fix round B (nexus-p2m1x.17, review gate B2): the writer census covers registered data-move templates.
 
 A NOT VALID CHECK is enforced on every row version a statement writes, so a registered move whose template UPDATEs (or INSERTs

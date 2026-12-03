@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-fam6l; tests
+# class: A
 """Every child pytest a test spawns is isolated from the box's build lease (nexus-fam6l).
 
 A child pytest is a full session: its ``pytest_sessionstart`` runs

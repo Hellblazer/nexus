@@ -22,8 +22,8 @@ and ``install_banner_dispatch_hook`` at MCP startup were a no-op every boot.
 The service topology now owns first-run via ``nx init`` (RDR-174); no
 service-mode first-run banner exists, and re-establishing one is a NEW
 capability (option (b), filed separately if the Desktop/plugin-first
-onboarding story wants it — see ``docs/desktop-deployment.md`` § Minimum
-Viable Validation). ``tests/test_first_run_banner.py`` was deleted with it.
+onboarding story wants it — see ``docs/desktop-deployment.md`` § First run).
+``tests/test_first_run_banner.py`` was deleted with it.
 
 ``_first_run_marker_path`` / ``mark_shown`` SURVIVE: the marker file itself
 is still consumed by ``nexus.daemon.installer.uninstall_daemon``, which

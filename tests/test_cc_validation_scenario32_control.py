@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-ueztp; tests/cc-validation
+# class: A
 """nexus-ueztp: cc-validation scenario 32 carries a POSITIVE CONTROL, and this
 file pins that it cannot silently vanish.
 

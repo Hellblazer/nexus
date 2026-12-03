@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: client
+# guards: nexus-rfvyy.6.2, RDR-243; src/nexus/mcp,src/nexus/operators,src/nexus/plans,src/nexus/commands
+# class: U
 """RDR-243 Phase 1 Step 1 (nexus-rfvyy.6.2): the LLM-surface registry lint.
 
 Every place ``src/nexus`` can send text to a model or off the machine must sit

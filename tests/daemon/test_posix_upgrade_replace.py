@@ -381,7 +381,7 @@ def test_a_failed_single_file_copy_restarts_the_service_and_keeps_the_old_engine
     def boom(*_a, **_kw):
         raise OSError(28, "No space left on device")
 
-    setattr_in(monkeypatch, b, "os.replace", boom)
+    setattr_in(monkeypatch, rg, "os.replace", boom)  # _atomic_copy publishes through replace_guard.replace_with_retry
     with pytest.raises(OSError):
         _install(tmp_path)
     assert fake.events == ["stop_service", "start_service"]

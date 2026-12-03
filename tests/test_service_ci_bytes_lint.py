@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: ci
+# guards: nexus-km7ma; service/src/main/java/dev/nexus/service/db/SchemaMigrator.java,service/src/main/resources,service/src/test/java/dev/nexus/service/SchemaUpgradeRehearsalIntegrationTest.java
+# class: A
 """Pins the two cuts that keep the Service CI Java job's disk writes down (nexus-km7ma).
 
 Measured on the lab pool (run 39341824860 at 54a035937) the Java job wrote about 444 MB in its

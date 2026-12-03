@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: test-harness
+# guards: nexus-rpaat, RDR-192; tests
+# class: A
 """Lint: the RDR-192 client pins must not carry ``pytest.mark.integration``.
 
 The default ``addopts`` exclude ``integration``, and no routine gate selects

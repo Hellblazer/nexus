@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: release
+# guards: commit-a4fbe2f7; conexus/skills,conexus/agents,conexus/hooks,conexus/commands,sn,tool-spill,prose-edit
+# class: A
 """Plugin changes that are not live yet must be DECLARED, not assumed active.
 
 THE INCIDENT (2026-07-25). A subagent ran ``git stash -u`` in a shared working

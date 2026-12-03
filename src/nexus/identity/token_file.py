@@ -25,6 +25,8 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from nexus.daemon.replace_guard import replace_with_retry
+
 IDENTITY_DIR_NAME = "identity"
 _TOKEN_NAME = re.compile(r"^(?P<pid>[0-9]+)\.(?P<started_at>[0-9]+)\.token$")
 
@@ -79,7 +81,7 @@ def _publish(path: Path, record: TokenFile) -> None:
             os.write(fd, json.dumps(asdict(stamped)).encode("utf-8"))
         finally:
             os.close(fd)
-        os.replace(str(tmp), str(path))
+        replace_with_retry(str(tmp), str(path), raise_original=True)
     except BaseException:
         with contextlib.suppress(OSError):
             tmp.unlink()

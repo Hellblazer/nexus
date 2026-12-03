@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: client
+# guards: nexus-p2m1x.7, RDR-229; src/nexus/catalog/collection_name.py,src/nexus/catalog/rows/legacy_names.py,src/nexus/commands/daemon.py
+# class: A
 """RDR-229 P2.2 (nexus-p2m1x.7): the census after the parsers moved.
 
 Item 1 of the Technical Design leaves ``legacy_names`` as the parser definitions and the

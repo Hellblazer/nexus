@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: engine
+# guards: nexus-qpt52; service/src/main/resources/db/changelog
+# class: A
 """nexus-qpt52: vectors-049-1 replaces thirteen function bodies; its rollback must put back the ones it replaced.
 
 vectors-049-1 gives ``manifest_search_<dim>`` (replacing vectors-045-1's), ``manifest_qualifying_hits`` (vectors-047-1's) and

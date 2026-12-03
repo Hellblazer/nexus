@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-y1ijm.3,nexus-y1ijm.4; .claude/agents,.nexus/project.json
+# class: A
 """The local copies of the five read-only conexus agents are what ``scripts/gen_local_agents.py`` writes (RDR-261 Phase 2 Step 4).
 
 nexus keeps ``.claude/agents/nexus-<name>.md`` for ``code-review-expert``, ``substantive-critic``, ``deep-analyst``,
@@ -27,6 +30,8 @@ import sys
 from pathlib import Path
 
 import pytest
+
+from nexus.hooks import subagent_rules
 
 REPO = Path(__file__).resolve().parent.parent
 _spec = importlib.util.spec_from_file_location("gen_local_agents", REPO / "scripts" / "gen_local_agents.py")
@@ -111,6 +116,25 @@ def test_the_rules_hook_is_listed_for_exactly_the_five_copies_once_activated() -
     assert "subagent_rules" in keys, "subagent_rules_agents is set but subagent_rules is not: the rules hook injects for nobody"
     assert listed_agents_problems(PROJECT_JSON) == []
     assert (REPO / keys["subagent_rules"]).is_file(), "the list is set but its rules file is not in the tree"
+
+
+@pytest.mark.parametrize("name", FIVE)
+def test_the_real_rules_hook_hands_each_copy_the_repositorys_own_rules_file(name: str) -> None:
+    """RDR-261 close critique r2, S5: no test ran the rules hook on the real ``.nexus/subagent-rules.md``, so a file that grew
+    past the hook's cap would turn into a one-line size notice for all five copies and nothing would go red. This runs the real
+    hook on this repository's own settings for each of the five and asserts the rules text itself arrives (its last line), not
+    the notice, and that the emitted JSON is inside the hook's own bound."""
+    keys = json.loads(PROJECT_JSON.read_text(encoding="utf-8"))
+    rules = REPO / keys["subagent_rules"]
+    last_line = [ln for ln in rules.read_text(encoding="utf-8").splitlines() if ln.strip()][-1].strip()
+    payload = {"session_id": "s", "agent_id": "a", "agent_type": f"{gen.PREFIX}{name}", "hook_event_name": "SubagentStart", "cwd": str(REPO)}
+    result = subagent_rules.run(payload)
+    assert result.stdout is not None, f"the rules hook said nothing for {gen.PREFIX}{name}"
+    context = json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert "was not injected" not in context, f"the rules file did not arrive, the hook sent: {context[:300]}"
+    assert context.rstrip().endswith(last_line), f"the rules file's last line is missing from what {gen.PREFIX}{name} receives"
+    assert len(result.stdout) <= subagent_rules.MAX_EMITTED_CHARS
+    assert len(rules.read_text(encoding="utf-8")) <= subagent_rules.MAX_RULES_CHARS
 
 
 def test_the_generators_agent_list_is_the_five_this_test_names() -> None:

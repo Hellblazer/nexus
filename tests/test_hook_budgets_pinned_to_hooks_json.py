@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-wozn6; conexus/hooks/hooks.json
+# class: U
 """The two SessionStart hooks' internal time budgets stay under the timeouts
 ``conexus/hooks/hooks.json`` gives them (nexus-wozn6).
 

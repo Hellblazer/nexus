@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-11x9o; src/nexus/_install/overrides.txt
+# class: A
 """Every e2e harness install of the PDF stack carries ``--overrides`` (nexus-11x9o).
 
 The release's install overrides (``src/nexus/_install/overrides.txt``) keep one

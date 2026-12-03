@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: release
+# guards: nexus-3ceda.2; CHANGELOG.md
+# class: A
 """Changelog fragments, folded into ``## [Unreleased]`` at release time (nexus-3ceda.2).
 
     changelog_fold.py check    # every fragment is well formed and no [Unreleased] holds a hand entry

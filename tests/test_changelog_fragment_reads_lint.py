@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: release
+# guards: nexus-f3yqd.4; tests,changelog/unreleased
+# class: A
 """No test reads a named changelog fragment by path.
 
 The release folds every ``changelog/unreleased/*.md`` fragment into CHANGELOG.md and

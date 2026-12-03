@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-ec37o; conexus/hooks/scripts,docs/configuration.md,src/nexus
+# class: U
 """nexus-ec37o lint: a stored credential is read only through the origin-binding primitive.
 
 Each stored credential (the saved ``service_token``, the saved ``mint_token``, the supervisor

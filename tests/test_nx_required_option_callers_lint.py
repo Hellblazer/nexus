@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: release
+# guards: nexus-0fw11; scripts/validate/03-cli.sh,tests/e2e/fresh-install-mvv.sh,tests/_nx_shell_lint.py
+# class: A
 """Nothing may INVOKE an `nx` command while omitting an option Click marks required.
 
 Origin (Sam, 2026-09-26). 7.37.0 (nexus-0fw11) made ``--collection`` required

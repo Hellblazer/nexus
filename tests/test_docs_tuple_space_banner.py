@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: docs
+# guards: nexus-0miq7.8, RDR-205; src/nexus/cli.py,docs/tuple-space-walkthroughs.md,docs/tuple-space.md
+# class: A
 """nexus-0miq7.8: the tuple-space docs' banner tracks whether `nx tuple` ships.
 
 ``docs/tuple-space.md`` and ``docs/tuple-space-walkthroughs.md`` are written

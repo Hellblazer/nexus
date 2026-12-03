@@ -18,6 +18,7 @@ import yaml
 from nexus._locking import lock_fd, unlock_fd
 from nexus._log_safe_url import require_no_userinfo
 from nexus._winsec import restrict_to_owner
+from nexus.daemon.replace_guard import replace_with_retry
 
 _log = structlog.get_logger(__name__)
 
@@ -1756,7 +1757,7 @@ def set_config_value(dotted_key: str, value: str | bool) -> None:
             with os.fdopen(tmp_fd, "w", encoding="utf-8") as fh:
                 restrict_to_owner(tmp_path)  # before any secret byte is written; os.replace keeps this file's ACL
                 fh.write(content)
-            os.replace(tmp_path, path)
+            replace_with_retry(tmp_path, path, raise_original=True)
         except Exception:
             try:
                 os.unlink(tmp_path)
@@ -1789,7 +1790,7 @@ def set_credential(name: str, value: str) -> None:
             with os.fdopen(tmp_fd, "w", encoding="utf-8") as fh:
                 restrict_to_owner(tmp_path)  # before any secret byte is written; os.replace keeps this file's ACL
                 fh.write(content)
-            os.replace(tmp_path, path)
+            replace_with_retry(tmp_path, path, raise_original=True)
         except Exception:
             try:
                 os.unlink(tmp_path)
@@ -1834,7 +1835,7 @@ def unset_credential(name: str) -> bool:
             with os.fdopen(tmp_fd, "w", encoding="utf-8") as fh:
                 restrict_to_owner(tmp_path)  # before any secret byte is written; os.replace keeps this file's ACL
                 fh.write(content)
-            os.replace(tmp_path, path)
+            replace_with_retry(tmp_path, path, raise_original=True)
         except Exception:
             try:
                 os.unlink(tmp_path)
@@ -1872,7 +1873,7 @@ def unset_config_value(dotted_key: str) -> bool:
             with os.fdopen(tmp_fd, "w", encoding="utf-8") as fh:
                 restrict_to_owner(tmp_path)
                 fh.write(content)
-            os.replace(tmp_path, path)
+            replace_with_retry(tmp_path, path, raise_original=True)
         except Exception:
             try:
                 os.unlink(tmp_path)

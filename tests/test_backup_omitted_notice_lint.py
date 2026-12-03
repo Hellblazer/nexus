@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-csayy.3, RDR-248; service/src/main/java/dev/nexus/service/db/TenantExport.java
+# class: U
 """What ``nx backup`` says it leaves out cannot drift from what the engine leaves out (nexus-csayy.3, RDR-248).
 
 The engine's registry (``TenantExport.java``) classes some tables ``excluded``: operational state a backup does not

@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-wauo1.16, RDR-219; tests/cc-validation
+# class: A
 """RDR-219 Phase 2 Step 1, P2.1g (nexus-wauo1.16): run_ladder.py's credential
 path moves from `--cred-cmd`/`--cred-file` (which wrote
 `home/.claude/.credentials.json` per run) to the environment pass-through:

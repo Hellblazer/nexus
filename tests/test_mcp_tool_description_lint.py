@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: client
+# guards: nexus-cnzei.5; src/nexus/mcp
+# class: U
 """MCP tool description shape lint (nexus-cnzei.5).
 
 Origin: an audit (T2 nexus/llm-guidance-audit-mcp-2026-09-13) found 13 of

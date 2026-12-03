@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-xzorj; tests/_child_process.py,tests/_signal_fence.py
+# class: A
 """Engine and PostgreSQL children in tests start and stop through ``tests/_child_process.py``.
 
 Three spellings broke the engine path on native Windows (T2

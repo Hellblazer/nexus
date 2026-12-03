@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: release
+# guards: nexus-1e2eh, RDR-155; .claude/skills,tests/e2e,scripts
+# class: A
 """A release-only artifact must never name an `nx` verb that no longer exists.
 
 Instance of nexus-1e2eh ("release-only procedures rot silently"). A step that

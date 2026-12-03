@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: docs
+# guards: nexus-pplwc; src/nexus,mcpb/src,conexus/skills,conexus/agents,conexus/commands,conexus/hooks
+# class: U
 """Every ``nx <verb ...>`` a user is told to run must exist, on its full verb path (nexus-pplwc).
 
 ``tests/test_release_artifact_verb_rot.py`` resolves the verbs in release-only artifacts (repo skills, e2e and

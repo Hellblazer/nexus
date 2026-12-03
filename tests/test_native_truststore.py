@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: engine
+# guards: nexus-j36wr; service/pom.xml,service/src/build
+# class: U
 """The native engine's embedded trust store leaves out roots we do not trust (nexus-j36wr).
 
 native-image embeds the build-time default trust store, and the image has no cacerts to fall back

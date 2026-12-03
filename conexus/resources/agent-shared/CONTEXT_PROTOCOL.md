@@ -22,7 +22,7 @@ These agents **MUST proactively search** for context before starting:
 3. **T3 store**: mcp__plugin_conexus_nexus__search( `query="[topic]", corpus="knowledge", limit=5`
 4. **Catalog link graph**: `mcp__plugin_conexus_nexus__query( question="[topic]", follow_links="implements" )` — the `query` tool automatically boosts results from documents with precise `implements` links
 5. **T2 memory**: mcp__plugin_conexus_nexus__memory_get( `project="{project}", title="ACTIVE_INDEX.md"`
-6. **T1 scratch** (current session): mcp__plugin_conexus_nexus__scratch( `action="search", query="[topic]"`
+6. **T1 scratch** (current session; an independent reviewer whose brief says so reads only the T1 ids it names and skips the T1 search): mcp__plugin_conexus_nexus__scratch( `action="search", query="[topic]"`
 
 ### Relay-Reliant Agents (Execution & Validation)
 
@@ -33,7 +33,7 @@ These agents **rely on relays** for context (do not proactively search):
 - **test-validator**: Expects code/test paths in relay
 - **debugger**: Expects failure description in relay
 
-**Sibling context (SHOULD, not MUST):** Before starting work, relay-reliant agents SHOULD search scratch for predecessor findings:
+**Sibling context (SHOULD, not MUST):** Before starting work, relay-reliant agents SHOULD search scratch for predecessor findings (an independent reviewer whose brief says so reads only the T1 ids it names and skips the T1 search):
 
 mcp__plugin_conexus_nexus__scratch( action="search", query="[task topic]", limit=5
 
@@ -41,7 +41,7 @@ If results exist, incorporate them as supplementary context. If scratch is empty
 
 **Precedence rule:** Relay context takes precedence over scratch context. Scratch entries are hints, not authoritative. If a scratch `decision` entry conflicts with the relay, proceed per the relay and note the discrepancy.
 
-**If relay is incomplete**, use RECOVER protocol (search as fallback).
+**If relay is incomplete**, use RECOVER protocol (search as fallback; an independent reviewer whose brief says so reads only the T1 ids it names and skips the T1 search).
 
 ### Relay Validation (All Agents)
 
@@ -340,10 +340,12 @@ relay until told otherwise.
 If expected context not received:
 1. Search T3 store for related prior work: mcp__plugin_conexus_nexus__search( `query="[topic]", corpus="knowledge", limit=5`
 2. Check T2 memory for session state: mcp__plugin_conexus_nexus__memory_search( `query="[topic]", project="{project}"`
-3. Check T1 scratch for in-session notes: mcp__plugin_conexus_nexus__scratch( `action="search", query="[topic]"`
+3. Check T1 scratch for in-session notes (an independent reviewer whose brief says so reads only the T1 ids it names and skips the T1 search): mcp__plugin_conexus_nexus__scratch( `action="search", query="[topic]"`
 4. Where the project has a `.beads/` directory, query active work via `bd list --status=in_progress`
 5. Document assumption in bead notes (or in your hand-back where there are no beads)
 6. Flag incomplete context in downstream relay
+
+An exempt reviewer with an incomplete brief takes a missing artifact from the repository (diff, log, files), not from T1; with no acceptance bar it follows its NO ACCEPTANCE BAR rule; it names the gap in its hand-back, and if it cannot identify the artifact under review its first line says `blocked: brief incomplete`, followed by its canonical sections and a Verdict that never reads as justified or PASS (partial, confidence low, that summary; NEEDS WORK for a test validator). The exception covers T1 only: T2 holds the durable records (rulings, prior gate records) that a confirmation round reads by design. A first-pass independent reviewer skips the gate records sibling reviewers wrote for the same commit.
 
 ## Beads Integration
 

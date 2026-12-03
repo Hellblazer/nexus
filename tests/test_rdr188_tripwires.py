@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: client
+# guards: nexus-9o6y2.11, RDR-188; src/nexus
+# class: U
 """RDR-188 P2.4 (nexus-9o6y2.11) — cross-cutting End-State tripwires.
 
 The invariant this file guards: **zero client Voyage consumption on the

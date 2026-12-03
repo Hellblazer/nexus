@@ -235,7 +235,9 @@ def test_a_failed_rename_leaves_no_partial_dll_and_no_temp_file(
             raise PermissionError("held by a scanner")
         return real_replace(src, dst, *a, **k)
 
-    setattr_in(monkeypatch, "nexus.daemon.binary_install", "os.replace", refuse)
+    # _atomic_copy publishes through replace_guard.replace_with_retry, which sees its own os
+    setattr_in(monkeypatch, "nexus.daemon.replace_guard", "os.replace", refuse)
+    setattr_in(monkeypatch, "nexus.daemon.replace_guard", "time.sleep", lambda _s: None)
     r = _ensure(cfg, system, net)
     assert r.status == "failed"
     left = _vcrt_files(cfg)

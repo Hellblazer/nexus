@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: release
+# guards: nexus-1e2eh, RDR-187; scripts,service/native-smoke.sh,service/src/main/java
+# class: A
 """A release-only artifact must never grep for a log-event / structured
 literal that nothing in production still emits.
 

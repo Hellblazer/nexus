@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: client
+# guards: nexus-tts0d.20, RDR-137; src/nexus
+# class: A
 """RDR-137 Phase 5.3 (nexus-tts0d.20) CI lint guard.
 
 The legacy ``RepoRegistry`` class and ``~/.config/nexus/repos.json``

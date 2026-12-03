@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: engine
+# guards: commit-5588bb8a; service/src/main/resources/db/changelog
+# class: U
 """BUG-0148 invariant lint: a changeset that REWRITES a table must ANALYZE it.
 
 WHY THIS EXISTS — the invariant was adopted, written down, and then missed

@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: windows
+# guards: nexus-f9bgu.16, RDR-224; conexus/hooks/scripts,src/nexus,tests/conftest.py
+# class: U
 """``os.getuid()`` appears only inside the service-identity helper (RDR-224 Gap 3, nexus-f9bgu.16).
 
 ``os.getuid`` does not exist on Windows, so every call outside

@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-qsmc5; tests/cc-validation
+# class: A
 """nexus-qsmc5 review fixes for the cc-validation harness, pinned by behaviour.
 
 Each test here fails without the fix it names: the 21/24/25 verdicts read the session

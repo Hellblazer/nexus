@@ -9,7 +9,7 @@ calls the tree's ``nexus.hooks.subagent_start.run`` in-process, from an empty no
 empty home, no ``nx`` on the path and a fixed agent id, so the repository-specific sections (T2 memory,
 T1 index, knowledge map, linked RDRs) are empty and the text is the same on every machine.
 
-    uv run python scripts/record_subagent_start_standin.py            # write the five mocks
+    uv run python scripts/record_subagent_start_standin.py            # write the mocks
     uv run python scripts/record_subagent_start_standin.py --check    # exit 1 when a mock differs
 
 The control case's mock carries an empty ``additionalContext`` and is written too.
@@ -40,6 +40,11 @@ CASE_AGENTS: dict[str, str] = {
     "o17-agent-test-validator": "test-validator",
     "o18-agent-deep-analyst": "deep-analyst",
     "o19-agent-codebase-deep-analyzer": "codebase-deep-analyzer",
+    "o28-agent-architect-planner": "architect-planner",
+    "o29-agent-debugger": "debugger",
+    "o30-agent-developer": "developer",
+    "o31-agent-strategic-planner": "strategic-planner",
+    "o32-agent-deep-research-synthesizer": "deep-research-synthesizer",
     "o22-denial-stop-path-token-dispatched": "developer",
     "o24-denial-stop-file-write-dispatched": "developer",
     "o26-denial-stop-git-verb-dispatched": "developer",

@@ -6288,7 +6288,7 @@ def _check_local_pg_version(config_dir: Path | None = None) -> list[HealthResult
             f"upgrade the cluster to the bundle's PostgreSQL {PG_VERSION_FLOOR} (Linux and macOS): "
             "`nx daemon service pg-upgrade --old-bin <bin dir of the PostgreSQL that made it>` (a dry run; "
             "--apply upgrades), or by hand: "
-            "https://github.com/Hellblazer/nexus/blob/main/docs/migration-runbook.md (section 'A local cluster older than PostgreSQL 17')",
+            "https://github.com/Hellblazer/nexus/blob/main/docs/runbooks/local-cluster-older-than-pg17.md",
         ],
     )]
 

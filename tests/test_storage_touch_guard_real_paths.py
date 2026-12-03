@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: ci
+# guards: nexus-j23ni; tests/_tenant_pool.py
+# class: A
 """nexus-j23ni phase 3: the storage-touch guard against REAL code paths.
 
 ``tests/test_storage_touch_guard.py`` proves the guard with errors a test

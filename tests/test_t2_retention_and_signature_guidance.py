@@ -1,3 +1,6 @@
+# owner: plugin
+# guards: nexus-cnzei.3; conexus/skills,conexus/agents
+# class: U
 """T2 retention and tool-signature guidance stays accurate in model-facing
 plugin text (nexus-cnzei.3).
 

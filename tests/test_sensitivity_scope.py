@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: client
+# guards: nexus-rfvyy.6.13, RDR-243; src/nexus,tests/conftest.py
+# class: U
 """RDR-243 Phase 1 Step 4a (nexus-rfvyy.6.13): the sensitivity scope.
 
 Pins, in order:

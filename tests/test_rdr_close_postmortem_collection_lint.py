@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-vupim, RDR-203; conexus/skills/rdr-close/SKILL.md,docs/collections.md
+# class: A
 """RDR post-mortem archival must target a SUBJECT knowledge collection,
 never the owner-id-shaped ``nx catalog collection-name --content-type
 knowledge`` resolution.

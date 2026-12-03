@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-ckejb; tests/_external_engine.py
+# class: A
 """Only two files may carry ``external_engine_ok`` (nexus-ckejb, critic round 1 S3).
 
 A test that carries the marker reads ``NX_TEST_EXTERNAL_ENGINE_URL`` and ``NX_TEST_EXTERNAL_TENANT_TOKEN`` and,

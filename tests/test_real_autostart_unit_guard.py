@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: test-harness
+# guards: nexus-q81g7; tests/_fence_home.py
+# class: A
 """nexus-q81g7: the session guard that fails a run when a REAL autostart unit
 changed.
 

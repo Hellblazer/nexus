@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: release
+# guards: nexus-srl9e; tests/e2e/lib/cloud_leg_headers.py
+# class: A
 """Every ``X-Nexus-*`` header the client names is either driven through the edge by the cloud leg or exempt with a
 reason (nexus-srl9e).
 

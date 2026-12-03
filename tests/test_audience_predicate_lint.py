@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-sby49; conexus/hooks/scripts
+# class: U
 """T9 (nexus-sby49): a hook that reads a setting through the audience helper does it safely.
 
 ``conexus/hooks/scripts/_audience.py`` answers in the safe direction on error,

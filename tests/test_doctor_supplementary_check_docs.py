@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: docs
+# guards: nexus-ume6q; docs/cli-reference.md
+# class: U
 """nexus-ume6q: the doctor "eight supplementary checks" list in
 docs/cli-reference.md must name exactly the checks
 ``doctor.py``'s ``_SUPPLEMENTARY_CHECK_NAMES`` actually runs, in the same

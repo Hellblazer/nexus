@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-3ceda.1, nexus-2jomg.4; scripts/file_size_ratchet.py
+# class: A
 """RDR-258 Phase 3 (nexus-2jomg.4): the file-size ratchet is report mode with one alarm line on the TOTAL excess.
 
 Sam's ruling, 2026-11-28: the check fails only above 318,000 total lines over cap (314,445 today) or for a NEW file

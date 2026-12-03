@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: engine
+# guards: nexus-p2m1x.25, RDR-229; service/src/main/java
+# class: U
 """RDR-229 P3.5c (nexus-p2m1x.25), census invariant I8: a write stores the locked registry row's CURRENT label.
 
 I8 (linda): every writer of a collection name column writes the label of the registry row its own write transaction locked, never the label the

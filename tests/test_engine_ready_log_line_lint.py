@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-kmfz6; tests/_engine_substrate.py
+# class: A
 """The engine log line the substrate waits for exists in the Java source (nexus-kmfz6).
 
 ``tests/_engine_substrate.py::_wait_engine_ready`` decides a boot is ready only when

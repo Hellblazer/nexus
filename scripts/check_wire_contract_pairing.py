@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: engine
+# guards: nexus-1vogq, RDR-191; service/src/main/java/dev/nexus/service/http,src/nexus/db,src/nexus/catalog
+# class: U
 """Both-halves wire-contract tripwire (nexus-1vogq).
 
 THE BUG CLASS. ``498c92953`` (RDR-191 GATE-2: manifest ``collection`` became

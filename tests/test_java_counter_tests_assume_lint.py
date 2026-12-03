@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: ci
+# guards: nexus-3cwsw; service/src/test/java
+# class: A
 """Lint: a Java test that needs the DDL counter must skip when it is off (nexus-3cwsw).
 
 ``-Dnexus.ddl.count=false`` runs the Java suite with no collector, probe, marks or count files, for a same-sha

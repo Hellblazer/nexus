@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-cnzei.5; src/nexus/mcp
+# class: U
 """MCP tool description length, measured the way the harness receives it (split out of
 tests/test_mcp_tool_description_lint.py under its file-size ceiling).
 

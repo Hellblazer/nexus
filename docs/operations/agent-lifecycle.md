@@ -34,7 +34,7 @@ since RDR-155 P4a, in both local and cloud mode.
   whatever data rungs are pending. The ladder holds five rungs today
   (`RUNG_ORDER` in `upgrade_ladder/registry.py`: `rdr192-manifest-backfill`,
   `note-tags-array`, `manifest-section-labels`, `manifest-span-fill` and
-  `retire-keys-sweep`; each is described in the
+  `retire-keys-sweep`; each has a runbook, listed in the
   [migration runbook](../migration-runbook.md)). The T2-schema and
   Chroma→service substrate-move rungs died with the Chroma/client-SQLite
   migration machinery at RDR-155 P4b, and the RDR-180 chash-rekey rung was
@@ -99,7 +99,7 @@ at the endpoint with an operator-provisioned token; no install, no provision.
   verifying before completion is recorded. Idempotent and resumable; runs
   `--auto` on session start via the plugin hook: an unattended run that holds a
   per-config-dir lock and, against a managed service, reads no whole catalog
-  (see [migration-runbook.md](../migration-runbook.md#nx-upgrade---auto-one-at-a-time-and-what-it-does-on-a-managed-service)).
+  (see [the upgrade-auto runbook](../runbooks/upgrade-auto.md)).
   See [cli-reference.md](../cli-reference.md#nx-upgrade).
 - **`nx doctor`** — reports pending rungs read-only, plus era debt (pre-RDR-108
   chunk ids) from the release that ships the detector rather than on migration
@@ -120,9 +120,9 @@ present in this release.** On the current release, a pre-PG install is
 redirected to the pinned last migration-capable release instead, where it runs
 `nx upgrade` to perform the move described above (against a local engine, never
 a managed endpoint), then upgrades forward. See
-[migration-runbook.md](../migration-runbook.md) for the rungs, what an upgrade
-does after a release such as 8.5.6, and the redirect for installs that predate
-Postgres (it is no longer the operator's manual for a Chroma migration).
+[migration-runbook.md](../migration-runbook.md) for what `nx upgrade` does, the
+per-release runbooks it links, and the redirect for installs that predate
+Postgres (it does not cover a Chroma migration).
 
 When to upgrade: whenever you update the code — `nx upgrade` converges whatever
 that install actually needs, whether that is one schema migration or a five-year
@@ -162,6 +162,6 @@ The `daemon_uninstall` MCP tool remains for in-chat teardown of the local daemon
 
 - [getting-started.md](../getting-started.md) — install + first-run detail
 - [managed-onboarding.md](../managed-onboarding.md) — the hosted-service journey
-- [migration-runbook.md](../migration-runbook.md) — Chroma → service migration
+- [migration-runbook.md](../migration-runbook.md) — upgrading, and the runbooks for one release or incident
 - [cli-reference.md](../cli-reference.md) — every command + flag
 - RDRs: 165 (this lifecycle), 185 (the upgrade ladder), 155 (substrate), 157/161 (distribution), 149 (daemon lifecycle), 159 (the inherited guided-upgrade ETL engine), 162 (cross-model upgrade), 166 (managed journeys)

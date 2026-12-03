@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-2gcqk; conexus/hooks/scripts,sn/hooks/scripts,tests/e2e/lib
+# class: U
 """Heredoc pipe-budget tripwire (bead nexus-2gcqk).
 
 Bash 5.3 feeds a heredoc/herestring to its command through an anonymous

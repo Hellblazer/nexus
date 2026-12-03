@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: docs
+# guards: nexus-ikdvm; docs/cli-reference.md
+# class: U
 """nexus-ikdvm: every command path and option in the Click tree appears in
 docs/cli-reference.md. The reference stays hand-written; this asserts
 coverage, never content.

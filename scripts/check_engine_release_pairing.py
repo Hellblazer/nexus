@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: release
+# guards: nexus-2jomg.3; service/src/main/java/dev/nexus/service/http,src/nexus/db,src/nexus/catalog
+# class: U
 """The engine release's wire-pairing check (RDR-258 Phase 2 step 1, nexus-2jomg.3).
 
 ``scripts/check_wire_contract_pairing.py`` scans ``<newest v* tag>..HEAD`` by default. That

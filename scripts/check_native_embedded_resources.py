@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: engine
+# guards: nexus-vwfc0, RDR-229; service/pom.xml
+# class: U
 """Trip-wire on the native binary's ACTUAL embedded resource set (nexus-vwfc0, nexus-zz2w7).
 
 nexus-lhr6a fixed three causes of oversized native binaries (every native

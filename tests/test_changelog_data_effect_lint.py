@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: release
+# guards: nexus-f7dwp; service/src/main/resources/db/changelog,scripts/data_effect_lint.py
+# class: A
 """nexus-f7dwp: DATA EFFECT disclosure lint for Liquibase changesets.
 
 THE GAP THIS CLOSES. A changeset that changes or deletes EXISTING rows

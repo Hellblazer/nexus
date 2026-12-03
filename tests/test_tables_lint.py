@@ -1,3 +1,6 @@
+# owner: client
+# guards: nexus-j9z30.3, RDR-201; docs/rdr/AGENTS.md,docs/rdr.md,docs/tables
+# class: A
 """Lint bucket for RDR-201 closed-vocabulary tables (nexus-j9z30.3).
 
 Runs :func:`nexus.tables.check.check_table` over every ``*.toml`` file

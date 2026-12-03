@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: engine
+# guards: nexus-f3yqd.3, RDR-229; service/src/main/resources/db/changelog
+# class: U
 """A changeset with ``preConditions onFail="CONTINUE"`` must not touch the chunk tables or the index builder.
 
 WHY THIS EXISTS (nexus-f3yqd.3). ``SchemaMigrator.migrate`` ends the per-collection index builders at boot when

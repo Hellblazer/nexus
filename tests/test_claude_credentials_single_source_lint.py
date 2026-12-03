@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: test-harness
+# guards: nexus-galkv.19, RDR-219; tests/e2e/lib/claude_credentials.py,tests/cc-validation
+# class: A
 """No tracked file writes a `.credentials.json`, reads either forbidden
 keychain item, or assigns `CLAUDE_CODE_OAUTH_TOKEN` a literal, outside the
 one shared picker (nexus-galkv.19, widened RDR-219 Phase 3 Step 2a,

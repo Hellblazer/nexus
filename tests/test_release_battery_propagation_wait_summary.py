@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: release
+# guards: nexus-tt5vm; tests/e2e/release-battery.sh
+# class: A
 
 """nexus-tt5vm review round 2 (Sam's data-point goal): fresh-install-mvv's
 propagation wait logs ``PROPAGATION_WAIT_S=<n>`` when it fires, but the

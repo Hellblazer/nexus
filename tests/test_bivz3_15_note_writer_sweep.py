@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-bivz3.15, RDR-231; src/nexus
+# class: U
 """RDR-231 (nexus-bivz3.15/.16): every site under ``src/nexus`` that mints a note ``source_uri`` or
 registers a note is categorized, so a new note writer cannot skip the serving-engine floor check unseen.
 

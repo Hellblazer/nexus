@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: release
+# guards: nexus-qo7ie.34, RDR-209; conexus/agents,conexus/skills
+# class: A
 """Gate-record writers build the record with gate_record, and the reviewers bound their memory.
 
 RDR-209 Amendment A1 rolls gate records up at phase close by their

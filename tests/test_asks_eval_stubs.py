@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-wc4jj.16, RDR-245; conexus/evals
+# class: A
 """The asks evals (conexus/evals/o06-o12, o14) grade a run by reading the log of a stub `nx` that their
 fixture.sh writes to bin/nx. The stub judges every `nx ask answer` itself and writes one CHECK line for it,
 and the log-target graders are regexes over those lines. Until now nothing drove the stubs: a verdict

@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-uwggq.1.1, RDR-241; src/nexus/commands,src/nexus/catalog,src/nexus/upgrade_ladder,src/nexus/mcp
+# class: A
 """The walk-site ratchet (RDR-241 Phase 1 Step 1, nexus-uwggq.1.1).
 
 ``src/nexus/tables/walk-sites.toml`` lists every function in ``src/nexus`` that

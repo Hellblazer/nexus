@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: engine
+# guards: nexus-p2m1x.24, RDR-229; service/src/main/resources/db/changelog
+# class: U
 """RDR-229 P3.5b (nexus-p2m1x.24): db/rdr229/p35b-continue-changesets.txt names exactly the CONTINUE-gated changesets.
 
 P3.7's one-row rename waits until every P3.5b changeset is in databasechangelog, and the completion check asks for a restart

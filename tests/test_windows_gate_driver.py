@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: windows
+# guards: nexus-f9bgu.53, RDR-224; tests/e2e/windows-guest
+# class: A
 """Shape and behaviour pins for the unattended Phase 5 gate driver (nexus-f9bgu.53).
 
 ``tests/e2e/windows-guest/run-gate.sh`` and ``driver/*.ps1`` run the RDR-224

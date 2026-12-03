@@ -1,3 +1,6 @@
+# owner: ci
+# guards: nexus-eex5m; service/native-smoke.sh
+# class: A
 """nexus-eex5m: service/native-smoke.sh must not write fixed /tmp paths.
 
 On a shared box (ghrunner release job + a human's validation run) fixed

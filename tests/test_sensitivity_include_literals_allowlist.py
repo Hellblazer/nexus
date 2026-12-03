@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-rfvyy.7.11, RDR-243; src/nexus
+# class: U
 """RDR-243 Phase 2 review r1 F3 (nexus-rfvyy.7.11): every literal ``sensitivity="include"`` in ``src/nexus`` is
 listed here by file and enclosing function, with the reason it may read sensitive chunks.
 

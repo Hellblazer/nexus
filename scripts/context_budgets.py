@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-3ceda.12; conexus,sn,prose-edit,tool-spill
+# class: A
 """Context-size budgets, in report mode, for the markdown a plugin loads into a model's context (nexus-3ceda.12;
 RDR-258 Phase 3, nexus-2jomg.4).
 

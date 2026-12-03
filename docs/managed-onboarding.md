@@ -5,7 +5,7 @@ and reach a working search/store state with **no local service stack**. The
 first-time path is greenfield: tenants index fresh against the endpoint.
 Carrying an existing install's data into the managed service is a separate,
 unrehearsed hop made with the current client; it is laid out in
-[Getting that data into the managed cloud](migration-runbook.md#getting-that-data-into-the-managed-cloud)
+[Getting that data into the managed cloud](runbooks/installs-that-predate-postgres.md#getting-that-data-into-the-managed-cloud)
 and at the end of [Getting Started](getting-started.md), and for content you
 have the source of, re-indexing against the managed endpoint is the cheaper path.
 
@@ -111,7 +111,7 @@ without any action from you.
 
 `nx config set service_url` alone moves nothing. An existing install's data
 reaches the managed service only through the exports and re-indexing described
-in [migration-runbook.md](migration-runbook.md#getting-that-data-into-the-managed-cloud),
+in [Installs that predate Postgres](runbooks/installs-that-predate-postgres.md#getting-that-data-into-the-managed-cloud),
 a plan that has not been rehearsed end to end; the page says what to check as
 you go. For code, docs and RDRs, re-indexing from source against the managed
 endpoint is the cheaper path.

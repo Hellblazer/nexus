@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-pp3gb; tests/e2e
+# class: A
 """Lint: an e2e script never runs ``nx doctor --check-mineru`` bare.
 
 Since 7.86.1 a red doctor row exits 1. The e2e harnesses run under ``set -e``, so a bare

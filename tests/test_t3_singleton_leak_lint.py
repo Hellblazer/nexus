@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-gtl01; tests,src/nexus/mcp_infra.py
+# class: A
 """Lint: a fixture that seeds the process-wide T3 singleton must un-seed it.
 
 nexus-gtl01. ``mcp_infra._t3_instance`` is a PROCESS-WIDE singleton, and

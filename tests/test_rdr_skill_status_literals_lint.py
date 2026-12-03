@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-nc08w.5; conexus/skills/rdr-close/SKILL.md
+# class: A
 """Every ``status:`` literal an RDR lifecycle skill writes is a value of
 the packaged lifecycle table's ``status`` domain, lower-cased.
 

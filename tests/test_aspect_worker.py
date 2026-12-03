@@ -2037,13 +2037,132 @@ class TestTupleVerdictMap:
         assert nack[3] == {"retry_after_s": None, "dead": True}
 
     def test_an_unattributable_row_is_dead(self, tuple_env, monkeypatch) -> None:  # noqa: ANN001
-        # a file-routed collection with no source_uri and no resolvable doc
+        # a file-routed collection with no source_uri and no resolvable doc: an absolute POSIX path
+        # that this host should have placed is a defect of the record, not of the host, so it
+        # dead-letters (a hand-back would cycle on it until the task's retention ended)
         rec = _record_for("rdr__nx", "/p0.md")
         tuples, db = self._run(
             tuple_env, monkeypatch, rec, body=_task_body(0, collection="rdr__nx"),
         )
         (nack,) = tuples.ops("nack")
         assert nack[3]["dead"] is True and db.completed == []
+
+    @pytest.mark.skipif(os.name == "nt", reason="a drive-letter path is this host's own absolute form on Windows")
+    @pytest.mark.parametrize("collection", ["rdr__nx", "docs__nx"])
+    def test_a_task_for_another_oss_absolute_path_is_released_before_extraction(
+        self, tuple_env, monkeypatch, collection,  # noqa: ANN001
+    ) -> None:
+        # the file may be on another host: no source_uri from file_routed_uri (a drive-letter path is
+        # relative on POSIX) and none in the catalog row, so the claim goes back (release, no attempt)
+        # and the extractor, which for an opted-in docs__ collection is an LLM call, is never reached
+        monkeypatch.setattr("nexus.aspect_extractor._docs_opt_in_patterns", lambda: ["docs__*"])
+        calls: list = []
+        monkeypatch.setattr("nexus.aspect_worker._extract_aspects", lambda **kw: calls.append(kw))
+        monkeypatch.setattr(
+            "nexus.aspect_worker._extract_aspects_batch", lambda items, **kw: calls.append(items),
+        )
+        body = {**_task_body(0, collection=collection), "source_path": "D:\\repo\\docs\\a.md"}
+        tuples = _FakeTuples([body])
+        db = _FakeTupleDb(tuples)
+        tuple_env.install(db)
+        side = _tuple_worker()._tuple_side
+        claims, _ = side.claim_batch(park=False)
+        assert [c.elsewhere for c in claims] == [True]
+        side.process(claims)
+        assert len(tuples.ops("release")) == 1 and tuples.ops("nack") == [] and db.completed == []
+        assert calls == [], "no extractor call for a task this host cannot place"
+        assert side.handback_pause_s() > 0
+
+    @pytest.mark.skipif(os.name == "nt", reason="a drive-letter path is this host's own absolute form on Windows")
+    @pytest.mark.parametrize(("foreign", "reaches_local"), [(63, True), (70, False)])
+    def test_the_walk_past_other_hosts_tasks_stops_at_its_limit(
+        self, tuple_env, monkeypatch, foreign, reaches_local,  # noqa: ANN001
+    ) -> None:
+        from nexus.aspect_worker_tuples import ELSEWHERE_WALK_LIMIT
+
+        bodies = [
+            {**_task_body(i, collection="rdr__nx"), "source_path": f"D:\\r\\{i}.md"} for i in range(foreign)
+        ]
+        bodies.append(_task_body(foreign, collection="knowledge__delos"))  # the local task, newest
+        db = _FakeTupleDb(_FakeTuples(bodies))
+        tuple_env.install(db)
+        claims, _ = _tuple_worker()._tuple_side.claim_batch(park=False)
+        assert any(not c.elsewhere for c in claims) is reaches_local
+        assert sum(c.elsewhere for c in claims) == min(foreign, ELSEWHERE_WALK_LIMIT)
+        assert len({c.claimant for c in claims}) == len(claims), "every claim is under a claimant of its own"
+        assert ("aspect_worker_walk_limit_reached" in tuple_env.events) is (not reaches_local), (
+            "a walk that ends on its limit without a local task says so"
+        )
+
+    @pytest.mark.skipif(os.name == "nt", reason="a drive-letter path is this host's own absolute form on Windows")
+    def test_the_renewer_deadline_counts_the_tasks_to_extract_not_the_walked_claims(
+        self, tuple_env, monkeypatch,  # noqa: ANN001
+    ) -> None:
+        seen: dict = {}
+
+        class _Renewer:
+            def __init__(self, claims, fn, **kw) -> None:  # noqa: ANN001
+                seen.update(kw)
+
+            def start(self) -> None:
+                pass
+
+            def stop(self) -> None:
+                pass
+
+        monkeypatch.setattr("nexus.aspect_worker_tuples.ClaimRenewer", _Renewer)
+        bodies = [{**_task_body(i, collection="rdr__nx"), "source_path": f"D:\\r\\{i}.md"} for i in range(10)]
+        bodies.append(_task_body(10, collection="knowledge__delos"))
+        tuple_env.gone.add("1.1.10")  # the one local task ends as a retry nack: no extraction needed
+        tuple_env.install(_FakeTupleDb(_FakeTuples(bodies)))
+        side = _tuple_worker()._tuple_side
+        claims, _ = side.claim_batch(park=False)
+        assert len(claims) == 11
+        side.process(claims)
+        assert seen["deadline_s"] == side._deadline_s(1)
+        assert side._deadline_s(1) < side._deadline_s(11)
+
+    @pytest.mark.skipif(os.name == "nt", reason="a drive-letter path is this host's own absolute form on Windows")
+    def test_a_hand_back_whose_release_failed_is_retried_once_after_the_batch(
+        self, tuple_env, monkeypatch,  # noqa: ANN001
+    ) -> None:
+        bodies = [{**_task_body(i, collection="rdr__nx"), "source_path": f"D:\\r\\{i}.md"} for i in range(2)]
+        tuples = _FakeTuples(bodies)
+        tuple_env.install(_FakeTupleDb(tuples))
+        real, failed = tuples.release, []
+
+        def flaky(claim_id, claimant):  # noqa: ANN001
+            if not failed:
+                failed.append(claim_id)
+                raise RuntimeError("transport blip")
+            real(claim_id, claimant)
+
+        tuples.release = flaky
+        side = _tuple_worker()._tuple_side
+        claims, _ = side.claim_batch(park=False)
+        side.process(claims)
+        assert len(failed) == 1 and len(tuples.ops("release")) == 2, "both tasks end released, the first on the retry"
+        assert tuples.held == {} and side.held() == []
+        assert side.handback_pause_s() > 0, "the retried hand-back counts: the batch handed everything back"
+
+    @pytest.mark.skipif(os.name == "nt", reason="a drive-letter path is this host's own absolute form on Windows")
+    def test_an_exception_out_of_the_batch_releases_every_claim_still_held(
+        self, tuple_env, monkeypatch,  # noqa: ANN001
+    ) -> None:
+        bodies = [{**_task_body(i, collection="rdr__nx"), "source_path": f"D:\\r\\{i}.md"} for i in range(3)]
+        tuples = _FakeTuples(bodies)
+        tuple_env.install(_FakeTupleDb(tuples))
+        side = _tuple_worker()._tuple_side
+        claims, _ = side.claim_batch(park=False)
+
+        def boom(_claims) -> None:  # noqa: ANN001
+            raise RuntimeError("fault in the batch")
+
+        monkeypatch.setattr(side, "_serve", boom)
+        with pytest.raises(RuntimeError, match="fault in the batch"):
+            side.process(claims)
+        assert len(tuples.ops("release")) == 3 and tuples.held == {} and side.held() == []
+        assert tuples.ops("nack") == [], "no attempt is counted"
 
     def test_a_malformed_body_is_dead_and_never_extracted(
         self, tuple_env, monkeypatch,  # noqa: ANN001

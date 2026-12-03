@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: client
+# guards: nexus-yg70j; src/nexus
+# class: U
 """Code that mints a persistent identity must not read the process CWD.
 
 nexus-yg70j / nexus-3e4s. A `file://` URI stored in `source_uri` is a

@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-d5yu5; tests/e2e,scripts
+# class: A
 """Repo-wide lint: every host-runnable `nx init --yes` must carry
 `--no-autostart` (nexus-d5yu5).
 

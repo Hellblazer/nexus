@@ -10,7 +10,7 @@ Windows (:func:`nexus.db.pg_provision.bootstrap_superuser` resolves both), and i
 query, and hands the password to ``psql`` only as ``PGPASSWORD`` in that child's environment: never on argv, in
 the output or in an error message.
 
-``PAIR_SQL`` is the guard's own test and is the query ``docs/migration-runbook.md`` prints for the cloud
+``PAIR_SQL`` is the guard's own test and is the query ``docs/runbooks/rdr-231-note-uri-backfill-halt.md`` prints for the cloud
 operator; ``tests/test_service_note_uri_pairs.py`` fails when the two drift.
 """
 from __future__ import annotations
@@ -46,7 +46,7 @@ from nexus.db.pg_provision import (
 _log = structlog.get_logger(__name__)
 
 #: The runbook page that holds the steps, for a message (a user with the wheel has no docs/ tree).
-RUNBOOK_URL = "https://github.com/Hellblazer/nexus/blob/main/docs/migration-runbook.md"
+RUNBOOK_URL = "https://github.com/Hellblazer/nexus/blob/main/docs/runbooks/rdr-231-note-uri-backfill-halt.md"
 
 #: The changeset the backfill runs as. Liquibase's own tables are in ``public``, not ``nexus``.
 CHANGESET_ID = "note-uri-001-1"

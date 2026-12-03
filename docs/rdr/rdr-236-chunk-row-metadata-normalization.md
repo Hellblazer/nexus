@@ -2,7 +2,9 @@
 title: "Chunk-row metadata normalization: document fields on the catalog document, position fields on the manifest, the chunk row keeps only what its text determines"
 id: RDR-236
 type: Architecture
-status: accepted
+status: closed
+closed_date: 2026-12-02
+close_reason: partial
 priority: high
 author: Sam
 reviewed-by: self
@@ -17,6 +19,8 @@ related_rdrs: [RDR-108, RDR-180, RDR-192, RDR-222, RDR-223, RDR-231, RDR-232]
 > Revise during planning; lock at implementation.
 > If wrong, abandon code and iterate RDR.
 > Prose: see REGISTER.md beside this template.
+>
+> Closed partial on 2026-12-02 (Sam's ruling): [post-mortem](post-mortem/rdr-236-chunk-row-metadata-normalization.md).
 
 Asked for by Sam on 2026-10-26, at the end of a day in which the same defect
 class had been patched reader by reader for the fifth time: "stop the
@@ -698,7 +702,7 @@ critiqued once before Sam's gate decision (T2
   and live run, both before Phase 4 Step 1, which needs the keyless-note
   count at zero or its residue accepted.
 
-- [ ] A8: an in-SQL EXISTS under `hnsw.iterative_scan` fills a page for a
+- [waived: closed partial by Sam's ruling 2026-12-02 (nexus-xinil closed)] A8: an in-SQL EXISTS under `hnsw.iterative_scan` fills a page for a
   filter the dense branch takes (about 1 percent of a collection) with a
   query far from the filtered documents — **Status**: Assumed; RF-21
   verifies the shape for hybrid's text gate only, and hybrid's own javadoc
@@ -1511,7 +1515,7 @@ diverged key table fails CI.
 - [x] The epic owner's in-flight children (.35, .36, .37, .33) pushed; they
       are adjacent and keep their beads (all four closed 2026-10-27 UTC,
       RF-22).
-- [ ] Bead descriptions updated to this RDR's decisions at acceptance: .8
+- [waived: closed partial by Sam's ruling 2026-12-02] Bead descriptions updated to this RDR's decisions at acceptance: .8
       and .23 (stored meta keys stamped at register, not GENERATED columns; option A, amended 2026-11-01), .25 and .29 (the
       pre-filter, not the post-search stage), .26 (the flattened line
       fields from the manifest; it stays on the stage), .9 (computed_at),
@@ -1524,7 +1528,7 @@ diverged key table fails CI.
       0 on a keyless entry; an entry's existing keys win),
       .32, .43 (the three routes and the one order), nexus-p89h4 (absorbed
       into .25's manifest EXISTS).
-- [ ] The dry run and the live run of the backfill (A7) read by Sam before
+- [waived: closed partial by Sam's ruling 2026-12-02] The dry run and the live run of the backfill (A7) read by Sam before
       Phase 4 Step 1. (Open: Phase 4 Step 0 and Step 1a have landed,
       nexus-6pfgb.65, 4e8ada6b30 and cc983667a6, and the keyless residue was
       accepted at the dry run, see Phase 4 Step 1 below. Nothing records that
@@ -2264,3 +2268,4 @@ log mode, the CHECK is what covers direct SQL; neither alone does both.
   an operator step of the same shape whose add refuses on a counted violator.
 - 2026-11-24: wording to the tree at the 8.5.6 docs audit (nexus-856): the Prerequisite on the backfill's dry and live run stays unchecked and now notes that Phase 4 Step 0 and Step 1a have landed and the residue was accepted at the dry run; the read of the live `backfill-meta --apply` is still open. Phase 4 Step 2c (enforcement) and the deletion of `catalog_ttl_stale` have not landed, so status stays accepted.
 - 2026-11-28: grant 3, halcyon: the deletion of `catalog_ttl_stale` moves from Step 2c to Step 3, after the sweep, so notes on installs the sweep has not reached stay held (Sam's 2026-11-08 answer, T2 [39736]); Step 2c's client half is on feature/nexus-6pfgb.66-2c-client (nexus-6pfgb.66).
+- 2026-12-02: closed partial, Sam's ruling (T2 `nexus/sam-ruling-bead-grooming-2026-12-02`, item 4): Step 2c stays log-only (Sam, 2026-11-30); the enforce flip is not done. Beads nexus-6pfgb.43 and .44 are closed with their code shipped (engine-service-v0.1.178 and v0.1.182); their live constraint steps (the NOT VALID adds and VALIDATEs) were not run. nexus-xinil is closed unbuilt. Enforcement can return as a new RDR. Checkboxes: A8 waived (nexus-xinil closed); the two Prerequisite items waived. Post-mortem: `post-mortem/rdr-236-chunk-row-metadata-normalization.md`.

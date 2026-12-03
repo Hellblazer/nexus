@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: commit-768b60a8; src/nexus/db
+# class: A
 """Every ``HttpTokenStore`` in ``src/nexus`` is owned by one ``with`` block.
 
 ``HttpTokenStore._replace_client`` closes the old client at once and its heal

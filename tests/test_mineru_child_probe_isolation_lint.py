@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-vyy65; tests/conftest.py
+# class: A
 """Lint: a test that runs ``nx doctor --check-mineru`` does not spawn the real MinerU child probe.
 
 ``_run_check_mineru`` imports MinerU's native stack in a fresh child (nexus-vyy65), a cold torch

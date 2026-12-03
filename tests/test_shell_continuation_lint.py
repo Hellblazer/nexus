@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: test-harness
+# guards: nexus-tmsnz; tests/e2e/local-service-gate.sh
+# class: A
 """Repo-wide lint: no backslash continuation may land on a comment line.
 
 The defect class (shipped in ``376115c1``, tests/e2e/local-service-gate.sh):

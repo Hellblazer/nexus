@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: ci
+# guards: nexus-pc15o; .github/workflows
+# class: A
 """A dispatchable workflow must not hard-pin the branch it checks out.
 
 ``actions/checkout`` defaults to the ref that triggered the run. Setting

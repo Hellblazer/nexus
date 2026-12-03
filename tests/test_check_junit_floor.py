@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: ci
+# guards: nexus-f9bgu.19; scripts/check_junit_floor.py
+# class: A
 """``scripts/check_junit_floor.py`` fails an all-skip or too-thin run (nexus-f9bgu.19)."""
 from __future__ import annotations
 

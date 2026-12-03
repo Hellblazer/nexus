@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: engine
+# guards: nexus-cd8b7; service/pom.xml
+# class: U
 """nexus-cd8b7 (follow-up to nexus-280ei): the mac-arm64 native build's ABI
 floor (macOS 14.0, Sonoma) is enforced by two GraalVM buildArgs
 (-H:NativeLinkerOption / -H:CCompilerOption, each carrying

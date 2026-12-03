@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: client
+# guards: nexus-ikoqj; src/nexus,tests/daemon/_children.py
+# class: U
 
 """Ratchet: every text-mode subprocess call in shipped code names its encoding.
 

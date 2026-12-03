@@ -50,6 +50,7 @@ pytest_plugins = [
     "pytester", "tests._env_restore", "tests._storage_touch_guard", "tests._ddl_counter", "tests._tenant_pool",
     "tests._shard_collection_plugin", "tests._signal_fence", "tests._malloc_trim", "tests._audience_fixtures",
     "tests._quarantine",
+    "tests._user_path_guard",  # a test that writes the real Windows user PATH fails (no-op off Windows)
     "tests._named_rows",  # RDR-229 P2.9: the named_collection_rows fixture (prefix-named fixtures get a catalog row)
 ]
 if _sys.platform != "win32":

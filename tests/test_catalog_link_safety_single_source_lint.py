@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: client
+# guards: nexus-w715w; src/nexus
+# class: U
 """nexus-w715w round 2 (code-review-expert on nexus-sevlu's landed fix):
 ``safe_link_target`` in ``nexus.doc.catalog_links`` is the ONE place in
 this codebase allowed to compose a markdown link from a catalog entry's

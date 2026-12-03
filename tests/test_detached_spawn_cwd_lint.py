@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-x3m8e; src/nexus
+# class: U
 """A detached process in ``src/nexus`` never inherits its launcher's working
 directory (nexus-x3m8e).
 

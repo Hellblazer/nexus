@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: ci
+# guards: nexus-m643n; scripts/ci_shared_venv.sh
+# class: A
 """CI wiring pins for the lab-pool pytest job: bytecode on ``/dev/shm`` (nexus-m643n, "F3") and
 the shared dependencies venv (nexus-dvk18, "F5"), which excludes F3.
 

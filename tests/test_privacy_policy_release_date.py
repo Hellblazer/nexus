@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: docs
+# guards: nexus-5zv4j; docs/privacy-policy.md
+# class: U
 """nexus-5zv4j: ``docs/privacy-policy.md``'s effective-date placeholder must
 not survive into a tagged release.
 

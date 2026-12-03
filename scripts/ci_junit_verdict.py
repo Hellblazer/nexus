@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: ci
+# guards: nexus-odkc0; .github/workflows/ci.yml
+# class: A
 """Judge a pytest junit report by its counts, never by the text pytest prints (nexus-odkc0).
 
 ``ci_junit_verdict.py REPORT --expect N`` exits 0 when the report records exactly N tests, all passed: no

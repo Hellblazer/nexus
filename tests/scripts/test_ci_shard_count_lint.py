@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: ci
+# guards: nexus-vyg07; .github/workflows/ci.yml
+# class: A
 """nexus-vyg07: the pytest shard count in ``ci.yml`` is one number kept in four places.
 
 The ``test`` job's matrix (``shard: [1 .. N]``), its job name (``shard X/N``), the

@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: client
+# guards: nexus-p2m1x.1, RDR-229; src/nexus
+# class: A
 """RDR-229 P1.1 (nexus-p2m1x.1) fixture tests for the widened client census:
 one new raw parse site of each new shape, plus the negatives. Test Plan:
 "a new raw parse site of each shape is added to a fixture file. Verify: the

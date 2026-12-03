@@ -15,7 +15,7 @@ import json
 from pathlib import Path
 
 import pytest
-from tests._red_run_fixtures import _extract, _job, extraction, history, snapshot  # noqa: F401
+from tests._red_run_fixtures import _commit, _extract, _git, _job, extraction, history, snapshot  # noqa: F401
 
 import red_run_report as rrr
 
@@ -353,9 +353,73 @@ def test_commit_mix_counts_the_fixture_history(history: tuple[Path, dict[str, st
     repo, _ = history
     mix = rrr.commit_mix(repo, "2000-01-01", "2037-12-31", ref="origin/develop")
     assert mix["total"] == 7 and mix["product"] == 3        # c1 c2 c6 touch src/ or service/src/main
-    assert mix["tests_only"] == 3 and mix.get("ledger_or_ceiling", 0) == 0 and mix["other"] == 1   # c3 c4 c5; c0
+    assert mix["tests_only"] == 2 and mix["ledger_or_ceiling"] == 1 and mix["other"] == 1   # c3 c5; c4 (ceiling toml only); c0
+    assert mix["ledger_no_fragments"] == 1                  # c4 again: no fragment in the fixture history
     with pytest.raises(RuntimeError, match="no commit"):
         rrr.commit_mix(repo, "2000-01-01", "2000-01-02", ref="origin/develop")
+
+
+def test_commit_mix_window_starts_at_midnight_not_at_the_time_of_day_of_the_run(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """git reads a bare ``--since=<date>`` as that date at the run's clock time, so a commit made just after
+    midnight on the first day dropped out of the window once the run started later in the day."""
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "develop")
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2026-01-05T00:00:30")
+    _commit(repo, "just after midnight", {"README.md": "x\n"})
+    _git(repo, "update-ref", "refs/remotes/origin/develop", _git(repo, "rev-parse", "HEAD"))
+    assert rrr.commit_mix(repo, "2026-01-05", "2026-01-05")["total"] == 1
+
+
+def test_commit_mix_prints_both_ledger_shares(tmp_path: Path, extraction: list[dict]) -> None:
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "develop")
+    _commit(repo, "base", {"README.md": "x\n"})
+    _commit(repo, "frag", {"changelog/unreleased/nexus-a.md": "- a\n"})
+    _commit(repo, "cl", {"CHANGELOG.md": "- b\n"})
+    _commit(repo, "ceil", {"tests/ddl_ceiling.toml": "x = 1\n", "tests/test_x.py": "\n"})
+    _git(repo, "update-ref", "refs/remotes/origin/develop", _git(repo, "rev-parse", "HEAD"))
+    mix = rrr.commit_mix(repo, "2000-01-01", "2037-12-31")
+    assert mix["total"] == 4 and mix["ledger_or_ceiling"] == 3 and mix["ledger_no_fragments"] == 2
+    an = rrr.analyze(extraction)
+    an["meta"] = {**an["meta"], "window": ["2000-01-01", "2037-12-31"]}
+    text = rrr.render_report(an, repo=repo)
+    assert "258-research-3 rule (no fragments): 2 of 4 (50.0%); with changelog fragments: 3 (75.0%)" in text
+
+
+@pytest.mark.parametrize("files, kind", [
+    (["tests/storage_touch_ceiling.toml"], "ledger_or_ceiling"),
+    (["tests/ddl_ceiling.toml", "tests/test_x.py"], "ledger_or_ceiling"),
+    (["changelog/unreleased/nexus-abc.md"], "ledger_or_ceiling"),
+    (["conexus/changelog/unreleased/nexus-abc.md", "tests/test_x.py"], "other"),    # that directory is gone
+    (["conexus/CHANGELOG.md"], "other"),                                            # deliberately not counted
+    (["CHANGELOG.md"], "ledger_or_ceiling"),
+    (["docs/wire-contract-pending.md", "tests/test_x.py"], "ledger_or_ceiling"),
+    (["tests/test_x.py", "tests/conftest.py"], "tests_only"),
+    (["service/src/test/Foo.java"], "tests_only"),
+    (["changelog/unreleased/nexus-abc.md", "docs/other.md"], "other"),
+    (["src/nexus/x.py", "tests/ddl_ceiling.toml"], "product"),
+    ([], "other"),
+])
+def test_commit_kind_checks_the_ledger_rule_before_tests_only(files: list[str], kind: str) -> None:
+    assert rrr.commit_kind(files) == kind
+
+
+def test_the_no_fragments_rule_leaves_fragment_only_commits_out_of_the_ledger() -> None:
+    assert rrr.commit_kind(["changelog/unreleased/nexus-abc.md"], fragments=False) == "other"
+    assert rrr.commit_kind(["CHANGELOG.md"], fragments=False) == "ledger_or_ceiling"
+    assert rrr.commit_kind(["tests/ddl_ceiling.toml"], fragments=False) == "ledger_or_ceiling"
+
+
+def test_the_changelog_files_count_toward_the_commit_share_but_not_red_attribution() -> None:
+    assert not rrr.is_ledger_file("CHANGELOG.md")
+    assert not rrr.is_ledger_file("changelog/unreleased/nexus-abc.md")
+    assert rrr.is_ledger_file("tests/ddl_ceiling.toml")
+    assert rrr.is_commit_share_ledger_file("CHANGELOG.md")
+    assert rrr.is_commit_share_ledger_file("changelog/unreleased/nexus-abc.md")
+    assert rrr.is_commit_share_ledger_file("tests/ddl_ceiling.toml")
 
 
 def test_is_table_line_separates_data_from_logic() -> None:

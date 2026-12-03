@@ -5,15 +5,15 @@
 # `--allow-raise` and a reason in the commit message.
 @alarm_total_bytes 850000
 conexus/agents/architect-planner.md 12554
-conexus/agents/code-review-expert.md 19350
+conexus/agents/code-review-expert.md 19915
 conexus/agents/codebase-deep-analyzer.md 12467
 conexus/agents/debugger.md 11142
 conexus/agents/deep-analyst.md 13117
 conexus/agents/deep-research-synthesizer.md 17227
 conexus/agents/developer.md 19761
 conexus/agents/strategic-planner.md 18412
-conexus/agents/substantive-critic.md 20399
-conexus/agents/test-validator.md 12983
+conexus/agents/substantive-critic.md 20964
+conexus/agents/test-validator.md 13932
 conexus/commands/analyze-code.md 1431
 conexus/commands/continuation.md 5806
 conexus/commands/create-plan.md 1805
@@ -32,7 +32,7 @@ conexus/commands/research.md 1674
 conexus/commands/review-code.md 1542
 conexus/commands/setup.md 5603
 conexus/commands/test-validate.md 1539
-conexus/resources/agent-shared/CONTEXT_PROTOCOL.md 23386
+conexus/resources/agent-shared/CONTEXT_PROTOCOL.md 24504
 conexus/resources/agent-shared/ERROR_HANDLING.md 6560
 conexus/resources/agent-shared/MAINTENANCE.md 3573
 conexus/resources/agent-shared/README.md 2314

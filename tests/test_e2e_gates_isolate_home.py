@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: test-harness
+# guards: nexus-pfuns; tests/e2e
+# class: A
 """An e2e gate must never invoke `nx` against the operator's real HOME.
 
 nexus-pfuns follow-up #2. `nx --version` is not a read: `cli.py` stamps

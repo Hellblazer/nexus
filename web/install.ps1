@@ -328,7 +328,7 @@ passes --no-autostart. A login unit is never registered without an explicit yes.
                 Stop-Install 1 ('install.ps1: the build finished but nx was not found in ' + $layoutBin + '. Open a new terminal and run this again.')
             }
             if ($state.Slim) {
-                Say 'PDF support was left out (-slim). The first PDF you index installs it; to add it now, run: nx self install --extras pdf'
+                Say 'PDF support was left out (--slim). The first PDF you index installs it; to add it now, run: nx self install --extras pdf'
             }
         }
 

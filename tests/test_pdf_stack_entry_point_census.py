@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: client
+# guards: nexus-2k66t.4.2; src/nexus
+# class: U
 """Every PDF entry point sits behind the stack gate. nexus-2k66t.4.2.
 
 The review of cb36b89de found ``nx collection reindex`` calling ``index_pdf``

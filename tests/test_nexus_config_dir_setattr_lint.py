@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: test-harness
+# guards: nexus-78blw; src/nexus
+# class: A
 """Repo-wide lint: no NEW ``monkeypatch.setattr``/``mock.patch`` on
 ``nexus_config_dir`` in ``tests/``, and a tracked count of the ``from
 nexus.config import nexus_config_dir`` by-value imports in ``src/nexus/``.

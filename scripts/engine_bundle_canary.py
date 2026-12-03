@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: release
+# guards: commit-bd21aa9a; src/nexus/engine_version.py
+# class: A
 """Engine-bundle canary: run the substrate on a NEW engine tag's PG bundle before a release pins it.
 
     engine_bundle_canary.py --tag engine-service-v0.1.195 [--pinned-tag T] [--bundle DIR] [--pinned-bundle DIR] [--cache-dir DIR]

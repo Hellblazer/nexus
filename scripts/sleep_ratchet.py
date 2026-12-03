@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-3ceda.11; tests
+# class: A
 """Sleep-count ratchet in report mode: the test tree's ``time.sleep`` calls are reported against a baseline and fail only
 above an alarm line (nexus-3ceda.11; RDR-258 Phase 3, nexus-2jomg.4).
 

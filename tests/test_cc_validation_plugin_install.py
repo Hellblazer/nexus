@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-spwp2; tests/e2e/lib,tests/cc-validation,tests/e2e/lib.sh
+# class: A
 """nexus-spwp2: no cc-validation scenario hand-writes a plugin install, and every
 scenario that depends on a plugin goes through the one shared helper.
 

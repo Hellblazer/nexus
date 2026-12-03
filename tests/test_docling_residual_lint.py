@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-tr1rj.5, RDR-237; src/nexus,docs,conexus
+# class: A
 """RDR-237 Phase 1 Step 3 (nexus-tr1rj.5): Docling is gone, and the repository says so.
 
 ``git grep -il docling`` may name only the files below, each with the reason it still does.
@@ -50,6 +53,7 @@ ALLOWED: dict[str, str] = {
     ".test_durations.json": "test ids of the alias tests and the leftover-cache doctor row tests carry the word",
     # The tests that pin the above.
     "tests/test_docling_residual_lint.py": "this file",
+    "docs/agents/check-classes.md": "the check class table names tests/test_docling_residual_lint.py in its row for this file",
     "tests/test_extractor_aliases.py": "the alias table and the title chain, which name the old values",
     "tests/test_docling_model_cache_doctor_row.py": "the leftover-cache doctor row",
     "tests/test_mineru_importable_doctor_row.py": "asserts the removed extractor is not a pipeline module",

@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: ci
+# guards: nexus-rpaat; tests
+# class: A
 """Non-vacuity check for ci.yml's affected-integration job (nexus-rpaat).
 
 pytest exits 0 when every test skips. This check reads the job's JUnit XML

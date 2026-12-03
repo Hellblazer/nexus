@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-ec37o; conexus/hooks/scripts,conexus/launch,src/nexus
+# class: U
 """nexus-ec37o lint: how a bearer travels, read off the source.
 
 Two rules over ``src/nexus``, ``conexus/hooks/scripts`` and ``conexus/launch``:

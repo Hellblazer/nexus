@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-sby49.3, RDR-259; conexus/hooks/scripts/_audience.py,src/nexus/hooks/_audience.py,.github/workflows/ci.yml
+# class: U
 """The settings helper exists twice, and a third copy is installed on every user's box (nexus-sby49.3; reworked in
 nexus-sby49.4 and nexus-sby49.8).
 

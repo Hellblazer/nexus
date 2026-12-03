@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: client
+# guards: nexus-ft04v.27, RDR-204; src/nexus
+# class: A
 """RDR-204 Phase 3 item 6 (nexus-ft04v.27). ACCEPTANCE SIGNAL.
 
 THE BUG CLASS THIS FREEZES. Ten client call sites used to call

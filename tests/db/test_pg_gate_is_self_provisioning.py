@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-f3yqd.2; tests/db
+# class: A
 """No test may gate itself on an AMBIENT PostgreSQL install.
 
 LOCKED POLICY (Hal, 2026-07-07 and restated 2026-07-27): nexus ALWAYS uses the

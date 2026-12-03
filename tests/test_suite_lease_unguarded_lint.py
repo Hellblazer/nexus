@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: ci
+# guards: nexus-moht0; .github/actions,.github/workflows,tests/conftest.py
+# class: A
 """CI never sets NX_SUITE_LEASE_UNGUARDED, and the opt-out means exactly "1".
 
 The suite lease fails closed (tests/conftest.py ``_take_suite_lease``): a run that

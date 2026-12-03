@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: test-harness
+# guards: nexus-i66g4, RDR-109; service/native-smoke.sh,tests/e2e/mac-signed-binary-gate.sh,tests/e2e/fresh-install-mvv.sh
+# class: A
 """Repo-wide lint: no ``pipefail``-set shell script may pipe a producer
 into an early-exit consumer (``grep -q``, ``grep -m<N>``, ``head``).
 

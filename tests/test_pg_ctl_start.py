@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-925vc; tests/_pg_ctl.py
+# class: A
 """nexus-925vc: fixtures start pg_ctl through ``tests._pg_ctl.pg_ctl_start``.
 
 ``pg_ctl start -w`` leaves a postmaster running that inherited pg_ctl's standard

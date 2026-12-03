@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: client
+# guards: nexus-utpuw.12; src/nexus
+# class: A
 """The spawn-time generation tripwire. nexus-utpuw.12 / design point 6.
 
 A new spawn LOGS (never fails) when the generation it is running from is not

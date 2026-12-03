@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# owner: plugin
+# guards: nexus-4bqre.1, RDR-184; conexus/agents
+# class: A
 """Decision-coverage census (bead nexus-4bqre.1) — PRE-INTERVENTION BASELINE.
 
 Measures sequential-thinking compliance per agent type from Claude Code

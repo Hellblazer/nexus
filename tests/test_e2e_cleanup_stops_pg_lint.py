@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: test-harness
+# guards: nexus-ye6v0; tests/e2e/local-service-gate.sh
+# class: A
 """An e2e script's ``cleanup()`` stops the service with ``--with-pg``.
 
 A plain ``nx daemon service stop`` leaves the supervisor's PostgreSQL running

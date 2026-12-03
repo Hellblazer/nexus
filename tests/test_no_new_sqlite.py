@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-146xx.18, RDR-186; src/nexus
+# class: A
 """NO-SQLITE terminal ratchet (Hal directive 2026-07-18; RDR-186 P4,
 bead nexus-146xx.18).
 

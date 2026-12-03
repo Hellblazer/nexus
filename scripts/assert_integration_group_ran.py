@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# owner: ci
+# guards: nexus-yuogq, RDR-204; service/src/test/java
+# class: A
 """Fail when a Java @Tag("integration") class did not actually execute tests.
 
 nexus-yuogq. ``service/pom.xml`` sets ``test.excluded.groups=integration``, so

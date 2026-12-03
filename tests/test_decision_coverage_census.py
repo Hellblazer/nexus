@@ -1,3 +1,6 @@
+# owner: plugin
+# guards: nexus-4bqre.1; scripts/decision_coverage_census.py
+# class: A
 """Tests for scripts/decision_coverage_census.py (bead nexus-4bqre.1).
 
 The census is the INSTRUMENT the nexus-4bqre epic's verdict (nexus-4bqre.8)

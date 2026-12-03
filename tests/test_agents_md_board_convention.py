@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: docs
+# guards: nexus-wc4jj.10, RDR-245; AGENTS.md,docs/rdr
+# class: A
 """AGENTS.md "Cross-session board" carries the RDR-245 ask convention (Step 5, nexus-wc4jj.10).
 
 The convention text is read out of the RDR's Step 5 code block, not copied here, so the

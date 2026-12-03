@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-88aj0, RDR-229; src/nexus
+# class: U
 """Ratchet (nexus-88aj0): a remedy hint that prints an ``nx`` command with a collection label in it quotes the label.
 
 Since RDR-229 P3.6 a label may hold a space, ``;``, ``%``, ``:`` and non-ASCII letters, so ``nx collection delete

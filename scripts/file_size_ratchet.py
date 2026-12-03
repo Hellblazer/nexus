@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: ci
+# guards: nexus-3ceda.1; src/nexus,tests,service/src
+# class: A
 """File-size and folder-shape ratchet, in report mode (nexus-3ceda.1; RDR-258 Phase 3, nexus-2jomg.4).
 
     file_size_ratchet.py check                  # value line + report; exit 0 ok or reported, 10 fail

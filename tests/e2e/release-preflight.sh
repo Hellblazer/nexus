@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# owner: release
+# guards: nexus-0r1uz; scripts/publish-mineru-weights.py,src/nexus/mineru_weights.py
+# class: U
 # Release PREFLIGHT: every seconds-scale, deterministic release blocker, run
 # FIRST and run ALL — never abort on the first red. The ONE preflight (cleanup
 # step 11, nexus-0r1uz): the former pin-sweep script is folded in here.

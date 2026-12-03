@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-j738q; src/nexus/cli.py,src/nexus/commands
+# class: U
 """Verify all CLI command groups are registered in cli.py.
 
 Catches the class of bug where a command file exists in commands/

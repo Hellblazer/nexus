@@ -94,7 +94,47 @@ def test_not_mine_posts_a_disclaim_row_with_the_full_sha_and_the_callers_identit
     assert sent["dims"] == {"kind": "disclaim", "from": ME, "sha": SHA}, "kind disclaim, the prefix spelled out in full"
     assert sent["nonce"], "a fresh nonce: the template is keys+nonce"
     assert "disclaimed" in result.output and SHA[:7] in result.output and ME in result.output
-    assert "hands the red on at once" in result.output and "recorded only until" not in result.output
+    assert "recorded only until" not in result.output
+
+
+def _disclaim_with(wire: _Wire, monkeypatch: pytest.MonkeyPatch, **body: Any) -> Any:
+    wire.rows = [_owner_row(SHA, "2026-11-20T14:10:00Z", owner=ME, owner_alias="tamsin", **body)]
+    return _run(["--not-mine", SHA[:7], "--note", "linda has it"], wire, monkeypatch)
+
+
+def test_a_first_disclaim_says_it_goes_to_next_up_and_that_the_note_does_not_route_it(
+    wire: _Wire, identity: list[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result = _disclaim_with(wire, monkeypatch, handoffs=0, reason="earliest_suspect")
+    assert result.exit_code == 0, result.output
+    text = " ".join(result.output.split())
+    assert "next up" in text and "pusher of a later suspect commit" in text and "escalates" in text
+    assert "note does not route" in text
+    assert f"nx tuple rd {OWNER_SUBSPACE} --newest -n 3" in text
+    assert "handed on once already" not in text and len(wire.sent) == 1
+
+
+@pytest.mark.parametrize("body", [{"handoffs": 1, "reason": "disclaimed"}, {"handoffs": 0, "reason": "stamper_error"}],
+                         ids=["handed-on-once", "stamper-error"])
+def test_a_disclaim_after_a_hand_on_or_on_a_stamper_error_says_it_escalates_and_can_come_back(
+    wire: _Wire, identity: list[str], monkeypatch: pytest.MonkeyPatch, body: dict[str, Any],
+) -> None:
+    result = _disclaim_with(wire, monkeypatch, **body)
+    assert result.exit_code == 0, result.output
+    text = " ".join(result.output.split())
+    assert "escalates it to the group leader if live, else the first live member" in text
+    assert "disclaimed it earlier or the original owner" in text
+    assert "pusher of a later suspect commit" not in text, "no next up is promised on a second hand-on"
+    assert "note does not route" in text and f"nx tuple rd {OWNER_SUBSPACE} --newest -n 3" in text
+
+
+def test_a_disclaim_on_an_escalated_red_is_refused_and_posts_no_row(
+    wire: _Wire, identity: list[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result = _disclaim_with(wire, monkeypatch, handoffs=2, reason="escalated")
+    assert result.exit_code != 0 and wire.sent == []
+    text = " ".join(result.output.split())
+    assert "already escalated" in text and "does not hand an escalated red on" in text and "nx ci ack" in text
 
 
 def test_a_plain_ack_is_unchanged_by_the_new_flag(wire: _Wire, identity: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -321,4 +361,6 @@ def test_the_help_says_what_the_engine_does_with_a_disclaim() -> None:
     text = " ".join(result.output.split())
     assert "--not-mine" in text and "--note" in text
     assert "hands the red on at once" in text and "0.1.201" in text
+    assert "a fix pushed after the red commit does not count" in text and "can be you again" in text
+    assert "cannot be addressed to a chosen session" in text and "tell that session" not in text
     assert "does not act on it yet" not in text and "engine cut that reads it" not in text

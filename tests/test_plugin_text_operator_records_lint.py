@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-z7ddd; src/nexus/mcp
+# class: U
 """Plugin text a user's model reads names no T2 record only the operator has.
 
 A line such as ``(T2 nexus/prompt-ratchet-history-test-2026-08-17)`` or

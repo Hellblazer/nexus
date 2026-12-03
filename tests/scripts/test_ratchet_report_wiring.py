@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: ci
+# guards: nexus-2jomg.4; .github/workflows/ci.yml
+# class: A
 """RDR-258 Phase 3 (nexus-2jomg.4): the tree-derived ceilings print their value lines, with a trend, where CI reads them.
 
 The sleep, file-size and context-budget ratchets are report mode: each prints one ``<name> value= baseline= ...

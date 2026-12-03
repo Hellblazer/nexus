@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: windows
+# guards: nexus-f9bgu.33, RDR-224; src/nexus
+# class: U
 """No bare ``"nx"`` or ``"schtasks"`` argv[0] in ``src/nexus`` (RDR-224,
 nexus-f9bgu.33, review S1).
 

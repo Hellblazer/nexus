@@ -1,3 +1,6 @@
+# owner: release
+# guards: nexus-hcdk3; scripts/check_engine_release_floor.py
+# class: A
 """nexus-hcdk3: ``--ledger-only`` and ``--client-precondition`` (the floor
 and the deploy-order modes of ``check_engine_release_floor.py``, once two
 scripts) must return the same ledger verdict for the same wire-contract ledger.

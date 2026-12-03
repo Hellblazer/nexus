@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: client
+# guards: nexus-ijue9.9, RDR-218; service/pom.xml,src/nexus/daemon
+# class: U
 
 """The JVM-fallback error's Java floor must match ``service/pom.xml``.
 

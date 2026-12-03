@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: ci
+# guards: nexus-h29w1; tests/db/test_write_seam_gate_integration.py
+# class: A
 """Assert the write-seam gate (nexus-h29w1) actually exercised the server.
 
 Used by the ci.yml write-seam-gate job after running the integration test.

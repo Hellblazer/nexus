@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: test-harness
+# guards: nexus-z0o2p.23, RDR-223; service/native-smoke.sh,tests/e2e/local-service-gate.sh,tests/_chunk_seed.py
+# class: A
 """RDR-223 P3.1 (nexus-z0o2p.23): no test reaches the three ownerless routes unless it says why.
 
 The engine refuses a write to ``/v1/vectors/upsert-chunks`` whose chashes have no live manifest row

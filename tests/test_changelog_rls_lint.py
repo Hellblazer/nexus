@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: engine
+# guards: nexus-1wjmq; service/src/main/resources/db/changelog
+# class: U
 """nexus-1wjmq / nexus-php10: FORCE-RLS changelog DML static-lint tripwire.
 
 Provenance: nexus-1wjmq (2026-07-08 v0.1.33 cloud deploy incident). Migration-time

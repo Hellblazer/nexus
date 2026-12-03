@@ -224,7 +224,8 @@ _PROTOCOL_HEAD = (
     "| Input Artifacts | nx store, nx memory, nx scratch, files |\n"
     "| Deliverable | What the agent should produce |\n"
     "| Quality Criteria | Checkbox list |\n\n"
-    "When a field is missing, recover before you ask: search T3, then T2 memory, then T1 scratch for the missing context"
+    "When a field is missing, recover before you ask: search T3, then T2 memory, then T1 scratch (not an independent reviewer, "
+    "as above) for the missing context"
 )
 
 #: The one clause only a beads project gets (nexus-y1ijm.2): a user's repository has no beads, and the plugin behaviour leg forbids

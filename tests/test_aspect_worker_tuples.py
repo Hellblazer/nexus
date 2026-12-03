@@ -33,6 +33,7 @@ fails 16; the stale-table-value check fails when the worker reads the variable.
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 import uuid
@@ -43,7 +44,9 @@ import httpx
 import pytest
 
 from nexus.aspect_extractor import AspectRecord, ExtractFail
+from nexus import aspect_worker_tuples as wt
 from nexus.aspect_worker import AspectExtractionWorker
+from nexus.catalog.factory import make_catalog_writer
 from tests._catalog_fixture_ops import register_real_doc_id
 
 pytestmark = pytest.mark.usefixtures("t2_service_env")
@@ -629,3 +632,138 @@ def _a_task_that_keeps_answering_409_is_nacked_dead_on_the_second(
     rows = _tasks(db)
     assert len(rows) == 1 and rows[0].claim_state == "dead", "S10: bounded: dead on the second 409"
     assert db.document_aspects.get_by_doc_id(doc) is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a drive-letter path is this host's own absolute form on Windows")
+def test_a_task_whose_file_is_on_another_host_is_handed_back_not_counted(
+    db: Any, tuple_events: list[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two hosts share one tenant, so they share the queue. A task whose source path is another
+    OS's absolute path (a drive letter on this POSIX host), with no ``source_uri`` from
+    ``file_routed_uri`` and none in the catalog row, ended as ``aspect_worker_unattributable_identity``
+    and was dead-lettered, every time ``nx aspects requeue-failed`` revived it. One journey on the real
+    engine queue, with an extractor that counts its calls:
+
+    - H1: placement is decided BEFORE extraction. Six such tasks are released: attempts 0, not dead, not
+      held, and the extractor is never called for them. The tasks that fail for a reason of their
+      own keep today's verdict, dead with an attempt counted: a chunk hash, a relative path, an
+      absolute POSIX path whose record has no ``source_uri`` (a defect of the record, so no
+      hand-back) and an extractor that raises. A foreign-form path whose catalog row DOES hold a
+      ``source_uri`` is placed here, extracted and persisted.
+    - H2: the hand-back cannot spin hot. A release carries no delay, so the worker pauses after a
+      batch that handed everything back, 30 s doubling to a 300 s cap; six cycles later the tasks are
+      still at attempts 0 (the template's max_attempts is 6, so a counted hand-back would have
+      dead-lettered them).
+    - H3: no starvation. The engine hands out the oldest task first, so six released tasks fill
+      a batch of five and hide a local task behind them; ``claim_batch`` walks past them and the local task
+      is extracted and acked, while the six stay queued at attempts 0 for the host that holds the files.
+    - H4: when the catalog row gets a ``source_uri`` (the repair for the empty one the Linux engine derives
+      from a Windows absolute path), the very same task is placed here, persisted and acked.
+    """
+    coll = f"rdr__nxhb-{uuid.uuid4().hex[:8]}__bge-base-en-v15-768__v1"
+    elsewhere = [f"D:\\repo\\docs\\rdr\\RDR-00{i}-other-host.md" for i in range(6)]
+    relative = "docs/rdr/RDR-010-relative.md"
+    chash = "ab" * 32
+    posix_abs = "/repo/docs/rdr/RDR-011-posix.md"
+    raises = "/repo/docs/rdr/RDR-012-raises.md"
+    with_uri = "D:\\repo\\docs\\rdr\\RDR-013-catalog-has-uri.md"
+    plain = [*elsewhere, relative, chash, posix_abs, raises]
+    docs = {p: _doc(f"h-{i}", coll) for i, p in enumerate(plain)}
+    docs[with_uri] = register_real_doc_id(
+        title=f"nx235w h-uri {uuid.uuid4().hex[:6]}", physical_collection=coll, source_uri="file:///D:/repo/docs/rdr/RDR-013-catalog-has-uri.md",
+    )
+    for path in (*plain, with_uri):
+        _out(db, docs[path], collection=coll, source=path)
+    calls: list[str] = []
+
+    def fake(content=None, source_path=None, collection=None, **kw: Any):
+        calls.append(source_path)
+        if source_path == raises:
+            raise ValueError("a real failure")
+        return _record(collection, source_path)  # no source_uri: what a host with no placement gets
+
+    monkeypatch.setattr("nexus.aspect_worker._extract_aspects", fake)
+    monkeypatch.setattr(  # a batch of two or more takes the batch extractor
+        "nexus.aspect_worker._extract_aspects_batch",
+        lambda items, **kw: [fake(None, s, c) for (c, s, *_rest) in items],
+    )
+    side = AspectExtractionWorker(poll_interval=0.1, batch_size=20)._tuple_side
+
+    # ── H1: placement before extraction; real failures keep their verdict ──────
+    claims, _ = side.claim_batch(park=False)
+    assert len(claims) == 11
+    for claim in claims:  # one at a time: the raising extractor must not take its neighbours with it
+        side.process([claim])
+    rows = _by_path(db)
+    for path in elsewhere:
+        assert rows[path].attempts == 0 and rows[path].claim_state not in ("dead", "claimed"), (
+            f"H1 {path}: handed back, not counted, not held"
+        )
+    for path in (relative, chash, posix_abs, raises):
+        assert rows[path].claim_state == "dead" and rows[path].attempts == 1, f"H1 {path}: a real failure, as before"
+    assert with_uri not in rows, "H1: the catalog gave the path a source_uri, so it was extracted and acked"
+    assert db.document_aspects.get_by_doc_id(docs[with_uri]) is not None
+    assert not set(calls) & set(elsewhere), f"H1: the extractor was called for a task another host owns: {calls}"
+    assert tuple_events.count("aspect_worker_source_not_on_this_host") == 6, tuple_events
+    for path in (*elsewhere, relative, chash, posix_abs, raises):
+        assert db.document_aspects.get_by_doc_id(docs[path]) is None, "H1: nothing else persisted"
+
+    # ── H2: all-handback batches pause, doubling to the cap ─────────────────────
+    side = _worker()._tuple_side  # batch of five: only five of the six are claimed, and none is extracted
+    pauses = []
+    for _ in range(6):
+        again, _ = side.claim_batch(park=False)
+        assert {c.attempts for c in again} == {0}, "H2: no attempt was counted by the earlier hand-backs"
+        side.process(again)
+        pauses.append(side.handback_pause_s())
+    assert pauses == [30.0, 60.0, 120.0, 240.0, 300.0, 300.0], pauses
+    rows = _by_path(db)
+    assert all(rows[p].attempts == 0 and rows[p].claim_state != "dead" for p in elsewhere), (
+        "H2: six cycles later the tasks are still live, at attempts 0"
+    )
+    assert not set(calls) & set(elsewhere)
+
+    # ── H3: a local task behind six released ones is still reached ──────────────
+    local_doc = _doc("h-local")
+    _out(db, local_doc, source="/local.md")  # a knowledge__ task, newer than all six
+    claims3, _ = side.claim_batch(park=False)
+    assert "/local.md" in {c.row.source_path for c in claims3 if c.row}, "H3: the walk reached the local task"
+    side.process(claims3)
+    assert db.document_aspects.get_by_doc_id(local_doc) is not None, "H3: the local task was extracted and persisted"
+    assert side.handback_pause_s() == 0.0, "H3: a batch that did other work resets the pause"
+    rows = _by_path(db)
+    assert "/local.md" not in rows, "H3: acked"
+    assert all(rows[p].attempts == 0 and rows[p].claim_state not in ("dead", "claimed") for p in elsewhere), (
+        "H3: the six are queued again for the host that holds the files"
+    )
+
+    # ── H4: the catalog row gets a source_uri, so this host places the task ─────
+    make_catalog_writer().update(docs[elsewhere[0]], source_uri="file:///D:/repo/docs/rdr/RDR-000-other-host.md")
+    again4, _ = side.claim_batch(park=False)
+    side.process(again4)
+    assert db.document_aspects.get_by_doc_id(docs[elsewhere[0]]) is not None, "H4: persisted once the row has a URI"
+    assert elsewhere[0] not in _by_path(db), "H4: acked"
+
+    # ── H5: a crash mid-batch releases the other-host claims, not the local one ─
+    class _Crash(BaseException):
+        pass
+
+    def crash(content=None, source_path=None, collection=None, **kw: Any):
+        raise _Crash(source_path)
+
+    monkeypatch.setattr("nexus.aspect_worker._extract_aspects", crash)
+    crash_doc = _doc("h-crash")
+    _out(db, crash_doc, source="/crash.md")  # behind the five still queued for the other host
+    side5 = _worker()._tuple_side
+    claims5, _ = side5.claim_batch(park=False)
+    assert "/crash.md" in {c.row.source_path for c in claims5 if c.row}, "H5: the walk reached the local task"
+    with pytest.raises(_Crash):
+        side5.process(claims5)
+    rows = _by_path(db)
+    assert all(rows[p].attempts == 0 and rows[p].claim_state is None for p in elsewhere[1:]), (
+        "H5: the other-host claims of the crashed batch are released, no attempt counted"
+    )
+    assert rows["/crash.md"].claim_state == "claimed", (
+        "H5: the crashing task's claim is left to lapse (the engine counts an attempt), not released: "
+        "a release resets it, so a task that kills its worker every time would never be dead-lettered"
+    )

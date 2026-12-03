@@ -68,31 +68,48 @@ def replace_with_retry(
     dst: str | os.PathLike[str],
     *,
     platform: str | None = None,
-    sleep: Callable[[float], None] = time.sleep,
-    replace: Callable[[str | os.PathLike[str], str | os.PathLike[str]], object] = os.replace,
+    sleep: Callable[[float], None] | None = None,
+    replace: Callable[[str | os.PathLike[str], str | os.PathLike[str]], object] | None = None,
+    delays: Sequence[float] | None = None,
+    raise_original: bool = False,
 ) -> None:
     """``os.replace(src, dst)``; on Windows a ``PermissionError`` is retried.
 
-    POSIX: one call, exactly as before. Windows: up to ``len(RETRY_DELAYS_S) +
-    1`` attempts, then :class:`ReplaceBlockedError` chained from the last
-    ``PermissionError``. Any other error propagates at once; only a sharing
-    violation is worth waiting for.
+    POSIX: one call, exactly as before. Windows: up to ``len(delays) + 1``
+    attempts, sleeping ``delays[i]`` after the i-th failure (``delays`` defaults
+    to :data:`RETRY_DELAYS_S`, read at call time), then
+    :class:`ReplaceBlockedError` chained from the last ``PermissionError``, or
+    that ``PermissionError`` itself when *raise_original* (a caller whose error
+    is not about an installed file, such as a credentials write, where the
+    "stop the storage service" remedy would mislead). Any other error
+    propagates at once; only a sharing violation or a scanner's hold (WinError
+    32, WinError 5) is worth waiting for.
     """
+    # Resolved at call time, so a test that patches this module's ``os`` or ``time`` is seen.
+    if replace is None:
+        replace = os.replace
+    if sleep is None:
+        sleep = time.sleep
     if not _is_windows(platform):
         replace(src, dst)
         return
+    if delays is None:
+        delays = RETRY_DELAYS_S  # read at call time, so a patched module global applies
     last: PermissionError | None = None
-    for attempt in range(len(RETRY_DELAYS_S) + 1):
+    for attempt in range(len(delays) + 1):
         try:
             replace(src, dst)
             return
         except PermissionError as exc:
             last = exc
-            if attempt < len(RETRY_DELAYS_S):
+            if attempt < len(delays):
                 _log.info(
                     "replace_retry", dst=str(dst), attempt=attempt + 1, error=str(exc),
                 )
-                sleep(RETRY_DELAYS_S[attempt])
+                sleep(delays[attempt])
+    if raise_original:
+        assert last is not None
+        raise last
     raise ReplaceBlockedError(
         f"cannot replace {dst}: it is held open ({last}). {_REMEDY}"
     ) from last

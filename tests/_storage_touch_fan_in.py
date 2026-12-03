@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: ci
+# guards: nexus-zv8i7; tests/_tenant_pool.py,tests/_storage_touch_guard.py
+# class: A
 """The fan-in half of the tenant-saving ratchet (nexus-zv8i7): sum the sweep reports of a
 whole run and check the total against ``tests/storage_touch_ceiling.toml``.
 

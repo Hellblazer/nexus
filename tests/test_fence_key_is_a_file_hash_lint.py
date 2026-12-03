@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-w8dzp; src/nexus
+# class: U
 """nexus-w8dzp: the PDF/markdown fence key reaching the writer seams is the source file's sha256.
 
 nexus-ypgbz stamps ``meta.content_hash`` with the fence key at ``doc_indexer._write_chunks_with_owner_rows``
