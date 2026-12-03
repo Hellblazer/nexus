@@ -187,7 +187,7 @@ class TestAudienceGate:
         assert mod._state_places(board, beads) == state
 
     def test_the_full_no_restore_notice_is_unchanged(self, mod) -> None:
-        text = mod._no_restore_notice(SID)
+        text = mod._no_restore_notice()
         assert "read your threads board entry" in text and "git status, the branch and `bd list --status=in_progress`." in text
         assert DIRECTIVE in text
 

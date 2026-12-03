@@ -413,12 +413,12 @@ def test_the_threads_writer_removes_the_old_heading_and_leaves_the_new_one() -> 
 
     entry = {
         "title": "s", "tags": "",
-        "content": f"session: {_SID}\n\n## Work\nref: x\n\n## aura: develop CI red\nstate: old\n\n"
+        "content": "identity: i7\n\n## Work\nref: x\n\n## aura: develop CI red\nstate: old\n\n"
         "## aura: develop CI red (nexus-develop)\nstate: new\n",
     }
     store = [dict(entry)]
     writer = ThreadsBlockWriter(
-        _SID, read_entries=lambda: list(store),
+        _SID, read_entries=lambda: list(store), identity="i7",
         put=lambda title, content, tags: store.__setitem__(0, {"title": title, "content": content, "tags": tags}),
     )
     assert writer.remove_block("ci_develop_red", "develop CI red") is True
