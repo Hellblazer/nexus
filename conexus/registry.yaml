@@ -368,6 +368,13 @@ standalone_skills:
       - "catch gaps and codebase misalignment in a plan"
     tools: []
 
+  tutorial:
+    description: "Teaches nexus by doing: one lesson at a time in a removable sandbox, with a resumable progress note and reset and cleanup arguments"
+    triggers:
+      - "learn nexus, be taught or walked through nexus"
+      - "resume, reset or clean up the nexus tutorial"
+    tools: []
+
   upgrade:
     description: "Guided upgrade — preview via nx upgrade --dry-run and nx doctor, then run nx upgrade; thin surface over the RDR-185 upgrade ladder"
     triggers:

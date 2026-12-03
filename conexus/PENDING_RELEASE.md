@@ -54,5 +54,9 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `conexus/skills/mailbox/SKILL.md`: mail is addressed by identity id or seat name; the session mailbox, the `directory/<name>` lease and `nx tuple directory` are gone (nexus-hczdo.2.1)
 - `conexus/skills/peer-messaging/SKILL.md`: a send to a peer goes to its identity id or seat name, never a session id or `ListAgents` name (nexus-hczdo.2.1)
 - `conexus/skills/orchestration/SKILL.md`: the T1 scope note no longer names the retired machine-wide `current_session` file; a process's session id is `NX_SESSION_ID`, `CLAUDE_CODE_SESSION_ID` or its own identity token file (RDR-253 Phase 2, nexus-hczdo.2.1)
+- `conexus/skills/tutorial/SKILL.md`: new `tutorial` skill: the start-order loop, rules, progress note and cleanup guards, team lessons, agent-delegating sections (RDR-262 Phase 1)
+- `conexus/skills/tutorial/lessons/01-setup-and-tiers.md`: stub lesson 1, replaced by the full lesson in a later commit (RDR-262 Phase 1)
+- `conexus/registry.yaml`: `tutorial` under `standalone_skills` (RDR-262 Phase 1)
+- `conexus/README.md`: skill count 40 to 41 (RDR-262 Phase 1)
 
 ## Deferred to the next client release

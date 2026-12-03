@@ -84,6 +84,8 @@ conexus/skills/serena-code-nav/SKILL.md 4595
 conexus/skills/strategic-planning/SKILL.md 4509
 conexus/skills/substantive-critique/SKILL.md 4659
 conexus/skills/tumbler-footnotes/SKILL.md 4159
+conexus/skills/tutorial/SKILL.md 9463
+conexus/skills/tutorial/lessons/01-setup-and-tiers.md 155
 conexus/skills/upgrade/SKILL.md 12005
 conexus/skills/why-was-this-written/SKILL.md 4166
 conexus/skills/writing-nx-skills/SKILL.md 6032
