@@ -9697,7 +9697,7 @@ def mailbox_send(
     seat's identity, whose mailbox holds the mail until the seat binds. A session id is
     refused, naming the identity the session is bound to when the engine
     knows it: a session id changes at every `/clear`, so mail is addressed to
-    the identity, which does not (RDR-253 Phase 2). A name no seat holds is
+    the identity, which does not. A name no seat holds is
     refused; an ephemeral identity is reached by its id, never its display
     name. A retired alias past its 7-day grace is refused with "renamed to
     <new> on <date>". `from_address`, when given, must be an
@@ -9787,7 +9787,7 @@ def tuple_subscribe(
     the session claims only rows it did not render. `tuple_subscriptions`
     lists the set. Only board topics and the identity mailbox are delivered: a
     queue or a lock is refused naming `in`, and so is any `mailbox/<name>`
-    (the name lease is retired, RDR-253 Phase 2). At most 32 board topics.
+    (there is no name lease). At most 32 board topics.
 
     A board subscription starts 30 seconds before the subscribe call (clock
     skew): posts from then on are pushed, at most 100 per wait, one

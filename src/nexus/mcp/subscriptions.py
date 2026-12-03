@@ -278,8 +278,7 @@ class SubscriptionSet:
             raise SchemaViolationError(
                 f"{subspace!r} is not subscribable: mail goes to this session's identity mailbox"
                 + (f" ({self.identity_mailbox})" if self.identity_mailbox else " once the session is bound")
-                + ", which is delivered with no subscribe call, and a session id or name is not an address "
-                "(RDR-253 Phase 2)"
+                + ", which is delivered with no subscribe call, and a session id or name is not an address"
             )
         if _take_enabled(templates, subspace):
             raise SchemaViolationError(
