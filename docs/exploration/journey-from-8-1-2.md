@@ -1,6 +1,6 @@
 # From 8.1.2 to 8.5.15
 
-Nexus shipped twenty-five releases in the twenty-two days after 8.1.2 (10 November), so you are allowed to have missed a few. The Windows install no longer depends on directory junctions, which a security setting can block. Every collection has an id, and `nx backup` now reaches a cloud tenant and can restore into one. A Claude session keeps its identity across `/clear`, and two settings files decide the plugin's optional behaviour. Large data rewrites run as background jobs that you can watch, not as work the engine does while it starts.
+Nexus shipped twenty-five releases in the twenty-two days after 8.1.2 (10 November). The Windows install no longer depends on directory junctions, which a security setting can block. Every collection has an id, and `nx backup` now reaches a cloud tenant and can restore into one. A Claude session keeps its identity across `/clear`, and two settings files decide the plugin's optional behaviour. Large data rewrites run as background jobs that you can watch, not as work the engine does while it starts.
 
 This page continues [From 7.6.1 to 8.1.2](journey-from-7-6-1.md). It groups the changes by what you notice, not by release, and each change names the release where you first see it. Near the end, a short list says what an upgrade from 8.1.x does by itself and what it leaves for you.
 
