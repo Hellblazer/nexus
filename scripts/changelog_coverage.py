@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: release
+# guards: nexus-2jomg.5; CHANGELOG.md
+# class: A
 """The missing-fragment detector: a commit that changes shipped code and has no changelog fragment naming its bead
 (RDR-258 Phase 4, nexus-2jomg.5).
 

@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: ci
+# guards: nexus-bocft; scripts/select_affected_tests.py
+# class: A
 """RDR-258 test selection: ``scripts/select_affected_tests.py`` picks the test files a change can reach.
 
 Each test builds a tiny repo tree, so the selection rules are pinned independent of today's corpus.

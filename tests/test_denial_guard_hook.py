@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-h0krx; conexus/evals/o21-denial-stop-path-token/denial-guard/hooks/guard.py
+# class: A
 """The denial-stop eval cases (o21 to o27) carry a stub guard hook. The corpus lint checks its copies are
 identical and the graders' regexes; this drives the hook itself. It pipes hook JSON for each of the four
 rules into guard.py in a temp project, and asserts the DENY and ALLOW log lines, the denial JSON on stdout

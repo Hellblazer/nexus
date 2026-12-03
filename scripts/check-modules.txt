@@ -11,10 +11,12 @@ scripts/assert_rehearsal_ran.py
 scripts/assert_rerank_inference_ran.py
 scripts/assert_write_seam_ran.py
 scripts/audit_install_lock.py
+scripts/changelog_coverage.py
 scripts/changelog_fold.py
 scripts/check_dependency_drift.py
 scripts/check_engine_cut_riders.py
 scripts/check_engine_release_floor.py
+scripts/check_engine_release_pairing.py
 scripts/check_junit_floor.py
 scripts/check_mcpb_resolve.py
 scripts/check_native_data_move_boot.py
@@ -84,6 +86,7 @@ tests/test_native_smoke_scratch_dir_lint.py
 tests/test_p31_superseded_by_check_precondition_lint.py
 tests/test_pdf_stack_entry_point_census.py
 tests/test_plugin_audience_lint.py
+tests/test_plugin_ledger_gate_wiring.py
 tests/test_plugin_release_drift_ledger.py
 tests/test_q81g7_manager_tripwire.py
 tests/test_rdr155_p4b_deletion_gate.py

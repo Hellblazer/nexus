@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-ec37o; conexus/hooks/hooks.json,conexus/hooks/scripts
+# class: U
 """nexus-ec37o residual 2: a repository's ``OPENSSL_CONF`` and ``SSLKEYLOGFILE`` are dropped BEFORE OpenSSL starts.
 
 OpenSSL reads ``OPENSSL_CONF`` when it initialises, which any import of ``hashlib``, ``ssl``, ``http.client`` or

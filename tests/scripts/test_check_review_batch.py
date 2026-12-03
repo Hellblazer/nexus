@@ -188,13 +188,18 @@ def test_the_markdown_names_every_check_its_count_and_both_bounds(tmp_path):
     assert "this extraction: at most 42" in text and "the RDR's own figure: about 122" in text and "286 others" in text
 
 
-def test_the_real_extraction_loads_and_proposes_nothing_on_a_tree_with_no_class_headers():
+def test_the_real_extraction_loads_and_batches_only_class_a_checks_on_a_tree_with_class_headers():
     extraction = ROOT / "scripts/red-run-data/red-run-extraction-2026-09-23_2026-11-23.jsonl.gz"
     base = cr.load_baseline(extraction)
     assert base.total_runs == 788 and base.accounting_runs == 470, "the Phase 0 baseline"
     out = cr.build_batch(base, ROOT, size=50)
     assert out["bound_from_this_extraction"]["accounting_runs_max"] == 136 and out["bound_from_this_extraction"]["other_runs"] == 318
     assert out["bound_from_rdr"]["accounting_runs_max"] == 122 and out["before"]["other_runs"] == 318
-    assert out["batch"] == [], "no module on this tree carries a class: header, so nothing is classified and nothing may be batched; when scripts/check_headers.py's headers land this assertion is the one to revisit"
-    assert len(out["unclassified"]) > 50 and all(c["class"] == "A" for c in out["batch"])
+    # The class headers (scripts/check_headers.py) have landed: a check whose modules all say class A may be batched, nothing else.
+    assert out["batch"] and len(out["batch"]) <= 50, "headed class-A checks are proposed, at most the batch size"
+    assert all(c["class"] == "A" for c in out["batch"])
+    for c in out["batch"]:
+        heads = [cr.read_header_file(ROOT / m) for m in c["modules"]]
+        assert heads and all(h is not None and h.klass == "A" for h in heads), c["check"]
+    assert not {c["check"] for c in out["batch"]} & {c["check"] for c in out["unclassified"]}
     assert sum(out["other_breakdown"].values()) == 318

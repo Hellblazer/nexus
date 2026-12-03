@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-3ceda.12, nexus-2jomg.4; conexus/agents,conexus/commands,conexus/resources
+# class: A
 """RDR-258 Phase 3 (nexus-2jomg.4): the context budgets are report mode with one alarm line on the TOTAL bytes.
 
 Sam's ruling, 2026-11-28: the check fails only above 850,000 total bytes (810,501 today) or for a NEW context file with

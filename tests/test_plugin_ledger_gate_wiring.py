@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: release
+# guards: nexus-2jomg.5; .github/workflows/ci.yml,.github/workflows/plugin-drift-ledger.yml
+# class: A
 """The plugin ledger is a gate on the pull request into main (RDR-258 Phase 4, nexus-2jomg.5; Sam, 2026-11-27).
 
 ci.yml's ``plugin-ledger-gate`` job calls ``plugin-drift-ledger.yml`` (a called workflow is a job ``pytest-gate`` can ``need``),

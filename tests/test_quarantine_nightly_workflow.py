@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: ci
+# guards: nexus-2jomg.6; .github/workflows/quarantine-nightly.yml
+# class: A
 """RDR-258 Phase 5 (nexus-2jomg.6): the nightly quarantine workflow keeps the CI cost rules and its own rules.
 
 ``.github/workflows/quarantine-nightly.yml`` runs only the registry's tests, several passes a night. Checked here,

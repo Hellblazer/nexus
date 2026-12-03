@@ -144,12 +144,20 @@ batches: in report mode the floor would let the U gate skip-pass.
   `tests/scripts/test_check_engine_release_floor.py`, `tests/test_mcpb_resolve_gate.py`, `tests/test_plugin_ledger.py` and
   `tests/test_plugin_ledger_module.py`, among others). The one exception is `tests/test_check_junit_floor.py`, which is
   listed because review named it.
+- Added on develop after the first sweep (rebase, 2026-12-03): eight marked modules and three listed ones (`check_engine_release_pairing`,
+  `changelog_coverage`, `test_plugin_ledger_gate_wiring`) joined the table. Left out by the same rule: `scripts/ledger_mode.py`
+  and the `tests/_*ledger*` helpers (switches and shared fixtures, not checks); the report writers (`class_a_report`,
+  `check_review`, `quarantine_report`, `red_run_*`, `git_target_soak_report`, `denial_reroute_scan`), which measure the checks
+  and gate nothing; and the unit tests of those scripts, which share the script's header (`test_ledger_mode`,
+  `test_push_check_gate_ledger`, `test_changelog_coverage`, `test_check_review*`, `test_class_a_*`, `test_*_report_mode`
+  beyond the marked ones). `tests/test_windows_git_guard_job_workflow.py` pins a workflow job's shape like its sibling
+  `test_windows_release_legs_workflow.py`, which carries no marker and no header either.
 - Not swept: modules whose names say only `guard`, `pin` or `parity` and carry no marker (about 100). A check among them
   goes in `scripts/check-modules.txt` with a header and a row here.
 
 ## The table
 
-327 modules: 126 class U, 201 class A.
+338 modules: 128 class U, 210 class A.
 
 | Module | Class | Owner | Why |
 | --- | --- | --- | --- |
@@ -162,10 +170,12 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `scripts/assert_rerank_inference_ran.py` | A | ci | vacuity floor (RDR-258 table: A, apparatus) for the cross-encoder inference tests |
 | `scripts/assert_write_seam_ran.py` | A | ci | vacuity floor (RDR-258 table: A, apparatus); the gate it floors is the class-U write-seam gate |
 | `scripts/audit_install_lock.py` | U | release | a shipped lock that carries known advisories reaches every user install; a weekly watch that reports and does not block |
+| `scripts/changelog_coverage.py` | A | release | a commit that changes shipped code with no changelog fragment: release bookkeeping; the ledger is changelog/unreleased and is not named in guards |
 | `scripts/changelog_fold.py` | A | release | RDR-258 table: A, process (changelog fragments); the ledger is changelog/unreleased and is not named in guards |
 | `scripts/check_dependency_drift.py` | U | client | a fresh resolution that breaks inside our bounds breaks an unpinned install; a weekly watch that reports and does not block; low confidence |
 | `scripts/check_engine_cut_riders.py` | A | release | published engine binaries over a size ceiling: download size, no function lost; low confidence |
 | `scripts/check_engine_release_floor.py` | U | release | a release that pins a stale or unreleased engine leaves a user's client and engine mismatched |
+| `scripts/check_engine_release_pairing.py` | U | release | an engine tag cut from develop is scanned for an undeclared both-halves change, as the client's is; same failure as the wire-ledger check |
 | `scripts/check_junit_floor.py` | A | ci | vacuity floor (RDR-258 table: A, apparatus) for the Windows conformance run |
 | `scripts/check_mcpb_resolve.py` | U | release | RDR-258 table: U; a bundle whose lock cannot resolve fails a Claude Desktop user's install |
 | `scripts/check_native_data_move_boot.py` | U | engine | a native engine that cannot boot the data-move changesets fails a user's start |
@@ -203,6 +213,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/daemon/test_java_floor_matches_pom.py` | U | client | the JVM-fallback error tells a user which JDK to install; it must match the pom |
 | `tests/daemon/test_lifecycle_gate.py` | A | client | a lifecycle fix lands in the shared primitive, never one tier's copy: a code-shape rule |
 | `tests/daemon/test_rdr161_native_only_gate.py` | A | client | the expunged JVM dual-mode install path stays gone: deleted code stays deleted |
+| `tests/db/test_fake_engine_constraint_parity.py` | A | test-harness | an engine constraint that no in-process fake ledger names; report mode (`class_a`); a fake is test machinery, a user never meets it |
 | `tests/db/test_http_t2_store_parity.py` | U | client | every Http T2 store must meet the frozen contract; a store that drifts fails a user's T2 call |
 | `tests/db/test_pg_gate_is_self_provisioning.py` | A | test-harness | no test gates itself on an ambient PostgreSQL install |
 | `tests/db/test_tuple_size_limits_parity.py` | U | engine | the tuple size limits must agree in engine and client; drift gives a user the wrong rejection |
@@ -220,16 +231,20 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/scripts/test_cloud_leg.py` | A | release | offline plumbing tests of the pre-tag cloud leg harness |
 | `tests/scripts/test_cloud_leg_header_census.py` | A | release | coverage census of the cloud leg's header drive; the leg is the gate, this keeps it complete |
 | `tests/scripts/test_context_budgets.py` | A | plugin | tests of the context-size ceiling script: repo shape |
+| `tests/scripts/test_context_budgets_report_mode.py` | A | plugin | tests of the context-size report mode and its total-bytes alarm line: repo shape |
 | `tests/scripts/test_ddl_ratchet_wiring.py` | A | ci | the DDL ratchet is called where CI can see it: CI cost wiring |
 | `tests/scripts/test_e2e_python_resolver.py` | A | test-harness | e2e harness picks its interpreter |
 | `tests/scripts/test_engine_bundle_canary.py` | A | release | tests of the engine-bundle canary script's parse and exit logic |
 | `tests/scripts/test_file_size_ratchet.py` | A | test-harness | tests of the file-size ratchet: repo shape |
+| `tests/scripts/test_file_size_report_mode.py` | A | test-harness | tests of the file-size ratchet's report mode and its total-excess alarm line: repo shape |
 | `tests/scripts/test_hook_harness_launcher_form.py` | A | test-harness | hook e2e harnesses read the launcher form |
 | `tests/scripts/test_ledger_gate_parity.py` | A | release | the two modes of the engine release floor check must agree on the ledger verdict: release wiring |
 | `tests/scripts/test_list_data_effects.py` | A | release | tests of a release-notes tool |
+| `tests/scripts/test_ratchet_report_wiring.py` | A | ci | the ratchets' value lines and history cache are wired where CI reads them: CI wiring |
 | `tests/scripts/test_release_skill_fast_lane.py` | A | release | the release skill's fast-lane section exists: process text |
 | `tests/scripts/test_scrub_check.py` | A | release | tests of the scrub gate; the gate's class is A (see the scrub gate row) |
 | `tests/scripts/test_select_affected_integration_tests.py` | A | ci | tests of the affected-integration selector |
+| `tests/scripts/test_select_affected_tests.py` | A | ci | mixed module: the marked check is the census-selector drift guard (report mode, `class_a`); the rest are tests of the selector |
 | `tests/scripts/test_sleep_ratchet.py` | A | test-harness | tests of the sleep ratchet: repo shape |
 | `tests/scripts/test_storage_touch_fan_in_wiring.py` | A | ci | tenant-saving ratchet wiring: CI tenant cost |
 | `tests/test_agent_conditional_wording_lint.py` | U | plugin | agent markdown reaches every user as written; it must not assume the user tracks work in beads |
@@ -283,6 +298,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_cotmr_fire_store_chains_fence_coverage_gate.py` | A | test-harness | fence coverage for one hook call site: test isolation |
 | `tests/test_ddl_uncounted_clusters_lint.py` | A | ci | DDL counter sees every test cluster: CI cost accounting |
 | `tests/test_decision_coverage_census.py` | A | plugin | tests of a measurement instrument for agent reasoning coverage; no failure a user receives |
+| `tests/test_denial_guard_hook.py` | A | plugin | the stub guard hook the denial-stop eval cases carry: eval apparatus, not a shipped hook |
 | `tests/test_dependency_bounds_lint.py` | U | client | an unbounded dependency resolved fresh to a breaking major and broke installs |
 | `tests/test_detached_spawn_cwd_lint.py` | U | client | a detached process that inherits a deleted worktree cwd dies on a user's box |
 | `tests/test_doc_skill_decay_lint.py` | U | plugin | scans the shipped conexus skills and the repo skills for dangling paths, dead globs and broken shell, the same shape as plugin_markdown_paths |
@@ -305,6 +321,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_e2e_pdf_installs_carry_overrides.py` | A | test-harness | e2e harness install flags |
 | `tests/test_ec37o_bearer_transport_lint.py` | U | client | a bearer token must not follow a redirect: credential leak on a user's connection |
 | `tests/test_ec37o_credential_read_lint.py` | U | client | a stored credential goes only to its own origin |
+| `tests/test_ec37o_hook_openssl_env.py` | U | plugin | a hook script must drop a repository's OPENSSL_CONF before OpenSSL starts, or the repository loads code into a user's session |
 | `tests/test_engine_ready_log_line_lint.py` | A | test-harness | the substrate waits for a log line that must still exist |
 | `tests/test_engine_test_http_timeout_lint.py` | A | test-harness | engine test tree uses timeouts so a run cannot hang |
 | `tests/test_eval_corpus_lint.py` | A | plugin | eval corpus files parse |
@@ -385,6 +402,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_plugin_audience_lint.py` | U | plugin | the audience manifest declares who every hook, rule and injected text is for; a wrong audience puts developer text in front of a user |
 | `tests/test_plugin_channel_retired.py` | A | release | a retired release channel stays retired: process |
 | `tests/test_plugin_docs_agree_with_their_sources.py` | U | plugin | plugin READMEs state what the shipped file does |
+| `tests/test_plugin_ledger_gate_wiring.py` | A | release | ci.yml runs the plugin ledger as a gate on a pull request into main: release wiring |
 | `tests/test_plugin_markdown_paths_lint.py` | U | plugin | plugin text names a path an agent can open |
 | `tests/test_plugin_release_drift_ledger.py` | A | release | RDR-258 table: A, process (plugin ledger); the ledger conexus/PENDING_RELEASE.md is not named in guards |
 | `tests/test_plugin_structure.py` | U | plugin | the plugin's structure, as Claude Code loads it |
@@ -399,6 +417,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_psql_subprocess_encoding_lint.py` | A | test-harness | text-mode psql calls in tests name an encoding |
 | `tests/test_q81g7_history_readers_are_public_qualified.py` | U | client | readers of the Liquibase tables name the schema, or a user's client reads the wrong one; low confidence |
 | `tests/test_q81g7_manager_tripwire.py` | A | test-harness | no test reaches a real service manager with a mutating verb: protects a developer's box |
+| `tests/test_quarantine_nightly_workflow.py` | A | ci | the nightly quarantine workflow keeps the CI cost rules: CI wiring |
 | `tests/test_rdr155_p4b_deletion_gate.py` | A | client | the Chroma-era deletion set stays deleted |
 | `tests/test_rdr188_tripwires.py` | U | client | zero client Voyage consumption on the search path: a regression spends a user's paid quota |
 | `tests/test_rdr192_pins_not_integration_marked_lint.py` | A | test-harness | pins must run in a routine gate |
