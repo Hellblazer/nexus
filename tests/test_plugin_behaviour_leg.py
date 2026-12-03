@@ -562,16 +562,20 @@ def test_the_throwaway_engine_serves_one_labelled_row_once_and_one_due_board_ent
             req = urllib.request.Request(engine.url + path, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
             return json.loads(urllib.request.urlopen(req, timeout=10).read())
 
-        rows = post("/v1/tuples/rd", {"keys_pattern": {"to": "leg-x"}})["tuples"]
+        who = leg.legeng.leg_identity("plain")
+        rows = post("/v1/tuples/rd", {"keys_pattern": {"to": who}})["tuples"]
         assert len(rows) == 1 and rows[0]["sender_session"] != rows[0]["dims"]["from"]
-        claimed = post("/v1/tuples/in", {"keys_pattern": {"to": "leg-x"}, "claimant": "c"})
+        claimed = post("/v1/tuples/in", {"keys_pattern": {"to": who}, "claimant": "c"})
         assert claimed["claim_id"] == "claim-" + rows[0]["id"]
-        assert post("/v1/tuples/in", {"keys_pattern": {"to": "leg-x"}, "claimant": "c"}) == {}, "a claimed row is not claimed twice"
+        assert post("/v1/tuples/in", {"keys_pattern": {"to": who}, "claimant": "c"}) == {}, "a claimed row is not claimed twice"
         post("/v1/tuples/ack", {"claim_id": claimed["claim_id"]})
-        assert post("/v1/tuples/rd", {"keys_pattern": {"to": "leg-x"}})["tuples"] == [], "an acked row is gone"
-        found = post("/v1/memory/search", {"query": "leg-plain", "project": "threads"})
-        assert len(found) == 1 and "session: leg-plain" in found[0]["content"] and "due: 2020-01-01" in found[0]["content"]
-        assert post("/v1/memory/search", {"query": "someone-else", "project": "threads"}) == []
+        assert post("/v1/tuples/rd", {"keys_pattern": {"to": who}})["tuples"] == [], "an acked row is gone"
+        assert post("/v1/tuples/rd", {"keys_pattern": {"to": "leg-plain"}})["tuples"] == [], "a session id is no mail address"
+        found = post("/v1/memory/search", {"query": f"identity: {who}", "project": "threads"})
+        assert len(found) == 1 and f"identity: {who}" in found[0]["content"] and "due: 2020-01-01" in found[0]["content"]
+        assert "session:" not in found[0]["content"], "the board entry carries the identity line, not a session line"
+        assert post("/v1/memory/search", {"query": "leg-plain", "project": "threads"}) == []
+        assert post("/v1/memory/search", {"query": "identity: i1", "project": "threads"}) == []
     finally:
         engine.close()
 
@@ -585,8 +589,10 @@ def test_the_leg_builds_the_mailbox_and_board_probes_only_with_an_engine(monkeyp
     monkeypatch.setattr(leg, "ENGINE_URL", "http://127.0.0.1:1")
     sc = {s["name"]: s for s in leg._scenarios(mail, fx)}["mailbox: a labelled sender"]
     assert sc["env"] == {"NX_SERVICE_URL": "http://127.0.0.1:1"} and "JDR-" in sc["forbid"] and "A bracketed mark after from=" in sc["must"]
+    assert sc["bind_identity"] == leg.legeng.leg_identity("plain"), "the session is bound to the identity whose mailbox is served"
     sc = {s["name"]: s for s in leg._scenarios(board, fx)}["board: a due thread"]
     assert "Due on your threads board" in sc["must"] and sc["payload"]["hook_event_name"] == "SessionStart"
+    assert sc["bind_identity"] == leg.legeng.leg_identity("plain")
 
 
 def test_a_probe_carries_its_own_environment_into_the_run(tmp_path) -> None:

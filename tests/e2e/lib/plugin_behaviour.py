@@ -171,6 +171,7 @@ class Probe:
     forbid: tuple[str, ...] = ()    # the output carries none of these
     private_cfg: bool = False       # run with a fresh, empty config dir and fail if the hook leaves anything in it (U6c)
     env: dict = dataclasses.field(default_factory=dict)  # extra environment, e.g. the throwaway engine's URL for the data-backed fixtures
+    bind_identity: str = ""         # run in a config dir whose token file binds the payload's session to this identity (RDR-253 Phase 2)
 
 
 @dataclasses.dataclass
@@ -630,7 +631,8 @@ def build_probes(plugin: Path, manifest: dict, hooks_json: dict, fixtures: dict[
                     if only and only not in pid:
                         continue
                     extra = {"must": tuple(scenario.get("must", ())), "forbid": tuple(scenario.get("forbid", ())),
-                             "private_cfg": bool(scenario.get("private_cfg", False)), "env": dict(scenario.get("env", {}))}
+                             "private_cfg": bool(scenario.get("private_cfg", False)), "env": dict(scenario.get("env", {})),
+                             "bind_identity": str(scenario.get("bind_identity", ""))}
                     if reg["hook"].get("type") == "mcp_tool":
                         probes.append(Probe(pid, r["key"], fx.name, posture, "module", [], scenario["payload"], scenario.get("expect"),
                                             module_driver=SUBAGENT_START_DRIVER, **extra))
@@ -782,12 +784,19 @@ def run_probe(probe: Probe, env: dict[str, str], cwd: Path, timeout: float) -> O
     if probe.private_cfg:
         private = Path(tempfile.mkdtemp(prefix="plugin-behaviour-cfg.", dir=env.get("TMPDIR") or None))
         env = {**env, "NEXUS_CONFIG_DIR": str(private)}
+    bound: Path | None = None
+    if probe.bind_identity and probe.payload:
+        bound = Path(tempfile.mkdtemp(prefix="plugin-behaviour-bound.", dir=env.get("TMPDIR") or None))
+        legeng.bind_identity(bound, str(probe.payload["session_id"]), probe.bind_identity)
+        env = {**env, "NEXUS_CONFIG_DIR": str(bound)}
     try:
         proc = subprocess.run(argv, input=payload, capture_output=True, text=True, encoding="utf-8", errors="replace",
                               timeout=timeout, env=env, cwd=str(cwd), check=False)
         rc, out, err, note = proc.returncode, proc.stdout, proc.stderr, ""
     except subprocess.TimeoutExpired:
         rc, out, err, note = 124, "", "", f"timed out after {timeout}s"
+    if bound is not None:
+        shutil.rmtree(bound, ignore_errors=True)
     leaked: tuple[str, ...] = ()
     if private is not None:
         leaked = tuple(sorted(str(q.relative_to(private)) for q in private.rglob("*")))
