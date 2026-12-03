@@ -359,6 +359,19 @@ def test_commit_mix_counts_the_fixture_history(history: tuple[Path, dict[str, st
         rrr.commit_mix(repo, "2000-01-01", "2000-01-02", ref="origin/develop")
 
 
+def test_commit_mix_window_starts_at_midnight_not_at_the_time_of_day_of_the_run(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """git reads a bare ``--since=<date>`` as that date at the run's clock time, so a commit made just after
+    midnight on the first day dropped out of the window once the run started later in the day."""
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "develop")
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2026-01-05T00:00:30")
+    _commit(repo, "just after midnight", {"README.md": "x\n"})
+    _git(repo, "update-ref", "refs/remotes/origin/develop", _git(repo, "rev-parse", "HEAD"))
+    assert rrr.commit_mix(repo, "2026-01-05", "2026-01-05")["total"] == 1
+
+
 def test_commit_mix_prints_both_ledger_shares(tmp_path: Path, extraction: list[dict]) -> None:
     repo = tmp_path / "r"
     repo.mkdir()

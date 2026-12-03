@@ -1071,7 +1071,7 @@ def commit_mix(repo: Path, since: str, until: str, ref: str = "origin/develop") 
     count without them (258-research-3's rule), a subset of the commits the first one counts.
     """
     out = _git(repo, "log", "--no-merges", "--no-renames", "--name-only", "--format=@@%H",
-               f"--since={since}", f"--until={until}T23:59:59", ref)
+               f"--since={since}T00:00:00", f"--until={until}T23:59:59", ref)
     mix: collections.Counter[str] = collections.Counter()
     files: list[str] = []
 
