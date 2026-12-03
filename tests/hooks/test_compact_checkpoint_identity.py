@@ -6,6 +6,7 @@ Split from tests/hooks/test_compact_checkpoint.py, which is at its file-size cei
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import sys
 from pathlib import Path
@@ -33,7 +34,7 @@ class TestIdentityLine:
 
     STALE = "99999999-8888-4777-8666-555555555555"
 
-    def _drive(self, mod, monkeypatch, bodies: dict[str, str], identity: str):
+    def _drive(self, mod, monkeypatch, bodies: dict[str, tuple[str, str]], identity: str):
         searches: list[str] = []
 
         def fake(args, cwd, timeout):
@@ -119,6 +120,65 @@ class TestIdentityLine:
         assert _identity_lookup.lookup(self.STALE.upper(), tmp_path) == ("i12", "tok")
         assert _identity_lookup.lookup("00000000-0000-4000-8000-000000000000", tmp_path) == ("", "")
         assert _identity_lookup.lookup(SID, tmp_path / "absent") == ("", "")
+
+
+class TestParenthesizedTitle:
+    """GH #1685: an ephemeral's board title is ``<display name> (<id>)``. Its heading in the checkpoint then holds
+    parentheses, which inject's board check once read as the end of the title."""
+
+    TITLE = "nx-shake857 (i12)"
+    BODY = "identity: i12\n## Shake\nstate: going\n"
+
+    @pytest.fixture()
+    def pre_ran(self, mod, tmp_path: Path, monkeypatch) -> Path:
+        """``run_pre`` over a board whose one entry is titled ``TITLE``; returns the checkpoint it wrote."""
+        config = tmp_path / "config"
+        (config / "identity").mkdir(parents=True)
+        (config / "identity" / "4242.1.token").write_text(json.dumps({
+            "identity": "i12", "generation": 1, "token": "tok", "session_id": SID, "session_ids": [SID], "pid": 4242,
+            "started_at": 1}), encoding="utf-8")
+        monkeypatch.setenv("NEXUS_CONFIG_DIR", str(config))
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+        project = tmp_path / "project"
+        (project / ".git").mkdir(parents=True)
+        monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(project))
+
+        def fake(args, cwd, timeout):
+            if args[1] == "search":
+                return f"[7] threads/{self.TITLE}  (-, 2026-11-18T20:00:00Z)", None
+            if args[1] == "get":
+                return self.BODY, None
+            return "", None
+
+        monkeypatch.setattr(mod, "_run_nx", fake)
+        monkeypatch.setattr(mod, "_session_name", lambda _sid: "nx-shake857")
+        monkeypatch.setattr(mod, "_git_worktrees", lambda _cwd, _timeout: [])
+        # the running-work section runs the real `nx` (a storage touch), and this test is about the board heading
+        monkeypatch.setattr(mod, "_running_work_section", lambda _cwd: [])
+        outcome = mod.run_pre({"session_id": SID, "trigger": "auto", "cwd": str(project)})
+        assert "board: identity" in outcome, outcome
+        return config / "compact-checkpoints" / f"{SID}.md"
+
+    def test_inject_still_names_the_board_after_pre_found_the_entry_by_its_identity_line(
+        self, mod, pre_ran: Path, tmp_path: Path, monkeypatch,
+    ) -> None:
+        text = pre_ran.read_text(encoding="utf-8")
+        assert f"## Threads board entry (threads/{self.TITLE})\n" in text and "## Shake" in text
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({
+            "session_id": SID, "source": "compact", "cwd": str(tmp_path / "project")})))
+        out = io.StringIO()
+        monkeypatch.setattr(sys, "stdout", out)
+        assert mod.main(["inject"]) == 0
+        context = json.loads(out.getvalue())["hookSpecificOutput"]["additionalContext"]
+        intro = context.split("## Threads board entry")[0]
+        assert "the threads board" in intro, "the project has no beads, so the board words appear only when the board is known"
+
+    @pytest.mark.parametrize("title", ["linda", "nx-shake857 (i12)", "a (b) (c)", "tail )"])
+    def test_a_board_heading_is_known_whatever_parentheses_its_title_holds(self, mod, title: str) -> None:
+        checkpoint = f"# Compaction checkpoint\n\n## Threads board entry (threads/{title})\n\nidentity: i12\n"
+        assert mod._board_known(checkpoint, {}) is True
+        absent = f"## Threads board entry (threads/{title})\n\n[no board entry: nothing found]\n"
+        assert mod._board_known(absent, {}) is False
 
 
 def test_the_no_checkpoint_notice_tells_the_session_to_look_for_its_identity_line(mod) -> None:

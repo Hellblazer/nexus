@@ -338,7 +338,8 @@ def _board_known(checkpoint: str | None, payload: dict) -> bool:
     """Whether the compaction text may name the threads board: only when the checkpoint pre wrote shows pre found an entry.
     With no checkpoint to read, inject cannot ask the service (it makes no ``nx`` call), so the board is not named."""
     if checkpoint is not None:
-        heading = re.search(rf"(?m)^## Threads board entry \({_BOARD_PROJECT}/[^)\n]*\)\n+(.*)$", checkpoint)
+        # the title may carry parentheses (an ephemeral's is `<name> (i12)`), so the heading ends at its line end
+        heading = re.search(rf"(?m)^## Threads board entry \({_BOARD_PROJECT}/[^\n]*\)[ \t]*\n+(.*)$", checkpoint)
         if heading is not None and not heading.group(1).startswith("[no board entry"):
             return True
     return False

@@ -356,6 +356,8 @@ def show_lines(env: IdentityEnv, view: Mapping[str, Any]) -> list[str]:
     title = board_title(identity=str(view["id"]), alias=view.get("name"), display_name=view.get("display_name"))
     lines = [head,
              f"  board title {title}",
+             # the entry is found by this line, not by its title (RDR-253 Phase 2; GH #1685)
+             f"  board entry first line identity: {view['id']}",
              f"  state {view.get('state')}, liveness {view.get('liveness')}, generation {view.get('generation')}, "
              f"lease {view.get('lease')}",
              f"  {_holder_line(view)}",
