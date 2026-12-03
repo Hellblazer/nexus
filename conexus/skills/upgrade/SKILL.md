@@ -21,7 +21,9 @@ attached — holders keep running from their own generation and converge at thei
 next spawn. On a box that still has the older `uv tool install` copy, the same
 command moves it onto the generation layout and keeps its extras. Do not use
 `uv tool upgrade conexus` or `uv tool install --force conexus` to upgrade. They do not upgrade a
-generation install and can take the `nx` shims back; `nx self install` puts them back.
+generation install and can take the `nx` shims back; `nx self install` puts them back. The one
+exception is a CLI older than 7.20.0 installed with `uv tool install`: it refuses `nx self install`,
+so run `uv tool upgrade conexus` first, then `nx self install` (the `/conexus:setup` command says so).
 
 `nx upgrade` installs the engine this version pins (and, on a local install, the
 PostgreSQL bundle), carries PDF support forward, restarts a running storage

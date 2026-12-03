@@ -74,7 +74,7 @@ nx doctor                               # no line may show ✗; read every ⚠ l
 
 The commands are the same on every platform. A bare `uv tool install conexus` carries no torch, so Linux needs no extra flag here; the PDF install described above names the CPU build of torch for you.
 
-No line of `nx doctor` may show ✗; read every ⚠ line. A ⚠ row is a soft warning and does not change the exit code. Right after `nx self install`, `Orphan uv install` is expected: it clears when a later `nx self install` or `nx self gc` removes the old uv copy once nothing runs from it.
+No line of `nx doctor` may show ✗, except "Vector service (/v1/vectors)" on a CLI-only install, which shows ✗ until you set up a service; read every ⚠ line. A ⚠ row is a soft warning and does not change the exit code. Right after `nx self install`, `Orphan uv install` is expected: it clears when a later `nx self install` or `nx self gc` removes the old uv copy once nothing runs from it.
 
 If `nx` is not found after the first command, put `~/.local/bin` on your PATH (`uv tool update-shell` does it). On Windows, `nx self install` adds `tools\bin` to your user PATH, so open a new PowerShell window afterwards and restart Claude Code if it was open.
 

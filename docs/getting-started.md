@@ -77,7 +77,7 @@ The commands are the same on every platform. Then add the plugin with the two li
 
 `nx` must be on your PATH. On macOS and Linux that means `~/.local/bin`; if `nx` is not found after the first command, `uv tool update-shell` puts it there. On Windows, `nx self install` adds `tools\bin` to your user PATH, so open a new PowerShell window afterwards and restart Claude Code if it was open. [Installing nexus on Windows](windows-install.md) has that platform's prerequisites.
 
-`nx doctor` prints one row per check. No row may show `✗`: fix any that does (the command then exits 1, or 2 when nothing will start). A `⚠` row is a soft warning and leaves the exit code at 0, but read it. Right after `nx self install`, `Orphan uv install` is expected: the old uv copy is registered for removal, and a later `nx self install` or `nx self gc` removes it once nothing runs from it.
+`nx doctor` prints one row per check. No row may show `✗`: fix any that does (the command then exits 1, or 2 when nothing will start). The one exception is a CLI-only install, where "Vector service (/v1/vectors)" shows `✗` until you set up a service. A `⚠` row is a soft warning and leaves the exit code at 0, but read it. Right after `nx self install`, `Orphan uv install` is expected: the old uv copy is registered for removal, and a later `nx self install` or `nx self gc` removes it once nothing runs from it.
 
 ### PDF support installs on first use
 
