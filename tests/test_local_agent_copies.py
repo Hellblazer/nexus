@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-y1ijm.3,nexus-y1ijm.4; .claude/agents,.nexus/project.json
+# class: A
 """The local copies of the five read-only conexus agents are what ``scripts/gen_local_agents.py`` writes (RDR-261 Phase 2 Step 4).
 
 nexus keeps ``.claude/agents/nexus-<name>.md`` for ``code-review-expert``, ``substantive-critic``, ``deep-analyst``,

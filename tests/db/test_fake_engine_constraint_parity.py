@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # owner: test-harness
-# guards: nexus-clfse.3; src/nexus/db/fake_engine/constraints.py,service/src/main/resources/db/changelog
+# guards: nexus-clfse.3; src/nexus/db/fake_engine,src/nexus/db/inmemory_pipeline.py,tests/_engine_constraint_scan.py
 # class: A
 """A constraint added to the engine's schema cannot pass an in-process fake in silence (nexus-clfse.3).
 

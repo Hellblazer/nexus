@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-sby49; src/nexus/memory_curate/gate_ttl.py,src/nexus/health.py,src/nexus/db/t1.py
+# class: A
 """CLI text a user reads names no person of the project (nexus-sby49, the plugin leak audit R6 to R8).
 
 Three messages named Sam or Hal: the memory gate's missing-dry-run error, two ``nx doctor`` details about a leftover SQLite file,

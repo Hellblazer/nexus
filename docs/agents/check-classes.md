@@ -25,7 +25,7 @@ reads. A defect in a migration, a hook, a shipped skill, a CLI help line or a do
 about how tests, CI, release bookkeeping or repository text are written is A, even when it was born from an incident. A
 rollback shape rule is A: no user runs a rollback. Phase 0's report can move a check from A to U when it shows a product catch (RDR-258 Phase 0 step 3), and never from U to
 A for lack of a catch. A correction of a class on the merits during a first review (a check that was classed wrong, not one
-that has caught nothing) goes to Sam. 20 rows say `low confidence` in the Why column: a defensible call that Sam or the report may
+that has caught nothing) goes to Sam. 21 rows say `low confidence` in the Why column: a defensible call that Sam or the report may
 flip.
 
 ## `owner`
@@ -134,7 +134,8 @@ batches: in report mode the floor would let the U gate skip-pass.
   of the test suite's own machinery (it scans files, parses workflows, poms or docs, or pins a value across files), or it
   measures one. A module that runs product behaviour is not a check. The marker rule finds the marked ones. For the rest I
   swept the names `_lint`, `_census`, `_ratchet`, `tripwire`, `_ledger`, `_floor` and `_gate` in `tests/` and `scripts/`:
-  155 unmarked candidates, 63 added to `scripts/check-modules.txt`.
+  at the first sweep 155 unmarked candidates, 63 of them added to `scripts/check-modules.txt`. Later additions follow the
+  rule, not the name sweep, so the list in the file is the count.
 - Left out of that sweep, because they run product behaviour or are not a check: the engine-floor, sensitivity and
   version gates, the index-run, install, owner and collection-row censuses (product features), the RDR-232 coverage ledger,
   helper modules (`tests/_collection_name_census_*.py`, `tests/_nx_shell_lint.py`, `tests/_lint_line_anchor.py`), the shell
@@ -150,14 +151,18 @@ batches: in report mode the floor would let the U gate skip-pass.
   `check_review`, `quarantine_report`, `red_run_*`, `git_target_soak_report`, `denial_reroute_scan`), which measure the checks
   and gate nothing; and the unit tests of those scripts, which share the script's header (`test_ledger_mode`,
   `test_push_check_gate_ledger`, `test_changelog_coverage`, `test_check_review*`, `test_class_a_*`, `test_*_report_mode`
-  beyond the marked ones). `tests/test_windows_git_guard_job_workflow.py` pins a workflow job's shape like its sibling
-  `test_windows_release_legs_workflow.py`, which carries no marker and no header either.
-- Not swept: modules whose names say only `guard`, `pin` or `parity` and carry no marker (about 100). A check among them
-  goes in `scripts/check-modules.txt` with a header and a row here.
+  beyond the marked ones).
+- The rule decides, not the name. A test that parses a workflow or action and pins its shape is a check (class A, owner `ci`
+  unless it guards a shipped file), whether or not its name says `lint` or `gate`: `test_plugin_ledger_gate_wiring`,
+  `test_windows_git_guard_job_workflow`, `test_windows_release_legs_workflow` and `test_quarantine_nightly_workflow` are
+  treated alike. So are the wording lexicons (`test_user_wording_lexicon`, `test_user_facing_text_names_no_person`) and the
+  drift test of a generated copy (`test_local_agent_copies`, class A: the copies serve this repository's own reviewers). A
+  module whose name says only `guard`, `pin` or `parity` and carries no marker is read for what it asserts; one that
+  matches the rule goes in `scripts/check-modules.txt` with a header and a row here.
 
 ## The table
 
-338 modules: 128 class U, 210 class A.
+342 modules: 128 class U, 214 class A.
 
 | Module | Class | Owner | Why |
 | --- | --- | --- | --- |
@@ -175,7 +180,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `scripts/check_dependency_drift.py` | U | client | a fresh resolution that breaks inside our bounds breaks an unpinned install; a weekly watch that reports and does not block; low confidence |
 | `scripts/check_engine_cut_riders.py` | A | release | published engine binaries over a size ceiling: download size, no function lost; low confidence |
 | `scripts/check_engine_release_floor.py` | U | release | a release that pins a stale or unreleased engine leaves a user's client and engine mismatched |
-| `scripts/check_engine_release_pairing.py` | U | release | an engine tag cut from develop is scanned for an undeclared both-halves change, as the client's is; same failure as the wire-ledger check |
+| `scripts/check_engine_release_pairing.py` | U | release | an engine tag cut from develop is scanned for an undeclared both-halves change, as the client's is; same failure as the wire-ledger check. Owner `release`, not `engine` like the wire-ledger check: it runs as a blocking step of `engine-service-release.yml` on an engine tag cut, the way `check_engine_release_floor` does |
 | `scripts/check_junit_floor.py` | A | ci | vacuity floor (RDR-258 table: A, apparatus) for the Windows conformance run |
 | `scripts/check_mcpb_resolve.py` | U | release | RDR-258 table: U; a bundle whose lock cannot resolve fails a Claude Desktop user's install |
 | `scripts/check_native_data_move_boot.py` | U | engine | a native engine that cannot boot the data-move changesets fails a user's start |
@@ -355,6 +360,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_label_quoted_in_hints_lint.py` | U | client | a remedy hint a user pastes must quote a collection label |
 | `tests/test_lint_line_anchor.py` | A | test-harness | controls for a lint helper |
 | `tests/test_llm_surface_registry_lint.py` | U | client | every place text leaves the machine is registered: a privacy property |
+| `tests/test_local_agent_copies.py` | A | plugin | the repository's own read-only reviewer copies match what the generator writes: dev tooling, a user never runs them |
 | `tests/test_log_call_message_kwarg_lint.py` | U | client | a log call with message= raises KeyError once structlog is configured |
 | `tests/test_marker_selection_coverage.py` | A | test-harness | every declared marker is wired to a run |
 | `tests/test_maven_cache_coverage_lint.py` | A | ci | Maven jobs restore their cache: CI cost |
@@ -484,6 +490,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_tuple_error_table_pin.py` | U | engine | the engine and client must agree on the 14 typed errors and statuses |
 | `tests/test_tuple_template_doc_paths_lint.py` | A | docs | template docs cite paths that exist |
 | `tests/test_tuple_watch_deletion_census.py` | A | client | deleted code stays deleted |
+| `tests/test_user_facing_text_names_no_person.py` | A | client | CLI text names no person of the project: a wording lexicon, the same class as `test_user_wording_lexicon` |
 | `tests/test_user_surface_verb_rot.py` | U | docs | every nx command a user is told to run exists (RDR-258 table: U) |
 | `tests/test_user_wording_lexicon.py` | A | plugin | a lexicon scan of wording, the same shape as the scrub gate; no failure a user receives |
 | `tests/test_vw594_fence_coverage_gate.py` | A | test-harness | test-isolation fence coverage |
@@ -491,9 +498,11 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_web_install_size_rows.py` | A | docs | numbers in published prose: counts are class A by this doc |
 | `tests/test_windows_gate_driver.py` | A | windows | shape pins of the hand-run Windows gate driver: apparatus |
 | `tests/test_windows_gate_signed_in.py` | A | windows | shape pins of the Windows gate's signed-in checkpoint: apparatus |
+| `tests/test_windows_git_guard_job_workflow.py` | A | ci | shape pins of the native-Windows git-guard job in the rehearsal workflow: CI wiring |
 | `tests/test_windows_kill_primitives_census.py` | U | windows | SIGKILL, killpg and getpgid do not exist on Windows |
 | `tests/test_windows_phase5_gate_script.py` | A | windows | shape pins of the Windows Phase 5 gate script: apparatus |
 | `tests/test_windows_portability_lint.py` | U | windows | a POSIX-only import at module scope crashes a Windows client |
+| `tests/test_windows_release_legs_workflow.py` | A | ci | shape pins of the Windows release legs (switch, label, cache key, asset set, signing step); CI wiring, though a mis-signed Windows engine asset would reach a user; low confidence |
 | `tests/test_wire_contract_pairing_lint.py` | U | engine | both-halves wire change tripwire (RDR-258 table: U) |
 | `tests/test_workflow_dispatch_ref_lint.py` | A | ci | a dispatchable workflow must not hard-pin the branch it checks out |
 | `tests/test_workflow_run_pipefail_lint.py` | A | ci | workflow run blocks set pipefail |
