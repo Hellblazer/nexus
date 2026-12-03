@@ -743,3 +743,27 @@ def test_a_task_whose_file_is_on_another_host_is_handed_back_not_counted(
     side.process(again4)
     assert db.document_aspects.get_by_doc_id(docs[elsewhere[0]]) is not None, "H4: persisted once the row has a URI"
     assert elsewhere[0] not in _by_path(db), "H4: acked"
+
+    # ── H5: a crash mid-batch releases the other-host claims, not the local one ─
+    class _Crash(BaseException):
+        pass
+
+    def crash(content=None, source_path=None, collection=None, **kw: Any):
+        raise _Crash(source_path)
+
+    monkeypatch.setattr("nexus.aspect_worker._extract_aspects", crash)
+    crash_doc = _doc("h-crash")
+    _out(db, crash_doc, source="/crash.md")  # behind the five still queued for the other host
+    side5 = _worker()._tuple_side
+    claims5, _ = side5.claim_batch(park=False)
+    assert "/crash.md" in {c.row.source_path for c in claims5 if c.row}, "H5: the walk reached the local task"
+    with pytest.raises(_Crash):
+        side5.process(claims5)
+    rows = _by_path(db)
+    assert all(rows[p].attempts == 0 and rows[p].claim_state is None for p in elsewhere[1:]), (
+        "H5: the other-host claims of the crashed batch are released, no attempt counted"
+    )
+    assert rows["/crash.md"].claim_state == "claimed", (
+        "H5: the crashing task's claim is left to lapse (the engine counts an attempt), not released: "
+        "a release resets it, so a task that kills its worker every time would never be dead-lettered"
+    )

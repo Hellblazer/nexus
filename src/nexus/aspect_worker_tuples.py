@@ -587,10 +587,13 @@ class TupleQueueSide:
     def _settle(self, claims: list[HeldClaim], *, crashed: bool) -> None:
         """After ``_serve``: retry once the hand-backs whose ``release`` failed (a walk claimant is
         visited only when a walk happens, so nothing else would come back for them, and a lapse would
-        count an attempt on a task that must stay at none); when ``_serve`` raised, release every claim
-        of the batch still held, no attempt counted, instead of leaving up to 69 to lapse."""
+        count an attempt on a task that must stay at none); when ``_serve`` raised, release the
+        other-host claims of the batch still held (never extracted, so they must stay at no attempt),
+        instead of leaving up to 64 to lapse. A claim for a task this host serves is NOT released on a
+        crash: its lease lapses and the engine counts an attempt, so a task that kills its worker on
+        every try reaches ``max_attempts`` and is dead-lettered (a release would reset it each time)."""
         try:
-            pending = list(claims) if crashed else list(self._handback_failed)
+            pending = [c for c in claims if c.elsewhere] if crashed else list(self._handback_failed)
             for claim in pending:
                 if self._is_held(claim) and self._release(claim):
                     self._handed_back.add(claim.claim_id)
