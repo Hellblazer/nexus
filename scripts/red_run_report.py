@@ -118,11 +118,11 @@ NON_GUARD_FILES: tuple[str, ...] = (
     "tests/storage_touch_ceiling.toml",
     "scripts/file-size-exceptions.txt",
 )
-#: The commit share's ledger set: NON_GUARD_FILES plus the changelog. The changelog is a ledger
-#: for the share (CHANGELOG.md, and the fragments that replaced its [Unreleased] bullets on
-#: 2026-11-08) but stays out of NON_GUARD_FILES, so red attribution does not move.
+#: The commit share's ledger set: NON_GUARD_FILES plus CHANGELOG.md (258-research-3's rule), and
+#: the fragments that replaced its [Unreleased] bullets on 2026-11-08. conexus/CHANGELOG.md is
+#: deliberately not counted. None of it is in NON_GUARD_FILES, so red attribution does not move.
 COMMIT_SHARE_LEDGER_FILES: tuple[str, ...] = (*NON_GUARD_FILES, "CHANGELOG.md")
-COMMIT_SHARE_LEDGER_PREFIXES: tuple[str, ...] = ("changelog/unreleased/", "conexus/changelog/unreleased/")
+FRAGMENT_PREFIX: str = "changelog/unreleased/"
 #: Data files (not code) whose name marks them as a ledger, ceiling or allowlist.
 NON_GUARD_RE: re.Pattern[str] = re.compile(
     r"(allowlist|ceiling|exceptions)[^/]*\.(toml|txt|md|json|ya?ml|csv)$", re.I)
@@ -1042,22 +1042,22 @@ def red_hours(an: Mapping[str, Any], workflow: str = "CI") -> dict[str, float]:
     return {**{k: round(v, 2) for k, v in hours.items()}, "_total": round(total, 2)}
 
 
-def is_commit_share_ledger_file(path: str) -> bool:
-    """A ledger or ceiling file, or a changelog file, for the commit share."""
-    return path in COMMIT_SHARE_LEDGER_FILES or path.startswith(COMMIT_SHARE_LEDGER_PREFIXES)
+def is_commit_share_ledger_file(path: str, fragments: bool = True) -> bool:
+    """A ledger, ceiling or changelog file for the commit share (fragments only when asked)."""
+    return path in COMMIT_SHARE_LEDGER_FILES or (fragments and path.startswith(FRAGMENT_PREFIX))
 
 
-def commit_kind(files: Sequence[str]) -> str:
+def commit_kind(files: Sequence[str], fragments: bool = True) -> str:
     """Class of one non-merge commit by the files it touches.
 
     product (any product path) | ledger_or_ceiling (at least one ledger file, nothing but ledger
     files and tests; checked before tests_only, so a ceiling-toml-only commit is a ledger commit)
-    | tests_only | other.
+    | tests_only | other. ``fragments=False`` leaves the changelog fragments out of the ledger set.
     """
+    led = lambda f: is_commit_share_ledger_file(f, fragments)    # noqa: E731
     if any(is_product(f) for f in files):
         return "product"
-    if any(map(is_commit_share_ledger_file, files)) and all(
-            is_commit_share_ledger_file(f) or f.startswith(TEST_PREFIXES) for f in files):
+    if any(map(led, files)) and all(led(f) or f.startswith(TEST_PREFIXES) for f in files):
         return "ledger_or_ceiling"
     if files and all(f.startswith(TEST_PREFIXES) for f in files):
         return "tests_only"
@@ -1065,7 +1065,11 @@ def commit_kind(files: Sequence[str]) -> str:
 
 
 def commit_mix(repo: Path, since: str, until: str, ref: str = "origin/develop") -> dict[str, int]:
-    """Non-merge commit mix over a window: product, tests-only, ledger-only, other."""
+    """Non-merge commit mix over a window: product, tests_only, ledger_or_ceiling, other, total.
+
+    ``ledger_or_ceiling`` counts changelog fragments as ledger; ``ledger_no_fragments`` is the same
+    count without them (258-research-3's rule), a subset of the commits the first one counts.
+    """
     out = _git(repo, "log", "--no-merges", "--no-renames", "--name-only", "--format=@@%H",
                f"--since={since}", f"--until={until}T23:59:59", ref)
     mix: collections.Counter[str] = collections.Counter()
@@ -1073,6 +1077,7 @@ def commit_mix(repo: Path, since: str, until: str, ref: str = "origin/develop") 
 
     def flush() -> None:
         mix[commit_kind(files)] += 1
+        mix["ledger_no_fragments"] += commit_kind(files, fragments=False) == "ledger_or_ceiling"
         mix["total"] += 1
 
     started = False
@@ -1188,6 +1193,10 @@ def render_report(an: Mapping[str, Any], top: int = 15, repo: Path | None = None
         mix = commit_mix(repo, *meta.get("window", [WINDOW_START, WINDOW_END]))
         lines += ["", "commit mix (non-merge, origin/develop): "
                   + ", ".join(f"{k} {v}" for k, v in sorted(mix.items()))]
+        n = mix["total"]
+        lines += [f"ledger-and-ceiling share, 258-research-3 rule (no fragments): {mix['ledger_no_fragments']} of {n} "
+                  f"({_pct(mix['ledger_no_fragments'], n)}); with changelog fragments: "
+                  f"{mix['ledger_or_ceiling']} ({_pct(mix['ledger_or_ceiling'], n)})"]
     return "\n".join(lines)
 
 
