@@ -8,7 +8,7 @@ This page continues [From 7.6.1 to 8.1.2](journey-from-7-6-1.md). It groups the 
 
 The two-step upgrade is the same: `nx self install` builds the new client, and `nx upgrade` moves the engine and the data to match. Each client release names the engine it needs. 8.1.2 pinned engine 0.1.187, 8.5.15 pins 0.1.207, and `nx upgrade` downloads the pinned one.
 
-Since 8.1.3, both commands say more when something goes wrong. `nx self install` ends with the one command your machine needs next. That is `nx upgrade` on a machine that is set up and `nx init` on one that is not. A failed `nx init` or `/conexus:setup` says what to fix and where the log is.
+Since 8.1.3, both commands are verbose when something goes wrong. `nx self install` ends with the one command your machine needs next. That is `nx upgrade` on a machine that is set up and `nx init` on one that is not. A failed `nx init` or `/conexus:setup` says what to fix and where the log is.
 
 Cleanup of old builds is safer. A long Claude session can keep running from an older generation of the install, and a cleanup that removed it would delete files that the session still reads. Since 8.5.6, each new generation carries a lease that every Python started from it holds for as long as it runs, and cleanup never removes a generation whose lease is held. Each cleanup also appends to `install-gc.log` in the logs folder of your config directory, so a generation that disappears leaves a trace. Generations built before 8.5.6 have no lease, and the process check alone protects them until their processes restart.
 
