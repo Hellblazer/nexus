@@ -786,6 +786,9 @@ def run_probe(probe: Probe, env: dict[str, str], cwd: Path, timeout: float) -> O
         env = {**env, "NEXUS_CONFIG_DIR": str(private)}
     bound: Path | None = None
     if probe.bind_identity and probe.payload:
+        if private is not None:
+            shutil.rmtree(private, ignore_errors=True)
+            raise ValueError(f"probe {probe!r} sets both private_cfg and bind_identity; each names its own NEXUS_CONFIG_DIR")
         bound = Path(tempfile.mkdtemp(prefix="plugin-behaviour-bound.", dir=env.get("TMPDIR") or None))
         legeng.bind_identity(bound, str(probe.payload["session_id"]), probe.bind_identity)
         env = {**env, "NEXUS_CONFIG_DIR": str(bound)}
@@ -795,8 +798,9 @@ def run_probe(probe: Probe, env: dict[str, str], cwd: Path, timeout: float) -> O
         rc, out, err, note = proc.returncode, proc.stdout, proc.stderr, ""
     except subprocess.TimeoutExpired:
         rc, out, err, note = 124, "", "", f"timed out after {timeout}s"
-    if bound is not None:
-        shutil.rmtree(bound, ignore_errors=True)
+    finally:
+        if bound is not None:
+            shutil.rmtree(bound, ignore_errors=True)
     leaked: tuple[str, ...] = ()
     if private is not None:
         leaked = tuple(sorted(str(q.relative_to(private)) for q in private.rglob("*")))
