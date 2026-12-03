@@ -2,12 +2,12 @@
 title: "A tutorial that teaches nexus by doing: a paste prompt and /conexus:tutorial"
 id: RDR-262
 type: Feature
-status: draft
+status: accepted
 priority: medium
 author: Hal Hildebrand
-reviewed-by:
+reviewed-by: self
 created: 2026-12-02
-accepted_date:
+accepted_date: 2026-12-03
 related_issues: [nexus-c3y18]
 ---
 
@@ -1825,3 +1825,4 @@ guessing. Nothing to trim before locking.
 - 2026-12-02: Gate round 1 — BLOCKED (1 Critical, 7 Significant, 1 ship-blocker(s)); blob `8df6e52f0fc0`; critique `nexus_rdr/262-gate-critique-2026-12-02-r1`.
 - 2026-12-02: Gate round 2 — PASSED (0 Critical, 4 Significant, 0 ship-blocker(s)); blob `15a728530078`; critique `nexus_rdr/262-gate-critique-2026-12-02-r2`.
 - 2026-12-02: Gate round 3 — PASSED (0 Critical, 2 Significant, 0 ship-blocker(s)); blob `997a471619e2`; critique `nexus_rdr/262-gate-critique-2026-12-02-r3`.
+- 2026-12-03: Accepted by Sam (T2 `nexus/sam-ruling-rdr262-accept-2026-12-03`). Residual dispositions: S-E and S-F fixed at `066e9df035` (fix check `262-fix-check-565fa4eda0c2`), follow-ups `04b08d1a7d` and `9c94823a48`; the four fix-check `2c6cf1fa6314` residuals fixed at `93fc03fec0` (fix check `262-fix-check-896153ab3264`, PASS 3/3); the shared no-seat managed-cloud progress note left open as a risk Sam accepted, carried to the implementation beads under `nexus-c3y18`.

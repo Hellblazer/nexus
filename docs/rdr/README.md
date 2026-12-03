@@ -276,7 +276,7 @@ An RDR (Research-Design-Review) is a short document that records a technical dec
 | [RDR-259](rdr-259-conexus-project-and-user-settings.md) | conexus project and user settings: replacing the person-keyed audience model | Architecture | Closed | 2026-11-25 |
 | [RDR-260](rdr-260-subagent-guard-by-resolved-target.md) | The subagent git guard decides by resolved target: protect the primary checkout and shared state, allow the rest | Architecture | Accepted | 2026-11-28 |
 | [RDR-261](rdr-261-trimming-subagent-start-up-context.md) | Trimming subagent start-up context: omitClaudeMd on read-only agents, a project-named rules file, and agent bodies cut to their role | Technical Debt | Accepted | 2026-11-29 |
-| [RDR-262](rdr-262-a-tutorial-that-teaches-nexus-by-doing.md) | A tutorial that teaches nexus by doing: a paste prompt and /conexus:tutorial | Feature | Draft | 2026-12-02 |
+| [RDR-262](rdr-262-a-tutorial-that-teaches-nexus-by-doing.md) | A tutorial that teaches nexus by doing: a paste prompt and /conexus:tutorial | Feature | Accepted | 2026-12-02 |
 
 > RDR-216 is unused on `develop`: drafted, gated BLOCKED, then abandoned 2026-09-19 without landing. Its measurements survive in T2 as `nexus_rdr/216-research-1` through `-19` and in `nexus/manticore-auto-chunking-analysis-2026-09-19`; the record itself never merged.
 
