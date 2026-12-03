@@ -71,6 +71,7 @@ if str(REPO) not in sys.path:
 from tests import _audience_manifest as am  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import plugin_behaviour_cfg as cfgdir  # noqa: E402
 import plugin_behaviour_engine as legeng  # noqa: E402
 import plugin_behaviour_labels as labels  # noqa: E402
 from plugin_behaviour_labels import PROJECT_SETTINGS, USER_SETTINGS  # noqa: E402,F401 -- the fixtures' settings, re-exported
@@ -779,32 +780,16 @@ def run_probe(probe: Probe, env: dict[str, str], cwd: Path, timeout: float) -> O
         _no_put_transcript(Path(probe.payload["agent_transcript_path"]))
     if probe.payload and isinstance(probe.payload.get("transcript_path"), str) and not Path(probe.payload["transcript_path"]).exists():
         _no_put_transcript(Path(probe.payload["transcript_path"]))
-    env = {**env, **probe.env}
-    private: Path | None = None
-    if probe.private_cfg:
-        private = Path(tempfile.mkdtemp(prefix="plugin-behaviour-cfg.", dir=env.get("TMPDIR") or None))
-        env = {**env, "NEXUS_CONFIG_DIR": str(private)}
-    bound: Path | None = None
-    if probe.bind_identity and probe.payload:
-        if private is not None:
-            shutil.rmtree(private, ignore_errors=True)
-            raise ValueError(f"probe {probe!r} sets both private_cfg and bind_identity; each names its own NEXUS_CONFIG_DIR")
-        bound = Path(tempfile.mkdtemp(prefix="plugin-behaviour-bound.", dir=env.get("TMPDIR") or None))
-        legeng.bind_identity(bound, str(probe.payload["session_id"]), probe.bind_identity)
-        env = {**env, "NEXUS_CONFIG_DIR": str(bound)}
-    try:
-        proc = subprocess.run(argv, input=payload, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                              timeout=timeout, env=env, cwd=str(cwd), check=False)
-        rc, out, err, note = proc.returncode, proc.stdout, proc.stderr, ""
-    except subprocess.TimeoutExpired:
-        rc, out, err, note = 124, "", "", f"timed out after {timeout}s"
-    finally:
-        if bound is not None:
-            shutil.rmtree(bound, ignore_errors=True)
-    leaked: tuple[str, ...] = ()
-    if private is not None:
-        leaked = tuple(sorted(str(q.relative_to(private)) for q in private.rglob("*")))
-        shutil.rmtree(private, ignore_errors=True)
+    bind = probe.bind_identity if probe.payload else ""
+    with cfgdir.probe_config({**env, **probe.env}, private_cfg=probe.private_cfg, bind_identity=bind,
+                             session_id=str((probe.payload or {}).get("session_id", ""))) as (env, private):
+        try:
+            proc = subprocess.run(argv, input=payload, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                  timeout=timeout, env=env, cwd=str(cwd), check=False)
+            rc, out, err, note = proc.returncode, proc.stdout, proc.stderr, ""
+        except subprocess.TimeoutExpired:
+            rc, out, err, note = 124, "", "", f"timed out after {timeout}s"
+        leaked = tuple(sorted(str(q.relative_to(private)) for q in private.rglob("*"))) if private is not None else ()
     decision, text = classify(out)
     return Outcome(probe, rc, out, err, decision, text, note, leaked)
 
