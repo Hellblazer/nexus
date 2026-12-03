@@ -20,6 +20,7 @@ from nexus.aspect_worker import AspectExtractionWorker, DrainTimeoutError, drain
 from nexus.aspect_worker_tuples import placed_on_another_host, source_unplaceable_here
 from nexus.db.t2 import http_tuple_store as tmod
 from nexus.db.t2.records import SubspaceCensus
+from tests._module_seam import setattr_in
 
 
 @pytest.mark.parametrize(
@@ -109,8 +110,8 @@ def test_on_a_windows_host_placement_does_not_depend_on_what_isabs_says_of_a_roo
     monkeypatch.setattr("nexus.aspect_worker._resolve_source_uri_from_doc_id", lambda coll, doc: "")
     monkeypatch.setattr("nexus.aspect_readers.is_file_routed_collection", lambda coll, **kw: coll.startswith("rdr__"))
     monkeypatch.setattr(ntpath, "isabs", _ISABS_VARIANTS[variant])
-    monkeypatch.setattr(os, "name", "nt")
-    monkeypatch.setattr(os, "path", ntpath)
+    setattr_in(monkeypatch, wt, "os.name", "nt")
+    setattr_in(monkeypatch, wt, "os.path", ntpath)
     assert placed_on_another_host("rdr__x", source_path, "1.1.1") is expected
 
 
