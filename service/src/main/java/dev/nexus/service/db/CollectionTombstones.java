@@ -310,14 +310,14 @@ public final class CollectionTombstones {
     }
 
     /**
-     * A registration of {@code names} in {@code tenant}: every tombstone whose {@code superseded_by} names one of them
-     * takes that row's id, replacing the self id ("retired, no successor") a delete of the earlier row gave it (or a
-     * stale one). Run in the registration's own transaction, after the insert, so the invariant (a row of the named
-     * successor exists, so its id) holds at commit. A tombstone that already has the right id is not written.
-     *
-     * <p>Only a tombstone whose {@code superseded_by_id} is NULL or dangling (no LIVE registry row holds it) is re-pointed (linda
-     * 2026-11-23): one whose id still names a live collection already has a true successor, whatever its text says, so a label that
-     * passes to a new collection never steals the tombstones of the one it left.
+     * A registration of {@code names} in {@code tenant}: a tombstone whose {@code superseded_by} names one of them and whose id is NULL
+     * (before the stamp, while the CHECK is NOT VALID) or dangling (its own id, "retired, no successor", included) takes that row's id. One whose id
+     * still names a live collection already has a true successor; a label that passes to a new collection never steals the tombstones of the one
+     * it left (linda 2026-11-23), so {@code invariantViolations} counts it. Stays name-keyed, not {@link #repointTombstones} (nexus-ba2xx, until
+     * P4.1 drops {@code superseded_by}): the callers (CollectionRename:108, CollectionOneRowRename:177, CatalogRepository:10269, :14020, :14109)
+     * can obtain the target id, but there is no one FROM id: NULL cannot be matched, a self id differs per tombstone, and a by-id call from it also
+     * drags every tombstone that names that tombstone (pinned:
+     * Rdr229P35cSharedLabelAndHistoryTest#aSelfPointingTombstoneIsRepointedByLabelAloneAndByIdWouldDragItsChainAlong).
      *
      * @return the number of tombstones re-pointed
      */
@@ -342,7 +342,7 @@ public final class CollectionTombstones {
     /**
      * Re-points every tombstone of {@code tenant} that names {@code fromId} onto {@code toId}: {@code superseded_by_id} becomes
      * {@code toId} and {@code superseded_by} the registry's label of {@code toId}, in one statement that touches no other column or
-     * row. For P3.7's one-row rename (which replaces {@link #repointTombstonesNaming}, kept until it goes). The column has no foreign
+     * row. No production caller; kept for P4.1 to decide (the registration callers have no one FROM id, see {@link #repointTombstonesNaming}). The column has no foreign
      * key, only the CHECK {@code (superseded_by = '') = (superseded_by_id IS NULL)}, which the statement keeps true, so the registry
      * row of {@code fromId} can be deleted before or after the call in one transaction.
      *
@@ -369,8 +369,8 @@ public final class CollectionTombstones {
      * The parity check of the superseded_by invariant, for one tenant: the number of {@code catalog_collections} rows
      * that break it. The invariant: a live row has no {@code superseded_by_id}; a tombstone's {@code superseded_by_id}
      * is the id of the row its {@code superseded_by} names whenever such a row exists in the tenant, and its own
-     * {@code collection_id} (retired, no successor) only when none does. Run in the tenant's scope. The stamp move's
-     * verification reuses it; zero is the answer a stamped tenant gives.
+     * {@code collection_id} (retired, no successor) only when none does. Run in the tenant's scope. Tests use it (no main code
+     * calls it); zero is the answer a stamped tenant gives.
      */
     public static int invariantViolations(DSLContext ctx, String tenant) {
         var s = CATALOG_COLLECTIONS.as("inv");
