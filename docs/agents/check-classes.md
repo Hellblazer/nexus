@@ -25,7 +25,7 @@ reads. A defect in a migration, a hook, a shipped skill, a CLI help line or a do
 about how tests, CI, release bookkeeping or repository text are written is A, even when it was born from an incident. A
 rollback shape rule is A: no user runs a rollback. Phase 0's report can move a check from A to U when it shows a product catch (RDR-258 Phase 0 step 3), and never from U to
 A for lack of a catch. A correction of a class on the merits during a first review (a check that was classed wrong, not one
-that has caught nothing) goes to Sam. 21 rows say `low confidence` in the Why column: a defensible call that Sam or the report may
+that has caught nothing) goes to Sam. 22 rows say `low confidence` in the Why column: a defensible call that Sam or the report may
 flip.
 
 ## `owner`
@@ -162,7 +162,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 
 ## The table
 
-342 modules: 128 class U, 214 class A.
+344 modules: 129 class U, 215 class A.
 
 | Module | Class | Owner | Why |
 | --- | --- | --- | --- |
@@ -226,7 +226,9 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/e2e/constraints-resolve-gate.sh` | U | release | RDR-258 table: U (constraints resolve); the shipped lock must resolve on every supported target |
 | `tests/e2e/release-preflight.sh` | U | release | pre-tag legs of mixed class; the header takes U because the leg the RDR names, mineru-weights-published, is U (PDF extraction fails for users without the weights); a class-A leg is demoted by editing that leg |
 | `tests/hooks/test_audience_parity.py` | U | plugin | the settings helper copies installed on user boxes must stay equal |
+| `tests/hooks/test_heredoc_pipe_budget.py` | U | plugin | a hook script whose heredoc body passes 512 bytes deadlocks on a user's macOS box under pipe pressure and the session hangs (nexus-2gcqk) |
 | `tests/hooks/test_nx_hook_shim.py` | U | plugin | behaviour of a shipped hook shim: an older CLI must not block a user's session |
+| `tests/hooks/test_session_start_combined_budget.py` | A | plugin | a byte ceiling on what SessionStart injects (Sam's 3,200 / 3,600 B ruling): a size count that creeps, not a failure a user receives; low confidence, the output is shipped hook text |
 | `tests/hooks/test_t2_prefix_scan.py` | A | plugin | the marked check forbids a hook opening a SQLite file (the no-SQLite shape); the other tests are product tests, outside the class system |
 | `tests/lua_runtime/test_runtime_origin.py` | U | client | no run path takes script source from a caller: a security property of the shipped runtime |
 | `tests/scripts/test_changelog_fold.py` | A | release | tests of the changelog-fragment script: release bookkeeping |

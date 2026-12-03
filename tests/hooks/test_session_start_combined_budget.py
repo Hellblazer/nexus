@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: plugin
+# guards: nexus-h33x8.5; src/nexus/hooks/session_context.py,src/nexus/hooks/session_start_verb.py,sn/hooks/scripts/session-start-section.md
+# class: A
 """The SessionStart byte budget: what nexus injects on every start, summed from the REAL renders.
 
 History. nexus-h33x8.5 first held this sum under 6,000 bytes against a 12,817-byte baseline. By 2026-11 it had crept back to
