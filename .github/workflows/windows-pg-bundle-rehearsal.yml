@@ -622,7 +622,7 @@ jobs:
       - name: Windows git-guard tests (xdist)
         timeout-minutes: 30
         run: |
-          uv run --python 3.13 --frozen pytest tests/test_routing_subagent_git_write.py tests/test_routing_subagent_git_write_gaps.py tests/test_routing_subagent_git_dash_c_worktree.py tests/test_git_target_unit.py tests/test_git_target_oracle.py tests/test_git_target_rule.py --deselect tests/test_git_target_unit.py::test_the_pinned_git_names_every_builtin_of_an_installed_git_no_newer_than_it -n 8 -p no:cacheprovider -q -rs --durations=0 --junitxml=windows-git-guard-junit.xml
+          uv run --python 3.13 --frozen pytest tests/test_routing_subagent_git_write.py tests/test_routing_subagent_git_write_gaps.py tests/test_routing_subagent_git_dash_c_worktree.py tests/test_git_target_unit.py tests/test_git_target_oracle.py tests/test_git_target_rule.py --deselect tests/test_git_target_unit.py::test_the_pinned_git_names_every_builtin_of_an_installed_git_no_newer_than_it -n 8 -p no:cacheprovider -q -rs --durations=30 --junitxml=windows-git-guard-junit.xml
 
       # Their own floor: about 90% of the 895 that pass natively (522 routing + 373 RDR-260 target-rule tests),
       # 805, and a ceiling of no skip, since none of these tests skips on native Windows today. The deselected
