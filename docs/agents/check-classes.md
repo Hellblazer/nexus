@@ -162,7 +162,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 
 ## The table
 
-367 modules: 122 class U, 245 class A.
+368 modules: 122 class U, 246 class A.
 
 | Module | Class | Owner | Why |
 | --- | --- | --- | --- |
@@ -265,7 +265,8 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_audience_predicate_lint.py` | U | plugin | a hook that reads a setting must answer in the safe direction on error, or a user's session misbehaves |
 | `tests/test_backup_omitted_notice_lint.py` | U | client | what nx backup says it omits must match the engine, or a user loses data they thought saved |
 | `tests/test_bare_install_has_no_torch_backend_flag.py` | U | docs | a page tells a user a command that breaks the install |
-| `tests/test_beads_prime_md_lint.py` | A | docs | a repo-local beads priming file that only contributors load |
+| `tests/test_beads_prime_md_lint.py` | A | docs | a repo-local beads priming file that only contributors load; the byte budget keeps its 1024 as the alarm line and reports a move below it (Sam 2026-12-04) |
+| `tests/test_beads_prime_md_lint_report_mode.py` | A | docs | tests of the PRIME.md byte budget's report mode and its 1024 alarm line |
 | `tests/test_bivz3_15_note_writer_sweep.py` | U | client | every note writer takes the engine-floor check, so a user's write cannot hit a too-old engine |
 | `tests/test_bounded_subprocess_lint.py` | A | client | code-shape ratchet routing subprocess calls through one helper |
 | `tests/test_builtin_plan_operator_arg_census_lint.py` | U | plugin | a builtin plan with a wrong operator arg name fails for a user |
