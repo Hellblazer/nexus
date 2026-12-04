@@ -415,13 +415,18 @@ for _site in LEDGER:
 #:   owner-is-source (marlowe), +2: two migration-source sites in ``nxexp_owner.py``, the callers of
 #:     ``legacy_names.owner_stem`` (it reads the name of a recovery bundle's collection, MIG_BUNDLE_STEM; the parse is in the
 #:     floor, not a site, since owner_stem moved there): migration-source 20 -> 22, primitive_call 181 -> 183, split 2. P3.1 (nexus-p2m1x.17): the registrations that must precede a catalog document (the engine refuses one under an unregistered collection: ``note_write`` (put_note), ``exporter`` (the import pre-pass), ``doc_indexer`` (the pre-flight), ``registration_retry`` (the 422 retry)) all go through ONE function, ``registration_retry.register_collection_for_write`` (its single call to ``ensure_collection_registered`` is the one new site; a wrapper's callers are not sites, the scan's documented limit 2), and ``HttpCatalogClient``'s three manifest-write registrations (``append_manifest_chunks``, ``append_manifest_many``, ``write_manifest_many``) call it too, so those three sites become the one. mint 135 -> 133, primitive_call 183 -> 181, total 217 -> 215; the pin does not rise in this step. P3.8's collection_mint replaces that one body. P3.8 (nexus-p2m1x.28), -2: register_collection derives nothing from the name. mint 133 -> 131, primitive_call 181 -> 179, total 215 -> 213. P3.8 fallout (nexus-p2m1x.28), +1: ``entity_keys`` matches a minted label's configured glob against the conformant name its registry row renders, a second label-pattern fnmatch. label-pattern 10 -> 11, fnmatch 14 -> 15, total 211 -> 212.
-PARSE_SITE_PIN: int = 212
+#:
+#: P4.3 non-mint subset (nexus-p2m1x.37), file-path half: the five ``fnmatch`` calls over source file paths (``exporter``'s include and
+#: exclude filter, ``indexer_utils``' glob walk, ``nx catalog sensitive``'s path filter) read no collection name, so they are removed
+#: from the census as false positives (``tests/_collection_name_census_exclusions.py``), not parse sites of any class. file-path 5 -> 0,
+#: fnmatch 15 -> 10, total 212 -> 207.
+PARSE_SITE_PIN: int = 207
 CLASS_PIN: dict[str, int] = {
     "mint": 129, "diagnostic": 43, "migration-source": 22,
-    "label-pattern": 11, "file-path": 5, "uri-classifier": 2,
+    "label-pattern": 11, "uri-classifier": 2,
 }
 SHAPE_PIN: dict[str, int] = {
-    "primitive_call": 177, "const_prefix": 5, "fnmatch": 15,
+    "primitive_call": 177, "const_prefix": 5, "fnmatch": 10,
     "strip_prefix": 4, "startswith": 2, "split": 2,
     "fstring_prefix": 2, "regex_prefix": 1, "in": 1,
     "sql_prefix": 1, "concat_prefix": 1, "endswith": 1,
@@ -888,16 +893,35 @@ def _by_class(cls: str) -> list[_scan.Site]:
 
 
 def test_every_fnmatch_is_labelled_by_what_it_matches() -> None:
-    """15 fnmatch sites: 10 match user-configured name patterns (label
-    patterns), 5 match source file paths. None is routing and none is a
-    parse class, so the exporter's include/exclude filter never inflates
-    the routing count."""
+    """10 fnmatch sites, all matching user-configured name patterns (label patterns). None is routing and none is a
+    parse class. The five that matched source file paths are not collection-name sites at all (P4.3 non-mint subset)."""
     fn = [s for s in LEDGER if s.shape == "fnmatch"]
-    assert len(fn) == 15
-    assert Counter(s.cls for s in fn) == {"label-pattern": 10, "file-path": 5}
-    paths = {(s.rel, s.anchor[-1]) for s in fn if s.cls == "file-path"}
-    assert any(rel == "src/nexus/exporter.py" for rel, _ in paths)
+    assert len(fn) == 10
+    assert Counter(s.cls for s in fn) == {"label-pattern": 10}
     assert not [s for s in fn if s.cls == "routing"]
+
+
+#: The files whose ``fnmatch`` calls match source file paths, never a collection name.
+_FILE_PATH_FNMATCH_FILES = (
+    "src/nexus/commands/catalog_cmds/sensitivity.py", "src/nexus/exporter.py", "src/nexus/indexer_utils.py",
+)
+
+
+def test_a_fnmatch_over_a_file_path_is_not_a_census_site() -> None:
+    """P4.3 non-mint subset (nexus-p2m1x.37): ``exporter``'s include and exclude filter, ``indexer_utils``' glob walk and
+    ``nx catalog sensitive``'s path filter read a source path, so the census removes them by judgement (five entries of
+    ``_EXCLUDED_SITES``) and no ledger entry carries them. Each is still a real raw match, which
+    ``test_excluded_sites_are_real_matches_not_omissions`` checks."""
+    live = _collection_name_parse_sites()
+    leaked = [f"{rel}:{ln}" for rel in _FILE_PATH_FNMATCH_FILES for ln, shape in live.get(rel, []) if shape == "fnmatch"]
+    assert not leaked, f"file-path fnmatch sites still counted: {leaked}"
+    excluded_fnmatch = {
+        rel: sum(1 for (_ln, shape) in by if shape == "fnmatch")
+        for rel, by in _resolve_excluded_sites()[0].items() if rel in _FILE_PATH_FNMATCH_FILES
+    }
+    assert excluded_fnmatch == {
+        "src/nexus/commands/catalog_cmds/sensitivity.py": 1, "src/nexus/exporter.py": 2, "src/nexus/indexer_utils.py": 2,
+    }
 
 
 def test_the_routing_class_is_measured_not_listed() -> None:
