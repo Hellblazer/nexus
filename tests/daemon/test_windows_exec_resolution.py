@@ -105,12 +105,20 @@ class TestNxArgv:
         setattr_in(monkeypatch, ("nexus.util.nx_argv", "nexus.commands.daemon", "nexus.daemon.installer"), "sys.executable", r"C:\tools\conexus\Scripts\pythonw.exe")
         assert nx_argv_mod.nx_argv("x")[0] == r"C:\tools\conexus\Scripts\python.exe"
 
-    def test_the_cli_module_is_runnable_as_main(self) -> None:
-        # The argv above runs `python -m nexus.cli`; that is only the same
-        # program as the `nx` console script if the module has a main guard.
-        text = (Path(__file__).parents[2] / "src" / "nexus" / "cli.py").read_text(encoding="utf-8")
-        assert 'if __name__ == "__main__"' in text
-        assert 'nx = "nexus.cli:main"' in (Path(__file__).parents[2] / "pyproject.toml").read_text(encoding="utf-8")
+    def test_the_argv_the_windows_installers_spawn_runs_the_same_cli_as_the_nx_script(self) -> None:
+        """The argv above runs `python -m nexus.cli`. Run it: without a main guard that spawn prints nothing and the
+        Windows autostart tasks do nothing, and it must answer exactly as the `nx` console script's entry does."""
+        import subprocess
+        import sys
+
+        from click.testing import CliRunner
+
+        from nexus.cli import main
+
+        proc = subprocess.run([sys.executable, "-m", "nexus.cli", "--version"], capture_output=True, text=True, timeout=60)
+        assert proc.returncode == 0, proc.stderr
+        entry = CliRunner().invoke(main, ["--version"])
+        assert proc.stdout.strip() and proc.stdout == entry.output, (proc.stdout, entry.output)
 
     def test_posix_nx_is_the_bare_name(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(nx_argv_mod, "_platform", lambda: "linux")
