@@ -483,19 +483,16 @@ class FakeCatalogHandler(BaseHTTPRequestHandler):
         # for completeIndexRun — see /index-run/complete below — but this
         # fake never needed a route for that internal call.)
         elif op == "/collections/list":
-            # nexus-8y1tm: full CatalogRepository.collRow() shape (10 keys) —
+            # nexus-8y1tm: full CatalogRepository.collRow() shape (9 keys since catalog-054-1,
+            # RDR-229 P4.2, dropped legacy_grandfathered) —
             # owner_id added so collections_by_owner's client-side filter
             # (c.get("owner_id") == owner_id) has something to match ("1.1" is
             # the tumbler_prefix every fixture owner in this file uses).
-            # legacy_grandfathered is a JSON boolean on the wire since
-            # catalog-031-type-hygiene (nexus-cefa1.2): collRow puts a real
-            # Java Boolean. Engines older than that sent 0/1; the client's
-            # _coerce_legacy_grandfathered bool() cast accepts both.
             self._send_json({"collections": [{
                 "name": "code__test__voyage-code-3__v1", "content_type": "code",
                 "owner_id": "1.1", "embedding_model": "voyage-code-3",
                 "model_version": "v1", "display_name": "code__test__voyage-code-3__v1",
-                "legacy_grandfathered": False, "superseded_by": "", "superseded_at": "",
+                "superseded_by": "", "superseded_at": "",
                 "created_at": "2026-07-01T00:00:00+00:00",
                 # RDR-204 Phase 2 (nexus-ft04v.24/.16): collRow carries the
                 # registry row's dimension and lifecycle_state.
@@ -522,10 +519,6 @@ class FakeCatalogHandler(BaseHTTPRequestHandler):
                     "embedding_model": "voyage-code-3",
                     "model_version": "v1",
                     "display_name": name,
-                    # legacy_grandfathered: JSON boolean on the wire since
-                    # catalog-031 (collRow's column is boolean now); derived
-                    # from name conformance the way the live server does.
-                    "legacy_grandfathered": "__" not in name,
                     "superseded_by": "", "superseded_at": "",
                     "created_at": "2026-07-01T00:00:00+00:00",
                     # No dimension/lifecycle_state: getCollection builds

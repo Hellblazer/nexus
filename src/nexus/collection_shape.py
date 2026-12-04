@@ -147,8 +147,8 @@ CHECKS_BY_RULE: dict[int, tuple[str, ...]] = {
         "write-model-unresolvable"),
     4: ("thin-collection", "one-document", "below-fanout-floor"),
     5: ("test-residue",),
-    6: ("ghost-row", "grandfathered-relic", "blank-attributes",
-        "superseded-live", "unregistered-collection"),
+    6: ("ghost-row", "blank-attributes", "superseded-live",
+        "unregistered-collection"),
 }
 _RULE_OF_CHECK: dict[str, int] = {c: r for r, cs in CHECKS_BY_RULE.items() for c in cs}
 
@@ -217,7 +217,6 @@ class CollectionFacts:
     name: str
     attrs: CollectionShape
     catalog_row: bool
-    legacy_grandfathered: bool
     superseded_by: str
     has_stats: bool
     chunk_count: int
@@ -251,7 +250,6 @@ def gather_facts(
             name=name,
             attrs=shape_of(row),
             catalog_row=name in rows,
-            legacy_grandfathered=bool(row.get("legacy_grandfathered")),
             superseded_by=str(row.get("superseded_by") or ""),
             has_stats=st is not None,
             chunk_count=(
@@ -376,10 +374,6 @@ def run_checks(
                                "catalog row with no chunks",
                                "delete with nx collection delete (cascades), or leave for the "
                                "RDR-204 ghost sweep"))
-        if f.legacy_grandfathered:
-            out.append(Finding(f.name, "grandfathered-relic", "info",
-                               "legacy_grandfathered row from the pre-RDR-103 naming era",
-                               "delete if it has no chunks; re-index the repo if it does"))
         if f.catalog_row and f.live and a.source == "name":
             out.append(Finding(f.name, "blank-attributes", "info",
                                "catalog row has blank content_type/owner_id/embedding_model "

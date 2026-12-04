@@ -26,7 +26,7 @@ _ABSENT = object()
 def _row(name: str, cid: object) -> dict:
     row = {
         "name": name, "content_type": name.split("__")[0], "owner_id": _OWNER,
-        "embedding_model": _MODEL, "model_version": "v1", "legacy_grandfathered": False,
+        "embedding_model": _MODEL, "model_version": "v1",
     }
     if cid is not _ABSENT:
         row["collection_id"] = cid

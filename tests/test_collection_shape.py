@@ -55,7 +55,7 @@ def _row(name: str, **over) -> dict:
     """A catalog_collections row as HttpCatalogClient.list_collections returns it."""
     base = {
         "name": name, "content_type": "", "owner_id": "", "embedding_model": "",
-        "model_version": "", "display_name": "", "legacy_grandfathered": False,
+        "model_version": "", "display_name": "",
         "superseded_by": "", "superseded_at": "", "created_at": "2026-09-01T00:00:00Z",
     }
     base.update(over)
@@ -315,8 +315,9 @@ class TestRule5Residue:
 class TestRule6Lifecycle:
     def test_ghost_row(self) -> None:
         name = "code__1-17__voyage-code-3__v1"
-        f = run_checks(_facts([_filled(name, legacy_grandfathered=True)], [], {}), write_model_for=_cloud_write_model)
-        assert _checks(f, "ghost-row") and _checks(f, "grandfathered-relic")
+        f = run_checks(_facts([_filled(name)], [], {}), write_model_for=_cloud_write_model)
+        assert _checks(f, "ghost-row")
+        assert not _checks(f, "grandfathered-relic"), "the flag and its finding are gone (RDR-229 P4.2)"
 
     def test_two_segment_ghost(self) -> None:
         f = run_checks(_facts([_row("code__myrepo-a1b2c3")], [], {}), write_model_for=_cloud_write_model)

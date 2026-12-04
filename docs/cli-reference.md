@@ -1889,7 +1889,7 @@ Exit codes: 0 finished; 1 a write failed, or the run stopped on failed rounds (a
 nx catalog backfill-collections [--dry-run/--no-dry-run]
 ```
 
-Populate the RDR-101 Phase 6 collections projection from existing state. Walks both the live T3 vector store and the catalog `documents.physical_collection` column, unions the two sets, and registers each name not already in the projection. The projector's `is_conformant_collection_name` regex decides each row's `legacy_grandfathered` flag automatically.
+Populate the RDR-101 Phase 6 collections projection from existing state. Walks both the live T3 vector store and the catalog `documents.physical_collection` column, unions the two sets, and registers each name not already in the projection.
 
 Idempotent. Dry-run by default for operator review; `--no-dry-run` applies.
 

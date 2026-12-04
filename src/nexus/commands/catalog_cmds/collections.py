@@ -35,9 +35,7 @@ def backfill_collections_cmd(dry_run: bool) -> None:
     \b
     Walks both T3 (live ChromaDB collections) and the catalog
     documents.physical_collection column, unions the two sets, and
-    registers each name not already in the projection. The projector's
-    is_conformant_collection_name regex decides each row's
-    legacy_grandfathered flag automatically.
+    registers each name not already in the projection.
 
     \b
     Idempotent: re-running adds only the names that appeared since the
@@ -248,9 +246,8 @@ def _registry_row_moved(cat, old_row: dict, new: str) -> bool:
     is_flag=True,
     default=False,
     help="Skip the is_conformant_collection_name gate on the new name. "
-    "The renamed collection still gets a row in the projection but is "
-    "flagged legacy_grandfathered=True. Use only when migrating between "
-    "two grandfathered names (rare).",
+    "The renamed collection still gets a row in the projection. Use only "
+    "when migrating between two pre-RDR-103 names (rare).",
 )
 def rename_collection_cmd(
     old: str, new: str, dry_run: bool, yes: bool, allow_legacy: bool,
@@ -457,9 +454,8 @@ def rename_collection_cmd(
             # substitute the latter). parse_conformant_collection_name(new)
             # preserves the typed segments exactly like the code this
             # replaces did. The non-conformant (--allow-legacy) branch stays
-            # on bare name-derivation (nexus-cecqy's legacy_grandfathered
-            # flag), matching register_collection's own pre-existing
-            # internal fallback for that shape.
+            # on bare name-derivation, matching register_collection's own
+            # pre-existing internal fallback for that shape.
             from nexus.corpus import ensure_collection_registered  # noqa: PLC0415  — command-local import (nexus.corpus)
             from nexus.catalog.rows.legacy_names import parse_conformant_collection_name  # noqa: PLC0415  — command-local import (nexus.corpus)
             if is_conformant_collection_name(new):

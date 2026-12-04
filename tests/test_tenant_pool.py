@@ -92,7 +92,6 @@ def _register(state: dict[str, Any], token: str) -> httpx.Response:
     return _post(state, "/v1/catalog/collections/upsert", token, {
         "name": COLLECTION, "content_type": "knowledge", "owner_id": "pooltest",
         "embedding_model": "bge-base-en-v15-768", "model_version": "v1", "display_name": "",
-        "legacy_grandfathered": False,
     })
 
 

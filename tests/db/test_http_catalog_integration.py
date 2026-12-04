@@ -1285,9 +1285,8 @@ class TestETLFidelity:
             label, content_type="knowledge", owner_id="p213-field-notes",
             embedding_model="bge-base-en-v15-768", model_version="v1",
         )
-        # RDR-229 item 11 (D5): Phase 3 stops writing legacy_grandfathered (P3.8's register_collection derives nothing
-        # from the name), so a label registered now is unflagged; the seeded flagged row is the test below.
-        assert cat.get_collection(label)["legacy_grandfathered"] is False, "D5: a new registration writes no flag"
+        # RDR-229 item 11 (D5): the column is dropped (P4.2, catalog-054-1), so the row carries no flag.
+        assert "legacy_grandfathered" not in cat.get_collection(label), "D5: the registry has no such column"
 
         found = cat.find_collection("knowledge", "p213-field-notes", "bge-base-en-v15-768")
 
@@ -1298,7 +1297,8 @@ class TestETLFidelity:
 
     def test_a_grandfathered_slug_with_a_blank_version_is_answered_as_it_is(self, cat, pg_instance) -> None:
         """RDR-229 P2.8, engine 0.1.200 (RDR-229 Technical Design item 11 (legacy_grandfathered goes, D5): "the P2.8 test for that row is not yet written"): the lead's row through the real engine
-        route: ``legacy_grandfathered`` true, a non-conformant slug name, an empty ``model_version``.
+        route: a non-conformant slug name (the pre-RDR-103 shape the dropped ``legacy_grandfathered`` flag marked), an
+        empty ``model_version``.
         ``for_tuple`` answers it; the client answers the row as it is with no version, and only a
         bump refuses, naming both fixes."""
         slug = "p213-blank-notes-from-2024"
@@ -1308,11 +1308,10 @@ class TestETLFidelity:
         _psql(pg_instance, (
             "INSERT INTO nexus.catalog_collections "
             "(tenant_id, name, content_type, owner_id, embedding_model, model_version, "
-            "legacy_grandfathered, lifecycle_state) "
-            f"VALUES ('default', '{slug}', 'knowledge', '1-213', '{model}', '', true, 'live') "
+            "lifecycle_state) "
+            f"VALUES ('default', '{slug}', 'knowledge', '1-213', '{model}', '', 'live') "
             "ON CONFLICT DO NOTHING;"
         ))
-        assert cat.get_collection(slug)["legacy_grandfathered"] is True, "guard: the row is flagged"
         assert cat.get_collection(slug)["model_version"] == "", "guard: the version is blank"
 
         found = cat.find_collection("knowledge", "1-213", model)

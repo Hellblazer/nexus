@@ -527,9 +527,10 @@ class TestResolvePathServiceParity:
 
 
 class TestLegacyGrandfatheredDerivation:
-    """RDR-229 P3.8 (item 11, ``legacy_grandfathered`` goes): the client no longer derives the flag from a
-    name. A non-conformant collection name registered with its attributes lands ``legacy_grandfathered=False``;
-    the flag it used to carry (nexus-cecqy) is no longer written by any registration.
+    """RDR-229 P3.8 and P4.2 (item 11, ``legacy_grandfathered`` goes): the client no longer derives the flag from a
+    name, and the column is gone (catalog-054-1). A non-conformant collection name registered with its attributes
+    lands a row with no ``legacy_grandfathered`` key; the flag it used to carry (nexus-cecqy) is no longer written
+    by any registration or read from any row.
     """
 
     def test_registering_a_nonconformant_name_does_not_flag_it_legacy(self, cat) -> None:
@@ -545,7 +546,7 @@ class TestLegacyGrandfatheredDerivation:
 
         row = cat.get_collection(name)
         assert row is not None
-        assert row["legacy_grandfathered"] is False
+        assert "legacy_grandfathered" not in row
 
     def test_conformant_name_not_flagged_legacy(self, cat) -> None:
         """Passing companion (correct today): a CONFORMANT name stays
@@ -565,7 +566,7 @@ class TestLegacyGrandfatheredDerivation:
 
         row = cat.get_collection(name)
         assert row is not None
-        assert row["legacy_grandfathered"] is False
+        assert "legacy_grandfathered" not in row
 
 
 # ── item 17: orphan-chunks audit degradation must be REPORTED ───────────────
