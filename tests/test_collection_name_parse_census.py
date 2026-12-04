@@ -420,13 +420,20 @@ for _site in LEDGER:
 #: exclude filter, ``indexer_utils``' glob walk, ``nx catalog sensitive``'s path filter) read no collection name, so they are removed
 #: from the census as false positives (``tests/_collection_name_census_exclusions.py``), not parse sites of any class. file-path 5 -> 0,
 #: fnmatch 15 -> 10, total 212 -> 207.
-PARSE_SITE_PIN: int = 207
+#:
+#: P4.3 non-mint subset, label-pattern half: the ten ``fnmatch`` calls of a glob the user configured (``aspects.docs_collections``, the
+#: taxonomy and index exclude lists, ``nx collection`` and ``nx doctor`` filters, ``entity_keys``' configured globs) against a label
+#: read no fact out of the name (RDR item 1: "it names labels"), so they leave the census beside the file-path five, and the
+#: ``fnmatch`` shape has no live site. A shipped default that is itself a prefix glob is still caught by ``glob_default``.
+#: label-pattern 11 -> 1 (the ``resolve_corpus`` typed-label prefix match, a mint-adjacent user-typed read left for the mint
+#: decision), fnmatch 10 -> 0, total 207 -> 197.
+PARSE_SITE_PIN: int = 197
 CLASS_PIN: dict[str, int] = {
     "mint": 129, "diagnostic": 43, "migration-source": 22,
-    "label-pattern": 11, "uri-classifier": 2,
+    "label-pattern": 1, "uri-classifier": 2,
 }
 SHAPE_PIN: dict[str, int] = {
-    "primitive_call": 177, "const_prefix": 5, "fnmatch": 10,
+    "primitive_call": 177, "const_prefix": 5,
     "strip_prefix": 4, "startswith": 2, "split": 2,
     "fstring_prefix": 2, "regex_prefix": 1, "in": 1,
     "sql_prefix": 1, "concat_prefix": 1, "endswith": 1,
@@ -892,13 +899,17 @@ def _by_class(cls: str) -> list[_scan.Site]:
     return [s for s in LEDGER if s.cls == cls]
 
 
-def test_every_fnmatch_is_labelled_by_what_it_matches() -> None:
-    """10 fnmatch sites, all matching user-configured name patterns (label patterns). None is routing and none is a
-    parse class. The five that matched source file paths are not collection-name sites at all (P4.3 non-mint subset)."""
-    fn = [s for s in LEDGER if s.shape == "fnmatch"]
-    assert len(fn) == 10
-    assert Counter(s.cls for s in fn) == {"label-pattern": 10}
-    assert not [s for s in fn if s.cls == "routing"]
+def test_no_fnmatch_is_a_census_site() -> None:
+    """P4.3 non-mint subset (nexus-p2m1x.37): a ``fnmatch`` call matches a glob a user configured against a label, or a
+    source path against an ignore or include glob. Neither reads a fact out of a collection name, so the census removes all
+    15 by judgement (``_EXCLUDED_SITES``), the ledger holds none, and the live count of the shape is zero. A glob that
+    spells a shipped content-type default (``code__*``) is the ``glob_default`` shape, which this does not touch."""
+    assert not [s for s in LEDGER if s.shape == "fnmatch"]
+    live = _collection_name_parse_sites()
+    assert not [f"{rel}:{ln}" for rel, hits in live.items() for ln, shape in hits if shape == "fnmatch"]
+    assert "fnmatch" not in SHAPE_PIN
+    excluded = [shape for _rel, _anchor, shape in _EXCLUDED_SITES if shape == "fnmatch"]
+    assert len(excluded) == 15
 
 
 #: The files whose ``fnmatch`` calls match source file paths, never a collection name.
