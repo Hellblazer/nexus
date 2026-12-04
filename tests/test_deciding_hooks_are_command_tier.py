@@ -31,13 +31,12 @@ fixture, because the shipped file is the artifact that was wrong.
 """
 from __future__ import annotations
 
-import ast
 import json
 from pathlib import Path
 
 import pytest
 
-from tests._hook_wiring import command_verb, events_for
+from tests._hook_wiring import command_verb
 from nexus._hook_runtime.entry import VERB_TABLE
 from nexus.mcp.hooks import DECIDING_HOOKS, HOOK_TOOLS
 
@@ -54,21 +53,6 @@ def _entries() -> list[tuple[str, str, dict]]:
             for hook in group.get("hooks", []):
                 out.append((event, group.get("matcher", ""), hook))
     return out
-
-
-def test_the_wiring_file_is_where_we_think_it_is() -> None:
-    """Non-vacuity for every test below: they all parse this one file.
-
-    Without this, a renamed or moved hooks.json turns the whole module
-    into a set of assertions over an empty list, which passes.
-    """
-    assert _HOOKS_JSON.is_file(), f"hooks.json not found at {_HOOKS_JSON}"
-    entries = _entries()
-    assert len(entries) > 10, f"only {len(entries)} hook entries parsed; the shape changed"
-    assert any(h.get("type") == "mcp_tool" for _, _, h in entries), (
-        "no mcp_tool entries at all — either the tier was retired (delete this "
-        "module and say so) or the parse is wrong"
-    )
 
 
 @pytest.mark.parametrize("hook_name", sorted(DECIDING_HOOKS))
@@ -124,180 +108,89 @@ def test_a_deciding_hook_is_actually_wired_somewhere(hook_name: str) -> None:
     )
 
 
-#: Events on which a hook's verdict can change what happens next. A
-#: PostToolUse verdict cannot: the tool has already run, so an ``allow``
-#: there is decorative and losing it costs nothing. Stop and SubagentStop
-#: are here because a ``block`` there is real.
-_EVENTS_WHERE_A_VERDICT_MATTERS = frozenset(
-    {"PreToolUse", "PermissionRequest", "Stop", "SubagentStop", "UserPromptSubmit"}
-)
+#: One payload per registered hook (``HOOK_TOOLS``): the input most likely to make it return a verdict, and whether a run on
+#: it must print anything (a context-only hook that printed nothing would make the probe vacuous). A hook missing here fails
+#: the test below, so a new hook cannot be registered without being classified by what it actually returns.
+_PROBES: dict[str, tuple[dict, bool]] = {
+    "auto_approve": ({"hook_event_name": "PreToolUse", "tool_name": "mcp__plugin_conexus_nexus__search", "tool_input": {}}, True),
+    "subagent_start": (
+        {"hook_event_name": "SubagentStart", "session_id": "probe", "agent_id": "probe-agent", "agent_type": "developer", "task": "t"}, True,
+    ),
+    "subagent_rules": ({"hook_event_name": "SubagentStart", "agent_type": "developer", "cwd": "."}, False),
+}
 
-#: The ``_io`` helpers that write a verdict, plus the two envelope
-#: keys a module can build by hand. :func:`_verdicts_emitted` reads only
-#: these, via ``ast``, so a verdict word appearing in a docstring or as
-#: some other vocabulary's value is not mistaken for one.
-#:
-#: That mistake is the reason this is parsed rather than grepped. A
-#: first cut searched each module's whole text for ``"block"`` and
-#: flagged a hook whose ``"block"`` was a guard-mode value. It would have
-#: been "fixed" by adding it to DECIDING_HOOKS, which would have made the
-#: list mean nothing.
-_EMITTER_CALLS = frozenset({"permission_decision", "permission_request"})
-_VERDICT_KEYS = frozenset({"permissionDecision", "decision", "behavior"})
-
-#: Stands in for a verdict this reader cannot evaluate statically — a
-#: variable, a named constant, an f-string. It is treated as non-neutral
-#: on purpose, so an unreadable verdict forces the hook into
-#: DECIDING_HOOKS rather than being counted as no verdict at all. A
-#: reader that answers "nothing to see" when it cannot see is the exact
-#: shape of the defect this module exists to catch.
-_NEEDS_MANUAL_CLASSIFICATION = "deny"
-
-#: The Claude Code release the tier rule was read and measured against.
-#: This module asserts a fact about a FILE in order to enforce a fact
-#: about the HARNESS, and only the first half is checked here. If a
-#: later CLI lets `mcp_tool` carry a verdict, or changes which events
-#: read one, these tests keep enforcing a rule that has stopped being
-#: true and nothing says so. Re-read the hooks guide when this is far
-#: behind the CLI in use; `tests/hooks/test_deciding_verbs_end_to_end.py`
-#: is the nearest thing to a behavioural check and it still only proves
-#: the command tier works, never that the tool tier does not.
-_VERIFIED_AGAINST_CLI = "2.1.278"  # 2026-09-20
-
-#: ``allow`` is neutral on most events and NOT neutral on these two,
-#: where it skips a permission prompt the user would otherwise see. That
-#: is why ``auto_approve`` counts: it emits nothing but ``allow``.
-_ALLOW_IS_A_DECISION_ON = frozenset({"PreToolUse", "PermissionRequest"})
+_VERDICT_VALUES = frozenset({"allow", "deny", "ask", "block"})
 
 
-def test_every_registered_hook_whose_verdict_matters_is_declared_deciding() -> None:
-    """DECIDING_HOOKS is hand-kept; this is what keeps it honest.
+def _verdict_of(stdout: str | None) -> str | None:
+    """The verdict an envelope carries (a PreToolUse ``permissionDecision``, a top-level ``decision`` or a
+    PermissionRequest ``behavior``), or ``None``."""
+    if not stdout:
+        return None
+    envelope = json.loads(stdout)
+    specific = envelope.get("hookSpecificOutput") or {}
+    value = specific.get("permissionDecision") or envelope.get("decision") or (specific.get("decision") or {}).get("behavior")
+    return value if value in _VERDICT_VALUES else None
 
-    A new hook whose verdict matters and is NOT listed is free to be
-    wired as an ``mcp_tool``, and the parametrized tests above would
-    never look at it — which is the exact route this defect took to a
-    release. So go the other way: read the ported hook modules, work out
-    whose verdict can change an outcome, and require each to be declared.
 
-    "Can change an outcome" is two things, and an earlier draft of this
-    test had only the first. A hook must emit a non-neutral verdict
-    (``deny``/``ask``/``block``, or an ``allow`` on an event where allow
-    skips a prompt), AND be wired on an event where verdicts are read at
-    all. With only the first half it flagged a PostToolUse hook that
-    emitted ``permissionDecision: allow`` — after the tool had run,
-    against nothing (the divergence-language guard, deleted at cleanup
-    step A3). Adding it to DECIDING_HOOKS to quiet the test would have been the
-    wrong fix: the list would then mean "emits a verdict token" and stop
-    meaning "must be wired on the command tier".
+def test_every_registered_hook_whose_verdict_matters_is_declared_deciding(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """DECIDING_HOOKS is hand-kept; this is what keeps it honest, by running each registered hook on its probe payload.
 
-    Matching on source text rather than behaviour is deliberate. The
-    alternative is calling every hook's ``run()`` with a synthetic
-    payload and reading the envelope, which needs a plausible payload per
-    hook and returns the neutral answer for most of them on most inputs —
-    a check whose domain would not reliably contain the claim.
+    A hook that returns a verdict and is NOT listed is free to be wired as an ``mcp_tool``, where the verdict is discarded: the
+    route this defect took to a release. Each registered hook is run on the payload that makes it decide (``_PROBES``) and the
+    envelope it returns is read: it is in DECIDING_HOOKS exactly when it carries a verdict. The tool tier is non-empty, so the
+    sweep over ``mcp_tool`` registrations below it examined something.
     """
-    hooks_dir = _REPO_ROOT / "src" / "nexus" / "hooks"
-    assert hooks_dir.is_dir(), f"hook package not found at {hooks_dir}"
+    from nexus.hooks import subagent_work  # noqa: PLC0415 -- the dispatch's work row writes to an engine; none here
 
-    events_by_hook = _events_by_registered_hook()
-    registered = _registered_hook_names()
-
-    matters: set[str] = set()
-    for path in sorted(hooks_dir.glob("*.py")):
-        if path.name.startswith("_") or path.stem not in registered:
-            continue
-        events = events_by_hook.get(path.stem, set()) & _EVENTS_WHERE_A_VERDICT_MATTERS
-        if not events:
-            continue
-        verdicts = _verdicts_emitted(path)
-        if verdicts & {"deny", "ask", "block"}:
-            matters.add(path.stem)
-        elif "allow" in verdicts and events & _ALLOW_IS_A_DECISION_ON:
-            matters.add(path.stem)
-
-    assert matters, (
-        "found no registered hook whose verdict matters — either the verdict "
-        "markers are stale or no deciding hook is wired at all"
+    monkeypatch.setattr(subagent_work, "register_start", lambda payload: False)
+    monkeypatch.setenv("PATH", str(tmp_path))  # no nx: SubagentStart lists T1 through it when it can
+    monkeypatch.setenv("HOME", str(tmp_path))
+    missing = sorted(spec.name for spec in HOOK_TOOLS if spec.name not in _PROBES)
+    assert not missing, f"registered hooks with no probe payload in _PROBES (classify them by what they return): {missing}"
+    returned: dict[str, str | None] = {}
+    for spec in HOOK_TOOLS:
+        payload, must_speak = _PROBES[spec.name]
+        result = spec.run(dict(payload))
+        assert result.stdout or not must_speak, f"{spec.name} printed nothing on its probe payload; the probe examined nothing"
+        returned[spec.name] = _verdict_of(result.stdout)
+    assert any(returned.values()), "no registered hook returned a verdict on its probe; the probes are stale or no deciding hook is wired"
+    declared = {name for name, verdict in returned.items() if verdict}
+    assert declared == set(DECIDING_HOOKS), (
+        f"hooks that return a verdict {sorted(declared)} differ from DECIDING_HOOKS {sorted(DECIDING_HOOKS)}: a verdict-returning hook "
+        f"not listed there can be wired as an mcp_tool, where the verdict is discarded. (The tier rule was read and measured against "
+        f"Claude Code CLI {_VERIFIED_AGAINST_CLI}; if that is far behind the CLI in use, re-read the hooks guide.)"
     )
-
-    undeclared = matters - DECIDING_HOOKS
-    assert not undeclared, (
-        f"these hooks return a verdict on an event that reads one, but are not "
-        f"in DECIDING_HOOKS, so nothing stops hooks.json wiring them as an "
-        f"mcp_tool where the verdict is discarded: {sorted(undeclared)}. "
-        f"(The tier rule was read and measured against Claude Code CLI "
-        f"{_VERIFIED_AGAINST_CLI}; if that is far behind the CLI in use, "
-        f"re-read the hooks guide before assuming this rule still holds.)"
-    )
+    tool_tier = [h for _, _, h in _entries() if h.get("type") == "mcp_tool"]
+    assert tool_tier, "no mcp_tool entries at all: either the tier was retired (say so here) or the walk is wrong"
+    carrying = [h["tool"] for h in tool_tier if str(h.get("tool", "")).removeprefix("hook_") in declared]
+    assert not carrying, f"hooks.json wires verdict-returning hooks as mcp_tool, where their verdict is discarded: {carrying}"
 
 
-def _verdicts_emitted(path: Path) -> set[str]:
-    """Every verdict value *path*'s module can put on the wire.
+@pytest.mark.parametrize("hook_name", sorted(DECIDING_HOOKS))
+def test_a_deciding_hooks_verdict_comes_back_from_its_registered_command(hook_name: str, tmp_path: Path) -> None:
+    """Start the registered command entries for each deciding hook, as hooks.json declares them, and read the verdict off stdout.
 
-    Two sources, both read from the parse tree rather than the text: a
-    literal string argument to one of the ``_io`` verdict helpers, and a
-    literal value under a verdict key in a dict literal (the shape a
-    module that builds its own envelope uses). A non-literal argument is
-    invisible here, which is a real limit — see the accompanying
-    non-vacuity test, which pins that this does find the verdicts of the
-    hooks we know emit them.
+    The harness reads a verdict only from a command-tier hook, so a hook that was moved to ``mcp_tool`` (or whose entry was
+    deleted to satisfy a wiring check) has no registration left to run and fails here, whatever tier it sits on in the source.
+    ``nx-hook`` on the box's PATH is this checkout's own dispatcher.
     """
-    found: set[str] = set()
-    tree = ast.parse(path.read_text())
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            fn = node.func
-            name = fn.id if isinstance(fn, ast.Name) else getattr(fn, "attr", None)
-            if name in _EMITTER_CALLS:
-                # Positional AND keyword. Every call site today passes
-                # the verdict positionally, so reading only node.args
-                # happened to work — and a future
-                # permission_decision(decision="deny") would have been
-                # invisible to a test whose entire job is catching a
-                # silently-missing verdict. Found in review, not by a
-                # failure, which is the same way this whole class hides.
-                for arg in (*node.args, *(kw.value for kw in node.keywords)):
-                    if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-                        found.add(arg.value)
-                    elif not isinstance(arg, ast.Constant):
-                        # A verdict this reader CANNOT evaluate — a name,
-                        # a constant referenced by name, an f-string.
-                        # Returning nothing for it would be the silent
-                        # gap this whole module exists to prevent, one
-                        # level up, so it is surfaced as a value that
-                        # forces the hook into DECIDING_HOOKS and makes
-                        # a human classify it.
-                        found.add(_NEEDS_MANUAL_CLASSIFICATION)
-        elif isinstance(node, ast.Dict):
-            for key, value in zip(node.keys, node.values):
-                if (
-                    isinstance(key, ast.Constant)
-                    and key.value in _VERDICT_KEYS
-                    and isinstance(value, ast.Constant)
-                    and isinstance(value.value, str)
-                ):
-                    found.add(value.value)
-    return found
+    from tests.hooks._registered import Box  # noqa: PLC0415 -- the helper starts uv; collected only where this test runs
 
-
-def test_the_verdict_reader_finds_the_verdicts_we_know_are_there() -> None:
-    """Non-vacuity for :func:`_verdicts_emitted`.
-
-    It reads literal arguments and literal dict values only, so a module
-    that computed its verdict would read as emitting none — and a silent
-    empty result is exactly how this whole class of gate fails. Pin the
-    known emitters by value.
-    """
-    hooks_dir = _REPO_ROOT / "src" / "nexus" / "hooks"
-    assert "allow" in _verdicts_emitted(hooks_dir / "auto_approve.py")
-    # And the discrimination that matters: a context-injecting hook says
-    # nothing that reads as a verdict.
-    assert not _verdicts_emitted(hooks_dir / "subagent_start.py")
-
-
-def _events_by_registered_hook() -> dict[str, set[str]]:
-    """Which hooks.json events each registered hook fires on, across both tiers."""
-    return {name: set(events_for(name)) for name in _registered_hook_names()}
+    verb = hook_name.replace("_", "-")
+    payload, _ = _PROBES[hook_name]
+    box = Box(tmp_path)
+    box.fake("nx-hook", "from nexus._hook_runtime.entry import main\nmain()\n")
+    wired = [
+        (event, hook)
+        for event, _matcher, hook in _entries()
+        if command_verb(hook) == verb and event == payload["hook_event_name"]
+    ]
+    assert wired, f"no command-tier hooks.json entry runs `nx-hook {verb}` on {payload['hook_event_name']}: its verdict reaches nobody"
+    for event, hook in wired:
+        proc = box.run(hook, {"session_id": "deciding", **payload})
+        assert proc.returncode == 0, (event, proc.returncode, proc.stderr)
+        assert _verdict_of(proc.stdout) is not None, (event, proc.stdout, proc.stderr)
 
 
 def _registered_hook_names() -> set[str]:
