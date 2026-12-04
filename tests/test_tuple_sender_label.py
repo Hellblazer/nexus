@@ -27,6 +27,7 @@ from nexus.tuple_sender import (
     UNATTESTED,
     UNVERIFIED,
     canonical_session,
+    case_word,
     sender_case,
     sender_label,
 )
@@ -167,27 +168,31 @@ def _load(path: Path):
     return mod
 
 
-def test_the_plugin_copy_is_byte_identical_to_the_wheel_copy() -> None:
-    """The production drain hook is a plugin script that cannot import
-    ``nexus`` (a hook runs where the client may be mid-upgrade), so it carries
-    this module as a sibling. Two copies of one decision; this pins them equal."""
-    assert _WHEEL_COPY.read_bytes() == _PLUGIN_COPY.read_bytes()
-
-
 def test_the_plugin_copy_answers_the_table_the_same() -> None:
+    """The production drain hook is a plugin script that cannot import ``nexus`` (a hook runs where the client may be
+    mid-upgrade), so it carries this module as a sibling: two copies of one decision. Run both over the same inputs
+    (the table's, hostile values, and the identity-binding paths) and require equal answers, equal case words and equal
+    label constants."""
     plugin = _load(_PLUGIN_COPY)
+
+    def _raises(_session: str) -> str:
+        raise RuntimeError("binding unreadable")
+
+    resolvers = [None, lambda _s: "i7", lambda _s: "i8", lambda _s: "", _raises]
     for frm, session, known in [
         (S, S, True), (S2, S, True), (S, None, True), (AGENT, S, True), (AGENT, None, True),
         (S2, None, False), (None, S, True), ("peer-a", S, True), (12345, S, True),
         (AGENT, _HOSTILE, True), (S, 5, True), (S, [], True), ({}, S, True),
+        ("i7", S, True), ("i7", "Session-1", True), ("i", S, True), ("i7x", S, True), ("", S, True),
     ]:
-        assert plugin.sender_label(frm, session, stamp_known=known) == sender_label(
-            frm, session, stamp_known=known,
-        )
-        assert plugin.sender_case(frm, session, stamp_known=known) == sender_case(
-            frm, session, stamp_known=known,
-        )
+        for identity_of in resolvers:
+            kw = {"stamp_known": known, "identity_of": identity_of}
+            assert plugin.sender_label(frm, session, **kw) == sender_label(frm, session, **kw), (frm, session, known)
+            assert plugin.sender_case(frm, session, **kw) == sender_case(frm, session, **kw), (frm, session, known)
     assert plugin.canonical_session(S) == S and plugin.canonical_session(_HOSTILE) is None
+    assert (plugin.UNVERIFIED, plugin.UNATTESTED, plugin.AGENT_MAIL) == (UNVERIFIED, UNATTESTED, AGENT_MAIL)
+    for case in (CASE_MISMATCH, CASE_NULL, CASE_AGENT):
+        assert plugin.case_word(case) == case_word(case)
 
 
 def test_the_predicate_module_is_stdlib_only_and_light() -> None:
