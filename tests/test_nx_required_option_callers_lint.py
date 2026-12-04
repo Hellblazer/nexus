@@ -84,6 +84,13 @@ WHAT THIS SCANNER STILL CANNOT SEE, disclosed rather than silently mishandled:
   * A required option passed in Click's glued short form (``-cvalue``) is not
     recognized as present. This fails LOUD, as a false violation, unlike the
     gaps above; no real caller uses the glued form.
+
+REPORT MODE (RDR-258 Phase 0 step 5, nexus-2jomg.1). The count of UNRESOLVED invocations keeps its ceiling, ``MAX_UNRESOLVED`` (5, Sam
+2026-12-04, line 18, "the existing ceiling, no edit"; T2 ``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``): it fails only above
+it, as before. Below it, the count is a report item: each run prints one report line against ``_UNRESOLVED_BASELINE`` (0, measured with
+``_all_hits()``) and lists each unresolved invocation with its file and line (no red run in the 2026-09-23..11-23 window; T2
+``nexus/rdr258-phase0-first-report-2026-12-03`` section 4, item 18). A violation (a caller that omits a required option, so the call
+refuses at runtime) is not a count and keeps failing.
 """
 from __future__ import annotations
 
@@ -91,11 +98,14 @@ import ast
 import functools
 import re
 import shlex
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 
 import click
 import pytest
+
+from tests import _count_report as count
 
 from tests._nx_shell_lint import (
     NX_LEAD_IN,
@@ -125,6 +135,10 @@ ALLOWED_CALLERS: dict[str, str] = {}
 #: count above this means the scanner just lost precision on something new
 #: -- go look, don't just raise the ceiling.
 MAX_UNRESOLVED = 5
+_UNRESOLVED_BASELINE = 0
+NAME = "nx_required_option_callers_lint"
+KEY = "unresolved"
+HISTORY_ENV = "NX_REQUIRED_OPTION_CALLERS_HISTORY"
 
 #: Sentinel standing in for an f-string's interpolated part when
 #: reconstructing a JoinedStr's literal text for tokenizing -- distinct
@@ -823,17 +837,27 @@ def test_a_wrapper_call_site_missing_a_required_flag_is_a_violation() -> None:
 # ── The gates themselves ────────────────────────────────────────────────
 
 
-@pytest.mark.lint
-def test_unresolved_invocations_stay_within_the_known_ceiling() -> None:
-    """Unresolved is never silent: a rising count is reported here, not swallowed."""
-    unresolved = [h for h in _all_hits() if h.status == "unresolved"]
-    assert len(unresolved) <= MAX_UNRESOLVED, (
-        f"{len(unresolved)} invocation(s) could not be statically verified "
-        f"(ceiling {MAX_UNRESOLVED}):\n  "
-        + "\n  ".join(f"{h.file}:{h.lineno}  {h.invocation!r} -- {h.detail}" for h in unresolved)
-        + "\n\nEither teach the scanner to resolve the new shape, or raise "
-        "MAX_UNRESOLVED with a reason if it is genuinely unresolvable."
+def _assess(unresolved: list[Hit], alarm_line: int = MAX_UNRESOLVED, env: count.Environment | None = None) -> count.Assessment:
+    """The verdict of one run: the unresolved count against the ceiling (the alarm line), ``_UNRESOLVED_BASELINE`` as the pin, each
+    unresolved invocation as a report item."""
+    return count.assess(
+        name=NAME, key=KEY, live_total=len(unresolved), pin=_UNRESOLVED_BASELINE, alarm_line=alarm_line,
+        notes=[f"unresolved {h.file}:{h.lineno}  {h.invocation!r} -- {h.detail}" for h in unresolved],
+        previous_runs=env.previous if env else (), label=env.label if env else "", unit="unresolved invocations",
+        context="nexus-0fw11; alarm line RDR-258 Phase 0 step 5",
+        directive="Either teach the scanner to resolve the new shape, or raise MAX_UNRESOLVED with a reason if it is genuinely unresolvable.",
     )
+
+
+@pytest.mark.lint
+def test_unresolved_invocations_are_within_their_alarm_line() -> None:
+    """Unresolved is never silent: it fails above ``MAX_UNRESOLVED``, and below it each one is a report item."""
+    env = count.environment(KEY, HISTORY_ENV)
+    outcome = _assess([h for h in _all_hits() if h.status == "unresolved"], env=env)
+    count.publish(outcome, env, KEY, "nx required-option callers lint", "nx-required-option")
+    if outcome.failed:
+        pytest.fail(outcome.failure())
+    warnings.warn(outcome.report(), stacklevel=1)  # tests/_report_mode_plugin.py prints the line again at line start
 
 
 @pytest.mark.lint

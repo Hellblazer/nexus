@@ -36,6 +36,7 @@ CENSUS = {
     "tests/test_hook_drift_guard.py": "hook_drift_guard",
     "tests/test_no_new_sqlite.py": "no_new_sqlite",
     "tests/_taxonomy_write_site_report.py": "storage_boundary_lint",
+    "tests/test_nx_required_option_callers_lint.py": "nx_required_option_callers_lint",
 }
 
 
