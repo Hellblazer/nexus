@@ -52,11 +52,33 @@ class ChunkKeySweepAsyncIntegrationTest extends ChunkKeysTestBase {
         release = new CountDownLatch(1);
     }
 
+    /** The throwing DataSource stubs this class's tests built; {@link #restoreTheEnginesOwnSweep} lets go of each. */
+    private final List<javax.sql.DataSource> brokenDataSources = new ArrayList<>();
+
     @AfterEach
-    void restoreTheEnginesOwnSweep() {
+    void restoreTheEnginesOwnSweep() throws Exception {
         release.countDown();
         service.chunkKeysSweepForTests(null);
         service.chunkKeysCredentialLiveForTests(null);
+        forgetTheBrokenDataSources();
+    }
+
+    /**
+     * A {@code TenantScope} over a DataSource registers it in two static identity-keyed maps (the admission and
+     * fan-out gates, by design process-wide in production, where the DataSource lives as long as the process). Left
+     * there, each stub outlives the test and stays reachable from the statics for the rest of a single-JVM run, where
+     * a later test that walks the engine's statics (TenantResetLeakCanaryTest) meets a proxy that throws.
+     */
+    private void forgetTheBrokenDataSources() throws Exception {
+        for (String gates : List.of("ADMISSION", "FANOUT_ARMS")) {
+            var field = dev.nexus.service.db.TenantScope.class.getDeclaredField(gates);
+            field.setAccessible(true);
+            Map<?, ?> byDataSource = (Map<?, ?>) field.get(null);
+            for (javax.sql.DataSource ds : brokenDataSources) {
+                byDataSource.remove(ds);
+            }
+        }
+        brokenDataSources.clear();
     }
 
     private static Map<String, Object> legacy(Map<String, Object> keyed) {
@@ -192,11 +214,7 @@ class ChunkKeySweepAsyncIntegrationTest extends ChunkKeysTestBase {
     @Test
     void aCountThatThrowsEndsTheJobFailed_withTheSweepFailedBody_andNothingIsChanged() throws Exception {
         String token = tenantWithRows("as-fail", 2);
-        javax.sql.DataSource broken = (javax.sql.DataSource) java.lang.reflect.Proxy.newProxyInstance(
-            getClass().getClassLoader(), new Class<?>[] {javax.sql.DataSource.class}, (proxy, method, args) -> {
-                throw new java.sql.SQLException("connection refused");
-            });
-        service.chunkKeysSweepForTests(new ChunkKeySweep(new dev.nexus.service.db.TenantScope(broken), (t, c, b) -> 0L));
+        service.chunkKeysSweepForTests(brokenSweep(new java.sql.SQLException("connection refused")));
 
         HttpResponse<String> started = sweep(token, plan("async", true));
         assertThat(started.statusCode()).as("the start does not run the count, so it cannot fail with it").isEqualTo(202);
@@ -335,6 +353,7 @@ class ChunkKeySweepAsyncIntegrationTest extends ChunkKeysTestBase {
                 }
                 throw cause;
             });
+        brokenDataSources.add(broken);
         return new ChunkKeySweep(new dev.nexus.service.db.TenantScope(broken), (t, c, b) -> 0L);
     }
 
