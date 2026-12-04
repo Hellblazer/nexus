@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import socket
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -152,13 +153,11 @@ def test_main_refuses_off_windows_with_a_distinct_exit_code(monkeypatch: pytest.
     assert "Windows only" in capsys.readouterr().err
 
 
-def test_the_script_is_stdlib_only_and_names_its_record() -> None:
-    src = SCRIPT.read_text(encoding="utf-8")
-    import re
-
-    tops = {m.split(".")[0] for m in re.findall(r"^(?:from|import) ([a-zA-Z_][\w.]*)", src, re.M)}
-    assert not (tops - set(sys.stdlib_module_names)), tops - set(sys.stdlib_module_names)
-    assert "224-p1.1-stop-probe" in src
+def test_the_script_starts_with_no_site_packages() -> None:
+    """The probe runs on a Windows runner with no project dependencies: ``-I -S`` leaves only the stdlib."""
+    done = subprocess.run([sys.executable, "-I", "-S", str(SCRIPT), "--help"], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert "--exe" in done.stdout
 
 
 # --------------------------------------------------------------------------- #

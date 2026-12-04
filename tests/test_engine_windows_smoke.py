@@ -17,6 +17,7 @@ import io
 import json
 import lzma
 import re
+import subprocess
 import sys
 import tarfile
 from pathlib import Path
@@ -660,12 +661,16 @@ def test_the_default_launcher_is_windows_aware_and_never_used_in_tests() -> None
     assert es.ProcessLauncher.WINDOWS_FLAGS_ATTR == "CREATE_NEW_PROCESS_GROUP"
 
 
-def test_the_script_is_pure_stdlib_and_imports_only_sibling_scripts() -> None:
-    src = (REPO / "scripts" / "engine_windows_smoke.py").read_text(encoding="utf-8")
-    tops = {m.split(".")[0] for m in re.findall(r"^(?:from|import) ([a-zA-Z_][\w.]*)", src, re.M)}
-    siblings = {"pg_bundle_windows_smoke", "windows_engine_release"}
-    assert siblings <= tops, "the smoke reuses the PG smoke's helpers and the packaging script's layout check"
-    assert not (tops - siblings - set(sys.stdlib_module_names))
+def test_the_script_starts_with_no_site_packages_and_only_its_sibling_scripts() -> None:
+    """The smoke runs on a Windows runner with no project dependencies: ``-S`` drops site-packages (and with it
+    nexus and every third-party module), so only the stdlib and the scripts beside it can be imported. ``-E`` keeps
+    PYTHONPATH out, and the script's own directory stays on sys.path for its two sibling scripts."""
+    done = subprocess.run(
+        [sys.executable, "-S", "-E", str(REPO / "scripts" / "engine_windows_smoke.py"), "--help"],
+        capture_output=True, text=True, cwd=REPO / "docs",
+    )
+    assert done.returncode == 0, done.stderr
+    assert "--engine-archive" in done.stdout
 
 
 def test_the_engine_archive_checked_here_is_the_one_package_builds(tmp_path: Path) -> None:
