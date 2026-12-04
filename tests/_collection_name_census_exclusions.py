@@ -13,6 +13,11 @@ names per function, so the loop name in its parent no longer reaches it.
 ``mcp/core.py``'s ``_nx_answer_plan_miss`` hint says "bare prefixes like
 'knowledge' or 'code' will miss": the widened scanner reads SQL ``LIKE`` in
 upper case only. Re-checked on develop 970f73223: neither line is a hit.
+
+Rule for an ``fnmatch`` entry (RDR-229 P4.3 review r1): the glob must be a NAME (a configured value, a path pattern), never a
+string literal or an f-string. A glob spelled in code (``fnmatch(c, "code__*")``, ``fnmatch(c, f"{t}__*")``) writes a name
+shape into the source, which is a name parse, so it is a ledger site and never an exclusion;
+``tests/test_collection_name_census_shapes.py::test_no_fnmatch_exclusion_has_a_literal_glob`` fails on one.
 """
 from __future__ import annotations
 

@@ -12,11 +12,14 @@ client census fails, naming the shape." Split from
 """
 from __future__ import annotations
 
+import ast
 import pathlib
 
 import pytest
 
 from tests import _collection_name_census_scan as _scan
+from tests._collection_name_census_exclusions import EXCLUDED_SITES
+from tests._lint_line_anchor import resolve_ledger
 
 pytestmark = pytest.mark.lint
 
@@ -319,3 +322,41 @@ def test_a_dunder_name_constant_is_followed_across_files(tmp_path: pathlib.Path)
         "user.py": "from nexus.seps import SEP\n\ndef f(n):\n    return n.split(SEP)\n",
     })
     assert _scan.raw_sites(src, tmp_path) == {"src/nexus/user.py": [(4, "split")]}
+
+
+def _literal_glob_fnmatch_lines(source: str) -> list[int]:
+    """Lines of every ``fnmatch`` / ``fnmatchcase`` call whose glob (second argument) is a string literal or an f-string."""
+    out: list[int] = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = func.attr if isinstance(func, ast.Attribute) else (func.id if isinstance(func, ast.Name) else "")
+        if name in ("fnmatch", "fnmatchcase") and len(node.args) >= 2 and isinstance(node.args[1], (ast.Constant, ast.JoinedStr)):
+            out.append(node.lineno)
+    return out
+
+
+def test_the_literal_glob_check_sees_a_literal_and_an_fstring_and_not_a_name() -> None:
+    src = (
+        "import fnmatch\n"
+        'a = fnmatch.fnmatch(n, "code__*")\n'
+        'b = fnmatch.fnmatchcase(n, f"{t}__*")\n'
+        "c = fnmatch.fnmatch(n, pat)\n"
+    )
+    assert _literal_glob_fnmatch_lines(src) == [2, 3]
+
+
+def test_no_fnmatch_exclusion_has_a_literal_glob() -> None:
+    """An ``fnmatch`` whose glob is a string literal or an f-string is a name parse (it spells a name shape in code), so it is
+    never an ``EXCLUDED_SITES`` entry (the rule in ``tests/_collection_name_census_exclusions.py``). A configured glob or a
+    path glob is a name, not a literal."""
+    items = [(rel, anchor, (anchor, shape)) for rel, anchor, shape in EXCLUDED_SITES if shape == "fnmatch"]
+    resolved, problems = resolve_ledger(_scan.REPO_ROOT, items)
+    assert not problems and resolved, "the fnmatch exclusions did not resolve; this check examined nothing"
+    bad: list[str] = []
+    for rel, lineno, _payload in resolved:
+        text = (_scan.REPO_ROOT / rel).read_text(encoding="utf-8")
+        if lineno in _literal_glob_fnmatch_lines(text):
+            bad.append(f"{rel}:{lineno}")
+    assert not bad, f"a literal-glob fnmatch is a name parse, not an exclusion: {bad}"
