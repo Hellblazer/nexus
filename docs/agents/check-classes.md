@@ -162,7 +162,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 
 ## The table
 
-349 modules: 122 class U, 227 class A.
+350 modules: 122 class U, 228 class A.
 
 | Module | Class | Owner | Why |
 | --- | --- | --- | --- |
@@ -306,7 +306,8 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_conexus_serena_tool_names_lint.py` | U | plugin | plugin text names a Serena tool the user's session does not have |
 | `tests/test_constructor_baked_auth_clients_not_shared.py` | U | client | two stores sharing a client send the wrong credential at runtime |
 | `tests/test_cotmr_fire_store_chains_fence_coverage_gate.py` | A | test-harness | fence coverage for one hook call site: test isolation |
-| `tests/test_ddl_uncounted_clusters_lint.py` | A | ci | DDL counter sees every test cluster: CI cost accounting |
+| `tests/test_ddl_uncounted_clusters_lint.py` | A | ci | DDL counter sees every test cluster: CI cost accounting; the not_a_cluster count is report mode, fails only above 11 entries (Sam 2026-12-04); disk_required stays 0 |
+| `tests/test_ddl_uncounted_clusters_lint_report_mode.py` | A | ci | tests of the not_a_cluster count's report mode and its 11 alarm line |
 | `tests/test_decision_coverage_census.py` | A | plugin | tests of a measurement instrument for agent reasoning coverage; no failure a user receives |
 | `tests/test_denial_guard_hook.py` | A | plugin | the stub guard hook the denial-stop eval cases carry: eval apparatus, not a shipped hook |
 | `tests/test_dependency_bounds_lint.py` | U | client | an unbounded dependency resolved fresh to a breaking major and broke installs |

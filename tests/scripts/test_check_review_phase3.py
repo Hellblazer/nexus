@@ -22,6 +22,7 @@ CENSUS = {
     "tests/_collection_name_census_report.py": "collection_name_parse_census",
     "tests/test_host_harness_scratch_scope_lint.py": "host_harness_scratch_scope_lint",
     "tests/test_mode_string_site_census.py": "mode_string_site_census",
+    "tests/test_ddl_uncounted_clusters_lint.py": "ddl_uncounted_clusters_lint",
 }
 
 

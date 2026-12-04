@@ -112,7 +112,7 @@ RECORD_MARK = "<!-- check-review-record:json -->"
 NUMERIC_MODULES = (
     "tests/_storage_touch_fan_in.py", "scripts/sleep_ratchet.py", "scripts/ddl_ratchet.py", "scripts/file_size_ratchet.py",
     "scripts/context_budgets.py", "tests/_collection_name_census_report.py", "tests/test_host_harness_scratch_scope_lint.py",
-    "tests/test_mode_string_site_census.py",
+    "tests/test_mode_string_site_census.py", "tests/test_ddl_uncounted_clusters_lint.py",
 )
 #: The alarm keys a module may carry: ``alarm_line`` in any compound (``alarm_line_tests``, ``alarm_line_migration_ddl_per_worker``),
 #: and the two total-line keys of the file-size exceptions and the context ceilings files (written ``@alarm_...`` there).

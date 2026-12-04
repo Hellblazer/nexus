@@ -3,8 +3,9 @@
 # enforce this file against the tree in both directions. A cluster made under tmp_path, tmp_path_factory or
 # mkdtemp writes its data and WAL to the CI host's disk instead of the run's tmpfs root; every file with an
 # initdb / pg_ctl_start site is either proven to use the helper, or listed here with the reason it cannot.
-# The tables may only shrink: tests/_ddl_cluster_sites.py::NOT_A_CLUSTER_CEILING and DISK_REQUIRED_CEILING
-# pin today's counts (9 and 0). Every disk_required reason names the bead that drains it.
+# disk_required may only shrink: tests/_ddl_cluster_sites.py::DISK_REQUIRED_CEILING is 0. The not_a_cluster count is report
+# mode (RDR-258 Phase 0 step 5): NOT_A_CLUSTER_BASELINE (9) is reported against, NOT_A_CLUSTER_ALARM_LINE (11) is where it
+# fails. Every disk_required reason names the bead that drains it.
 
 # The file names initdb, pg_ctl_start, _init_cluster or provision() but never runs a postmaster: no data dir exists to place.
 [not_a_cluster]
