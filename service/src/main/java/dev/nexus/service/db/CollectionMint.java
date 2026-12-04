@@ -181,7 +181,6 @@ public final class CollectionMint {
             .set(CATALOG_COLLECTIONS.EMBEDDING_MODEL, model.model())
             .set(CATALOG_COLLECTIONS.MODEL_VERSION, version)
             .set(CATALOG_COLLECTIONS.DISPLAY_NAME, displayName)
-            .set(CATALOG_COLLECTIONS.LEGACY_GRANDFATHERED, false)
             .set(CATALOG_COLLECTIONS.SUPERSEDED_BY, "")
             .set(CATALOG_COLLECTIONS.CREATED_AT, java.time.OffsetDateTime.now(java.time.ZoneOffset.UTC))
             .set(CATALOG_COLLECTIONS.DIMENSION, model.dimension())

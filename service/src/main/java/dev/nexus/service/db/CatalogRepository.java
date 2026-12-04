@@ -10166,7 +10166,7 @@ public final class CatalogRepository {
                     CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME,
                     CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
                     CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
-                    CATALOG_COLLECTIONS.DISPLAY_NAME, CATALOG_COLLECTIONS.LEGACY_GRANDFATHERED,
+                    CATALOG_COLLECTIONS.DISPLAY_NAME,
                     CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_AT,
                     CATALOG_COLLECTIONS.CREATED_AT,
                     CATALOG_COLLECTIONS.DIMENSION, CATALOG_COLLECTIONS.LIFECYCLE_STATE)
@@ -10174,7 +10174,6 @@ public final class CatalogRepository {
                        name, nne(contentType),
                        nne(s(coll, "owner_id")), effectiveModel,
                        modelVersion, nne(s(coll, "display_name")),
-                       nb(bFlag(coll, "legacy_grandfathered"), false),
                        // RDR-229 P3.1: inserted live; a tombstone is stamped below (name and successor id together).
                        "", tsOrNull(s(coll, "superseded_at")),
                        // hygiene-001 (nexus-tk070.p6a follow-on): created_at is NOT NULL
@@ -10238,7 +10237,6 @@ public final class CatalogRepository {
                     DSL.when(DSL.excluded(CATALOG_COLLECTIONS.DISPLAY_NAME).ne(""),
                              DSL.excluded(CATALOG_COLLECTIONS.DISPLAY_NAME))
                        .otherwise(CATALOG_COLLECTIONS.DISPLAY_NAME))
-               .set(CATALOG_COLLECTIONS.LEGACY_GRANDFATHERED, DSL.excluded(CATALOG_COLLECTIONS.LEGACY_GRANDFATHERED))
                // nexus-cecqy: an explicit registration REVIVES a tombstone. Since a rename
                // now retires the old name instead of deleting it, re-creating a collection
                // under that name would otherwise land on a row still marked superseded —
@@ -10289,19 +10287,19 @@ public final class CatalogRepository {
      * nexus-kk4ut) since this is exactly the caller-facing single-row read
      * the client's opt-in decision consults; see {@link #collRowWithAspects}.
      * {@link #collectionForTuple} is a routing lookup, not a caller-facing
-     * row read: {@link #collRow}'s 10 keys plus {@code lifecycle_state} (11, RDR-229 P2.5).
+     * row read: {@link #collRow}'s 9 keys plus {@code lifecycle_state} (10, RDR-229 P2.5).
      */
     public Map<String, Object> getCollection(String tenant, String name) {
         return tenantScope.withTenant(tenant, ctx -> {
             var r = ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID, CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
-                               CATALOG_COLLECTIONS.DISPLAY_NAME, CATALOG_COLLECTIONS.LEGACY_GRANDFATHERED,
+                               CATALOG_COLLECTIONS.DISPLAY_NAME,
                                CollectionIdReads.successor(gate3), F_COL_SUPAT, F_COL_CRTAT,
                                CATALOG_COLLECTIONS.ASPECTS_ENABLED, CATALOG_COLLECTIONS.COLLECTION_ID)
                        .from(CATALOG_COLLECTIONS).where(CATALOG_COLLECTIONS.NAME.eq(name))
                        .orderBy(CollectionIdReads.liveFirst()).limit(1).fetchOne();
             return r != null ? collRowWithAspects(r.value1(), r.value2(), r.value3(), r.value4(), r.value5(),
-                                        r.value6(), r.value7(), r.value8(), r.value9(), r.value10(), r.value11(),
-                                        r.value12()) : null;
+                                        r.value6(), r.value7(), r.value8(), r.value9(), r.value10(),
+                                        r.value11()) : null;
         });
     }
 
@@ -10396,7 +10394,7 @@ public final class CatalogRepository {
      * columns that did not exist when {@link #collRow} was first written — via
      * {@link #collRowWithLifecycle}, which also carries {@code aspects_enabled}
      * (RDR bead nexus-l46pu). {@link #collectionForTuple} is NOT touched by
-     * either bead; it carries {@link #collRow}'s 10 keys plus {@code lifecycle_state}
+     * either bead; it carries {@link #collRow}'s 9 keys plus {@code lifecycle_state}
      * (11, RDR-229 P2.5); {@link
      * #getCollection} carries {@code aspects_enabled} too (see its own javadoc)
      * but not {@code dimension}/{@code lifecycle_state}.
@@ -10424,14 +10422,14 @@ public final class CatalogRepository {
                     : CATALOG_COLLECTIONS.SUPERSEDED_BY.isNull().or(CATALOG_COLLECTIONS.SUPERSEDED_BY.eq("")));
             }
             return ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID, CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
-                           CATALOG_COLLECTIONS.DISPLAY_NAME, CATALOG_COLLECTIONS.LEGACY_GRANDFATHERED,
+                           CATALOG_COLLECTIONS.DISPLAY_NAME,
                            CollectionIdReads.successor(gate3), F_COL_SUPAT, F_COL_CRTAT,
                            CATALOG_COLLECTIONS.DIMENSION, CATALOG_COLLECTIONS.LIFECYCLE_STATE, CATALOG_COLLECTIONS.ASPECTS_ENABLED,
                            CATALOG_COLLECTIONS.COLLECTION_ID)
                        .from(CATALOG_COLLECTIONS).where(cond).orderBy(CATALOG_COLLECTIONS.NAME).fetch()
                        .map(r -> collRowWithLifecycle(r.value1(), r.value2(), r.value3(), r.value4(), r.value5(),
-                                                       r.value6(), r.value7(), r.value8(), r.value9(), r.value10(),
-                                                       r.value11(), r.value12(), r.value13(), r.value14()));
+                                                       r.value6(), r.value7(), r.value8(), r.value9(),
+                                                       r.value10(), r.value11(), r.value12(), r.value13()));
         });
     }
 
@@ -10978,7 +10976,7 @@ public final class CatalogRepository {
      * {@code MAX(CAST(SUBSTR(model_version,2) AS INTEGER))} (catalog_docs.py).
      * Malformed/legacy values (empty, no leading {@code v}) fall back to 0 rather
      * than failing the cast — a grandfathered or legacy-slug row is such a shape
-     * (RDR-229 P2.8 dropped the {@code legacy_grandfathered} filter, so those rows
+     * (RDR-229 P2.8 dropped the grandfathered-row filter, so those rows
      * now reach this ORDER BY), and the fallback keeps it total rather than
      * erroring on an unexpected shape.
      */
@@ -10996,8 +10994,8 @@ public final class CatalogRepository {
      * Find highest-versioned collection for (content_type, owner_id, embedding_model).
      *
      * <p>RDR-229 P2.8 (nexus-p2m1x.13, engine 0.1.200; lead ruling 2026-11-20): a
-     * {@code legacy_grandfathered} row is a candidate like any other. The filter
-     * {@code legacy_grandfathered = false} used to drop it, so a knowledge collection
+     * pre-RDR-103 slug is a candidate like any other (the {@code legacy_grandfathered} column and its
+     * filter are gone, RDR-229 P4.2). The filter used to drop it, so a knowledge collection
      * registered under a label that is not of the conformant shape, or a legacy slug,
      * answered 404 and the client could not find it by its tuple. The supersession and
      * quarantine filters stay. Ordering: highest version, then the lowest {@code collection_id} (RDR-229 P3.8), then
@@ -11007,7 +11005,7 @@ public final class CatalogRepository {
                                                     String ownerId, String embeddingModel) {
         return tenantScope.withTenant(tenant, ctx -> {
             var r = ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID, CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
-                               CATALOG_COLLECTIONS.DISPLAY_NAME, CATALOG_COLLECTIONS.LEGACY_GRANDFATHERED,
+                               CATALOG_COLLECTIONS.DISPLAY_NAME,
                                CollectionIdReads.successor(gate3), F_COL_SUPAT, F_COL_CRTAT,
                                CATALOG_COLLECTIONS.LIFECYCLE_STATE, CATALOG_COLLECTIONS.COLLECTION_ID)
                        .from(CATALOG_COLLECTIONS)
@@ -11049,18 +11047,18 @@ public final class CatalogRepository {
                        .limit(1).fetchOne();
             if (r == null) return null;
             Map<String, Object> row = collRow(r.value1(), r.value2(), r.value3(), r.value4(), r.value5(),
-                                              r.value6(), r.value7(), r.value8(), r.value9(), r.value10());
+                                              r.value6(), r.value7(), r.value8(), r.value9());
             // RDR-229 P2.5 (nexus-p2m1x.10): the row says its own state, so the client refuses
             // a quarantine row from the row (HttpCatalogClient.collection_for), not from a name
             // that fails to parse. The filter above still keeps quarantine out; this is the
             // client's second check, and an additive field on the wire.
-            row.put("lifecycle_state", nne(r.value11()));
+            row.put("lifecycle_state", nne(r.value10()));
             // RDR-229 P3.5a (nexus-p2m1x.23): the row's surrogate id, read-only. Always a JSON number on
             // an engine that has the column (the identity is NOT NULL, vectors-068-1); a NULL would pass
             // through as an explicit null, defensively. An older engine sends no key, and the client
             // reads that as None. Not stable across a rename until P3.7's name-key drop and R6's
             // ids_stable signal.
-            row.put("collection_id", r.value12());
+            row.put("collection_id", r.value11());
             return row;
         });
     }
@@ -13978,7 +13976,7 @@ public final class CatalogRepository {
             List<String> corrected = fresh.stream().filter(CollectionRegistration::stateCorrectedOnImport)
                 .map(c -> s(c, "name")).toList();
 
-            final int cols = 12;
+            final int cols = 11;
             final int chunkSize = Math.max(1, MAX_BATCH_PARAMS / cols);
             for (int start = 0; start < fresh.size(); start += chunkSize) {
                 var batch = fresh.subList(start, Math.min(start + chunkSize, fresh.size()));
@@ -13986,7 +13984,7 @@ public final class CatalogRepository {
                         CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME,
                         CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
                         CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
-                        CATALOG_COLLECTIONS.DISPLAY_NAME, CATALOG_COLLECTIONS.LEGACY_GRANDFATHERED,
+                        CATALOG_COLLECTIONS.DISPLAY_NAME,
                         CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_AT,
                         CATALOG_COLLECTIONS.CREATED_AT, CATALOG_COLLECTIONS.LIFECYCLE_STATE);
                 for (Map<String, Object> coll : batch) {
@@ -13994,7 +13992,6 @@ public final class CatalogRepository {
                             s(coll, "name"), nne(s(coll, "content_type")),
                             nne(s(coll, "owner_id")), nne(s(coll, "embedding_model")),
                             CollectionRegistration.importModelVersion(coll), nne(s(coll, "display_name")),
-                            nb(bFlag(coll, "legacy_grandfathered"), false),
                             "", tsOrNull(s(coll, "superseded_at")),
                             // hygiene-001: created_at is NOT NULL now; stamp "now" when
                             // the import row doesn't carry one (see upsertCollection).
@@ -14082,14 +14079,13 @@ public final class CatalogRepository {
                 CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME,
                 CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
                 CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
-                CATALOG_COLLECTIONS.DISPLAY_NAME, CATALOG_COLLECTIONS.LEGACY_GRANDFATHERED,
+                CATALOG_COLLECTIONS.DISPLAY_NAME,
                 CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_AT,
                 CATALOG_COLLECTIONS.CREATED_AT, CATALOG_COLLECTIONS.LIFECYCLE_STATE)
            .values(tenant,
                    s(coll, "name"), nne(s(coll, "content_type")),
                    nne(s(coll, "owner_id")), nne(s(coll, "embedding_model")),
                    CollectionRegistration.importModelVersion(coll), nne(s(coll, "display_name")),
-                   nb(bFlag(coll, "legacy_grandfathered"), false),
                    "", tsOrNull(s(coll, "superseded_at")),
                    // hygiene-001: created_at is NOT NULL now; stamp "now" when the
                    // import row doesn't carry one (see upsertCollection).
@@ -14812,12 +14808,9 @@ public final class CatalogRepository {
     static Integer i(Map<String, Object> m, String k) {
         Object v = m.get(k);
         if (v instanceof Number n) return n.intValue();
-        // nexus-cecqy: JSON booleans coerce to 0/1. Our integer columns that model flags
-        // (catalog_collections.legacy_grandfathered) are sent by Python clients as real
-        // JSON booleans, and this returned null for them — so the caller's value was
-        // silently replaced by the ni(..., 0) default and the flag could NEVER be set
-        // through /collections/upsert, by any caller, explicit or derived. That is why
-        // the client-side derivation alone did not move the stored value.
+        // nexus-cecqy: JSON booleans coerce to 0/1. An integer column that models a flag is sent
+        // by Python clients as a real JSON boolean, and a null here would silently replace the
+        // caller's value with the ni(..., 0) default.
         if (v instanceof Boolean b) return b ? 1 : 0;
         return null;
     }
@@ -14835,23 +14828,6 @@ public final class CatalogRepository {
         if (v instanceof Boolean b) return b;
         return "true".equalsIgnoreCase(String.valueOf(v));
     }
-
-    /**
-     * nexus-cefa1.2: Boolean field extraction for catalog_collections.legacy_grandfathered
-     * (boolean now, catalog-031-3-collections-legacy-bool). Mirrors {@link #i}'s leniency
-     * in reverse — Python clients already send a real JSON boolean (nexus-cecqy), but a
-     * legacy/raw 0-1 JSON number is still tolerated defensively. Returns null when absent
-     * so the caller's own default (via {@link #nb}) applies, exactly like {@link #i}.
-     */
-    private static Boolean bFlag(Map<String, Object> m, String k) {
-        Object v = m.get(k);
-        if (v instanceof Boolean b) return b;
-        if (v instanceof Number n) return n.intValue() != 0;
-        return null;
-    }
-
-    /** Non-null boolean: returns def if null. Mirrors {@link #ni} for the boolean flags. */
-    private static boolean nb(Boolean v, boolean def) { return v != null ? v : def; }
 
     /** Non-null empty: returns "" if null. */
     static String nne(String v) { return v != null ? v : ""; }

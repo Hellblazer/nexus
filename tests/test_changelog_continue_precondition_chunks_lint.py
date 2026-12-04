@@ -108,6 +108,12 @@ _CONTINUE_ALLOWLIST: dict[tuple[str, str], str] = {
     # its lock is retried at the next boot; the guard reads pg_class through to_regclass and takes no lock. No chunk
     # table, leaf or builder object is named, and a CREATE INDEX CONCURRENTLY on a leaf holds no lock on the registry.
     ("catalog-053-live-label-unique.xml", "catalog-053-1"): "live-label unique index (RDR-229 P3.6)",
+    # SET LOCAL lock_timeout = '5s', then DROP INDEX and ALTER TABLE ... DROP COLUMN (ACCESS EXCLUSIVE, held for milliseconds) on
+    # nexus.catalog_collections only, failOnError="false" so a lock it cannot get skips the changeset unrecorded; the guard reads
+    # nexus.data_moves and nexus.catalog_collections (ACCESS SHARE). catalog_collections holds no foreign key into nexus.chunks (the
+    # keys run the other way: dropping a column takes no lock on a referencing table), and a CREATE INDEX CONCURRENTLY on a chunk leaf
+    # holds no lock on the registry. No chunk table, leaf, partition helper or builder object is named (RDR-229 P4.2, nexus-p2m1x.36).
+    ("catalog-054-drop-legacy-grandfathered.xml", "catalog-054-1"): "drop legacy_grandfathered and its index (RDR-229 P4.2)",
     # CREATE FUNCTION of a plain read-only SQL counter over nexus.document_aspects (no table lock; the function body is validated
     # against the table's columns), skipped while the table lacks collection_id; the guard reads information_schema.columns. No
     # chunk table, leaf or builder object is named (nexus-8ps97).

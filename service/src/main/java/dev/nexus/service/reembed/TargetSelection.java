@@ -25,9 +25,9 @@ import java.util.regex.Pattern;
  * <p><b>Selection</b> ({@link #select}) uses {@code CatalogRepository#collectionForTuple}'s order but a narrower
  * filter: a row is a candidate when its content type, owner and embedding model equal the wanted tuple, its
  * lifecycle state is {@code live} (collectionForTuple excludes only quarantine; a dormant or disputed row is not
- * a move target, so it reads as absent here). A {@code legacy_grandfathered} row is a candidate, as it is for
+ * a move target, so it reads as absent here). A pre-RDR-103 slug is a candidate, as it is for
  * {@code collectionForTuple} (RDR-229 P2.8, engine 0.1.200: both dropped the filter together, so the two never
- * disagree on a tuple's winner). A candidate that is not superseded wins; a superseded
+ * disagree on a tuple's winner; the {@code legacy_grandfathered} column is gone, RDR-229 P4.2). A candidate that is not superseded wins; a superseded
  * one is chosen only when no non-superseded candidate exists. Among the pool, the highest numeric
  * {@code model_version} wins, then the lowest {@code collection_id} (a row with none sorts after every row with one),
  * then the first registered ({@code created_at} ascending, compared as instants), then the lexically lower name:
@@ -59,14 +59,14 @@ public final class TargetSelection {
 
     /** A catalog collection row: the fields of {@code CatalogRepository}'s list-route row that selection reads. */
     public record CollectionRow(String name, String contentType, String ownerId, String embeddingModel,
-                                String modelVersion, boolean legacyGrandfathered, String supersededBy,
+                                String modelVersion, String supersededBy,
                                 String lifecycleState, String createdAt, Long collectionId) {
 
         /** A row with no registration stamp and no id: it ties on age with every other, so the name decides. */
         public CollectionRow(String name, String contentType, String ownerId, String embeddingModel,
-                             String modelVersion, boolean legacyGrandfathered, String supersededBy,
+                             String modelVersion, String supersededBy,
                              String lifecycleState) {
-            this(name, contentType, ownerId, embeddingModel, modelVersion, legacyGrandfathered, supersededBy,
+            this(name, contentType, ownerId, embeddingModel, modelVersion, supersededBy,
                 lifecycleState, "", null);
         }
 
@@ -75,7 +75,6 @@ public final class TargetSelection {
             return new CollectionRow(
                 str(m.get("name")), str(m.get("content_type")), str(m.get("owner_id")),
                 str(m.get("embedding_model")), str(m.get("model_version")),
-                Boolean.TRUE.equals(m.get("legacy_grandfathered")),
                 str(m.get("superseded_by")), str(m.get("lifecycle_state")), str(m.get("created_at")),
                 m.get("collection_id") instanceof Number n ? n.longValue() : null);
         }

@@ -2573,6 +2573,15 @@
     <include file="db/changelog/aspects-006-doc-id-unique-index.xml"/>
 
     <!--
+        Bead nexus-p2m1x.36 (RDR-229 P4.2, D5): catalog-054-1 drops nexus.catalog_collections.legacy_grandfathered and nexus.idx_catalog_collections_legacy.
+        A preCondition with onFail="CONTINUE" onError="CONTINUE" (RDR-246 rule 3): the stamp move rdr229-stamp-catalog_collections has completed or the
+        registry holds no row, so a fresh install drops at its first boot and an upgraded one at the first boot after the move; a skip records nothing
+        and is retried at every boot. HELD in scripts/release-holds.txt until every Phase 3 bead is deployed on both production tenants. DATA EFFECT: drops the column
+        with its values (irreversible for an older row's value), no row changes. After aspects-006, before the grants-nexus-svc.xml runAlways block. See the included file's header.
+    -->
+    <include file="db/changelog/catalog-054-drop-legacy-grandfathered.xml"/>
+
+    <!--
         Consolidated nexus_svc DML grants (bead nexus-net63) — runAlways="true".
         Must be LAST so all schema objects exist before grants are issued.
         Replaces the per-store IF-EXISTS-skip DO-blocks that silently skipped when

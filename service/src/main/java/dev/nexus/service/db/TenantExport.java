@@ -94,8 +94,13 @@ public final class TenantExport {
      * <p>{@code frecency}: {@code telemetry-019-1} (nexus-6pfgb.42) dropped {@code nexus.frecency}, which had no
      * writer or reader left. An export file written by an engine that still had it carries a {@code frecency}
      * section; the import skips that table and reports it, it does not refuse the file.
+     *
+     * <p>{@code catalog_collections.legacy_grandfathered}: {@code catalog-054-1} (RDR-229 P4.2, nexus-p2m1x.36) dropped the column,
+     * which no reader consulted since P2.8 and no writer set since P3.8. A file written before it carries the column in its
+     * {@code catalog_collections} section; the import skips that one column and reports it, and loads the rest of the table.
      */
-    public static final List<Retired> RETIRED = List.of(new Retired("frecency", null, "telemetry-019-1"));
+    public static final List<Retired> RETIRED = List.of(new Retired("frecency", null, "telemetry-019-1"),
+        new Retired("catalog_collections", "legacy_grandfathered", "catalog-054-1"));
 
     /**
      * Columns of this table that hold a key of {@code parentSchema.parentTable}. {@code foreignKey} is true

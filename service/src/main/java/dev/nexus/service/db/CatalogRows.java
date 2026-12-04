@@ -111,7 +111,7 @@ final class CatalogRows {
 
     static Map<String, Object> collRow(String name, String ctype, String owner,
                                                  String embd, String mver, String dname,
-                                                 Boolean legcy, String supBy, String supAt, String crAt) {
+                                                 String supBy, String supAt, String crAt) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("name",                 name);
         m.put("content_type",         nne(ctype));
@@ -119,11 +119,6 @@ final class CatalogRows {
         m.put("embedding_model",      nne(embd));
         m.put("model_version",        nne(mver));
         m.put("display_name",         nne(dname));
-        // nexus-cefa1.2: legacy_grandfathered is boolean now (catalog-031-3-collections-
-        // legacy-bool) — a real JSON boolean on the wire; Python's _coerce_legacy_
-        // grandfathered already normalizes via bool(x), which accepts either shape, so
-        // this is a compatible wire-format tightening, not a break.
-        m.put("legacy_grandfathered", legcy != null ? legcy : Boolean.FALSE);
         m.put("superseded_by",        nne(supBy));
         m.put("superseded_at",        nne(supAt));
         m.put("created_at",           nne(crAt));
@@ -135,7 +130,7 @@ final class CatalogRows {
      * Phase 2, bead nexus-ft04v.24) plus {@code aspects_enabled} (RDR bead
      * nexus-l46pu) — used ONLY by {@link #listCollections(String, String,
      * String)}. {@link #collectionForTuple} is out of both beads' scope; it
-     * appends only {@code lifecycle_state} to {@link #collRow}'s 10 keys (RDR-229 P2.5); every key {@link #collRow}
+     * appends only {@code lifecycle_state} to {@link #collRow}'s 9 keys (RDR-229 P2.5); every key {@link #collRow}
      * already sets is untouched here, this only appends three keys at the end.
      * {@link #getCollection} carries {@code aspects_enabled} too, via the
      * sibling helper {@link #collRowWithAspects}, but not {@code dimension}/
@@ -166,10 +161,10 @@ final class CatalogRows {
      */
     static Map<String, Object> collRowWithLifecycle(String name, String ctype, String owner,
                                                  String embd, String mver, String dname,
-                                                 Boolean legcy, String supBy, String supAt, String crAt,
+                                                 String supBy, String supAt, String crAt,
                                                  Integer dimension, String lifecycleState,
                                                  Boolean aspectsEnabled, Long collectionId) {
-        Map<String, Object> m = collRow(name, ctype, owner, embd, mver, dname, legcy, supBy, supAt, crAt);
+        Map<String, Object> m = collRow(name, ctype, owner, embd, mver, dname, supBy, supAt, crAt);
         m.put("dimension",       dimension);
         m.put("lifecycle_state", nne(lifecycleState));
         m.put("aspects_enabled", aspectsEnabled);
@@ -196,9 +191,9 @@ final class CatalogRows {
      */
     static Map<String, Object> collRowWithAspects(String name, String ctype, String owner,
                                                  String embd, String mver, String dname,
-                                                 Boolean legcy, String supBy, String supAt, String crAt,
+                                                 String supBy, String supAt, String crAt,
                                                  Boolean aspectsEnabled, Long collectionId) {
-        Map<String, Object> m = collRow(name, ctype, owner, embd, mver, dname, legcy, supBy, supAt, crAt);
+        Map<String, Object> m = collRow(name, ctype, owner, embd, mver, dname, supBy, supAt, crAt);
         m.put("aspects_enabled", aspectsEnabled);
         m.put("collection_id",   collectionId);
         return m;

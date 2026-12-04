@@ -1289,8 +1289,7 @@ public final class AspectRepository {
                 m.put("field_name",       r.get(ASPECT_PROMOTION_LOG.FIELD_NAME));
                 m.put("sql_type",         r.get(ASPECT_PROMOTION_LOG.SQL_TYPE));
                 // nexus-cefa1.4: column_added/pruned are boolean now (the wire was
-                // already boolean; this retires the `!= 0` integer shim). Defensive
-                // null-guard mirrors CatalogRepository's legacy_grandfathered convention.
+                // already boolean; this retires the `!= 0` integer shim). Defensive null-guard.
                 Boolean columnAdded = r.get(ASPECT_PROMOTION_LOG.COLUMN_ADDED);
                 m.put("column_added",     columnAdded != null ? columnAdded : Boolean.FALSE);
                 m.put("rows_backfilled",  r.get(ASPECT_PROMOTION_LOG.ROWS_BACKFILLED));

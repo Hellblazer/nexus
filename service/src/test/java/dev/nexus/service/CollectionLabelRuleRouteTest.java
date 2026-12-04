@@ -120,7 +120,6 @@ class CollectionLabelRuleRouteTest {
         body.put("embedding_model", MODEL);
         body.put("model_version", "v1");
         body.put("display_name", "");
-        body.put("legacy_grandfathered", true);
         return post("/v1/catalog/collections/upsert", body);
     }
 

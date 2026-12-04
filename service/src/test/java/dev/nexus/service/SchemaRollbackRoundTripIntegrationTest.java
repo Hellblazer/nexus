@@ -1273,19 +1273,19 @@ class SchemaRollbackRoundTripIntegrationTest {
         // the walk changeset by the time this fixture inserts, so a NEW row (never
         // touched by that one-time walk) needs real values of its own. None of the
         // four is asserted by this test (it probes created_at/superseded_at/
-        // legacy_grandfathered only); 'code'/'bge-base-en-v15-768'/'live' are fixed,
+        // nothing of the dropped legacy_grandfathered, RDR-229 P4.2); 'code'/'bge-base-en-v15-768'/'live' are fixed,
         // arbitrary, constraint-satisfying literals, not fixture facts under test.
         ctx.insertInto(CATALOG_COLLECTIONS,
                 CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME,
-                CATALOG_COLLECTIONS.LEGACY_GRANDFATHERED, CATALOG_COLLECTIONS.CREATED_AT,
+                CATALOG_COLLECTIONS.CREATED_AT,
                 CATALOG_COLLECTIONS.SUPERSEDED_AT, CATALOG_COLLECTIONS.CONTENT_TYPE,
                 CATALOG_COLLECTIONS.OWNER_ID, CATALOG_COLLECTIONS.EMBEDDING_MODEL,
                 CATALOG_COLLECTIONS.LIFECYCLE_STATE)
-            .values(FIXTURE_TENANT, "cck6z-legacy-true", true, TS_COLLECTIONS_CREATED_AT, null,
+            .values(FIXTURE_TENANT, "cck6z-legacy-true", TS_COLLECTIONS_CREATED_AT, null,
                 "code", "cck6z", "bge-base-en-v15-768", "live")
-            .values(FIXTURE_TENANT, "cck6z-legacy-false", false, TS_ZERO_MICROS, TS_COLLECTIONS_SUPERSEDED_AT,
+            .values(FIXTURE_TENANT, "cck6z-legacy-false", TS_ZERO_MICROS, TS_COLLECTIONS_SUPERSEDED_AT,
                 "code", "cck6z", "bge-base-en-v15-768", "live")
-            .values(FIXTURE_TENANT, "cck6z-coll", false, TS_ZERO_MICROS, null,
+            .values(FIXTURE_TENANT, "cck6z-coll", TS_ZERO_MICROS, null,
                 "code", "cck6z", "bge-base-en-v15-768", "live")
             .execute();
 
@@ -1590,12 +1590,14 @@ class SchemaRollbackRoundTripIntegrationTest {
                 + "render with 6 zero digits, same format as catalog-031-1")
             .isEqualTo(EXPECTED_TEXT_LINKS_ZERO_MICROS);
 
-        // ── catalog-031-3: catalog_collections.legacy_grandfathered ──
+        // ── catalog-054-1 / catalog-031-3: catalog_collections.legacy_grandfathered ──
+        // The column is dropped at HEAD (RDR-229 P4.2), so the fixture rows carry no value for it. Rolling back catalog-054-1
+        // re-adds it as boolean NOT NULL DEFAULT false (every row false), and catalog-031-3's rollback converts that to
+        // integer: both rows read exactly 0 (the rollback restores the column, never an older row's value).
         assertThat(queryOneInt(su, "catalog_collections", "legacy_grandfathered",
             eq("tenant_id", FIXTURE_TENANT).and(eq("name", "cck6z-legacy-true"))))
-            .as("catalog-031-3 rollback: CASE WHEN legacy_grandfathered THEN 1 ELSE 0 END — true "
-                + "must restore to exactly 1")
-            .isEqualTo(1);
+            .as("catalog-054-1 rollback re-adds the column at false; catalog-031-3's rollback casts false to exactly 0")
+            .isEqualTo(0);
         assertThat(queryOneInt(su, "catalog_collections", "legacy_grandfathered",
             eq("tenant_id", FIXTURE_TENANT).and(eq("name", "cck6z-legacy-false"))))
             .as("catalog-031-3 rollback: false must restore to exactly 0")
@@ -1815,7 +1817,9 @@ class SchemaRollbackRoundTripIntegrationTest {
 
         Condition legacyTrue = eq("tenant_id", FIXTURE_TENANT).and(eq("name", "cck6z-legacy-true"));
         Condition legacyFalse = eq("tenant_id", FIXTURE_TENANT).and(eq("name", "cck6z-legacy-false"));
-        assertThat(queryOneNullableBoolean(su, "catalog_collections", "legacy_grandfathered", legacyTrue)).isTrue();
+        // catalog-054-1 waits (CONTINUE) while the registry holds a row and the stamp move is open, so the re-applied walk leaves the
+        // column in the boolean shape catalog-031-3 gave it, both rows false: the rollback never restored an older value.
+        assertThat(queryOneNullableBoolean(su, "catalog_collections", "legacy_grandfathered", legacyTrue)).isFalse();
         assertThat(queryOneNullableBoolean(su, "catalog_collections", "legacy_grandfathered", legacyFalse)).isFalse();
 
         Condition hookA = eq("tenant_id", FIXTURE_TENANT).and(eq("hook_name", "cck6z-hook-a"));

@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    RDR-229 P4.2 (bead nexus-p2m1x.36; Technical Design item 11, Decision D5): drop nexus.catalog_collections.legacy_grandfathered and
+    nexus.idx_catalog_collections_legacy.
+
+    WHY IT IS SAFE TO DROP. The column marked a name from the pre-RDR-103 naming era. P2.8's engine half (0.1.200) dropped the two
+    filters that read it (CatalogRepository.collectionForTuple and the re-embed target selection) and P3.8 stopped every writer: the client
+    no longer derives it, the engine writes none. A collection with that name has the same attributes as any other. This change removes
+    the last readers and writers from the engine source, with the jOOQ column that carried them: the build's jOOQ codegen walks this
+    changelog, so a reference left in Java does not compile. A row's other columns and the rows themselves are untouched.
+
+    HELD FROM RELEASE. scripts/release-holds.txt holds catalog-054-1 until every Phase 3 bead is deployed on both production tenants: an
+    engine that still reads the column fails every registry read once it is gone. An engine tag cut before that is refused.
+
+    THE ONE CHANGESET. DROP INDEX, then DROP COLUMN (which would take the index with it; the order states the intent). Rollback re-adds
+    the column as boolean NOT NULL DEFAULT false and recreates the index on (tenant_id, legacy_grandfathered); the values the column held
+    are not restored (every row reads false).
+
+    IT WAITS FOR THE STAMP MOVE (RDR-246 rule 3). nexus.catalog_collections is driven by registered data moves, so a destructive
+    statement on it carries a precondition with onFail="CONTINUE" on a driving move's completed_at, here the stamp move
+    rdr229-stamp-catalog_collections (vectors-070-1), as vectors-064's header prescribes. NOT the repair-catalog-collection-model-version
+    move: if that one ever failed, the drop would be skipped for ever. A registry with no row has nothing for a move to wait on, so a fresh
+    install passes the precondition at its first boot (the stamp move completes only after the engine serves); the migration role reads
+    every tenant's rows through vectors-065's owner-read policy, so "no row" is the whole registry and not one tenant's slice. CONTINUE skips
+    the changeset WITHOUT recording it, so every boot re-evaluates it; MARK_RAN would stop the retry. failOnError="false" and a 5 s
+    lock_timeout make a lock wait on the registry a skip with the same retry, never a failed boot (the registry is a few hundred rows, so the
+    ACCESS EXCLUSIVE the drop takes is held for milliseconds). The body names no chunk table, leaf, partition helper or index builder, which is what
+    tests/test_changelog_continue_precondition_chunks_lint.py checks of a CONTINUE changeset.
+
+    OLD BACKUPS (RDR-248 "a migration that drops an exported column states its effect on old backups"). A .nxtenant file written before this
+    changeset carries legacy_grandfathered in its catalog_collections section. TenantExport.RETIRED names the column against this changeset
+    id, so an import into an engine that has dropped it skips that one column and reports it; it does not refuse the file. Into an engine
+    that has not yet dropped it (the column still live) the column loads as before.
+
+    DATA EFFECT: drops the column nexus.catalog_collections.legacy_grandfathered with its values, which are false for every row written
+    since P3.8 and which no reader consults; no row changes or goes. Irreversible for an older row's value: the rollback re-adds the
+    column at false.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="catalog-054-1" author="nexus-p2m1x.36" failOnError="false">
+        <preConditions onFail="CONTINUE" onError="CONTINUE">
+            <sqlCheck expectedResult="1">SELECT CASE WHEN EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-stamp-catalog_collections' AND completed_at IS NOT NULL) OR NOT EXISTS (SELECT 1 FROM nexus.catalog_collections) THEN 1 ELSE 0 END</sqlCheck>
+        </preConditions>
+        <comment>Drop nexus.idx_catalog_collections_legacy and nexus.catalog_collections.legacy_grandfathered (RDR-229 P4.2, D5, nexus-p2m1x.36). Guarded by a preCondition with onFail="CONTINUE" onError="CONTINUE": the stamp move rdr229-stamp-catalog_collections has completed or the registry holds no row; otherwise the changeset is skipped unrecorded and retried at every boot, never HALT and never MARK_RAN. failOnError="false" with a 5 s lock_timeout: a lock wait on the registry skips the changeset the same way. Held from release by scripts/release-holds.txt. DATA EFFECT: drops the column nexus.catalog_collections.legacy_grandfathered with its values (false for every row written since P3.8, read by nothing); no row changes or goes; irreversible for an older row's value, the rollback re-adds the column at false.</comment>
+        <sql splitStatements="true" stripComments="false">
+SET LOCAL lock_timeout = '5s';
+DROP INDEX IF EXISTS nexus.idx_catalog_collections_legacy;
+ALTER TABLE nexus.catalog_collections DROP COLUMN IF EXISTS legacy_grandfathered;
+        </sql>
+        <rollback>
+            <sql splitStatements="true">
+ALTER TABLE nexus.catalog_collections ADD COLUMN IF NOT EXISTS legacy_grandfathered boolean NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS idx_catalog_collections_legacy ON nexus.catalog_collections (tenant_id, legacy_grandfathered);
+            </sql>
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>

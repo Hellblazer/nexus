@@ -1,2 +1,3 @@
 # Changesets on develop that no engine tag may carry yet (scripts/check_release_holds.py, nexus-3wh8d.28).
 # One per line: <changeset-id> <bead> <reason>. Releasing a changeset is deleting its line in a reviewed commit.
+catalog-054-1 nexus-p2m1x.36 RDR-229 P4.2 drops catalog_collections.legacy_grandfathered: an engine that still reads it fails every registry read once it is gone; held until every Phase 3 bead is deployed on both production tenants (Sam's ruling, T2 nexus/sam-ruling-rdr229-p4-on-develop-2026-12-04)

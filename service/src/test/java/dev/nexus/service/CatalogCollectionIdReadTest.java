@@ -132,7 +132,7 @@ class CatalogCollectionIdReadTest {
         var up = post("/v1/catalog/collections/upsert",
             "{\"name\":\"" + name + "\",\"content_type\":\"knowledge\",\"owner_id\":\"" + owner + "\","
                 + "\"embedding_model\":\"" + MODEL + "\",\"model_version\":\"v1\","
-                + "\"display_name\":\"\",\"legacy_grandfathered\":true}");
+                + "\"display_name\":\"\"}");
         assertThat(up.statusCode()).as("guard: " + name + " registers").isEqualTo(200);
     }
 

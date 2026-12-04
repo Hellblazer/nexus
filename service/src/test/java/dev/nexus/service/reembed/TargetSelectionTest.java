@@ -39,11 +39,11 @@ class TargetSelectionTest {
     };
 
     private static CollectionRow row(String name, String version) {
-        return new CollectionRow(name, CT, OWNER, MODEL, version, false, "", "live");
+        return new CollectionRow(name, CT, OWNER, MODEL, version, "", "live");
     }
 
     private static CollectionRow superseded(String name, String version, String by) {
-        return new CollectionRow(name, CT, OWNER, MODEL, version, false, by, "live");
+        return new CollectionRow(name, CT, OWNER, MODEL, version, by, "live");
     }
 
     private static TargetSelection.Result select(CollectionRow... rows) {
@@ -59,31 +59,31 @@ class TargetSelectionTest {
 
     @Test
     void aRowOfAnotherOwnerModelOrContentTypeIsNotACandidate() {
-        var otherOwner = new CollectionRow("a", CT, "1-8", MODEL, "v1", false, "", "live");
-        var otherModel = new CollectionRow("b", CT, OWNER, "voyage-context-3", "v1", false, "", "live");
-        var otherType = new CollectionRow("c", "code", OWNER, MODEL, "v1", false, "", "live");
+        var otherOwner = new CollectionRow("a", CT, "1-8", MODEL, "v1", "", "live");
+        var otherModel = new CollectionRow("b", CT, OWNER, "voyage-context-3", "v1", "", "live");
+        var otherType = new CollectionRow("c", "code", OWNER, MODEL, "v1", "", "live");
         assertThat(select(otherOwner, otherModel, otherType)).isEqualTo(new Absent());
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"quarantine", "dormant", "disputed", ""})
     void aRowThatIsNotLiveIsNotACandidate(String lifecycle) {
-        var r = new CollectionRow("a", CT, OWNER, MODEL, "v1", false, "", lifecycle);
+        var r = new CollectionRow("a", CT, OWNER, MODEL, "v1", "", lifecycle);
         assertThat(select(r)).isEqualTo(new Absent());
     }
 
-    /** RDR-229 P2.8 (engine 0.1.200): a grandfathered row is a candidate, as it is for collectionForTuple. */
+    /** RDR-229 P2.8 (engine 0.1.200): a pre-RDR-103 slug is a candidate, as it is for collectionForTuple. */
     @Test
-    void aLegacyGrandfatheredRowIsACandidate() {
-        var r = new CollectionRow("a", CT, OWNER, MODEL, "v1", true, "", "live");
+    void aNonConformantNameIsACandidate() {
+        var r = new CollectionRow("a", CT, OWNER, MODEL, "v1", "", "live");
         assertThat(select(r)).isEqualTo(new Live("a"));
     }
 
     @Test
-    void aGrandfatheredRowTiesByTheSameOrderAsAnyOther() {
-        var g = new CollectionRow("a-grand", CT, OWNER, MODEL, "v1", true, "", "live");
+    void aNonConformantNameTiesByTheSameOrderAsAnyOther() {
+        var g = new CollectionRow("a-grand", CT, OWNER, MODEL, "v1", "", "live");
         assertThat(select(row("b-conformant", "v1"), g)).as("equal version: the lexically lower name").isEqualTo(new Live("a-grand"));
-        var g2 = new CollectionRow("z-grand", CT, OWNER, MODEL, "v2", true, "", "live");
+        var g2 = new CollectionRow("z-grand", CT, OWNER, MODEL, "v2", "", "live");
         assertThat(select(row("a-conformant", "v1"), g2)).as("version dominates").isEqualTo(new Live("z-grand"));
     }
 
@@ -93,11 +93,11 @@ class TargetSelectionTest {
     }
 
     @Test
-    void aSupersededRowThatIsNotLiveStaysOutAndAGrandfatheredOneDoesNot() {
-        var q = new CollectionRow("q", CT, OWNER, MODEL, "v1", false, SOURCE, "quarantine");
-        var g = new CollectionRow("g", CT, OWNER, MODEL, "v1", true, SOURCE, "live");
+    void aSupersededRowThatIsNotLiveStaysOutAndANonConformantOneDoesNot() {
+        var q = new CollectionRow("q", CT, OWNER, MODEL, "v1", SOURCE, "quarantine");
+        var g = new CollectionRow("g", CT, OWNER, MODEL, "v1", SOURCE, "live");
         assertThat(select(q)).as("a quarantine row stays out").isEqualTo(new Absent());
-        assertThat(select(q, g)).as("a superseded grandfathered row is the Superseded candidate (RDR-229 P2.8)")
+        assertThat(select(q, g)).as("a superseded non-conformant row is the Superseded candidate (RDR-229 P2.8)")
             .isEqualTo(new Superseded("g", SOURCE));
     }
 
@@ -149,7 +149,7 @@ class TargetSelectionTest {
 
     @Test
     void aNullSupersededByMeansNotSuperseded() {
-        var r = new CollectionRow("n", CT, OWNER, MODEL, "v1", false, null, "live");
+        var r = new CollectionRow("n", CT, OWNER, MODEL, "v1", null, "live");
         assertThat(select(r)).isEqualTo(new Live("n"));
     }
 
@@ -161,19 +161,18 @@ class TargetSelectionTest {
         m.put("owner_id", OWNER);
         m.put("embedding_model", MODEL);
         m.put("model_version", "v4");
-        m.put("legacy_grandfathered", Boolean.FALSE);
         m.put("superseded_by", "s");
         m.put("lifecycle_state", "live");
         m.put("display_name", "ignored");
         assertThat(CollectionRow.fromMap(m)).isEqualTo(superseded("t", "v4", "s"));
-        m.put("legacy_grandfathered", Boolean.TRUE);
-        assertThat(CollectionRow.fromMap(m).legacyGrandfathered()).isTrue();
+        m.put("legacy_grandfathered", Boolean.TRUE);   // an older engine's row: the key is ignored (RDR-229 P4.2)
+        assertThat(CollectionRow.fromMap(m)).isEqualTo(superseded("t", "v4", "s"));
     }
 
     // ---- the tie at equal version: the first registered, then the name (nexus-p2m1x.4) ----
 
     private static CollectionRow rowAt(String name, String createdAt) {
-        return new CollectionRow(name, CT, OWNER, MODEL, "v1", false, "", "live", createdAt, null);
+        return new CollectionRow(name, CT, OWNER, MODEL, "v1", "", "live", createdAt, null);
     }
 
     @Test
@@ -217,7 +216,7 @@ class TargetSelectionTest {
 
     @Test
     void aHigherVersionStillBeatsAnOlderRow() {
-        var newerV2 = new CollectionRow("n", CT, OWNER, MODEL, "v2", false, "", "live", "2026-05-01 00:00:00+00", null);
+        var newerV2 = new CollectionRow("n", CT, OWNER, MODEL, "v2", "", "live", "2026-05-01 00:00:00+00", null);
         assertThat(select(rowAt("o", "2026-01-01 00:00:00+00"), newerV2)).isEqualTo(new Live("n"));
     }
 
@@ -319,7 +318,7 @@ class TargetSelectionTest {
 
     @Test
     void selectKeepsTheSupersededRowsId_soDecideCanFollowIt() {
-        var tombstone = new CollectionRow("t", CT, OWNER, MODEL, "v1", false, "dead", "live", "", 7L);
+        var tombstone = new CollectionRow("t", CT, OWNER, MODEL, "v1", "dead", "live", "", 7L);
         assertThat(select(tombstone)).isEqualTo(new Superseded("t", "dead", 7L));
     }
 
@@ -355,7 +354,7 @@ class TargetSelectionTest {
     // ---- nexus-p2m1x.28: two sources on one tuple must not meet in one target ----
 
     private static CollectionRow sourceRow(String name, String version) {
-        return new CollectionRow(name, CT, OWNER, "voyage-context-3", version, false, "", "live");
+        return new CollectionRow(name, CT, OWNER, "voyage-context-3", version, "", "live");
     }
 
     @Test
@@ -367,16 +366,12 @@ class TargetSelectionTest {
     @Test
     void anotherLiveRowOnTheSourcesTupleIsAMate_butASupersededQuarantinedOrForeignRowIsNot() {
         var mate = sourceRow("docs__wow-addon-dev__voyage-context-3__v1", "");
-        var superseded = new CollectionRow("docs__old__voyage-context-3__v1", CT, OWNER, "voyage-context-3", "v1",
-            false, SOURCE, "live");
-        var quarantined = new CollectionRow("docs__q__voyage-context-3__v1", CT, OWNER, "voyage-context-3", "v1",
-            false, "", "quarantine");
-        var otherOwner = new CollectionRow("docs__o__voyage-context-3__v1", CT, "1-8", "voyage-context-3", "v1",
-            false, "", "live");
-        var otherModel = new CollectionRow("docs__m__bge__v1", CT, OWNER, MODEL, "v1", false, "", "live");
+        var superseded = new CollectionRow("docs__old__voyage-context-3__v1", CT, OWNER, "voyage-context-3", "v1", SOURCE, "live");
+        var quarantined = new CollectionRow("docs__q__voyage-context-3__v1", CT, OWNER, "voyage-context-3", "v1", "", "quarantine");
+        var otherOwner = new CollectionRow("docs__o__voyage-context-3__v1", CT, "1-8", "voyage-context-3", "v1", "", "live");
+        var otherModel = new CollectionRow("docs__m__bge__v1", CT, OWNER, MODEL, "v1", "", "live");
         // The one held predicate (not superseded, not quarantine): a dormant holder is a mate too.
-        var dormant = new CollectionRow("docs__d__voyage-context-3__v1", CT, OWNER, "voyage-context-3", "v1",
-            false, "", "dormant");
+        var dormant = new CollectionRow("docs__d__voyage-context-3__v1", CT, OWNER, "voyage-context-3", "v1", "", "dormant");
         assertThat(TargetSelection.tupleMates(
             List.of(sourceRow(SOURCE, "v1"), mate, superseded, quarantined, otherOwner, otherModel, dormant), SOURCE,
             CT, OWNER, "voyage-context-3")).containsExactly(dormant.name(), mate.name());
@@ -392,7 +387,7 @@ class TargetSelectionTest {
     }
 
     private static CollectionRow rowOf(String name, String owner, String model) {
-        return new CollectionRow(name, CT, owner, model, "v1", false, "", "live");
+        return new CollectionRow(name, CT, owner, model, "v1", "", "live");
     }
 
     private static Job foreign(List<Job> jobs, List<CollectionRow> rows) {
@@ -402,7 +397,7 @@ class TargetSelectionTest {
     @Test
     void aForeignJobWhoseSourceHasTheSameTupleIsTheOrigin_evenWhenItsRowIsSuperseded() {
         Job moved = job("docs__wow-addon-dev__voyage-context-3__v1", 3);
-        var rows = List.of(new CollectionRow(moved.sourceCollection(), CT, OWNER, VC3, "v1", false, TARGET, "live"));
+        var rows = List.of(new CollectionRow(moved.sourceCollection(), CT, OWNER, VC3, "v1", TARGET, "live"));
         assertThat(foreign(List.of(moved), rows)).isSameAs(moved);
     }
 
@@ -426,7 +421,7 @@ class TargetSelectionTest {
         Job moved = job("docs__wow-addon-dev__voyage-context-3__v1", 3);
         assertThat(foreign(List.of(moved), List.of(rowOf(moved.sourceCollection(), "1-9", VC3)))).isSameAs(moved);
         assertThat(foreign(List.of(moved), List.of(new CollectionRow(moved.sourceCollection(), "code", "1-9", VC3,
-            "v1", false, "", "live")))).as("nor does its content type matter: only the model").isSameAs(moved);
+            "v1", "", "live")))).as("nor does its content type matter: only the model").isSameAs(moved);
     }
 
     @Test
@@ -469,7 +464,7 @@ class TargetSelectionTest {
     // ---- selection: the registry id breaks a tie at one version (RDR-229 P3.8) ----
 
     private static CollectionRow withId(String name, String version, String createdAt, Long id) {
-        return new CollectionRow(name, CT, OWNER, MODEL, version, false, "", "live", createdAt, id);
+        return new CollectionRow(name, CT, OWNER, MODEL, version, "", "live", createdAt, id);
     }
 
     @Test

@@ -1806,9 +1806,7 @@ class CatalogRepositoryTest {
         assertThat(coll).isNotNull();
         assertThat(coll.get("content_type")).isEqualTo("code");
         assertThat(coll.get("embedding_model")).isEqualTo("voyage-code-3");
-        // nexus-cefa1.2: legacy_grandfathered is boolean now (catalog-031-3-collections-
-        // legacy-bool); the DEFAULT false round-trips as a real Boolean, not 0.
-        assertThat(coll.get("legacy_grandfathered")).isEqualTo(Boolean.FALSE);
+        assertThat(coll).as("the column is gone (RDR-229 P4.2), so the row has no such key").doesNotContainKey("legacy_grandfathered");
     }
 
     /**
@@ -2276,9 +2274,9 @@ class CatalogRepositoryTest {
     }
 
     /** Two live rows of one tuple are D4's accepted duplicate, which a named upsert refuses (RDR-229 P3.8): superuser insert. */
-    private void registerCollAt(String tenant, String name, String owner, String model, String version, String createdAt, boolean legacyGrandfathered) {
+    private void registerCollAt(String tenant, String name, String owner, String model, String version, String createdAt) {
         try (Connection su = pg.createConnection("")) {
-            CollectionMintSupport.insertCodeRowAt(DSL.using(su, SQLDialect.POSTGRES), tenant, name, owner, model, version, createdAt, legacyGrandfathered);
+            CollectionMintSupport.insertCodeRowAt(DSL.using(su, SQLDialect.POSTGRES), tenant, name, owner, model, version, createdAt);
         } catch (java.sql.SQLException e) { throw new IllegalStateException(e); }
     }
 
@@ -2298,13 +2296,11 @@ class CatalogRepositoryTest {
     void collectionForTuple_slugAndGrandfatheredSiblingsDoNotMoveTheWinnerAcrossD5() {
         String tenant = "p2m1x4-d5-tenant";
         String conformant = "code__1-42__voyage-code-3__v1";
-        registerCollAt(tenant, conformant, "1-42", OWN_MODEL, "v1", "2026-01-01T00:00:00Z", false);
+        registerCollAt(tenant, conformant, "1-42", OWN_MODEL, "v1", "2026-01-01T00:00:00Z");
         registerCollAt(tenant, "code__aslug-p2m1x4__voyage-code-3__v1", "1-42", OWN_MODEL, "v1",
-            "2026-02-01T00:00:00Z", false);
+            "2026-02-01T00:00:00Z");
         String grandfathered = "code__zgrand-p2m1x4__voyage-code-3__v1";
-        registerCollAt(tenant, grandfathered, "1-42", OWN_MODEL, "v1", "2026-03-01T00:00:00Z", true);
-        assertThat(repo.getCollection(tenant, grandfathered).get("legacy_grandfathered"))
-            .as("guard: the grandfathered row is on the tuple and flagged").isEqualTo(true);
+        registerCollAt(tenant, grandfathered, "1-42", OWN_MODEL, "v1", "2026-03-01T00:00:00Z");
         assertThat(grandfathered.compareTo(conformant)).as("guard: it sorts above the winner").isGreaterThan(0);
 
         assertThat(repo.collectionForTuple(tenant, "code", "1-42", OWN_MODEL).get("name"))
@@ -2326,8 +2322,8 @@ class CatalogRepositoryTest {
         String tenant = "p2m1x13-older-gf-tenant";
         String conformant = "code__1-45__voyage-code-3__v1";
         String grandfathered = "code__0grand-p2m1x13__voyage-code-3__v1";
-        registerCollAt(tenant, grandfathered, "1-45", OWN_MODEL, "v1", "2026-01-01T00:00:00Z", true);
-        registerCollAt(tenant, conformant, "1-45", OWN_MODEL, "v1", "2026-03-01T00:00:00Z", false);
+        registerCollAt(tenant, grandfathered, "1-45", OWN_MODEL, "v1", "2026-01-01T00:00:00Z");
+        registerCollAt(tenant, conformant, "1-45", OWN_MODEL, "v1", "2026-03-01T00:00:00Z");
         assertThat(grandfathered.compareTo(conformant)).as("guard: it sorts below the conformant name").isLessThan(0);
 
         assertThat(repo.collectionForTuple(tenant, "code", "1-45", OWN_MODEL).get("name"))
@@ -2343,14 +2339,14 @@ class CatalogRepositoryTest {
     void collectionForTuple_andTheReembedTargetSelectionPickTheSameWinnerWithAGrandfatheredRow() {
         String tenant = "p2m1x13-parity-tenant";
         registerCollAt(tenant, "code__0grand-parity__voyage-code-3__v1", "1-46", OWN_MODEL, "v1",
-            "2026-01-01T00:00:00Z", true);
+            "2026-01-01T00:00:00Z");
         registerCollAt(tenant, "code__1-46__voyage-code-3__v1", "1-46", OWN_MODEL, "v1",
-            "2026-03-01T00:00:00Z", false);
-        registerCollAt(tenant, "notes-parity-only", "field-parity", OWN_MODEL, "v1", "2026-01-01T00:00:00Z", true);
+            "2026-03-01T00:00:00Z");
+        registerCollAt(tenant, "notes-parity-only", "field-parity", OWN_MODEL, "v1", "2026-01-01T00:00:00Z");
         registerCollAt(tenant, "code__zgrand-parity__voyage-code-3__v3", "1-47", OWN_MODEL, "v3",
-            "2026-01-01T00:00:00Z", true);
+            "2026-01-01T00:00:00Z");
         registerCollAt(tenant, "code__1-47__voyage-code-3__v1", "1-47", OWN_MODEL, "v1",
-            "2026-03-01T00:00:00Z", false);
+            "2026-03-01T00:00:00Z");
         var rows = repo.listCollections(tenant, "code", null).stream()
             .map(dev.nexus.service.reembed.TargetSelection.CollectionRow::fromMap).toList();
 
@@ -2375,26 +2371,24 @@ class CatalogRepositoryTest {
     void collectionForTuple_aGrandfatheredRowIsACandidateOfItsTuple() {
         String tenant = "p2m1x13-gf-tenant";
         String alone = "notes-from-2024";
-        registerCollAt(tenant, alone, "field-notes-gf", OWN_MODEL, "v1", "2026-01-01T00:00:00Z", true);
-        assertThat(repo.getCollection(tenant, alone).get("legacy_grandfathered"))
-            .as("guard: the row is flagged").isEqualTo(true);
+        registerCollAt(tenant, alone, "field-notes-gf", OWN_MODEL, "v1", "2026-01-01T00:00:00Z");
         assertThat(repo.collectionForTuple(tenant, "code", "field-notes-gf", OWN_MODEL))
             .as("a grandfathered row alone on its tuple answers it").isNotNull();
         assertThat(repo.collectionForTuple(tenant, "code", "field-notes-gf", OWN_MODEL).get("name"))
             .isEqualTo(alone);
 
         String conformant = "code__1-43__voyage-code-3__v1";
-        registerCollAt(tenant, conformant, "1-43", OWN_MODEL, "v1", "2026-01-01T00:00:00Z", false);
+        registerCollAt(tenant, conformant, "1-43", OWN_MODEL, "v1", "2026-01-01T00:00:00Z");
         registerCollAt(tenant, "code__zgrand-p2m1x13__voyage-code-3__v2", "1-43", OWN_MODEL, "v2",
-            "2026-02-01T00:00:00Z", true);
+            "2026-02-01T00:00:00Z");
         assertThat(repo.collectionForTuple(tenant, "code", "1-43", OWN_MODEL).get("name"))
             .as("version dominates: a grandfathered v2 beats a conformant v1")
             .isEqualTo("code__zgrand-p2m1x13__voyage-code-3__v2");
 
         String conformantTie = "code__1-44__voyage-code-3__v1";
-        registerCollAt(tenant, conformantTie, "1-44", OWN_MODEL, "v1", "2026-01-01T00:00:00Z", false);
+        registerCollAt(tenant, conformantTie, "1-44", OWN_MODEL, "v1", "2026-01-01T00:00:00Z");
         registerCollAt(tenant, "code__zgrand-p2m1x13b__voyage-code-3__v1", "1-44", OWN_MODEL, "v1",
-            "2026-02-01T00:00:00Z", true);
+            "2026-02-01T00:00:00Z");
         assertThat(repo.collectionForTuple(tenant, "code", "1-44", OWN_MODEL).get("name"))
             .as("equal version: the conformant name still wins the tie").isEqualTo(conformantTie);
     }
@@ -2413,8 +2407,8 @@ class CatalogRepositoryTest {
         String conformant = "code__1-34__voyage-code-3__v1";
         String slug = "code__0slug-6pbwx__voyage-code-3__v1";
         assertThat(slug.compareTo(conformant)).as("guard: the slug sorts BELOW the conformant name").isLessThan(0);
-        registerCollAt(tenant, conformant, "1-34", OWN_MODEL, "v1", "2026-01-01T00:00:00Z", false);
-        registerCollAt(tenant, slug, "1-34", OWN_MODEL, "v1", "2026-02-01T00:00:00Z", false);
+        registerCollAt(tenant, conformant, "1-34", OWN_MODEL, "v1", "2026-01-01T00:00:00Z");
+        registerCollAt(tenant, slug, "1-34", OWN_MODEL, "v1", "2026-02-01T00:00:00Z");
 
         var resolved = repo.collectionForTuple(tenant, "code", "1-34", OWN_MODEL);
         assertThat(resolved.get("name")).as("the older registration wins, not the lower name")
@@ -2436,8 +2430,8 @@ class CatalogRepositoryTest {
         String conformant = "code__1-43__voyage-code-3__v1";
         String slug = "code__zslug-p2m1x4__voyage-code-3__v1";
         assertThat(conformant.compareTo(slug)).as("guard: NAME ASC would pick the conformant").isLessThan(0);
-        registerCollAt(tenant, slug, "1-43", OWN_MODEL, "v1", "2026-01-01T00:00:00Z", false);
-        registerCollAt(tenant, conformant, "1-43", OWN_MODEL, "v1", "2026-02-01T00:00:00Z", false);
+        registerCollAt(tenant, slug, "1-43", OWN_MODEL, "v1", "2026-01-01T00:00:00Z");
+        registerCollAt(tenant, conformant, "1-43", OWN_MODEL, "v1", "2026-02-01T00:00:00Z");
 
         assertThat(repo.collectionForTuple(tenant, "code", "1-43", OWN_MODEL).get("name"))
             .as("the older slug wins under created_at ascending").isEqualTo(slug);
@@ -2454,16 +2448,16 @@ class CatalogRepositoryTest {
         String lower = "code__1-41__voyage-code-3__v1";
         String higher = "code__zslug-p2m1x4__voyage-code-3__v1";
         String t1 = "p2m1x4-tie-a-tenant";
-        registerCollAt(t1, lower, "1-41", OWN_MODEL, "v1", same, false);
-        registerCollAt(t1, higher, "1-41", OWN_MODEL, "v1", same, false);
+        registerCollAt(t1, lower, "1-41", OWN_MODEL, "v1", same);
+        registerCollAt(t1, higher, "1-41", OWN_MODEL, "v1", same);
         String t2 = "p2m1x4-tie-b-tenant";
-        registerCollAt(t2, higher, "1-41", OWN_MODEL, "v1", same, false);
-        registerCollAt(t2, lower, "1-41", OWN_MODEL, "v1", same, false);
+        registerCollAt(t2, higher, "1-41", OWN_MODEL, "v1", same);
+        registerCollAt(t2, lower, "1-41", OWN_MODEL, "v1", same);
         assertThat(repo.collectionForTuple(t1, "code", "1-41", OWN_MODEL).get("name")).isEqualTo(lower);
         assertThat(repo.collectionForTuple(t2, "code", "1-41", OWN_MODEL).get("name")).isEqualTo(higher);
 
         // age never beats version: a NEWER row at a higher version wins
-        registerCollAt(t1, "code__1-41__voyage-code-3__v2", "1-41", OWN_MODEL, "v2", "2026-04-01T00:00:00Z", false);
+        registerCollAt(t1, "code__1-41__voyage-code-3__v2", "1-41", OWN_MODEL, "v2", "2026-04-01T00:00:00Z");
         assertThat(repo.collectionForTuple(t1, "code", "1-41", OWN_MODEL).get("name"))
             .isEqualTo("code__1-41__voyage-code-3__v2");
     }
@@ -2485,8 +2479,8 @@ class CatalogRepositoryTest {
                 "code__1-46__voyage-code-3__v1", "2026-01-01T00:00:00Z"},
         };
         for (String[] c : cases) {
-            registerCollAt(c[0], c[2], c[1], OWN_MODEL, "v1", c[3], false);
-            registerCollAt(c[0], c[4], c[1], OWN_MODEL, "v1", c[5], false);
+            registerCollAt(c[0], c[2], c[1], OWN_MODEL, "v1", c[3]);
+            registerCollAt(c[0], c[4], c[1], OWN_MODEL, "v1", c[5]);
             String sql = (String) repo.collectionForTuple(c[0], "code", c[1], OWN_MODEL).get("name");
             var rows = repo.listCollections(c[0], null, null).stream()
                 .map(dev.nexus.service.reembed.TargetSelection.CollectionRow::fromMap).toList();
@@ -2622,12 +2616,11 @@ class CatalogRepositoryTest {
     }
 
     /**
-     * nexus-cefa1.2: legacy_grandfathered=true (a real JSON boolean, matching the
-     * only shape Python clients send — nexus-cecqy) round-trips through
-     * catalog_collections.legacy_grandfathered's boolean column exactly.
+     * RDR-229 P4.2: a released client's body (before P3.8) carries legacy_grandfathered=true for a
+     * non-conformant name. The column is gone; the key is ignored and the row reads back without it.
      */
     @Test @Order(60)
-    void collection_legacyGrandfathered_trueRoundTrips() {
+    void collection_upsertIgnoresAReleasedClientsLegacyGrandfatheredKey() {
         repo.upsertCollection(TENANT_A, Map.of(
             "name", "legacy__nexus__voyage-code-3__v1",
             "content_type", "code",
@@ -2638,7 +2631,7 @@ class CatalogRepositoryTest {
         ));
         var coll = repo.getCollection(TENANT_A, "legacy__nexus__voyage-code-3__v1");
         assertThat(coll).isNotNull();
-        assertThat(coll.get("legacy_grandfathered")).isEqualTo(Boolean.TRUE);
+        assertThat(coll).doesNotContainKey("legacy_grandfathered");
     }
 
     @Test @Order(60)
@@ -3053,7 +3046,7 @@ class CatalogRepositoryTest {
 
         // NON-VACUITY, and this test is worthless without it: the sibling must
         // actually be a candidate that WOULD WIN. It shares every discriminator
-        // column, is not superseded, is not legacy-grandfathered, ties on
+        // column, is not superseded, ties on
         // model_version, and is older than the real row, the winning side of the
         // CURRENT tie-break. If any of that stops being true the case passes for
         // the wrong reason.

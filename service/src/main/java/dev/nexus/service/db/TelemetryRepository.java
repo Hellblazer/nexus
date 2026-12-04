@@ -686,8 +686,7 @@ public final class TelemetryRepository {
                     // or "" when NULL, matching str()'s prior null->"" convention).
                     m.put("batch_doc_ids", r.value7() != null ? r.value7().data() : "");
                     // is_batch is boolean now (catalog-031-style hygiene pass); NOT NULL
-                    // DEFAULT false is preserved automatically, but stay defensive to match
-                    // CatalogRepository's legacy_grandfathered convention.
+                    // DEFAULT false is preserved automatically, but stay defensive.
                     m.put("is_batch",      r.value8() != null ? r.value8() : Boolean.FALSE);
                     m.put("chain",         str(r.value9()));
                     return m;
