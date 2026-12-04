@@ -162,7 +162,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 
 ## The table
 
-356 modules: 122 class U, 234 class A.
+357 modules: 122 class U, 235 class A.
 
 | Module | Class | Owner | Why |
 | --- | --- | --- | --- |
@@ -508,7 +508,8 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_user_surface_verb_rot.py` | U | docs | every nx command a user is told to run exists (RDR-258 table: U) |
 | `tests/test_user_wording_lexicon.py` | A | plugin | a lexicon scan of wording, the same shape as the scrub gate; no failure a user receives |
 | `tests/test_vw594_fence_coverage_gate.py` | A | test-harness | test-isolation fence coverage |
-| `tests/test_walk_site_ratchet.py` | A | client | count of all_documents walk sites: a cost ratchet |
+| `tests/test_walk_site_ratchet.py` | A | client | count of all_documents walk sites: a cost ratchet; fails only above 20 calls, every disagreement with the table is a report item (Sam 2026-12-04) |
+| `tests/test_walk_site_ratchet_report_mode.py` | A | client | tests of the walk-site ratchet's report mode and its 20 alarm line |
 | `tests/test_web_install_size_rows.py` | A | docs | numbers in published prose: counts are class A by this doc |
 | `tests/test_windows_gate_driver.py` | A | windows | shape pins of the hand-run Windows gate driver: apparatus |
 | `tests/test_windows_gate_signed_in.py` | A | windows | shape pins of the Windows gate's signed-in checkpoint: apparatus |

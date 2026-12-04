@@ -45,12 +45,21 @@ Blind spots, stated (RDR-241 section "The ratchet"):
 
 A file that fails to parse is a failure, never a skip, and a scan that examines
 no file or finds no call fails (the nexus-moht0 rule).
+
+REPORT MODE (RDR-258 Phase 0 step 5, nexus-2jomg.1). The table's sum of ``calls`` is the baseline (18 calls in 17 functions today), the
+scan's count of ``all_documents`` calls is the value, and the check fails only when that value is above ``ALARM_LINE`` (20: today's 18
+plus 2, the minimum margin for a count RDR-241 is lowering; T2 ``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``, line 10).
+Incident answered: 13 table moves in the 2026-09-23..11-23 window, each an exact-match edit (T2 ``nexus/rdr258-phase0-first-report-2026-12-03``
+section 4, item 10; no red run). Below the line each disagreement between the source and the table (a call in an unlisted function, a
+listed function with no call, a ``calls`` value that differs, up or down) is a report item. Kept failing, as defects and not counts: a
+file that fails to parse, a scan that examined nothing or found no call, and a ``class`` outside the closed set.
 """
 from __future__ import annotations
 
 import ast
 import functools
 import sys
+import warnings
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -60,8 +69,15 @@ import pytest
 from nexus.tables import walk_sites
 from nexus.tables.load import load_table
 from nexus.tables.walk_sites import CLASSES, WalkSite
+from tests import _count_report as count
 
 pytestmark = pytest.mark.lint
+
+NAME = "walk_site_ratchet"
+KEY = "calls"
+HISTORY_ENV = "NX_WALK_SITE_HISTORY"
+#: Sam's line (2026-12-04): the count of ``all_documents`` calls fails only above it.
+ALARM_LINE = 20
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_ROOT = REPO_ROOT / "src" / "nexus"
@@ -145,14 +161,21 @@ def scan_tree(root: Path) -> Scan:
     return Scan(files=files, parse_failures=tuple(failures), calls={k: tuple(v) for k, v in calls.items()})
 
 
-def problems(scan: Scan, sites: Iterable[WalkSite]) -> list[str]:
-    """Every way the scan and the table disagree; empty means they match."""
+def defects(scan: Scan, sites: Iterable[WalkSite]) -> list[str]:
+    """What stays a failure at any count: a scan that checked nothing, a file that did not parse, a class outside the closed set."""
     out: list[str] = []
     if scan.files == 0:
         out.append("the scan examined no files: nothing was checked")
     if scan.files and scan.call_count == 0:
         out.append(f"the scan examined {scan.files} files and found no {CALLEE} call: nothing was checked")
     out.extend(f"parse failure (a failure, not a skip): {f}" for f in scan.parse_failures)
+    out.extend(f"{s.key}: class {s.cls!r} is not one of {CLASSES}" for s in sites if s.cls not in CLASSES)
+    return out
+
+
+def drift(scan: Scan, sites: Iterable[WalkSite]) -> list[str]:
+    """Every way the source and the table disagree on a call: report items below the alarm line."""
+    out: list[str] = []
     listed = {s.key: s for s in sites}
     for key, locs in scan.calls.items():
         site = listed.get(key)
@@ -160,13 +183,26 @@ def problems(scan: Scan, sites: Iterable[WalkSite]) -> list[str]:
             out.append(f"{locs[0]}: {CALLEE} call in {key}, which walk-sites.toml does not list")
         elif site.calls != len(locs):
             out.append(f"{key}: the table says calls = {site.calls}, the scan found {len(locs)} ({', '.join(locs)})")
-    for key in listed:
-        if key not in scan.calls:
-            out.append(f"{key}: listed in walk-sites.toml but no {CALLEE} call found there")
-    out.extend(
-        f"{s.key}: class {s.cls!r} is not one of {CLASSES}" for s in listed.values() if s.cls not in CLASSES
-    )
+    out.extend(f"{key}: listed in walk-sites.toml but no {CALLEE} call found there" for key in listed if key not in scan.calls)
     return out
+
+
+def problems(scan: Scan, sites: Iterable[WalkSite]) -> list[str]:
+    """Every way the scan and the table disagree; empty means they match."""
+    rows = list(sites)
+    return [*defects(scan, rows), *drift(scan, rows)]
+
+
+def assess(scan: Scan, sites: Iterable[WalkSite], alarm_line: int = ALARM_LINE, env: count.Environment | None = None) -> count.Assessment:
+    """The verdict of one run: the scan's call count against Sam's line, the table's sum of ``calls`` as the baseline, each
+    disagreement a report item."""
+    rows = list(sites)
+    return count.assess(
+        name=NAME, key=KEY, live_total=scan.call_count, pin=sum(s.calls for s in rows), alarm_line=alarm_line, notes=drift(scan, rows),
+        previous_runs=env.previous if env else (), label=env.label if env else "", unit="all_documents calls",
+        context="nexus-uwggq.1.1, RDR-241; alarm line RDR-258 Phase 0 step 5",
+        directive="A walk is added by editing src/nexus/tables/walk-sites.toml where a reviewer sees it; read the rows from a route instead.",
+    )
 
 
 def _site(key: str, calls: int = 1, cls: str = "BULK JOB") -> WalkSite:
@@ -282,11 +318,19 @@ def _live_scan() -> Scan:
 
 
 def test_live_source_and_table_agree() -> None:
+    """Fails on a defect at any count, and on a call count above ``ALARM_LINE``; every disagreement below it is a report item."""
     scan = _live_scan()
     sys.stdout.write(
         f"walk-site scan: files examined {scan.files}, parse failures {len(scan.parse_failures)}, "
         f"call expressions {scan.call_count}, sites {len(scan.calls)}, "
         f"files with a call {len({k.split('::')[0] for k in scan.calls})}\n"
     )
-    found = problems(scan, walk_sites.sites())
+    rows = walk_sites.sites()
+    found = defects(scan, rows)
     assert not found, "walk-sites.toml and src/nexus disagree:\n  " + "\n  ".join(found)
+    env = count.environment(KEY, HISTORY_ENV)
+    outcome = assess(scan, rows, env=env)
+    count.publish(outcome, env, KEY, "walk-site ratchet", "walk-site-ratchet")
+    if outcome.failed:
+        pytest.fail(outcome.failure())
+    warnings.warn(outcome.report(), stacklevel=1)  # tests/_report_mode_plugin.py prints the line again at line start
