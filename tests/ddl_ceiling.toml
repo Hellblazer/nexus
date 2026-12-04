@@ -301,7 +301,9 @@ migration_wal_bytes_per_worker = 13999204
 # on the rebase of that branch onto develop 56c96da4a5 (gate jar rebuilt): ddl: migration=2961.
 # 2961 -> 2965 (2026-12-04, nexus-p2m1x.36, RDR-229 P4.2): catalog-054-1 adds 2 (DROP INDEX idx_catalog_collections_legacy, ALTER TABLE ... DROP COLUMN
 # legacy_grandfathered; the SET LOCAL lock_timeout is not DDL). A fresh walk runs it, because an empty registry passes its CONTINUE gate. The base,
-# develop f22c60035d, measured 2963, not the pinned 2961: two DDL statements landed since the last pin, outside this bead. Alarm lines unchanged.
+# develop f22c60035d, measured 2963, not the pinned 2961: two DDL statements landed since the pin, outside this bead. The only engine changelog changes after the
+# pin's last commit 48c74f8e1b are f7b7ff24b9 (aspects-006, nexus-8ps97, a unique index) and 863cfb147a (a grants-nexus-svc.xml edit, nexus-6np86); which of them
+# carries the two was not measured separately, so the attribution stops there. Alarm lines unchanged.
 # Measured: qwent lab-4c8g via lab-remote, 2026-12-04, scoped substrate run of tests/test_scenario_journeys.py::test_store_put_is_searchable_and_catalogued
 # (gate jar rebuilt in the same command): ddl: migration=2963 on f22c60035d, migration=2965 on this branch.
 migration_ddl_per_worker = 2965
