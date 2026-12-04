@@ -126,7 +126,9 @@ def test_the_ci_board_wake_fact_is_nexus_prose_in_a_rule() -> None:
 
 def _ledgers() -> dict[str, str]:
     return {
-        "PENDING_RELEASE.md": (ROOT / "conexus" / "PENDING_RELEASE.md").read_text(encoding="utf-8"),
+        # The release empties the ledger into the plugin changelog, so the claim is checked in both.
+        "PENDING_RELEASE.md": (ROOT / "conexus" / "PENDING_RELEASE.md").read_text(encoding="utf-8")
+        + (ROOT / "conexus" / "CHANGELOG.md").read_text(encoding="utf-8"),
         "nexus-sby49.3-audience": changelog_entry("nexus-sby49.3-audience.md", "nexus-sby49.3"),
     }
 
