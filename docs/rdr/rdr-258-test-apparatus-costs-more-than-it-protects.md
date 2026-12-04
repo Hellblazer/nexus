@@ -1091,16 +1091,17 @@ the shadow window, not predicted here.
 ### Day-2 metrics
 
 Each is measured by the report script over a sixty-day window. The baselines
-below are strand B's figures; Phase 0 step 5 replaces each with the report's
-automatic count on the baseline snapshot. Targets are Sam's (2026-11-27)
+below are the report's automatic counts on the baseline snapshot, 788 red runs
+from 2026-09-23 to 2026-11-23 (Phase 0 step 5, T2
+`nexus/rdr258-phase0-first-report-2026-12-03`). Targets are Sam's (2026-11-27)
 except where the table says otherwise.
 
 | Metric | Baseline | Target |
 | --- | --- | --- |
-| Red share by category (product, accounting, flake/infra, stale/ambient, harness, build) | 2.4% / 63.6% / 15.1% / 10.9% / 7.4% / 0.5%, sample-corrected estimates (258-research-1) | accounting under 30%, reached through Phase 1 steps 1 to 4, Phases 3 and 4, and the review batches of Phase 1 step 7; no target for the other categories |
-| CI red time | about 280 h, 19% of the window; accounting 188 h (258-research-1, 258-research-2) | under 140 red hours per sixty days |
-| Ledger-and-ceiling commit share | 545 of 8,165 non-merge commits, 7% (258-research-3) | set by Phase 0 step 5 |
-| Lint module count | 200 modules, 3,380 tests (258-research-4) | no net growth |
+| Red share by category (product, accounting, flake/infra, stale/ambient, harness, build) | 1.8% / 59.6% / 3.7% / 16.1% / 7.0% / 0.6% of 788 red runs, plus unattributed 9.9% and unlabelled 1.3% | accounting under 30%, reached through Phase 1 steps 1 to 4, Phases 3 and 4, and the review batches of Phase 1 step 7; no target for the other categories |
+| CI red time | 287.6 h (CI workflow only); accounting 185.4 h | under 140 red hours per sixty days |
+| Ledger-and-ceiling commit share | 671 of 8,991 non-merge commits, 7.5%: the 258-research-3 rule plus `CHANGELOG.md` and `changelog/unreleased/` fragments, as `scripts/red_run_report.py` commit_kind counts it; 607, 6.8%, without the fragments | under 3.5% per sixty days, fragments counted (Sam, 2026-12-04) |
+| Lint module count | 202 modules, 3,414 tests on the window-end tree | no net growth |
 
 Sam's other answers: N = 60 days; review every 2 weeks; quarantine deadline 14
 days; each class-A alarm line is set from Phase 0's report, one check at a
@@ -1204,3 +1205,4 @@ split into its own RDR at accept if Sam prefers.
 - 2026-11-28: Phase 4 step 2 text amended to match the reviewed code and Sam's ruling of 2026-11-28 (T2 `nexus/sam-ruling-rdr258-phase4-step2-2026-11-28`): the develop listing of missing fragments (report only), the merge-only pass and its suite-pinned rule, `--skip-changelog-coverage`, and the release PR's coverage step in report mode. Wording only.
 - 2026-11-29: Amended on Sam's word (T2 `nexus/sam-ruling-process-fixes-2026-11-29`, ruling 6): Phase 0 step 4 also classes the default-loop censuses, pins and ledger tests (the census-marked tests plus the accounting reds of the Phase 0 report, any venue), and Phase 1 step 7's batches may move the class-A ones into the class_a report job by re-marking them `lint` plus `class_a`, with a docs-reader `EXCLUDED` entry for a test that reads `docs/`; a Windows-set test does not move by re-marking. Each batch stays Sam's; Phase 6 decides the end state. Scope clarified, no phase or decision changed.
 - 2026-11-30: Phase 5 amended to match the shipped code on Sam's word (nexus-2jomg.6): Sam chose to apply the merge-gate change with no overdue-entry check. Quarantined tests leave the default pytest selection (the shards, the census job and hand runs on the default `addopts`) and the two Service CI `mvnw test` steps. The lint, docs-readers, `scripts/meta_tests.py` and integration legs carry their own `-m` and still run quarantined tests, so an integration-marked entry such as `tests/integration/test_rdr223_pdf_journey.py` still gates in the integration legs. The nightly runs every entry and shipped as `.github/workflows/quarantine-nightly.yml`. Wording only; no design added.
+- 2026-12-04: Day-2 metrics baselines replaced with the first report's automatic counts (Phase 0 step 5, nexus-2jomg.1, T2 `nexus/rdr258-phase0-first-report-2026-12-03`), and the commit-share target set on Sam's word (T2 `nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04`). Numbers only.
