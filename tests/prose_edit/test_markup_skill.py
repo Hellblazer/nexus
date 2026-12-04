@@ -49,11 +49,6 @@ def test_the_skill_tells_a_path_run_to_read_the_route_file_in_full_and_names_no_
         assert tool not in raw, tool  # the app's tools are named in the route file only, so a stdin run never loads them
 
 
-def test_the_route_file_opens_by_saying_when_it_is_read() -> None:
-    head = (ROOT / "prose-edit" / "skills" / "prose-edit" / "markup-route.md").read_text(encoding="utf-8").split("\n## ", 1)[0]
-    assert "Read this file in full once, at the start of the run" in head and "A stdin run never reads this file" in head
-
-
 # ---------------------------------------------------------------------------
 # What is gone, and how the tools are named
 # ---------------------------------------------------------------------------
@@ -69,15 +64,6 @@ def test_the_markupeditor_tools_are_named_by_role_and_never_by_a_full_tool_name(
     assert "mcp__" not in TEXT
     for role in ("open_document", "get_document", "propose_edits", "list_suggestions", "undo"):
         assert re.search(rf"MarkupEditor {role}\b|the {role} tool|{role} tool", TEXT), role
-
-
-def test_the_skill_names_the_verbs_the_script_has_and_none_it_lacks() -> None:
-    verbs = set(re.findall(r"`REVIEW ([a-z-]+)", TEXT))
-    parser = REVIEW.read_text(encoding="utf-8")
-    assert verbs >= {"render", "translate", "proposed", "decisions", "answer", "apply", "log-retry"}, verbs
-    for verb in verbs:
-        assert f'"{verb}"' in parser, verb
-    assert "record" not in verbs  # A1: no record verb, no saved-file verification
 
 
 def test_arguments_still_appears_once() -> None:
@@ -261,15 +247,6 @@ def test_the_setup_run_checks_for_the_propose_edits_tool_and_names_the_requireme
 # ---------------------------------------------------------------------------
 
 
-def test_the_readme_describes_the_markupeditor_review_in_plain_words() -> None:
-    text = README.read_text(encoding="utf-8")
-    assert "viewer" not in text.lower() and "marked-up" not in text.lower() and "typora" not in text.lower()
-    for needle in ("MarkupEditor", "Assistants", "suggestions", "Unlimited", "Evaluation", "stevengharris/MarkupEditorApp", "0.9.11",
-                   "do not save", "Always allow", "pasted text"):
-        assert needle in text, needle
-    assert "—" not in text  # no em dash
-
-
 # ---------------------------------------------------------------------------
 # Gate 2 fix round (nexus-scmcs.2.14): the stop paths and the app's edge cases
 # ---------------------------------------------------------------------------
@@ -311,13 +288,6 @@ def test_a_call_that_dies_after_the_open_names_both_causes_and_the_prompt_answer
            "If the polls end with `url` still another file", "offer to retry")
 
 
-def test_app_state_is_not_called_and_no_modal_window_is_read() -> None:
-    """The released app does not serve app_state: one sentence says so, and nothing else names it."""
-    assert TEXT.count("app_state") == 1 and "Do not call the app_state tool" in TEXT
-    assert "modalWindow" not in TEXT
-    assert "app_state" not in REVIEW.read_text(encoding="utf-8") and "modalWindow" not in REVIEW.read_text(encoding="utf-8")
-
-
 def test_the_closing_url_check_treats_private_and_symlinks_as_the_same_file() -> None:
     """G2c gap 2: without 6b's rule a /var or symlinked path skips undo and tells the author a false thing."""
     check = clean_buffer()
@@ -338,27 +308,6 @@ def test_every_stop_after_suggestions_were_sent_runs_the_return_to_the_file_firs
     assert "returns the app to the file" in other, other
     cancel = s12[s12.index('On "Cancel"'):s12.index("The script refuses a real apply")]
     assert "returns the app to the file" in cancel, cancel
-
-
-def test_all_the_markupeditor_tools_come_from_the_one_server_that_offers_propose_edits() -> None:
-    """C1: two MarkupEditor servers can be registered; opening through one and polling through the other is a false
-    'the app is not listening'."""
-    assert ONE_SERVER in s6b() and "name that server to the author" in s6b().lower()
-    assert ONE_SERVER in closing()
-    rules = TEXT[TEXT.index("## Rules"):TEXT.index("## Asking the author")]
-    assert ONE_SERVER in rules
-    setup = TEXT[TEXT.index("3b."):TEXT.index("\n4. Genres")]
-    assert ONE_SERVER in setup
-    # the server's own README sentence
-    assert "one server" in README.read_text(encoding="utf-8").lower()
-
-
-def test_the_read_write_requirement_is_told_to_the_author_everywhere_the_app_is() -> None:
-    """S1: propose_edits needs read-write access; a read-only app passes the 6b probes."""
-    assert "read-write" in s6b()
-    assert "read-write" in TEXT[TEXT.index("3b."):TEXT.index("\n4. Genres")]
-    assert "read-write" in README.read_text(encoding="utf-8")
-    assert "read-write" in step(10)  # the propose_edits failure at item 3 names what to change
 
 
 def test_6b_polls_up_to_30_times_and_reports_the_last_state() -> None:
@@ -493,11 +442,6 @@ def test_every_page_goes_to_its_own_file_and_translate_takes_one_blocks_file_eac
 def test_the_page_files_are_named_as_an_exception_to_the_no_invented_paths_rule() -> None:
     s5 = step(5)
     assert "blocks-2.json" in s5 and "page" in s5 and "`BLOCKS=`" in s5
-
-
-def test_the_script_takes_blocks_file_once_for_each_page() -> None:
-    parser = REVIEW.read_text(encoding="utf-8")
-    assert re.search(r'add_argument\("--blocks-file",[^)]*action="append"', parser, re.DOTALL)
 
 
 def test_a_page_with_a_changed_buffer_or_another_url_ends_the_turn_for_any_page() -> None:

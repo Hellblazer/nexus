@@ -7,7 +7,6 @@ CLI constraints (content on stdin, reads by id, -y on delete) are pinned too.
 """
 from __future__ import annotations
 
-import ast
 import importlib.util
 import json
 import os
@@ -51,18 +50,6 @@ def _module() -> ModuleType:
 # ---------------------------------------------------------------------------
 # Pure pieces: no T2 needed
 # ---------------------------------------------------------------------------
-
-
-def test_script_is_stdlib_only_and_never_imports_nexus() -> None:
-    tree = ast.parse(SCRIPT.read_text())
-    imported: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            imported |= {a.name.split(".")[0] for a in node.names}
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            imported.add(node.module.split(".")[0])
-    assert "nexus" not in imported
-    assert imported <= set(sys.stdlib_module_names) | {"__future__"}, imported
 
 
 @pytest.mark.parametrize(

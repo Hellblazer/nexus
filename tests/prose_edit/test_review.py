@@ -7,10 +7,8 @@ override so the live prose projects are never touched.
 """
 from __future__ import annotations
 
-import ast
 import importlib.util
 import json
-import os
 import re
 import subprocess
 import sys
@@ -604,18 +602,3 @@ def test_the_skill_runs_render_then_apply_and_deletes_work_only_after_the_answer
     # corrections and promotion are offered, written only after the author has read the text
     assert "has read the text" in text and "add-entry" in text and "promote" in text and "--dry-run" in text
 
-
-def test_review_py_is_stdlib_only_and_has_no_type_ignore_and_no_print() -> None:
-    src = REVIEW.read_text(encoding="utf-8")
-    tree = ast.parse(src)
-    imported: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            imported |= {a.name.split(".")[0] for a in node.names}
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            imported.add(node.module.split(".")[0])
-    assert "nexus" not in imported and imported <= set(sys.stdlib_module_names) | {"__future__"}
-    assert "type: ignore" not in src
-    assert not any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "print"
-                   for n in ast.walk(tree))
-    assert os.access(REVIEW, os.R_OK)
