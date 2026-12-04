@@ -162,7 +162,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 
 ## The table
 
-360 modules: 122 class U, 238 class A.
+361 modules: 122 class U, 239 class A.
 
 | Module | Class | Owner | Why |
 | --- | --- | --- | --- |
@@ -403,7 +403,8 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_node_ids_carry_no_host_path.py` | A | ci | shard partition: node ids carry no host path |
 | `tests/test_nx_backup_pin.py` | U | client | only the nx backup verb may run a backup: no automatic backup on a user's data |
 | `tests/test_nx_bare_exec_lint.py` | U | windows | a bare nx or schtasks spawn runs a planted binary on Windows |
-| `tests/test_nx_init_autostart_collision_lint.py` | A | test-harness | harness nx init clobbers a developer's real autostart unit |
+| `tests/test_nx_init_autostart_collision_lint.py` | A | test-harness | harness nx init clobbers a developer's real autostart unit; the site count is report mode, fails only above 6 (Sam 2026-12-04), a host-side site is a report item |
+| `tests/test_nx_init_autostart_collision_lint_report_mode.py` | A | test-harness | tests of the nx-init autostart lint's report mode and its 6 alarm line |
 | `tests/test_nx_required_option_callers_lint.py` | A | release | release gate scripts omitted a required option; class confirmed by Sam 2026-12-04 |
 | `tests/test_operator_prompt_builder_lint.py` | A | client | code-shape rule for operator tools |
 | `tests/test_ort_init_gate_bound_lint.py` | U | engine | the engine's signal-deferral bound must sit under every stop grace, or a stop becomes SIGKILL |

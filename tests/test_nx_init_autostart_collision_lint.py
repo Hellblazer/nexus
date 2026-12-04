@@ -44,20 +44,39 @@ entry are all hard failures, never a silent pass.
 Deliberately dumb (regex, per line) -- same philosophy as
 `test_shell_continuation_lint.py` / `test_no_new_sqlite.py`: the goal
 is a tripwire that cannot be silently satisfied, not a shell parser.
+
+REPORT MODE (RDR-258 Phase 0 step 5, nexus-2jomg.1). Incident answered: the exact per-file ledger made each new container site, and each
+removed one, a red develop run (none in the 2026-09-23..11-23 window; the allowlist fell from 10 to 4 by 10-07; T2
+``nexus/rdr258-phase0-first-report-2026-12-03`` section 4, item 13). The total of unguarded ``-y/--yes`` sites now fails only above
+``ALARM_LINE`` (6: today's 4 sites in 3 files plus 2; T2 ``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``, line 13). Below it
+each run prints one report line and lists every file whose live count differs from its ``CONTAINER_ALLOWLIST`` entry: a new site in a
+reviewed container file, a removed site, a stale entry. ``CONTAINER_ALLOWLIST`` stays the reported baseline. A site in a file with NO
+entry (a host-side site, a real collision with the developer's live launchd/systemd unit) is KEPT FAILING PENDING SAM (board ask colophon/alarm-unlisted-hazard-sites)
+(``test_every_unguarded_yes_init_site_is_container_executed``, as before this branch): the total reports up to its line, but converting
+that guard to a report item is a risk only Sam can accept.
 """
 
 from __future__ import annotations
 
 import re
 import subprocess
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 
+from tests import _count_report as count
+
 pytestmark = pytest.mark.lint
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+
+NAME = "nx_init_autostart_collision_lint"
+KEY = "sites"
+HISTORY_ENV = "NX_INIT_AUTOSTART_LINT_HISTORY"
+#: Sam's line (2026-12-04): the count of unguarded ``-y/--yes`` sites fails only above it.
+ALARM_LINE = 6
 
 #: `nx init` or `_nx init` (this repo's host-side `env -i HOME=... nx`
 #: wrapper defined in fresh-install-mvv.sh) -- a wrapped HOME is exactly the thing that
@@ -212,16 +231,12 @@ def test_scanner_is_nonvacuous() -> None:
 
 
 def test_every_unguarded_yes_init_site_is_container_executed() -> None:
-    """nexus-d5yu5: every `nx init`/`_nx init` invocation under
-    tests/e2e/** or scripts/** that carries -y/--yes without
-    --no-autostart must be one of the named migration-rehearsal
-    (Docker-executed) sites. A new site outside the allowlist fails
-    loudly, naming the file, the line, and the exact collision
-    mechanism -- it never reaches CI red; it reaches the developer's live
-    machine."""
-    live_sites = _scan_repo()
-
-    offenders = [s for s in live_sites if s.file not in CONTAINER_ALLOWLIST]
+    """nexus-d5yu5: every `nx init`/`_nx init` invocation under tests/e2e/** or scripts/** that carries -y/--yes without
+    --no-autostart must be one of the named migration-rehearsal (Docker-executed) sites. A new site outside the allowlist fails
+    loudly, naming the file, the line, and the exact collision mechanism: it never reaches CI red, it reaches the developer's live
+    machine. KEPT FAILING PENDING SAM (board ask colophon/alarm-unlisted-hazard-sites) (RDR-258 Phase 0 step 5): the count below reports up to its line, but a host-side site is a real
+    hazard with no red in the window, and converting it to a report item is a risk only Sam can accept."""
+    offenders = [s for s in _scan_repo() if s.file not in CONTAINER_ALLOWLIST]
     assert not offenders, (
         "unguarded 'nx init ... -y/--yes' (no --no-autostart) outside the "
         "named container allowlist:\n  "
@@ -230,28 +245,31 @@ def test_every_unguarded_yes_init_site_is_container_executed() -> None:
     )
 
 
-def test_ledger_matches_live_count() -> None:
-    """Exact-ledger discipline (both directions): the live per-file count
-    of allowlisted sites must equal CONTAINER_ALLOWLIST's named count. A
-    live count BELOW the ledger means a site was fixed/removed and the
-    entry must be lowered (a stale high entry is a free slot a future
-    unguarded site could occupy unreviewed). A live count ABOVE the
-    ledger is caught by test_every_unguarded_yes_init_site_is_
-    container_executed already (a file already in the allowlist gaining
-    an EXTRA site still deserves review, since each site is a distinct
-    launchd/systemd-domain-touching command)."""
-    live_sites = _scan_repo()
-    live_counts: dict[str, int] = {}
-    for s in live_sites:
-        live_counts[s.file] = live_counts.get(s.file, 0) + 1
+def _assess(live: dict[str, int], ledger: dict[str, int], alarm_line: int = ALARM_LINE, env: count.Environment | None = None) -> count.Assessment:
+    """The verdict of one run: the live total of sites against Sam's line, the ledger's sum as the baseline, every file whose live count
+    differs from its entry as a report item (a file with no entry says so)."""
+    notes = [
+        f"file {f}: {ledger.get(f, 0)} -> {live.get(f, 0)}"
+        + (" (no entry: host-side unless container-executed; add --no-autostart or list it with a reason)" if f not in ledger else "")
+        for f in sorted(live.keys() | ledger.keys()) if live.get(f, 0) != ledger.get(f, 0)
+    ]
+    return count.assess(
+        name=NAME, key=KEY, live_total=sum(live.values()), pin=sum(ledger.values()), alarm_line=alarm_line, notes=notes,
+        previous_runs=env.previous if env else (), label=env.label if env else "", unit="unguarded nx init -y sites",
+        context="nexus-d5yu5; alarm line RDR-258 Phase 0 step 5", directive=_DIRECTIVE,
+    )
 
-    mismatches = sorted(
-        f"{f}: live={live_counts.get(f, 0)} ledger={CONTAINER_ALLOWLIST.get(f, 0)}"
-        for f in live_counts.keys() | CONTAINER_ALLOWLIST.keys()
-        if live_counts.get(f, 0) != CONTAINER_ALLOWLIST.get(f, 0)
-    )
-    assert not mismatches, (
-        "CONTAINER_ALLOWLIST count drifted from the live scan (raise the "
-        "entry for a genuine new container-side site with review; lower "
-        "it if a site was fixed/removed): " + ", ".join(mismatches)
-    )
+
+def test_the_site_count_is_within_its_alarm_line() -> None:
+    """Exact-ledger discipline in report mode: the live total of unguarded sites (listed or not) fails only above ``ALARM_LINE``. A
+    file whose count differs from its entry is in the report line's notes; a count below is a site fixed or removed whose entry should
+    be lowered (a stale high entry is a free slot a future unguarded site could occupy unreviewed, hence the report)."""
+    live: dict[str, int] = {}
+    for site in _scan_repo():
+        live[site.file] = live.get(site.file, 0) + 1
+    env = count.environment(KEY, HISTORY_ENV)
+    outcome = _assess(live, dict(CONTAINER_ALLOWLIST), env=env)
+    count.publish(outcome, env, KEY, "nx init autostart collision lint", "nx-init-autostart")
+    if outcome.failed:
+        pytest.fail(outcome.failure())
+    warnings.warn(outcome.report(), stacklevel=1)  # tests/_report_mode_plugin.py prints the line again at line start
