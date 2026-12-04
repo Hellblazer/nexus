@@ -71,7 +71,7 @@ SITES: tuple[S, ...] = (
       ('name = r["name"]', 'parsed, quarantine = _parse(name)'),
       'primitive_call', 'diagnostic', DIAG_P12),
     S('src/nexus/catalog/rdr229/collection_row_census.py',
-      ('def _legacy_or_nonconformant(r: dict) -> bool:', 'return bool(r.get("legacy_grandfathered")) or _parse(r["name"])[0] is None'),
+      ('def _legacy_or_nonconformant(r: dict) -> bool:', 'return _parse(r["name"])[0] is None'),
       'primitive_call', 'diagnostic', DIAG_P12),
     S('src/nexus/catalog/recovery_bundle.py',
       ('return resolved', 'return target_collection_for(rec["collection"], t3)'),

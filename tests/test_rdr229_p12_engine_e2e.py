@@ -23,8 +23,8 @@ from tests._chunk_seed import collection_id_sql
 
 pytestmark = pytest.mark.t2_tenant
 
-LABEL = "e2elabel"                                        # a prefix-free label, content type docs, grandfathered
-LABEL2 = "e2elabel2"                                      # the same tuple as LABEL, not grandfathered
+LABEL = "e2elabel"                                        # a prefix-free label, content type docs
+LABEL2 = "e2elabel2"                                      # the same tuple as LABEL
 DOCS = "docs__99-1__bge-base-en-v15-768__v1"
 DOCS_V2 = "docs__99-1__bge-base-en-v15-768__v2"
 KNOW = "knowledge__e2esub__bge-base-en-v15-768__v1"
@@ -113,8 +113,8 @@ def _seed(tenant: str) -> None:
         "INSERT INTO nexus.document_highlights (tenant_id, doc_id, source_uri, collection, ingested_at, collection_id) VALUES "
         f"({_sql_str(tenant)}, {_sql_str(asp_hl_tumbler)}, {_sql_str(f'chroma://{LABEL}/hl')}, {_sql_str(LABEL)}, now(), "
         f"{_collection_id(tenant, LABEL)});")
-    # RDR-229 P4.2 (item 11): the legacy_grandfathered column is dropped, so no row can be flagged: the census's
-    # with-the-filter and without-the-filter views are the same view from here on.
+    # RDR-229 P4.2 (item 11): the legacy_grandfathered column is dropped, so no row can be flagged and the census
+    # has one candidate view.
     for second in (LABEL2, TIE_CONF):
         sql.append(f"UPDATE nexus.catalog_collections SET model_version = 'v1' "
                    f"WHERE tenant_id = {_sql_str(tenant)} AND name = {_sql_str(second)};")
@@ -173,17 +173,13 @@ def test_the_residue_row_and_the_census_on_a_local_engine(t2_service_env) -> Non
     mt = cj["multi_candidate_tuples"]
     names = lambda groups: sorted([c["name"] for c in t["candidates"]] for t in groups["tuples"])  # noqa: E731
     both = sorted([[DOCS, DOCS_V2], [LABEL, LABEL2], [TIE_CONF, TIE_LEGACY]])
-    assert names(mt["with_grandfathered_filter"]) == both
-    assert names(mt["without_grandfathered_filter"]) == both, "no row is flagged any more: the two views agree"
-    assert all(c["model_version"] for t in mt["with_grandfathered_filter"]["tuples"] for c in t["candidates"])
-    assert mt["ambiguous_only_without_the_filter"] == 0
-    tied = mt["tied_at_top_version"]["with_grandfathered_filter"]
+    assert names(mt["multi_candidate"]) == both
+    assert all(c["model_version"] for t in mt["multi_candidate"]["tuples"] for c in t["candidates"])
+    tied = mt["tied_at_top_version"]
     assert [t["tied"] for t in tied["tuples"]] == [[LABEL, LABEL2], [TIE_CONF, TIE_LEGACY]], "the 99-5 and 99-6 tuples tie at their top version"
-    wc = mt["winner_changes_when_filter_dropped"]
-    assert wc["count"] == 0 and wc["tuples_that_only_gain_a_winner"]["count"] == 0, "no filter, so no winner moves"
     p14 = mt["p14_created_at_tie_break"]
     _show("=== P1.4 tie-break ===\n" + json.dumps(p14, indent=1, sort_keys=True))
-    assert p14["tied_tuples_with_filter"] == 2
+    assert p14["tied_tuples"] == 2
     assert p14["tied_candidates_without_created_at"] == 0, "list_collections carries created_at"
     [diff] = p14["created_at_winner_differs"]["tuples"]
     assert diff["winner_name_asc"] == TIE_CONF and diff["winner_created_at_then_name"] == TIE_LEGACY
@@ -192,7 +188,7 @@ def test_the_residue_row_and_the_census_on_a_local_engine(t2_service_env) -> Non
     uv = cj["unusable_model_versions"]
     assert uv["count"] == 1 and uv["empty"] == 1 and [x["name"] for x in uv["rows"]] == [NOVER]
     nc = {x["name"]: x for x in rv["not_conformant_rows"]}
-    assert nc[NOVER]["empty_fields"] == ["model_version"] and nc[NOVER]["legacy_grandfathered"] is False
+    assert nc[NOVER]["empty_fields"] == ["model_version"] and "legacy_grandfathered" not in nc[NOVER]
     assert nc[LABEL]["empty_fields"] == [] and nc[LABEL]["content_type"] == "docs"
     assert cj["minted_form_names"]["names"] == [MINTED]
     assert cj["dangling_tombstones"]["rows"] == [{"name": OLD, "superseded_by": NEW}]
