@@ -39,15 +39,20 @@ def test_the_plan_is_the_core_plus_every_mapped_route_with_no_ledger() -> None:
 
 
 def test_the_plan_does_not_depend_on_the_ledger(tmp_path: Path) -> None:
-    """Zero ledger entries, a ledger that names nothing, and no ledger at all give the same steps."""
+    """The sweep reads no ledger: its plan is the same whatever the ledger holds, and it records no ledger-driven entries."""
+    plan = cl.build_plan(RUN, None, None, all_routes=True)
+    assert plan["failures"] == [] and plan["ledger_entries"] == 0
+    assert plan["ledger_driven"] == 0, "the routes are not ledger-driven; origin 'all-routes <route>' is not a ledger tag"
+    # the ledger-driven plan for an empty ledger drives no route at all, which is the gap this closes
     empty = tmp_path / "wire.md"
     empty.write_text("# ledger\n\n## Unshipped\n\n## Shipped\n")
-    missing = cl.build_plan(RUN, None, None, all_routes=True)
-    with_empty = cl.build_plan(RUN, empty, None, all_routes=True)
-    assert [s["name"] for s in missing["steps"]] == [s["name"] for s in with_empty["steps"]]
-    assert with_empty["failures"] == [] and with_empty["ledger_entries"] == 0
-    # the ledger-driven plan for the same empty ledger drives no route at all, which is the gap this closes
     assert cl.build_plan(RUN, empty, None, no_ledger_ok="x")["routes_driven"] == 0
+
+
+def test_the_cli_plan_json_records_zero_ledger_driven(tmp_path: Path) -> None:
+    out = tmp_path / "plan.json"
+    assert cl.main(["plan", "--run", RUN, "--all-routes", "--out", str(out)]) == 0
+    assert json.loads(out.read_text())["ledger_driven"] == 0
 
 
 @pytest.mark.parametrize("over, fragment", [
@@ -56,12 +61,14 @@ def test_the_plan_does_not_depend_on_the_ledger(tmp_path: Path) -> None:
     ({"core_only": True}, "--all-routes"),
     ({"accept_skip": {"/v1/widgets/frob": "internal"}}, "--all-routes"),
     ({"release": "v1.2.3"}, "--all-routes"),
+    ({"ledger": Path("wire.md")}, "--ledger"),
+    ({"no_ledger_ok": "none shipped"}, "--no-ledger-entries-ok"),
 ])
 def test_all_routes_is_refused_beside_a_cloud_run_a_core_only_run_or_a_ledger_option(over: dict, fragment: str) -> None:
-    kw = {"release": None, **over}
-    release = kw.pop("release")
+    kw = {"release": None, "ledger": None, **over}
+    release, ledger = kw.pop("release"), kw.pop("ledger")
     with pytest.raises(cl.Refusal, match=fragment):
-        cl.build_plan(RUN, None, release, all_routes=True, **kw)
+        cl.build_plan(RUN, ledger, release, all_routes=True, **kw)
 
 
 def test_the_report_footer_says_it_was_an_all_routes_sweep_not_a_ledger_run() -> None:
@@ -82,7 +89,8 @@ def test_the_cli_writes_the_plan_and_prints_the_route_count(tmp_path: Path, caps
     assert f"{len(cl.ROUTE_MAP)} routes driven" in printed and "ALL-ROUTES" in printed
 
 
-@pytest.mark.parametrize("extra", [["--core-only"], ["--cloud-engine", "0.1.207"], ["--require-deployed"]])
+@pytest.mark.parametrize("extra", [["--core-only"], ["--cloud-engine", "0.1.207"], ["--require-deployed"],
+                                   ["--ledger", "wire.md"], ["--no-ledger-entries-ok", "none shipped"]])
 def test_the_cli_refuses_all_routes_beside_those_flags(tmp_path: Path, extra: list[str], capsys: pytest.CaptureFixture[str]) -> None:
     assert cl.main(["plan", "--run", RUN, "--all-routes", "--out", str(tmp_path / "p.json"), *extra]) == 2
     assert "--all-routes" in capsys.readouterr().err and not (tmp_path / "p.json").exists()
@@ -97,11 +105,14 @@ def test_sh_plan_only_all_routes_local_vs_local_lists_every_route_and_creates_no
 
 @pytest.mark.parametrize("extra, fragment", [
     ([], "--all-routes is the local candidate sweep"),                      # no --local-vs-local: never a cloud run
-    (["--local-vs-local", "--core-only"], "--all-routes"),
-    (["--local-vs-local", "--require-deployed"], "--require-deployed"),
-    (["--local-vs-local", "--release", "v1.2.3"], "--all-routes"),
-    (["--local-vs-local", "--accept-skip", "/v1/x:why"], "--all-routes"),
-    (["--local-vs-local", "--ledger", "wire.md"], "--all-routes"),
+    (["--local-vs-local", "--core-only"], "reads no ledger"),
+    # the older --require-deployed refusal also names that flag; only the all-routes guard says "reads no ledger"
+    (["--local-vs-local", "--require-deployed"], "reads no ledger"),
+    (["--local-vs-local", "--no-ledger-entries-ok", "none shipped"], "reads no ledger"),
+    (["--local-vs-local", "--expect-red", "identity-seat-create@403:the cut fixes it"], "reads no ledger"),
+    (["--local-vs-local", "--release", "v1.2.3"], "reads no ledger"),
+    (["--local-vs-local", "--accept-skip", "/v1/x:why"], "reads no ledger"),
+    (["--local-vs-local", "--ledger", "wire.md"], "reads no ledger"),
 ])
 def test_sh_refuses_all_routes_beside_a_cloud_run_or_a_ledger_option(tmp_path: Path, extra: list[str], fragment: str) -> None:
     (tmp_path / "wire.md").write_text("# ledger\n")
@@ -109,3 +120,32 @@ def test_sh_refuses_all_routes_beside_a_cloud_run_or_a_ledger_option(tmp_path: P
     cp = _leg(tmp_path, "--window", "w1", "--all-routes", "--plan-only", *extra)
     assert cp.returncode == 2 and "REFUSED" in cp.stderr and fragment in cp.stderr, (cp.returncode, cp.stdout, cp.stderr)
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(("cloudleg-work", "nxcs"))]
+
+
+def test_the_cli_check_plan_and_compare_refuse_expect_red_on_an_all_routes_plan(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    plan = tmp_path / "plan.json"
+    assert cl.main(["plan", "--run", RUN, "--all-routes", "--out", str(plan)]) == 0
+    name = json.loads(plan.read_text())["steps"][0]["name"]
+    pin = f"{name}@403:the cut fixes it"
+    assert cl.main(["check-plan", "--plan", str(plan), "--expect-red", pin]) == 2
+    assert "--expect-red" in capsys.readouterr().err
+    with pytest.raises(cl.Refusal, match="--expect-red"):
+        cl.compare(json.loads(plan.read_text()), [], [], expect_red=cl.parse_expect_red([pin]), environ={})
+
+
+@pytest.mark.parametrize("host", ["cloud.example.com", "10.0.0.5", "api.nexus.example"])
+def test_run_slot_and_compare_refuse_an_all_routes_plan_against_a_non_loopback_host(tmp_path: Path, host: str) -> None:
+    plan = cl.build_plan(RUN, None, None, all_routes=True)
+    with pytest.raises(cl.Refusal, match="not loopback"):
+        cl.run_slot(plan, runner="unused", sandbox=tmp_path, host=host, workdir=tmp_path / "w", slot="local")
+    with pytest.raises(cl.Refusal, match="not loopback"):
+        cl.compare(plan, [], [], edge_host=host, environ={})
+
+
+def test_run_slot_accepts_loopback_for_an_all_routes_plan(tmp_path: Path) -> None:
+    plan = cl.build_plan(RUN, None, None, all_routes=True)
+    for host in ("127.0.0.1", "localhost", "::1"):
+        # past the guard the sandbox is missing, which is a different failure than the refusal
+        with pytest.raises(Exception) as ei:
+            cl.run_slot(plan, runner="unused", sandbox=tmp_path, host=host, workdir=tmp_path / "w", slot="local")
+        assert not isinstance(ei.value, cl.Refusal) or "not loopback" not in str(ei.value)

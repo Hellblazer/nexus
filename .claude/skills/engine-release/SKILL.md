@@ -335,9 +335,9 @@ read red here. Run it inside an announced cloud window, against the cloud test t
 the full text):
 
 ```bash
-uv build --wheel -o dist-candidate/        # a candidate wheel of the tree you will tag, when only the engine is cut
+uv build --wheel -o output/candidate-wheel/        # a candidate wheel of the tree you will tag, when only the engine is cut
 scripts/build-gate-jar.sh
-tests/e2e/cloud-leg.sh --wheel dist-candidate/conexus-*.whl --window <id> \
+tests/e2e/cloud-leg.sh --wheel output/candidate-wheel/conexus-*.whl --window <id> \
     --expect-red identity-seat-create@403:"cloud self-seat ships in 0.1.197" \
     --expect-red identity-seat-show@404:"the seat was never created"
 ```
@@ -363,23 +363,38 @@ Step 3i runs the candidate client against the OLD cloud engine, and the leg driv
 names it, so a probe written against an old schema never meets the new engine's constraints before the tag. 0.1.203's
 live-tuple unique index and validated `collection_id` check met the old probes for the first time in production
 (2026-11-25, nexus-clfse.1). This step runs every route probe in the leg's `ROUTE_MAP`, plus the fixed core, against the
-engine jar of the tree you will tag. Start it with the other gates in Step 2b, in the tag worktree (`TAG_TREE`):
+JVM gate jar built from the tag tree. That is not the native binary that ships: native packaging is not exercised here
+(nexus-clfse.4 owns it), and the jar is stamped with the tree's engine version floor (`REQUIRED_ENGINE_VERSION`), not the candidate tag. Start it
+with the other gates in Step 2b, from `TAG_TREE`. The jar build is Maven plus PostgreSQL and is too heavy for the laptop,
+so run the whole step on a pool host through `lab-remote` (default host selection, class `lab-m`), as a background
+command with its output redirected to a file:
 
 ```bash
 cd "$TAG_TREE"                       # clean, at TAG_SHA
-scripts/build-gate-jar.sh            # the candidate engine: service/target/nexus-service-1.0-SNAPSHOT.jar
-uv build --wheel -o dist-candidate/  # the candidate client, from the same tree
-tests/e2e/cloud-leg.sh --local-vs-local --all-routes --wheel dist-candidate/conexus-*.whl
+lab-remote -c lab-m -- bash -c '
+  scripts/build-gate-jar.sh &&       # the candidate engine: service/target/nexus-service-1.0-SNAPSHOT.jar
+  rm -rf output/candidate-wheel && uv build --wheel -o output/candidate-wheel/ &&   # the candidate client, from the same tree
+  tests/e2e/cloud-leg.sh --local-vs-local --all-routes --wheel output/candidate-wheel/conexus-*.whl'
 ```
 
-`--all-routes` needs `--local-vs-local` and refuses `--core-only`, `--require-deployed`, `--release`, `--ledger` and
-`--accept-skip`: it reads no ledger and has no way to skip a route. Two tenants share one loopback engine, so nothing
-leaves the machine and no window or credential is involved. Any `FAIL`, a route the client never called, or a report
-that ends `CLOUD LEG FAILED` blocks the tag, and Step 1b's red rule applies (fix on develop, freeze a new commit, run
-every gate again). A probe that fails here is a stale probe or an engine regression: read the step's status before
-deciding which, and fix the probe in `tests/e2e/lib/cloud_leg_route_snippets.py` rather than excusing it. Paste the report,
-from the `examined` line to the verdict line, onto the cut bead. This step does not replace Step 3i: the edge, the CDN and
-the deployed engine are still the cloud leg's to test.
+Both builds happen in the host's copy of the tree, so they write nothing under `TAG_TREE`: the wheel goes to `output/`,
+which is git-ignored, and Step 3g's `git status --short` stays clean. Step 3i builds its own wheel in `TAG_TREE` into the
+same git-ignored path, one build per tree, so the two legs never write the same files. The copy has its own `.git`
+(lab-remote's header), so its build lease is its own: it does not queue behind Step 3h's legs, which build in the host's
+clone, and it needs no `--lab-run`. `lab-remote` copies the tree as it stands when you launch it, and
+`build-gate-jar.sh` stamps the engine's `release.properties` while it builds (it restores the file on exit), so launch this
+step before Step 3i's local `scripts/build-gate-jar.sh` starts, or after it ends; a copy taken mid-stamp is refused by
+the jar build's stamp guard.
+
+`--all-routes` needs `--local-vs-local` and refuses `--core-only`, `--require-deployed`, `--release`, `--ledger`,
+`--accept-skip`, `--no-ledger-entries-ok` and `--expect-red`: it reads no ledger and has no way to skip or excuse a route.
+Two tenants share one loopback engine, so nothing leaves the machine and no window or credential is involved. Any `FAIL`,
+a route the client never called, or a report that ends `CLOUD LEG FAILED` blocks the tag, and Step 1b's red rule applies
+(fix on develop, freeze a new commit, run every gate again). A probe that fails here is a stale probe or an engine
+regression: read the step's status before deciding which, and fix the probe in
+`tests/e2e/lib/cloud_leg_route_snippets.py` rather than excusing it. Paste the report, from the `examined` line to the
+verdict line, onto the cut bead. This step does not replace Step 3i: the edge, the CDN and the deployed engine are still
+the cloud leg's to test.
 
 ### 4. Push the tag (Sam, or the AI on Sam's go for the release)
 

@@ -236,6 +236,7 @@ def _load_sibling(name: str) -> Any:
 
 
 _routes = _load_sibling("cloud_leg_route_snippets")
+_all = _load_sibling("cloud_leg_all_routes")   # the --all-routes refusals
 
 
 def core_steps() -> list[Step]:
@@ -454,13 +455,11 @@ def build_plan(run: str, ledger: Path | None, release: str | None, *, core_only:
     pre-tag sweep) is the fixed core plus one step per route in ROUTE_MAP, whatever the ledger names: a probe written
     against an old schema meets the candidate engine's constraints before the tag, not when some unrelated ledger entry
     happens to name its route. It is never a cloud run, so it refuses the cloud and ledger options."""
-    if all_routes:
-        bad = [flag for flag, on in (("--cloud-engine", cloud_engine is not None), ("--require-deployed", require_deployed),
-                                      ("--core-only", core_only), ("--accept-skip", bool(accept_skip)),
-                                      ("--release", release is not None)) if on]
-        if bad:
-            raise Refusal(f"--all-routes is the local candidate sweep (every mapped route, no ledger, no cloud): "
-                          f"not with {', '.join(bad)}")
+    if all_routes and (why := _all.beside_options(**{
+            "--cloud-engine": cloud_engine is not None, "--require-deployed": require_deployed, "--core-only": core_only,
+            "--accept-skip": accept_skip, "--release": release is not None, "--ledger": ledger is not None,
+            "--no-ledger-entries-ok": no_ledger_ok})):
+        raise Refusal(why)
     if require_deployed and (core_only or cloud_engine is None):
         raise Refusal("--require-deployed needs a cloud run that drives the ledger (not --core-only, not --local-vs-local)")
     if not RUN_ID_RE.match(run):
@@ -500,7 +499,7 @@ def build_plan(run: str, ledger: Path | None, release: str | None, *, core_only:
     main = [s for s in core_steps() if not s.cleanup]
     cleanup = [s for s in core_steps() if s.cleanup]
     steps = main + rsteps + cleanup
-    driven = {s.origin.rsplit(" ", 2)[0] for s in rsteps}
+    driven = set() if all_routes else {s.origin.rsplit(" ", 2)[0] for s in rsteps}   # an all-routes origin is no ledger tag
     return {"run": run, "label": f"cloudleg-{run}", "steps": [asdict(s) for s in steps],
             "skipped": [list(x) for x in skipped], "unmapped": [list(x) for x in unmapped], "failures": failures,
             "ledger_entries": len(entries), "ledger_driven": len(driven), "routes_driven": len(rsteps),
@@ -621,6 +620,8 @@ def _capture(spec: str, stdout: str) -> str | None:
 def run_slot(plan: dict[str, Any], *, runner: str, sandbox: Path, host: str, workdir: Path, slot: str,
              sleep: Any = time.sleep) -> list[dict[str, Any]]:
     """Run every step of *plan* in one sandbox. Returns one result dict per step."""
+    if why := _all.not_local(plan, host=host, what="the slot host"):
+        raise Refusal(why)
     sandbox = Path(sandbox)
     secrets = read_secrets(sandbox)
     nx = str(sandbox / "home/.local/bin/nx")
@@ -821,6 +822,8 @@ def compare(plan: dict[str, Any], local: list[dict[str, Any]], cloud: list[dict[
             environ: dict[str, str] | None = None) -> Report:
     floor = plan.get("floor", 0) if floor is None else floor
     expect_red = dict(expect_red or {})
+    if why := _all.excused(plan, expect_red) or (edge_host and _all.not_local(plan, host=edge_host, what="the edge host")):
+        raise Refusal(why)
     names = {s["name"] for s in plan["steps"]}
     for k in expect_red:
         if k not in names:
@@ -972,6 +975,8 @@ def main(argv: list[str] | None = None) -> int:
             plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
             if plan.get("failures"):
                 raise Refusal("the plan has failures, so nothing runs:\n  " + "\n  ".join(plan["failures"]))
+            if why := _all.excused(plan, a.expect_red):
+                raise Refusal(why)
             unknown = sorted(set(parse_expect_red(a.expect_red)) - {s["name"] for s in plan["steps"]})
             if unknown:
                 raise Refusal(f"--expect-red names {unknown}, not steps of this plan")

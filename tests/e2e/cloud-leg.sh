@@ -27,7 +27,8 @@
 #   tests/e2e/cloud-leg.sh --local-vs-local --all-routes --wheel <candidate.whl>   # the pre-tag sweep (nexus-clfse.1)
 #   --all-routes drives the fixed core plus EVERY mapped route (ROUTE_MAP), whatever the wire ledger names, against the
 #   engine jar this tree's scripts/build-gate-jar.sh built. Only with --local-vs-local; refused with --core-only,
-#   --require-deployed, --release, --ledger, --accept-skip and --no-ledger-entries-ok (it reads no ledger).
+#   --require-deployed, --release, --ledger, --accept-skip, --no-ledger-entries-ok and --expect-red (it reads no ledger
+#   and excuses no route).
 #
 # REFUSES (exit 2, nothing written, before any sandbox exists) unless
 #   (a) an announced cloud window is in effect: a marker file <window dir>/<id>.window written by the releaser
@@ -110,8 +111,9 @@ if [ "$ALL_ROUTES" = 1 ]; then
         echo "REFUSED: --all-routes is the local candidate sweep: it needs --local-vs-local and never runs against the cloud" >&2
         exit 2
     fi
-    if [ "$CORE_ONLY" = 1 ] || [ "$REQUIRE_DEPLOYED" = 1 ] || [ "$LEDGER_SET" = 1 ] || [ -n "$RELEASE" ] || [ -n "$NO_LEDGER_OK" ] || [ "${#ACCEPT_SKIP[@]}" -gt 0 ]; then
-        echo "REFUSED: --all-routes drives every mapped route and reads no ledger: not with --core-only, --require-deployed, --ledger, --release, --accept-skip or --no-ledger-entries-ok" >&2
+    if [ "$CORE_ONLY" = 1 ] || [ "$REQUIRE_DEPLOYED" = 1 ] || [ "$LEDGER_SET" = 1 ] || [ -n "$RELEASE" ] || [ -n "$NO_LEDGER_OK" ] || [ "${#ACCEPT_SKIP[@]}" -gt 0 ] \
+       || [ "${#EXPECT_RED[@]}" -gt 0 ]; then
+        echo "REFUSED: --all-routes drives every mapped route, excuses none and reads no ledger: not with --core-only, --require-deployed, --ledger, --release, --accept-skip, --no-ledger-entries-ok or --expect-red" >&2
         exit 2
     fi
 fi
