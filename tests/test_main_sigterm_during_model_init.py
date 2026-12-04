@@ -10,9 +10,9 @@ SIGSEGV, abort, ``rc == -6`` (exit 134 through a shell), an ``hs_err`` file. tes
 test_main_bootstrap_failure.py stops engines with ``terminate()`` and only required that
 they stopped, so it passed through the crash (nexus-o5xyx).
 
-HOW. Spawn the jar, wait until it logs ``onnx_model_root`` (Main is about to construct the
-embedder), then SIGTERM at a sweep of offsets across the init window. Every run must exit
-143. Non-vacuity: several runs must have LANDED in init, which the fixed engine proves by
+HOW. Spawn the jar, wait for the schema migration to finish and then until it logs
+``onnx_model_root`` (Main is about to construct the embedder), then SIGTERM at a sweep of offsets
+across the init window. Every run must exit 143. Non-vacuity: several runs must have LANDED in init, which the fixed engine proves by
 logging ``ort_init_shutdown_wait`` (a pre-fix engine logs nothing there, so it fails this
 guard even on offsets where it happened not to crash). A second case runs the same sweep
 with the wait bound at zero, where the engine must halt with 143 instead (nexus-y6aj0).
@@ -52,7 +52,22 @@ _OFFSETS_S = (0.0, 0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.7)
 #: Runs in which the deferral must have engaged, or the sweep proved nothing.
 _MIN_LANDED = 3
 
-_BOOT_TIMEOUT_S = 90
+#: The boot wait is two phases, each with its own bound, because they scale with different things.
+#: Phase 1 is the fresh-database schema walk (about 800 changesets): 89 s on a loaded CI shard (develop run
+#: 47348593303, shard 1/6, six suites sharing one host), against 0.4 s of anything else the engine does
+#: before model init. A single 90 s bound from spawn therefore measured the migration, not the engine, and
+#: ran out one second after the walk finished. 300 s is 3x that worst case; it costs nothing on a passing
+#: run and only bounds a walk that is truly stuck.
+_MIGRATION_TIMEOUT_S = 300
+
+#: Phase 2 starts when the walk has logged ``schema_migration_complete``. What remains before
+#: ``onnx_model_root`` is a few startup checks and token seeding: 0.2 to 0.4 s in every engine boot of that
+#: shard. 60 s is two orders of magnitude over it and still names a stuck engine within a minute.
+_MODEL_INIT_TIMEOUT_S = 60
+
+#: Pinned to the Java by tests/test_engine_log_literals_pinned.py; both completion sites log it.
+_MIGRATION_DONE = "event=schema_migration_complete"
+_MODEL_INIT_STARTED = "onnx_model_root"
 
 
 def _require_model_or_skip() -> None:
@@ -102,6 +117,26 @@ def _spawn(state: dict, dbname: str, log_path: Path, extra_env: dict[str, str]):
     ), fh
 
 
+def _wait_for_log(proc: subprocess.Popen, log_path: Path, marker: str, timeout_s: float, phase: str) -> None:
+    """Block until ``marker`` is in the engine log; fail loud, naming ``phase``, on death or timeout.
+
+    The marker is checked before the process: an engine that logged it and then died is a boot that reached
+    the marker, and the SIGTERM assertions after this decide what that means. There is no fallback to a
+    different marker: a marker that is never logged fails here, with the log tail.
+    """
+    deadline = time.monotonic() + timeout_s
+    while True:
+        text = log_path.read_text(errors="replace")
+        if marker in text:
+            return
+        rc = proc.poll()
+        assert rc is None, f"engine died (rc={rc}) while {phase}, before logging {marker!r}: {text[-1500:]}"
+        assert time.monotonic() < deadline, (
+            f"engine never logged {marker!r} within {timeout_s} s while {phase}; log tail:\n{text[-1500:]}"
+        )
+        time.sleep(0.02)
+
+
 #: (extra engine env, offsets, the log event that proves the sweep reached the path under
 #: test). The second case sets the wait bound to zero, so it expires with init in flight on
 #: every run that lands there: what a loaded host does to the default bound (nexus-y6aj0, a
@@ -147,11 +182,8 @@ def test_sigterm_during_bge_init_exits_143_and_never_crashes(
         log = tmp_path / f"boot-{offset}.log"
         proc, fh = _spawn(state, db, log, extra_env)
         try:
-            deadline = time.time() + _BOOT_TIMEOUT_S
-            while time.time() < deadline and "onnx_model_root" not in log.read_text(errors="replace"):
-                assert proc.poll() is None, f"engine died before model init: {log.read_text(errors='replace')[-1500:]}"
-                time.sleep(0.02)
-            assert "onnx_model_root" in log.read_text(errors="replace"), "engine never reached model init"
+            _wait_for_log(proc, log, _MIGRATION_DONE, _MIGRATION_TIMEOUT_S, "waiting for the schema migration")
+            _wait_for_log(proc, log, _MODEL_INIT_STARTED, _MODEL_INIT_TIMEOUT_S, "waiting for model init to start")
             time.sleep(offset)
             proc.send_signal(signal.SIGTERM)
             try:
@@ -188,3 +220,57 @@ def test_sigterm_during_bge_init_exits_143_and_never_crashes(
         f"non-vacuity: SIGTERM must have landed inside model init ({landed_event} logged) on >= "
         f"{min_landed} runs, got {landed}: {results}"
     )
+
+
+# The wait helper's own contract. No engine, no model: a real child process stands in for the JVM, so these
+# run everywhere and show the message each phase fails with.
+
+
+def _child(code: str) -> subprocess.Popen:
+    return subprocess.Popen(["python3", "-c", code])
+
+
+def test_wait_for_log_returns_when_the_marker_is_already_logged(tmp_path: Path) -> None:
+    log = tmp_path / "e.log"
+    log.write_text("x\n" + _MIGRATION_DONE + " new_changesets=0\n")
+    proc = _child("import time; time.sleep(30)")
+    try:
+        _wait_for_log(proc, log, _MIGRATION_DONE, 5, "waiting for the schema migration")
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def test_wait_for_log_names_the_phase_when_the_engine_dies_first(tmp_path: Path) -> None:
+    log = tmp_path / "e.log"
+    log.write_text("2026-12-04 INFO event=schema_migration_start\n")
+    proc = _child("raise SystemExit(3)")
+    proc.wait()
+    with pytest.raises(AssertionError) as exc:
+        _wait_for_log(proc, log, _MIGRATION_DONE, 5, "waiting for the schema migration")
+    msg = str(exc.value)
+    assert "died (rc=3)" in msg and "waiting for the schema migration" in msg and _MIGRATION_DONE in msg
+    assert "event=schema_migration_start" in msg  # the log tail is in the failure
+
+
+def test_wait_for_log_names_the_phase_and_bound_on_timeout(tmp_path: Path) -> None:
+    log = tmp_path / "e.log"
+    log.write_text(_MIGRATION_DONE + "\n")  # phase 1 is satisfied; phase 2's marker never comes
+    proc = _child("import time; time.sleep(30)")
+    try:
+        with pytest.raises(AssertionError) as exc:
+            _wait_for_log(proc, log, _MODEL_INIT_STARTED, 0.3, "waiting for model init to start")
+    finally:
+        proc.kill()
+        proc.wait()
+    msg = str(exc.value)
+    assert "never logged 'onnx_model_root' within 0.3 s" in msg and "waiting for model init to start" in msg
+
+
+def test_a_marker_logged_before_death_is_not_a_failed_wait(tmp_path: Path) -> None:
+    """The marker wins the race with the exit, so the SIGTERM assertions, not the wait, judge that boot."""
+    log = tmp_path / "e.log"
+    log.write_text(_MODEL_INIT_STARTED + "\n")
+    proc = _child("raise SystemExit(143)")
+    proc.wait()
+    _wait_for_log(proc, log, _MODEL_INIT_STARTED, 5, "waiting for model init to start")
