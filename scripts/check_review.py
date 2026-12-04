@@ -101,6 +101,8 @@ LOG_JOB = "pytest-gate"
 #: value line in those jobs' logs, not the gate's: the two ``pytest (lint markers, group N/2)`` jobs.
 LINT_LOG_JOB_PREFIX = "pytest (lint markers"
 LINT_LOG_NAME = "test-lint"
+#: Only a job that ran has a log: a skipped one answers 404, and so does one whose logs expired.
+LOG_CONCLUSIONS = ("success", "failure")
 TARGET_SHARE = "0.30"
 RDR_FIGURE = {"accounting_runs_max": 122, "other_runs": 286, "accounting_runs": 501, "source": "RDR-258 Phase 1 step 7 (strand B baseline)"}
 DISPOSITIONS = ("delete", "retire-early", "keep")
@@ -468,7 +470,7 @@ def fetch_artifacts(slug: str, since: date, until: date, out: Path, gh: Callable
     creation time of every run, for the clock) and ``_fetch.json`` (what could not be read: expired artifacts, runs with
     no artifact, a run list at the API's cap) and returns the second as a dict, also printed to stderr."""
     runs_seen: list[Row] = []
-    info: Row = {"runs": 0, "with_data": 0, "expired": [], "missing": [], "total_count": 0, "capped": False}
+    info: Row = {"runs": 0, "with_data": 0, "expired": [], "missing": [], "total_count": 0, "capped": False, "log_errors": []}
     page = 1
     while True:
         data = gh(f"repos/{slug}/actions/workflows/{workflow}/runs?branch=develop&event=push&status=completed"
@@ -500,9 +502,13 @@ def fetch_artifacts(slug: str, since: date, until: date, out: Path, gh: Callable
                 for job in jobs:
                     name = job.get("name", "")
                     stem = log_job if name == log_job else LINT_LOG_NAME if name.startswith(LINT_LOG_JOB_PREFIX) else ""
-                    if not stem:
+                    if not stem or job.get("conclusion") not in LOG_CONCLUSIONS:
+                        continue   # a skipped job (its name still the unexpanded matrix expression) has no log
+                    try:
+                        log = gh(f"repos/{slug}/actions/jobs/{job['id']}/logs", binary=True).decode(errors="replace")
+                    except ReviewError as exc:   # an expired or missing log costs that job's lines, not the review
+                        info["log_errors"].append({**row, "job": job["id"], "name": name, "error": str(exc)})
                         continue
-                    log = gh(f"repos/{slug}/actions/jobs/{job['id']}/logs", binary=True).decode(errors="replace")
                     by_file.setdefault(stem, []).extend(ln for ln in log.splitlines() if VALUE_RE.search(ln))
                 for stem, lines in by_file.items():
                     if lines:
@@ -521,7 +527,7 @@ def fetch_artifacts(slug: str, since: date, until: date, out: Path, gh: Callable
     (out / "_runs.json").write_text(json.dumps(runs_seen), encoding="utf-8")
     (out / "_fetch.json").write_text(json.dumps(info), encoding="utf-8")
     sys.stderr.write(f"fetched {info['runs']} run(s) of {info['total_count']}: {info['with_data']} with data, "
-                     f"{len(info['expired'])} expired artifact(s), {len(info['missing'])} run(s) with none"
+                     f"{len(info['expired'])} expired artifact(s), {len(info['missing'])} run(s) with none, {len(info['log_errors'])} unreadable job log(s)"
                      f"{', RUN LIST CAPPED at ' + str(RUN_LIST_CAP) if info['capped'] else ''}\n")
     return info
 

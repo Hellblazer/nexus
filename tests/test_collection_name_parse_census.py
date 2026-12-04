@@ -303,7 +303,7 @@ red.
 REPORT MODE (RDR-258 Phase 0 step 5, nexus-2jomg.1; Sam 2026-12-04). The census fails only when the live count is above
 217 (``tests/_collection_name_census_report.py``); every change below that, up or down against the pins, is a report item in
 the one line each run prints. The pins stay exact as the reported baseline and are lowered at review, not in the commit
-that removes a site. Non-vacuity, which is not an alarm line: a scan in which no ledger entry resolves, or more than half
+that removes a site, whether or not that commit also removes the site's ledger entry. Non-vacuity, which is not an alarm line: a scan in which no ledger entry resolves, or more than half
 do not, still fails (``_report.check_resolved``); one stale anchor is a report item.
 
 WHY A CENSUS-IN-TEST-FILE RATHER THAN A ``src/`` LINT MODULE (the
@@ -725,7 +725,7 @@ def test_the_parse_site_count_is_within_its_alarm_line() -> None:
     outcome = _report.assess(
         live_total=sum(live.values()), pin=PARSE_SITE_PIN, alarm_line=_report.ALARM_LINE,
         live_by_class=by_class, class_pin=CLASS_PIN, live_by_shape=by_shape, shape_pin=SHAPE_PIN,
-        live_by_file=by_file, file_pin=COLLECTION_NAME_PARSE_CENSUS,
+        live_by_file=by_file, file_pin=COLLECTION_NAME_PARSE_CENSUS, ledger_total=sum(COLLECTION_NAME_PARSE_CENSUS.values()),
         unlabelled=unlabelled, stale=stale, anchor_problems=anchor_problems, previous_runs=env.previous, label=env.label,
     )
     _report.publish(outcome, env)  # the job summary and the history, a failing run included
@@ -734,17 +734,15 @@ def test_the_parse_site_count_is_within_its_alarm_line() -> None:
     warnings.warn(outcome.report(), stacklevel=1)  # tests/_report_mode_plugin.py prints the line again at line start
 
 
-def test_the_pins_agree_with_each_other_and_with_the_ledger_and_sit_under_the_alarm_line() -> None:
-    """The class and shape pins sum to the site pin, the pin is the ledger's own sum (a hand-edited number drifting from
-    the table it summarizes), and the pin is not above Sam's line. Whether the LIVE count still equals them is the alarm
-    test's report, not a failure."""
+def test_the_pins_agree_with_each_other_and_sit_under_the_alarm_line() -> None:
+    """The class and shape pins sum to the site pin, and the pin is not above Sam's line. Whether the LIVE count or the
+    ledger's own sum still equals the pin is the alarm test's report, not a failure: a commit that removes a site and its
+    ledger entry leaves the pins as they were."""
     assert sum(CLASS_PIN.values()) == sum(SHAPE_PIN.values()) == PARSE_SITE_PIN <= _report.ALARM_LINE
-    assert PARSE_SITE_PIN == sum(COLLECTION_NAME_PARSE_CENSUS.values())
 
 
 # PARSE_SITE_PIN's history, kept from the docstring of the test that checked the pin against the ledger before the census
-# went to report mode (nexus-2jomg.1); that agreement is the test above, and the live count against the pin is the alarm
-# test's report.
+# went to report mode (nexus-2jomg.1); the live count and the ledger's sum against the pin are the alarm test's report.
 # The PARSE_SITE_PIN docstring claim (49 -- 50 after nexus-ft04v.26
 # added the fifth pattern class, then -1 when that SAME bead's item 6
 # gave db/reconcile.py's three sites the row-read treatment closing one

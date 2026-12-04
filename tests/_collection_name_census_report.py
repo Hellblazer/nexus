@@ -10,7 +10,8 @@ site up or one stale entry; T2 ``nexus/rdr258-phase0-first-report-2026-12-03`` s
 sites, Sam 2026-12-04 (today's 212 plus its largest rise since the scan was redefined; T2
 ``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``). The check fails only above it. Every change below it, up or
 down against ``PARSE_SITE_PIN`` (kept exact as the reported baseline), is a report item, not a failure: the total, the
-class and shape breakdowns, the per-file counts, an unlabelled site, a stale entry and an anchor that no longer resolves.
+class and shape breakdowns, the per-file counts, the ledger's own sum against the pin (a commit that removes a site and its
+ledger entry leaves the pins as they were), an unlabelled site, a stale entry and an anchor that no longer resolves.
 
 One line is printed on every run in the shared report format (``tests/_report_mode.py``). Where it goes: the pytest warnings
 summary of the ``test-lint`` log; a line of its own and a ``::warning::`` annotation from ``tests/_report_mode_plugin.py`` at
@@ -98,6 +99,7 @@ def assess(
     shape_pin: Mapping[str, int] | None = None,
     live_by_file: Mapping[str, int] | None = None,
     file_pin: Mapping[str, int] | None = None,
+    ledger_total: int | None = None,
     unlabelled: Iterable[str] = (),
     stale: Iterable[str] = (),
     anchor_problems: Iterable[str] = (),
@@ -110,6 +112,8 @@ def assess(
     notes: list[str] = []
     if live_total != pin:
         notes.append(f"total: {pin} -> {live_total}")
+    if ledger_total is not None and ledger_total != pin:
+        notes.append(f"ledger: its entries sum to {ledger_total}, the pin says {pin}")
     for kind, live, pinned in (
         ("class", live_by_class, class_pin), ("shape", live_by_shape, shape_pin), ("file", live_by_file, file_pin),
     ):

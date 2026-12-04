@@ -17,6 +17,7 @@ import json
 from collections import Counter
 
 import pytest
+import structlog.testing
 
 from tests import _collection_name_census_ledger as ledger_mod
 from tests import _collection_name_census_report as report
@@ -267,6 +268,23 @@ def test_the_plugin_is_registered_and_reads_the_controllers_warnings() -> None:
     assert reporter.written == []
 
 
+def test_a_failure_inside_the_plugin_is_logged_and_never_reaches_pytest() -> None:
+    class Reporter:
+        @property
+        def stats(self):
+            raise RuntimeError("a plugin bug")
+
+        def write_line(self, line: str) -> None:
+            raise AssertionError("nothing to write")
+
+    class Config:
+        pass
+
+    with structlog.testing.capture_logs() as logs:
+        assert plugin.pytest_terminal_summary(Reporter(), 0, Config()) is None
+    assert [(e["event"], e["log_level"]) for e in logs] == [("report_mode_plugin_failed", "error")]
+
+
 # ── non-vacuity, not an alarm line ─────────────────────────────────────────
 
 
@@ -314,3 +332,35 @@ def test_more_than_half_the_ledger_unresolved_fails_and_exactly_half_does_not() 
         report.check_resolved(sites, ["p"] * 6, 10)
     with pytest.raises(AssertionError, match="non-vacuity: 0 of 10"):
         report.check_resolved({}, [], 10)
+
+
+def test_a_commit_that_removes_a_site_and_its_ledger_entry_leaves_the_pins_and_every_census_test_passes(monkeypatch) -> None:
+    """The ordinary cleanup: the site is gone from the tree and its entry from the ledger, and the pins are not touched. The
+    live count and the ledger's sum are 211 against a pin of 212: the census reports both, and no census test fails."""
+    real_live, _resolved, _problems = census._live_and_ledger()
+    entries = list(ledger_mod.LEDGER)
+    gone = next(e for e in entries if e.shape == "fstring_prefix" and e.cls == "mint" and e.n == 1)
+    kept = [e for e in entries if e is not gone]
+    for module in (ledger_mod, census):
+        monkeypatch.setattr(module, "LEDGER", kept)
+    derived: Counter = Counter()
+    for e in kept:
+        derived[e.rel] += e.n
+    monkeypatch.setattr(census, "COLLECTION_NAME_PARSE_CENSUS", dict(derived))
+    live_now, resolved_now, problems_now = census._live_and_ledger()
+    key = next(k for k, v in scan.resolve_sites(scan.REPO_ROOT, entries)[0].items() if v is gone)
+    live_now[key] -= 1  # the site is gone from the tree too
+    monkeypatch.setattr(census, "_live_and_ledger", lambda: (+live_now, resolved_now, problems_now))
+    assert sum(real_live.values()) - sum(live_now.values()) == 1 and sum(derived.values()) == census.PARSE_SITE_PIN - 1
+    before = (census.PARSE_SITE_PIN, dict(census.CLASS_PIN), dict(census.SHAPE_PIN))
+    census.test_ledger_entries_are_well_formed()
+    census.test_the_pins_agree_with_each_other_and_sit_under_the_alarm_line()
+    cross_roots.test_the_live_exclusions_hold_exactly_the_non_parse_sites_of_the_ledger()
+    caller_census.test_every_direct_caller_is_also_a_labelled_site_of_the_widened_census()
+    with pytest.warns(UserWarning) as caught:
+        census.test_the_parse_site_count_is_within_its_alarm_line()
+        test_the_live_tree_is_within_the_line_and_the_run_prints_one_line()
+    message = str(caught[0].message)
+    assert "value=211 baseline=212 vs_baseline=-1" in message and "verdict: report" in message
+    assert "total: 212 -> 211" in message and "ledger: its entries sum to 211, the pin says 212" in message
+    assert before == (census.PARSE_SITE_PIN, dict(census.CLASS_PIN), dict(census.SHAPE_PIN)), "the pins were not touched"

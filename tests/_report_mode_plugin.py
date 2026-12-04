@@ -7,13 +7,17 @@ run, on the controller only, this plugin takes every warning that carries a repo
 and writes it again at the start of a line, with a ``::warning::`` annotation after it when the verdict is not ``ok``.
 ``scripts/check_review.py`` reads the line from that job's log. A warning that is not a report line is left alone.
 
-STANDARD LIBRARY ONLY, apart from ``tests._report_mode``.
+Standard library, ``structlog`` and ``tests._report_mode`` only.
 """
 from __future__ import annotations
 
 import re
 
+import structlog
+
 from tests import _report_mode as rm
+
+_log = structlog.get_logger(__name__)
 
 
 #: A report line inside a formatted warning: pytest's ``WarningReport.message`` is ``<path>:<line>: <Category>: <text>``, so the line
@@ -38,8 +42,12 @@ def report_lines(warning_messages: list[str]) -> list[str]:
 
 
 def pytest_terminal_summary(terminalreporter, exitstatus, config):
+    """A reporting aid, never a gate: an exception of its own is logged and swallowed, so it cannot change pytest's exit status."""
     if hasattr(config, "workerinput"):
         return
-    messages = [str(getattr(rep, "message", "")) for rep in terminalreporter.stats.get("warnings", [])]
-    for line in report_lines(messages):
-        terminalreporter.write_line(line)
+    try:
+        messages = [str(getattr(rep, "message", "")) for rep in terminalreporter.stats.get("warnings", [])]
+        for line in report_lines(messages):
+            terminalreporter.write_line(line)
+    except Exception:  # noqa: BLE001 - see the docstring
+        _log.exception("report_mode_plugin_failed")
