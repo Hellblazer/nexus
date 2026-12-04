@@ -332,6 +332,7 @@ def test_the_readme_quick_start_walks_a_real_install_path_in_order() -> None:
             plugin, _, skill = parts[0].lstrip("/").partition(":")
             assert plugin in installed, f"{command} is typed before {plugin} is installed"
             assert _slash_command_resolves(dirs[plugin], skill), f"{command} resolves to no command or skill of {plugin}"
+    assert "you can skip" not in text and "by number" not in text
     assert "ends with \"Ready.\"" in block
 
 

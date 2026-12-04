@@ -55,6 +55,15 @@ def _conexus_reqs(root: Path) -> list[str]:
     return [d for d in deps if d.lower().startswith("conexus")]
 
 
+def test_the_include_pdf_setting_reads_right_to_the_user_in_the_desktop_dialog() -> None:
+    """What the user sees: a boolean titled for PDF support, optional, off by default, whose description says when it
+    takes effect. Desktop shows these fields as written, so a dropped word is a wrong dialog."""
+    setting = json.loads((MCPB / "manifest.json").read_text(encoding="utf-8"))["user_config"]["include_pdf"]
+    assert setting["type"] == "boolean" and setting["default"] is False and setting["required"] is False
+    assert "PDF" in setting["title"]
+    assert "next time the extension starts" in setting["description"]
+
+
 def test_the_desktop_setting_for_include_pdf_is_off_by_default_and_reaches_the_launcher(bootstrap, bundle: Path) -> None:
     """The manifest maps the ``include_pdf`` setting to ``NX_MCPB_INCLUDE_PDF`` and Desktop substitutes the user's
     value. Feed the launcher the environment Desktop builds from the manifest: at the setting's default the bundle

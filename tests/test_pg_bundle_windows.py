@@ -83,6 +83,7 @@ def _env_blocks_naming_the_pins(node: object, found: list[dict[str, str]]) -> li
     return found
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the shell builder runs on Linux and macOS (as in tests/test_pg_bundle_contrib_set.py)")
 def test_the_windows_and_the_shell_builders_resolve_the_same_pins_under_every_workflow_env() -> None:
     """A PG or pgvector version that differs between the Linux/macOS build script and the Windows builder ships
     different bundles per platform. Run both resolutions: with no environment (their defaults), and under each

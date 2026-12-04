@@ -45,40 +45,6 @@ with zipfile.ZipFile(out, "w") as z:
 """
 
 
-def _release_pack_step() -> dict:
-    (job,) = [j for j in load_workflow("release.yml")["jobs"].values()
-              if any("Pack .mcpb Desktop Extension" in s.get("name", "") for s in j["steps"])]
-    step = find_step(job, "Pack .mcpb Desktop Extension")
-    return {**step, "run": "set -e\n" + step["run"]}  # a runner's default shell is `bash -e {0}`
-
-
-def _pack_release(tmp_path: Path, extra_ignore: str = "") -> tuple[subprocess.CompletedProcess[str], Path]:
-    """release.yml's own pack step, run in a scratch checkout (the real stager, the real bundle, the real ``unzip``
-    check) with ``npm`` and the resolve gate stubbed out and ``mcpb pack`` replaced by a stand-in that zips the
-    bundle the way its ignore file says. ``extra_ignore`` is appended to the bundle's ``.mcpbignore``. Returns the
-    step's result and the checkout root it ran in."""
-    root = tmp_path / "checkout"
-    (root / "scripts").mkdir(parents=True)
-    shutil.copy2(STAGER, root / "scripts" / STAGER.name)
-    (root / "scripts" / "check_mcpb_resolve.py").write_text("")  # its own tests: tests/test_mcpb_resolve_gate.py
-    (root / "src" / "nexus" / "_install").mkdir(parents=True)
-    shutil.copy2(RELEASE_CONSTRAINTS, root / "src" / "nexus" / "_install" / "constraints.txt")
-    shutil.copytree(MCPB, root / "mcpb", ignore=shutil.ignore_patterns("constraints.txt", ".venv", "__pycache__"))
-    with (root / "mcpb" / ".mcpbignore").open("a", encoding="utf-8") as f:
-        f.write(extra_ignore)
-    (root / "dist").mkdir()
-    (root / "dist" / "conexus-9.9.9-py3-none-any.whl").write_bytes(b"")
-    stubs = tmp_path / "stubs"
-    stubs.mkdir()
-    (stubs / "npm").write_text("#!/bin/sh\nexit 0\n")
-    (stubs / "mcpb.py").write_text(_FAKE_MCPB)
-    (stubs / "mcpb").write_text(f'#!/bin/sh\nexec "{sys.executable}" "{stubs / "mcpb.py"}" "$@"\n')
-    (stubs / "python3").symlink_to(sys.executable)
-    for name in ("npm", "mcpb"):
-        (stubs / name).chmod(0o755)
-    env = {"PATH": f"{stubs}{os.pathsep}/usr/bin{os.pathsep}/bin", "RELEASE_VERSION": "9.9.9", "HOME": str(tmp_path)}
-    return run_step(_release_pack_step(), cwd=root, env=env), root
-
 #: The resolve gate's stand-in: it writes the arguments it was called with beside the checkout's bundle and exits as
 #: ``gate-exit`` says (a file, so the step's own shell decides what to do with the code).
 _FAKE_GATE = """\

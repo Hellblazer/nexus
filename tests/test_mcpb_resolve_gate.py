@@ -389,6 +389,15 @@ def test_ci_gate_fails_loud_on_an_unusable_filter_output(output: str, exit_code:
     assert steps.index(_step(job, "dorny/paths-filter")) < steps.index(check) < steps.index(_step(job, "scripts/check_mcpb_resolve.py"))
 
 
+def test_ci_gate_resolve_and_its_setup_run_only_when_the_filter_fired() -> None:
+    """The resolve step and the setup-uv step it needs are conditional on the filter's `mcpb` output; losing the
+    condition would run the resolve on every PR, and a wrong one would skip it under a green check."""
+    job = _ci_job()
+    want = "steps.changes.outputs.mcpb == 'true'"
+    for needle in ("scripts/check_mcpb_resolve.py", "astral-sh/setup-uv"):
+        assert _step(job, needle).get("if") == want, needle
+
+
 def test_every_checkout_in_ci_is_pinned_to_a_sha() -> None:
     """A floating actions/checkout tag is a supply-chain hole the rest of ci.yml closed; the
     mcpb and write-seam gates had copied one (nexus-zzkko review)."""

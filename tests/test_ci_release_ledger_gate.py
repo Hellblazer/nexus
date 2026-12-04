@@ -356,6 +356,10 @@ def test_the_constraints_resolve_job_always_reports_and_resolves_only_when_the_f
     job = doc["jobs"]["constraints-resolve-gate"]
     assert "if" not in job, "the job itself always runs"
     assert "constraints-resolve-gate" in doc["jobs"]["pytest-gate"]["needs"]
+    filt = next(s for s in job["steps"] if str(s.get("uses", "")).startswith("dorny/paths-filter@"))
+    paths = yaml.safe_load(filt["with"]["filters"])["constraints"]
+    assert set(paths) >= {"src/nexus/_install/constraints.txt", "src/nexus/_install/overrides.txt", "uv.lock",
+                          "pyproject.toml", "tests/e2e/constraints-resolve-gate.sh", "tests/e2e/lib/python.sh"}
     guard = find_step(job, "Verify the constraints predicate is usable")
     resolve = find_step(job, "tests/e2e/constraints-resolve-gate.sh")
     assert "if" not in guard, "the fail-loud step runs every time"

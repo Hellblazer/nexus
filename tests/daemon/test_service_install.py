@@ -482,6 +482,7 @@ class TestNoBackgroundProcessType:
         """Linux was already clean (no Nice=/CPUSchedulingPolicy=/IOSchedulingClass=) — nexus-rlp0v made no
         change there; the unit the installer writes must stay that way."""
         active = _rendered_unit_active_lines(tmp_path, monkeypatch)
+        assert any(ln.startswith("ExecStart=") for ln in active), f"the rendered unit has no ExecStart=: {active}"
         for directive in ("Nice=", "CPUSchedulingPolicy=", "IOSchedulingClass=", "CPUWeight="):
             clamps = [ln for ln in active if ln.startswith(directive)]
             assert not clamps, (

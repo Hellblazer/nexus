@@ -123,7 +123,7 @@ def test_the_dispatch_run_listing_names_a_real_workflow_a_real_trigger_and_real_
 
 
 def _git(cwd: Path, *args: str) -> str:
-    return subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+    return subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
                           capture_output=True, text=True, check=True).stdout
 
 

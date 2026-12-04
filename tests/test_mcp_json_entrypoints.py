@@ -74,6 +74,7 @@ def test_every_local_server_command_is_a_declared_console_script() -> None:
     that loads the plugin with no failure anywhere else."""
     mcp_json = _load_mcp_json()
     installed = {ep.name: ep for ep in importlib.metadata.entry_points(group="console_scripts")}
+    declared = _load_console_scripts()
     for server_name, expected_command in _LOCAL_SERVERS.items():
         assert server_name in mcp_json, f"{server_name!r} missing from {_MCP_JSON.relative_to(_REPO_ROOT)}"
         launched = _launched_console_script(mcp_json[server_name])
@@ -81,6 +82,10 @@ def test_every_local_server_command_is_a_declared_console_script() -> None:
             f"{server_name!r} in .mcp.json launches {launched!r} through {NX_LAUNCH}, expected "
             f"{expected_command!r} (this test's own fixture is stale, .mcp.json drifted, or the entry left the "
             "launcher form)"
+        )
+        assert launched in declared, (
+            f".mcp.json launches {launched!r} for server {server_name!r}, but pyproject.toml [project.scripts] has "
+            "no such entry point -- the plugin would fail to spawn this server"
         )
         assert launched in installed, (
             f".mcp.json launches {launched!r} for server {server_name!r}, but the installed conexus declares no "

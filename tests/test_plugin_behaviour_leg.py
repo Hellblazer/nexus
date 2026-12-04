@@ -412,6 +412,15 @@ def test_the_installed_plugin_carries_neither_maintainer_only_file(installed_plu
     assert not (installed_plugin / "hooks" / "scripts" / "routing" / "README.md").exists()
 
 
+def test_no_shipped_module_reads_the_audience_manifest() -> None:
+    """The source-side half of the claim above: a shipped .py that names the manifest would break on an install that
+    lacks it. Only tests read it."""
+    readers = sorted({p.relative_to(ROOT).as_posix() for base in ("conexus", "src/nexus") for p in (ROOT / base).rglob("*.py")
+                      for ln in p.read_text(encoding="utf-8").splitlines()
+                      if "audience.yaml" in ln and not ln.lstrip().startswith("#")})
+    assert readers == [], f"a shipped module reads the manifest: {readers}"
+
+
 @needs_uv
 def test_the_installed_plugins_hooks_run_without_the_manifest(installed_plugin: Path, tmp_path) -> None:
     """Drive the installed tree's own hook with the maintainer-only files absent: no shipped module may need the
