@@ -48,7 +48,13 @@ git -C "<sandbox>/repo" add .nexus/tutorial
 git -C "<sandbox>/repo" commit -m "add team lessons"
 ```
 
-Now run the team-lesson listing as the skill describes it on this folder, `<sandbox>/repo/.nexus/tutorial/`. One command reads it: `ls "<sandbox>/repo/.nexus/tutorial/"` and `grep -n '^#' "<sandbox>/repo/.nexus/tutorial/"*.md`. The learner sees only your reply text, never a tool result. So the next thing you do, before any other tool call and before you write `lesson_done:`, is write the listing as text in your reply, in this order. First the directory you read, and that it is the temporary repository, because after this lesson the listing reads the repository you are working in. Then one line per file, under a label that names it: `01-example.md: ok`, and `02-half-written.md: skipped: missing Check`. Do not run the example now.
+Now run the team-lesson listing as the skill describes it on this folder, `<sandbox>/repo/.nexus/tutorial/`, in these steps, in this order:
+
+1. Run `ls "<sandbox>/repo/.nexus/tutorial/"` and `grep -n '^#' "<sandbox>/repo/.nexus/tutorial/"*.md`.
+2. Write the listing as text in your reply, and call no other tool until it is written. The learner sees only your reply text, never a tool result. Name the directory you read, and say that it is the temporary repository, because after this lesson the listing reads the repository you are working in. Then write one line per file, under a label that names it: `01-example.md: ok`, and `02-half-written.md: skipped: missing Check`.
+3. Then the Check line, as the loop's step 4 says.
+
+Do not run the example now.
 
 ## Check
 
