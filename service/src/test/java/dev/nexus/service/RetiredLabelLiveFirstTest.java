@@ -52,6 +52,22 @@ class RetiredLabelLiveFirstTest {
         return RetiredLabelReadersTest.readers().flatMap(a -> Stream.of(Arguments.of(a.get()[0], true), Arguments.of(a.get()[0], false)));
     }
 
+    /**
+     * A second, live row under {@code label}, which the retired row {@code copyOf} still holds. The seed file registers a name only when no row
+     * carries it, so {@code fx.register} would do nothing here; the row is copied from the first, the tuple and the model width included.
+     */
+    private void registerAgain(String label, long copyOf) {
+        fx.asSuperuser(ctx -> ctx.insertInto(CATALOG_COLLECTIONS, CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME,
+                CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID, CATALOG_COLLECTIONS.EMBEDDING_MODEL,
+                CATALOG_COLLECTIONS.MODEL_VERSION, CATALOG_COLLECTIONS.LIFECYCLE_STATE, CATALOG_COLLECTIONS.DIMENSION)
+            .select(DSL.select(CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.CONTENT_TYPE,
+                    CATALOG_COLLECTIONS.OWNER_ID, CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
+                    CATALOG_COLLECTIONS.LIFECYCLE_STATE, CATALOG_COLLECTIONS.DIMENSION)
+                .from(CATALOG_COLLECTIONS)
+                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(fx.tenant)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(copyOf)))
+            .execute());
+    }
+
     /** Retires row {@code id} with no successor: its own id in {@code superseded_by_id}, a dead label in {@code superseded_by}. */
     private void retireNoSuccessor(long id, String dead) {
         fx.asSuperuser(ctx -> ctx.update(CATALOG_COLLECTIONS)
@@ -69,7 +85,7 @@ class RetiredLabelLiveFirstTest {
             fx.register(label);
             tombstoneId = fx.idOf(label);
             retireNoSuccessor(tombstoneId, dead);
-            fx.register(label);                       // the label is registered again: a NEW live row, the higher id
+            registerAgain(label, tombstoneId);        // the label is registered again: a NEW live row, the higher id
         } else {
             fx.register(label);                       // the live row first, the lower id
             String other = label("r7-lf-other-" + (n++));
