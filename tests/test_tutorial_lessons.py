@@ -2,26 +2,28 @@
 # owner: plugin
 # guards: nexus-c3y18; conexus/skills/tutorial
 # class: U
-"""RDR-262 drift test: the tutorial skill names only commands and tools that exist, and each lesson has its shape.
+"""RDR-262 drift test: the tutorial skill names only commands, options and tools that exist, and each lesson has its shape.
 
 Product checks only, each guarding something a learner hits:
 
-* shape: SKILL.md and the eight lesson files exist; each lesson has ``# Lesson <n>: <title>`` and then ``## Do``,
-  ``## Check``, ``## Why``, ``## Undo``, ``## Deeper`` in that order. The eight names are hardcoded: a glob would pass
-  when a file is missing;
+* shape: SKILL.md and the eight lesson files exist, and the ``.md`` files on disk in the lessons directory are exactly
+  those eight; each lesson has ``# Lesson <n>: <title>`` and then ``## Do``, ``## Check``, ``## Why``, ``## Undo``,
+  ``## Deeper`` in that order, each with a body. The eight names are hardcoded: a glob would pass when a file is missing;
 * commands: every ``nx <group> <command>`` in a code span or fenced block (indented or not) of SKILL.md or a lesson
   resolves in the Click tree of ``nexus.cli.main``, walked the way tests/test_cli_reference_coverage.py walks it;
+* options: every ``--option`` written on the same fenced line or code span as an ``nx`` command, or in a later code span
+  of the same paragraph that starts with ``--``, is an option of that command in the walked tree. A flag in prose outside
+  a code span is not read;
 * tools: every ``mcp__plugin_conexus_nexus__<tool>`` and ``mcp__plugin_conexus_nexus-catalog__<tool>`` resolves, whole and
   case-exact, in that server's ``list_tools()``, read the way tests/test_conexus_readme_counts.py reads it;
 * planted failures: a bad command and a bad tool each fail ``scan`` with an exact ``(kind, message)`` that names the file
   and the name, in a span and in each fence shape;
-* team lessons: the shape rule SKILL.md tells the model to apply to a ``.nexus/tutorial/`` lesson.
+* team lessons: the shape rule SKILL.md tells the model to apply to a ``.nexus/tutorial/`` lesson, run over a directory.
 
-Each scan has a non-vacuity floor. The paste prompt has one copy, on the getting-started page, and the README links to
-it, so nothing here pins its text. No link scan and no size check (the context budget reports size); no class-A wiring.
-
-Until Step 4c writes lessons 2 to 8, their shape checks are ``xfail(strict=True)`` through ``_NOT_YET``: a lesson that
-lands while still listed turns its check into an XPASS failure, which says to remove it from the set. Step 4c empties it.
+Each scan asserts the file set it read and a non-vacuity floor (the measured minimum less a margin), and prints its counts
+(shown by ``-s``) and puts them in its assertion message. The paste prompt has one copy, on the getting-started page, and
+the README links to it, so nothing here pins its text. No link scan and no size check (the context budget reports size);
+no class-A wiring.
 """
 from __future__ import annotations
 
@@ -54,18 +56,24 @@ LESSONS = (
     "08-team-lessons.md",
 )
 
-#: Lessons not written yet; their shape check is a strict xfail. Step 4c empties this set.
-_NOT_YET: set[str] = set()
-
 HEADINGS = ("Do", "Check", "Why", "Undo", "Deeper")
 _TOOL_PREFIX = "mcp__plugin_conexus_nexus__"
 _CATALOG_PREFIX = "mcp__plugin_conexus_nexus-catalog__"
 
+#: Non-vacuity floors: the measured minimum of each count, less a margin (measured at the commit that set them).
+_MIN_WALKED_PATHS = 200  # measured 322
+_MIN_COMMAND_MENTIONS = 50  # measured 64 across SKILL.md and the eight lessons
+_MIN_OPTION_MENTIONS = 25  # measured 36
+_MIN_REGISTERED_TOOLS = 10  # measured 62
+_MIN_TOOL_MENTIONS = 25  # measured 29
+
 _OPEN = re.compile(r"^([ \t]*)(`{3,}|~{3,})(.*)$")
 _SPAN = re.compile(r"`([^`\n]+)`")
 _NX = re.compile(r"(?<![\w/.\-])nx((?: [a-z][a-z0-9-]*)*)(?![\w\-])")
+_OPTION = re.compile(r"(?<![\w\-])(--[a-z][a-z0-9-]*)")
 #: The whole token after a server prefix, compared exactly: `Scratch`, `scratch-delete` and `scratch.delete` are not `scratch`.
 _TOOL = re.compile(r"(mcp__plugin_conexus_nexus(?:-catalog)?__)([A-Za-z0-9_.\-]+)", re.IGNORECASE)
+_FENCE_MARK = "<code block>"
 
 
 # -- the two trees ---------------------------------------------------------------------------------------------------
@@ -74,6 +82,11 @@ _TOOL = re.compile(r"(mcp__plugin_conexus_nexus(?:-catalog)?__)([A-Za-z0-9_.\-]+
 @lru_cache(maxsize=1)
 def _command_paths() -> frozenset[str]:
     return frozenset(walk(main)[0])
+
+
+@lru_cache(maxsize=1)
+def _option_pairs() -> frozenset[tuple[str, str]]:
+    return frozenset(walk(main)[1])
 
 
 @lru_cache(maxsize=1)
@@ -95,7 +108,8 @@ def split_fences(text: str) -> tuple[list[str], str]:
 
     A fence may be indented (under a list item). It closes on a line of the same character, at least as long as the
     opener, with nothing after it; an unclosed fence runs to the end of the text. A backtick opener whose line holds
-    another backtick is an inline span, not a fence."""
+    another backtick is an inline span, not a fence. Each fenced block leaves one ``<code block>`` line in the outside
+    text, so a section holding only a block is not empty."""
     lines, chunks, outside, i = text.split("\n"), [], [], 0
     while i < len(lines):
         m = _OPEN.match(lines[i])
@@ -111,6 +125,7 @@ def split_fences(text: str) -> tuple[list[str], str]:
             i += 1
         i += 1
         chunks.append("\n".join(body))
+        outside.append(_FENCE_MARK)
     return chunks, "\n".join(outside)
 
 
@@ -127,6 +142,44 @@ def extract_commands(text: str) -> list[str]:
 def extract_tools(text: str) -> list[str]:
     """Each ``mcp__plugin_conexus_nexus[-catalog]__<token>`` as written, the token taken whole (a trailing ``.`` or ``-`` dropped; a trailing ``_`` is part of the name and fails)."""
     return [m.group(1) + m.group(2).rstrip(".-") for m in _TOOL.finditer(text)]
+
+
+def _leaf(command: str) -> str | None:
+    """The deepest walked path the words of *command* reach, or None when it reaches a group or nothing."""
+    paths = _command_paths()
+    path = "nx"
+    for w in command.split()[1:]:
+        if f"{path} {w}" not in paths:
+            break
+        path = f"{path} {w}"
+    if path == "nx" or any(p.startswith(path + " ") for p in paths):
+        return None
+    return path
+
+
+def extract_options(text: str) -> list[tuple[str, str]]:
+    """Each ``(leaf command path, --option)`` the text writes: on the same fenced line or code span as an ``nx`` run, or in a
+    later code span of the same paragraph that starts with ``--`` (as in "run `nx ask answer` with `--expect <v>`").
+    A command that does not resolve to a leaf has no options to check here; the command scan flags it."""
+    fenced, outside = split_fences(text)
+    pairs: list[tuple[str, str]] = []
+    for chunk in fenced:
+        for line in chunk.split("\n"):
+            run = _NX.search(line)
+            leaf = _leaf(f"nx{run.group(1)}") if run and run.group(1) else None
+            if leaf:
+                pairs += [(leaf, o) for o in _OPTION.findall(line)]
+    for paragraph in outside.split("\n\n"):
+        leaf = None
+        for span in _SPAN.findall(paragraph):
+            run = _NX.search(span)
+            if run and run.group(1):
+                leaf = _leaf(f"nx{run.group(1)}")
+            elif not span.lstrip().startswith("--"):
+                continue
+            if leaf:
+                pairs += [(leaf, o) for o in _OPTION.findall(span)]
+    return pairs
 
 
 def resolves(command: str) -> bool:
@@ -147,9 +200,12 @@ def resolves(command: str) -> bool:
 
 
 def scan(path: str, text: str) -> list[tuple[str, str]]:
-    """One ``(kind, message)`` per command or tool *text* names that does not exist; kind is ``command`` or ``tool``
-    and the message names *path* and the bad name."""
+    """One ``(kind, message)`` per command, option or tool *text* names that does not exist; kind is ``command``,
+    ``option`` or ``tool`` and the message names *path* and the bad name."""
     problems = [("command", f"{path}: unknown command `{c}`") for c in extract_commands(text) if not resolves(c)]
+    problems += [
+        ("option", f"{path}: unknown option `{o}` for `{leaf}`") for leaf, o in extract_options(text) if (leaf, o) not in _option_pairs()
+    ]
     tools = _tool_names()
     problems += [("tool", f"{path}: unknown tool `{t}`") for t in extract_tools(text) if t not in tools]
     return problems
@@ -158,8 +214,10 @@ def scan(path: str, text: str) -> list[tuple[str, str]]:
 # -- shape -----------------------------------------------------------------------------------------------------------
 
 
-def shape_problem(text: str, number: int | None = None) -> str | None:
-    """None when the lesson has its title and the five headings in order; else the first problem, as ``missing Check``."""
+def shape_problem(text: str, number: int | None = None, require_body: bool = False) -> str | None:
+    """None when the lesson has its title and the five headings in order; else the first problem, as ``missing Check``.
+
+    With *require_body*, a heading with nothing under it before the next heading is a problem (``empty Check``)."""
     body = split_fences(text)[1]
     title = re.search(r"^# Lesson (\d+): \S", body, re.MULTILINE)
     if not title:
@@ -173,63 +231,111 @@ def shape_problem(text: str, number: int | None = None) -> str | None:
     order = [h for h in found if h in HEADINGS]
     if order != list(HEADINGS):
         return f"out of order: {' '.join(order)}"
+    if require_body:
+        for h in HEADINGS:
+            section = re.search(rf"^## {h}\s*$(.*?)(?=^#{{1,2}} |\Z)", body, re.MULTILINE | re.DOTALL)
+            if section is None or not section.group(1).strip():
+                return f"empty {h}"
     return None
 
 
-def team_lesson_status(path: Path) -> str:
-    """The rule SKILL.md tells the model to apply to a ``.nexus/tutorial/`` lesson: run it, or skip it with the reason."""
-    problem = shape_problem(path.read_text(encoding="utf-8"))
-    return "ok" if problem is None else f"skipped: {problem}"
-
-
-def _lesson(name: str) -> object:
-    marks = [pytest.mark.xfail(strict=True, reason="lesson not written yet (RDR-262 Step 4c)")] if name in _NOT_YET else []
-    return pytest.param(name, marks=marks, id=name)
+def team_lessons(directory: Path) -> dict[str, str]:
+    """The rule SKILL.md tells the model to apply to a ``.nexus/tutorial/`` directory: each ``.md`` file in file-name
+    order, mapped to ``ok`` (offered) or ``skipped: <reason>``."""
+    statuses: dict[str, str] = {}
+    for path in sorted(directory.glob("*.md")):
+        problem = shape_problem(path.read_text(encoding="utf-8"))
+        statuses[path.name] = "ok" if problem is None else f"skipped: {problem}"
+    return statuses
 
 
 # -- tests -----------------------------------------------------------------------------------------------------------
-
-
-def test_the_skill_and_eight_lessons_are_named() -> None:
-    assert len(LESSONS) == 8 and len(set(LESSONS)) == 8
-    assert _SKILL.is_file(), f"missing {_SKILL.relative_to(_REPO)}"
-    assert _NOT_YET <= set(LESSONS)
-
-
-@pytest.mark.parametrize("name", [_lesson(n) for n in LESSONS])
-def test_lesson_shape(name: str) -> None:
-    path = _LESSON_DIR / name
-    assert path.is_file(), f"missing {path.relative_to(_REPO)}"
-    problem = shape_problem(path.read_text(encoding="utf-8"), int(name[:2]))
-    assert problem is None, f"{path.relative_to(_REPO)}: {problem}"
 
 
 def _scanned() -> list[Path]:
     return [_SKILL, *sorted(_LESSON_DIR.glob("*.md"))]
 
 
+def _expected_scanned() -> set[Path]:
+    return {_SKILL, *(_LESSON_DIR / n for n in LESSONS)}
+
+
+def test_the_skill_and_eight_lessons_are_named() -> None:
+    assert len(LESSONS) == 8 and len(set(LESSONS)) == 8
+    assert _SKILL.is_file(), f"missing {_SKILL.relative_to(_REPO)}"
+
+
+def test_the_lessons_on_disk_are_exactly_the_eight_named() -> None:
+    on_disk = sorted(p.name for p in _LESSON_DIR.glob("*.md"))
+    assert on_disk == sorted(LESSONS), f"lessons dir holds {len(on_disk)} .md files, LESSONS names {len(LESSONS)}: {on_disk}"
+
+
+@pytest.mark.parametrize("name", LESSONS)
+def test_lesson_shape(name: str) -> None:
+    path = _LESSON_DIR / name
+    assert path.is_file(), f"missing {path.relative_to(_REPO)}"
+    problem = shape_problem(path.read_text(encoding="utf-8"), int(name[:2]), require_body=True)
+    assert problem is None, f"{path.relative_to(_REPO)}: {problem} (checked {len(HEADINGS)} headings)"
+
+
+def test_the_scan_reads_the_skill_and_the_eight_lessons() -> None:
+    scanned = _scanned()
+    assert set(scanned) == _expected_scanned() and len(scanned) == 9, (
+        f"the scan read {len(scanned)} files: {sorted(p.name for p in scanned)}; expected SKILL.md and the {len(LESSONS)} LESSONS"
+    )
+
+
+@pytest.mark.parametrize("name", [n for n in LESSONS if not n.startswith("08")])
+def test_each_lesson_but_the_last_contributes_a_command_or_a_tool(name: str) -> None:
+    """Lesson 8 teaches git and file work, so it names no ``nx`` command and no tool; the other seven each name at least one."""
+    text = (_LESSON_DIR / name).read_text(encoding="utf-8")
+    commands, tools = extract_commands(text), extract_tools(text)
+    assert commands or tools, f"{name} names no `nx` command and no `{_TOOL_PREFIX}` tool: the scans read nothing from it"
+
+
 def test_every_command_a_lesson_names_exists() -> None:
     files = _scanned()
     texts = {p: p.read_text(encoding="utf-8") for p in files}
     commands = [c for t in texts.values() for c in extract_commands(t)]
-    assert len(_command_paths()) >= 200, "the Click walk found too little of the tree"
-    assert len(commands) >= 1, "no `nx` command found in the tutorial files: the scan is vacuous"
+    walked = len(_command_paths())
     print(f"commands: {len(files)} files scanned, {len(commands)} command mentions examined, "  # noqa: T201 (shown by -s)
-          f"{len(set(commands))} distinct, {len(_command_paths())} walked paths")
+          f"{len(set(commands))} distinct, {walked} walked paths")
+    assert walked >= _MIN_WALKED_PATHS, f"the Click walk found {walked} paths, floor {_MIN_WALKED_PATHS}"
+    assert len(commands) >= _MIN_COMMAND_MENTIONS, (
+        f"{len(commands)} `nx` command mentions in {len(files)} files, floor {_MIN_COMMAND_MENTIONS}: the scan is vacuous"
+    )
     bad = [m for p, t in texts.items() for kind, m in scan(str(p.relative_to(_REPO)), t) if kind == "command"]
-    assert not bad, "\n".join(bad)
+    assert not bad, f"{len(commands)} mentions examined, {len(bad)} unknown:\n" + "\n".join(bad)
+
+
+def test_every_option_a_lesson_names_exists() -> None:
+    files = _scanned()
+    texts = {p: p.read_text(encoding="utf-8") for p in files}
+    options = [pair for t in texts.values() for pair in extract_options(t)]
+    pairs = len(_option_pairs())
+    print(f"options: {len(files)} files scanned, {len(options)} option mentions examined, "  # noqa: T201 (shown by -s)
+          f"{len(set(options))} distinct, {pairs} walked options")
+    assert pairs >= _MIN_WALKED_PATHS, f"the Click walk found {pairs} options, floor {_MIN_WALKED_PATHS}"
+    assert len(options) >= _MIN_OPTION_MENTIONS, (
+        f"{len(options)} option mentions in {len(files)} files, floor {_MIN_OPTION_MENTIONS}: the scan is vacuous"
+    )
+    bad = [m for p, t in texts.items() for kind, m in scan(str(p.relative_to(_REPO)), t) if kind == "option"]
+    assert not bad, f"{len(options)} mentions examined, {len(bad)} unknown:\n" + "\n".join(bad)
 
 
 def test_every_tool_a_lesson_names_exists() -> None:
     files = _scanned()
     texts = {p: p.read_text(encoding="utf-8") for p in files}
     tools = [t for x in texts.values() for t in extract_tools(x)]
-    assert len(_tool_names()) >= 10, "list_tools() found too little of the server"
-    assert len(tools) >= 1, f"no `{_TOOL_PREFIX}<tool>` found in the tutorial files: the scan is vacuous"
+    registered = len(_tool_names())
     print(f"tools: {len(files)} files scanned, {len(tools)} tool mentions examined, "  # noqa: T201 (shown by -s)
-          f"{len(set(tools))} distinct, {len(_tool_names())} registered tools")
+          f"{len(set(tools))} distinct, {registered} registered tools")
+    assert registered >= _MIN_REGISTERED_TOOLS, f"list_tools() found {registered} tools, floor {_MIN_REGISTERED_TOOLS}"
+    assert len(tools) >= _MIN_TOOL_MENTIONS, (
+        f"{len(tools)} `{_TOOL_PREFIX}<tool>` mentions in {len(files)} files, floor {_MIN_TOOL_MENTIONS}: the scan is vacuous"
+    )
     bad = [m for p, t in texts.items() for kind, m in scan(str(p.relative_to(_REPO)), t) if kind == "tool"]
-    assert not bad, "\n".join(bad)
+    assert not bad, f"{len(tools)} mentions examined, {len(bad)} unknown:\n" + "\n".join(bad)
 
 
 def test_planted_bad_command_and_tool_fail_the_scan() -> None:
@@ -246,18 +352,44 @@ def test_planted_bad_command_and_tool_fail_the_scan() -> None:
     assert scan("x.md", "```\nnx memry get\n```") == [("command", "x.md: unknown command `nx memry get`")]
 
 
-@pytest.mark.parametrize(
-    "text",
-    [
-        pytest.param("1. Do:\n\n   ```text\n   nx memory remove --project p\n   ```\n", id="indented-under-list-item"),
-        pytest.param("- step\n\n    ~~~\n    nx memory remove --project p\n    ~~~\n", id="indented-tilde"),
-        pytest.param("````text\n```\nnx memory remove --project p\n````\n", id="longer-opener-holds-a-shorter-fence-line"),
-        pytest.param("```\n~~~\nnx memory remove --project p\n```\n", id="other-fence-character-does-not-close"),
-        pytest.param("```text\nnx memory remove --project p\n", id="unclosed-fence-runs-to-the-end"),
-    ],
-)
-def test_planted_bad_command_in_a_fence_fails_the_scan(text: str) -> None:
-    assert scan("x.md", text) == [("command", "x.md: unknown command `nx memory remove`")]
+def test_a_planted_bad_option_fails_the_scan() -> None:
+    bad = [("option", "x.md: unknown option `--projet` for `nx memory delete`")]
+    assert scan("x.md", "`nx memory delete --projet p --yes`") == bad
+    assert scan("x.md", "```text\nnx memory delete --projet p --yes\n```") == bad
+    # An option in a later span of the same paragraph belongs to the last command named before it.
+    assert scan("x.md", "Run `nx memory delete` with `--projet p`.") == bad
+    assert scan("x.md", "Run `nx memory delete` with `--project p` and `--yes`.") == []
+    # A new paragraph ends that attachment, and a span that is not an option does not carry one.
+    assert scan("x.md", "Run `nx memory delete`.\n\nThen `--projet p`.") == []
+    assert scan("x.md", "Run `git commit --allow-empty`.") == []
+
+
+#: The five fence shapes; ``{body}`` is the line the fence holds.
+_FENCE_SHAPES = [
+    pytest.param("1. Do:\n\n   ```text\n   {body}\n   ```\n", id="indented-under-list-item"),
+    pytest.param("- step\n\n    ~~~\n    {body}\n    ~~~\n", id="indented-tilde"),
+    pytest.param("````text\n```\n{body}\n````\n", id="longer-opener-holds-a-shorter-fence-line"),
+    pytest.param("```\n~~~\n{body}\n```\n", id="other-fence-character-does-not-close"),
+    pytest.param("```text\n{body}\n", id="unclosed-fence-runs-to-the-end"),
+]
+
+
+@pytest.mark.parametrize("shape", _FENCE_SHAPES)
+def test_planted_bad_command_in_a_fence_fails_the_scan(shape: str) -> None:
+    assert scan("x.md", shape.format(body="nx memory remove --project p")) == [("command", "x.md: unknown command `nx memory remove`")]
+
+
+@pytest.mark.parametrize("shape", _FENCE_SHAPES)
+def test_planted_bad_tool_in_a_fence_fails_the_scan(shape: str) -> None:
+    bad_tool = f"{_TOOL_PREFIX}no_such_tool"
+    assert scan("x.md", shape.format(body=bad_tool)) == [("tool", f"x.md: unknown tool `{bad_tool}`")]
+
+
+@pytest.mark.parametrize("shape", _FENCE_SHAPES)
+def test_planted_bad_option_in_a_fence_fails_the_scan(shape: str) -> None:
+    assert scan("x.md", shape.format(body="nx memory delete --projet p")) == [
+        ("option", "x.md: unknown option `--projet` for `nx memory delete`")
+    ]
 
 
 def test_a_fence_closes_and_text_after_it_is_scanned_again() -> None:
@@ -311,7 +443,32 @@ def test_team_lesson_fixture(tmp_path: Path, text: str, status: str) -> None:
     team = tmp_path / ".nexus" / "tutorial"
     team.mkdir(parents=True)
     (team / "01-ours.md").write_text(text, encoding="utf-8")
-    assert team_lesson_status(team / "01-ours.md") == status
+    assert team_lessons(team) == {"01-ours.md": status}
+
+
+def test_a_team_lesson_directory_lists_the_good_file_and_skips_the_one_missing_a_check(tmp_path: Path) -> None:
+    team = tmp_path / ".nexus" / "tutorial"
+    team.mkdir(parents=True)
+    (team / "02-no-check.md").write_text(_TEAM_GOOD.replace("## Check\n\nx\n\n", ""), encoding="utf-8")
+    (team / "01-good.md").write_text(_TEAM_GOOD, encoding="utf-8")
+    (team / "notes.txt").write_text("not a lesson", encoding="utf-8")
+    statuses = team_lessons(team)
+    assert list(statuses.items()) == [("01-good.md", "ok"), ("02-no-check.md", "skipped: missing Check")], f"read {len(statuses)} files"
+
+
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [
+        pytest.param(_TEAM_GOOD, None, id="good"),
+        pytest.param(_TEAM_GOOD.replace("## Check\n\nx\n\n", "## Check\n\n"), "empty Check", id="empty-section"),
+        pytest.param(_TEAM_GOOD.replace("## Deeper\n\nx\n", "## Deeper\n"), "empty Deeper", id="empty-last-section"),
+        pytest.param(_TEAM_GOOD.replace("## Undo\n\nx\n\n", "## Undo\n\n```text\nx\n```\n\n"), None, id="a-section-of-only-a-fence-is-not-empty"),
+    ],
+)
+def test_a_bundled_lesson_with_an_empty_section_fails_its_shape(text: str, problem: str | None) -> None:
+    assert shape_problem(text, 1, require_body=True) == problem
+    # The team-lesson rule in SKILL.md names no empty-section skip, so it does not apply one.
+    assert shape_problem(text) is None
 
 
 def test_the_skill_states_the_team_lesson_rule_the_helper_applies() -> None:
