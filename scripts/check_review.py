@@ -114,6 +114,7 @@ NUMERIC_MODULES = (
     "scripts/context_budgets.py", "tests/_collection_name_census_report.py", "tests/test_host_harness_scratch_scope_lint.py",
     "tests/test_mode_string_site_census.py", "tests/test_ddl_uncounted_clusters_lint.py",
     "tests/test_nexus_config_dir_setattr_lint.py", "tests/test_skip_bound_lint.py",
+    "tests/test_engine_test_http_timeout_lint.py",
 )
 #: The alarm keys a module may carry: ``alarm_line`` in any compound (``alarm_line_tests``, ``alarm_line_migration_ddl_per_worker``),
 #: and the two total-line keys of the file-size exceptions and the context ceilings files (written ``@alarm_...`` there).
@@ -123,7 +124,8 @@ ALARM_KEYS = ("alarm_line", "alarm_excess_lines", "alarm_total_bytes")
 NUMERIC_VALUE_KEYS = {"scripts/ddl_ratchet.py": "migration_ddl_per_worker",
                       "tests/_collection_name_census_report.py": "collection_name_parse_census",
                       "tests/test_host_harness_scratch_scope_lint.py": "host_harness_scratch_scope_lint",
-                      "tests/test_nexus_config_dir_setattr_lint.py": "nexus_config_dir_by_value_imports"}
+                      "tests/test_nexus_config_dir_setattr_lint.py": "nexus_config_dir_by_value_imports",
+                      "tests/test_engine_test_http_timeout_lint.py": "engine_test_http_timeout_bare_clients"}
 #: What steps 1 to 4 of Phase 1 demote, named as the red-run report names them.
 STEPS_1_4 = frozenset({"storage-touch ratchet", "docs_reference_rot", "mode-declarations census", "module_seam"})
 #: Checks another phase owns, by exact check name or module stem (a pattern would catch ``ddl`` in ``middleware``).

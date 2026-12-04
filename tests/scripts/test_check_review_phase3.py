@@ -25,6 +25,7 @@ CENSUS = {
     "tests/test_ddl_uncounted_clusters_lint.py": "ddl_uncounted_clusters_lint",
     "tests/test_nexus_config_dir_setattr_lint.py": "nexus_config_dir_by_value_imports",
     "tests/test_skip_bound_lint.py": "skip_bound_lint",
+    "tests/test_engine_test_http_timeout_lint.py": "engine_test_http_timeout_bare_clients",
 }
 
 
