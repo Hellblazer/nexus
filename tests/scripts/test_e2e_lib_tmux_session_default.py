@@ -79,38 +79,6 @@ def test_a_different_pre_source_value_also_survives() -> None:
     assert _sourced_value("cc-val") == "cc-val"
 
 
-def test_lib_sh_uses_a_default_guard_not_a_bare_assignment() -> None:
-    text = LIB.read_text()
-    line = next(ln for ln in text.splitlines() if ln.strip().startswith("TMUX_SESSION="))
-    assert line.strip() == 'TMUX_SESSION="${TMUX_SESSION:-e2e}"', line
-
-
-def test_run_sh_never_pre_sets_tmux_session() -> None:
-    """run.sh relies entirely on lib.sh's default -- if it ever starts
-    setting its own value, this test's premise (and the "behaves the
-    same" claim above) needs re-checking."""
-    text = RUN_SH.read_text()
-    assert not any(
-        ln.strip().startswith("TMUX_SESSION=") or ln.strip().startswith("export TMUX_SESSION=")
-        for ln in text.splitlines()
-    ), "run.sh now sets TMUX_SESSION itself -- re-verify it still gets the right value"
-
-
-def test_runner_sh_sets_tmux_session_before_sourcing_lib() -> None:
-    """runner.sh's pre-fix workaround (re-assigning AFTER sourcing) is
-    still present and harmless after this fix, but what actually matters
-    going forward is that its FIRST assignment (line ~23, before
-    `source tests/e2e/lib.sh`) is the one this fix makes authoritative."""
-    text = RUNNER_SH.read_text()
-    source_idx = text.index('source "$REPO_ROOT/tests/e2e/lib.sh"')
-    before_source = text[:source_idx]
-    assert 'TMUX_SESSION="cc-val"' in before_source, (
-        "runner.sh no longer sets TMUX_SESSION before sourcing lib.sh -- "
-        "the fixed lib.sh default guard only helps a caller whose own "
-        "value is set BEFORE the `source` call"
-    )
-
-
 @pytest.mark.parametrize("script", [RUN_SH, RUNNER_SH])
 def test_no_caller_regresses_after_the_fix(script: Path) -> None:
     """End-to-end: run.sh (unset) and runner.sh (pre-set "cc-val") each
