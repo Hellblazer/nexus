@@ -35,6 +35,19 @@ public interface BootFloor {
     /** How long a refused client is told to wait before it asks again, in seconds ({@code Retry-After}). */
     int RETRY_AFTER_SECONDS = 5;
 
+    /** The environment variable that turns the floor off, for a store that cannot reach it (below). Only the value {@code off} does. */
+    String OFF_ENV = "NX_BOOT_FLOOR";
+
+    /**
+     * Whether the engine binds the floor: on unless {@value #OFF_ENV} is {@code off} (case-insensitive); any other value, or none, is on, so a typo
+     * never opens the engine. The switch is for the test substrate and for a developer's scratch engine, which boot FRESH stores: a fresh install
+     * cannot reach gate 3 in its first process (the CONTINUE changesets its walk skipped apply at the next boot, {@code Rdr229FreshInstallRenameRestartTest}),
+     * so with the floor on every collection route of a fresh engine answers 503 {@code boot_floor} until one restart. Production leaves it on.
+     */
+    static boolean enabled(java.util.function.Function<String, String> env) {
+        return !"off".equalsIgnoreCase(env.apply(OFF_ENV));
+    }
+
     /** Where the floor stands now: from memory, never a query. */
     State state();
 
