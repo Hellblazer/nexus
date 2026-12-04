@@ -11,7 +11,7 @@ once it runs.
 """
 from __future__ import annotations
 
-import ast
+import ctypes
 import importlib.util
 import json
 import os
@@ -19,6 +19,7 @@ import stat
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -496,35 +497,100 @@ def _identity() -> str:
 # ── the stdlib mirror ───────────────────────────────────────────────────────
 
 
-def _func(path: Path, name: str) -> ast.FunctionDef:
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    hits = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == name]
-    assert len(hits) == 1, f"{path} must define exactly one {name}"
-    return hits[0]
+class _ScriptedDaclApi:
+    """advapi32 and kernel32 stand-ins that hand ``_windows_dacl_trustees`` a scripted ACL through the same ctypes
+    calls the real walk makes, so the walk itself runs off Windows. ``aces`` is ``[(ace_type, sid), ...]``; ``None``
+    is a NULL DACL."""
+
+    def __init__(self, aces: list[tuple[int, str]] | None) -> None:
+        self._ctypes = ctypes
+        self._aces = aces
+        self._keep: list[object] = []
+        self._sid_at: dict[int, str] = {}
+        self.freed: list[object] = []
+        self.advapi32 = self
+        self.kernel32 = self
+
+    def GetNamedSecurityInfoW(self, _path, _kind, _info, _owner, _group, dacl_ref, _sacl, descriptor_ref) -> int:
+        descriptor_ref._obj.value = 0x1000
+        if self._aces is not None:
+            acl = self._ctypes.create_string_buffer(8)
+            self._keep.append(acl)
+            dacl_ref._obj.value = self._ctypes.addressof(acl)
+        return 0
+
+    def GetAclInformation(self, _dacl, info_ref, _size, _kind) -> int:
+        info_ref._obj.AceCount = len(self._aces or [])
+        return 1
+
+    def GetAce(self, _dacl, index, ace_ref) -> int:
+        ace_type, sid = (self._aces or [])[index]
+        # ACE_HEADER (type, flags, size), ACCESS_MASK, then the SID the walk converts at +8
+        ace = self._ctypes.create_string_buffer(bytes([ace_type]) + b"\0" * 15)
+        self._keep.append(ace)
+        address = self._ctypes.addressof(ace)
+        self._sid_at[address + 8] = sid
+        ace_ref._obj.value = address
+        return 1
+
+    def ConvertSidToStringSidW(self, sid_ptr, out_ref) -> int:
+        text = self._ctypes.create_unicode_buffer(self._sid_at[sid_ptr.value])
+        self._keep.append(text)
+        out_ref._obj.value = self._ctypes.addressof(text)
+        return 1
+
+    def LocalFree(self, handle) -> None:
+        self.freed.append(handle)
 
 
-def _dump(fn: ast.FunctionDef) -> str:
-    fn = ast.parse(ast.unparse(fn)).body[0]  # type: ignore[assignment]
-    fn.body = [s for s in fn.body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant))]  # drop docstring
-    return ast.dump(fn)
+_ALLOWED, _DENIED, _OBJECT_ALLOWED, _CALLBACK_ALLOWED, _CALLBACK_DENIED = 0, 1, 5, 9, 10
 
 
 class TestMirrorParity:
-    """``_endpoint_resolve.py`` cannot import nexus, so the reader's check is restated there. The ctypes walk
-    cannot run off Windows, so its parity is structural: identical ASTs."""
+    """``_endpoint_resolve.py`` cannot import nexus, so the reader's check is restated there. Both copies are RUN on
+    the same scripted Windows security API (the walk's ctypes calls are faked, the walk itself is not) and must
+    answer alike; nothing compares their source."""
 
+    @pytest.mark.parametrize("which", ["module", "mirror"])
     @pytest.mark.parametrize(
-        "name", ["_is_windows", "_windows_dacl_trustees", "owner_only_problem", "_win_libs"],
+        ("aces", "want"),
+        [
+            ([(_ALLOWED, SID), (_ALLOWED, SYSTEM), (_ALLOWED, ADMINS)], [SID, SYSTEM, ADMINS]),
+            ([(_ALLOWED, SID), (_DENIED, OTHER), (_CALLBACK_DENIED, OTHER)], [SID]),
+            ([(_CALLBACK_ALLOWED, SID), (_OBJECT_ALLOWED, OTHER)], [SID, "<ace-type-5>"]),
+            (None, None),
+            ([], []),
+        ],
+        ids=["allowed", "deny-aces-grant-nothing", "unreadable-type-fails-closed", "null-dacl", "empty-acl"],
     )
-    def test_same_code(self, name: str) -> None:
-        real, mirror = _func(Path(_winsec.__file__), name), _func(PLUGIN_SCRIPT, name)
-        assert _dump(real) == _dump(mirror)
+    def test_the_dacl_walk_reads_the_same_trustees(
+        self, which: str, aces: list[tuple[int, str]] | None, want: list[str] | None,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        mod = _winsec if which == "module" else _load_mirror()
+        api = _ScriptedDaclApi(aces)
+        monkeypatch.setattr(mod, "_WIN_LIBS", [(api.advapi32, api.kernel32)])
+        monkeypatch.setattr(mod, "os", SimpleNamespace(name="nt"))
+        assert mod._windows_dacl_trustees("C:/secret") == want
+        assert api.freed, "the security descriptor the walk was handed must be released"
 
-    def test_non_vacuity_the_compared_bodies_are_the_dacl_walk_and_the_check(self) -> None:
-        walk = ast.unparse(_func(PLUGIN_SCRIPT, "_windows_dacl_trustees"))
-        assert "GetNamedSecurityInfoW" in walk and "GetAce" in walk and "ConvertSidToStringSidW" in walk
-        check = ast.unparse(_func(PLUGIN_SCRIPT, "owner_only_problem"))
-        assert "_SID_SYSTEM" in check and "_SID_ADMINISTRATORS" in check and "_SID_OWNER_RIGHTS" in check
+    @pytest.mark.skipif(sys.platform == "win32", reason="refusal is the off-Windows behaviour")
+    @pytest.mark.parametrize("which", ["module", "mirror"])
+    def test_the_walk_refuses_off_windows(self, which: str) -> None:
+        mod = _winsec if which == "module" else _load_mirror()
+        with pytest.raises(OSError):
+            mod._windows_dacl_trustees("C:/secret")
+
+    @pytest.mark.parametrize("which", ["module", "mirror"])
+    def test_the_platform_switch_picks_the_windows_branch_by_name_or_by_os(
+        self, which: str, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        mod = _winsec if which == "module" else _load_mirror()
+        assert mod._is_windows("win32") is True and mod._is_windows("linux") is False
+        monkeypatch.setattr(mod, "os", SimpleNamespace(name="nt"))
+        assert mod._is_windows(None) is True
+        monkeypatch.setattr(mod, "os", SimpleNamespace(name="posix"))
+        assert mod._is_windows(None) is False
 
     def test_the_tolerated_sids_are_the_same_strings(self) -> None:
         mirror = _load_mirror()
