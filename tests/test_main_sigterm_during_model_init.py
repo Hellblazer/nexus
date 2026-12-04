@@ -17,8 +17,8 @@ which the fixed engine proves by logging ``ort_init_shutdown_wait`` (a pre-fix e
 there, so it fails this guard even on offsets where it happened not to crash). The boot wait has two
 phases (``_wait_for_migration``, ``_wait_for_log``): the schema walk, bounded by progress like the
 substrate's own boot wait, then a short fixed bound for ``onnx_model_root``, where the offsets are
-measured. A second case runs the same sweep
-with the wait bound at zero, where the engine must halt with 143 instead (nexus-y6aj0).
+measured. A second case runs the same sweep with the wait bound at zero, where the engine must halt
+with 143 instead (nexus-y6aj0).
 
 MODEL-GATED. Needs the ~416MB bge model. Nothing provisioned: skip, loudly. Half
 provisioned, or ``NX_REQUIRE_ORT_MODEL=1``: FAIL, so a skip cannot hide a regression on a
@@ -38,6 +38,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 import uuid
 from pathlib import Path
 
@@ -65,13 +66,15 @@ _OFFSETS_S = (0.0, 0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.7)
 _MIN_LANDED = 3
 
 #: The boot wait is two phases, because they scale with different things.
-#: Phase 1 is the fresh-database schema walk (about 800 changesets). On a loaded CI shard it took 89 s from
-#: the engine's first log line (develop run 47348593303, shard 1/6, six suites sharing one host); the old
-#: single 90 s bound from spawn expired about a second after the walk finished, before ``onnx_model_root``
-#: was logged. The walk is waited out by progress, with the windows the substrate's own boot wait uses
+#: Phase 1 is the fresh-database schema walk (about 800 changesets). In develop run 47348593303 (shard 1/6,
+#: six suites sharing one host) the engine log's first line was 14:22:39.755 and ``schema_migration_complete``
+#: was 14:24:08.809: 89.05 s later, measured from that first line. The spawn came slightly before the first
+#: line, so the walk finished about 90 s after spawn, which is when the old single 90 s bound from spawn
+#: expired, before ``onnx_model_root`` was logged (it normally follows completion by 0.2 to 0.4 s). The walk
+#: is therefore waited out by progress, with the windows the substrate's own boot wait uses
 #: (``_ENGINE_STALL_S`` 60 s before and after the walk, ``_ENGINE_MIGRATING_STALL_S`` 180 s while the log
-#: still advances, ``_ENGINE_CEILING_S`` 300 s in all), so a walk that is slow but moving is not a failure
-#: and one that is stuck is named within a minute or three.
+#: still advances, ``_ENGINE_CEILING_S`` 300 s in all): a walk that is slow but moving is not a failure, and
+#: one that is stuck is named within a minute or three.
 _MIGRATION_POLL_S = 0.25
 
 #: Phase 2 starts when the walk has logged ``schema_migration_complete``. What remains before
@@ -207,11 +210,16 @@ def _wait_for_migration(
         if key != last_key:
             last_key, last_progress_at = key, now
         window = migrating_stall_s if scanner.migrating else stall_s
-        if now - last_progress_at >= window or now - started_at >= ceiling_s:
+        if now - started_at >= ceiling_s:
             raise AssertionError(
-                f"engine never logged {_MIGRATION_DONE!r}: no migration progress for {now - last_progress_at:.0f} s "
-                f"(window {window:.0f} s, ceiling {ceiling_s:.0f} s, {now - started_at:.0f} s in; "
-                f"{_bind_wait_phase(scanner)}); log tail:\n{text[-1500:]}"
+                f"engine never logged {_MIGRATION_DONE!r}: still advancing but past the {ceiling_s:g} s ceiling "
+                f"({_bind_wait_phase(scanner)}); log tail:\n{text[-1500:]}"
+            )
+        if now - last_progress_at >= window:
+            raise AssertionError(
+                f"engine never logged {_MIGRATION_DONE!r}: no migration progress for {now - last_progress_at:g} s "
+                f"(window {window:g} s, {now - started_at:g} s in; {_bind_wait_phase(scanner)}); "
+                f"log tail:\n{text[-1500:]}"
             )
         time.sleep(poll_s)
 
@@ -385,23 +393,124 @@ def test_wait_for_log_sees_a_marker_written_late_while_the_engine_lives(tmp_path
         proc.wait()
 
 
-def test_wait_for_migration_follows_a_walk_that_outlasts_the_stall_window(tmp_path: Path) -> None:
-    """Progress resets the stall clock: a walk longer than the stall window, but never silent for one, passes."""
+class _FakeClock:
+    """A deterministic clock for the waiters: ``sleep`` advances time and writes any log lines now due."""
+
+    def __init__(self, log: Path, writes: list[tuple[float, str]] = ()) -> None:
+        self.now = 0.0
+        self._log = log
+        self._pending = sorted(writes)
+        log.touch()
+        self._flush()
+
+    def _flush(self) -> None:
+        while self._pending and self._pending[0][0] <= self.now:
+            with open(self._log, "a") as f:
+                f.write(self._pending.pop(0)[1])
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, dt: float) -> None:
+        self.now += dt
+        self._flush()
+
+
+class _DyingProc:
+    """``poll()`` reports the process alive until ``die_at`` calls have been made, then dead with ``rc``.
+
+    ``on_death`` runs at the first dead poll, before it returns: the last log line landing between the
+    waiter's read and its poll, which the re-read after a death exists for.
+    """
+
+    def __init__(self, rc: int, on_death=lambda: None, die_at: int = 1) -> None:
+        self._rc, self._on_death, self._die_at, self.calls = rc, on_death, die_at, 0
+
+    def poll(self):
+        self.calls += 1
+        if self.calls < self._die_at:
+            return None
+        self._on_death()
+        return self._rc
+
+
+def _alive() -> _DyingProc:
+    return _DyingProc(1, die_at=10**9)
+
+
+def _use_clock(monkeypatch: pytest.MonkeyPatch, clock: _FakeClock) -> None:
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "time", types.SimpleNamespace(monotonic=clock.monotonic, sleep=clock.sleep))
+
+
+_STEP = "Running Changeset: db/changelog/x-%d.xml::a::b\n"  # liquibase prints it bare, not as a logback line
+_DONE_LINE = f"2026-12-04 14:00:01,000 INFO  [main] dev.nexus.service.db.SchemaMigrator - {_MIGRATION_DONE}\n"
+
+
+def test_wait_for_log_rereads_the_log_when_the_engine_is_found_dead(tmp_path: Path) -> None:
+    """The marker lands after the read and before the poll that reports death: not a failed wait."""
     log = tmp_path / "e.log"
-    log.write_text("")
-    proc = _child("import time; time.sleep(30)")
-    step = "Running Changeset: db/changelog/x-%d.xml::a::b\n"  # liquibase prints it bare, not as a logback line
-    writers = [_write_later(log, 0.2 * i, step % i) for i in range(1, 6)]
-    done = f"2026-12-04 14:00:01,000 INFO  [main] dev.nexus.service.db.SchemaMigrator - {_MIGRATION_DONE}\n"
-    writers.append(_write_later(log, 1.3, done))
-    try:
-        elapsed = _wait_for_migration(proc, log, stall_s=0.5, migrating_stall_s=0.5, ceiling_s=10, poll_s=0.02)
-        assert elapsed >= 1.0  # longer than the 0.5 s window
-    finally:
-        for w in writers:
-            w.join()
-        proc.kill()
-        proc.wait()
+    log.write_text("boot\n")
+    proc = _DyingProc(143, on_death=lambda: log.open("a").write(_MODEL_INIT_STARTED + "\n"))
+    _wait_for_log(proc, log, _MODEL_INIT_STARTED, 5, "waiting for model init to start")
+    assert proc.calls == 1
+
+
+def test_wait_for_migration_rereads_the_log_when_the_engine_is_found_dead(tmp_path: Path) -> None:
+    log = tmp_path / "e.log"
+    log.write_text("boot\n")
+    proc = _DyingProc(143, on_death=lambda: log.open("a").write(_DONE_LINE))
+    elapsed = _wait_for_migration(proc, log, poll_s=0.02)
+    assert elapsed >= 0 and proc.calls == 1
+
+
+def test_wait_for_migration_follows_a_walk_that_outlasts_the_stall_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Progress resets the stall clock: a walk of 3.2 s, never silent for more than 0.5 s of a 1.0 s window, passes."""
+    log = tmp_path / "e.log"
+    clock = _FakeClock(log, [(0.5 * i, _STEP % i) for i in range(1, 7)] + [(3.2, _DONE_LINE)])
+    _use_clock(monkeypatch, clock)
+    elapsed = _wait_for_migration(
+        _alive(), log, stall_s=1.0, migrating_stall_s=1.0, ceiling_s=100, poll_s=0.1,
+    )
+    assert 3.2 <= elapsed < 3.4
+
+
+def test_wait_for_migration_uses_the_migrating_window_only_once_the_walk_has_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Before any migration output the short window applies...
+    log = tmp_path / "idle.log"
+    clock = _FakeClock(log)
+    _use_clock(monkeypatch, clock)
+    with pytest.raises(AssertionError) as before:
+        _wait_for_migration(
+            _alive(), log, stall_s=1.0, migrating_stall_s=50.0, ceiling_s=1000, poll_s=0.1,
+        )
+    assert "window 1 s" in str(before.value) and 1.0 <= clock.now < 1.2
+    # ...and once a changeset has run, the long one does: the same silence now lasts 50 s.
+    log = tmp_path / "walking.log"
+    clock = _FakeClock(log, [(0.0, _STEP % 1)])
+    _use_clock(monkeypatch, clock)
+    with pytest.raises(AssertionError) as during:
+        _wait_for_migration(
+            _alive(), log, stall_s=1.0, migrating_stall_s=50.0, ceiling_s=1000, poll_s=0.1,
+        )
+    assert "window 50 s" in str(during.value) and "x-1.xml" in str(during.value) and 50.0 <= clock.now < 50.2
+
+
+def test_wait_for_migration_stops_at_the_ceiling_even_while_the_log_advances(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = tmp_path / "e.log"
+    clock = _FakeClock(log, [(float(i), _STEP % i) for i in range(1, 200)])  # a new changeset every second
+    _use_clock(monkeypatch, clock)
+    with pytest.raises(AssertionError) as exc:
+        _wait_for_migration(
+            _alive(), log, stall_s=5.0, migrating_stall_s=5.0, ceiling_s=20.0, poll_s=0.5
+        )
+    assert "past the 20 s ceiling" in str(exc.value) and 20.0 <= clock.now < 20.6
 
 
 def test_wait_for_migration_names_the_changeset_it_stalled_on(tmp_path: Path) -> None:
