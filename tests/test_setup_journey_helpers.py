@@ -13,6 +13,8 @@ import io
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -465,24 +467,60 @@ class TestLockstepHook:
 
 
 class TestTheWrapper:
-    def test_it_never_skips_and_scrubs_every_sandbox_process(self) -> None:
-        text = WRAPPER.read_text(encoding="utf-8")
-        for token in ("pytest.skip", "SKIP", "exit 77", "|| true"):
-            assert token not in text, f"the wrapper carries {token!r}: a journey that cannot run must fail"
-        assert text.count("env -i") >= 3
-        assert "NX_NO_TELEMETRY=1" in text and "UV_OFFLINE=1" in text and "UV_PYTHON_DOWNLOADS=never" in text
-        assert "SETUP JOURNEY FAILED" in text
+    """``setup-journey.sh`` run for real against stand-ins for ``uv`` (and ``uname``), on a PATH of symlinks to the
+    few tools it uses, so what a journey that cannot run does is observed, not read off the script's text."""
 
-    def test_offline_runs_under_a_kernel_witness_that_fails_when_it_is_missing(self) -> None:
-        text = WRAPPER.read_text(encoding="utf-8")
-        assert "trace=connect" in text and "sandbox-exec" in text and "--check-trace" in text and "--witness-control" in text
-        # Each tool's absence, a host with neither, and a witness that fails its control are named failures.
-        for message in ("strace is not installed", "/usr/bin/sandbox-exec is not on this host", "no network witness for",
-                        "did not flag a connect to 192.0.2.1", "did not cut an outside connect"):
-            assert message in text, message
-        assert "_fail" in text and "exit 77" not in text
+    _TOOLS = ("bash", "env", "dirname", "mktemp", "mkdir", "sed", "tr", "cut", "rm", "cat", "grep", "head", "wc",
+              "date", "basename", "git", "sh", "tail")
 
-    def test_the_driver_has_no_skip_path_and_fails_on_a_network_attempt(self) -> None:
-        text = LIB.read_text(encoding="utf-8")
-        assert "pytest.skip" not in text and "SkipTest" not in text
-        assert "the network was asked for" in text and "SETUP JOURNEY PASSED" in text
+    def _run(self, tmp_path: Path, *, uv_build_ok: bool, uname: str | None, args: tuple[str, ...] = ()):
+        bindir = tmp_path / "bin"
+        bindir.mkdir()
+        for tool in self._TOOLS:
+            found = shutil.which(tool)
+            if found:
+                (bindir / tool).symlink_to(found)
+        (bindir / "python3").symlink_to(sys.executable)
+        record = tmp_path / "uv-env.txt"
+        (bindir / "uv").write_text(
+            "#!/bin/sh\n"
+            'case "$1" in\n'
+            '  python) [ "$2" = dir ] && echo /nonexistent-uv-python; exit 0 ;;\n'
+            f'  build) env > "{record}"; {"exit 0" if uv_build_ok else "exit 1"} ;;\n'
+            "  *) exit 0 ;;\nesac\n")
+        (bindir / "uv").chmod(0o755)
+        if uname is not None:
+            (bindir / "uname").write_text(f"#!/bin/sh\necho {uname}\n")
+            (bindir / "uname").chmod(0o755)
+        else:
+            (bindir / "uname").symlink_to(shutil.which("uname"))
+        seed = tmp_path / "empty-seed"
+        seed.mkdir()
+        env = {"HOME": str(tmp_path / "home"), "PATH": str(bindir), "TMPDIR": str(tmp_path), "NX_JOURNEY_SEED": str(seed),
+               "NX_CANARY_FROM_THE_HOST": "leaked"}
+        (tmp_path / "home").mkdir()
+        done = subprocess.run([str(bindir / "bash"), str(WRAPPER), *args], capture_output=True, text=True, env=env, timeout=60)
+        return done, record
+
+    def test_a_journey_that_cannot_run_fails_with_the_named_line_and_never_skips(self, tmp_path: Path) -> None:
+        done, _ = self._run(tmp_path, uv_build_ok=False, uname=None)
+        assert done.returncode == 1, (done.returncode, done.stdout, done.stderr)
+        assert "SETUP JOURNEY FAILED: the wheel did not build" in done.stderr
+        assert "SETUP JOURNEY PASSED" not in done.stdout
+
+    def test_the_sandbox_gets_offline_settings_and_none_of_the_hosts_environment(self, tmp_path: Path) -> None:
+        _, record = self._run(tmp_path, uv_build_ok=False, uname=None)
+        seen = record.read_text(encoding="utf-8")
+        for setting in ("UV_OFFLINE=1", "UV_PYTHON_DOWNLOADS=never", "NX_NO_TELEMETRY=1"):
+            assert setting in seen.splitlines(), setting
+        assert "NX_CANARY_FROM_THE_HOST" not in seen, "the host's environment reached the sandbox's uv"
+
+    def test_offline_fails_on_a_host_with_no_network_witness(self, tmp_path: Path) -> None:
+        done, _ = self._run(tmp_path, uv_build_ok=True, uname="Plan9")
+        assert done.returncode == 1, (done.returncode, done.stdout, done.stderr)
+        assert "SETUP JOURNEY FAILED: no network witness for Plan9" in done.stderr
+
+    def test_offline_on_linux_fails_when_strace_is_missing(self, tmp_path: Path) -> None:
+        done, _ = self._run(tmp_path, uv_build_ok=True, uname="Linux")
+        assert done.returncode == 1, (done.returncode, done.stdout, done.stderr)
+        assert "SETUP JOURNEY FAILED: strace is not installed" in done.stderr
