@@ -55,8 +55,8 @@ created: store <label>/<title>
 created: dir <path>
 created: worktree <path>
 created: memory threads/tutorial-board-<session id>
-created: asks-record asks/<session id>/<ask id>/<version>
-created: mail <mailbox address> <tuple id>
+created: asks-record asks/<identity id>/<ask id>/<version>
+created: mail mailbox/<identity id> <tuple id>
 next: <n>
 ```
 
@@ -75,13 +75,15 @@ A T3 write to a subject makes a collection that `nx collection list` names by an
 Applied by `cleanup`, `reset` and every Undo before a delete. A line outside its bound is reported and skipped; on a malformed note, `reset` acts only on lines that parse and pass these.
 
 - `scratch`: only ids of T1 entries tagged `tutorial`. Read tags with `mcp__plugin_conexus_nexus__scratch` action `list` and a `limit` high enough to cover every entry; `get` and `search` print no tags. `list` prints 8-character id prefixes, so match a `created: scratch` id of at least 8 characters to a listed row by prefix. The tag test is membership in that row's printed tag list, not a substring. An id absent from `list` is reported and its line kept.
-- `memory` and `asks-record`: the title carries a lower-case canonical UUID that is on one of this note's own `session:` lines, and project and title match the kind: `tutorial-scratch` with `<session id>-<title>`, `threads` with `tutorial-board-<session id>`, `asks` with `<session id>/<ask id>/<version>`. Delete by exact title; never a whole T2 project.
+- `memory`: the title carries a lower-case canonical UUID that is on one of this note's own `session:` lines, and project and title match the kind: `tutorial-scratch` with `<session id>-<title>`, `threads` with `tutorial-board-<session id>`. Delete by exact title; never a whole T2 project.
+- `asks-record`: project `asks`, title `<identity id>/<ask id>/<version>`, and the title's first segment equals the identity `nx identity show` prints for this session. A session that prints no identity reports the line and keeps it. Delete by exact title; never a whole T2 project.
 - `store` and `collection`: only a label on a `sandbox_label:` line.
 - `sandbox_dir:` is honoured only when it passes the dir test, applied to its resolved path (symbolic links resolved): the final component starts with `tutorial-sandbox-` and the path lies inside the OS temporary location's real path. Removal uses the resolved path. A `dir` is removed only when it equals a `sandbox_dir:` that passes. A `worktree` is removed only when its real path, symbolic links resolved, lies inside the real path of that validated `sandbox_dir:`. A `sandbox_dir:` that fails is reported and nothing under it is removed.
 
 ## Rules
 
 - Stay inside the sandbox: T1 entries tagged `tutorial`; T2 projects `tutorial-scratch` and `tutorial`; the T3 subject the learner names (default `tutorial-scratch`); the temporary directory. Beyond them a lesson writes only the two records of lesson 5 and the mail rows of lessons 4 and 5, to the learner's own mailbox, claimed and acknowledged in the lesson's Do (or by the drain hook first, which the lesson reports).
+- Mail goes to `mailbox/<identity id>`, the id `nx identity show` prints, never to a session id. A session bound to no identity (`nx identity show` prints an error such as "this process holds no identity") skips lessons 4 and 5: an expected skip, named in the Check, writing nothing.
 - Never ask for, show or pass a token, key or password. Setup goes through `/conexus:setup`.
 - Never change telemetry, the user's settings file, or another project's files.
 - Show every command before it runs.
