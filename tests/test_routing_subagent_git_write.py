@@ -187,20 +187,35 @@ def linked_worktree(shared_repo: pathlib.Path, tmp_path: pathlib.Path) -> pathli
 # ---------------------------------------------------------------------------
 
 
-def test_the_one_copy_is_wired():
+def test_the_one_copy_is_wired(shared_repo):
+    """Drive the plugin's hooks.json as the harness would: every script its Bash PreToolUse entries name gets a
+    subagent's `git commit` payload, and exactly the guard answers deny. A guard that is unwired (an entry dropped or
+    pointing at another file) leaves nothing denying; a second copy in the wheel would not be imported from here."""
     hooks = json.loads((PROJECT_ROOT / "conexus" / "hooks" / "hooks.json").read_text(encoding="utf-8"))
-    declared: list[str] = []
+    scripts: list[pathlib.Path] = []
     for entry in hooks["hooks"]["PreToolUse"]:
+        if "Bash" not in entry.get("matcher", "").split("|"):
+            continue
         for h in entry.get("hooks", []):
-            if isinstance(h, dict):
-                declared.extend(a for a in h.get("args", []) if isinstance(a, str))
-    wired = "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/routing/" + SCRIPT.name
-    assert wired in declared, f"hooks.json PreToolUse does not run {SCRIPT.name}: {declared}"
-    assert SCRIPT.is_file()
+            for arg in h.get("args", []) if isinstance(h, dict) else []:
+                if isinstance(arg, str) and arg.endswith(".py"):
+                    scripts.append(PROJECT_ROOT / "conexus" / arg.replace("${CLAUDE_PLUGIN_ROOT}/", ""))
+    assert scripts and all(p.is_file() for p in scripts), scripts
+    env = {**os.environ, "NX_HOOK_PYTHON": sys.executable}
+    denying = []
+    for script in scripts:
+        proc = subprocess.run([sys.executable, str(HARNESS), str(_CURRENT_HOME[0]), str(script)],
+                              input=json.dumps(_payload("git commit -m msg", cwd=str(shared_repo))), capture_output=True,
+                              text=True, timeout=20, env=env, encoding="utf-8")
+        if proc.returncode == 0 and proc.stdout and json.loads(proc.stdout)["hookSpecificOutput"].get("permissionDecision") == "deny":
+            denying.append(script)
+    assert denying == [SCRIPT], f"hooks.json PreToolUse runs {[p.name for p in scripts]}; the guard must be the one that denies: {denying}"
     assert "subagent_git_write_requires_orchestrator:" in (ROUTING / "registry.yaml").read_text(encoding="utf-8")
-    assert not (PROJECT_ROOT / "src" / "nexus" / "hooks" / "subagent_git_write_gate.py").exists(), (
-        "a second copy of the guard is back in the wheel"
-    )
+    try:
+        second_copy = importlib.util.find_spec("nexus.hooks.subagent_git_write_gate")
+    except ModuleNotFoundError:
+        second_copy = None
+    assert second_copy is None, "a second copy of the guard is importable from the wheel"
 
 
 # ---------------------------------------------------------------------------
