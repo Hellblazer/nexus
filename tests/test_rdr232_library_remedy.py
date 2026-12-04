@@ -17,6 +17,7 @@ and the real library check, so each claim in the remedy text is shown by what th
 from __future__ import annotations
 
 import inspect
+import re
 import shutil
 from pathlib import Path
 
@@ -138,9 +139,31 @@ def test_the_warning_carries_the_remedy_and_nothing_shorter() -> None:
     assert event["remedy"] == el.LIBRARY_REMEDY and event["undeclared_builtin_names"] == ["default (id 3)"]
 
 
+def _remedy_commands() -> set[str]:
+    """The ``nx answer-plan <sub>`` commands the product's own remedy text tells the user to run."""
+    return set(re.findall(r"nx answer-plan ([a-z]+)", el.LIBRARY_REMEDY))
+
+
+def test_every_command_the_remedy_names_exists() -> None:
+    from click.testing import CliRunner
+
+    from nexus.cli import main
+
+    subs = _remedy_commands()
+    assert {"reseed", "show", "delete", "list"} <= subs, subs
+    for sub in sorted(subs):
+        done = CliRunner().invoke(main, ["answer-plan", sub, "--help"])
+        assert done.exit_code == 0, (sub, done.output)
+
+
 @pytest.mark.parametrize("path", ["docs/configuration.md", "docs/cli-reference.md"])
-def test_the_docs_do_not_promise_that_a_reseed_alone_clears_it(path: str) -> None:
+def test_the_docs_carry_the_words_and_the_delete_command_the_product_remedy_names(path: str) -> None:
+    """The docs must say what the product's remedy says: both ways a reseed can leave the row (the quoted warning
+    words, from the constant itself) and the delete command with the row it names."""
     text = (Path(__file__).resolve().parents[1] / path).read_text(encoding="utf-8")
-    # the three facts of LIBRARY_REMEDY, in the docs' words: both ways a reseed can leave the row, and the delete
-    for needle in ("seed load error", "not reconciled", "library row id=N", "nx answer-plan delete N"):
-        assert needle in text, f"{path} does not say {needle!r} about library_not_reseeded"
+    quoted = re.findall(r"'([a-z ]+)'", el.LIBRARY_REMEDY)
+    assert {"seed load error", "not reconciled"} <= set(quoted), quoted
+    for words in quoted:
+        assert words in text, f"{path} does not say {words!r} about library_not_reseeded"
+    assert "library row id=N" in el.LIBRARY_REMEDY and "library row id=N" in text
+    assert "nx answer-plan delete N" in el.LIBRARY_REMEDY and "nx answer-plan delete N" in text
