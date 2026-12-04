@@ -133,14 +133,28 @@ NUMERIC_MODULES = (
 ALARM_KEYS = ("alarm_line", "alarm_excess_lines", "alarm_total_bytes")
 #: A module that prints several value lines is reviewed on one of them: the DDL fan-in's migration DDL (the other, the WAL bytes,
 #: is on the same fan-in's summary, not in a second review row).
-NUMERIC_VALUE_KEYS = {"scripts/ddl_ratchet.py": "migration_ddl_per_worker",
-                      "tests/_collection_name_census_report.py": "collection_name_parse_census",
-                      "tests/test_host_harness_scratch_scope_lint.py": "host_harness_scratch_scope_lint",
-                      "tests/test_nexus_config_dir_setattr_lint.py": "nexus_config_dir_by_value_imports",
-                      "tests/test_engine_test_http_timeout_lint.py": "engine_test_http_timeout_bare_clients",
-                      "tests/_pipefail_or_true_report.py": "pipefail_early_exit_consumer_lint",
-                      "tests/_cc_validation_scenario_count.py": "cc_validation_plugin_install",
-                      "tests/_taxonomy_write_site_report.py": "storage_boundary_lint"}
+NUMERIC_VALUE_KEYS: dict[str, str | tuple[str, ...]] = {
+    "scripts/ddl_ratchet.py": "migration_ddl_per_worker",
+    "tests/_collection_name_census_report.py": "collection_name_parse_census",
+    "tests/test_host_harness_scratch_scope_lint.py": "host_harness_scratch_scope_lint",
+    # A module that prints several value lines lists every key, the first the primary: its series, trend and headroom are the row's, and
+    # each other key's series and headroom are in the row's ``extra_values`` (and any key over its own line makes a run failing).
+    "tests/test_nexus_config_dir_setattr_lint.py": ("nexus_config_dir_by_value_imports", "nexus_config_dir_setattr_exemptions"),
+    "tests/test_engine_test_http_timeout_lint.py": ("engine_test_http_timeout_bare_clients", "engine_test_http_timeout_timeoutless_requests"),
+    "tests/test_release_artifact_log_event_rot.py": ("release_artifact_log_event_rot", "release_artifact_log_event_rot_dead_filters"),
+    "tests/test_eval_corpus_lint.py": ("eval_corpus_lint", "eval_corpus_lint_graders"),
+    "tests/_pipefail_or_true_report.py": "pipefail_early_exit_consumer_lint",
+    "tests/_cc_validation_scenario_count.py": "cc_validation_plugin_install",
+    "tests/_taxonomy_write_site_report.py": "storage_boundary_lint",
+}
+
+
+def value_keys(path: str) -> tuple[str, ...]:
+    """The value-line names the review reads for a numeric module, primary first (empty: take the one whose name is in the stem)."""
+    keys = NUMERIC_VALUE_KEYS.get(path, ())
+    return (keys,) if isinstance(keys, str) else tuple(keys)
+
+
 #: What steps 1 to 4 of Phase 1 demote, named as the red-run report names them.
 STEPS_1_4 = frozenset({"storage-touch ratchet", "docs_reference_rot", "mode-declarations census", "module_seam"})
 #: Checks another phase owns, by exact check name or module stem (a pattern would catch ``ddl`` in ``middleware``).
@@ -650,17 +664,18 @@ def evaluate(ctx: Ctx, mod: Module) -> tuple[Row, list[Row]]:
     guards = header.guard_paths if header else ()
     if header is not None and header.klass == "U":
         finding("class: U header on a class_a-marked check: the mark and the class disagree, so it is never due")
-    wanted = NUMERIC_VALUE_KEYS.get(mod.path, "")
+    wanted = (value_keys(mod.path) or ("",))[0]
     name_key = (wanted if any(wanted in s.values for s in ctx.snaps) else next((k for s in ctx.snaps for k in s.values if k in name), "")) \
         if mod.numeric else ""
+    extra_keys = [k for k in value_keys(mod.path)[1:] if k != name_key and any(k in s.values for s in ctx.snaps)] if mod.numeric else []
 
     def usable(s: Snap) -> bool:
         return name_key in s.values if mod.numeric else s.has_items and s.examined(mod.path) >= 1
 
     def failing(s: Snap) -> list[str]:
         if mod.numeric:
-            value, alarm = s.values[name_key]
-            return ["over the alarm line"] if value > alarm else []
+            over = [k for k in (name_key, *extra_keys) if k in s.values and s.values[k][0] > s.values[k][1]]
+            return ["over the alarm line"] if over else []
         return s.items.get(name, [])
 
     same = [c for c in _prior_checks(ctx, name) if c["demotion_sha"] == sha]
@@ -753,6 +768,13 @@ def evaluate(ctx: Ctx, mod: Module) -> tuple[Row, list[Row]]:
                             "alarm_line": _num(s.values[name_key][1])} for s in window]
         entry["trend"] = _num(counts[-1] - counts[0]) if len(counts) >= 2 else None
         entry["headroom"] = _num(window[-1].values[name_key][1] - window[-1].values[name_key][0]) if window else None
+        if extra_keys:
+            entry["extra_values"] = {
+                k: {"values": [{"sha": s.sha, "date": s.date.isoformat(), "value": _num(s.values[k][0]), "alarm_line": _num(s.values[k][1])}
+                               for s in window if k in s.values],
+                    "headroom": next((_num(s.values[k][1] - s.values[k][0]) for s in reversed(window) if k in s.values), None),
+                    "trend": (lambda v: _num(v[-1] - v[0]) if len(v) >= 2 else None)([s.values[k][0] for s in series if k in s.values])}
+                for k in extra_keys}
     else:
         entry["runs"] = [{"sha": s.sha, "date": s.date.isoformat(), "failing_items": len(failing(s)), "passed": s.passed,
                           "failed": s.failed, "skipped": s.skipped, "errored": s.errored, "examined": s.examined(mod.path)} for s in window]
@@ -819,6 +841,8 @@ def build_record(repo: Path, rev: str, since: date, until: date, art: Path, prio
                "reopen_condition": "", "evidence": {}}
         if c["kind"] == "numeric":
             row.update(headroom=c.get("headroom"), trend=c.get("trend"))
+            if c.get("extra_values"):   # a module that prints several value lines: each other line's headroom and trend reach the row
+                row["extra_values"] = {k: {"headroom": v["headroom"], "trend": v["trend"]} for k, v in c["extra_values"].items()}
         due.append(row)
     inventory = class_a_inventory(repo, rev)
     clocked = {m.path for m in modules}
@@ -878,6 +902,7 @@ def render_markdown(rec: Row) -> str:
                 "`non_substantive_reason` on that catch.", ""]
         for e in rec["due_for_deletion"]:
             extra = f"; headroom {e['headroom']}, trend {e['trend']}" if "headroom" in e else ""
+            extra += "".join(f"; {k} headroom {v['headroom']}, trend {v['trend']}" for k, v in e.get("extra_values", {}).items())
             prev = f"; PREVIOUS REVIEW KEPT IT: {e['previous_keep_reason']}" if e["previous_keep_reason"] else ""
             out.append(f"- `{e['check']}` ({e['module']}, {e['days_since_demotion']} days, no catch, {e['opportunity']} commit(s) touched its guards in the window"
                        f"{extra}): disposition `{e['disposition']}`; {len(e['marked_tests'])} marked test(s), {len(e['unmarked_tests'])} unmarked left in the module{prev}")
