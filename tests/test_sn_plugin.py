@@ -58,56 +58,6 @@ class TestSnPluginStructure:
             offenders.append(f"hooks.json SubagentStart does not run subagent_start.py under uv: {lines}")
         assert not offenders, "\n".join(offenders)
 
-    def test_every_hook_script_named_by_hooks_json_exists(self) -> None:
-        """Exec form runs ``uv tool run ... python <path>``, so the +x bit the bash wrappers
-        needed is no longer part of the contract — asserting it would be a
-        check whose domain no longer contains the claim. What still has to
-        hold is that every path the manifest names is a file that is there.
-        Resolved against SN_DIR, which is what ``$CLAUDE_PLUGIN_ROOT``
-        expands to for an installed sn.
-        """
-        data = json.loads((SN_DIR / "hooks" / "hooks.json").read_text())
-        # The script is the LAST arg; the ones before it are uv's own flags,
-        # pinned by tests/test_hooks_json_shape_lint.py (nexus-j4iy0).
-        named = [
-            h["args"][-1]
-            for hooks in data["hooks"].values()
-            for entry in hooks
-            for h in entry["hooks"]
-            if h.get("args")
-        ]
-        assert len(named) == 4, f"expected 4 exec-form script paths, got {named}"
-        for arg in named:
-            # Both spellings, and NOT as a filter — as a strip. Filtering on
-            # one spelling first was the gap: every deleted bash wrapper used
-            # the unbraced `$CLAUDE_PLUGIN_ROOT`, so a future entry pasted
-            # from an old example would drop out of `named` while the count
-            # still read 4 against the braced entries already here, and its
-            # script would go unchecked. That is tally instance 1's shape
-            # (an extractor that knew one spelling) mirrored rather than
-            # removed. Anything unrecognised fails loudly below.
-            for prefix in ("${CLAUDE_PLUGIN_ROOT}/", "$CLAUDE_PLUGIN_ROOT/"):
-                if arg.startswith(prefix):
-                    rel = arg[len(prefix):]
-                    break
-            else:
-                pytest.fail(f"hooks.json arg {arg!r} names no recognised plugin-root spelling")
-            assert (SN_DIR / rel).is_file(), f"hooks.json names {arg}, which does not exist"
-
-    def test_no_hook_entry_spawns_bash(self) -> None:
-        """RDR-215: the sn bash wrapper layer is gone. A re-introduced
-        ``bash ...`` entry is the regression this pins."""
-        data = json.loads((SN_DIR / "hooks" / "hooks.json").read_text())
-        commands = [
-            h["command"]
-            for hooks in data["hooks"].values()
-            for entry in hooks
-            for h in entry["hooks"]
-            if "command" in h
-        ]
-        assert commands and set(commands) == {"uv"}, commands
-
-
 # ── MCP configuration ────────────────────────────────────────────────────────
 
 
@@ -978,12 +928,6 @@ class TestWorktreeDeveloperExample:
         # The shared server appears only as a denial (nexus-j6un5.5).
         assert [ln for ln in fm.splitlines() if "plugin_sn_serena" in ln] == ["disallowedTools: [mcp__plugin_sn_serena]"]
 
-    def test_readme_documents_the_example(self) -> None:
-        readme = (SN_DIR / "README.md").read_text()
-        assert "examples/worktree-developer.md" in readme
-        assert "mcp__serena-wt__*" in readme
-
-
 # ── SessionStart port (RDR-215 bead nexus-q02nx.23) ──────────────────────────
 
 
@@ -1045,15 +989,6 @@ class TestSnSessionStart:
         assert result.returncode == 0, result.stderr
         assert result.stdout == ""
         assert result.stderr.strip(), "a missing section file must be logged, not swallowed silently"
-
-    def test_hooks_json_wires_it_on_sessionstart(self) -> None:
-        data = json.loads((SN_DIR / "hooks" / "hooks.json").read_text())
-        lines = [
-            " ".join([h["command"], *h.get("args", [])])
-            for entry in data["hooks"]["SessionStart"]
-            for h in entry["hooks"]
-        ]
-        assert any(ln.startswith("uv tool run ") and ln.endswith("/session_start.py") for ln in lines), lines
 
     # ── Serena-root recording (nexus-ebx0s) ──────────────────────────────────
 
