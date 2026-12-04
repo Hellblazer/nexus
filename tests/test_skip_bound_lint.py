@@ -119,6 +119,14 @@ shrink-only rule below -- do not widen the allowlist for a NEW site; a new
 gate-like environment-keyed skip introduced after this lint lands must
 either carry its own bound or be refused in review.
 
+REPORT MODE (RDR-258 Phase 0 step 5, nexus-2jomg.1). Incident answered: the allowlist's size was an exact per-change ceiling (3 reds in
+the 2026-09-23..11-23 window, none from the count: the reds were unlisted sites; T2 ``nexus/rdr258-phase0-first-report-2026-12-03``
+section 4, item 6). The total of allowlisted sites now fails only above ``ALARM_LINE`` (19, the old ceiling and Sam's line; T2
+``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``, line 6, "no edit"); against ``_ALLOWLIST_TOTAL_BASELINE`` (12 sites in 6
+files) a rise, a fall and every stale entry (a file gone, a local bound now, a budget above the sites found) is a report item.
+Kept failing, because it guards a real defect and not a count: a gate-like skip site with no bound and no allowlist entry
+(``test_scan_partitions_and_prints_counts``); the report line says so too.
+
 Do NOT duplicate
 =================
 
@@ -143,10 +151,17 @@ import ast
 import dataclasses
 import functools
 import pathlib
+import warnings
 
 import pytest
 
+from tests import _count_report as count
+
 pytestmark = pytest.mark.lint
+
+NAME = "skip_bound_lint"
+KEY = "allowlisted_skips"
+HISTORY_ENV = "NX_SKIP_BOUND_LINT_HISTORY"
 
 REPO_ROOT = pathlib.Path(__file__).parent.parent
 TESTS_ROOT = REPO_ROOT / "tests"
@@ -285,14 +300,12 @@ GATE_LIKE_SKIP_ALLOWLIST: dict[str, int] = {
     "tests/scripts/test_reinstall_tool_generations.py": 1,
 }
 
-#: NEVER RAISE this without a fresh review; LOWER it as an allowlist entry
-#: shrinks (a site gets bounded or the file is deleted). This is the
-#: shrink-only tripwire: growing GATE_LIKE_SKIP_ALLOWLIST's sum without also
-#: lowering (or at least not raising) this ceiling fails
-#: test_allowlist_is_shrink_only. Seeded 2026-09-17 at 16, raised to 19 the
-#: same day when three gate-like files the filename rule missed were named
-#: in _GATE_LIKE_BY_NAME: a correction to the partition, not new debt.
-_ALLOWLIST_TOTAL_CEILING = 19
+#: Sam's line (2026-12-04): the allowlist's total fails only above it. It is the ceiling the file always carried: NEVER RAISE it
+#: without a fresh review. The count the run reports against is ``_ALLOWLIST_TOTAL_BASELINE``: LOWER it as an entry shrinks (a site
+#: gets bounded or the file is deleted). Seeded 2026-09-17 at 16, raised to 19 the same day when three gate-like files the filename
+#: rule missed were named in _GATE_LIKE_BY_NAME: a correction to the partition, not new debt.
+ALARM_LINE = 19
+_ALLOWLIST_TOTAL_BASELINE = 12
 
 
 @dataclasses.dataclass(frozen=True)
@@ -803,44 +816,48 @@ def test_unconditional_skip_is_not_a_site(tmp_path):
     assert matched == []
 
 
-def test_allowlist_is_shrink_only():
-    """Shrink-only: the allowlist's sum may only go down from
-    ``_ALLOWLIST_TOTAL_CEILING``, never up without a deliberate edit to the
-    ceiling itself; every entry must still name a live file that still
-    carries at least that many gate-like unbounded-by-token sites (a stale
-    entry claiming more debt than exists must fail)."""
-    total = sum(GATE_LIKE_SKIP_ALLOWLIST.values())
-    assert total <= _ALLOWLIST_TOTAL_CEILING, (
-        f"GATE_LIKE_SKIP_ALLOWLIST sum ({total}) exceeds "
-        f"_ALLOWLIST_TOTAL_CEILING ({_ALLOWLIST_TOTAL_CEILING}) -- a wider "
-        "allowlist needs a deliberate ceiling bump in this same commit, "
-        "with its own reason, never a silent grow."
-    )
-
-    result = _live_scan()
+def _stale_entries(allowlist: dict[str, int], result: ScanResult) -> list[str]:
+    """Each allowlist entry that no longer matches the tree: its file is gone, it carries a local bound now, or its budget is
+    above the gate-like sites found (a free slot a future unreviewed site could occupy)."""
     by_file: dict[str, int] = {}
     for site in result.gate_like_sites:
         by_file[site.file] = by_file.get(site.file, 0) + 1
-
     stale: list[str] = []
-    for file, budget in GATE_LIKE_SKIP_ALLOWLIST.items():
+    for file, budget in allowlist.items():
         if not (REPO_ROOT / file).is_file():
-            stale.append(f"{file}: file no longer exists")
+            stale.append(f"stale entry {file}: file no longer exists")
             continue
         tree = _parse_for_bound_check(file)
         if tree is not None and _has_local_bound(tree):
-            stale.append(
-                f"{file}: now carries a local bound -- allowlist entry "
-                "is no longer needed, lower it to 0 and delete it"
-            )
+            stale.append(f"stale entry {file}: now carries a local bound; lower it to 0 and delete it")
             continue
         actual = by_file.get(file, 0)
         if actual < budget:
-            stale.append(
-                f"{file}: allowlist budget {budget} exceeds the {actual} "
-                "gate-like skip site(s) actually found -- lower the entry"
-            )
-    assert stale == [], "stale GATE_LIKE_SKIP_ALLOWLIST entr(y/ies):\n" + "\n".join(stale)
+            stale.append(f"stale entry {file}: budget {budget} exceeds the {actual} gate-like skip site(s) found; lower the entry")
+    return stale
+
+
+def _assess(allowlist: dict[str, int], stale: list[str], alarm_line: int = ALARM_LINE, env: count.Environment | None = None) -> count.Assessment:
+    """The verdict of one run: the allowlist's total against Sam's line, a rise or a fall against the baseline and every stale entry
+    as report items. An unlisted site is not here: it is ``test_scan_partitions_and_prints_counts``, pass/fail."""
+    total = sum(allowlist.values())
+    return count.assess(
+        name=NAME, key=KEY, live_total=total, pin=_ALLOWLIST_TOTAL_BASELINE, alarm_line=alarm_line,
+        notes=[*count.moves("total", {"allowlisted skip sites": total}, {"allowlisted skip sites": _ALLOWLIST_TOTAL_BASELINE}), *stale],
+        previous_runs=env.previous if env else (), label=env.label if env else "", unit="allowlisted skip sites",
+        context="nexus-q6zww; alarm line RDR-258 Phase 0 step 5; a site with no bound and no entry stays a failure",
+        directive="Bound the new skips instead of allowlisting them; if one must be listed, give it a reason at its entry.",
+    )
+
+
+def test_allowlist_total_is_within_its_alarm_line():
+    """Fails only above ``ALARM_LINE``; a rise, a fall and every stale entry are report items (unlisted sites stay a failure)."""
+    env = count.environment(KEY, HISTORY_ENV)
+    outcome = _assess(GATE_LIKE_SKIP_ALLOWLIST, _stale_entries(GATE_LIKE_SKIP_ALLOWLIST, _live_scan()), env=env)
+    count.publish(outcome, env, KEY, "skip-bound lint: allowlisted gate-like skips", "skip-bound-lint")
+    if outcome.failed:
+        pytest.fail(outcome.failure())
+    warnings.warn(outcome.report(), stacklevel=1)  # tests/_report_mode_plugin.py prints the line again at line start
 
 
 def test_known_detector_gaps_are_still_real():

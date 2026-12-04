@@ -162,7 +162,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 
 ## The table
 
-351 modules: 122 class U, 229 class A.
+352 modules: 122 class U, 230 class A.
 
 | Module | Class | Owner | Why |
 | --- | --- | --- | --- |
@@ -479,7 +479,8 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_shipped_procedures_lint.py` | U | client | shipped procedures parse and reach a built wheel |
 | `tests/test_shipped_text_names_no_retired_store.py` | U | docs | text a user reads names the storage nexus has |
 | `tests/test_skill_routing_census.py` | A | plugin | tests of a measurement instrument for skill routing; no failure a user receives |
-| `tests/test_skip_bound_lint.py` | A | test-harness | environment-keyed skips have a bound (non-vacuity) |
+| `tests/test_skip_bound_lint.py` | A | test-harness | environment-keyed skips have a bound (non-vacuity); the allowlist total is report mode, fails only above 19 (Sam 2026-12-04); an unlisted unbounded site still fails |
+| `tests/test_skip_bound_lint_report_mode.py` | A | test-harness | tests of the skip-bound lint's report mode and its 19 alarm line |
 | `tests/test_spawn_tripwire.py` | A | client | a tripwire that only logs when a spawn runs from a stale generation; it never fails a user |
 | `tests/test_stale_dim_table_reference_lint.py` | A | engine | retired table names stay out of the repo |
 | `tests/test_storage_boundary_lint.py` | A | client | no storage opens outside the substrate: architecture rule |
