@@ -56,8 +56,9 @@ widens the fifth and adds the rest:
 - ``regex_prefix``: ``re.compile`` of a literal that opens on a collection
   prefix (``quarantine-``, ``code__``): a regex parse of a name outside
   ``corpus.py``.
-- ``fnmatch``: every ``fnmatch`` / ``fnmatchcase`` call. Each is labelled in
-  the ledger as a label pattern, a file path or routing.
+- ``fnmatch``: every ``fnmatch`` / ``fnmatchcase`` call. One that matches a glob the user configured against a label,
+  or a source path, is removed by judgement (``tests/_collection_name_census_exclusions.py``); one that remains is
+  labelled in the ledger as a label pattern or routing.
 
 ``taxonomy__`` joined the prefix set (the routing census scans it).
 
@@ -93,7 +94,7 @@ outside ``corpus.py`` (``doc/ref_scanner.py``). Over-matches fail loud, not
 silent: ``.count("__")`` on non-name text, or a dunder not in ``_PY_DUNDERS``.
 
 THE LEDGER. Every hit is one site. A site carries one class from
-:data:`CLASSES` (the RDR's five, the two non-parse labels for ``fnmatch``,
+:data:`CLASSES` (the RDR's five, the one non-parse label for ``fnmatch``,
 and ``holdover``). A ``holdover`` is a site no final class fits yet; its note
 must name the Phase 2 step (``P2.n``) that moves it, and the census test
 checks that. The ledger is a table of :class:`Site` entries, content-anchored
@@ -139,12 +140,14 @@ SHAPES = (
     "fnmatch",
 )
 
-#: The RDR-229 Technical Design item 1 classes, then the two labels for a
-#: ``fnmatch`` that is not a parse (item 4), then the explicit holdover.
+#: The RDR-229 Technical Design item 1 classes, then the one label for a
+#: configured-glob ``fnmatch`` whose rendered name keeps its meaning tied to the name grammar (item 5), then the explicit
+#: holdover. (A ``fnmatch`` over a file path, or over a glob the user configured against a label, is no site: it is
+#: removed by ``tests/_collection_name_census_exclusions.py``, so there is no label for it.)
 PARSE_CLASSES = (
     "mint", "migration-source", "diagnostic", "routing", "uri-classifier",
 )
-NON_PARSE_CLASSES = ("label-pattern", "file-path")
+NON_PARSE_CLASSES = ("label-pattern",)
 CLASSES = (*PARSE_CLASSES, *NON_PARSE_CLASSES, "holdover")
 
 _STR_SPLITTERS = ("split", "rsplit", "partition", "rpartition")
@@ -851,7 +854,7 @@ def ledger_problems(sites: list[Site]) -> list[str]:
         if s.cls == "holdover" and not _STEP_RE.search(s.note):
             problems.append(f"{where}: a holdover's note must name the Phase 2 step (P2.n) that moves it")
         if s.shape == "fnmatch" and s.cls not in (*NON_PARSE_CLASSES, "routing"):
-            problems.append(f"{where}: an fnmatch is a label-pattern, a file-path or routing, not {s.cls!r}")
+            problems.append(f"{where}: an fnmatch is a label-pattern or routing, not {s.cls!r}")
         if s.shape != "fnmatch" and s.cls in NON_PARSE_CLASSES and not _is_typed_label_site(s):
             problems.append(
                 f"{where}: {s.cls!r} is for an fnmatch; a {s.shape} site is a parse class "

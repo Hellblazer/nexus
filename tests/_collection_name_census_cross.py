@@ -151,8 +151,8 @@ def root_hit_exclusions() -> frozenset[tuple[str, int, str]]:
     """THE ROOT RULE, in one place (RDR-229 P2.7): a function is a parser root iff
     it holds at least one counted PARSE-CLASS site now. The hits that are not root
     evidence are the ``EXCLUDED_SITES`` and every ledger site classed with a
-    non-parse label (``label-pattern``, ``file-path``): RDR Technical Design item 1
-    names five parse classes, and a label the user typed or a source path takes no
+    non-parse label (``label-pattern``): RDR Technical Design item 1
+    names five parse classes, and a label the user typed takes no
     part out of a collection name, so a function holding only such sites is not a
     parser and its callers are not counted. Derived from the ledger on every scan,
     never a list; a site the ledger does not label is evidence (and fails the

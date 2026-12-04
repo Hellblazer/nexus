@@ -257,8 +257,7 @@ call graph (23 helpers), not the three typed in
 census is now a per-site LEDGER (``tests/_collection_name_census_ledger.py``,
 content-anchored the way the exclusions are): each site carries one class from
 the RDR's set (mint, migration source, diagnostic, routing, URI-string
-classifier) or one of the two non-parse fnmatch labels (label pattern, file
-path) or an explicit holdover with a note naming the step that moves it, and
+classifier) or the non-parse fnmatch label (label pattern; the file-path label went at P4.3) or an explicit holdover with a note naming the step that moves it, and
 a live site with no entry is refused, naming file, line and shape. The pin is
 the measured total, per class and per shape; the per-file table below is
 derived from the ledger. 197 sites are new: 130 more calls to derived
@@ -859,22 +858,22 @@ def test_the_census_refuses_a_bad_class_a_bare_holdover_and_a_mislabelled_fnmatc
         site("c", "startswith", "holdover", "P2.9"),
         site("d", "fnmatch", "mint"),
         site("e", "startswith", "label-pattern"),
-        site("f", "const_prefix", "file-path"),
+        site("f", "fnmatch", "file-path"),
         site("g", "startswith", "holdover", "needs an owner"),
         site("h", "fnmatch", "label-pattern"),
-        site("i", "fnmatch", "file-path"),
         site("j", "fstring_prefix", "label-pattern", LABEL_TYPED),
         site("k", "fstring_prefix", "label-pattern", "any note at all"),
     ])
-    assert len(problems) == 7, problems
+    assert len(problems) == 8, problems
     assert "class 'parse'" in problems[0]
     assert "Phase 2 step (P2.n)" in problems[1]
-    assert "an fnmatch is a label-pattern" in problems[2]
+    assert "an fnmatch is a label-pattern or routing" in problems[2]
     assert "'label-pattern' is for an fnmatch" in problems[3]
-    assert "'file-path' is for an fnmatch" in problems[4]
-    assert "Phase 2 step (P2.n)" in problems[5]
+    # the retired file-path label is refused as an unknown class (and as a mislabelled fnmatch)
+    assert "class 'file-path' is not one of" in problems[4] and "an fnmatch is a label-pattern or routing" in problems[5]
+    assert "Phase 2 step (P2.n)" in problems[6]
     # a non-fnmatch label-pattern is allowed only with the named LABEL_TYPED note, not any note
-    assert "'label-pattern' is for an fnmatch" in problems[6] and "'k'" in problems[6]
+    assert "'label-pattern' is for an fnmatch" in problems[7] and "'k'" in problems[7]
     assert not [p for p in problems if "'j'" in p]
 
 
@@ -899,17 +898,12 @@ def _by_class(cls: str) -> list[_scan.Site]:
     return [s for s in LEDGER if s.cls == cls]
 
 
-def test_no_fnmatch_is_a_census_site() -> None:
-    """P4.3 non-mint subset (nexus-p2m1x.37): a ``fnmatch`` call matches a glob a user configured against a label, or a
-    source path against an ignore or include glob. Neither reads a fact out of a collection name, so the census removes all
-    15 by judgement (``_EXCLUDED_SITES``), the ledger holds none, and the live count of the shape is zero. A glob that
-    spells a shipped content-type default (``code__*``) is the ``glob_default`` shape, which this does not touch."""
-    assert not [s for s in LEDGER if s.shape == "fnmatch"]
-    live = _collection_name_parse_sites()
-    assert not [f"{rel}:{ln}" for rel, hits in live.items() for ln, shape in hits if shape == "fnmatch"]
-    assert "fnmatch" not in SHAPE_PIN
-    excluded = [shape for _rel, _anchor, shape in _EXCLUDED_SITES if shape == "fnmatch"]
-    assert len(excluded) == 15
+def test_the_ledger_holds_no_file_path_class() -> None:
+    """P4.3 non-mint subset (nexus-p2m1x.37): a ``fnmatch`` over a source path reads no collection name, so the census
+    removes it by judgement (``_EXCLUDED_SITES``) and the ledger has no class for it. The class is gone from the
+    vocabulary, so a ledger entry that names it is refused by ``ledger_problems``."""
+    assert not [s for s in LEDGER if s.cls == "file-path"]
+    assert "file-path" not in _scan.CLASSES and "file-path" not in CLASS_PIN
 
 
 #: The files whose ``fnmatch`` calls match source file paths, never a collection name.
@@ -921,18 +915,11 @@ _FILE_PATH_FNMATCH_FILES = (
 def test_a_fnmatch_over_a_file_path_is_not_a_census_site() -> None:
     """P4.3 non-mint subset (nexus-p2m1x.37): ``exporter``'s include and exclude filter, ``indexer_utils``' glob walk and
     ``nx catalog sensitive``'s path filter read a source path, so the census removes them by judgement (five entries of
-    ``_EXCLUDED_SITES``) and no ledger entry carries them. Each is still a real raw match, which
-    ``test_excluded_sites_are_real_matches_not_omissions`` checks."""
+    ``_EXCLUDED_SITES``). Each is still a real raw match, which ``test_excluded_sites_are_real_matches_not_omissions``
+    checks; here the live count holds none of them."""
     live = _collection_name_parse_sites()
     leaked = [f"{rel}:{ln}" for rel in _FILE_PATH_FNMATCH_FILES for ln, shape in live.get(rel, []) if shape == "fnmatch"]
     assert not leaked, f"file-path fnmatch sites still counted: {leaked}"
-    excluded_fnmatch = {
-        rel: sum(1 for (_ln, shape) in by if shape == "fnmatch")
-        for rel, by in _resolve_excluded_sites()[0].items() if rel in _FILE_PATH_FNMATCH_FILES
-    }
-    assert excluded_fnmatch == {
-        "src/nexus/commands/catalog_cmds/sensitivity.py": 1, "src/nexus/exporter.py": 2, "src/nexus/indexer_utils.py": 2,
-    }
 
 
 def test_the_routing_class_is_measured_not_listed() -> None:
@@ -956,7 +943,7 @@ def test_the_routing_class_is_measured_not_listed() -> None:
     assert uri == {("aspect_readers.py", "const_prefix"), ("note_uri_pairs.py", "sql_prefix")}
 
 
-def test_only_the_five_rdr_classes_and_the_two_fnmatch_labels_are_final() -> None:
+def test_only_the_five_rdr_classes_and_the_fnmatch_label_are_final() -> None:
     """``holdover`` is the one provisional label, and it never stands bare:
     each carries a note that names the Phase 2 step (P2.n) that moves it
     (the P2.2 read-path model reads, the P2.3 write model, the P2.4 taxonomy
@@ -964,7 +951,7 @@ def test_only_the_five_rdr_classes_and_the_two_fnmatch_labels_are_final() -> Non
     without an owner."""
     assert set(_scan.CLASSES) == {
         "mint", "migration-source", "diagnostic", "routing", "uri-classifier",
-        "label-pattern", "file-path", "holdover",
+        "label-pattern", "holdover",
     }
     holdovers = _by_class("holdover")
     assert sum(s.n for s in holdovers) == CLASS_PIN.get("holdover", 0)  # the class is empty: no pin to keep
