@@ -56,11 +56,11 @@ def test_the_cli_plan_json_records_zero_ledger_driven(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("over, fragment", [
-    ({"cloud_engine": "0.1.207"}, "--all-routes"),
-    ({"require_deployed": True}, "--all-routes"),
-    ({"core_only": True}, "--all-routes"),
-    ({"accept_skip": {"/v1/widgets/frob": "internal"}}, "--all-routes"),
-    ({"release": "v1.2.3"}, "--all-routes"),
+    ({"cloud_engine": "0.1.207"}, "--cloud-engine"),
+    ({"require_deployed": True}, "--require-deployed"),
+    ({"core_only": True}, "--core-only"),
+    ({"accept_skip": {"/v1/widgets/frob": "internal"}}, "--accept-skip"),
+    ({"release": "v1.2.3"}, "--release"),
     ({"ledger": Path("wire.md")}, "--ledger"),
     ({"no_ledger_ok": "none shipped"}, "--no-ledger-entries-ok"),
 ])
@@ -93,7 +93,8 @@ def test_the_cli_writes_the_plan_and_prints_the_route_count(tmp_path: Path, caps
                                    ["--ledger", "wire.md"], ["--no-ledger-entries-ok", "none shipped"]])
 def test_the_cli_refuses_all_routes_beside_those_flags(tmp_path: Path, extra: list[str], capsys: pytest.CaptureFixture[str]) -> None:
     assert cl.main(["plan", "--run", RUN, "--all-routes", "--out", str(tmp_path / "p.json"), *extra]) == 2
-    assert "--all-routes" in capsys.readouterr().err and not (tmp_path / "p.json").exists()
+    err = capsys.readouterr().err
+    assert "--all-routes" in err and extra[0] in err.split("not with", 1)[-1] and not (tmp_path / "p.json").exists()
 
 
 def test_sh_plan_only_all_routes_local_vs_local_lists_every_route_and_creates_no_sandbox(tmp_path: Path) -> None:

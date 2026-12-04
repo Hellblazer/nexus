@@ -335,7 +335,7 @@ read red here. Run it inside an announced cloud window, against the cloud test t
 the full text):
 
 ```bash
-uv build --wheel -o output/candidate-wheel/        # a candidate wheel of the tree you will tag, when only the engine is cut
+rm -rf output/candidate-wheel && uv build --wheel -o output/candidate-wheel/   # a candidate wheel of the tree you will tag, when only the engine is cut
 scripts/build-gate-jar.sh
 tests/e2e/cloud-leg.sh --wheel output/candidate-wheel/conexus-*.whl --window <id> \
     --expect-red identity-seat-create@403:"cloud self-seat ships in 0.1.197" \
@@ -381,7 +381,7 @@ Both builds happen in the host's copy of the tree, so they write nothing under `
 which is git-ignored, and Step 3g's `git status --short` stays clean. Step 3i builds its own wheel in `TAG_TREE` into the
 same git-ignored path, one build per tree, so the two legs never write the same files. The copy has its own `.git`
 (lab-remote's header), so its build lease is its own: it does not queue behind Step 3h's legs, which build in the host's
-clone, and it needs no `--lab-run`. `lab-remote` copies the tree as it stands when you launch it, and
+clone, and it needs no `--lab-run`, because `lab-remote` already runs the command in a lab-run grant (its header) and the copy's lease is its own. `lab-remote` copies the tree as it stands when you launch it, and
 `build-gate-jar.sh` stamps the engine's `release.properties` while it builds (it restores the file on exit), so launch this
 step before Step 3i's local `scripts/build-gate-jar.sh` starts, or after it ends; a copy taken mid-stamp is refused by
 the jar build's stamp guard.

@@ -729,8 +729,8 @@ against a local engine. After Step 4b has moved this release's ledger entries to
 (run `scripts/build-gate-jar.sh` first: the local slot boots the gate jar):
 
 ```bash
-uv build --wheel -o dist-candidate/
-tests/e2e/cloud-leg.sh --wheel dist-candidate/conexus-X.Y.Z-py3-none-any.whl --window <window-id> --release vX.Y.Z
+rm -rf output/candidate-wheel && uv build --wheel -o output/candidate-wheel/   # output/ is git-ignored
+tests/e2e/cloud-leg.sh --wheel output/candidate-wheel/conexus-X.Y.Z-py3-none-any.whl --window <window-id> --release vX.Y.Z
 ```
 
 It installs the wheel into a scratch HOME, drives the core write paths (identity-line T2 write, seat and identity,
