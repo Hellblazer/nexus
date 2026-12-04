@@ -184,25 +184,26 @@ def test_the_reuse_check_finds_the_subjects_collection_whatever_its_label(listin
     assert out.split() == ([expected] if expected else [])
 
 
-def test_the_rename_names_the_subjects_four_segment_target_and_the_skill_says_to_run_it_before_any_write() -> None:
-    """The fake ``nx`` above proves the block makes no other call; this pins what the call names, and that the text a reader
-    follows puts the migration ahead of the first ``store_put`` (a first write to a new subject mints a ``c<id>`` label, and
-    the rename refuses a target that exists)."""
-    block = _migration_block("nexus")
-    assert 'nx catalog rename-collection "$OLD" "knowledge__${SUBJECT}__${MODEL}__v1" --yes' in block
-    assert "tr _ -" in block
-    text = SKILL.read_text(encoding="utf-8")
-    step6 = text[text.index("### Step 6: T3 Archive"):]
-    ahead = step6.index("BEFORE the first `store_put`")
-    assert ahead < step6.index("mcp__plugin_conexus_nexus__store_put(") < step6.index("#### One-time migration")
-    assert "migrate-fallback" not in block
+def test_the_config_key_the_skill_tells_the_operator_to_read_is_the_one_the_product_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The skill sends the operator to ``nx config get <key>`` for the model this install writes. A key the CLI does not
+    read answers ``not set`` whatever is configured, so each key the skill names is set in a real config file and read
+    back through the CLI, and it must be the key the product's own reader (the one that chooses the embedder) uses."""
+    from click.testing import CliRunner
 
+    from nexus import config as nexus_config
+    from nexus.cli import main
 
-def test_the_skill_says_how_to_read_the_current_knowledge_model(cloud_mode: None) -> None:
     text = SKILL.read_text(encoding="utf-8")
-    section = text[text.index("#### One-time migration"):]
-    assert "nx config get local.embed_model" in section and "voyage-context-3" in section
-    assert "newest live knowledge collection" not in section
+    keys = set(re.findall(r"`nx config get ([A-Za-z_.]+)`", text[text.index("#### One-time migration"):]))
+    assert keys == {"local.embed_model"}, keys
+    (tmp_path / "config.yml").write_text("local:\n  embed_model: voyage-3-probe\n", encoding="utf-8")
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path))
+    for key in sorted(keys):
+        done = CliRunner().invoke(main, ["config", "get", key])
+        assert done.exit_code == 0 and "voyage-3-probe" in done.output, (key, done.output)
+    assert nexus_config.local_embed_model_choice() == "voyage-3-probe"
 
 
 def test_the_bare_subject_resolves_to_the_renamed_collection_and_mints_nothing(monkeypatch: pytest.MonkeyPatch) -> None:

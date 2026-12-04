@@ -12,14 +12,16 @@ still sends a caller to the form the refusal will remove.
 """
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
+import click
+
+from nexus.cli import main
 from nexus.tables.rdr_research_vocab import CLASSIFICATIONS, METHODS
+from tests._cli_tree import named_commands
 
 _PLUGIN = Path(__file__).parent.parent / "conexus"
 _SKILL = _PLUGIN / "skills" / "rdr-research" / "SKILL.md"
-_BARE_ADD = re.compile(r"rdr-research\s+--\s+add")
 
 
 def _add_section() -> str:
@@ -65,11 +67,38 @@ def test_add_spells_the_vocabulary_as_the_table_does() -> None:
         assert f"`{value}`" in add, f"{value} from rdr-research-vocab.toml is not in the add step"
 
 
-def test_no_plugin_file_sends_a_caller_to_the_bare_argument_add() -> None:
-    stale = [
-        str(p.relative_to(_PLUGIN))
-        for p in sorted(_PLUGIN.rglob("*.md"))
-        if p.name != "CHANGELOG.md" and _BARE_ADD.search(p.read_text())
-    ]
-    assert not stale, f"still naming `nx rdr preamble rdr-research -- add`: {stale}"
-    assert sum(1 for _ in _PLUGIN.rglob("*.md")) > 50, "the sweep found almost nothing to check"
+#: Commands the plugin text names on purpose although the CLI has none, each with the reason.
+NAMED_BUT_GONE = {
+    "guided-upgrade ...": "the upgrade skill names the retired pre-service command to say never to run it",
+}
+
+
+def _resolves(words: list[str]) -> bool:
+    """*words* reach a command or a command group of the real click tree; what follows a command is its arguments."""
+    cmd: click.Command = main
+    for word in words:
+        if not isinstance(cmd, click.Group):
+            return True
+        sub = cmd.get_command(click.Context(cmd), word)
+        if sub is None:
+            return False
+        cmd = sub
+    return True
+
+
+def test_every_nx_command_the_plugin_text_names_exists_in_the_cli() -> None:
+    """A user who follows the plugin's text types the command. Each backticked ``nx ...`` command in a plugin markdown
+    file must resolve through the real click tree (the group name alone counts: prose names ``nx ask`` the way a person
+    does); a command the CLI removed, like the old ``rdr-research -- add`` entry, is found here by name."""
+    named, gone = 0, []
+    for path in sorted(_PLUGIN.rglob("*.md")):
+        if path.name == "CHANGELOG.md":
+            continue
+        for words in named_commands(path.read_text(encoding="utf-8")):
+            named += 1
+            line = " ".join(words)
+            elision = words[:1] == ["..."]  # prose such as `nx ... > run.log`
+            if not elision and not _resolves(words) and line not in NAMED_BUT_GONE:
+                gone.append(f"{path.relative_to(_PLUGIN)}: nx {line}")
+    assert not gone, f"the plugin text names commands the CLI does not have: {gone}"
+    assert named > 200, f"the sweep found only {named} commands to check"
