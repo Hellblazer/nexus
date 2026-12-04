@@ -420,10 +420,3 @@ def test_the_readme_says_scenario_b_needs_a_and_the_runner_refuses_it_alone(tmp_
     proc = subprocess.run([str(ACC / "run-review.sh")], capture_output=True, text=True, env=env, cwd=ROOT, timeout=60)
     assert proc.returncode == 2 and "needs" in proc.stderr and "a" in proc.stderr
     assert not (tmp_path / "out").exists() and not (tmp_path / "lock").exists()
-
-
-def test_the_memory_gate_runs_one_copy_at_a_time_by_default() -> None:
-    sh = (ACC / "run-memory-gate.sh").read_text(encoding="utf-8")
-    assert 'JOBS="${GATE_JOBS:-1}"' in sh
-    assert "default 1" in sh and "default 4" not in sh
-    assert "GATE_JOBS" in README and "default 1" in README

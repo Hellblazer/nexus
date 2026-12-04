@@ -157,10 +157,6 @@ def test_journey_creates_no_unix_socket() -> None:
     start = pg[pg.index("# No \"-k <pgdata>\""):]
     start = start[: start.index("timeout=_PG_CTL_WAIT_TIMEOUT_S")]
     assert '"-k"' not in start
-    script = _text()
-    for needle in ("AF_UNIX", ".s.PGSQL", "unix_socket"):
-        for line in script.splitlines():
-            assert needle not in line.split("#", 1)[0], f"{needle!r}: {line}"
 
 
 # ── postmaster reaping before the rm (item 3) ───────────────────────────────

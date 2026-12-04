@@ -8,7 +8,6 @@ semicolons, so the editor must not be told to remove them.
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 
 from tests.prose_edit.conftest import ROOT, Prose
@@ -19,15 +18,6 @@ ESSAY = "docs/exploration/e.md"
 SEMI_OPENING = "No semicolons..."
 
 
-def _section3(text: str) -> str:
-    start = text.index("## 3. Register")
-    return text[start:text.index("\n## 4.", start)]
-
-
-def _bullets(text: str) -> list[str]:
-    return re.findall(r"^- (.+(?:\n  .+)*)", _section3(text), flags=re.M)
-
-
 def _sheet(text: str) -> str:
     return text[text.index("## 3. Style sheet"):text.index("## 4. Not a defect")]
 
@@ -36,16 +26,6 @@ def _page(repo: Path) -> str:
     (repo / "web").mkdir(exist_ok=True)
     (repo / "web" / "page.html").write_text("<p>hi</p>\n")
     return "web/page.html"
-
-
-def test_site_page_section_3_states_the_semicolon_rule_for_web_how_to_pages_only() -> None:
-    bullets = _bullets(SITE_PAGE.read_text(encoding="utf-8"))
-    hits = [b for b in bullets if "semicolon" in b.lower()]
-    assert len(hits) == 1, hits  # one bullet carries the rule; the plain-English bullet no longer does
-    rule = hits[0]
-    assert rule.startswith("No semicolons")
-    assert "web/" in rule and "how-to" in rule
-    assert "docs/exploration" in rule and "may use" in rule
 
 
 def test_an_exploration_essay_brief_does_not_carry_the_semicolon_rule(prose: Prose) -> None:

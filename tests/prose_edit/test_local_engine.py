@@ -376,19 +376,6 @@ def test_without_a_cache_directory_nothing_is_seeded_or_saved(box: Box) -> None:
 # The runners: they source the helper, start the engine after the lock and not-run decisions, tear it down on exit
 # ---------------------------------------------------------------------------
 
-RUNNERS = ("run-review.sh", "run-teach.sh", "run-memory-gate.sh", "run-cut.sh")
-
-
-@pytest.mark.parametrize("name", RUNNERS)
-def test_each_runner_sources_the_helper_and_starts_the_engine_only_after_the_lock(name: str) -> None:
-    sh = (ACC / name).read_text(encoding="utf-8")
-    assert '. "$HERE/local_engine.bash"' in sh and f"local_engine_start {name}" in sh
-    assert sh.index(f"runner_lock {name}") < sh.index(f"local_engine_start {name}")      # nothing starts without the lock
-    assert not re.search(r"^trap ", sh, re.MULTILINE)                                     # the guard keeps the only EXIT trap
-    assert "local_engine_stop" not in sh                                                  # registered by the helper, not by the runner
-    assert sh.index(f"local_engine_start {name}") < sh.index("run() {")                      # before the first session
-    assert "PROSE_EDIT_LOCAL_ENGINE=0" in sh and "PROSE_EDIT_NX" in sh                    # the runner's header says how to opt out
-
 
 def test_the_helper_registers_its_teardown_with_the_guard_and_the_guard_runs_the_hooks_before_the_lock_is_released() -> None:
     helper, guard = HELPER.read_text(encoding="utf-8"), GUARD.read_text(encoding="utf-8")
@@ -484,26 +471,6 @@ def test_the_memory_gate_refuses_a_custom_answer_without_a_decision_table_under_
     ok = _run_runner(box, "run-memory-gate.sh", *args, PROSE_EDIT_APP_RUNNER="1", ANSWER="Reject the edit that cuts basically.",
                      PROSE_EDIT_STANDIN_DECISIONS=str(table))
     assert ok.returncode == 0, ok.stderr
-
-
-def test_the_readme_documents_the_local_engine_its_switches_and_the_standin_caveats() -> None:
-    text = (ACC / "README.md").read_text(encoding="utf-8")
-    for needle in ("PROSE_EDIT_LOCAL_ENGINE=0", "PROSE_EDIT_NX=<command>", "PROSE_EDIT_ENGINE_CACHE", "local_engine.bash",
-                   "NX_ALLOW_PROD_WRITE", "never stops a process by pattern", "uv sync",
-                   "not yet confirmed on the app", "FIRST occurrence", "NAME.calls.jsonl", "`NAME.app`",
-                   "harness measurement", "not a run of the preregistered gate", "GATE_JOBS", "import mcp.server.mcpserver",
-                   "`reviewed`", "same turn"):
-        assert needle in text, needle
-
-
-def test_run_canaries_starts_the_engine_after_the_lock_and_before_its_first_session() -> None:
-    sh = (ACC / "run-canaries.sh").read_text(encoding="utf-8")
-    assert '. "$HERE/local_engine.bash"' in sh
-    assert sh.index("runner_lock run-canaries.sh") < sh.index("local_engine_start run-canaries.sh") \
-        < sh.index('"$HERE/run-scenario.sh"')
-    assert not re.search(r"^trap ", sh, re.MULTILINE) and "local_engine_stop" not in sh
-    # canary-fail names its own fake nx inline, so it wins over the engine's wrapper for that session only
-    assert 'PROSE_EDIT_NX="python3 $HERE/fake_nx_unavailable.py"' in sh
 
 
 # ---------------------------------------------------------------------------

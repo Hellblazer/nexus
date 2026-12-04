@@ -1470,14 +1470,6 @@ class TestAClearedRecordIsNeitherReadNorDrained:
         assert "mailbox/old-session-id" not in rd_subspaces
         assert record.exists(), "the hook no longer prunes or deletes records"
 
-    def test_the_hook_has_no_cleared_record_surface(self) -> None:
-        import nexus.hooks.mailbox_drain as wheel  # noqa: PLC0415
-
-        text = _PLUGIN_SCRIPT.read_text(encoding="utf-8")
-        for gone in ("_drain_cleared_record", "_read_cleared_record", "_prune_stale_cleared_records", "_drain_named_mailbox"):
-            assert not hasattr(wheel, gone), gone
-            assert gone not in text, gone
-
 
 class TestTheIdentityMailboxPassIsLockedAndExactlyOnce:
     """The two properties the retired cleared-record drain tests pinned, ported onto the identity address

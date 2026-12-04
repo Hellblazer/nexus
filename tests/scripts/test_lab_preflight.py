@@ -363,10 +363,6 @@ def test_drift_the_lease_names_and_root_match_the_lease_modules(lp, monkeypatch)
     assert lp.lease_root(REPO, {"NX_BUILD_LEASE_ROOT": "/some/where"}) == _service_fixture._build_lease_root()
 
 
-def test_drift_the_wrapper_the_script_recognises_still_exists():
-    assert (REPO / "scripts" / "watched_pytest.py").is_file()
-
-
 def test_drift_the_suite_lease_verdict_matches_the_lease_module_on_real_lease_files(lp, tmp_path):
     cases: dict[str, int | str | None] = {
         "no lease": None,

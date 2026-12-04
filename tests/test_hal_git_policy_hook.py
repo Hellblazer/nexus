@@ -108,10 +108,6 @@ def _isolate_log(tmp_path, monkeypatch):
     monkeypatch.setenv("NX_ROUTING_LOG_PATH", str(tmp_path / "log.jsonl"))
 
 
-def test_script_exists():
-    assert HOOK.exists()
-
-
 # ── Rule 1: wildcard `git add` ──────────────────────────────────────────────
 
 

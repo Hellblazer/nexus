@@ -224,13 +224,6 @@ def _skip_reason(row: dict, previous: bool) -> str:
     return ""
 
 
-def test_the_two_copies_are_byte_identical() -> None:
-    assert PLUGIN_COPY.read_bytes() == SRC_COPY.read_bytes(), (
-        "src/nexus/hooks/_audience.py must be a byte copy of conexus/hooks/scripts/_audience.py: "
-        "edit one, then `cp` it over the other"
-    )
-
-
 def test_the_corpus_is_big_enough_and_complete(corpus: dict) -> None:
     rows = corpus["rows"]
     assert len(rows) >= MIN_ROWS

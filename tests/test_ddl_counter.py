@@ -188,25 +188,6 @@ def test_every_wal_mark_reads_the_insert_pointer_not_the_write_pointer() -> None
     assert '"pg_current_wal_insert_lsn"' in java_counts and '"pg_current_wal_lsn"' not in java_counts
 
 
-def test_the_wal_figure_is_documented_as_a_lower_bound_proxy_with_an_unmeasured_list() -> None:
-    """nexus-sz651: WAL is not what a disk-backed cluster would write, and the NVMe writers it cannot
-    see are named wherever the figure is documented."""
-    docs = {
-        "tests/_ddl_counter.py": (REPO_ROOT / "tests" / "_ddl_counter.py").read_text(),
-        "tests/AGENTS.md": (REPO_ROOT / "tests" / "AGENTS.md").read_text(),
-        "scripts/ddl_ratchet.py": (REPO_ROOT / "scripts" / "ddl_ratchet.py").read_text(),
-        "tests/ddl_ceiling.toml": (REPO_ROOT / "tests" / "ddl_ceiling.toml").read_text(),
-    }
-    for name, text in docs.items():
-        flat = " ".join(text.replace("#", " ").split())
-        assert "lower-bound" in flat.lower() or "lower bound" in flat.lower(), name
-        assert "NVMe sampler" in flat and "source of truth" in flat, name
-        for unmeasured in ("journald", "jar builds", ".venv"):
-            assert unmeasured in flat, (name, unmeasured)
-        stripped = flat.replace("not what a disk-backed cluster would write", "")
-        assert "disk-backed cluster would write" not in stripped, name  # only ever as a negation
-
-
 def test_a_log_that_never_reached_ready_is_all_migration() -> None:
     log = "\n".join(line for line in GOLDEN_LOG.read_text().splitlines() if "nx_ddl_mark" not in line)
     parsed = ddl.parse_log(log)

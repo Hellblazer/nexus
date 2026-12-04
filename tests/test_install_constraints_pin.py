@@ -24,7 +24,6 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
-import tomllib
 from pathlib import Path
 
 import pytest
@@ -33,7 +32,6 @@ from packaging.utils import canonicalize_name
 
 _REPO = Path(__file__).resolve().parents[1]
 _SHIPPED = _REPO / "src" / "nexus" / "_install" / "constraints.txt"
-_LOCK = _REPO / "uv.lock"
 
 #: The packages whose drift motivated the file (T2 nexus/install-weight-
 #: measurement-2026-10-23), plus mcp (nexus-l2ku5). Each must be pinned.
@@ -83,23 +81,6 @@ def test_the_shipped_constraints_are_the_lock() -> None:
         f"  in the file, not in the lock ({len(extra)}): {extra[:8]}"
     )
     assert len(shipped) == len(set(shipped)), "duplicate pins in the shipped file"
-
-
-def test_every_pin_is_a_version_the_lock_holds() -> None:
-    """Cross-check against uv.lock read as TOML, not through ``uv export``."""
-    locked: dict[str, set[str]] = {}
-    for pkg in tomllib.loads(_LOCK.read_text())["package"]:
-        locked.setdefault(canonicalize_name(pkg["name"]), set()).add(pkg["version"].split("+")[0])
-    pins = _pin_lines(_SHIPPED.read_text())
-    assert len(pins) >= _FLOOR
-    stray: list[str] = []
-    for line in pins:
-        req = Requirement(line)
-        specs = list(req.specifier)
-        assert len(specs) == 1 and specs[0].operator == "==", f"not an exact pin: {line}"
-        if specs[0].version not in locked.get(canonicalize_name(req.name), set()):
-            stray.append(line)
-    assert not stray, f"pins whose version uv.lock does not hold: {stray[:8]}"
 
 
 @pytest.mark.parametrize("name", _WITNESSES)

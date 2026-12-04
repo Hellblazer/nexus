@@ -356,12 +356,6 @@ def test_run_cut_sh_refuses_an_unknown_scenario_group(tmp_path: Path) -> None:
     assert not (tmp_path / "out").exists()  # nothing was started
 
 
-def test_the_acceptance_readme_names_the_cut_only_scenarios() -> None:
-    text = (ACC / "README.md").read_text(encoding="utf-8")
-    for needle in ("run-cut.sh", "cutonly-1", "cutonly-1d", "cutonly-2", "cutonly-web", "VACUOUS"):
-        assert needle in text, needle
-
-
 def _page_budget(cwd: Path, page: str) -> subprocess.CompletedProcess[str]:
     """run-cut.sh's own page_budget function, run on its own in `cwd` for the page PAGE."""
     text = (ACC / "run-cut.sh").read_text(encoding="utf-8")

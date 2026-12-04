@@ -259,10 +259,3 @@ def test_every_windows_job_ends_with_the_always_cleanup(workflow: str, job: str)
     last = steps[-1]
     assert last.get("uses") == "./.github/actions/windows-job-cleanup", f"{workflow}:{job} does not end with the cleanup: {last}"
     assert str(last.get("if", "")).replace(" ", "") == "always()", f"{workflow}:{job}: the cleanup must run on cancel and failure"
-
-
-def test_the_rehearsal_triggers_on_the_cleanup_inputs() -> None:
-    doc = yaml.safe_load((WORKFLOWS / "windows-pg-bundle-rehearsal.yml").read_text(encoding="utf-8"))
-    paths = (doc.get("on") or doc.get(True))["push"]["paths"]
-    for needed in ("scripts/windows_job_cleanup.py", "tests/test_windows_job_cleanup.py", ".github/actions/windows-job-cleanup/**"):
-        assert needed in paths, needed

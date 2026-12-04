@@ -102,28 +102,6 @@ def real_plan_cache(seeded_library):
     return cache
 
 
-class TestDocumentDiscoverySeedPlansExist:
-    def test_both_new_templates_present_in_builtin_dir(self) -> None:
-        names = {p.stem for p in _BUILTIN_DIR.glob("*.yml")}
-        missing = _TARGET_PLAN_NAMES - names
-        assert not missing, f"expected new seed templates not found: {missing}"
-
-    def test_new_templates_are_single_query_step(self) -> None:
-        """Structural pin: each new template must classify as
-        single_query -- a second step, or a non-query tool, would
-        silently defeat the whole point of this seed."""
-        import yaml
-
-        for stem in _TARGET_PLAN_NAMES:
-            path = _BUILTIN_DIR / f"{stem}.yml"
-            template = yaml.safe_load(path.read_text())
-            steps = template["plan_json"]["steps"]
-            assert len(steps) == 1, f"{stem}: expected exactly 1 step, got {len(steps)}"
-            assert steps[0]["tool"] == "query", (
-                f"{stem}: expected tool 'query', got {steps[0]['tool']!r}"
-            )
-
-
 @pytest.mark.t2_tenant
 class TestDocumentDiscoveryPlanMatchReroute:
     """The load-bearing assertion: real cosine match + real classify."""

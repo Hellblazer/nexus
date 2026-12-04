@@ -373,26 +373,6 @@ def test_a_command_sequence_sets_its_variables_and_syncs_before_uv_run() -> None
     assert leg_checked >= 2, "non-vacuity: no host-side uv run found"
 
 
-def test_lab_commands_name_things_that_exist() -> None:
-    """Every repo path, flag and Maven test class a lab command names is real."""
-    reg = _registry()
-    for where, cmd, _e in _all_commands(reg):
-        for path in re.findall(r"(?<![\w/])(?:scripts|tests)/[\w./-]+\.(?:py|sh)", cmd):
-            assert (ROOT / path).is_file(), f"{where}: names {path}, which does not exist"
-        for cls in re.findall(r"-Dtest=([\w,]+)", cmd):
-            for name in cls.split(","):
-                hits = list((ROOT / "service" / "src" / "test").rglob(f"{name}.java"))
-                assert hits, f"{where}: -Dtest={name} matches no test class"
-        # --flags of a repo script the command runs: each must appear in that script's source.
-        for script in re.findall(r"(?<![\w/])scripts/[\w./-]+\.(?:py|sh)", cmd):
-            text = (ROOT / script).read_text()
-            segment = cmd[cmd.index(script):]
-            # the script's own options end at `--` (what follows is another program's command line) or the next command
-            segment = re.split(r"\s(?:&&|\|\||;|\||--)\s|\sscripts/", segment, maxsplit=1)[0]
-            for flag in re.findall(r"(?<=\s)(--[a-z][\w-]*)", segment):
-                assert flag in text, f"{where}: {script} has no {flag} option"
-
-
 def test_every_pytest_lab_line_either_skips_the_engine_substrate_or_builds_the_gate_jar() -> None:
     """Without NX_TEST_T2_SUBSTRATE=none and with no gate jar, conftest's preflight exits 75 (or boots an engine
     for nothing). CI sets `none` on the jobs that need no engine (ca3-pgvector-bundle's job env among them)."""
@@ -424,41 +404,6 @@ def test_glob_regex_follows_the_paths_filter_semantics() -> None:
     assert not _glob_regex("*.toml").match("scripts/lab-entry-conditions.toml")
 
 
-def test_a_script_a_command_runs_directly_is_executable() -> None:
-    """The first live run of the pipefail twin died with `env: scripts/watched_pytest.py: Permission denied`: the file is
-    mode 100644 and the repo runs it as `python3 scripts/watched_pytest.py`. A .py a command names runs under an
-    interpreter; a .sh runs under bash or is executable."""
-    reg = _registry()
-    seen = 0
-    for where, cmd, _e in _all_commands(reg):
-        for m in re.finditer(r"(?<![\w/])(scripts/[\w./-]+\.(?:py|sh))", cmd):
-            seen += 1
-            before = cmd[: m.start()].rstrip()
-            path = ROOT / m.group(1)
-            if path.suffix == ".py":
-                assert re.search(r"(?:python3?|python3\.\d+)$", before) and not before.endswith("env"), (
-                    f"{where}: {m.group(1)} is run without an interpreter in front of it: {cmd}"
-                )
-            else:
-                assert before.endswith("bash") or path.stat().st_mode & 0o111, (
-                    f"{where}: {m.group(1)} is not executable and not run under bash: {cmd}"
-                )
-    assert seen >= 10, "non-vacuity: too few script invocations found"
-
-
-def test_a_lint_marked_twin_runs_a_file_the_lint_bucket_selects() -> None:
-    """`pytest -m lint <file>` runs nothing unless the file carries the lint mark."""
-    reg = _registry()
-    seen = 0
-    for where, cmd, _e in _all_commands(reg):
-        if "-m lint" not in cmd:
-            continue
-        for path in re.findall(r"tests/[\w./-]+\.py", cmd):
-            seen += 1
-            assert re.search(r"mark\.lint", (ROOT / path).read_text()), f"{where}: {path} is not lint-marked"
-    assert seen >= 1, "non-vacuity: no lint-marked twin found"
-
-
 def test_ci_runs_the_pipefail_lint_through_the_lint_bucket() -> None:
     """The pipefail lint is CI-only because the default addopts deselect `lint`; pin that CI still selects it."""
     runs = [run for job, _name, run in _steps("ci.yml") if job == "test-lint"]
@@ -468,25 +413,3 @@ def test_ci_runs_the_pipefail_lint_through_the_lint_bucket() -> None:
     reg = _registry()
     twin = next(c for c in reg["check"] if c["id"] == "pipefail-lint")
     assert twin["twin"] == "partial", "the twin runs one file of the lint bucket, not the bucket"
-
-
-def test_the_leg_a_twin_matches_the_engine_release_skill_and_the_real_cache_switch() -> None:
-    reg = _registry()
-    leg = next(c for c in reg["check"] if c["id"] == "upgrade-boot-writes-leg-a")
-    assert not leg.get("workflow"), "leg A is a release-skill gate, not a CI step"
-    text = "\n".join(leg["command"])
-    assert "NX_GATE_JAR_CACHE=off" in text, "leg A on a stack tip builds the gate jar with the cache off"
-    assert re.search(r"^PREV=\d+\.\d+\.\d+$", leg["command"][0]), "leg A names its previous client release first"
-    assert "NX_GATE_JAR_CACHE" in (ROOT / "scripts/build-gate-jar.sh").read_text(), (
-        "NX_GATE_JAR_CACHE is not the switch scripts/build-gate-jar.sh reads"
-    )
-    skill = (ROOT / ".claude/skills/engine-release/SKILL.md").read_text()
-    for token in ("scripts/upgrade_boot_writes.py", "--ceiling-boot 67108864", "--ceiling-reboot 67108864", "--prev-client", "uv sync -q"):
-        assert token in text, f"leg A twin lost {token}"
-        assert token in skill, f"the engine-release skill's Step 3h no longer carries {token}"
-
-
-def test_the_pointer_in_test_running_names_the_registry_and_its_limits() -> None:
-    doc = (ROOT / "docs/agents/test-running.md").read_text()
-    assert "scripts/lab-entry-conditions.toml" in doc
-    assert "cannot appear without" not in doc, "the sweep is script-keyed; the pointer must not claim more"

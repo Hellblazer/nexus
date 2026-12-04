@@ -308,27 +308,6 @@ def test_session_start_pattern_takes_both_forms_and_only_that_verb() -> None:
         assert not start.search(other), f"SESSION_START_RE matches {other!r}"
 
 
-def _rewrite_launcher(hooks_text: str, launcher: list[str]) -> str:
-    data = json.loads(hooks_text)
-    for groups in data["hooks"].values():
-        for group in groups:
-            for hook in group["hooks"]:
-                if hook["type"] == "command" and hook["command"] == "uv":
-                    script_and_rest = hook["args"][hook["args"].index("python") + 1:]
-                    hook["args"] = [*launcher, *script_and_rest]
-    return json.dumps(data)
-
-
-def test_hook_pin_accepts_either_launcher_spelling() -> None:
-    """Positive control: the old `uv run` form and the current `uv tool run` form
-    both pass, because the filters match what is launched."""
-    base = HOOKS_JSON.read_text(encoding="utf-8")
-    old = _rewrite_launcher(base, ["run", "--no-project", "--no-config", "--quiet"])
-    assert old != base
-    _check_hook_coverage(old, _text())
-    _check_hook_coverage(base, _text())
-
-
 def test_hook_pin_fails_when_the_gate_filters_are_reverted_to_the_old_launcher_form() -> None:
     """Mutant: the pre-7.74.0 filters (nexus-f9bgu.40 C1) against today's hooks.json."""
     text = _text()

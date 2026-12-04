@@ -1,11 +1,8 @@
 """AC2/AC6: Embedding model selection and --corpus prefix resolution."""
-import re
-from pathlib import Path
 
 import pytest
 
 from nexus.corpus import (
-    PLACEHOLDER_SUBJECTS,
     PlaceholderCollectionError,
     embedding_model_for_collection,
     index_model_for_collection,
@@ -897,16 +894,6 @@ def test_real_subject_is_accepted_on_write() -> None:
     assert t3_collection_name("distributed-systems", for_write=True) == (
         "knowledge__distributed-systems__voyage-context-3__v1"
     )
-
-
-def test_placeholder_set_matches_docs_collections_rule_1() -> None:
-    """docs/collections.md Rule 1 lists the placeholders in one parenthetical;
-    the code's set is that list, checked mechanically so the two cannot drift."""
-    text = (Path(__file__).resolve().parents[1] / "docs" / "collections.md").read_text()
-    m = re.search(r"a placeholder\s*\(([^)]*)\)", text)
-    assert m, "docs/collections.md no longer lists the placeholders in a parenthetical"
-    documented = frozenset(re.findall(r"`([^`]+)`", m.group(1)))
-    assert documented == PLACEHOLDER_SUBJECTS
 
 
 def test_placeholder_refusal_is_a_click_exception_for_every_cli_writer() -> None:

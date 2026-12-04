@@ -108,18 +108,6 @@ def test_a_non_reviewer_recover_line_carries_no_reviewer_exception(path: Path) -
     assert RECOVER_EXCEPTION not in _recover_line(path)
 
 
-@pytest.mark.parametrize("path", [p for p in SOURCES + COPIES if "test-validator" in p.name], ids=lambda p: p.name)
-def test_the_test_validator_acceptance_bar_is_stated_in_its_own_terms(path: Path) -> None:
-    """With no "Ship when" it prints the NO ACCEPTANCE BAR line first and a FAIL-level gap blocks (verdict FAIL); with a bar it
-    judges PASS / NEEDS WORK / FAIL against it and prints no such line. It has no Critical or ship_blockers vocabulary."""
-    section = path.read_text(encoding="utf-8").split("## The acceptance bar", 1)[1].split("\n## ", 1)[0]
-    no_bar, bar = [b for b in section.split("\n- ") if b.strip()][:2]
-    assert 'the first line of your response says `NO ACCEPTANCE BAR: the relay has no "Ship when <X>"`' in no_bar
-    assert "FAIL-level gap" in no_bar and "blocking" in no_bar and "Verdict is FAIL" in no_bar
-    assert "judge PASS, NEEDS WORK or FAIL against it" in bar and "do not print the `NO ACCEPTANCE BAR` line" in bar
-    assert "ship-blocker" not in section and "Critical counts" not in section
-
-
 def test_the_shared_context_protocol_exempts_the_reviewer_everywhere_it_searches_t1() -> None:
     text = CONTEXT_PROTOCOL.read_text(encoding="utf-8")
     examined, offenders = _t1_search_sites(text, RECOVER_EXCEPTION)

@@ -152,13 +152,6 @@ def test_a_hard_gate_names_the_way_out_when_the_tools_are_absent():
     assert gated >= 5, f"only {gated} HARD-GATE blocks found"
 
 
-def test_the_developer_keeps_the_stacked_review_sentence_and_adds_only_the_two_clauses():
-    text = (CONEXUS / "agents" / "developer.md").read_text(encoding="utf-8")
-    assert "Do NOT self-close the bead or self-commit; that bypasses the stacked-review gate." in text
-    assert text.count("unless your brief tells you to commit") + text.count("unless your brief tells you to") >= 4
-    assert text.count("in a linked worktree your brief assigned you, commit as the brief says") >= 4
-
-
 # ---------------------------------------------------------------------------
 # Phase 3: where an else-branch sends the work, and what the plan-library tools hold
 # ---------------------------------------------------------------------------

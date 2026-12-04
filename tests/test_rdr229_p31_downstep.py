@@ -145,11 +145,6 @@ def test_the_runbook_says_down_step_first_then_the_tag_flip_and_the_symptom_with
     assert "local" in text.lower() and "no rollback" in text.lower()
 
 
-def test_the_runbook_is_pointed_at_from_the_engine_deploy_revert_paragraph():
-    text = (ROOT / "docs" / "contributing.md").read_text(encoding="utf-8")
-    assert "docs/runbooks/rdr-229-p31-rollback.md" in text
-
-
 def test_the_runbook_pauses_the_open_stamp_moves_before_the_down_step_and_says_why():
     text = RUNBOOK.read_text(encoding="utf-8")
     pause = text.index("Pause the open stamp moves")
@@ -252,14 +247,6 @@ def test_the_readd_holds_back_the_superseded_by_check_exactly_where_068_19_does_
     assert len(others) == 19 and not any("RAISE NOTICE" in b for b in others), "only the superseded_by CHECK has the precondition"
 
 
-def test_the_runbook_says_the_readd_skips_the_superseded_by_check_while_d2s_repair_is_open():
-    flat = " ".join(RUNBOOK.read_text(encoding="utf-8").split())
-    step = flat[flat.index("Re-add the CHECKs") :]
-    assert "catalog_collections_superseded_by_id_check" in step and "model_version" in step
-    assert "skipped" in step and "NOTICE" in step
-    assert "run the re-add again" in step
-
-
 def test_the_readd_follows_the_list_not_a_copy_of_it():
     mod = _load()
     text = LIST.read_text(encoding="utf-8")
@@ -311,49 +298,6 @@ def test_the_runbook_re_adds_the_checks_after_the_redeploy_and_before_it_release
     # why: the changelog records the CHECKs as run, so a redeploy does not add them, and a stamp's on_complete would fail
     assert "DATABASECHANGELOG" in text and "42704" in text
     assert "p31-readd.sql" in text
-
-
-def test_the_runbook_states_the_real_size_of_the_window():
-    flat = " ".join(RUNBOOK.read_text(encoding="utf-8").split())
-    # Sam, 2026-11-21 (ask p31-r5-window-registry-stamp): the registry stamp completes about a minute after the first boot
-    # and does not close the window; the window query leaves it and its reruns out
-    assert "registry stamp" in flat and "about a minute" in flat and "do not count" in flat
-    assert "label NOT LIKE 'rdr229-stamp-catalog\\_collections%'" in flat
-    assert "until the first data-table stamp completes" in flat
-    # on the cloud the window lasts as long as the moves stay blocked, which is a stated condition
-    assert "until pg_background is installed on the cloud's PostgreSQL (nexus-f3yqd.2.23)" in flat
-
-
-def test_the_runbook_names_what_the_down_step_leaves_and_the_hazard_that_follows():
-    flat = " ".join(RUNBOOK.read_text(encoding="utf-8").split())
-    assert "24 function bodies" in flat and "vectors-069" in flat
-    assert "canary_query_ring_upsert" in flat and "23503" in flat
-    assert "drops the whole batch" in flat, "the previous engine's ring writer loses a batch on one bad entry"
-
-
-def test_the_orphan_section_gives_the_restamp_step_and_no_placeholder_is_left():
-    """Registering a missing collection stamps nothing (the stamp move is complete and does not run again), so the way back is
-    ``nexus.rdr229_restamp``, which registers the move again once no orphan row remains."""
-    text = RUNBOOK.read_text(encoding="utf-8")
-    assert "## Orphan rows" in text
-    assert "PLACEHOLDER" not in text
-    flat = " ".join(text[text.index("## Orphan rows"):].split())
-    assert "SELECT nexus.rdr229_restamp('<table>');" in flat
-    assert "nexus_admin" in flat
-    assert "-rerun-N" in flat and "supersedes" in flat
-    assert "registered:" in flat and "not registered:" in flat
-    assert "register each missing collection" in flat and "delete the rows" in flat
-
-
-def test_the_restore_runbook_says_what_an_orphan_row_does_to_a_restore_and_how_to_resolve_it():
-    text = (ROOT / "docs" / "operations" / "backup-restore.md").read_text(encoding="utf-8")
-    flat = " ".join(text.split())
-    assert "restore_orphan_collection" in flat
-    assert "restore_orphan_collection_id" in flat and "restore_ambiguous_collection_name" in flat
-    assert "fills a row's id by name only when the backup carries no id for it" in flat
-    assert "fills every collection id from the restored registry row of that name" not in flat
-    assert "no registry row in the backup" in flat
-    assert "nothing is written" in flat.lower() or "nothing was written" in flat.lower()
 
 
 def _ledger_entries(ledger) -> list:

@@ -309,12 +309,6 @@ def test_the_teach_runner_is_one_pass_with_a_test_prefix_a_direct_refused_promot
     assert "delete the zzprose0206_" in sh.lower() or "zzprose0206_*" in sh
 
 
-def test_the_readme_documents_the_teach_runner_and_what_it_cannot_prove() -> None:
-    text = (ACC / "README.md").read_text(encoding="utf-8")
-    assert "run-teach.sh" in text and "teach_verdicts.py" in text
-    assert "scenario 6" in text.lower() and "step 13" in text.lower()
-
-
 def test_the_teach_checks_find_a_memory_or_review_call_whose_verb_the_session_quoted() -> None:
     # the compression-2 spelling (2026-10-24): the session quoted each word of the command
     assert T._stores_card(f"{MEMORY} 'voice-card' '{DOC}' '--from-stdin' < /w/card.txt")

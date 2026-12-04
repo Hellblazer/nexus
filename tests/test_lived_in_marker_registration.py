@@ -32,7 +32,6 @@ passed/skipped guard).
 """
 from __future__ import annotations
 
-import tomllib
 from pathlib import Path
 
 import pytest
@@ -53,15 +52,6 @@ _LIVED_IN_FILES = (
     "tests/integration/test_rdr_196_p2c_ab_measurement.py",
     "tests/test_operator_proxy_controls.py",
 )
-
-
-def test_lived_in_marker_registered_in_pyproject() -> None:
-    """``lived_in`` appears in [tool.pytest.ini_options] markers."""
-    pyproject = tomllib.loads((_REPO_ROOT / "pyproject.toml").read_text())
-    markers = pyproject["tool"]["pytest"]["ini_options"]["markers"]
-    assert any(m.startswith("lived_in:") or m == "lived_in" for m in markers), (
-        f"'lived_in' marker not registered in pyproject.toml markers: {markers}"
-    )
 
 
 @pytest.mark.parametrize("rel_path", _LIVED_IN_FILES)

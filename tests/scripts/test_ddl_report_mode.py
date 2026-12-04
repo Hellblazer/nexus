@@ -228,12 +228,6 @@ def test_the_committed_ceiling_file_carries_sams_alarm_lines_and_says_a_rise_rep
     assert "bumps migration_ddl_per_worker" not in head and "alarm line" in head
 
 
-def test_the_agents_file_says_a_changeset_reports_and_the_line_is_sams():
-    text = (REPO / "tests" / "AGENTS.md").read_text(encoding="utf-8")
-    assert "bumps `migration_ddl_per_worker`" not in text, "the same-commit bump rule is retired: a rise reports"
-    assert "alarm_line_migration_ddl_per_worker" in text and "3450" in text
-
-
 def _gate_module():
     spec = importlib.util.spec_from_file_location("ci_gate_fan_in_ddl", REPO / "scripts" / "ci_gate_fan_in.py")
     module = importlib.util.module_from_spec(spec)

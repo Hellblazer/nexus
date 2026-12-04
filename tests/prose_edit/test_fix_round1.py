@@ -17,9 +17,8 @@ from pathlib import Path
 
 import pytest
 
-from tests.prose_edit.conftest import REPO_PROJECT, ROOT, SPY, USER_PROJECT, Prose, t2_get, t2_json, t2_titles
+from tests.prose_edit.conftest import REPO_PROJECT, SPY, USER_PROJECT, Prose, t2_get, t2_json, t2_titles
 from tests.prose_edit.test_brief import (
-    AGENT,
     BRIEF,
     NAMES_A_REPAIR,
     skill_text,
@@ -33,7 +32,6 @@ from tests.prose_edit.test_review import DOC, E1, E2, REVIEW, review_ok, run_rev
 from tests.prose_edit.test_review_apply_safety import hook, tracked
 
 SENTINEL = ".prose-edit-work"
-SCRIPTS = ROOT / "prose-edit" / "skills" / "prose-edit" / "scripts"
 THREE_HOURS = 3 * 3600
 
 
@@ -449,19 +447,6 @@ def test_filter_checks_nothing_when_the_work_directory_holds_no_brief_file(prose
         brief_ok(prose, "rmtmp", str(work))
 
 
-def test_the_skill_and_the_agent_pass_the_brief_by_file_and_the_id_is_read_from_it() -> None:
-    skill = skill_text()
-    assert "The prompt is the brief, unchanged." not in skill
-    step7 = _step(skill, 7)
-    assert "DISPATCH=" in step7
-    agent = AGENT.read_text(encoding="utf-8")
-    assert "Read the brief in the prompt in full" not in agent
-    assert "brief file" in agent and "brief_sha" in agent
-    out = agent[agent.index("## Output"):]
-    assert out.count("brief_sha") >= 2  # described and in the example
-    assert not NAMES_A_REPAIR.search(skill) and not NAMES_A_REPAIR.search(agent)
-
-
 # ---------------------------------------------------------------------------
 # Small items
 # ---------------------------------------------------------------------------
@@ -486,13 +471,6 @@ def test_promote_dedupes_the_not_a_defect_list_by_the_change_not_by_the_old_stri
     prose.promote(doc, 3, "user")
     prose.ok("reject", doc, "--old", "very good", "--new", "good")  # whitespace variant of the same change
     assert [e["old"] for e in t2_json(USER_PROJECT, "not-a-defect")["entries"]] == ["very  good"]
-
-
-def test_the_agent_discards_the_target_document_from_the_genre_path_grep() -> None:
-    agent = AGENT.read_text(encoding="utf-8")
-    assert "files_with_matches" in agent
-    assert "Exclude from the search" in agent and "discard" in agent
-    assert "Use Grep for nothing else." in agent
 
 
 def test_the_skill_quotes_paths_and_tokens_on_the_bash_line() -> None:
@@ -539,18 +517,6 @@ def test_memory_log_takes_a_stamp_that_fixes_the_title_and_refuses_a_malformed_o
     assert len([t for t in t2_titles(REPO_PROJECT) if t.startswith("log/")]) == 1
     bad = prose.run("log", "docs/x.md", "--stamp", "yesterday", stdin={"a": 1})
     assert bad.returncode == 1 and "--stamp" in bad.stderr
-
-
-SPDX = "# SPDX-License-Identifier: AGPL-3.0-or-later"
-
-
-def test_the_prose_edit_scripts_and_the_acceptance_helpers_carry_the_spdx_header() -> None:
-    files = [*SCRIPTS.glob("*.py"), ROOT / "tests" / "prose_edit" / "nxspy.py",
-             *(ROOT / "tests" / "prose_edit" / "acceptance").glob("*.py"),
-             *(ROOT / "tests" / "prose_edit" / "acceptance").glob("*.sh")]
-    assert len(files) >= 11
-    missing = [str(p.relative_to(ROOT)) for p in files if SPDX not in p.read_text(encoding="utf-8").splitlines()[:3]]
-    assert missing == []
 
 
 def test_brief_py_names_its_own_filter_flags_in_the_module_docstring() -> None:

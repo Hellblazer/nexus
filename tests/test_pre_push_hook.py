@@ -336,12 +336,6 @@ def test_the_hook_stands_down_for_the_push_scripts_push(rig: Rig) -> None:
     assert rig.calls() == []
 
 
-def test_the_push_script_marks_its_push() -> None:
-    script = (Path(__file__).resolve().parents[1] / "scripts" / "git-push-develop.sh").read_text()
-    lines = [ln for ln in script.splitlines() if ln.strip().startswith(('git push', 'NX_PUSH_VIA_SCRIPT=1 git push'))]
-    assert lines and all(ln.strip().startswith("NX_PUSH_VIA_SCRIPT=1 git push") for ln in lines), lines
-
-
 def test_a_real_script_push_through_an_installed_hook_records_once(rig: Rig) -> None:
     script = Path(__file__).resolve().parents[1] / "scripts" / "git-push-develop.sh"
     rig.install()

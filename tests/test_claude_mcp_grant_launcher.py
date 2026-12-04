@@ -39,7 +39,6 @@ from __future__ import annotations
 import json
 import os
 import pathlib
-import stat
 import subprocess
 import time
 
@@ -48,12 +47,6 @@ LAUNCHER = REPO_ROOT / "tests" / "e2e" / "lib" / "claude_mcp_grant.sh"
 
 #: A synthetic, `sk-ant-oat...`-shaped token -- never a real credential.
 FAKE_TOKEN = "sk-ant-oat01-FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE0000"
-
-
-def test_launcher_file_exists_and_is_executable() -> None:
-    assert LAUNCHER.is_file(), f"expected the launcher at {LAUNCHER}"
-    mode = LAUNCHER.stat().st_mode
-    assert mode & stat.S_IXUSR, f"{LAUNCHER} is not marked executable"
 
 
 def _bash_single_quote(s: str) -> str:

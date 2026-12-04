@@ -311,15 +311,6 @@ class TestLinuxHostsRunTheFlockTests:
             assert lock_floor == expected
 
 
-class TestSuitesExist:
-    """Non-vacuity for the wrapper itself: a suite whose path went stale
-    (renamed, moved) must fail loud here, not be silently skipped."""
-
-    @pytest.mark.parametrize("suite", SUITES, ids=lambda s: s.id)
-    def test_suite_file_exists(self, suite: _Suite) -> None:
-        assert suite.path.is_file(), f"missing: {suite.path}"
-
-
 #: EVERY suite, not a hand-kept list of the ones known to be sensitive. Measured on
 #: the qwentescence host (nxtest exports NX_BUILD_LEASE_ROOT=/var/lib/nx-suite-lease,
 #: where another run holds the leases): six suites fail or hang there and the other

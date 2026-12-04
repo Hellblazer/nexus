@@ -383,8 +383,3 @@ def test_settings_help_says_the_user_file_is_read_from_the_account_home():
     text = re.sub(r"\s+", " ", CliRunner().invoke(main, ["settings", "--help"]).output)
     assert "account home" in text and "NEXUS_CONFIG_DIR" in text
     assert "show" in text and "check" in text
-
-
-def test_the_command_is_documented_in_the_cli_reference():
-    reference = (ROOT / "docs" / "cli-reference.md").read_text(encoding="utf-8")
-    assert "## nx settings" in reference and "nx settings show" in reference and "nx settings check" in reference

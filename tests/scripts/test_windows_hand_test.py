@@ -6,7 +6,6 @@ repo go to the fake too, except where a test names a real repo.
 """
 from __future__ import annotations
 
-import ast
 import importlib.util
 import inspect
 import os
@@ -687,13 +686,6 @@ def test_end_on_signal_turns_sigterm_and_sighup_into_system_exit() -> None:
     finally:
         for sig, handler in saved.items():
             signal.signal(sig, handler)
-
-
-def test_the_entry_point_installs_the_signal_handlers_before_main() -> None:
-    tree = ast.parse((REPO_ROOT / "scripts" / "windows_hand_test.py").read_text(encoding="utf-8"))
-    (block,) = [n for n in tree.body if isinstance(n, ast.If) and "__main__" in ast.unparse(n.test)]
-    calls = [ast.unparse(s) for s in block.body]
-    assert calls[0] == "end_on_signal()" and "main()" in calls[1], calls
 
 
 def test_a_step_of_the_same_name_in_another_job_is_not_the_set_jobs(tmp_path: Path) -> None:

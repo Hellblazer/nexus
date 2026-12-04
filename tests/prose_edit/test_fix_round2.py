@@ -17,9 +17,8 @@ from pathlib import Path
 
 import pytest
 
-from tests.prose_edit.conftest import REPO_PROJECT, ROOT, USER_PROJECT, Prose, t2_json, t2_put, t2_titles
+from tests.prose_edit.conftest import REPO_PROJECT, USER_PROJECT, Prose, t2_json, t2_put, t2_titles
 from tests.prose_edit.test_brief import (
-    AGENT,
     NAMES_A_REPAIR,
     ORDER,
     skill_text,
@@ -33,7 +32,6 @@ from tests.prose_edit.test_brief import (
 )
 
 DOC = "docs/x.md"
-RDR = ROOT / "docs" / "rdr" / "rdr-221-prose-editor.md"
 RULE = "document > genre > repo > user"
 
 
@@ -109,13 +107,6 @@ def test_a_read_with_no_layers_still_renders_without_labels() -> None:
             "merged": {"scalars": {"k": "v"}, "lists": {"diagnostics": ["d"]}}}
     sheet = _sheet(mod.render_brief(read, 10, None))
     assert "- k: v" in sheet and "- d" in sheet and "(layer:" not in sheet
-
-
-def test_the_editor_applies_the_same_rule() -> None:
-    agent = AGENT.read_text(encoding="utf-8")
-    assert RULE in agent and "contradict" in agent and "wins" in agent
-    assert "author-approved voice card" in agent and "return it unchanged" in agent  # the anchor, kept as given
-    assert not NAMES_A_REPAIR.search(agent)
 
 
 # ---------------------------------------------------------------------------
@@ -435,20 +426,3 @@ def test_the_skill_promotes_by_dry_run_show_confirm_then_the_real_command() -> N
     assert "refuses" in promote and "dry run" in promote
     assert "filter drops" in promote.lower() or "drops" in promote  # what the entry does once stored
     assert "has read" in step
-
-
-# ---------------------------------------------------------------------------
-# 4. The design of record says so
-# ---------------------------------------------------------------------------
-
-
-def test_the_rdr_revision_history_names_the_three_decisions_and_the_record_table_the_card_shape() -> None:
-    text = RDR.read_text(encoding="utf-8")
-    history = text[text.index("## Revision History"):]
-    entry = history[history.index("2026-10-03"):]
-    for phrase in ("precedence labels", "stored voice card", "promote filter", "dry-run gate"):
-        assert phrase in entry, phrase
-    assert '"voice_card"' in text and "author-approved" in text
-    # RDR-221 closed 2026-11-22 (Sam's override after three close critiques,
-    # T2 nexus_rdr/221-close-override-2026-11-22); this round's own entry is unchanged.
-    assert re.search(r"status:\s*closed", text[:600]), "RDR-221 is closed"

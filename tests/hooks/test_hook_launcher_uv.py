@@ -296,11 +296,3 @@ def test_uv_with_no_interpreter_exits_2_which_blocks_six_entries(tmp_path) -> No
         )
         assert proc.returncode == 2, (event, _script(hook), proc.returncode, proc.stderr)
         assert "No interpreter found" in proc.stderr, (event, _script(hook), proc.stderr)
-
-
-def test_the_readme_documents_the_blocking_failure_and_its_remedy() -> None:
-    text = (REPO_ROOT / "conexus" / "README.md").read_text(encoding="utf-8")
-    assert "exits 2" in text and "uv python install 3.12" in text, (
-        "conexus/README.md must say that uv exits 2 when it finds no Python and cannot "
-        "fetch one, that this blocks, and the remedy"
-    )

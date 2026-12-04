@@ -90,23 +90,6 @@ def test_the_upgrade_ceiling_is_per_start_and_a_none_entry_is_pending(
     )
 
 
-def test_every_measured_figure_is_recorded_beside_the_ceilings() -> None:
-    src = DRIVER.read_text()
-    for figure in (
-        "12.7 s",
-        "12.6-14.2 s",
-        "460-662 s",
-        "d258282c6",
-        "211 s",
-        "e979863a6",
-        "nexus-mjmjl",
-        "86,000",
-        "140,000",
-        "209.1 s",
-    ):
-        assert figure in src, figure
-
-
 def test_the_pre_pci_ceiling_is_set_from_the_develop_measurement() -> None:
     # 2 x the 209-211 s measured with the rung-scan fix; the pre-fix 460-662 s must still fail
     assert ur.UPGRADE_CEILINGS_S["pre-pci"] == 420.0

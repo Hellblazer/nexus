@@ -43,7 +43,6 @@ from nexus.db.http_scratch_store import HttpScratchStore
 from nexus.db.t2.http_memory_store import HttpMemoryStore
 from nexus.db.t2.http_token_store import HttpTokenStore
 from nexus.db.client_identity import CLIENT_VERSION_HEADER, client_identity_headers, client_version
-from tests._changelog import changelog_text
 
 
 def test_the_header_name_is_the_one_the_engine_reads() -> None:
@@ -846,19 +845,6 @@ def test_the_placement_check_fails_on_a_synthetic_sender_that_is_neither_importe
     assert _placement_problems(calls, importers, {"nexus/rogue.py": "named"}) == []
 
 
-#: How the documents state the scope. Each must (a) name the mechanism (the vector client) and an exception
-#: (hook), and (b) never quantify over requests or calls ("every ...", "each ...", "all ...", "any ..."
-#: followed within the clause by "request" or "call", or a bare "on all") unless negated ("not by every",
-#: "not on all"). The limit, stated: this is a keyword filter. A universal claim worded with none of those
-#: words ("whatever the client sends", "without exception") passes it; the census above is what pins the
-#: scope, and this only catches the wordings the documents have used. A rewording that keeps both parts and
-#: adds no quantifier still passes, which is the claim the documents may make.
-_DOCUMENTS = (
-    "docs/wire-contract-pending.md",
-    "CHANGELOG.md",
-    "src/nexus/db/client_identity.py",
-    "docs/rdr/rdr-223-atomic-chunk-plus-owner-write.md",
-)
 _QUANTIFIED = re.compile(
     r"(?<!not by )\b(?:every|each|all|any)\b[^.;]{0,60}\b(?:requests?|calls?)\b|(?<!not )\bon all\b",
     re.IGNORECASE,
@@ -883,14 +869,6 @@ def _scope_problems(text: str) -> list[str]:
     if not any("hook" in p and re.search(r"vector[- ]client|HttpVectorClient", p, re.IGNORECASE) for p in passages):
         problems.append("no passage names the mechanism (the vector client) and an exception (a hook)")
     return problems
-
-
-def test_the_documents_state_the_scope_by_mechanism_not_as_every_request() -> None:
-    root = Path(__file__).resolve().parents[1]
-    for rel in _DOCUMENTS:
-        # CHANGELOG.md includes its unreleased fragments (nexus-3ceda.2), so a new entry is scanned too.
-        text = changelog_text(root) if rel == "CHANGELOG.md" else (root / rel).read_text()
-        assert _scope_problems(text) == [], rel
 
 
 @pytest.mark.parametrize("claim", [

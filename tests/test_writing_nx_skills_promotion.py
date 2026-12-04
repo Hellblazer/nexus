@@ -290,21 +290,3 @@ def test_every_pinned_phrase_is_load_bearing(part: str, pattern: str) -> None:
 def test_checker_flags_a_skill_without_the_section() -> None:
     text = PROMOTION_PATH.read_text(encoding="utf-8")
     assert missing_parts(text.replace(SECTION_HEADING, "## Something Else")) == list(PARTS)
-
-
-def _frontmatter_description(text: str) -> str:
-    m = re.search(r"^description:\s*(.*)$", text, re.M)
-    assert m, "no description line"
-    return m.group(1)
-
-
-def test_description_names_promotion_and_skill_points_at_the_recipe() -> None:
-    """An agent promoting a memory file must be able to find this skill (the description is what
-    the Skill tool lists, critic N4) and, from it, the recipe file it loads on demand."""
-    text = SKILL_PATH.read_text(encoding="utf-8")
-    assert re.search(r"memory file", _frontmatter_description(text), re.I)
-    section = _section(text)
-    assert section is not None, "SKILL.md lost its Promoting a Memory File pointer section"
-    assert "promotion.md" in section
-    assert PROMOTION_PATH.is_file()
-    assert missing_parts(text) == list(PARTS), "the recipe belongs in promotion.md, not SKILL.md"

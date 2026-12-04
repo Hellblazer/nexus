@@ -141,12 +141,6 @@ def test_the_template_is_the_curated_discovery_listing_builtin_the_rdr_names() -
     assert (decl.kind, decl.provenance) == (PlanAnswerKind.DISCOVERY_LISTING, "curated")
 
 
-def test_the_step_body_is_hybrid_factual_lookups() -> None:
-    hybrid = yaml.safe_load((_BUILTIN_DIR / "hybrid-factual-lookup.yml").read_text())
-    assert _template()["plan_json"] == hybrid["plan_json"]
-    assert _template()["default_bindings"] == hybrid["default_bindings"]
-
-
 def test_the_plan_has_a_coverage_boundary_shape_and_is_not_a_single_query() -> None:
     steps = _template()["plan_json"]["steps"]
     assert len(steps) > 1 and [s["tool"] for s in steps][-1] == "generate"

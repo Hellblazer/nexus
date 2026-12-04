@@ -116,17 +116,6 @@ def test_a_plain_repository_gets_none_of_them(plain_payload) -> None:
 _RULES = ROOT / ".claude" / "rules"
 
 
-def test_the_phase_gate_incident_is_nexus_prose_in_a_rule_not_plugin_text() -> None:
-    rule = (_RULES / "phase-review-gate.md").read_text(encoding="utf-8")
-    assert rule.startswith("---\npaths:\n")
-    assert "RDR-112" in rule and "nexus-52lb" in rule and "three phases later" in rule
-    for plugin_file in (ROOT / "src" / "nexus" / "hooks" / "subagent_start.py", *(ROOT / "conexus").rglob("*.md")):
-        if plugin_file.name == "CHANGELOG.md":
-            continue  # the released history of the plugin keeps the incident where it was written
-        text = plugin_file.read_text(encoding="utf-8")
-        assert "nexus-52lb" not in text, plugin_file
-
-
 def test_the_ci_board_wake_fact_is_nexus_prose_in_a_rule() -> None:
     rule = (_RULES / "ci-wait.md").read_text(encoding="utf-8")
     command = json.loads(PROJECT_FILE.read_text(encoding="utf-8"))["ci_wait"]

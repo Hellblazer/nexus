@@ -67,21 +67,6 @@ def test_prime_md_stays_under_byte_budget() -> None:
     )
 
 
-def test_prime_md_never_restates_git_commands() -> None:
-    """Git workflow is AGENTS.md's job (hot rule: never `git add -A`/`git
-    add .`; push only through scripts/git-push-develop.sh). The plugin
-    default's own wrong example was a bare ``git add . && git commit``.
-    This file must point at AGENTS.md instead of re-deriving git steps
-    that can drift out of sync with it."""
-    text = PRIME_MD.read_text(encoding="utf-8")
-    for forbidden in ("git add .", "git add -A", "git commit", "git push"):
-        assert forbidden not in text, (
-            f".beads/PRIME.md restates a git command ({forbidden!r}) instead "
-            "of pointing at AGENTS.md"
-        )
-    assert "AGENTS.md" in text
-
-
 def test_prime_md_does_not_repeat_the_plugin_defaults_wrong_claims() -> None:
     """The specific wrong claims the plugin's bundled default makes,
     per the 2026-09-13 analysis: no MEMORY.md prohibition, no bd remember

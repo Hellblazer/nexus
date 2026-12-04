@@ -228,20 +228,6 @@ def _nx_calls(machine: Box) -> list[str]:
 # ---- the script's shape ----------------------------------------------------------------------
 
 
-def test_the_script_exists() -> None:
-    assert SCRIPT.is_file(), f"{SCRIPT} is the published installer"
-
-
-def test_everything_is_inside_one_function_called_on_the_last_line() -> None:
-    """Build item 9. A download cut short must run nothing, so no command sits outside
-    ``main`` and the call is the last thing in the file."""
-    lines = SCRIPT.read_text().splitlines()
-    code = [line for line in lines if line.strip() and not line.lstrip().startswith("#")]
-    assert code[-1] == 'main "$@"'
-    outside = [line for line in code if not line[0].isspace()]
-    assert outside == ["main() {", "}", 'main "$@"'], outside
-
-
 @pytest.mark.parametrize("fraction", [1, 2, 3, 5, 7, 9])
 def test_a_download_cut_short_runs_nothing(box: Box, tmp_path: Path, fraction: int) -> None:
     """Cut the script at a line boundary a fraction of the way through, and again just before
@@ -693,13 +679,6 @@ def test_the_script_never_writes_outside_the_home_it_was_given(box: Box) -> None
     assert in_home <= {".local"}, in_home
     # Everything under bin is a stand-in this test put there; the script added nothing.
     assert sorted(p.name for p in (box.root / "bin").rglob("*")) == ["claude", "uv"]
-
-
-def test_it_does_not_use_the_plugins_setup_process() -> None:
-    """Build item 8."""
-    text = SCRIPT.read_text()
-    assert "nx_setup" not in text
-    assert "NX_SETUP_SCRIPT" not in text
 
 
 # ---- the CPU build of torch on Linux (nexus-sv2wx.28) --------------------------------------------

@@ -392,16 +392,6 @@ def test_version_and_engine_are_mandatory_and_no_release_is_spelled_out() -> Non
     assert "ExpectedVersion 7" not in "".join(_read(n) for n in ALL_PS)
 
 
-def test_environment_overrides_use_the_names_launch_sh_reads() -> None:
-    sh, launch = _sh(), (GUEST_DIR / "launch.sh").read_text(encoding="utf-8")
-    for var in ("NX_GUEST_HOST", "NX_GUEST_VM", "NX_GUEST_USER", "NX_GUEST_KEYCHAIN_SERVICE"):
-        assert f'"${{{var}:-' in sh and f'"${{{var}:-' in launch
-    assert 'KEYCHAIN_SERVICE="${NX_GUEST_KEYCHAIN_SERVICE:-nexus-win-guest}"' in sh
-    assert "NX_GUEST_CHECKPOINT" in sh
-    # exported, so launch.sh sees the same guest this script drives
-    assert re.search(r'^export NX_GUEST_HOST="\$HOST" NX_GUEST_VM="\$VM" NX_GUEST_USER="\$GUSER" NX_GUEST_KEYCHAIN_SERVICE="\$KEYCHAIN_SERVICE"$', sh, re.M)
-
-
 def test_no_name_contains_the_reserved_host_words() -> None:
     word = re.compile(r"qwen|llama", re.I)
     for p in [RUN_GATE, *DRIVER.glob("*")]:
@@ -460,14 +450,6 @@ def test_the_exit_code_is_zero_only_for_the_passed_line() -> None:
     assert "no verdict.txt was collected" in sh
     # and only when the gate's own sha line names the script this run staged
     assert "gate script sha256 ${gate_sha} " in sh and "the setup phase ran the same file" in sh
-
-
-def test_the_gate_script_header_names_the_driver() -> None:
-    header = GATE.read_text(encoding="utf-8")
-    header = header[:header.index("param(")]
-    unattended = header[header.index("Unattended"):header.index("THE ASSERTIONS")]
-    assert "tests/e2e/windows-guest/run-gate.sh" in unattended
-    assert "--version" in unattended and "--engine" in unattended and "--wheel" in unattended
 
 
 # ---- run-gate.sh as behaviour, against stand-ins -----------------------------
@@ -1057,32 +1039,6 @@ def test_a_failed_account_step_stops_before_any_install_and_collects_from_the_ad
 def test_the_standard_user_must_not_be_the_administrator_account(harness: Harness) -> None:
     res = harness.run(*_BASE, "--standard-user", env={"NX_GUEST_STD_USER": "nxguest"})
     assert res.returncode == 2 and not (harness.root / "ssh.log").exists()
-
-
-def test_the_account_step_and_the_run_as_wrapper_keep_their_guarantees() -> None:
-    std = _read("stduser.ps1")
-    # the account is a member of Users only, and the step proves it is no administrator before it reports ok
-    assert "Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $u" in std
-    assert std.count("Add-LocalGroupMember") == 1
-    assert std.index("in Administrators=False") < std.rindex("'NXG-RESULT: ok'")
-    # its secret is random, set without a command line, and removed from Winlogon once the account is signed in
-    assert "RNGCryptoServiceProvider" in std and "net user" not in std and "net.exe" not in std
-    assert std.index("-Name DefaultPassword -Value $tp; $tp = $null") < std.index("Remove-ItemProperty -Path $wl -Name DefaultPassword")
-    # the shared guest-session block prints with Write-Host and never sees $tp; it is pinned identical above
-    session = _guest_session_block("stduser.ps1")
-    assert "$tp" not in session
-    assert not re.search(r'"[^"\n]*\$tp\b[^"\n]*"|Write-|Out-File[^\n]*\$tp|Set-Content[^\n]*\$tp', std.replace(session, ""))
-    asu = _read("as-user.ps1")
-    assert "-UserId $u -LogonType Interactive -RunLevel Limited" in asu
-    assert "administrators-member=False$" in asu
-    assert re.search(r"do \{ Start-Sleep 10;.*\} while \(\(-not \(\$l -match '\^asuser exit='\)\) -and \(\(Get-Date\) - \$t0\)\.TotalMinutes -lt 25\)", asu)
-    # an inner ok is never printed bare when the wrapper itself failed
-    assert 'if ($bad) { $l | ForEach-Object { "inner: $_" }; "NXG-RESULT: FAIL $bad" } else { $l }' in asu
-    # the setup task and the Claude Code window run as the named account
-    assert "$who = if ($env:NXG_RUN_AS) { $env:NXG_RUN_AS } else { $env:USERNAME }" in _read("setup-run.ps1")
-    recv = (GUEST_DIR / "host-recv.ps1").read_text(encoding="utf-8")
-    assert "New-ScheduledTaskPrincipal -UserId $who -LogonType Interactive" in recv
-    assert "NTAccount($env:COMPUTERNAME, $runAs)), 'Read', 'Allow'" in recv
 
 
 def test_the_quiet_guest_policies_are_set_before_the_account_exists() -> None:

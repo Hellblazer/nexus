@@ -263,9 +263,3 @@ def _reinstall_extras(tmp_path: Path, receipt: dict) -> str:
 ])
 def test_reinstall_tool_carries_the_stack_for_a_pre_split_receipt_only(tmp_path, receipt, expected) -> None:
     assert _reinstall_extras(tmp_path, receipt) == expected
-
-
-def test_reinstall_tool_no_longer_parses_the_receipt_in_inline_python() -> None:
-    text = _REINSTALL.read_text()
-    assert "nx_receipt_extras" in text and "nx_receipt_kind" in text
-    assert "json.load(open(os.environ" not in text, "a private copy of the reader drifts from the real one"

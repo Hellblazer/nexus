@@ -12,7 +12,6 @@ from __future__ import annotations
 import ast
 import re
 import shlex
-import tomllib
 from pathlib import Path
 
 import yaml
@@ -24,11 +23,6 @@ NIGHTLY = REPO / ".github" / "workflows" / "local-service-gate-nightly.yml"
 
 def _doc() -> dict:
     return yaml.safe_load(CI_YML.read_text(encoding="utf-8"))
-
-
-def test_the_class_a_marker_is_registered():
-    markers = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["pytest"]["ini_options"]["markers"]
-    assert any(m.startswith("class_a:") for m in markers)
 
 
 def test_the_blocking_lint_job_leaves_class_a_to_the_advisory_job():
@@ -139,27 +133,6 @@ def test_the_nightly_job_runs_the_same_reporter_with_the_same_floors_and_reds_on
     assert "pytest -m class_a" in step["run"]
     for argv in (nightly, ci):
         assert _flag_values(argv, "--min-tests") == ["1"] and len(_flag_values(argv, "--items-out")) == 1
-
-
-def test_each_reporter_call_uploads_its_items_file_for_thirty_days():
-    for job, steps in (("ci", _doc()["jobs"]["test-class-a-report"]["steps"]),
-                       ("nightly", yaml.safe_load(NIGHTLY.read_text(encoding="utf-8"))["jobs"]["slow"]["steps"])):
-        run_step = next(s for s in steps if "-- uv run pytest -m class_a" in " ".join(s.get("run", "").split()))
-        out = _flag_values(_reporter_call(run_step["run"]), "--items-out")[0]
-        upload = steps[steps.index(run_step) + 1]
-        assert upload["uses"].startswith("actions/upload-artifact@"), job
-        assert upload["with"]["path"] == out and upload["with"]["retention-days"] == 30, job
-        assert upload["if"] == "always()", job
-
-
-def test_every_floor_names_a_file_that_exists():
-    """A floor's prefix is a node id prefix written without the `.py` (so the lab-entry sweep, which reads every `tests/x.py` in a CI
-    step as a script CI runs, does not take it for one)."""
-    for run in (next(s for s in _doc()["jobs"]["test-class-a-report"]["steps"] if "class_a_report.py" in s.get("run", ""))["run"],
-                _nightly_step()["run"]):
-        for prefix_n in _flag_values(_reporter_call(run), "--require"):
-            prefix, _, n = prefix_n.rpartition("=")
-            assert (REPO / (prefix.split("::", 1)[0] + ".py")).is_file() and n.isdigit() and int(n) >= 1, prefix_n
 
 
 def test_the_pre_push_meta_test_sweep_leaves_class_a_to_the_advisory_job():

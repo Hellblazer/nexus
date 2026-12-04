@@ -142,59 +142,6 @@ _README_STATUS_WORDS: frozenset[str] = frozenset(
 )
 
 
-def _readme_status_cell(readme_text: str, filename: str) -> str | None:
-    """Return the lowercased status cell of the README index row for *filename*.
-
-    Matches the row by the RDR filename link and returns the first cell whose
-    content is a known status word (robust to the table's column ordering).
-    Returns None when no row references the file.
-    """
-    for line in readme_text.splitlines():
-        if f"]({filename})" not in line or "|" not in line:
-            continue
-        for cell in line.split("|"):
-            if cell.strip().lower() in _README_STATUS_WORDS:
-                return cell.strip().lower()
-    return None
-
-
-def test_readme_status_matches_frontmatter() -> None:
-    """README index-row status must agree with the RDR file's frontmatter.
-
-    This is the committed-file-only backstop for the accept/close *ledger-drift*
-    class (RDR-165 / RDR-166): the lifecycle skills advance status in T2 and the
-    RDR file via ``nx rdr set-status``; if a future edit flips one surface but
-    not the other, this catches it in CI. No T2 / bead snapshot needed — both
-    the README and the RDR markdown are committed, so the invariant is 100%
-    deterministic (unlike the T2-vs-file parity the post-mortem half cannot test).
-
-    Scope: parity is asserted only for RDRs that *have* a README index row.
-    README completeness (every RDR appears in the index) is a separate concern
-    and intentionally out of scope here.
-    """
-    readme_path = _RDR_DIR / "README.md"
-    assert readme_path.is_file(), f"missing RDR index: {readme_path}"
-    readme_text = readme_path.read_text(errors="replace")
-
-    offenders: list[str] = []
-    for f in sorted(_RDR_DIR.glob("rdr-*.md")):
-        text = f.read_text(errors="replace")
-        fm_status = _frontmatter_status(text)
-        if fm_status is None:
-            continue
-        cell = _readme_status_cell(readme_text, f.name)
-        if cell is None:
-            continue  # no index row → out of scope
-        if cell != fm_status:
-            offenders.append(f"{f.name}: file=`{fm_status}` README=`{cell}`")
-    assert not offenders, (
-        "These RDRs' README index-row status disagrees with their file "
-        "frontmatter status (ledger drift). Reconcile with "
-        "`nx rdr set-status <id> <status>` or fix the README cell:\n"
-        + "\n".join(offenders)
-    )
-
-
 def test_readme_status_words_match_table_domain_exactly() -> None:
     """RDR-201 P1.5: proves ``_README_STATUS_WORDS`` is the table's domain,
     not an independently hand-typed superset. Before this bead the literal

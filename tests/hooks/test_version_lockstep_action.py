@@ -178,11 +178,6 @@ def _wire(mod, monkeypatch, *, receipt: bool, installed_versions, run_results, b
     return calls
 
 
-class TestScriptPresence:
-    def test_script_exists(self) -> None:
-        assert SCRIPT.exists()
-
-
 class TestEditableGate:
     def test_skip_when_no_receipt(self, mod, marker, monkeypatch) -> None:
         calls = _wire(

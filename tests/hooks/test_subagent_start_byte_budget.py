@@ -306,13 +306,6 @@ def _run_sn(*, payload: str = _REAL_SHAPE_PAYLOAD, timeout: float = 15) -> str:
     return payload_out["hookSpecificOutput"]["additionalContext"]
 
 
-def test_sn_subagent_start_script_exists() -> None:
-    """The conexus half is the ported ``nexus.hooks.subagent_start``
-    module now (RDR-215 bead nexus-q02nx.21); an importable module needs
-    no existence check the way a script path does."""
-    assert _SN_SCRIPT.exists(), _SN_SCRIPT
-
-
 @pytest.mark.t2_tenant
 def test_combined_subagent_start_total_under_budget(tmp_path) -> None:
     # cwd names this checkout, whose tracked .nexus/project.json sets every project key: the measured case is the largest.

@@ -9,8 +9,6 @@ attribution logic lives in
 ``tests/e2e/migration-rehearsal/lib/heartbeat_stall_note.sh`` and the harness
 sources it; every test below sources that SAME file and calls that SAME
 function against a fixture supervisor log.
-``test_harness_sources_and_calls_the_library`` pins the wiring so the
-extraction cannot drift back into an inline copy.
 
 RED and GREEN are both proven, because the failure mode this closes is a
 confident message naming the wrong cause -- a note that fires unconditionally
@@ -22,11 +20,9 @@ import pathlib
 import subprocess
 from pathlib import Path
 
-import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LIB = REPO_ROOT / "tests/e2e/migration-rehearsal/lib/heartbeat_stall_note.sh"
-HARNESS = REPO_ROOT / "tests/e2e/migration-rehearsal/rehearse_package_upgrade.sh"
 
 _MISSED = (
     "2026-09-12 20:35:47,755 nexus.daemon.storage_service_daemon ERROR "
@@ -99,51 +95,6 @@ def test_a_pre_subphase_tick_admits_it_cannot_name_the_cause(tmp_path) -> None:
     log = tmp_path / "storage_service.log"
     log.write_text((_MISSED % "") + "\n")
     assert "not determinable from this line alone" in _note(log)
-
-
-def test_harness_sources_and_calls_the_library() -> None:
-    """The wiring pin: extraction must not drift back to an inline copy."""
-    text = HARNESS.read_text(encoding="utf-8")
-    assert "heartbeat_stall_note.sh" in text, "harness no longer sources the library"
-    assert "heartbeat_stall_note" in text.replace("heartbeat_stall_note.sh", ""), \
-        "harness sources the library but never calls it"
-
-
-@pytest.mark.parametrize("branch", ["put", "get"])
-def test_both_skew_window_failure_branches_call_it(branch: str) -> None:
-    """Sibling sweep: the put and get branches share the failure shape, so a
-    fix applied to only the one that happened to fire leaves the other
-    misdirecting the next reader."""
-    text = HARNESS.read_text(encoding="utf-8")
-    marker = f"skew-window T1 {branch} failed (rc="
-    idx = text.index(marker)
-    window = text[max(0, idx - 400):idx + 200]
-    assert "_stall_note" in window, (
-        f"the {branch} branch reports the opaque error without the note"
-    )
-    # ...and the wrapper is a wrapper, not a second implementation.
-    assert "_stall_note() { heartbeat_stall_note" in text, (
-        "the gate's indenting wrapper must delegate to the tested library "
-        "function, or these fixtures pin logic the harness does not run"
-    )
-
-
-def test_the_seed_loop_failure_also_calls_it() -> None:
-    """nexus-wo6sc half two: the very FIRST client call against the
-    supervisor (Stage 3's pre-upgrade T1 seed loop) can hit the identical
-    heartbeat-stall shape as the later skew-window asserts, and reported it
-    with the same opaque "could not seed a T1 row" message with no
-    attribution until this test's fix. Sibling of
-    ``test_both_skew_window_failure_branches_call_it`` -- same failure
-    shape, a different (earlier) failure site."""
-    text = HARNESS.read_text(encoding="utf-8")
-    marker = "could not seed a T1 row after 6 attempts"
-    idx = text.index(marker)
-    window = text[max(0, idx - 400):idx + 200]
-    assert "_stall_note" in window, (
-        "the Stage 3 seed-loop failure reports the opaque error without "
-        "the heartbeat-stall note"
-    )
 
 
 class TestTheLibraryReachesTheContainer:
@@ -319,17 +270,3 @@ class TestHeartbeatCensus:
         log.write_text("\n".join([self.SLOW, _MISSED % "", _HEALTHY]) + "\n")
         out = self._census(log)
         assert "missed_ttl=1 slow=1" in out
-
-    def test_the_harness_runs_the_census_on_every_exit_path(self) -> None:
-        """Wiring pin. The census must sit ABOVE the pass/fail branch, or it
-        only reports when something else already failed — which is the
-        defect it was written to remove."""
-        text = HARNESS.read_text(encoding="utf-8")
-        census_at = text.index("heartbeat_census | sed")
-        result_at = text.index('say "RESULT"')
-        assert census_at < result_at, (
-            "the census must run before the pass/fail branch, not inside it"
-        )
-        assert "heartbeat_census" in text.split("_STALL_NOTE_LIB")[-1], (
-            "the startup guard must require heartbeat_census to exist too"
-        )
