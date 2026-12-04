@@ -105,7 +105,7 @@ def test_reseed_merges_metadata_and_replaces_text(t2_service_env: str) -> None:
     assert (meta["a"], meta["b"], meta["keep"]) == (2, 3, "x"), meta
 
     # nexus-clfse.2: the seed file refuses a chunk that carries a quarantine-only key (a quarantine is the engine's own work); a test that
-    # forges one to probe how the engine reads it keeps the older INSERT (hand_chunks_insert_sql), and the row is stored as given.
+    # forges one to probe how the engine reads it goes through the file's nx_seed_invalid_chunks, and the row is stored as given.
     forged = _chash("hand quarantine key")
     seed_chunks_direct(_COLL, [forged], ["forged"], [{"quarantined_at": "2026-01-01T00:00:00Z", "title": "t"}])
     f_text, f_meta, _f_vec = _stored_row(t2_service_env, forged)

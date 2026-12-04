@@ -33,7 +33,7 @@ stores caller-supplied ones verbatim.
 
 Since nexus-clfse.2 step 5 the INSERT is not written here: this module is a thin caller of ``pg_temp.nx_seed_chunks`` in
 ``service/src/test/resources/seed/nexus_seed.sql``, the one head-schema seeding file (a chunk into a quarantine collection, or with a
-quarantine-only metadata key, is the one seed the file refuses by design and keeps a hand INSERT, :func:`hand_chunks_insert_sql`) (a schema change breaks that file, once, in the
+quarantine-only metadata key, goes through the file's ``nx_seed_invalid_chunks``, the one function that writes what the plain one refuses) (a schema change breaks that file, once, in the
 commit that makes it). A call carries the file's text into its own psql session and runs one counted function call, so the file's
 row-count assert is the seed's assert. Parity with the route (``PgVectorRepository.upsertChunksInternal``) is pinned by
 ``tests/test_chunk_seed.py`` through this caller: duplicate ids in one call collapse first-wins, a conflict replaces text and vector,
@@ -188,56 +188,8 @@ def collection_id_for(tenant_expr: str, collection: str) -> str:
 _ID_TWIN_RACE: re.Pattern[str] = re.compile(r'duplicate key value violates unique constraint "\w+_cid_uq"')
 
 
-_EMBED_COLUMN = {384: "embedding_384", 768: "embedding_768", 1024: "embedding_1024"}
-
-#: The metadata keys only the engine's quarantine functions write; the seed file refuses a chunk that carries one.
+#: The metadata keys only the engine's quarantine functions write; the plain seed function refuses a chunk that carries one.
 _QUARANTINE_KEYS = ("quarantined_at", "quarantined_by", "reaper_quarantined_at", "origin_collection", "origin_collection_id")
-
-
-def _vector_lit(vec: Sequence[float]) -> str:
-    return "'[" + ",".join(repr(float(x)) for x in vec) + "]'::nexus.vector"
-
-
-def hand_chunks_insert_sql(
-    tenant: str,
-    collection: str,
-    ids: Sequence[str],
-    documents: Sequence[str],
-    metas: Sequence[dict[str, Any]],
-    embeddings: Sequence[Sequence[float]],
-) -> str:
-    """The hand-written ``INSERT ... ON CONFLICT DO UPDATE`` that :func:`seed_chunks_direct` runs for the seeds the seed file
-    refuses by design (nexus-clfse.2): a chunk into a collection whose lifecycle is ``quarantine``, or with a quarantine-only
-    metadata key. A quarantine is the engine's own work (``nx_seed_quarantine``); a test that forges one (an untagged row in a shared
-    sibling, a marker row) is probing how the engine reads a state the client never produces, and keeps this INSERT. The embedding
-    column follows the vectors' width; ids must already be distinct and valid, and the collection registered."""
-    dim = len(embeddings[0])
-    col = _EMBED_COLUMN[dim]
-    # RDR-225: chunks is partitioned by embedding_model and its key carries it, so every row
-    # names the model its collection is registered under. Resolved in SQL from the registry
-    # row, because a caller that registered the collection has already fixed it there; an
-    # unregistered collection yields NULL and the NOT NULL refuses the row, as the old
-    # collection foreign key did.
-    model = (
-        "(SELECT embedding_model FROM nexus.catalog_collections "
-        f"WHERE tenant_id = {_lit(tenant)} AND name = {_lit(collection)})"
-    )
-    cid = collection_id_sql(tenant, collection)
-    rows = ",\n".join(
-        f"({_lit(tenant)}, {_lit(collection)}, decode({_lit(chash)}, 'hex'), "
-        f"{_lit(doc)}, {_vector_lit(vec)}, {_lit(json.dumps(meta))}::jsonb, {model}, {cid})"
-        for chash, doc, vec, meta in zip(ids, documents, embeddings, metas, strict=True)
-    )
-    return (
-        "INSERT INTO nexus.chunks "
-        f"(tenant_id, collection, chash, chunk_text, {col}, metadata, embedding_model, collection_id)\n"
-        f"VALUES {rows}\n"
-        "ON CONFLICT (tenant_id, collection, chash, embedding_model) DO UPDATE SET\n"
-        f"  chunk_text = EXCLUDED.chunk_text, {col} = EXCLUDED.{col},\n"
-        "  metadata = COALESCE(nexus.chunks.metadata, '{}'::jsonb) || EXCLUDED.metadata,\n"
-        "  retention = 'full',\n"
-        "  last_written_at = now();\n"
-    )
 
 
 def chunks_insert_sql(
@@ -247,24 +199,28 @@ def chunks_insert_sql(
     documents: Sequence[str],
     metas: Sequence[dict[str, Any]],
     embeddings: Sequence[Sequence[float]] | None,
+    *,
+    forge: bool = False,
 ) -> str:
     """The psql script :func:`seed_chunks_direct` runs, for callers that execute SQL against a Postgres of their own (the
     hermetic-container gates under ``tests/db/``) rather than the shared substrate: it carries the seed file's text, so it
     must run through ``psql -f -`` and makes one ``pg_temp.nx_seed_chunks`` call. The embedding column and the model come
     from the collection's registry row, not from the vectors' width; *embeddings* ``None`` means the zero vector. The ids
-    must be valid, and the collection registered."""
+    must be valid, and the collection registered. *forge* writes through ``nx_seed_invalid_chunks``, for a chunk the plain function
+    refuses (a quarantine collection, a quarantine-only metadata key)."""
     vectors = "NULL::text[]" if embeddings is None else _text_array([_vector_text(v) for v in embeddings])
     metadata = "ARRAY[" + ", ".join(f"{_lit(json.dumps(m))}::jsonb" for m in metas) + "]::jsonb[]"
+    fn = "nx_seed_invalid_chunks" if forge else "nx_seed_chunks"
     return (
         seed_file_include()
-        + f"SELECT pg_temp.nx_seed_chunks({_lit(tenant)}, {_lit(collection)}, {_text_array(ids)}, "
+        + f"SELECT pg_temp.{fn}({_lit(tenant)}, {_lit(collection)}, {_text_array(ids)}, "
         f"{_text_array(documents)}, {vectors}, {metadata});\n"
     )
 
 
-def _needs_hand_insert(tenant: str, collection: str, metas: Sequence[dict[str, Any]]) -> bool:
+def _is_forged(tenant: str, collection: str, metas: Sequence[dict[str, Any]]) -> bool:
     """True for a seed the seed file refuses by design: the collection's lifecycle is ``quarantine``, or a metadata dict carries a
-    quarantine-only key (``quarantined_at`` and its siblings). See :func:`hand_chunks_insert_sql`."""
+    quarantine-only key (``quarantined_at`` and its siblings). Such a seed goes through ``nx_seed_invalid_chunks``."""
     lifecycle = _psql_superuser(
         _pg_state(),
         "SELECT lifecycle_state FROM nexus.catalog_collections "
@@ -340,17 +296,8 @@ def seed_chunks_direct(
                 f"model routes to {dim}"
             )
 
-    if _needs_hand_insert(tenant, collection, metas):
-        # first-wins in-batch dedup, as the file does for the route: ON CONFLICT cannot touch the same row twice in one statement
-        seen: set[str] = set()
-        keep = [i for i in range(len(ids)) if not (ids[i] in seen or seen.add(ids[i]))]
-        ids = [ids[i] for i in keep]
-        documents = [documents[i] for i in keep]
-        metas = [metas[i] for i in keep]
-        vectors = [embeddings[i] for i in keep] if embeddings is not None else [[0.0] * dim for _ in keep]
-        insert_sql = hand_chunks_insert_sql(tenant, collection, ids, documents, metas, vectors)
-    else:
-        insert_sql = chunks_insert_sql(tenant, collection, ids, documents, metas, embeddings)
+    insert_sql = chunks_insert_sql(tenant, collection, ids, documents, metas, embeddings,
+                                   forge=_is_forged(tenant, collection, metas))
     script = (
         "BEGIN;\n"
         f"SELECT set_config('nexus.tenant', {_lit(tenant)}, true);\n"
@@ -382,7 +329,8 @@ def merge_chunk_metadata_direct(
     *,
     tenant: str | None = None,
 ) -> None:
-    """Merge *metadatas* into the metadata of rows that already exist, by SQL, never the route.
+    """Merge *metadatas* into the metadata of rows that already exist, through the seed file's counted ``nx_seed_chunk_metadata``,
+    never the route.
 
     The statement ``/v1/vectors/update-metadata`` runs (``metadata = stored || incoming``, ``last_written_at``
     untouched) without the engine's chunk-key check (RDR-236 Phase 4 Step 2c, nexus-6pfgb.66): a test that
@@ -403,23 +351,15 @@ def merge_chunk_metadata_direct(
     if tenant is not None and tenant != ambient:
         raise ValueError(f"tenant={tenant!r} but NX_SERVICE_TOKEN is bound to {ambient!r}")
     tenant = ambient
-    first_wins: dict[str, dict[str, Any]] = {}
-    for chash, meta in zip(ids, metadatas, strict=True):
-        first_wins.setdefault(chash, meta)
-    distinct = list(first_wins)
-    values = ",\n".join(
-        f"(decode({_lit(chash)}, 'hex'), {_lit(json.dumps(meta))}::jsonb)" for chash, meta in first_wins.items()
-    )
     script = (
         "BEGIN;\n"
         f"SELECT set_config('nexus.tenant', {_lit(tenant)}, true);\n"
-        "WITH u AS (UPDATE nexus.chunks c SET metadata = COALESCE(c.metadata, '{}'::jsonb) || v.m\n"
-        f"  FROM (VALUES {values}) AS v(chash, m)\n"
-        f"  WHERE c.tenant_id = {_lit(tenant)} AND c.collection = {_lit(collection)} AND c.chash = v.chash\n"
-        "  RETURNING 1)\n"
-        "SELECT 'merged=' || count(*) FROM u;\n"
+        + seed_file_include()
+        + f"SELECT pg_temp.nx_seed_chunk_metadata({_lit(tenant)}, {_lit(collection)}, {_text_array(ids)}, "
+        "ARRAY[" + ", ".join(f"{_lit(json.dumps(m))}::jsonb" for m in metadatas) + "]::jsonb[]);\n"
         "COMMIT;\n"
     )
+    distinct = len(dict.fromkeys(ids))
     state = _pg_state()
     proc = subprocess.run(
         [str(Path(state["pg_bin"]) / "psql"), "-h", "127.0.0.1", "-p", str(state["pg_port"]),
@@ -432,9 +372,10 @@ def merge_chunk_metadata_direct(
             f"merge_chunk_metadata_direct: psql failed ({proc.returncode}) for tenant {tenant!r} "
             f"collection {collection!r}:\n{proc.stderr}"
         )
-    merged = next((ln for ln in proc.stdout.splitlines() if ln.startswith("merged=")), "")
-    if merged != f"merged={len(distinct)}":
+    lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+    merged = lines[-1] if lines else ""   # the function's count is the last result row; set_config's echo comes first
+    if merged != str(distinct):
         raise RuntimeError(
-            f"merge_chunk_metadata_direct: {merged or 'no count'} for {len(distinct)} distinct ids in "
+            f"merge_chunk_metadata_direct: {merged or 'no count'} for {distinct} distinct ids in "
             f"collection {collection!r} of tenant {tenant!r}: a row is missing"
         )
