@@ -260,9 +260,13 @@ class P225WritePathIntegrationTest {
         try (Connection su = pg.createConnection("")) {
             su.setAutoCommit(true);
             DSLContext ctx = dsl(su);
-            // A 768-wide vector under voyage-code-3: the model partition's dimension CHECK.
-            assertThatThrownBy(() -> PgContainerHelper.insertChunks(ctx, TA, col, List.of(h(31)), List.of("x"),
-                    List.of(new float[768]), List.of(Map.of())))
+            // A 768-wide vector under voyage-code-3: the model partition's dimension CHECK. Written by hand: the seed file's own vector
+            // cast would refuse it first (nexus-clfse.2), and the CHECK is the subject here.
+            var wide = dev.nexus.service.jooq.binding.Vector.of(new float[768]);
+            assertThatThrownBy(() -> ctx.insertInto(CHUNKS, CHUNKS.TENANT_ID, CHUNKS.COLLECTION, CHUNKS.COLLECTION_ID,
+                    CHUNKS.CHASH, CHUNKS.EMBEDDING_MODEL, CHUNKS.CHUNK_TEXT, CHUNKS.EMBEDDING_768)
+                    .values(TA, col, CollectionIds.require(ctx, TA, col), dev.nexus.service.db.Chash.fromHex(h(31)).toBytes(),
+                            CODE_3, "x", wide).execute())
                 .isInstanceOf(DataAccessException.class)
                 .hasMessageContaining("_dimension_chk");
             // A row filed under another model than its collection's: the composite foreign key to the registry.

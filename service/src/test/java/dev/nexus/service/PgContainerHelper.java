@@ -2096,11 +2096,15 @@ public final class PgContainerHelper {
             lifecycleState = "live";
         }
 
-        if (SeedFile.applies(dsl)) {
+        // The empty name and the empty tenant are shapes the seed file refuses (a registry row needs both); tests that register one do it
+        // on purpose, to watch what the engine does with it, so they keep the INSERT below.
+        if (SeedFile.applies(dsl) && !name.isEmpty() && !tenantId.isEmpty()) {
             // The head schema (nexus-clfse.2 step 4): the registration is seed/nexus_seed.sql's nx_seed_collection, which also creates
-            // the tenant's partition leaves (what ensureTenantPartitions does below). A name that is already registered is left as it
-            // is, whatever it was registered with, as the ON CONFLICT DO NOTHING below does.
-            if (!dsl.fetchExists(CATALOG_COLLECTIONS, CATALOG_COLLECTIONS.TENANT_ID.eq(tenantId), CATALOG_COLLECTIONS.NAME.eq(name))) {
+            // the tenant's partition leaves. A name that is already registered is left as it is, whatever it was registered with, as the
+            // ON CONFLICT DO NOTHING below does; the leaves are still ensured, as they are below on every call.
+            if (dsl.fetchExists(CATALOG_COLLECTIONS, CATALOG_COLLECTIONS.TENANT_ID.eq(tenantId), CATALOG_COLLECTIONS.NAME.eq(name))) {
+                ensureTenantPartitions(dsl, tenantId);
+            } else {
                 SeedFile.collection(dsl, tenantId, name, contentType, ownerId, embeddingModel, "", lifecycleState);
             }
             return;
