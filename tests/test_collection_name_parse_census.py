@@ -300,6 +300,11 @@ lists what it still cannot see), and the same rule found twelve more call sites
 ``resolve_corpus`` or ``CollectionName.parse`` in any module turns the census
 red.
 
+REPORT MODE (RDR-258 Phase 0 step 5, nexus-2jomg.1; Sam 2026-12-04). The census fails only when the live count is above
+217 (``tests/_collection_name_census_report.py``); every change below that, up or down against the pins, is a report item in
+the one line each run prints. The pins stay exact as the reported baseline and are lowered at review, not in the commit
+that removes a site.
+
 WHY A CENSUS-IN-TEST-FILE RATHER THAN A ``src/`` LINT MODULE (the
 alternative the bead names, ``storage_boundary_lint.py``-style). Nothing in
 ``src/nexus`` needs to call this scanner at runtime or share it across
@@ -313,11 +318,13 @@ import ast
 import inspect
 import pathlib
 import re
+import warnings
 from collections import Counter
 
 import pytest
 
 import nexus.catalog.rows.legacy_names as legacy_names_mod
+from tests import _collection_name_census_report as _report
 from tests import _collection_name_census_scan as _scan
 from tests._collection_name_census_exclusions import EXCLUDED_SITES as _EXCLUDED_SITES
 from tests._collection_name_census_ledger import LEDGER
@@ -510,22 +517,6 @@ def _collection_name_parse_sites() -> dict[str, list[tuple[int, str]]]:
     return _without_excluded(_raw_collection_name_parse_sites(), excluded_by_file)
 
 
-def _grown(live: dict[str, int], census: dict[str, int]) -> list[str]:
-    return sorted(
-        f"{f}: {live.get(f, 0)} > {census.get(f, 0)}"
-        for f in live.keys() | census.keys()
-        if live.get(f, 0) > census.get(f, 0)
-    )
-
-
-def _shrunk(live: dict[str, int], census: dict[str, int]) -> list[str]:
-    return sorted(
-        f"{f}: {live.get(f, 0)} < {census.get(f, 0)}"
-        for f in live.keys() | census.keys()
-        if live.get(f, 0) < census.get(f, 0)
-    )
-
-
 def test_scanner_is_not_vacuous(tmp_path: pathlib.Path) -> None:
     """Prove the AST walk actually matches all five classes, and that the
     TYPE_PREFIXES filter and the primitive-name match (bare-name AND
@@ -693,155 +684,104 @@ def test_rdr_id_parse_is_not_a_scanner_hit() -> None:
     )
 
 
-def test_synthetic_new_parse_site_fails_the_growth_guard() -> None:
-    """A new (or grown) site is what test_no_new_parse_sites exists to
-    catch -- proven here against a synthetic dict, decoupled from whatever
-    the live tree happens to contain today."""
-    some_file = next(iter(COLLECTION_NAME_PARSE_CENSUS))
-    live = dict(COLLECTION_NAME_PARSE_CENSUS)
-    live[some_file] += 1
-    grown = _grown(live, COLLECTION_NAME_PARSE_CENSUS)
-    assert grown == [f"{some_file}: {live[some_file]} > {COLLECTION_NAME_PARSE_CENSUS[some_file]}"]
-
-    live_new_file = dict(COLLECTION_NAME_PARSE_CENSUS)
-    live_new_file["src/nexus/not_a_real_file.py"] = 1
-    assert _grown(live_new_file, COLLECTION_NAME_PARSE_CENSUS) == [
-        "src/nexus/not_a_real_file.py: 1 > 0"
-    ]
-
-
-def test_synthetic_shrink_without_lowering_pin_fails_the_stale_guard() -> None:
-    """Removing a site without lowering its file's pin is the OTHER half
-    of reduce-only discipline -- test_census_has_no_stale_entries exists to
-    catch a pin that overstates reality, proven here against a synthetic
-    dict for the same reason as the growth guard above."""
-    some_file = next(f for f, n in COLLECTION_NAME_PARSE_CENSUS.items() if n > 0)
-    live = dict(COLLECTION_NAME_PARSE_CENSUS)
-    live[some_file] -= 1
-    shrunk = _shrunk(live, COLLECTION_NAME_PARSE_CENSUS)
-    assert shrunk == [f"{some_file}: {live[some_file]} < {COLLECTION_NAME_PARSE_CENSUS[some_file]}"]
-
-
 def _live_and_ledger() -> tuple[
-    Counter[tuple[str, int, str]], dict[tuple[str, int, str], _scan.Site],
+    Counter[tuple[str, int, str]], dict[tuple[str, int, str], _scan.Site], list[str],
 ]:
-    """The live widened scan (exclusions applied) and the ledger resolved to
-    current lines. An unresolved anchor fails ``test_ledger_anchors_resolve``."""
+    """The live widened scan (exclusions applied), the ledger resolved to current lines, and the anchors that did not
+    resolve (STALE or AMBIGUOUS): the alarm test reports them."""
     excluded, _problems = _resolve_excluded_sites()
     raw = _without_excluded(_raw_collection_name_parse_sites(), excluded)
-    resolved, _problems = _scan.resolve_sites(REPO_ROOT, list(LEDGER))
-    return _scan.live_counter(raw), resolved
+    resolved, anchor_problems = _scan.resolve_sites(REPO_ROOT, list(LEDGER))
+    return _scan.live_counter(raw), resolved, anchor_problems
 
 
-def test_ledger_is_well_formed_and_every_anchor_resolves() -> None:
-    """Every entry has a known class and shape, a holdover carries a note,
-    an fnmatch is labelled by what it matches, and every content anchor
-    resolves to exactly one current line (neither STALE nor AMBIGUOUS)."""
+def test_ledger_entries_are_well_formed() -> None:
+    """Every entry has a known class and shape, a holdover carries a note, an fnmatch is labelled by what it matches.
+    A defect in the ledger's own text, not drift in the count, so it still fails; an anchor that no longer resolves is a
+    report item of the alarm test below (it is the same event as an unlabelled site and a stale entry)."""
     assert not _scan.ledger_problems(list(LEDGER))
-    _resolved, problems = _scan.resolve_sites(REPO_ROOT, list(LEDGER))
-    assert not problems, "ledger anchor(s) failed to resolve:\n  " + "\n  ".join(problems)
 
 
-def test_no_new_parse_sites() -> None:
-    """THE GUARD. Every live site has a ledger entry carrying a class; one
-    without is refused, naming file, line and shape. (Phase 3's whole point is
-    that nothing re-derives from the name a fact the row carries, so a site
-    that cannot be labelled is a site that should not exist.)"""
-    live, resolved = _live_and_ledger()
-    unlabelled, _stale = _scan.diff_ledger(live, resolved)
-    assert not unlabelled, (
-        "UNLABELLED collection-name parse site(s) (RDR-229 P1.1):\n  "
-        + "\n  ".join(unlabelled)
-        + "\nRoute the read through the row (resolve_collection / the "
-        "CollectionName helpers), or add a ledger entry with one class "
-        "from tests._collection_name_census_scan.CLASSES and the reason. A "
-        "genuine mcp__ tool-name or rdr- document-id parse goes in "
-        "tests/_collection_name_census_exclusions.py instead."
-    )
-
-
-def test_census_has_no_stale_entries() -> None:
-    """Exact-census discipline: a ledger entry whose site is gone overstates
-    how much is left and hides a later regrowth inside the slack."""
-    live, resolved = _live_and_ledger()
-    _unlabelled, stale = _scan.diff_ledger(live, resolved)
-    assert not stale, (
-        "stale ledger entr(y/ies), the site was removed (good): delete the "
-        "entry and lower the pins.\n  " + "\n  ".join(stale)
-    )
-
-
-def test_per_file_table_still_matches_the_live_scan() -> None:
-    live, _resolved = _live_and_ledger()
-    per_file: Counter[str] = Counter()
-    for (rel, _ln, _shape), n in live.items():
-        per_file[rel] += n
-    assert not _grown(dict(per_file), COLLECTION_NAME_PARSE_CENSUS)
-    assert not _shrunk(dict(per_file), COLLECTION_NAME_PARSE_CENSUS)
-
-
-def test_pins_are_the_measured_counts_by_total_class_and_shape() -> None:
-    """The pin is the scanner's own measurement: total, per class and per
-    shape, each exact in both directions."""
-    live, resolved = _live_and_ledger()
-    assert sum(live.values()) == PARSE_SITE_PIN
+def test_the_parse_site_count_is_within_its_alarm_line() -> None:
+    """THE GUARD, in report mode (RDR-258 Phase 0 step 5, nexus-2jomg.1; Sam 2026-12-04). Fails only when the live count
+    of classed sites is above ``_report.ALARM_LINE`` (217), naming the check and the line. Up to it, every run prints one
+    report line, and every change against ``PARSE_SITE_PIN``, ``CLASS_PIN``, ``SHAPE_PIN`` and the per-file ledger counts
+    (an unlabelled site, a stale entry, an anchor that no longer resolves) is listed in it and passes. Phase 3's point
+    stands: nothing re-derives from the name a fact the row carries, so a site with no class should be routed through
+    the row or labelled; below the line that is advice, not a red run."""
+    live, resolved, anchor_problems = _live_and_ledger()
+    unlabelled, stale = _scan.diff_ledger(live, resolved)
     by_class: Counter[str] = Counter()
-    by_shape: Counter[str] = Counter()
-    for key, site in resolved.items():
+    for site in resolved.values():
         by_class[site.cls] += site.n
-        by_shape[key[2]] += site.n
-    assert dict(by_class) == CLASS_PIN
-    assert dict(by_shape) == SHAPE_PIN
-    assert sum(CLASS_PIN.values()) == sum(SHAPE_PIN.values()) == PARSE_SITE_PIN
+    by_shape: Counter[str] = Counter()
+    by_file: Counter[str] = Counter()
+    for (rel, _ln, shape), n in live.items():
+        by_shape[shape] += n
+        by_file[rel] += n
+    outcome = _report.assess(
+        live_total=sum(live.values()), pin=PARSE_SITE_PIN, alarm=_report.ALARM_LINE,
+        live_by_class=by_class, class_pin=CLASS_PIN, live_by_shape=by_shape, shape_pin=SHAPE_PIN,
+        live_by_file=by_file, file_pin=COLLECTION_NAME_PARSE_CENSUS,
+        unlabelled=unlabelled, stale=stale, anchor_problems=anchor_problems,
+    )
+    if outcome.failed:
+        pytest.fail(outcome.failure())
+    warnings.warn(outcome.report(), stacklevel=1)
 
 
-def test_pin_matches_documented_total() -> None:
-    """The PARSE_SITE_PIN docstring claim (49 -- 50 after nexus-ft04v.26
-    added the fifth pattern class, then -1 when that SAME bead's item 6
-    gave db/reconcile.py's three sites the row-read treatment closing one
-    of them, then +1 for health.py's check_chash_conformance_report
-    unroutable-collection probe (fixture-seam fix round: collection_model
-    raising for an unregistered-but-conformant name was silently zeroing
-    the whole probe inside a blanket except, masking the nexus-4ijv4
-    false-clean-by-omission finding -- fixed by reading the class-(d)
-    name-parser instead, a new tracked site), then +1 again for
-    http_vector_client.py's new _is_cce_collection (same round: the
-    original model-STRING CCE check was a real regression, fixed by
-    reading content_type instead) -- see COLLECTION_NAME_PARSE_CENSUS's
-    own docstring -- then 51 -- 53 for nexus-ft04v.28 item 6: the fifth
-    class's primitive set is now single-sourced from nexus.corpus.
-    _CANDIDATE_STRING_PRIMITIVES (a rename can no longer silently
-    undercount) and gained a genuinely uncounted third primitive,
-    model_version_for_collection_name, whose two chunk_quarantine.py
-    callers were already live but invisible to the old two-name
-    hardcoded set; then 53 -- 52 on 2026-09-09 when the client-side
-    quarantine-sibling pre-registration and its kwargs derivation were
-    deleted; then 52 -- 53 the same day when the owner-scope resolver
-    gained a class-(a) candidate split on a user-typed scope token; then
-    53 -- 52 on 2026-09-24 when index-md's knowledge__ extractor warning,
-    and its class-(a) split, were deleted, nexus-kk4ut; then 52 -- 46 on
-    2026-10-01 when db/embed_migrate.py (4 sites) and db/reconcile.py's
-    two parse helpers were deleted as dead code, nexus-z0o2p.25; then 46 -- 45
-    on 2026-10-21 when HttpVectorClient.put was retired, nexus-nt76j; then 45 -- 46
-    on 2026-11-03 for the rename's class-(a) target-model token in
-    HttpCatalogClient.rename_collection_cascade, nexus-ucagi; then 46 -- 243
-    on 2026-11-20 when RDR-229 P1.1 (nexus-p2m1x.1) widened the scanner and
-    made the census a per-site ledger, see the module docstring; then 243 -- 265
-    on 2026-11-20 when the P1.R fix round (nexus-p2m1x.5) derived cross-module
-    parser roots: +1 for the P1.2 one-off census parse, +21 for the callers of
-    ``resolve_corpus``, ``CollectionName.parse`` and the other roots; then
-    265 -- 255 at P2.5, nexus-p2m1x.10, when twelve bypass-schema prefix tests
-    became one helper; then 255 -- 245 at P2.3, nexus-p2m1x.8, when the repo
-    indexer's target models became row reads; then 245 -- 240 at P2.7 part A,
-    nexus-p2m1x.12, when ``list_sibling_collections`` was deleted; then 240 -- 228
-    at P2.9, nexus-p2m1x.14, and 228 -- 229 at its reland; then at P2.4,
-    nexus-p2m1x.9, when the taxonomy threshold became a row read; then at P2.2,
-    nexus-p2m1x.7, when the read-path model reads became row reads and the name
-    parsers moved to ``legacy_names``; 217 -- 221 at P3.1, 221 -- 219 at P3.8, nexus-p2m1x.28, and 211 -- 212 at its fallout round) is derived
-    from the same ledger the guards above check against -- this catches a
-    hand-edited number drifting from the table it claims to summarize."""
-    assert PARSE_SITE_PIN == sum(COLLECTION_NAME_PARSE_CENSUS.values())
-    assert PARSE_SITE_PIN == 212
+def test_the_pins_agree_with_each_other_and_sit_under_the_alarm_line() -> None:
+    """The class and shape pins sum to the site pin, and the pin is not above Sam's line. Whether the live count and
+    the ledger still equal them is the alarm test's report, not a failure."""
+    assert sum(CLASS_PIN.values()) == sum(SHAPE_PIN.values()) == PARSE_SITE_PIN <= _report.ALARM_LINE
+
+
+# PARSE_SITE_PIN's history, from the test that carried it until the census went to report mode (nexus-2jomg.1): the pin
+# and the ledger it summarizes are compared by the alarm test above, as a report item.
+# The PARSE_SITE_PIN docstring claim (49 -- 50 after nexus-ft04v.26
+# added the fifth pattern class, then -1 when that SAME bead's item 6
+# gave db/reconcile.py's three sites the row-read treatment closing one
+# of them, then +1 for health.py's check_chash_conformance_report
+# unroutable-collection probe (fixture-seam fix round: collection_model
+# raising for an unregistered-but-conformant name was silently zeroing
+# the whole probe inside a blanket except, masking the nexus-4ijv4
+# false-clean-by-omission finding -- fixed by reading the class-(d)
+# name-parser instead, a new tracked site), then +1 again for
+# http_vector_client.py's new _is_cce_collection (same round: the
+# original model-STRING CCE check was a real regression, fixed by
+# reading content_type instead) -- see COLLECTION_NAME_PARSE_CENSUS's
+# own docstring -- then 51 -- 53 for nexus-ft04v.28 item 6: the fifth
+# class's primitive set is now single-sourced from nexus.corpus.
+# _CANDIDATE_STRING_PRIMITIVES (a rename can no longer silently
+# undercount) and gained a genuinely uncounted third primitive,
+# model_version_for_collection_name, whose two chunk_quarantine.py
+# callers were already live but invisible to the old two-name
+# hardcoded set; then 53 -- 52 on 2026-09-09 when the client-side
+# quarantine-sibling pre-registration and its kwargs derivation were
+# deleted; then 52 -- 53 the same day when the owner-scope resolver
+# gained a class-(a) candidate split on a user-typed scope token; then
+# 53 -- 52 on 2026-09-24 when index-md's knowledge__ extractor warning,
+# and its class-(a) split, were deleted, nexus-kk4ut; then 52 -- 46 on
+# 2026-10-01 when db/embed_migrate.py (4 sites) and db/reconcile.py's
+# two parse helpers were deleted as dead code, nexus-z0o2p.25; then 46 -- 45
+# on 2026-10-21 when HttpVectorClient.put was retired, nexus-nt76j; then 45 -- 46
+# on 2026-11-03 for the rename's class-(a) target-model token in
+# HttpCatalogClient.rename_collection_cascade, nexus-ucagi; then 46 -- 243
+# on 2026-11-20 when RDR-229 P1.1 (nexus-p2m1x.1) widened the scanner and
+# made the census a per-site ledger, see the module docstring; then 243 -- 265
+# on 2026-11-20 when the P1.R fix round (nexus-p2m1x.5) derived cross-module
+# parser roots: +1 for the P1.2 one-off census parse, +21 for the callers of
+# ``resolve_corpus``, ``CollectionName.parse`` and the other roots; then
+# 265 -- 255 at P2.5, nexus-p2m1x.10, when twelve bypass-schema prefix tests
+# became one helper; then 255 -- 245 at P2.3, nexus-p2m1x.8, when the repo
+# indexer's target models became row reads; then 245 -- 240 at P2.7 part A,
+# nexus-p2m1x.12, when ``list_sibling_collections`` was deleted; then 240 -- 228
+# at P2.9, nexus-p2m1x.14, and 228 -- 229 at its reland; then at P2.4,
+# nexus-p2m1x.9, when the taxonomy threshold became a row read; then at P2.2,
+# nexus-p2m1x.7, when the read-path model reads became row reads and the name
+# parsers moved to ``legacy_names``; 217 -- 221 at P3.1, 221 -- 219 at P3.8, nexus-p2m1x.28, and 211 -- 212 at its fallout round) is derived
+# from the same ledger the guards above check against -- this catches a
+# hand-edited number drifting from the table it claims to summarize.
 
 
 # ---------------------------------------------------------------------------
@@ -883,7 +823,7 @@ def test_derivation_follows_the_call_graph_and_aliases(tmp_path: pathlib.Path) -
 
 def test_the_census_refuses_a_live_site_with_no_class() -> None:
     """Drop one ledger entry: the site goes UNLABELLED and is named."""
-    live, resolved = _live_and_ledger()
+    live, resolved, _anchors = _live_and_ledger()
     key = next(k for k, v in sorted(resolved.items()) if v.shape == "const_prefix")
     without = {k: v for k, v in resolved.items() if k != key}
     unlabelled, stale = _scan.diff_ledger(live, without)

@@ -162,7 +162,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 
 ## The table
 
-345 modules: 122 class U, 223 class A.
+346 modules: 122 class U, 224 class A.
 
 | Module | Class | Owner | Why |
 | --- | --- | --- | --- |
@@ -298,7 +298,8 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_cli_runner_output_invariant.py` | A | test-harness | forbids a test anti-pattern (json.loads on CliRunner output); guards the tests, not a user |
 | `tests/test_collection_name_census_cross_roots.py` | A | client | code-shape census of raw collection-name parsing |
 | `tests/test_collection_name_census_shapes.py` | A | client | fixture tests of the collection-name census |
-| `tests/test_collection_name_parse_census.py` | A | client | code-shape census of raw collection-name parsing |
+| `tests/test_collection_name_parse_census.py` | A | client | code-shape census of raw collection-name parsing; report mode, fails only above 217 classed sites (Sam 2026-12-04) |
+| `tests/test_collection_name_parse_census_report_mode.py` | A | client | tests of the parse census's report mode and its 217 alarm line |
 | `tests/test_collection_upsert_harness_bodies.py` | A | test-harness | repo harnesses send model_version |
 | `tests/test_conexus_readme_counts.py` | A | plugin | README counts derived from what ships: repo hygiene |
 | `tests/test_conexus_serena_tool_names_lint.py` | U | plugin | plugin text names a Serena tool the user's session does not have |
