@@ -104,6 +104,25 @@ final class Rdr229RenameEngine implements AutoCloseable {
 
     // ---- boot and restart -----------------------------------------------------------------------------------------------
 
+    /**
+     * Turns the walk's complete-on-empty step (RDR-229 P4.0 option C, {@code vectors-087}) on or off for this database, before the first {@link #boot}.
+     * The test containers start with the step OFF ({@code PgContainerHelper.newContainer}: {@code nexus.complete_move_on_empty=off}), because the
+     * engine suites build a store with rows by walking the changelog on an empty database and then seeding it, and a registration that completes
+     * on empty tables would leave nothing open for them to run; so an engine behaves here as it does on an upgraded store, whose tables hold rows, until
+     * a test calls {@code completeOnEmpty(true)} and gets what a fresh install gets.
+     */
+    Rdr229RenameEngine completeOnEmpty(boolean on) {
+        if (boots > 0) {
+            throw new IllegalStateException("completeOnEmpty is read by the walk: set it before the first boot");
+        }
+        su(ctx -> {
+            ctx.execute("DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET nexus.complete_move_on_empty = %L', current_database(), '"
+                + (on ? "on" : "off") + "'); END $$");
+            return null;
+        });
+        return this;
+    }
+
     /** Whether {@link #boot} starts the data-move worker (default true); false leaves every move open until a test calls {@link #startWorker}. */
     Rdr229RenameEngine workerAtBoot(boolean start) {
         workerAtBoot = start;

@@ -1,0 +1,282 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+package dev.nexus.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import org.jooq.DSLContext;
+import org.jooq.Record3;
+import org.jooq.SQLDialect;
+import org.jooq.impl.DSL;
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * RDR-229 P4.0 option C (nexus-p2m1x.34): complete-on-empty data moves, at the function the walk calls
+ * ({@code nexus.data_move_complete_on_empty(label)}, {@code vectors-087}). The fresh-install chain is {@link Rdr229FreshInstallRenameRestartTest};
+ * this class holds what that one cannot show:
+ *
+ * <ul>
+ *   <li><b>A store with rows keeps today's path.</b> A move registers complete only when every table it drives is empty; one over a table with a
+ *       row stays open for the worker, its CHECK not validated.</li>
+ *   <li><b>Caveat 1 (a move whose {@code on_complete} has work).</b> The step skips the worker's verification and runs the move's
+ *       {@code on_complete} itself, so it accepts only a move whose {@code on_complete} is empty or validates CHECKs and nothing else; any other
+ *       move is refused and stays open.</li>
+ *   <li><b>Caveat 2 (row-level security).</b> The emptiness read has to see every tenant's rows. On a full store a role that RLS narrows reads
+ *       zero rows and would claim "empty"; the step refuses unless the session sees every row, and the migrating role does (its owner-read
+ *       policies), so the read is the migrating role's and the test fails if it ran as a NOBYPASSRLS role.</li>
+ *   <li><b>Order.</b> The registering changeset sits after the stamp moves and their policies and before every P3.5b changeset in the master
+ *       changelog, which is what lets one walk satisfy the CONTINUE gates.</li>
+ * </ul>
+ *
+ * The test containers start with the step OFF ({@code nexus.complete_move_on_empty=off}, {@code PgContainerHelper.newContainer}), so the walk leaves
+ * every stamp move open; each test switches the setting on for its own session and calls the function by hand, on a store it has filled.
+ */
+class Rdr229CompleteOnEmptyTest {
+
+    private static final String FN = "nexus.data_move_complete_on_empty";
+
+    private static String coll(String owner, int version) {
+        return "knowledge__" + owner + "__minilm-l6-v2-384__v" + version;
+    }
+
+    private static Connection asMigrator(Rdr229RenameEngine engine) throws SQLException {
+        Connection c = DriverManager.getConnection(engine.pg.getJdbcUrl(), DmlUtilsTestFixtures.ADMIN, DmlUtilsTestFixtures.ADMIN_PASSWORD);
+        c.setAutoCommit(true);
+        return c;
+    }
+
+    private static DSLContext ctx(Connection c) {
+        return DSL.using(c, SQLDialect.POSTGRES);
+    }
+
+    private static void switchOn(DSLContext ctx) {
+        ctx.execute("SELECT set_config('nexus.complete_move_on_empty', 'on', false)");
+    }
+
+    private static boolean call(DSLContext ctx, String label) {
+        return Boolean.TRUE.equals(ctx.fetchValue("SELECT " + FN + "(?)", label));
+    }
+
+    private static boolean completed(Rdr229RenameEngine engine, String label) {
+        return engine.moveCompleted(label);
+    }
+
+    private static boolean hasRows(Rdr229RenameEngine engine, String schema, String table) {
+        return Boolean.TRUE.equals(engine.su(ctx -> ctx.fetchValue(
+            DSL.field("EXISTS (SELECT 1 FROM {0})", Boolean.class, DSL.table(DSL.name(schema, table))))));
+    }
+
+    private static boolean checkValidated(Rdr229RenameEngine engine, String conname) {
+        return Boolean.TRUE.equals(engine.su(ctx -> ctx.fetchValue(
+            "SELECT convalidated FROM pg_catalog.pg_constraint WHERE conname = ? AND contype = 'c' LIMIT 1", conname)));
+    }
+
+    /** An engine walked with the step off, with a tenant that holds a collection with chunks and a ring row; the stamp moves are all open. */
+    private static String fullStore(Rdr229RenameEngine engine, String tenant) throws Exception {
+        engine.boot();
+        String name = coll("coe" + tenant, 1);
+        engine.newTenant(tenant);
+        engine.su(ctx -> {
+            Rdr229RenameSeeds.chunksAndRing(ctx, tenant, name);
+            return null;
+        });
+        return name;
+    }
+
+    @Test
+    void aStoreWithRows_completesOnlyTheMovesOverEmptyTables_andLeavesTheRestOpenForTheWorker() throws Exception {
+        try (var engine = new Rdr229RenameEngine().workerAtBoot(false)) {
+            fullStore(engine, "coe-rows");
+            var stamps = engine.su(ctx -> ctx.select(DSL.field(DSL.name("label"), String.class), DSL.field(DSL.name("driving_schema"), String.class),
+                    DSL.field(DSL.name("driving_table"), String.class))
+                .from(DSL.table(DSL.name("nexus", "data_moves")))
+                .where(DSL.field(DSL.name("label"), String.class).like("rdr229-stamp-%")).orderBy(DSL.field(DSL.name("label"))).fetch());
+            assertThat(stamps.size()).as("non-vacuity: the walk registered the stamp moves").isGreaterThanOrEqualTo(14);
+            assertThat(stamps.stream().filter(r -> completed(engine, r.value1())).toList()).as("the step is off for the walk: every stamp move is open").isEmpty();
+
+            List<String> withRows = new ArrayList<>();
+            List<String> empty = new ArrayList<>();
+            try (Connection c = asMigrator(engine)) {
+                DSLContext ctx = ctx(c);
+                switchOn(ctx);
+                for (Record3<String, String, String> r : stamps) {
+                    boolean rows = hasRows(engine, r.value2(), r.value3());
+                    boolean done = call(ctx, r.value1());
+                    assertThat(done).as(r.value1() + " over " + r.value3() + (rows ? " (has rows)" : " (empty)") + ": complete-on-empty iff empty")
+                        .isEqualTo(!rows);
+                    (rows ? withRows : empty).add(r.value1());
+                }
+            }
+            assertThat(withRows).as("non-vacuity: the store has rows in the registry, chunks and the ring, whose moves stay open")
+                .contains("rdr229-stamp-chunks", "rdr229-stamp-catalog_collections", "rdr229-stamp-canary_query_ring");
+            assertThat(empty).as("non-vacuity: the other tables are empty and their moves completed").hasSizeGreaterThanOrEqualTo(8);
+            for (String label : withRows) {
+                assertThat(completed(engine, label)).as(label + " stays open: the worker stamps its rows").isFalse();
+            }
+            for (String label : empty) {
+                assertThat(completed(engine, label)).as(label + " completed on its empty table").isTrue();
+            }
+            assertThat(checkValidated(engine, "chunks_collection_id_check")).as("a table with rows keeps its CHECK NOT VALID until its move runs").isFalse();
+            assertThat(checkValidated(engine, "topics_collection_id_check")).as("an empty table's CHECK was validated by the step (its on_complete's work)").isTrue();
+        }
+    }
+
+    @Test
+    void theStepIsOffWhenTheSettingSaysOff() throws Exception {
+        try (var engine = new Rdr229RenameEngine().workerAtBoot(false)) {
+            engine.boot();
+            try (Connection c = asMigrator(engine)) {
+                DSLContext ctx = ctx(c);
+                ctx.execute("SELECT set_config('nexus.complete_move_on_empty', 'off', false)");
+                assertThat(call(ctx, "rdr229-stamp-topics")).as("off: nothing completes, even over an empty table").isFalse();
+            }
+            assertThat(completed(engine, "rdr229-stamp-topics")).isFalse();
+        }
+    }
+
+    // ---- caveat 1 ---------------------------------------------------------------------------------------------------------------
+
+    private static void registerMove(Rdr229RenameEngine engine, String label, String table, String onComplete) {
+        engine.su(ctx -> ctx.execute("""
+            INSERT INTO nexus.data_moves (label, template, driving_schema, driving_table, chunk_size, sleep_ms, statement_timeout_ms,
+                                          verification, on_complete, changeset_id)
+            VALUES (?, 'UPDATE <driving_table> SET collection_id = collection_id WHERE <chunking_clause>', 'nexus', ?, 1000, 0, 60000,
+                    'SELECT 1 FROM nexus.topics t WHERE false AND (t.tenant_id = $1 OR $1 IS NULL)', ?, 'coe-test')
+            """, label, table, onComplete));
+    }
+
+    @Test
+    void aMoveWhoseOnCompleteHasWork_isRefusedAndStaysOpen_evenOverAnEmptyTable() throws Exception {
+        try (var engine = new Rdr229RenameEngine().workerAtBoot(false)) {
+            engine.boot();
+            assertThat(hasRows(engine, "nexus", "topics")).as("non-vacuity: the table the moves drive is empty").isFalse();
+            Map<String, String> refused = new TreeMap<>();
+            refused.put("coe-ddl", "CREATE TABLE nexus.coe_marker_ddl (x int)");
+            refused.put("coe-drop", "ALTER TABLE nexus.topics DROP COLUMN IF EXISTS coe_no_such_column");
+            refused.put("coe-dml", "DELETE FROM nexus.data_moves WHERE label = 'coe-no-such-label'");
+            refused.put("coe-mixed", "DO $v$ BEGIN ALTER TABLE nexus.topics VALIDATE CONSTRAINT topics_collection_id_check; "
+                + "CREATE TABLE nexus.coe_marker_mixed (x int); END $v$");
+            refused.put("coe-validate-then-drop", "ALTER TABLE nexus.topics VALIDATE CONSTRAINT topics_collection_id_check; "
+                + "DROP TABLE IF EXISTS nexus.coe_marker_drop");
+            refused.forEach((label, work) -> registerMove(engine, label, "topics", work));
+            registerMove(engine, "coe-none", "topics", null);
+            registerMove(engine, "coe-validate-only", "topics",
+                "DO $v$ BEGIN IF EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = 'nexus.topics'::pg_catalog.regclass "
+                    + "AND conname = 'topics_collection_id_check') THEN ALTER TABLE nexus.topics VALIDATE CONSTRAINT topics_collection_id_check; END IF; END $v$");
+
+            try (Connection c = asMigrator(engine)) {
+                DSLContext ctx = ctx(c);
+                switchOn(ctx);
+                refused.forEach((label, work) -> {
+                    assertThat(call(ctx, label)).as(label + ": the registering step does not carry this work, so it refuses: " + work).isFalse();
+                    assertThat(completed(engine, label)).as(label + " stays open and takes the worker's path").isFalse();
+                });
+                assertThat(call(ctx, "coe-none")).as("no on_complete, no work: completes on an empty table").isTrue();
+                assertThat(call(ctx, "coe-validate-only")).as("an on_complete that only validates CHECKs is work the step carries").isTrue();
+            }
+            assertThat(completed(engine, "coe-none")).isTrue();
+            assertThat(completed(engine, "coe-validate-only")).isTrue();
+            for (String marker : List.of("coe_marker_ddl", "coe_marker_mixed", "coe_marker_drop")) {
+                boolean exists = Boolean.TRUE.equals(engine.su(ctx -> ctx.fetchValue("SELECT to_regclass(?) IS NOT NULL", "nexus." + marker)));
+                assertThat(exists).as("a refused move's work did not run: " + marker).isFalse();
+            }
+        }
+    }
+
+    // ---- caveat 2 ---------------------------------------------------------------------------------------------------------------
+
+    @Test
+    void theEmptinessReadSeesEveryTenant_asTheMigratingRole_andARoleThatRlsNarrowsDoesNotClaimEmpty() throws Exception {
+        try (var engine = new Rdr229RenameEngine().workerAtBoot(false)) {
+            fullStore(engine, "coe-rls-a");
+            engine.newTenant("coe-rls-b");
+            engine.su(ctx -> {
+                Rdr229RenameSeeds.chunksAndRing(ctx, "coe-rls-b", coll("coerlsb", 1));
+                return null;
+            });
+            assertThat(hasRows(engine, "nexus", "chunks")).as("non-vacuity: a full store: two tenants hold chunks").isTrue();
+            // a login role that RLS narrows (no BYPASSRLS, no owner-read policy), with the privileges the step needs and nothing that exempts it
+            engine.su(ctx -> {
+                ctx.execute("CREATE ROLE coe_narrowed LOGIN PASSWORD 'coe_narrowed_pw' NOSUPERUSER NOBYPASSRLS");
+                ctx.execute("GRANT USAGE ON SCHEMA nexus TO coe_narrowed");
+                ctx.execute("GRANT SELECT ON nexus.chunks TO coe_narrowed");
+                ctx.execute("GRANT SELECT, UPDATE ON nexus.data_moves TO coe_narrowed");
+                return null;
+            });
+
+            // the hazard, shown: the narrowed role counts no rows of a table that has them, so a bare count would call it empty
+            try (Connection c = DriverManager.getConnection(engine.pg.getJdbcUrl(), "coe_narrowed", "coe_narrowed_pw")) {
+                c.setAutoCommit(true);
+                DSLContext ctx = ctx(c);
+                assertThat(ctx.fetchValue("SELECT count(*) FROM nexus.chunks"))
+                    .as("the narrowed role's own count of chunks, which RLS empties").isEqualTo(0L);
+                switchOn(ctx);
+                assertThat(Boolean.TRUE.equals(ctx.fetchValue("SELECT nexus.data_move_reads_every_row('nexus.chunks'::regclass)")))
+                    .as("the step knows this role does not read every row").isFalse();
+                assertThat(call(ctx, "rdr229-stamp-chunks")).as("so it does not complete the chunks move on the strength of a count of zero").isFalse();
+            }
+            assertThat(completed(engine, "rdr229-stamp-chunks")).as("the chunks stamp stays open").isFalse();
+
+            // the migrating role reads every tenant's rows (owner-read policy), sees them, and refuses on them
+            try (Connection c = asMigrator(engine)) {
+                DSLContext ctx = ctx(c);
+                switchOn(ctx);
+                assertThat(Boolean.TRUE.equals(ctx.fetchValue("SELECT nexus.data_move_reads_every_row('nexus.chunks'::regclass)")))
+                    .as("the migrating role reads every row of chunks").isTrue();
+                assertThat(ctx.fetchValue("SELECT count(*) FROM nexus.chunks")).as("and counts both tenants' chunks").isEqualTo(4L);
+                assertThat(call(ctx, "rdr229-stamp-chunks")).as("rows exist, so the move stays open").isFalse();
+                assertThat(Boolean.TRUE.equals(ctx.fetchValue("SELECT nexus.data_move_reads_every_row('nexus.topics'::regclass)")))
+                    .as("and an empty table it reads whole: completing it is safe").isTrue();
+                assertThat(call(ctx, "rdr229-stamp-topics")).isTrue();
+            }
+        }
+    }
+
+    // ---- order ------------------------------------------------------------------------------------------------------------------
+
+    private static String resource(String path) throws IOException {
+        try (InputStream in = Rdr229CompleteOnEmptyTest.class.getClassLoader().getResourceAsStream(path)) {
+            assertThat(in).as(path + " is on the classpath").isNotNull();
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    @Test
+    void theRegisteringChangesetsComeAfterTheStampMovesAndBeforeEveryP35bChangeset() throws Exception {
+        String master = resource("db/changelog/db.changelog-master.xml");
+        List<String> includes = new ArrayList<>();
+        Matcher m = Pattern.compile("<include file=\"db/changelog/([^\"]+)\"").matcher(master);
+        while (m.find()) {
+            includes.add(m.group(1));
+        }
+        int stamps = includes.indexOf("vectors-070-collection-id-stamp-moves.xml");
+        int restamp = includes.indexOf("vectors-071-collection-id-restamp.xml");
+        int step = includes.indexOf("vectors-087-rdr229-complete-on-empty.xml");
+        int readers = includes.indexOf("vectors-078-rdr229-p35b-readers-continue.xml");
+        int annById = includes.indexOf("vectors-084-rdr229-ann-query-by-id.xml");
+        assertThat(List.of(stamps, restamp, step, readers, annById)).as("non-vacuity: all five includes are in the master changelog").doesNotContain(-1);
+        assertThat(step).as("after the stamp moves and their owner-read policies (one file) and the restamp function").isGreaterThan(Math.max(stamps, restamp));
+        assertThat(step).as("before vectors-078, whose CONTINUE gates read the moves' completed_at").isLessThan(readers);
+        assertThat(step).as("and before vectors-084's").isLessThan(annById);
+
+        // within the file: the function is created before the changeset that calls it
+        String file = resource("db/changelog/vectors-087-rdr229-complete-on-empty.xml");
+        int create = file.indexOf("CREATE OR REPLACE FUNCTION nexus.data_move_complete_on_empty");
+        int call = file.indexOf("SELECT nexus.data_move_complete_on_empty(");
+        assertThat(create).as("the function is defined in the file").isNotNegative();
+        assertThat(call).as("and called in it, after its definition").isGreaterThan(create);
+    }
+}
