@@ -11,10 +11,13 @@ from __future__ import annotations
 import inspect
 import os
 import re
+import shlex
 from pathlib import Path
 
 import pytest
 
+from nexus.db.pg_bundle import bundle_bin_dir, bundle_extract_root
+from nexus.db.pg_provision import PgBinaries, _initdb_argv
 from nexus.health import PG_VERSION_FLOOR, _check_local_pg_version, run_health_checks
 
 _REPO = Path(__file__).resolve().parents[1]
@@ -103,15 +106,23 @@ def test_the_row_is_registered_in_the_doctor_run() -> None:
     assert "_check_local_pg_version()" in inspect.getsource(run_health_checks)
 
 
-def test_the_runbook_s_initdb_options_are_the_ones_nx_provisions_with() -> None:
-    """The upgrade's new cluster must match what nx makes, or pg_upgrade --check refuses it."""
+def test_the_runbook_s_initdb_options_are_the_ones_nx_provisions_with(tmp_path: Path) -> None:
+    """The upgrade's new cluster must match what nx makes, or pg_upgrade --check refuses it. Ask the code for the
+    initdb command line nx builds (the one the pg-upgrade command shares) and for where the bundle's binaries live,
+    and compare the runbook's own initdb line and ``NEW_BIN`` with those."""
     runbook = (_REPO / "docs" / "runbooks" / "local-cluster-older-than-pg17.md").read_text(encoding="utf-8")
     assert runbook.startswith("# A local cluster older than PostgreSQL 17"), "the runbook's title moved"
-    provision = (_REPO / "src" / "nexus" / "db" / "pg_provision.py").read_text(encoding="utf-8")
-    assert '"--no-locale", "-E", "UTF8",' in provision, "_init_cluster's options moved: update the runbook too"
-    assert "--no-locale -E UTF8" in runbook
-    assert "pg-bundle/bundle/bin" in runbook and 'return extract_root / "bundle" / "bin"' in (
-        _REPO / "src" / "nexus" / "db" / "pg_bundle.py").read_text(encoding="utf-8")
+    argv = _initdb_argv(PgBinaries.from_dir(tmp_path / "bin"), tmp_path / "data", "someone", auth="trust")
+    # what the command carries beyond where it runs and who owns the cluster
+    expected = [w for w in argv[1:] if w not in ("-D", str(tmp_path / "data"), "--username", "someone")]
+    assert expected == ["--no-locale", "-E", "UTF8", "--auth=trust"], argv
+    (line,) = [ln for ln in runbook.splitlines() if ln.startswith('"$NEW_BIN/initdb"')]
+    words = shlex.split(line.split("||")[0])
+    assert [w for w in words[1:] if w not in ("-D", "$DATA", "--username", "$USER")] == expected, line
+    (new_bin,) = [ln for ln in runbook.splitlines() if ln.startswith("NEW_BIN=")]
+    config = tmp_path / "config"
+    assert shlex.split(new_bin, comments=True)[0].split("=", 1)[1].replace("$CFG", str(config)) == str(
+        bundle_bin_dir(bundle_extract_root(config))), new_bin
 
 
 def test_the_floor_is_the_engine_s() -> None:
