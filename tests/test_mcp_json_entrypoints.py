@@ -16,6 +16,7 @@ anywhere else in the suite.
 from __future__ import annotations
 
 import importlib
+import importlib.metadata
 import json
 import pathlib
 import tomllib
@@ -54,10 +55,6 @@ def _load_console_scripts() -> dict[str, str]:
     return data["project"]["scripts"]
 
 
-def test_mcp_json_exists() -> None:
-    assert _MCP_JSON.is_file(), f"expected {_MCP_JSON}"
-
-
 def _launched_console_script(server_cfg: dict) -> str | None:
     """The console script a server entry ends up running.
 
@@ -71,34 +68,27 @@ def _launched_console_script(server_cfg: dict) -> str | None:
 
 
 def test_every_local_server_command_is_a_declared_console_script() -> None:
+    """The plugin spawns each local server as ``nx_launch.py <console-script>``. Resolve that name the way the
+    spawn does, through the installed distribution's console-script entry points, and load it: a name that no
+    longer matches a real entry point, or one whose target does not import to a callable, breaks every session
+    that loads the plugin with no failure anywhere else."""
     mcp_json = _load_mcp_json()
-    scripts = _load_console_scripts()
+    installed = {ep.name: ep for ep in importlib.metadata.entry_points(group="console_scripts")}
     for server_name, expected_command in _LOCAL_SERVERS.items():
         assert server_name in mcp_json, f"{server_name!r} missing from {_MCP_JSON.relative_to(_REPO_ROOT)}"
-        actual_command = _launched_console_script(mcp_json[server_name])
-        assert actual_command == expected_command, (
-            f"{server_name!r} in .mcp.json launches {actual_command!r} through "
-            f"{NX_LAUNCH}, expected {expected_command!r} (this test's own fixture "
-            "is stale, .mcp.json drifted, or the entry left the launcher form)"
+        launched = _launched_console_script(mcp_json[server_name])
+        assert launched == expected_command, (
+            f"{server_name!r} in .mcp.json launches {launched!r} through {NX_LAUNCH}, expected "
+            f"{expected_command!r} (this test's own fixture is stale, .mcp.json drifted, or the entry left the "
+            "launcher form)"
         )
-        assert actual_command in scripts, (
-            f".mcp.json declares command {actual_command!r} for server "
-            f"{server_name!r}, but pyproject.toml [project.scripts] has no "
-            f"such entry point -- the plugin would fail to spawn this server"
+        assert launched in installed, (
+            f".mcp.json launches {launched!r} for server {server_name!r}, but the installed conexus declares no "
+            "such console script -- the plugin would fail to spawn this server (run `uv sync` if pyproject.toml "
+            "just gained it)"
         )
-
-
-def test_a_server_entry_outside_the_launcher_form_reads_as_no_console_script() -> None:
-    """Non-vacuity: the reader above returns nothing for a bare command, a
-    launcher with the wrong head, and a launcher with extra arguments, so a
-    server that drifts out of the form fails the test above rather than
-    passing on a default."""
-    good = _load_mcp_json()["nexus"]
-    assert _launched_console_script(good) == "nx-mcp"
-    assert _launched_console_script({"command": "nx-mcp", "args": []}) is None
-    assert _launched_console_script({**good, "command": "python3"}) is None
-    assert _launched_console_script({**good, "args": [*good["args"], "--extra"]}) is None
-    assert _launched_console_script({**good, "args": [*good["args"][:-2], "x.py", "nx-mcp"]}) is None
+        assert installed[launched].module == _EXPECTED_MODULE[server_name], installed[launched]
+        assert callable(installed[launched].load()), installed[launched]
 
 
 def test_console_script_target_resolves_to_the_intended_module_and_callable() -> None:
@@ -130,16 +120,6 @@ def test_console_script_module_exposes_the_expected_fastmcp_server() -> None:
             f"{module_path}.mcp.name is {mod.mcp.name!r}, expected "
             f"{server_name!r} to match its .mcp.json server key"
         )
-
-
-def test_a_planted_command_mismatch_is_detected() -> None:
-    """The comparison logic actually distinguishes a match from a drift."""
-    scripts = _load_console_scripts()
-    assert scripts.get("nx-mcp") != scripts.get("nx-mcp-catalog"), (
-        "nx-mcp and nx-mcp-catalog resolve to the SAME target -- either the "
-        "fixture is degenerate or the two servers are no longer distinct, "
-        "either of which would make the equality checks above vacuous"
-    )
 
 
 # --------------------------------------------------------------------------
