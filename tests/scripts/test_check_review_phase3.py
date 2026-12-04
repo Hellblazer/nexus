@@ -23,6 +23,7 @@ CENSUS = {
     "tests/test_host_harness_scratch_scope_lint.py": "host_harness_scratch_scope_lint",
     "tests/test_mode_string_site_census.py": "mode_string_site_census",
     "tests/test_ddl_uncounted_clusters_lint.py": "ddl_uncounted_clusters_lint",
+    "tests/test_nexus_config_dir_setattr_lint.py": "nexus_config_dir_by_value_imports",
 }
 
 

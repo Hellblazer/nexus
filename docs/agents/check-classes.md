@@ -162,7 +162,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 
 ## The table
 
-350 modules: 122 class U, 228 class A.
+351 modules: 122 class U, 229 class A.
 
 | Module | Class | Owner | Why |
 | --- | --- | --- | --- |
@@ -388,7 +388,8 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_native_libs_mac_abi_floor_pin.py` | U | engine | the mac native build must carry its ABI floor, or the binary fails on an older macOS user machine |
 | `tests/test_native_smoke_scratch_dir_lint.py` | A | ci | the native smoke script writes no fixed /tmp path, so shared CI boxes do not collide |
 | `tests/test_native_truststore.py` | U | engine | the native engine's trust store omits roots we do not trust |
-| `tests/test_nexus_config_dir_setattr_lint.py` | A | test-harness | tests do not patch nexus_config_dir |
+| `tests/test_nexus_config_dir_setattr_lint.py` | A | test-harness | tests do not patch nexus_config_dir; the by-value import total fails only above 88 and the setattr exemptions above 5 (Sam 2026-12-04); a module-level import or an unexempted site still fails |
+| `tests/test_nexus_config_dir_setattr_lint_report_mode.py` | A | test-harness | tests of the nexus_config_dir lint's report mode and its 88 and 5 alarm lines |
 | `tests/test_no_chash_truncation.py` | U | client | a truncated chunk id collides rows a user reads back |
 | `tests/test_no_duplicate_toplevel_defs_lint.py` | A | client | code-shape rule: one top-level binding per name |
 | `tests/test_no_git_config_global_writes_lint.py` | A | test-harness | a rehearsal script wrote git config --global on a dev box |
