@@ -410,6 +410,25 @@ class TestServiceChange:
         assert "tests/test_widget_wire.py" in got.files
         assert any("mvnw-leased" in n and "WidgetHandlerTest" in n for n in got.notes)
 
+    def test_a_shared_test_resource_selects_the_java_classes_and_python_tests_that_read_it(self, tree: pathlib.Path) -> None:
+        """A case table both halves read (catalog-source-format-cases.json, nexus-2jomg.7): the change names no Java
+        file, so the class is found by the resource's name in the Java test sources."""
+        res = "service/src/test/resources/widget-cases.json"
+        _write(tree, res, '{"cases": []}\n')
+        _write(tree, "service/src/test/java/dev/nexus/service/http/WidgetParityTest.java",
+               'class WidgetParityTest { static final String R = "/widget-cases.json"; }\n')
+        _write(tree, "service/src/test/java/dev/nexus/service/http/OtherTest.java", "class OtherTest {}\n")
+        _write(tree, "tests/test_widget_cases.py", 'P = "service" / "src" / "test" / "resources" / "widget-cases.json"\n')
+        got = _sel(tree, [res])
+        assert "tests/test_widget_cases.py" in got.files
+        assert any("mvnw-leased" in n and "WidgetParityTest" in n and "OtherTest" not in n for n in got.notes)
+
+    def test_the_real_source_format_table_selects_both_of_its_readers(self) -> None:
+        got = sat.select(REPO_ROOT, ["service/src/test/resources/catalog-source-format-cases.json"], base="HEAD",
+                         use_meta=False, use_docs=False)
+        assert "tests/test_6pfgb8_23_indexed_meta.py" in got.files
+        assert any("mvnw-leased" in n and "CatalogSourceFormatParityTest" in n for n in got.notes), got.notes
+
     def test_service_substrate_flag_selects_the_engine_tests(self, tree: pathlib.Path) -> None:
         _write(tree, "service/src/main/java/dev/nexus/service/Util.java", "class Util {}\n")
         _write(tree, "tests/test_boots_engine.py", "import pytest\npytestmark = pytest.mark.t2_tenant\n")

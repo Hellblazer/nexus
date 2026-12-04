@@ -668,6 +668,14 @@ def _service(
         for suffix in ("Test", "IntegrationTest"):
             found = list((repo / "service/src/test/java").rglob(f"{stem}{suffix}.java")) if (repo / "service/src/test/java").is_dir() else []
             classes.extend(f.stem for f in found)
+    # A test resource (a shared case table) is read by the Java test classes that name it: the class is the one to run.
+    test_java = repo / "service/src/test/java"
+    for c in svc:
+        if "/src/test/resources/" in c and test_java.is_dir():
+            base = c.rsplit("/", 1)[-1]
+            classes.extend(
+                f.stem for f in test_java.rglob("*.java") if base in f.read_text(encoding="utf-8", errors="replace")
+            )
     classes = sorted(set(classes))
     if classes:
         sel.notes.append(

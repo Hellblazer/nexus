@@ -38,8 +38,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  *   <li>PARITY. The same (content_type, file_path) rows go through the Java rule and through the function, and each
  *       gives the answer the shared table (catalog-source-format-cases.json) states. The rows are the edge cases the
  *       gate named (a {@code .md} file under catalog type {@code code}, an upper-case {@code .PDF}, a directory dot, no
- *       extension, an unknown type) and the ones around them (a dotfile, a double extension, a trailing dot or slash, NULL arguments, a type in the wrong case). The
- *       matrix must reach every answer the rule has, so a matrix that drifted into one branch cannot pass quietly.</li>
+ *       extension, an unknown type) and the ones around them (a dotfile, a double extension, a trailing dot or slash,
+ *       NULL arguments, a type in the wrong case). The matrix must reach every answer the rule has, so a matrix that
+ *       drifted into one branch cannot pass quietly.</li>
  *   <li>CATALOG PROPERTIES. LANGUAGE sql, IMMUTABLE, PARALLEL SAFE, SECURITY INVOKER, no SET clause, scalar,
  *       executable by the service role: what lets the planner inline it and a GENERATED column (nexus-6pfgb.23)
  *       call it.</li>
@@ -66,9 +67,10 @@ class CatalogSourceFormatParityTest {
     private record Case(In in, String answer) {}
 
     /**
-     * The rows and their answers, the table the client's tests/test_6pfgb8_23_indexed_meta.py reads too (nexus-2jomg.7).
-     * The answers are written out in the file from the rule, never computed by the code under test, so the Java rule,
-     * the SQL function and the Python copy are each held to the same answer row by row.
+     * The rows and their answers, the table the client's tests/test_6pfgb8_23_indexed_meta.py reads too
+     * (nexus-2jomg.7). The answers are written out in the file from the rule, never computed by the code under
+     * test, so the Java rule, the SQL function and the Python copy are each held to the same answer row by row.
+     * A row's optional {@code why} is documentation; this reader ignores it.
      */
     private static final String MATRIX_RESOURCE = "/catalog-source-format-cases.json";
 
@@ -89,9 +91,13 @@ class CatalogSourceFormatParityTest {
         }
     }
 
+    /** A present JSON null is null; an absent key throws, as the Python reader's KeyError does. */
     private static String text(JsonNode row, String field) {
         JsonNode v = row.get(field);
-        return v == null || v.isNull() ? null : v.asText();
+        if (v == null) {
+            throw new IllegalStateException("row " + row + " has no \"" + field + "\" key");
+        }
+        return v.isNull() ? null : v.asText();
     }
 
     PostgreSQLContainer<?> pg;
@@ -120,7 +126,8 @@ class CatalogSourceFormatParityTest {
 
     @Test
     void javaAndSqlAgreeOnEveryRowOfTheMatrix_andTheMatrixReachesEveryAnswer() throws Exception {
-        assertThat(MATRIX.size()).as("rows read from %s (the matrix had 41)", MATRIX_RESOURCE).isGreaterThanOrEqualTo(41);
+        assertThat(MATRIX.size()).as("rows read from %s (the matrix had 41)", MATRIX_RESOURCE)
+            .isGreaterThanOrEqualTo(41);
         List<String> disagreements = new ArrayList<>();
         Set<String> answers = new LinkedHashSet<>();
         try (Connection su = pg.createConnection("")) {
@@ -136,7 +143,8 @@ class CatalogSourceFormatParityTest {
                 }
             }
         }
-        assertThat(disagreements).as("rows where the Java rule or nexus.catalog_source_format differ from the table's answer")
+        assertThat(disagreements)
+            .as("rows where the Java rule or nexus.catalog_source_format differ from the table's answer")
             .isEmpty();
         // Non-vacuity: the matrix exercises each branch of the rule, so an agreement is not an agreement on 'null'.
         assertThat(answers).as("answers the matrix reached").containsExactlyInAnyOrder(
