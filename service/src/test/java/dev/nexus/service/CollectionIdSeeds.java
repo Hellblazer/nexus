@@ -8,6 +8,7 @@ import dev.nexus.service.jooq.binding.Vector;
 import org.jooq.DSLContext;
 import org.jooq.Field;
 import org.jooq.JSONB;
+import org.jooq.impl.DSL;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -124,6 +125,9 @@ public final class CollectionIdSeeds {
         if ("quarantine".equals(life)) {
             return false;
         }
+        if (!conflictKeyExists(ctx)) {
+            return false;
+        }
         for (JSONB m : metadata) {
             String text = m == null ? "" : m.data();
             for (String key : QUARANTINE_KEYS) {
@@ -133,6 +137,41 @@ public final class CollectionIdSeeds {
             }
         }
         return true;
+    }
+
+    private static final org.jooq.Table<?> PG_INDEX = DSL.table(DSL.name("pg_catalog", "pg_index")).as("i");
+    private static final org.jooq.Table<?> PG_CLASS = DSL.table(DSL.name("pg_catalog", "pg_class")).as("c");
+    private static final org.jooq.Table<?> PG_NAMESPACE = DSL.table(DSL.name("pg_catalog", "pg_namespace")).as("n");
+
+    /**
+     * True when the unique key the seed file will conflict on exists on {@code nexus.chunks}: the id key once the gate-3 latch row is there,
+     * the name key before it (what the store route does, which the file follows). A schema in a state the real migration never leaves
+     * (the latch row written but the id key not built, or the name keys dropped with no latch) has no key to conflict on; the file would
+     * refuse with "no unique or exclusion constraint matching the ON CONFLICT specification", so such a test keeps the older INSERT,
+     * which conflicts on nothing in particular.
+     */
+    private static boolean conflictKeyExists(DSLContext ctx) {
+        boolean byId = dev.nexus.service.datamove.CompletionCheck.readLatch(ctx, dev.nexus.service.datamove.CompletionCheck.GATE3).isPresent();
+        String columns = byId ? "(tenant_id, collection_id, chash, embedding_model)" : "(tenant_id, collection, chash, embedding_model)";
+        Field<String> def = DSL.function("pg_get_indexdef", String.class, DSL.field(DSL.name("i", "indexrelid")));
+        return ctx.fetchExists(DSL.selectOne().from(PG_INDEX)
+            .join(PG_CLASS).on(DSL.field(DSL.name("c", "oid")).eq(DSL.field(DSL.name("i", "indrelid"))))
+            .join(PG_NAMESPACE).on(DSL.field(DSL.name("n", "oid")).eq(DSL.field(DSL.name("c", "relnamespace"))))
+            .where(DSL.field(DSL.name("n", "nspname"), String.class).eq("nexus"), DSL.field(DSL.name("c", "relname"), String.class).eq("chunks"),
+                DSL.field(DSL.name("i", "indisunique"), Boolean.class).isTrue(), def.like("%" + columns + "%")));
+    }
+
+    /**
+     * True when every chash has a {@code nexus.chunks} row in {@code (tenant, collection)}. The seed file's manifest function refuses a
+     * manifest row whose chunk is absent ({@code fk_catalog_chunks_chunk}); a test that seeds such a dangling row on purpose (the chunk
+     * swept, or the key dropped) keeps the older INSERT.
+     */
+    private static boolean chunksExist(DSLContext ctx, String tenant, String collection, String[] chashHex) {
+        if (chashHex.length == 0) {
+            return true;
+        }
+        var chashes = java.util.Arrays.stream(chashHex).distinct().map(h -> Chash.fromHex(h).toBytes()).toList();
+        return ctx.fetchCount(CHUNKS, CHUNKS.TENANT_ID.eq(tenant), CHUNKS.COLLECTION.eq(collection), CHUNKS.CHASH.in(chashes)) >= chashes.size();
     }
 
     /** The 64 lowercase hex characters of a 32 byte chash, the form the seed file takes. */
@@ -199,7 +238,7 @@ public final class CollectionIdSeeds {
      */
     public static void manifestRows(DSLContext ctx, String tenant, String docId, String collection, int firstPosition,
                                     String... chashHex) {
-        if (SeedFile.applies(ctx)) {
+        if (SeedFile.applies(ctx) && chunksExist(ctx, tenant, collection, chashHex)) {
             SeedFile.manifest(ctx, tenant, docId, collection, List.of(chashHex), firstPosition);
             return;
         }

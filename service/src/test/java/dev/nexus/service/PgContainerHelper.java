@@ -2071,6 +2071,30 @@ public final class PgContainerHelper {
                 .execute();
             return;
         }
+        String[] attrs = collectionAttributes(dsl, name, tenantId);
+        String contentType = attrs[0], ownerId = attrs[1], embeddingModel = attrs[2], lifecycleState = attrs[3];
+
+        if (registerThroughSeedFile(dsl, tenantId, name, contentType, ownerId, embeddingModel, lifecycleState)) {
+            return;
+        }
+
+        // RDR-225: a collection is registered so that chunks can be written under it, and a chunk of a
+        // tenant with no partition leaf is refused by tuple routing. Production creates the leaves with
+        // the tenant's first service token; a test that invents a tenant id never issues one, so the
+        // registration it already has to do stands in for it.
+        ensureTenantPartitions(dsl, tenantId);
+
+        dsl.insertInto(CATALOG_COLLECTIONS,
+                CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME,
+                CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
+                CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.LIFECYCLE_STATE)
+            .values(tenantId, name, contentType, ownerId, embeddingModel, lifecycleState)
+            .onConflictDoNothing()
+            .execute();
+    }
+
+    /** What {@link #insertCollection(DSLContext, String, String)} registers a name as: {@code {contentType, ownerId, embeddingModel, lifecycleState}}, derived from the name. */
+    private static String[] collectionAttributes(DSLContext dsl, String name, String tenantId) {
         String contentType = "unknown";
         String ownerId = tenantId;
         String embeddingModel = "bge-base-en-v15-768";
@@ -2095,34 +2119,28 @@ public final class PgContainerHelper {
             embeddingModel = modelKnown ? token : "bge-base-en-v15-768";
             lifecycleState = "live";
         }
+        return new String[] {contentType, ownerId, embeddingModel, lifecycleState};
+    }
 
-        // The empty name and the empty tenant are shapes the seed file refuses (a registry row needs both); tests that register one do it
-        // on purpose, to watch what the engine does with it, so they keep the INSERT below.
-        if (SeedFile.applies(dsl) && !name.isEmpty() && !tenantId.isEmpty()) {
-            // The head schema (nexus-clfse.2 step 4): the registration is seed/nexus_seed.sql's nx_seed_collection, which also creates
-            // the tenant's partition leaves. A name that is already registered is left as it is, whatever it was registered with, as the
-            // ON CONFLICT DO NOTHING below does; the leaves are still ensured, as they are below on every call.
-            if (dsl.fetchExists(CATALOG_COLLECTIONS, CATALOG_COLLECTIONS.TENANT_ID.eq(tenantId), CATALOG_COLLECTIONS.NAME.eq(name))) {
-                ensureTenantPartitions(dsl, tenantId);
-            } else {
-                SeedFile.collection(dsl, tenantId, name, contentType, ownerId, embeddingModel, "", lifecycleState);
-            }
-            return;
+    /**
+     * The head-schema registration of {@link #insertCollection(DSLContext, String, String)} (nexus-clfse.2 step 4): seed/nexus_seed.sql's
+     * {@code nx_seed_collection}, which also creates the tenant's partition leaves. A name that is already registered is left as it is,
+     * whatever it was registered with, as the ON CONFLICT DO NOTHING of the older INSERT does; the leaves are still ensured, as the older
+     * path does on every call. The empty name and the empty tenant are shapes the file refuses (a registry row needs both); tests that
+     * register one do it on purpose, to watch what the engine does with it, so they keep the older INSERT. Returns false when the schema
+     * is not the head layout or the name or tenant is empty (the caller then writes the older INSERT).
+     */
+    private static boolean registerThroughSeedFile(DSLContext dsl, String tenantId, String name, String contentType, String ownerId,
+                                                   String embeddingModel, String lifecycleState) {
+        if (!SeedFile.applies(dsl) || name.isEmpty() || tenantId.isEmpty()) {
+            return false;
         }
-
-        // RDR-225: a collection is registered so that chunks can be written under it, and a chunk of a
-        // tenant with no partition leaf is refused by tuple routing. Production creates the leaves with
-        // the tenant's first service token; a test that invents a tenant id never issues one, so the
-        // registration it already has to do stands in for it.
-        ensureTenantPartitions(dsl, tenantId);
-
-        dsl.insertInto(CATALOG_COLLECTIONS,
-                CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME,
-                CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
-                CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.LIFECYCLE_STATE)
-            .values(tenantId, name, contentType, ownerId, embeddingModel, lifecycleState)
-            .onConflictDoNothing()
-            .execute();
+        if (dsl.fetchExists(CATALOG_COLLECTIONS, CATALOG_COLLECTIONS.TENANT_ID.eq(tenantId), CATALOG_COLLECTIONS.NAME.eq(name))) {
+            ensureTenantPartitions(dsl, tenantId);
+        } else {
+            SeedFile.collection(dsl, tenantId, name, contentType, ownerId, embeddingModel, "", lifecycleState);
+        }
+        return true;
     }
 
     /**
@@ -2162,10 +2180,28 @@ public final class PgContainerHelper {
      * it BEFORE the first chunk of the collection.
      */
     public static void insertCollection(DSLContext dsl, String tenantId, String name, String embeddingModel) {
+        // On the head schema a new row is registered with the explicit model from the start, so the file stamps the dimension that model has
+        // (registering it under the name's model and updating the model after would leave the first model's dimension on the row).
+        // A model that is not in nexus.embedding_models is refused by the file; a test that registers one is probing the foreign key, so it
+        // keeps the older path, where the UPDATE below meets the key.
+        if (name != null && SeedFile.applies(dsl) && !name.isEmpty() && !tenantId.isEmpty()
+                && dsl.fetchExists(EMBEDDING_MODELS, EMBEDDING_MODELS.EMBEDDING_MODEL.eq(embeddingModel))
+                && !dsl.fetchExists(CATALOG_COLLECTIONS, CATALOG_COLLECTIONS.TENANT_ID.eq(tenantId), CATALOG_COLLECTIONS.NAME.eq(name))) {
+            String[] attrs = collectionAttributes(dsl, name, tenantId);
+            registerThroughSeedFile(dsl, tenantId, name, attrs[0], attrs[1], embeddingModel, attrs[3]);
+            return;
+        }
         insertCollection(dsl, tenantId, name);
-        dsl.update(CATALOG_COLLECTIONS)
-            .set(CATALOG_COLLECTIONS.EMBEDDING_MODEL, embeddingModel)
-            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenantId))
+        var update = dsl.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.EMBEDDING_MODEL, embeddingModel);
+        if (name != null && SeedFile.applies(dsl)) {
+            // a row the seed file registered carries its model's width, so a model change (a re-embed under a new model) changes it too
+            Integer dimension = dsl.select(EMBEDDING_MODELS.DIMENSION).from(EMBEDDING_MODELS)
+                .where(EMBEDDING_MODELS.EMBEDDING_MODEL.eq(embeddingModel)).fetchOne(0, Integer.class);
+            if (dimension != null) {
+                update = update.set(CATALOG_COLLECTIONS.DIMENSION, dimension);
+            }
+        }
+        update.where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenantId))
             .and(CATALOG_COLLECTIONS.NAME.eq(name))
             .execute();
     }

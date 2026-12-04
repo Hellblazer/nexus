@@ -1185,6 +1185,7 @@ class DocumentMoveTest {
             .set(CATALOG_COLLECTIONS.CONTENT_TYPE, "docs")
             .set(CATALOG_COLLECTIONS.OWNER_ID, owner)
             .set(CATALOG_COLLECTIONS.EMBEDDING_MODEL, MINI)
+            .set(CATALOG_COLLECTIONS.DIMENSION, 384)   // the seed file stamps the registered model's width, which this row's model change leaves behind
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT))
             .and(CATALOG_COLLECTIONS.NAME.eq(fx.tgt())).execute());
         CollectionRegistry.evict(TENANT, fx.tgt());

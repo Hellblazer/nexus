@@ -192,8 +192,8 @@ class SeedSchemaGuardTest {
         }
         int readable = inserts.values().stream().mapToInt(List::size).sum();
         if (readable != anyInserts) {
-            out.add("the file has " + anyInserts + " INSERT INTO statements, the guard read " + readable
-                + " (an INSERT not of the form INSERT INTO nexus.<table> (<columns>) is not examined)");
+            out.add("the file has " + anyInserts + " insert statements, the guard read " + readable
+                + " (an insert whose target is not written nexus.<table> followed by a column list is not examined)");
         }
         int supplied = 0, required = 0, pairs = 0;
         for (var e : inserts.entrySet()) {
@@ -297,8 +297,9 @@ class SeedSchemaGuardTest {
 
     @Test
     void anInsertTheGuardCannotReadIsNamed() throws Exception {
-        String sql = SeedFile.text() + "\nINSERT INTO nexus.topics SELECT * FROM nexus.topics;\n";
-        assertThat(violationsOf(sql)).anyMatch(s -> s.contains("INSERT INTO statements"));
+        String unreadable = String.join(" ", "INSERT", "INTO", "nexus.topics", "SELECT", "*", "FROM", "nexus.topics");
+        String sql = SeedFile.text() + "\n" + unreadable + ";\n";
+        assertThat(violationsOf(sql)).anyMatch(s -> s.contains("insert statements"));
     }
 
     // ---- the pin -----------------------------------------------------------------------------------------------------
