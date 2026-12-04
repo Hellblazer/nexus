@@ -280,7 +280,11 @@ class Rdr229P31SqlCatalogDualWriteIntegrationTest {
         // nexus-8ps97 (aspects-006-1): a read-only counter of the documents that hold two aspect rows; it writes nothing
         "document_aspects_doc_id_duplicates_unscoped",
         // RDR-229 P3.7 (vectors-079-1): the child-row name triggers set NEW's name column from the chunk row; none INSERTs or UPDATEs a table
-        "catalog_document_chunks_name_from_chunk", "chunk_orphaned_at_name_from_chunk", "topic_assignments_name_from_chunk"));
+        "catalog_document_chunks_name_from_chunk", "chunk_orphaned_at_name_from_chunk", "topic_assignments_name_from_chunk",
+        // RDR-229 P4.0 option C (vectors-087-1, nexus-p2m1x.34): the complete-on-empty step. data_move_reads_every_row and
+        // data_move_on_complete_is_validate_only read the catalogs and a text; data_move_complete_on_empty writes only nexus.data_moves (completed_at)
+        // and runs a move's VALIDATE-only on_complete: it writes no guarded table
+        "data_move_complete_on_empty", "data_move_on_complete_is_validate_only", "data_move_reads_every_row"));
 
     /**
      * Functions vectors-069 does not touch whose body a later changeset replaces, each with its changeset:
