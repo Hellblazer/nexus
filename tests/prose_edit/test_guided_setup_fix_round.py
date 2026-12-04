@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.prose_edit.conftest import Prose, git
+from tests.prose_edit.conftest import ROOT, Prose, git
 from tests.prose_edit.test_brief import _module
 from tests.prose_edit.test_guided_setup import (
     ALL_GENRES,
@@ -291,20 +291,47 @@ def test_the_voice_card_offer_says_in_one_sentence_what_a_voice_card_is() -> Non
 # ---------------------------------------------------------------------------
 
 
-def test_the_readme_quick_start_gives_every_command_in_order() -> None:
+def _plugin_dirs() -> dict[str, Path]:
+    """Plugin name -> its directory in this repository, as the marketplace a user adds would serve it."""
+    market = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
+    return {p["name"]: ROOT / p["source"]["path"] for p in market["plugins"]}
+
+
+def _slash_command_resolves(plugin_dir: Path, name: str) -> bool:
+    return (plugin_dir / "commands" / f"{name}.md").is_file() or (plugin_dir / "skills" / name / "SKILL.md").is_file()
+
+
+def test_the_readme_quick_start_walks_a_real_install_path_in_order() -> None:
+    """Follow the quick start as a user would: each command must do something real at the point it is typed.
+
+    A marketplace add names the repository the marketplace file lives in; an install names a plugin the served
+    marketplace carries, under the marketplace's own name; a slash command resolves to a command or skill of a plugin
+    already installed. Reordering the steps, a renamed plugin or a renamed skill fails the walk."""
     text = README.read_text(encoding="utf-8")
     block = text[text.index("## Quick start") : text.index("\n## Genres")]
-    commands = [
-        "/plugin marketplace add Hellblazer/nexus",
-        "/plugin install conexus@nexus-plugins",
-        "/conexus:setup",
-        "/plugin install conexus-prose-edit@nexus-plugins",
-        "/reload-plugins",
-        "/conexus-prose-edit:prose-edit setup",
-    ]
-    at = [block.index(c) for c in commands]
-    assert at == sorted(at), at
-    assert "you can skip" not in text and "by number" not in text
+    commands = re.findall(r"^\d+\. .*?`(/[^`]+)`", block, re.MULTILINE)
+    assert len(commands) == 6, commands
+    market = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
+    dirs = _plugin_dirs()
+    served_from = {p["source"]["url"].removeprefix("https://github.com/").removesuffix(".git") for p in market["plugins"]}
+    added = False
+    installed: set[str] = set()
+    for command in commands:
+        parts = command.split()
+        if parts[:3] == ["/plugin", "marketplace", "add"]:
+            assert parts[3] in served_from, (command, served_from)
+            added = True
+        elif parts[:2] == ["/plugin", "install"]:
+            plugin, _, marketplace = parts[2].partition("@")
+            assert added and marketplace == market["name"], command
+            assert plugin in dirs, f"{command}: the marketplace serves {sorted(dirs)}"
+            installed.add(plugin)
+        elif parts[0] == "/reload-plugins":
+            continue  # a Claude Code built-in, not shipped here
+        else:
+            plugin, _, skill = parts[0].lstrip("/").partition(":")
+            assert plugin in installed, f"{command} is typed before {plugin} is installed"
+            assert _slash_command_resolves(dirs[plugin], skill), f"{command} resolves to no command or skill of {plugin}"
     assert "ends with \"Ready.\"" in block
 
 
