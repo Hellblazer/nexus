@@ -394,11 +394,12 @@ a session loads it (`SeedFile`) and calls its `nx_seed_` functions in `pg_temp`,
 it runs as the connection's role (the superuser in the existing callers, so RLS does not apply), stamps the registered
 model and the collection id, picks the embedding column from the collection's registered model, and a chash that exists
 has its text and vector replaced, its metadata merged, `retention` reset and `last_written_at` restamped. A Java test
-that re-seeds a chash therefore sees the route's conflict behavior, not `DO NOTHING`. Two seeds keep their own INSERT
-on purpose: a chunk into a collection whose lifecycle is `quarantine`, or with a quarantine-only metadata key
-(`quarantined_at` and its siblings), because the file refuses those (a quarantine is the engine's own work,
-`nx_seed_quarantine`) and the engine Java tests that probe hand-written quarantine rows are the ones that need them.
-A test whose SUBJECT
+that re-seeds a chash therefore sees the route's conflict behavior, not `DO NOTHING`. A Java seed keeps its own INSERT only where the file cannot say it: a chunk into a collection whose lifecycle is `quarantine`
+or with a quarantine-only metadata key (`quarantined_at` and its siblings; a quarantine is the engine's own work,
+`nx_seed_quarantine`, and the Java tests that probe hand-written quarantine rows need to forge one); a refusal test that inserts the
+invalid row it exists to refuse (an unknown model, a wrong-width vector); and a schema in a state the migration never leaves (the
+latch row without the id key, a manifest row with no chunk). A Python seed or an e2e gate forges invalid state through the file's
+`nx_seed_invalid_*` functions, never by hand. A test whose SUBJECT
 is the route itself (deadline mapping, embed errors, the `{"upserted": N}`
 envelope) cannot move; it asserts the refusal or pre-owns its chashes instead.
 `PgContainerHelper.insertOwnedChunks(ctx, tenant, collection, dim, chashes...)` is the

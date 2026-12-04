@@ -2126,17 +2126,19 @@ public final class PgContainerHelper {
      * The head-schema registration of {@link #insertCollection(DSLContext, String, String)} (nexus-clfse.2 step 4): seed/nexus_seed.sql's
      * {@code nx_seed_collection}, which also creates the tenant's partition leaves. A name that is already registered is left as it is,
      * whatever it was registered with, as the ON CONFLICT DO NOTHING of the older INSERT does; the leaves are still ensured, as the older
-     * path does on every call. The empty name and the empty tenant are shapes the file refuses (a registry row needs both); tests that
-     * register one do it on purpose, to watch what the engine does with it, so they keep the older INSERT. Returns false when the schema
-     * is not the head layout or the name or tenant is empty (the caller then writes the older INSERT).
+     * path does on every call. The empty name and the empty tenant are shapes the plain function refuses (a registry row needs both); tests
+     * that register one do it to watch what the engine does with it, so they go through {@code nx_seed_invalid_collection}. Returns false
+     * when the schema is not the head layout (the caller then writes the older INSERT).
      */
     private static boolean registerThroughSeedFile(DSLContext dsl, String tenantId, String name, String contentType, String ownerId,
                                                    String embeddingModel, String lifecycleState) {
-        if (!SeedFile.applies(dsl) || name.isEmpty() || tenantId.isEmpty()) {
+        if (!SeedFile.applies(dsl)) {
             return false;
         }
         if (dsl.fetchExists(CATALOG_COLLECTIONS, CATALOG_COLLECTIONS.TENANT_ID.eq(tenantId), CATALOG_COLLECTIONS.NAME.eq(name))) {
             ensureTenantPartitions(dsl, tenantId);
+        } else if (name.isEmpty() || tenantId.isEmpty()) {
+            SeedFile.invalidCollection(dsl, tenantId, name, contentType, ownerId, embeddingModel, lifecycleState);
         } else {
             SeedFile.collection(dsl, tenantId, name, contentType, ownerId, embeddingModel, "", lifecycleState);
         }
@@ -2248,6 +2250,13 @@ public final class PgContainerHelper {
      * @param tumbler  the document's {@code catalog_documents.tumbler}
      */
     public static void insertCatalogDocument(DSLContext dsl, String tenantId, String tumbler) {
+        if (SeedFile.applies(dsl)) {
+            // the head schema: seed/nexus_seed.sql's nx_seed_document with no collection (nexus-clfse.2); an existing document is left alone
+            if (!dsl.fetchExists(CATALOG_DOCUMENTS, CATALOG_DOCUMENTS.TENANT_ID.eq(tenantId), CATALOG_DOCUMENTS.TUMBLER.eq(tumbler))) {
+                SeedFile.document(dsl, tenantId, tumbler, null, "Test Doc " + tumbler);
+            }
+            return;
+        }
         dsl.insertInto(CATALOG_DOCUMENTS, CATALOG_DOCUMENTS.TENANT_ID, CATALOG_DOCUMENTS.TUMBLER,
                 CATALOG_DOCUMENTS.TITLE)
             .values(tenantId, tumbler, "Test Doc " + tumbler)

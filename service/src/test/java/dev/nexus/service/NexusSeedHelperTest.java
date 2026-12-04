@@ -70,7 +70,8 @@ class NexusSeedHelperTest {
 
     /** Every function the file must define, by name. A function added to the file is added here in the same change. */
     private static final List<String> FUNCTIONS = List.of(
-        "nx_seed_tenant", "nx_seed__collection", "nx_seed_collection", "nx_seed_document", "nx_seed_chunks", "nx_seed_reference_chunks",
+        "nx_seed_tenant", "nx_seed__collection", "nx_seed_collection", "nx_seed_document", "nx_seed__chunks", "nx_seed_chunks",
+        "nx_seed_invalid_chunks", "nx_seed_chunk_metadata", "nx_seed_reference_chunks",
         "nx_seed_manifest",
         "nx_seed_topics", "nx_seed_aspects", "nx_seed_centroids",
         "nx_seed_age_chunks", "nx_seed_age_orphans", "nx_seed_age_document_deleted", "nx_seed_age_quarantine",
@@ -361,6 +362,45 @@ class NexusSeedHelperTest {
         expectRaise("reserved", "nx_seed_reference_chunks", v(t), v("c1"), texts(hex(22)), texts(vec(768, 0.5f)), jsons("{\"quarantined_at\":\"x\"}"));
         expectRaise("768", "nx_seed_reference_chunks", v(t), v("c1"), texts(hex(22)), texts(vec(384, 0.5f)));
         assertThat(chunkCount(t, "c1")).isEqualTo(2);
+    }
+
+    @Test
+    void forgedChunksMetadataMergesAndABlankRegistryRowAreTheInvalidFunctionsWork() {
+        String t = "seed-forged";
+        seedCollection(t, "c1", M768);
+        String quarantine = "quarantine-forged";
+        call("nx_seed_invalid_collection", v(t), v(quarantine), v("knowledge"), v("own"), v(M768), v("v1"), v("quarantine"));
+        String stamped = "{\"quarantined_at\":\"2026-01-01T00:00:00Z\"}";
+        // the plain function refuses both shapes; the invalid one writes them, counted
+        expectRaise("quarantine", "nx_seed_chunks", v(t), v(quarantine), texts(hex(60)), texts("x"));
+        expectRaise("reserved", "nx_seed_chunks", v(t), v("c1"), texts(hex(60)), texts("x"), DSL.inline((String[]) null, SQLDataType.CLOB.getArrayDataType()), jsons(stamped));
+        assertThat(call("nx_seed_invalid_chunks", v(t), v(quarantine), texts(hex(60)), texts("x"),
+            DSL.inline((String[]) null, SQLDataType.CLOB.getArrayDataType()), jsons(stamped))).isEqualTo(1);
+        assertThat(call("nx_seed_invalid_chunks", v(t), v("c1"), texts(hex(61)), texts("y"),
+            DSL.inline((String[]) null, SQLDataType.CLOB.getArrayDataType()), jsons(stamped))).isEqualTo(1);
+        assertThat(chunk(t, quarantine, hex(60)).get(CHUNKS.METADATA)).isEqualTo(JSONB.valueOf(stamped));
+        assertThat(chunk(t, "c1", hex(61)).get(CHUNKS.CHUNK_TEXT)).isEqualTo("y");
+
+        // the metadata merge: stored || incoming, nothing else touched, a missing chash raises and writes nothing
+        seedChunks(t, "c1", new String[] {hex(62)}, "m");
+        call("nx_seed_age_chunks", v(t), v("c1"), days(40), i(2));
+        OffsetDateTime before = chunk(t, "c1", hex(62)).get(CHUNKS.LAST_WRITTEN_AT);
+        assertThat(call("nx_seed_chunk_metadata", v(t), v("c1"), texts(hex(62), hex(62)), jsons("{\"legacy\":1}", "{\"ignored\":2}"))).isEqualTo(1);
+        Record merged = chunk(t, "c1", hex(62));
+        assertThat(merged.get(CHUNKS.METADATA)).isEqualTo(JSONB.valueOf("{\"legacy\": 1}"));
+        assertThat(merged.get(CHUNKS.LAST_WRITTEN_AT)).isEqualTo(before);
+        assertThat(merged.get(CHUNKS.CHUNK_TEXT)).isEqualTo("m");
+        expectRaise("a row is missing", "nx_seed_chunk_metadata", v(t), v("c1"), texts(hex(62), hex(63)), jsons("{}", "{}"));
+        expectRaise("reserved", "nx_seed_chunk_metadata", v(t), v("c1"), texts(hex(62)), jsons(stamped));
+
+        // a document that names no collection, and an empty name or tenant written on purpose
+        assertThat(call("nx_seed_document", v(t), v("1.9.1"), DSL.inline((String) null, SQLDataType.VARCHAR), v("No collection"))).isEqualTo(1);
+        var doc = ctx.selectFrom(CATALOG_DOCUMENTS).where(CATALOG_DOCUMENTS.TENANT_ID.eq(t), CATALOG_DOCUMENTS.TUMBLER.eq("1.9.1")).fetchOne();
+        assertThat(doc.get(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION)).isEmpty();
+        assertThat(doc.get(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID)).isNull();
+        expectRaise("empty one", "nx_seed_collection", v(t), v(""), v("knowledge"), v("own"), v(M768), v("v1"), i(768), v("live"));
+        assertThat(call("nx_seed_invalid_collection", v(t), v(""), v("knowledge"), v(t), v(M768), v(""), v("live"))).isPositive();
+        assertThat(call("nx_seed_invalid_collection", v(""), v("blank-tenant-coll"), v("knowledge"), v("own"), v(M768), v(""), v("live"))).isPositive();
     }
 
     // ---- manifest ------------------------------------------------------------------------------------------------------

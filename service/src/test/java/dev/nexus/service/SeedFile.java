@@ -101,7 +101,14 @@ public final class SeedFile {
             DSL.val(null, SQLDataType.INTEGER), v(lifecycleState));
     }
 
-    /** {@code nx_seed_document}: one live document of {@code collection}, with the registry's id. */
+    /** {@code nx_seed_invalid_collection}: a registry row the plain function refuses (an empty name or tenant, a lifecycle that contradicts the name). */
+    public static long invalidCollection(DSLContext ctx, String tenant, String name, String contentType, String ownerId, String model,
+                                         String lifecycleState) {
+        return call(ctx, SQLDataType.BIGINT, "nx_seed_invalid_collection", v(tenant), v(name), v(contentType), v(ownerId), v(model), v(""),
+            v(lifecycleState));
+    }
+
+    /** {@code nx_seed_document}: one live document of {@code collection} (none when {@code null}), with the registry's id. */
     public static void document(DSLContext ctx, String tenant, String tumbler, String collection, String title) {
         call(ctx, SQLDataType.BIGINT, "nx_seed_document", v(tenant), v(tumbler), v(collection), v(title),
             DSL.val(null, SQLDataType.TIMESTAMPWITHTIMEZONE), DSL.val(null, SQLDataType.VARCHAR));
