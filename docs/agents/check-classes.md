@@ -162,7 +162,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 
 ## The table
 
-361 modules: 122 class U, 239 class A.
+362 modules: 122 class U, 240 class A.
 
 | Module | Class | Owner | Why |
 | --- | --- | --- | --- |
@@ -462,7 +462,8 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_rdr_skill_status_literals_lint.py` | A | plugin | no error a user sees |
 | `tests/test_real_autostart_unit_guard.py` | A | test-harness | a test run must not change a developer's real autostart unit |
 | `tests/test_rehearsal_container_guard_lint.py` | A | release | rehearsal scripts refuse to run outside their container |
-| `tests/test_release_artifact_log_event_rot.py` | A | release | release-only procedures grep for events that still exist |
+| `tests/test_release_artifact_log_event_rot.py` | A | release | release-only procedures grep for events that still exist; the two table counts are report mode, each fails only above 3 entries (Sam 2026-12-04); a dead literal in a positive grep still fails |
+| `tests/test_release_artifact_log_event_rot_report_mode.py` | A | release | tests of the log-event rot check's report mode and its two 3 alarm lines |
 | `tests/test_release_artifact_verb_rot.py` | A | release | the nx verbs that release-only artifacts (repo skills, e2e and release scripts) run must exist: release procedures, not a user surface |
 | `tests/test_release_battery_propagation_wait_summary.py` | A | release | release battery keeps its wait summary |
 | `tests/test_release_battery_refuses_moving_tree.py` | A | release | the battery refuses a tree a peer can move |

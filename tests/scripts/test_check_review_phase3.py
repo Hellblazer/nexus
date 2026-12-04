@@ -32,6 +32,7 @@ CENSUS = {
     "tests/_cc_validation_scenario_count.py": "cc_validation_plugin_install",
     "tests/test_private_handle_access_census.py": "private_handle_access_census",
     "tests/test_nx_init_autostart_collision_lint.py": "nx_init_autostart_collision_lint",
+    "tests/test_release_artifact_log_event_rot.py": "release_artifact_log_event_rot",
 }
 
 

@@ -164,7 +164,7 @@ ALLOWLIST MECHANISM (design decision 4 -- the RATCHET pattern already
 proven by ``test_mode_declarations_are_explicit.py`` / the sibling verb-rot
 module's own tables, never a bare grandfather-everything allowlist):
 ``_FALSE_CANDIDATE_ALLOWLIST`` requires a reason per entry AND an exact
-``_ALLOWLIST_CEILING`` that must be consciously bumped (or lowered) in the
+``_ALLOWLIST_BASELINE`` (the reported count; see REPORT MODE below) that is bumped (or lowered) in the
 same diff that adds (or removes) an entry --
 ``test_false_candidate_allowlist_is_not_stale`` enforces both the ceiling
 and that the exempted token is STILL a real extracted candidate (not dead
@@ -185,17 +185,38 @@ running on every PR via the dedicated ``test-lint`` job. NOTE:
 this module's placement needs to match; both are equally correct choices
 for a filesystem-walking census, and reconciling the two is a separate,
 out-of-scope decision.
+
+REPORT MODE (RDR-258 Phase 0 step 5, nexus-2jomg.1). The two tables' sizes were exact-equality ceilings, bumped or lowered in the same
+diff as an entry (no red run in the 2026-09-23..11-23 window; the allowlist moved 2, 0, 0, 0, 1, 1, 1 and the filters stayed 1; T2
+``nexus/rdr258-phase0-first-report-2026-12-03`` section 4, item 14). Each count now fails only above its line (T2
+``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``, line 14): ``_FALSE_CANDIDATE_ALLOWLIST`` above ``ALLOWLIST_ALARM_LINE`` (3) and
+``_DEAD_EXCLUSION_FILTERS`` above ``DEAD_FILTERS_ALARM_LINE`` (3), each baseline 1 (``_ALLOWLIST_BASELINE``,
+``_DEAD_EXCLUSION_FILTERS_BASELINE``). Below its line each prints a report line with the move and every stale entry (a file gone, a
+token no longer extracted, a dead-filter entry that is now a positive assertion). The guard itself is untouched: a dead log-event
+literal in a positive-assertion grep fails whatever a table says (a dead-filter entry excuses only an ``is_exclusion`` candidate).
+An entry with no reason is a defect in the ledger's own text and keeps failing.
 """
 from __future__ import annotations
 
 import re
+import warnings
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
 import pytest
 
+from tests import _count_report as count
+
 pytestmark = pytest.mark.lint
+
+NAME = "release_artifact_log_event_rot"
+DEAD_NAME = "release_artifact_log_event_rot_dead_filters"
+ALLOWLIST_HISTORY_ENV = "NX_LOG_EVENT_ROT_ALLOWLIST_HISTORY"
+DEAD_HISTORY_ENV = "NX_LOG_EVENT_ROT_DEAD_FILTERS_HISTORY"
+#: Sam's lines (2026-12-04): each table's size fails only above its own.
+ALLOWLIST_ALARM_LINE = 3
+DEAD_FILTERS_ALARM_LINE = 3
 
 REPO_ROOT = Path(__file__).parent.parent
 
@@ -260,7 +281,7 @@ _FALSE_CANDIDATE_ALLOWLIST: dict[tuple[str, str], str] = {
         "gate (nexus-lpu6e); it is a function name in tests/e2e/dual-embedder-gate.sh, not a log event"
     ),
 }
-_ALLOWLIST_CEILING = 1
+_ALLOWLIST_BASELINE = 1
 
 
 #: (relative-path, token) -> reason. Distinct from _FALSE_CANDIDATE_ALLOWLIST
@@ -288,7 +309,7 @@ _DEAD_EXCLUSION_FILTERS: dict[tuple[str, str], str] = {
         "rather than silently dropped or silently fixed out-of-scope."
     ),
 }
-_DEAD_EXCLUSION_FILTERS_CEILING = 1
+_DEAD_EXCLUSION_FILTERS_BASELINE = 1
 
 
 def _sh_files() -> list[Path]:
@@ -449,56 +470,56 @@ def test_in_flight_exclude_is_not_stale() -> None:
         )
 
 
-def test_dead_exclusion_filters_is_not_stale() -> None:
-    """Shape, truth, AND category: every entry needs a reason, a real
-    file, the token must still actually be extracted there, AND it must
-    still be marked is_exclusion=True -- if a future edit turns one of
-    these into a positive assertion (grep -q), this table must stop
-    covering it (the entry would then be hiding a real false-PASS, exactly
-    what _DEAD_EXCLUSION_FILTERS is not for)."""
-    assert len(_DEAD_EXCLUSION_FILTERS) == _DEAD_EXCLUSION_FILTERS_CEILING, (
-        "_DEAD_EXCLUSION_FILTERS ceiling must be bumped (or lowered) in the "
-        "SAME diff as an entry change -- see module docstring"
-    )
-    for (relpath, token), reason in _DEAD_EXCLUSION_FILTERS.items():
-        assert reason.strip(), f"_DEAD_EXCLUSION_FILTERS[({relpath!r}, {token!r})] has no reason"
+def _stale_entries(table: str, entries: dict[tuple[str, str], str], exclusion_only: bool) -> list[str]:
+    """Each entry that no longer matches the tree: its file is gone, its token is no longer extracted there, or (for the dead-filter
+    table) the token now sits in a positive-assertion grep, which that table must never cover."""
+    stale: list[str] = []
+    for relpath, token in sorted(entries):
         path = REPO_ROOT / relpath
-        assert path.is_file(), (
-            f"_DEAD_EXCLUSION_FILTERS names a file that no longer exists: {relpath}. Remove it."
-        )
+        if not path.is_file():
+            stale.append(f"stale entry {table} ({relpath}, {token}): the file no longer exists; remove it")
+            continue
         matching = [c for c in _extract_candidates(path) if c.token == token]
-        assert matching, (
-            f"{relpath}: allowlisted token {token!r} is no longer extracted as a "
-            "candidate there -- the exemption is now silencing nothing. Remove it."
-        )
-        assert all(c.is_exclusion for c in matching), (
-            f"{relpath}: {token!r} now appears in a NON-exclusion (positive-assertion) "
-            "grep call -- _DEAD_EXCLUSION_FILTERS only covers grep -v noise filters; "
-            "move this to _FALSE_CANDIDATE_ALLOWLIST or fix the gate instead."
-        )
+        if not matching:
+            stale.append(f"stale entry {table} ({relpath}, {token}): no longer extracted as a candidate there, so the exemption silences nothing; remove it")
+        elif exclusion_only and not all(c.is_exclusion for c in matching):
+            stale.append(f"stale entry {table} ({relpath}, {token}): now in a positive-assertion grep, which the guard checks whatever this table says; fix the gate")
+    return stale
 
 
-def test_false_candidate_allowlist_is_not_stale() -> None:
-    """Shape AND truth: every entry needs a reason and a real file, AND the
-    exempted token must still actually be an extracted candidate in that
-    file -- an allowlist entry silencing nothing (because the line moved or
-    the token changed) is dead weight, exactly the failure mode the sibling
-    verb-rot module's own staleness fix (2026-07-25) closed for its tables."""
-    assert len(_FALSE_CANDIDATE_ALLOWLIST) == _ALLOWLIST_CEILING, (
-        "_FALSE_CANDIDATE_ALLOWLIST ceiling must be bumped (or lowered) in "
-        "the SAME diff as an entry change -- see module docstring"
+def _assess(name: str, key: str, entries: int, baseline: int, alarm_line: int, stale: list[str],
+            env: count.Environment | None = None) -> count.Assessment:
+    """One table's verdict: its entry count against Sam's line, its baseline as the pin, the move and every stale entry as report items."""
+    return count.assess(
+        name=name, key=key, live_total=entries, pin=baseline, alarm_line=alarm_line,
+        notes=[*count.moves("table", {key: entries}, {key: baseline}), *stale], previous_runs=env.previous if env else (),
+        label=env.label if env else "", unit=f"{key} entries", context="nexus-xm0cp; alarm line RDR-258 Phase 0 step 5",
+        directive="Each entry needs a reason; set the table's _BASELINE to the live count once its entries are reviewed.",
     )
-    for (relpath, token), reason in _FALSE_CANDIDATE_ALLOWLIST.items():
-        assert reason.strip(), f"_FALSE_CANDIDATE_ALLOWLIST[({relpath!r}, {token!r})] has no reason"
-        path = REPO_ROOT / relpath
-        assert path.is_file(), (
-            f"_FALSE_CANDIDATE_ALLOWLIST names a file that no longer exists: {relpath}. Remove it."
-        )
-        found_tokens = {c.token for c in _extract_candidates(path)}
-        assert token in found_tokens, (
-            f"{relpath}: allowlisted token {token!r} is no longer extracted as a "
-            "candidate there -- the exemption is now silencing nothing. Remove it."
-        )
+
+
+def _settle(name: str, key: str, history_env: str, entries: dict[tuple[str, str], str], baseline: int, alarm_line: int,
+            exclusion_only: bool) -> None:
+    for (relpath, token), reason in entries.items():
+        assert reason.strip(), f"{key}[({relpath!r}, {token!r})] has no reason"
+    env = count.environment(key, history_env)
+    outcome = _assess(name, key, len(entries), baseline, alarm_line, _stale_entries(key, entries, exclusion_only), env)
+    count.publish(outcome, env, key, f"release-artifact log-event rot: {key}", "log-event-rot")
+    if outcome.failed:
+        pytest.fail(outcome.failure())
+    warnings.warn(outcome.report(), stacklevel=1)  # tests/_report_mode_plugin.py prints the line again at line start
+
+
+def test_dead_exclusion_filters_are_within_their_alarm_line() -> None:
+    """Fails only above ``DEAD_FILTERS_ALARM_LINE``; a move and every stale entry are report items; an entry with no reason fails."""
+    _settle(DEAD_NAME, "dead_filters", DEAD_HISTORY_ENV, _DEAD_EXCLUSION_FILTERS, _DEAD_EXCLUSION_FILTERS_BASELINE,
+            DEAD_FILTERS_ALARM_LINE, exclusion_only=True)
+
+
+def test_false_candidate_allowlist_is_within_its_alarm_line() -> None:
+    """Fails only above ``ALLOWLIST_ALARM_LINE``; a move and every stale entry are report items; an entry with no reason fails."""
+    _settle(NAME, "allowlist", ALLOWLIST_HISTORY_ENV, _FALSE_CANDIDATE_ALLOWLIST, _ALLOWLIST_BASELINE, ALLOWLIST_ALARM_LINE,
+            exclusion_only=False)
 
 
 # ── The guard itself ─────────────────────────────────────────────────────────
@@ -514,15 +535,15 @@ def test_no_release_artifact_greps_a_dead_log_event() -> None:
          assertion).
       2. The literal is a genuine non-log-event false positive of the
          shape-based extractor (e.g. a fixture identifier) -- add a reasoned
-         entry to `_FALSE_CANDIDATE_ALLOWLIST` and bump `_ALLOWLIST_CEILING`
+         entry to `_FALSE_CANDIDATE_ALLOWLIST` and bump `_ALLOWLIST_BASELINE`
          in the same diff.
     """
     offenders: list[Candidate] = []
     for c in _all_candidates():
         if (c.file, c.token) in _FALSE_CANDIDATE_ALLOWLIST:
             continue
-        if (c.file, c.token) in _DEAD_EXCLUSION_FILTERS:
-            continue
+        if (c.file, c.token) in _DEAD_EXCLUSION_FILTERS and c.is_exclusion:
+            continue  # an entry covers a grep -v noise filter only, never a positive assertion
         if not _has_producer(c.token):
             offenders.append(c)
 
