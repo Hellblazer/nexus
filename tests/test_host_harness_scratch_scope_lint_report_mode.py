@@ -4,10 +4,11 @@
 # class: A
 """RDR-258 Phase 0 step 5 (nexus-2jomg.1): the host-harness scratch-scope lint's count is report mode with one alarm line.
 
-The line is 140 allowlisted sites (120 in 42 files today; T2 ``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``). The
+The line is 140 host-harness sites (120 in 42 files today; T2 ``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``). The
 lint's own test runs here with a fixture scan of exact totals: below the line it reports and passes, 140 passes, 141 fails
-naming the check and the line, and a site removed with its ledger entry passes. The two guards on a real defect keep failing
-whatever the count: a site in a file with no entry, and an unfilled placeholder reason.
+naming the check and the line, and a site removed with its ledger entry passes. A site in a file with no entry is a report item
+too (the first report's margin rule: "a fall, a stale entry and a new unlisted site become report items"), listed with the entry
+to add; only an unfilled placeholder reason, a defect in the ledger's own text, fails whatever the count.
 """
 from __future__ import annotations
 
@@ -95,7 +96,7 @@ def test_a_total_above_the_line_fails_naming_the_check_and_the_line(monkeypatch,
     with pytest.raises(pytest.fail.Exception) as excinfo:
         lint.test_the_site_count_is_within_its_alarm_line()
     text = str(excinfo.value)
-    assert NAME in text and f"{total} allowlisted host-harness sites is {total - 140} above the alarm line 140" in text
+    assert NAME in text and f"{total} host-harness sites is {total - 140} above the alarm line 140" in text
     assert f"value={total}" in text and text.count("verdict: fail") == 1 and "set '" in text
 
 
@@ -140,12 +141,23 @@ def test_a_site_removed_but_its_entry_left_behind_is_reported_as_stale(monkeypat
     assert "verdict: report" in message and f"file {gone}: {ledger[gone]} -> 0" in message
 
 
-def test_a_site_in_a_file_with_no_entry_still_fails_whatever_the_count(monkeypatch) -> None:
+def test_a_site_in_a_file_with_no_entry_is_reported_below_the_line_and_listed_with_the_entry_to_add(monkeypatch) -> None:
     live = {**_ledger(), "scripts/brand_new_harness.sh": 1}
     monkeypatch.setattr(lint, "_scan_repo", lambda: _sites(live))
     assert sum(live.values()) < lint.ALARM_LINE
-    with pytest.raises(AssertionError, match=r"scripts/brand_new_harness\.sh:1"):
+    with pytest.warns(UserWarning) as caught:
         lint.test_every_host_harness_site_is_allowlisted()
+        lint.test_the_site_count_is_within_its_alarm_line()
+    listed, reported = (str(w.message) for w in caught)
+    assert "scripts/brand_new_harness.sh:1" in listed and '    "scripts/brand_new_harness.sh": (1, "<READ-ONLY' in listed
+    assert "verdict: report" in reported and "file scripts/brand_new_harness.sh: 0 -> 1 (no entry: needs a named reason)" in reported
+
+
+def test_a_site_in_a_file_with_no_entry_that_takes_the_total_above_the_line_fails(monkeypatch) -> None:
+    live = {**_ledger(), "scripts/brand_new_harness.sh": lint.ALARM_LINE - sum(_ledger().values()) + 1}
+    monkeypatch.setattr(lint, "_scan_repo", lambda: _sites(live))
+    with pytest.raises(pytest.fail.Exception, match=r"141 host-harness sites is 1 above the alarm line 140"):
+        lint.test_the_site_count_is_within_its_alarm_line()
 
 
 def test_an_unfilled_placeholder_reason_still_fails(monkeypatch) -> None:
