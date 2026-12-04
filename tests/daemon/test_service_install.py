@@ -44,6 +44,26 @@ def _stub_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(daemon_cmd, "_resolve_nx_bin", lambda: ["/opt/conexus/bin/nx"])
 
 
+def _rendered_plist(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
+    """The launchd unit the installer would write, parsed: what a macOS user receives, not the template file."""
+    import plistlib
+    import re
+
+    _set_platform(monkeypatch, "darwin")
+    _stub_paths(tmp_path, monkeypatch)
+    _dest, rendered = installer.rendered_unit_content(tier="service")
+    # the template's prose comments legitimately hold `--` (CLI flags), which strict XML parsers reject
+    return plistlib.loads(re.sub(rb"<!--.*?-->", b"", rendered.encode(), flags=re.S))
+
+
+def _rendered_unit_active_lines(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The systemd unit the installer would write, minus comments and blank lines."""
+    _set_platform(monkeypatch, "linux")
+    _stub_paths(tmp_path, monkeypatch)
+    _dest, rendered = installer.rendered_unit_content(tier="service")
+    return [ln.strip() for ln in rendered.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+
+
 # ── library: install_autostart(tier="service") ────────────────────────────────
 
 
@@ -341,20 +361,9 @@ class TestServicePlistRespawnPosture:
     Restart=on-failure. A bare KeepAlive=<true/> respawned exit-0 (healthy
     coexistence; graceful stop) every ThrottleInterval forever."""
 
-    def test_keepalive_is_successful_exit_false(self):
-        import plistlib
-        import re
-        from pathlib import Path
-
-        template = (
-            Path(__file__).resolve().parents[2]
-            / "conexus" / "daemon" / "com.nexus.service.plist"
-        )
-        # The template's prose comments legitimately contain `--` (CLI flags),
-        # which strict XML parsers reject inside comments (launchd is lenient).
-        # Strip comments before parsing the real structure.
-        raw = re.sub(rb"<!--.*?-->", b"", template.read_bytes(), flags=re.S)
-        data = plistlib.loads(raw)
+    def test_keepalive_is_successful_exit_false(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Asserted on the unit the installer writes (post-substitution), not the template file."""
+        data = _rendered_plist(tmp_path, monkeypatch)
         ka = data["KeepAlive"]
         assert isinstance(ka, dict), (
             "KeepAlive must be the SuccessfulExit dict form — a bare <true/> "
@@ -453,24 +462,6 @@ class TestNoBackgroundProcessType:
     maintenance — the key must never come back on any nexus autostart unit.
     """
 
-    def test_macos_plist_template_has_no_process_type(self) -> None:
-        import plistlib
-        import re
-
-        template = (
-            Path(__file__).resolve().parents[2]
-            / "conexus" / "daemon" / "com.nexus.service.plist"
-        )
-        raw = re.sub(rb"<!--.*?-->", b"", template.read_bytes(), flags=re.S)
-        data = plistlib.loads(raw)
-        assert "ProcessType" not in data, (
-            "ProcessType must not be set on the nexus service launchd unit "
-            "(nexus-rlp0v: Background QoS confines embedding inference to "
-            "E-cores, a measured 15x slowdown) — indexing is user-initiated "
-            "foreground work, raise per-thread QoS if background posture is "
-            "ever needed, don't reintroduce this key"
-        )
-
     def test_rendered_service_plist_has_no_process_type(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -487,18 +478,14 @@ class TestNoBackgroundProcessType:
         data = plistlib.loads(raw)
         assert "ProcessType" not in data
 
-    def test_linux_unit_has_no_cpu_qos_clamp(self) -> None:
-        """Linux was already clean (no Nice=/CPUSchedulingPolicy=/
-        IOSchedulingClass=) — nexus-rlp0v made no change there; this pins
-        that it stays that way."""
-        template = (
-            Path(__file__).resolve().parents[2]
-            / "conexus" / "daemon" / "nexus-service.service"
-        )
-        text = template.read_text(encoding="utf-8")
+    def test_linux_unit_has_no_cpu_qos_clamp(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Linux was already clean (no Nice=/CPUSchedulingPolicy=/IOSchedulingClass=) — nexus-rlp0v made no
+        change there; the unit the installer writes must stay that way."""
+        active = _rendered_unit_active_lines(tmp_path, monkeypatch)
         for directive in ("Nice=", "CPUSchedulingPolicy=", "IOSchedulingClass=", "CPUWeight="):
-            assert directive not in text, (
-                f"{directive} found in the systemd unit — this would clamp "
+            clamps = [ln for ln in active if ln.startswith(directive)]
+            assert not clamps, (
+                f"{clamps} in the installed systemd unit — this would clamp "
                 "the storage service the same way ProcessType=Background did "
                 "on macOS (nexus-rlp0v)"
             )
@@ -516,40 +503,14 @@ class TestUnitRestartPolicyMatchesFencedExitContract:
     WHY, rather than silently reopening the "stopped stack comes back"
     defect this bead fixed."""
 
-    def test_launchd_unit_does_not_restart_on_a_successful_exit(self) -> None:
-        import plistlib
-        import re
-
-        template = (
-            Path(__file__).resolve().parents[2]
-            / "conexus" / "daemon" / "com.nexus.service.plist"
-        )
-        raw = re.sub(rb"<!--.*?-->", b"", template.read_bytes(), flags=re.S)
-        data = plistlib.loads(raw)
-        assert data["KeepAlive"] == {"SuccessfulExit": False}, (
-            "the storage supervisor's stop (nexus-cd1k0.1) and fenced "
-            "stand-down (nexus-cd1k0.2) fixes both rely on exit 0 meaning "
-            "'stay stopped' under launchd — KeepAlive must stay the "
-            "SuccessfulExit=false dict form"
-        )
-
-    def test_systemd_unit_restarts_on_failure_only(self) -> None:
-        template = (
-            Path(__file__).resolve().parents[2]
-            / "conexus" / "daemon" / "nexus-service.service"
-        )
-        active = [
-            ln.strip() for ln in template.read_text(encoding="utf-8").splitlines()
-            if ln.strip() and not ln.lstrip().startswith("#")
-        ]
-        assert "Restart=on-failure" in active, (
+    def test_systemd_unit_restarts_on_failure_only(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        active = _rendered_unit_active_lines(tmp_path, monkeypatch)
+        restarts = [ln for ln in active if ln.startswith("Restart=")]
+        assert restarts == ["Restart=on-failure"], (
             "the storage supervisor's stop (nexus-cd1k0.1) and fenced "
             "stand-down (nexus-cd1k0.2) fixes both rely on exit 0 NOT "
-            "restarting under systemd — must stay Restart=on-failure, "
-            f"never Restart=always; active directives: {active}"
-        )
-        assert not any(ln.startswith("Restart=") and ln != "Restart=on-failure" for ln in active), (
-            f"exactly one Restart= directive, and it must be on-failure; got {active}"
+            "restarting under systemd — exactly one Restart= directive, on-failure, "
+            f"never Restart=always; got {restarts}"
         )
 
 
