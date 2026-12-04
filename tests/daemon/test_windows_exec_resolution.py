@@ -115,7 +115,7 @@ class TestNxArgv:
 
         from nexus.cli import main
 
-        proc = subprocess.run([sys.executable, "-m", "nexus.cli", "--version"], capture_output=True, text=True, timeout=60)
+        proc = subprocess.run([sys.executable, "-m", "nexus.cli", "--version"], capture_output=True, text=True, encoding="utf-8", timeout=60)
         assert proc.returncode == 0, proc.stderr
         entry = CliRunner().invoke(main, ["--version"])
         assert proc.stdout.strip() and proc.stdout == entry.output, (proc.stdout, entry.output)

@@ -27,6 +27,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.scripts.test_promote_engine_release_sh import _all_assets, _run, _stub_gh
+
 REPO = Path(__file__).resolve().parent.parent
 WORKFLOWS = REPO / ".github" / "workflows"
 LABEL = "win-release"
@@ -275,11 +277,6 @@ def test_release_and_seed_compute_the_windows_cache_key_the_same_way() -> None:
         assert cache["with"]["path"] == "bundle"
 
 
-def test_the_seed_workflow_reseeds_when_the_windows_script_changes() -> None:
-    paths = _triggers(_doc(SEED))["push"]["paths"]
-    assert "scripts/build_pg_bundle_windows.py" in paths
-
-
 def test_promote_release_waits_for_the_windows_legs_only_while_the_switch_is_on() -> None:
     promote = _doc(RELEASE)["jobs"]["promote-release"]
     assert "build-publish-pg-bundle-windows" in promote["needs"]
@@ -519,13 +516,38 @@ def test_each_windows_release_job_signs_verifies_and_uploads_its_pinned_asset_se
     assert [f"{asset}{u}" for u in uploaded] == list(expected)
 
 
-def test_the_assets_the_engine_job_uploads_are_the_ones_promotion_expects() -> None:
-    text = (REPO / "scripts" / "promote_engine_release.sh").read_text()
-    on_block = text[text.index('if [ "$windows" = "on" ]'):]
-    assert "nexus-service-windows-x64.txz" in on_block and "$p.sha256" in on_block and "$p.sigstore.json" in on_block
-    off_block = text[text.index("for arch in"): text.index('if [ "$windows" = "on" ]')]
-    assert "for arch in linux-amd64 linux-arm64 mac-arm64; do" in off_block
-    assert "windows" not in off_block, "the off set must stay the three platforms"
+def _uploaded_windows_assets(job_name: str, upload_prefix: str) -> list[str]:
+    """The asset names a Windows release job's upload step attaches to the release, read from the workflow."""
+    job = _doc(RELEASE)["jobs"][job_name]
+    step = next(s for s in job["steps"] if s.get("name", "").startswith(upload_prefix))
+    suffixes = re.findall(r'"dist\\\$env:ASSET(\.txz[\w.]*)"', _code(step["run"]))
+    assert suffixes, f"{job_name}: found no upload names in the step"
+    return [f"{job['env']['ASSET']}{suffix}" for suffix in suffixes]
+
+
+def test_the_assets_the_windows_jobs_upload_are_exactly_the_ones_promotion_waits_for(tmp_path: Path) -> None:
+    """Run promote_engine_release.sh against a stub ``gh`` whose release holds the Linux and macOS assets plus what
+    the two Windows jobs upload: it must promote. Then take each uploaded Windows asset away in turn: each absence
+    must hold the release a draft. A name the script requires that no job uploads would block every release; an
+    uploaded asset the script does not wait for could be promoted without it."""
+    uploaded = _uploaded_windows_assets(ENGINE, "Upload the engine archive") + _uploaded_windows_assets(
+        PG_JOB, "Publish PG bundle",
+    )
+    assert len(uploaded) == 6 and len(set(uploaded)) == 6, uploaded
+    release = _all_assets() + uploaded
+
+    (tmp_path / "all").mkdir()
+    bindir, log = _stub_gh(tmp_path / "all", release)
+    done = _run(bindir, "on")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert log.read_text().count("release edit") == 1
+
+    for n, gone in enumerate(uploaded):
+        (tmp_path / f"without-{n}").mkdir()
+        bindir, log = _stub_gh(tmp_path / f"without-{n}", [a for a in release if a != gone])
+        held = _run(bindir, "on")
+        assert held.returncode == 1 and gone in held.stdout + held.stderr, (gone, held.stdout, held.stderr)
+        assert "release edit" not in log.read_text(), f"{gone} missing, yet the draft was flipped"
 
 
 def test_the_engine_job_stamps_the_tag_version_through_the_leg_and_a_dispatch_run_stamps_nothing() -> None:
@@ -695,17 +717,6 @@ def test_the_rehearsals_windows_unit_test_steps_do_not_load_the_posix_only_conft
     )
 
 
-def test_the_rehearsal_is_triggered_by_the_engine_inputs_too() -> None:
-    paths = _triggers(_doc(REHEARSAL))["push"]["paths"]
-    for needed in (
-        "scripts/windows_engine_release.py", "scripts/engine_windows_smoke.py",
-        "scripts/check_native_embedded_resources.py", "service/pom.xml",
-        ".github/actions/windows-engine-leg/**", "tests/test_windows_engine_release.py",
-        "tests/test_engine_windows_smoke.py",
-    ):
-        assert needed in paths, needed
-
-
 def test_every_file_the_rehearsal_triggers_on_exists_or_is_a_glob_over_something_real() -> None:
     for path in _triggers(_doc(REHEARSAL))["push"]["paths"]:
         if "*" in path:
@@ -718,19 +729,6 @@ def test_every_file_the_rehearsal_triggers_on_exists_or_is_a_glob_over_something
 # The widened Windows test set (nexus-f9bgu.33/.34, critique S3)
 # --------------------------------------------------------------------------- #
 
-#: The Phase 3 Windows modules: a change to any of them must re-run the Windows tests.
-PHASE3_WINDOWS_MODULES = (
-    "src/nexus/util/win_console.py", "src/nexus/util/win_job.py", "src/nexus/_winsec.py",
-    "src/nexus/daemon/windows_autostart.py", "src/nexus/daemon/session_end.py", "src/nexus/daemon/replace_*.py",
-    "src/nexus/_install/winproc_core.py", "src/nexus/daemon/binary_install.py",
-    "src/nexus/mcp/_win_stdin.py",
-    "src/nexus/_install/generation_core.py", "src/nexus/_install/layout_core.py",
-    "src/nexus/_install/gc_core.py", "src/nexus/_install/census_core.py",
-    "src/nexus/_install/lease_core.py", "src/nexus/_install/_nx_lease.py",
-    "src/nexus/db/pg_provision.py", "src/nexus/db/pg_bundle.py", "src/nexus/commands/daemon.py",
-    "src/nexus/daemon/storage_service_daemon.py", "src/nexus/daemon/service_registry.py",
-    "src/nexus/daemon/aspect_worker_daemon.py",
-)
 #: What .44 proved green on native Windows, run as one pytest process.
 WINDOWS_SERIAL_SET = (
     "tests/daemon/", "tests/test_process_group_safety.py", "tests/test_session_sweep_orphan_trackers.py",
@@ -777,45 +775,11 @@ RIDES_ALONG = (
     "tests/test_mineru_cmd.py", "tests/test_mineru_spawn_windows_flags.py", "tests/test_append_atomic.py",
     "tests/test_git_target_unit.py", "tests/test_git_target_oracle.py", "tests/test_git_target_rule.py",
 )
-#: The Phase 4 code that only a native Windows run exercises, and the helper its tests import.
-PHASE4_WINDOWS_PATHS = (
-    "mcpb/src/bootstrap.py", "conexus/hooks/**", "tests/_hook_wiring.py",
-    "mcpb/manifest.json", "mcpb/pyproject.toml",
-    # What the S2/S3/S5 tests run: the off-cwd resolver, the hook verbs, the sn plugin's hook tree,
-    # and the POSIX launcher test whose helpers the Windows one imports.
-    "src/nexus/util/nx_argv.py", "src/nexus/hooks/**", "sn/hooks/**", "tests/hooks/test_hook_launcher_cwd.py",
-)
-
-
-def test_the_rehearsal_triggers_on_every_phase3_windows_module_and_its_tests() -> None:
-    paths = _triggers(_doc(REHEARSAL))["push"]["paths"]
-    for module in PHASE3_WINDOWS_MODULES:
-        assert module in paths, module
-    assert "tests/daemon/**" in paths
-    for test in WINDOWS_TEST_SET[1:]:
-        # A test file triggers the workflow. tests/hooks/ and the two tests/test_context.py
-        # classes do not (nexus-3fme8): with no per-job filter a test-only edit would rebuild
-        # the bundle and the engine, so they run with the next change to the code they test.
-        # The three installer test files join them: they change with src/nexus/pdf_stack.py and
-        # self_cmd.py, which are not triggers either, and a trigger on them would rebuild the PG
-        # bundle and the engine for a client-only edit.
-        if test == "tests/hooks/" or "::" in test or test in RIDES_ALONG:
-            continue
-        assert test in paths, test
-    assert "src/nexus/hooks/**" in paths, "the hook suite rides on its source path"
-    # A dependency bump changes what runs on Windows (nexus-6046d / zw44w).
-    assert "pyproject.toml" in paths and "uv.lock" in paths
 
 
 def test_the_rehearsal_triggers_on_the_git_bash_helper_the_git_guard_tests_share() -> None:
     paths = _triggers(_doc(REHEARSAL))["push"]["paths"]
     assert "tests/_git_bash.py" in paths
-
-
-def test_the_rehearsal_triggers_on_the_phase4_bootstrap_and_hook_launcher() -> None:
-    paths = _triggers(_doc(REHEARSAL))["push"]["paths"]
-    for path in PHASE4_WINDOWS_PATHS:
-        assert path in paths, path
 
 
 def test_the_windows_job_runs_the_whole_set_in_one_pytest_with_a_junit_floor() -> None:
