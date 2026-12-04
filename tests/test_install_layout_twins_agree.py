@@ -54,6 +54,7 @@ import dataclasses
 import json
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -818,31 +819,49 @@ def test_a_missing_core_is_refused_loudly(tmp_path: Path) -> None:
     assert "layout_core.py" in r.stderr, r.stderr
 
 
-def test_every_consumer_that_sources_layout_sets_the_convention() -> None:
-    """The cross-file convention, pinned where it is easy to forget.
+@SHELL_HALVES_POSIX_ONLY
+def test_every_consumer_that_sources_layout_names_its_directory_first(tmp_path: Path) -> None:
+    """The cross-file convention, executed where it is easy to forget.
 
-    A new script that sources layout.sh and omits NX_LAYOUT_HOME fails at
-    RUNTIME, in an install path, possibly only on a fresh machine. This finds
-    it at test time instead. Scanned over the whole repo rather than a fixed
-    list, so a consumer added later is covered without anyone remembering to
-    add it here.
+    layout.sh dispatches to layout_core.py beside it and cannot find its own directory when sourced, so each script
+    that sources it must have set NX_LAYOUT_HOME to that directory by then; a script that does not fails at RUNTIME,
+    in an install path, possibly only on a fresh machine. Each consumer is RUN (with a bad argument, so the
+    installers stop right after their prologue) against a copy of the tree whose layout.sh records what it was
+    sourced with. Consumers are found by scanning the repo, so one added later is covered without anyone adding it
+    here.
     """
     root = Path(__file__).resolve().parents[1]
-    searched = [
+    consumers = [
         path for pattern in ("src/nexus/_install/*.sh", "scripts/*.sh")
         for path in root.glob(pattern)
         if path.name != "layout.sh"
+        and re.search(r'^\s*\.\s+"[^"]*/layout\.sh"', path.read_text(encoding="utf-8"), re.MULTILINE)
     ]
-    # Non-vacuity: a glob that matches nothing would pass this test silently.
-    assert searched, "found no candidate scripts at all -- the globs are wrong"
+    # Non-vacuity: a scan that finds nothing would pass silently.
+    assert len(consumers) >= 6, f"expected the six known consumers of layout.sh, found {[c.name for c in consumers]}"
 
-    sourcing = [p for p in searched if re.search(r'^\s*\.\s+"[^"]*/layout\.sh"',
-                                                 p.read_text(), re.MULTILINE)]
-    assert sourcing, "no script appears to source layout.sh -- the pattern is wrong"
+    tree = tmp_path / "tree"
+    install = tree / "src" / "nexus" / "_install"
+    shutil.copytree(root / "src" / "nexus" / "_install", install, ignore=shutil.ignore_patterns("__pycache__"))
+    (tree / "scripts").mkdir()
+    for path in consumers:
+        if path.parent.name == "scripts":
+            shutil.copy2(path, tree / "scripts" / path.name)
+    log = tmp_path / "sourced.log"
+    (install / "layout.sh").write_text('printf "%s\\n" "${NX_LAYOUT_HOME-UNSET}" >> "$NX_STUB_LOG"\n', encoding="utf-8")
 
-    missing = [p.name for p in sourcing if "NX_LAYOUT_HOME=" not in p.read_text()]
-    assert not missing, (
-        f"{missing} source layout.sh without setting NX_LAYOUT_HOME first. "
-        f"layout.sh dispatches to layout_core.py beside it and cannot find its "
-        f"own directory when sourced, so the sourcing script must name it."
-    )
+    for path in consumers:
+        copy = tree / path.relative_to(root)
+        log.write_text("", encoding="utf-8")
+        subprocess.run(
+            ["bash", str(copy), "--no-such-option"], capture_output=True, text=True, timeout=60, check=False,
+            env=scrubbed_env(PATH=os.environ.get("PATH", "/usr/bin:/bin"), HOME=str(tmp_path / "home"),
+                             NX_STUB_LOG=str(log)),
+        )
+        seen = log.read_text(encoding="utf-8").splitlines()
+        assert seen, f"{path.name} never sourced layout.sh when run (the consumer scan and the run disagree)"
+        for named in seen:
+            assert named != "UNSET" and (Path(named) / "layout_core.py").is_file(), (
+                f"{path.name} sourced layout.sh with NX_LAYOUT_HOME={named!r}: layout.sh dispatches to layout_core.py "
+                "beside it and cannot find its own directory when sourced, so the sourcing script must name it."
+            )
