@@ -164,6 +164,25 @@ class TenantImportPlanTest {
         assertThat(plan.tables().get("memory").loadColumns()).doesNotContain("legacy_flag");
     }
 
+    /**
+     * RDR-229 P4.2 (nexus-p2m1x.36), RDR-248 "a migration that drops an exported column states its effect on old backups": a file
+     * written before catalog-054-1 carries {@code catalog_collections.legacy_grandfathered}; the engine that dropped the column
+     * skips that one column, reports it, and loads every other column of the table.
+     */
+    @Test
+    void anOldBundlesLegacyGrandfatheredColumnIsSkippedByTheShippedRetiredList() {
+        List<Column> registry = List.of(new Column("tenant_id", "text"), new Column("name", "text"),
+            new Column("content_type", "text"), new Column("legacy_grandfathered", "boolean"));
+        List<Column> now = registry.stream().filter(c -> !c.name().equals("legacy_grandfathered")).toList();
+        Map<String, List<TargetColumn>> t = new LinkedHashMap<>();
+        t.put("catalog_collections", target(now));
+        Plan plan = TenantImportPlan.analyze(List.of(new FileTable("catalog_collections", registry)), t, TenantExport.RETIRED);
+        assertThat(plan.refusals()).as("an old backup is not refused for the dropped column").isEmpty();
+        assertThat(plan.tables().get("catalog_collections").retiredColumns()).containsExactly("legacy_grandfathered");
+        assertThat(plan.tables().get("catalog_collections").loadColumns()).containsExactly("tenant_id", "name", "content_type");
+        assertThat(TenantExport.RETIRED).contains(new Retired("catalog_collections", "legacy_grandfathered", "catalog-054-1"));
+    }
+
     @Test
     void aRetiredColumnWhoseTypeIsNotAPlainTypeNameIsRefusedBecauseItBecomesAStageColumnType() {
         List<Column> hostile = new ArrayList<>(MEMORY);
