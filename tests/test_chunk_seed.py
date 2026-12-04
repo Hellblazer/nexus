@@ -104,6 +104,13 @@ def test_reseed_merges_metadata_and_replaces_text(t2_service_env: str) -> None:
     assert text == "v2"
     assert (meta["a"], meta["b"], meta["keep"]) == (2, 3, "x"), meta
 
+    # nexus-clfse.2: the seed file refuses a chunk that carries a quarantine-only key (a quarantine is the engine's own work); a test that
+    # forges one to probe how the engine reads it keeps the older INSERT (hand_chunks_insert_sql), and the row is stored as given.
+    forged = _chash("hand quarantine key")
+    seed_chunks_direct(_COLL, [forged], ["forged"], [{"quarantined_at": "2026-01-01T00:00:00Z", "title": "t"}])
+    f_text, f_meta, _f_vec = _stored_row(t2_service_env, forged)
+    assert f_text == "forged" and f_meta["quarantined_at"] == "2026-01-01T00:00:00Z" and f_meta["title"] == "t"
+
 
 def test_embed_true_stores_the_engines_own_vector(t2_service_env: str) -> None:
     text = "chunk seed: a real vector"
@@ -318,12 +325,3 @@ def test_merge_chunk_metadata_direct_refuses_an_id_with_no_row(t2_service_env: s
     with pytest.raises(RuntimeError, match="a row is missing"):
         merge_chunk_metadata_direct(_COLL, [_chash("present"), _chash("absent")], [{"k": 1}, {"k": 2}])
 
-
-def test_a_chunk_with_a_quarantine_only_metadata_key_is_the_one_seed_that_keeps_a_hand_insert(t2_service_env: str) -> None:
-    """nexus-clfse.2: the seed file refuses a chunk that carries ``quarantined_at`` (a quarantine is the engine's own work), and a test
-    that forges one to probe how the engine reads it keeps the older INSERT (``hand_chunks_insert_sql``). The row is stored as given."""
-    chash = _chash("hand quarantine key")
-    seed_chunks_direct(_COLL, [chash], ["forged"], [{"quarantined_at": "2026-01-01T00:00:00Z", "title": "t"}])
-    text, meta, _vec = _stored_row(t2_service_env, chash)
-    assert text == "forged"
-    assert meta["quarantined_at"] == "2026-01-01T00:00:00Z" and meta["title"] == "t"
