@@ -32,9 +32,10 @@ import static org.assertj.core.api.Assertions.assertThatCode;
  * {@code nexus.catalog_collections.legacy_grandfathered} (D5; P3.8 stopped every writer, the P2.8 engine cut dropped the reader's
  * filters). The registry's other columns and rows are untouched.
  *
- * <p>The drop waits as RDR-246's rule 3 asks of a destructive statement on a table a registered data move drives: a precondition
- * with {@code onFail="CONTINUE"} that the stamp move {@code rdr229-stamp-catalog_collections} has completed, or that the registry has no
- * row for a move to wait on (a fresh install). A skip records nothing, so the changeset is retried at every boot.
+ * <p>The drop waits for the stamp move {@code rdr229-stamp-catalog_collections} to have completed: a precondition with
+ * {@code onFail="CONTINUE"} on its {@code completed_at}. A skip records nothing, so the changeset is retried at every boot. The
+ * empty-registry arm (a fresh install drops at boot 1) is provisional on Sam's ask rdr229-p40-fresh and passes only where the migrating
+ * role provably sees every tenant's rows: the owner-read policy exists, or the role is a superuser or has BYPASSRLS.
  *
  * <p>Every test runs as a NOBYPASSRLS, non-superuser owner (the production migration role's shape).
  */
@@ -107,6 +108,49 @@ class CatalogCollectionsLegacyGrandfatheredDropTest {
                         .orderBy(CATALOG_COLLECTIONS.NAME).fetch(CATALOG_COLLECTIONS.NAME))
                         .as("the drop removes the column, never a row").containsExactly("docs__legacyslug",
                             "docs__owner1__voyage-context-3__v1");
+                }
+            }
+        } finally {
+            pg.stop();
+        }
+    }
+
+    /**
+     * Where vectors-065-1 was MARK_RAN (the single-role posture) the owner-read policy is absent and tenant_isolation shows the migrating role an
+     * empty table whatever it holds, so "no row" proves nothing: the changeset waits for the stamp move instead of dropping on an unseen registry.
+     */
+    @Test
+    void withoutTheOwnerReadPolicyAnEmptyLookingRegistryIsNotEmpty_theDropWaits() throws Exception {
+        PostgreSQLContainer<?> pg = PgContainerHelper.startEmptyDatabase();
+        try {
+            try (Connection su = pg.createConnection("")) {
+                PgContainerHelper.bootstrapNonSuperuserOwner(su, ADMIN_ROLE, ADMIN_PASS);
+            }
+            try (HikariDataSource adminDs = adminPool(pg)) {
+                migrateUpTo(adminDs, DROP_CHANGESET);
+                try (Connection su = pg.createConnection("")) {
+                    DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
+                    assertThat(ctx.fetchExists(DSL.selectOne().from(DSL.table(DSL.name("pg_catalog", "pg_policy")))
+                        .where(DSL.field(DSL.name("polname"), String.class).eq("catalog_collections_owner_read"))))
+                        .as("premise: the walk to the drop installed the owner-read policy for the migrating role").isTrue();
+                    ctx.execute("DROP POLICY catalog_collections_owner_read ON nexus.catalog_collections");
+                }
+
+                assertThatCode(() -> SchemaMigrator.migrate(adminDs)).doesNotThrowAnyException();
+                try (Connection su = pg.createConnection("")) {
+                    DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
+                    assertThat(PgCatalogProbes.columnExists(ctx, "nexus", "catalog_collections", COLUMN))
+                        .as("the registry is empty and the policy is gone: the migrating role cannot tell, so the drop is skipped").isTrue();
+                    assertThat(changesetRecorded(su, DROP_CHANGESET)).as("a CONTINUE skip records nothing").isFalse();
+                    ctx.execute("CREATE POLICY catalog_collections_owner_read ON nexus.catalog_collections "
+                        + "FOR SELECT TO " + ADMIN_ROLE + " USING (true)");
+                }
+
+                // The policy is back: the next boot sees the empty registry and drops.
+                assertThatCode(() -> SchemaMigrator.migrate(adminDs)).doesNotThrowAnyException();
+                try (Connection su = pg.createConnection("")) {
+                    assertGone(su);
+                    assertThat(changesetRecorded(su, DROP_CHANGESET)).isTrue();
                 }
             }
         } finally {
