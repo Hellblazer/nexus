@@ -355,8 +355,9 @@ e2e clusters started by anything but a literal `nx init`, and a `docker run` who
 The terminal line prints the total as `<n> uncounted cluster start sites (static tree census)`: a
 census of call sites, not clusters (one Python cluster usually counts twice: its `<module>::initdb` and its
 `pg_instance::pg_ctl_start`), the same on every run whichever tests ran, unweighted by size.
-`tests/test_ddl_uncounted_clusters_lint.py` keeps the list equal to the scan, so a new start site
-must be read through the counter or listed on purpose.
+`tests/test_ddl_uncounted_clusters_lint.py` reports a new or vanished start site below 78 sites as a note naming the entry
+to add or remove and fails above 78, so a new start site must be read through the counter or listed on purpose; a Python
+start site with no traced `pg_data_tempdir` still fails its provenance guard.
 
 The Java report has five buckets: `boot` (before the container's `start` mark; the probe's install),
 `shared_migration` (the per-fork template), `shared_tests` (clones, the tests' own DDL, and each fork's owner-template build, about 2.3k statements, attributed to the first class in that fork that takes an owner clone),

@@ -51,7 +51,7 @@ file whose count differs from ``PG_ALTER_TABLE_ALLOWLIST`` (growth, a file with 
 mode and stays failing at zero (Sam's hot rule): no inline SQLite DDL, no ``# epsilon-allow:`` token, ``SQLITE_CONNECT_ALLOWLIST`` empty,
 no SQLite in ``service/``. ``ALTER TABLE`` text in a file with NO ``PG_ALTER_TABLE_ALLOWLIST`` entry is kept failing by Sam's ruling 2026-12-04 (board ask colophon/alarm-unlisted-hazard-sites, option 1)
 (``test_alter_table_only_in_named_files``), as before this branch: the dumb regex cannot tell PG prose from SQLite, there was no red in
-the window, and converting it to a report item is a risk only Sam can accept. Growth inside a listed file still reports.
+the window, and Sam ruled it is not converted to a report item. Growth inside a listed file still reports.
 """
 from __future__ import annotations
 

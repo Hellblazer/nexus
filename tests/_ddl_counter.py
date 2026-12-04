@@ -693,8 +693,8 @@ def provisioning_command_count(path: Path = UNCOUNTED_FILE) -> int | None:
 
 def uncounted_cluster_count(path: Path = UNCOUNTED_FILE) -> int | None:
     """How many cluster start sites in the test tree the counter does not see: the sum of the
-    ``[uncounted]`` table of ``tests/ddl_uncounted_clusters.toml`` (a lint keeps that file equal to
-    the tree). None when the file cannot be read."""
+    ``[uncounted]`` table of ``tests/ddl_uncounted_clusters.toml`` (a lint reports a new or vanished site
+    below 78 and fails above it). None when the file cannot be read."""
     try:
         return sum(int(n) for n in tomllib.loads(path.read_text()).get("uncounted", {}).values())
     except (OSError, ValueError):

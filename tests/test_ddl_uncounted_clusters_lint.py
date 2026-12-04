@@ -6,8 +6,9 @@
 the DDL/bytes counter or listed in ``tests/ddl_uncounted_clusters.toml``.
 
 A counter that sees one kind of cluster and says nothing about the others reports a smaller
-number than the run caused. The allowlist makes the omission a committed figure, and this lint
-keeps it equal to the tree in both directions (a new site, and a site that went away).
+number than the run caused. The allowlist makes the omission a committed figure. Below 78 start sites this lint reports a new
+or a vanished site as a note naming the entry to add or remove (above 78 it fails); a Python start site with no traced
+``pg_data_tempdir`` still fails the provenance guard.
 
 nexus-szyun adds the second half: where a test cluster's DATA DIRECTORY comes from (``pg_data_tempdir``, which
 lands on the run's tmpfs root, or a listed exception), and that a ``docker run`` of Postgres mounts its data dir
@@ -151,11 +152,11 @@ def test_the_uncounted_start_site_census_is_within_its_alarm_line() -> None:
     the tree (``test_the_counted_site_is_really_in_the_tree``) and the scan must have examined a tree (``test_the_scan_is_not_vacuous``)."""
     found = sites.scan()
     counted, listed = _allowlist()
-    assert counted == list(sites.COUNTED)
     _, uncounted, _ = _tables()
     env = count.environment(CENSUS_KEY, CENSUS_HISTORY_ENV)
     outcome = census_assess(found, uncounted, census_notes(found, listed), env=env)
     count.publish(outcome, env, CENSUS_KEY, "DDL uncounted-clusters lint: uncounted start sites", "ddl-uncounted-census")
+    assert counted == list(sites.COUNTED)   # after publish, so a mismatch still leaves this run's value line
     if outcome.failed:
         pytest.fail(outcome.failure())
     warnings.warn(outcome.report(), stacklevel=1)  # tests/_report_mode_plugin.py prints the line again at line start

@@ -11,7 +11,7 @@ or in an unlisted file was a failure. Alarm line: 4 sites, Sam 2026-12-04 (today
 ``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``, line 17). The total of direct, unrouted taxonomy writes fails only above it;
 every file whose count differs from its budget (a site beyond the budget, a stale entry) is a report item below it. A site in a file with NO entry is
 Kept failing by Sam's ruling 2026-12-04 (board ask colophon/alarm-unlisted-hazard-sites, option 1) (``test_no_direct_taxonomy_write_in_a_file_with_no_entry`` in the lint), as before this branch: it bypasses the
-single-writer invariant, there was no red in the window, and converting it to a report item is a risk only Sam can accept.
+single-writer invariant, there was no red in the window, and Sam ruled it is not converted to a report item.
 
 The rest of the lint is not a count and keeps failing: the constructor and ``sqlite3.connect`` arms, the catalog baselines (zero by
 rule where they are zero), the detector's own tests. One line is printed on every run in the shared report format

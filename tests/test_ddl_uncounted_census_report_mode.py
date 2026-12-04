@@ -121,12 +121,16 @@ def test_a_provisioning_command_is_not_part_of_the_figure(monkeypatch) -> None:
     assert f"value={_baseline()} " in message and "verdict: report" in message and key in message   # reported, not counted
 
 
-def test_the_counted_site_must_still_be_in_the_tree(monkeypatch) -> None:
+def test_the_counted_table_must_agree_with_COUNTED_and_the_run_still_prints_its_line(monkeypatch, capsys) -> None:
+    """The toml's [counted] sites must equal ``sites.COUNTED``; a mismatch fails, but only after the run's value line is published."""
     counted, uncounted, provisioning = lint._tables()
     monkeypatch.setattr(lint, "_tables", lambda: (["tests/_engine_substrate.py::_boot::something_else"], uncounted, provisioning))
-    monkeypatch.setattr(sites, "scan", lambda *a, **k: Counter(uncounted))
-    with pytest.raises(AssertionError):
+    monkeypatch.setattr(sites, "scan", lambda *a, **k: Counter({**uncounted, **provisioning, **{c: 1 for c in counted}}))
+    published = []
+    monkeypatch.setattr(count, "publish", lambda outcome, *a, **k: published.append(outcome.line))
+    with pytest.raises(AssertionError) as excinfo:
         lint.test_the_uncounted_start_site_census_is_within_its_alarm_line()
+    assert "something_else" in str(excinfo.value) and len(published) == 1 and f"{NAME} value=" in published[0]
 
 
 def test_a_run_appends_the_line_to_the_job_summary_and_the_history(tmp_path, monkeypatch) -> None:

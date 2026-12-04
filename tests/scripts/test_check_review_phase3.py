@@ -60,7 +60,7 @@ def test_each_lint_leg_check_is_read_under_the_name_its_line_prints(path, name):
 
 @pytest.mark.parametrize(("path", "keys"), sorted((p, cr.value_keys(p)) for p in cr.NUMERIC_VALUE_KEYS if len(cr.value_keys(p)) > 1))
 def test_every_key_of_a_two_valued_module_is_printed_by_it_and_the_module_is_reviewed(path, keys):
-    """The second line of a two-valued check (5, 7, 14, 20) is read only if the review lists its name: pin every key, not the first."""
+    """The second line of a two-valued check (4, 5, 7, 14, 20) is read only if the review lists its name: pin every key, not the first."""
     text = (REPO / path).read_text(encoding="utf-8")
     assert path in cr.NUMERIC_MODULES and len(set(keys)) == len(keys) == 2, path
     for key in keys:
@@ -115,7 +115,7 @@ def test_the_ddl_review_follows_the_migration_ddl_value_line(tmp_path):
 
 
 def test_a_module_that_prints_two_value_lines_yields_both_values(tmp_path):
-    """Checks 5, 7, 14 and 20 print two lines: the row's series is the primary key's, the second key's series and headroom are in
+    """Checks 4, 5, 7, 14 and 20 print two lines: the row's series is the primary key's, the second key's series and headroom are in
     ``extra_values``, and either key over its own line makes a run failing."""
     repo, art = tmp_path / "repo", tmp_path / "art"
     repo.mkdir()

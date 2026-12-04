@@ -25,8 +25,9 @@ file", so renaming a function or reflowing the script changes no key), with the 
 
 ``COUNTED`` are the sites whose cluster the counter reads; every other start site is in the ``[uncounted]`` table of
 ``tests/ddl_uncounted_clusters.toml`` with how many times it occurs, and the ``sh_nx_init`` commands are in
-``[provisioning]``. A new site that is in no table fails ``tests/test_ddl_uncounted_clusters_lint.py``: it must be
-counted or listed on purpose.
+``[provisioning]``. Below 78 start sites, a new or vanished site is a report item in ``tests/test_ddl_uncounted_clusters_lint.py``
+naming the entry to add or remove (above 78 the census fails): read it through the counter or list it on purpose. A Python start site with
+no traced ``pg_data_tempdir`` still fails the provenance guard.
 
 The figure is a STATIC CENSUS OF CALL SITES, labelled "uncounted cluster start sites" wherever it prints, followed by
 "+ N product-provisioning commands (sh_nx_init, counted apart)". It is not a count of clusters that ran (it is the same
@@ -925,8 +926,9 @@ def render(sites: Counter[str]) -> str:
         "# as `+ M product-provisioning commands (sh_nx_init, counted apart)`: an `nx init` provisions the product's own",
         "# cluster, so it is never added into N. Both are call sites, not clusters: one Python cluster usually counts",
         "# twice (its <module>::initdb and its pg_instance::pg_ctl_start). Shell sites are keyed by file and kind, with the",
-        "# per-file count. tests/test_ddl_uncounted_clusters_lint.py fails when this file and the tree differ, in either",
-        "# direction.",
+        "# per-file count. Below 78 sites, tests/test_ddl_uncounted_clusters_lint.py reports a new or vanished site as a note",
+        "# naming the entry to add or remove (above 78 it fails); a Python start site with no traced pg_data_tempdir still fails",
+        "# its provenance guard.",
         "#",
         "# Scanned: tests/**/*.py and scripts/**/*.py (pg_ctl_start, initdb, docker_run of a postgres/pgvector image),",
         "# tests/e2e/**/*.sh (sh_pg_ctl_start, sh_initdb, sh_docker_run, sh_nx_init) and the jOOQ code generator's runner.",

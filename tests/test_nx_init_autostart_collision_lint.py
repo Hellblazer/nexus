@@ -52,8 +52,7 @@ removed one, a red develop run (none in the 2026-09-23..11-23 window; the allowl
 each run prints one report line and lists every file whose live count differs from its ``CONTAINER_ALLOWLIST`` entry: a new site in a
 reviewed container file, a removed site, a stale entry. ``CONTAINER_ALLOWLIST`` stays the reported baseline. A site in a file with NO
 entry (a host-side site, a real collision with the developer's live launchd/systemd unit) is kept failing by Sam's ruling 2026-12-04 (board ask colophon/alarm-unlisted-hazard-sites, option 1)
-(``test_every_unguarded_yes_init_site_is_container_executed``, as before this branch): the total reports up to its line, but converting
-that guard to a report item is a risk only Sam can accept.
+(``test_every_unguarded_yes_init_site_is_container_executed``, as before this branch): the total reports up to its line, but Sam ruled it is not converted to a report item.
 """
 
 from __future__ import annotations
@@ -235,7 +234,7 @@ def test_every_unguarded_yes_init_site_is_container_executed() -> None:
     --no-autostart must be one of the named migration-rehearsal (Docker-executed) sites. A new site outside the allowlist fails
     loudly, naming the file, the line, and the exact collision mechanism: it never reaches CI red, it reaches the developer's live
     machine. Kept failing by Sam's ruling 2026-12-04 (board ask colophon/alarm-unlisted-hazard-sites, option 1) (RDR-258 Phase 0 step 5): the count below reports up to its line, but a host-side site is a real
-    hazard with no red in the window, and converting it to a report item is a risk only Sam can accept."""
+    hazard with no red in the window, and Sam ruled it is not converted to a report item."""
     offenders = [s for s in _scan_repo() if s.file not in CONTAINER_ALLOWLIST]
     assert not offenders, (
         "unguarded 'nx init ... -y/--yes' (no --no-autostart) outside the "
