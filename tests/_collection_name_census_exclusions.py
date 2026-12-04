@@ -140,4 +140,74 @@ EXCLUDED_SITES: dict[tuple[str, tuple[str, ...], str], str] = {
         "source file path, not a collection name: the ignore-pattern match tests a path component "
         "(RDR-229 P4.3 non-mint subset)."
     ),
+    (
+        'src/nexus/commands/collection.py',
+        ('if r.get("content_type") == "docs"', 'and any(fnmatch.fnmatchcase(r["name"], p) for p in patterns)'),
+        "fnmatch",
+    ): (
+        'a glob the user configured, matched against a label: it names labels and reads no fact out of the name (RDR-229 item 1; P4.3 non-mint subset).'
+    ),
+    (
+        'src/nexus/commands/doctor.py',
+        ('if r.get("content_type") == "docs"', 'and any(fnmatch.fnmatchcase(r["name"], p) for p in patterns)'),
+        "fnmatch",
+    ): (
+        'a glob the user configured, matched against a label: it names labels and reads no fact out of the name (RDR-229 item 1; P4.3 non-mint subset).'
+    ),
+    (
+        'src/nexus/commands/index.py',
+        ('continue', 'if any(fnmatch(col, pat) for pat in exclude_patterns) or content_type_excluded(col, exclude_types):'),
+        "fnmatch",
+    ): (
+        'a glob the user configured, matched against a label: it names labels and reads no fact out of the name (RDR-229 item 1; P4.3 non-mint subset).'
+    ),
+    (
+        'src/nexus/commands/taxonomy_cmd.py',
+        ('and not is_taxonomy_collection_name(name)', 'and not any(fnmatch(name, pat) for pat in exclude)'),
+        "fnmatch",
+    ): (
+        'a glob the user configured, matched against a label: it names labels and reads no fact out of the name (RDR-229 item 1; P4.3 non-mint subset).'
+    ),
+    (
+        'src/nexus/commands/taxonomy_cmd.py',
+        ('if is_local_mode() and (', 'any(fnmatch(collection, pat) for pat in exclude) or content_type_excluded(collection, exclude_types)'),
+        "fnmatch",
+    ): (
+        'a glob the user configured, matched against a label: it names labels and reads no fact out of the name (RDR-229 item 1; P4.3 non-mint subset).'
+    ),
+    (
+        'src/nexus/commands/taxonomy_cmd.py',
+        ('n for n in names', 'if not any(fnmatch(n, pat) for pat in exclude) and not content_type_excluded(n, exclude_types)'),
+        "fnmatch",
+    ): (
+        'a glob the user configured, matched against a label: it names labels and reads no fact out of the name (RDR-229 item 1; P4.3 non-mint subset).'
+    ),
+    (
+        'src/nexus/aspect_extractor.py',
+        ('import fnmatch  # noqa: PLC0415 — stdlib, only needed on this branch', 'return any(fnmatch.fnmatchcase(collection, p) for p in _docs_opt_in_patterns())'),
+        "fnmatch",
+    ): (
+        'a glob the user configured, matched against a label: it names labels and reads no fact out of the name (RDR-229 item 1; P4.3 non-mint subset).'
+    ),
+    (
+        'src/nexus/entity_keys.py',
+        ('for glob, pattern in compiled:', 'if fnmatch.fnmatchcase(collection, glob):'),
+        "fnmatch",
+    ): (
+        'a glob the user configured, matched against a label: it names labels and reads no fact out of the name (RDR-229 item 1; P4.3 non-mint subset).'
+    ),
+    (
+        'src/nexus/entity_keys.py',
+        ('for glob, pattern in compiled:', 'if fnmatch.fnmatchcase(rendered, glob):'),
+        "fnmatch",
+    ): (
+        'a configured glob matched against the conformant name the registry row renders for a minted label (RDR-229 P3.8): no fact is read out of a name, the render comes from the row (P4.3 non-mint subset).'
+    ),
+    (
+        'src/nexus/mcp_infra.py',
+        ('exclude = tax_cfg.get("local_exclude_collections", [])', 'if any(fnmatch(collection, pat) for pat in exclude) or content_type_excluded('),
+        "fnmatch",
+    ): (
+        'a glob the user configured, matched against a label: it names labels and reads no fact out of the name (RDR-229 item 1; P4.3 non-mint subset).'
+    ),
 }

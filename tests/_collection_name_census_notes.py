@@ -54,9 +54,6 @@ MINT_PARSE: str = (
 MINT_T3: str = (
     'Builds the candidate name `<user_arg>__` to find an existing collection for a bare content type (item 1: mint).'
 )
-LABEL: str = (
-    'User-configured name pattern matched against a collection name: it names labels, not a prefix (item 1).'
-)
 LABEL_TYPED: str = (
     'RDR-229 P2.7 (nexus-p2m1x.12): resolve_corpus stage 3b, after the row tuple (stage 3a) finds nothing. '
     'It matches the label string the user typed (`<value>__` as a name prefix) and decomposes nothing; it stays because a '

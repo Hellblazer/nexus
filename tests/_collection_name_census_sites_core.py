@@ -14,7 +14,6 @@ from tests._collection_name_census_notes import (
     BYPASS,
     DIAG_D,
     DIAG_DRIFT,
-    LABEL,
     LABEL_TYPED,
     MIG_BUNDLE_STEM,
     MIG_SRC,
@@ -29,9 +28,6 @@ from tests._collection_name_census_notes import (
 from tests._collection_name_census_scan import Site as S
 
 SITES: tuple[S, ...] = (
-    S('src/nexus/aspect_extractor.py',
-      ('import fnmatch  # noqa: PLC0415 — stdlib, only needed on this branch', 'return any(fnmatch.fnmatchcase(collection, p) for p in _docs_opt_in_patterns())'),
-      'fnmatch', 'label-pattern', LABEL),
     S('src/nexus/aspect_readers.py',
       ('segment = after_scheme.split("/", 1)[0]', 'return segment.startswith(FILE_ROUTED_PREFIXES)'),
       'const_prefix', 'uri-classifier', ""),
@@ -155,13 +151,6 @@ SITES: tuple[S, ...] = (
     S('src/nexus/doctor_search.py',
       ('from nexus.corpus import voyage_model_for_collection  # noqa: PLC0415 — deferred import; diagnostic dep only needed in this probe', 'return voyage_model_for_collection(col)'),
       'primitive_call', 'diagnostic', DIAG_DRIFT),
-    S('src/nexus/entity_keys.py',
-      ('for glob, pattern in compiled:', 'if fnmatch.fnmatchcase(collection, glob):'),
-      'fnmatch', 'label-pattern', LABEL),
-    # RDR-229 P3.8: a minted label (c19) is matched by the conformant name its registry row renders.
-    S('src/nexus/entity_keys.py',
-      ('for glob, pattern in compiled:', 'if fnmatch.fnmatchcase(rendered, glob):'),
-      'fnmatch', 'label-pattern', LABEL),
     S('src/nexus/exporter.py',
       ('from nexus.corpus import collection_registration_kwargs  # noqa: PLC0415 — deferred to avoid import cycle', 'return collection_registration_kwargs(collection_name)["embedding_model"]'),
       'primitive_call', 'mint', MINT_REG),
@@ -219,9 +208,6 @@ SITES: tuple[S, ...] = (
     S('src/nexus/mcp/core.py',
       ('t3 = _get_t3()', 'col_name = t3_collection_name(collection, t3=t3)'),
       'primitive_call', 'mint', MINT_A),
-    S('src/nexus/mcp_infra.py',
-      ('exclude = tax_cfg.get("local_exclude_collections", [])', 'if any(fnmatch(collection, pat) for pat in exclude) or content_type_excluded('),
-      'fnmatch', 'label-pattern', LABEL),
     S('src/nexus/metadata_schema.py',
       ('if not catalog:', 'return _CHUNK_CONTENT_TYPES.get(candidate_content_type(collection) or "", "prose")'),
       'primitive_call', 'mint', MINT_ROUTE),
