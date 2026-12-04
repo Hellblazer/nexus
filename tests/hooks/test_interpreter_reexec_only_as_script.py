@@ -19,15 +19,16 @@ script cannot forget it. Run as a script, behaviour is unchanged.
 """
 from __future__ import annotations
 
-import ast
 import importlib.util
 import os
 import pathlib
+import subprocess
 import sys
 
 import pytest
 
 from tests._module_seam import setattr_in
+from tests._platform import IS_WINDOWS, WINDOWS_SHEBANG, install_windows_exe_fake, scrubbed_env
 
 SCRIPTS = pathlib.Path(__file__).resolve().parents[2] / "conexus" / "hooks" / "scripts"
 if str(SCRIPTS) not in sys.path:
@@ -107,30 +108,35 @@ def test_the_marker_still_stops_a_second_pass_when_run_as_main(execs, tmp_path, 
     assert execs == []
 
 
-def test_each_caller_still_calls_it_at_module_scope():
-    """Non-vacuity: the import test above proves nothing about a script that stopped calling it."""
-    found = 0
-    for rel in CALLERS:
-        tree = ast.parse((SCRIPTS / rel).read_text(encoding="utf-8"))
-        calls = [
-            n for n in tree.body
-            if isinstance(n, ast.Expr) and isinstance(n.value, ast.Call)
-            and isinstance(n.value.func, ast.Attribute) and n.value.func.attr == "reexec_if_needed"
-        ]
-        assert len(calls) == 1, f"{rel}: expected one module-scope reexec_if_needed() call, found {len(calls)}"
-        found += 1
-    assert found == 4
+_STUB_INTERPRETER = """import os, sys
+if sys.argv[1:2] != ["-c"]:  # the resolver's probe (-c "") must pass; a real re-exec carries the script path
+    with open(os.environ["STUB_LOG"], "a", encoding="utf-8") as log:
+        log.write(repr(sys.argv[1:]) + "\\n")
+"""
 
 
-def test_no_other_script_calls_it_at_module_scope_unlisted():
-    """A new caller joins CALLERS (and so the import check) or it is a finding."""
-    callers = sorted(
-        str(p.relative_to(SCRIPTS)).replace(os.sep, "/")
-        for p in SCRIPTS.rglob("*.py")
-        if p.name != "_interpreter.py" and "_interpreter.reexec_if_needed()" in p.read_text(encoding="utf-8")
-        and any(
-            isinstance(n, ast.Expr) and isinstance(n.value, ast.Call) and getattr(n.value.func, "attr", "") == "reexec_if_needed"
-            for n in ast.parse(p.read_text(encoding="utf-8")).body
-        )
+@pytest.mark.parametrize("rel", CALLERS)
+def test_each_caller_run_as_the_script_reexecs_under_the_resolved_interpreter(rel, tmp_path):
+    """Run as the script (how hooks.json starts it) each caller must hand over to the interpreter ``resolve()`` names. A caller that
+    stopped calling ``reexec_if_needed`` would run under the wrong python and nothing would say so."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    if IS_WINDOWS:
+        stub = install_windows_exe_fake(bindir, "stub-python", f"{WINDOWS_SHEBANG}\n{_STUB_INTERPRETER}")
+    else:
+        stub = bindir / "stub-python"
+        stub.write_text(f"#!{sys.executable}\n{_STUB_INTERPRETER}", encoding="utf-8")
+        stub.chmod(0o755)
+    log = tmp_path / "stub.log"
+    env = scrubbed_env(
+        PATH=str(bindir), HOME=str(tmp_path), NX_HOOK_PYTHON=str(stub), STUB_LOG=str(log),
+        NX_TOOLS_DIR=str(tmp_path / "no-tools"),
     )
-    assert callers == sorted(CALLERS), callers
+    script = SCRIPTS / rel
+    subprocess.run(
+        [sys.executable, str(script)], input="{}", capture_output=True, text=True, encoding="utf-8", timeout=60,
+        env=env, cwd=tmp_path, check=False,
+    )
+    assert log.is_file(), f"{rel} never handed over to the resolved interpreter"
+    argvs = [line for line in log.read_text(encoding="utf-8").splitlines() if line]
+    assert argvs == [repr([str(script)])], argvs

@@ -25,6 +25,7 @@ import json
 import sys
 from pathlib import Path
 
+from tests.hooks._registered import Box, registrations
 from tests._hook_wiring import NX_HOOK_SHIM, NX_LAUNCH, UV_LAUNCHER_ARGV, command_verb, launcher_script_args
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -66,18 +67,33 @@ def test_the_lockstep_verb_check_sees_every_form_but_the_shim() -> None:
     assert _lockstep_as_nx_hook_verb([launched, bare, shimmed, other]) == [launched, bare]
 
 
-def test_lockstep_is_a_plugin_script_not_an_nx_hook_verb() -> None:
-    entries = _session_start_entries()
-    verbs = _lockstep_as_nx_hook_verb(entries)
-    assert not verbs, (
-        "hooks.json runs version lockstep as `nx-hook version-lockstep`; an "
-        "older nx-hook exits 2 on that verb, so plugin-ahead skew can never "
-        "repair itself. Keep it a plugin-resident script launched through uv."
+#: An ``nx-hook`` from a release older than the plugin: exit 2 on every verb it does not know (the lockstep verb included).
+_OLD_NX_HOOK = (
+    "import sys\n"
+    "sys.stderr.write(f\"nx-hook: unknown verb {sys.argv[1]!r} -- no hook is registered under that name\\n\")\n"
+    "sys.exit(2)\n"
+)
+
+
+def test_lockstep_still_runs_when_the_installed_nx_hook_does_not_know_a_lockstep_verb(tmp_path: Path) -> None:
+    """Start the SessionStart entry that runs lockstep, as ``hooks.json`` declares it, on a machine whose ``nx-hook`` exits 2 on
+    an unknown verb. Lockstep is what repairs plugin-ahead skew, so it has to run there: the script's own debug line (the marker
+    matches the plugin's version, so nothing is dispatched) shows it got past its guards and ran."""
+    box = Box(tmp_path)
+    box.fake("nx", "print('nx, version 0.0.1')\n")
+    box.fake("nx-hook", _OLD_NX_HOOK)
+    plugin_version = json.loads((_ROOT / "conexus" / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]
+    marker = tmp_path / "lockstep-marker"
+    marker.write_text(plugin_version, encoding="utf-8")
+    entries = [r for r in registrations("SessionStart") if any("lockstep" in a for a in r.hook.get("args", []))]
+    assert len(entries) == 1, [r.label for r in entries]
+    proc = box.run(
+        entries[0].hook, {"hook_event_name": "SessionStart", "source": "startup", "session_id": "skew"},
+        NX_LOCKSTEP_MARKER=str(marker), NX_HOOK_DEBUG="1",
     )
-    script = f"${{CLAUDE_PLUGIN_ROOT}}/hooks/scripts/{_HOOK}"
-    wired = [e for e in entries if launcher_script_args(e) == [script]]
-    assert len(wired) == 1, f"expected exactly one SessionStart entry running {script}; got {entries}"
-    assert (_SCRIPTS / _HOOK).is_file()
+    assert proc.returncode == 0, (proc.returncode, proc.stderr)
+    assert "marker matches plugin version" in proc.stderr, f"lockstep never ran under the skewed CLI: {proc.stderr!r}"
+    assert "unknown verb" not in proc.stderr
 
 
 def test_lockstep_chain_imports_only_stdlib_at_module_scope() -> None:

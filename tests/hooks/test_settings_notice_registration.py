@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: conexus/hooks/hooks.json,conexus/hooks/scripts/settings_notice.py (RDR-258 Phase 6, nexus-2jomg.7)
+# class: U
+"""Which events start the settings notice, and that nothing else decides whether it prints.
+
+The notice is a ``UserPromptSubmit`` hook because Claude Code on Desktop shows a UserPromptSubmit ``systemMessage`` and hides a
+SessionStart one, while the CLI shows both: registered for both, a CLI user would be told twice, registered only for the
+session start, a Desktop user never. These tests start every registration of the two events as ``hooks.json`` declares it,
+in a repository with a settings problem, and read what the user would see.
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+from tests.hooks._registered import Box, matching, registrations
+
+#: The text of the problem the fixture plants, as the notice words it.
+_PROBLEM = "did you mean subagent_git"
+
+
+def _broken_repo(path: Path) -> Path:
+    (path / ".git").mkdir(parents=True)
+    settings = path / ".nexus" / "project.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(json.dumps({"version": 1, "subagent-git": "strict"}), encoding="utf-8")
+    return path
+
+
+def _box(tmp_path: Path) -> Box:
+    temp = tmp_path / "tmp"
+    temp.mkdir()
+    return Box(tmp_path, env_extra={"TMPDIR": str(temp), "TMP": str(temp), "TEMP": str(temp)})
+
+
+def _shown(proc: subprocess.CompletedProcess[str]) -> int:
+    """How many times the notice's text is in what the hook printed (the user-facing ``systemMessage`` and the model's line)."""
+    return proc.stdout.count(_PROBLEM)
+
+
+def test_the_notice_prints_once_on_the_first_prompt_and_never_at_session_start(tmp_path: Path) -> None:
+    box = _box(tmp_path)
+    repo = _broken_repo(tmp_path / "repo")
+    prompt = {"hook_event_name": "UserPromptSubmit", "prompt": "hello", "session_id": "notice-reg", "cwd": str(repo)}
+    prompt_runs = [box.run(r.hook, prompt) for r in registrations("UserPromptSubmit")]
+    assert all(p.returncode == 0 for p in prompt_runs), [p.stderr for p in prompt_runs]
+    assert sum(_shown(p) for p in prompt_runs) == 1, [p.stdout for p in prompt_runs]
+    start = {"hook_event_name": "SessionStart", "source": "startup", "session_id": "notice-reg-start", "cwd": str(repo)}
+    start_runs = [(r.label, box.run(r.hook, start)) for r in matching("SessionStart", "startup")]
+    assert len(start_runs) >= 5, [label for label, _ in start_runs]  # non-vacuity: every startup entry ran
+    assert [label for label, p in start_runs if _PROBLEM in p.stdout or _PROBLEM in p.stderr] == []
+
+
+#: A drain that cannot run: ``NX_HOOK_PYTHON`` names an interpreter that passes the launcher's probe (``-c ""`` exits 0) and
+#: then exits 3 for the script, so the drain's re-exec lands on it.
+_FAILING_PYTHON = "import sys\nsys.exit(0 if sys.argv[1:2] == ['-c'] else 3)\n"
+
+
+def test_a_prompt_hook_that_fails_does_not_take_the_notice_with_it(tmp_path: Path) -> None:
+    box = _box(tmp_path)
+    repo = _broken_repo(tmp_path / "repo")
+    failing = box.fake("failing-python", _FAILING_PYTHON)
+    prompt = {"hook_event_name": "UserPromptSubmit", "prompt": "hello", "session_id": "notice-reg-fail", "cwd": str(repo)}
+    by_script = {Path(r.hook["args"][-1]).name: r for r in registrations("UserPromptSubmit")}
+    assert set(by_script) == {"mailbox_drain.py", "settings_notice.py"}, sorted(by_script)
+    drain = box.run(by_script["mailbox_drain.py"].hook, prompt, harness=False, NX_HOOK_PYTHON=str(failing))
+    assert drain.returncode == 3, ("the drain was meant to fail", drain.returncode, drain.stderr)
+    notice = box.run(by_script["settings_notice.py"].hook, prompt)
+    assert notice.returncode == 0 and _shown(notice) == 1, (notice.returncode, notice.stdout, notice.stderr)
