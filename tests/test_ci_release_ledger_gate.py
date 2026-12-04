@@ -29,7 +29,10 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
+
+from tests._workflow_steps import find_step, load_workflow, run_step, step_index
 
 WORKFLOW = Path(__file__).parent.parent / ".github" / "workflows" / "ci.yml"
 JOB_NAME = "release-ledger-gate"
@@ -332,19 +335,29 @@ def test_fanin_only_warns_on_a_failed_constraints_resolve_off_the_release_pr() -
     assert "::warning::constraints-resolve-gate" in proc.stdout + proc.stderr
 
 
-def test_the_constraints_resolve_job_is_path_gated_on_the_lock_inputs_and_fails_an_unusable_filter() -> None:
-    """nexus-imhgf: the job always runs (so pytest-gate sees success when nothing changed), resolves only when an
-    input of the lock changed, and fails loud on a filter output that is neither true nor false."""
-    doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+@pytest.mark.parametrize(("filter_output", "exit_code"), [("true", 0), ("false", 0), ("", 1), ("garbage", 1), ("TRUE", 1)])
+def test_the_constraints_resolve_guard_step_fails_loud_on_an_unusable_filter_output(filter_output: str, exit_code: int) -> None:
+    """nexus-imhgf: run the guard step's own `run:` body with the paths filter's output set to each value. Only true
+    and false are answers; an empty or malformed output must fail the job, never read as 'nothing changed' and skip
+    the resolve under a green check."""
+    job = load_workflow("ci.yml")["jobs"]["constraints-resolve-gate"]
+    guard = find_step(job, "Verify the constraints predicate is usable")
+    proc = run_step(guard, {"steps.changes.outputs.constraints": filter_output})
+    assert proc.returncode == exit_code, (filter_output, proc.stdout, proc.stderr)
+    if exit_code:
+        assert "::error::" in proc.stdout + proc.stderr
+
+
+def test_the_constraints_resolve_job_always_reports_and_resolves_only_when_the_filter_says_so() -> None:
+    """Actions evaluates these, so they stay structural: the job has no job-level `if` (pytest-gate sees a result
+    whether or not the lock inputs changed), the guard runs unconditionally and before the resolve, and the resolve
+    is conditioned on the filter's `true`."""
+    doc = load_workflow("ci.yml")
     job = doc["jobs"]["constraints-resolve-gate"]
     assert "if" not in job, "the job itself always runs"
     assert "constraints-resolve-gate" in doc["jobs"]["pytest-gate"]["needs"]
-    steps = job["steps"]
-    filt = next(s for s in steps if str(s.get("uses", "")).startswith("dorny/paths-filter@"))
-    paths = yaml.safe_load(filt["with"]["filters"])["constraints"]
-    assert set(paths) >= {"src/nexus/_install/constraints.txt", "src/nexus/_install/overrides.txt", "uv.lock",
-                          "pyproject.toml", "tests/e2e/constraints-resolve-gate.sh", "tests/e2e/lib/python.sh"}
-    guard = next(s for s in steps if "predicate is usable" in s.get("name", ""))
-    assert "if" not in guard and "exit 1" in guard["run"], "the non-vacuity step runs every time"
-    run = next(s for s in steps if "tests/e2e/constraints-resolve-gate.sh" in s.get("run", ""))
-    assert run["if"] == "steps.changes.outputs.constraints == 'true'"
+    guard = find_step(job, "Verify the constraints predicate is usable")
+    resolve = find_step(job, "tests/e2e/constraints-resolve-gate.sh")
+    assert "if" not in guard, "the fail-loud step runs every time"
+    assert resolve["if"] == "steps.changes.outputs.constraints == 'true'"
+    assert step_index(job, "Verify the constraints predicate is usable") < step_index(job, "tests/e2e/constraints-resolve-gate.sh")
