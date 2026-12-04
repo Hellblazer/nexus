@@ -302,6 +302,93 @@ BEGIN
 END
 $nx$;
 
+-- nx_seed_reference_chunks(tenant, collection, chashes, vectors, metadata) -> distinct chunks written.
+-- A REFERENCE-ONLY chunk (RDR-169 G4): chunk_text NULL, retention 'reference-only', no manifest row. The engine's writer for it is gone
+-- (RDR-223 Phase 3), so this is the only writer in the tree. vectors and metadata are as in nx_seed_chunks (vectors NULL means the zero
+-- vector of the model's width; metadata NULL means '{}'); the same refusals apply (an unregistered or quarantine collection, a chash that is
+-- not 64 lowercase hex characters, quarantine metadata keys, arrays of different lengths). The conflict arbiter is the one nx_seed_chunks
+-- uses. A chash that exists has its embedding refreshed and its metadata REPLACED, and nothing else touched (chunk_text, retention,
+-- last_written_at, created_at stay): the shape the fixture it replaces wrote.
+CREATE OR REPLACE FUNCTION pg_temp.nx_seed_reference_chunks(
+    p_tenant text, p_collection text, p_chashes text[],
+    p_vectors text[] DEFAULT NULL, p_metadata jsonb[] DEFAULT NULL)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $nx$
+DECLARE
+    v_model text;
+    v_cid   bigint;
+    v_life  text;
+    v_dim   integer;
+    v_zero  text;
+    v_bad   integer;
+    v_want  integer;
+    v_n     integer;
+    v_byid  boolean;
+BEGIN
+    SELECT cc.embedding_model, cc.collection_id, cc.lifecycle_state INTO v_model, v_cid, v_life
+      FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant AND cc.name = p_collection;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'nx_seed_reference_chunks: collection % is not registered for tenant %', p_collection, p_tenant;
+    END IF;
+    IF v_life = 'quarantine' THEN
+        RAISE EXCEPTION 'nx_seed_reference_chunks: collection % has lifecycle quarantine; a quarantine is seeded only by nx_seed_quarantine', p_collection;
+    END IF;
+    SELECT m.dimension INTO v_dim FROM nexus.embedding_models m WHERE m.embedding_model = v_model;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'nx_seed_reference_chunks: model % of collection % is not in nexus.embedding_models', v_model, p_collection;
+    END IF;
+    IF p_chashes IS NULL OR cardinality(p_chashes) = 0 THEN
+        RAISE EXCEPTION 'nx_seed_reference_chunks: no chashes given';
+    END IF;
+    IF (p_vectors IS NOT NULL AND cardinality(p_vectors) <> cardinality(p_chashes))
+       OR (p_metadata IS NOT NULL AND cardinality(p_metadata) <> cardinality(p_chashes)) THEN
+        RAISE EXCEPTION 'nx_seed_reference_chunks: the arrays differ in length (chashes %, vectors %, metadata %)',
+            cardinality(p_chashes), cardinality(p_vectors), cardinality(p_metadata);
+    END IF;
+    SELECT count(*) INTO v_bad FROM unnest(p_chashes) h WHERE h IS NULL OR h !~ '^[0-9a-f]{64}$';
+    IF v_bad <> 0 THEN
+        RAISE EXCEPTION 'nx_seed_reference_chunks: % chash value(s) are not 64 lowercase hex characters', v_bad;
+    END IF;
+    IF p_metadata IS NOT NULL AND EXISTS (
+           SELECT 1 FROM unnest(p_metadata) m
+            WHERE jsonb_exists_any(m, ARRAY['quarantined_at', 'quarantined_by', 'reaper_quarantined_at', 'origin_collection', 'origin_collection_id'])) THEN
+        RAISE EXCEPTION 'nx_seed_reference_chunks: metadata carries a key reserved for quarantine; only nx_seed_quarantine writes them';
+    END IF;
+    SELECT count(DISTINCT h) INTO v_want FROM unnest(p_chashes) h;
+    v_zero := '[' || repeat('0,', v_dim - 1) || '0]';
+    v_byid := EXISTS (SELECT 1 FROM nexus.rdr229_gate_latch l WHERE l.gate = 'gate3');
+
+    EXECUTE format($q$
+        WITH src AS (
+            SELECT DISTINCT ON (h.chash) h.chash, h.ord
+              FROM unnest($3) WITH ORDINALITY AS h(chash, ord)
+             ORDER BY h.chash, h.ord
+        )
+        INSERT INTO nexus.chunks
+            (tenant_id, collection, chash, chunk_text, embedding_384, embedding_768, embedding_1024, metadata, embedding_model, collection_id, retention)
+        SELECT $1, $2, decode(s.chash, 'hex'), NULL,
+               CASE WHEN $7 = 384  THEN COALESCE($4[s.ord], $8)::nexus.vector(384)  END,
+               CASE WHEN $7 = 768  THEN COALESCE($4[s.ord], $8)::nexus.vector(768)  END,
+               CASE WHEN $7 = 1024 THEN COALESCE($4[s.ord], $8)::nexus.vector(1024) END,
+               COALESCE($5[s.ord], '{}'::jsonb), $6, $9, 'reference-only'
+          FROM src s
+        ON CONFLICT %s DO UPDATE SET
+            embedding_384   = EXCLUDED.embedding_384,
+            embedding_768   = EXCLUDED.embedding_768,
+            embedding_1024  = EXCLUDED.embedding_1024,
+            metadata        = EXCLUDED.metadata$q$,
+        CASE WHEN v_byid THEN '(tenant_id, collection_id, chash, embedding_model)' ELSE '(tenant_id, collection, chash, embedding_model)' END)
+      USING p_tenant, p_collection, p_chashes, p_vectors, p_metadata, v_model, v_dim, v_zero, v_cid;
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    IF v_n <> v_want THEN
+        RAISE EXCEPTION 'nx_seed_reference_chunks: wrote % row(s) under (%, %), wanted %', v_n, p_tenant, p_collection, v_want;
+    END IF;
+    RETURN v_n;
+END
+$nx$;
+
 -- nx_seed_manifest(tenant, doc, collection, chashes, first_position) -> manifest rows written. The chunks must exist
 -- (fk_catalog_chunks_chunk) and the document must exist; chunk_index is the position. A position already taken raises.
 CREATE OR REPLACE FUNCTION pg_temp.nx_seed_manifest(

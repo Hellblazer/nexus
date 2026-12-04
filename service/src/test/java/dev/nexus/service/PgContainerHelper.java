@@ -2071,12 +2071,6 @@ public final class PgContainerHelper {
                 .execute();
             return;
         }
-        // RDR-225: a collection is registered so that chunks can be written under it, and a chunk of a
-        // tenant with no partition leaf is refused by tuple routing. Production creates the leaves with
-        // the tenant's first service token; a test that invents a tenant id never issues one, so the
-        // registration it already has to do stands in for it.
-        ensureTenantPartitions(dsl, tenantId);
-
         String contentType = "unknown";
         String ownerId = tenantId;
         String embeddingModel = "bge-base-en-v15-768";
@@ -2101,6 +2095,22 @@ public final class PgContainerHelper {
             embeddingModel = modelKnown ? token : "bge-base-en-v15-768";
             lifecycleState = "live";
         }
+
+        if (SeedFile.applies(dsl)) {
+            // The head schema (nexus-clfse.2 step 4): the registration is seed/nexus_seed.sql's nx_seed_collection, which also creates
+            // the tenant's partition leaves (what ensureTenantPartitions does below). A name that is already registered is left as it
+            // is, whatever it was registered with, as the ON CONFLICT DO NOTHING below does.
+            if (!dsl.fetchExists(CATALOG_COLLECTIONS, CATALOG_COLLECTIONS.TENANT_ID.eq(tenantId), CATALOG_COLLECTIONS.NAME.eq(name))) {
+                SeedFile.collection(dsl, tenantId, name, contentType, ownerId, embeddingModel, "", lifecycleState);
+            }
+            return;
+        }
+
+        // RDR-225: a collection is registered so that chunks can be written under it, and a chunk of a
+        // tenant with no partition leaf is refused by tuple routing. Production creates the leaves with
+        // the tenant's first service token; a test that invents a tenant id never issues one, so the
+        // registration it already has to do stands in for it.
+        ensureTenantPartitions(dsl, tenantId);
 
         dsl.insertInto(CATALOG_COLLECTIONS,
                 CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME,
@@ -2350,6 +2360,31 @@ public final class PgContainerHelper {
         if (texts.size() != n || embeddings.size() != n || metadatas.size() != n) {
             throw new IllegalArgumentException("insertChunks: ids/texts/embeddings/metadatas must align ("
                 + n + "/" + texts.size() + "/" + embeddings.size() + "/" + metadatas.size() + ")");
+        }
+        if (SeedFile.applies(ctx)) {
+            // The head schema: one call of seed/nexus_seed.sql (nexus-clfse.2 step 4), which stamps the model and the collection id from the
+            // registry and writes the row the way the store route does (a chash that exists is replaced and its metadata merged, where the
+            // older branch below leaves it alone).
+            var hex = new java.util.ArrayList<String>(n);
+            var vectors = new java.util.ArrayList<String>(n);
+            var metas = new java.util.ArrayList<org.jooq.JSONB>(n);
+            for (int i = 0; i < n; i++) {
+                float[] v = embeddings.get(i);
+                if (v.length != 384 && v.length != 768 && v.length != 1024) {
+                    throw new IllegalArgumentException("insertChunks: no embedding column of width " + v.length);
+                }
+                hex.add(chashHex.get(i));
+                vectors.add(Vector.of(v).toString());
+                try {
+                    metas.add(org.jooq.JSONB.jsonb(CHUNK_METADATA_MAPPER.writeValueAsString(metadatas.get(i))));
+                } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+                    throw new IllegalArgumentException("insertChunks: metadata is not JSON-serialisable", e);
+                }
+            }
+            if (n > 0) {
+                SeedFile.chunks(ctx, tenant, collection, hex, texts, vectors, metas);
+            }
+            return;
         }
         // RDR-225: every row of the call carries the collection's model; a vector whose width is not
         // that model's dimension is refused by the model partition's CHECK, as the engine's writers are.

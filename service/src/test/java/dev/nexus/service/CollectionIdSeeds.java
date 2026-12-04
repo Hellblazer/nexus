@@ -10,6 +10,7 @@ import org.jooq.Field;
 import org.jooq.JSONB;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
@@ -27,9 +28,10 @@ import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
  * is the registry's, read through {@link CollectionIds} on the seed's own connection, so the collection must already
  * be registered ({@link PgContainerHelper#insertCollection}), as the chunk seeds already required for the model.
  *
- * <p>Layouts: the id columns exist only from vectors-068. Containers migrated part way (the pre-walk fixtures, the
- * upgrade rehearsals) seed an older layout, so every seed asks {@link #hasIdColumns} first and writes the older row
- * unchanged when it is false.
+ * <p>Layouts: the id columns exist only from vectors-068. On a schema that has them (the head layout) every seed here passes
+ * to {@code seed/nexus_seed.sql} through {@link SeedFile} (nexus-clfse.2 step 4), so a schema change breaks the one file and not
+ * a hand-kept INSERT. Containers migrated part way (the pre-walk fixtures, the upgrade rehearsals) seed an older layout the file
+ * does not model, so every seed asks {@link #hasIdColumns} first and writes the older row unchanged when it is false.
  *
  * <p>Row shape: the seeds build a column-to-value map ({@link Registered#chunkKey}) and add what they carry, because the set
  * of columns depends on the layout and a positional {@code values(...)} cannot vary.
@@ -91,10 +93,20 @@ public final class CollectionIdSeeds {
     /** One {@code nexus.chunks} row with text {@code "text"} and one embedding, the shape of {@code insertChunk384/768/1024}. */
     public static void insertChunk(DSLContext ctx, String tenant, String collection, byte[] chash,
                                    Field<Vector> embedding, Vector v) {
+        if (SeedFile.applies(ctx)) {
+            // the file picks the embedding column from the collection's registered model; a vector of another width is refused
+            SeedFile.chunks(ctx, tenant, collection, List.of(hex(chash)), List.of("text"), List.of(v.toString()), null);
+            return;
+        }
         var row = Registered.of(ctx, tenant, collection).chunkKey(tenant, collection, chash);
         row.put(CHUNKS.CHUNK_TEXT, "text");
         row.put(embedding, v);
         ctx.insertInto(CHUNKS).set(row).execute();
+    }
+
+    /** The 64 lowercase hex characters of a 32 byte chash, the form the seed file takes. */
+    static String hex(byte[] chash) {
+        return java.util.HexFormat.of().formatHex(chash);
     }
 
     /** A chunk with text, one embedding and metadata, the first-write shape of {@code PgContainerHelper.insertChunks}; a repeat is left alone. */
@@ -110,6 +122,10 @@ public final class CollectionIdSeeds {
     /** A reference-only chunk ({@code chunk_text} NULL); a repeat refreshes the embedding and replaces the metadata. */
     public static void upsertReferenceOnlyChunk(DSLContext ctx, String tenant, String collection, byte[] chash,
                                                 Field<Vector> embedding, Vector v, JSONB metadata) {
+        if (SeedFile.applies(ctx)) {
+            SeedFile.referenceChunks(ctx, tenant, collection, List.of(hex(chash)), List.of(v.toString()), List.of(metadata));
+            return;
+        }
         var row = Registered.of(ctx, tenant, collection).chunkKey(tenant, collection, chash);
         row.put(CHUNKS.CHUNK_TEXT, null);
         row.put(embedding, v);
@@ -128,6 +144,12 @@ public final class CollectionIdSeeds {
      * {@code physical_collection} and, on an id layout, {@code physical_collection_id}. Idempotent.
      */
     public static void ownerDocument(DSLContext ctx, String tenant, String docId, String collection) {
+        if (SeedFile.applies(ctx)) {
+            if (!ctx.fetchExists(CATALOG_DOCUMENTS, CATALOG_DOCUMENTS.TENANT_ID.eq(tenant), CATALOG_DOCUMENTS.TUMBLER.eq(docId))) {
+                SeedFile.document(ctx, tenant, docId, collection, "Owner " + docId);
+            }
+            return;
+        }
         var doc = new LinkedHashMap<Field<?>, Object>();
         doc.put(CATALOG_DOCUMENTS.TENANT_ID, tenant);
         doc.put(CATALOG_DOCUMENTS.TUMBLER, docId);
@@ -146,6 +168,10 @@ public final class CollectionIdSeeds {
      */
     public static void manifestRows(DSLContext ctx, String tenant, String docId, String collection, int firstPosition,
                                     String... chashHex) {
+        if (SeedFile.applies(ctx)) {
+            SeedFile.manifest(ctx, tenant, docId, collection, List.of(chashHex), firstPosition);
+            return;
+        }
         var reg = Registered.of(ctx, tenant, collection);
         boolean partitioned = reg.partitioned();
         String model = reg.model();

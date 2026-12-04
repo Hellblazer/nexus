@@ -70,7 +70,8 @@ class NexusSeedHelperTest {
 
     /** Every function the file must define, by name. A function added to the file is added here in the same change. */
     private static final List<String> FUNCTIONS = List.of(
-        "nx_seed_tenant", "nx_seed__collection", "nx_seed_collection", "nx_seed_document", "nx_seed_chunks", "nx_seed_manifest",
+        "nx_seed_tenant", "nx_seed__collection", "nx_seed_collection", "nx_seed_document", "nx_seed_chunks", "nx_seed_reference_chunks",
+        "nx_seed_manifest",
         "nx_seed_topics", "nx_seed_aspects", "nx_seed_centroids",
         "nx_seed_age_chunks", "nx_seed_age_orphans", "nx_seed_age_document_deleted",
         "nx_seed_quarantine",
@@ -331,6 +332,35 @@ class NexusSeedHelperTest {
         expectRaise("384", "nx_seed_chunks", v(t), v("c1"), texts(hex(13)), texts("t"), texts(vec(384, 0.1f)));
         expectRaise("not registered", "nx_seed_chunks", v(t), v("unregistered"), texts(hex(13)), texts("t"));
         assertThat(chunkCount(t, "c1")).isEqualTo(3);
+    }
+
+    @Test
+    void referenceOnlyChunksCarryNoTextRefreshOnARepeatAndRaiseOnABadCall() {
+        String t = "seed-ref-chunks";
+        long id = seedCollection(t, "c1", M768);
+        assertThat(call("nx_seed_reference_chunks", v(t), v("c1"), texts(hex(20), hex(21)), texts(vec(768, 0.5f), vec(768, 0.25f)),
+            jsons("{\"k\":1}", "{}"))).isEqualTo(2);
+        Record r = chunk(t, "c1", hex(20));
+        assertThat(r.get(CHUNKS.CHUNK_TEXT)).isNull();
+        assertThat(r.get(CHUNKS.RETENTION)).isEqualTo("reference-only");
+        assertThat(r.get(CHUNKS.COLLECTION_ID)).isEqualTo(id);
+        assertThat(r.get(CHUNKS.EMBEDDING_MODEL)).isEqualTo(M768);
+        assertThat(r.get(CHUNKS.EMBEDDING_768)).isEqualTo(VectorSeeds.vec(768, 0.5f));
+        assertThat(r.get(CHUNKS.METADATA)).isEqualTo(JSONB.valueOf("{\"k\": 1}"));
+        // a repeat refreshes the embedding and REPLACES the metadata; text and retention stay
+        assertThat(call("nx_seed_reference_chunks", v(t), v("c1"), texts(hex(20)), texts(vec(768, 0.75f)), jsons("{\"other\":2}"))).isEqualTo(1);
+        r = chunk(t, "c1", hex(20));
+        assertThat(r.get(CHUNKS.EMBEDDING_768)).isEqualTo(VectorSeeds.vec(768, 0.75f));
+        assertThat(r.get(CHUNKS.METADATA)).isEqualTo(JSONB.valueOf("{\"other\": 2}"));
+        assertThat(r.get(CHUNKS.CHUNK_TEXT)).isNull();
+        assertThat(r.get(CHUNKS.RETENTION)).isEqualTo("reference-only");
+        assertThat(chunkCount(t, "c1")).isEqualTo(2);
+        expectRaise("chash", "nx_seed_reference_chunks", v(t), v("c1"), texts("not-hex"));
+        expectRaise("not registered", "nx_seed_reference_chunks", v(t), v("unregistered"), texts(hex(22)));
+        expectRaise("arrays", "nx_seed_reference_chunks", v(t), v("c1"), texts(hex(22), hex(23)), texts(vec(768, 0.5f)));
+        expectRaise("reserved", "nx_seed_reference_chunks", v(t), v("c1"), texts(hex(22)), texts(vec(768, 0.5f)), jsons("{\"quarantined_at\":\"x\"}"));
+        expectRaise("768", "nx_seed_reference_chunks", v(t), v("c1"), texts(hex(22)), texts(vec(384, 0.5f)));
+        assertThat(chunkCount(t, "c1")).isEqualTo(2);
     }
 
     // ---- manifest ------------------------------------------------------------------------------------------------------

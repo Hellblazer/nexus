@@ -33,10 +33,25 @@ public final class ReapableFixtures {
 
     private ReapableFixtures() { }
 
-    /** Ages every chunk of {@code (tenant, collection)} past the default grace window. */
+    /**
+     * Ages every chunk of {@code (tenant, collection)} past the default grace window. On the head schema this is seed/nexus_seed.sql's
+     * counted {@code nx_seed_age_chunks} (and {@code nx_seed_age_orphans} when the fixture dropped a manifest row), the counts read just
+     * before so the file's own assert compares the rows it moved with the rows there were; a collection with no chunk raises there, where
+     * the older UPDATE below moved nothing without a word. A schema migrated part way keeps the older UPDATEs.
+     */
     public static void agePastGrace(PostgreSQLContainer<?> pg, String tenant, String collection) {
         try (Connection su = pg.createConnection("")) {
             var ctx = DSL.using(su, SQLDialect.POSTGRES);
+            if (SeedFile.applies(ctx)) {
+                int chunks = ctx.fetchCount(CHUNKS, CHUNKS.TENANT_ID.eq(tenant).and(CHUNKS.COLLECTION.eq(collection)));
+                int orphans = ctx.fetchCount(CHUNK_ORPHANED_AT,
+                    CHUNK_ORPHANED_AT.TENANT_ID.eq(tenant).and(CHUNK_ORPHANED_AT.COLLECTION.eq(collection)));
+                SeedFile.ageChunks(ctx, tenant, collection, PAST_GRACE, chunks);
+                if (orphans > 0) {
+                    SeedFile.ageOrphans(ctx, tenant, collection, PAST_GRACE, orphans);
+                }
+                return;
+            }
             OffsetDateTime then = OffsetDateTime.now().minus(PAST_GRACE);
             ctx.update(CHUNKS)
                .set(CHUNKS.LAST_WRITTEN_AT, then)
