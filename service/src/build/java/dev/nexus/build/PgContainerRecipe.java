@@ -96,7 +96,13 @@ public final class PgContainerRecipe {
             "-c", "wal_keep_size=0",
             // The smaller max_wal_size checkpoints every ~25 MB of WAL; do not log each one.
             "-c", "log_checkpoints=off",
-            "-c", "checkpoint_warning=0");
+            "-c", "checkpoint_warning=0",
+            // RDR-229 P4.0 option C (nexus-p2m1x.34, vectors-087): the engine's walk completes a stamp move over empty tables. A throwaway cluster is
+            // the store the engine suites build by walking the changelog on an empty database and then seeding it, which needs those moves OPEN, and
+            // jOOQ's codegen must see the schema as the suites' do (vectors-084's by-id function overloads are applied only when the step runs). So
+            // every throwaway cluster starts with the step off; a test that wants a fresh install's walk turns it on for its own database
+            // (Rdr229RenameEngine#completeOnEmpty: ALTER DATABASE ... SET nexus.complete_move_on_empty = 'on').
+            "-c", "nexus.complete_move_on_empty=off");
     }
 
     /** A configured, unstarted container on {@link #IMAGE} with the default tmpfs and memory limit. */

@@ -41,7 +41,7 @@ import java.util.regex.Pattern;
  *       changelog, which is what lets one walk satisfy the CONTINUE gates.</li>
  * </ul>
  *
- * The test containers start with the step OFF ({@code nexus.complete_move_on_empty=off}, {@code PgContainerHelper.newContainer}), so the walk leaves
+ * The test containers start with the step OFF ({@code nexus.complete_move_on_empty=off}, {@code PgContainerRecipe.baseCommand}), so the walk leaves
  * every stamp move open; each test switches the setting on for its own session and calls the function by hand, on a store it has filled.
  */
 class Rdr229CompleteOnEmptyTest {

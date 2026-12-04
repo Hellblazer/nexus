@@ -106,7 +106,7 @@ final class Rdr229RenameEngine implements AutoCloseable {
 
     /**
      * Turns the walk's complete-on-empty step (RDR-229 P4.0 option C, {@code vectors-087}) on or off for this database, before the first {@link #boot}.
-     * The test containers start with the step OFF ({@code PgContainerHelper.newContainer}: {@code nexus.complete_move_on_empty=off}), because the
+     * The test containers start with the step OFF ({@code PgContainerRecipe.baseCommand}: {@code nexus.complete_move_on_empty=off}), because the
      * engine suites build a store with rows by walking the changelog on an empty database and then seeding it, and a registration that completes
      * on empty tables would leave nothing open for them to run; so an engine behaves here as it does on an upgraded store, whose tables hold rows, until
      * a test calls {@code completeOnEmpty(true)} and gets what a fresh install gets.
