@@ -162,7 +162,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 
 ## The table
 
-371 modules: 123 class U, 248 class A.
+372 modules: 124 class U, 248 class A.
 
 | Module | Class | Owner | Why |
 | --- | --- | --- | --- |
@@ -364,6 +364,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_http_vector_client_factory_lint.py` | U | client | a vector client built outside the factory skips the engine-version floor |
 | `tests/test_httpx_clients_share_the_ssl_context.py` | U | client | every client uses the process trust store, or a user behind a custom CA fails |
 | `tests/test_identity_never_anchors_on_cwd_lint.py` | U | client | code that mints a persistent identity must not read the working directory, or a user's stored identity changes with where they ran |
+| `tests/test_identity_phase2_retired_lint.py` | U | client | nothing reads or writes the retired session paths (the four-tier resolver, the current_session file, directory/<name> and mailbox/<session id> addresses), or a session's mail, board entry or push lock resolves the wrong session |
 | `tests/test_install_census_core_is_bootstrap_safe.py` | U | client | the install census core must run with nexus absent, or an install or GC step fails |
 | `tests/test_install_census_ps_twin.py` | U | client | the process snapshot asks for unlimited width in one place; weak,; class confirmed by Sam 2026-12-04 |
 | `tests/test_install_census_twins_agree.py` | U | client | the Python and shell statements of holder attribution must agree, or a held generation is reaped |
