@@ -24,68 +24,33 @@ more than half the ledger's entries. A stale anchor or two is a report item; a s
 
     collection_name_parse_census value=212 baseline=212 vs_baseline=+0 delta=n/a trend(10)=n/a (no earlier run recorded) alarm_line=217 verdict: ok
 
-STANDARD LIBRARY ONLY, apart from ``tests._report_mode``.
+The counting-agnostic half (the verdict, the line, the summary and the history) is ``tests/_count_report.py``, shared with
+the host-harness scratch-scope lint. STANDARD LIBRARY ONLY, apart from the two ``tests._`` modules.
 """
 from __future__ import annotations
 
 import os
 import sys
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
-from pathlib import Path
-from typing import TextIO
 
+from tests import _count_report as count
 from tests import _report_mode as rm
+from tests._count_report import SUMMARY_ENV, Assessment, Environment  # noqa: F401 - re-exported: the census test and its tests read them here
+from tests._count_report import LABEL_ENV  # noqa: F401
 
 NAME = "collection_name_parse_census"
 KEY = "sites"
 #: Sam's line (2026-12-04). The census fails only above it.
 ALARM_LINE = 217
-#: The environment: a history file (off by default), the job summary and the run's label.
+#: The history file (off by default); the job summary and the run's label are the shared ones.
 HISTORY_ENV = "NX_PARSE_CENSUS_HISTORY"
-SUMMARY_ENV = "GITHUB_STEP_SUMMARY"
-LABEL_ENV = "GITHUB_SHA"
 #: A scan that lost more than this share of the ledger's entries is broken, not drifting.
 MAX_UNRESOLVED_SHARE = 0.5
-
-
-@dataclass(frozen=True)
-class Assessment:
-    value: int
-    baseline: int
-    alarm_line: int
-    verdict: str
-    line: str
-    notes: tuple[str, ...]
-    runs: tuple[dict, ...] = ()
-
-    @property
-    def failed(self) -> bool:
-        return self.verdict == rm.FAIL
-
-    def report(self) -> str:
-        """The report line, then every change the run found, one per line."""
-        return "\n  ".join((self.line, *self.notes))
-
-    def failure(self) -> str:
-        """What a failing run says: the check, the line, how far over, and what changed."""
-        over = self.value - self.alarm_line
-        return (
-            f"{NAME}: {self.value} classed collection-name parse sites is {over} above the alarm line {self.alarm_line} "
-            f"(baseline {self.baseline}, {rm.signed(self.value - self.baseline)}; RDR-229 P1.1, alarm line RDR-258 Phase 0 step 5).\n  "
-            + self.report()
-            + "\nRoute the read through the row (resolve_collection / the CollectionName helpers), or add a ledger entry "
-            "with one class from tests._collection_name_census_scan.CLASSES and the reason. A genuine mcp__ tool-name or "
-            "rdr- document-id parse goes in tests/_collection_name_census_exclusions.py instead."
-        )
-
-
-def _moves(label: str, live: Mapping[str, int], pinned: Mapping[str, int]) -> list[str]:
-    return [
-        f"{label} {key}: {pinned.get(key, 0)} -> {live.get(key, 0)}"
-        for key in sorted(live.keys() | pinned.keys())
-        if live.get(key, 0) != pinned.get(key, 0)
-    ]
+_DIRECTIVE = (
+    "Route the read through the row (resolve_collection / the CollectionName helpers), or add a ledger entry "
+    "with one class from tests._collection_name_census_scan.CLASSES and the reason. A genuine mcp__ tool-name or "
+    "rdr- document-id parse goes in tests/_collection_name_census_exclusions.py instead."
+)
 
 
 def assess(
@@ -108,7 +73,6 @@ def assess(
 ) -> Assessment:
     """The verdict and the report of one run. ``fail`` only when *live_total* is above *alarm_line*; ``report`` when anything
     differs from the pins; ``ok`` when nothing does. A breakdown left out (None) is not compared."""
-    rm.check_alarm(alarm_line, "alarm_line", floor=pin, floor_name="the pin")
     notes: list[str] = []
     if live_total != pin:
         notes.append(f"total: {pin} -> {live_total}")
@@ -118,35 +82,22 @@ def assess(
         ("class", live_by_class, class_pin), ("shape", live_by_shape, shape_pin), ("file", live_by_file, file_pin),
     ):
         if live is not None and pinned is not None:
-            notes.extend(_moves(kind, live, pinned))
+            notes.extend(count.moves(kind, live, pinned))
     for kind, items in (("unlabelled", unlabelled), ("stale", stale), ("anchor", anchor_problems)):
         notes.extend(f"{kind}: {item}" for item in items)
-    verdict = rm.FAIL if live_total > alarm_line else rm.REPORT if notes else rm.OK
-    runs = rm.with_run(list(previous_runs), label, **{KEY: live_total})
-    line = rm.report_line(NAME, KEY, live_total, pin, alarm_line, verdict, runs)
-    return Assessment(live_total, pin, alarm_line, verdict, line, tuple(notes), tuple(runs))
-
-
-@dataclass(frozen=True)
-class Environment:
-    """Where this run records itself, read from the environment: the history (off unless named), the job summary, the label."""
-    history: Path | None
-    summary: Path | None
-    label: str
-    previous: tuple[dict, ...]
+    return count.assess(
+        name=NAME, key=KEY, live_total=live_total, pin=pin, alarm_line=alarm_line, notes=notes, previous_runs=previous_runs,
+        label=label, unit="classed collection-name parse sites",
+        context="RDR-229 P1.1, alarm line RDR-258 Phase 0 step 5", directive=_DIRECTIVE,
+    )
 
 
 def environment(environ: Mapping[str, str] | None = None) -> Environment:
-    env = os.environ if environ is None else environ
-    history = Path(env[HISTORY_ENV]) if env.get(HISTORY_ENV) else None
-    summary = Path(env[SUMMARY_ENV]) if env.get(SUMMARY_ENV) else None
-    return Environment(history, summary, env.get(LABEL_ENV, ""), tuple(rm.load_history(history, (KEY,))))
+    return count.environment(KEY, HISTORY_ENV, environ)
 
 
-def publish(outcome: Assessment, env: Environment, out: TextIO | None = None) -> None:
-    """Append this run to the job summary and write the history. Neither can fail the check (``rm.record``)."""
-    markdown = rm.summary_markdown("collection-name parse census", [outcome.line, *outcome.notes], KEY, list(outcome.runs))
-    rm.record(env.history, env.summary, list(outcome.runs), markdown, sys.stderr if out is None else out, tag="parse-census")
+def publish(outcome: Assessment, env: Environment, out=None) -> None:
+    count.publish(outcome, env, KEY, "collection-name parse census", "parse-census", out)
 
 
 def check_resolved(resolved: Mapping[object, object], problems: Sequence[str], ledger_size: int) -> None:

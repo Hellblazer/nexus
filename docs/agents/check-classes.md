@@ -162,7 +162,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 
 ## The table
 
-347 modules: 122 class U, 225 class A.
+348 modules: 122 class U, 226 class A.
 
 | Module | Class | Owner | Why |
 | --- | --- | --- | --- |
@@ -348,7 +348,8 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_hooks_bare_exec_lint.py` | U | plugin | a bare-name spawn in a shipped hook runs a planted binary on Windows |
 | `tests/test_hooks_json_shape_lint.py` | U | plugin | every shipped hooks.json entry has a valid shape |
 | `tests/test_hooks_json_verb_release_floor.py` | U | plugin | hooks.json verbs must exist in the released wheel (the 7.58.0 release blocker) |
-| `tests/test_host_harness_scratch_scope_lint.py` | A | test-harness | host harnesses that store into a service are on a reviewed list |
+| `tests/test_host_harness_scratch_scope_lint.py` | A | test-harness | host harnesses that store into a service are on a reviewed list; the count is report mode, fails only above 140 sites (Sam 2026-12-04); a site in an unlisted file still fails |
+| `tests/test_host_harness_scratch_scope_lint_report_mode.py` | A | test-harness | tests of the host-harness lint's report mode and its 140 alarm line |
 | `tests/test_http_token_store_single_owner.py` | A | client | lifecycle rule for one client class: code-shape |
 | `tests/test_http_vector_client_factory_lint.py` | U | client | a vector client built outside the factory skips the engine-version floor |
 | `tests/test_httpx_clients_share_the_ssl_context.py` | U | client | every client uses the process trust store, or a user behind a custom CA fails |

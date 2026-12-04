@@ -111,7 +111,7 @@ RECORD_MARK = "<!-- check-review-record:json -->"
 #: alarm-line key is one. Phase 3 (nexus-2jomg.4) added its four ceilings: sleep, DDL/WAL, file-size and context budgets.
 NUMERIC_MODULES = (
     "tests/_storage_touch_fan_in.py", "scripts/sleep_ratchet.py", "scripts/ddl_ratchet.py", "scripts/file_size_ratchet.py",
-    "scripts/context_budgets.py", "tests/_collection_name_census_report.py",
+    "scripts/context_budgets.py", "tests/_collection_name_census_report.py", "tests/test_host_harness_scratch_scope_lint.py",
 )
 #: The alarm keys a module may carry: ``alarm_line`` in any compound (``alarm_line_tests``, ``alarm_line_migration_ddl_per_worker``),
 #: and the two total-line keys of the file-size exceptions and the context ceilings files (written ``@alarm_...`` there).
@@ -119,7 +119,8 @@ ALARM_KEYS = ("alarm_line", "alarm_excess_lines", "alarm_total_bytes")
 #: A module that prints several value lines is reviewed on one of them: the DDL fan-in's migration DDL (the other, the WAL bytes,
 #: is on the same fan-in's summary, not in a second review row).
 NUMERIC_VALUE_KEYS = {"scripts/ddl_ratchet.py": "migration_ddl_per_worker",
-                      "tests/_collection_name_census_report.py": "collection_name_parse_census"}
+                      "tests/_collection_name_census_report.py": "collection_name_parse_census",
+                      "tests/test_host_harness_scratch_scope_lint.py": "host_harness_scratch_scope_lint"}
 #: What steps 1 to 4 of Phase 1 demote, named as the red-run report names them.
 STEPS_1_4 = frozenset({"storage-touch ratchet", "docs_reference_rot", "mode-declarations census", "module_seam"})
 #: Checks another phase owns, by exact check name or module stem (a pattern would catch ``ddl`` in ``middleware``).
