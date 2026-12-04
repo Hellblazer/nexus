@@ -11,12 +11,16 @@ arm runs on every host and none of it skip-passes.
 from __future__ import annotations
 
 import ntpath
+import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from click.testing import CliRunner
 
 from nexus import upgrade_finish as uf
+from nexus.cli import main
 from nexus.commands import daemon as daemon_cmd
 from nexus.daemon import installer
 from nexus.util import nx_argv as nx_argv_mod
@@ -108,13 +112,6 @@ class TestNxArgv:
     def test_the_argv_the_windows_installers_spawn_runs_the_same_cli_as_the_nx_script(self) -> None:
         """The argv above runs `python -m nexus.cli`. Run it: without a main guard that spawn prints nothing and the
         Windows autostart tasks do nothing, and it must answer exactly as the `nx` console script's entry does."""
-        import subprocess
-        import sys
-
-        from click.testing import CliRunner
-
-        from nexus.cli import main
-
         proc = subprocess.run([sys.executable, "-m", "nexus.cli", "--version"], capture_output=True, text=True, encoding="utf-8", timeout=60)
         assert proc.returncode == 0, proc.stderr
         entry = CliRunner().invoke(main, ["--version"])
