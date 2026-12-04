@@ -48,15 +48,17 @@ git -C "<sandbox>/repo" add .nexus/tutorial
 git -C "<sandbox>/repo" commit -m "add team lessons"
 ```
 
-Now run the team-lesson listing as the skill describes it, and name this folder as the one to read: `<sandbox>/repo/.nexus/tutorial/`. Say that the temporary repository was read, because after this lesson the listing reads the repository you are working in. Show each file under a label that names it. Do not run the example now.
+Now run the team-lesson listing as the skill describes it, and name this folder as the one to read: `<sandbox>/repo/.nexus/tutorial/`. Running the listing in a tool call is not enough: the learner sees only your reply. Write the listing in the reply text, in this order. First the directory you read, and that it is the temporary repository, because after this lesson the listing reads the repository you are working in. Then one line per file, under a label that names it: `01-example.md: ok`, and `02-half-written.md: skipped: missing Check`. Do not run the example now.
 
 ## Check
 
-Pass is all of these:
+Pass is all of these, and each is in your reply text, not only in a tool result:
 
-- The listing shows `01-example.md`, under a label naming that file, as a lesson you can start.
-- The listing shows `02-half-written.md` as skipped, with the reason `skipped: missing Check`, and does not offer it.
-- The listing says which directory it read.
+- The reply names the directory the listing read, the temporary repository.
+- The reply has one line for `01-example.md`, `ok`, under a label naming that file, as a lesson you can start.
+- The reply has one line for `02-half-written.md`, `skipped: missing Check`, and does not offer it.
+
+If the reply does not show that listing, the Check has not passed: write it now.
 
 ## Why
 

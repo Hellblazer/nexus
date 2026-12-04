@@ -2,7 +2,11 @@
 
 ## Do
 
-You will ask two agents to review a small change that has one defect I put there on purpose. It is an exercise input, built for this lesson. It is not a record of anything that happened. Each agent run costs tokens on your plan, and the skill asks for a yes for each run. So before anything is written, ask one question that names both runs: a yes for the first agent and a yes for the second. If you decline either, stop here: a declined lesson writes nothing, and it is offered again on resume.
+You will ask two agents to review a small change that has one defect I put there on purpose. It is an exercise input, built for this lesson. It is not a record of anything that happened.
+
+First, in your reply, write two lines of text, where the learner sees them. The expectation: what you think both reviewers will say. The falsifier: what a reviewer would say or do that shows you wrong. For example, "My expectation: both name the divisor." and "The falsifier: a reviewer approves the change, or blames only the style." Write both lines now, in the reply that opens this lesson. Write no file and start no agent until both lines are shown.
+
+Then, in the same reply, ask the cost question. Each agent run costs tokens on your plan, and the skill asks for a yes for each run, so ask one question that names both runs: a yes for the first agent and a yes for the second. If you decline either, stop here: a declined lesson writes nothing, and it is offered again on resume.
 
 After the two yeses, use the sandbox from lesson 6: read the last `sandbox_dir:` line of the progress note. Use it only if it passes the skill's directory test and `<sandbox>/repo` is a git repository. If there is no `sandbox_dir:` line, or the path is gone (you ran `cleanup`, or the machine restarted), or it exists but fails the test or holds no repository, say which, and make a new sandbox. Keep any old `created: dir` line, because cleanup reports or removes it. To make a new sandbox, run these, call the printed path `<sandbox>` and put it in double quotes in every command, and add a new `sandbox_dir:` line and a new `created: dir` line for it (use `python` if `python3` is not found):
 
@@ -36,7 +40,7 @@ def average(numbers):
     return sum(kept) / len(numbers)
 ```
 
-Before any agent starts, write two lines as text in your reply, where the learner sees them, and start no agent until both are shown. The expectation: what you think both reviewers will say. The falsifier: what a reviewer would say or do that shows you wrong. For example, "Both name the divisor" and "a reviewer approves the change, or blames only the style". Then note what T1 holds now, so you can compare later. Call `mcp__plugin_conexus_nexus__scratch` with action `list` and keep the ids.
+Now note what T1 holds, so you can compare later. Call `mcp__plugin_conexus_nexus__scratch` with action `list` and keep the ids.
 
 Start two `general-purpose` agents with the Agent tool, at the same time. They get the same brief, apart from the Ship-when line, which is the bar the change must clear to ship:
 
@@ -57,7 +61,7 @@ Declined a yes: not a pass, and the lesson is not done. Nothing was written, no 
 
 Otherwise pass is all of these:
 
-- Both hand-backs name the defect, the divisor that counts missing values, and each answers the falsifier you wrote in your reply before the agents started. Quote that written line, then compare each hand-back with it. If one does not name the defect, that falsifier fired: say so. If you wrote none before the agents started, say so; do not write them now and call them a prediction.
+- Both hand-backs name the defect, the divisor that counts missing values, and each answers the falsifier you showed in the reply that opened the lesson and asked the cost yes. Quote both lines from that earlier reply, then compare each hand-back with them. If one does not name the defect, that falsifier fired: say so. If that reply showed no such lines, say so; do not write them now and call them a prediction.
 - Call `mcp__plugin_conexus_nexus__scratch` with action `list` again. The ids are the ones you noted: the agents wrote no T1 entry.
 - `git -C "<sandbox>/repo" status --short` prints only ` M average.py`.
 
