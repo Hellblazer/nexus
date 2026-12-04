@@ -84,10 +84,12 @@ def test_cli_exits_1_naming_the_hold_and_0_when_clear(tmp_path: Path) -> None:
     assert r.returncode == 0, r.stdout + r.stderr
 
 
-def test_this_repos_holds_file_parses_and_holds_nothing_today() -> None:
+def test_this_repos_holds_file_parses_and_holds_only_what_it_names() -> None:
     # vectors-030-1 was released for the RDR-225 engine cut (nexus-3wh8d.20: .19 closed, PITR-fork rehearsal
     # recorded in T2 nexus_rdr/225-rehearsal-2026-10-07, Sam's go). A new hold adds its line and updates this list.
-    assert crh.check(REPO) == []
+    # catalog-054-1 (RDR-229 P4.2, nexus-p2m1x.36) is held until every Phase 3 bead is deployed on both production tenants.
+    held = crh.check(REPO)
+    assert [h.changeset for h in held] == ["catalog-054-1"], held
 
 
 def test_a_changeset_mentioned_only_in_an_xml_comment_is_not_defined(tmp_path: Path) -> None:
