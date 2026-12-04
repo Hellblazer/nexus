@@ -2361,13 +2361,20 @@ public final class PgContainerHelper {
             throw new IllegalArgumentException("insertChunks: ids/texts/embeddings/metadatas must align ("
                 + n + "/" + texts.size() + "/" + embeddings.size() + "/" + metadatas.size() + ")");
         }
-        if (SeedFile.applies(ctx)) {
+        var metas = new java.util.ArrayList<org.jooq.JSONB>(n);
+        for (int i = 0; i < n; i++) {
+            try {
+                metas.add(org.jooq.JSONB.jsonb(CHUNK_METADATA_MAPPER.writeValueAsString(metadatas.get(i))));
+            } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+                throw new IllegalArgumentException("insertChunks: metadata is not JSON-serialisable", e);
+            }
+        }
+        if (n > 0 && CollectionIdSeeds.viaFile(ctx, tenant, collection, metas)) {
             // The head schema: one call of seed/nexus_seed.sql (nexus-clfse.2 step 4), which stamps the model and the collection id from the
             // registry and writes the row the way the store route does (a chash that exists is replaced and its metadata merged, where the
-            // older branch below leaves it alone).
+            // older branch below leaves it alone). A quarantine collection, or metadata that carries a quarantine key, keeps the older branch.
             var hex = new java.util.ArrayList<String>(n);
             var vectors = new java.util.ArrayList<String>(n);
-            var metas = new java.util.ArrayList<org.jooq.JSONB>(n);
             for (int i = 0; i < n; i++) {
                 float[] v = embeddings.get(i);
                 if (v.length != 384 && v.length != 768 && v.length != 1024) {
@@ -2375,15 +2382,8 @@ public final class PgContainerHelper {
                 }
                 hex.add(chashHex.get(i));
                 vectors.add(Vector.of(v).toString());
-                try {
-                    metas.add(org.jooq.JSONB.jsonb(CHUNK_METADATA_MAPPER.writeValueAsString(metadatas.get(i))));
-                } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
-                    throw new IllegalArgumentException("insertChunks: metadata is not JSON-serialisable", e);
-                }
             }
-            if (n > 0) {
-                SeedFile.chunks(ctx, tenant, collection, hex, texts, vectors, metas);
-            }
+            SeedFile.chunks(ctx, tenant, collection, hex, texts, vectors, metas);
             return;
         }
         // RDR-225: every row of the call carries the collection's model; a vector whose width is not

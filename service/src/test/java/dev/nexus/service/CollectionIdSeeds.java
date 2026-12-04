@@ -93,7 +93,7 @@ public final class CollectionIdSeeds {
     /** One {@code nexus.chunks} row with text {@code "text"} and one embedding, the shape of {@code insertChunk384/768/1024}. */
     public static void insertChunk(DSLContext ctx, String tenant, String collection, byte[] chash,
                                    Field<Vector> embedding, Vector v) {
-        if (SeedFile.applies(ctx)) {
+        if (viaFile(ctx, tenant, collection, List.of())) {
             // the file picks the embedding column from the collection's registered model; a vector of another width is refused
             SeedFile.chunks(ctx, tenant, collection, List.of(hex(chash)), List.of("text"), List.of(v.toString()), null);
             return;
@@ -102,6 +102,37 @@ public final class CollectionIdSeeds {
         row.put(CHUNKS.CHUNK_TEXT, "text");
         row.put(embedding, v);
         ctx.insertInto(CHUNKS).set(row).execute();
+    }
+
+    /** The metadata keys only the engine's quarantine functions write; {@code nexus_seed.sql} refuses a chunk seed that carries one. */
+    private static final List<String> QUARANTINE_KEYS = List.of(
+        "quarantined_at", "quarantined_by", "reaper_quarantined_at", "origin_collection", "origin_collection_id");
+
+    /**
+     * True when {@code seed/nexus_seed.sql} takes a chunk seed into {@code (tenant, collection)}: the head schema, a collection whose
+     * lifecycle is not {@code quarantine}, and no metadata that carries a quarantine-only key. The file refuses the rest by design (a
+     * quarantine is the engine's own work, {@code nx_seed_quarantine}), and halcyon's ruling leaves the hand-written quarantine rows
+     * (marker and unregistered-origin shapes) to the engine Java tests that exist to probe them, so those seeds keep the older INSERT
+     * below. A metadata value that merely contains a key's text routes to the older INSERT too; the test is the file's, made cheaply.
+     */
+    static boolean viaFile(DSLContext ctx, String tenant, String collection, java.util.Collection<JSONB> metadata) {
+        if (!SeedFile.applies(ctx)) {
+            return false;
+        }
+        String life = ctx.select(CATALOG_COLLECTIONS.LIFECYCLE_STATE).from(CATALOG_COLLECTIONS)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant), CATALOG_COLLECTIONS.NAME.eq(collection)).fetchOne(0, String.class);
+        if ("quarantine".equals(life)) {
+            return false;
+        }
+        for (JSONB m : metadata) {
+            String text = m == null ? "" : m.data();
+            for (String key : QUARANTINE_KEYS) {
+                if (text.contains("\"" + key + "\"")) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     /** The 64 lowercase hex characters of a 32 byte chash, the form the seed file takes. */
@@ -122,7 +153,7 @@ public final class CollectionIdSeeds {
     /** A reference-only chunk ({@code chunk_text} NULL); a repeat refreshes the embedding and replaces the metadata. */
     public static void upsertReferenceOnlyChunk(DSLContext ctx, String tenant, String collection, byte[] chash,
                                                 Field<Vector> embedding, Vector v, JSONB metadata) {
-        if (SeedFile.applies(ctx)) {
+        if (viaFile(ctx, tenant, collection, List.of(metadata))) {
             SeedFile.referenceChunks(ctx, tenant, collection, List.of(hex(chash)), List.of(v.toString()), List.of(metadata));
             return;
         }
