@@ -22,8 +22,10 @@ import shutil
 from pathlib import Path
 
 import pytest
+from click.testing import CliRunner
 from structlog.testing import capture_logs
 
+from nexus.cli import main
 from nexus.commands.catalog import seed_plan_templates
 from nexus.commands.plan import answer_plan as plan
 from nexus.db.limits import MAX_QUERY_RESULTS
@@ -145,10 +147,6 @@ def _remedy_commands() -> set[str]:
 
 
 def test_every_command_the_remedy_names_exists() -> None:
-    from click.testing import CliRunner
-
-    from nexus.cli import main
-
     subs = _remedy_commands()
     assert {"reseed", "show", "delete", "list"} <= subs, subs
     for sub in sorted(subs):

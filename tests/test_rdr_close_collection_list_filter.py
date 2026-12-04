@@ -24,8 +24,11 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from click.testing import CliRunner
 
+from nexus import config as nexus_config
 from nexus import corpus
+from nexus.cli import main
 from nexus.catalog.collection_name import CollectionAttributes
 
 SKILL = Path(__file__).resolve().parent.parent / "conexus" / "skills" / "rdr-close" / "SKILL.md"
@@ -190,11 +193,6 @@ def test_the_config_key_the_skill_tells_the_operator_to_read_is_the_one_the_prod
     """The skill sends the operator to ``nx config get <key>`` for the model this install writes. A key the CLI does not
     read answers ``not set`` whatever is configured, so each key the skill names is set in a real config file and read
     back through the CLI, and it must be the key the product's own reader (the one that chooses the embedder) uses."""
-    from click.testing import CliRunner
-
-    from nexus import config as nexus_config
-    from nexus.cli import main
-
     text = SKILL.read_text(encoding="utf-8")
     keys = set(re.findall(r"`nx config get ([A-Za-z_.]+)`", text[text.index("#### One-time migration"):]))
     assert keys == {"local.embed_model"}, keys
