@@ -17,6 +17,10 @@ from tests._epipe_server import skip_on_windows
 from tests.db._endpoint_asserts import quoted_endpoint
 from tests._module_seam import module_time
 
+# nexus-2jomg.7: every test in this file reads ``http_vector_client``'s log events, so every test starts
+# from the logging state ``tests/_hvc_logging.py`` owns, whatever an earlier test left behind.
+pytestmark = pytest.mark.usefixtures("owned_hvc_logging")
+
 
 @pytest.fixture(autouse=True)
 def _no_real_catalog_registration(monkeypatch: pytest.MonkeyPatch):
@@ -811,7 +815,12 @@ class TestServiceCollectionStubGetWithIds:
         with capture_logs() as logs:
             stub.get(ids=[f"id{i}" for i in range(10)], limit=3, sensitivity="include")
             stub.get(ids=[f"id{i}" for i in range(10)], limit=3, sensitivity="include")
-        events = [e for e in logs if e["event"] == "store_get_truncated_at_limit"]
+        # The repeat is demoted to a DEBUG echo; whether capture_logs sees it depends on the wrapper class
+        # of the configuration in force, so the once-per-process claim is counted at WARNING.
+        events = [
+            e for e in logs
+            if e["event"] == "store_get_truncated_at_limit" and e["log_level"] == "warning"
+        ]
         assert len(events) == 1
 
 
@@ -856,7 +865,11 @@ class TestServiceCollectionStubGetCountField:
         with capture_logs() as logs:
             stub.get(ids=["a"], sensitivity="include")
             stub.get(ids=["a"], sensitivity="include")
-        events = [e for e in logs if e["event"] == "store_get_count_unreported"]
+        # The repeat is demoted to a DEBUG echo (see the truncation sibling above): count the WARNINGs.
+        events = [
+            e for e in logs
+            if e["event"] == "store_get_count_unreported" and e["log_level"] == "warning"
+        ]
         assert len(events) == 1
 
     def test_count_present_and_matching_does_not_raise_or_warn(self, monkeypatch):
@@ -4342,7 +4355,6 @@ class TestSingleCollectionUnregistered422IsActionable:
         assert excinfo.value.code == 422
 
 
-@pytest.mark.usefixtures("owned_hvc_logging")
 class TestUpdateChunksMissing:
     """``HttpVectorClient.update_chunks``'s reading of the engine's ``missing`` field
     (nexus-5xn3k.5, memo §3.6). These were pinned through ``doc_indexer._upsert_skip_reembed``,
