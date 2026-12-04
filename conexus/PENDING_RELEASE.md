@@ -52,6 +52,7 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `conexus/skills/tutorial/lessons/04-a-second-session-and-mail.md`: lesson 4, a second session and mail (RDR-262 Phase 1)
 - `conexus/skills/tutorial/lessons/05-the-board-and-asks.md`: lesson 5, the board and asks (RDR-262 Phase 1)
 - `conexus/skills/tutorial/lessons/06-guardrails.md`: lesson 6, guardrails: the sandbox, a temporary repository and the strictest-wins settings rule (RDR-262 Phase 1)
+- `conexus/skills/tutorial/lessons/07-review-discipline.md`: lesson 7, review discipline: two reviewer agents on an exercise input (RDR-262 Phase 1)
 - `conexus/registry.yaml`: `tutorial` under `standalone_skills` (RDR-262 Phase 1)
 - `conexus/README.md`: skill count 40 to 41 (RDR-262 Phase 1)
 

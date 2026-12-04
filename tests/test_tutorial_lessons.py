@@ -58,7 +58,6 @@ LESSONS = (
 _NOT_YET = {
     "02-memory-in-practice.md",
     "03-agents-and-a-shared-brief.md",
-    "07-review-discipline.md",
     "08-team-lessons.md",
 }
 
