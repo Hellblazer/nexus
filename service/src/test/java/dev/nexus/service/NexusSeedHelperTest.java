@@ -784,8 +784,7 @@ class NexusSeedHelperTest {
         }
         assertThat(statements).as("one definition per function").isEqualTo(FUNCTIONS.size());
         assertThat(text).containsIgnoringCase("TEST SUBSTRATE ONLY");
-        // FORMAT only: the header names a changeset id. Whether that id is the changelog's last schema changeset is NOT checked here; the pin
-        // is a comment until step 3's schema guard derives the master changelog's tail and compares (nexus-clfse.2 plan, step 3).
+        // FORMAT only: the header names a changeset id. That it is the changelog's last schema changeset is SeedSchemaGuardTest's check.
         assertThat(text).containsPattern("Follows the schema through changeset [a-z]+-[0-9]+-[0-9]+");
         assertThat(text).as("the header says what is enforced and what is not").contains("NOT ENFORCED");
     }

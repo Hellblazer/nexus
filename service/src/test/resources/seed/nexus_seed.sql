@@ -7,10 +7,11 @@
 -- owner, an orphan past its grace, a quarantine sibling, a deliberately contradictory registry row) builds it in ONE place,
 -- which breaks in the commit that changes the schema, instead of in a hand-kept INSERT that stays green until a release.
 --
--- Follows the schema through changeset vectors-081-1 (the last include before the grants blocks of
--- db.changelog-master.xml; the last definer of the quarantine functions called below is vectors-085-2, and of the
--- reaper expiry vectors-086-2). The rule is that a changeset after that one which touches a table or function used here changes this
--- file in the same commit; nothing checks the rule yet (see below).
+-- Follows the schema through changeset aspects-006-2 (the last changeset before the grants blocks of db.changelog-master.xml; the
+-- last definer of the quarantine functions called below is vectors-085-2, of the reaper expiry vectors-086-2; aspects-006-1/-2 add a
+-- read-only duplicate counter and a unique index on document_aspects (tenant_id, collection_id, doc_id), which nx_seed_aspects meets as
+-- the engine's own unique violation). A changeset after that one which touches a table or function used here changes this file in the
+-- same commit.
 --
 -- ENFORCED, AND NOT ENFORCED.
 --   Enforced, by NexusSeedHelperTest on the migrated schema: each function's rows, ids and refusals; that the file defines only
@@ -18,11 +19,12 @@
 --   (the tenant leaves of nx_seed_tenant excepted); the client-owned quarantine; the timeout restore, also on the exception path;
 --   the refusal of a seed into another tenant as nexus_svc. As nexus_svc only that refusal and nx_seed_collection are exercised;
 --   the other functions are exercised as the schema owner.
---   NOT ENFORCED: that the changeset named above is still the last one. That pin is a comment until step 3's schema guard
---   (nexus-clfse.2) derives the tail of db.changelog-master.xml and compares it; the test checks only the comment's format. Until then
---   drift is caught only as a hard failure on the migrated schema: a seed the schema no longer accepts (a new NOT NULL column, a
---   renamed column or function, a changed signature) raises in NexusSeedHelperTest. A change the schema accepts silently (a new
---   nullable column this file leaves unset, a changed function body) is not caught.
+--   Enforced, by SeedSchemaGuardTest on the migrated schema: every table the file inserts into has each NOT NULL-without-default column,
+--   each CHECK (col IS NOT NULL) column and each name/id CHECK pair (vectors-068) supplied by the INSERT's column list, derived from
+--   pg_attribute and pg_constraint, not from a list; and the pin above is the last changeset before the grants blocks, so a changeset
+--   added after it turns that test red until someone has read it against this file and moved the pin.
+--   NOT ENFORCED: what the pin check cannot see. A change the schema accepts silently (a new nullable column this file leaves unset, a
+--   changed function body, a changed CHECK that is not one of the two shapes above) is caught by neither test.
 --
 -- HOW IT IS USED. The file defines only pg_temp.nx_seed_* functions, every one SECURITY INVOKER, and nothing else: no table, no
 -- type, no grant, no row. A session loads the file (psql -f, or one JDBC Statement.execute) and then calls the functions
