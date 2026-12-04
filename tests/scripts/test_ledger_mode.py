@@ -17,6 +17,7 @@ import pytest
 import push_check_gate as gate
 import tests.test_plugin_release_drift_ledger as plug
 from tests._cloud_leg_ledger import check_routes
+from tests._release_preflight_run import run_release_preflight
 from tests.scripts import test_cloud_leg as tcl
 
 REPO = Path(__file__).resolve().parents[2]
@@ -398,10 +399,14 @@ def test_block_mode_writes_no_report_file(tmp_path: Path) -> None:
     assert ledger_mode.settle("x", ["f"], 3, environ=env) is False and not report.exists()
 
 
-def test_the_release_preflight_pins_block_on_its_pin_tests() -> None:
-    line = next(ln for ln in (REPO / "tests" / "e2e" / "release-preflight.sh").read_text().splitlines()
-                if ln.startswith('check "pin-tests"'))
-    assert "NX_LEDGER_MODE=block" in line, "a variable left exported by another session must not demote a release gate"
+def test_the_release_preflight_runs_its_pin_tests_in_block_mode_whatever_the_caller_exported(tmp_path: Path) -> None:
+    """Run release-preflight.sh end to end against a recording `uv` with NX_LEDGER_MODE=report exported by the caller:
+    the pin-tests leg (the plugin ledger test among them) must see block, so a variable left exported by another
+    session cannot demote a release gate to a listing."""
+    run = run_release_preflight(tmp_path, extra_env={ledger_mode.ENV: "report"})
+    mode, argv = run.call("tests/test_plugin_release_drift_ledger.py")
+    assert mode == "block", (mode, argv)
+    assert "tests/test_ci_release_ledger_gate.py" in argv
 
 
 def test_the_dev_preflight_pins_block_on_the_changelog_check_and_the_plugin_ledger_test() -> None:

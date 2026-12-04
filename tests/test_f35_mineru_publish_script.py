@@ -22,6 +22,7 @@ REAL_MINERU_WEIGHTS_FETCH = True
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 from nexus.db.service_bge_model import file_sha256
+from tests._release_preflight_run import run_release_preflight
 
 
 # ── the publish script ──────────────────────────────────────────────────────────────────────────────
@@ -379,7 +380,10 @@ def test_the_preflight_maps_each_exit_code_of_the_check(rc, status, fix):
     assert line.startswith(f"{status}|mineru-weights-published|") and fix in line
 
 
-def test_the_release_preflight_runs_the_check_through_the_mapping():
-    text = PREFLIGHT.read_text()
-    leg = text[text.index("mineru_weights_published_leg () {"):text.index("\nmineru_weights_published_leg\n")]
-    assert "scripts/publish-mineru-weights.py --check-published" in leg and 'mineru_weights_record "$rc" "$out"' in leg
+@pytest.mark.parametrize(("rc", "status"), [(0, "PASS"), (2, "SKIP"), (1, "FAIL"), (3, "FAIL"), (137, "FAIL")])
+def test_the_release_preflight_runs_the_weights_check_and_maps_its_exit_code(tmp_path, rc, status):
+    """Run release-preflight.sh end to end with the weights check stubbed to exit *rc*: the leg must invoke
+    `publish-mineru-weights.py --check-published` and the run's own report must carry the mapped status for it."""
+    run = run_release_preflight(tmp_path, mineru_rc=rc)
+    assert run.call("publish-mineru-weights.py")[1].endswith("run python scripts/publish-mineru-weights.py --check-published")
+    assert f"[{status}] mineru-weights-published" in run.proc.stdout, run.proc.stdout
