@@ -210,7 +210,7 @@ tests/test_indexer_e2e.py 1132
 tests/test_indexer_seam_b_cutover.py 1029
 tests/test_init_cmd.py 2042
 tests/test_install_generation_windows.py 1155
-tests/test_install_ps1.py 1198
+tests/test_install_ps1.py 1148
 tests/test_install_sh.py 1021
 tests/test_integration_pg_cluster.py 1422
 tests/test_macos_guest_driver.py 1394
