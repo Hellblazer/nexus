@@ -16,8 +16,6 @@ Covered here:
     append-only; idempotency check is at the projector, not the writer).
   - ``Catalog.list_collections`` and ``Catalog.get_collection`` return
     the projected rows.
-  - ``Catalog.is_legacy_collection`` reads the projection's
-    ``legacy_grandfathered`` flag.
   - ``Catalog.supersede_collection`` updates the row and emits
     CollectionSuperseded.
   - Replay of a CollectionCreated event from a fresh Catalog produces
@@ -25,7 +23,7 @@ Covered here:
 
 CATALOG SUBSTRATE (nexus-i711w Stage 2). The caller-facing protocol verbs
 ``register_collection`` / ``get_collection`` / ``list_collections`` /
-``is_legacy_collection`` / ``update_document_collection`` are implemented on
+``update_document_collection`` are implemented on
 BOTH substrates, so the tests whose subject is one of those seed and read
 through :class:`tests._catalog_fixture_ops.ActiveCatalog`, i.e. whichever
 catalog is live.

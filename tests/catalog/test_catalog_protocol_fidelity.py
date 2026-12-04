@@ -58,7 +58,6 @@ _INTERNAL_HELPERS: frozenset[str] = frozenset(
         "mtime_paths",
         "purge_manifest_for_doc",
         "resolve_chunk",
-        "is_legacy_collection",
         "validate_link",
     }
 )

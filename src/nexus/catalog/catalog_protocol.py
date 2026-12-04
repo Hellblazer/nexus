@@ -6,9 +6,9 @@ CALLER-FACING SUBSET of `Catalog` -- the methods reached by the non-substrate co
 layer (indexer / doc_indexer / CLI `commands/**` / MCP `mcp/**` / post-store hook
 `mcp_infra` / `pipeline_stages` / `search_engine`, including `getattr`-dispatched calls)
 PLUS the 19 audited service-mode divergences (RDR-168 Research Finding #1). It is
-deliberately NOT all 87 public `Catalog` methods: the 7 pure-internal helpers (`defrag`,
+deliberately NOT all 87 public `Catalog` methods: the 6 pure-internal helpers (`defrag`,
 `jsonl_paths`, `mtime_paths`, `purge_manifest_for_doc`, `resolve_chunk`,
-`is_legacy_collection`, `validate_link`) are not part of the caller contract and excluded.
+`validate_link`) are not part of the caller contract and excluded.
 
 WHAT THIS ENCODES. Each Protocol method mirrors the canonical `Catalog` parameter shape
 -- parameter NAMES and KINDS (positional-or-keyword / keyword-only / `*args` / `**kwargs`)
