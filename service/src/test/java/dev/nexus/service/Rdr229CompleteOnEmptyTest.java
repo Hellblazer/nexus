@@ -209,8 +209,10 @@ class Rdr229CompleteOnEmptyTest {
             });
             assertThat(hasRows(engine, "nexus", "chunks")).as("non-vacuity: a full store: two tenants hold chunks").isTrue();
             // a login role that RLS narrows (no BYPASSRLS, no owner-read policy), with the privileges the step needs and nothing that exempts it
+            try (Connection su = engine.pg.createConnection("")) {
+                PgContainerHelper.createLoginRole(su, "coe_narrowed", "coe_narrowed_pw", false);
+            }
             engine.su(ctx -> {
-                ctx.execute("CREATE ROLE coe_narrowed LOGIN PASSWORD 'coe_narrowed_pw' NOSUPERUSER NOBYPASSRLS");
                 ctx.execute("GRANT USAGE ON SCHEMA nexus TO coe_narrowed");
                 ctx.execute("GRANT SELECT ON nexus.chunks TO coe_narrowed");
                 ctx.execute("GRANT SELECT, UPDATE ON nexus.data_moves TO coe_narrowed");
