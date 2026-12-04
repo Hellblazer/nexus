@@ -656,6 +656,11 @@ public final class Main {
         // Which accessor a reader uses: code that runs before the completion check below exists reads THIS
         // Gate3Latch (latched(), pciOff()), already read, never a guess (the gate3 adapter above does, then reads the check); code wired after it reads completionCheck.gate3Latched(), which is seeded
         // from this same object and sticky once true. The two agree from the first request of the engine, so no reader sees a window.
+        // RDR-229 P4.0 stage A (nexus-p2m1x.34): the boot floor, bound BEFORE the listener starts. It reads the completion check through the same reference
+        // the gate 3 signal reads, and answers closed while that is unset, so in the window between the listener and the check's first sample no
+        // collection-scoped route serves with the floor unknown. The engine never exits at boot for it: the worker and the reconciler below start after
+        // service.start() and are what the floor waits for.
+        service.bootFloor(dev.nexus.service.datamove.BootFloor.over(completionRef::get));
         service.start();
         // The read half runs in every engine, whatever NX_SEARCH_PCI says: one read now, then one per
         // NX_SEARCH_PCI_SWEEP_SECONDS. Started after the service so the pool is serving; stopped in the

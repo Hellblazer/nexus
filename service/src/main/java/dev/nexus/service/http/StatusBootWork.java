@@ -19,7 +19,16 @@ public final class StatusBootWork {
 
     /** Binds the three suppliers to the registry {@code bootWork} holds now, and returns the handler. */
     public static StatusHandler bind(StatusHandler status, Supplier<BootWorkRegistry> bootWork) {
+        return bind(status, bootWork, () -> null);
+    }
+
+    /**
+     * As above, and binds {@code boot_floor} (RDR-229 P4.0 stage A) to the floor {@code floor} holds now; a null floor omits the field, which a client
+     * reads as "this engine has no floor".
+     */
+    public static StatusHandler bind(StatusHandler status, Supplier<BootWorkRegistry> bootWork, Supplier<dev.nexus.service.datamove.BootFloor> floor) {
         return status
+            .bootFloor(() -> { var f = floor.get(); return f == null ? null : f.state().statusJson(); })
             .bootWork(() -> { var w = bootWork.get(); return w == null ? List.of() : w.snapshot(); })
             .rdr229Completion(() -> { var w = bootWork.get(); return w == null ? null : w.rdr229Completion(); })
             .dataMovesNeedOperator(() -> { var w = bootWork.get(); return w == null ? List.of() : w.dataMovesNeedOperator(); });

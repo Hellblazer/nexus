@@ -363,3 +363,61 @@ def retired_no_successor_error_from_body(status: int | None, body: Any) -> Retir
     return RetiredNoSuccessorError(
         name, cid if isinstance(cid, int) and not isinstance(cid, bool) else None, engine_body=body,
     )
+
+
+#: What each condition of the engine's boot floor waits for, by the value the engine sends in ``missing`` (RDR-229 P4.0).
+_BOOT_FLOOR_WAITS: dict[str, str] = {
+    "gate3_latch": "the engine has not finished moving collections to ids (it waits for its stamp moves and its id indexes)",
+    "name_key_drop_move": "the engine is running its last background step, the name-key drop move",
+    "restart": "the engine needs one restart to apply changes it has not applied yet, and the operator orders it",
+    "p35b_list_missing": "this engine build does not name its pending changes, and a restart does not fix that: upgrade the engine",
+    "readiness_unreadable": "the engine has not read its own migration state yet (it has just started, or the read failed)",
+    "p35c_readers_absent": "this engine's id readers are not present",
+}
+
+
+class EngineBootFloorError(RuntimeError):
+    """The engine is serving migration-only and refused a collection-scoped route (503 ``boot_floor``, RDR-229 P4.0).
+
+    Until gate 3 has latched, the name-key drop move has completed and every P3.5b changeset has applied, the engine runs its
+    moves and refuses every route that reads or writes a collection table; the routes that name no collection keep serving.
+    The 503 rides the clients' gateway retry, so a floor that lifts within seconds is never seen; this is what a floor that
+    outlasts the retry becomes at the CLI boundary: one message that says what the engine waits for and where to look, never a
+    traceback. Exposes ``missing`` (the engine's condition names, in the order it sends them)."""
+
+    def __init__(self, missing: tuple[str, ...]) -> None:
+        self.missing = tuple(missing)
+        waits = "; ".join(_BOOT_FLOOR_WAITS.get(m, m) for m in self.missing) or "its migration state"
+        super().__init__(
+            "The engine is serving migration-only: collection operations are refused until it finishes its collection migration "
+            f"(RDR-229). Waiting for: {waits}. Run the command again in a minute or two; `nx doctor` shows where the engine stands."
+        )
+
+
+def boot_floor_error_from_body(status: int | None, body: Any) -> EngineBootFloorError | None:
+    """The typed error for the engine's 503 ``boot_floor`` body, else None.
+
+    Keyed on the status and the body's ``reason`` (an edge's own 503 carries none, and another engine 503 another reason).
+    ``missing`` is read defensively: a body without it is still the floor, with nothing named. Never raises."""
+    from nexus.db.engine_reasons import BOOT_FLOOR_REASON, error_reason  # noqa: PLC0415 — deferred: this module stays import-free for the CLI boundary
+
+    if status != 503 or not isinstance(body, dict) or error_reason(body) != BOOT_FLOOR_REASON:
+        return None
+    raw = body.get("missing")
+    return EngineBootFloorError(tuple(m for m in (raw if isinstance(raw, list) else ()) if isinstance(m, str) and m))
+
+
+def boot_floor_error_from_exception(exc: BaseException) -> EngineBootFloorError | None:
+    """The typed error behind *exc* when it is a client's rendering of the engine's 503 ``boot_floor``, else None.
+
+    Two shapes reach the CLI boundary after the gateway retry gave up: the vector client's ``VectorServiceError`` (``code``,
+    ``engine_body``) and the T2 and catalog clients' ``httpx.HTTPStatusError`` (``response``). Never raises."""
+    body = getattr(exc, "engine_body", None)
+    status = getattr(exc, "code", None)
+    response = getattr(exc, "response", None)
+    if response is not None:
+        try:
+            status, body = response.status_code, response.json()
+        except Exception:  # noqa: BLE001 — an unreadable body is never the floor
+            return None
+    return boot_floor_error_from_body(status, body)
