@@ -144,6 +144,17 @@ class BootFloorTest {
     }
 
     @Test
+    void theFloorIsOnUnlessTheEnvironmentSaysOff_aTypoNeverOpensTheEngine() {
+        assertThat(BootFloor.enabled(k -> null)).as("unset: on").isTrue();
+        assertThat(BootFloor.enabled(k -> "off")).isFalse();
+        assertThat(BootFloor.enabled(k -> "OFF")).isFalse();
+        assertThat(BootFloor.enabled(k -> "of")).as("a typo is on").isTrue();
+        assertThat(BootFloor.enabled(k -> "0")).as("only the word off turns it off").isTrue();
+        assertThat(BootFloor.enabled(k -> "on")).isTrue();
+        assertThat(BootFloor.OFF_ENV).isEqualTo("NX_BOOT_FLOOR");
+    }
+
+    @Test
     void theStatusFieldAndTheRefusalBodyNameTheFloorAndNoCollectionOrTenant() {
         var state = BootFloor.State.refused(List.of("gate3_latch", "name_key_drop_move"));
 

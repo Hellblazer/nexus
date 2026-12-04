@@ -658,7 +658,12 @@ public final class Main {
         // the gate 3 signal reads, and answers closed while that is unset, so in the window between the listener and the check's first sample no
         // collection-scoped route serves with the floor unknown. The engine never exits at boot for it: the worker and the reconciler below start after
         // service.start() and are what the floor waits for.
-        service.bootFloor(dev.nexus.service.datamove.BootFloor.over(completionRef::get));
+        if (dev.nexus.service.datamove.BootFloor.enabled(System::getenv)) {
+            service.bootFloor(dev.nexus.service.datamove.BootFloor.over(completionRef::get));
+        } else {
+            log.warn("event=boot_floor_off env={} detail=\"the boot floor is not bound: collection routes serve before gate 3, the drop move and P3.5b hold\"",
+                    dev.nexus.service.datamove.BootFloor.OFF_ENV);
+        }
         service.start();
         // The read half runs in every engine, whatever NX_SEARCH_PCI says: one read now, then one per
         // NX_SEARCH_PCI_SWEEP_SECONDS. Started after the service so the pool is serving; stopped in the
