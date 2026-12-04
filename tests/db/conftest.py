@@ -14,10 +14,13 @@ which is the exact silent-false-pass the guard exists to prevent.
 """
 from __future__ import annotations
 
+import logging
 import os
 
 import pytest
+import structlog
 
+import nexus.db.http_vector_client as hvc
 from tests.db._service_fixture import (
     jar_freshness_skip_reason,
     unstamped_jar_skip_reason,
@@ -80,3 +83,39 @@ def _service_jar_freshness(
         if _IN_CI:
             pytest.fail(_unstamped_jar_reason)
         pytest.skip(_unstamped_jar_reason)
+
+
+@pytest.fixture
+def owned_hvc_logging(monkeypatch: pytest.MonkeyPatch) -> list[logging.LogRecord]:
+    """Give a test its own logging state for ``nexus.db.http_vector_client`` (nexus-2jomg.7).
+
+    The module logs through ``_log = structlog.get_logger(__name__)``, a lazy proxy. A proxy that an
+    earlier test left bound (``cache_logger_on_first_use``) keeps the processors list and wrapper class of
+    the config it was bound under, so ``structlog.testing.capture_logs()`` and a stdlib-routed
+    configuration never reach it, and the same test passes alone and fails after that earlier test. The
+    once-per-process flags and the stdlib logger's own switches (``disabled``, ``logging.disable``,
+    ``propagate``, filters) carry the same hazard. So the test starts from: structlog's defaults (the
+    autouse ``_restore_structlog_after_test`` puts the session config back afterwards), an unbound proxy
+    in the module, both flags down, and a stdlib logger that is on and unfiltered. Returns the stdlib
+    records the module logger emits, collected by a handler on that logger itself, so a test does not
+    depend on what is installed on the root logger.
+    """
+    structlog.reset_defaults()
+    monkeypatch.setattr(hvc, "_log", structlog.get_logger(hvc.__name__))
+    monkeypatch.setattr(hvc, "_skip_existing_deprecation_logged", False)
+    monkeypatch.setattr(hvc, "_update_chunks_missing_unreported_logged", False)
+    monkeypatch.setattr(logging.root.manager, "disable", logging.NOTSET)
+
+    records: list[logging.LogRecord] = []
+
+    class _Collect(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    stdlib_logger = logging.getLogger(hvc.__name__)
+    handler = _Collect(level=logging.DEBUG)
+    monkeypatch.setattr(stdlib_logger, "disabled", False)
+    monkeypatch.setattr(stdlib_logger, "filters", [])
+    monkeypatch.setattr(stdlib_logger, "level", logging.DEBUG)
+    monkeypatch.setattr(stdlib_logger, "handlers", [handler])
+    return records
