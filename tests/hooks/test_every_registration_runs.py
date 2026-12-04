@@ -5,7 +5,7 @@
 """Every command registration in ``hooks.json`` starts and ends well on a machine that has the plugin and nothing else.
 
 Each registration is run as registered (the real ``uv`` argv, the plugin root substituted, a payload of the shape Claude
-Code sends, the entry's own ``timeout`` as the limit) on a box with no Nexus CLI: an entry whose script is gone, whose
+Code sends, the entry's own ``timeout`` plus 30 s as the process limit, so a slow hook is not caught here) on a box with no Nexus CLI: an entry whose script is gone, whose
 interpreter floor is not met, or whose launcher breaks without the CLI shows up here as a non-zero exit, a traceback or
 a stdout Claude Code cannot read. A registration that fails to start never blocks a prompt or a tool call by its own
 exit code 2, so exit 0 and a quiet benign verdict are the claim.

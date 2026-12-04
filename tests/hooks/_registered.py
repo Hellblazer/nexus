@@ -2,7 +2,8 @@
 """Run a ``conexus/hooks/hooks.json`` registration the way Claude Code does (RDR-258 Phase 6, nexus-2jomg.7).
 
 A test that asks "does this registration make the hook behave" starts the registered argv, with ``${CLAUDE_PLUGIN_ROOT}``
-substituted, a payload on stdin, and the hook's own ``timeout`` as the limit. It never reads the wiring and compares text.
+substituted, a payload on stdin, and the hook's own ``timeout`` plus 30 s of start-up slack as the process limit (the
+registered timeout itself is not asserted here). It never reads the wiring and compares text.
 
 ``Box`` is the machine the hook runs on: an empty home, no Nexus CLI on ``PATH`` and no generation layout, until a test
 puts a fake program in ``bindir`` (:meth:`Box.fake`). ``uv`` stays reachable, since it is the launcher every entry starts.

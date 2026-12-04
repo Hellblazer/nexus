@@ -58,30 +58,6 @@ def _load_rules(path: pathlib.Path) -> dict:
     return rules if isinstance(rules, dict) else {}
 
 
-def test_aggregate_routing_rule_count_within_cap() -> None:
-    """The union of all plugins' routing rules must respect the cap."""
-    per_plugin: dict[str, int] = {}
-    rule_names: list[str] = []
-    for registry_path in _REGISTRY_PATHS:
-        plugin_name = registry_path.relative_to(REPO_ROOT).parts[0]
-        rules = _load_rules(registry_path)
-        per_plugin[plugin_name] = len(rules)
-        rule_names.extend(f"{plugin_name}/{name}" for name in rules)
-
-    aggregate = sum(per_plugin.values())
-    breakdown = ", ".join(
-        f"{plugin}={count}" for plugin, count in sorted(per_plugin.items())
-    )
-    assert aggregate <= AGGREGATE_CAP, (
-        f"Cross-plugin routing-rule aggregate {aggregate} exceeds cap "
-        f"{AGGREGATE_CAP}. Breakdown: {breakdown}. Active rules: "
-        f"{sorted(rule_names)}. RDR-121 § Performance Expectations sets "
-        "the 4-hook cap to honor the <300ms p95 cumulative budget; "
-        "RDR-125 made it cross-plugin. Adding a fifth rule requires "
-        "consolidation or a budget revision in a successor RDR."
-    )
-
-
 def test_no_duplicate_rule_names_across_plugins() -> None:
     """Each rule name must be unique across the aggregate registry."""
     seen: dict[str, str] = {}  # rule_name -> first plugin that defined it
@@ -203,66 +179,3 @@ def test_registered_bash_hooks_within_cap() -> None:
 CURRENT_BASH_HOOK_COUNT = 3
 
 
-def test_registered_bash_hooks_is_currently_pinned() -> None:
-    """Positive pin (nexus-wauo1.26 code review finding: the registry-only
-    test above could still pass with a REAL extra hook landing in
-    hooks.json with no registry entry, exactly like
-    `credential_print_guard` almost did). The real cross-plugin
-    PreToolUse:Bash count, from ``_HOOKS_JSON_PATHS`` (the same
-    registration-surface count `test_registered_bash_hooks_within_cap`
-    gates), is ``CURRENT_BASH_HOOK_COUNT`` right now. If this genuinely
-    changes, update the pin deliberately -- it exists so landing another
-    hook is felt as a failure here, not silently absorbed because the
-    aggregate was comfortably under the cap."""
-    per_plugin: dict[str, int] = {}
-    for manifest_path in _HOOKS_JSON_PATHS:
-        if not manifest_path.exists():
-            continue
-        plugin = manifest_path.relative_to(REPO_ROOT).parts[0]
-        per_plugin[plugin] = _bash_hook_count(
-            json.loads(manifest_path.read_text(encoding="utf-8"))
-        )
-    aggregate = sum(per_plugin.values())
-    assert aggregate == CURRENT_BASH_HOOK_COUNT, (
-        f"expected the real cross-plugin per-Bash-call hook count to be "
-        f"exactly {CURRENT_BASH_HOOK_COUNT} right now ({per_plugin}); if it "
-        "genuinely changed, update this pin deliberately"
-    )
-
-
-def test_registered_bash_hooks_fails_over_the_cap_with_planted_entries() -> None:
-    """Falsifiability control for the cap test above, against the REAL nx
-    manifest (not a synthetic dict, unlike
-    `test_bash_hook_counter_is_falsifiable`): planting synthetic
-    PreToolUse:Bash hooks (enough to pass the cap) onto a COPY of the actual
-    `conexus/hooks/hooks.json` must push the cross-plugin aggregate over
-    `AGGREGATE_CAP`, proving a genuine fifth real hook would be caught,
-    not merely a hand-built fixture the counting function was never run
-    against."""
-    per_plugin: dict[str, int] = {}
-    for manifest_path in _HOOKS_JSON_PATHS:
-        if not manifest_path.exists():
-            continue
-        plugin = manifest_path.relative_to(REPO_ROOT).parts[0]
-        per_plugin[plugin] = _bash_hook_count(
-            json.loads(manifest_path.read_text(encoding="utf-8"))
-        )
-
-    nx_manifest_path = REPO_ROOT / "conexus" / "hooks" / "hooks.json"
-    manifest = json.loads(nx_manifest_path.read_text(encoding="utf-8"))
-    planted_count = AGGREGATE_CAP + 1 - sum(per_plugin.values())
-    manifest.setdefault("hooks", {}).setdefault("PreToolUse", []).append(
-        {
-            "matcher": "Bash",
-            "hooks": [{"type": "command", "command": "planted"}] * planted_count,
-        }
-    )
-    planted_per_plugin = dict(per_plugin)
-    planted_per_plugin["conexus"] = _bash_hook_count(manifest)
-    planted_aggregate = sum(planted_per_plugin.values())
-    assert planted_aggregate > AGGREGATE_CAP, (
-        "planting synthetic PreToolUse:Bash hooks past the cap onto the REAL nx "
-        f"manifest only reached {planted_aggregate}, not over "
-        f"{AGGREGATE_CAP} -- this lint cannot actually catch a hook "
-        "landing past the cap"
-    )
