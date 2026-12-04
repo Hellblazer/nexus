@@ -228,21 +228,28 @@ def test_every_trigger_condition_still_carries_its_destination():
         )
 
 
-def test_the_routing_skill_it_points_at_exists():
-    assert "`orchestration`" in GUIDANCE_IMPERATIVE
-    assert (SKILLS_DIR / "orchestration" / "SKILL.md").is_file()
+def test_every_name_the_session_start_hook_emits_is_a_skill_an_agent_or_a_tool(tmp_path):
+    """Run the registered ``session-start`` hook and read what a user's session receives: every backticked name in it is a conexus skill,
+    a conexus agent, or a registered Nexus tool, so the model is never pointed at nothing, a retired skill included. The
+    ``orchestration`` skill, which the text names as the routing reference, is one of them."""
+    from nexus.hooks.auto_approve import _ALLOWED_TOOLS  # noqa: PLC0415 -- the registered tool names (its drift guard keeps it whole)
+    from tests.hooks._registered import Box, registrations  # noqa: PLC0415 -- the helper starts uv
+
+    box = Box(tmp_path)
+    box.fake("nx-hook", "from nexus._hook_runtime.entry import main\nmain()\n")
+    (hook,) = [r.hook for r in registrations("SessionStart") if r.hook["args"][-1] == "session-start"]
+    proc = box.run(hook, {"hook_event_name": "SessionStart", "source": "startup", "session_id": "guidance"})
+    assert proc.returncode == 0, proc.stderr
+    names = set(re.findall(r"`([^`]+)`", proc.stdout))
+    assert "orchestration" in names, "the session start no longer names the routing skill"
+    assert len(names) >= 10, f"only {sorted(names)} named: the hook printed no guidance"
+    tools = {n.rsplit("__", 1)[-1] for n in _ALLOWED_TOOLS}
+    nowhere = sorted(
+        n for n in names
+        if not (SKILLS_DIR / n / "SKILL.md").is_file() and not (AGENTS_DIR / f"{n}.md").is_file() and n not in tools
+    )
+    assert nowhere == [], f"the session start names {nowhere}: not a skill, an agent or a tool of this plugin"
     assert ROUTING_MD.is_file()
-
-
-def test_guidance_does_not_point_at_a_retired_skill():
-    """nexus-dg7i6.6: a 30-day census found zero model loads of these, and an
-    eval with a true premise loaded them 0 of 3. They are agents or rules now."""
-    for retired in ("using-nx-skills", "`code-review`", "`debugging`", "`development`", "`test-validation`"):
-        assert retired not in GUIDANCE_IMPERATIVE, f"{retired} is a retired skill (nexus-dg7i6.6)"
-        if retired.startswith("`"):
-            assert not (SKILLS_DIR / retired.strip("`")).exists(), f"skills/{retired} came back"
-    assert not (SKILLS_DIR / "using-nx-skills").exists()
-    assert not (SKILLS_DIR / "query").exists()
 
 
 def test_all_destinations_still_reachable_from_the_routing_reference():
