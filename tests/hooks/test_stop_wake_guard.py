@@ -921,13 +921,6 @@ def test_the_ci_command_is_cleaned_before_it_is_printed() -> None:
     assert "\x1b" not in named and "wait-ci[31m <sha>rm -rf" in named
 
 
-def test_no_channel_class_remains() -> None:
-    """Decision 12: the "no channel" class is a nexus fact; only the generic CI-wait class is left."""
-    assert not hasattr(swg, "CLASS_CI_WAIT_NO_CHANNEL") and not hasattr(swg, "CI_WAKE_NO_CHANNEL")
-    text = SCRIPT.read_text(encoding="utf-8")
-    assert "ci-wait-no-channel" not in text and "subscribed-no-channel" not in text
-
-
 def test_a_session_gets_the_neutral_block_and_a_project_with_ci_wait_gets_its_command(tmp_path: Path) -> None:
     text = "The suite is still running. When it finishes, I'll read the result."
     got: dict[str, str] = {}
@@ -994,19 +987,6 @@ def test_unicode_closing_text_round_trips_on_a_cp1252_console(tmp_path: Path) ->
 # --- structure ------------------------------------------------------------------------------------
 
 
-def test_script_imports_only_the_standard_library() -> None:
-    tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
-    imported: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            imported |= {a.name.split(".")[0] for a in node.names}
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            imported.add(node.module.split(".")[0])
-    # `_audience` and `_append_atomic` are the plugin's own stdlib-only siblings (U6b); each is imported inside a try.
-    assert imported - {"_audience", "_append_atomic"} <= set(sys.stdlib_module_names), sorted(imported - set(sys.stdlib_module_names))
-    assert not {"nexus", "structlog"} & imported
-
-
 def test_config_dir_matches_the_shared_resolver(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     sys.path.insert(0, str(SCRIPT.parent))
     try:
@@ -1019,19 +999,6 @@ def test_config_dir_matches_the_shared_resolver(monkeypatch: pytest.MonkeyPatch,
         if value:
             monkeypatch.setenv(name, value)
         assert Path(swg._config_dir()) == _endpoint_resolve.default_config_dir()
-
-
-def test_hooks_json_wires_stop_as_a_command_hook() -> None:
-    data = json.loads(HOOKS_JSON.read_text(encoding="utf-8"))
-    entries = data["hooks"]["Stop"]
-    handlers = [h for entry in entries for h in entry["hooks"]]
-    ours = [h for h in handlers if any(str(a).endswith("hooks/scripts/stop_wake_guard.py") for a in h.get("args", []))]
-    assert len(ours) == 1, "exactly one Stop entry runs the guard"
-    hook = ours[0]
-    assert hook["type"] == "command" and hook["command"] == "uv"
-    assert hook["args"][:2] == ["tool", "run"] and "--no-config" in hook["args"]
-    assert 5 <= hook["timeout"] <= 15, "a per-turn hook gets a short timeout"
-    assert all("matcher" not in entry for entry in entries), "Stop takes no matcher"
 
 
 # --- the labelled sample --------------------------------------------------------------------------

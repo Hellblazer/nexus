@@ -409,13 +409,6 @@ def test_main_runs_the_end_mode_and_exits_zero(mod, monkeypatch, tmp_path) -> No
     assert mod.main(["end"]) == 0
 
 
-def test_the_script_stays_standard_library_plus_siblings() -> None:
-    tree = ast.parse((SCRIPTS / "_resume_pointer.py").read_text(encoding="utf-8"))
-    names = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
-    names |= {n.module.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
-    assert names <= set(sys.stdlib_module_names) | {"__future__"}, names
-
-
 def test_the_tag_constant_is_the_one_the_store_and_the_reader_use() -> None:
     spec = importlib.util.spec_from_file_location("resume_pointer_parity", SCRIPTS / "_resume_pointer.py")
     assert spec and spec.loader

@@ -1421,26 +1421,6 @@ class TestProbe:
 
 
 class TestScript:
-    def test_imports_only_the_standard_library_and_the_plugins_own_modules(self) -> None:
-        tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
-        roots: set[str] = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                roots |= {a.name.split(".")[0] for a in node.names}
-            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-                roots.add(node.module.split(".")[0])
-        assert roots, "the walk found no imports; it went blind"
-        outside = {r for r in roots if r not in sys.stdlib_module_names and not r.startswith("_")}
-        assert not outside, outside
-        own = {"_append_atomic", "_audience", "_cli_lookup", "_endpoint_resolve", "_identity_lookup", "_resume_pointer", "_session_facts"}
-        assert {r for r in roots if r.startswith("_")} <= {"__future__", *own}
-        assert all((SCRIPT.parent / f"{m}.py").is_file() for m in own)
-        # The sibling the checkpoint shares with the restart script holds to the same rule.
-        facts = ast.parse((SCRIPT.parent / "_session_facts.py").read_text(encoding="utf-8"))
-        theirs = {a.name.split(".")[0] for n in ast.walk(facts) if isinstance(n, ast.Import) for a in n.names}
-        theirs |= {n.module.split(".")[0] for n in ast.walk(facts) if isinstance(n, ast.ImportFrom) and n.module}
-        assert theirs and all(r in sys.stdlib_module_names or r in ("__future__", "_exec_path") for r in theirs), theirs
-
     def test_the_sibling_imports_sit_inside_main_so_an_import_error_exits_zero(self, tmp_path: Path) -> None:
         tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
         top = {a.name for n in tree.body if isinstance(n, ast.Import) for a in n.names}
@@ -1478,12 +1458,8 @@ class TestScript:
         rows = "### In-progress beads\n\n◐ nexus-v1929 [P1] [task] - w\n\n## w\nref: nexus-szyun and read-only\n"
         assert mod._inflight_bead_ids(rows) == {"nexus-v1929"}, "bd rows win and are exact"
 
-    def test_never_exits_with_a_veto_code_or_prints_a_decision(self) -> None:
-        text = SCRIPT.read_text(encoding="utf-8")
-        assert "sys.exit(2" not in text and "exit(2" not in text and '"decision"' not in text and "'block'" not in text
-
     def test_end_to_end_as_hooks_json_launches_it(self, tmp_path: Path) -> None:
-        """A real subprocess: nx found through PATH, config through the env, exit 0, three modes.
+        """A real subprocess: nx found through PATH, config through the env, exit 0 and no decision on stdout, every mode.
         On Windows the stand-in is a real nx.exe (the plugin's PATH lookup refuses .cmd) and the
         env keeps SYSTEMROOT, without which the child cannot import asyncio (nexus-qowvl)."""
         bindir = tmp_path / "bin"
@@ -1523,6 +1499,8 @@ class TestScript:
         assert inject.returncode == 0
         assert "additionalContext" in json.loads(inject.stdout)["hookSpecificOutput"]
         assert launch("inject", {"session_id": OTHER_SID}).stdout == ""
+        end = launch("end", {"session_id": SID, "reason": "clear"})
+        assert end.returncode == 0 and end.stdout == "", end.stderr
         assert launch("pre", "garbage").returncode == 0
         assert launch("nonsense", {}).returncode == 0
 

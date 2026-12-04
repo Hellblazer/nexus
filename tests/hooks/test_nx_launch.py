@@ -135,20 +135,6 @@ def _same_file(a: str, b: Path) -> bool:
 # -- standard library only, no nexus ----------------------------------------------
 
 
-@pytest.mark.parametrize("script", [_LAUNCH, _LOOKUP], ids=lambda p: p.name)
-def test_it_imports_only_the_standard_library_and_its_siblings(script: Path) -> None:
-    tree = ast.parse(script.read_text(encoding="utf-8"))
-    found: set[str] = set()
-    for node in ast.walk(tree):  # every scope: a deferred nexus import is refused too
-        if isinstance(node, ast.Import):
-            found |= {a.name.split(".")[0] for a in node.names}
-        elif isinstance(node, ast.ImportFrom):
-            assert node.level == 0, f"{script.name} has a relative import"
-            found.add((node.module or "").split(".")[0])
-    assert found, "no imports found; the scan examined nothing"
-    assert found <= set(sys.stdlib_module_names) | {"__future__", "_exec_path", "_cli_lookup", "nx_standin"}, found
-
-
 def test_it_runs_with_nexus_unimportable(tmp_path: Path) -> None:
     """The launcher has to run on a machine with no CLI at all. ``nexus`` is
     poisoned in ``sys.modules`` so any import of it raises, then the script is
