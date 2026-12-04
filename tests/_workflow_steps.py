@@ -53,3 +53,23 @@ def run_step(step: dict, values: dict[str, str] | None = None, *, cwd: Path | No
     """Execute ``step['run']`` under bash after inlining ``values``, as the runner would."""
     script = render(step["run"], values or {})
     return subprocess.run(["bash", "-c", script], capture_output=True, text=True, cwd=cwd, env=env, check=False)
+
+
+def evaluate_if(expression: str, contexts: dict[str, str], *, cancelled: bool = False) -> bool:
+    """Evaluate a workflow ``if:`` expression of the shape this repository's workflows use.
+
+    Supports ``&&``, ``||``, ``!``, ``==``, ``!=``, ``startsWith(a, b)``, ``cancelled()``, parentheses, single-quoted
+    strings and context reads (``needs.<job>.result``, ``github.<x>``, ``vars.<NAME>``). ``contexts`` maps each context
+    path the expression reads to its value; a path the expression reads that the caller did not give raises
+    ``KeyError`` (a changed expression is loud), and anything else the expression contains raises ``SyntaxError``.
+    """
+    text = expression.strip()
+    if text.startswith("${{") and text.endswith("}}"):
+        text = text[3:-2].strip()
+    py = re.sub(r"\b(needs|github|vars|steps|inputs)\.[A-Za-z0-9_.\-]+", lambda m: f"ctx({m.group(0)!r})", text)
+    py = py.replace("&&", " and ").replace("||", " or ")
+    py = re.sub(r"!(?!=)", " not ", py)
+    py = py.replace("startsWith(", "starts_with(")
+    scope = {"__builtins__": {}, "ctx": contexts.__getitem__, "cancelled": lambda: cancelled,
+             "starts_with": lambda a, b: str(a).lower().startswith(str(b).lower())}
+    return bool(eval(py, scope))  # noqa: S307 - the expression is a checked-in workflow line, names are whitelisted above
