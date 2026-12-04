@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""RDR-258 Phase 6 rewrite: every stdio server entry of ``conexus/.mcp.json`` starts and answers over MCP.
+"""RDR-258 Phase 6 rewrite: each Nexus server entry of ``conexus/.mcp.json`` starts and answers over MCP.
 
 The entry is not compared with a copy of itself. Claude Code substitutes ``${CLAUDE_PLUGIN_ROOT}`` in ``command`` and
 ``args``, spawns them without a shell, and speaks MCP over the pipes; this does the same for each entry, with the Nexus
@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 
 import pytest
@@ -21,15 +22,43 @@ ROOT = Path(__file__).resolve().parent.parent
 PLUGIN_ROOT = ROOT / "conexus"
 ENTRIES: dict[str, dict] = json.loads((PLUGIN_ROOT / ".mcp.json").read_text(encoding="utf-8"))
 
-#: What each server lists once started: the real sequential-thinking server, and the stand-in's two setup tools for
-#: ``nexus`` (``nexus-catalog``'s stand-in offers none, so the notice is not given twice).
+#: What each Nexus server lists once started with the CLI absent: the stand-in's two setup tools for ``nexus``
+#: (``nexus-catalog``'s stand-in offers none, so the notice is not given twice). sequential-thinking's own handshake
+#: runs in tests/test_plugin_mcp_windows_launch.py.
 EXPECTED_TOOLS = {
-    "sequential-thinking": {"sequentialthinking"},
     "nexus": {"setup", "setup_status"},
     "nexus-catalog": set(),
 }
 
-pytestmark = pytest.mark.skipif(shutil.which("uv") is None, reason="uv is a conexus prerequisite")
+#: A server that never answers must fail the test, not hang it.
+DEADLINE_S = 90
+
+
+def _rpc(proc: subprocess.Popen, message: dict) -> dict | None:
+    """Send one message; for a request, read the reply line within DEADLINE_S or kill the server and fail. (The
+    ``_rpc`` of test_plugin_mcp_windows_launch.py reads with no deadline, and killing uv alone does not end a read
+    held open by the process uv started.)"""
+    assert proc.stdin is not None and proc.stdout is not None
+    proc.stdin.write(json.dumps(message) + "\n")
+    proc.stdin.flush()
+    if "id" not in message:
+        return None
+    line: list[str] = []
+    stdout = proc.stdout
+    reader = threading.Thread(target=lambda: line.append(stdout.readline()), daemon=True)
+    reader.start()
+    reader.join(DEADLINE_S)
+    if reader.is_alive():
+        proc.kill()
+        pytest.fail(f"no reply to {message['method']} within {DEADLINE_S} s")
+    assert line and line[0], "the server closed its output before it answered"
+    return json.loads(line[0])
+
+
+@pytest.fixture(autouse=True)
+def _uv_is_present() -> None:
+    if shutil.which("uv") is None:
+        pytest.fail("uv is not available; the plugin's servers launch through it")
 
 
 def _env_without_the_cli(tmp_path: Path) -> dict[str, str]:
@@ -57,19 +86,8 @@ def _env_without_the_cli(tmp_path: Path) -> dict[str, str]:
     return env
 
 
-def _rpc(proc: subprocess.Popen, message: dict) -> dict | None:
-    assert proc.stdin is not None and proc.stdout is not None
-    proc.stdin.write(json.dumps(message) + "\n")
-    proc.stdin.flush()
-    if "id" not in message:
-        return None
-    line = proc.stdout.readline()
-    assert line, "the server closed its output before it answered"
-    return json.loads(line)
-
-
-def test_the_entry_census_is_the_three_servers() -> None:
-    assert set(ENTRIES) == set(EXPECTED_TOOLS)
+def test_the_entry_census_is_the_two_nexus_servers_and_sequential_thinking() -> None:
+    assert set(ENTRIES) == set(EXPECTED_TOOLS) | {"sequential-thinking"}
 
 
 @pytest.mark.parametrize("server", sorted(EXPECTED_TOOLS))
