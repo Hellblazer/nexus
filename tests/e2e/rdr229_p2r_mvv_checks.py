@@ -68,7 +68,7 @@ from nexus.db.http_vector_client import HttpVectorClient
 from nexus.scoring import _resolve_calibration_factors
 from nexus.search_engine import _threshold_for_collection_model, search_cross_corpus
 from nexus.sensitivity import read_sensitivity
-from tests._chunk_seed import _lit, _pg_state, _psql_superuser, collection_id_for, seed_chunks_direct
+from tests._chunk_seed import _lit, _pg_state, _psql_superuser, collection_id_for, seed_chunks_direct, seed_file_include
 from tests._reapable_age import age_chunks_past_grace
 
 pytestmark = [pytest.mark.t2_tenant]
@@ -157,10 +157,10 @@ def _row(tenant: str, name: str) -> dict[str, str] | None:
 
 
 def _insert_row(tenant: str, name: str, *, owner: str, state: str) -> None:
-    """A registry row with exactly *state*, whatever the name says (substrate SQL, not the code under test)."""
-    _sql("INSERT INTO nexus.catalog_collections (tenant_id, name, content_type, owner_id, embedding_model, "
-         f"lifecycle_state) VALUES ({_lit(tenant)}, {_lit(name)}, 'knowledge', {_lit(owner)}, "
-         f"{_lit(ROW_MODEL)}, {_lit(state)})")
+    """A registry row with exactly *state*, whatever the name says: the seed file's ``nx_seed_invalid_collection`` (nexus-clfse.2),
+    the one place a deliberately contradictory row is written, counted and stamped with the registry id."""
+    _sql(seed_file_include() + f"SELECT pg_temp.nx_seed_invalid_collection({_lit(tenant)}, {_lit(name)}, 'knowledge', {_lit(owner)}, "
+         f"{_lit(ROW_MODEL)}, '', {_lit(state)});")
 
 
 def _chunk_count(tenant: str, collection: str) -> int:
@@ -391,8 +391,7 @@ def test_rdr229_p2r_mvv_phase2_half(t2_service_env: str, tmp_path: Path, monkeyp
                                                "embedding_model": ROW_MODEL, "model_version": "v1"})
     ensure_collection_registered(control, kwargs={"content_type": "knowledge", "owner_id": f"p2rctl{suffix}",
                                                   "embedding_model": ROW_MODEL, "model_version": "v1"})
-    _sql(f"UPDATE nexus.catalog_collections SET owner_id = {_lit(ROW_OWNER)} "
-         f"WHERE tenant_id = {_lit(tenant)} AND name = {_lit(name)}")
+    _sql(seed_file_include() + f"SELECT pg_temp.nx_seed_invalid_collection_owner({_lit(tenant)}, {_lit(name)}, {_lit(ROW_OWNER)});")
     # One chunk the row can be read through from the first write (a collection with no chunk has no visible row,
     # item 1's NoRow outcome until P3.8), and the orphan check 3 quarantines.
     orphan = hashlib.sha256(f"{name}/orphan".encode()).hexdigest()

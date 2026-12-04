@@ -9,13 +9,17 @@ carries ``last_written_at = now()``, so :func:`age_chunks_past_grace` pushes it
 back, the way ``tests/_chunk_seed.py`` builds the rows in the first place: by
 substrate SQL, never a write route (a route would restamp it).
 
+Since nexus-clfse.2 step 5 the UPDATEs are the seed file's counted ``pg_temp.nx_seed_age_chunks`` / ``nx_seed_age_orphans`` / ``nx_seed_age_quarantine``
+(``service/src/test/resources/seed/nexus_seed.sql``), which raise when the rows moved are not the rows counted; this module reads the
+counts, loads the file and makes the call.
+
 Only ``last_written_at`` and the chunk's ``nexus.chunk_orphaned_at`` record (written by the
 manifest triggers when a fixture drops an owner row) move: reapable(c) counts the grace from
 the later of the two. ``created_at`` is write-once and some tests pin it.
 """
 from __future__ import annotations
 
-from tests._chunk_seed import _lit, _pg_state, _psql_superuser, ambient_tenant
+from tests._chunk_seed import _lit, _pg_state, _psql_superuser, ambient_tenant, seed_file_include
 
 #: Comfortably past the engine's 30 day default grace window.
 PAST_GRACE_DAYS = 40
@@ -30,39 +34,35 @@ def age_chunks_past_grace(collection: str, *, tenant: str | None = None,
     test would then misread as the grace window working.
     """
     tenant = tenant or ambient_tenant()
-    out = _psql_superuser(
-        _pg_state(),
-        "WITH o AS (UPDATE nexus.chunk_orphaned_at SET orphaned_at = now() - "
-        f"interval '{int(days)} days' WHERE tenant_id = {_lit(tenant)} "
-        f"AND collection = {_lit(collection)} RETURNING 1), "
-        "u AS (UPDATE nexus.chunks SET last_written_at = now() - "
-        f"interval '{int(days)} days' WHERE tenant_id = {_lit(tenant)} "
-        f"AND collection = {_lit(collection)} RETURNING 1) SELECT count(*) FROM u",
-    )
-    aged = int(out)
-    if aged == 0:
+    state = _pg_state()
+    where = f"tenant_id = {_lit(tenant)} AND collection = {_lit(collection)}"
+    chunks = int(_psql_superuser(state, f"SELECT count(*) FROM nexus.chunks WHERE {where}"))
+    if chunks == 0:
         raise AssertionError(
             f"age_chunks_past_grace: no chunk of {collection!r} for tenant {tenant!r}; "
             "seed the chunks first")
-    return aged
+    orphans = int(_psql_superuser(state, f"SELECT count(*) FROM nexus.chunk_orphaned_at WHERE {where}"))
+    interval = f"interval '{int(days)} days'"
+    calls = f"SELECT pg_temp.nx_seed_age_chunks({_lit(tenant)}, {_lit(collection)}, {interval}, {chunks});\n"
+    if orphans:
+        calls += f"SELECT pg_temp.nx_seed_age_orphans({_lit(tenant)}, {_lit(collection)}, {interval}, {orphans});\n"
+    _psql_superuser(state, seed_file_include() + calls)
+    return chunks
 
 
 def age_quarantine_past_expiry(quarantine_collection: str, *, tenant: str | None = None,
                                days: int = 20) -> int:
     """Push the ``quarantined_at`` stamp of every row in *quarantine_collection* back *days* days
-    (the client expiry's cutoff is 14 by default), with substrate SQL. Returns the rows aged and
-    raises on zero, for the same reason :func:`age_chunks_past_grace` does."""
+    (the client expiry's cutoff is 14 by default). Returns the rows aged and raises on zero, for the
+    same reason :func:`age_chunks_past_grace` does."""
     tenant = tenant or ambient_tenant()
-    out = _psql_superuser(
-        _pg_state(),
-        "WITH u AS (UPDATE nexus.chunks SET metadata = jsonb_set(metadata, '{quarantined_at}', "
-        "to_jsonb(to_char((now() AT TIME ZONE 'UTC') - "
-        f"interval '{int(days)} days', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'))) "
-        f"WHERE tenant_id = {_lit(tenant)} AND collection = {_lit(quarantine_collection)} "
-        "RETURNING 1) SELECT count(*) FROM u",
-    )
-    aged = int(out)
-    if aged == 0:
+    state = _pg_state()
+    rows = int(_psql_superuser(
+        state, f"SELECT count(*) FROM nexus.chunks WHERE tenant_id = {_lit(tenant)} AND collection = {_lit(quarantine_collection)}"))
+    if rows == 0:
         raise AssertionError(
             f"age_quarantine_past_expiry: no row in {quarantine_collection!r} for tenant {tenant!r}")
-    return aged
+    _psql_superuser(state, seed_file_include() + (
+        f"SELECT pg_temp.nx_seed_age_quarantine({_lit(tenant)}, {_lit(quarantine_collection)}, "
+        f"interval '{int(days)} days', {rows});\n"))
+    return rows

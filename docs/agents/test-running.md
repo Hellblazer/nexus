@@ -385,14 +385,20 @@ clone after a real second apply) and the edges.
 
 ### Seeding chunks, Java side
 
-Java engine tests use `PgContainerHelper.insertChunks` (typed jOOQ), which is a
-looser twin, NOT the same contract: it runs as the connection's role (the
-superuser in the existing callers, so RLS does not apply), leaves an existing
-`(tenant, collection, chash)` alone (`ON CONFLICT DO NOTHING`, no text/vector
-replace, no metadata merge, no `retention` reset, no `last_written_at` restamp),
-and picks the embedding column from the vector's width rather than the
-collection's registered model. A Java test that re-seeds a chash must not rely on
-the conflict behavior. A test whose SUBJECT
+Java engine tests use `PgContainerHelper.insertChunks` and the other seeds of `PgContainerHelper`,
+`CollectionIdSeeds` and `ReapableFixtures`. On a schema at or past vectors-068 (the id columns exist) they pass to
+`service/src/test/resources/seed/nexus_seed.sql` (nexus-clfse.2), the one head-schema seeding file for test substrates:
+a session loads it (`SeedFile`) and calls `pg_temp.nx_seed_*`, so a schema change breaks that file and
+`SeedSchemaGuardTest`, in the commit that makes it, and not a hand-kept INSERT. A container migrated only part way
+(the pre-walk fixtures, the upgrade rehearsals) keeps the older INSERT. The file writes the way the store route does:
+it runs as the connection's role (the superuser in the existing callers, so RLS does not apply), stamps the registered
+model and the collection id, picks the embedding column from the collection's registered model, and a chash that exists
+has its text and vector replaced, its metadata merged, `retention` reset and `last_written_at` restamped. A Java test
+that re-seeds a chash therefore sees the route's conflict behavior, not `DO NOTHING`. Two seeds keep their own INSERT
+on purpose: a chunk into a collection whose lifecycle is `quarantine`, or with a quarantine-only metadata key
+(`quarantined_at` and its siblings), because the file refuses those (a quarantine is the engine's own work,
+`nx_seed_quarantine`) and the engine Java tests that probe hand-written quarantine rows are the ones that need them.
+A test whose SUBJECT
 is the route itself (deadline mapping, embed errors, the `{"upserted": N}`
 envelope) cannot move; it asserts the refusal or pre-owns its chashes instead.
 `PgContainerHelper.insertOwnedChunks(ctx, tenant, collection, dim, chashes...)` is the
@@ -405,7 +411,9 @@ supplied-vector branches, the order of the three 4xx checks, log-only mode, the 
 reference-only rows at all (nexus-z0o2p.36 deleted `upsertReferenceOnlyChunk`; `ReferenceOnlyWriterAbsentScanTest` pins
 its absence from main): a test that needs one builds it with `PgContainerHelper.insertReferenceOnlyChunk`;
 the parity tests in `tests/test_chunk_seed.py` compare the route's CONFLICT write against the helper
-(the route refuses a first write); and `tests/test_z0o2p24_reembed_concurrent_supersede.py` pins the
+(the route refuses a first write); the Python helper `tests/_chunk_seed.py` is a thin caller of `nx_seed_chunks` in the same
+file (and `tests/_reapable_age.py` of `nx_seed_age_chunks`, `nx_seed_age_orphans` and `nx_seed_age_quarantine`), so
+those parity tests pin the file; and `tests/test_z0o2p24_reembed_concurrent_supersede.py` pins the
 `nx collection re-embed` answer to a chunk that loses its owner mid-run.
 
 ### Host-run harness write guard

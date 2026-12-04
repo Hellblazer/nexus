@@ -209,8 +209,8 @@ $nx$;
 -- collection_id set (and, on the id key, collection), its metadata merged (stored || incoming), retention reset to 'full' and
 -- last_written_at restamped. NOT modelled: the route's delete_keys (it strips named metadata keys before the merge), and the
 -- twin-key retry (a single session has no racing writer). The route's behaviour is pinned for THIS file by NexusSeedHelperTest
--- (aRepeatWriteFollowsTheStoreRoute..., theConflictArmFollowsTheRoute...). tests/test_chunk_seed.py pins the Python helper
--- tests/_chunk_seed.py, not this file; step 5 of nexus-clfse.2 re-points those parity tests at this file.
+-- (aRepeatWriteFollowsTheStoreRoute..., theConflictArmFollowsTheRoute...) and, through its Python caller tests/_chunk_seed.py
+-- (a thin caller since nexus-clfse.2 step 5), by the parity tests of tests/test_chunk_seed.py.
 -- It writes no manifest row (the chunk has no owner) and refuses a quarantine: a collection whose lifecycle is quarantine, and
 -- metadata with a key only the quarantine functions write (quarantined_at, quarantined_by, reaper_quarantined_at, origin_collection,
 -- origin_collection_id).
@@ -659,6 +659,40 @@ BEGIN
     GET DIAGNOSTICS v_n = ROW_COUNT;
     IF v_n <> 1 THEN
         RAISE EXCEPTION 'nx_seed_age_document_deleted: updated % row(s) for (%, %), wanted 1', v_n, p_tenant, p_tumbler;
+    END IF;
+    RETURN v_n;
+END
+$nx$;
+
+-- nx_seed_age_quarantine(tenant, quarantine_collection, age, expected) -> rows aged: moves the quarantined_at stamp in the metadata of
+-- every chunk of the collection that carries one back to now() - age, in the UTC ISO form to the second the engine writes. For the
+-- client expiry's cutoff (gc_expire_quarantine reads that stamp). A chunk with no stamp is not given one (that would fake a quarantine);
+-- the count must equal expected (required, no default; NULL raises), so a collection whose rows are not all stamped raises. Zero raises.
+CREATE OR REPLACE FUNCTION pg_temp.nx_seed_age_quarantine(
+    p_tenant text, p_collection text, p_age interval, p_expected integer)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $nx$
+DECLARE
+    v_n integer;
+BEGIN
+    IF p_age IS NULL THEN
+        RAISE EXCEPTION 'nx_seed_age_quarantine: an age is required';
+    END IF;
+    IF p_expected IS NULL THEN
+        RAISE EXCEPTION 'nx_seed_age_quarantine: the expected row count is required';
+    END IF;
+    UPDATE nexus.chunks c
+       SET metadata = jsonb_set(c.metadata, '{quarantined_at}',
+                                to_jsonb(to_char((now() AT TIME ZONE 'UTC') - p_age, 'YYYY-MM-DD"T"HH24:MI:SS"Z"')))
+     WHERE c.tenant_id = p_tenant AND c.collection = p_collection AND c.metadata ? 'quarantined_at';
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    IF v_n = 0 THEN
+        RAISE EXCEPTION 'nx_seed_age_quarantine: no stamped row in (%, %)', p_tenant, p_collection;
+    END IF;
+    IF v_n <> p_expected THEN
+        RAISE EXCEPTION 'nx_seed_age_quarantine: expected % stamped row(s) in (%, %), updated %', p_expected, p_tenant, p_collection, v_n;
     END IF;
     RETURN v_n;
 END

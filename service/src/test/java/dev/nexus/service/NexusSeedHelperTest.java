@@ -73,7 +73,7 @@ class NexusSeedHelperTest {
         "nx_seed_tenant", "nx_seed__collection", "nx_seed_collection", "nx_seed_document", "nx_seed_chunks", "nx_seed_reference_chunks",
         "nx_seed_manifest",
         "nx_seed_topics", "nx_seed_aspects", "nx_seed_centroids",
-        "nx_seed_age_chunks", "nx_seed_age_orphans", "nx_seed_age_document_deleted",
+        "nx_seed_age_chunks", "nx_seed_age_orphans", "nx_seed_age_document_deleted", "nx_seed_age_quarantine",
         "nx_seed_quarantine",
         "nx_seed_invalid_collection", "nx_seed_invalid_collection_owner", "nx_seed_invalid_source_uri");
 
@@ -672,6 +672,21 @@ class NexusSeedHelperTest {
         assertThat(ctx.fetchCount(CHUNKS, CHUNKS.TENANT_ID.eq(t), CHUNKS.COLLECTION.eq("quarantine-c1"),
             jsonbGetAttributeAsText(CHUNKS.METADATA, "quarantined_by").isNotNull()
                 .or(jsonbGetAttributeAsText(CHUNKS.METADATA, "reaper_quarantined_at").isNotNull()))).isZero();
+        // aging the stamp: counted, the form the engine writes, and a stamp the rows did not have is never invented
+        expectRaise("expected 3", "nx_seed_age_quarantine", v(t), v("quarantine-c1"), days(20), i(3));
+        expectRaise("an age is required", "nx_seed_age_quarantine", v(t), v("quarantine-c1"), DSL.val(null, SQLDataType.INTERVALDAYTOSECOND), i(2));
+        expectRaise("no stamped row", "nx_seed_age_quarantine", v(t), v("c1"), days(20), i(1));
+        assertThat(call("nx_seed_age_quarantine", v(t), v("quarantine-c1"), days(20), i(2))).isEqualTo(2);
+        for (String aged : ctx.select(jsonbGetAttributeAsText(CHUNKS.METADATA, "quarantined_at")).from(CHUNKS)
+                .where(CHUNKS.TENANT_ID.eq(t), CHUNKS.COLLECTION.eq("quarantine-c1")).fetch(0, String.class)) {
+            // the engine's form (UTC ISO to the second), 20 days back from now, give or take the seconds the call took
+            assertThat(aged).matches("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z");
+            assertThat(java.time.Instant.parse(aged)).isBetween(
+                java.time.Instant.now().minus(java.time.Duration.ofDays(20)).minusSeconds(30),
+                java.time.Instant.now().minus(java.time.Duration.ofDays(20)).plusSeconds(30));
+        }
+        assertThat(ctx.fetchCount(CHUNKS, CHUNKS.TENANT_ID.eq(t), CHUNKS.COLLECTION.eq("c1"),
+            jsonbGetAttributeAsText(CHUNKS.METADATA, "quarantined_at").isNotNull())).as("the owned chunk got no stamp").isZero();
         // and the engine's client-quarantine expiry sees them: it expires exactly the two (the reaper's expiry would have left them)
         var expired = ctx.selectFrom(GC_EXPIRE_QUARANTINE.call(768, t, "quarantine-c1", "c1", STAMP.format(OffsetDateTime.now().minusDays(1)), 1.0, 1_000_000, true))
             .fetchOne();

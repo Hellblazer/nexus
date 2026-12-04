@@ -31,12 +31,14 @@ width (the chunk's presence is what most callers need); ``embed=True`` asks the
 engine's ``/v1/vectors/embed`` route for the real vector, and ``embeddings=``
 stores caller-supplied ones verbatim.
 
-Parity with the route (``PgVectorRepository.upsertChunksInternal``) is pinned by
-``tests/test_chunk_seed.py``: duplicate ids in one call collapse first-wins,
-a conflict replaces text and vector, merges metadata (stored ``||`` incoming),
-resets ``retention`` to ``'full'`` and restamps ``last_written_at``. Not
-reproduced: ``write_with_registration_retry``, so a registration swept between
-this call's registration and its INSERT surfaces as the FK violation.
+Since nexus-clfse.2 step 5 the INSERT is not written here: this module is a thin caller of ``pg_temp.nx_seed_chunks`` in
+``service/src/test/resources/seed/nexus_seed.sql``, the one head-schema seeding file (a schema change breaks that file, once, in the
+commit that makes it). A call carries the file's text into its own psql session and runs one counted function call, so the file's
+row-count assert is the seed's assert. Parity with the route (``PgVectorRepository.upsertChunksInternal``) is pinned by
+``tests/test_chunk_seed.py`` through this caller: duplicate ids in one call collapse first-wins, a conflict replaces text and vector,
+merges metadata (stored ``||`` incoming), resets ``retention`` to ``'full'`` and restamps ``last_written_at``. Not reproduced:
+``write_with_registration_retry``, so a registration swept between this call's registration and its INSERT surfaces as the FK
+violation; the twin-key race (below) is retried here, as the engine's TwinKeyUpsert does.
 """
 from __future__ import annotations
 
@@ -51,7 +53,20 @@ from typing import Any
 
 from tests._engine_substrate import ensure_engine
 
-_EMBED_COLUMN = {384: "embedding_384", 768: "embedding_768", 1024: "embedding_1024"}
+#: The head-schema seeding file (nexus-clfse.2). Test substrates only; never loaded against production.
+SEED_FILE = Path(__file__).resolve().parents[1] / "service" / "src" / "test" / "resources" / "seed" / "nexus_seed.sql"
+
+
+def seed_file_include() -> str:
+    """The seed file's text, to put at the head of a psql script: it defines the session's ``pg_temp.nx_seed_*`` functions. Inline, not
+    ``\\i <path>``, so the script runs through any psql, including one inside a container that cannot see this checkout."""
+    if not SEED_FILE.is_file():
+        raise RuntimeError(f"the seed file is missing: {SEED_FILE}")
+    return SEED_FILE.read_text(encoding="utf-8").rstrip("\n") + "\n"
+
+
+def _text_array(values: Sequence[str]) -> str:
+    return "ARRAY[" + ", ".join(_lit(v) for v in values) + "]::text[]"
 
 #: A subprocess that seeds chunks (``tests/_hg2dw_hard_kill_child.py``) must
 #: reach the PARENT's Postgres: ``ensure_engine()`` is process-memoized, so
@@ -85,14 +100,15 @@ def _lit(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
-def _vector_lit(vec: Sequence[float]) -> str:
-    return "'[" + ",".join(repr(float(x)) for x in vec) + "]'::nexus.vector"
+def _vector_text(vec: Sequence[float]) -> str:
+    """A pgvector literal's text, ``[f1,f2,...]``, the form the seed file takes."""
+    return "[" + ",".join(repr(float(x)) for x in vec) + "]"
 
 
 def _psql_superuser(state: dict, sql: str) -> str:
     proc = subprocess.run(
         [str(Path(state["pg_bin"]) / "psql"), "-h", "127.0.0.1", "-p", str(state["pg_port"]),
-         "-U", state["pg_user"], "-d", state["pg_dbname"], "-v", "ON_ERROR_STOP=1", "-A", "-t", "-1", "-f", "-"],
+         "-U", state["pg_user"], "-d", state["pg_dbname"], "-v", "ON_ERROR_STOP=1", "-A", "-t", "-q", "-1", "-f", "-"],
         input=sql, capture_output=True, text=True, encoding="utf-8", timeout=60,
         env={**os.environ, "PGCLIENTENCODING": "UTF8"},
     )
@@ -177,39 +193,19 @@ def chunks_insert_sql(
     ids: Sequence[str],
     documents: Sequence[str],
     metas: Sequence[dict[str, Any]],
-    embeddings: Sequence[Sequence[float]],
+    embeddings: Sequence[Sequence[float]] | None,
 ) -> str:
-    """The ``INSERT ... ON CONFLICT DO UPDATE`` statement :func:`seed_chunks_direct`
-    runs, for callers that execute SQL against a Postgres of their own (the
-    hermetic-container gates under ``tests/db/``) rather than the shared
-    substrate. The embedding column follows the vectors' width; ids must
-    already be distinct and valid, and the collection registered."""
-    dim = len(embeddings[0])
-    col = _EMBED_COLUMN[dim]
-    # RDR-225: chunks is partitioned by embedding_model and its key carries it, so every row
-    # names the model its collection is registered under. Resolved in SQL from the registry
-    # row, because a caller that registered the collection has already fixed it there; an
-    # unregistered collection yields NULL and the NOT NULL refuses the row, as the old
-    # collection foreign key did.
-    model = (
-        "(SELECT embedding_model FROM nexus.catalog_collections "
-        f"WHERE tenant_id = {_lit(tenant)} AND name = {_lit(collection)})"
-    )
-    cid = collection_id_sql(tenant, collection)
-    rows = ",\n".join(
-        f"({_lit(tenant)}, {_lit(collection)}, decode({_lit(chash)}, 'hex'), "
-        f"{_lit(doc)}, {_vector_lit(vec)}, {_lit(json.dumps(meta))}::jsonb, {model}, {cid})"
-        for chash, doc, vec, meta in zip(ids, documents, embeddings, metas, strict=True)
-    )
+    """The psql script :func:`seed_chunks_direct` runs, for callers that execute SQL against a Postgres of their own (the
+    hermetic-container gates under ``tests/db/``) rather than the shared substrate: it carries the seed file's text, so it
+    must run through ``psql -f -`` and makes one ``pg_temp.nx_seed_chunks`` call. The embedding column and the model come
+    from the collection's registry row, not from the vectors' width; *embeddings* ``None`` means the zero vector. The ids
+    must be valid, and the collection registered."""
+    vectors = "NULL::text[]" if embeddings is None else _text_array([_vector_text(v) for v in embeddings])
+    metadata = "ARRAY[" + ", ".join(f"{_lit(json.dumps(m))}::jsonb" for m in metas) + "]::jsonb[]"
     return (
-        "INSERT INTO nexus.chunks "
-        f"(tenant_id, collection, chash, chunk_text, {col}, metadata, embedding_model, collection_id)\n"
-        f"VALUES {rows}\n"
-        "ON CONFLICT (tenant_id, collection, chash, embedding_model) DO UPDATE SET\n"
-        f"  chunk_text = EXCLUDED.chunk_text, {col} = EXCLUDED.{col},\n"
-        "  metadata = COALESCE(nexus.chunks.metadata, '{}'::jsonb) || EXCLUDED.metadata,\n"
-        "  retention = 'full',\n"
-        "  last_written_at = now();\n"
+        seed_file_include()
+        + f"SELECT pg_temp.nx_seed_chunks({_lit(tenant)}, {_lit(collection)}, {_text_array(ids)}, "
+        f"{_text_array(documents)}, {vectors}, {metadata});\n"
     )
 
 
@@ -267,25 +263,13 @@ def seed_chunks_direct(
 
     ensure_collection_registered(collection)
     dim = registered_dim(tenant, collection)
-    col = _EMBED_COLUMN[dim]
 
-    # First-wins in-batch dedup, like the route: ON CONFLICT cannot touch the
-    # same row twice in one statement.
-    seen: set[str] = set()
-    keep = [i for i in range(len(ids)) if not (ids[i] in seen or seen.add(ids[i]))]
-    ids = [ids[i] for i in keep]
-    documents = [documents[i] for i in keep]
-    metas = [metas[i] for i in keep]
-    if embeddings is not None:
-        embeddings = [embeddings[i] for i in keep]
-
+    # Duplicate ids in one call collapse first-wins inside the seed file, as in the route.
     if embed:
         from nexus.db.http_vector_client import HttpVectorClient
 
         embeddings = HttpVectorClient().embed_for_collection(collection, list(documents))
-    if embeddings is None:
-        embeddings = [[0.0] * dim for _ in ids]
-    for vec in embeddings:
+    for vec in embeddings or ():
         if len(vec) != dim:
             raise ValueError(
                 f"vector of width {len(vec)} for collection {collection!r}, whose registered "
