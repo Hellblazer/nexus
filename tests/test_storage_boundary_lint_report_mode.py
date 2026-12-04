@@ -66,7 +66,7 @@ def test_the_live_tree_is_within_the_line_of_4() -> None:
 
 
 def test_a_site_in_a_file_with_no_entry_still_fails_while_the_total_reports(monkeypatch) -> None:
-    """Kept failing pending Sam: the unlisted-file guard fails below the line; the total reports."""
+    """Kept failing by Sam's ruling: the unlisted-file guard fails below the line; the total reports."""
     _scan_of(monkeypatch, {**lint._TAXONOMY_WRITE_SITE_ALLOWLIST, "src/nexus/new_writer.py": 1})  # one more site, in a new, unlisted file
     with pytest.raises(AssertionError, match=r"Sites in files with no entry:\s+src/nexus/new_writer.py:1: delete_topic"):
         lint.test_no_direct_taxonomy_write_in_a_file_with_no_entry()

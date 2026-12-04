@@ -957,7 +957,7 @@ def _direct_taxonomy_write_sites() -> tuple[dict[str, int], list[str]]:
 
 
 def test_no_direct_taxonomy_write_in_a_file_with_no_entry() -> None:
-    """KEPT FAILING PENDING SAM (board ask colophon/alarm-unlisted-hazard-sites) (RDR-258 Phase 0 step 5): a taxonomy WRITE outside db/ and daemon/ in a file with no
+    """Kept failing by Sam's ruling 2026-12-04 (board ask colophon/alarm-unlisted-hazard-sites, option 1) (RDR-258 Phase 0 step 5): a taxonomy WRITE outside db/ and daemon/ in a file with no
     ``_TAXONOMY_WRITE_SITE_ALLOWLIST`` entry bypasses the single-writer invariant (RDR-128): a real hazard with no red in the window,
     so it fails below the line as before this branch; converting it to a report item is a risk only Sam can accept. A site beyond
     a listed file's budget is a report item in the total below."""

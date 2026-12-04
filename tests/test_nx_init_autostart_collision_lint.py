@@ -51,7 +51,7 @@ removed one, a red develop run (none in the 2026-09-23..11-23 window; the allowl
 ``ALARM_LINE`` (6: today's 4 sites in 3 files plus 2; T2 ``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``, line 13). Below it
 each run prints one report line and lists every file whose live count differs from its ``CONTAINER_ALLOWLIST`` entry: a new site in a
 reviewed container file, a removed site, a stale entry. ``CONTAINER_ALLOWLIST`` stays the reported baseline. A site in a file with NO
-entry (a host-side site, a real collision with the developer's live launchd/systemd unit) is KEPT FAILING PENDING SAM (board ask colophon/alarm-unlisted-hazard-sites)
+entry (a host-side site, a real collision with the developer's live launchd/systemd unit) is kept failing by Sam's ruling 2026-12-04 (board ask colophon/alarm-unlisted-hazard-sites, option 1)
 (``test_every_unguarded_yes_init_site_is_container_executed``, as before this branch): the total reports up to its line, but converting
 that guard to a report item is a risk only Sam can accept.
 """
@@ -234,7 +234,7 @@ def test_every_unguarded_yes_init_site_is_container_executed() -> None:
     """nexus-d5yu5: every `nx init`/`_nx init` invocation under tests/e2e/** or scripts/** that carries -y/--yes without
     --no-autostart must be one of the named migration-rehearsal (Docker-executed) sites. A new site outside the allowlist fails
     loudly, naming the file, the line, and the exact collision mechanism: it never reaches CI red, it reaches the developer's live
-    machine. KEPT FAILING PENDING SAM (board ask colophon/alarm-unlisted-hazard-sites) (RDR-258 Phase 0 step 5): the count below reports up to its line, but a host-side site is a real
+    machine. Kept failing by Sam's ruling 2026-12-04 (board ask colophon/alarm-unlisted-hazard-sites, option 1) (RDR-258 Phase 0 step 5): the count below reports up to its line, but a host-side site is a real
     hazard with no red in the window, and converting it to a report item is a risk only Sam can accept."""
     offenders = [s for s in _scan_repo() if s.file not in CONTAINER_ALLOWLIST]
     assert not offenders, (

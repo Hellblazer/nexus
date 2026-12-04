@@ -937,8 +937,8 @@ _PIPEFAIL_EARLY_EXIT_EXEMPT: frozenset[tuple[str, tuple[str, ...]]] = frozenset(
 # (whole rehearsal scripts deleted at nexus-lgdel.l2 and again at cleanup
 # step 11, nexus-0r1uz); see git blame on this constant for the historical
 # count derivation.
-# KEPT FAILING PENDING SAM (board ask colophon/alarm-pipefail-exempt-ledger; RDR-258 Phase 0 step 5): line 9 covers the `|| true` sites
-# only, so this ledger (37 entries, no ceiling move since 09-23) is still an exact-equality ratchet until Sam rules on it.
+# Kept exact by Sam's ruling 2026-12-04 (board ask colophon/alarm-pipefail-exempt-ledger, option 1; RDR-258 Phase 0 step 5): line 9 covers
+# the `|| true` sites only, so this ledger (37 entries, no ceiling move since 09-23) stays an exact-equality ratchet.
 _PIPEFAIL_EARLY_EXIT_EXEMPT_CEILING = 37
 
 

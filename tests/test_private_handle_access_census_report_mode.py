@@ -65,7 +65,7 @@ def test_the_live_tree_is_within_the_line_of_4() -> None:
 
 
 def test_a_reach_in_a_file_with_no_entry_still_fails_while_the_total_reports(monkeypatch) -> None:
-    """Kept failing pending Sam: the unlisted-file guard fails below the line; the total reports and growth in a listed file reports."""
+    """Kept failing by Sam's ruling: the unlisted-file guard fails below the line; the total reports and growth in a listed file reports."""
     _scan_of(monkeypatch, {**lint.PRIVATE_HANDLE_CENSUS, "src/nexus/new_reach.py": 1})  # one more reach, in a new, unlisted file
     with pytest.raises(AssertionError, match=r"no PRIVATE_HANDLE_CENSUS entry: \['src/nexus/new_reach.py: 1'\]"):
         lint.test_no_private_handle_reach_in_a_file_with_no_entry()

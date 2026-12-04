@@ -97,7 +97,7 @@ def test_a_site_removed_with_its_allowlist_entry_passes_with_nothing_to_report(m
 
 
 def test_a_host_side_site_in_a_file_with_no_entry_still_fails_while_the_total_reports(monkeypatch) -> None:
-    """Kept failing pending Sam: the guard fails below the line, naming the file, line and mechanism; the total still reports."""
+    """Kept failing by Sam's ruling: the guard fails below the line, naming the file, line and mechanism; the total still reports."""
     monkeypatch.setattr(lint, "_scan_repo", lambda: _sites({**lint.CONTAINER_ALLOWLIST, "scripts/brand_new.sh": 1}))
     with pytest.raises(AssertionError) as excinfo:
         lint.test_every_unguarded_yes_init_site_is_container_executed()

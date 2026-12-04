@@ -49,7 +49,7 @@ an exact per-file ledger (no red run in the 2026-09-23..11-23 window; 6 mentions
 plus 2; T2 ``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``, line 16); below it each run prints one report line and lists every
 file whose count differs from ``PG_ALTER_TABLE_ALLOWLIST`` (growth, a file with no entry, a stale entry). The SQLite side is NOT report
 mode and stays failing at zero (Sam's hot rule): no inline SQLite DDL, no ``# epsilon-allow:`` token, ``SQLITE_CONNECT_ALLOWLIST`` empty,
-no SQLite in ``service/``. ``ALTER TABLE`` text in a file with NO ``PG_ALTER_TABLE_ALLOWLIST`` entry is KEPT FAILING PENDING SAM (board ask colophon/alarm-unlisted-hazard-sites)
+no SQLite in ``service/``. ``ALTER TABLE`` text in a file with NO ``PG_ALTER_TABLE_ALLOWLIST`` entry is kept failing by Sam's ruling 2026-12-04 (board ask colophon/alarm-unlisted-hazard-sites, option 1)
 (``test_alter_table_only_in_named_files``), as before this branch: the dumb regex cannot tell PG prose from SQLite, there was no red in
 the window, and converting it to a report item is a risk only Sam can accept. Growth inside a listed file still reports.
 """
@@ -167,7 +167,7 @@ def _assess(live: dict[str, int], ledger: dict[str, int], alarm_line: int = PG_A
 
 
 def test_alter_table_only_in_named_files() -> None:
-    """KEPT FAILING PENDING SAM (board ask colophon/alarm-unlisted-hazard-sites) (RDR-258 Phase 0 step 5): ``ALTER TABLE`` text in a file with no allowlist entry is a hard failure
+    """Kept failing by Sam's ruling 2026-12-04 (board ask colophon/alarm-unlisted-hazard-sites, option 1) (RDR-258 Phase 0 step 5): ``ALTER TABLE`` text in a file with no allowlist entry is a hard failure
     below the line too, as before this branch: if it is PG DDL prose add a named entry with its reason; if it is SQLite it is
     forbidden outright."""
     unlisted = sorted(f"{f}: {n}" for f, n in _count_matches(_ALTER_RE).items() if f not in PG_ALTER_TABLE_ALLOWLIST)

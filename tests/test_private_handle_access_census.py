@@ -50,8 +50,7 @@ REPORT MODE (RDR-258 Phase 0 step 5, nexus-2jomg.1). The census was an exact per
 item 12). The total of reaches now fails only above ``ALARM_LINE`` (4: today's 2 plus 2; T2
 ``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``, line 12). Against ``PRIVATE_HANDLE_CENSUS`` (the reported baseline, 2 sites
 in 3 files) every file whose live count differs (a new reach, a stale entry) and every file the nexus-at2ff sweep fixed that holds one
-again is a report item. A reach in a file with NO entry (a new non-self ``._client`` access, the nexus-at2ff class) is KEPT FAILING PENDING
-SAM (board ask colophon/alarm-unlisted-hazard-sites), as before this branch: a real hazard with no red in the window, and converting it to a report item is a risk only Sam can accept. The scanner's own tests (it sees the tree, it excludes self-access) are not counts and keep failing.
+again is a report item. A reach in a file with NO entry (a new non-self ``._client`` access, the nexus-at2ff class) is kept failing by Sam's ruling 2026-12-04 (board ask colophon/alarm-unlisted-hazard-sites, option 1), as before this branch: a real hazard with no red in the window, and converting it to a report item is a risk only Sam can accept. The scanner's own tests (it sees the tree, it excludes self-access) are not counts and keep failing.
 """
 from __future__ import annotations
 
@@ -243,7 +242,7 @@ def test_private_handle_reach_is_within_its_alarm_line() -> None:
 
 
 def test_no_private_handle_reach_in_a_file_with_no_entry() -> None:
-    """KEPT FAILING PENDING SAM (board ask colophon/alarm-unlisted-hazard-sites) (RDR-258 Phase 0 step 5): the total above reports up to its line, but a NEW non-self ``._client`` /
+    """Kept failing by Sam's ruling 2026-12-04 (board ask colophon/alarm-unlisted-hazard-sites, option 1) (RDR-258 Phase 0 step 5): the total above reports up to its line, but a NEW non-self ``._client`` /
     ``._client_for`` access in a file the census does not list is the nexus-at2ff class, a real hazard with no red in the window, and
     converting it to a report item is a risk only Sam can accept. Growth inside a listed file still reports."""
     unlisted = sorted(f"{f}: {len(h)}" for f, h in _non_self_private_accesses().items() if f not in PRIVATE_HANDLE_CENSUS)

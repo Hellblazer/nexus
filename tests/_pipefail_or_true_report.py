@@ -13,9 +13,9 @@ count fails only above it; a rise or a fall against the lint's ``_PIPEFAIL_OR_TR
 The line counts the ``|| true`` early-exit pipes: the tracked ledger plus any pipe with no entry. A stale entry anchor (it no longer
 resolves, or no longer names a live guarded pipe) and an untracked pipe (listed with the entry to add) are report items below the line.
 Kept failing, in the lint module, and not counts: an early-exit-consumer pipe in a pipefail script that is not an ``|| true`` pipe (the
-SIGPIPE sweep) and an ``|| true`` on an ``if`` condition (it makes the condition always true). KEPT FAILING PENDING SAM (board ask
-colophon/alarm-pipefail-exempt-ledger): the exempt ledger's exact-equality ratchet (``_PIPEFAIL_EARLY_EXIT_EXEMPT``, 37 entries, ceiling
-37, no move since 09-23), which line 9 does not cover. One line is printed on every run in the shared report format (``tests/_report_mode.py``):
+SIGPIPE sweep) and an ``|| true`` on an ``if`` condition (it makes the condition always true). Kept exact by Sam's ruling 2026-12-04 (board ask
+colophon/alarm-pipefail-exempt-ledger, option 1): the exempt ledger's exact-equality ratchet (``_PIPEFAIL_EARLY_EXIT_EXEMPT``, 37
+entries, ceiling 37, no move since 09-23), which line 9 does not cover. One line is printed on every run in the shared report format (``tests/_report_mode.py``):
 
     pipefail_early_exit_consumer_lint value=4 baseline=4 vs_baseline=+0 delta=n/a trend(10)=n/a (no earlier run recorded) alarm_line=6 verdict: ok
 

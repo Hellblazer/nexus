@@ -87,7 +87,7 @@ def test_a_total_above_the_line_fails_naming_the_check_and_the_line(monkeypatch,
 
 
 def test_a_file_with_no_entry_still_fails_while_the_total_reports(monkeypatch) -> None:
-    """Kept failing pending Sam: ALTER TABLE in an unlisted file fails below the line; the total still reports."""
+    """Kept failing by Sam's ruling: ALTER TABLE in an unlisted file fails below the line; the total still reports."""
     monkeypatch.setattr(lint, "_count_matches", lambda pattern: {**lint.PG_ALTER_TABLE_ALLOWLIST, "src/nexus/new_prose.py": 1})
     with pytest.raises(AssertionError, match=r"no named allowlist entry: \['src/nexus/new_prose.py: 1'\]"):
         lint.test_alter_table_only_in_named_files()

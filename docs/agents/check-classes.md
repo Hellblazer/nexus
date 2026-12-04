@@ -401,14 +401,14 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_no_chash_truncation.py` | U | client | a truncated chunk id collides rows a user reads back |
 | `tests/test_no_duplicate_toplevel_defs_lint.py` | A | client | code-shape rule: one top-level binding per name |
 | `tests/test_no_git_config_global_writes_lint.py` | A | test-harness | a rehearsal script wrote git config --global on a dev box |
-| `tests/test_no_new_sqlite.py` | A | client | NO-SQLITE ratchet: an architecture rule, no user failure; the PG ALTER TABLE count is report mode, fails only above 8 (Sam 2026-12-04); the SQLite side stays failing at zero |
+| `tests/test_no_new_sqlite.py` | A | client | NO-SQLITE ratchet: an architecture rule, no user failure; the PG ALTER TABLE count is report mode, fails only above 8 (Sam 2026-12-04); ALTER TABLE in a file with no entry and the SQLite side keep failing (unlisted site: by Sam's ruling 2026-12-04, board ask colophon/alarm-unlisted-hazard-sites, option 1) |
 | `tests/test_no_new_sqlite_report_mode.py` | A | client | tests of the NO-SQLITE ratchet's PG report mode and its 8 alarm line |
 | `tests/test_no_owner_only_mkdir_lint.py` | U | windows | mkdir(mode=0o700) makes a bad ACL on Windows user boxes |
 | `tests/test_no_repo_registry_resurrection.py` | A | client | deleted code stays deleted |
 | `tests/test_node_ids_carry_no_host_path.py` | A | ci | shard partition: node ids carry no host path |
 | `tests/test_nx_backup_pin.py` | U | client | only the nx backup verb may run a backup: no automatic backup on a user's data |
 | `tests/test_nx_bare_exec_lint.py` | U | windows | a bare nx or schtasks spawn runs a planted binary on Windows |
-| `tests/test_nx_init_autostart_collision_lint.py` | A | test-harness | harness nx init clobbers a developer's real autostart unit; the site count is report mode, fails only above 6 (Sam 2026-12-04), a host-side site is a report item |
+| `tests/test_nx_init_autostart_collision_lint.py` | A | test-harness | harness nx init clobbers a developer's real autostart unit; the site count is report mode, fails only above 6 (Sam 2026-12-04); a host-side site in a file with no entry is kept failing by Sam's ruling 2026-12-04 (board ask colophon/alarm-unlisted-hazard-sites, option 1) |
 | `tests/test_nx_init_autostart_collision_lint_report_mode.py` | A | test-harness | tests of the nx-init autostart lint's report mode and its 6 alarm line |
 | `tests/test_nx_required_option_callers_lint.py` | A | release | release gate scripts omitted a required option; class confirmed by Sam 2026-12-04 |
 | `tests/test_nx_required_option_callers_lint_report_mode.py` | A | release | tests of the required-option lint's unresolved report mode and its 5 alarm line |
@@ -422,7 +422,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_pfuns_guard_wiring.py` | A | test-harness | real-config-dir guard wiring |
 | `tests/test_pg_ctl_start.py` | A | test-harness | fixtures start pg_ctl through one helper |
 | `tests/test_pid_alive_single_probe_lint.py` | U | windows | os.kill(pid, 0) on Windows sends CTRL_C to a user's process |
-| `tests/test_pipefail_early_exit_consumer_lint.py` | A | test-harness | shell scripts under pipefail do not pipe into an early-exit consumer; the count of tracked or-true sites is report mode, fails only above 6 (Sam 2026-12-04); an untracked pipe still fails |
+| `tests/test_pipefail_early_exit_consumer_lint.py` | A | test-harness | shell scripts under pipefail do not pipe into an early-exit consumer; the count of tracked or-true sites is report mode, fails only above 6 (Sam 2026-12-04), an untracked or-true pipe is a report item; the exempt ledger of 37 is kept exact by Sam's ruling 2026-12-04 (board ask colophon/alarm-pipefail-exempt-ledger, option 1) |
 | `tests/test_pipefail_early_exit_consumer_lint_report_mode.py` | A | test-harness | tests of the pipefail lint's report mode and its 6 alarm line |
 | `tests/test_plan_audit_guidance_lint.py` | U | plugin | plugin text a user's planner reads must carry the termination contract |
 | `tests/test_plan_template_inline_var_lint.py` | U | plugin | an inline $var in a builtin plan is never substituted: the plan misbehaves for a user |
@@ -436,7 +436,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_plugin_text_operator_records_lint.py` | U | plugin | shipped plugin text names no record only the operator has |
 | `tests/test_privacy_policy_release_date.py` | U | docs | the published privacy policy must not keep a placeholder date |
 | `tests/test_private_file_lint.py` | U | windows | a 0o600 credential write restricts nothing on Windows |
-| `tests/test_private_handle_access_census.py` | A | client | production code must not reach into another object's private handle: code-shape; the total fails only above 4 reaches, every file drift is a report item (Sam 2026-12-04) |
+| `tests/test_private_handle_access_census.py` | A | client | production code must not reach into another object's private handle: code-shape; the total fails only above 4 reaches, every drift in a listed file is a report item (Sam 2026-12-04); a reach in a file with no entry is kept failing by Sam's ruling 2026-12-04 (board ask colophon/alarm-unlisted-hazard-sites, option 1) |
 | `tests/test_private_handle_access_census_report_mode.py` | A | client | tests of the private-handle census's report mode and its 4 alarm line |
 | `tests/test_procedure_front_doors_lint.py` | A | client | code-shape rule for two entry points |
 | `tests/test_process_group_killpg_lint.py` | U | client | a group kill that hits the multiprocessing resource tracker leaks POSIX semaphores machine-wide (exhaustion on macOS) |
@@ -497,7 +497,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_skip_bound_lint_report_mode.py` | A | test-harness | tests of the skip-bound lint's report mode and its 19 alarm line |
 | `tests/test_spawn_tripwire.py` | A | client | a tripwire that only logs when a spawn runs from a stale generation; it never fails a user |
 | `tests/test_stale_dim_table_reference_lint.py` | A | engine | retired table names stay out of the repo |
-| `tests/test_storage_boundary_lint.py` | A | client | no storage opens outside the substrate: architecture rule; the direct taxonomy-write count is report mode, fails only above 4 sites (Sam 2026-12-04) |
+| `tests/test_storage_boundary_lint.py` | A | client | no storage opens outside the substrate: architecture rule; the direct taxonomy-write count is report mode, fails only above 4 sites (Sam 2026-12-04); a write in a file with no entry is kept failing by Sam's ruling 2026-12-04 (board ask colophon/alarm-unlisted-hazard-sites, option 1) |
 | `tests/test_storage_boundary_lint_report_mode.py` | A | client | tests of the storage-boundary lint's taxonomy-write report mode and its 4 alarm line |
 | `tests/test_storage_touch_guard.py` | A | ci | tests of the storage-touch ratchet's guard: CI tenant cost |
 | `tests/test_storage_touch_guard_real_paths.py` | A | ci | the storage-touch guard on the real tenant paths: CI tenant cost |
