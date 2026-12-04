@@ -27,6 +27,7 @@ import java.util.regex.Pattern;
 
 import static dev.nexus.service.jooq.nexus.Routines.catalogSourceFormat;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * nexus-6pfgb.62: the derived {@code source_format} rule has ONE SQL definition, {@code
@@ -56,7 +57,7 @@ class CatalogSourceFormatParityTest {
     private static final String SVC_PASS = "svc_src_format_pass";
 
     /** One row of the matrix; {@code null} stands for SQL NULL on the SQL side and a null reference in Java. */
-    private record In(String contentType, String filePath) {
+    record In(String contentType, String filePath) {
         @Override
         public String toString() {
             return "(" + contentType + ", " + filePath + ")";
@@ -64,7 +65,7 @@ class CatalogSourceFormatParityTest {
     }
 
     /** One row of the shared table: the inputs and the answer the rule must give (null: none). */
-    private record Case(In in, String answer) {}
+    record Case(In in, String answer) {}
 
     /**
      * The rows and their answers, the table the client's tests/test_6pfgb8_23_indexed_meta.py reads too
@@ -83,7 +84,7 @@ class CatalogSourceFormatParityTest {
             }
             List<Case> rows = new ArrayList<>();
             for (JsonNode c : new ObjectMapper().readTree(raw).get("cases")) {
-                rows.add(new Case(new In(text(c, "content_type"), text(c, "file_path")), text(c, "answer")));
+                rows.add(fromRow(c));
             }
             return List.copyOf(rows);
         } catch (IOException e) {
@@ -91,7 +92,12 @@ class CatalogSourceFormatParityTest {
         }
     }
 
-    /** A present JSON null is null; an absent key throws, as the Python reader's KeyError does. */
+    /** One row of the file. An absent key throws, as the Python reader's KeyError does; {@code why} is not read. */
+    static Case fromRow(JsonNode row) {
+        return new Case(new In(text(row, "content_type"), text(row, "file_path")), text(row, "answer"));
+    }
+
+    /** A present JSON null is null; an absent key throws. */
     private static String text(JsonNode row, String field) {
         JsonNode v = row.get(field);
         if (v == null) {
@@ -149,6 +155,24 @@ class CatalogSourceFormatParityTest {
         // Non-vacuity: the matrix exercises each branch of the rule, so an agreement is not an agreement on 'null'.
         assertThat(answers).as("answers the matrix reached").containsExactlyInAnyOrder(
             "pdf", "markdown", "code", "prose", "null");
+    }
+
+    @Test
+    void aRowReadsItsThreeKeys_aPresentNullIsNull_andAnAbsentKeyFailsLoud() throws Exception {
+        var mapper = new ObjectMapper();
+        Case row = fromRow(mapper.readTree(
+            "{\"content_type\": null, \"file_path\": \"a.md\", \"answer\": \"markdown\", \"why\": \"x\"}"));
+        assertThat(row.in()).isEqualTo(new In(null, "a.md"));
+        assertThat(row.answer()).isEqualTo("markdown");
+        assertThat(fromRow(mapper.readTree("{\"content_type\": \"\", \"file_path\": \"\", \"answer\": null}"))
+            .answer()).as("a present JSON null is a null answer").isNull();
+        for (String missing : List.of("content_type", "file_path", "answer")) {
+            var node = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree(
+                "{\"content_type\": \"code\", \"file_path\": \"x\", \"answer\": \"code\"}");
+            node.remove(missing);
+            assertThatThrownBy(() -> fromRow(node)).as("a row without %s", missing)
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("\"" + missing + "\"");
+        }
     }
 
     @Test

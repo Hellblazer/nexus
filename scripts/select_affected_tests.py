@@ -673,9 +673,12 @@ def _service(
     for c in svc:
         if "/src/test/resources/" in c and test_java.is_dir():
             base = c.rsplit("/", 1)[-1]
-            classes.extend(
-                f.stem for f in test_java.rglob("*.java") if base in f.read_text(encoding="utf-8", errors="replace")
-            )
+            for f in test_java.rglob("*.java"):
+                try:
+                    if base in f.read_text(encoding="utf-8", errors="replace"):
+                        classes.append(f.stem)
+                except OSError:
+                    continue
     classes = sorted(set(classes))
     if classes:
         sel.notes.append(
