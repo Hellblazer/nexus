@@ -10,9 +10,17 @@ nexus-cp9b8 shape). Every one of these lines was measured absent on
 """
 from __future__ import annotations
 
+import email
+import json
+import os
+import shutil
+import subprocess
+import sys
 import tomllib
+import zipfile
 from pathlib import Path
 
+import pytest
 from packaging.requirements import Requirement
 
 _REPO = Path(__file__).resolve().parents[1]
@@ -22,13 +30,49 @@ def _text(rel: str) -> str:
     return (_REPO / rel).read_text()
 
 
-def test_reinstall_tool_registers_the_legacy_tree() -> None:
-    text = _text("scripts/reinstall-tool.sh")
-    assert '. "$_INSTALL/legacy.sh"' in text
-    assert "nx_register_legacy_generation" in text, (
-        "the checkout install path no longer registers a legacy uv tree; every "
-        "checkout-driven box goes back to never converging"
+@pytest.mark.skipif(sys.platform == "win32", reason="scripts/reinstall-tool.sh is bash; Windows has install.ps1")
+def test_reinstall_tool_registers_the_legacy_tree(tmp_path: Path) -> None:
+    """The checkout install path must put a legacy ``uv tool install conexus`` tree in the GC ledger, or every
+    checkout-driven box never converges (nexus-hibpr). Run the real script against a stand-in ``uv`` in a scratch
+    HOME: the stand-in builds a real empty venv, records a ``conexus`` distribution with its ``nx`` console script,
+    and reports a ``uv tool dir`` that holds a legacy ``conexus/bin``. The script says it registered that tree, and
+    the GC pass that ends it then finds the ``gen-legacy-uv-tool`` ledger entry and reaps it (nothing holds it)."""
+    legacy = tmp_path / "uvtools" / "conexus"
+    (legacy / "bin").mkdir(parents=True)
+    source = tmp_path / "src"
+    source.mkdir()
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    uv = bindir / "uv"
+    uv.write_text(
+        "#!/bin/sh\n"
+        'case "$1" in\n'
+        f'  venv) for last; do :; done; exec "{sys.executable}" -m venv --without-pip "$last";;\n'
+        f'  tool) [ "$2" = dir ] && echo "{tmp_path / "uvtools"}"; exit 0;;\n'
+        '  pip) [ "$2" = install ] || exit 0\n'
+        '       py=""; while [ $# -gt 0 ]; do [ "$1" = --python ] && py="$2"; shift; done\n'
+        '       [ -n "$py" ] || exit 0\n'
+        '       for sp in "$(dirname "$py")"/../lib/python*/site-packages; do\n'
+        '         mkdir -p "$sp/conexus-1.0.dist-info"\n'
+        "         printf 'Metadata-Version: 2.1\\nName: conexus\\nVersion: 1.0\\n' > \"$sp/conexus-1.0.dist-info/METADATA\"\n"
+        "         printf '[console_scripts]\\nnx = nexus.cli:main\\n' > \"$sp/conexus-1.0.dist-info/entry_points.txt\"\n"
+        "       done;;\n"
+        "esac\n"
+        "exit 0\n"
     )
+    uv.chmod(0o755)
+    env = {
+        "PATH": f"{bindir}{os.pathsep}/usr/bin{os.pathsep}/bin", "HOME": str(tmp_path / "home"),
+        "NX_TOOLS_DIR": str(tmp_path / "tools"), "NX_BIN_DIR": str(tmp_path / "binout"),
+    }
+    done = subprocess.run(
+        ["bash", str(_REPO / "scripts" / "reinstall-tool.sh"), str(source)],
+        capture_output=True, text=True, env=env, check=False, timeout=180,
+    )
+    assert done.returncode == 0, (done.stdout, done.stderr)
+    out = done.stdout + done.stderr
+    assert f"Registered the legacy uv tree for reap once nothing runs from it: {legacy}" in out, out
+    assert "gen-legacy-uv-tool" in out, "the GC pass never saw the registered ledger entry\n" + out
 
 
 def test_self_install_registers_the_legacy_tree_on_the_generation_path() -> None:
@@ -117,96 +161,18 @@ def test_doctor_points_a_reclaimed_shim_at_nx_self_install_not_a_repo_script() -
     assert "reinstall-tool" not in body
 
 
-# nexus-heykz: the three copies of the `av` override agree.
-
-
-def _override_entries_from_toml(path: str) -> list[str]:
-    data = tomllib.loads(_text(path))
-    return sorted(data["tool"]["uv"]["override-dependencies"])
-
-
-def _override_entries_from_overrides_txt() -> list[str]:
-    lines = _text("src/nexus/_install/overrides.txt").splitlines()
-    return sorted(ln.strip() for ln in lines if ln.strip() and not ln.lstrip().startswith("#"))
-
-
-def test_the_av_override_is_identical_across_its_three_homes() -> None:
-    """pyproject's [tool.uv] override protects only checkout runs; the wheel
-    ships src/nexus/_install/overrides.txt for the generation installer and
-    mcpb/pyproject.toml carries its own for the bundle's `uv sync`. Drift
-    between them is exactly how every user install got av (nexus-heykz)."""
-    root = _override_entries_from_toml("pyproject.toml")
-    mcpb = _override_entries_from_toml("mcpb/pyproject.toml")
-    shipped = _override_entries_from_overrides_txt()
-    assert root == mcpb == shipped, (root, mcpb, shipped)
-    assert any(entry.startswith("av;") or entry.startswith("av ") for entry in root)
-
-
-def test_the_pdftext_override_bounds_below_07_and_matches_across_homes() -> None:
-    """GH #1533 / nexus-gqrg0: mineru declares `pdftext>=0.6.3` with no
-    upper bound; pdftext 0.7.1 rewrote `PageChars` into a column-oriented
-    type with no `__iter__`, while mineru's own span_pre_proc.py:60 still
-    iterates `page_chars['chars']` as a list -- every `import mineru`
-    still succeeds and every real parse raises `TypeError: 'PageChars'
-    object is not iterable`. Same three-home parity as the av override
-    above, plus the bound's own ceiling: unlike av's exclusion, a copy of
-    this entry that silently widened to e.g. `<0.8` would reintroduce the
-    exact bug wherever it drifted, so the version range is asserted, not
-    just the package name's presence."""
-    root = _override_entries_from_toml("pyproject.toml")
-    mcpb = _override_entries_from_toml("mcpb/pyproject.toml")
-    shipped = _override_entries_from_overrides_txt()
-    assert root == mcpb == shipped, (root, mcpb, shipped)
-
-    pdftext_entries = [e for e in root if Requirement(e).name == "pdftext"]
-    assert len(pdftext_entries) == 1, root
-    specifier = Requirement(pdftext_entries[0]).specifier
-    assert specifier.contains("0.6.3"), specifier
-    assert not specifier.contains("0.7.0"), specifier
-    assert not specifier.contains("0.7.1"), specifier
-
-
-def test_the_pdftext_bound_travels_as_a_project_dependency() -> None:
-    """GH #1533 round 2 (nexus-gqrg0): the override above is read only from
-    the invoking project's own resolve -- install_generation.sh:162-166 says
-    the override table never reaches installed wheel metadata. A fresh
-    `uv tool install conexus` or any legacy uv-tool layout resolves mineru's
-    unbounded `pdftext>=0.6.3` floor fresh off PyPI regardless of the
-    override, since nothing in Requires-Dist bounds it. The bound must
-    additionally live as an ordinary `[project.dependencies]` entry (the
-    torch declared-but-unimported precedent, pyproject.toml ~:110) so it
-    ships in every wheel's Requires-Dist, not just the checkout/generation
-    override paths.
-
-    nexus-2k66t.4.2: the PDF stack is the ``pdf`` extra now, so the entry
-    lives in ``[project.optional-dependencies] pdf`` (Requires-Dist with
-    ``extra == 'pdf'``): it binds every install that fetches the stack (the
-    on-demand install, ``nx self install --extras pdf``, a bare
-    ``uv tool install "conexus[pdf]"``). The core dependencies must NOT carry
-    it, or the slim install is not slim."""
-    data = tomllib.loads(_text("pyproject.toml"))
-    assert not [d for d in data["project"]["dependencies"] if Requirement(d).name == "pdftext"]
-    deps = data["project"]["optional-dependencies"]["pdf"]
-    pdftext_entries = [d for d in deps if Requirement(d).name == "pdftext"]
-    assert len(pdftext_entries) == 1, (
-        "pyproject.toml [project.optional-dependencies] pdf carries no direct "
-        "`pdftext` entry -- the GH #1533 bound does not travel with the wheel "
-        "to a `conexus[pdf]` install"
-    )
-    specifier = Requirement(pdftext_entries[0]).specifier
-    assert specifier.contains("0.6.3"), specifier
-    assert not specifier.contains("0.7.0"), specifier
-    assert not specifier.contains("0.7.1"), specifier
-
-
-# Install-download trims (2026-10-07 audit, T2 nexus_rdr/install-download-audit-2026-10-07).
-# mineru requires opencv-python and albumentations/albucore require
-# opencv-python-headless; both dists write site-packages/cv2/, so a venv that
-# installs both downloads OpenCV twice and which cv2 wins depends on install
-# order. The override drops opencv-python, leaving headless as the one cv2
-# (mineru calls no highgui function, and headless needs no libGL on a Linux
-# server). albumentations cannot go instead: mineru's unimernet formula model
-# imports it.
+# The override homes (nexus-heykz, nexus-gqrg0 / GH #1533, the 2026-10-07 install-download audit).
+#
+# Three places carry the same `override-dependencies` entries because each is read by a different resolve: the root
+# pyproject.toml (checkout runs and uv.lock), mcpb/pyproject.toml (the bundle's `uv sync`) and the shipped
+# src/nexus/_install/overrides.txt (every generation build, via `uv pip install --overrides`). What each must DO:
+# `av` stays out (PyAV's ffmpeg dylibs collide), exactly one OpenCV dist stays (mineru wants opencv-python,
+# albumentations wants opencv-python-headless, and both write site-packages/cv2/), and pdftext stays below 0.7
+# (0.7.x rewrote PageChars and every real mineru parse raises, GH #1533).
+#
+# So each home is resolved, not read: a probe package set shaped like the real conflict (a `mineru` stand-in that
+# requires opencv-python, pdftext>=0.6.3 and av; an `albumentations` stand-in that requires opencv-python-headless;
+# pdftext 0.6.3 and 0.7.1 both available) is resolved offline from local wheels under the home's own entries.
 
 _OPENCV_DISTS = frozenset({
     "opencv-python",
@@ -215,48 +181,156 @@ _OPENCV_DISTS = frozenset({
     "opencv-contrib-python-headless",
 })
 
+_PLATFORMS = ("linux", "darwin", "win32")
 
-def _excluded_on_every_platform(entry: str, name: str) -> bool:
-    req = Requirement(entry)
-    if req.name != name or req.marker is None:
-        return False
-    return not any(
-        req.marker.evaluate({"sys_platform": plat}) for plat in ("linux", "darwin", "win32")
+#: (name, version, Requires-Dist) of the probe set's wheels.
+_PROBE_WHEELS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("probe-mineru", "1.0", ("opencv-python", "pdftext>=0.6.3", "av")),
+    ("probe-albumentations", "1.0", ("opencv-python-headless",)),
+    ("pdftext", "0.6.3", ()),
+    ("pdftext", "0.7.1", ()),
+    ("opencv-python", "1.0", ()),
+    ("opencv-python-headless", "1.0", ()),
+    ("av", "1.0", ()),
+)
+
+_OVERRIDE_HOMES = ("pyproject.toml", "mcpb/pyproject.toml", "src/nexus/_install/overrides.txt")
+
+
+def _uv() -> str:
+    uv = shutil.which("uv")
+    assert uv, "uv is the package manager of this repository and must be on PATH"
+    return uv
+
+
+def _write_wheel(into: Path, name: str, version: str, requires: tuple[str, ...]) -> None:
+    norm = name.replace("-", "_")
+    info = f"{norm}-{version}.dist-info"
+    metadata = f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n" + "".join(
+        f"Requires-Dist: {r}\n" for r in requires
     )
+    with zipfile.ZipFile(into / f"{norm}-{version}-py3-none-any.whl", "w") as zf:
+        zf.writestr(f"{info}/METADATA", metadata)
+        zf.writestr(f"{info}/WHEEL", "Wheel-Version: 1.0\nGenerator: probe\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+        zf.writestr(f"{info}/RECORD", "")
 
 
-def test_the_opencv_python_exclusion_is_in_all_three_override_homes() -> None:
-    for entries in (
-        _override_entries_from_toml("pyproject.toml"),
-        _override_entries_from_toml("mcpb/pyproject.toml"),
-        _override_entries_from_overrides_txt(),
+def _installable(requirement_lines: str) -> dict[str, str]:
+    """``name -> version`` of every pin (a ``uv export`` or ``uv pip compile`` line) that can fire on some platform.
+
+    uv keeps an overridden-out dist as a pin carrying a never-true marker; what removes it from an install is that
+    marker, so a pin counts only when its marker holds on linux, darwin or win32."""
+    found: dict[str, str] = {}
+    for line in requirement_lines.splitlines():
+        if not line.strip() or line.startswith((" ", "#")):
+            continue
+        req = Requirement(line.strip())
+        if req.marker is not None and not any(req.marker.evaluate({"sys_platform": p}) for p in _PLATFORMS):
+            continue
+        (version,) = [s.version for s in req.specifier]
+        found[req.name] = version
+    return found
+
+
+@pytest.fixture(scope="module")
+def probe_wheels(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    wheels = tmp_path_factory.mktemp("probe-wheels")
+    for name, version, requires in _PROBE_WHEELS:
+        _write_wheel(wheels, name, version, requires)
+    return wheels
+
+
+@pytest.fixture(scope="module", params=_OVERRIDE_HOMES, ids=("root-pyproject", "mcpb-pyproject", "overrides-txt"))
+def resolved_under_home(request: pytest.FixtureRequest, probe_wheels: Path, tmp_path_factory: pytest.TempPathFactory) -> dict[str, str]:
+    """What an install resolves to when it runs under this home's override entries."""
+    home: str = request.param
+    work = tmp_path_factory.mktemp("resolve")
+    uv = _uv()
+    if home.endswith("overrides.txt"):
+        (work / "requirements.in").write_text("probe-mineru\nprobe-albumentations\n")
+        out = subprocess.run(
+            [uv, "pip", "compile", "requirements.in", "--offline", "--no-index", "--find-links", str(probe_wheels),
+             "--overrides", str(_REPO / home), "--python-version", "3.12"],
+            capture_output=True, text=True, cwd=work, check=False,
+        )
+        assert out.returncode == 0, out.stderr
+        return _installable(out.stdout)
+    entries = tomllib.loads((_REPO / home).read_text())["tool"]["uv"]["override-dependencies"]
+    (work / "pyproject.toml").write_text(
+        '[project]\nname = "probe"\nversion = "0"\nrequires-python = ">=3.12"\n'
+        'dependencies = ["probe-mineru", "probe-albumentations"]\n'
+        f"[tool.uv]\npackage = false\noverride-dependencies = {json.dumps(entries)}\n"
+    )
+    for argv in (
+        [uv, "lock", "--offline", "--no-index", "--find-links", str(probe_wheels)],
+        [uv, "export", "--frozen", "--no-hashes"],
     ):
-        assert any(_excluded_on_every_platform(e, "opencv-python") for e in entries), entries
-        assert not any(Requirement(e).name == "opencv-python-headless" for e in entries), entries
+        out = subprocess.run(argv, capture_output=True, text=True, cwd=work, check=False)
+        assert out.returncode == 0, (argv, out.stderr)
+    return _installable(out.stdout)
+
+
+def test_no_override_home_lets_av_into_an_install(resolved_under_home: dict[str, str]) -> None:
+    """nexus-heykz: pyproject's [tool.uv] override protected only checkout runs; every user install got av and its
+    colliding ffmpeg dylibs until the generation installer and the bundle carried the same exclusion."""
+    assert "probe-mineru" in resolved_under_home, "the probe set did not resolve at all"
+    assert "av" not in resolved_under_home, resolved_under_home
+
+
+def test_every_override_home_leaves_exactly_one_opencv_dist(resolved_under_home: dict[str, str]) -> None:
+    """mineru requires opencv-python and albumentations opencv-python-headless; both write site-packages/cv2/, so a
+    venv with both downloads OpenCV twice and which cv2 wins depends on install order. The headless build stays
+    (mineru calls no highgui function; headless needs no libGL on a Linux server)."""
+    assert sorted(set(resolved_under_home) & _OPENCV_DISTS) == ["opencv-python-headless"], resolved_under_home
+
+
+def test_every_override_home_bounds_pdftext_below_07(resolved_under_home: dict[str, str]) -> None:
+    """GH #1533 / nexus-gqrg0: mineru declares `pdftext>=0.6.3` with no upper bound and pdftext 0.7.1 rewrote
+    `PageChars` into a type with no `__iter__`, so every `import mineru` succeeds and every real parse raises
+    `TypeError: 'PageChars' object is not iterable`. With 0.7.1 available, the resolve must still choose 0.6.3."""
+    assert resolved_under_home["pdftext"] == "0.6.3", resolved_under_home
+
+
+@pytest.fixture(scope="module")
+def built_wheel_requires(tmp_path_factory: pytest.TempPathFactory) -> list[Requirement]:
+    """The ``Requires-Dist`` of the wheel this checkout builds."""
+    out = tmp_path_factory.mktemp("wheel")
+    built = subprocess.run(
+        [_uv(), "build", "--wheel", "--out-dir", str(out), str(_REPO)], capture_output=True, text=True, check=False,
+    )
+    assert built.returncode == 0, built.stderr
+    (wheel,) = out.glob("conexus-*.whl")
+    with zipfile.ZipFile(wheel) as zf:
+        (meta_name,) = [n for n in zf.namelist() if n.endswith(".dist-info/METADATA")]
+        meta = email.message_from_bytes(zf.read(meta_name))
+    return [Requirement(r) for r in meta.get_all("Requires-Dist") or []]
+
+
+def test_the_pdftext_bound_travels_in_the_built_wheels_requires_dist(built_wheel_requires: list[Requirement]) -> None:
+    """GH #1533 round 2 (nexus-gqrg0): an override table is read only from the invoking project's own resolve and
+    never reaches installed wheel metadata, so a fresh `uv tool install conexus[pdf]` resolves mineru's unbounded
+    `pdftext>=0.6.3` fresh off PyPI. The bound must ship in the wheel itself: nexus-2k66t.4.2 made the PDF stack the
+    ``pdf`` extra, so it is a ``Requires-Dist: pdftext<0.7,>=0.6.3; extra == 'pdf'`` and no core requirement names
+    pdftext (or the slim install is not slim)."""
+    pdftext = [r for r in built_wheel_requires if r.name == "pdftext"]
+    assert pdftext, "the built wheel carries no pdftext requirement; the GH #1533 bound does not travel with it"
+    for req in pdftext:
+        assert req.marker is not None and req.marker.evaluate({"extra": "pdf"}), req
+        assert not req.marker.evaluate({"extra": ""}), f"{req} binds the core install, not only the pdf extra"
+        assert req.specifier.contains("0.6.3") and not req.specifier.contains("0.7.0"), req.specifier
+        assert not req.specifier.contains("0.7.1"), req.specifier
 
 
 def test_the_lock_resolves_exactly_one_opencv_dist_and_no_av() -> None:
-    """The resolution itself, not only the override text: uv.lock is what CI,
-    the publish job and every checkout install. Exactly one OpenCV dist, the
-    headless one; PyAV stays out (nexus-usppl).
-
-    uv keeps an overridden-out dist as a ``[[package]]`` row; what removes it
-    is that every edge to it carries the never-true marker. So the check walks
-    the dependency edges: a dist is reachable when any edge to it can fire on
-    linux, darwin or win32."""
-    lock = tomllib.loads(_text("uv.lock"))
-    reachable: set[str] = set()
-    for pkg in lock["package"]:
-        edge_lists = [pkg.get("dependencies", [])]
-        edge_lists += list(pkg.get("optional-dependencies", {}).values())
-        for edges in edge_lists:
-            for edge in edges:
-                marker = edge.get("marker")
-                if marker is None or not _excluded_on_every_platform(
-                    f"{edge['name']}; {marker}", edge["name"]
-                ):
-                    reachable.add(edge["name"])
-    assert sorted(reachable & _OPENCV_DISTS) == ["opencv-python-headless"], sorted(
-        reachable & _OPENCV_DISTS
+    """The resolution itself: uv.lock is what CI, the publish job and every checkout install. ``uv export`` renders
+    the install set the lock describes (an overridden-out dist stays listed with a never-true marker, which is what
+    removes it), so what is installed is every pin whose marker can fire on linux, darwin or win32. Exactly one
+    OpenCV dist, the headless one; PyAV stays out (nexus-usppl)."""
+    exported = subprocess.run(
+        [_uv(), "export", "--frozen", "--no-hashes", "--no-emit-project", "--all-extras", "--directory", str(_REPO)],
+        capture_output=True, text=True, check=False,
     )
-    assert "av" not in reachable
+    assert exported.returncode == 0, exported.stderr
+    installed = _installable(exported.stdout)
+    assert sorted(set(installed) & _OPENCV_DISTS) == ["opencv-python-headless"], sorted(set(installed) & _OPENCV_DISTS)
+    assert "av" not in installed
