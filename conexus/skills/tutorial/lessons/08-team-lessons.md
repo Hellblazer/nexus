@@ -1,0 +1,80 @@
+# Lesson 8: Team lessons
+
+## Do
+
+A repository can carry lessons of its own, in a folder called `.nexus/tutorial/`. You will write two small ones in the throwaway repository from lessons 6 and 7, then list them.
+
+Use the sandbox: read `sandbox_dir:` from the progress note, and use it only if it passes the skill's directory test and `<sandbox>/repo` is a git repository. If the line is missing or the path is gone, make a new one. Run these, call the printed path `<sandbox>`, rewrite `sandbox_dir:`, and replace the `created: dir` line with the new path, or add one if `cleanup` removed it:
+
+```text
+python3 -c 'import os, tempfile; print(os.path.realpath(tempfile.mkdtemp(prefix="tutorial-sandbox-")))'
+git init -b main <sandbox>/repo
+git -C <sandbox>/repo config user.name "Tutorial Learner"
+git -C <sandbox>/repo config user.email "tutorial@example.invalid"
+git -C <sandbox>/repo commit --allow-empty -m "first commit"
+```
+
+Everything below lives inside `<sandbox>`, which the `created: dir` line already covers. With the Write tool, make `<sandbox>/repo/.nexus/tutorial/01-example.md`, a lesson in the same five parts as this one:
+
+````markdown
+# Lesson 1: Where am I
+
+## Do
+
+Run `git branch --show-current` and read the name it prints.
+
+## Check
+
+One branch name is printed, such as `main`.
+
+## Why
+
+Know which branch you are on before you commit to it.
+
+## Undo
+
+Nothing to undo.
+
+## Deeper
+
+Ask a teammate where the team keeps its branch rules.
+````
+
+Then make a second file, `<sandbox>/repo/.nexus/tutorial/02-half-written.md`, with the same text under the title `# Lesson 2: Half written` but without the `## Check` part. It is an exercise file, left incomplete so you can see how an incomplete lesson is handled. Commit both:
+
+```text
+git -C <sandbox>/repo add .nexus/tutorial
+git -C <sandbox>/repo commit -m "add team lessons"
+```
+
+Now run the team-lesson listing as the skill describes it, and name this folder as the one to read: `<sandbox>/repo/.nexus/tutorial/`. Say that the temporary repository was read, because after this lesson the listing reads the repository you are working in. Show each file under a label that names it. Do not run the example now.
+
+## Check
+
+Pass is all of these:
+
+- The listing shows `01-example.md`, under a label naming that file, as a lesson you can start.
+- The listing shows `02-half-written.md` as skipped, with the reason `skipped: missing Check`, and does not offer it.
+- The listing says which directory it read.
+
+## Why
+
+A team can keep its own first-day steps next to its code, and everyone who clones the repository gets them. Nexus shows each lesson under the name of the file it came from, because the text belongs to the project and not to nexus. For the same reason a team lesson cannot change nexus's rules: each command is shown first and runs only after you say yes, and so does each Undo. A lesson with a part missing is skipped and named, so a half-written lesson never runs. It pays off when someone new joins: they follow your setup in the same Do, Check, Undo loop that taught them nexus.
+
+## Undo
+
+This is the last lesson that uses the sandbox. Remove it, only after the directory test passes: the real path of `sandbox_dir:` has a final component that starts with `tutorial-sandbox-`, lies inside the real path of the operating system's temporary location, and is the path you were told. This prints the path and `True` when it passes:
+
+```text
+python3 -c 'import os, sys, tempfile; p = os.path.realpath(sys.argv[1]); t = os.path.realpath(tempfile.gettempdir()); print(p, os.path.commonpath([p, t]) == t and p != t and os.path.basename(p).startswith("tutorial-sandbox-"))' <sandbox>
+```
+
+If it prints `True`, remove that exact path, with no wildcard, then delete the `created: dir` and `sandbox_dir:` lines. If you say no, the directory stays until you run `cleanup`:
+
+```text
+rm -rf <sandbox>
+```
+
+## Deeper
+
+[Getting started](https://hellblazer.github.io/nexus/getting-started.html) covers the everyday commands you now have the habit for; this lesson adds how a repository teaches nexus its own steps.
