@@ -236,19 +236,34 @@ def test_each_copy_is_the_source_with_only_the_designed_changes(name: str) -> No
         pytest.fail(f"nexus-{name}.md is not the source plus the designed changes:\n{diff}")
 
 
+def _frontmatter_lines(text: str) -> list[str]:
+    return text.split("\n---\n")[0].split("\n")
+
+
 @pytest.mark.parametrize("name", FIVE)
-def test_the_disallowed_tools_line_gets_skill_on_the_two_reviewers_only(name: str) -> None:
+def test_the_generator_adds_skill_to_disallowed_tools_on_the_two_reviewers_only(name: str) -> None:
+    """What the generator writes for each real source (RDR-261): the reviewers lose the Skill tool, nobody else does."""
+    copy = gen.render_all(SOURCE_DIR)[f"{gen.PREFIX}{name}.md"]
     src = next(line for line in _lf(SOURCE_DIR / f"{name}.md").split("\n") if line.startswith("disallowedTools:"))
-    copy = next(line for line in _lf(DEST_DIR / f"nexus-{name}.md").split("\n") if line.startswith("disallowedTools:"))
-    assert copy == (src.replace("]", ", Skill]") if name in REVIEWERS else src)
-    assert ("Skill" in copy) == (name in REVIEWERS)
+    got = next(line for line in _frontmatter_lines(copy) if line.startswith("disallowedTools:"))
+    assert got == (src.replace("]", ", Skill]") if name in REVIEWERS else src)
+    assert ("Skill" in got) == (name in REVIEWERS)
 
 
 @pytest.mark.parametrize("name", FIVE)
-def test_every_copy_drops_claude_md_and_keeps_the_plugin_agent_memory_setting(name: str) -> None:
-    src, copy = _lf(SOURCE_DIR / f"{name}.md"), _lf(DEST_DIR / f"nexus-{name}.md")
-    assert "omitClaudeMd: true" in copy.split("\n---\n")[0].split("\n")
-    assert ("memory: user" in src.split("\n---\n")[0]) == ("memory: user" in copy.split("\n---\n")[0])
+def test_the_generator_drops_claude_md_and_keeps_the_plugin_agent_memory_setting(name: str) -> None:
+    copy = gen.render_all(SOURCE_DIR)[f"{gen.PREFIX}{name}.md"]
+    src_front = _lf(SOURCE_DIR / f"{name}.md").split("\n---\n")[0].split("\n")
+    front = _frontmatter_lines(copy)
+    assert "omitClaudeMd: true" in front and f"name: {gen.PREFIX}{name}" in front
+    assert ("memory: user" in src_front) == ("memory: user" in front)
+
+
+def test_the_generator_refuses_a_reviewer_source_whose_tool_line_it_cannot_extend(tmp_path: Path) -> None:
+    """The disallowed-tools rule cannot be skipped quietly: a reviewer whose line changed is an error, not a copy."""
+    source = _lf(SOURCE_DIR / "code-review-expert.md").replace("disallowedTools: [mcp__plugin_sn_serena]", "disallowedTools: []")
+    with pytest.raises(ValueError, match="disallowedTools"):
+        gen.render("code-review-expert", source.encode("utf-8"))
 
 
 # -- the fixed site list of the rename table -----------------------------------------------------------------------------------
