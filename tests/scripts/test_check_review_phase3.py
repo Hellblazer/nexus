@@ -29,6 +29,7 @@ CENSUS = {
     "tests/test_structlog_event_names.py": "structlog_event_names",
     "tests/_pipefail_or_true_report.py": "pipefail_early_exit_consumer_lint",
     "tests/test_walk_site_ratchet.py": "walk_site_ratchet",
+    "tests/_cc_validation_scenario_count.py": "cc_validation_plugin_install",
 }
 
 

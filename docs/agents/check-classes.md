@@ -162,7 +162,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 
 ## The table
 
-357 modules: 122 class U, 235 class A.
+359 modules: 122 class U, 237 class A.
 
 | Module | Class | Owner | Why |
 | --- | --- | --- | --- |
@@ -210,6 +210,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `scripts/select_docs_reader_tests.py` | U | ci | the push gate takes the class of the CI job it feeds, and the docs-readers job runs 8 class-U checks; the class-A tests inside it are demoted by removing them from this selection, not by demoting the job |
 | `scripts/skill_routing_census.py` | A | plugin | a measurement instrument for which skills the model loads; it gates nothing a user receives |
 | `scripts/sleep_ratchet.py` | A | test-harness | RDR-258 table: A, hygiene (sleep ratchet) |
+| `tests/_cc_validation_scenario_count.py` | A | test-harness | the cc-validation plugin-install check's scenario count verdict and report line (report mode, alarm line 36; Sam 2026-12-04) |
 | `tests/_collection_name_census_report.py` | A | client | the parse census's verdict, report line and non-vacuity guard (report mode, alarm line 217; Sam 2026-12-04) |
 | `tests/_pipefail_or_true_report.py` | A | test-harness | the pipefail lint's or-true site count verdict and report line (report mode, alarm line 6; Sam 2026-12-04) |
 | `tests/_shard_collection.py` | A | ci | RDR-258 table: A, apparatus (shard partition) |
@@ -268,7 +269,8 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_bounded_subprocess_lint.py` | A | client | code-shape ratchet routing subprocess calls through one helper |
 | `tests/test_builtin_plan_operator_arg_census_lint.py` | U | plugin | a builtin plan with a wrong operator arg name fails for a user |
 | `tests/test_catalog_link_safety_single_source_lint.py` | U | client | one place composes a markdown link from catalog text: injection safety of shipped output |
-| `tests/test_cc_validation_plugin_install.py` | A | test-harness | cc-validation harness rule |
+| `tests/test_cc_validation_plugin_install.py` | A | test-harness | cc-validation harness rule; the scenario count is report mode, fails only above 36 (Sam 2026-12-04); each scenario's classification still fails |
+| `tests/test_cc_validation_plugin_install_report_mode.py` | A | test-harness | tests of the cc-validation scenario count's report mode and its 36 alarm line |
 | `tests/test_cc_validation_review_fixes.py` | A | test-harness | cc-validation harness verdict logic |
 | `tests/test_cc_validation_runner_automation_token.py` | A | test-harness | cc-validation runner environment |
 | `tests/test_cc_validation_scenario32_control.py` | A | test-harness | keeps a harness positive control from vanishing |

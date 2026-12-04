@@ -35,6 +35,8 @@ import subprocess
 
 import pytest
 
+from tests import _cc_validation_scenario_count as scenario_count
+
 #: Roots this file's subprocesses read, which scripts/meta_tests.py's trace cannot see:
 #: the harness scripts its bash runs, the stage list the harness itself names.
 META_SCANS = ("tests/cc-validation", "tests/e2e/lib.sh", "tests/e2e/lib", "conexus", "sn")
@@ -92,11 +94,9 @@ def _dependents() -> dict[str, pathlib.Path]:
 # --- the census ---------------------------------------------------------------
 
 
-def test_the_scenario_set_is_the_one_the_census_examined() -> None:
-    assert len(SCENARIOS) == SCENARIO_COUNT, (
-        f"{len(SCENARIOS)} scenarios, the census examined {SCENARIO_COUNT}: a new scenario must be "
-        "classified (plugin-dependent or not) and CENSUS/SCENARIO_COUNT updated"
-    )
+def test_the_scenario_count_is_within_its_alarm_line() -> None:
+    """Report mode (RDR-258, line 11, tests/_cc_validation_scenario_count.py): fails only above 36; the classification stays pass/fail."""
+    scenario_count.settle(len(SCENARIOS), SCENARIO_COUNT)
 
 
 def test_the_plugin_dependent_scenarios_are_the_census() -> None:
@@ -294,7 +294,7 @@ def test_a_plugin_session_always_writes_a_debug_log() -> None:
 def test_every_scenario_pins_a_default_mode() -> None:
     missing = [p.name for p in SCENARIOS if '"defaultMode"' not in _code(p) and "--permission-mode" not in _code(p)]
     assert not missing, f"scenarios that leave the permission mode to Claude Code's default: {missing}"
-    assert len(SCENARIOS) >= SCENARIO_COUNT
+    assert SCENARIOS, "no cc-validation scenario found"
 
 
 #: Settings modes under which a permission prompt (or its absence) is part of

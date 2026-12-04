@@ -46,6 +46,7 @@ scripts/scrub_check.py
 scripts/select_docs_reader_tests.py
 scripts/skill_routing_census.py
 scripts/sleep_ratchet.py
+tests/_cc_validation_scenario_count.py
 tests/_collection_name_census_report.py
 tests/_pipefail_or_true_report.py
 tests/_shard_collection.py
