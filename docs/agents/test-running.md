@@ -388,7 +388,7 @@ clone after a real second apply) and the edges.
 Java engine tests use `PgContainerHelper.insertChunks` and the other seeds of `PgContainerHelper`,
 `CollectionIdSeeds` and `ReapableFixtures`. On a schema at or past vectors-068 (the id columns exist) they pass to
 `service/src/test/resources/seed/nexus_seed.sql` (nexus-clfse.2), the one head-schema seeding file for test substrates:
-a session loads it (`SeedFile`) and calls `pg_temp.nx_seed_*`, so a schema change breaks that file and
+a session loads it (`SeedFile`) and calls its `nx_seed_` functions in `pg_temp`, so a schema change breaks that file and
 `SeedSchemaGuardTest`, in the commit that makes it, and not a hand-kept INSERT. A container migrated only part way
 (the pre-walk fixtures, the upgrade rehearsals) keeps the older INSERT. The file writes the way the store route does:
 it runs as the connection's role (the superuser in the existing callers, so RLS does not apply), stamps the registered
