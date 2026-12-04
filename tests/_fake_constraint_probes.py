@@ -25,6 +25,7 @@ from nexus.db.inmemory_pipeline import (
     _PIPELINE_NOT_NULL,
     InMemoryPipelineEngine,
 )
+from tests.catalog._link_engine_fake import LINK_CONSTRAINTS, State as LinkState
 
 NOW = "2026-12-01T00:00:00+00:00"
 
@@ -195,9 +196,68 @@ def _pipeline_probes() -> dict[str, Callable[[], None]]:
     return probes
 
 
+# ── catalog_links (tests/catalog/_link_engine_fake.py) ───────────────────────
+
+def _link_row(**over: Any) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "from_tumbler": "1.1.1", "to_tumbler": "1.1.2", "link_type": "cites", "created_by": "t", "from_span": "", "to_span": "",
+    }
+    row.update(over)
+    return row
+
+
+def _link_fake() -> type[LinkState]:
+    """The fake's state with the two documents ``_link_row`` names, so only the constraint under probe can refuse."""
+    LinkState.reset()
+    LinkState.add_document("1.1.1")
+    LinkState.add_document("1.1.2")
+    return LinkState
+
+
+def _not_null_link(column: str) -> Callable[[], None]:
+    def probe() -> None:
+        with refuses(NOT_NULL, column=column):
+            _link_fake().insert_link(_link_row(**{column: None}))
+    return probe
+
+
+def _link_unique() -> None:
+    state = _link_fake()
+    assert state.insert_link(_link_row()) is True
+    with refuses(UNIQUE, constraint="catalog_links_unique"):
+        state.insert_link(_link_row(), on_conflict=None)
+    assert state.insert_link(_link_row(from_span="1-2"), on_conflict="update") is False
+    assert state.insert_link(_link_row(), on_conflict="nothing") is False
+    assert [(lnk["created_by"], lnk["from_span"]) for lnk in state.links] == [("t", "1-2")], (
+        "one row for the key; DO UPDATE replaces the spans, DO NOTHING changes nothing")
+
+
+def _link_fk(column: str, constraint: str) -> Callable[[], None]:
+    def probe() -> None:
+        state = _link_fake()
+        with refuses(FOREIGN_KEY, constraint=constraint):
+            state.insert_link(_link_row(**{column: "9.9.9"}))
+        assert state.links == []
+        state.insert_link(_link_row())
+        state.remove_document("1.1.2")
+        assert state.links == [], "ON DELETE CASCADE"
+    return probe
+
+
+def _link_probes() -> dict[str, Callable[[], None]]:
+    probes: dict[str, Callable[[], None]] = {
+        key("catalog_links", "unique", "catalog_links_unique"): _link_unique,
+        key("catalog_links", "fk", "fk_catalog_links_from_document"): _link_fk("from_tumbler", "fk_catalog_links_from_document"),
+        key("catalog_links", "fk", "fk_catalog_links_to_document"): _link_fk("to_tumbler", "fk_catalog_links_to_document"),
+    }
+    for column in ("from_tumbler", "to_tumbler", "link_type", "created_by"):
+        probes[key("catalog_links", "notnull", column)] = _not_null_link(column)
+    return probes
+
+
 #: ledger key -> the probe that proves the fake refuses what the engine refuses. Keys are unique across fakes (a table
 #: belongs to one fake), so one flat map serves every ledger.
-PROBES: dict[str, Callable[[], None]] = {**_pipeline_probes()}
+PROBES: dict[str, Callable[[], None]] = {**_pipeline_probes(), **_link_probes()}
 
 #: the ledgers of every fake that owes the engine's schema something, in one place the parity test and the probes share.
-LEDGERS: tuple[ConstraintLedger, ...] = (InMemoryPipelineEngine.CONSTRAINTS,)
+LEDGERS: tuple[ConstraintLedger, ...] = (InMemoryPipelineEngine.CONSTRAINTS, LINK_CONSTRAINTS)
