@@ -12,21 +12,35 @@ not only the arithmetic: 213 reports and passes, 217 reports and passes, 218 fai
 """
 from __future__ import annotations
 
+import dataclasses
+import json
 from collections import Counter
 
 import pytest
 
+from tests import _collection_name_census_ledger as ledger_mod
 from tests import _collection_name_census_report as report
+from tests import _collection_name_census_scan as scan
 from tests import _report_mode as rm
+from tests import _report_mode_plugin as plugin
+from tests import test_collection_name_census_cross_roots as cross_roots
 from tests import test_collection_name_parse_census as census
+from tests import test_parse_conformant_collection_name_caller_census as caller_census
 
 pytestmark = pytest.mark.lint
 
 PIN, ALARM = 212, 217
 
 
+@pytest.fixture(autouse=True)
+def _no_ambient_report_files(monkeypatch):
+    """A run of the census's own test under CI must not append these fixture counts to the real job summary or history."""
+    for name in (report.SUMMARY_ENV, report.HISTORY_ENV, report.LABEL_ENV):
+        monkeypatch.delenv(name, raising=False)
+
+
 def _assess(total: int, **extra):
-    return report.assess(live_total=total, pin=PIN, alarm=ALARM, **extra)
+    return report.assess(live_total=total, pin=PIN, alarm_line=ALARM, **extra)
 
 
 # ── the verdict ────────────────────────────────────────────────────────────
@@ -95,9 +109,9 @@ def test_unlabelled_stale_and_unresolved_sites_are_listed_and_pass_below_the_lin
 
 def test_an_alarm_line_below_the_pin_is_refused() -> None:
     with pytest.raises(ValueError, match="below the pin"):
-        report.assess(live_total=212, pin=212, alarm=211)
+        report.assess(live_total=212, pin=212, alarm_line=211)
     with pytest.raises(ValueError, match="must be an integer"):
-        report.assess(live_total=212, pin=212, alarm=True)  # type: ignore[arg-type]
+        report.assess(live_total=212, pin=212, alarm_line=True)  # type: ignore[arg-type]
 
 
 def test_the_committed_pin_and_line_are_sams() -> None:
@@ -176,4 +190,127 @@ def test_the_live_tree_is_within_the_line_and_the_run_prints_one_line() -> None:
     (message,) = [str(w.message) for w in caught]
     fields = rm.parse_report_line(message.splitlines()[0])
     assert fields is not None and fields["verdict"] in {"ok", "report"}
-    assert 100 <= fields["value"] <= report.ALARM_LINE  # a scan that found nothing would be a pass over nothing
+    assert fields["value"] <= report.ALARM_LINE
+    live, resolved, problems = census._live_and_ledger()
+    report.check_resolved(resolved, problems, len(census.LEDGER))  # non-vacuity: the scan read the ledger, not nothing
+    assert sum(live.values()) == fields["value"] > 0
+
+
+# ── where the line goes ────────────────────────────────────────────────────
+
+
+def test_a_run_appends_the_line_to_the_job_summary_and_records_the_history(tmp_path, monkeypatch) -> None:
+    summary, history = tmp_path / "summary.md", tmp_path / "hist" / "history.json"
+    monkeypatch.setenv(report.SUMMARY_ENV, str(summary))
+    monkeypatch.setenv(report.HISTORY_ENV, str(history))
+    for sha, total in (("aaa", 212), ("bbb", 214)):
+        monkeypatch.setenv(report.LABEL_ENV, sha)
+        env = report.environment()
+        out = report.assess(live_total=total, pin=PIN, alarm_line=ALARM, previous_runs=env.previous, label=env.label)
+        report.publish(out, env)
+    assert [(r["label"], r["sites"]) for r in json.loads(history.read_text())] == [("aaa", 212), ("bbb", 214)]
+    text = summary.read_text()
+    assert text.count("### collection-name parse census") == 2 and "value=214 baseline=212 vs_baseline=+2 delta=+2 trend(10)=+2 over 2 runs" in text
+    assert "212, 214" in text and "total: 212 -> 214" in text
+
+
+def test_an_unwritable_summary_does_not_fail_the_check(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setenv(report.SUMMARY_ENV, str(tmp_path))  # a directory
+    env = report.environment()
+    report.publish(report.assess(live_total=212, pin=PIN, alarm_line=ALARM), env)
+    assert "parse-census summary not written" in capsys.readouterr().err
+
+
+def test_without_the_environment_nothing_is_written_and_the_trend_is_unknown() -> None:
+    env = report.environment({})
+    assert env.history is None and env.summary is None and env.previous == ()
+    assert "trend(10)=n/a" in report.assess(live_total=212, pin=PIN, alarm_line=ALARM).line
+
+
+def test_the_plugin_prints_the_value_line_at_line_start_with_an_annotation_unless_ok() -> None:
+    ok = _assess(212).line
+    moved = _assess(213)
+    formatted = "/repo/tests/test_x.py:730: UserWarning: " + moved.report() + "\n  warnings.warn(outcome.report())\n"
+    lines = plugin.report_lines(["something else entirely", formatted, f"/r.py:1: UserWarning: {ok}\n", ""])
+    assert lines == [
+        moved.line, f"::warning title=collection-name-parse-census::{moved.line}", ok,
+    ]
+    assert all(rm.parse_report_line(ln) or ln.startswith("::warning") for ln in lines)
+
+
+def test_the_plugin_is_registered_and_reads_the_controllers_warnings() -> None:
+    from tests import conftest  # noqa: PLC0415 - the registry lives in the root conftest
+
+    assert "tests._report_mode_plugin" in conftest.pytest_plugins
+
+    class Rep:
+        def __init__(self, message: str) -> None:
+            self.message = message
+
+    class Reporter:
+        stats = {"warnings": [Rep("/r.py:7: UserWarning: " + _assess(213).report() + "\n  src\n"), Rep("deprecated thing")]}
+        written: list[str] = []
+
+        def write_line(self, line: str) -> None:
+            self.written.append(line)
+
+    class Config:
+        pass
+
+    reporter = Reporter()
+    plugin.pytest_terminal_summary(reporter, 0, Config())
+    assert reporter.written[0].startswith("collection_name_parse_census value=213") and len(reporter.written) == 2
+    worker = Config()
+    worker.workerinput = {}
+    reporter.written.clear()
+    plugin.pytest_terminal_summary(reporter, 0, worker)
+    assert reporter.written == []
+
+
+# ── non-vacuity, not an alarm line ─────────────────────────────────────────
+
+
+def _with_one_stale_anchor(monkeypatch) -> None:
+    """A removed site leaves its ledger entry behind: the entry's anchor no longer resolves."""
+    entries = list(ledger_mod.LEDGER)
+    i = next(n for n, e in enumerate(entries) if e.shape == "fstring_prefix" and e.cls == "mint")
+    entries[i] = dataclasses.replace(entries[i], anchor=("no such line, the site was removed",))
+    for module in (ledger_mod, census):
+        monkeypatch.setattr(module, "LEDGER", entries)
+
+
+def test_one_removed_site_with_its_ledger_entry_left_behind_reports_and_does_not_fail_any_census_test(monkeypatch) -> None:
+    """The case the 13 reds of the window were: a site is removed, so its anchor is stale. All three tests that read the
+    resolved ledger pass; the census reports the anchor."""
+    _with_one_stale_anchor(monkeypatch)
+    resolved, problems = scan.resolve_sites(scan.REPO_ROOT, list(ledger_mod.LEDGER))
+    assert len(problems) == 1 and resolved, problems
+    cross_roots.test_the_live_exclusions_hold_exactly_the_non_parse_sites_of_the_ledger()
+    caller_census.test_every_direct_caller_is_also_a_labelled_site_of_the_widened_census()
+    with pytest.warns(UserWarning) as caught:
+        census.test_the_parse_site_count_is_within_its_alarm_line()
+    message = str(caught[0].message)
+    assert "verdict: report" in message and "anchor: " in message and "no such line, the site was removed" in message
+
+
+def test_a_scan_that_resolves_no_ledger_entry_fails_all_three(monkeypatch) -> None:
+    broken = [dataclasses.replace(e, anchor=("gone",)) for e in ledger_mod.LEDGER]
+    for module in (ledger_mod, census):
+        monkeypatch.setattr(module, "LEDGER", broken)
+    for test in (
+        cross_roots.test_the_live_exclusions_hold_exactly_the_non_parse_sites_of_the_ledger,
+        caller_census.test_every_direct_caller_is_also_a_labelled_site_of_the_widened_census,
+        census.test_the_parse_site_count_is_within_its_alarm_line,
+    ):
+        with pytest.raises(AssertionError, match="non-vacuity: 0 of "):
+            test()
+
+
+def test_more_than_half_the_ledger_unresolved_fails_and_exactly_half_does_not() -> None:
+    sites = {i: object() for i in range(5)}
+    problems = ["p"] * 5
+    report.check_resolved(sites, problems, 10)  # exactly half: a report item
+    with pytest.raises(AssertionError, match="non-vacuity: 5 of 10 ledger entries resolved, 6 did not"):
+        report.check_resolved(sites, ["p"] * 6, 10)
+    with pytest.raises(AssertionError, match="non-vacuity: 0 of 10"):
+        report.check_resolved({}, [], 10)

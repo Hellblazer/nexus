@@ -162,7 +162,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 
 ## The table
 
-346 modules: 122 class U, 224 class A.
+347 modules: 122 class U, 225 class A.
 
 | Module | Class | Owner | Why |
 | --- | --- | --- | --- |
@@ -210,6 +210,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `scripts/select_docs_reader_tests.py` | U | ci | the push gate takes the class of the CI job it feeds, and the docs-readers job runs 8 class-U checks; the class-A tests inside it are demoted by removing them from this selection, not by demoting the job |
 | `scripts/skill_routing_census.py` | A | plugin | a measurement instrument for which skills the model loads; it gates nothing a user receives |
 | `scripts/sleep_ratchet.py` | A | test-harness | RDR-258 table: A, hygiene (sleep ratchet) |
+| `tests/_collection_name_census_report.py` | A | client | the parse census's verdict, report line and non-vacuity guard (report mode, alarm line 217; Sam 2026-12-04) |
 | `tests/_shard_collection.py` | A | ci | RDR-258 table: A, apparatus (shard partition) |
 | `tests/_storage_touch_fan_in.py` | A | ci | RDR-258 table: A, cost (storage-touch ratchet) |
 | `tests/_storage_touch_guard.py` | A | ci | the storage-touch ratchet's guard: CI tenant cost (RDR-258 table: A, cost) |

@@ -14,6 +14,9 @@ call to either from a module the census has never seen is a site. The fixture
 proofs pin what is and is not a call to a root: an import-resolved call counts,
 a same-named function elsewhere does not, a routing-only function is not a
 root, an instance method is not resolved.
+
+Non-vacuity, which is not an alarm line (RDR-258, nexus-2jomg.1): the live ledger proof reads the ledger resolved to the tree
+and fails only when nothing resolved or more than half the entries did not. A stale anchor is a report item of the census.
 """
 from __future__ import annotations
 
@@ -22,6 +25,7 @@ import pathlib
 import pytest
 
 from tests import _collection_name_census_cross as _cross
+from tests import _collection_name_census_report as _report
 from tests import _collection_name_census_scan as _scan
 
 pytestmark = pytest.mark.lint
@@ -209,7 +213,7 @@ def test_the_live_exclusions_hold_exactly_the_non_parse_sites_of_the_ledger() ->
     from tests._collection_name_census_ledger import LEDGER  # noqa: PLC0415 - heavy import, one test
 
     resolved, problems = _scan.resolve_sites(_scan.REPO_ROOT, list(LEDGER))
-    assert not problems
+    _report.check_resolved(resolved, problems, len(LEDGER))  # non-vacuity, not an alarm line: one stale anchor is a report item of the census
     excl = _cross.root_hit_exclusions()
     non_parse = {k for k, v in resolved.items() if v.cls in _scan.NON_PARSE_CLASSES}
     parse = {k for k, v in resolved.items() if v.cls not in _scan.NON_PARSE_CLASSES}

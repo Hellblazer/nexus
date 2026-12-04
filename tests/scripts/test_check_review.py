@@ -489,6 +489,40 @@ def test_fetch_reads_the_gate_job_log_for_a_numeric_checks_value_line(tmp_path):
     assert any(c.endswith("/jobs/9/logs") for c in calls) and not any(c.endswith("/jobs/10/logs") for c in calls)
 
 
+def test_fetch_reads_the_lint_legs_logs_for_the_parse_censuss_value_line(tmp_path):
+    """The census runs in the blocking lint legs, not the gate: its value line is in those logs (RDR-258 Phase 0 step 5)."""
+    census = "collection_name_parse_census value=212 baseline=212 vs_baseline=+0 delta=n/a trend(10)=n/a (no earlier run recorded) alarm_line=217 verdict: ok"
+    logs = {20: f"noise\n/x.py:730: UserWarning: {census}\n", 21: "no value line here\n", 9: "storage_touch value=5400 baseline=5394 alarm_line=5544 verdict: report\n"}
+    jobs = [{"id": 20, "name": "pytest (lint markers, group 1/2)"}, {"id": 21, "name": "pytest (lint markers, group 2/2)"},
+            {"id": 9, "name": "pytest-gate"}, {"id": 10, "name": "other"}]
+    calls: list[str] = []
+
+    def gh(endpoint: str, binary: bool = False):
+        calls.append(endpoint)
+        if "/workflows/ci.yml/runs" in endpoint:
+            return {"workflow_runs": [{"id": 11, "head_sha": "1" * 40, "created_at": "2026-11-20T10:00:00Z"}], "total_count": 1}
+        if endpoint.endswith("/artifacts?per_page=100"):
+            return {"artifacts": []}
+        if endpoint.endswith("/jobs?per_page=100"):
+            return {"jobs": jobs}
+        return logs[int(endpoint.split("/jobs/")[1].split("/")[0])].encode()
+
+    cr.fetch_artifacts("o/r", date(2026, 11, 1), UNTIL, tmp_path / "o", gh=gh)
+    sha = tmp_path / "o" / ("1" * 40)
+    assert (sha / "test-lint.log").read_text().count("collection_name_parse_census value=212") == 1
+    assert "storage_touch value=5400" in (sha / "pytest-gate.log").read_text()
+    assert not any(c.endswith("/jobs/10/logs") for c in calls)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "develop")
+    head = commit(repo, {"f": "x"}, 5, "c")
+    art = tmp_path / "art"
+    (art / head).mkdir(parents=True)
+    (art / head / "test-lint.log").write_text((sha / "test-lint.log").read_text())
+    snaps, _ = cr.load_snapshots(repo, art, "HEAD", UNTIL)
+    assert snaps and snaps[0].values["collection_name_parse_census"] == (212.0, 217.0)
+
+
 def test_run_gh_only_ever_issues_a_get(monkeypatch):
     seen: list[list[str]] = []
 

@@ -97,6 +97,10 @@ QUARANTINE_REGISTRY = "tests/quarantine.toml"
 DEFAULT_SLUG = "Hellblazer/nexus"
 ARTIFACT_PREFIX = "class-a-items"
 LOG_JOB = "pytest-gate"
+#: A numeric check that runs inside the blocking lint legs (the collection-name parse census, RDR-258 Phase 0 step 5) prints its
+#: value line in those jobs' logs, not the gate's: the two ``pytest (lint markers, group N/2)`` jobs.
+LINT_LOG_JOB_PREFIX = "pytest (lint markers"
+LINT_LOG_NAME = "test-lint"
 TARGET_SHARE = "0.30"
 RDR_FIGURE = {"accounting_runs_max": 122, "other_runs": 286, "accounting_runs": 501, "source": "RDR-258 Phase 1 step 7 (strand B baseline)"}
 DISPOSITIONS = ("delete", "retire-early", "keep")
@@ -105,14 +109,15 @@ RECORD_MARK = "<!-- check-review-record:json -->"
 #: alarm-line key is one. Phase 3 (nexus-2jomg.4) added its four ceilings: sleep, DDL/WAL, file-size and context budgets.
 NUMERIC_MODULES = (
     "tests/_storage_touch_fan_in.py", "scripts/sleep_ratchet.py", "scripts/ddl_ratchet.py", "scripts/file_size_ratchet.py",
-    "scripts/context_budgets.py",
+    "scripts/context_budgets.py", "tests/_collection_name_census_report.py",
 )
 #: The alarm keys a module may carry: ``alarm_line`` in any compound (``alarm_line_tests``, ``alarm_line_migration_ddl_per_worker``),
 #: and the two total-line keys of the file-size exceptions and the context ceilings files (written ``@alarm_...`` there).
 ALARM_KEYS = ("alarm_line", "alarm_excess_lines", "alarm_total_bytes")
 #: A module that prints several value lines is reviewed on one of them: the DDL fan-in's migration DDL (the other, the WAL bytes,
 #: is on the same fan-in's summary, not in a second review row).
-NUMERIC_VALUE_KEYS = {"scripts/ddl_ratchet.py": "migration_ddl_per_worker"}
+NUMERIC_VALUE_KEYS = {"scripts/ddl_ratchet.py": "migration_ddl_per_worker",
+                      "tests/_collection_name_census_report.py": "collection_name_parse_census"}
 #: What steps 1 to 4 of Phase 1 demote, named as the red-run report names them.
 STEPS_1_4 = frozenset({"storage-touch ratchet", "docs_reference_rot", "mode-declarations census", "module_seam"})
 #: Checks another phase owns, by exact check name or module stem (a pattern would catch ``ddl`` in ``middleware``).
@@ -459,7 +464,7 @@ def run_gh(endpoint: str, binary: bool = False) -> Any:
 def fetch_artifacts(slug: str, since: date, until: date, out: Path, gh: Callable[..., Any] = run_gh,
                     log_job: str | None = LOG_JOB, workflow: str = "ci.yml") -> Row:
     """Download the ``class-a-items*`` artifacts of develop's push runs in the window into ``out/<head sha>/``, and (when
-    ``log_job`` is set) that job's ``<name> value=...`` lines for the numeric checks. Writes ``_runs.json`` (head sha and
+    ``log_job`` is set) that job's ``<name> value=...`` lines for the numeric checks, and those of the lint legs. Writes ``_runs.json`` (head sha and
     creation time of every run, for the clock) and ``_fetch.json`` (what could not be read: expired artifacts, runs with
     no artifact, a run list at the API's cap) and returns the second as a dict, also printed to stderr."""
     runs_seen: list[Row] = []
@@ -491,12 +496,18 @@ def fetch_artifacts(slug: str, since: date, until: date, out: Path, gh: Callable
                             wrote = True
             if log_job:
                 jobs = gh(f"repos/{slug}/actions/runs/{run['id']}/jobs?per_page=100").get("jobs", [])
-                for job in (j for j in jobs if j.get("name") == log_job):
+                by_file: dict[str, list[str]] = {}
+                for job in jobs:
+                    name = job.get("name", "")
+                    stem = log_job if name == log_job else LINT_LOG_NAME if name.startswith(LINT_LOG_JOB_PREFIX) else ""
+                    if not stem:
+                        continue
                     log = gh(f"repos/{slug}/actions/jobs/{job['id']}/logs", binary=True).decode(errors="replace")
-                    lines = [ln for ln in log.splitlines() if VALUE_RE.search(ln)]
+                    by_file.setdefault(stem, []).extend(ln for ln in log.splitlines() if VALUE_RE.search(ln))
+                for stem, lines in by_file.items():
                     if lines:
                         dest.mkdir(parents=True, exist_ok=True)
-                        (dest / f"{log_job}.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
+                        (dest / f"{stem}.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
                         wrote = True
             info["with_data"] += wrote
         info["runs"] += len(runs)

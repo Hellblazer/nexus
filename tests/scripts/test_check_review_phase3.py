@@ -16,13 +16,14 @@ from _check_review_fixture import UNTIL, check, commit, git, load
 cr = load()
 REPO = Path(__file__).resolve().parents[2]
 PHASE3 = ("scripts/sleep_ratchet.py", "scripts/ddl_ratchet.py", "scripts/file_size_ratchet.py", "scripts/context_budgets.py")
+CENSUS = "tests/_collection_name_census_report.py"  # RDR-258 Phase 0 step 5: the parse census's line, printed in the lint legs' log
 
 
 def test_the_four_phase_3_scripts_are_numeric_modules_beside_storage_touch():
-    assert cr.NUMERIC_MODULES == ("tests/_storage_touch_fan_in.py", *PHASE3)
+    assert cr.NUMERIC_MODULES == ("tests/_storage_touch_fan_in.py", *PHASE3, CENSUS)
 
 
-@pytest.mark.parametrize("path", PHASE3)
+@pytest.mark.parametrize("path", [*PHASE3, CENSUS])
 def test_each_real_script_is_seen_as_carrying_an_alarm_line(path):
     assert cr.has_alarm_line(path, (REPO / path).read_text(encoding="utf-8")), path
 

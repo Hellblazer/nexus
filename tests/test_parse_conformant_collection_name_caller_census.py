@@ -55,6 +55,10 @@ IS the gate. Every entry below is real (verified independently by
 EXACT (neither a floor a future bead may raise, nor a ratchet expected
 to keep shrinking) -- a NEW caller appearing anywhere is exactly as much
 a regression as one of the ten retired sites coming back.
+
+The one test that reads the parse census's ledger (``test_every_direct_caller_is_also_a_labelled_site_of_the_widened_census``)
+holds a non-vacuity guard, not an alarm line (RDR-258, nexus-2jomg.1): it fails when no ledger entry resolved or more than
+half did not, and a stale anchor is a report item of ``test_collection_name_parse_census.py``.
 """
 from __future__ import annotations
 
@@ -436,12 +440,13 @@ def test_every_direct_caller_is_also_a_labelled_site_of_the_widened_census() -> 
     root of the derived helper set, so each allowlisted caller outside
     ``corpus.py`` (whose own helper calls are not counted) must be a
     ``primitive_call`` site there carrying a class."""
-    from tests import _collection_name_census_scan as scan  # noqa: PLC0415 — keeps the two census modules independent at import time
+    from tests import _collection_name_census_report as report  # noqa: PLC0415 — keeps the two census modules independent at import time
+    from tests import _collection_name_census_scan as scan  # noqa: PLC0415
     from tests._collection_name_census_ledger import LEDGER  # noqa: PLC0415
 
     assert _TARGET in scan.live_parser_helpers()
     resolved, problems = scan.resolve_sites(REPO_ROOT, list(LEDGER))
-    assert not problems
+    report.check_resolved(resolved, problems, len(LEDGER))  # non-vacuity, not an alarm line: one stale anchor is a report item of the census
     by_file, _problems = _resolve_allowed_callers()
     outside = {
         (rel, lineno): content
