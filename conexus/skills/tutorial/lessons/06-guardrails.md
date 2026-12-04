@@ -60,7 +60,7 @@ Subagents run git for you, and a guard decides which git commands they may run. 
 
 ## Undo
 
-Remove the worktree, if its real path lies inside the real path of `sandbox_dir:` (the cleanup guards in the skill apply), then delete its `created: worktree` line:
+Remove the worktree, if its real path lies inside the real path of the `sandbox_dir:` that holds it, which is the one you just made (the cleanup guards in the skill apply), then delete its `created: worktree` line:
 
 ```text
 git -C "<sandbox>/repo" worktree remove "<sandbox>/wt"

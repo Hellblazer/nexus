@@ -2,7 +2,7 @@
 
 ## Do
 
-An agent starts with none of your conversation. Here you give one a brief by writing it to T1, where the agent can read it, and the agent writes one finding back. The agent is one `general-purpose` subagent, started with the Agent tool. It runs on your plan and costs money, so the skill asks for its own yes first, in every storage mode. If you decline, stop here: a skipped lesson writes nothing, and it is offered again on resume.
+An agent starts with none of your conversation. Here you give one a brief by writing it to T1, where the agent can read it, and the agent writes one finding back. The agent is one `general-purpose` subagent, started with the Agent tool. It runs on your plan and costs money, so the skill asks for its own yes first, in every storage mode. If you decline, stop here: a declined lesson writes nothing, and it is offered again on resume.
 
 After the yes:
 
@@ -40,7 +40,9 @@ After the yes:
 
 ## Check
 
-Call `mcp__plugin_conexus_nexus__scratch` with action `list` again. Pass is all three:
+Declined the cost yes: not a pass, and the lesson is not done. Nothing was written, no `lesson_done:` line is written, and the lesson is offered again on resume.
+
+Otherwise call `mcp__plugin_conexus_nexus__scratch` with action `list` again. Pass is all three:
 
 - The finding's 8-character id is on a row whose tag list includes `tutorial`, and that row was not there in step 1. Only `list` prints tags; `get` does not.
 - Action `get` with the finding's id returns a sentence. Whether the sentence is right is not judged.

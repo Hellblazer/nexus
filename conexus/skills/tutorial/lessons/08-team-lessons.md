@@ -4,7 +4,7 @@
 
 A repository can carry lessons of its own, in a folder called `.nexus/tutorial/`. You will write two small ones in the throwaway repository from lessons 6 and 7, then list them.
 
-Use the sandbox: read the newest `sandbox_dir:` line of the progress note, and use it only if it passes the skill's directory test and `<sandbox>/repo` is a git repository. If the path is gone (you ran `cleanup`, or the machine restarted), or exists but fails the test or holds no repository, say which, and make a new sandbox. Keep the old `created: dir` line, because cleanup reports or removes it. Run these, call the printed path `<sandbox>` and put it in double quotes in every command, and add a new `sandbox_dir:` line and a new `created: dir` line for it (use `python` if `python3` is not found):
+Use the sandbox: read the last `sandbox_dir:` line of the progress note, and use it only if it passes the skill's directory test and `<sandbox>/repo` is a git repository. If there is no `sandbox_dir:` line, or the path is gone (you ran `cleanup`, or the machine restarted), or it exists but fails the test or holds no repository, say which, and make a new sandbox. Keep any old `created: dir` line, because cleanup reports or removes it. To make a new sandbox, run these, call the printed path `<sandbox>` and put it in double quotes in every command, and add a new `sandbox_dir:` line and a new `created: dir` line for it (use `python` if `python3` is not found):
 
 ```text
 python3 -c 'import os, tempfile; print(os.path.realpath(tempfile.mkdtemp(prefix="tutorial-sandbox-")))'
@@ -75,6 +75,8 @@ If it prints `True`, remove that exact path, with no wildcard, then delete the `
 ```text
 rm -rf "<sandbox>"
 ```
+
+This removes only the last sandbox. An older tutorial-sandbox directory that a `created: dir` line names, kept by lesson 7 or here, stays until `cleanup`.
 
 ## Deeper
 
