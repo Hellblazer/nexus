@@ -1668,7 +1668,7 @@ class TestPluginRootManifest:
 # preamble <name>`` bash injection and $ARGUMENTS parsing that make
 # `/rdr-gate <id>` a real, argument-taking slash command. Deleting the
 # command would break that; deleting the skill would lose the checklist
-# content test_rdr_audit_skill.py pins across both files. nexus-cnzei.6 renamed the skill side instead — same strategy
+# content the deleted test_rdr_audit_skill.py (RDR-258 Phase 6) pinned across both files. nexus-cnzei.6 renamed the skill side instead — same strategy
 # nexus-cnzei.4 already used for the "debug"/"research"/"review" verb
 # skills: conexus/skills/rdr-gate/ -> rdr-gate-checklist/ (and
 # rdr-fix-checklist, rdr-accept-checklist, rdr-audit-checklist), each

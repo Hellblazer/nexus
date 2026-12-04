@@ -413,3 +413,19 @@ def test_ci_runs_the_pipefail_lint_through_the_lint_bucket() -> None:
     reg = _registry()
     twin = next(c for c in reg["check"] if c["id"] == "pipefail-lint")
     assert twin["twin"] == "partial", "the twin runs one file of the lint bucket, not the bucket"
+
+
+def test_the_leg_a_twin_matches_the_engine_release_skill_and_the_real_cache_switch() -> None:
+    reg = _registry()
+    leg = next(c for c in reg["check"] if c["id"] == "upgrade-boot-writes-leg-a")
+    assert not leg.get("workflow"), "leg A is a release-skill gate, not a CI step"
+    text = "\n".join(leg["command"])
+    assert "NX_GATE_JAR_CACHE=off" in text, "leg A on a stack tip builds the gate jar with the cache off"
+    assert re.search(r"^PREV=\d+\.\d+\.\d+$", leg["command"][0]), "leg A names its previous client release first"
+    assert "NX_GATE_JAR_CACHE" in (ROOT / "scripts/build-gate-jar.sh").read_text(), (
+        "NX_GATE_JAR_CACHE is not the switch scripts/build-gate-jar.sh reads"
+    )
+    skill = (ROOT / ".claude/skills/engine-release/SKILL.md").read_text()
+    for token in ("scripts/upgrade_boot_writes.py", "--ceiling-boot 67108864", "--ceiling-reboot 67108864", "--prev-client", "uv sync -q"):
+        assert token in text, f"leg A twin lost {token}"
+        assert token in skill, f"the engine-release skill's Step 3h no longer carries {token}"

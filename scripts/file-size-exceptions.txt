@@ -145,9 +145,9 @@ tests/e2e/lib/plugin_out_of_repo.py 1080
 tests/e2e/lib/setup_journey.py 1126
 tests/fixtures/hal_git_policy_hook.py 1342
 tests/hooks/test_compact_checkpoint.py 1553
-tests/hooks/test_mailbox_drain_hook.py 2876
+tests/hooks/test_mailbox_drain_hook.py 2875
 tests/hooks/test_nx_setup.py 2905
-tests/hooks/test_nx_setup_credentials_page.py 2024
+tests/hooks/test_nx_setup_credentials_page.py 2033
 tests/hooks/test_rdr_verb.py 1124
 tests/hooks/test_stop_wake_guard.py 1116
 tests/hooks/test_version_lockstep_action.py 1822
@@ -159,7 +159,7 @@ tests/mcp/test_setup_tools.py 1494
 tests/mcp/test_t1_borrower_remint.py 1071
 tests/mcp/test_t1_handoff_release.py 1279
 tests/prose_edit/acceptance/verdicts.py 1280
-tests/prose_edit/test_acceptance_tools.py 1352
+tests/prose_edit/test_acceptance_tools.py 1346
 tests/prose_edit/test_cut_only.py 1063
 tests/prose_edit/test_memory.py 1049
 tests/scripts/test_check_engine_release_floor.py 1111
@@ -196,12 +196,11 @@ tests/test_enrich_aspects.py 2965
 tests/test_enrich_command.py 1193
 tests/test_exporter.py 1546
 tests/test_false_clean_diagnostics_service_mode.py 1194
-tests/test_fresh_install_mvv_published_mode.py 1375
+tests/test_fresh_install_mvv_published_mode.py 1373
 tests/test_git_hooks.py 1370
-tests/test_hal_git_policy_hook.py 1002
 tests/test_health.py 1569
 tests/test_health_service_checks.py 4336
-tests/test_health_tuple_doctor_rows.py 1933
+tests/test_health_tuple_doctor_rows.py 1929
 tests/test_hf29s_cross_family_ranking.py 1133
 tests/test_hooks.py 1156
 tests/test_index_cmd.py 3005
@@ -212,7 +211,7 @@ tests/test_indexer_seam_b_cutover.py 1029
 tests/test_init_cmd.py 2042
 tests/test_install_generation_windows.py 1155
 tests/test_install_ps1.py 1198
-tests/test_install_sh.py 1027
+tests/test_install_sh.py 1021
 tests/test_integration_pg_cluster.py 1422
 tests/test_macos_guest_driver.py 1394
 tests/test_mcp_channel.py 3297
@@ -230,7 +229,7 @@ tests/test_operator_model_tiers.py 1259
 tests/test_pg_bundle_windows.py 1417
 tests/test_pipefail_early_exit_consumer_lint.py 1282
 tests/test_pipeline_stages.py 1860
-tests/test_plan_answer_kind.py 1008
+tests/test_plan_answer_kind.py 1013
 tests/test_plan_bundle.py 1165
 tests/test_plan_match.py 1273
 tests/test_plan_run.py 5349
@@ -250,7 +249,7 @@ tests/test_rdr232_request_coverage.py 1273
 tests/test_rdr237_bounds.py 1398
 tests/test_rdr237_ladder.py 1491
 tests/test_rdr237_pymupdf_extractor.py 1384
-tests/test_rdr_preamble.py 2215
+tests/test_rdr_preamble.py 2218
 tests/test_rdr_set_status.py 1293
 tests/test_repo_only_references_lint.py 1326
 tests/test_retire_keys.py 1540
@@ -285,7 +284,7 @@ tests/test_upgrade_finish.py 4689
 tests/test_vector_retry.py 1065
 tests/test_vw594_fence_coverage_gate.py 1125
 tests/test_wbfpw18_t3_gc_wire.py 1001
-tests/test_windows_gate_driver.py 1754
+tests/test_windows_gate_driver.py 1748
 tests/test_z0o2p12_note_write.py 1508
 tests/test_z0o2p19_nxexp_import_combined_write.py 1512
 tests/upgrade/test_census_progress.py 1135

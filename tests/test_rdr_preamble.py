@@ -2205,8 +2205,14 @@ def test_loose_match_is_refused_when_ambiguous():
 def test_fix_loop_rules_are_carried_verbatim_by_both_rdr_skills():
     """The three fix-loop rules (Sam, 2026-11-01; T2
     nexus/rdr-gate-loop-census-2026-11-01) are printed by ``preamble rdr-fix``
-    through ``_FIX_RULES``."""
+    through ``_FIX_RULES`` and stated in the rdr-fix-checklist and
+    rdr-gate-checklist skills as the same sentences, so one cannot drift."""
     from nexus.commands.rdr import _FIX_RULES, FIX_LOOP_RULES
 
     assert len(FIX_LOOP_RULES) == 3
     assert _FIX_RULES[: len(FIX_LOOP_RULES)] == FIX_LOOP_RULES
+    for skill in ("rdr-fix-checklist", "rdr-gate-checklist"):
+        text = (_PLUGIN_DIR / "skills" / skill / "SKILL.md").read_text()
+        lines = text.splitlines()
+        missing = [rule for rule in FIX_LOOP_RULES if f"- {rule}" not in lines]
+        assert not missing, f"{skill} lacks: {missing}"

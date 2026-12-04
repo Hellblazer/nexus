@@ -51,6 +51,18 @@ def test_every_spawn_takes_argv_off_cwd_of_a_built_argv(path: Path) -> None:
 
 
 @pytest.mark.parametrize("path", COPIES, ids=["src", "plugin"])
+def test_the_argv_builder_is_only_ever_handed_to_the_resolver(path: Path) -> None:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    parents = {id(child): parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+    uses = [n for n in ast.walk(tree) if _is_call_to(n, "_tool_argv")]
+    assert len(uses) == 3
+    for use in uses:
+        parent = parents[id(use)]
+        assert _is_call_to(parent, "argv_off_cwd") and parent.args[0] is use, f"{path.name}:{use.lineno}: _tool_argv outside argv_off_cwd"  # type: ignore[attr-defined]
+    assert not [n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module == "subprocess"]
+
+
+@pytest.mark.parametrize("path", COPIES, ids=["src", "plugin"])
 def test_the_spawns_that_capture_output_under_a_timeout_number_three(path: Path) -> None:
     captured = [c for c in _spawns(path) if {"capture_output", "timeout"} <= {k.arg for k in c.keywords}]
     assert len(captured) == 3

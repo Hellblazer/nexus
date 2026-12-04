@@ -1946,6 +1946,19 @@ def test_the_credentials_notice_gives_a_next_step_that_is_true_where_it_is_shown
         assert "address and token" not in text, state
 
 
+def test_the_setup_script_promises_no_second_credentials_page_after_a_finished_run_or_a_failed_doctor() -> None:
+    """Review I2: the real server's `setup` starts nothing while a service answers, and a saved address with a token
+    resolves as one, so after a finished cloud run or a failed `nx doctor` a second `setup cloud` call opens no
+    page. The script says `nx config init` in a terminal instead."""
+    stale = (
+        "opens the credentials page again", "replaces a saved credential", "reopens the page", "opens it again",
+        "call setup with mode cloud again once this run ends", "opens again",
+    )
+    text = _SETUP.read_text(encoding="utf-8").lower()
+    for phrase in stale:
+        assert phrase not in text, f"nx_setup.py still says {phrase!r}"
+
+
 @pytest.mark.parametrize(
     ("address", "warned"),
     [

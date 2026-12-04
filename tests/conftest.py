@@ -326,8 +326,8 @@ _RETIRED_T2_SUBSTRATES: dict[str, str] = {
 #: default addopts apply, because they deselect the marker. ``quarantine`` is
 #: here because quarantined tests leave the default selection (nexus-2jomg.6), so
 #: no default-selection census examines them; the nightly runs them with
-#: ``-o addopts= -m quarantine``. Every marker the addopts deselect must be listed
-#: (``test_every_marker_the_default_addopts_deselect_is_uncensused``).
+#: ``-o addopts= -m quarantine``. Every marker the addopts deselect belongs in this
+#: list; nothing checks that since RDR-258 Phase 6, so add a new one by hand.
 _UNCENSUSED_MARKERS: tuple[str, ...] = ("integration", "slow", "lint", "quarantine")
 
 

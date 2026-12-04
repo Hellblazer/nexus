@@ -147,8 +147,9 @@ def test_no_hardcoded_tmp_mktemp_remains() -> None:
 
 def test_journey_creates_no_unix_socket() -> None:
     """The premise that lets WORK sit under a long TMPDIR (macOS 104-byte
-    sun_path limit): Postgres is TCP-only, and neither the script nor the
-    cluster start asks for a unix socket."""
+    sun_path limit): Postgres is TCP-only, so pg_provision keeps
+    ``unix_socket_directories`` empty and its cluster start passes no ``-k``.
+    The script's own text is not scanned for a socket."""
     pg = PG_PROVISION.read_text(encoding="utf-8")
     assert "f\"unix_socket_directories = ''\"" in pg, (
         "pg_provision must keep unix_socket_directories empty; if a socket is "

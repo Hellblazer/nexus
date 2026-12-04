@@ -130,6 +130,13 @@ def _h(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:12]
 
 
+def test_the_table_covers_every_builtin_file() -> None:
+    """Non-vacuity: the parametrized tests below walk a table that is the whole shipped set."""
+    on_disk = sorted(p.name for p in _BUILTIN_DIR.glob("*.yml"))
+    assert on_disk == sorted(_TABLE) == sorted(_BEFORE) == sorted(_BEFORE_ROW)
+    assert len(on_disk) == 13
+
+
 class TestVocabulary:
     def test_the_closed_vocabulary_is_the_rdrs_seven(self) -> None:
         assert {k.value for k in PlanAnswerKind} == {

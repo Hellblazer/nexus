@@ -119,8 +119,8 @@ fires on fine code gets reflexively blessed and stops working):
 
 THE ALLOWLIST MECHANISM (handles the retired-on-purpose case):
 
-Two tables, both requiring a REASON string per entry, both checked for
-staleness by ``test_allowlists_are_not_stale``:
+Two tables, both requiring a REASON string per entry (nothing checks an
+entry that names a deleted file for staleness since RDR-258 Phase 6):
 
   * ``_RETIRED_SCRIPT_ALLOWLIST`` (whole-file): for a file where EVERY
     invocation of a since-deleted verb is providably unreachable (a script
@@ -150,6 +150,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import click
+import pytest
 import yaml
 
 from tests._hook_wiring import launched_program
@@ -471,6 +472,79 @@ def _all_invocations() -> list[Invocation]:
 # in a file hand-verified to contain real invocations (a broken regex).
 
 
+#: file -> minimum invocation count, hand-verified against the tree at
+#: authoring time (2026-07-25) and re-measured 2026-12-04 (engine-service-release.yml
+#: 3, native-smoke.sh 1, hooks.json 6, README 50). Deliberately well under the observed counts
+#: so incidental doc trimming does not make this flaky, while a regex
+#: regression (which drops counts to zero, not by a few) is still caught.
+_ANCHOR_MIN_COUNTS: dict[str, int] = {
+    # .claude/skills/engine-release/SKILL.md was an anchor here (1 invocation:
+    # `nx service record-deploy`) until cleanup step 10b deleted that verb and
+    # the skill's Step 8 with it. The file now names no nx verb invocation, so
+    # there is nowhere to retarget the anchor; removed rather than lowered to 0.
+    ".github/workflows/engine-service-release.yml": 2,
+    "service/native-smoke.sh": 1,
+    # nexus-zmfan widening (hand-verified 2026-08-07):
+    # scripts/reinstall-tool.sh was an anchor here (2 invocations) until
+    # nexus-utpuw.8. Its `nx daemon service start` / `nx mineru start` /
+    # `nx daemon aspect-worker start` calls existed to restart daemons the
+    # script had just killed to clear the venv for an in-place swap. Installs
+    # are side-by-side now, nothing is killed, and those calls are gone -- so
+    # the file genuinely contains no nx verb invocation and there is nowhere
+    # to retarget the anchor to. Removed rather than lowered to 0: an anchor
+    # asserting ">= 0 invocations" proves nothing about the extractor, which
+    # is the one thing an anchor is for. The remaining 11 anchors still do.
+    # Raised 1 -> 3 at RDR-215 bead nexus-q02nx.21 (measured then: 4
+    # invocations — `nx upgrade`, `nx self install`, `nx self gc`,
+    # `nx hook session-start`). hooks.json is the ONLY carrier of the
+    # shipped-plugin invocation signal this module watches, so a token floor
+    # of 1 is not enough: see the `conexus/hooks/scripts/*.sh` note below for
+    # what it replaced.
+    #
+    # 3 -> 4 at bead nexus-q02nx.22, and the four invocations it was measured
+    # against are GONE — that bead converted every one of them to `nx-hook`
+    # exec form, which `_VERB_RE` cannot match (hyphen where it needs
+    # whitespace) and which puts the verb in `args` where a `command`-only
+    # walk never looks. Measured with the pre-bead extractor against the
+    # post-bead file: ZERO. The anchor would have caught that, and the
+    # temptation was to answer it by deleting the anchor.
+    #
+    # It was answered the other way instead: `_HOOK_VERB_RE` plus the
+    # command+args join in `_extract_hooks_json`, so the same six entries are
+    # resolved against the live `VERB_TABLE`. Measured after: 6
+    # (`upgrade-auto`, `preflight`, `self-gc`, `session-start`,
+    # `session-context`, `rdr`). Floor set to 4, the same deliberate slack
+    # under the observed count this dict uses everywhere else.
+    #
+    # Unchanged at RDR-228 (nexus-sv2wx.8), which moved every one of those six
+    # behind `uv ... launch/nx_launch.py nx-hook <verb>`: the verb is still in
+    # `args`, still after `nx-hook`, so the join finds the same six (measured
+    # against the manifest before and after: 6 and 6).
+    "conexus/hooks/hooks.json": 4,
+    # REMOVED at RDR-215 bead nexus-q02nx.21: the
+    # "conexus/hooks/scripts/subagent-start.sh": 3 anchor. That script (and
+    # eleven siblings) were ported into the wheel and deleted, and the whole
+    # `conexus/hooks/scripts/*.sh` glob now resolves to ONE surviving file,
+    # `_run_python_hook.sh`, which contains ZERO nx invocations (measured).
+    # So there is nowhere in that surface to retarget the anchor to.
+    #
+    # Removed rather than lowered to 0, on this dict's own reinstall-tool.sh
+    # precedent above: an anchor asserting ">= 0 invocations" proves nothing
+    # about the extractor, which is the one thing an anchor is for.
+    "conexus/README.md": 5,
+}
+
+
+def test_globs_resolve_to_files() -> None:
+    assert len(_sh_files()) >= 35, f"the .sh globs look broken: {len(_sh_files())} files"
+    assert len(_skill_files()) >= 2, f".claude/skills/*/SKILL.md glob looks broken: {_skill_files()}"
+    assert len(_workflow_files()) >= 8, f".github/workflows/*.yml glob looks broken: {_workflow_files()}"
+    for extra in _EXTRA_SH_FILES:
+        assert (REPO_ROOT / extra).is_file(), f"explicitly-swept file moved: {extra}"
+    assert (REPO_ROOT / _HOOKS_JSON_FILE).is_file(), f"hooks manifest moved: {_HOOKS_JSON_FILE}"
+    assert (REPO_ROOT / _README_FILE).is_file(), f"plugin README moved: {_README_FILE}"
+
+
 def test_click_tree_is_not_vacuous() -> None:
     tree = _click_tree()
     assert len(tree) >= 25, f"live Click tree looks broken: {sorted(tree)}"
@@ -485,6 +559,28 @@ def test_extraction_is_not_vacuous_in_aggregate() -> None:
         "the extraction regex likely broke (measured 611 at RDR-215 bead "
         "nexus-q02nx.22, then 112 after cleanup step 11 deleted the sandbox, "
         "shakeout and rehearsal scripts that carried about 500 of them)"
+    )
+
+
+@pytest.mark.parametrize("relpath,minimum", sorted(_ANCHOR_MIN_COUNTS.items()))
+def test_anchor_file_extraction_is_not_vacuous(relpath: str, minimum: int) -> None:
+    """A hand-verified-nonzero file that suddenly yields zero (or far fewer)
+    invocations means the regex broke, not that the file went quiet."""
+    path = REPO_ROOT / relpath
+    assert path.is_file(), f"anchor file moved: {relpath}"
+    if relpath == _README_FILE:
+        found = _extract_readme_md(path)
+    elif relpath == _HOOKS_JSON_FILE:
+        found = _extract_hooks_json(path)
+    elif relpath.endswith(".sh"):
+        found = _extract_sh(path)
+    elif relpath.endswith(".md"):
+        found = _extract_skill_md(path)
+    else:
+        found = _extract_workflow(path)
+    assert len(found) >= minimum, (
+        f"{relpath}: extractor found only {len(found)} invocation(s), expected >= {minimum}. "
+        f"Found: {[i.verb for i in found]}"
     )
 
 
@@ -542,7 +638,7 @@ def test_allowlist_reasons_are_still_TRUE_not_merely_present() -> None:
     for relpath, must_contain in _REASON_CLAIMS.items():
         path = REPO_ROOT / relpath
         if not path.is_file():
-            continue  # covered by test_allowlists_are_not_stale
+            continue  # file gone: no body to check (staleness is not checked since RDR-258 P6)
         body = path.read_text(encoding="utf-8", errors="replace")
         assert must_contain in body, (
             f"{relpath} is whole-file allowlisted because its reason claims it "

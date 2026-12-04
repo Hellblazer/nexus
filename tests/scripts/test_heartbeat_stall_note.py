@@ -108,8 +108,8 @@ class TestTheLibraryReachesTheContainer:
     directory"; the script runs under `set -uo pipefail` with no `-e`, so it
     carried on and _stall_note called an undefined function. The attribution
     was absent from exactly the failure report it exists to annotate, and no
-    test could see it: test_harness_sources_and_calls_the_library reads the
-    script's TEXT on the host, which was correct the whole time.
+    test could see it: a check that read the script's TEXT on the host would
+    have passed, because the text was correct the whole time.
 
     Found by nexus-dd reading a battery log, not by the suite. These checks
     are the suite catching up: they assert the library REACHES the image,
