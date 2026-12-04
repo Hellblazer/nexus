@@ -7,16 +7,24 @@ The order is: the package ships the procedure, this plugin change moves the
 skill onto ``procedure_run``, and a later package release refuses the
 bare-argument CLI add (done: tests/test_rdr_research_bare_add_refused.py). These
 pins hold the middle step: the skill passes every returned field, reads the title back
-before it writes, spells the vocabulary as the table does, and no plugin file
-still sends a caller to the form the refusal will remove.
+before it writes, spells the vocabulary as the table does, no plugin file names an
+``nx`` command the CLI lacks, and no plugin file names an ``nx rdr preamble
+rdr-research`` form the CLI refuses as retired. The plain-text claim that no shipped
+source mentions the bare add stays in tests/test_rdr_research_bare_add_refused.py.
 """
 from __future__ import annotations
 
+import re
+import shlex
 from pathlib import Path
 
 import click
+import pytest
+from click.testing import CliRunner
 
 from nexus.cli import main
+from nexus.commands import rdr as rdr_cmd
+from nexus.commands.rdr import rdr
 from nexus.tables.rdr_research_vocab import CLASSIFICATIONS, METHODS
 from tests._cli_tree import named_commands
 
@@ -89,7 +97,8 @@ def _resolves(words: list[str]) -> bool:
 def test_every_nx_command_the_plugin_text_names_exists_in_the_cli() -> None:
     """A user who follows the plugin's text types the command. Each backticked ``nx ...`` command in a plugin markdown
     file must resolve through the real click tree (the group name alone counts: prose names ``nx ask`` the way a person
-    does); a command the CLI removed, like the old ``rdr-research -- add`` entry, is found here by name."""
+    does), so a command the CLI no longer has is found by name. A command that still resolves but is refused when run
+    (the retired ``rdr-research -- add``) is not found here: the next test runs those."""
     named, gone = 0, []
     for path in sorted(_PLUGIN.rglob("*.md")):
         if path.name == "CHANGELOG.md":
@@ -102,3 +111,45 @@ def test_every_nx_command_the_plugin_text_names_exists_in_the_cli() -> None:
                 gone.append(f"{path.relative_to(_PLUGIN)}: nx {line}")
     assert not gone, f"the plugin text names commands the CLI does not have: {gone}"
     assert named > 200, f"the sweep found only {named} commands to check"
+
+
+_PREAMBLE_FORM = re.compile(r"`nx rdr preamble rdr-research([^`]*)`")
+
+
+def _refused_forms(root: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[int, list[str]]:
+    """Run each ``nx rdr preamble rdr-research ...`` form the markdown under *root* names through the real command, and
+    return (forms run, the ones the CLI refuses as retired). A placeholder such as ``<id>`` is filled with a number."""
+
+    def _boom() -> object:
+        raise AssertionError("a research preamble form opened a T2 client")
+
+    monkeypatch.setattr(rdr_cmd, "_t2_client_factory", _boom)
+    monkeypatch.setattr(rdr_cmd, "_preamble_resolve_repo", lambda: (str(root), "nexus"))
+    ran, refused = 0, []
+    for path in sorted(root.rglob("*.md")):
+        for rest in _PREAMBLE_FORM.findall(path.read_text(encoding="utf-8")):
+            args = ["240" if re.fullmatch(r"<[^>]*>", w) else w for w in shlex.split(rest)]
+            ran += 1
+            done = CliRunner().invoke(rdr, ["preamble", "rdr-research", *args])
+            if done.exit_code != 0 and "the add verb is retired" in done.output:
+                refused.append(f"{path.relative_to(root)}: nx rdr preamble rdr-research{rest}")
+    return ran, refused
+
+
+def test_no_plugin_text_names_a_research_preamble_form_the_cli_refuses_as_retired(monkeypatch: pytest.MonkeyPatch) -> None:
+    ran, refused = _refused_forms(_PLUGIN, monkeypatch)
+    assert not refused, f"the plugin text sends a caller to a retired form: {refused}"
+    del ran  # the plugin names none today; the planted-form test below shows the sweep can find one
+
+
+def test_the_sweep_finds_the_retired_add_form_when_a_skill_names_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    skill = tmp_path / "skills" / "rdr-research" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text(
+        "Run `nx rdr preamble rdr-research -- add <id> a finding`.\n"
+        "Or the status form `nx rdr preamble rdr-research -- status <id>`.\n",
+        encoding="utf-8",
+    )
+    ran, refused = _refused_forms(tmp_path, monkeypatch)
+    assert ran == 2
+    assert refused == ["skills/rdr-research/SKILL.md: nx rdr preamble rdr-research -- add <id> a finding"]
