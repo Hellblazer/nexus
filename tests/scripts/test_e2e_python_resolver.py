@@ -255,17 +255,31 @@ def test_the_ordering_check_catches_a_use_before_the_resolve(tmp_path: Path) -> 
     assert not (src < res <= use)
 
 
-@pytest.mark.parametrize("rel", sorted(_NO_OWN_SOURCE))
-def test_the_scripts_that_do_not_resolve_themselves_are_sourced_by_one_that_does(rel: str) -> None:
-    """run.sh resolves, then sources every scenario in a loop. Checked on code lines only (the
-    header comment names the scenarios too), in order: resolve, then the scenario loop, and the
-    loop's body calls a function that ``source``s its argument."""
-    run_sh = E2E / "run.sh"
-    resolve = _first(run_sh, lambda ln: bool(_RESOLVE_CALL.search(ln)) and not _SOURCE_LINE.search(ln))
-    loop = _first(run_sh, lambda ln: ln.lstrip().startswith("for ") and "/scenarios/" in ln)
-    sourcing = _first(run_sh, lambda ln: re.match(r"^\s*source\s+\"\$file\"\s*$", ln) is not None)
-    assert resolve is not None, "run.sh no longer calls e2e_python_resolve"
-    assert loop is not None, f"run.sh no longer loops over scenarios/, so {rel} would never run"
-    assert sourcing is not None, f'run.sh no longer does `source "$file"`, so {rel} would never be sourced'
-    assert resolve < loop, "run.sh sources the scenarios before it resolves an interpreter"
-    assert (E2E / rel).is_file()
+def test_run_sh_resolves_an_interpreter_and_then_sources_every_scenario(tmp_path: Path) -> None:
+    """tests/e2e/run.sh must resolve an interpreter first and then source every scenario, so a
+    scenario that uses ``$E2E_PYTHON`` without resolving it itself (``00_debug_load.sh``) finds it
+    set, and none is skipped silently. The REAL run.sh is copied into a fake tree whose lib.sh,
+    python.sh and ``uv`` are stubs that log, with two stub scenarios; run it and read the log."""
+    e2e = tmp_path / "tests" / "e2e"
+    (e2e / "lib").mkdir(parents=True)
+    (e2e / "scenarios").mkdir()
+    log = tmp_path / "order.log"
+    shutil.copy(E2E / "run.sh", e2e / "run.sh")
+    (e2e / "lib" / "python.sh").write_text(
+        f'e2e_python_resolve() {{ echo resolved >> "{log}"; E2E_PYTHON={shutil.which("true")}; }}\n')
+    (e2e / "lib.sh").write_text(
+        "PASS=1 FAIL=0 SKIP=0\n_tmux() { :; }\nsummary() { echo SUMMARY; }\n")
+    for name in ("01_first.sh", "02_second.sh"):
+        (e2e / "scenarios" / name).write_text(f'echo "{name} python=${{E2E_PYTHON:-UNSET}}" >> "{log}"\n')
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    uv = home / ".local" / "bin" / "uv"
+    uv.write_text("#!/bin/sh\nexit 0\n")
+    uv.chmod(0o755)
+    env = {**os.environ, "HOME": str(home), "TMPDIR": str(tmp_path), "ANTHROPIC_API_KEY": "stub", "VOYAGE_API_KEY": "stub"}
+    r = subprocess.run([shutil.which("bash") or "/bin/bash", str(e2e / "run.sh")], capture_output=True, text=True,
+                       timeout=60, cwd=tmp_path, env=env)
+    assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
+    true_bin = shutil.which("true")
+    assert log.read_text().splitlines() == [
+        "resolved", f"01_first.sh python={true_bin}", f"02_second.sh python={true_bin}"]
