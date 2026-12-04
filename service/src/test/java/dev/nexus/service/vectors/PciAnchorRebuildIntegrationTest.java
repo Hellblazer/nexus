@@ -668,27 +668,22 @@ class PciAnchorRebuildIntegrationTest {
         PciReconciler r = stillRedAfterItsReindex(tenant, coll, clock, canary);
         assertThat(indexOf(tenant, coll).anchor().orElseThrow().redUnfixed()).isNotNull();
         String index = indexOf(tenant, coll).name();
-        String own = leaf(tenant).hnswIndex(384).orElseThrow().name();
-
-        deleteRows(tenant, coll, 0, 120);   // 40%
+        // 80 of 300 gone (27%, over the bulk delete rule's 10%) leaves 220 live rows. The leaf's own HNSW index keeps
+        // its 300-row size, so the leaf size rule (bytes >= 1.5 x reference x rows, rows = max(estimate, count)) sees
+        // it at 300/220 = 1.36x the reference a row at most, whatever the statistics' clock says the estimate is
+        // (300 stale, 220 caught up): below 1.5, so it cannot fire. 120 gone (1.67x) fired it on the runs where the
+        // estimate had caught up (CI run 46255417920, nexus-2jomg.7). The pci_ index's own size rule (1.4x) is also
+        // out of reach, and the bulk delete outranks it anyway.
+        deleteRows(tenant, coll, 0, 80);
         clock.advance(Duration.ofMinutes(10));
         r.reconcileOnce();
 
-        List<String> reindexed = logs().stream().filter(l -> l.contains("event=pci_index_reindexed")).toList();
-        List<String> ofIndex = reindexed.stream().filter(l -> l.contains("index=" + index + " ")).toList();
-        assertThat(ofIndex).as("the pci_ index: its red-canary REINDEX, then the bulk delete's").hasSize(2);
-        assertThat(ofIndex.get(0)).contains("trigger=red_canary");
-        assertThat(ofIndex.get(1)).contains("trigger=bulk_delete");
-        // The leaf's own HNSW index may be rebuilt in the same pass by another rule. 120 of 300 gone puts it at 1.67x
-        // the reference a row, over the leaf size rule's 1.5x, once the leaf's row estimate (max(n_live_tup,
-        // reltuples)) has caught up with the delete; the statistics do that on their own clock, so the rule fires on
-        // some runs and not others (CI run 46255417920). It is not what this test is about: allowed, not required.
-        assertThat(reindexed).filteredOn(l -> !l.contains("index=" + index + " "))
-            .as("anything else is the leaf size rule on the leaf's own index").hasSizeLessThanOrEqualTo(1)
-            .allSatisfy(l -> assertThat(l).contains("index=" + own + " ").contains("trigger=leaf_size"));
-        assertThat(r.reindexes()).as("the engine counted exactly the REINDEXes it logged").isEqualTo(reindexed.size());
-        assertThat(logged("event=pci_leaf_vacuumed")).as("the bulk delete's VACUUM; a leaf_size REINDEX has none")
-            .isEqualTo(1);
+        assertThat(logs()).filteredOn(l -> l.contains("event=pci_index_reindexed"))
+            .as("the red-canary REINDEX, then the bulk delete's, and nothing else").hasSize(2)
+            .satisfies(l -> assertThat(l.get(0)).contains("index=" + index + " ").contains("trigger=red_canary"))
+            .satisfies(l -> assertThat(l.get(1)).contains("index=" + index + " ").contains("trigger=bulk_delete"));
+        assertThat(r.reindexes()).isEqualTo(2);
+        assertThat(logged("event=pci_leaf_vacuumed")).isEqualTo(1);
     }
 
     @Test
