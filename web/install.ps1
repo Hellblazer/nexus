@@ -9,8 +9,10 @@
 #
 # Everything is inside the one function Install-Nexus, and it is called on the
 # last line. A download that is cut short is a parse error or a file with no call
-# in it, and runs nothing. The function never calls `exit` when the text came
-# from iex, because that would close the user's PowerShell window.
+# in it, and runs nothing; the one exception is a cut inside the call line itself,
+# which leaves `Install-Nexus` with no argument and runs the install with none.
+# The function never calls `exit` when the text came from iex, because that would
+# close the user's PowerShell window.
 
 function Install-Nexus {
     param([string[]]$ArgumentList)

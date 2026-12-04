@@ -749,7 +749,7 @@ WINDOWS_SERIAL_SET = (
     # native Windows while only five hook files ran here.
     "tests/hooks/",
     # RDR-228 Phase 3: the PowerShell installer's tests; the self-hosted lab pool has no pwsh.
-    "tests/test_install_ps1.py",
+    "tests/test_install_ps1.py", "tests/test_install_ps1_iex_and_registry.py",
     # The installer-rebuild rollback on real junctions, the uv receipt lookup and the PDF
     # stack's per-platform wording: 18 of these failed on native Windows while nothing ran them.
     "tests/test_install_source.py", "tests/test_pdf_stack.py", "tests/test_installer_rebuild.py",
@@ -829,6 +829,7 @@ REAL_KERNEL_PATTERNS = (
     "test_both_hooks_read_the_cache_as_utf8_under_a_non_utf8_locale",
     # RDR-228 Phase 3: the PowerShell installer, whose cases skip where there is no pwsh.
     "test_help_states_the_autostart_default_and_installs_nothing",
+    "test_a_run_leaves_the_user_path_and_the_registry_alone",
     "test_the_server_outlives_the_desktop_extensions_job",
 )
 
