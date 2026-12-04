@@ -637,3 +637,31 @@ with HttpTokenStore() as store:
             assert key in body, f"admin storage body has no {key!r}"
         print("admin storage keys:", sorted(body))
 """
+
+
+# The core steps' identity bind and end (moved here from cloud_leg.py, which is at its size cap).
+IDENTITY_BIND = r"""
+import json, os, socket, time, uuid
+from nexus import config
+from nexus.identity import token_contract
+from nexus.identity.bind_client import IdentityClient, evidence_body
+from nexus.identity.delegated import delegated_token_path
+from nexus.identity.token_file import TokenFile, identity_dir, write_token_file
+c = IdentityClient.from_config()
+now = int(time.time() * 1000)
+host = socket.gethostname()
+view = c.create_ephemeral(display_name="@label@", created_by="session",
+                          evidence=evidence_body(session_id=str(uuid.uuid4()), host=host, pid=os.getpid(), started_at=now))
+tok, life = token_contract.token_from_response(view)
+path = delegated_token_path(identity_dir(config.nexus_config_dir()), view["id"])
+write_token_file(path, TokenFile(identity=view["id"], generation=int(view["generation"]), token=tok,
+                                 expires_at=token_contract.expires_at(life), session_id=None, pid=os.getpid(),
+                                 started_at=now, proc_start=None, host=host, registry_dir=None))
+print(json.dumps({"identity": view["id"], "token_file": str(path), "generation": int(view["generation"])}))
+"""
+
+IDENTITY_END = r"""
+import json
+from nexus.identity.bind_client import IdentityClient
+print(json.dumps(IdentityClient.from_config().bind("@identity@", "end", int("@generation@"))))
+"""
