@@ -139,6 +139,7 @@ NUMERIC_VALUE_KEYS: dict[str, str | tuple[str, ...]] = {
     "tests/test_host_harness_scratch_scope_lint.py": "host_harness_scratch_scope_lint",
     # A module that prints several value lines lists every key, the first the primary: its series, trend and headroom are the row's, and
     # each other key's series and headroom are in the row's ``extra_values`` (and any key over its own line makes a run failing).
+    "tests/test_ddl_uncounted_clusters_lint.py": ("ddl_uncounted_clusters_lint", "ddl_uncounted_start_sites"),
     "tests/test_nexus_config_dir_setattr_lint.py": ("nexus_config_dir_by_value_imports", "nexus_config_dir_setattr_exemptions"),
     "tests/test_engine_test_http_timeout_lint.py": ("engine_test_http_timeout_bare_clients", "engine_test_http_timeout_timeoutless_requests"),
     "tests/test_release_artifact_log_event_rot.py": ("release_artifact_log_event_rot", "release_artifact_log_event_rot_dead_filters"),

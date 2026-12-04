@@ -48,10 +48,15 @@ fails only above ``sites.NOT_A_CLUSTER_ALARM_LINE`` (11: no growth since the tab
 ``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``, line 4), and every change against the baseline is a report line. The
 count never failed a red run in the 2026-09-23..11-23 window; the line keeps a new entry from being a red develop run. A stale
 ``not_a_cluster`` entry (a file gone, no call left) is a report item too. Kept failing, as a defect and not a count:
-``disk_required`` at its ceiling of 0 (a cluster on the CI host's disk) and every provenance problem of a site. KEPT FAILING PENDING SAM
-(board ask colophon/alarm-ddl-uncounted-census): the census equal to the tree (``test_the_allowlist_equals_the_tree``), as before
-this branch. It is its own ledger of uncounted cluster start sites, 68 today, which rose by 9 between 10-19 and 11-16 (3 of the
-5 reds in the window), and line 4 does not cover it.
+``disk_required`` at its ceiling of 0 (a cluster on the CI host's disk), the tmpfs docker-run check and every provenance problem of a
+site.
+
+The uncounted-start census (``test_the_uncounted_start_site_census_is_within_its_alarm_line``, board ask
+colophon/alarm-ddl-uncounted-census, option 1, Sam 2026-12-04) is report mode with its own value line, ``ddl_uncounted_start_sites``: the
+live count of start sites the DDL counter does not read (68 in ``tests/ddl_uncounted_clusters.toml`` [uncounted] today; 59 on 10-19, +9 since,
+3 of the window's 5 reds) fails only above ``CENSUS_ALARM_LINE`` (78). Below it every change against the table is a report note naming the
+entry to add or remove: a new or changed start site, a vanished one, a stale entry (its file is gone). The counted site (``COUNTED``) must
+still be in the tree. The ``nx init`` provisioning commands are listed and reported but are not part of the figure.
 """
 from __future__ import annotations
 
@@ -71,6 +76,11 @@ pytestmark = pytest.mark.lint
 NAME = "ddl_uncounted_clusters_lint"
 KEY = "not_a_cluster"
 HISTORY_ENV = "NX_DDL_UNCOUNTED_CLUSTERS_HISTORY"
+CENSUS_NAME = "ddl_uncounted_start_sites"
+CENSUS_KEY = "start_sites"
+CENSUS_HISTORY_ENV = "NX_DDL_UNCOUNTED_CENSUS_HISTORY"
+#: Sam's line (2026-12-04, board ask colophon/alarm-ddl-uncounted-census, option 1): the count of uncounted start sites fails only above it.
+CENSUS_ALARM_LINE = 78
 
 PROVISION_DRIVEN = sites.PROVISION_DRIVEN  # one definition, shared with tests/test_integration_pg_cluster.py
 
@@ -110,18 +120,45 @@ def test_the_rendered_file_puts_each_kind_in_its_own_table() -> None:
     assert data["provisioning"] == {"tests/e2e/x.sh::sh_nx_init": 3}
 
 
-def test_the_allowlist_equals_the_tree() -> None:
-    """KEPT FAILING PENDING SAM (board ask colophon/alarm-ddl-uncounted-census; RDR-258 Phase 0 step 5): line 4 covers the
-    not_a_cluster count only, so a new or vanished uncounted cluster start site still fails here as before this branch."""
-    found = sites.scan()
-    counted, uncounted = _allowlist()
-    assert counted == list(sites.COUNTED)
-    new, gone = sites.allowlist_drift(found, uncounted)
-    assert not new and not gone, (
-        "cluster start sites changed. A NEW site is a cluster the counter cannot see: read it through "
-        "tests/_ddl_counter.py or list it on purpose (uv run python -m tests._ddl_cluster_sites --write, "
-        f"then review the diff). new/changed: {new}; gone: {gone}"
+def census_notes(found: Counter[str], listed: dict[str, int], repo: Path = sites.REPO) -> list[str]:
+    """Every change between the scan and the listed tables (``[uncounted]`` and ``[provisioning]``) as a report note that names the entry
+    to add or remove: a new or changed start site, a vanished one, and a stale entry (its file is gone)."""
+    new, gone = sites.allowlist_drift(found, listed)
+    notes = [f"new or changed start site {k}: listed {listed.get(k, 0)} -> live {n}; add or update the entry "
+             "(uv run python -m tests._ddl_cluster_sites --write, then review the diff)" for k, n in sorted(new.items())]
+    for k, n in sorted(gone.items()):
+        stale = not (repo / k.split("::")[0]).is_file()
+        notes.append(f"{'stale entry' if stale else 'vanished start site'} {k}: listed {n} -> live 0; remove the entry")
+    return notes
+
+
+def census_assess(found: Counter[str], uncounted: dict[str, int], notes: list[str], alarm_line: int = CENSUS_ALARM_LINE,
+                  env: count.Environment | None = None) -> count.Assessment:
+    """The verdict of one run: the live count of uncounted start sites (the counted site and the ``nx init`` provisioning commands are not
+    part of it) against Sam's line, the ``[uncounted]`` sum as the baseline, every change as a report note."""
+    live = sum(n for k, n in found.items() if k not in sites.COUNTED and not k.endswith("::" + sites.PROVISIONING_KIND))
+    return count.assess(
+        name=CENSUS_NAME, key=CENSUS_KEY, live_total=live, pin=sum(uncounted.values()), alarm_line=alarm_line, notes=notes,
+        previous_runs=env.previous if env else (), label=env.label if env else "", unit="uncounted cluster start sites",
+        context="nexus-sz651; alarm line RDR-258 Phase 0 step 5",
+        directive="A NEW site is a cluster the counter cannot see: read it through tests/_ddl_counter.py or list it on purpose "
+        "(uv run python -m tests._ddl_cluster_sites --write, then review the diff).",
     )
+
+
+def test_the_uncounted_start_site_census_is_within_its_alarm_line() -> None:
+    """Fails only above ``CENSUS_ALARM_LINE``; a new, vanished or stale start site is a report note. The counted site must still be in
+    the tree (``test_the_counted_site_is_really_in_the_tree``) and the scan must have examined a tree (``test_the_scan_is_not_vacuous``)."""
+    found = sites.scan()
+    counted, listed = _allowlist()
+    assert counted == list(sites.COUNTED)
+    _, uncounted, _ = _tables()
+    env = count.environment(CENSUS_KEY, CENSUS_HISTORY_ENV)
+    outcome = census_assess(found, uncounted, census_notes(found, listed), env=env)
+    count.publish(outcome, env, CENSUS_KEY, "DDL uncounted-clusters lint: uncounted start sites", "ddl-uncounted-census")
+    if outcome.failed:
+        pytest.fail(outcome.failure())
+    warnings.warn(outcome.report(), stacklevel=1)  # tests/_report_mode_plugin.py prints the line again at line start
 
 
 def test_the_counted_site_is_really_in_the_tree() -> None:
