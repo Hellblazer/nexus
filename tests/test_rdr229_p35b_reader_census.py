@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # owner: engine
 # guards: nexus-p2m1x.24, RDR-229; service/src/main/resources/db/changelog
-# class: U
+# class: A
 """RDR-229 P3.5b (nexus-p2m1x.24): the committed reader census is a fresh run of its script.
 
 ``service/src/test/resources/rdr229/p35b-reader-census.tsv`` lists every live SQL object (function, view, trigger,

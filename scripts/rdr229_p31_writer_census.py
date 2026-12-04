@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # owner: engine
 # guards: nexus-p2m1x.17, RDR-229; service/src/main/java
-# class: U
+# class: A
 """RDR-229 P3.1 stage 2a (nexus-p2m1x.17): the writer census for the dual write.
 
 One row per write site that stage 2b must make set collection_id: a jOOQ insertInto / update / mergeInto in

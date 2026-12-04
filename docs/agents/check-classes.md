@@ -25,8 +25,8 @@ reads. A defect in a migration, a hook, a shipped skill, a CLI help line or a do
 about how tests, CI, release bookkeeping or repository text are written is A, even when it was born from an incident. A
 rollback shape rule is A: no user runs a rollback. Phase 0's report can move a check from A to U when it shows a product catch (RDR-258 Phase 0 step 3), and never from U to
 A for lack of a catch. A correction of a class on the merits during a first review (a check that was classed wrong, not one
-that has caught nothing) goes to Sam. 22 rows say `low confidence` in the Why column: a defensible call that Sam or the report may
-flip.
+that has caught nothing) goes to Sam. The 22 rows the first pass marked low confidence were ruled by Sam on 2026-12-04: the nine RDR-229
+ledger censuses moved to A, `test_windows_release_legs_workflow` moved to U, and the other twelve kept their class.
 
 ## `owner`
 
@@ -162,7 +162,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 
 ## The table
 
-345 modules: 130 class U, 215 class A.
+345 modules: 122 class U, 223 class A.
 
 | Module | Class | Owner | Why |
 | --- | --- | --- | --- |
@@ -177,8 +177,8 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `scripts/audit_install_lock.py` | U | release | a shipped lock that carries known advisories reaches every user install; a weekly watch that reports and does not block |
 | `scripts/changelog_coverage.py` | A | release | a commit that changes shipped code with no changelog fragment: release bookkeeping; the ledger is changelog/unreleased and is not named in guards |
 | `scripts/changelog_fold.py` | A | release | RDR-258 table: A, process (changelog fragments); the ledger is changelog/unreleased and is not named in guards |
-| `scripts/check_dependency_drift.py` | U | client | a fresh resolution that breaks inside our bounds breaks an unpinned install; a weekly watch that reports and does not block; low confidence |
-| `scripts/check_engine_cut_riders.py` | A | release | published engine binaries over a size ceiling: download size, no function lost; low confidence |
+| `scripts/check_dependency_drift.py` | U | client | a fresh resolution that breaks inside our bounds breaks an unpinned install; a weekly watch that reports and does not block; class confirmed by Sam 2026-12-04 |
+| `scripts/check_engine_cut_riders.py` | A | release | published engine binaries over a size ceiling: download size, no function lost; class confirmed by Sam 2026-12-04 |
 | `scripts/check_engine_release_floor.py` | U | release | a release that pins a stale or unreleased engine leaves a user's client and engine mismatched |
 | `scripts/check_engine_release_pairing.py` | U | release | an engine tag cut from develop is scanned for an undeclared both-halves change, as the client's is; same failure as the wire-ledger check. Owner `release`, not `engine` like the wire-ledger check: it runs as a blocking step of `engine-service-release.yml` on an engine tag cut, the way `check_engine_release_floor` does |
 | `scripts/check_junit_floor.py` | A | ci | vacuity floor (RDR-258 table: A, apparatus) for the Windows conformance run |
@@ -187,7 +187,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `scripts/check_native_embedded_resources.py` | U | engine | RDR-258 table: U; a missing resource ships in the native binary |
 | `scripts/check_plugin_only_eligibility.py` | A | release | eligibility gate for the plugin-only fast lane: release process |
 | `scripts/check_release_ci_evidence.py` | A | release | RDR-258 table: A, process (ci-evidence); the release itself has its own gates |
-| `scripts/check_release_holds.py` | U | release | refuses an engine release that carries a held one-way changeset into users' databases; low confidence |
+| `scripts/check_release_holds.py` | U | release | refuses an engine release that carries a held one-way changeset into users' databases; class confirmed by Sam 2026-12-04 |
 | `scripts/check_wire_contract_pairing.py` | U | engine | RDR-258 table: U; an undeclared both-halves change damaged 910 live documents and failed released clients for 34 hours |
 | `scripts/ci_gate_fan_in.py` | A | ci | pytest-gate's whole-run fan-in of the DDL and storage-touch ratchets: CI cost |
 | `scripts/ci_junit_verdict.py` | A | ci | reads junit counts so a run that ran nothing is red: vacuity guard |
@@ -201,11 +201,11 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `scripts/lib/bare_mvnw_lint_test.sh` | A | ci | no bare mvn call collides with the single-builder lease: build process |
 | `scripts/plugin_ledger.py` | A | release | the drift-ledger parser behind the plugin ledger check: release bookkeeping |
 | `scripts/push_check_gate.py` | A | release | RDR-258 table: A, process (the push-time gate; each of its checks takes the class of the CI check it runs) |
-| `scripts/rdr229_p31_move_template_census.py` | U | engine | low confidence: ledger-freshness census (the failing role is: regenerate the TSV); U because it guards engine read and write sites; Sam rules on the merits |
-| `scripts/rdr229_p31_writer_census.py` | U | engine | low confidence: ledger-freshness census (the failing role is: regenerate the TSV); U because it guards engine read and write sites; Sam rules on the merits |
-| `scripts/rdr229_p35b_reader_census.py` | U | engine | low confidence: ledger-freshness census (the failing role is: regenerate the TSV); U because it guards engine read and write sites; Sam rules on the merits |
-| `scripts/rdr229_p35c_i8_census.py` | U | engine | low confidence: ledger-freshness census (the failing role is: regenerate the TSV); U because it guards engine read and write sites; Sam rules on the merits |
-| `scripts/rdr229_p35c_java_reader_census.py` | U | engine | low confidence: ledger-freshness census (the failing role is: regenerate the TSV); U because it guards engine read and write sites; Sam rules on the merits |
+| `scripts/rdr229_p31_move_template_census.py` | A | engine | ledger-freshness census: a red is fixed by regenerating its TSV; A on Sam's ruling 2026-12-04 (its engine sites are covered by behaviour tests) |
+| `scripts/rdr229_p31_writer_census.py` | A | engine | ledger-freshness census: a red is fixed by regenerating its TSV; A on Sam's ruling 2026-12-04 (its engine sites are covered by behaviour tests) |
+| `scripts/rdr229_p35b_reader_census.py` | A | engine | ledger-freshness census: a red is fixed by regenerating its TSV; A on Sam's ruling 2026-12-04 (its engine sites are covered by behaviour tests) |
+| `scripts/rdr229_p35c_i8_census.py` | A | engine | ledger-freshness census: a red is fixed by regenerating its TSV; A on Sam's ruling 2026-12-04 (its engine sites are covered by behaviour tests) |
+| `scripts/rdr229_p35c_java_reader_census.py` | A | engine | ledger-freshness census: a red is fixed by regenerating its TSV; A on Sam's ruling 2026-12-04 (its engine sites are covered by behaviour tests) |
 | `scripts/scrub_check.py` | A | release | the premise 'guards nothing published' is false as worded (it scans src/nexus, conexus and web); A on the one class test: a home path or tailnet host is maintainer data, not a failure a user receives; Sam may flip it |
 | `scripts/select_docs_reader_tests.py` | U | ci | the push gate takes the class of the CI job it feeds, and the docs-readers job runs 8 class-U checks; the class-A tests inside it are demoted by removing them from this selection, not by demoting the job |
 | `scripts/skill_routing_census.py` | A | plugin | a measurement instrument for which skills the model loads; it gates nothing a user receives |
@@ -229,7 +229,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/hooks/test_heredoc_pipe_budget.py` | U | plugin | a hook script whose heredoc body passes 512 bytes deadlocks on a user's macOS box under pipe pressure and the session hangs (nexus-2gcqk) |
 | `tests/hooks/test_nx_hook_shim.py` | U | plugin | behaviour of a shipped hook shim: an older CLI must not block a user's session |
 | `tests/hooks/test_session_start_brief_topics_reachable.py` | U | plugin | the SessionStart index names `nx brief` topics; a name nothing renders is a dead instruction a user receives at every start (nexus-h33x8.5) |
-| `tests/hooks/test_session_start_combined_budget.py` | A | plugin | a byte ceiling on what SessionStart injects (Sam's 3,200 / 3,600 B ruling): a size count that creeps, not a failure a user receives; low confidence, the output is shipped hook text |
+| `tests/hooks/test_session_start_combined_budget.py` | A | plugin | a byte ceiling on what SessionStart injects (Sam's 3,200 / 3,600 B ruling): a size count that creeps, not a failure a user receives, the output is shipped hook text; class confirmed by Sam 2026-12-04 |
 | `tests/hooks/test_t2_prefix_scan.py` | A | plugin | the marked check forbids a hook opening a SQLite file (the no-SQLite shape); the other tests are product tests, outside the class system |
 | `tests/lua_runtime/test_runtime_origin.py` | U | client | no run path takes script source from a caller: a security property of the shipped runtime |
 | `tests/scripts/test_changelog_fold.py` | A | release | tests of the changelog-fragment script: release bookkeeping |
@@ -352,14 +352,14 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_httpx_clients_share_the_ssl_context.py` | U | client | every client uses the process trust store, or a user behind a custom CA fails |
 | `tests/test_identity_never_anchors_on_cwd_lint.py` | U | client | code that mints a persistent identity must not read the working directory, or a user's stored identity changes with where they ran |
 | `tests/test_install_census_core_is_bootstrap_safe.py` | U | client | the install census core must run with nexus absent, or an install or GC step fails |
-| `tests/test_install_census_ps_twin.py` | U | client | the process snapshot asks for unlimited width in one place; weak, low confidence |
+| `tests/test_install_census_ps_twin.py` | U | client | the process snapshot asks for unlimited width in one place; weak,; class confirmed by Sam 2026-12-04 |
 | `tests/test_install_census_twins_agree.py` | U | client | the Python and shell statements of holder attribution must agree, or a held generation is reaped |
 | `tests/test_integration_jvm_spawn_recorded_lint.py` | A | test-harness | engine JVM spawns are recorded |
 | `tests/test_integration_pg_cluster.py` | A | test-harness | pins the throwaway-cluster conf the integration fixtures share (push gate pg-cluster) |
 | `tests/test_java_counter_tests_assume_lint.py` | A | ci | Java tests skip when the DDL counter is off |
 | `tests/test_java_sources_are_text.py` | A | engine | no NUL bytes in Java source: repo hygiene |
 | `tests/test_jvm_jar_launch_error_file_lint.py` | A | test-harness | every JVM launch redirects its crash report |
-| `tests/test_kmo9h_catalog_gate_census.py` | A | client | per-file census of a local catalog gate class; low confidence (it also pins behaviour) |
+| `tests/test_kmo9h_catalog_gate_census.py` | A | client | per-file census of a local catalog gate class (it also pins behaviour); class confirmed by Sam 2026-12-04 |
 | `tests/test_label_quoted_in_hints_lint.py` | U | client | a remedy hint a user pastes must quote a collection label |
 | `tests/test_lint_line_anchor.py` | A | test-harness | controls for a lint helper |
 | `tests/test_llm_surface_registry_lint.py` | U | client | every place text leaves the machine is registered: a privacy property |
@@ -394,7 +394,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_nx_backup_pin.py` | U | client | only the nx backup verb may run a backup: no automatic backup on a user's data |
 | `tests/test_nx_bare_exec_lint.py` | U | windows | a bare nx or schtasks spawn runs a planted binary on Windows |
 | `tests/test_nx_init_autostart_collision_lint.py` | A | test-harness | harness nx init clobbers a developer's real autostart unit |
-| `tests/test_nx_required_option_callers_lint.py` | A | release | release gate scripts omitted a required option; low confidence |
+| `tests/test_nx_required_option_callers_lint.py` | A | release | release gate scripts omitted a required option; class confirmed by Sam 2026-12-04 |
 | `tests/test_operator_prompt_builder_lint.py` | A | client | code-shape rule for operator tools |
 | `tests/test_ort_init_gate_bound_lint.py` | U | engine | the engine's signal-deferral bound must sit under every stop grace, or a stop becomes SIGKILL |
 | `tests/test_p31_superseded_by_check_precondition_lint.py` | U | engine | a CHECK that waits on data a repair move could still violate fails on a user's rows |
@@ -421,10 +421,10 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_private_handle_access_census.py` | A | client | production code must not reach into another object's private handle: code-shape |
 | `tests/test_procedure_front_doors_lint.py` | A | client | code-shape rule for two entry points |
 | `tests/test_process_group_killpg_lint.py` | U | client | a group kill that hits the multiprocessing resource tracker leaks POSIX semaphores machine-wide (exhaustion on macOS) |
-| `tests/test_ps_command_width_lint.py` | U | client | ps output cut at COLUMNS makes a match on the tail of a command line miss; weak, low confidence |
+| `tests/test_ps_command_width_lint.py` | U | client | ps output cut at COLUMNS makes a match on the tail of a command line miss; weak,; class confirmed by Sam 2026-12-04 |
 | `tests/test_ps_proc_sites_have_windows_branch_lint.py` | U | windows | a ps or /proc read with no Windows branch fails on a Windows user's box |
 | `tests/test_psql_subprocess_encoding_lint.py` | A | test-harness | text-mode psql calls in tests name an encoding |
-| `tests/test_q81g7_history_readers_are_public_qualified.py` | U | client | readers of the Liquibase tables name the schema, or a user's client reads the wrong one; low confidence |
+| `tests/test_q81g7_history_readers_are_public_qualified.py` | U | client | readers of the Liquibase tables name the schema, or a user's client reads the wrong one; class confirmed by Sam 2026-12-04 |
 | `tests/test_q81g7_manager_tripwire.py` | A | test-harness | no test reaches a real service manager with a mutating verb: protects a developer's box |
 | `tests/test_quarantine_nightly_workflow.py` | A | ci | the nightly quarantine workflow keeps the CI cost rules: CI wiring |
 | `tests/test_rdr155_p4b_deletion_gate.py` | A | client | the Chroma-era deletion set stays deleted |
@@ -436,12 +436,12 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_rdr229_non_stranding_inventory.py` | A | test-harness | the non-stranding guard tests all still exist |
 | `tests/test_rdr229_p22_census.py` | A | client | census after parsers moved |
 | `tests/test_rdr229_p31_move_template_census.py` | U | engine | a registered data move that fails CHECK 23514 fails on a user's rows |
-| `tests/test_rdr229_p31_writer_census.py` | U | engine | low confidence: ledger-freshness census (the failing role is: regenerate the TSV); U because it guards engine read and write sites; Sam rules on the merits |
-| `tests/test_rdr229_p35b_continue_list.py` | U | engine | the list of gated changesets must match, or a user's rename waits wrongly; low confidence |
-| `tests/test_rdr229_p35b_reader_census.py` | U | engine | low confidence: ledger-freshness census (the failing role is: regenerate the TSV); U because it guards engine read and write sites; Sam rules on the merits |
+| `tests/test_rdr229_p31_writer_census.py` | A | engine | ledger-freshness census: a red is fixed by regenerating its TSV; A on Sam's ruling 2026-12-04 (its engine sites are covered by behaviour tests) |
+| `tests/test_rdr229_p35b_continue_list.py` | U | engine | the list of gated changesets must match, or a user's rename waits wrongly; class confirmed by Sam 2026-12-04 |
+| `tests/test_rdr229_p35b_reader_census.py` | A | engine | ledger-freshness census: a red is fixed by regenerating its TSV; A on Sam's ruling 2026-12-04 (its engine sites are covered by behaviour tests) |
 | `tests/test_rdr229_p35b_rollbacks_restore_last_definer_lint.py` | A | engine | no user runs these rollbacks (the module says so); a rollback-shape rule |
-| `tests/test_rdr229_p35c_i8_census.py` | U | engine | low confidence: ledger-freshness census (the failing role is: regenerate the TSV); U because it guards engine read and write sites; Sam rules on the merits |
-| `tests/test_rdr229_p35c_java_reader_census.py` | U | engine | low confidence: ledger-freshness census (the failing role is: regenerate the TSV); U because it guards engine read and write sites; Sam rules on the merits |
+| `tests/test_rdr229_p35c_i8_census.py` | A | engine | ledger-freshness census: a red is fixed by regenerating its TSV; A on Sam's ruling 2026-12-04 (its engine sites are covered by behaviour tests) |
+| `tests/test_rdr229_p35c_java_reader_census.py` | A | engine | ledger-freshness census: a red is fixed by regenerating its TSV; A on Sam's ruling 2026-12-04 (its engine sites are covered by behaviour tests) |
 | `tests/test_rdr231_note_scheme_literals_lint.py` | A | client | note scheme spelled in one place: code-shape |
 | `tests/test_rdr237_extraction_method_vocabulary.py` | A | client | the marked check scans src for a retired value; the other tests are product tests, outside the class system |
 | `tests/test_rdr_close_postmortem_collection_lint.py` | A | plugin | no error a user sees |
@@ -481,13 +481,13 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_storage_touch_guard_real_paths.py` | A | ci | the storage-touch guard on the real tenant paths: CI tenant cost |
 | `tests/test_storage_touch_guard_report.py` | A | ci | the storage-touch ratchet's report: CI tenant cost |
 | `tests/test_structlog_event_names.py` | A | client | event-name style |
-| `tests/test_subprocess_text_encoding_lint.py` | U | client | a text-mode subprocess without an encoding fails to decode on a user's box; low confidence |
+| `tests/test_subprocess_text_encoding_lint.py` | U | client | a text-mode subprocess without an encoding fails to decode on a user's box; class confirmed by Sam 2026-12-04 |
 | `tests/test_suite_lease_unguarded_lint.py` | A | ci | CI never opts out of the suite lease |
 | `tests/test_t2_domain_store_count_docs.py` | A | docs | a count in prose agrees with the facade |
 | `tests/test_t2_retention_and_signature_guidance.py` | U | plugin | model-facing plugin text about T2 stays accurate |
 | `tests/test_t3_singleton_leak_lint.py` | A | test-harness | fixtures that seed the T3 singleton un-seed it |
 | `tests/test_tables_lint.py` | A | client | closed-vocabulary tables are well formed: repo shape |
-| `tests/test_text_io_encoding_lint.py` | U | client | a text-mode file call without an encoding fails on a user's locale; low confidence |
+| `tests/test_text_io_encoding_lint.py` | U | client | a text-mode file call without an encoding fails on a user's locale; class confirmed by Sam 2026-12-04 |
 | `tests/test_thread_target_patch_lint.py` | A | test-harness | a test enters patches on its own thread |
 | `tests/test_tmp_root.py` | A | test-harness | decision of where pytest temp goes (RDR-258 names tmp_root as unclassed; it only moves test I/O) |
 | `tests/test_tuple_error_table_pin.py` | U | engine | the engine and client must agree on the 14 typed errors and statuses |
@@ -505,7 +505,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_windows_kill_primitives_census.py` | U | windows | SIGKILL, killpg and getpgid do not exist on Windows |
 | `tests/test_windows_phase5_gate_script.py` | A | windows | shape pins of the Windows Phase 5 gate script: apparatus |
 | `tests/test_windows_portability_lint.py` | U | windows | a POSIX-only import at module scope crashes a Windows client |
-| `tests/test_windows_release_legs_workflow.py` | A | ci | shape pins of the Windows release legs (switch, label, cache key, asset set, signing step); CI wiring, though a mis-signed Windows engine asset would reach a user; low confidence |
+| `tests/test_windows_release_legs_workflow.py` | U | ci | shape pins of the Windows release legs (switch, label, cache key, asset set, signing step); CI wiring, though a mis-signed Windows engine asset would reach a user; U on Sam's ruling 2026-12-04 for the cosign signing-step pin |
 | `tests/test_wire_contract_pairing_lint.py` | U | engine | both-halves wire change tripwire (RDR-258 table: U) |
 | `tests/test_workflow_dispatch_ref_lint.py` | A | ci | a dispatchable workflow must not hard-pin the branch it checks out |
 | `tests/test_workflow_run_pipefail_lint.py` | A | ci | workflow run blocks set pipefail |

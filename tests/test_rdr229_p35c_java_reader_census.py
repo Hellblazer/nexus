@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # owner: engine
 # guards: nexus-p2m1x.25, RDR-229; service/src/main/java
-# class: U
+# class: A
 """RDR-229 P3.5c (nexus-p2m1x.25): the committed Java reader census is a fresh run of its script.
 
 ``service/src/test/resources/rdr229/p35c-java-reader-census.tsv`` lists every read of a collection name column in

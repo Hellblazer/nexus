@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # owner: ci
 # guards: nexus-f9bgu.5,nexus-f9bgu.14; .github/workflows/engine-service-release.yml,.github/workflows/pg-bundle-cache-seed.yml,.github/workflows/windows-pg-bundle-rehearsal.yml,.github/actions/windows-engine-leg
-# class: A
+# class: U
 """RDR-224 P2.2 (nexus-f9bgu.14) and P0.5a (nexus-f9bgu.5): the Windows release legs.
 
 The legs run on ``win-release``, a self-hosted runner on a host that is inside the release trust boundary, and they only

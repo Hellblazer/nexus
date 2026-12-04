@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # owner: engine
 # guards: nexus-p2m1x.24, RDR-229; service/src/main/resources/db/changelog
-# class: U
+# class: A
 """RDR-229 P3.5b (nexus-p2m1x.24): the census of SQL readers of a collection name column.
 
 One row per (live object, statement, name column) where a statement of a live SQL object reads a collection name

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # owner: engine
 # guards: nexus-p2m1x.25, RDR-229; service/src/main/java
-# class: U
+# class: A
 """RDR-229 P3.5c (nexus-p2m1x.25), census invariant I8: the stored-label census is a fresh run, covers every writer, and has no violation.
 
 ``service/src/test/resources/rdr229/p35c-i8-stored-label-census.tsv`` has one row per (writer, table) of the P3.1 writer census that writes
