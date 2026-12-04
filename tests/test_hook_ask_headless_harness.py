@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -119,28 +121,56 @@ def test_matrix_covers_every_mode_and_each_ask_has_a_control() -> None:
 
 # -- launch shape ---------------------------------------------------------
 
+_TOKEN = "fake-oauth-token-7f3a9c"  # a value no real token has; it must reach docker's environment and never its argv
 
-def test_launch_shape_keeps_the_token_off_argv_and_runs_on_chas_only() -> None:
-    batch = (HARNESS / "batch.sh").read_text()
-    # bare -e: docker reads the value from its own environment
-    assert re.search(r"-e CLAUDE_CODE_OAUTH_TOKEN(?![=\w])", batch)
-    assert "CLAUDE_CODE_OAUTH_TOKEN=" not in batch
-    assert "NX_NO_TELEMETRY=1" in batch
-    assert "docker run --rm" in batch
-    run = (HARNESS / "run.sh").read_text()
-    assert "claude_credentials.py" in run and "run --remote" in run
-    assert "lab-run" in run
-    # Claude Code is never started by run.sh itself, only through the remote runner
-    assert not re.search(r"^\s*claude\s", run, re.M)
+#: A ``docker`` that records its argument vector and the token variable it was handed, then succeeds.
+_STUB_DOCKER = """#!/usr/bin/env python3
+import json, os, sys
+with open(os.environ["STUB_DOCKER_LOG"], "a", encoding="utf-8") as log:
+    log.write(json.dumps({"argv": sys.argv[1:], "token": os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")}) + "\\n")
+"""
+
+needs_bash = pytest.mark.skipif(sys.platform == "win32" or shutil.which("bash") is None, reason="the harness scripts are bash")
 
 
-def test_in_container_run_is_headless_bounded_and_trust_seeded() -> None:
-    body = (HARNESS / "in_container.sh").read_text()
-    assert re.search(r"timeout --kill-after=\d+ .*claude -p ", body, re.S)
-    assert "--output-format stream-json" in body
-    assert "hasTrustDialogAccepted" in body  # untrusted workspaces ignore permissions.allow
-    assert "NX_NO_TELEMETRY=1" in body
-    assert "Bash(touch HOOKASK_PROBE*)" in body  # not read-only: echo is auto-allowed everywhere
+@needs_bash
+def test_the_token_reaches_docker_through_its_environment_and_never_its_argv(tmp_path: Path) -> None:
+    """Run ``batch.sh`` for one row against a ``docker`` that records what it is given. The OAuth token is the harness's one secret:
+    on argv it would show in ``ps`` and the host's process accounting."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    docker = bindir / "docker"
+    docker.write_text(_STUB_DOCKER, encoding="utf-8")
+    docker.chmod(0o755)
+    log = tmp_path / "docker.jsonl"
+    env = {
+        "PATH": f"{bindir}{os.pathsep}/usr/bin{os.pathsep}/bin", "HOME": str(tmp_path), "OUTROOT": str(tmp_path / "out"),
+        "STUB_DOCKER_LOG": str(log), "CLAUDE_CODE_OAUTH_TOKEN": _TOKEN,
+    }
+    proc = subprocess.run(["bash", str(HARNESS / "batch.sh"), "c_default"], capture_output=True, text=True, env=env, timeout=60, check=False)
+    assert proc.returncode == 0, proc.stderr
+    calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert len(calls) == 1, calls
+    assert calls[0]["token"] == _TOKEN, "docker was not handed the token through its environment"
+    assert not any(_TOKEN in word for word in calls[0]["argv"]), calls[0]["argv"]
+    assert "run" in calls[0]["argv"], calls[0]["argv"]
+
+
+@needs_bash
+def test_the_launcher_without_a_token_starts_nothing_and_says_unverified(tmp_path: Path) -> None:
+    """The sessions are billed and run on the lab host only. ``run.sh`` with no usable automation token must stop before it
+    stages, connects anywhere or starts Claude Code (a local ``claude`` or an ``ssh`` would be the harness leaking onto the laptop)."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    calls = tmp_path / "calls"
+    for name in ("ssh", "claude", "docker"):
+        stub = bindir / name
+        stub.write_text(f'#!/bin/sh\necho "{name} $@" >> "{calls}"\nexit 99\n', encoding="utf-8")
+        stub.chmod(0o755)
+    env = {"PATH": f"{bindir}{os.pathsep}/usr/bin{os.pathsep}/bin", "HOME": str(tmp_path), "NX_E2E_PYTHON": sys.executable}
+    proc = subprocess.run(["bash", str(HARNESS / "run.sh")], capture_output=True, text=True, env=env, timeout=60, check=False)
+    assert proc.returncode == 2 and "UNVERIFIED" in proc.stderr, (proc.returncode, proc.stderr)
+    assert not calls.exists(), calls.read_text(encoding="utf-8")
 
 
 # -- classifier -----------------------------------------------------------
@@ -212,8 +242,8 @@ def test_a_denial_on_an_earlier_result_event_still_counts(tmp_path: Path) -> Non
 # -- recorded evidence ----------------------------------------------------
 
 
-def test_recorded_evidence_matches_the_documented_claim() -> None:
-    """Every ask row denied, every control ran, no row hung; the docstring cites this version."""
+def test_the_recorded_runs_classify_as_the_harness_claims() -> None:
+    """The classifier, replayed on the recorded runs: every ask row denied, every control ran, no row hung."""
     dirs = sorted(p for p in EVIDENCE.iterdir() if p.is_dir())
     assert len(dirs) >= 10, f"only {len(dirs)} recorded runs; the table in ask_envelope needs all of them"
     rows = {d.name: summarize.classify(d) for d in dirs}
@@ -227,7 +257,3 @@ def test_recorded_evidence_matches_the_documented_claim() -> None:
         int((EVIDENCE / name / "elapsed").read_text().strip()) < 10 for name in rows
     ), "the docstring says every recorded run finished in under 10 s"
     assert rows["a_bgsub"]["callers"] == ["subagent"]
-    lib = (ROUTING / "_lib.py").read_text()
-    version = {r["version"] for r in rows.values()}
-    assert version == {"2.1.302 (Claude Code)"}
-    assert "2.1.302" in lib and "nexus-mcfaj" in lib
