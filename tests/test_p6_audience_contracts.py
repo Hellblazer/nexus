@@ -4,9 +4,10 @@
 # class: U
 """RDR-258 Phase 6 rewrites for the audience helper: what the two copies and the hooks that import them do.
 
-They replace pins that compared the source text of the helper (byte equality, an AST scan of imports and the try
-around them) with runs: both copies answer the same on the same settings, each copy runs alone on a bare Python,
-and every registered hook that imports the helper still exits 0 on a box where the helper is missing.
+They replace pins that compared the source text of the helper (an AST scan of imports and the try around them) with
+runs: each copy runs alone on a bare Python, a retired identity flag changes no answer, and every registered hook that
+imports the helper still exits 0 on a box where the helper is missing, the git guard answering with its full deny. The
+two copies' byte identity and equal answers over the corpus are tests/hooks/test_audience_parity.py's.
 """
 from __future__ import annotations
 
@@ -28,6 +29,7 @@ PLUGIN_COPY = ROOT / "conexus" / "hooks" / "scripts" / "_audience.py"
 SRC_COPY = ROOT / "src" / "nexus" / "hooks" / "_audience.py"
 SCRIPTS = ROOT / "conexus" / "hooks" / "scripts"
 HOOKS_JSON = ROOT / "conexus" / "hooks" / "hooks.json"
+GIT_GUARD = "routing/subagent_git_write_requires_orchestrator.py"
 
 
 def _load(path: pathlib.Path, name: str) -> ModuleType:
@@ -43,7 +45,8 @@ def _load(path: pathlib.Path, name: str) -> ModuleType:
 
 
 # ---------------------------------------------------------------------------
-# Two copies, one answer
+# The settings table both copies are read through (tests/hooks/test_audience_parity.py holds the byte identity and
+# the corpus comparison of the two copies)
 # ---------------------------------------------------------------------------
 
 #: name -> (project file body or None, user file body or None). The bodies are written as the user's tools write them.
@@ -92,24 +95,6 @@ def _answers(
         "brief_questions": mod.project_brief_questions(payload),
         "problems": sorted((p.file, p.key) for p in mod.read_settings(payload).problems),
     }
-
-
-def test_the_plugin_copy_and_the_wheel_copy_answer_alike_on_every_settings_layout(tmp_path: pathlib.Path) -> None:
-    """The plugin cannot import nexus, so the helper exists twice. Two copies are one decision when every reader gives
-    the same answer on the same files, which is what a user's session depends on (byte identity is only the means)."""
-    plugin = _load(PLUGIN_COPY, "p6_audience_plugin")
-    wheel = _load(SRC_COPY, "p6_audience_wheel")
-    seen: list[dict[str, object]] = []
-    for name, (project, user) in SETTINGS_TABLE.items():
-        a = _answers(plugin, tmp_path / "a" / name.replace(" ", "_"), project, user)
-        b = _answers(wheel, tmp_path / "b" / name.replace(" ", "_"), project, user)
-        assert a == b, name
-        seen.append(a)
-    # the table must exercise the readers: more than one distinct answer, and a strict, a telemetry and an advice case
-    assert len({json.dumps(s, sort_keys=True) for s in seen}) >= 7
-    assert any(s["guard_mode"] == "strict" for s in seen)
-    assert any(s["telemetry"] is True for s in seen)
-    assert any(s["advice_blocked"] for s in seen)
 
 
 @pytest.mark.parametrize("copy", [PLUGIN_COPY, SRC_COPY], ids=["plugin", "wheel"])
@@ -224,9 +209,12 @@ def test_every_registered_hook_that_uses_the_audience_helper_exits_zero_when_the
     home = tmp_path / "home"
     home.mkdir()
     payload = {"session_id": "p6-audience", "cwd": repo, "hook_event_name": "PreToolUse", "tool_name": "Bash",
-               "tool_input": {"command": "git commit -am x"}}
+               "tool_input": {"command": "git commit -am x"}, "agent_id": "aworker-p6-1", "agent_type": "general-purpose"}
     env = {k: v for k, v in os.environ.items() if k not in {"PYTHONPATH", "CLAUDE_PROJECT_DIR"}}
-    env.update(HOME=str(home), USERPROFILE=str(home), NEXUS_CONFIG_DIR=str(home / "nexus"))
+    env.update(HOME=str(home), USERPROFILE=str(home), NEXUS_CONFIG_DIR=str(home / "nexus"),
+               NX_HOOK_PYTHON=sys.executable, NX_ROUTING_LOG_PATH=str(tmp_path / "route.jsonl"),
+               NX_DROPPED_WRITES_LOG_PATH=str(tmp_path / "dropped.jsonl"))
+    env.pop("NX_SERVICE_URL", None)
     examined: set[str] = set()
     for rel, tail in _registered_script_runs():
         if not _uses_helper(rel):
@@ -238,5 +226,9 @@ def test_every_registered_hook_that_uses_the_audience_helper_exits_zero_when_the
         )
         assert done.returncode == 0, (rel, tail, done.stderr)
         assert "Traceback" not in done.stderr, (rel, tail, done.stderr)
+        if rel == GIT_GUARD:  # the safe direction: a subagent's git write is denied in full, not passed
+            decision = json.loads(done.stdout)["hookSpecificOutput"]
+            assert decision["permissionDecision"] == "deny", (rel, done.stdout)
+            assert "reads the raw command text" in decision["permissionDecisionReason"], decision
     assert len(examined) >= 5, f"only {sorted(examined)} reach the helper: the sweep went blind"
-    assert "routing/subagent_git_write_requires_orchestrator.py" in examined, "the git guard is not in the sweep"
+    assert GIT_GUARD in examined, "the git guard is not in the sweep"
