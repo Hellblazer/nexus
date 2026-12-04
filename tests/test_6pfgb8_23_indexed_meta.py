@@ -6,11 +6,13 @@ Storage-free; the catalog writes are ``tests/integration/test_6pfgb8_23_register
 category constants mirror the row writers (``code_indexer``, ``prose_indexer``, ``doc_indexer``, the repo PDF
 path in ``indexer``), and the source text of each is pinned below so a writer that changes its constant fails
 here instead of drifting from the catalog's copy. ``source_format`` mirrors the engine's
-``nexus.catalog_source_format`` (vectors-043); the rows of ``CatalogSourceFormatParityTest`` (the Java
-parity test of the same function) are read from that file, so a row added there without an answer here fails.
+``nexus.catalog_source_format`` (vectors-043); the rows and answers are one JSON file
+(``service/src/test/resources/catalog-source-format-cases.json``) that ``CatalogSourceFormatParityTest`` (the Java
+parity test of the same function) runs too, so a wrong answer in it fails both sides.
 """
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,55 +31,21 @@ from nexus.catalog.indexed_meta import (
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src" / "nexus"
-JAVA_PARITY = ROOT / "service" / "src" / "test" / "java" / "dev" / "nexus" / "service" / "vectors" / "CatalogSourceFormatParityTest.java"
 
-#: (content_type, file_path, answer). The answers are written out by hand from the rule (the extension is
-#: read first), not computed by the function under test. The pairs are the matrix of the Java parity test.
+#: The (content_type, file_path, answer) matrix both halves read: the engine's CatalogSourceFormatParityTest runs
+#: the same rows through the Java rule and the SQL function, so the three copies of the rule cannot drift apart row
+#: by row. The answers are written out in the file from the rule (the extension is read first), not computed by the
+#: function under test. A missing file is a failure at collection, not a skip.
+MATRIX_PATH = ROOT / "service" / "src" / "test" / "resources" / "catalog-source-format-cases.json"
 MATRIX: list[tuple[str | None, str | None, str | None]] = [
-    ("code", "notes/readme.md", "markdown"),
-    ("code", "src/alpha.py", "code"),
-    ("prose", "notes/d.md", "markdown"),
-    ("rdr", "docs/rdr/x.MARKDOWN", "markdown"),
-    ("paper", "papers/c.pdf", "pdf"),
-    ("code", "src/scan.PDF", "pdf"),
-    ("knowledge", "x.Md", "markdown"),
-    ("code", "Makefile", "code"),
-    ("prose", "LICENSE", "prose"),
-    ("rdr", "", "prose"),
-    ("pdf", "", "pdf"),
-    ("paper", "", "pdf"),
-    ("", "papers/C.PDF", "pdf"),
-    ("", "dir.pdf/file", None),
-    ("prose", "dir.md/file", "prose"),
-    ("code", "dir.pdf/file", "code"),
-    ("", ".gitignore", None),
-    ("", ".pdf", None),
-    ("", "dir/.pdf", None),
-    ("", "a.tar.pdf", "pdf"),
-    ("", "a.pdf.gz", None),
-    ("prose", "a.md.bak", "prose"),
-    ("", "a.", None),
-    ("", "a.pdf/", None),
-    ("", "a.pdf\n", None),
-    ("", "résumé.PDF", "pdf"),
-    ("knowledge", "", None),
-    ("docs", "a.txt", None),
-    ("", "", None),
-    (None, None, None),
-    ("code", None, "code"),
-    (None, "a.md", "markdown"),
-    (None, "a.pdf", "pdf"),
-    ("Code", "x", None),
-    ("PDF", "", None),
-    (" code", "", None),
-    # The order of the first two branches: a pdf catalog type or extension is read before a markdown extension.
-    ("paper", "notes/x.md", "pdf"),
-    ("pdf", "x.MARKDOWN", "pdf"),
-    ("code", "x.md", "markdown"),
-    # A double dot leaves the regex no extension (it needs a non-dot before the dot), where Path.suffix reads one.
-    ("", "a..pdf", None),
-    ("prose", "a..md", "prose"),
+    (c["content_type"], c["file_path"], c["answer"])
+    for c in json.loads(MATRIX_PATH.read_text(encoding="utf-8"))["cases"]
 ]
+
+
+def test_the_shared_matrix_was_read_in_full() -> None:
+    """Non-vacuity: a truncated or emptied file would leave every row-by-row test below passing on nothing."""
+    assert len(MATRIX) >= 41, f"{MATRIX_PATH} holds {len(MATRIX)} rows; the matrix had 41"
 
 
 @pytest.mark.parametrize("content_type,path,answer", MATRIX)
@@ -87,28 +55,6 @@ def test_source_format_answers_what_the_engine_derives(content_type, path, answe
 
 def test_the_matrix_reaches_every_answer_the_rule_has() -> None:
     assert {a for _c, _p, a in MATRIX} == SOURCE_FORMATS | {None}
-
-
-def _java_pairs() -> set[tuple[str | None, str | None]]:
-    text = JAVA_PARITY.read_text(encoding="utf-8")
-    block = text[text.index("MATRIX = List.of("):]
-    block = block[: block.index(");")]
-
-    def arg(raw: str) -> str | None:
-        raw = raw.strip()
-        if raw == "null":
-            return None
-        assert raw.startswith('"') and raw.endswith('"'), raw
-        return raw[1:-1].replace("\\n", "\n")
-
-    pairs = re.findall(r'new In\(((?:"[^"]*"|null)),\s*((?:"[^"]*"|null))\)', block)
-    return {(arg(c), arg(p)) for c, p in pairs}
-
-
-def test_the_matrix_is_the_java_parity_tests_matrix() -> None:
-    java = _java_pairs()
-    assert len(java) >= 41, "the Java matrix was not read: the parity pin would be vacuous"
-    assert {(c, p) for c, p, _a in MATRIX} == java
 
 
 @pytest.mark.parametrize("content_type", ["code", "prose", "rdr", "pdf"])
