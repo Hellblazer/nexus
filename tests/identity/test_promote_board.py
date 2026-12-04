@@ -104,6 +104,18 @@ def test_nx_identity_show_prints_the_title_a_session_gives_its_entry(tmp_path: P
     assert "board title wren\n" in machine.run("show", seat).output
 
 
+def test_nx_identity_show_names_the_line_the_board_entry_must_carry(tmp_path: Path) -> None:
+    """GH #1685: the title alone does not make an entry the session's; the readers find it by its ``identity:`` line, so
+    ``show`` prints that line beside the title, for an ephemeral and for a seat."""
+    machine = _Machine(tmp_path, None)
+    named = _ephemeral(machine)
+    seat = machine.engine.stage(kind="seat", name="wren", state="live", generation=1)
+    for identity in (named, seat):
+        lines = machine.run("show", identity).output.splitlines()
+        title_at = next(i for i, line in enumerate(lines) if line.startswith("  board title "))
+        assert lines[title_at + 1] == f"  board entry first line identity: {identity}"
+
+
 # ── promote retitles the entry (open item b) ─────────────────────────────────
 
 

@@ -628,7 +628,8 @@ file at all (a plain shell), since `find_immediate_claude_pid` would
 otherwise fall back to the shell itself. The hook prints the take-over remedy only into interactive sessions.
 The claim binds the caller's own Claude process (its nearest Claude ancestor,
 `nexus_rdr/253-research-9` (c)) as a new generation and writes the token
-file. The caller's previous identity is closed: an ephemeral one gets `end`
+file. It starts an unheld or ended seat with `start`, which a data credential
+may send, and takes a held seat with `takeover`. The caller's previous identity is closed: an ephemeral one gets `end`
 (its state is then pruned by retention), and a seat the caller held gets
 `release`, leaving that seat `unheld`. `nx identity release <seat>` frees a
 seat whose holder is gone: on the holder's host (judged as in "A host is a machine key") it runs the holder check and
@@ -1116,6 +1117,10 @@ Self-certifying identifiers, signed binding events, witnesses.
   `identity_token_required`), except for an `unleased` seat's.
 - A seat with no live binding receives mail: it waits in `mailbox/<id>` for
   the next binding.
+- An unbound Claude Code session (its bind failed, for example with the engine
+  down at start) receives no mail, because mail is addressed to identities
+  alone, and its threads board entry is found by no reader until the session
+  binds; the SessionStart mailbox line says so for such a session.
 - The laptop sleeps: every seat lapses and revives on wake, with no change of
   generation, no refusal and no seizure.
 
@@ -1314,7 +1319,17 @@ newer plugin is seen), checked by `nx
 identity show --all`, which lists the bindings held on this host and the live
 processes without one (not `claude -p` children, whose binding is their
 dispatcher's). The engine has no route that lists every identity, so an identity
-that no process on this host holds does not appear.
+that no process on this host holds does not appear. The gate is coded as
+`scripts/rdr253_phase2_gate.py` (`ops.phase2_gate`): it exits 0 only from 2026-12-03, two weeks after the Step 5 tag,
+when every live Claude process on the host is bound and every binding whose holder still runs reports 8.5.0 or later; it
+names each blocker otherwise. A delegated identity is not counted (its dispatcher is), and neither is a binding whose
+holder process is gone. Its output goes on the bead before the push.
+
+Claude Desktop sessions count like any other (Sam, 2026-11-22: a Desktop exemption granted that morning was dropped
+once kestrel bound; T2 `nexus/sam-ruling-rdr253-desktop-exempt-2026-11-22`). A Desktop process, the one whose Claude
+registry file records `entrypoint: "claude-desktop"`, binds at SessionStart with an unleased binding (`binder.py`), and
+a running one on a data-scoped credential can claim an unheld seat with `nx identity claim SEAT --take-over`, which
+sends `start` for a seat nobody holds (a data credential may not send `takeover`).
 
 Open items carried into Phase 2 (accepted gaps, Sam 2026-11-19: "yes, accept both for now", T2
 `nexus/sam-ruling-rdr253-accepted-gaps-0198-2026-11-19`):

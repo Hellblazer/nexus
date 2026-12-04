@@ -164,6 +164,12 @@ def t2_handle() -> Iterator[Any]:
     try:
         yield db
     except (httpx.TransportError, httpx.HTTPStatusError) as exc:
+        # GH #1686: an identity-fence refusal (not_owner and the like) is the caller's, not the service's: no doctor hint.
+        if isinstance(exc, httpx.HTTPStatusError):
+            from nexus.identity.refusal import identity_refusal  # noqa: PLC0415 — deferred: only the error path pays
+
+            if (refusal := identity_refusal(exc)) is not None:
+                raise click.ClickException(refusal) from exc
         # Narrow to transport/status failures (unreachable/erroring service).
         # Decode/redirect/protocol httpx errors are service-side bugs that
         # should keep their traceback during go-live, not be aliased to a

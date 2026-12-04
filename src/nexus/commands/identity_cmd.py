@@ -118,7 +118,8 @@ def claim_cmd(ctx: click.Context, seat: str, take_over: bool) -> None:
 
     Runs only from an interactive Claude session (not a claude -p child), never for a seat held by an ancestor of
     this process, and never from a plain shell. The identity this session held before is closed: an ephemeral ends,
-    a seat is released.
+    a seat is released. A seat nobody holds is started rather than taken over, which a data-scoped credential (a
+    Claude Desktop session's) may do; taking over a held seat needs the tenant credential.
     """
     from nexus.identity import ops  # noqa: PLC0415
 
@@ -184,7 +185,8 @@ def purge_cmd(ctx: click.Context, identity: str, operator: bool) -> None:
     """Remove the fenced state of IDENTITY (its board entry, mailbox, scratch, memberships).
 
     Refused for a live or unheld identity; allowed when it ended, or lapsed with its holder recorded gone. The engine
-    audit-logs it.
+    audit-logs it. T2 notes in identity/<id> (a seat's startup note) are permanent and stay: the command says so and
+    names `nx memory list -p identity/<id>` to see them.
     """
     from nexus.identity import ops  # noqa: PLC0415
 

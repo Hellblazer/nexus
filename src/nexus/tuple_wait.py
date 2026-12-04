@@ -6,7 +6,7 @@ A Claude Code session launched without ``--channels`` (the Claude Desktop Code
 tab) never hears the MCP channel waiter. It can still be woken: a Bash command
 run with ``run_in_background`` re-invokes an idle session when it exits. This
 module is the loop that command runs. It parks the engine ``wait`` over the
-session's own ``mailbox/<session id>`` and its subscribed board topics, and
+session's identity mailbox (``mailbox/<identity id>``) and its subscribed board topics, and
 returns as soon as a row that is not the session's own arrives, rendering the
 same fixed-template text the channel would have sent (never a tuple body).
 
@@ -28,7 +28,6 @@ never ends the wait.
 """
 from __future__ import annotations
 
-import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -85,20 +84,17 @@ class WaitOutcome:
     own_dropped: int = 0
 
 
-_IDENTITY_MAILBOX = re.compile(r"mailbox/i[0-9]+")
-
-
 def subscriber_for(session_id: str) -> str:
     return f"{SUBSCRIBER_PREFIX}{session_id}"
 
 
 def build_specs(
-    session_id: str, board_entries: list[dict[str, Any]], *, waiter_token: str,
+    session_id: str, board_entries: list[dict[str, Any]], *, identity: str, waiter_token: str,
 ) -> list[WaitSpec]:
-    """The session mailbox first, then the identity mailbox when *board_entries* carries one (RDR-253 Step 5, Phase 1
-    dual subscription), then each board topic with its watermark. *board_entries* is
-    :meth:`SubscriptionSet.entries`'s shape; any other mailbox entry in it is ignored (the session's own mailbox is
-    always first)."""
+    """The identity mailbox first (RDR-253 Phase 2: mail goes to ``mailbox/<identity>``, never to a session), then each
+    board topic with its watermark. *session_id* names the subscriber (the announce stamps are the session's own).
+    *board_entries* is :meth:`SubscriptionSet.entries`'s shape; a mailbox entry in it is ignored, as *identity* is
+    the one mailbox this wait watches."""
     from nexus.mcp.channel import DEFAULT_BOARD_START_SKEW_S, _parse_created_at  # noqa: PLC0415 — deferred: loads the MCP package
 
     subscriber = subscriber_for(session_id)
@@ -108,12 +104,9 @@ def build_specs(
             interval_s=_INTERVAL_S, max=_MAX_ANNOUNCES, subscriber=subscriber, waiter=waiter_token,
         )
 
-    specs = [WaitSpec(subspace=f"mailbox/{session_id}", n=WAIT_ROWS, announce=announce())]
+    specs = [WaitSpec(subspace=f"mailbox/{identity}", n=WAIT_ROWS, announce=announce())]
     for entry in board_entries:
         subspace = entry.get("subspace") or ""
-        if _IDENTITY_MAILBOX.fullmatch(subspace) and all(s.subspace != subspace for s in specs):
-            specs.append(WaitSpec(subspace=subspace, n=WAIT_ROWS, announce=announce()))
-            continue
         if not subspace.startswith("board/"):
             continue
         since: tuple[str, str] | None = None
@@ -126,10 +119,11 @@ def build_specs(
     return specs
 
 
-def is_own_row(row: TupleRow, session_id: str) -> bool:
+def is_own_row(row: TupleRow, session_id: str, identity: str | None = None) -> bool:
     """True when this session wrote *row*. The engine's stamp decides when the
     engine renders one; only an engine that renders none falls back to the
-    row's claimed ``from``. A row stamped with this session but sent from an
+    row's claimed ``from``: the session id, or *identity* (a bound sender's
+    default ``from`` is its identity, RDR-253 Phase 2). A row stamped with this session but sent from an
     agent id is a subagent's (subagents share the parent's token, JDR-001):
     it is mail TO the session, not its own, and wakes it, as the channel and
     the drain hook deliver it."""
@@ -140,7 +134,9 @@ def is_own_row(row: TupleRow, session_id: str) -> bool:
         if isinstance(claimed, str) and _is_agent_id(claimed):
             return False
         return bool(row.sender_session) and _same_session(session_id, row.sender_session)
-    return bool(claimed) and _same_session(session_id, claimed)
+    if not claimed:
+        return False
+    return _same_session(session_id, claimed) or (bool(identity) and claimed == identity)
 
 
 def render_row(subspace: str, row: TupleRow) -> str:
@@ -160,7 +156,7 @@ def render_row(subspace: str, row: TupleRow) -> str:
 
 
 def _process(
-    results: list[WaitResult], session_id: str, outcome: WaitOutcome,
+    results: list[WaitResult], session_id: str, outcome: WaitOutcome, identity: str | None = None,
 ) -> bool:
     """Fold one park's results into *outcome*; True when the waiter was
     superseded. Raises :class:`EngineTooOldError` on a result whose subscriber
@@ -178,7 +174,7 @@ def _process(
                 "or newer"
             )
         for row in result.tuples:
-            if is_own_row(row, session_id):
+            if is_own_row(row, session_id, identity):
                 outcome.own_dropped += 1
                 continue
             outcome.lines.append(render_row(result.subspace, row))
@@ -189,9 +185,10 @@ def run_wait(
     store: Any,
     session_id: str,
     *,
+    identity: str,
     board_entries: Callable[[], list[dict[str, Any]]],
     alive: Callable[[], bool],
-    current_session: Callable[[], str | None],
+    current_binding: Callable[[], tuple[str, str] | None],
     waiter_token: str,
     park_s: int = DEFAULT_PARK_S,
     max_parks: int | None = None,
@@ -199,8 +196,10 @@ def run_wait(
 ) -> WaitOutcome:
     """Park until a row that is not this session's own arrives, then return it.
 
-    Between parks: stop when *alive* says the ``claude`` process is gone, or
-    when *current_session* names a different session (a ``/clear``). The board
+    Watches ``mailbox/<identity>`` (RDR-253 Phase 2) and the board topics. Between parks: stop when *alive* says the
+    ``claude`` process is gone, or when *current_binding* names a different ``(session id, identity)`` than this
+    wait was started for (a ``/clear``, or a switch to another seat); ``None`` means "cannot tell" and never
+    stops the wait. The board
     topics are re-read through *board_entries* every park, so a topic subscribed
     while parked joins at the next one. *max_parks* bounds the loop for tests;
     ``None`` waits until one of the stop conditions above.
@@ -224,11 +223,11 @@ def run_wait(
         if not alive():
             outcome.reason = CLAUDE_GONE
             return outcome
-        current = current_session()
-        if current and current != session_id:
+        current = current_binding()
+        if current is not None and current != (session_id, identity):
             outcome.reason = SESSION_CHANGED
             return outcome
-        specs = build_specs(session_id, board_entries(), waiter_token=waiter_token)
+        specs = build_specs(session_id, board_entries(), identity=identity, waiter_token=waiter_token)
         parks += 1
         try:
             results = store.wait(specs, park_s)
@@ -249,7 +248,7 @@ def run_wait(
             nap(min(ERROR_BACKOFF_S * 2 ** (errors - 1), ERROR_BACKOFF_CAP_S))
             continue
         errors = 0
-        superseded = _process(results, session_id, outcome)
+        superseded = _process(results, session_id, outcome, identity)
         if outcome.lines:
             outcome.reason = DELIVERED
             return outcome

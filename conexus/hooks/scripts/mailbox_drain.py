@@ -31,20 +31,13 @@ paragraph above would otherwise assume it is universal:
   surfaced ONCE, from a local seen-file, because the alternative is that
   a session with no channel reached never learns the message existed at
   all. Purging it is a human act; this hook only says it is there.
-* An INSTANCE-NAME address (the ``ListAgents`` row, e.g. ``nexus-19``)
-  has NO floor here at all, deliberately (RDR-208 Phase 3, bead
-  nexus-galkv.20; the retention window this transition depended on --
-  R2's ship date plus 7 days -- has passed). This hook used to read a
-  per-session registry (``<config>/tuple-watch/addresses.d/<session
-  id>``) that ``tuple_subscribe("mailbox/<name>")`` wrote, and drain
-  whatever names it listed; that file is never written any more
-  (:mod:`nexus.mcp.subscriptions`), and this hook never reads one even
-  if a stale copy from an old install is still sitting on disk. A name
-  still resolves to a session through the `directory/<name>` lease that
-  ``tuple_subscribe`` still arms, so a sender can still reach a peer by
-  name with ``mailbox_send`` -- but the resolved address is always the
-  RECIPIENT'S OWN session id, drained by the ordinary path below, never
-  a ``mailbox/<name>`` subspace this hook would need a registry to find.
+* A SESSION ID is not a mail address (RDR-253 Phase 2, bead nexus-hczdo.2.1),
+  and neither is a ``ListAgents`` name. Mail goes to ``mailbox/<identity id>``
+  (``mailbox_send`` resolves a seat's name through its alias to the identity),
+  and this hook drains that one mailbox: the identity the prompt's session id
+  is bound to, read from the token files. A session bound to no identity has
+  no mailbox here. (The ``/clear`` record that once named a previous session
+  id's mailbox to drain is gone: nothing writes or reads one.)
 
 THE ASK BRANCH (RDR-245 Step 4, nexus-wc4jj.9). A row whose correlation id
 starts ``ask:`` claims to be an answer to a structured ask on the asker's
@@ -171,12 +164,6 @@ _PROBE_N = 20
 #: Live rows consumed per prompt, for the same reason.
 _MAX_DELIVER = 10
 
-#: RDR-208 Phase 2 Step 3: how long a ``cleared.<session id>`` record is kept
-#: around unresolved before it is pruned, matching the mailbox template's own
-#: retention. Past this, the mailbox it names has expired on the engine side
-#: regardless, so the record is naming rows that are already gone.
-_CLEARED_RECORD_RETENTION_S = 7.0 * 24.0 * 3600.0
-
 #: POSIX filename length ceiling (Linux/macOS NAME_MAX; ext4, APFS, etc.),
 #: counted in UTF-8 bytes -- see :func:`_address_file_name` (gate audit
 #: round 3).
@@ -265,193 +252,6 @@ def _address_file_name(address: str, suffix: str) -> str:
 
 def _seen_path(config_dir: Path, address: str) -> Path:
     return config_dir / "tuple-watch" / _address_file_name(address, ".drained.json")
-
-
-def _cleared_record_path(config_dir: Path, session_id: str) -> Path:
-    """``<config>/tuple-watch/cleared.<session_id>``, matching
-    ``nexus.session_marker.cleared_record_path`` -- pinned against drift by
-    :func:`test_rearm_naming_matches_the_wheel`'s sibling in the test module.
-    *session_id* here is the reading session's OWN id: the record this hook
-    reads was written FOR it, naming the mailbox(es) its own ``/clear``
-    stranded (RDR-208 Phase 2 Step 3).
-    """
-    return config_dir / "tuple-watch" / f"cleared.{session_id}"
-
-
-def _read_cleared_record(config_dir: Path, session_id: str) -> list[str]:
-    """The mailbox(es) THIS session's ``/clear`` stranded, one per line, in
-    the order :func:`nexus.session_marker.record_clear_and_write_session_marker`
-    wrote them (the immediately-previous session first, then any chained
-    further back). Blank lines and ``#`` comments are ignored. A malformed
-    entry is dropped AND logged, because an operator-visible mailbox id
-    landing in this record and failing validation is itself worth knowing
-    about, not routine noise. A missing or unreadable file is simply no
-    record, never a failure: most sessions never ``/clear``.
-    """
-    path = _cleared_record_path(config_dir, session_id)
-    try:
-        raw = path.read_text(encoding="utf-8")
-    except (OSError, ValueError):
-        return []
-    out: list[str] = []
-    for line in raw.splitlines():
-        entry = line.strip()
-        if not entry or entry.startswith("#"):
-            continue
-        if _valid_address(entry):
-            out.append(entry)
-        else:
-            _log_skip(f"cleared record {path.name}: skipping malformed mailbox id {entry!r}")
-    return out
-
-
-def _delete_cleared_record(config_dir: Path, session_id: str) -> None:
-    try:
-        _cleared_record_path(config_dir, session_id).unlink(missing_ok=True)
-    except OSError:
-        pass
-
-
-def _prune_stale_cleared_records(config_dir: Path, *, now: float) -> None:
-    """Delete any ``cleared.*`` record whose file is older than the mailbox
-    template's own 7-day retention: the mailbox it names has expired at the
-    engine regardless of whether this hook ever confirmed it empty, so the
-    record is naming rows that are already gone. Runs once per invocation,
-    over every record in the directory -- not scoped to the current
-    session's own record -- since a record can outlive the session that
-    would ever read it again (e.g. a chained clear's now-unreachable id;
-    see :func:`nexus.session_marker.record_clear_and_write_session_marker`).
-    """
-    watch_dir = config_dir / "tuple-watch"
-    try:
-        entries = list(watch_dir.iterdir())
-    except OSError:
-        return
-    for path in entries:
-        if not path.name.startswith("cleared."):
-            continue
-        try:
-            age = now - path.stat().st_mtime
-        except OSError:
-            continue
-        if age > _CLEARED_RECORD_RETENTION_S:
-            try:
-                path.unlink()
-            except OSError:
-                pass
-
-
-def _mailbox_confirmed_empty(base_url: str, token: str, address: str, *, is_local: bool,
-                             config_dir: Path, deadline: float) -> bool:
-    """True iff *address* is safe to forget: a fresh ``rd`` probe shows no
-    row other than dead-lettered ones (a row under another process's lease
-    still counts as live -- it may yet be delivered by whoever holds it),
-    and nothing of this hook's own is still in flight for it.
-
-    PAGINATES past the first ``_PROBE_N``-row page, the same way the
-    pending-id confirmation inside :func:`_drain_address` does (nexus-
-    galkv.6 fix 1, gate audit round 2): a single page is not "the mailbox,"
-    only its oldest ``_PROBE_N`` rows. Twenty or more dead-lettered rows
-    ahead of one live row -- under another process's lease, say -- used to
-    hide that live row from a one-page check entirely, deleting the record
-    while a live claim still sat unconfirmed beyond the page. Walking
-    forward with the engine's own ``(created_at, id)`` cursor until a SHORT
-    page (fewer than ``_PROBE_N`` rows, the engine's own "nothing else"
-    signal) closes that gap; a page whose OWN rows are already
-    unconfirmable (budget spent, or the follow-up call itself fails) keeps
-    the record rather than guessing.
-    """
-    import time  # noqa: PLC0415 — deferred: only this path needs a clock
-
-    try:
-        rows = _probe_page(base_url, token, address, is_local=is_local,
-                           deadline=deadline, since=None)
-    except _Skip:
-        return False
-    if any(r.get("claim_state") != "dead" for r in rows):
-        return False
-    complete = len(rows) < _PROBE_N
-    while not complete:
-        if time.monotonic() >= deadline:
-            return False
-        last = rows[-1]
-        since = (str(last.get("created_at")), str(last.get("id")))
-        try:
-            rows = _probe_page(base_url, token, address, is_local=is_local,
-                               deadline=deadline, since=since)
-        except _Skip:
-            return False
-        if not rows:
-            break
-        if any(r.get("claim_state") != "dead" for r in rows):
-            return False
-        complete = len(rows) < _PROBE_N
-    return not _read_pending(config_dir, address)
-
-
-def _drain_named_mailbox(base_url: str, token: str, address: str, *, is_local: bool,
-                         config_dir: Path, deadline: float, out: _Out) -> bool:
-    """Drain one mailbox a cleared record names, and say whether it is safe
-    to forget.
-
-    Per the audit's delete rule (RDR-208 Phase 2 Step 3), ALL of these must
-    hold, not just ``delivered == 0``:
-
-    1. the claim loop ended on an EMPTY claim, not the deadline, not
-       ``_MAX_DELIVER``, not an ack refusal;
-    2. a fresh ``rd`` probe afterward shows no live row (dead-lettered rows
-       do not count; a row under another process's lease does);
-    3. the address's pending file is empty or missing.
-
-    Any other ending -- including an unexpected exception, treated the same
-    as this hook's own per-address handling in :func:`_drain_all` -- keeps
-    the record for the next prompt to try again.
-    """
-    try:
-        ending = _drain_address(base_url, token, address, is_local=is_local,
-                                config_dir=config_dir, deadline=deadline, out=out)
-    except _Skip as exc:
-        _log_skip(f"cleared mailbox/{address}: {exc}")
-        return False
-    except Exception as exc:  # noqa: BLE001 — mirrors _drain_all's own per-address handling
-        _log_skip(f"cleared mailbox/{address}: unexpected {type(exc).__name__}: {exc}")
-        return False
-    if ending != "empty":
-        return False
-    return _mailbox_confirmed_empty(base_url, token, address, is_local=is_local,
-                                    config_dir=config_dir, deadline=deadline)
-
-
-def _drain_cleared_record(base_url: str, token: str, session_id: str, *, is_local: bool,
-                          config_dir: Path, deadline: float, out: _Out) -> None:
-    """Drain every mailbox this session's cleared record names, inside the
-    SAME budget as the session's own mailbox, and delete the record only
-    when every named mailbox came back safe to forget. A record naming more
-    than one mailbox (a chained clear) is all-or-nothing: partially draining
-    it and pruning only the finished names would need per-name state this
-    record does not carry, and leaving the whole record for one more pass is
-    cheap -- an already-empty mailbox costs one quick probe next time.
-    """
-    import time  # noqa: PLC0415 — deferred: only this path needs a clock
-
-    named = _read_cleared_record(config_dir, session_id)
-    if not named:
-        return
-    all_confirmed = True
-    for address in named:
-        if time.monotonic() >= deadline:
-            _log_skip(
-                f"drain budget of {_TOTAL_BUDGET_S}s spent before reaching the "
-                f"cleared record's mailbox/{address}; the record keeps until the "
-                "next prompt",
-            )
-            all_confirmed = False
-            break
-        if not _drain_named_mailbox(base_url, token, address, is_local=is_local,
-                                    config_dir=config_dir, deadline=deadline, out=out):
-            all_confirmed = False
-    if all_confirmed:
-        _delete_cleared_record(config_dir, session_id)
 
 
 def _read_seen(config_dir: Path, address: str) -> set[str]:
@@ -565,15 +365,12 @@ def _pending_lock(config_dir: Path, address: str, *, deadline: float):
     late in the pass cannot spend up to the lock's own 2s ceiling on top of
     an already near-exhausted budget -- it gives up at once when there is
     nothing left to spend, rather than after a further wait nobody budgeted
-    for. One `_TOTAL_BUDGET_S` covers the WHOLE hook (every address, own
-    mailbox and every cleared-record mailbox alike), so this clamp applies
+    for. One `_TOTAL_BUDGET_S` covers the WHOLE hook (every address), so this clamp applies
     identically wherever `_drain_address` is called from.
 
-    Two processes draining the SAME address concurrently used to be a rare
-    edge case (two terminals resuming one session id); RDR-208 Phase 2 Step 3
-    makes it the ordinary case for a ``/clear``'s stranded mailbox, since the
-    new session's own drain and any still-live process holding the old
-    session id both drain that address now.
+    Two processes draining the SAME address concurrently is a rare edge case
+    (two terminals resuming one session id, so both reach its identity's
+    mailbox).
     """
     path = config_dir / "tuple-watch" / _address_file_name(address, ".pending.lock")
     try:
@@ -890,8 +687,8 @@ def _ask_parse_body(corr: object, body: object) -> dict[str, str] | None:
 
 def _ask_title(address: str, ask: str, version: str) -> str:
     """T2 title of the answer record: ``<asker>/<ask id>/<version>``, the address lower-cased
-    (threads.answer_title writes the same): the identity for mail drained from ``mailbox/<identity>``,
-    the session id for the session mailbox (RDR-253 Step 5)."""
+    (threads.answer_title writes the same): the identity whose ``mailbox/<identity>`` the mail was
+    drained from (RDR-253 Phase 2; the session mailbox is no longer drained)."""
     return f"{address.lower()}/{ask}/{version}"
 
 
@@ -1223,9 +1020,8 @@ def _drain_claimant(address: str) -> str:
 
     The original form, ``f"mailbox-drain-{address}"``, was derived from the
     address alone, so every process draining the same address presented the
-    IDENTICAL claimant string. RDR-208 Phase 2 Step 3 makes two processes
-    draining one address the ordinary case (a cleared-record drain and a
-    still-live session's own drain can both reach it), and the engine's
+    IDENTICAL claimant string. Two processes can drain one address at once
+    (two terminals on one identity), and the engine's
     same-claimant retake (``TupleRepository.claimOnce``,
     ``service/src/main/java/dev/nexus/service/db/TupleRepository.java:694-
     706``) hands back the SAME claim to whoever presents a MATCHING claimant
@@ -1272,10 +1068,7 @@ def _drain_address_inner(base_url: str, token: str, address: str, *, is_local: b
     * ``"empty"`` -- either nothing was ever seen on the address (an empty
       probe, before any claim was attempted), or a claim attempt itself came
       back empty (a peer got there first, or the address genuinely has
-      nothing left to claim). RDR-208 Phase 2 Step 3's cleared-record drain
-      treats this as the one ending that MAY warrant forgetting the record,
-      and only after its own confirming checks (see
-      :func:`_drain_named_mailbox`) -- ``delivered == 0`` alone is not this
+      nothing left to claim). ``delivered == 0`` alone is not this
       signal, since it is also produced by ``"budget"``, ``"cap"`` and
       ``"ack_refused"`` below.
     * ``"budget"`` -- the drain's deadline was reached before a claim
@@ -1576,26 +1369,17 @@ def _drain_all() -> int:
     session_id = str(payload.get("session_id") or "").strip()
 
     config_dir = _config_dir()
-    try:
-        _prune_stale_cleared_records(config_dir, now=time.time())
-    except Exception as exc:  # noqa: BLE001 — maintenance only, never the prompt's problem
-        _log_skip(f"cleared-record prune: unexpected {type(exc).__name__}: {exc}")
-
-    # RDR-208 Phase 3 (bead nexus-galkv.20): the only address this hook ever
-    # drains from the prompt payload is the session's own id. A registered
-    # instance name (the old `addresses.d/<session id>` registry) is no
-    # longer read here at all -- see the module docstring's "WHERE THE
-    # FLOOR DOES NOT REACH" section.
-    addresses: list[str] = [session_id] if _valid_address(session_id) else []
-    # RDR-253 Step 5, Phase 1: a new client is mailed at mailbox/<identity> by new-client senders and at its session
-    # mailbox by old ones, so both are drained. The identity comes from the token files (session_id and the held
-    # session_ids), never from the payload.
+    # RDR-253 Phase 2: the only address this hook drains from the prompt payload is mailbox/<identity>, the identity
+    # the payload's session id is bound to (the token files name it, never the payload). A session id is no longer a
+    # mail address; a session bound to no identity has no mailbox, and nothing else is drained (the /clear record drain is gone).
     global _IDENTITY_TOKEN
-    identity, _IDENTITY_TOKEN = _identity_lookup.lookup(session_id, config_dir) if addresses else ("", "")
-    if identity and _valid_address(identity):
-        addresses.append(identity)
+    identity, _IDENTITY_TOKEN = _identity_lookup.lookup(session_id, config_dir) if _valid_address(session_id) else ("", "")
+    addresses: list[str] = [identity] if identity and _valid_address(identity) else []
     if not addresses:
-        _log_skip("no address to drain: the payload carried no usable session id")
+        _log_skip(
+            "no address to drain: the payload carried no usable session id" if not _valid_address(session_id)
+            else f"no address to drain: session {session_id} is bound to no identity, and mail goes to an identity's mailbox"
+        )
         return 0
 
     try:
@@ -1633,18 +1417,6 @@ def _drain_all() -> int:
             # than being quietly indistinguishable from a planned skip.
             _log_skip(f"mailbox/{address}: unexpected {type(exc).__name__}: {exc}")
             continue
-
-    # RDR-208 Phase 2 Step 3: this session's own ``/clear`` record, if any --
-    # the mailbox(es) a previous session id was stranded at -- drained after
-    # the session's own addresses, inside the same overall budget.
-    if _valid_address(session_id):
-        try:
-            _drain_cleared_record(
-                base_url, token, session_id, is_local=is_local,
-                config_dir=config_dir, deadline=deadline, out=out,
-            )
-        except Exception as exc:  # noqa: BLE001 — never the prompt's problem; the record keeps for the next pass
-            _log_skip(f"cleared record for {session_id}: unexpected {type(exc).__name__}: {exc}")
 
     return 0
 

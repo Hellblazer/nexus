@@ -594,7 +594,10 @@ class _FakeSender:
 def _subs(session_id: str):
     from nexus.mcp.subscriptions import SubscriptionSet
 
-    return SubscriptionSet(session_id=session_id)
+    """A set bound to an identity whose mailbox address these tests spell as the session id (RDR-253 Phase 2: the one
+    delivered mailbox is the identity's). The waiter treats a mailbox address as opaque, so the tests key rows on the
+    id they already mint; ``tests/test_subscriptions_identity.py`` pins the ``i<digits>`` shape."""
+    return SubscriptionSet(session_id=session_id, identity=session_id)
 
 
 def _inject_extra_mailbox(subs, addr: str) -> None:
@@ -654,6 +657,34 @@ def _dead_letter_n_rows(addr: str, to_key: str, claimant: str, count: int, prefi
             claim = tuple_in(addr, {"to": to_key}, claimant=claimant, lease_s=300)
             assert claim is not None and "error" not in claim
             tuple_nack(claim["claim_id"], claimant)
+
+
+class TestAnUnboundSessionHasNothingToWaitOn:
+    """RDR-253 Phase 2: the one delivered mailbox is the identity's, so a session bound to none and subscribed to no
+    board topic has an empty subscription list. The waiter idles (the engine refuses an empty wait) and starts again
+    when the set changes."""
+
+    @pytest.mark.asyncio
+    async def test_an_empty_list_makes_no_wait_call_and_a_bind_ends_the_idle(self) -> None:
+        from nexus.mcp.subscriptions import SubscriptionSet  # noqa: PLC0415
+
+        session_id = str(uuid.uuid4())
+        fake = _FakeTupleStore()
+        subs = SubscriptionSet(session_id=session_id)
+        assert subs.entries() == []
+        waiter = channel.ChannelWaiter(
+            session_id, _fake_store_factory(fake), subs, sender=_FakeSender(), wait_timeout_s=30.0,
+        )
+        waiter._loop = asyncio.get_running_loop()  # noqa: SLF001 -- what run() sets; the listener hands work to it
+        idle = asyncio.create_task(waiter.tick())
+        await asyncio.sleep(0.05)
+        assert not idle.done(), "the tick idles rather than calling the engine"
+        subs.set_identity("i12")  # the identity lease bound: bumps the set from another thread in production
+        await asyncio.wait_for(idle, timeout=5.0)  # ended by the change, not by its 30 s timeout
+        assert fake.wait_calls == [], "an empty list never reached the engine"
+        fake.seed("mailbox/i12", "t1", "hello")
+        await waiter.tick()
+        assert [s.subspace for s in fake.wait_calls[0][0]] == ["mailbox/i12"]
 
 
 class TestChannelWaiterFakeStore:
@@ -876,13 +907,11 @@ class TestChannelWaiterFakeStore:
         subscription enters the SAME `wait()` call."""
         session_id = str(uuid.uuid4())
         subs = _subs(session_id)
-        addr_a = subs.session_mailbox
+        addr_a = subs.identity_mailbox
         addr_b = f"mailbox/{uuid.uuid4().hex}"
         _inject_extra_mailbox(subs, addr_b)
         subs.subscribe(
             "board/release-notes", templates=[],
-            store_factory=lambda: (_ for _ in ()).throw(AssertionError("must not touch the store")),
-            state_dir=None,
         )
         fake = _FakeTupleStore()
         fake.seed(addr_a, "a1", "first-a")
@@ -990,8 +1019,6 @@ class TestChannelWaiterFakeStore:
         subs = _subs(session_id)
         subs.subscribe(
             "board/release-notes", templates=[],
-            store_factory=lambda: (_ for _ in ()).throw(AssertionError("must not touch the store")),
-            state_dir=None,
         )
         fake = _FakeTupleStore()
         fake.seed("board/release-notes", "p1", "v7.50 shipped", dims={"from": "author-a", "kind": "note"})
@@ -1034,8 +1061,6 @@ class TestChannelWaiterFakeStore:
         subs = _subs(session_id)
         subs.subscribe(
             "board/release-notes", templates=[],
-            store_factory=lambda: (_ for _ in ()).throw(AssertionError("must not touch the store")),
-            state_dir=None,
         )
         fake = _FakeTupleStore()
         fake.ignore_subscriber = True
@@ -1062,8 +1087,6 @@ class TestChannelWaiterFakeStore:
             subs = _subs(session_id)
             subs.subscribe(
                 "board/shared", templates=[],
-                store_factory=lambda: (_ for _ in ()).throw(AssertionError("must not touch the store")),
-                state_dir=None,
             )
             sender = _FakeSender()
             senders.append(sender)
@@ -1094,8 +1117,6 @@ class TestChannelWaiterFakeStore:
 
         subs.subscribe(
             "board/late", templates=[],
-            store_factory=lambda: (_ for _ in ()).throw(AssertionError("must not touch the store")),
-            state_dir=None,
         )
         fake.seed("board/late", "p1", "hi", dims={"from": "author-a", "kind": "note"})
 
@@ -1119,42 +1140,37 @@ class TestChannelWaiterRealEngine:
     loses a row under concurrent writers (T2 `nexus_rdr/213-waiter-deep-
     analysis-2026-09-17` (2/2) section E, stop rule 1)."""
 
-    def test_a_leased_name_is_never_referenced_by_the_waiter(self, t2_service_env, tmp_path) -> None:
-        """RDR-208 Phase 3 (bead nexus-galkv.20), the Transition Test
-        Plan's "then stops" half at the waiter itself: a genuine
-        `subscribe("mailbox/<name>")` call arms the name's
-        `directory/<name>` lease through the REAL engine, but the waiter
-        never builds a `WaitSpec` for it and never references a message
-        sent to `mailbox/<name>` -- only this session's OWN mailbox is
-        ever referenced. THE FALSIFIER: reverting `entries()` to include
-        the leased name (this bead's actual code change) makes this fail,
-        since the fake sender would then also see the leaked address."""
+    def test_a_mailbox_that_is_not_the_identitys_is_refused_and_never_referenced_by_the_waiter(
+        self, t2_service_env, tmp_path,
+    ) -> None:
+        """RDR-253 Phase 2 at the waiter itself: `subscribe("mailbox/<name>")` is refused (the name lease is gone), so
+        the waiter builds no `WaitSpec` for it and never references a message sent to `mailbox/<name>` or to the
+        session id -- only the identity's mailbox is ever referenced."""
+        from nexus.db.t2.http_tuple_store import SchemaViolationError  # noqa: PLC0415
         from nexus.mcp.core import tuple_out
         from nexus.mcp.subscriptions import SubscriptionSet
         from nexus.mcp_infra import t2_ctx
 
         session_id = str(uuid.uuid4())
-        subs = SubscriptionSet(session_id=session_id)
+        subs = SubscriptionSet(session_id=session_id, identity=session_id)
         name = f"inst-{uuid.uuid4().hex[:8]}"
-        try:
-            subs.subscribe(f"mailbox/{name}", templates=[], store_factory=t2_ctx, state_dir=tmp_path)
-            tuple_out(
-                f"mailbox/{name}", {"to": name}, {"from": "sender-leaked"},
-                "should never be referenced", nonce=uuid.uuid4().hex,
-            )
-            tuple_out(
-                subs.session_mailbox, {"to": session_id}, {"from": "sender-own"},
-                "own mailbox", nonce=uuid.uuid4().hex,
-            )
+        with pytest.raises(SchemaViolationError):
+            subs.subscribe(f"mailbox/{name}", templates=[])
+        tuple_out(
+            f"mailbox/{name}", {"to": name}, {"from": "sender-leaked"},
+            "should never be referenced", nonce=uuid.uuid4().hex,
+        )
+        tuple_out(
+            subs.identity_mailbox, {"to": session_id}, {"from": "sender-own"},
+            "own mailbox", nonce=uuid.uuid4().hex,
+        )
 
-            sender = _FakeSender()
-            waiter = channel.ChannelWaiter(session_id, t2_ctx, subs, sender=sender, wait_timeout_s=1)
-            asyncio.run(waiter.tick())
+        sender = _FakeSender()
+        waiter = channel.ChannelWaiter(session_id, t2_ctx, subs, sender=sender, wait_timeout_s=1)
+        asyncio.run(waiter.tick())
 
-            subspaces_referenced = {m.get("subspace") for _c, m in sender.calls}
-            assert subspaces_referenced == {subs.session_mailbox}
-        finally:
-            subs.shutdown()
+        subspaces_referenced = {m.get("subspace") for _c, m in sender.calls}
+        assert subspaces_referenced == {subs.identity_mailbox}
 
     def test_wait_returns_claimed_and_dead_rows_not_just_available_ones(self, t2_service_env) -> None:
         """Engine-fact check, confirmed against the real engine
@@ -1236,8 +1252,6 @@ class TestChannelWaiterRealEngine:
 
             subs.subscribe(
                 "board/late", templates=[],
-                store_factory=lambda: (_ for _ in ()).throw(AssertionError("must not touch the store")),
-                state_dir=None,
             )
 
             after_subscribe = probe.park_stats().global_in_use
@@ -1409,7 +1423,7 @@ class TestChannelWaiterRealEngine:
 
         session_id = str(uuid.uuid4())
         subs = _subs(session_id)
-        addr_a = subs.session_mailbox
+        addr_a = subs.identity_mailbox
         addr_b = f"mailbox/{uuid.uuid4().hex}"
         _inject_extra_mailbox(subs, addr_b)
         # nexus-ggmg7 (F3 step 2c), carried here so it costs no extra tenant. Both rows are
@@ -1477,8 +1491,6 @@ class TestChannelWaiterRealEngine:
         subs = _subs(session_id)
         subs.subscribe(
             board, templates=[],
-            store_factory=lambda: (_ for _ in ()).throw(AssertionError("a board subscription never touches the store")),
-            state_dir=None,
         )
         written_ids: set[str] = set()
         written_lock = threading.Lock()
@@ -2033,8 +2045,6 @@ class TestWaiterSupersession:
         subs = _subs(session_id)
         subs.subscribe(
             "board/release-notes", templates=[],
-            store_factory=lambda: (_ for _ in ()).throw(AssertionError("must not touch the store")),
-            state_dir=None,
         )
         first = channel.ChannelWaiter(session_id, _fake_store_factory(_FakeTupleStore()), subs, sender=_FakeSender())
         second = channel.ChannelWaiter(session_id, _fake_store_factory(_FakeTupleStore()), subs, sender=_FakeSender())
@@ -2444,8 +2454,6 @@ class TestStartupCatchupRead:
         subs = _subs(session_id)
         subs.subscribe(
             "board/release-notes", templates=[],
-            store_factory=lambda: (_ for _ in ()).throw(AssertionError("must not touch the store")),
-            state_dir=None,
         )
         fake = _FakeTupleStore()
         fake.seed("board/release-notes", "p1", "hi")
@@ -2556,7 +2564,7 @@ async def sender(content, meta):
     return True
 
 async def main():
-    w = channel.ChannelWaiter(session_id, t2_ctx, SubscriptionSet(session_id=session_id), sender=sender)
+    w = channel.ChannelWaiter(session_id, t2_ctx, SubscriptionSet(session_id=session_id, identity=session_id), sender=sender)
     asyncio.create_task(w.run())
     while not sent:
         await asyncio.sleep(0.05)
@@ -2676,8 +2684,6 @@ def _board_subs(session_id: str, topic: str, *, since: str | None):
     subs = _subs(session_id)
     subs.subscribe(
         topic, templates=[],
-        store_factory=lambda: (_ for _ in ()).throw(AssertionError("must not touch the store")),
-        state_dir=None,
     )
     subs._board[topic] = since  # noqa: SLF001 -- pin the start position for the test
     return subs
@@ -2784,7 +2790,7 @@ class TestBoardStartAtNowAndFold:
             # The hypothetical bug: since on a ROW-LEVEL (no subscriber)
             # announce spec -- never something real code sends.
             return [WaitSpec(
-                subspace=self.subs.session_mailbox, n=1, since=("2026-01-01T00:00:00+00:00", ""),
+                subspace=self.subs.identity_mailbox, n=1, since=("2026-01-01T00:00:00+00:00", ""),
                 announce=Announce(interval_s=0, max=5),
             )]
 

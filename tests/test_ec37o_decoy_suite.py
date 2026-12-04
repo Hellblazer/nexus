@@ -41,6 +41,7 @@ from tests.db.test_data_token_origin_binding import _write_lease_file
 from tests.hooks.test_mailbox_drain_hook import (
     _PLUGIN_ARGV,
     _VERB_ARGV,
+    _bind_identity,
     _payload,
     _write_storage_lease,
 )
@@ -339,7 +340,20 @@ def _py(code: str, *args: str) -> Callable[[Path, dict[str, str]], subprocess.Co
 
 
 def _drain(argv: list[str]) -> Callable[[Path, dict[str, str]], subprocess.CompletedProcess[str]]:
-    return lambda tmp_path, env: _spawn(argv, tmp_path, env, stdin=_payload())
+    def run(tmp_path: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+        # RDR-253 Phase 2: the drain hook reaches the engine only for a session a token file binds to an identity, so the
+        # hook's session is bound in the config directory the child resolves (the plant legs move it with the env).
+        child = _child_env(tmp_path, env)
+        if child.get("NEXUS_CONFIG_DIR"):
+            config = Path(child["NEXUS_CONFIG_DIR"])
+        elif child.get("XDG_CONFIG_HOME"):
+            config = Path(child["XDG_CONFIG_HOME"]) / "nexus"
+        else:
+            config = Path(child["HOME"]) / ".config" / "nexus"
+        _bind_identity(config)
+        return _spawn(argv, tmp_path, env, stdin=_payload())
+
+    return run
 
 
 def _nx(tmp_path: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:

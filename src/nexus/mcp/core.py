@@ -131,12 +131,11 @@ from nexus.tuple_directory import (
     DirectoryResolutionError,
     check_from_address_is_own,
     no_session_id_message,
-    resolve_default_from,
+    resolve_default_sender,
     resolve_env_session_id,
     identity_alias_lookup,
-    identity_holder_lookup,
+    identity_session_lookup,
     resolve_send,
-    resolve_send_address,
 )
 # RDR-211 Phase 1 Step 3 (bead nexus-rplay.11): the session's subscription
 # set (tuple_subscribe/tuple_unsubscribe/tuple_subscriptions below) and the
@@ -224,6 +223,17 @@ def _mcp_tool_error(tool: str, e: Exception) -> str:
     if isinstance(e, _ServiceNotReadyError):
         _log.warning(f"mcp_{tool}_service_not_ready", error=text)
         return _fail(f"Error: {text}")
+
+    # GH #1686: the engine's identity fence (not_owner, identity_token_required, ...) refused a write. It is the caller's
+    # to read, not a fault in this tool or the service, so one warning without a traceback and the plain reason.
+    import httpx  # noqa: PLC0415 — deferred: only the error path pays
+
+    if isinstance(e, httpx.HTTPStatusError):
+        from nexus.identity.refusal import identity_refusal  # noqa: PLC0415 — deferred: only the error path pays
+
+        if (refusal := identity_refusal(e)) is not None:
+            _log.warning(f"mcp_{tool}_identity_refused", error=refusal)
+            return _fail(f"Error: {refusal}")
 
     _log.error(f"mcp_{tool}_failed", error=text, exc_info=True)
 
@@ -781,9 +791,8 @@ def _raise_t1_unavailable_this_process() -> None:
     raise T1UnavailableThisProcessError(
         "T1 unavailable this process: no resolvable session id for this "
         "MCP server instance (neither NX_SESSION_ID nor "
-        "CLAUDE_CODE_SESSION_ID resolved one, and the machine-wide "
-        "current_session file is deliberately skipped for a server Claude "
-        "Code did not start). This affects T1 scratch "
+        "CLAUDE_CODE_SESSION_ID resolved one, and no Claude ancestor's "
+        "identity token file names one). This affects T1 scratch "
         "only — every other nexus tool (search, memory, store, catalog) "
         "is unaffected. A sub-agent that inherited a LIVE minted token "
         "from its parent is unaffected too (checked before this hook "
@@ -1140,53 +1149,59 @@ def _waiter_session_id() -> str:
         return ""
 
 
-def _session_name_resolver(session_id: str) -> Callable[[], str | None]:
-    """A resolver for :meth:`SubscriptionSet.arm_session_name` that reads
-    Claude Code's session registry for *session_id* and logs a miss once per
-    run of misses (INFO ``session_name_unresolved``), not on every 60 s
-    re-read."""
+#: Seconds between re-reads of Claude Code's session registry for this session's name, until the auras are loaded.
+SESSION_NAME_POLL_S: float = 60.0
+
+
+def _registry_name_reader(session_id: str) -> Callable[[], str | None]:
+    """A reader of Claude Code's session registry for *session_id*'s name that logs a miss once per run of misses
+    (INFO ``session_name_unresolved``), not on every re-read."""
     missed = False
 
-    def _resolve() -> str | None:
+    def _read() -> str | None:
         nonlocal missed
         name = _subscriptions.resolve_session_name(session_id, log_miss=not missed)
         missed = name is None
         return name
 
-    return _resolve
+    return _read
 
 
-def _arm_session_name(subs: Any, on_name: Callable[[str | None], None] | None = None) -> None:
-    """Lease this session's `directory/<name>` row from the name Claude Code
-    already knows (nexus-u839f), so `mailbox_send(to=<name>)` resolves after a
-    restart or `--resume` without the model calling `tuple_subscribe`. Called
-    from :func:`_start_channel_waiter`, which runs at server start, after a
-    deferred T1 mint and after a `/clear` handoff for the new id, on the
-    asyncio loop: the registry read is local file I/O, and the engine write
-    is the lease thread's first tick, never this call's. The lease thread
-    re-reads the registry every 60 s and swaps the row on a `/rename`, or
-    arms one a startup miss did not find. Best-effort: no name or an
-    unreadable registry is a logged miss (`session_name_unresolved`), and an
-    explicit `tuple_subscribe` still works (and replaces an auto-armed
-    name).
+def _watch_session_name(
+    waiter: Any, on_name: Callable[[str | None], None], *,
+    poll_s: float | None = None, clock: Any = None,
+) -> threading.Thread | None:
+    """Report this session's registry name to *on_name* (RDR-249: the aura loader loads once the registry names the
+    session), at once and then every *poll_s* seconds on a daemon thread, until the loader says it has loaded
+    (``on_name.loaded()``) or *waiter* is no longer the session's active one. Replaces the name lease's 60 s re-resolve
+    (RDR-253 Phase 2 retired the lease itself: nothing is written to the engine here). Best-effort: a failed read is
+    logged and the next poll tries again; None when the thread cannot start."""
+    from nexus.clock import SYSTEM, wait as clock_wait  # noqa: PLC0415 -- deferred: startup cost, one call site
 
-    *on_name* (RDR-249, nexus-mdbds.11.1) is called with every resolve's result, the 60 s re-resolve
-    included, so auras load when the registry first names the session."""
+    clock = clock or SYSTEM
+    poll = SESSION_NAME_POLL_S if poll_s is None else poll_s
+    read = _registry_name_reader(waiter.session_id)
+    done = getattr(on_name, "loaded", lambda: False)
+    stop = threading.Event()
+
+    def _run() -> None:
+        wait_s = 0.0
+        while not clock_wait(clock, stop, wait_s):
+            wait_s = poll
+            if done() or _channel.active_waiter(waiter.session_id) is not waiter:
+                return
+            try:
+                on_name(read())
+            except Exception as e:  # noqa: BLE001 -- background thread boundary; a failed read never ends the watch
+                _log.warning("session_name_watch_failed", session_id=waiter.session_id, error=str(e))
+
+    thread = threading.Thread(target=_run, name="nx-mcp-session-name-watch", daemon=True)
     try:
-        resolve = _session_name_resolver(subs.session_id)
-        if on_name is not None:
-            plain = resolve
-
-            def resolve() -> str | None:
-                found = plain()
-                on_name(found)
-                return found
-
-        name = resolve()
-        if subs.arm_session_name(name, store_factory=_t2_ctx, resolve=resolve):
-            _log.info("session_name_armed", name=name, session_id=subs.session_id)
-    except Exception as e:  # noqa: BLE001 — best-effort convenience; never blocks the waiter
-        _log.warning("session_name_arm_failed", session_id=getattr(subs, "session_id", ""), error=str(e))
+        thread.start()
+    except Exception as e:  # noqa: BLE001 -- RuntimeError "can't start new thread": the auras simply do not load
+        _log.warning("session_name_watch_not_started", session_id=waiter.session_id, error=str(e))
+        return None
+    return thread
 
 
 def _aura_loader(waiter: Any, subs: Any) -> Callable[[str | None], None] | None:
@@ -1254,9 +1269,10 @@ def _start_channel_waiter() -> None:
             session_id, _t2_ctx, subs,
             state_dir=nexus_config_dir(),
         )
-        _arm_session_name(subs, _aura_loader(waiter, subs))
         _channel.register_active_waiter(waiter)
         waiter.start()
+        if (on_name := _aura_loader(waiter, subs)) is not None:
+            _watch_session_name(waiter, on_name)
     except Exception as e:  # noqa: BLE001 — best-effort; see docstring
         import structlog as _sl  # noqa: PLC0415 — rare/branch-local path; stdlib-adjacent import deferred to call site
 
@@ -1774,12 +1790,10 @@ async def _t1_handoff_tick(mcp_pid: int, log: Any) -> None:
     # nexus-kdxyv: the channel waiter and the subscription set are keyed by
     # session id and were built for the OLD one at spawn (or at the last
     # handoff). Left alone they park on the old mailbox for the rest of
-    # this process, keep the old instance name's directory lease alive,
-    # write their status under the old id, and are never cancelled at
+    # this process, write their status under the old id, and are never cancelled at
     # teardown (which looks the waiter up by the CURRENT id). Cancel the
     # old waiter (its own `finally` records alive=false under the old id),
-    # shut the old set down (releasing its directory row within about a
-    # second, RDR-208), drop it from the cache, and start a waiter for the
+    # drop the old set from the cache, and start a waiter for the
     # new id once the env names it (below). `/branch` reaches here too
     # (source "fork" is a handoff source), which is what keeps the parent's
     # mail with the parent instead of pushed into the fork.
@@ -1790,8 +1804,8 @@ async def _t1_handoff_tick(mcp_pid: int, log: Any) -> None:
     # but a raise here would strand the handoff with the marker neither
     # consumed nor reinstated, and nothing would retry it. The delivery
     # consequence of a failure is bounded and self-healing -- a stale waiter
-    # until the process ends, a directory row until its 300 s TTL -- which is
-    # strictly better than a wedged session identity.
+    # until the process ends -- which is strictly better than a wedged
+    # session identity.
     if old_session_id is not None:
         try:
             old_waiter = _channel.active_waiter(old_session_id)
@@ -1931,31 +1945,26 @@ def _warn_if_harness_oauth_grant_present() -> None:
 
 @asynccontextmanager
 async def _t1_lifespan(_app: Any):
-    """The MCP server lifespan: :func:`_t1_lifespan_body`, then release
-    this process's peer-directory names (nexus-tu84w).
+    """The MCP server lifespan: :func:`_t1_lifespan_body`, then the identity lease's shutdown.
 
-    The body has four branches, each with its own yield and teardown; the
-    release wraps them all so no branch can leave a name live for one
-    ``DIRECTORY_TTL_S`` after a clean exit. It starts on its own thread
-    when the body's yield returns, so it runs alongside the body's T1
-    teardown (and before the token revoke, which would cost the release a
-    401 retry), and is awaited after it, up to its deadline.
+    The body has four branches, each with its own yield and teardown; the identity shutdown wraps them all. It starts
+    on its own thread when the body's yield returns, so it runs alongside the body's T1 teardown (and before the token
+    revoke, which would cost it a 401 retry), and is awaited after it, up to its own deadline.
     """
     import asyncio  # noqa: PLC0415 — stdlib, deferred like this module's other lifespan imports
 
     started = False
-    release: threading.Thread | None = None
     try:
         async with _t1_lifespan_body(_app):
             try:
                 yield
             finally:
                 started = True
-                release = _start_session_name_release()
+                identity_seam.start_shutdown()
     finally:
         if not started:  # the body failed before or without yielding
-            release = _start_session_name_release()
-        await asyncio.to_thread(_await_session_name_release, release)
+            identity_seam.start_shutdown()
+        await asyncio.to_thread(identity_seam.await_shutdown)
 
 
 @asynccontextmanager
@@ -2028,12 +2037,12 @@ async def _t1_lifespan_body(_app: Any):
     # the enumerated "connects fine, T1 lease never published" cases this
     # replaces a T1-lease-keyed readiness signal to fix. Resolved via the
     # SAME function every T1-routing branch below uses for its own session
-    # id (`resolve_active_session_id`), so this marker's session id is
+    # id (`resolve_session_id`), so this marker's session id is
     # byte-identical to whatever `_decision.session_id` would be -- and to
     # the SessionStart hook payload's own `session_id` field, which is what
     # `nexus.hooks.mcp_connect_wait` polls for.
-    from nexus.session import resolve_active_session_id  # noqa: PLC0415 — deferred for startup cost; mirrors resolve_t1_routing_tiers's own per-call import below
-    _connect_marker_session_id = resolve_active_session_id() or ""
+    from nexus.session import resolve_session_id  # noqa: PLC0415 — deferred for startup cost; mirrors resolve_t1_routing_tiers's own per-call import below
+    _connect_marker_session_id = resolve_session_id() or ""
     if _connect_marker_session_id == "unknown":
         _connect_marker_session_id = ""
 
@@ -2756,86 +2765,15 @@ def _t1_shutdown() -> None:
     _t1_session_shutdown()
 
 
-#: How long an exit path waits for the peer-directory name release
-#: (nexus-tu84w). The release runs in its own thread, alongside the T1
-#: teardown, so this bounds the exit's added delay; a release still in
-#: flight at the deadline is abandoned and its row lapses by TTL.
-_NAME_RELEASE_TIMEOUT_S: float = 3.0
-
-#: The release thread in flight, if any, so a second exit path (SIGTERM
-#: landing during the lifespan's release) waits for it instead of finding
-#: the cache already drained and exiting under it. Plain assignment, no
-#: lock: a signal handler on the main thread must never block on one.
-_NAME_RELEASE_THREAD: threading.Thread | None = None
-
-#: The monotonic deadline of that release, set once when it starts, so
-#: every exit path that waits on it (the lifespan, then atexit) shares one
-#: bound instead of each waiting a fresh :data:`_NAME_RELEASE_TIMEOUT_S`.
-_NAME_RELEASE_DEADLINE: float = 0.0
-
-
-def _release_session_names_now() -> None:
-    """Release every ``directory/<name>`` row this process leases
-    (nexus-tu84w): each lease's own nonce re-sent with a one-second TTL,
-    so only the row this process wrote lapses. Without it an exit left
-    the row live for one ``DIRECTORY_TTL_S`` (300 s), and a session
-    restarted inside that window shared its name with its own dead
-    predecessor, so ``mailbox_send`` by name was refused as ambiguous.
-    Never raises: a failure is logged and the row lapses by TTL, as a
-    crash's row does. Runs on the release thread only, so the cache and
-    lease locks it takes are never waited on by the main thread, where a
-    signal handler runs.
-    """
-    try:
-        _subscriptions.reset_cache()
-    except Exception as e:  # noqa: BLE001 — best-effort on exit; the row lapses by TTL
-        _log.warning("session_name_release_on_exit_failed", error=str(e))
-
-
-def _start_session_name_release() -> threading.Thread | None:
-    """Start the release on a daemon thread and set its deadline, or
-    return the one in flight. ``None`` when no thread could be started
-    (resource exhaustion): the caller's exit goes on and the rows lapse
-    by TTL."""
-    global _NAME_RELEASE_THREAD, _NAME_RELEASE_DEADLINE
-    identity_seam.start_shutdown()
-    running = _NAME_RELEASE_THREAD
-    if running is not None and running.is_alive():
-        return running
-    thread = threading.Thread(
-        target=_release_session_names_now, name="nx-mcp-name-release", daemon=True,
-    )
-    try:
-        thread.start()
-    except Exception as e:  # noqa: BLE001 — RuntimeError "can't start new thread"; never block the exit
-        _log.warning("session_name_release_on_exit_not_started", error=str(e))
-        return None
-    _NAME_RELEASE_DEADLINE = time.monotonic() + _NAME_RELEASE_TIMEOUT_S
-    _NAME_RELEASE_THREAD = thread
-    return thread
-
-
-def _await_session_name_release(thread: threading.Thread | None) -> None:
-    """Wait for *thread* until the release's shared deadline, then give up; and for the identity shutdown until its own."""
-    identity_seam.await_shutdown()
-    if thread is None:
-        return
-    thread.join(max(0.0, _NAME_RELEASE_DEADLINE - time.monotonic()))
-    if thread.is_alive():
-        _log.warning("session_name_release_on_exit_incomplete", timeout_s=_NAME_RELEASE_TIMEOUT_S)
-
-
 def _exit_teardown() -> None:
-    """The process-exit teardown shared by :func:`_sigterm_handler` and
-    :mod:`atexit`: the name release (nexus-tu84w) runs alongside
-    :func:`_t1_shutdown` (the flagged-row drain and token revoke, each
-    bounded on its own) and is awaited after it, up to its deadline.
-    Starting it first and awaiting it last keeps it from delaying the
-    data-bearing T1 steps, and a failure to start it skips nothing."""
-    release = _start_session_name_release()
+    """The process-exit teardown shared by :func:`_sigterm_handler` and :mod:`atexit`: the identity lease's shutdown
+    runs alongside :func:`_t1_shutdown` (the flagged-row drain and token revoke, each bounded on its own) and is awaited
+    after it, up to its own deadline. Starting it first and awaiting it last keeps it from delaying the data-bearing T1
+    steps."""
+    identity_seam.start_shutdown()
     _t1_shutdown()
     _remove_aura_state_files()
-    _await_session_name_release(release)
+    identity_seam.await_shutdown()
 
 
 def _remove_aura_state_files() -> None:
@@ -2850,8 +2788,8 @@ def _remove_aura_state_files() -> None:
 
 
 def _sigterm_handler(_signo: int, _frame: Any) -> None:
-    """Run the shutdown path (:func:`_exit_teardown`: the peer-directory
-    name release alongside :func:`_t1_shutdown`) then exit.
+    """Run the shutdown path (:func:`_exit_teardown`: the identity lease's
+    shutdown alongside :func:`_t1_shutdown`) then exit.
 
     When invoked while the lifespan finally is already running cleanup
     (stdin-EOF + SIGTERM race observed in production after 4.12.0
@@ -2891,9 +2829,9 @@ def _install_exit_handlers(
     ``kill-server``, a closed terminal window or a dropped ssh session
     hangs up the session's pty, and the kernel sends SIGHUP to its
     foreground process group, this server included. Its default action
-    ends the process with no teardown, so the T1 token, its lease file and
-    the peer-directory name were left behind until they lapsed (measured on
-    a scratch-HOME session, nexus-xwijj). An inherited ignore is kept: a
+    ends the process with no teardown, so the T1 token and its lease file
+    were left behind until they lapsed (measured on a scratch-HOME session,
+    nexus-xwijj). An inherited ignore is kept: a
     session started under ``nohup`` ignores SIGHUP, and this server, its
     child, must outlive a hangup with it rather than die alone.
     *register* and *set_signal* default to ``atexit.register`` and
@@ -3214,13 +3152,13 @@ def _record_tier_write(
 
     Best-effort: any exception is swallowed. Telemetry must NEVER break
     the hot path of the calling tool. ``session_id`` is resolved by
-    :func:`nexus.session.resolve_active_session_id`; rows from a process
+    :func:`nexus.session.resolve_session_id`; rows from a process
     with no bound Claude session are attributed to ``"unknown"`` so
     operators can grep for the sentinel and rows are never lost.
 
     Phase 1A of the tier-discipline restoration initiative
     (memory: tier-discipline-audit-2026-05-06). Issue #594 / nexus-9e9a
-    routed the resolution chain through ``resolve_active_session_id``
+    routed the resolution chain through ``resolve_session_id``
     so this site agrees with the T1 chunk store and the SessionEnd
     launcher on attribution.
 
@@ -3232,9 +3170,9 @@ def _record_tier_write(
         from datetime import datetime, timezone  # noqa: PLC0415 — rare/branch-local path; stdlib import deferred to call site
 
         from nexus.mcp_infra import t2_ctx  # noqa: PLC0415 — circular-dep avoidance (mcp package import deferred)
-        from nexus.session import resolve_active_session_id  # noqa: PLC0415 — circular-dep avoidance (lifecycle module imports mcp at top)
+        from nexus.session import resolve_session_id  # noqa: PLC0415 — circular-dep avoidance (lifecycle module imports mcp at top)
 
-        session_id = resolve_active_session_id() or "unknown"
+        session_id = resolve_session_id() or "unknown"
         ts = datetime.now(timezone.utc).isoformat()
         with t2_ctx() as t2:
             # nexus-pyzk7: route through the telemetry store, which persists
@@ -8069,16 +8007,16 @@ def memory_put(
         if not content:
             return _fail("Error: content is required")
         # Translate empty strings to None so MemoryStore.put's
-        # fall-back chain (NX_AGENT env, resolve_active_session_id) takes
+        # fall-back chain (NX_AGENT env, resolve_session_id) takes
         # over rather than persisting literal empty strings.
         agent_arg = agent if agent else None
         # Resolve session at the MCP layer so NX_SESSION_ID env wins
         # over MemoryStore's fall-back. Subagents carry NX_SESSION_ID set
         # by claude_dispatch (RDR-094). When it is unset the store resolves
-        # the session through ``resolve_active_session_id``: CLAUDE_CODE_
-        # SESSION_ID, then the machine-wide current_session file, which an
-        # MCP server Claude Code did not start never consults (nexus-xs7fp),
-        # so such a server's write carries no session (nexus-d8yul).
+        # the session through ``resolve_session_id``: CLAUDE_CODE_
+        # SESSION_ID, then the process's own identity token file. An MCP
+        # server Claude Code did not start has neither (nexus-xs7fp), so
+        # such a server's write carries no session (nexus-d8yul).
         if session:
             session_arg: str | None = session
         else:
@@ -9208,7 +9146,7 @@ def tuple_out(
         description=(
             "Caller-minted nonce, its own parameter: never a key or a dim. Required "
             "when the template's id_from is keys+nonce (mailbox/<address>, "
-            "board/<topic>, board/ci/<topic>, queue/<name>, directory/<name>, "
+            "board/<topic>, board/ci/<topic>, queue/<name>, "
             "aspects); omit "
             "for a keys-only one (lock/<resource>). An id ingredient only, never echoed "
             "back on a read."
@@ -9427,10 +9365,10 @@ _REPLY_FIELDS: frozenset[str] = frozenset(ReplySpec.__dataclass_fields__)
 
 
 def _default_reply_from(reply: dict[str, Any] | None) -> dict[str, Any] | None:
-    """A mailbox reply whose dims omit ``from`` is sent as this session
-    (nexus-g2ckl): the same id ``mailbox_send`` defaults to, which is also the
-    session the engine stamps the reply with, so a genuine reply reads
-    unlabelled. Returns a copy; any other reply, or no resolvable session,
+    """A mailbox reply whose dims omit ``from`` is sent as this sender
+    (nexus-g2ckl): the same address ``mailbox_send`` defaults to (the bound
+    identity, else the session the engine stamps the reply with), so a
+    genuine reply reads unlabelled. Returns a copy; any other reply, or no resolvable session,
     passes through untouched and the engine judges it as before."""
     if not isinstance(reply, dict) or not str(reply.get("subspace", "")).startswith("mailbox/"):
         return reply
@@ -9440,7 +9378,7 @@ def _default_reply_from(reply: dict[str, Any] | None) -> dict[str, Any] | None:
     if dims and dims.get("from"):
         return reply
     try:
-        own = resolve_default_from()
+        own = resolve_default_sender()
     except DirectoryResolutionError:
         return reply
     return {**reply, "dims": {**(dims or {}), "from": own}}
@@ -9732,10 +9670,10 @@ def tuple_stats(
 def mailbox_send(
     to: Annotated[str, Field(
         description=(
-            "Destination: a session id, an agent id (\"a\" + 16 hex "
-            "chars), an identity id (\"i\" + digits), or a name. A name is "
-            "resolved at send time: a seat's name through its alias first, "
-            "then the live session directory."
+            "Destination: an identity id (\"i\" + digits), an agent id "
+            "(\"a\" + 16 hex chars), or a seat's name, resolved at send "
+            "time through its alias. A session id is refused: mail goes "
+            "to the receiver's identity."
         ),
     )],
     body: Annotated[str | None, Field(
@@ -9750,34 +9688,35 @@ def mailbox_send(
     from_address: Annotated[str | None, Field(
         description=(
             "Optional sender override -- this session's own id, its own "
-            "identity, or an agent id. Defaults to this MCP server's own "
-            "current session."
+            "identity, or an agent id. Defaults to this server's own "
+            "identity when bound, else its current session."
         ),
     )] = None,
 ) -> dict:
-    """Send a message to a session, an agent, or a NAME, resolved at send time.
+    """Send a message to an identity, an agent, or a seat's NAME, resolved at send time.
 
     Use this instead of a raw `tuple_out` to `mailbox/<address>` whenever
-    `to` might be a name rather than an address already known to be a
-    session or agent id -- `tuple_out` writes wherever it is told, with
-    no resolution, while this tool resolves a name against the live
-    session directory first (and still works as a `tuple_out` shorthand
-    when `to` is already a session or agent id). Returns
+    `to` might be a name rather than an address already known to be an
+    identity or agent id -- `tuple_out` writes wherever it is told, with
+    no resolution, while this tool resolves a name through `alias/<name>`
+    first. Returns
     `{"tuple_id": "...", "to": "...", "address_kind": "...", "from": "...", "notice": "..."}`; `notice` is
     present only when `to` was a renamed seat's old name, still delivering in its 7-day grace.
 
-    A name resolves through `alias/<name>` first (a seat's name), then
-    `directory/<name>`'s live rows: one live holder gets the mail in its
-    session mailbox; two or more distinct holding sessions are refused,
-    naming every holder -- resend to one of those session ids directly
-    instead; with no holder and a seat behind the name, the mail waits in
-    the seat's identity mailbox until it binds; with no holder and no
-    seat, the send is refused, naming the name. A retired alias past its
-    7-day grace is refused with "renamed to <new> on <date>". `from_address`, when given, must be an
+    An identity id (`i` and digits) goes straight to `mailbox/<id>`; an agent
+    id to `mailbox/<agent id>`. A name resolves through `alias/<name>` to the
+    seat's identity, whose mailbox holds the mail until the seat binds. A session id is
+    refused, naming the identity the session is bound to when the engine
+    knows it: a session id changes at every `/clear`, so mail is addressed to
+    the identity, which does not. A name no seat holds is
+    refused; an ephemeral identity is reached by its id, never its display
+    name. A retired alias past its 7-day grace is refused with "renamed to
+    <new> on <date>". `from_address`, when given, must be an
     agent id, this server's own session id or its own identity (any other session id or identity is
     refused; `from` is a claim). With no `from_address`, the sender
-    defaults to this MCP server's own current session, and is refused
-    when that cannot be resolved. A missing or blank `body` is refused too.
+    defaults to this server's own identity when it is bound (so a reply to
+    the message reaches it), else its own current session, and is refused
+    when neither can be resolved. A missing or blank `body` is refused too.
     Each refusal writes nothing.
     """
     if body is None or not body.strip():
@@ -9790,13 +9729,12 @@ def mailbox_send(
     try:
         from_id = (
             check_from_address_is_own(from_address) if from_address
-            else resolve_default_from()
+            else resolve_default_sender()
         )
 
-        alias, holder = identity_alias_lookup(), identity_holder_lookup()
+        target = resolve_send(to, identity_alias_lookup(), identity_session_lookup())
 
         def _send(db: Any) -> tuple[str, str, str, str]:
-            target = resolve_send(to, db.tuples, alias, holder)
             address, address_kind = target.address, target.address_kind
             dims: dict[str, str] = {"from": from_id, "address_kind": address_kind}
             if kind:
@@ -9843,24 +9781,24 @@ def _current_subscription_session_id() -> str:
 def tuple_subscribe(
     subspace: Annotated[str, Field(
         description=(
-            "A board topic (`board/<topic>`), or, once, this session's own "
-            "name (`mailbox/<name>`) to register in the peer directory."
+            "A board topic (`board/<topic>`). A `mailbox/<name>` is refused: mail "
+            "goes to the session's identity, which needs no subscribe call."
         ),
     )],
 ) -> str:
     """Add `subspace` to this session's MCP server's subscription list.
 
-    The server waits on its board topics and its own mailbox
-    (`mailbox/<session id>`) and pushes what arrives through the Claude Code
+    The server waits on its board topics and its identity's mailbox
+    (`mailbox/<identity id>`, once the session is bound to an identity) and pushes what arrives through the Claude Code
     channel. The notification carries a REFERENCE only (subspace, tuple id),
     never the body or a claim; the session claims the row itself with
     `tuple_in`, which returns the body with the claim (no `tuple_rd` first).
     With the plugin's hooks loaded, the notification fires `UserPromptSubmit`
     and the drain hook claims, acks and renders the body with that prompt, so
     the session claims only rows it did not render. `tuple_subscriptions`
-    lists the set. Only board topics and the own mailbox are delivered: a
-    queue or a lock is refused naming `in`, and a second `mailbox/<name>` is
-    refused once this session leases a name. At most 32 board topics.
+    lists the set. Only board topics and the identity mailbox are delivered: a
+    queue or a lock is refused naming `in`, and so is any `mailbox/<name>`
+    (there is no name lease). At most 32 board topics.
 
     A board subscription starts 30 seconds before the subscribe call (clock
     skew): posts from then on are pushed, at most 100 per wait, one
@@ -9870,23 +9808,18 @@ def tuple_subscribe(
     is claimed or expires, each row announced at most 5 times
     (`max_announces`, 150 s apart).
 
-    Subscribing `mailbox/<name>` arms the `directory/<name>` lease so
-    `mailbox_send` resolves that name to this session; nothing is pushed or
-    drained for it. A `/resume` (same session id) restores this list; a
-    `/clear` (new session id) starts clean.
+    A `/resume` (same session id) restores this list; a `/clear` (new session
+    id) starts clean.
     """
-    # RDR-208 Phase 3 (bead nexus-galkv.20): a leased name stopped being a
-    # second delivered mailbox here -- see SubscriptionSet's own docstring.
     try:
         session_id = _current_subscription_session_id()
         if not session_id:
             raise ValueError(no_session_id_message())
         with _t2_ctx() as db:
             templates = (db.tuples.registry() or {}).get("templates", [])
-        from nexus.config import nexus_config_dir  # noqa: PLC0415 — rare/branch-local path
         t1, _ = _get_t1()
         subs = _subscriptions.get_or_load(t1, session_id, store_factory=_t2_ctx)
-        subs.subscribe(subspace, templates=templates, store_factory=_t2_ctx, state_dir=nexus_config_dir())
+        subs.subscribe(subspace, templates=templates)
         _subscriptions.persist(t1, subs)
         return f"Subscribed {subspace}"
     except Exception as e:  # noqa: BLE001 — MCP tool boundary catch; error surfaced to caller via _mcp_tool_error (logged)
@@ -9903,11 +9836,10 @@ def tuple_unsubscribe(
 ) -> str:
     """Remove `subspace` from this session's MCP server's subscription list.
 
-    The session's own mailbox can never be unsubscribed -- it is the
-    floor's address. Unsubscribing `mailbox/<name>` for the name this
-    session leases stops its `directory/<name>` lease. Unsubscribing a
-    board topic, or a subspace not currently subscribed or leased, is
-    otherwise a plain removal (a no-op when it was never subscribed).
+    The identity's mailbox can never be unsubscribed -- it is the
+    floor's address. Unsubscribing a board topic, or a subspace not
+    currently subscribed, is a plain removal (a no-op when it was never
+    subscribed).
     """
     try:
         session_id = _current_subscription_session_id()
@@ -9933,9 +9865,8 @@ def tuple_unsubscribe(
 def tuple_subscriptions() -> list[dict]:
     """List this session's MCP server's subscription set.
 
-    Always the session's own mailbox first, then subscribed board topics.
-    A leased name never appears here: it is not a delivered mailbox, only
-    a `directory/<name>` lease for `mailbox_send` resolution. There is no cursor: the engine keeps
+    The identity's mailbox first (none while the session is bound to no
+    identity), then subscribed board topics. There is no cursor: the engine keeps
     every subspace's delivery position (a row stamp for a mailbox, a
     per-subscriber stamp for a board). A board entry carries `since`,
     the time of the subscribe call; push delivery starts 30 seconds
@@ -17166,12 +17097,6 @@ def main():
 
     _stdin_isolation = isolate_stdin()
 
-    # nexus-xs7fp: this process is an MCP server, so the machine-wide
-    # current_session file is only its session when Claude Code started it.
-    from nexus.session import mark_mcp_server_process  # noqa: PLC0415 — entry-point only
-
-    mark_mcp_server_process()
-
     # nexus-4xgfy (critique 38b7db3d C1): the dominant post-upgrade path is
     # a Claude session spawning THIS process with no bare `nx` invocation in
     # between — the finish trigger must fire here too. It is not report-only:
@@ -17308,8 +17233,8 @@ def main():
     # the MCP-owned cleanup path simply doesn't run. So we install
     # the signal handlers for SIGTERM, SIGINT and SIGHUP (a terminal
     # hangup, as a tmux kill-server sends; nexus-xwijj) to run
-    # _exit_teardown (the name release alongside _t1_shutdown,
-    # nexus-tu84w) directly. atexit stays as the third
+    # _exit_teardown (the identity shutdown alongside _t1_shutdown)
+    # directly. atexit stays as the third
     # belt-and-braces for clean exits via stdin EOF / SystemExit.
     # Both steps are idempotent so all three paths can fire
     # without double-cleaning.

@@ -232,49 +232,26 @@ def _write_t1_handoff_markers(new_session_id: str, identity_fields: dict | None 
         _logger().warning("t1_handoff_marker_write_failed", error_class=type(exc).__name__, errno=getattr(exc, "errno", None))
 
 
-def _write_tuple_watch_session_marker(new_session_id: str, source: str | None) -> None:
+def _write_tuple_watch_session_marker(new_session_id: str) -> None:
     """nexus-6konb.12 (MM-3.4 fix 1): record this conversation's current
     session id under this claude process's own marker file, so a reader
     that resolved an OLDER session id for the same conversation can tell
-    it changed. Originally written for a live CLI watcher Monitor to check
-    against its own spawn-time session id and self-stop on a mismatch
-    rather than keep holding its per-address lock on a mailbox nobody
-    watched any more; RDR-211 nexus-rplay.14 deleted that watcher, and the
-    marker's remaining readers are ``nexus.tuple_directory.resolve_default_from``
-    and this function's own ``record_clear_and_write_session_marker`` call
-    below.
+    it changed. RDR-211 nexus-rplay.14 deleted the live CLI watcher that
+    checked it; the marker's remaining readers are
+    ``nexus.tuple_directory.resolve_default_from`` (a send's default
+    ``from`` when no identity is bound) and ``nx tuple wait``'s default
+    target.
 
-    Originally also replaced the deleted Monitor-arm instruction's old
-    TaskStop rule, which could not work in the first place: the fresh
-    conversation it would run in has no memory of the OLD Monitor's
-    harness task id, so there was never a way for it to discover what to
-    stop. This writes a marker a reader checks ITSELF instead, reusing the
-    nexus-d76vc T1-handoff pattern immediately above: writer and
-    reader independently derive the SAME claude ancestor pid via
+    Writer and reader independently derive the SAME claude ancestor pid via
     :func:`nexus.session.find_immediate_claude_pid`, from different vantage
-    points, rather than passing it between them.
+    points, rather than passing it between them (the nexus-d76vc T1-handoff
+    pattern). Written on every SessionStart source, so a marker left by a
+    dead process that owned the same pid is overwritten.
 
-    Written on EVERY SessionStart source, unlike the T1 handoff marker. The
-    marker is keyed by pid and nothing prunes it, and pids are reused: a new
-    Claude process that inherited a dead one's pid would otherwise read that
-    process's last marker, name a session it is not, and stop its own freshly
-    armed watcher on the first cycle. Writing on ``startup`` (and on
-    ``compact``, where the id is unchanged) overwrites whatever a previous
-    owner of the pid left, so a marker always names the CURRENT process's
-    session. The watcher still only stops on a mismatch, so a same-id write
-    is a no-op for it.
-
-    RDR-208 Phase 2 Step 3: on ``source == "clear"`` this also records the
-    session a ``/clear`` just stranded, so
-    :mod:`nexus.hooks.mailbox_drain` can empty that mailbox once
-    (:func:`nexus.session_marker.record_clear_and_write_session_marker`). Never
-    on an INHERITED session id (``NX_SESSION_ID`` set): that names a nested
-    subprocess reusing its parent's session, not a real ``/clear`` boundary
-    a mailbox was stranded at, and recording one there would name a
-    "previous" session that never stopped receiving mail. Every other
-    source (``resume``, ``compact``, ``startup``, ``fork``, or none) writes
-    no record, per the RDR's Fork and Two-processes paragraphs and Sam's
-    decision that a fork leaves the parent's mailbox with the parent.
+    RDR-253 Phase 2: a ``/clear`` no longer records the mailbox it stranded
+    (a session id is not a mail address), and this deletes any
+    ``cleared.<session id>`` record an older client left
+    (:func:`nexus.session_marker.remove_legacy_cleared_records`).
 
     Best-effort: any failure (no ``ps``, no config dir, disk error) is
     logged at debug and swallowed -- a SessionStart hook must never fail
@@ -284,33 +261,28 @@ def _write_tuple_watch_session_marker(new_session_id: str, source: str | None) -
         from nexus import config as _nx_config  # noqa: PLC0415 — deferred import; module attribute so a patched nexus.config reaches it (nexus-78blw)
         from nexus.session import find_immediate_claude_pid  # noqa: PLC0415 — deferred import; rare/branch-local path
         from nexus.session_marker import (  # noqa: PLC0415 — deferred import; rare/branch-local path
-            record_clear_and_write_session_marker,
+            remove_legacy_cleared_records,
+            write_session_marker,
         )
 
         claude_pid = find_immediate_claude_pid()
         if claude_pid <= 0:
             return
-        inherited = bool(os.environ.get("NX_SESSION_ID", "").strip())
-        record_clear_and_write_session_marker(
-            _nx_config.nexus_config_dir(), claude_pid, new_session_id,
-            record_clear=(source == "clear" and not inherited),
-        )
+        state_dir = _nx_config.nexus_config_dir()
+        write_session_marker(state_dir, claude_pid, new_session_id)
+        remove_legacy_cleared_records(state_dir)
     except Exception as exc:  # noqa: BLE001 — best-effort; hook must never crash session-start over a mailbox-watch convenience feature
         _logger().debug("tuple_watch_session_marker_write_failed", error=str(exc))
 
 
 def adopt_session_marker(session_id: str) -> None:
-    """Point this claude process's watcher self-stop marker at *session_id*,
-    recording no ``/clear``.
+    """Point this claude process's session marker at *session_id*.
 
     ``nx hook mailbox-arm`` calls this. ``/branch`` forks a new session in the
     same claude process and runs no SessionStart, so the marker still names
-    the parent session and the parent's watcher keeps running in the fork.
-    Writing the fork's id stops that watcher. No cleared record is written:
-    the parent's mailbox stays with the parent (RDR-208 Fork paragraph).
-    Best-effort, like every marker write here.
+    the parent session. Best-effort, like every marker write here.
     """
-    _write_tuple_watch_session_marker(session_id, None)
+    _write_tuple_watch_session_marker(session_id)
 
 
 # -- SessionStart -------------------------------------------------------------
@@ -328,7 +300,7 @@ def render_session_start(session_id: str, *, mailbox_arm_text: str = "") -> str:
     check watched for, and it stopped the live watcher on the next poll. Two
     sessions hit this same trap the same day.
 
-    This function performs NO writes: no ``current_session`` file, no T1
+    This function performs NO writes: no T1
     handoff marker, no tuple-watch session marker, no T1 lease. It calls
     only :func:`_stale_mcp_host_warning` (process-table reads via ``ps``)
     and :func:`_guidance_imperative_block` (reads ``hooks.json``), both
@@ -361,12 +333,12 @@ def render_session_start(session_id: str, *, mailbox_arm_text: str = "") -> str:
 def session_start(claude_session_id: str | None = None, source: str | None = None) -> str:
     """Execute the SessionStart hook.
 
-    Resolves the session UUID and persists it to ``current_session``
-    so cross-process tools (shell ``nx scratch``, doctor diagnostics,
-    SessionEnd flush) can look it up. Nested subprocesses (operator
-    ``claude -p`` calls, subagents) inherit ``NX_SESSION_ID`` from
-    their parent's env; their SessionStart must leave the parent's
-    pointer alone so the parent's shell-side tools stay in sync.
+    Resolves the session UUID and binds it to the session's identity.
+    Cross-process tools (shell ``nx scratch``, doctor diagnostics,
+    SessionEnd flush) find it in their env or the identity's token file
+    (:func:`nexus.session.resolve_session_id`). Nested subprocesses
+    (operator ``claude -p`` calls, subagents) inherit ``NX_SESSION_ID``
+    from their parent's env.
 
     Chroma lifecycle is owned by the MCP server's FastMCP lifespan
     (RDR-105 P4) and is no fixture of this hook. Multi-writer record
@@ -385,19 +357,16 @@ def session_start(claude_session_id: str | None = None, source: str | None = Non
     """
     # Resolve session_id with this precedence:
     #   1. ``NX_SESSION_ID`` env: nested subprocess that inherited the
-    #      parent's UUID. Leave ``current_session`` untouched.
+    #      parent's UUID.
     #   2. ``claude_session_id`` from stdin: top-level Claude session.
     #   3. Fresh UUID: fallback for invocations outside Claude Code.
+    # No machine-wide pointer is written (RDR-253 Phase 2 retired the
+    # ``current_session`` file): a process finds its session in its env or
+    # its own token file, which the binding below writes.
     inherited = os.environ.get("NX_SESSION_ID", "").strip() or None
-    from nexus.session import (  # noqa: PLC0415 — deferred; see the comment at module scope
-        generate_session_id,
-        write_claude_session_id,
-    )
+    from nexus.session import generate_session_id  # noqa: PLC0415 — deferred; see the comment at module scope
 
     session_id = inherited or claude_session_id or generate_session_id()
-
-    if not inherited:
-        write_claude_session_id(session_id)
 
     # RDR-253 Step 3: bind this session to its identity (the policy table) before the marker, which carries the result.
     identity = _bind_identity(session_id, source)
@@ -406,7 +375,7 @@ def session_start(claude_session_id: str | None = None, source: str | None = Non
         _write_t1_handoff_markers(session_id, _identity_marker_fields(identity, source))
     if session_id and session_id != "unknown":
         # Every source, not just clear/resume: see the writer's docstring.
-        _write_tuple_watch_session_marker(session_id, source)
+        _write_tuple_watch_session_marker(session_id)
     if _holds_its_identity(identity):
         # RDR-253 Step 6 (nexus-hczdo): close the work rows whose work ended without its end being written (an agent in
         # flight across a restart, a killed lab run). Detached; returns at once; logs a count of what it closed.
@@ -431,7 +400,7 @@ def session_start(claude_session_id: str | None = None, source: str | None = Non
     # :func:`render_session_start`. The mailbox-arm probe is the one
     # remaining piece of real I/O (network probe + cache write), computed
     # here rather than inside the pure render.
-    text = render_session_start(session_id, mailbox_arm_text=_mailbox_arm_block(session_id))
+    text = render_session_start(session_id, mailbox_arm_text=_mailbox_arm_block(session_id, bound=_session_is_bound(identity)))
     return f"{text}\n\n{identity.text()}" if identity is not None and identity.notices else text
 
 
@@ -534,7 +503,19 @@ def _stale_mcp_host_warning() -> str:
     )
 
 
-def _mailbox_arm_block(session_id: str) -> str:
+#: Bind outcomes that left no identity for the session: its registry file never came (the MCP server binds it later) or
+#: the engine could not be used. Mail is addressed to identities alone, so none reaches such a session.
+_UNBOUND_ACTIONS: frozenset[str] = frozenset({"pending", "unbound"})
+
+
+def _session_is_bound(identity) -> bool:
+    """Whether the SessionStart bind left this session an identity: False when the leg did not run, bound nothing, or
+    ended ``pending`` or ``unbound``. A ``skipped`` compaction keeps the binding its session already holds."""
+    outcome = getattr(identity, "outcome", None)
+    return outcome is not None and getattr(outcome, "action", None) not in _UNBOUND_ACTIONS
+
+
+def _mailbox_arm_block(session_id: str, *, bound: bool = True) -> str:
     """nexus-6konb.9 (MM-3.1), superseded by RDR-211 nexus-rplay.14: the
     RDR-205 mailbox subscribe instruction.
 
@@ -552,7 +533,7 @@ def _mailbox_arm_block(session_id: str) -> str:
     try:
         from nexus.mailbox_arm import arm_block  # noqa: PLC0415 — deferred import, only needed on this path
 
-        text = arm_block(session_id)
+        text = arm_block(session_id, bound=bound)
     except Exception as exc:  # noqa: BLE001 — session start must never break on this probe
         _logger().debug("mailbox_arm_block_failed", error=str(exc))
         return ""
@@ -657,7 +638,7 @@ def session_end_flush() -> str:
     actually resolves: the detached SessionEnd grandchild never inherits
     ``NX_T1_SESSION`` from the MCP server's process env, so
     ``USE_INHERITED`` is effectively unreachable for a genuine top-level
-    session's own hook; ``resolve_active_session_id()`` virtually always
+    session's own hook; ``resolve_session_id()`` virtually always
     lands on ``CLAUDE_CODE_SESSION_ID`` (Claude Code sets it on every
     spawned subprocess), and the top-level MCP publishes a lease for its
     OWN session. So when this hook wins the pre-existing stdio-EOF race

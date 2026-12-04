@@ -5769,7 +5769,7 @@ waiting_on: none
 needs_sam: none
 ```
 
-A `#`, `##` or `###` heading starts a thread; fields before any heading belong to a thread named for the session. Fields are `key: value`; `-`, space and `_` in a key are the same (`needs-sam`, `needs sam`, `Needs_Sam`), and a line that fits nothing is kept as a note. A line whose key mentions "sam" or "needs" is shown as an ask whatever its spelling. `session:` and `updated:` lines are ignored (the entry's first line, `session: <session id>`, is the key the compaction-checkpoint hook finds the entry by; the board does not show it): a session's age is the T2 entry's own write time, which every `memory_put` refreshes. The headline says "Nothing needs you" only when both sources were read and at least one session has reported; with a source down it says "At least N things need you" or "Can't tell what needs you right now". "Needs you" comes first: thread asks, then the `needs-sam` beads (a thread that lists a bead's id in `ref:` is shown on that bead's row, not twice). Below it are the session cards, newest first; a session whose entry is older than 24 hours is greyed with its age. The board prints "As of HH:MM" and reloads itself every 60 seconds.
+A `#`, `##` or `###` heading starts a thread; fields before any heading belong to a thread named for the session. Fields are `key: value`; `-`, space and `_` in a key are the same (`needs-sam`, `needs sam`, `Needs_Sam`), and a line that fits nothing is kept as a note. A line whose key mentions "sam" or "needs" is shown as an ask whatever its spelling. `identity:`, `session:` and `updated:` lines are ignored (the entry's first line, `identity: i<n>`, is the key every board reader finds the entry by, and an older `session:` line is read by nothing; the board does not show either): a session's age is the T2 entry's own write time, which every `memory_put` refreshes. The headline says "Nothing needs you" only when both sources were read and at least one session has reported; with a source down it says "At least N things need you" or "Can't tell what needs you right now". "Needs you" comes first: thread asks, then the `needs-sam` beads (a thread that lists a bead's id in `ref:` is shown on that bead's row, not twice). Below it are the session cards, newest first; a session whose entry is older than 24 hours is greyed with its age. The board prints "As of HH:MM" and reloads itself every 60 seconds.
 
 **Health** (`/health`) shows T1 session leases, MinerU, the catalog cache, the index log, the aspect queue and the `nx doctor` checks.
 
@@ -5947,7 +5947,7 @@ nx tuple out SUBSPACE [--key KEY=VALUE ...] [--dim KEY=VALUE ...] [--body TEXT] 
 
 Write a tuple into `SUBSPACE`. Idempotent by construction: the tuple id is derived from the template's `id_from` fields only (never the insert time), so a retry lands on the same tuple. Prints the tuple id (lowercase hex).
 
-The tuple space is a coordination and metadata store, not a value store: `--body` is at most 4096 bytes UTF-8 (a template may set a lower cap; `directory/<name>`'s is 0), a `--key`/`--dim` value at most 256 bytes, `SUBSPACE` at most 256 bytes, `--nonce` at most 128 bytes — refused as `TooLarge` over the limit, never echoing the oversized value. Longer content goes in T2 (`nx memory put`) or T3 (`nx store put`), with the tuple carrying a reference.
+The tuple space is a coordination and metadata store, not a value store: `--body` is at most 4096 bytes UTF-8 (a template may set a lower cap), a `--key`/`--dim` value at most 256 bytes, `SUBSPACE` at most 256 bytes, `--nonce` at most 128 bytes — refused as `TooLarge` over the limit, never echoing the oversized value. Longer content goes in T2 (`nx memory put`) or T3 (`nx store put`), with the tuple carrying a reference.
 
 | Flag | Description |
 |------|-------------|
@@ -6110,35 +6110,23 @@ The census for one subspace: `total`, `available`, `claimed`, `lapsed`, `dead`, 
 |------|-------------|
 | `--json` | Output as JSON |
 
-### nx tuple directory
-
-```
-nx tuple directory NAME [--json]
-```
-
-Who holds NAME in the RDR-208 session directory (`directory/<name>`). Prints each live entry's `session_id`, `created_at` and `expires_at`, and flags NAME as ambiguous when more than one distinct session holds it (the case `mailbox_send` refuses). Uses the same resolver `mailbox_send` uses, so the two can never disagree about whether NAME is safely addressable.
-
-| Flag | Description |
-|------|-------------|
-| `--json` | Output as JSON: `{name, entries, holders, ambiguous, resolved_session_id}` |
-
 ### nx tuple wait
 
 ```
 nx tuple wait [--session SESSION_ID] [--timeout-s SECONDS] [--max-parks N] [--force] [--json]
 ```
 
-The channel-free push path (RDR-233) for a Claude Code session launched without `--channels`, such as the Claude Desktop Code tab, where the channel below never arrives. Run it as a background task (`run_in_background`): it parks on the session's own `mailbox/<session id>` and the board topics it subscribed with `tuple_subscribe`, and exits as soon as a row arrives that the session did not write itself. That exit re-invokes the idle session. It prints the channel's own notice for each row (subspace, tuple id, how to claim or read it, sender label), never a tuple body, then a line saying to run it again. The SessionStart line tells a session without the channel to do exactly this.
+The channel-free push path (RDR-233) for a Claude Code session launched without `--channels`, such as the Claude Desktop Code tab, where the channel below never arrives. Run it as a background task (`run_in_background`): it parks on the bound identity's `mailbox/<identity id>` (RDR-253 Phase 2: mail goes to the identity, never to a session id) and the board topics it subscribed with `tuple_subscribe`, and exits as soon as a row arrives that the session did not write itself. That exit re-invokes the idle session. It prints the channel's own notice for each row (subspace, tuple id, how to claim or read it, sender label), never a tuple body, then a line saying to run it again. The SessionStart line tells a session without the channel to do exactly this.
 
 Delivery position is the engine's: each row is announced to this waiter once (a per-subscriber stamp under `wait:<session id>`, apart from the channel's), and only while it is claimable, so mail the drain hook already consumed never wakes the session and re-arming never repeats a row. A board topic starts at its subscribe time. A newer `nx tuple wait` for the same session replaces an older one. Board subscriptions are re-read from T1 between parks; when T1 is unreachable it waits on the mailbox alone and says so on stderr.
 
-Exits 0 when rows arrived, when a newer waiter replaced it, when the session changed (`/clear`), when the `claude` process exited, or when `--max-parks` empty parks ran out; 4 when the `claude` command line carries a conexus channel flag (the channel already pushes; `--force` overrides); 5 when the engine does not honour the per-subscriber announce; 1 when the engine refuses the wait or stays unreachable for six parks in a row (a failed park is retried after 5, 10, 20, 40 and 60 s, since any exit wakes the session).
+Exits 0 when rows arrived, when a newer waiter replaced it, when the session's binding changed (`/clear`, or a switch to another identity), when the `claude` process exited, or when `--max-parks` empty parks ran out; 4 when the `claude` command line carries a conexus channel flag (the channel already pushes; `--force` overrides); 5 when the engine does not honour the per-subscriber announce; 1 when the engine refuses the wait or stays unreachable for six parks in a row (a failed park is retried after 5, 10, 20, 40 and 60 s, since any exit wakes the session).
 
 In a permission mode that prompts before Bash, allow it with `Bash(nx tuple wait:*)` in `permissions.allow` (`~/.claude/settings.json`), or every arm and re-arm is a prompt.
 
 | Flag | Description |
 |------|-------------|
-| `--session SESSION_ID` | Watch this session's mailbox (default: the session the SessionStart marker names for this `claude` process, else the environment) |
+| `--session SESSION_ID` | Watch the mailbox of the identity this session is bound to. Default: the identity this process is bound to (its token file). Required when the process holds no identity; a session bound to none has no mailbox and is refused |
 | `--timeout-s SECONDS` | Seconds per engine park (default 25); liveness and subscriptions are re-checked between parks |
 | `--max-parks N` | Give up after N empty parks (default: wait until something arrives) |
 | `--force` | Run even where the channel launch flag is present; for a flagged session whose channel never registers (plugin not on the channel allowlist, channels disabled by the organisation) |
@@ -6146,15 +6134,12 @@ In a permission mode that prompts before Bash, allow it with `Bash(nx tuple wait
 
 A session launched with the channel needs no CLI verb (RDR-211 nexus-rplay.14
 deleted the prior CLI ping-then-pull watcher outright): its own nexus MCP
-server pushes its own mailbox over the Claude Code channel automatically,
-from startup, with no subscribe call needed. The server also leases the
-session's NAME in the directory above by itself, from Claude Code's session
-registry, at start and after `/clear`, and re-reads it about once a minute
-(nexus-u839f), so a peer can reach this session by name with no model step.
-`tuple_subscribe("mailbox/<name>")` does the same lease explicitly: call it
-after a `/rename` you do not want to wait a minute for, or when peers cannot
-reach you by name. It is not a second delivered mailbox (RDR-208 Phase 3, bead
-nexus-galkv.20). See
+server pushes its identity's mailbox over the Claude Code channel
+automatically, once the session is bound, with no subscribe call needed.
+`nx tuple directory` and the `directory/<name>` name lease were removed in 8.6
+(RDR-253 Phase 2): a peer reaches a session by its identity id or its seat's
+name (`mailbox_send` resolves the name through `alias/<name>`), never by its
+`ListAgents` name or session id. See
 [Tuple space § Push delivery](tuple-space.md#push-delivery-rdr-211-the-channel).
 
 ## nx identity
@@ -6205,6 +6190,8 @@ nx identity claim SEAT --take-over
 ```
 
 Supersede `SEAT`'s current holder with the Claude session this command runs under: that process is bound as a new generation and its token file is written, and the identity it held before is closed (`end` for an ephemeral, `release` for a seat). Refused when the nearest Claude ancestor is not an interactive session (its registry `entrypoint` must be `cli` or `claude-desktop`; a `claude -p` child is `sdk-cli`), when the seat's holder is an ancestor of this process, and when there is no Claude ancestor with a registry file (a plain shell).
+
+A seat nobody holds (`unheld` or `ended`) is bound with the `start` event and printed as `claimed`; a held seat is taken over with `takeover` and printed as `took over`. A data-scoped credential, such as a Claude Desktop session's, may send `start` but not `takeover`, so it can claim an unheld seat while it runs, and taking over a held one needs the tenant credential.
 
 | Flag | Description |
 |------|-------------|
@@ -6269,7 +6256,7 @@ The restart script's `--status` table and the readiness ask list each target's r
 nx identity purge IDENTITY --operator
 ```
 
-Remove the fenced state of `IDENTITY` (board entry, mailbox, scratch, memberships). Refused for a live or unheld identity and for a lapsed one with no recorded `gone`; allowed when it has ended, or lapsed with its holder recorded gone. The engine audit-logs it with the caller.
+Remove the fenced state of `IDENTITY` (board entry, mailbox, scratch, memberships). Refused for a live or unheld identity and for a lapsed one with no recorded `gone`; allowed when it has ended, or lapsed with its holder recorded gone. The engine audit-logs it with the caller. The engine's purge does not remove T2 notes, and a seat's `identity/<id>` notes (its `startup` note) are permanent, so they stay. When the identity is a seat the command reads that project and prints `notes in identity/i12 stay (the purge does not remove them): startup; list them with: nx memory list -p identity/i12`; if the read fails it says the notes stay and how to list them. The read waits a few seconds at most and the purge is never undone by it.
 
 | Flag | Description |
 |------|-------------|
@@ -7694,12 +7681,12 @@ Run `nx rdr --help` / `nx rdr preamble --help` for the full subcommand list. The
 
 ## nx ask
 
-Structured asks on the threads board (RDR-245, nexus-wc4jj.7): the mediator's tool and the user's fallback. An ask is an `ask:` block in a session's T2 `threads` entry. It is named `<entry>/<id>`; a bare `<id>` is accepted only when exactly one entry holds it. Answers are recorded in T2 project `asks` (title `<asker session id>/<ask id>/<version>`) and mailed to `mailbox/<asker session id>` as a raw `tuple_out`. The record, batch record and mail body shapes are pinned by `tests/fixtures/asks/`.
+Structured asks on the threads board (RDR-245, nexus-wc4jj.7): the mediator's tool and the user's fallback. An ask is an `ask:` block in a session's T2 `threads` entry. It is named `<entry>/<id>`; a bare `<id>` is accepted only when exactly one entry holds it. Answers are recorded in T2 project `asks` (title `<asker identity>/<ask id>/<version>`) and mailed to `mailbox/<asker identity>` as a raw `tuple_out`. The record, batch record and mail body shapes are pinned by `tests/fixtures/asks/`.
 
 | Subcommand | Description |
 |------------|-------------|
 | `list [--json] [--all]` | Interrupt asks, then the batch, then one-line counts of quiet, conditional and answered asks (`--all` lists them), then legacy asks and needs-sam beads (a bead that a structured ask folds into carries `-> <entry>/<ask id>`; the ask stays in its own group), then lint findings, then the last 48 hours of answers and, when the digest could not read some `asks` rows, a line naming them. An ask whose answer record is `sending` or `failed` shows `[answer sending]` or `[answer failed]` (`[answer sending: outcome unknown]` when the mail may have been delivered). `--json` carries every parsed field of every ask with its version and `answer_status`, the bead objects with `ask_pointers`, the lint findings, the digest and `digest_skipped` |
-| `show <ref> [--json]` | Every field of one ask: numbered options with the recommendation marked, the version, the asker session, the entry age, the raw ask lines, the repeated and bad-valued fields, and the answer record for this version, if any |
+| `show <ref> [--json]` | Every field of one ask: numbered options with the recommendation marked, the version, the asker identity, the entry age, the raw ask lines, the repeated and bad-valued fields, and the answer record for this version, if any |
 | `answer <ref> <n\|text> --expect VERSION [--note TEXT] [--via cli\|mediator] [--user-words TEXT] [--batch-words TEXT] [--replace]` | Answer one ask. A number picks that option; any other text is a note-only answer that authorizes no option |
 | `digest` | Every answer of the last seven days, newest first: time, `via`, the user's words, the batch reply they came from, and the tuple id (or the `sending` / `failed` status) |
 
@@ -7709,7 +7696,7 @@ Structured asks on the threads board (RDR-245, nexus-wc4jj.7): the mediator's to
 nx ask answer ENTRY/ID N|TEXT --expect VERSION [--note TEXT] [--via cli|mediator] [--user-words TEXT] [--batch-words TEXT] [--replace]
 ```
 
-Refused, with nothing recorded or sent: `--expect` differs from the ask's current version (the current text is printed); the ask has an `after:` value; the entry has no `session:` line, or one that is not a lower-case canonical UUID, or two or more entries carry the same `session:` id; a number outside `1..` the option count; a `sent` record for the same version without `--replace`; a `sending` record under 10 minutes old (even with `--replace`). A `sending` record over 10 minutes old, or a `failed` one, is retried without `--replace`. The record is written `sending` with a fresh `answer_id`, read back, and the command stops without sending if the `answer_id` read back is not its own (first record wins). It then posts the tuple and updates the record to `sent` with the tuple id, or `failed` with the error, and prints which. When the post's outcome is unknown (a read or write timeout, a dropped connection, a half-read response, a 502, 503 or 504, in any link of the exception chain) the mail may have been delivered: the record stays `sending` with `error: "outcome unknown: <reason>"`, the command exits non-zero and says "do not re-run", and a re-send is refused for 10 minutes and allowed after that. A refusal the engine answered (a 4xx, 500 or 503), a client pre-check or a connect failure is `failed`.
+Refused, with nothing recorded or sent: `--expect` differs from the ask's current version (the current text is printed); the ask has an `after:` value; the entry has no `identity:` line, or two or more entries carry the same `identity:` id; a number outside `1..` the option count; a `sent` record for the same version without `--replace`; a `sending` record under 10 minutes old (even with `--replace`). A `sending` record over 10 minutes old, or a `failed` one, is retried without `--replace`. The record is written `sending` with a fresh `answer_id`, read back, and the command stops without sending if the `answer_id` read back is not its own (first record wins). It then posts the tuple and updates the record to `sent` with the tuple id, or `failed` with the error, and prints which. When the post's outcome is unknown (a read or write timeout, a dropped connection, a half-read response, a 502, 503 or 504, in any link of the exception chain) the mail may have been delivered: the record stays `sending` with `error: "outcome unknown: <reason>"`, the command exits non-zero and says "do not re-run", and a re-send is refused for 10 minutes and allowed after that. A refusal the engine answered (a 4xx, 500 or 503), a client pre-check or a connect failure is `failed`.
 
 | Flag | Description |
 |------|-------------|

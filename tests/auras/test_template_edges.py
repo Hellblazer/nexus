@@ -114,13 +114,13 @@ def _writer(content: str, puts: list[str]):
         puts.append(text)
         store[0] = {"title": title, "tags": tags, "content": text}
 
-    return ThreadsBlockWriter(_SID, read_entries=lambda: list(store), put=put), store
+    return ThreadsBlockWriter(_SID, read_entries=lambda: list(store), put=put, identity="i7"), store
 
 
 def test_both_pre_template_headings_leave_in_one_read_modify_write() -> None:
     puts: list[str] = []
     content = (
-        f"session: {_SID}\n\n## Work\nref: x\n\n## aura: develop CI red\nstate: old\n\n## aura: develop CI nudge\nstate: old2\n\n"
+        "identity: i7\n\n## Work\nref: x\n\n## aura: develop CI red\nstate: old\n\n## aura: develop CI nudge\nstate: old2\n\n"
         "## aura: develop CI red (nexus-develop)\nstate: new\n"
     )
     writer, store = _writer(content, puts)

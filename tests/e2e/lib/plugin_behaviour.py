@@ -71,6 +71,7 @@ if str(REPO) not in sys.path:
 from tests import _audience_manifest as am  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import plugin_behaviour_cfg as cfgdir  # noqa: E402
 import plugin_behaviour_engine as legeng  # noqa: E402
 import plugin_behaviour_labels as labels  # noqa: E402
 from plugin_behaviour_labels import PROJECT_SETTINGS, USER_SETTINGS  # noqa: E402,F401 -- the fixtures' settings, re-exported
@@ -171,6 +172,7 @@ class Probe:
     forbid: tuple[str, ...] = ()    # the output carries none of these
     private_cfg: bool = False       # run with a fresh, empty config dir and fail if the hook leaves anything in it (U6c)
     env: dict = dataclasses.field(default_factory=dict)  # extra environment, e.g. the throwaway engine's URL for the data-backed fixtures
+    bind_identity: str = ""         # run in a config dir whose token file binds the payload's session to this identity (RDR-253 Phase 2)
 
 
 @dataclasses.dataclass
@@ -630,7 +632,8 @@ def build_probes(plugin: Path, manifest: dict, hooks_json: dict, fixtures: dict[
                     if only and only not in pid:
                         continue
                     extra = {"must": tuple(scenario.get("must", ())), "forbid": tuple(scenario.get("forbid", ())),
-                             "private_cfg": bool(scenario.get("private_cfg", False)), "env": dict(scenario.get("env", {}))}
+                             "private_cfg": bool(scenario.get("private_cfg", False)), "env": dict(scenario.get("env", {})),
+                             "bind_identity": str(scenario.get("bind_identity", ""))}
                     if reg["hook"].get("type") == "mcp_tool":
                         probes.append(Probe(pid, r["key"], fx.name, posture, "module", [], scenario["payload"], scenario.get("expect"),
                                             module_driver=SUBAGENT_START_DRIVER, **extra))
@@ -777,21 +780,16 @@ def run_probe(probe: Probe, env: dict[str, str], cwd: Path, timeout: float) -> O
         _no_put_transcript(Path(probe.payload["agent_transcript_path"]))
     if probe.payload and isinstance(probe.payload.get("transcript_path"), str) and not Path(probe.payload["transcript_path"]).exists():
         _no_put_transcript(Path(probe.payload["transcript_path"]))
-    env = {**env, **probe.env}
-    private: Path | None = None
-    if probe.private_cfg:
-        private = Path(tempfile.mkdtemp(prefix="plugin-behaviour-cfg.", dir=env.get("TMPDIR") or None))
-        env = {**env, "NEXUS_CONFIG_DIR": str(private)}
-    try:
-        proc = subprocess.run(argv, input=payload, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                              timeout=timeout, env=env, cwd=str(cwd), check=False)
-        rc, out, err, note = proc.returncode, proc.stdout, proc.stderr, ""
-    except subprocess.TimeoutExpired:
-        rc, out, err, note = 124, "", "", f"timed out after {timeout}s"
-    leaked: tuple[str, ...] = ()
-    if private is not None:
-        leaked = tuple(sorted(str(q.relative_to(private)) for q in private.rglob("*")))
-        shutil.rmtree(private, ignore_errors=True)
+    bind = probe.bind_identity if probe.payload else ""
+    with cfgdir.probe_config({**env, **probe.env}, private_cfg=probe.private_cfg, bind_identity=bind,
+                             session_id=str((probe.payload or {}).get("session_id", ""))) as (env, private):
+        try:
+            proc = subprocess.run(argv, input=payload, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                  timeout=timeout, env=env, cwd=str(cwd), check=False)
+            rc, out, err, note = proc.returncode, proc.stdout, proc.stderr, ""
+        except subprocess.TimeoutExpired:
+            rc, out, err, note = 124, "", "", f"timed out after {timeout}s"
+        leaked = tuple(sorted(str(q.relative_to(private)) for q in private.rglob("*"))) if private is not None else ()
     decision, text = classify(out)
     return Outcome(probe, rc, out, err, decision, text, note, leaked)
 

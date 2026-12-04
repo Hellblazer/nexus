@@ -293,7 +293,36 @@ def purge(env: IdentityEnv, ref: str) -> list[str]:
             f"{view['id']} is lapsed with no recorded gone: a sleeping host may still wake and renew it. "
             f"'nx identity alive' records a verdict for a holder on this host.")
     answer = _call(env.client.purge, view["id"])
-    return [f"purged {view['id']}: {answer}"]
+    return [f"purged {view['id']}: {answer}", *_leftover_notes(env, str(view["id"]), str(view.get("kind") or ""))]
+
+
+#: The bound on the note read after a purge: the purge has happened, so the read must not hold the command.
+_NOTES_READ_TIMEOUT_SECONDS = 5.0
+
+
+def _leftover_notes(env: IdentityEnv, identity: str, kind: str) -> list[str]:
+    """What the purge leaves in T2 project ``identity/<id>`` (GH #1686): the engine's purge does not remove memory notes, and
+    a seat's identity notes are permanent (RDR-253), so they stay. The line names them and the read-only command that lists
+    them; it names no removal, because no path is offered for one. Only a seat keeps notes (the client refuses an
+    ``identity/<id>`` write from an ephemeral or delegated identity), so another kind skips the read. Best effort and
+    bounded (one try, a few seconds): the purge is done, so a failed read is a line, never an error."""
+    if kind and kind != "seat":
+        return []
+    from nexus.db.t2.http_memory_store import IDENTITY_PROJECT_PREFIX  # noqa: PLC0415 — deferred: CLI startup cost
+
+    project = f"{IDENTITY_PROJECT_PREFIX}{identity}"
+    stay = f"notes in {project} stay (the purge does not remove them)"
+    listing = f"list them with: nx memory list -p {project}"
+    if env.board_memory is None:
+        return [f"{stay}; {listing}"]
+    try:
+        with env.board_memory() as memory:
+            rows = list(memory.list_entries(project=project, timeout=_NOTES_READ_TIMEOUT_SECONDS, retry_read_timeout=False))
+    except Exception as exc:  # noqa: BLE001 — the purge is done; no T2 handle never undoes it
+        return [f"{stay}; could not read them ({type(exc).__name__}: {exc}); {listing}"]
+    if not rows:
+        return []
+    return [f"{stay}: {', '.join(str(row['title']) for row in rows)}; {listing}"]
 
 
 # ── show ────────────────────────────────────────────────────────────────────
@@ -356,6 +385,8 @@ def show_lines(env: IdentityEnv, view: Mapping[str, Any]) -> list[str]:
     title = board_title(identity=str(view["id"]), alias=view.get("name"), display_name=view.get("display_name"))
     lines = [head,
              f"  board title {title}",
+             # the entry is found by this line, not by its title (RDR-253 Phase 2; GH #1685)
+             f"  board entry first line identity: {view['id']}",
              f"  state {view.get('state')}, liveness {view.get('liveness')}, generation {view.get('generation')}, "
              f"lease {view.get('lease')}",
              f"  {_holder_line(view)}",
@@ -419,6 +450,61 @@ def show_all_lines(env: IdentityEnv) -> list[str]:
     else:
         lines.append("every live Claude process on this host has a binding (claude -p children are not counted)")
     return lines
+
+
+#: The Step 5 release (conexus 8.5.0, tagged 2026-11-19): RDR-253 Phase 2's gate needs every binding at it or later.
+PHASE2_CLIENT_FLOOR = "8.5.0"
+#: "Once Phase 1 has run for two weeks" after that tag: the gate opens at the start of 2026-12-03, Munich time.
+PHASE2_GATE_OPENS = "2026-12-03T00:00:00+01:00"
+
+
+def _release(version: Any) -> tuple[int, int, int] | None:
+    """``X.Y.Z`` as a tuple; anything else (none, ``unknown``, a pre-release) is None, which the gate reads as below."""
+    parts = str(version or "").strip().split(".")
+    return tuple(int(p) for p in parts) if len(parts) == 3 and all(p.isdigit() for p in parts) else None  # type: ignore[return-value]
+
+
+def phase2_gate(env: IdentityEnv, *, floor: str = PHASE2_CLIENT_FLOOR, opens: str = PHASE2_GATE_OPENS,
+                now: float | None = None) -> tuple[bool, list[str]]:
+    """RDR-253 Phase 2's gate, coded: open only from *opens* (two weeks after the Step 5 tag), when every live Claude
+    process on this host (Desktop included; a ``claude -p`` child is not counted, its binding is its dispatcher's) holds
+    a binding, and every binding held here whose holder still runs reports a client at *floor* or later. Returns the
+    verdict and the lines that say why, ending in ``PHASE2_GATE_OPEN`` or ``PHASE2_GATE_CLOSED``. *now* is a Unix time
+    (default the env's clock)."""
+    from datetime import datetime  # noqa: PLC0415 — stdlib, only this check needs it
+
+    views = _call(bindings_here, env.client, env.host, None, env.identity_dir)
+    want = _release(floor)
+    lines = [f"bindings on {describe_host(env.host)}:"]
+    bound: set[tuple[Any, Any]] = set()
+    blockers = 0
+    at = env.clock() if now is None else now
+    if at < datetime.fromisoformat(opens).timestamp():
+        blockers += 1
+        lines.insert(0, f"too early: Phase 1 runs two weeks after the Step 5 tag, so the gate opens {opens[:10]}")
+    for view in views:
+        holder = view.get("holder") or {}
+        bound.add((holder.get("pid"), holder.get("started_at")))
+        if view.get("kind") == "delegated":
+            continue  # bound to its dispatcher's process, with no client version of its own: the dispatcher is counted
+        version = view.get("client_version")
+        have = _release(version)
+        pid = holder.get("pid")
+        started = normalise_instant(env.procs.os_start(pid)) if isinstance(pid, int) and env.procs.alive(pid) else None
+        running = started is not None and (not holder.get("proc_start") or holder["proc_start"] == started)
+        low = running and (want is None or have is None or have < want)
+        blockers += low
+        note = f": below {floor}" if low else "" if running else ": holder not running, not counted"
+        lines.append(f"  {view['id']} {_name(view)} ({view.get('kind')}) pid {holder.get('pid')}, client {version or 'unknown'}{note}")
+    if not views:
+        lines.append("  (none)")
+    stray = _live_unbound(env, bound)
+    for entry in stray:
+        lines.append(f"  no binding: pid {entry.pid} {entry.name or '(no name)'} ({entry.entrypoint}), session {entry.session_id}")
+    blockers += len(stray)
+    lines.append(f"PHASE2_GATE_OPEN: from {opens[:10]}, every live Claude process bound at client {floor} or later"
+                 if not blockers else f"PHASE2_GATE_CLOSED: {blockers} blocker(s), each named above")
+    return not blockers, lines
 
 
 # ── alive ───────────────────────────────────────────────────────────────────
@@ -576,8 +662,17 @@ def _claude_ancestor(env: IdentityEnv, facts: CallerFacts) -> Any:
     return entry
 
 
+#: Seat states with no holder: ``claim`` binds these with ``start`` (RDR-253 Phase 2).
+_UNHELD_STATES = frozenset({"unheld", "ended"})
+
+
 def claim(env: IdentityEnv, ref: str) -> list[str]:
-    """``claim <seat> --take-over``: supersede the seat's holder with the caller's own Claude process."""
+    """``claim <seat> --take-over``: supersede the seat's holder with the caller's own Claude process.
+
+    A seat nobody holds (``unheld`` or ``ended``) is bound with ``start``, which every credential may send: a running
+    session on a data-scoped credential (a Claude Desktop session, kestrel 2026-11-22) can claim a seat made for it
+    without a new SessionStart. A held seat is taken over with ``takeover``, a tenant-credential event; if the seat
+    became held between the read and a ``start``, the claim reads it again once and takes it over."""
     facts = env.caller()
     entry = _claude_ancestor(env, facts)
     if entry is None:
@@ -606,10 +701,12 @@ def claim(env: IdentityEnv, ref: str) -> list[str]:
             raise IdentityCommandError(
                 f"{name} is held by pid {holder_pid}, an ancestor of this process: a child cannot take its parent's seat")
         previous = _previous(env, facts.claude_pid, entry.started_at)
+        event = "start" if view.get("state") in _UNHELD_STATES else "takeover"
         try:
-            bound = env.client.bind(view["id"], "takeover", int(view["generation"]), evidence)
+            bound = env.client.bind(view["id"], event, int(view["generation"]), evidence)
         except IdentityApiError as exc:
-            if exc.status == 409 and exc.code == "generation_conflict" and attempt == 1:
+            if exc.status == 409 and attempt == 1 and (exc.code == "generation_conflict"
+                                                        or (event == "start" and exc.code == "held")):
                 continue  # the seat moved between the read and the bind: read it again, once (as the hook's bind does)
             raise IdentityCommandError(f"{exc.code or exc.status}: {exc.message}") from exc
         except IdentityUnavailableError as exc:
@@ -617,7 +714,8 @@ def claim(env: IdentityEnv, ref: str) -> list[str]:
         break
     token, lifetime = token_contract.token_from_response(bound)
     _write_token(env, bound, token, lifetime, entry, proc_start)
-    lines = [f"took over {name} ({view['id']}) at generation {bound['generation']}: pid {facts.claude_pid} holds it now"]
+    verb = "claimed" if event == "start" else "took over"
+    lines = [f"{verb} {name} ({view['id']}) at generation {bound['generation']}: pid {facts.claude_pid} holds it now"]
     if previous is not None and previous["id"] != view["id"]:
         lines.append(_close_previous(env, previous, evidence))
     return lines
