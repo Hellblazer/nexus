@@ -162,7 +162,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 
 ## The table
 
-363 modules: 122 class U, 241 class A.
+364 modules: 122 class U, 242 class A.
 
 | Module | Class | Owner | Why |
 | --- | --- | --- | --- |
@@ -398,7 +398,8 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_no_chash_truncation.py` | U | client | a truncated chunk id collides rows a user reads back |
 | `tests/test_no_duplicate_toplevel_defs_lint.py` | A | client | code-shape rule: one top-level binding per name |
 | `tests/test_no_git_config_global_writes_lint.py` | A | test-harness | a rehearsal script wrote git config --global on a dev box |
-| `tests/test_no_new_sqlite.py` | A | client | NO-SQLITE ratchet: an architecture rule, no user failure |
+| `tests/test_no_new_sqlite.py` | A | client | NO-SQLITE ratchet: an architecture rule, no user failure; the PG ALTER TABLE count is report mode, fails only above 8 (Sam 2026-12-04); the SQLite side stays failing at zero |
+| `tests/test_no_new_sqlite_report_mode.py` | A | client | tests of the NO-SQLITE ratchet's PG report mode and its 8 alarm line |
 | `tests/test_no_owner_only_mkdir_lint.py` | U | windows | mkdir(mode=0o700) makes a bad ACL on Windows user boxes |
 | `tests/test_no_repo_registry_resurrection.py` | A | client | deleted code stays deleted |
 | `tests/test_node_ids_carry_no_host_path.py` | A | ci | shard partition: node ids carry no host path |

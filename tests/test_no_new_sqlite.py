@@ -42,15 +42,34 @@ the whole of ``src/`` UNCONDITIONALLY — ``allowlist_prefixes`` gates only
 the ``voyageai.Client`` arm; the connect assertion below passes ``()``
 merely so the voyageai arm is also prefix-free in that scan, not because
 the connect arm needs it.
+
+REPORT MODE (RDR-258 Phase 0 step 5, nexus-2jomg.1), for the PG side only. The count of ``ALTER TABLE`` mentions in the named PG sites was
+an exact per-file ledger (no red run in the 2026-09-23..11-23 window; 6 mentions in 4 files, flat; T2
+``nexus/rdr258-phase0-first-report-2026-12-03`` section 4, item 16). It now fails only above ``PG_ALTER_TABLE_ALARM_LINE`` (8: today's 6
+plus 2; T2 ``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``, line 16); below it each run prints one report line and lists every
+file whose count differs from ``PG_ALTER_TABLE_ALLOWLIST`` (growth, a file with no entry, a stale entry). The SQLite side is NOT report
+mode and stays failing at zero (Sam's hot rule): no inline SQLite DDL, no ``# epsilon-allow:`` token, ``SQLITE_CONNECT_ALLOWLIST`` empty,
+no SQLite in ``service/``. ``ALTER TABLE`` text in a file with NO ``PG_ALTER_TABLE_ALLOWLIST`` entry is KEPT FAILING PENDING SAM (board ask colophon/alarm-unlisted-hazard-sites)
+(``test_alter_table_only_in_named_files``), as before this branch: the dumb regex cannot tell PG prose from SQLite, there was no red in
+the window, and converting it to a report item is a risk only Sam can accept. Growth inside a listed file still reports.
 """
 from __future__ import annotations
 
 import pathlib
 import re
+import warnings
 
 import pytest
 
+from tests import _count_report as count
+
 pytestmark = pytest.mark.lint
+
+NAME = "no_new_sqlite"
+KEY = "alter_table_mentions"
+HISTORY_ENV = "NX_NO_NEW_SQLITE_HISTORY"
+#: Sam's line (2026-12-04): the count of ``ALTER TABLE`` mentions in ``src/`` fails only above it.
+PG_ALTER_TABLE_ALARM_LINE = 8
 
 REPO_ROOT = pathlib.Path(__file__).parent.parent
 SRC = REPO_ROOT / "src" / "nexus"
@@ -130,30 +149,41 @@ def test_zero_epsilon_allow_tokens() -> None:
     )
 
 
-def test_alter_table_only_at_named_pg_sites() -> None:
-    """Every surviving ``ALTER TABLE`` mention is named PG/Liquibase prose.
-    Exact in both directions: growth anywhere is a hard failure; shrink
-    means a survivor died — lower its entry so the ledger stays exact."""
-    live = _count_matches(_ALTER_RE)
-    grown = sorted(
-        f"{f}: {live.get(f, 0)} > {PG_ALTER_TABLE_ALLOWLIST.get(f, 0)}"
-        for f in live.keys() | PG_ALTER_TABLE_ALLOWLIST.keys()
-        if live.get(f, 0) > PG_ALTER_TABLE_ALLOWLIST.get(f, 0)
+def _assess(live: dict[str, int], ledger: dict[str, int], alarm_line: int = PG_ALTER_TABLE_ALARM_LINE,
+            env: count.Environment | None = None) -> count.Assessment:
+    """The verdict of one run: the live total of ``ALTER TABLE`` mentions against Sam's line, the ledger's sum as the baseline, every
+    file whose live count differs from its entry (growth, a file with no entry, a stale entry) as a report item."""
+    notes = [
+        f"file {f}: {ledger.get(f, 0)} -> {live.get(f, 0)}" + (" (no entry: PG prose needs a named reason; SQLite is forbidden)" if f not in ledger else "")
+        for f in sorted(live.keys() | ledger.keys()) if live.get(f, 0) != ledger.get(f, 0)
+    ]
+    return count.assess(
+        name=NAME, key=KEY, live_total=sum(live.values()), pin=sum(ledger.values()), alarm_line=alarm_line, notes=notes,
+        previous_runs=env.previous if env else (), label=env.label if env else "", unit="ALTER TABLE mentions",
+        context="nexus-146xx.18, RDR-186 P4; alarm line RDR-258 Phase 0 step 5",
+        directive="If the text is PG DDL prose, add a named allowlist entry with its reason; if it is SQLite, it is forbidden outright. "
+        + _DIRECTIVE,
     )
-    shrunk = sorted(
-        f"{f}: {live.get(f, 0)} < {PG_ALTER_TABLE_ALLOWLIST.get(f, 0)}"
-        for f in live.keys() | PG_ALTER_TABLE_ALLOWLIST.keys()
-        if live.get(f, 0) < PG_ALTER_TABLE_ALLOWLIST.get(f, 0)
-    )
-    assert not grown, (
-        f"ALTER TABLE text GREW at {grown}: if it is PG DDL prose, add a "
-        f"named allowlist entry here with its reason; if it is SQLite, it "
-        f"is forbidden outright. {_DIRECTIVE}"
-    )
-    assert not shrunk, (
-        f"stale PG_ALTER_TABLE_ALLOWLIST entr(y/ies) {shrunk}: the text was "
-        "removed (good!) — lower the entry so the ledger stays exact."
-    )
+
+
+def test_alter_table_only_in_named_files() -> None:
+    """KEPT FAILING PENDING SAM (board ask colophon/alarm-unlisted-hazard-sites) (RDR-258 Phase 0 step 5): ``ALTER TABLE`` text in a file with no allowlist entry is a hard failure
+    below the line too, as before this branch: if it is PG DDL prose add a named entry with its reason; if it is SQLite it is
+    forbidden outright."""
+    unlisted = sorted(f"{f}: {n}" for f, n in _count_matches(_ALTER_RE).items() if f not in PG_ALTER_TABLE_ALLOWLIST)
+    assert not unlisted, f"ALTER TABLE text in file(s) with no named allowlist entry: {unlisted}. {_DIRECTIVE}"
+
+
+def test_alter_table_count_is_within_its_alarm_line() -> None:
+    """Every surviving ``ALTER TABLE`` mention is named PG/Liquibase prose. Report mode: the total fails only above
+    ``PG_ALTER_TABLE_ALARM_LINE``; growth in a listed file and a stale entry are report items below it (a file with no entry fails:
+    ``test_alter_table_only_in_named_files``)."""
+    env = count.environment(KEY, HISTORY_ENV)
+    outcome = _assess(_count_matches(_ALTER_RE), dict(PG_ALTER_TABLE_ALLOWLIST), env=env)
+    count.publish(outcome, env, KEY, "no-new-sqlite: PG ALTER TABLE mentions", "no-new-sqlite")
+    if outcome.failed:
+        pytest.fail(outcome.failure())
+    warnings.warn(outcome.report(), stacklevel=1)  # tests/_report_mode_plugin.py prints the line again at line start
 
 
 def test_no_unallowlisted_sqlite_connect_anywhere() -> None:
@@ -218,13 +248,9 @@ def test_scanner_is_nonvacuous() -> None:
     assert _DDL_RE.search("create virtual table t using fts5(x)")
     assert _ALTER_RE.search("ALTER TABLE t ADD COLUMN c")
     assert _EPSILON_RE.search("conn = f()  # epsilon-allow: some old reason")
-    # The ALTER scan sees the live named survivors (non-empty by design),
-    # which proves _count_matches reads real file content end-to-end.
-    assert _count_matches(_ALTER_RE), (
-        "the ALTER scan sees nothing at all — if every named PG survivor "
-        "truly died, empty PG_ALTER_TABLE_ALLOWLIST first; otherwise the "
-        "scanner broke"
-    )
+    # _count_matches reads real file content end-to-end: a pattern every module matches finds hundreds of files. (Not the ALTER scan:
+    # a fall is a report item, so every named PG survivor may die without this floor failing.)
+    assert len(_count_matches(re.compile(r"^import ", re.MULTILINE))) > 200, "_count_matches read no real file content"
 
 
 # ── Act 3 (service/ half): the Java engine tree carries NO SQLite ────────────

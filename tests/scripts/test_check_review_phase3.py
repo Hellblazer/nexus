@@ -34,6 +34,7 @@ CENSUS = {
     "tests/test_nx_init_autostart_collision_lint.py": "nx_init_autostart_collision_lint",
     "tests/test_release_artifact_log_event_rot.py": "release_artifact_log_event_rot",
     "tests/test_hook_drift_guard.py": "hook_drift_guard",
+    "tests/test_no_new_sqlite.py": "no_new_sqlite",
 }
 
 
