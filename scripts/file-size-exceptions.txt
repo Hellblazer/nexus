@@ -253,7 +253,7 @@ tests/test_rdr_preamble.py 2218
 tests/test_rdr_set_status.py 1293
 tests/test_repo_only_references_lint.py 1326
 tests/test_retire_keys.py 1540
-tests/test_routing_hooks.py 1442
+tests/test_routing_hooks.py 1196
 tests/test_routing_subagent_git_write.py 4258
 tests/test_scenario_journeys.py 1222
 tests/test_scoring.py 1180
