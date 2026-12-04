@@ -17,11 +17,16 @@ from __future__ import annotations
 import importlib.util
 import json
 import shutil
+import subprocess
 import tomllib
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from packaging.requirements import Requirement
+
+from tests._mcpb_desktop import desktop_environ
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MCPB = REPO_ROOT / "mcpb"
@@ -50,21 +55,52 @@ def _conexus_reqs(root: Path) -> list[str]:
     return [d for d in deps if d.lower().startswith("conexus")]
 
 
-def test_the_manifest_carries_include_pdf_as_an_off_by_default_boolean_setting() -> None:
-    manifest = json.loads((MCPB / "manifest.json").read_text(encoding="utf-8"))
-    setting = manifest["user_config"]["include_pdf"]
-    assert setting["type"] == "boolean" and setting["default"] is False and setting["required"] is False
-    assert "PDF" in setting["title"] and "next time the extension starts" in setting["description"]
-    env = manifest["server"]["mcp_config"]["env"]
-    assert env["NX_MCPB_INCLUDE_PDF"] == "${user_config.include_pdf}"
+def test_the_desktop_setting_for_include_pdf_is_off_by_default_and_reaches_the_launcher(bootstrap, bundle: Path) -> None:
+    """The manifest maps the ``include_pdf`` setting to ``NX_MCPB_INCLUDE_PDF`` and Desktop substitutes the user's
+    value. Feed the launcher the environment Desktop builds from the manifest: at the setting's default the bundle
+    stays bare, with the toggle on it asks for ``conexus[pdf]``. A typo in the variable or the setting key leaves the
+    toggle without effect, and this fails."""
+    in_force, _ = bootstrap._apply_pdf(str(bundle), environ=desktop_environ())
+    assert in_force is False and _conexus_reqs(bundle)[0].startswith("conexus>=")
+    in_force, line = bootstrap._apply_pdf(str(bundle), environ=desktop_environ({"include_pdf": True}))
+    assert in_force is True and _conexus_reqs(bundle)[0].startswith("conexus[pdf]>="), line
 
 
-def test_the_bundle_declares_no_pdf_extra_so_a_bare_start_never_resolves_it() -> None:
-    with (MCPB / "pyproject.toml").open("rb") as f:
-        project = tomllib.load(f)["project"]
-    assert "optional-dependencies" not in project
-    reqs = [d for d in project["dependencies"] if d.lower().startswith("conexus")]
-    assert len(reqs) == 1 and reqs[0].startswith("conexus>=")
+def _lock_names(bundle: Path, wheels: Path) -> set[str]:
+    """Run uv's own resolve over the bundle, offline against local wheels, and name what the lock holds."""
+    uv = shutil.which("uv")
+    assert uv, "uv is the package manager of this repository and must be on PATH"
+    done = subprocess.run(
+        [uv, "lock", "--offline", "--no-index", "--find-links", str(wheels), "--directory", str(bundle)],
+        capture_output=True, text=True, check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    with (bundle / "uv.lock").open("rb") as f:
+        return {pkg["name"] for pkg in tomllib.load(f)["package"]}
+
+
+def test_a_bare_start_never_resolves_the_pdf_extra(bootstrap, bundle: Path, tmp_path: Path) -> None:
+    """``uv sync`` locks every extra the project declares, so a bundle that declared a ``pdf`` extra would resolve
+    torch-class dependencies on every Desktop start whatever the setting says. Resolve the real bundle pyproject
+    against a stand-in ``conexus`` wheel whose ``pdf`` extra pulls a heavy package: the bare lock must not hold it,
+    and the lock with the setting on must (so the probe can see the difference)."""
+    wheels = tmp_path / "wheels"
+    wheels.mkdir()
+    floor = Requirement(_conexus_reqs(bundle)[0]).specifier
+    (version,) = [s.version for s in floor]
+    for name, ver, extra in (("conexus", version, "Requires-Dist: probe-core\nRequires-Dist: probe-heavy; extra == 'pdf'\nProvides-Extra: pdf\n"),
+                             ("probe-core", "1.0", ""), ("probe-heavy", "1.0", "")):
+        info = f"{name.replace('-', '_')}-{ver}.dist-info"
+        with zipfile.ZipFile(wheels / f"{name.replace('-', '_')}-{ver}-py3-none-any.whl", "w") as z:
+            z.writestr(f"{info}/METADATA", f"Metadata-Version: 2.1\nName: {name}\nVersion: {ver}\n{extra}")
+            z.writestr(f"{info}/WHEEL", "Wheel-Version: 1.0\nGenerator: probe\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+            z.writestr(f"{info}/RECORD", "")
+    bootstrap._apply_pdf(str(bundle), environ=desktop_environ())  # the setting untouched: a bare start
+    assert _lock_names(bundle, wheels) >= {"conexus", "probe-core"}
+    assert "probe-heavy" not in _lock_names(bundle, wheels), "a bare start resolved the pdf extra"
+    (bundle / "uv.lock").unlink()
+    bootstrap._apply_pdf(str(bundle), environ=desktop_environ({"include_pdf": True}))
+    assert "probe-heavy" in _lock_names(bundle, wheels), "the probe cannot tell the extra from its absence"
 
 
 @pytest.mark.parametrize(

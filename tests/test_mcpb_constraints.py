@@ -25,14 +25,19 @@ Two halves, both pinned here:
 from __future__ import annotations
 
 import importlib.util
+import os
 import re
 import shutil
 import subprocess
 import sys
 import tomllib
+import zipfile
 from pathlib import Path
 
 import pytest
+
+from tests._mcpb_desktop import desktop_environ
+from tests._workflow_steps import find_step, load_workflow, run_step
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MCPB = REPO_ROOT / "mcpb"
@@ -165,37 +170,99 @@ def test_the_real_lock_passes_the_launchers_own_reader(bootstrap) -> None:
     assert pins and len(pins) >= _FLOOR, reason
 
 
-def test_release_pack_step_stages_the_lock_before_packing_and_checks_the_zip() -> None:
-    text = RELEASE_WORKFLOW.read_text(encoding="utf-8")
-    step = re.search(r"- name: Pack \.mcpb Desktop Extension.*?\n(?=\n      - name: )", text, re.S)
-    assert step, "the .mcpb pack step is gone from release.yml"
-    body = step.group(0)
-    assert "scripts/stage_mcpb_constraints.py" in body
-    assert body.index("python3 scripts/stage_mcpb_constraints.py") < body.index("mcpb pack . conexus.mcpb"), (
-        "constraints must be staged BEFORE `mcpb pack`, or the bundle ships unpinned"
-    )
-    # The packed zip is checked to carry the file, not just the staging run.
-    assert re.search(r"unzip -l conexus\.mcpb > (\S+)", body)
-    listing = re.search(r"unzip -l conexus\.mcpb > (\S+)", body).group(1)
-    # A listing file, not `unzip | grep -q`: under the workflow's pipefail an early
-    # grep exit SIGPIPEs unzip and fails a bundle that is fine.
-    assert re.search(r"grep -q '[^']*constraints[^']*' " + re.escape(listing), body)
-    assert "unzip -l conexus.mcpb |" not in body
+_FAKE_MCPB = """\
+import fnmatch, pathlib, sys, zipfile
+
+# A stand-in for `mcpb pack <dir> <out>`: zip <dir> minus what its .mcpbignore names (a glob, or a directory name
+# ending in "/"; .gitignore is not read, which is the behaviour the real packer documents).
+src, out = pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
+rules = [l.strip() for l in (src / ".mcpbignore").read_text().splitlines() if l.strip() and not l.startswith("#")]
+
+def ignored(rel):
+    for rule in rules:
+        name = rule.rstrip("/")
+        if any(fnmatch.fnmatch(part, name) for part in rel.parts) or fnmatch.fnmatch(rel.as_posix(), name):
+            return True
+    return False
+
+with zipfile.ZipFile(out, "w") as z:
+    for f in sorted(src.rglob("*")):
+        rel = f.relative_to(src)
+        if f.is_file() and f != out and not ignored(rel):
+            z.write(f, rel.as_posix())
+"""
 
 
-def test_staged_file_is_packed_and_not_committed() -> None:
-    ignore = (MCPB / ".mcpbignore").read_text(encoding="utf-8").splitlines()
-    assert "constraints.txt" not in [ln.strip() for ln in ignore], ".mcpbignore would drop the staged lock"
-    gitignore = (MCPB / ".gitignore").read_text(encoding="utf-8").splitlines()
-    assert "constraints.txt" in [ln.strip() for ln in gitignore], (
-        "the staged copy must stay out of git: a committed copy is a second hand-kept lock"
-    )
-    assert not (MCPB / "constraints.txt").exists() or "constraints.txt" in gitignore
+def _release_pack_step() -> dict:
+    (job,) = [j for j in load_workflow("release.yml")["jobs"].values()
+              if any("Pack .mcpb Desktop Extension" in s.get("name", "") for s in j["steps"])]
+    step = find_step(job, "Pack .mcpb Desktop Extension")
+    return {**step, "run": "set -e\n" + step["run"]}  # a runner's default shell is `bash -e {0}`
 
 
-def test_the_bundle_pyproject_has_one_tool_uv_header_to_anchor_on() -> None:
-    text = (MCPB / "pyproject.toml").read_text(encoding="utf-8")
-    assert len(re.findall(r"(?m)^\[tool\.uv\][ \t]*$", text)) == 1
+def _pack_release(tmp_path: Path, extra_ignore: str = "") -> tuple[subprocess.CompletedProcess[str], Path]:
+    """release.yml's own pack step, run in a scratch checkout (the real stager, the real bundle, the real ``unzip``
+    check) with ``npm`` and the resolve gate stubbed out and ``mcpb pack`` replaced by a stand-in that zips the
+    bundle the way its ignore file says. ``extra_ignore`` is appended to the bundle's ``.mcpbignore``. Returns the
+    step's result and the checkout root it ran in."""
+    root = tmp_path / "checkout"
+    (root / "scripts").mkdir(parents=True)
+    shutil.copy2(STAGER, root / "scripts" / STAGER.name)
+    (root / "scripts" / "check_mcpb_resolve.py").write_text("")  # its own tests: tests/test_mcpb_resolve_gate.py
+    (root / "src" / "nexus" / "_install").mkdir(parents=True)
+    shutil.copy2(RELEASE_CONSTRAINTS, root / "src" / "nexus" / "_install" / "constraints.txt")
+    shutil.copytree(MCPB, root / "mcpb", ignore=shutil.ignore_patterns("constraints.txt", ".venv", "__pycache__"))
+    with (root / "mcpb" / ".mcpbignore").open("a", encoding="utf-8") as f:
+        f.write(extra_ignore)
+    (root / "dist").mkdir()
+    (root / "dist" / "conexus-9.9.9-py3-none-any.whl").write_bytes(b"")
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    (stubs / "npm").write_text("#!/bin/sh\nexit 0\n")
+    (stubs / "mcpb.py").write_text(_FAKE_MCPB)
+    (stubs / "mcpb").write_text(f'#!/bin/sh\nexec "{sys.executable}" "{stubs / "mcpb.py"}" "$@"\n')
+    (stubs / "python3").symlink_to(sys.executable)
+    for name in ("npm", "mcpb"):
+        (stubs / name).chmod(0o755)
+    env = {"PATH": f"{stubs}{os.pathsep}/usr/bin{os.pathsep}/bin", "RELEASE_VERSION": "9.9.9", "HOME": str(tmp_path)}
+    return run_step(_release_pack_step(), cwd=root, env=env), root
+
+
+_BASH_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="the release job is bash on ubuntu-latest")
+
+
+@_BASH_ONLY
+def test_release_pack_step_stages_the_lock_before_packing_and_checks_the_zip(tmp_path: Path) -> None:
+    """The bundle that ships is pinned. Run the release workflow's own pack step: the staged lock must reach the
+    archive (so the step's `unzip -l | grep constraints.txt` check passes) and end in the release's own pin."""
+    done, root = _pack_release(tmp_path)
+    assert done.returncode == 0, (done.stdout, done.stderr)
+    with zipfile.ZipFile(root / "mcpb-dist" / "conexus.mcpb") as z:
+        staged = z.read("constraints.txt").decode("utf-8")
+    assert staged.startswith(RELEASE_CONSTRAINTS.read_text(encoding="utf-8"))
+    assert staged.splitlines()[-1] == "conexus==9.9.9"
+
+
+@_BASH_ONLY
+def test_the_pack_step_fails_the_release_when_the_packed_zip_lacks_the_lock(tmp_path: Path) -> None:
+    """The step's own zip check is what stands between a bundle without the lock and publication: an ignore file
+    that drops constraints.txt must fail the step, and nothing is handed on to publish."""
+    done, root = _pack_release(tmp_path, extra_ignore="constraints.txt\n")
+    assert done.returncode != 0
+    assert "does not carry constraints.txt" in done.stdout + done.stderr
+    assert not (root / "mcpb-dist" / "conexus.mcpb").exists()
+
+
+@_BASH_ONLY
+def test_staged_file_is_packed_and_not_committed(tmp_path: Path) -> None:
+    """The staged lock is packed under the bundle's real ignore file and stays out of git, where a committed copy
+    would be a second hand-kept lock: git itself says the staged path is ignored."""
+    done, root = _pack_release(tmp_path)
+    assert done.returncode == 0, (done.stdout, done.stderr)
+    with zipfile.ZipFile(root / "mcpb-dist" / "conexus.mcpb") as z:
+        assert "constraints.txt" in z.namelist(), z.namelist()
+    ignored = subprocess.run(["git", "-C", str(REPO_ROOT), "check-ignore", "-q", "mcpb/constraints.txt"], check=False)
+    assert ignored.returncode == 0, "mcpb/constraints.txt would be committed"
 
 
 # ── the launcher applies it ─────────────────────────────────────────────────
@@ -600,17 +667,16 @@ def test_a_bundle_that_was_never_pinned_does_not_retry_unpinned(bootstrap, bundl
 # ── the opt-out is reachable from Desktop (residual 5) ──────────────────────
 
 
-def test_the_manifest_carries_the_opt_out_as_a_boolean_user_setting() -> None:
-    import json
-
-    manifest = json.loads((MCPB / "manifest.json").read_text(encoding="utf-8"))
-    setting = manifest["user_config"]["install_unpinned"]
-    assert setting["type"] == "boolean" and setting["default"] is False and setting["required"] is False
-    # The env overlay names a variable of its own, so it cannot shadow a host-level NX_INSTALL_UNPINNED.
-    env = manifest["server"]["mcp_config"]["env"]
-    # (and include_pdf has its own, tests/test_mcpb_pdf_setting.py)
-    assert env == {"NX_MCPB_INSTALL_UNPINNED": "${user_config.install_unpinned}",
-                   "NX_MCPB_INCLUDE_PDF": "${user_config.include_pdf}"}
+def test_the_desktop_setting_for_the_opt_out_reaches_the_launcher(bootstrap, bundle: Path) -> None:
+    """The opt-out is reachable from Desktop (residual 5): the manifest maps the ``install_unpinned`` setting to an
+    environment variable the launcher reads. Feed the launcher the environment Desktop builds from the manifest, at
+    the setting's default and with the user's toggle on: the default keeps the release's pin, the toggle drops it."""
+    _stage(bundle)
+    bootstrap._apply_pin(str(bundle), environ=desktop_environ())
+    assert _constraint_deps(bundle), "an untouched setting must keep the release lock"
+    line = bootstrap._apply_pin(str(bundle), environ=desktop_environ({"install_unpinned": True}))
+    assert not _constraint_deps(bundle), "the toggle did nothing: the manifest and the launcher disagree on the variable"
+    assert "unpinned" in line.lower()
 
 
 @pytest.mark.parametrize(
