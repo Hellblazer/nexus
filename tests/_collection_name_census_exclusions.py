@@ -197,13 +197,6 @@ EXCLUDED_SITES: dict[tuple[str, tuple[str, ...], str], str] = {
         'a glob the user configured, matched against a label: it names labels and reads no fact out of the name (RDR-229 item 1; P4.3 non-mint subset).'
     ),
     (
-        'src/nexus/entity_keys.py',
-        ('for glob, pattern in compiled:', 'if fnmatch.fnmatchcase(rendered, glob):'),
-        "fnmatch",
-    ): (
-        'a configured glob matched against the conformant name the registry row renders for a minted label (RDR-229 P3.8): no fact is read out of a name, the render comes from the row (P4.3 non-mint subset).'
-    ),
-    (
         'src/nexus/mcp_infra.py',
         ('exclude = tax_cfg.get("local_exclude_collections", [])', 'if any(fnmatch(collection, pat) for pat in exclude) or content_type_excluded('),
         "fnmatch",

@@ -151,6 +151,11 @@ SITES: tuple[S, ...] = (
     S('src/nexus/doctor_search.py',
       ('from nexus.corpus import voyage_model_for_collection  # noqa: PLC0415 — deferred import; diagnostic dep only needed in this probe', 'return voyage_model_for_collection(col)'),
       'primitive_call', 'diagnostic', DIAG_DRIFT),
+    # RDR-229 P3.8: a minted label (c19) is matched by the conformant name its registry row renders.
+    S('src/nexus/entity_keys.py',
+      ('for glob, pattern in compiled:', 'if fnmatch.fnmatchcase(rendered, glob):'),
+      'fnmatch', 'label-pattern',
+      "A configured glob matched against the conformant name the registry row renders for a minted label (P3.8). No fact is read out of the name, but the glob's meaning depends on the name grammar, so it stays counted and visible (RDR-229 item 5; P4.3 review r1)."),
     S('src/nexus/exporter.py',
       ('from nexus.corpus import collection_registration_kwargs  # noqa: PLC0415 — deferred to avoid import cycle', 'return collection_registration_kwargs(collection_name)["embedding_model"]'),
       'primitive_call', 'mint', MINT_REG),
