@@ -32,7 +32,8 @@ engine's ``/v1/vectors/embed`` route for the real vector, and ``embeddings=``
 stores caller-supplied ones verbatim.
 
 Since nexus-clfse.2 step 5 the INSERT is not written here: this module is a thin caller of ``pg_temp.nx_seed_chunks`` in
-``service/src/test/resources/seed/nexus_seed.sql``, the one head-schema seeding file (a schema change breaks that file, once, in the
+``service/src/test/resources/seed/nexus_seed.sql``, the one head-schema seeding file (a chunk into a quarantine collection, or with a
+quarantine-only metadata key, is the one seed the file refuses by design and keeps a hand INSERT, :func:`hand_chunks_insert_sql`) (a schema change breaks that file, once, in the
 commit that makes it). A call carries the file's text into its own psql session and runs one counted function call, so the file's
 row-count assert is the seed's assert. Parity with the route (``PgVectorRepository.upsertChunksInternal``) is pinned by
 ``tests/test_chunk_seed.py`` through this caller: duplicate ids in one call collapse first-wins, a conflict replaces text and vector,
@@ -187,6 +188,58 @@ def collection_id_for(tenant_expr: str, collection: str) -> str:
 _ID_TWIN_RACE: re.Pattern[str] = re.compile(r'duplicate key value violates unique constraint "\w+_cid_uq"')
 
 
+_EMBED_COLUMN = {384: "embedding_384", 768: "embedding_768", 1024: "embedding_1024"}
+
+#: The metadata keys only the engine's quarantine functions write; the seed file refuses a chunk that carries one.
+_QUARANTINE_KEYS = ("quarantined_at", "quarantined_by", "reaper_quarantined_at", "origin_collection", "origin_collection_id")
+
+
+def _vector_lit(vec: Sequence[float]) -> str:
+    return "'[" + ",".join(repr(float(x)) for x in vec) + "]'::nexus.vector"
+
+
+def hand_chunks_insert_sql(
+    tenant: str,
+    collection: str,
+    ids: Sequence[str],
+    documents: Sequence[str],
+    metas: Sequence[dict[str, Any]],
+    embeddings: Sequence[Sequence[float]],
+) -> str:
+    """The hand-written ``INSERT ... ON CONFLICT DO UPDATE`` that :func:`seed_chunks_direct` runs for the seeds the seed file
+    refuses by design (nexus-clfse.2): a chunk into a collection whose lifecycle is ``quarantine``, or with a quarantine-only
+    metadata key. A quarantine is the engine's own work (``nx_seed_quarantine``); a test that forges one (an untagged row in a shared
+    sibling, a marker row) is probing how the engine reads a state the client never produces, and keeps this INSERT. The embedding
+    column follows the vectors' width; ids must already be distinct and valid, and the collection registered."""
+    dim = len(embeddings[0])
+    col = _EMBED_COLUMN[dim]
+    # RDR-225: chunks is partitioned by embedding_model and its key carries it, so every row
+    # names the model its collection is registered under. Resolved in SQL from the registry
+    # row, because a caller that registered the collection has already fixed it there; an
+    # unregistered collection yields NULL and the NOT NULL refuses the row, as the old
+    # collection foreign key did.
+    model = (
+        "(SELECT embedding_model FROM nexus.catalog_collections "
+        f"WHERE tenant_id = {_lit(tenant)} AND name = {_lit(collection)})"
+    )
+    cid = collection_id_sql(tenant, collection)
+    rows = ",\n".join(
+        f"({_lit(tenant)}, {_lit(collection)}, decode({_lit(chash)}, 'hex'), "
+        f"{_lit(doc)}, {_vector_lit(vec)}, {_lit(json.dumps(meta))}::jsonb, {model}, {cid})"
+        for chash, doc, vec, meta in zip(ids, documents, embeddings, metas, strict=True)
+    )
+    return (
+        "INSERT INTO nexus.chunks "
+        f"(tenant_id, collection, chash, chunk_text, {col}, metadata, embedding_model, collection_id)\n"
+        f"VALUES {rows}\n"
+        "ON CONFLICT (tenant_id, collection, chash, embedding_model) DO UPDATE SET\n"
+        f"  chunk_text = EXCLUDED.chunk_text, {col} = EXCLUDED.{col},\n"
+        "  metadata = COALESCE(nexus.chunks.metadata, '{}'::jsonb) || EXCLUDED.metadata,\n"
+        "  retention = 'full',\n"
+        "  last_written_at = now();\n"
+    )
+
+
 def chunks_insert_sql(
     tenant: str,
     collection: str,
@@ -207,6 +260,17 @@ def chunks_insert_sql(
         + f"SELECT pg_temp.nx_seed_chunks({_lit(tenant)}, {_lit(collection)}, {_text_array(ids)}, "
         f"{_text_array(documents)}, {vectors}, {metadata});\n"
     )
+
+
+def _needs_hand_insert(tenant: str, collection: str, metas: Sequence[dict[str, Any]]) -> bool:
+    """True for a seed the seed file refuses by design: the collection's lifecycle is ``quarantine``, or a metadata dict carries a
+    quarantine-only key (``quarantined_at`` and its siblings). See :func:`hand_chunks_insert_sql`."""
+    lifecycle = _psql_superuser(
+        _pg_state(),
+        "SELECT lifecycle_state FROM nexus.catalog_collections "
+        f"WHERE tenant_id = {_lit(tenant)} AND name = {_lit(collection)}",
+    )
+    return lifecycle == "quarantine" or any(key in meta for meta in metas for key in _QUARANTINE_KEYS)
 
 
 def seed_chunks_direct(
@@ -276,10 +340,21 @@ def seed_chunks_direct(
                 f"model routes to {dim}"
             )
 
+    if _needs_hand_insert(tenant, collection, metas):
+        # first-wins in-batch dedup, as the file does for the route: ON CONFLICT cannot touch the same row twice in one statement
+        seen: set[str] = set()
+        keep = [i for i in range(len(ids)) if not (ids[i] in seen or seen.add(ids[i]))]
+        ids = [ids[i] for i in keep]
+        documents = [documents[i] for i in keep]
+        metas = [metas[i] for i in keep]
+        vectors = [embeddings[i] for i in keep] if embeddings is not None else [[0.0] * dim for _ in keep]
+        insert_sql = hand_chunks_insert_sql(tenant, collection, ids, documents, metas, vectors)
+    else:
+        insert_sql = chunks_insert_sql(tenant, collection, ids, documents, metas, embeddings)
     script = (
         "BEGIN;\n"
         f"SELECT set_config('nexus.tenant', {_lit(tenant)}, true);\n"
-        + chunks_insert_sql(tenant, collection, ids, documents, metas, embeddings)
+        + insert_sql
         + "COMMIT;\n"
     )
     state = _pg_state()
