@@ -162,7 +162,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 
 ## The table
 
-362 modules: 122 class U, 240 class A.
+363 modules: 122 class U, 241 class A.
 
 | Module | Class | Owner | Why |
 | --- | --- | --- | --- |
@@ -349,7 +349,8 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_gate_release_props_restore_lint.py` | A | test-harness | gates put release.properties back byte for byte |
 | `tests/test_gc_audit_max_chashes_cross_pin_lint.py` | U | engine | a limit kept in three copies must agree or the GC audit misbehaves for a user |
 | `tests/test_hook_budgets_pinned_to_hooks_json.py` | U | plugin | a hook that outruns its timeout prints nothing to the user |
-| `tests/test_hook_drift_guard.py` | A | client | batch hooks are referenced only at their registration site: code-shape rule |
+| `tests/test_hook_drift_guard.py` | A | client | batch hooks are referenced only at their registration site: code-shape rule; the fire_document site count is report mode, fails only above 10 (Sam 2026-12-04) |
+| `tests/test_hook_drift_guard_report_mode.py` | A | client | tests of the hook drift guard's report mode and its 10 alarm line |
 | `tests/test_hooks_bare_exec_lint.py` | U | plugin | a bare-name spawn in a shipped hook runs a planted binary on Windows |
 | `tests/test_hooks_json_shape_lint.py` | U | plugin | every shipped hooks.json entry has a valid shape |
 | `tests/test_hooks_json_verb_release_floor.py` | U | plugin | hooks.json verbs must exist in the released wheel (the 7.58.0 release blocker) |
