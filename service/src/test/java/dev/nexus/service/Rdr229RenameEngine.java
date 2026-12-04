@@ -76,6 +76,9 @@ final class Rdr229RenameEngine implements AutoCloseable {
     private int boots;
     private int minted;
     private volatile boolean workerAtBoot = true;
+    /** RDR-229 P4.0 stage A: whether the engine serves behind the boot floor, as {@code Main} wires it. Off by default: the P3 tests run the dual path. */
+    private volatile boolean bootFloor;
+    private dev.nexus.service.datamove.MoveBootWork moveBootWork;
 
     private DmlUtilsInstaller installer;
     private HikariDataSource ds;
@@ -130,6 +133,15 @@ final class Rdr229RenameEngine implements AutoCloseable {
         return this;
     }
 
+    /**
+     * Serves behind the boot floor, as {@code Main} wires it (RDR-229 P4.0 stage A, nexus-p2m1x.34): the floor reads the check through a reference set only
+     * after the listener is up, so the first requests meet the closed floor, and the data moves are reported in {@code boot_work}. Call before {@link #boot}.
+     */
+    Rdr229RenameEngine bootFloor(boolean on) {
+        bootFloor = on;
+        return this;
+    }
+
     /** How many times the engine has booted (a restart is a second boot). */
     int boots() {
         return boots;
@@ -169,11 +181,16 @@ final class Rdr229RenameEngine implements AutoCloseable {
         service = new NexusService(0, ROOT, ds, null, null, null, null, null, null, System::getenv,
             () -> dev.nexus.service.db.PgSession.startupPciSettings().enabled(), null, null, latched::gate3Latched, readiness);
         service.bootWork(bootWork);
+        var checkRef = new java.util.concurrent.atomic.AtomicReference<CompletionBootWork>();
+        if (bootFloor) {
+            service.bootFloor(dev.nexus.service.datamove.BootFloor.over(checkRef::get));
+        }
         service.start();
         if (workerAtBoot) {
             startWorker();
         }
         check.start();
+        checkRef.set(check);
         // P3.3b's pass, as Main starts it: it registers the two swap moves once gate 1 holds, and the worker completes them and their validations; gate 2 of
         // the boot read set (P3.3c) waits for them. Gate 3 itself stays simulated at its input.
         var watchedCheck = check;
@@ -296,6 +313,13 @@ final class Rdr229RenameEngine implements AutoCloseable {
             BackendReaper.newApplicationName("rdr229-rename-engine-" + boots), true);
         worker.onMoveCompleted(check::onMoveCompleted);
         worker.start();
+        if (bootFloor) {
+            if (moveBootWork != null) {
+                moveBootWork.close();
+            }
+            moveBootWork = new dev.nexus.service.datamove.MoveBootWork(bootWork, worker, admin);
+            moveBootWork.start();
+        }
     }
 
     /** Stops the data-move worker, so a move that is open stays open: a test stands in the window before it completes. */
@@ -306,6 +330,10 @@ final class Rdr229RenameEngine implements AutoCloseable {
         worker.close();
         worker.awaitStopped(Duration.ofSeconds(30));
         worker = null;
+        if (moveBootWork != null) {
+            moveBootWork.close();
+            moveBootWork = null;
+        }
     }
 
     private void stopEngine() {
@@ -324,6 +352,10 @@ final class Rdr229RenameEngine implements AutoCloseable {
         if (registrar != null) {
             registrar.close();
             registrar = null;
+        }
+        if (moveBootWork != null) {
+            moveBootWork.close();
+            moveBootWork = null;
         }
         if (worker != null) {
             worker.close();
@@ -411,6 +443,17 @@ final class Rdr229RenameEngine implements AutoCloseable {
         return MAPPER.readTree(r.body()).path("rdr229_completion");
     }
 
+    /** {@code GET /v1/status} (unauthenticated), parsed: {@code boot_work}, {@code boot_floor} and the rest. */
+    JsonNode status() throws Exception {
+        HttpResponse<String> r = http.send(TestHttp.request(url("/v1/status")).GET().build(), HttpResponse.BodyHandlers.ofString());
+        return MAPPER.readTree(r.body());
+    }
+
+    /** The floor as the engine reads it now, from the check's latest sample. */
+    dev.nexus.service.datamove.BootFloor.State floorState() {
+        return check.bootFloor();
+    }
+
     /** {@code GET /v1/status}'s {@code catalog_epoch_available}: whether the engine's role can read the cluster epoch a rename answers with. */
     boolean catalogEpochAvailable() throws Exception {
         HttpResponse<String> r = http.send(TestHttp.request(url("/v1/status")).GET().build(), HttpResponse.BodyHandlers.ofString());
@@ -484,7 +527,7 @@ final class Rdr229RenameEngine implements AutoCloseable {
         }
         // the tenant's ghost sweep (RDR-204) runs at its first catalog request and deletes a registry row that holds nothing: a test that seeds bare rows
         // afterwards (an empty tombstone is the point of some) must not meet it, so the sweep runs here, on an empty tenant
-        HttpResponse<String> warm = call("GET", "/v1/catalog/collections/list", token, null);
+        HttpResponse<String> warm = bootFloor ? who : call("GET", "/v1/catalog/collections/list", token, null);   // behind the floor the route is refused: whoami ran the sweep
         if (warm.statusCode() != 200) {
             throw new IllegalStateException("the first catalog request for " + tenant + " answered " + warm.statusCode() + ": " + warm.body());
         }
