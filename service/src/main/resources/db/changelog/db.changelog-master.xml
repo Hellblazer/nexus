@@ -2396,6 +2396,15 @@
     <include file="db/changelog/vectors-071-collection-id-restamp.xml"/>
 
     <!--
+        Bead nexus-p2m1x.34 (RDR-229 P4.0, option C of nexus-p2m1x.48): a stamp move over empty tables registers complete in the walk (nexus.data_move_complete_on_empty), so a fresh
+        install's first walk reaches the P3.5b changesets below (vectors-078, vectors-084) and the engine reaches gate 3 and the name-key drop move in its first process, with no restart.
+        A store with rows keeps today's path. ORDER: after vectors-070 (the stamp moves and the owner-read policies the emptiness read needs) and vectors-071, before vectors-078 and
+        vectors-084, whose CONTINUE gates read the moves' completed_at and the CHECKs' convalidated. DATA EFFECT: completed_at on stamp moves over empty tables; their CHECKs validated;
+        no user-data row written. See the included file's header (caveats 1 and 2, the switch).
+    -->
+    <include file="db/changelog/vectors-087-rdr229-complete-on-empty.xml"/>
+
+    <!--
         Bead nexus-p2m1x.17 (RDR-229 P3.1, linda's ruling): nexus.catalog_reconcile_commit refuses a staged present row whose physical_collection has no
         registry row (reason unregistered_collection, no tumbler), as it refuses a path outside the owner root, and commits the other rows; without it the
         write fails catalog_documents_physical_collection_id_check (23514) and the whole commit fails write_failed. The CHECK is not loosened. One
