@@ -54,6 +54,7 @@ class MainBootFloorWiringTest {
     void theStatusRouteReportsTheFloorBesideTheCompletionField() throws Exception {
         String status = code("http/StatusBootWork.java");
         assertThat(status).contains("bootFloor(");
-        assertThat(code("http/StatusHandler.java")).contains("\"boot_floor\"");
+        assertThat(code("http/StatusHandler.java")).contains("boot_floor");
+        assertThat(code("NexusService.java")).as("the route reads the floor the service holds").contains("() -> this.bootWork, () -> this.bootFloor)");
     }
 }

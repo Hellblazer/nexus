@@ -1074,6 +1074,12 @@ public final class HttpUtil {
         return null;
     }
 
+    /**
+     * {@code reason} of the 503 a collection-scoped route answers while the engine serves migration-only, before its boot floor holds (RDR-229 P4.0
+     * stage A, nexus-p2m1x.34), with {@code Retry-After}. Wire contract; {@code BootFloor} sends it.
+     */
+    public static final String BOOT_FLOOR_REASON = "boot_floor";
+
     /** {@code reason} of the 409 for a label that is reserved until P4.1 (RDR-229 P3.7). Wire contract. */
     static final String LABEL_RESERVED_REASON = "label_reserved";
 
