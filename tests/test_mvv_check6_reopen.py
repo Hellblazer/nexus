@@ -49,7 +49,10 @@ def test_the_script_seeds_through_the_file_then_re_opens_only_the_p31_moves(mvv)
     assert "supersedes" not in own and "paused_" not in own
     ledger_delete = own[own.index("DELETE FROM nexus.data_moves"):own.index("END\n$reopen$")]
     assert "LIKE" not in ledger_delete, "no pattern delete of the ledger"
-    assert "label LIKE 'rdr229-p31-residue-%'" in own, "the runs are archived by the p31 prefix, and by nothing wider"
+    runs = own[own.index("LIKE ANY("):].split("\n", 1)[0]
+    assert re.findall(r"'(rdr229-[a-z0-9-]+/%)'", runs) == [
+        "rdr229-p31-residue-catalog-documents/%", "rdr229-p31-residue-document-aspects/%", "rdr229-p31-residue-document-highlights/%"], runs
+    assert "label LIKE 'rdr229-p31-residue-%'" not in own, "no wider prefix"
     # one row re-opened, two satellites deleted, each counted in SQL
     assert re.search(r"UPDATE nexus\.data_moves SET completed_at = NULL WHERE label = 'rdr229-p31-residue-catalog-documents'", own)
     assert "<> 1 THEN" in own and "<> 2 THEN" in own

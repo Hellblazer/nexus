@@ -479,7 +479,7 @@ def reopen_script_sql(tenant: str, uris: list[tuple[str, str]], aspects: tuple[s
     source_path, source_uri)`` (``nx_seed_aspects``, which stamps the registry's collection id). Each is counted by the file.
 
     The re-open is catalog-052's documents move (``rdr229-p31-residue-catalog-documents``) as the first boot left it, completed over an
-    empty table: archive the runs it left (labelled ``<move label>/<phase>``, so by the p31 prefix), set ``completed_at`` back to NULL (one row), delete its two satellites (two rows; its
+    empty table: archive the runs it and its two satellites left (labelled ``<move label>/<phase>``, so by each move's own prefix), set ``completed_at`` back to NULL (one row), delete its two satellites (two rows; its
     ``on_complete`` registers them again when it completes, and that INSERT has no ON CONFLICT). The old ``rdr229-residue-*`` rows, the
     ``supersedes`` links and ``paused_*`` are not touched. Each count is asserted in SQL, so a re-open that changed other rows raises.
     """
@@ -488,16 +488,19 @@ def reopen_script_sql(tenant: str, uris: list[tuple[str, str]], aspects: tuple[s
         lines.append(f"SELECT pg_temp.nx_seed_invalid_source_uri({_lit(tenant)}, {_lit(tumbler)}, {_lit(uri)});")
     collection, doc_id, source_path, source_uri = aspects
     lines.append(f"SELECT pg_temp.nx_seed_aspects({_lit(tenant)}, {_lit(collection)}, {_lit(doc_id)}, {_lit(source_path)}, {_lit(source_uri)});")
-    # a run is labelled <move label>/<phase>, so the runs of the three p31 moves are the labels with the p31 prefix (the old moves' runs are not)
-    runs = _lit(P31_PREFIX + "%")
+    # a run is labelled <move label>/<phase>. The documents move's own runs are archived (halcyon, 2026-12-04), and so are the two satellites' runs:
+    # the satellites' rows are deleted here and registered again by the documents move's on_complete, and a worker that finds a completed run of that
+    # label counts it done over zero rows, so the aspects move failed its verification on the first narrow run (hellmini, 2026-12-04). No other move's
+    # row or run is touched: the old rdr229-residue-* moves keep both.
+    runs = "ARRAY[" + ", ".join(_lit(m + "/%") for m in P31_MOVES) + "]"
     satellites = ", ".join(_lit(m) for m in P31_SATELLITES)
     lines.append(f"""DO $reopen$
 DECLARE n integer;
 BEGIN
-    SELECT count(*) INTO n FROM dml_utils_data.migration_run WHERE archived_at IS NULL AND label LIKE {runs};
+    SELECT count(*) INTO n FROM dml_utils_data.migration_run WHERE archived_at IS NULL AND label LIKE ANY({runs});
     RAISE NOTICE 'reopen: % unarchived migration_run(s) of the p31 moves', n;
-    PERFORM dml_utils.archive_migration_run(label) FROM dml_utils_data.migration_run WHERE archived_at IS NULL AND label LIKE {runs};
-    SELECT count(*) INTO n FROM dml_utils_data.migration_run WHERE archived_at IS NULL AND label LIKE {runs};
+    PERFORM dml_utils.archive_migration_run(label) FROM dml_utils_data.migration_run WHERE archived_at IS NULL AND label LIKE ANY({runs});
+    SELECT count(*) INTO n FROM dml_utils_data.migration_run WHERE archived_at IS NULL AND label LIKE ANY({runs});
     IF n <> 0 THEN
         RAISE EXCEPTION 'reopen: % migration_run(s) of the p31 moves are still unarchived', n;
     END IF;
