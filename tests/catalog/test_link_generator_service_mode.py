@@ -392,10 +392,9 @@ class TestPdfCorpusSameAsPruneServiceMode:
 
     @staticmethod
     def _dedup_link(src: str, dst: str, **meta: Any) -> None:
-        _State.links.append({
+        _State.seed_link({
             "from_tumbler": src, "to_tumbler": dst, "link_type": "same-as",
-            "created_by": "content_hash_dedup", "from_span": "", "to_span": "",
-            "metadata": meta,
+            "created_by": "content_hash_dedup", "metadata": meta,
         })
 
     def test_link_is_retracted_when_member_content_changes(self, reader, writer) -> None:
@@ -467,10 +466,7 @@ class TestPdfCorpusSameAsPruneServiceMode:
         self._doc("1.1.1", "h1")
         self._doc("1.1.2", "h2")
         self._doc("1.1.3", "h3")
-        _State.links.append({
-            "from_tumbler": "1.1.2", "to_tumbler": "1.1.1", "link_type": "same-as",
-            "created_by": "user", "from_span": "", "to_span": "",
-        })
+        _State.seed_link({"from_tumbler": "1.1.2", "to_tumbler": "1.1.1", "link_type": "same-as", "created_by": "user"})
         self._dedup_link("1.1.3", "1.1.1", co_discovered_by=["user"])
         assert prune_stale_same_as_links(reader, writer=writer) == []
         assert len(_State.links) == 2
@@ -483,6 +479,9 @@ class TestPdfCorpusSameAsPruneServiceMode:
         assert prune_stale_same_as_links(reader, writer=writer) == [("1.1.2", "1.1.1")]
 
     def test_empty_pdf_fetch_refuses_instead_of_retracting_everything(self, reader, writer) -> None:
+        # candidates (a content_hash_dedup same-as link) but no live PDF: the two documents are not PDFs
+        self._doc("1.1.1", "h1", content_type="prose")
+        self._doc("1.1.2", "h2", content_type="prose")
         self._dedup_link("1.1.2", "1.1.1")
         assert prune_stale_same_as_links(reader, writer=writer) == []
         assert len(_State.links) == 1
@@ -825,9 +824,8 @@ class TestGenerateLinksCliDryRunAndWritePass:
         _State.add_document("1.1.1", title="a.py", content_type="code", file_path="src/nexus/a.py")
         _State.add_document("1.1.5", title="b.py", content_type="code", file_path="src/nexus/b.py")
         _State.add_document("1.1.2", title="rdr", content_type="rdr", file_path=str(rdr))
-        _State.links.append({
-            "from_tumbler": "1.1.2", "to_tumbler": "1.1.5", "link_type": "implements",
-            "created_by": "filepath_extractor", "from_span": "", "to_span": "",
+        _State.seed_link({
+            "from_tumbler": "1.1.2", "to_tumbler": "1.1.5", "link_type": "implements", "created_by": "filepath_extractor",
         })
         _State.add_document("1.1.3", content_type="pdf", index_content_hash="h")
         _State.add_document("1.1.4", content_type="pdf", index_content_hash="h")

@@ -9,7 +9,10 @@ and the engine-backed tests ``CatalogLinksDanglingEndpointHttpTest`` and ``Catal
 * an endpoint naming no live document is ``400 {error, code: "dangling_endpoint", missing: [...]}``, and with
   ``allow_dangling`` the foreign key (SQLSTATE 23503) reaches the same body, naming the side;
 * a repeated (from, to, link_type) is no error: ``ON CONFLICT DO UPDATE`` answers ``200 {ok, created: false}``, takes the
-  new spans and leaves ``created_by`` as it was;
+  new spans, leaves ``created_by`` as it was and folds a second creator into ``metadata.co_discovered_by``
+  (``LNK_META_FOLD``);
+* ``/import/link`` refuses a batch with any dangling row whole (400 ``dangling_endpoint``), inserts ``DO NOTHING`` and
+  answers ``{imported: n}``; ``/links/upsert_many`` refuses a malformed edge 400 naming its index;
 * a NULL in a NOT NULL column is the class-23 ``409 {error: "integrity constraint violation", sqlstate: "23502"}``.
 
 The constraints themselves are ledgered in ``LINK_CONSTRAINTS`` and probed in ``tests/_fake_constraint_probes.py``.
@@ -178,3 +181,123 @@ class TestTheTableUnderTheRoutes:
         State.remove_document("1.1.2")
         assert [(lnk["from_tumbler"], lnk["to_tumbler"]) for lnk in State.links] == [("1.1.1", "1.1.3")]
         assert "1.1.2" not in State.documents
+
+
+class TestMetadataFold:
+    """``CatalogRepository.LNK_META_FOLD``: the DO UPDATE branch of ``/link``."""
+
+    def test_the_body_metadata_is_stored_on_insert(self, engine) -> None:
+        _link(engine, metadata={"k": 1})
+        assert State.links[0]["metadata"] == {"k": 1}
+
+    def test_a_second_differing_creator_is_folded_once_into_co_discovered_by(self, engine) -> None:
+        _link(engine)
+        _link(engine, created_by="bob")
+        assert State.links[0]["metadata"]["co_discovered_by"] == ["bob"]
+        _link(engine, created_by="bob")
+        _link(engine, created_by="alice")  # the original creator is not "co"
+        _link(engine, created_by="")
+        assert State.links[0]["metadata"]["co_discovered_by"] == ["bob"]
+        _link(engine, created_by="carol")
+        assert State.links[0]["metadata"]["co_discovered_by"] == ["bob", "carol"]
+        assert State.links[0]["created_by"] == "alice"
+
+    def test_the_new_metadata_wins_key_by_key_and_the_old_keys_stay(self, engine) -> None:
+        _link(engine, metadata={"a": 1, "b": 1})
+        _link(engine, metadata={"b": 2, "c": 3})
+        assert State.links[0]["metadata"] == {"a": 1, "b": 2, "c": 3, "co_discovered_by": []}
+
+    def test_a_non_array_co_discovered_by_is_replaced(self, engine) -> None:
+        _link(engine, metadata={"co_discovered_by": "x"})
+        _link(engine, created_by="bob")
+        assert State.links[0]["metadata"]["co_discovered_by"] == ["bob"]
+
+
+class TestImportLink:
+    ROW = {"from_tumbler": "1.1.1", "to_tumbler": "1.1.2", "link_type": "cites", "created_by": "etl"}
+
+    def test_rows_are_imported_and_counted(self, engine) -> None:
+        resp = engine.post("/import/link", json={"rows": [self.ROW, {**self.ROW, "link_type": "relates", "metadata": {"m": 1}}]})
+        assert (resp.status_code, resp.json()) == (200, {"imported": 2})
+        assert [lnk["link_type"] for lnk in State.links] == ["cites", "relates"]
+        assert State.links[1]["metadata"] == {"m": 1}
+
+    def test_a_single_row_body_is_one_row(self, engine) -> None:
+        assert engine.post("/import/link", json=self.ROW).json() == {"imported": 1}
+
+    def test_a_repeat_is_left_as_it_is_and_still_counted(self, engine) -> None:
+        engine.post("/import/link", json={**self.ROW, "from_span": "1-2"})
+        resp = engine.post("/import/link", json={**self.ROW, "created_by": "other", "from_span": "9-9"})
+        assert resp.json() == {"imported": 1}
+        assert [(lnk["created_by"], lnk["from_span"]) for lnk in State.links] == [("etl", "1-2")]
+
+    def test_one_dangling_row_refuses_the_whole_batch(self, engine) -> None:
+        resp = engine.post("/import/link", json={"rows": [self.ROW, {**self.ROW, "to_tumbler": "9.9.9", "link_type": "x"}]})
+        assert resp.status_code == 400
+        body = resp.json()
+        assert (body["code"], body["missing"]) == ("dangling_endpoint", ["to_tumbler"])
+        assert body["error"] == (
+            "dangling link endpoint in import batch: to_tumbler does not resolve to any catalog document "
+            "(from_tumbler=1.1.1 to_tumbler=9.9.9 link_type=x).")
+        assert State.links == []
+
+    def test_a_null_endpoint_is_dangling_and_printed_as_java_prints_it(self, engine) -> None:
+        body = engine.post("/import/link", json={"rows": [{"to_tumbler": "1.1.2", "link_type": "cites"}]}).json()
+        assert body["missing"] == ["from_tumbler"]
+        assert "from_tumbler=null" in body["error"]
+
+    def test_a_null_link_type_is_the_409_and_leaves_nothing(self, engine) -> None:
+        resp = engine.post("/import/link", json={"rows": [self.ROW, {"from_tumbler": "1.1.2", "to_tumbler": "1.1.1"}]})
+        assert (resp.status_code, resp.json()) == (409, {"error": "integrity constraint violation", "sqlstate": NOT_NULL})
+        assert State.links == []
+
+    def test_an_empty_body_is_refused(self, engine) -> None:
+        resp = engine.post("/import/link", json={})
+        assert resp.status_code == 400
+        assert "request body required" in resp.json()["error"]
+
+
+class TestRoutesAndBadInput:
+    def test_an_unknown_post_is_the_engines_404_not_an_ok(self, engine) -> None:
+        resp = engine.post("/no/such/route", json={})
+        assert (resp.status_code, resp.json()) == (404, {"error": "not found: /no/such/route"})
+
+    def test_the_dangling_message_prints_null_for_an_absent_endpoint(self, engine) -> None:
+        resp = _link(engine, from_tumbler=...)
+        assert "(from_tumbler=null to_tumbler=1.1.2)" in resp.json()["error"]
+
+    def test_upsert_many_refuses_an_edge_without_a_link_type_naming_its_index(self, engine) -> None:
+        good = {"from": {"tumbler": "1.1.1"}, "to": {"tumbler": "1.1.2"}, "link_type": "relates", "created_by": "t"}
+        for bad, why in (
+            ({**good, "link_type": None}, "'link_type' must be a non-blank string"),
+            ({**good, "link_type": " "}, "'link_type' must be a non-blank string"),
+            ({k: v for k, v in good.items() if k != "link_type"}, "'link_type' must be a non-blank string"),
+            ({**good, "from": {"tumbler": ""}}, "'from' must be {tumbler} or {owner, file_path}"),
+            ({**good, "to": "1.1.2"}, "'to' must be an object"),
+            ({**good, "created_by": 3}, "'created_by' must be a string"),
+        ):
+            resp = engine.post("/links/upsert_many", json={"edges": [good, bad]})
+            assert (resp.status_code, resp.json()) == (400, {"error": f"edge 1: {why}"})
+        assert State.links == [], "the whole call is refused before any edge is written"
+
+    def test_same_content_refuses_a_non_string_tumbler_and_a_non_boolean_prune(self, engine) -> None:
+        assert engine.post("/links/same_content", json={"tumblers": ["1.1.1", None]}).status_code == 400
+        resp = engine.post("/links/same_content", json={"tumblers": ["1.1.1"], "prune": "yes"})
+        assert (resp.status_code, resp.json()) == (400, {"error": "'prune' must be a boolean"})
+
+
+class TestSeedLink:
+    def test_a_seeded_link_keeps_its_metadata(self) -> None:
+        State.reset()
+        State.add_document("1.1.1")
+        State.add_document("1.1.2")
+        State.seed_link({**LINK, "metadata": {"co_discovered_by": ["user"]}})
+        assert State.links[0]["metadata"] == {"co_discovered_by": ["user"]}
+        assert State.links[0]["from_span"] == ""
+
+    def test_a_link_the_engine_would_refuse_is_refused_at_the_seed(self) -> None:
+        State.reset()
+        State.add_document("1.1.1")
+        with pytest.raises(ConstraintViolation) as caught:
+            State.seed_link(LINK)  # 1.1.2 has no document
+        assert caught.value.constraint == "fk_catalog_links_to_document"
