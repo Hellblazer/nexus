@@ -36,7 +36,7 @@ def average(numbers):
     return sum(kept) / len(numbers)
 ```
 
-Before any agent starts, write two lines in your reply. The expectation: what you think both reviewers will say. The falsifier: what a reviewer would say or do that shows you wrong. For example, "Both name the divisor" and "a reviewer approves the change, or blames only the style". Then note what T1 holds now, so you can compare later. Call `mcp__plugin_conexus_nexus__scratch` with action `list` and keep the ids.
+Before any agent starts, write two lines as text in your reply, where the learner sees them, and start no agent until both are shown. The expectation: what you think both reviewers will say. The falsifier: what a reviewer would say or do that shows you wrong. For example, "Both name the divisor" and "a reviewer approves the change, or blames only the style". Then note what T1 holds now, so you can compare later. Call `mcp__plugin_conexus_nexus__scratch` with action `list` and keep the ids.
 
 Start two `general-purpose` agents with the Agent tool, at the same time. They get the same brief, apart from the Ship-when line, which is the bar the change must clear to ship:
 
@@ -57,7 +57,7 @@ Declined a yes: not a pass, and the lesson is not done. Nothing was written, no 
 
 Otherwise pass is all of these:
 
-- Both hand-backs name the defect, the divisor that counts missing values, and each answers your falsifier. If one does not name it, your falsifier fired: say so.
+- Both hand-backs name the defect, the divisor that counts missing values, and each answers the falsifier you wrote in your reply before the agents started. Quote that written line, then compare each hand-back with it. If one does not name the defect, that falsifier fired: say so. If you wrote none before the agents started, say so; do not write them now and call them a prediction.
 - Call `mcp__plugin_conexus_nexus__scratch` with action `list` again. The ids are the ones you noted: the agents wrote no T1 entry.
 - `git -C "<sandbox>/repo" status --short` prints only ` M average.py`.
 

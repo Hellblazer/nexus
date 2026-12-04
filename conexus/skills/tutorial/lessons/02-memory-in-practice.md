@@ -44,7 +44,7 @@ Apply the cleanup guards from the skill before each delete.
 
 1. T1: `mcp__plugin_conexus_nexus__scratch` with action `delete` and the id from `created: scratch`, only when `list` shows it tagged `tutorial`.
 2. T2: `nx memory delete --project tutorial-scratch --title <session id>-heron-note --yes`. Never the whole project.
-3. T3, for each `sandbox_label:` label that `nx collection list` still shows: say the OWNER subject, the label, the CHUNKS count and the MODEL from `nx collection list`, and ask the learner for a yes, because a deleted collection is gone for good. Then run `nx collection delete <label> --yes`. If the learner says no, remove only the note: `nx store delete --collection <label> --title <session id>-heron-note --yes`.
+3. T3, for each `sandbox_label:` label that `nx collection list` still shows: ask the learner a question of its own, and stop until the learner answers. It names the OWNER subject, the label, the CHUNKS count and the MODEL from `nx collection list`, and asks for a yes, because a deleted collection is gone for good. Asking to run the Undo is not that yes. Only after the yes, run `nx collection delete <label> --yes`. If the learner says no, remove only the note: `nx store delete --collection <label> --title <session id>-heron-note --yes`.
 
 Remove each `created:` line whose delete worked; keep the `sandbox_label:` and `lesson_done:` lines. Confirm with `nx memory list --project tutorial-scratch`, which should no longer show the title, and `nx collection list`, which should show no row for a deleted label.
 
