@@ -12,6 +12,7 @@ from __future__ import annotations
 import http.server
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 import threading
@@ -235,27 +236,50 @@ def test_the_trip_wire_job_is_gated_at_job_level_on_the_changes_output() -> None
     assert job["name"] == "engine-service native build (PR trip-wire)"
 
 
-def test_the_changes_job_computes_svc_with_this_script_and_verifies_it() -> None:
-    changes = _ci()["jobs"]["changes"]
-    assert changes["outputs"]["svc"] == "${{ steps.svc.outputs.svc }}"
-    step = next(s for s in changes["steps"] if s.get("id") == "svc")
-    assert "scripts/native_trip_wire_svc.py" in step["run"]
-    assert "github.event.before" in step["run"] and "github.event.pull_request.base.sha" in step["run"]
-    assert step.get("env", {}).get("GH_TOKEN") == "${{ github.token }}"
-    names = [s.get("name", "") for s in changes["steps"]]
-    assert any(n.startswith("Verify the svc predicate") for n in names)
-    # the check-run read needs checks: read, and the job keeps its checkout
-    assert changes.get("permissions", {}).get("checks") == "read"
-    assert changes.get("permissions", {}).get("contents") == "read"
+@pytest.fixture
+def ci_job_runs():
+    """A check-run lookup backed by a local server speaking GitHub's REST shape, where every job of ci.yml (found by
+    the name the workflow gives it) has one successful run; the endpoint filters on the ``check_name`` the gate asks for."""
+    names = sorted({j["name"] for j in _ci()["jobs"].values() if "name" in j})
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            asked = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("check_name", [""])[0]
+            runs = [{"name": n, "status": "completed", "conclusion": "success"} for n in names if n == asked]
+            body = json.dumps({"total_count": len(runs), "check_runs": runs}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):  # noqa: D401
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        yield gate.check_runs_lookup("o/r", "tok", api=f"http://127.0.0.1:{srv.server_address[1]}")
+    finally:
+        srv.shutdown()
 
 
-def test_the_gate_and_the_trip_wire_name_the_same_inputs() -> None:
-    """The script's input list is the trip-wire's input list; the check name it reads is the job's name."""
-    assert gate.TRIP_WIRE_CHECK == _ci()["jobs"]["engine-service-build"]["name"]
-    assert set(gate.INPUT_PREFIXES) == {"service/", ".github/workflows/ci.yml", ".github/actions/maven-cache/",
-                                        "scripts/native_trip_wire_svc.py",
-                                        "scripts/check_native_embedded_resources.py"}
-    # every script the job runs is an input, so editing one runs the job
+def test_the_predicate_finds_the_trip_wire_job_by_its_ci_name_and_selects_it_for_every_input_it_runs(
+        repo: Path, ci_job_runs) -> None:
+    """Drive the predicate against the check runs ci.yml's own job names would produce.
+
+    A clean push after a base whose trip-wire run succeeded must skip: that only happens when the name the gate looks
+    up is the name the job carries (rename the job and the base reads uncovered, so every push builds forever). And a
+    change under each input prefix, and to each script the job itself runs, must select the job."""
+    before = _git(repo, "rev-parse", "HEAD")
+    _commit(repo, "docs/x.md")
+    svc, why = _decide(repo, before=before, lookup=ci_job_runs)
+    assert svc is False, f"the base's trip-wire run was not found under {gate.TRIP_WIRE_CHECK!r}: {why}"
     ran = " ".join(str(st.get("run", "")) for st in _ci()["jobs"]["engine-service-build"]["steps"])
-    for script in ("scripts/check_native_embedded_resources.py",):
-        assert script in ran and script in gate.INPUT_PREFIXES
+    scripts = sorted(set(re.findall(r"scripts/[\w./-]+\.py", ran)))
+    assert scripts, "the trip-wire job runs no repository script, so there is nothing to select it for"
+    changed = [p + "probe.txt" if p.endswith("/") else p for p in gate.INPUT_PREFIXES] + scripts
+    for n, path in enumerate(changed):
+        before = _git(repo, "rev-parse", "HEAD")
+        _commit(repo, path, f"edit {n}")
+        svc, why = _decide(repo, before=before, lookup=ci_job_runs)
+        assert svc is True and path in why, f"a change to {path} would not select the native build: {why}"
