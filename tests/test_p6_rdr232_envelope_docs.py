@@ -22,9 +22,14 @@ def test_the_cli_reference_documents_every_rdr232_key_the_envelope_carries() -> 
     keys = re.findall(r"`([a-z_]+)`", found.group(2))
     assert _NUMBER_WORDS[found.group(1)] == len(keys) == len(set(keys)), (found.group(1), keys)
     assert "request_coverage" in keys
+    # the bullets of the list the sentence introduces: from the sentence to the next heading, at the top level only (a
+    # nested bullet of another key must not stand in for a missing one)
+    start = found.end()
+    following = re.search(r"^#{1,6} ", docs[start:], re.MULTILINE)
+    region = docs[start: start + following.start()] if following else docs[start:]
     for key in keys:
         assert key in env, f"the reference lists {key!r}, which the envelope does not carry"
-        assert f"- `{key}`" in docs, f"{key!r} has no bullet in the reference"
+        assert re.search(rf"^- `{key}`", region, re.MULTILINE), f"{key!r} has no top-level bullet in the list"
     for key in ("request_coverage", "plan_eligibility", "run_summary", "coverage"):
         assert isinstance(env[key], dict), key  # documented as always objects
     assert env["scope_diagnostics"] == []  # documented as [] when there is nothing to report
