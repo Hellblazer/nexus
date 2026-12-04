@@ -125,6 +125,13 @@ def test_the_committed_python_ceilings_arm_the_gate_and_a_metric_above_one_fails
         over = {**at_ceiling, name: limit * 1.5}
         code, message = ratchet.check("python_unit", _report_at(tmp_path, over), path)
         assert code == ratchet.EXIT_OVER and name in message, (name, code, message)
+    # The Java sections are advisory in CI, so a malformed one would only ever print: run each through the same check
+    # with a well-formed measurement; whatever the verdict (the numbers may still be "measure"), it must be comparable.
+    for section, suite in (("java_main", "main"), ("java_integration", "integration")):
+        reports = tmp_path / section
+        _java_fork(reports, f"ddl-{suite}-r1-1.json", suite=suite)
+        code, message = ratchet.check(section, reports, path)
+        assert code != ratchet.EXIT_NOT_COMPARABLE, (section, message)
 
 
 def test_the_exit_codes_are_distinct_from_argparse_and_from_a_crash() -> None:
