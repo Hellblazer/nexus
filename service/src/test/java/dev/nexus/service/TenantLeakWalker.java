@@ -208,7 +208,7 @@ final class TenantLeakWalker {
     static String describe(Object key) {
         try {
             return String.valueOf(key);
-        } catch (Throwable t) {
+        } catch (Exception e) {
             return key.getClass().getName() + "@" + Integer.toHexString(System.identityHashCode(key));
         }
     }

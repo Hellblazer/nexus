@@ -57,10 +57,13 @@ class ChunkKeySweepAsyncIntegrationTest extends ChunkKeysTestBase {
 
     @AfterEach
     void restoreTheEnginesOwnSweep() throws Exception {
-        release.countDown();
-        service.chunkKeysSweepForTests(null);
-        service.chunkKeysCredentialLiveForTests(null);
-        forgetTheBrokenDataSources();
+        try {
+            release.countDown();
+            service.chunkKeysSweepForTests(null);
+            service.chunkKeysCredentialLiveForTests(null);
+        } finally {
+            forgetTheBrokenDataSources();
+        }
     }
 
     /**
@@ -75,7 +78,12 @@ class ChunkKeySweepAsyncIntegrationTest extends ChunkKeysTestBase {
             field.setAccessible(true);
             Map<?, ?> byDataSource = (Map<?, ?>) field.get(null);
             for (javax.sql.DataSource ds : brokenDataSources) {
-                byDataSource.remove(ds);
+                Object removed = byDataSource.remove(ds);
+                // ADMISSION always gets an entry from the TenantScope constructor, so null means the cleanup missed;
+                // FANOUT_ARMS is lazy, so null there is legitimate.
+                if ("ADMISSION".equals(gates)) {
+                    assertThat(removed).as("TenantScope.ADMISSION entry for stub " + ds.getClass().getName()).isNotNull();
+                }
             }
         }
         brokenDataSources.clear();
