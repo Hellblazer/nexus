@@ -24,22 +24,45 @@ The corpus SCORE stays unmeasured by CI, so a grader with coherent bounds
 but a wrong matcher, a skill description that silently stops triggering,
 or a runtime change to how focus/last_message reaches the judge would all
 land the way nexus-dkotg did: found by a human running the corpus by hand.
-That is the control today, and it is a person remembering, not a gate."""
+That is the control today, and it is a person remembering, not a gate.
+
+REPORT MODE (RDR-258 Phase 0 step 5, nexus-2jomg.1). The population test pinned the number of prompt files and grader files exactly (0
+moves in the 2026-09-23..11-23 window; T2 ``nexus/rdr258-phase0-first-report-2026-12-03`` section 4, item 20), so each case or grader
+added on purpose was a failing run until two numbers moved. Each count now fails only above its line (T2
+``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``, line 20): prompts above ``PROMPTS_ALARM_LINE`` (45) and graders above
+``GRADERS_ALARM_LINE`` (175), each today's value plus 2. Below its line each run prints one report line against ``PROMPTS_BASELINE``
+(43) or ``GRADERS_BASELINE`` (173); a fall, a lost file, is a report item. The frontmatter, bound and scaffold tests are not counts and
+keep failing.
+"""
 from __future__ import annotations
 
 import json
 import os
 import re
 import subprocess
+import warnings
 from pathlib import Path
 
 import pytest
 import yaml
 
+from tests import _count_report as count
+
 pytestmark = pytest.mark.lint
 
 REPO = Path(__file__).resolve().parents[1]
 EVALS = REPO / "conexus" / "evals"
+
+PROMPTS_NAME = "eval_corpus_lint"
+GRADERS_NAME = "eval_corpus_lint_graders"
+PROMPTS_HISTORY_ENV = "NX_EVAL_CORPUS_PROMPTS_HISTORY"
+GRADERS_HISTORY_ENV = "NX_EVAL_CORPUS_GRADERS_HISTORY"
+#: What a run reports against: lower or raise them with the corpus, in the commit that adds or removes a case or a grader.
+PROMPTS_BASELINE = 43
+GRADERS_BASELINE = 173
+#: Sam's lines (2026-12-04): each count fails only above its own.
+PROMPTS_ALARM_LINE = 45
+GRADERS_ALARM_LINE = 175
 
 
 def _frontmatter_files() -> list[Path]:
@@ -48,14 +71,39 @@ def _frontmatter_files() -> list[Path]:
                   if p.name != "README.md" and "mocks" not in p.relative_to(EVALS).parts)
 
 
-def test_eval_corpus_population_is_real():
+def _assess(name: str, live: int, baseline: int, alarm_line: int, unit: str, env: count.Environment | None = None) -> count.Assessment:
+    """One count's verdict: *live* against Sam's line, *baseline* as the pin, a rise or a fall as the report item."""
+    return count.assess(
+        name=name, key=name, live_total=live, pin=baseline, alarm_line=alarm_line, unit=unit,
+        notes=count.moves("count", {name: live}, {name: baseline}), previous_runs=env.previous if env else (),
+        label=env.label if env else "", context="nexus-7zup9; alarm line RDR-258 Phase 0 step 5",
+        directive="A case or grader added or removed on purpose moves the baseline in the same commit: set it to the live count.",
+    )
+
+
+def _settle(name: str, history_env: str, live: int, baseline: int, alarm_line: int, unit: str) -> None:
+    assert live > 0, f"no {unit} found under conexus/evals: the scan is vacuous"
+    env = count.environment(name, history_env)
+    outcome = _assess(name, live, baseline, alarm_line, unit, env)
+    count.publish(outcome, env, name, f"eval corpus: {unit}", "eval-corpus")
+    if outcome.failed:
+        pytest.fail(outcome.failure())
+    warnings.warn(outcome.report(), stacklevel=1)  # tests/_report_mode_plugin.py prints the line again at line start
+
+
+def _population() -> tuple[int, int]:
     files = _frontmatter_files()
-    prompts = [p for p in files if p.name == "prompt.md"]
-    graders = [p for p in files if p.parent.name == "graders"]
-    # Exact counts. A case or grader added or removed on purpose changes these two numbers in the
-    # same commit, so a population that silently shrinks or grows fails here.
-    assert len(prompts) == 43, f"{len(prompts)} prompt files found, expected 43"
-    assert len(graders) == 173, f"{len(graders)} grader files found, expected 173"
+    return len([p for p in files if p.name == "prompt.md"]), len([p for p in files if p.parent.name == "graders"])
+
+
+def test_eval_corpus_prompt_count_is_within_its_alarm_line():
+    """Fails only above ``PROMPTS_ALARM_LINE``; a rise or a fall against ``PROMPTS_BASELINE`` is a report item."""
+    _settle(PROMPTS_NAME, PROMPTS_HISTORY_ENV, _population()[0], PROMPTS_BASELINE, PROMPTS_ALARM_LINE, "eval prompt files")
+
+
+def test_eval_corpus_grader_count_is_within_its_alarm_line():
+    """Fails only above ``GRADERS_ALARM_LINE``; a rise or a fall against ``GRADERS_BASELINE`` is a report item."""
+    _settle(GRADERS_NAME, GRADERS_HISTORY_ENV, _population()[1], GRADERS_BASELINE, GRADERS_ALARM_LINE, "eval grader files")
 
 
 @pytest.mark.parametrize(

@@ -38,6 +38,7 @@ CENSUS = {
     "tests/_taxonomy_write_site_report.py": "storage_boundary_lint",
     "tests/test_nx_required_option_callers_lint.py": "nx_required_option_callers_lint",
     "tests/test_beads_prime_md_lint.py": "beads_prime_md_lint",
+    "tests/test_eval_corpus_lint.py": "eval_corpus_lint",
 }
 
 

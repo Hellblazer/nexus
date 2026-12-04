@@ -162,7 +162,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 
 ## The table
 
-368 modules: 122 class U, 246 class A.
+369 modules: 122 class U, 247 class A.
 
 | Module | Class | Owner | Why |
 | --- | --- | --- | --- |
@@ -341,7 +341,8 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_engine_ready_log_line_lint.py` | A | test-harness | the substrate waits for a log line that must still exist |
 | `tests/test_engine_test_http_timeout_lint.py` | A | test-harness | engine test tree uses timeouts so a run cannot hang; the bare-client count fails only above 44 and the timeout-less requests above 119 (Sam 2026-12-04) |
 | `tests/test_engine_test_http_timeout_lint_report_mode.py` | A | test-harness | tests of the engine HTTP timeout lint's report mode and its 44 and 119 alarm lines |
-| `tests/test_eval_corpus_lint.py` | A | plugin | eval corpus files parse |
+| `tests/test_eval_corpus_lint.py` | A | plugin | eval corpus files parse; the prompt and grader counts are report mode, failing only above 45 and 175 (Sam 2026-12-04) |
+| `tests/test_eval_corpus_lint_report_mode.py` | A | plugin | tests of the eval corpus lint's report mode and its 45 and 175 alarm lines |
 | `tests/test_external_engine_marker_allowlist.py` | A | test-harness | which tests may run against an external engine |
 | `tests/test_f34_mineru_weights_fetch_tripwire.py` | A | test-harness | the suite fixture that keeps tests from downloading real MinerU weights is live |
 | `tests/test_fence_key_is_a_file_hash_lint.py` | U | client | the fence key written with a document must be the file hash, or indexing records wrong state |

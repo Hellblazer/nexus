@@ -126,6 +126,7 @@ NUMERIC_MODULES = (
     "tests/_taxonomy_write_site_report.py",
     "tests/test_nx_required_option_callers_lint.py",
     "tests/test_beads_prime_md_lint.py",
+    "tests/test_eval_corpus_lint.py",
 )
 #: The alarm keys a module may carry: ``alarm_line`` in any compound (``alarm_line_tests``, ``alarm_line_migration_ddl_per_worker``),
 #: and the two total-line keys of the file-size exceptions and the context ceilings files (written ``@alarm_...`` there).
