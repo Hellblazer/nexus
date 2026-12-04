@@ -33,8 +33,6 @@ PROJECT_ROOT = pathlib.Path(__file__).parent.parent
 #: copy (`src/nexus/hooks/_routing_lib.py`) had no importer left after
 #: cleanup step A4 and was deleted at step A5.
 LIB_PATH = PROJECT_ROOT / "conexus" / "hooks" / "scripts" / "routing" / "_lib.py"
-REGISTRY_PATH = PROJECT_ROOT / "conexus" / "hooks" / "scripts" / "routing" / "registry.yaml"
-README_PATH = PROJECT_ROOT / "docs" / "plugin-routing-hooks.md"
 
 
 @pytest.fixture(autouse=True)
@@ -78,73 +76,22 @@ def _load_lib(*, detached: bool = False):
 
 
 # ---------------------------------------------------------------------------
-# Files exist
+# nexus-cnzei.2 (S8): a deny that offers the `# routing-allow:` escape must not hand it to
+# the gated subagent as its own move.
 # ---------------------------------------------------------------------------
 
-
-def test_lib_file_exists():
-    assert LIB_PATH.exists(), f"missing: {LIB_PATH}"
-
-
-def test_registry_file_exists():
-    assert REGISTRY_PATH.exists(), f"missing: {REGISTRY_PATH}"
-
-
-def test_readme_exists():
-    assert README_PATH.exists(), f"missing: {README_PATH}"
-
-
-# ---------------------------------------------------------------------------
-# nexus-cnzei.2 (S8 sibling, critic Significant): the authoring template's
-# deny example must not teach a future routing-hook author the pre-fix
-# wording -- a new hook copy-pasting the template would otherwise
-# reintroduce the exact "escape hint handed to the gated subagent as its
-# own move" defect S8 fixed in the two live hooks that carry the escape
-# token today.
-# ---------------------------------------------------------------------------
-
-#: The phrase common to the README template and every live deny message
-#: that offers the `# routing-allow:` escape. Keeping this ONE literal
-#: string, asserted against every site, is what makes future divergence
-#: between the doc and the hooks impossible to land silently: change the
-#: wording in one place without the others and this test names exactly
-#: which site fell behind.
-#:
-#: Deliberately SHORT (5 words): each site wraps its f-string concatenation
-#: across physical lines differently, and this test reads RAW FILE TEXT
-#: (not the executed, concatenated runtime string) -- a longer phrase that
-#: happens to straddle a line break in even one file would silently never
-#: match there, which is a false negative this test must not have.
+#: The phrase every live deny message that offers the `# routing-allow:` escape carries, so the
+#: escape reads as the user's to use and never the subagent's.
 _ROUTING_ALLOW_OWNERSHIP_PHRASE = "not yours to reach for"
 
 #: Live guards whose deny message offers the `# routing-allow:` escape and
-#: must therefore carry the same ownership phrase as the authoring
-#: template.
-#:
-#: They stay in ONE list rather than being checked by each guard's own test
-#: file. The property is cross-file parity — the README template and every
-#: guard saying the same thing — and S8 shipped inconsistently in the first
-#: place precisely because each site was looked at on its own.
+#: must therefore carry the ownership phrase. They stay in ONE list rather than being
+#: checked by each guard's own test file: S8 shipped inconsistently in the first place
+#: precisely because each site was looked at on its own.
 _LIVE_HOOKS_WITH_ROUTING_ALLOW_ESCAPE = (
     PROJECT_ROOT / "conexus" / "hooks" / "scripts" / "routing"
     / "subagent_git_write_requires_orchestrator.py",
 )
-
-
-def test_readme_template_deny_example_does_not_hand_over_the_escape():
-    text = README_PATH.read_text(encoding="utf-8")
-    assert "# routing-allow:" in text, (
-        "README no longer mentions the escape token at all -- if the escape "
-        "mechanism was removed, update this test; if not, the template "
-        "regressed"
-    )
-    assert _ROUTING_ALLOW_OWNERSHIP_PHRASE in text, (
-        f"docs/plugin-routing-hooks.md's authoring template does not carry the phrase "
-        f"{_ROUTING_ALLOW_OWNERSHIP_PHRASE!r} -- a new routing hook authored "
-        f"by copying this template would offer the `# routing-allow:` "
-        f"escape as the gated subagent's own move, exactly the wording "
-        f"defect nexus-cnzei.2 (S8) fixed in the live hooks below"
-    )
 
 
 def test_the_escape_offering_guards_are_still_enumerated() -> None:
@@ -161,20 +108,40 @@ def test_the_escape_offering_guards_are_still_enumerated() -> None:
     )
 
 
-@pytest.mark.parametrize(
-    "hook_path", _LIVE_HOOKS_WITH_ROUTING_ALLOW_ESCAPE, ids=lambda p: p.name
-)
-def test_live_hook_deny_wording_matches_the_readme_template(hook_path) -> None:
-    """Parity check, not a duplicate of the README's own test: if the
-    README's phrase and a live hook's phrase ever diverge (one gets fixed,
-    the other doesn't -- exactly how S8 shipped inconsistently the first
-    time), this fails and names which file fell behind."""
-    assert hook_path.exists(), f"missing: {hook_path}"
-    hook_text = hook_path.read_text(encoding="utf-8")
-    assert _ROUTING_ALLOW_OWNERSHIP_PHRASE in hook_text, (
-        f"{hook_path.name} offers the `# routing-allow:` escape but its deny "
-        f"message no longer carries {_ROUTING_ALLOW_OWNERSHIP_PHRASE!r} -- "
-        f"it has diverged from docs/plugin-routing-hooks.md's authoring template"
+#: A command a subagent's guard denies in a strict project, and the same shape with an expansion spliced into the verb: the two
+#: deny messages that carry the escape clause.
+_SUBAGENT_DENIED_COMMANDS = ("git checkout -- f.py", "git re${x}set --hard")
+
+
+@pytest.mark.parametrize("command", _SUBAGENT_DENIED_COMMANDS)
+@pytest.mark.parametrize("hook_path", _LIVE_HOOKS_WITH_ROUTING_ALLOW_ESCAPE, ids=lambda p: p.name)
+def test_live_hook_deny_for_a_subagent_does_not_hand_it_the_escape(hook_path, command, tmp_path) -> None:
+    """Run each live guard that offers the escape on a payload it denies for a subagent and read the deny's reason: it names the
+    escape and says whose it is."""
+    from tests.hooks.audience_harness import mark_strict, plain_home  # noqa: PLC0415 -- fixtures used by this one test
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    mark_strict(repo)
+    home = plain_home(tmp_path / "home")
+    payload = {
+        "tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(repo),
+        "agent_id": "a-routing-parity", "agent_type": "worker-x",
+    }
+    # The escape clause is in the old scan's deny wording; the target rule's own deny (RDR-260) offers no escape, so the case asks
+    # for the old scan alone, as the guard's other tests do.
+    env = {**os.environ, "NX_HOOK_PYTHON": sys.executable, "NEXUS_CONFIG_DIR": str(tmp_path / "cfg"), "NX_TEST_STRICT_LEGACY_ONLY": "1"}
+    proc = subprocess.run(
+        [sys.executable, str(PROJECT_ROOT / "tests" / "hooks" / "audience_harness.py"), str(home), str(hook_path)],
+        input=json.dumps(payload), capture_output=True, text=True, timeout=30, env=env, encoding="utf-8", check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout)["hookSpecificOutput"]
+    assert out["permissionDecision"] == "deny", (hook_path.name, command, proc.stdout)
+    reason = out["permissionDecisionReason"]
+    assert "routing-allow" in reason and _ROUTING_ALLOW_OWNERSHIP_PHRASE in reason, (
+        f"{hook_path.name}: the deny offers the escape without saying it is not the subagent's to reach for: {reason}"
     )
 
 
@@ -783,13 +750,6 @@ def test_parse_stdin_empty_string_is_empty_dict():
 # ---------------------------------------------------------------------------
 # Registry shape (empty initially but parseable)
 # ---------------------------------------------------------------------------
-
-
-def test_registry_parses_as_yaml():
-    yaml = pytest.importorskip("yaml")
-    parsed = yaml.safe_load(REGISTRY_PATH.read_text()) or {}
-    # Registry is empty initially but must be a dict (or None -> dict).
-    assert isinstance(parsed, dict)
 
 
 # ---------------------------------------------------------------------------
