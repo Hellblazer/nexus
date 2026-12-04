@@ -633,8 +633,9 @@ def _ungated_counter_uses(source: str) -> tuple[list[int], int]:
 def test_the_substrate_uses_the_probe_and_marks_only_behind_the_switch() -> None:
     source = (REPO_ROOT / "tests" / "_engine_substrate.py").read_text()
     ungated, total = _ungated_counter_uses(source)
-    # non-vacuity: the probe, the start mark, the restart mark before an engine retry (nexus-7lxn7), the ready mark
-    assert total == 4, f"expected PROBE_SQL once and mark_sql three times, found {total} uses"
+    # non-vacuity: the probe, the start mark, the restart mark before an engine retry (nexus-7lxn7), the ready mark, and the restart mark and
+    # the ready mark of restart_engine (nexus-clfse.2 step 6), which re-runs the runAlways changesets as an engine retry does
+    assert total == 6, f"expected PROBE_SQL once and mark_sql five times, found {total} uses"
     assert ungated == [], f"counter pieces used outside `if ddl_count_enabled():` at lines {ungated}"
     assert "log_conf()" in source and "LOG_CONF" not in source.replace("log_conf", "")  # the conf goes via the gated helper
 

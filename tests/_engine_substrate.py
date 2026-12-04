@@ -2859,6 +2859,12 @@ def _boot() -> dict:
         "svc": svc,
         "log_keep_dir": log_keep_dir,
         "engine_log": svc_log_path,
+        # What restart_engine needs to run the same engine again on the same PGDATA and port (nexus-clfse.2 step 6).
+        "svc_port": svc_port,
+        "svc_env": spawn_env,
+        "java": java,
+        "postmaster_pid": postmaster_pid,
+        "sidecar_started_at": sidecar_started_at,
     }
     atexit.register(_teardown)
     return state
@@ -3762,6 +3768,110 @@ def ensure_engine() -> dict:
                 _boot_error = str(exc)
                 raise
         return _state
+
+
+def _port_closed(port: int) -> bool:
+    """True when nothing accepts a connection on 127.0.0.1:*port* (a refused connect; any other outcome is not closed)."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(2.0)
+        try:
+            sock.connect(("127.0.0.1", port))
+        except ConnectionRefusedError:
+            return True
+        except OSError:
+            return False
+        return False
+
+
+def engine_is_stopped(state: dict) -> str | None:
+    """None when the substrate's engine process is gone and its port is closed, else what is still up. The check every
+    write on a stopped substrate makes first (:func:`apply_on_stopped_substrate`)."""
+    svc = state["svc"]
+    if svc.poll() is None or pid_alive(svc.pid):
+        return f"engine pid {svc.pid} is still alive"
+    if not _port_closed(state["svc_port"]):
+        return f"engine port {state['svc_port']} still answers"
+    return None
+
+
+def stop_engine(state: dict) -> None:
+    """Stop the substrate's engine (not its Postgres) and prove it is down: the pid is gone and the port is closed.
+
+    For a gate whose fixture must write where the engine's own background work would meet the write (a ledger row such
+    as ``nexus.data_moves``); every such write goes through :func:`apply_on_stopped_substrate`, which checks again.
+    Raises RuntimeError when the engine is still up after the stop.
+    """
+    stop_group(state["svc"], grace_s=15)
+    deadline = time.monotonic() + 10.0
+    while engine_is_stopped(state) is not None and time.monotonic() < deadline:
+        time.sleep(0.1)
+    still = engine_is_stopped(state)
+    if still is not None:
+        raise RuntimeError(f"stop_engine: the engine did not stop: {still}")
+
+
+def apply_on_stopped_substrate(state: dict, sql: str) -> str:
+    """Run *sql* as the substrate superuser, and only while the engine is down (pid gone, port closed).
+
+    The refusal is the point: nothing here is ever a write against a running engine. Returns psql's stdout. Raises
+    RuntimeError, naming what is still up, when the engine is not stopped.
+    """
+    still = engine_is_stopped(state)
+    if still is not None:
+        raise RuntimeError(f"refusing to write to a substrate whose engine is not stopped: {still}")
+    proc = subprocess.run(
+        [str(Path(state["pg_bin"]) / "psql"), "-h", "127.0.0.1", "-p", str(state["pg_port"]),
+         "-U", state["pg_user"], "-d", state["pg_dbname"], "-v", "ON_ERROR_STOP=1", "-A", "-t", "-q", "-1", "-f", "-"],
+        input=sql, capture_output=True, text=True, encoding="utf-8", timeout=120,
+        env={**os.environ, "PGCLIENTENCODING": "UTF8"},
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"apply_on_stopped_substrate: psql failed ({proc.returncode}): {proc.stderr}")
+    return proc.stdout.strip()
+
+
+def restart_engine(state: dict) -> None:
+    """Start the engine again on the same PGDATA and the same port, after :func:`stop_engine`, and wait until it serves.
+
+    Same jar, same environment, same tenants and tokens (they live in the database), so the process's ``NX_SERVICE_URL``
+    and bearer stay valid. The engine log is appended to, so the first boot's lines stay. Updates ``state["svc"]`` and
+    the sidecar, so the teardown and the session-start sweep find the new pid. Raises RuntimeError when the engine is
+    still up before the restart or does not serve after it.
+    """
+    if state["svc"].poll() is None:
+        raise RuntimeError("restart_engine: the engine is still running; stop_engine first")
+    bin_dir = Path(state["pg_bin"])
+    # The restart re-runs the runAlways changesets: mark it, as _boot's retry does, so the DDL the boot is measured by is the first boot's.
+    if ddl_count_enabled():
+        try:
+            _psql_command(bin_dir, state["pg_port"], state["pg_user"], mark_sql(RESTART_LABEL))
+        except RuntimeError as exc:
+            warnings.warn(f"nexus test substrate: DDL restart mark failed: {exc}", stacklevel=2)
+    log_path = state["engine_log"]
+    # The ready line is read from this process's log, so the log starts empty (as every _boot attempt's does); the first boot's is kept beside it.
+    with contextlib.suppress(OSError):
+        os.replace(log_path, log_path + ".first-boot")
+    svc_log = open(log_path, "wb")  # noqa: SIM115 -- lifetime is the process's, as _boot's
+    svc = popen_in_group(
+        engine_argv(state["java"]), popen=subprocess.Popen, env=state["svc_env"],
+        stdout=svc_log, stderr=subprocess.STDOUT,
+    )
+    state["svc"] = svc
+    _write_sidecar(
+        state["pgdata"], pg_port=state["pg_port"], svc_port=state["svc_port"],
+        postmaster_pid=state["postmaster_pid"], engine_pid=svc.pid, started_at=state["sidecar_started_at"],
+    )
+    try:
+        _wait_engine_ready(svc, state["svc_port"], log_path, _ENGINE_STALL_S, _ENGINE_CEILING_S,
+                           migrating_stall_s=_ENGINE_MIGRATING_STALL_S, connect_s=_ENGINE_CONNECT_S)
+    except BaseException:
+        kill_group(svc)
+        raise
+    if ddl_count_enabled():
+        try:
+            _psql_command(bin_dir, state["pg_port"], state["pg_user"], mark_sql(READY_LABEL))
+        except RuntimeError as exc:
+            warnings.warn(f"nexus test substrate: DDL ready mark failed: {exc}", stacklevel=2)
 
 
 _mint_counter = 0

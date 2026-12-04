@@ -534,7 +534,7 @@ def test_import_seed_raises_when_it_comes_up_short_and_counts_only_stamped_rows(
 _GENERATORS = {
     "export_scale_run.py": {"seed_registry_sql", "seed_chunk_batch_sql"},
     "import_scale_run.py": {"seed_other_tables_scripts"},
-    "rdr229_p2r_mvv_checks.py": {"document_aspects_insert_sql"},
+    "rdr229_p2r_mvv_checks.py": set(),   # check 6 seeds through the seed file (nexus-clfse.2 steps 5 and 6): no INSERT of its own
 }
 
 
@@ -573,7 +573,14 @@ def test_no_inline_write_to_a_constrained_table_outside_the_generators() -> None
     assert found == {name: [] for name in _GENERATORS}, found
 
 
-def test_rdr229_p2r_mvv_check6_aspects_row_supplies_collection_id(scripts) -> None:
+def test_rdr229_p2r_mvv_check6_aspects_row_is_seeded_through_the_seed_file(scripts) -> None:
+    """Was the check that the aspects INSERT supplied its collection_id. The row is now the seed file's ``nx_seed_aspects``, which stamps
+    the id from the registry, so what is pinned is that the check's seed script calls it with the check's own values and writes no
+    constrained row itself (the id stamping is NexusSeedHelperTest's and SeedSchemaGuardTest's)."""
     _esr, _isr, mvv = scripts
-    sql = mvv.document_aspects_insert_sql("tenant-a", "gate-stem", "abs/path/r.md", "chroma://gate-stem//abs/path/r.md", "1.1.7")
-    _assert_supplies_ids("rdr229_p2r_mvv_checks check 6", sql, {"document_aspects"})
+    sql = mvv.reopen_script_sql("tenant-a", [("1.1.7", "chroma://gate-stem//abs/path/r.md")],
+                                ("gate-stem", "1.1.7", "abs/path/r.md", "chroma://gate-stem//abs/path/r.md"))
+    assert "pg_temp.nx_seed_aspects('tenant-a', 'gate-stem', '1.1.7', 'abs/path/r.md', 'chroma://gate-stem//abs/path/r.md')" in sql
+    own = sql[sql.rindex("$nx$;") + len("$nx$;"):]
+    violations, examined = id_violations(own, head_requirements())
+    assert violations == [] and examined == set(), (violations, examined)
