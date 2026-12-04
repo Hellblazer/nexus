@@ -55,7 +55,12 @@ LESSONS = (
 )
 
 #: Lessons not written yet; their shape check is a strict xfail. Step 4c empties this set.
-_NOT_YET = set(LESSONS[1:]) - {LESSONS[3], LESSONS[4]}
+_NOT_YET = {
+    "02-memory-in-practice.md",
+    "03-agents-and-a-shared-brief.md",
+    "07-review-discipline.md",
+    "08-team-lessons.md",
+}
 
 HEADINGS = ("Do", "Check", "Why", "Undo", "Deeper")
 _TOOL_PREFIX = "mcp__plugin_conexus_nexus__"
