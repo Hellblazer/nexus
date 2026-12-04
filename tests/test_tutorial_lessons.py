@@ -9,11 +9,12 @@ Product checks only, each guarding something a learner hits:
 * shape: SKILL.md and the eight lesson files exist; each lesson has ``# Lesson <n>: <title>`` and then ``## Do``,
   ``## Check``, ``## Why``, ``## Undo``, ``## Deeper`` in that order. The eight names are hardcoded: a glob would pass
   when a file is missing;
-* commands: every ``nx <group> <command>`` in a code span or fenced block of SKILL.md or a lesson resolves in the Click
-  tree of ``nexus.cli.main``, walked the way tests/test_cli_reference_coverage.py walks it;
-* tools: every ``mcp__plugin_conexus_nexus__<tool>`` resolves in the nexus MCP server's ``list_tools()``, read the way
-  tests/test_conexus_readme_counts.py reads it;
-* planted failures: a bad command and a bad tool each fail ``scan``, and the message names the file and the name;
+* commands: every ``nx <group> <command>`` in a code span or fenced block (indented or not) of SKILL.md or a lesson
+  resolves in the Click tree of ``nexus.cli.main``, walked the way tests/test_cli_reference_coverage.py walks it;
+* tools: every ``mcp__plugin_conexus_nexus__<tool>`` and ``mcp__plugin_conexus_nexus-catalog__<tool>`` resolves, whole and
+  case-exact, in that server's ``list_tools()``, read the way tests/test_conexus_readme_counts.py reads it;
+* planted failures: a bad command and a bad tool each fail ``scan`` with an exact ``(kind, message)`` that names the file
+  and the name, in a span and in each fence shape;
 * team lessons: the shape rule SKILL.md tells the model to apply to a ``.nexus/tutorial/`` lesson.
 
 Each scan has a non-vacuity floor. The paste prompt has one copy, on the getting-started page, and the README links to
@@ -58,11 +59,13 @@ _NOT_YET = set(LESSONS[1:])
 
 HEADINGS = ("Do", "Check", "Why", "Undo", "Deeper")
 _TOOL_PREFIX = "mcp__plugin_conexus_nexus__"
+_CATALOG_PREFIX = "mcp__plugin_conexus_nexus-catalog__"
 
-_FENCE = re.compile(r"^(```|~~~).*?^\1[ \t]*$", re.MULTILINE | re.DOTALL)
+_OPEN = re.compile(r"^([ \t]*)(`{3,}|~{3,})(.*)$")
 _SPAN = re.compile(r"`([^`\n]+)`")
 _NX = re.compile(r"(?<![\w/.\-])nx((?: [a-z][a-z0-9-]*)*)(?![\w\-])")
-_TOOL = re.compile(_TOOL_PREFIX + r"([a-z][a-z0-9_]*)")
+#: The whole token after a server prefix, compared exactly: `Scratch`, `scratch-delete` and `scratch.delete` are not `scratch`.
+_TOOL = re.compile(r"(mcp__plugin_conexus_nexus(?:-catalog)?__)([A-Za-z0-9_.\-]+)", re.IGNORECASE)
 
 
 # -- the two trees ---------------------------------------------------------------------------------------------------
@@ -74,12 +77,41 @@ def _command_paths() -> frozenset[str]:
 
 
 @lru_cache(maxsize=1)
+def _server_tools(module: str, prefix: str) -> frozenset[str]:
+    server = importlib.import_module(module)
+    return frozenset(prefix + t.name for t in asyncio.run(server.mcp.list_tools()))
+
+
 def _tool_names() -> frozenset[str]:
-    server = importlib.import_module("nexus.mcp.core")
-    return frozenset(t.name for t in asyncio.run(server.mcp.list_tools()))
+    """Fully qualified names of the nexus server's tools and the nexus-catalog server's tools."""
+    return _server_tools("nexus.mcp.core", _TOOL_PREFIX) | _server_tools("nexus.mcp.catalog", _CATALOG_PREFIX)
 
 
 # -- extraction and resolution ---------------------------------------------------------------------------------------
+
+
+def split_fences(text: str) -> tuple[list[str], str]:
+    """The fenced blocks of *text* (indent stripped), and the text outside them.
+
+    A fence may be indented (under a list item). It closes on a line of the same character, at least as long as the
+    opener, with nothing after it; an unclosed fence runs to the end of the text. A backtick opener whose line holds
+    another backtick is an inline span, not a fence."""
+    lines, chunks, outside, i = text.split("\n"), [], [], 0
+    while i < len(lines):
+        m = _OPEN.match(lines[i])
+        if not m or (m.group(2)[0] == "`" and "`" in m.group(3)):
+            outside.append(lines[i])
+            i += 1
+            continue
+        indent, fence = m.group(1), m.group(2)
+        close = re.compile(rf"^[ \t]*{re.escape(fence[0])}{{{len(fence)},}}[ \t]*$")
+        body, i = [], i + 1
+        while i < len(lines) and not close.match(lines[i]):
+            body.append(lines[i][len(indent):] if lines[i].startswith(indent) else lines[i].lstrip())
+            i += 1
+        i += 1
+        chunks.append("\n".join(body))
+    return chunks, "\n".join(outside)
 
 
 def extract_commands(text: str) -> list[str]:
@@ -87,13 +119,14 @@ def extract_commands(text: str) -> list[str]:
 
     A run stops at the first token that is not a plain lowercase word, so options and ``<placeholders>`` are not part of it.
     A bare ``nx`` (the program, as in "if `nx` is missing") names no command and is not a run."""
-    fenced = [m.group(0) for m in _FENCE.finditer(text)]
-    spans = _SPAN.findall(_FENCE.sub("", text))
+    fenced, outside = split_fences(text)
+    spans = _SPAN.findall(outside)
     return [f"nx{m.group(1)}" for chunk in fenced + spans for m in _NX.finditer(chunk) if m.group(1)]
 
 
 def extract_tools(text: str) -> list[str]:
-    return [m.group(1).rstrip("_") for m in _TOOL.finditer(text)]
+    """Each ``mcp__plugin_conexus_nexus[-catalog]__<token>`` as written, the token taken whole (trailing ``.``, ``-``, ``_`` dropped)."""
+    return [m.group(1) + m.group(2).rstrip("._-") for m in _TOOL.finditer(text)]
 
 
 def resolves(command: str) -> bool:
@@ -113,11 +146,12 @@ def resolves(command: str) -> bool:
     return not any(p.startswith(path + " ") for p in paths)
 
 
-def scan(path: str, text: str) -> list[str]:
-    """One message per command or tool *text* names that does not exist; each names *path* and the bad name."""
-    problems = [f"{path}: unknown command `{c}`" for c in extract_commands(text) if not resolves(c)]
+def scan(path: str, text: str) -> list[tuple[str, str]]:
+    """One ``(kind, message)`` per command or tool *text* names that does not exist; kind is ``command`` or ``tool``
+    and the message names *path* and the bad name."""
+    problems = [("command", f"{path}: unknown command `{c}`") for c in extract_commands(text) if not resolves(c)]
     tools = _tool_names()
-    problems += [f"{path}: unknown tool `{_TOOL_PREFIX}{t}`" for t in extract_tools(text) if t not in tools]
+    problems += [("tool", f"{path}: unknown tool `{t}`") for t in extract_tools(text) if t not in tools]
     return problems
 
 
@@ -126,7 +160,7 @@ def scan(path: str, text: str) -> list[str]:
 
 def shape_problem(text: str, number: int | None = None) -> str | None:
     """None when the lesson has its title and the five headings in order; else the first problem, as ``missing Check``."""
-    body = _FENCE.sub("", text)
+    body = split_fences(text)[1]
     title = re.search(r"^# Lesson (\d+): \S", body, re.MULTILINE)
     if not title:
         return "missing title"
@@ -182,7 +216,7 @@ def test_every_command_a_lesson_names_exists() -> None:
     assert len(commands) >= 1, "no `nx` command found in the tutorial files: the scan is vacuous"
     print(f"commands: {len(files)} files scanned, {len(commands)} command mentions examined, "  # noqa: T201 (shown by -s)
           f"{len(set(commands))} distinct, {len(_command_paths())} walked paths")
-    bad = [m for p, t in texts.items() for m in scan(str(p.relative_to(_REPO)), t) if "unknown command" in m]
+    bad = [m for p, t in texts.items() for kind, m in scan(str(p.relative_to(_REPO)), t) if kind == "command"]
     assert not bad, "\n".join(bad)
 
 
@@ -194,7 +228,7 @@ def test_every_tool_a_lesson_names_exists() -> None:
     assert len(tools) >= 1, f"no `{_TOOL_PREFIX}<tool>` found in the tutorial files: the scan is vacuous"
     print(f"tools: {len(files)} files scanned, {len(tools)} tool mentions examined, "  # noqa: T201 (shown by -s)
           f"{len(set(tools))} distinct, {len(_tool_names())} registered tools")
-    bad = [m for p, t in texts.items() for m in scan(str(p.relative_to(_REPO)), t) if "unknown tool" in m]
+    bad = [m for p, t in texts.items() for kind, m in scan(str(p.relative_to(_REPO)), t) if kind == "tool"]
     assert not bad, "\n".join(bad)
 
 
@@ -204,12 +238,44 @@ def test_planted_bad_command_and_tool_fail_the_scan() -> None:
         "Run `nx memory remove --project p` to clean up, then call "
         f"`{_TOOL_PREFIX}no_such_tool`. `nx memory delete --project p` and `{_TOOL_PREFIX}scratch` are real.\n"
     )
-    messages = scan("lessons/09-planted.md", planted)
-    assert len(messages) == 2, messages
-    assert any("lessons/09-planted.md" in m and "nx memory remove" in m for m in messages), messages
-    assert any("lessons/09-planted.md" in m and f"{_TOOL_PREFIX}no_such_tool" in m for m in messages), messages
+    assert scan("lessons/09-planted.md", planted) == [
+        ("command", "lessons/09-planted.md: unknown command `nx memory remove`"),
+        ("tool", f"lessons/09-planted.md: unknown tool `{_TOOL_PREFIX}no_such_tool`"),
+    ]
     assert scan("x.md", "`nx memory delete --project p` then `nx doctor` passes; `nx identity show`") == []
-    assert [m for m in scan("x.md", "```\nnx memry get\n```") if "nx memry get" in m]
+    assert scan("x.md", "```\nnx memry get\n```") == [("command", "x.md: unknown command `nx memry get`")]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("1. Do:\n\n   ```text\n   nx memory remove --project p\n   ```\n", id="indented-under-list-item"),
+        pytest.param("- step\n\n    ~~~\n    nx memory remove --project p\n    ~~~\n", id="indented-tilde"),
+        pytest.param("````text\n```\nnx memory remove --project p\n````\n", id="longer-opener-holds-a-shorter-fence-line"),
+        pytest.param("```\n~~~\nnx memory remove --project p\n```\n", id="other-fence-character-does-not-close"),
+        pytest.param("```text\nnx memory remove --project p\n", id="unclosed-fence-runs-to-the-end"),
+    ],
+)
+def test_planted_bad_command_in_a_fence_fails_the_scan(text: str) -> None:
+    assert scan("x.md", text) == [("command", "x.md: unknown command `nx memory remove`")]
+
+
+def test_a_fence_closes_and_text_after_it_is_scanned_again() -> None:
+    text = "   ```text\n   nx doctor\n   ```\n\nThen `nx memory remove` fails.\n"
+    assert scan("x.md", text) == [("command", "x.md: unknown command `nx memory remove`")]
+    assert scan("x.md", "```nx doctor``` and `nx memory delete`") == []
+
+
+@pytest.mark.parametrize("name", ["Scratch", "scratch-delete", "scratch.delete", "SCRATCH", "scratchx"])
+def test_a_tool_name_is_taken_whole_and_compared_exactly(name: str) -> None:
+    assert scan("x.md", f"`{_TOOL_PREFIX}{name}`") == [("tool", f"x.md: unknown tool `{_TOOL_PREFIX}{name}`")]
+    assert scan("x.md", f"call {_TOOL_PREFIX}scratch.") == []
+
+
+def test_the_catalog_server_prefix_is_checked_against_its_own_tool_list() -> None:
+    assert scan("x.md", f"`{_CATALOG_PREFIX}link`") == []
+    assert scan("x.md", f"`{_CATALOG_PREFIX}nonexist`") == [("tool", f"x.md: unknown tool `{_CATALOG_PREFIX}nonexist`")]
+    assert scan("x.md", f"`{_TOOL_PREFIX}link`") == [("tool", f"x.md: unknown tool `{_TOOL_PREFIX}link`")]
 
 
 def test_team_lesson_fixture(tmp_path: Path) -> None:

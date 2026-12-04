@@ -16,8 +16,10 @@ Teaches nexus by doing, one lesson at a time, in a sandbox the learner can remov
 ## Arguments
 
 - none: start, or resume from the progress record.
-- `reset`: run `cleanup`, then delete the progress note by its exact title.
+- `reset`: run `cleanup`, then delete the progress note by its exact title, but only when no `created:` line is left except guard-skipped ones. List those by name. If any other line remains, keep the note and say what remains.
 - `cleanup`: walk the progress note's `created:` lines and remove each thing by its kind, under the cleanup guards. Leave the `lesson_done:` lines. It never runs a lesson's Undo section.
+
+`cleanup` and `reset` run loop steps (a) to (d) only. Step (e) is satisfied only by an existing `yes:` line, never asked anew to create a note; if the mode needs a yes the note lacks, they stop and say so. They create no note and write no `session:` line.
 
 ## The Loop
 
@@ -26,10 +28,10 @@ On every start and every resume, in this order:
 (a) On a host without the Bash tool, stop: the tutorial needs Claude Code.
 (b) Run `nx doctor`. On exit 1 or 2, show the failing rows and stop. If `nx` is missing, offer `/conexus:setup` and stop. If tool calls fail, name `/mcp`, nexus, Reconnect.
 (c) Read the storage mode (local default, local keyed, managed cloud) from doctor's output, or ask. Print no key.
-(d) Run `nx identity show`, then look the progress note up by its exact title. These are the only reads before the yes. The title is `progress-<identity id>` for a named seat, else `progress`, in T2 project `tutorial`. On a first start the lookup finds nothing. In managed cloud with no seat, tell the learner the note may be shared across the tenant: another learner's `yes:` satisfies step (e), and the shared `session:` lines let one learner's `cleanup` delete titles the other wrote.
+(d) Run `nx identity show`, then look the progress note up by its exact title. These are the only reads before the yes. The title is `progress-<identity id>` when `nx identity show` reports kind `seat`, else `progress` (kind ephemeral or delegated, an error such as "this process holds no identity", or no output), in T2 project `tutorial`. On a first start the lookup finds nothing. In managed cloud with no seat, tell the learner the note may be shared across the tenant: another learner's `yes:` satisfies step (e), and the shared `session:` lines let one learner's `cleanup` delete titles the other wrote.
 (e) Ask the off-machine yes (rules below) when the mode is not local default and the note has no `yes:` line for a mode at least as wide as the current one. Width: local default sends nothing, local keyed sends only Voyage-family T3 work, managed cloud sends everything. An unknown `yes:` value counts as no yes. In managed cloud a decline writes nothing and stops. In local keyed a decline records no `yes:` line, skips the Voyage-family T3 steps this run, and the yes is asked again at the next start; `mode:` and `session:` are still written at step (f).
-(f) Only now write: create or update the note with `mode:`, `yes: <mode>` when a yes was just given, and `session: <id>` for this session. Moving from a local mode to managed cloud starts a fresh tutorial in the other store: the lookup at (d) finds nothing there, nothing migrates, and the local note stays where it was.
-Then pick the next lesson. Read that one lesson file with the Read tool, in `${CLAUDE_PLUGIN_ROOT}/skills/tutorial/lessons/` (the first is `01-setup-and-tiers.md`); if the Read fails, name the file and stop. Show the Do action and run it only after the learner says go. Run the Check and say pass or fail with the output that decided it, naming any expected skip; on fail, explain and offer to retry or skip. Teach the Why now that the learner has seen it happen. Record the lesson and a `created:` line for each thing made. Offer the Undo, under the cleanup guards. Give the Deeper link. Ask whether to continue.
+(f) Only now write: create or update the note, by the write rule under Progress Note, with `mode:`, `yes: <mode>` when a yes was just given, and `session: <id>` for this session. Moving from a local mode to managed cloud starts a fresh tutorial in the other store: the lookup at (d) finds nothing there, nothing migrates, and the local note stays where it was.
+Then pick the next lesson: the lowest-numbered one with no `lesson_done:` line. A skipped lesson writes nothing and is offered again on resume. Read that one lesson file with the Read tool, in `${CLAUDE_PLUGIN_ROOT}/skills/tutorial/lessons/` (the first is `01-setup-and-tiers.md`); if the Read fails, name the file and stop. Show the Do action and run it only after the learner says go. Right after the Do runs, before any result is reported, write a `created:` line for each thing it made. Run the Check and say pass or fail with the output that decided it, naming any expected skip; on fail, explain and offer to retry or skip. Teach the Why now that the learner has seen it happen. After a Check pass, write `lesson_done: <n>` and `next: <n of the following lesson>`. Offer the Undo, under the cleanup guards. Give the Deeper link. Ask whether to continue.
 
 ### Session id
 
@@ -45,7 +47,7 @@ mode: local-default | local-keyed | managed-cloud
 yes: <mode>
 session: <id>
 sandbox_dir: <OS temporary location>/tutorial-sandbox-XXXX
-sandbox_label: <T3 collection label>
+sandbox_label: <collection label, see Collection label>
 created: scratch <id>
 created: memory tutorial-scratch/<session id>-<title>
 created: collection <label>
@@ -58,18 +60,24 @@ created: mail <mailbox address> <tuple id>
 next: <n>
 ```
 
-A missing, unparseable or unknown `mode:` counts as managed cloud. `yes:` is never written for a declined yes. Write each `created:` line before reporting the action's result. `cleanup` runs the delete for the line's kind: `mcp__plugin_conexus_nexus__scratch` with action `delete` for `scratch` (a missing id is not an error: T1 ends with its session); `nx memory delete --project <p> --title <t> --yes` for `memory` and `asks-record`; `nx store delete --collection <label> --title <t> --yes` for `store`; `nx collection delete <label> --yes` for `collection`, after naming it and its document count and a yes (it cannot be undone); `git worktree remove` for `worktree`; removal for `dir`. A `mail` line is reported, not deleted: the mail was consumed, or expires 7 days after it was sent. It removes each line whose delete succeeded or whose thing is already gone. The `cleanup` report names the commands for finding a thing whose `created:` line was lost to a crash: `nx memory list --project tutorial-scratch` and `nx collection list`.
+A missing, unparseable or unknown `mode:` counts as managed cloud. `yes:` is never written for a declined yes.
 
-A note that cannot be read or parsed: report it, offer `reset`, and never guess which lessons are done.
+Every write to the note re-reads it by exact title, changes only its own lines, and writes the whole text back with `mcp__plugin_conexus_nexus__memory_put` (project `tutorial`, no ttl). Add `session: <id>` only if that line is absent. A note that cannot be read or parsed: report it, offer `reset`, and never guess which lessons are done.
+
+`created:` lines are written right after the Do runs, before any result is reported; `lesson_done:` and `next:` after the Why. `cleanup` runs the delete for the line's kind: `mcp__plugin_conexus_nexus__scratch` with action `delete` for `scratch`; `nx memory delete --project <p> --title <t> --yes` for `memory` and `asks-record`; `nx store delete --collection <label> --title <t> --yes` for `store`; `nx collection delete <label> --yes` for `collection`, after naming the subject, label, document count and model and getting a yes (it cannot be undone); `git -C <sandbox_dir>/repo worktree remove <path>` for `worktree`; `rm -rf` of the validated resolved path, never with a glob, for `dir`. A `mail` line is reported, not deleted: the mail was consumed, or expires 7 days after it was sent. It removes each line whose delete succeeded or whose thing is already gone. A thing is already gone only when its label no longer appears in `nx collection list`; a not-found for a still-listed label is a failure: report it and keep the line. The `cleanup` report names the commands for finding a thing whose `created:` line was lost to a crash: `nx memory list --project tutorial-scratch` and `nx collection list`.
+
+### Collection label
+
+A T3 write to a subject makes a collection that `nx collection list` names by an id such as `c933`, not by the subject. The label is the NAME of the row whose OWNER is the subject, or the name after `->` in the `store_put` reply, never the subject. `sandbox_label:`, `created: collection` and `created: store` record that NAME, one `sandbox_label:` line per row, and the learner is shown it. `nx collection info`, `nx collection delete` and `nx store delete --collection` take the label. The model for the paid-yes test is that row's MODEL; a missing row, an unreadable model or a blank MODEL counts as Voyage-family. The label form can differ between modes.
 
 ### Cleanup guards
 
 Applied by `cleanup`, `reset` and every Undo before a delete. A line outside its bound is reported and skipped; on a malformed note, `reset` acts only on lines that parse and pass these.
 
-- `scratch`: only ids of T1 entries tagged `tutorial`. Read tags with `mcp__plugin_conexus_nexus__scratch` action `list` and a `limit` high enough to cover every entry; `get` and `search` print no tags. `list` prints 8-character id prefixes, so match a `created: scratch` id to a listed row by prefix.
+- `scratch`: only ids of T1 entries tagged `tutorial`. Read tags with `mcp__plugin_conexus_nexus__scratch` action `list` and a `limit` high enough to cover every entry; `get` and `search` print no tags. `list` prints 8-character id prefixes, so match a `created: scratch` id of at least 8 characters to a listed row by prefix. The tag test is membership in that row's printed tag list, not a substring. An id absent from `list` is reported and its line kept.
 - `memory` and `asks-record`: the title carries a lower-case canonical UUID that is on one of this note's own `session:` lines, and project and title match the kind: `tutorial-scratch` with `<session id>-<title>`, `threads` with `tutorial-board-<session id>`, `asks` with `<session id>/<ask id>/<version>`. Delete by exact title; never a whole T2 project.
 - `store` and `collection`: only a label on a `sandbox_label:` line.
-- `sandbox_dir:` is honoured only when it passes the dir test: its final component starts with `tutorial-sandbox-` and its real path, symbolic links resolved, lies inside the OS temporary location's real path. A `dir` is removed only when it equals a `sandbox_dir:` that passes. A `worktree` is removed only when its real path, symbolic links resolved, lies inside the real path of that validated `sandbox_dir:`. A `sandbox_dir:` that fails is reported and nothing under it is removed.
+- `sandbox_dir:` is honoured only when it passes the dir test, applied to its resolved path (symbolic links resolved): the final component starts with `tutorial-sandbox-` and the path lies inside the OS temporary location's real path. Removal uses the resolved path. A `dir` is removed only when it equals a `sandbox_dir:` that passes. A `worktree` is removed only when its real path, symbolic links resolved, lies inside the real path of that validated `sandbox_dir:`. A `sandbox_dir:` that fails is reported and nothing under it is removed.
 
 ## Rules
 
@@ -77,7 +85,7 @@ Applied by `cleanup`, `reset` and every Undo before a delete. A line outside its
 - Never ask for, show or pass a token, key or password. Setup goes through `/conexus:setup`.
 - Never change telemetry, the user's settings file, or another project's files.
 - Show every command before it runs.
-- The off-machine rule: in any mode other than local default, step (e) asks one yes covering every write and read that leaves the machine. In managed cloud that is everything the service stores or searches: T1 puts, T2 writes, catalog writes, mail rows, T2 and T3 searches. In local keyed it is T3 writes and searches on Voyage-family collections only. Each paid step also gets its own yes when it comes: every subagent run, and every T3 write or search that reaches Voyage. In local keyed, read the sandbox collection's model from `nx collection list` or `nx collection info` first and ask only when it is Voyage-family. Before the collection exists, the first write asks the paid yes unless the learner's configured model is known to be local. Lesson 2's search gets the same paid yes as its write whenever that applies. In managed cloud, T3 is covered by the up-front yes, so the per-step Voyage yes is for local keyed only; every subagent run still gets its own yes in every mode.
+- The off-machine rule: in any mode other than local default, step (e) asks one yes covering every write and read that leaves the machine. In managed cloud that is everything the service stores or searches: T1 puts, T2 writes, catalog writes, mail rows, T2 and T3 searches. In local keyed it is T3 writes and searches on Voyage-family collections only. Each paid step also gets its own yes when it comes: every subagent run, and every T3 write or search that reaches Voyage. In local keyed, read the sandbox collection's model from its `nx collection list` row (see Collection label) first and ask unless the model was read and is not Voyage-family. Before the collection exists, the first write asks the paid yes unless the learner's configured model is known to be local. Lesson 2's search gets the same paid yes as its write whenever that applies. In managed cloud, T3 is covered by the up-front yes, so the per-step Voyage yes is for local keyed only; every subagent run still gets its own yes in every mode.
 - Re-read the mode at every start. Update `mode:` only at step (f), after the yes.
 - Claude Code may ask permission for commands on the temporary directory, which lies outside the working directory; say so before the first such command.
 - Load one lesson file at a time.
@@ -101,5 +109,5 @@ Lessons 3 and 7 start subagents with the Agent tool, after the learner's yes to 
 ## Success Criteria
 
 - Every start runs the loop in order and writes nothing before step (f).
-- Each lesson ends with a Check result and a `created:` line for everything it made.
+- Each lesson writes a `created:` line for everything its Do made, before the result is reported, and a `lesson_done:` line after the Why.
 - `cleanup` removes only what the guards allow and reports the rest.
