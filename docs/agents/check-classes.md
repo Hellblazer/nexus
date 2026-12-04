@@ -162,7 +162,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 
 ## The table
 
-364 modules: 122 class U, 242 class A.
+366 modules: 122 class U, 244 class A.
 
 | Module | Class | Owner | Why |
 | --- | --- | --- | --- |
@@ -216,6 +216,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/_shard_collection.py` | A | ci | RDR-258 table: A, apparatus (shard partition) |
 | `tests/_storage_touch_fan_in.py` | A | ci | RDR-258 table: A, cost (storage-touch ratchet) |
 | `tests/_storage_touch_guard.py` | A | ci | the storage-touch ratchet's guard: CI tenant cost (RDR-258 table: A, cost) |
+| `tests/_taxonomy_write_site_report.py` | A | client | the storage-boundary lint's direct taxonomy-write count verdict and report line (report mode, alarm line 4; Sam 2026-12-04) |
 | `tests/catalog/test_blank_filter_guard_census.py` | U | client | every scoped catalog route must refuse a blank value, because the engine reads blank as absent and would act on every row |
 | `tests/catalog/test_fake_catalog_handler_route_census.py` | A | test-harness | the test fake of the catalog handler matches the real routes: test fidelity |
 | `tests/daemon/test_java_floor_matches_pom.py` | U | client | the JVM-fallback error tells a user which JDK to install; it must match the pom |
@@ -493,7 +494,8 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_skip_bound_lint_report_mode.py` | A | test-harness | tests of the skip-bound lint's report mode and its 19 alarm line |
 | `tests/test_spawn_tripwire.py` | A | client | a tripwire that only logs when a spawn runs from a stale generation; it never fails a user |
 | `tests/test_stale_dim_table_reference_lint.py` | A | engine | retired table names stay out of the repo |
-| `tests/test_storage_boundary_lint.py` | A | client | no storage opens outside the substrate: architecture rule |
+| `tests/test_storage_boundary_lint.py` | A | client | no storage opens outside the substrate: architecture rule; the direct taxonomy-write count is report mode, fails only above 4 sites (Sam 2026-12-04) |
+| `tests/test_storage_boundary_lint_report_mode.py` | A | client | tests of the storage-boundary lint's taxonomy-write report mode and its 4 alarm line |
 | `tests/test_storage_touch_guard.py` | A | ci | tests of the storage-touch ratchet's guard: CI tenant cost |
 | `tests/test_storage_touch_guard_real_paths.py` | A | ci | the storage-touch guard on the real tenant paths: CI tenant cost |
 | `tests/test_storage_touch_guard_report.py` | A | ci | the storage-touch ratchet's report: CI tenant cost |

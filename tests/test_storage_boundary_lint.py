@@ -29,6 +29,8 @@ import pathlib
 
 import pytest
 
+from tests import _taxonomy_write_site_report as taxonomy_report
+
 pytestmark = pytest.mark.lint
 
 
@@ -942,45 +944,35 @@ def _taxonomy_allowed(rel_posix: str) -> bool:
     )
 
 
-def test_no_direct_taxonomy_writes_in_src() -> None:
-    """RDR-151 Phase 3 (nexus-uzay8): no source file outside src/nexus/db/
-    or src/nexus/daemon/ may call a taxonomy WRITE method on a direct handle
-    (not inside a t2_index_write lambda).
-
-    All taxonomy writes must flow through:
-        t2_index_write(lambda db: db.taxonomy.<write_method>(...))
-
-    A direct call bypasses the single-writer invariant (RDR-128) and
-    causes WAL contention under the daemon.
-    """
-    offenders: dict[str, list[tuple[int, str]]] = {}
-
+def _direct_taxonomy_write_sites() -> tuple[dict[str, int], list[str]]:
+    """Per file outside db/ and daemon/, the count of unrouted taxonomy WRITE calls, and each site as ``  file:line: method()``."""
+    live: dict[str, int] = {}
+    where: list[str] = []
     for py in SRC_ROOT.rglob("*.py"):
         rel = py.relative_to(REPO_ROOT).as_posix()
-        if _taxonomy_allowed(rel):
-            continue
-        hits = _taxonomy_write_violations(
-            py, allowed=_TAXONOMY_WRITE_SITE_ALLOWLIST.get(rel, 0)
-        )
-        if hits:
-            offenders[rel] = hits
+        if not _taxonomy_allowed(rel) and (hits := _taxonomy_write_violations(py)):
+            live[rel] = len(hits)
+            where.extend(f"  {rel}:{ln}: {meth}()" for ln, meth in hits)
+    return live, sorted(where)
 
-    if offenders:
-        formatted = "\n".join(
-            f"  {path}:\n    " + "\n    ".join(
-                f"line {ln}: {meth}()" for ln, meth in hits
-            )
-            for path, hits in sorted(offenders.items())
-        )
-        raise AssertionError(
-            "RDR-151 Phase 3: direct taxonomy WRITE outside db/ or daemon/ "
-            "bypasses the single-writer invariant. Route via "
-            "t2_index_write(lambda db: db.taxonomy.<method>(...)). The "
-            "per-line escape token is RETIRED (RDR-186 P4): a genuinely "
-            "irreducible site needs a named entry in "
-            "_TAXONOMY_WRITE_SITE_ALLOWLIST — a reviewed edit, never a "
-            f"comment. Violations:\n{formatted}"
-        )
+
+def test_no_direct_taxonomy_write_in_a_file_with_no_entry() -> None:
+    """KEPT FAILING PENDING SAM (board ask colophon/alarm-unlisted-hazard-sites) (RDR-258 Phase 0 step 5): a taxonomy WRITE outside db/ and daemon/ in a file with no
+    ``_TAXONOMY_WRITE_SITE_ALLOWLIST`` entry bypasses the single-writer invariant (RDR-128): a real hazard with no red in the window,
+    so it fails below the line as before this branch; converting it to a report item is a risk only Sam can accept. A site beyond
+    a listed file's budget is a report item in the total below."""
+    live, where = _direct_taxonomy_write_sites()
+    unlisted = sorted(w for w in where if w.split(":")[0].strip() not in _TAXONOMY_WRITE_SITE_ALLOWLIST)
+    assert not unlisted, taxonomy_report.DIRECTIVE + "\nSites in files with no entry:\n" + "\n".join(unlisted)
+
+
+def test_taxonomy_write_sites_are_within_their_alarm_line() -> None:
+    """RDR-151 Phase 3 (nexus-uzay8): a taxonomy WRITE call outside src/nexus/db/ or src/nexus/daemon/ on a direct handle (not inside a
+    t2_index_write lambda) bypasses the single-writer invariant (RDR-128). Report mode (RDR-258, line 17): the total fails only above 4,
+    tests/_taxonomy_write_site_report.py; a file whose count differs from _TAXONOMY_WRITE_SITE_ALLOWLIST is a report item (a file
+    with no entry fails: test_no_direct_taxonomy_write_in_a_file_with_no_entry)."""
+    live, where = _direct_taxonomy_write_sites()
+    taxonomy_report.settle(live, dict(_TAXONOMY_WRITE_SITE_ALLOWLIST), "\n".join(where))
 
 
 def test_taxonomy_write_lint_detects_synthetic_violation(

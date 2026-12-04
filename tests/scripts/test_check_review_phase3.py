@@ -35,6 +35,7 @@ CENSUS = {
     "tests/test_release_artifact_log_event_rot.py": "release_artifact_log_event_rot",
     "tests/test_hook_drift_guard.py": "hook_drift_guard",
     "tests/test_no_new_sqlite.py": "no_new_sqlite",
+    "tests/_taxonomy_write_site_report.py": "storage_boundary_lint",
 }
 
 

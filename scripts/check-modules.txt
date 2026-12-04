@@ -52,6 +52,7 @@ tests/_pipefail_or_true_report.py
 tests/_shard_collection.py
 tests/_storage_touch_fan_in.py
 tests/_storage_touch_guard.py
+tests/_taxonomy_write_site_report.py
 tests/catalog/test_blank_filter_guard_census.py
 tests/catalog/test_fake_catalog_handler_route_census.py
 tests/daemon/test_java_floor_matches_pom.py
