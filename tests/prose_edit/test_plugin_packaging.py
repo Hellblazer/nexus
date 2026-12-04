@@ -17,13 +17,6 @@ from tests.prose_edit.conftest import ROOT, SCRIPT, SITE_PAGE_REL, Prose, git
 from tests.prose_edit.test_brief import brief_ok, run_brief, seed
 from tests.prose_edit.test_review import DOC, E1, E2, review_ok, start
 
-PLUGIN = ROOT / "prose-edit"
-
-
-def _frontmatter(text: str) -> dict[str, str]:
-    block = text.split("---\n", 2)[1]
-    return dict(line.split(": ", 1) for line in block.strip().splitlines())
-
 
 def _worktree(prose: Prose) -> Path:
     wt = prose.cwd.parent / "wt"

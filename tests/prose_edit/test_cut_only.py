@@ -605,8 +605,6 @@ def test_a_normal_session_still_applies_an_edit_that_adds_words(prose: Prose) ->
 # ---------------------------------------------------------------------------
 
 CUT_TEXT = CUT_SKILL.read_text(encoding="utf-8") if CUT_SKILL.exists() else ""
-CUT_ALLOWED = ("Bash(python3 ${CLAUDE_PLUGIN_ROOT}/skills/prose-edit/scripts/brief.py *) "
-               "Bash(python3 ${CLAUDE_PLUGIN_ROOT}/skills/prose-edit/scripts/review.py *)")
 EDIT_TEXT = skill_text()
 
 
@@ -711,6 +709,14 @@ def test_the_gate_says_the_check_is_structural_and_each_cut_is_read_for_meaning(
     gate = _gate()
     assert "only removals reach you" not in gate
     assert "structural" in gate and "negation" in gate and "read for meaning" in gate
+
+
+def test_the_gate_maps_all_three_genres_and_runs_the_other_passes_in_the_background_first() -> None:
+    gate = _gate()
+    item = gate[gate.index("3. Voice pass"):gate.index("The voice pass exists because")]
+    for needle in ("--genre how-to", "--genre reference-doc", "Overview", "--genre exploration-essay", "docs/exploration"):
+        assert needle in item, needle
+    assert "in the background" in item and "before" in item and "waits for its editor" in item
 
 
 # ---------------------------------------------------------------------------
