@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import time
 import uuid
 from collections.abc import Iterator
@@ -19,6 +20,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
+import click
 import pytest
 from click.testing import CliRunner
 
@@ -938,14 +940,8 @@ def test_the_docs_list_every_option_of_nx_memory_curate() -> None:
     """docs/cli-reference.md must describe the real ``nx memory curate`` flags: walk the live click command and
     require each option's long name on its ``curate`` flags line, so a flag added to the command without a
     docs line (or kept in the docs after it was removed) fails."""
-    import re
-
-    import click
-
-    from nexus.cli import main as nx_main
-
-    ctx = click.Context(nx_main)
-    memory = nx_main.get_command(ctx, "memory")
+    ctx = click.Context(main)
+    memory = main.get_command(ctx, "memory")
     curate = memory.get_command(click.Context(memory), "curate")
     real = {o for p in curate.params if isinstance(p, click.Option) for o in p.opts if o.startswith("--")}
     assert "--cold" in real and len(real) >= 4, f"non-vacuity: curate's options were read as {sorted(real)}"

@@ -693,6 +693,7 @@ def _gate_jar_key(repo: Path) -> str:
     return proc.stdout.strip()
 
 
+@posix_only("drives the bash gate-jar cache")
 def test_an_edit_under_every_freshness_dir_moves_the_gate_jar_cache_key(tmp_path: Path) -> None:
     """nexus-fkhd3: the mtime freshness check marks the jar stale when a file under any
     ``_SERVICE_SRC_DIRS`` entry changes; the rebuild then asks the gate-jar cache. If the key

@@ -440,8 +440,8 @@ def test_get_credential_returns_empty_when_unset(fake_home) -> None:
 # Until the restart the engine's profile and the client's intent differ
 # invisibly, so ``nx config set`` prints a one-line hint for exactly those
 # two keys and no other. The hint and docs/cli-reference.md "Local mode with
-# Voyage" must say the same thing; ``test_restart_hint_matches_the_documented_recipe``
-# pins that.
+# Voyage" must say the same thing;
+# ``test_the_restart_command_nx_config_set_prints_is_the_one_the_docs_give`` pins that.
 
 from nexus.commands.config_cmd import (  # noqa: E402
     RESTART_HINT_KEYS,
