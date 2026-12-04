@@ -336,7 +336,7 @@ def test_more_than_half_the_ledger_unresolved_fails_and_exactly_half_does_not() 
 
 def test_a_commit_that_removes_a_site_and_its_ledger_entry_leaves_the_pins_and_every_census_test_passes(monkeypatch) -> None:
     """The ordinary cleanup: the site is gone from the tree and its entry from the ledger, and the pins are not touched. The
-    live count and the ledger's sum are 211 against a pin of 212: the census reports both, and no census test fails."""
+    live count and the ledger's sum are one below the pin: the census reports both, and no census test fails."""
     real_live, _resolved, _problems = census._live_and_ledger()
     entries = list(ledger_mod.LEDGER)
     gone = next(e for e in entries if e.shape == "fstring_prefix" and e.cls == "mint" and e.n == 1)
@@ -361,6 +361,7 @@ def test_a_commit_that_removes_a_site_and_its_ledger_entry_leaves_the_pins_and_e
         census.test_the_parse_site_count_is_within_its_alarm_line()
         test_the_live_tree_is_within_the_line_and_the_run_prints_one_line()
     message = str(caught[0].message)
-    assert "value=211 baseline=212 vs_baseline=-1" in message and "verdict: report" in message
-    assert "total: 212 -> 211" in message and "ledger: its entries sum to 211, the pin says 212" in message
+    pin = census.PARSE_SITE_PIN
+    assert f"value={pin - 1} baseline={pin} vs_baseline=-1" in message and "verdict: report" in message
+    assert f"total: {pin} -> {pin - 1}" in message and f"ledger: its entries sum to {pin - 1}, the pin says {pin}" in message
     assert before == (census.PARSE_SITE_PIN, dict(census.CLASS_PIN), dict(census.SHAPE_PIN)), "the pins were not touched"

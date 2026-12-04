@@ -13,7 +13,6 @@ from __future__ import annotations
 from tests._collection_name_census_notes import (
     DIAG_D,
     DIAG_P12,
-    FILEPATH,
     MIG_BLANK,
     MIG_SRC,
     MINT_A,
@@ -167,9 +166,6 @@ SITES: tuple[S, ...] = (
     S('src/nexus/commands/catalog_cmds/reconcile_stale.py',
       ('and resolve_row_preferred(', 'entry.physical_collection, "content_type",', 'lambda n: split_candidate_collection_name(n)[0],'),
       'primitive_call', 'diagnostic', DIAG_D),
-    S('src/nexus/commands/catalog_cmds/sensitivity.py',
-      ('if path:', 'entries = [e for e in entries if e.file_path and fnmatch.fnmatchcase(e.file_path, path)]'),
-      'fnmatch', 'file-path', FILEPATH),
     S('src/nexus/catalog/collection_name.py',
       ('if raw == "":', 'return version_of_blank_row_label(row.get("name"), models=KNOWN_EMBEDDING_MODELS)'),
       'primitive_call', 'migration-source', MIG_BLANK),

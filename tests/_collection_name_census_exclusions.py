@@ -100,4 +100,44 @@ EXCLUDED_SITES: dict[tuple[str, tuple[str, ...], str], str] = {
         "back into the nested dict a ported hook's `run()` reads. No "
         "collection ever passes through this path."
     ),
+    (
+        "src/nexus/commands/catalog_cmds/sensitivity.py",
+        ('if path:', 'entries = [e for e in entries if e.file_path and fnmatch.fnmatchcase(e.file_path, path)]'),
+        "fnmatch",
+    ): (
+        "source file path, not a collection name: `nx catalog sensitive`'s --path glob filters a document's file_path "
+        "(RDR-229 P4.3 non-mint subset, nexus-p2m1x.37)."
+    ),
+    (
+        "src/nexus/exporter.py",
+        ('if includes:', 'if not any(fnmatch.fnmatch(source_path, p) for p in includes):'),
+        "fnmatch",
+    ): (
+        "source file path, not a collection name: the export include filter matches a document's source_path "
+        "(RDR-229 P4.3 non-mint subset)."
+    ),
+    (
+        "src/nexus/exporter.py",
+        ('if excludes:', 'if any(fnmatch.fnmatch(source_path, p) for p in excludes):'),
+        "fnmatch",
+    ): (
+        "source file path, not a collection name: the export exclude filter matches a document's source_path "
+        "(RDR-229 P4.3 non-mint subset)."
+    ),
+    (
+        "src/nexus/indexer_utils.py",
+        ('return False', 'if not fnmatch.fnmatch(parts[i], seg):'),
+        "fnmatch",
+    ): (
+        "source file path, not a collection name: the ignore-pattern glob walk matches one path component per "
+        "pattern segment (RDR-229 P4.3 non-mint subset)."
+    ),
+    (
+        "src/nexus/indexer_utils.py",
+        ('for part in rel_parts:', 'if fnmatch.fnmatch(part, pattern):'),
+        "fnmatch",
+    ): (
+        "source file path, not a collection name: the ignore-pattern match tests a path component "
+        "(RDR-229 P4.3 non-mint subset)."
+    ),
 }
