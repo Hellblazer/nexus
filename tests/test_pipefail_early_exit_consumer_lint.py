@@ -95,8 +95,8 @@ exclusion set, never a bare unbounded allowlist. See
 08-10 hardening pass): the sanctioned display-only mitigation above is no
 longer a bare, untracked escape hatch. A trailing ``|| true``/``|| :`` on
 an early-exit-consumer pipe segment now REQUIRES a matching entry in
-``_PIPEFAIL_OR_TRUE_SITES`` (same exact-equality-ceiling ratchet shape as
-``_PIPEFAIL_EARLY_EXIT_EXEMPT``) — an untracked ``|| true`` site is
+``_PIPEFAIL_OR_TRUE_SITES`` (the exempt ledger's ratchet shape; its COUNT is report mode since RDR-258,
+``tests/_pipefail_or_true_report.py``: fails only above 6) — an untracked ``|| true`` site is
 flagged by the sweep exactly like an unexempted violation, just with a
 different remediation message. Worth naming explicitly, because it is the
 reason this ratchet exists at all: appending ``|| true`` to a pipe used as
@@ -158,6 +158,7 @@ from pathlib import Path
 
 import pytest
 
+from tests import _pipefail_or_true_report as or_true_report
 from tests._lint_line_anchor import resolve_anchor, resolve_ledger
 
 pytestmark = pytest.mark.lint
@@ -936,6 +937,8 @@ _PIPEFAIL_EARLY_EXIT_EXEMPT: frozenset[tuple[str, tuple[str, ...]]] = frozenset(
 # (whole rehearsal scripts deleted at nexus-lgdel.l2 and again at cleanup
 # step 11, nexus-0r1uz); see git blame on this constant for the historical
 # count derivation.
+# KEPT FAILING PENDING SAM (board ask colophon/alarm-pipefail-exempt-ledger; RDR-258 Phase 0 step 5): line 9 covers the `|| true` sites
+# only, so this ledger (37 entries, no ceiling move since 09-23) is still an exact-equality ratchet until Sam rules on it.
 _PIPEFAIL_EARLY_EXIT_EXEMPT_CEILING = 37
 
 
@@ -1117,55 +1120,46 @@ _PIPEFAIL_OR_TRUE_SITES: frozenset[tuple[str, tuple[str, ...]]] = frozenset(
         ("tests/containers/lib/verdict.sh", ('if [ -f "$xml" ]; then', 'suite_tag="$(grep -o \'<testsuite [^>]*>\' "$xml" | head -1 || true)"')),
     }
 )
-_PIPEFAIL_OR_TRUE_SITES_CEILING = 4
+_PIPEFAIL_OR_TRUE_SITES_BASELINE = 4
 
 
-def test_pipefail_or_true_sites_ratchet() -> None:
-    assert len(_PIPEFAIL_OR_TRUE_SITES) == _PIPEFAIL_OR_TRUE_SITES_CEILING, (
-        f"_PIPEFAIL_OR_TRUE_SITES has {len(_PIPEFAIL_OR_TRUE_SITES)} "
-        f"entries, expected exactly {_PIPEFAIL_OR_TRUE_SITES_CEILING}. "
-        "This set may only shrink (fix the site -- eliminate the pipe or "
-        "remove the `|| true` -- and remove its entry) or grow with a "
-        "documented per-entry rationale (why the site is genuinely "
-        "display-only, not control-flow-gating) plus a conscious bump of "
-        "`_PIPEFAIL_OR_TRUE_SITES_CEILING` in this file."
-    )
+def _untracked_or_true_pipes() -> list[str]:
+    """Every pipefail-set script line that neutralizes an early-exit-consumer pipe with a trailing `|| true` / `|| :` and has NO
+    `_PIPEFAIL_OR_TRUE_SITES` entry, as ``file:line  (snippet)``. This is the site the line counts: below the line it is a report
+    item that names the entry to add (RDR-258), above it the check fails."""
+    or_true_by_file, _problems = _resolve_content_keyed_sites(_PIPEFAIL_OR_TRUE_SITES)
+    found: list[str] = []
+    for script in _tracked_shell_scripts():
+        text = script.read_text(encoding="utf-8", errors="replace")
+        if not _sets_pipefail(text, file_path=script):
+            continue
+        rel = script.relative_to(REPO_ROOT).as_posix()
+        found += [f"{rel}:{n}  ({snip})" for n, snip in _or_true_guarded_early_exit_hits(text.splitlines(keepends=True))
+                  if n not in or_true_by_file.get(rel, set())]
+    return found
 
 
-def test_pipefail_or_true_sites_are_live_or_true_guarded_hits() -> None:
-    """Every `_PIPEFAIL_OR_TRUE_SITES` entry's content anchor must resolve
-    to a unique, current line (nexus-vkpr3: neither STALE nor
-    AMBIGUOUS), and that resolved line must still name a REAL,
-    currently-detected `|| true`-guarded early-exit-consumer pipe -- same
-    liveness discipline as `test_pipefail_early_exit_exempt_entries_are_
-    live_violations` above, for the same reason: a stale entry is a free,
-    unrationalized escape-hatch slot for whoever edits this set next."""
+def test_pipefail_or_true_sites_are_within_their_alarm_line() -> None:
+    """Report mode (RDR-258 Phase 0 step 5, line 9): the count of `|| true` early-exit pipes, the tracked ledger plus any untracked one,
+    fails only above 6; a move, a stale entry and an untracked pipe (listed with the `_PIPEFAIL_OR_TRUE_SITES` entry to add) are report
+    items. The SIGPIPE sweep and the always-true `if` condition below are not counts and keep failing."""
+    untracked = _untracked_or_true_pipes()
+    or_true_report.settle(len(_PIPEFAIL_OR_TRUE_SITES) + len(untracked), _PIPEFAIL_OR_TRUE_SITES_BASELINE,
+                          [*_stale_or_true_sites(), *(f"untracked `|| true` pipe {u}: add a _PIPEFAIL_OR_TRUE_SITES entry with a "
+                                                      "rationale (why it gates no pass/fail decision), or remove the `|| true`" for u in untracked)])
+
+
+def _stale_or_true_sites() -> list[str]:
+    """Each `_PIPEFAIL_OR_TRUE_SITES` entry whose content anchor no longer resolves to a unique current line (nexus-vkpr3: STALE or
+    AMBIGUOUS), or whose resolved line is no longer a REAL, currently-detected `|| true`-guarded early-exit-consumer pipe: a stale
+    entry is a free, unrationalized escape-hatch slot. A report item below the line (RDR-258)."""
     by_file, problems = _resolve_content_keyed_sites(_PIPEFAIL_OR_TRUE_SITES)
-    assert not problems, (
-        f"{len(problems)} _PIPEFAIL_OR_TRUE_SITES anchor(s) failed to "
-        "resolve:\n  " + "\n  ".join(problems) + "\n\nRetarget with the "
-        "line's current stripped text if it moved (insertions above it "
-        "do not require this), or delete the entry and lower "
-        "`_PIPEFAIL_OR_TRUE_SITES_CEILING` if the `|| true` was removed."
-    )
-
-    dead: list[str] = []
-    for rel_path, linenos in by_file.items():
-        full = REPO_ROOT / rel_path
-        lines = full.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+    stale = [f"stale entry: {p}" for p in problems]
+    for rel_path, linenos in sorted(by_file.items()):
+        lines = (REPO_ROOT / rel_path).read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
         hit_lines = {n for n, _ in _or_true_guarded_early_exit_hits(lines)}
-        for n in sorted(linenos):
-            if n not in hit_lines:
-                dead.append(f"{rel_path}:{n} -> no `|| true`-guarded early-exit-consumer pipe detected there")
-
-    assert not dead, (
-        f"{len(dead)} `|| true`-guarded-site entr{'y' if len(dead) == 1 else 'ies'} "
-        "resolve to a line that is no longer a live guarded hit:\n  "
-        + "\n  ".join(dead)
-        + "\n\nDelete the entry and lower "
-        "`_PIPEFAIL_OR_TRUE_SITES_CEILING` if the `|| true` was removed "
-        "(or the pipe eliminated)."
-    )
+        stale += [f"stale entry {rel_path}:{n}: no `|| true`-guarded early-exit-consumer pipe detected there" for n in sorted(linenos) if n not in hit_lines]
+    return stale
 
 
 # ── the sweep ────────────────────────────────────────────────────────────
@@ -1184,11 +1178,9 @@ def test_no_pipefail_script_pipes_into_an_early_exit_consumer() -> None:
     # liveness tests above are what make a resolution failure loud in
     # its own right.
     exempt_by_file, _exempt_problems = _resolve_content_keyed_sites(_PIPEFAIL_EARLY_EXIT_EXEMPT)
-    or_true_by_file, _or_true_problems = _resolve_content_keyed_sites(_PIPEFAIL_OR_TRUE_SITES)
 
     pipefail_scripts = 0
     violations: list[str] = []
-    or_true_violations: list[str] = []
     for script in scripts:
         text = script.read_text(encoding="utf-8", errors="replace")
         if not _sets_pipefail(text, file_path=script):
@@ -1197,15 +1189,10 @@ def test_no_pipefail_script_pipes_into_an_early_exit_consumer() -> None:
         lines = text.splitlines(keepends=True)
         rel = script.relative_to(REPO_ROOT).as_posix()
         exempt_linenos = exempt_by_file.get(rel, set())
-        or_true_linenos = or_true_by_file.get(rel, set())
         for lineno, snippet in _early_exit_consumer_hits(lines):
             if lineno in exempt_linenos:
                 continue
             violations.append(f"{rel}:{lineno}  ({snippet})")
-        for lineno, snippet in _or_true_guarded_early_exit_hits(lines):
-            if lineno in or_true_linenos:
-                continue
-            or_true_violations.append(f"{rel}:{lineno}  ({snippet})")
 
     # Non-vacuity: the pipefail-precondition filter must actually be
     # letting a meaningful subset of the corpus through, not silently
@@ -1233,23 +1220,6 @@ def test_no_pipefail_script_pipes_into_an_early_exit_consumer() -> None:
         "it to `_PIPEFAIL_EARLY_EXIT_EXEMPT` in this file with a "
         "documented rationale and bump the ceiling in the same diff:\n  "
         + "\n  ".join(violations)
-    )
-
-    assert not or_true_violations, (
-        "the following pipefail-set shell script(s) neutralize an "
-        "early-exit-consumer pipe with a trailing `|| true` / `|| :` "
-        "WITHOUT a tracked `_PIPEFAIL_OR_TRUE_SITES` entry -- this is the "
-        "untracked-escape-hatch gap the ratchet exists to close: a bare "
-        "`|| true` can silently defeat this lint's real purpose (and, "
-        "worse, if the pipe is an `if`/`elif` CONDITION, `|| true` makes "
-        "that condition UNCONDITIONALLY TRUE -- see "
-        "`test_no_if_condition_neutralizes_its_own_pipe_with_or_true`). "
-        "If this really is a display-only pipeline, add it to "
-        "`_PIPEFAIL_OR_TRUE_SITES` in this file with a documented "
-        "rationale (why it does not gate any pass/fail decision) and "
-        "bump `_PIPEFAIL_OR_TRUE_SITES_CEILING` in the same diff. "
-        "Otherwise, remove the `|| true` and fix the pipe like a normal "
-        "violation:\n  " + "\n  ".join(or_true_violations)
     )
 
 

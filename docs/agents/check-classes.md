@@ -162,7 +162,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 
 ## The table
 
-354 modules: 122 class U, 232 class A.
+356 modules: 122 class U, 234 class A.
 
 | Module | Class | Owner | Why |
 | --- | --- | --- | --- |
@@ -211,6 +211,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `scripts/skill_routing_census.py` | A | plugin | a measurement instrument for which skills the model loads; it gates nothing a user receives |
 | `scripts/sleep_ratchet.py` | A | test-harness | RDR-258 table: A, hygiene (sleep ratchet) |
 | `tests/_collection_name_census_report.py` | A | client | the parse census's verdict, report line and non-vacuity guard (report mode, alarm line 217; Sam 2026-12-04) |
+| `tests/_pipefail_or_true_report.py` | A | test-harness | the pipefail lint's or-true site count verdict and report line (report mode, alarm line 6; Sam 2026-12-04) |
 | `tests/_shard_collection.py` | A | ci | RDR-258 table: A, apparatus (shard partition) |
 | `tests/_storage_touch_fan_in.py` | A | ci | RDR-258 table: A, cost (storage-touch ratchet) |
 | `tests/_storage_touch_guard.py` | A | ci | the storage-touch ratchet's guard: CI tenant cost (RDR-258 table: A, cost) |
@@ -412,7 +413,8 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_pfuns_guard_wiring.py` | A | test-harness | real-config-dir guard wiring |
 | `tests/test_pg_ctl_start.py` | A | test-harness | fixtures start pg_ctl through one helper |
 | `tests/test_pid_alive_single_probe_lint.py` | U | windows | os.kill(pid, 0) on Windows sends CTRL_C to a user's process |
-| `tests/test_pipefail_early_exit_consumer_lint.py` | A | test-harness | shell scripts under pipefail do not pipe into an early-exit consumer |
+| `tests/test_pipefail_early_exit_consumer_lint.py` | A | test-harness | shell scripts under pipefail do not pipe into an early-exit consumer; the count of tracked or-true sites is report mode, fails only above 6 (Sam 2026-12-04); an untracked pipe still fails |
+| `tests/test_pipefail_early_exit_consumer_lint_report_mode.py` | A | test-harness | tests of the pipefail lint's report mode and its 6 alarm line |
 | `tests/test_plan_audit_guidance_lint.py` | U | plugin | plugin text a user's planner reads must carry the termination contract |
 | `tests/test_plan_template_inline_var_lint.py` | U | plugin | an inline $var in a builtin plan is never substituted: the plan misbehaves for a user |
 | `tests/test_plugin_audience_lint.py` | U | plugin | the audience manifest declares who every hook, rule and injected text is for; a wrong audience puts developer text in front of a user |

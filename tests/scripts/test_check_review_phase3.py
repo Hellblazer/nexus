@@ -27,6 +27,7 @@ CENSUS = {
     "tests/test_skip_bound_lint.py": "skip_bound_lint",
     "tests/test_engine_test_http_timeout_lint.py": "engine_test_http_timeout_bare_clients",
     "tests/test_structlog_event_names.py": "structlog_event_names",
+    "tests/_pipefail_or_true_report.py": "pipefail_early_exit_consumer_lint",
 }
 
 
