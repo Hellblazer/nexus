@@ -299,7 +299,12 @@ migration_wal_bytes_per_worker = 13999204
 # reaper_expire_client_quarantine (a row's own origin id guards it). On develop 3904bdc8a7 without vectors-085 the same changeset measured 2954 -> 2956.
 # Measured: chas lab-m via lab-remote, 2026-11-26, scoped substrate run of tests/test_scenario_journeys.py::test_store_put_is_searchable_and_catalogued
 # on the rebase of that branch onto develop 56c96da4a5 (gate jar rebuilt): ddl: migration=2961.
-migration_ddl_per_worker = 2961
+# 2961 -> 2965 (2026-12-04, nexus-p2m1x.36, RDR-229 P4.2): catalog-054-1 adds 2 (DROP INDEX idx_catalog_collections_legacy, ALTER TABLE ... DROP COLUMN
+# legacy_grandfathered; the SET LOCAL lock_timeout is not DDL). A fresh walk runs it, because an empty registry passes its CONTINUE gate. The base,
+# develop f22c60035d, measured 2963, not the pinned 2961: two DDL statements landed since the last pin, outside this bead. Alarm lines unchanged.
+# Measured: qwent lab-4c8g via lab-remote, 2026-12-04, scoped substrate run of tests/test_scenario_journeys.py::test_store_put_is_searchable_and_catalogued
+# (gate jar rebuilt in the same command): ddl: migration=2963 on f22c60035d, migration=2965 on this branch.
+migration_ddl_per_worker = 2965
 migration_ddl_per_worker_tolerance = 0.0
 # Sam's alarm lines (2026-11-28, RDR-258 Phase 3; T2 nexus/sam-ruling-rdr258-phase3-alarm-lines-2026-11-28): the baselines
 # above are where the migration stood (2961 DDL; 13999204 WAL bytes, both measured on CI 46123695176); a run fails only above
