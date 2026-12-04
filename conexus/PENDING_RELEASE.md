@@ -49,6 +49,7 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 
 - `conexus/skills/tutorial/SKILL.md`: new `tutorial` skill: the start-order loop, rules, progress note and cleanup guards, team lessons, agent-delegating sections (RDR-262 Phase 1)
 - `conexus/skills/tutorial/lessons/01-setup-and-tiers.md`: lesson 1, setup check and the three tiers (RDR-262 Phase 1)
+- `conexus/skills/tutorial/lessons/02-memory-in-practice.md`: lesson 2, memory in practice (RDR-262 Phase 1)
 - `conexus/skills/tutorial/lessons/04-a-second-session-and-mail.md`: lesson 4, a second session and mail (RDR-262 Phase 1)
 - `conexus/skills/tutorial/lessons/05-the-board-and-asks.md`: lesson 5, the board and asks (RDR-262 Phase 1)
 - `conexus/skills/tutorial/lessons/06-guardrails.md`: lesson 6, guardrails: the sandbox, a temporary repository and the strictest-wins settings rule (RDR-262 Phase 1)

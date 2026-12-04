@@ -86,6 +86,7 @@ conexus/skills/substantive-critique/SKILL.md 4659
 conexus/skills/tumbler-footnotes/SKILL.md 4159
 conexus/skills/tutorial/SKILL.md 10663
 conexus/skills/tutorial/lessons/01-setup-and-tiers.md 155
+conexus/skills/tutorial/lessons/02-memory-in-practice.md 5313
 conexus/skills/tutorial/lessons/04-a-second-session-and-mail.md 4099
 conexus/skills/tutorial/lessons/05-the-board-and-asks.md 5391
 conexus/skills/tutorial/lessons/06-guardrails.md 4145

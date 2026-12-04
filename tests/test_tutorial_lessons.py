@@ -56,7 +56,6 @@ LESSONS = (
 
 #: Lessons not written yet; their shape check is a strict xfail. Step 4c empties this set.
 _NOT_YET = {
-    "02-memory-in-practice.md",
     "03-agents-and-a-shared-brief.md",
 }
 
