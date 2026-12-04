@@ -22,7 +22,6 @@ developer's own install and service are not found.
 """
 from __future__ import annotations
 
-import ast
 import importlib.util
 import json
 import os

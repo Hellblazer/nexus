@@ -123,16 +123,6 @@ source = "d3c8776f5afa66c2a92c7ea9a474bc228f517b8047fd11bd7775ab37e60c8162"
 path_source = "summary"
 
 [[quarantine]]
-nodeid = "tests/test_session_end_launcher.py::test_hooks_json_session_end_timeout_covers_service_summary"
-kind = "pytest"
-since = 2026-11-28
-deadline = 2026-12-12
-bead = "nexus-2jomg.6"
-reason = "RDR-258 Phase 0 red-run report (develop c6c88465bd): flake candidate, 2026-09-23..2026-11-23"
-source = "d3c8776f5afa66c2a92c7ea9a474bc228f517b8047fd11bd7775ab37e60c8162"
-path_source = "summary"
-
-[[quarantine]]
 nodeid = "tests/test_t2_concurrency.py::test_memory_get_under_concurrent_write_load"
 kind = "pytest"
 since = 2026-11-28

@@ -18,9 +18,6 @@ The contract these tests pin:
 """
 from __future__ import annotations
 
-import ast
-import asyncio
-import contextlib
 import importlib.util
 import json
 import re
@@ -33,8 +30,6 @@ from pathlib import Path
 
 import pytest
 
-from nexus.mcp import channel
-from nexus.mcp.subscriptions import SubscriptionSet
 from tests._platform import scrubbed_env
 
 ROOT = Path(__file__).resolve().parents[2]

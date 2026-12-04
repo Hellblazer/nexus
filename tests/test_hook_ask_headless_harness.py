@@ -153,6 +153,8 @@ def test_the_token_reaches_docker_through_its_environment_and_never_its_argv(tmp
     assert len(calls) == 1, calls
     assert calls[0]["token"] == _TOKEN, "docker was not handed the token through its environment"
     assert not any(_TOKEN in word for word in calls[0]["argv"]), calls[0]["argv"]
+    # A bare ``-e NAME`` makes docker read the value from its own environment; without it the container never gets the token.
+    assert "CLAUDE_CODE_OAUTH_TOKEN" in calls[0]["argv"], calls[0]["argv"]
     assert "run" in calls[0]["argv"], calls[0]["argv"]
 
 

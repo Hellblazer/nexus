@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # owner: plugin
-# guards: conexus/hooks/hooks.json (RDR-258 Phase 6, nexus-2jomg.7)
+# guards: nexus-2jomg.7; conexus/hooks/hooks.json
 # class: U
 """Every command registration in ``hooks.json`` starts and ends well on a machine that has the plugin and nothing else.
 

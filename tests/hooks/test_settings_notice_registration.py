@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # owner: plugin
-# guards: conexus/hooks/hooks.json,conexus/hooks/scripts/settings_notice.py (RDR-258 Phase 6, nexus-2jomg.7)
+# guards: nexus-2jomg.7; conexus/hooks/hooks.json,conexus/hooks/scripts/settings_notice.py
 # class: U
 """Which events start the settings notice, and that nothing else decides whether it prints.
 
@@ -8,6 +8,11 @@ The notice is a ``UserPromptSubmit`` hook because Claude Code on Desktop shows a
 SessionStart one, while the CLI shows both: registered for both, a CLI user would be told twice, registered only for the
 session start, a Desktop user never. These tests start every registration of the two events as ``hooks.json`` declares it,
 in a repository with a settings problem, and read what the user would see.
+
+What is not tested here: how ``hooks.json`` groups the two UserPromptSubmit hooks (the mailbox drain and the notice). Claude Code
+starts each hook as its own process, so the grouping is its business and cannot be observed from outside it; merging the two
+groups would still pass these tests. What can be observed, and is checked, is that the notice's output does not depend on the
+drain: it prints once when the drain has failed.
 """
 from __future__ import annotations
 
