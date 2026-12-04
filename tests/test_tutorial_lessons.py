@@ -15,7 +15,8 @@ Product checks only, each guarding something a learner hits:
   of the same paragraph that starts with ``--``, is an option of that command in the walked tree. A flag in prose outside
   a code span is not read;
 * tools: every ``mcp__plugin_conexus_nexus__<tool>`` and ``mcp__plugin_conexus_nexus-catalog__<tool>`` resolves, whole and
-  case-exact, in that server's ``list_tools()``, read the way tests/test_conexus_readme_counts.py reads it;
+  case-exact, in that server's ``list_tools()``, read the way tests/test_conexus_readme_counts.py reads it. Tool parameter
+  names (``lease_s``, ``keys_pattern`` and the like) are not checked: a lesson that renames one still passes;
 * planted failures: a bad command and a bad tool each fail ``scan`` with an exact ``(kind, message)`` that names the file
   and the name, in a span and in each fence shape;
 * team lessons: the shape rule SKILL.md tells the model to apply to a ``.nexus/tutorial/`` lesson, run over a directory.
@@ -364,6 +365,15 @@ def test_a_planted_bad_option_fails_the_scan() -> None:
     assert scan("x.md", "Run `git commit --allow-empty`.") == []
 
 
+def test_a_real_option_of_another_command_fails_the_scan() -> None:
+    """``--expect`` is a real option, of ``nx ask answer``; on ``nx memory get`` it is unknown. Checking an option against
+    any command in the tree (``o in {x for _, x in _option_pairs()}``) passes both of these, so this fails under that change."""
+    bad = [("option", "x.md: unknown option `--expect` for `nx memory get`")]
+    assert ("nx ask answer", "--expect") in _option_pairs()
+    assert scan("x.md", "`nx memory get --expect v`") == bad
+    assert scan("x.md", "```text\nnx memory get --expect v\n```") == bad
+
+
 #: The five fence shapes; ``{body}`` is the line the fence holds.
 _FENCE_SHAPES = [
     pytest.param("1. Do:\n\n   ```text\n   {body}\n   ```\n", id="indented-under-list-item"),
@@ -454,6 +464,11 @@ def test_a_team_lesson_directory_lists_the_good_file_and_skips_the_one_missing_a
     (team / "notes.txt").write_text("not a lesson", encoding="utf-8")
     statuses = team_lessons(team)
     assert list(statuses.items()) == [("01-good.md", "ok"), ("02-no-check.md", "skipped: missing Check")], f"read {len(statuses)} files"
+
+
+def test_a_lesson_whose_title_number_is_not_its_file_number_fails_its_shape() -> None:
+    assert shape_problem(_TEAM_GOOD, 1) is None
+    assert shape_problem(_TEAM_GOOD.replace("Lesson 1", "Lesson 2"), 1) == "title says lesson 2, file is lesson 1"
 
 
 @pytest.mark.parametrize(
