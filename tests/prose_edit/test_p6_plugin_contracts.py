@@ -9,6 +9,7 @@ reworded sentence changes nothing and a broken contract fails. They replace text
 """
 from __future__ import annotations
 
+import ast
 import importlib.util
 import json
 import re
@@ -146,6 +147,10 @@ def test_the_agents_example_reply_is_taken_whole_by_the_filter_machinery() -> No
     lengthening = [e for e in proposal["edits"] if len(e["new"]) > len(e["old"])]
     assert lengthening
     assert all(not brief.is_cut(e["old"], e["new"], False) for e in lengthening)
+    # the example is what the model copies, so it must show the parse row's prefix on the edit and on a query
+    prefixes = ("noun stack:", "coined verb:", "inanimate subject:", "dependency:", "optional word:")
+    assert all(e["reason"].startswith(prefixes) for e in lengthening), lengthening
+    assert any(q["text"].startswith(prefixes) for q in proposal["queries"]), proposal["queries"]
 
 
 # ---------------------------------------------------------------------------
@@ -238,11 +243,33 @@ def test_a_shipped_script_runs_under_isolated_python_with_no_nexus(script: Path)
     assert "ImportError" not in done.stderr and "ModuleNotFoundError" not in done.stderr
 
 
-def test_a_script_that_imports_outside_the_stdlib_fails_the_isolated_run(tmp_path: Path) -> None:
-    """The check can fail: a copy of memory.py with one extra import of a third-party package is refused."""
-    mutated = tmp_path / "memory.py"
+def _imports_outside_stdlib(source: str, siblings: set[str]) -> set[str]:
+    """Every module a script imports in any scope (module level, inside a function or a try) that a bare Python lacks."""
+    found: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            found |= {a.name.split(".")[0] for a in node.names}
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            found.add(node.module.split(".")[0])
+    return found - set(sys.stdlib_module_names) - {"__future__"} - siblings
+
+
+@pytest.mark.parametrize("script", SHIPPED_SCRIPTS, ids=lambda p: p.name)
+def test_no_scope_of_a_shipped_script_imports_outside_the_stdlib(script: Path) -> None:
+    """``--help`` reaches only module-level imports. An import inside a function runs when the author reaches that
+    verb, so every scope is read: nothing but the standard library and the scripts beside it."""
+    siblings = {p.stem for p in SHIPPED_SCRIPTS}
+    assert _imports_outside_stdlib(script.read_text(encoding="utf-8"), siblings) == set()
+
+
+def test_an_import_inside_a_function_is_found_and_a_module_level_one_fails_the_isolated_run(tmp_path: Path) -> None:
+    """Both checks can fail: a third-party import hidden in a function of memory.py is found by the scope walk, and one
+    at module level fails the isolated run."""
     source = (SCRIPTS / "memory.py").read_text(encoding="utf-8")
     assert "from __future__ import annotations\n" in source
+    hidden = source + "\n\ndef _p6_probe() -> None:\n    import yaml  # noqa: F401\n"
+    assert _imports_outside_stdlib(hidden, {p.stem for p in SHIPPED_SCRIPTS}) == {"yaml"}
+    mutated = tmp_path / "memory.py"
     mutated.write_text(
         source.replace("from __future__ import annotations\n", "from __future__ import annotations\nimport yaml\n", 1),
         encoding="utf-8",
