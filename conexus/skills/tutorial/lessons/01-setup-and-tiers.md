@@ -13,7 +13,7 @@ nx collection list
 
 `nx settings show` prints each setting with its value and the source label it came from. `nx collection list` prints the T3 collections you have, with the model each one uses.
 
-A code collection is a row with `code` in the CONTENT_TYPE column of `nx collection list`. If there is none, nothing is indexed for this repository yet. This lesson indexes nothing; the [getting-started indexing lesson](https://hellblazer.github.io/nexus/getting-started.html#l1) teaches it.
+A code collection is a row with `code` in the CONTENT_TYPE column of `nx collection list`. If there is none, no code is indexed for this repository yet. This lesson indexes nothing; the [getting-started indexing lesson](https://hellblazer.github.io/nexus/getting-started.html#l1) teaches it.
 
 ## Check
 

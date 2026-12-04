@@ -125,8 +125,8 @@ def extract_commands(text: str) -> list[str]:
 
 
 def extract_tools(text: str) -> list[str]:
-    """Each ``mcp__plugin_conexus_nexus[-catalog]__<token>`` as written, the token taken whole (trailing ``.``, ``-``, ``_`` dropped)."""
-    return [m.group(1) + m.group(2).rstrip("._-") for m in _TOOL.finditer(text)]
+    """Each ``mcp__plugin_conexus_nexus[-catalog]__<token>`` as written, the token taken whole (a trailing ``.`` or ``-`` dropped; a trailing ``_`` is part of the name and fails)."""
+    return [m.group(1) + m.group(2).rstrip(".-") for m in _TOOL.finditer(text)]
 
 
 def resolves(command: str) -> bool:
@@ -263,10 +263,16 @@ def test_planted_bad_command_in_a_fence_fails_the_scan(text: str) -> None:
 def test_a_fence_closes_and_text_after_it_is_scanned_again() -> None:
     text = "   ```text\n   nx doctor\n   ```\n\nThen `nx memory remove` fails.\n"
     assert scan("x.md", text) == [("command", "x.md: unknown command `nx memory remove`")]
-    assert scan("x.md", "```nx doctor``` and `nx memory delete`") == []
+    # Prose after a closed fence is outside it: a bare command there is prose, not a command to resolve. A fence that
+    # never closed would swallow the prose and scan it as fenced text, which flags the bad command.
+    assert scan("x.md", "```text\nnx doctor\n```\nrun nx memory remove in prose") == []
+    assert extract_commands("```text\nnx doctor\n```\nrun nx memory remove in prose") == ["nx doctor"]
+    # Three backticks and more text on one line are an inline span, not a fence: its command is scanned. Read as an unclosed
+    # fence it would run to the end and hide the bad command.
+    assert scan("x.md", "```nx memory remove``` and `nx doctor`") == [("command", "x.md: unknown command `nx memory remove`")]
 
 
-@pytest.mark.parametrize("name", ["Scratch", "scratch-delete", "scratch.delete", "SCRATCH", "scratchx"])
+@pytest.mark.parametrize("name", ["Scratch", "scratch-delete", "scratch.delete", "SCRATCH", "scratchx", "scratch_"])
 def test_a_tool_name_is_taken_whole_and_compared_exactly(name: str) -> None:
     assert scan("x.md", f"`{_TOOL_PREFIX}{name}`") == [("tool", f"x.md: unknown tool `{_TOOL_PREFIX}{name}`")]
     assert scan("x.md", f"call {_TOOL_PREFIX}scratch.") == []
