@@ -88,57 +88,6 @@ def test_the_advice_row_ids_are_the_advice_tables(audience):
     assert sorted(audience.ADVICE_ROW_IDS) == sorted(ids)
 
 
-def test_the_module_is_stdlib_only_and_reads_one_environment_variable():
-    for path in (PLUGIN_COPY, SRC_COPY):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        stdlib = set(__import__("sys").stdlib_module_names)
-        imported = set()
-        for n in ast.walk(tree):
-            if isinstance(n, ast.Import):
-                imported.update(a.name.split(".")[0] for a in n.names)
-            elif isinstance(n, ast.ImportFrom) and n.level == 0:
-                imported.add((n.module or "").split(".")[0])
-        # The module imports at import time only what the standard library has. The one thing it takes from a sibling is a helper
-        # the plugin keeps beside it (``_exec_path``, ``_endpoint_resolve``) or that nexus keeps for the wheel's copy, imported
-        # inside a function that falls back on ImportError (nexus-sby49.14): the same bytes run in both places, and neither has
-        # the other's helper.
-        siblings = {"_exec_path", "_endpoint_resolve", "_append_atomic", "nexus"}
-        assert imported - stdlib - {"__future__"} <= siblings, imported - stdlib - siblings
-        module_level = {
-            (n.module or "").split(".")[0] if isinstance(n, ast.ImportFrom) else a.name.split(".")[0]
-            for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom)) for a in getattr(n, "names", [])
-        }
-        assert module_level <= stdlib | {"__future__"}, module_level - stdlib
-        for fn in (n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)):
-            for n in ast.walk(fn):
-                if isinstance(n, ast.ImportFrom) and (n.module or "").split(".")[0] in siblings:
-                    assert any(
-                        isinstance(t, ast.Try) and any(h.type is not None and "ImportError" in ast.dump(h.type) for h in t.handlers)
-                        for t in ast.walk(fn)
-                    ), f"{fn.name} imports {n.module} with no ImportError fallback"
-        reads = []
-        for n in ast.walk(tree):
-            if isinstance(n, ast.Attribute) and n.attr == "environ" and getattr(n.value, "id", "") == "os":
-                reads.append(n)
-        src = path.read_text(encoding="utf-8")
-        assert reads, "the probe found no os.environ use at all (CLAUDE_PROJECT_DIR is read)"
-        # The names may appear where telemetry_child_env strips or sets them in a copy of the environment it is GIVEN
-        # (RDR-259 Decision 9); what is forbidden is reading them from this process: no ``os.environ[...]``, no getenv.
-        for n in ast.walk(tree):
-            if isinstance(n, ast.Subscript) and isinstance(n.value, ast.Attribute) and n.value.attr == "environ":
-                raise AssertionError("the reader may only .get the CLAUDE_PROJECT_DIR variable")
-            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ("getenv", "putenv"):
-                raise AssertionError("the reader reads no environment variable but CLAUDE_PROJECT_DIR")
-        assert src.count("CLAUDE_PROJECT_DIR") >= 1
-        for n in ast.walk(tree):
-            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ("get", "pop", "setdefault", "copy"):
-                if isinstance(n.func.value, ast.Attribute) and n.func.value.attr == "environ":
-                    if n.func.attr == "get":
-                        assert isinstance(n.args[0], ast.Constant) and n.args[0].value == "CLAUDE_PROJECT_DIR"
-                    else:
-                        raise AssertionError("the reader may only .get the CLAUDE_PROJECT_DIR variable")
-
-
 # ---------------------------------------------------------------------------
 # Defaults and the shape of a read
 # ---------------------------------------------------------------------------

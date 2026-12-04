@@ -25,17 +25,16 @@ For every hook script under ``conexus/hooks/scripts/`` that imports ``_audience`
    (a standalone ``main()``), or one only ever called from covered functions.
 
 The checker is exercised on fixture sources below, so a lint that stopped
-looking would fail here, and on every script, with a non-vacuity count.
+looking would fail here. The real scripts are no longer read as text: the
+behaviour (a registered hook exits 0 with the helper missing) is run by
+tests/test_p6_audience_contracts.py.
 """
 from __future__ import annotations
 
 import ast
-import pathlib
 
 import pytest
 
-PROJECT_ROOT = pathlib.Path(__file__).parent.parent
-SCRIPTS = PROJECT_ROOT / "conexus" / "hooks" / "scripts"
 
 #: imported name -> what its fallback must answer.
 SAFE_ANSWER: dict[str, object] = {
@@ -301,30 +300,3 @@ def test_the_checker_passes_the_two_accepted_shapes():
 def test_the_checker_fails_each_unsafe_shape(label, source, needle):
     found = violations(source)
     assert any(needle in v for v in found), (label, found)
-
-
-# ---------------------------------------------------------------------------
-# Every real script
-# ---------------------------------------------------------------------------
-
-
-def _scripts() -> list[pathlib.Path]:
-    return sorted(p for p in SCRIPTS.rglob("*.py") if p.name != "_audience.py" and "__pycache__" not in p.parts)
-
-
-def test_every_script_that_imports_the_audience_helper_does_it_safely():
-    examined = 0
-    for path in _scripts():
-        source = path.read_text(encoding="utf-8")
-        if "_audience" not in source:
-            continue
-        examined += 1
-        bad = violations(source)
-        assert bad == [], f"{path.relative_to(PROJECT_ROOT)}: {bad}"
-    assert examined >= 1, "no script imports _audience: the lint examined nothing"
-
-
-def test_the_git_guard_is_among_the_scripts_examined():
-    guard = SCRIPTS / "routing" / "subagent_git_write_requires_orchestrator.py"
-    assert "from _audience import" in guard.read_text(encoding="utf-8")
-    assert guard in _scripts()

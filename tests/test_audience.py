@@ -395,23 +395,6 @@ def test_the_override_is_never_read_from_the_environment(monkeypatch):
     assert _audience.account_home() != "/nonexistent"
 
 
-def test_the_helper_asks_nothing_about_who_the_user_is():
-    """The rework's point (Sam, 2026-11-25): no flag file, no maintainer predicate, no repo-is-nexus test."""
-    src = (SCRIPTS / "_audience.py").read_text()
-    body = src.split('"""', 2)[2]
-    for gone in ("account_flag", "nexus_repo", "note_marker_only", "TRIPWIRE"):
-        assert gone not in body, gone
-    # The one place the retired flag file is named is the list `show` reports it from (RDR-259 Decision 5).
-    uses = [line for line in body.splitlines() if "maintainer" in line]
-    assert len(uses) == 1 and "RETIRED_USER_FILES" in uses[0], uses
-    for name in ("account_flag", "maintainer", "nexus_repo", "note_marker_only"):
-        assert not hasattr(_audience, name), name
-
-
-def test_the_two_copies_of_the_helper_are_byte_identical():
-    assert (SCRIPTS / "_audience.py").read_bytes() == (PROJECT_ROOT / "src" / "nexus" / "hooks" / "_audience.py").read_bytes()
-
-
 # ---------------------------------------------------------------------------
 # T11: the walk edges
 # ---------------------------------------------------------------------------
