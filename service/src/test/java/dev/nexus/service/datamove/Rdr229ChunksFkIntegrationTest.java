@@ -580,7 +580,7 @@ class Rdr229ChunksFkIntegrationTest extends Rdr229SwapMovesFixtures {
      */
     @Test
     void theWorkerRoleOwnsTheRegistryAndEveryLeafAndAProductionLeafValidateIsSetBased() throws Exception {
-        seed("owner");
+        Tenants seeded = seed("owner");
         registerSwaps();
         // a leaf created after the migration, the way the service creates it (nexus_svc calling the SECURITY DEFINER function)
         String lateTenant = "p33c-owner-leaf-" + System.nanoTime();
@@ -600,7 +600,10 @@ class Rdr229ChunksFkIntegrationTest extends Rdr229SwapMovesFixtures {
         assertThat(chunkLeaves()).as("non-vacuity: chunks has leaves").hasSizeGreaterThanOrEqualTo(2);
 
         runSwaps(new VerifyingFinisher());
-        String leaf = chunkLeaves().get(0);
+        // The leaf this test seeded, found by name. Not chunkLeaves().get(0): the late tenant's leaf above is empty and its name hashes
+        // System.nanoTime(), so about 0.3% of runs it sorts first and the row check fails (develop 0954d1379e, run 47404669666).
+        String leaf = bgeLeafOf(seeded.catalogDocumentChunks());
+        assertThat(chunkLeaves()).as("the seeded tenant's leaf is a chunks leaf").contains(leaf);
         long rows = ctx().fetchCount(table("nexus", leaf));
         assertThat(rows).as("non-vacuity: the leaf has rows, so a per-row fallback would probe the registry").isPositive();
         String text = onCompleteOf(Rdr229ChunksFk.LEAF_LABEL_PREFIX + leaf);
@@ -620,6 +623,20 @@ class Rdr229ChunksFkIntegrationTest extends Rdr229SwapMovesFixtures {
             assertThat(probes).as("the VALIDATE as %s scanned the registry %d times for %d rows: a handful at most is the set-based check (the per-row fallback "
                 + "scans it about once per row; the control in Rdr229ChunksFkHardeningIntegrationTest shows it)", worker, probes, rows)
                 .isLessThanOrEqualTo(3L);
+        }
+    }
+
+    /** The tenant's leaf under the model the seeds write, as {@code nexus.partition_name('chunks', model, tenant)} names it. */
+    static String bgeLeafOf(String tenant) {
+        return "chunks_m" + sha256Hex(StampMoveSeeds.BGE).substring(0, 8) + "_t_" + sha256Hex(tenant).substring(0, 16);
+    }
+
+    private static String sha256Hex(String s) {
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                .digest(s.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
         }
     }
 
