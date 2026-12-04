@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import pytest
 
+from nexus.session_start_guidance import GUIDANCE_IMPERATIVE
 from tests.hooks._registered import Box, matching
 
 #: ``nx-hook`` for this box: the preflight and the guidance verbs run this checkout's own implementation, every other verb
@@ -28,8 +29,8 @@ else:
 """
 
 _FAILED = "## nx Preflight: FAILED"
-#: A sentence of the routing guidance the ``session-start`` verb emits; it must come once and after the marker.
-_GUIDANCE = "Conexus skills and agents carry this project's accumulated practice"
+#: The lead of the routing guidance the ``session-start`` verb emits (taken from the product's own text); it must come once and after the marker.
+_GUIDANCE = GUIDANCE_IMPERATIVE.split(":")[0]
 
 
 @pytest.fixture(scope="module")

@@ -108,6 +108,13 @@ def test_a_deciding_hook_is_actually_wired_somewhere(hook_name: str) -> None:
     )
 
 
+#: The Claude Code release the tier rule was read and measured against. This module asserts a fact about a FILE in order to
+#: enforce a fact about the HARNESS, and only the first half is checked here. If a later CLI lets `mcp_tool` carry a verdict,
+#: or changes which events read one, these tests keep enforcing a rule that has stopped being true and nothing says so.
+#: Re-read the hooks guide when this is far behind the CLI in use; `tests/hooks/test_deciding_verbs_end_to_end.py` is the
+#: nearest thing to a behavioural check and it still only proves the command tier works, never that the tool tier does not.
+_VERIFIED_AGAINST_CLI = "2.1.278"  # 2026-09-20
+
 #: One payload per registered hook (``HOOK_TOOLS``): the input most likely to make it return a verdict, and whether a run on
 #: it must print anything (a context-only hook that printed nothing would make the probe vacuous). A hook missing here fails
 #: the test below, so a new hook cannot be registered without being classified by what it actually returns.
