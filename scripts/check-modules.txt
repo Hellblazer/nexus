@@ -81,7 +81,6 @@ tests/test_install_census_core_is_bootstrap_safe.py
 tests/test_install_census_ps_twin.py
 tests/test_install_census_twins_agree.py
 tests/test_local_agent_copies.py
-tests/test_mode_string_site_census.py
 tests/test_native_boot_shapes_smoke_lint.py
 tests/test_native_libs_mac_abi_floor_pin.py
 tests/test_native_smoke_scratch_dir_lint.py

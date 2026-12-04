@@ -16,8 +16,13 @@ from _check_review_fixture import UNTIL, check, commit, git, load
 cr = load()
 REPO = Path(__file__).resolve().parents[2]
 PHASE3 = ("scripts/sleep_ratchet.py", "scripts/ddl_ratchet.py", "scripts/file_size_ratchet.py", "scripts/context_budgets.py")
-#: RDR-258 Phase 0 step 5: the numeric checks that print their line in the lint legs' log (the parse census, the host-harness lint)
-CENSUS = ("tests/_collection_name_census_report.py", "tests/test_host_harness_scratch_scope_lint.py")
+#: RDR-258 Phase 0 step 5: the numeric checks that print their line in the lint legs' log, each with the name its line starts with
+#: (the parse census, the host-harness lint, then lines 3 to 20 of Sam's 2026-12-04 ruling)
+CENSUS = {
+    "tests/_collection_name_census_report.py": "collection_name_parse_census",
+    "tests/test_host_harness_scratch_scope_lint.py": "host_harness_scratch_scope_lint",
+    "tests/test_mode_string_site_census.py": "mode_string_site_census",
+}
 
 
 def test_the_four_phase_3_scripts_are_numeric_modules_beside_storage_touch():
@@ -27,6 +32,13 @@ def test_the_four_phase_3_scripts_are_numeric_modules_beside_storage_touch():
 @pytest.mark.parametrize("path", [*PHASE3, *CENSUS])
 def test_each_real_script_is_seen_as_carrying_an_alarm_line(path):
     assert cr.has_alarm_line(path, (REPO / path).read_text(encoding="utf-8")), path
+
+
+@pytest.mark.parametrize(("path", "name"), sorted(CENSUS.items()))
+def test_each_lint_leg_check_is_read_under_the_name_its_line_prints(path, name):
+    """The review finds a check's value line by this name: the module must print it (a quoted constant) and the review must key on it."""
+    assert f'"{name}"' in (REPO / path).read_text(encoding="utf-8"), path
+    assert name in Path(path).stem or cr.NUMERIC_VALUE_KEYS[path] == name, path
 
 
 @pytest.mark.parametrize(("path", "text", "expect"), [

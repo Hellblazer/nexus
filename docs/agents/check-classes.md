@@ -162,7 +162,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 
 ## The table
 
-348 modules: 122 class U, 226 class A.
+349 modules: 122 class U, 227 class A.
 
 | Module | Class | Owner | Why |
 | --- | --- | --- | --- |
@@ -379,7 +379,8 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_migration_rehearsal_package_upgrade_env_allowlist_lint.py` | A | release | rehearsal harness forwards a timeout variable |
 | `tests/test_mineru_child_probe_isolation_lint.py` | A | test-harness | tests do not spawn the real MinerU probe |
 | `tests/test_mode_declarations_are_explicit.py` | A | test-harness | tests that name cloud embedders opt into the cloud fixture (RDR-258 table: A, apparatus) |
-| `tests/test_mode_string_site_census.py` | A | client | census of client sites that branch on the engine's mode string: a code-shape rule |
+| `tests/test_mode_string_site_census.py` | A | client | census of client sites that branch on the engine's mode string: a code-shape rule; the count is report mode, fails only above 49 sites (Sam 2026-12-04) |
+| `tests/test_mode_string_site_census_report_mode.py` | A | client | tests of the mode-string census's report mode and its 49 alarm line |
 | `tests/test_module_seam.py` | A | test-harness | a test's fake stays inside the module under test (RDR-258 table: A, apparatus) |
 | `tests/test_native_boot_shapes_smoke_lint.py` | A | ci | pins on the native boot-shapes smoke script |
 | `tests/test_native_image_embedded_libs.py` | U | engine | the native binary embeds each platform library once; a wrong set ships to users (RDR-258: native embedded resources) |
