@@ -14,7 +14,7 @@ Follow in order. The releaser is **Sam**: AI preps + validates; Sam pushes the t
 **Removed in cleanup step 11 (nexus-0r1uz), numbering left as it was:** Step 3
 (the local-candidate `--shakeout` gate and the `--candidate-migration` populated-store
 rehearsal) and Step 3c (the published-client write leg) went with the scripts and
-harness modes they ran. Steps that remain: 1, 1b, 2, 2b, 3b, 3e, 3f, 3g, 3h, 3i, 4, 5, 5b, 5c, 6, 6.1, 6.2, 7.
+harness modes they ran. Steps that remain: 1, 1b, 2, 2b, 3b, 3e, 3f, 3g, 3h, 3i, 3j, 4, 5, 5b, 5c, 6, 6.1, 6.2, 7.
 
 ### 1. Decide whether a cut is needed (drift check)
 
@@ -61,7 +61,7 @@ The Java CI (`service-ci.yml`) is a required check on `main`, but nothing gates 
 
 ### 2b. Start the pre-tag gates together on the frozen tree
 
-The gates that take machine time start at the same time on `TAG_SHA`, not one after another: the chas suite of Step 2 when one is needed, the Windows dispatch run of Step 3f, the three legs of Step 3h, and the cloud leg once it is part of the cut. Steps 3e and 3g are reads of the tree and take seconds. None of these gates reads another's result, so running them together changes when each finishes, not what it checks. The cut waits for all of them; any red stops it (see Step 1b for what a red means for the tag commit). On 0.1.196 the gates were about two hours of machine time, and the wall clock went to serial waits for a green develop and to reruns after the tree moved.
+The gates that take machine time start at the same time on `TAG_SHA`, not one after another: the chas suite of Step 2 when one is needed, the Windows dispatch run of Step 3f, the three legs of Step 3h, the candidate route sweep of Step 3j, and the cloud leg once it is part of the cut. Steps 3e and 3g are reads of the tree and take seconds. None of these gates reads another's result, so running them together changes when each finishes, not what it checks. The cut waits for all of them; any red stops it (see Step 1b for what a red means for the tag commit). On 0.1.196 the gates were about two hours of machine time, and the wall clock went to serial waits for a green develop and to reruns after the tree moved.
 
 When the cut changes the cut or release machinery itself (the engine release workflow, the promote and floor scripts, the rehearsal harness), rehearse the whole flow end to end in isolation first, as the `release` skill's Step 0c paragraph describes; build the missing rehearsal when you find the gap, do not file it.
 
@@ -356,6 +356,30 @@ deploy relay confirms the tag is live, rerun it without those flags and with `--
 for the client's own ledger entries), which fails on any route the cloud still lacks: that rerun is the real test, and it
 gates the client tag push. Paste both reports, from the
 `examined` line to the verdict line, onto the cut bead.
+
+### 3j. PRE-TAG: every cloud-leg route against the candidate engine (BLOCKING; local, no cloud, no window)
+
+Step 3i runs the candidate client against the OLD cloud engine, and the leg drives a route only when a wire-ledger entry
+names it, so a probe written against an old schema never meets the new engine's constraints before the tag. 0.1.203's
+live-tuple unique index and validated `collection_id` check met the old probes for the first time in production
+(2026-11-25, nexus-clfse.1). This step runs every route probe in the leg's `ROUTE_MAP`, plus the fixed core, against the
+engine jar of the tree you will tag. Start it with the other gates in Step 2b, in the tag worktree (`TAG_TREE`):
+
+```bash
+cd "$TAG_TREE"                       # clean, at TAG_SHA
+scripts/build-gate-jar.sh            # the candidate engine: service/target/nexus-service-1.0-SNAPSHOT.jar
+uv build --wheel -o dist-candidate/  # the candidate client, from the same tree
+tests/e2e/cloud-leg.sh --local-vs-local --all-routes --wheel dist-candidate/conexus-*.whl
+```
+
+`--all-routes` needs `--local-vs-local` and refuses `--core-only`, `--require-deployed`, `--release`, `--ledger` and
+`--accept-skip`: it reads no ledger and has no way to skip a route. Two tenants share one loopback engine, so nothing
+leaves the machine and no window or credential is involved. Any `FAIL`, a route the client never called, or a report
+that ends `CLOUD LEG FAILED` blocks the tag, and Step 1b's red rule applies (fix on develop, freeze a new commit, run
+every gate again). A probe that fails here is a stale probe or an engine regression: read the step's status before
+deciding which, and fix the probe in `tests/e2e/lib/cloud_leg_route_snippets.py` rather than excusing it. Paste the report,
+from the `examined` line to the verdict line, onto the cut bead. This step does not replace Step 3i: the edge, the CDN and
+the deployed engine are still the cloud leg's to test.
 
 ### 4. Push the tag (Sam, or the AI on Sam's go for the release)
 

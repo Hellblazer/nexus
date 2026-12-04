@@ -472,11 +472,21 @@ def parse_pairs(items: list[str], what: str) -> dict[str, str]:
 
 def build_plan(run: str, ledger: Path | None, release: str | None, *, core_only: bool = False,
                accept_skip: dict[str, str] | None = None, no_ledger_ok: str = "",
-               cloud_engine: str | None = None, require_deployed: bool = False) -> dict[str, Any]:
+               cloud_engine: str | None = None, require_deployed: bool = False, all_routes: bool = False) -> dict[str, Any]:
     """The step plan. *cloud_engine* is the engine release the cloud runs (``X.Y.Z``, from :func:`read_cloud_engine`);
     given, a ledger route whose engine tag is later is skipped rather than driven (nexus-h4hge), so a run before the
     deploy needs no ``--core-only``. ``None`` (the local-vs-local self-test) drives every mapped route. *require_deployed*
-    (the gating rerun after the deploy) makes any such skip a failure of the plan."""
+    (the gating rerun after the deploy) makes any such skip a failure of the plan. *all_routes* (nexus-clfse.1, the local
+    pre-tag sweep) is the fixed core plus one step per route in ROUTE_MAP, whatever the ledger names: a probe written
+    against an old schema meets the candidate engine's constraints before the tag, not when some unrelated ledger entry
+    happens to name its route. It is never a cloud run, so it refuses the cloud and ledger options."""
+    if all_routes:
+        bad = [flag for flag, on in (("--cloud-engine", cloud_engine is not None), ("--require-deployed", require_deployed),
+                                      ("--core-only", core_only), ("--accept-skip", bool(accept_skip)),
+                                      ("--release", release is not None)) if on]
+        if bad:
+            raise Refusal(f"--all-routes is the local candidate sweep (every mapped route, no ledger, no cloud): "
+                          f"not with {', '.join(bad)}")
     if require_deployed and (core_only or cloud_engine is None):
         raise Refusal("--require-deployed needs a cloud run that drives the ledger (not --core-only, not --local-vs-local)")
     if not RUN_ID_RE.match(run):
@@ -487,7 +497,9 @@ def build_plan(run: str, ledger: Path | None, release: str | None, *, core_only:
         if deployed is None:
             raise Refusal(f"the cloud engine {cloud_engine!r} is not X.Y.Z")
     entries: list[Any] = []
-    if ledger is not None and (not core_only or Path(ledger).is_file()):
+    if all_routes:
+        pass   # the ledger is not read: the sweep does not depend on it
+    elif ledger is not None and (not core_only or Path(ledger).is_file()):
         entries = ledger_entries(ledger, release)
     elif ledger is None and not core_only:
         raise Refusal("a full run needs the wire ledger (--ledger), or --core-only")
@@ -496,7 +508,9 @@ def build_plan(run: str, ledger: Path | None, release: str | None, *, core_only:
     skipped: list[tuple[str, str]] = []
     unmapped: list[tuple[str, str]] = []
     not_driven = 0
-    if core_only:
+    if all_routes:
+        rsteps = [Step(**{**asdict(m), "origin": f"all-routes {r}"}) for r, m in ROUTE_MAP.items()]
+    elif core_only:
         not_driven = len(entry_routes(entries))
     else:
         rsteps, skipped, unmapped = release_steps(entries, accept_skip, deployed)
@@ -516,7 +530,7 @@ def build_plan(run: str, ledger: Path | None, release: str | None, *, core_only:
     return {"run": run, "label": f"cloudleg-{run}", "steps": [asdict(s) for s in steps],
             "skipped": [list(x) for x in skipped], "unmapped": [list(x) for x in unmapped], "failures": failures,
             "ledger_entries": len(entries), "ledger_driven": len(driven), "routes_driven": len(rsteps),
-            "core_only": core_only, "release": release, "no_ledger_ok": no_ledger_ok, "not_driven_routes": not_driven,
+            "core_only": core_only, "all_routes": all_routes, "release": release, "no_ledger_ok": no_ledger_ok, "not_driven_routes": not_driven,
             "cloud_engine": _ver(deployed) if deployed else None, "require_deployed": require_deployed,
             "not_deployed_routes": sum(1 for _k, why in skipped if why.startswith("SKIPPED, engine tag")),
             "floor": core_floor(steps)}
@@ -876,9 +890,12 @@ def compare(plan: dict[str, Any], local: list[dict[str, Any]], cloud: list[dict[
             refused += 1
         if step["core"] and not step["cleanup"] and verdict in {"PASS", "PASS-both-refused", "EXPECTED-RED"}:
             core_ok += 1
-    footer = [f"ledger entries driven: {plan.get('ledger_driven', 0)} of {plan.get('ledger_entries', 0)} "
-              f"(routes driven: {plan.get('routes_driven', 0)}; "
-              + (f"release {plan['release']}" if plan.get("release") else "## Unshipped") + ")"]
+    if plan.get("all_routes"):
+        footer = [f"ALL-ROUTES sweep: {plan.get('routes_driven', 0)} mapped routes driven, independent of the wire ledger"]
+    else:
+        footer = [f"ledger entries driven: {plan.get('ledger_driven', 0)} of {plan.get('ledger_entries', 0)} "
+                  f"(routes driven: {plan.get('routes_driven', 0)}; "
+                  + (f"release {plan['release']}" if plan.get("release") else "## Unshipped") + ")"]
     if plan.get("no_ledger_ok"):
         footer.append(f"no ledger entries accepted: {plan['no_ledger_ok']}")
     if plan.get("core_only"):
@@ -923,6 +940,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-ledger-entries-ok", default=""); p.add_argument("--out", required=True)
     p.add_argument("--cloud-engine")  # X.Y.Z from `cloud-engine`; unset = drive every mapped route (local-vs-local)
     p.add_argument("--require-deployed", action="store_true")
+    p.add_argument("--all-routes", action="store_true")  # the local pre-tag sweep: every ROUTE_MAP route, no ledger, no cloud
     ce = sub.add_parser("cloud-engine"); ce.add_argument("--cred-dir", required=True)  # prints the cloud's X.Y.Z
     r = sub.add_parser("run-slot"); r.add_argument("--plan", required=True); r.add_argument("--slot", required=True)
     r.add_argument("--sandbox", required=True); r.add_argument("--host", required=True); r.add_argument("--workdir", required=True)
@@ -955,13 +973,13 @@ def main(argv: list[str] | None = None) -> int:
         if a.cmd == "plan":
             plan = build_plan(a.run, Path(a.ledger) if a.ledger else None, a.release, core_only=a.core_only,
                               accept_skip=parse_pairs(a.accept_skip, "--accept-skip"), no_ledger_ok=a.no_ledger_entries_ok.strip(),
-                              cloud_engine=a.cloud_engine, require_deployed=a.require_deployed)
+                              cloud_engine=a.cloud_engine, require_deployed=a.require_deployed, all_routes=a.all_routes)
             Path(a.out).write_text(json.dumps(plan, indent=1), encoding="utf-8")
             nd = (f", {plan['not_deployed_routes']} not deployed on the cloud engine {plan['cloud_engine']}"
                   if plan["cloud_engine"] else "")
             print(f"plan: {len(plan['steps'])} steps ({plan['floor']} floor), {plan['ledger_entries']} ledger entries "
                   f"({plan['routes_driven']} routes driven, {len(plan['unmapped'])} unmapped, {len(plan['skipped'])} skipped{nd})"
-                  + ("; CORE-ONLY" if plan["core_only"] else ""))
+                  + ("; CORE-ONLY" if plan["core_only"] else "") + ("; ALL-ROUTES" if plan["all_routes"] else ""))
             return 0
         if a.cmd == "cloud-engine":
             url = _read_file(Path(a.cred_dir) / "service_url")
