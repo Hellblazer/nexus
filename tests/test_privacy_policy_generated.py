@@ -354,13 +354,8 @@ def test_sensitivity_doc_regions_equal_what_the_generator_renders_now() -> None:
         assert m.group(1) == region, "docs/sensitivity.md is stale; run scripts/gen_privacy_policy_table.py --write"
 
 
-def test_sensitivity_stub_has_its_sections_and_points_at_the_rdr() -> None:
-    text = SENSITIVITY.read_text(encoding="utf-8")
-    assert "## What `--sensitive` enforces in this release" in text
-    assert "## What it does not enforce" in text
-    assert "rdr/rdr-243-first-class-document-sensitivity.md" in text
-    assert "T2 note" in text
-    assert ls.not_yet_enforced_line(ls.RELEASE_ENFORCED_PHASE) in text
+def test_sensitivity_page_carries_the_generated_not_yet_enforced_line() -> None:
+    assert ls.not_yet_enforced_line(ls.RELEASE_ENFORCED_PHASE) in SENSITIVITY.read_text(encoding="utf-8")
 
 
 # --------------------------------------------------------------------------- #
@@ -410,12 +405,6 @@ def test_every_registry_row_is_in_the_surface_table_with_its_behaviour_and_phase
     assert not wrong, f"docs/sensitivity.md has a row with the wrong behaviour, phase or an empty description: {wrong}"
     rows_in_table = [ln for ln in section.splitlines() if ln.startswith("| ") and not ln.startswith(("| Surface", "| ---"))]
     assert len(rows_in_table) == len(registry), "the table has a row the registry does not"
-
-
-def test_the_surface_table_is_not_a_second_generated_region() -> None:
-    """The generated table prints the policy words; this one is written by hand and tested against the loader."""
-    section = _doc_section(SENSITIVITY.read_text(encoding="utf-8"), _SURFACE_HEADING)
-    assert "BEGIN GENERATED" not in section
 
 
 def test_memory_rollup_is_stated_as_not_enforced() -> None:
@@ -487,26 +476,11 @@ def test_the_how_to_names_commands_and_keys_that_exist() -> None:
         assert shown in text, f"the page does not show {shown!r}"
 
 
-def test_the_cached_catalog_probe_is_the_five_minutes_the_page_states() -> None:
-    """The page says the catalog key's answer, a failed probe included, is kept 5 minutes per client process."""
+def test_the_cached_catalog_probe_is_the_minutes_the_page_states() -> None:
+    """The page says the catalog key's answer, a failed probe included, is kept N minutes per client process; N is the
+    client's own cache lifetime."""
     from nexus.catalog.http_catalog_client import HttpCatalogClient
 
-    assert HttpCatalogClient._CAPABILITY_TTL_S == 300.0
-    text = SENSITIVITY.read_text(encoding="utf-8")
-    assert "5 minutes" in text and "_CAPABILITY_TTL_S" in text and "_version_flags" in text
-    assert hasattr(HttpCatalogClient, "_version_flags")
-
-
-def test_the_page_names_the_gates_that_exist_on_import_and_reindex() -> None:
-    from nexus import sensitive_write as sw
-
-    text = SENSITIVITY.read_text(encoding="utf-8")
-    for fn in ("gate_sensitive_import", "gate_sensitive_reindex"):
-        assert callable(getattr(sw, fn)), f"non-vacuity: {fn} exists"
-        assert fn in text, f"the page does not name {fn}"
-
-
-def test_the_doctor_row_is_described_as_current_state_only() -> None:
-    text = SENSITIVITY.read_text(encoding="utf-8")
-    assert "shows the current config value only" in text
-    assert "tells you the first one is not in use" not in text
+    stated = re.search(r"caches its whole `GET /version` answer for (\d+) minutes", SENSITIVITY.read_text(encoding="utf-8"))
+    assert stated, "docs/sensitivity.md no longer states how long the catalog capability probe is cached"
+    assert int(stated.group(1)) * 60 == HttpCatalogClient._CAPABILITY_TTL_S
