@@ -162,7 +162,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 
 ## The table
 
-353 modules: 122 class U, 231 class A.
+354 modules: 122 class U, 232 class A.
 
 | Module | Class | Owner | Why |
 | --- | --- | --- | --- |
@@ -488,7 +488,8 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_storage_touch_guard.py` | A | ci | tests of the storage-touch ratchet's guard: CI tenant cost |
 | `tests/test_storage_touch_guard_real_paths.py` | A | ci | the storage-touch guard on the real tenant paths: CI tenant cost |
 | `tests/test_storage_touch_guard_report.py` | A | ci | the storage-touch ratchet's report: CI tenant cost |
-| `tests/test_structlog_event_names.py` | A | client | event-name style |
+| `tests/test_structlog_event_names.py` | A | client | event-name style; the count of prose events is report mode, fails only above 37 (Sam 2026-12-04) |
+| `tests/test_structlog_event_names_report_mode.py` | A | client | tests of the event-name lint's report mode and its 37 alarm line |
 | `tests/test_subprocess_text_encoding_lint.py` | U | client | a text-mode subprocess without an encoding fails to decode on a user's box; class confirmed by Sam 2026-12-04 |
 | `tests/test_suite_lease_unguarded_lint.py` | A | ci | CI never opts out of the suite lease |
 | `tests/test_t2_domain_store_count_docs.py` | A | docs | a count in prose agrees with the facade |
