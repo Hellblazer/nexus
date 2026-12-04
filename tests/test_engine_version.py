@@ -13,12 +13,14 @@ pinned-floor value is asserted; ``test_guided_upgrade_version_pin.py`` and
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 import pytest
 
 from nexus.engine_version import REQUIRED_ENGINE_VERSION, parse_engine_version
 
 
+_CHANGELOG = Path(__file__).resolve().parents[1] / "CHANGELOG.md"
 _ENGINE_TAG_RE = re.compile(r"engine-service-v(\d+)\.(\d+)\.(\d+)")
 
 
@@ -418,3 +420,12 @@ class TestGcServersideFallbackDoesNotOutliveItsRoute:
             "route ever, independent of engine version; and RDR-191's own "
             "apparatus retirement is Phase 5, not triggered by this floor)."
         )
+
+
+class TestRequiredEngineVersion:
+    def test_pinned_floor_is_current(self) -> None:
+        """The engine floor a client release pins equals the engine its newest
+        released CHANGELOG section names (nexus-9gggv). The release skill's
+        engine-service pin step relies on this being the one check of the value;
+        kept out of the RDR-258 Phase 6 deletions for that reason."""
+        assert REQUIRED_ENGINE_VERSION == _floor_named_by_changelog(_CHANGELOG.read_text(encoding="utf-8"))
