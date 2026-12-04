@@ -36,6 +36,8 @@ from __future__ import annotations
 
 import ast
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -372,17 +374,26 @@ def test_no_chromadb_import_anywhere_in_src() -> None:
 
 
 def test_chromadb_absent_from_lockfile() -> None:
-    """The dependency is gone from uv.lock, pinned as lockfile CONTENT.
+    """The dependency is gone from the resolved dependency graph (RDR-155 P4b P3).
 
-    ``test_chromadb_is_not_importable`` covers the same ground but reads the
-    live venv, so it answers "is it installed here" rather than "did it come
-    back in the resolved dependency graph" — green on a stale venv, and it
-    cannot catch a transitive re-introduction that nobody has synced yet.
+    ``test_chromadb_is_not_importable`` reads the live venv, so it answers "is it installed here" and is green on a
+    stale venv. ``uv export`` of the committed lock, with every extra and group, is what an install of any shape
+    would put on disk: no pin of it may appear, which also catches a transitive re-introduction nobody has synced.
     """
-    lock = (REPO_ROOT / "uv.lock").read_text(encoding="utf-8")
-    assert 'name = "chromadb"' not in lock, (
-        "chromadb is back in uv.lock — dropped at RDR-155 P4b P3. If a "
-        "transitive dependency pulled it in, that is the finding."
+    uv = shutil.which("uv")
+    assert uv, "uv is the package manager of this repository and must be on PATH"
+    exported = subprocess.run(
+        [uv, "export", "--frozen", "--no-hashes", "--all-extras", "--all-groups", "--no-emit-project",
+         "--directory", str(REPO_ROOT)],
+        capture_output=True, text=True, check=False,
+    )
+    assert exported.returncode == 0, exported.stderr
+    pins = {line.split("==")[0].strip().lower() for line in exported.stdout.splitlines()
+            if line and not line.startswith((" ", "#"))}
+    assert len(pins) > 200, f"the export listed only {len(pins)} packages; the lock was not read"
+    assert "chromadb" not in pins, (
+        "chromadb is back in the resolved graph — dropped at RDR-155 P4b P3. If a transitive dependency pulled it "
+        "in, that is the finding."
     )
 
 
