@@ -238,6 +238,26 @@ public final class CompletionBootWork implements AutoCloseable {
         return this::readinessOrUnreadable;
     }
 
+    /**
+     * RDR-229 P4.0 stage A (nexus-p2m1x.34): where the boot floor stands, from the latest sample (no read of its own, never throws). The floor holds
+     * when gate 3 has latched ({@link #gate3Latched()}, sticky) and the rename readiness is {@link RenameReadiness.Missing#NONE} (the name-key drop
+     * move has {@code completed_at}, every P3.5b changeset has applied, the id readers are present), the one answer a one-row rename waits for.
+     * Before the first sample the readiness is unreadable, so the floor is closed. Monotone, as the readiness is: once it held, an unreadable
+     * sample does not close it. It follows {@link #onMoveCompleted} and {@link #onReconcilerPassEnded}, which re-read, so it lifts in the running
+     * process.
+     */
+    public BootFloor.State bootFloor() {
+        java.util.List<String> missing = new java.util.ArrayList<>(2);
+        if (!gate3Latched()) {
+            missing.add(BootFloor.GATE3_LATCH);
+        }
+        RenameReadiness.Missing m = readinessOrUnreadable();
+        if (m != RenameReadiness.Missing.NONE) {
+            missing.add(dev.nexus.service.db.RenameRefusedException.wireValue(m));
+        }
+        return missing.isEmpty() ? BootFloor.State.HELD : BootFloor.State.refused(missing);
+    }
+
     private RenameReadiness.Missing readinessOrUnreadable() {
         return readinessOf(latest());
     }

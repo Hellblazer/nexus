@@ -234,6 +234,18 @@ public final class StatusHandler implements HttpHandler {
         return this;
     }
 
+    private volatile Supplier<String> bootFloor;   // null: key omitted
+
+    /**
+     * RDR-229 P4.0 stage A (nexus-p2m1x.34), [additive]: bind the source of {@code boot_floor}, {@code {"held":bool,"missing":[names]}}: whether the
+     * engine serves collection-scoped routes yet and, if not, which conditions it waits for (the spelling of the 409 {@code rename_refused}'s
+     * {@code missing}, plus {@code gate3_latch}). From memory; a supplier that returns null omits the key (an engine with no floor).
+     */
+    public StatusHandler bootFloor(Supplier<String> bootFloor) {
+        this.bootFloor = bootFloor;
+        return this;
+    }
+
     private volatile Supplier<java.util.List<dev.nexus.service.BootWorkRegistry.NeedsOperator>> dataMovesNeedOperator;
 
     /**
@@ -741,6 +753,12 @@ public final class StatusHandler implements HttpHandler {
         String completionJson = completion == null ? null : completion.get();
         if (completionJson != null) {
             body.append(",\"rdr229_completion\":").append(completionJson);
+        }
+        // RDR-229 P4.0 stage A, [additive]: the boot floor; absent on an engine that has none.
+        Supplier<String> floorSource = bootFloor;
+        String floorJson = floorSource == null ? null : floorSource.get();
+        if (floorJson != null) {
+            body.append(",\"boot_floor\":").append(floorJson);
         }
 
         // nexus-wbfpw.48, [additive]: false when a permissive policy other than tenant_isolation on

@@ -103,7 +103,7 @@ class _StorageBackendGuardGroup(click.Group):
         import httpx  # noqa: PLC0415 — deferred: keep CLI import surface light
 
         from nexus._log_safe_url import ServiceUrlUserinfoError  # noqa: PLC0415 — deferred: keep CLI import surface light
-        from nexus.collection_errors import ChunkMetadataKeyRefusedError, LabelReservedError, RetiredNoSuccessorError, SupersededCollectionWriteError  # noqa: PLC0415 — deferred: keep CLI import surface light
+        from nexus.collection_errors import ChunkMetadataKeyRefusedError, EngineBootFloorError, LabelReservedError, RetiredNoSuccessorError, SupersededCollectionWriteError, boot_floor_error_from_exception  # noqa: PLC0415 — deferred: keep CLI import surface light
         from nexus.config import PdfConfigError  # noqa: PLC0415 — deferred: keep CLI import surface light
         from nexus.db.http_vector_client import VectorServiceError  # noqa: PLC0415 — deferred: keep CLI import surface light
         from nexus.entity_keys import EntityConfigError  # noqa: PLC0415 — deferred: keep CLI import surface light
@@ -138,10 +138,21 @@ class _StorageBackendGuardGroup(click.Group):
             # every read. The message names the source and the repair and
             # never the URL; a traceback buried it.
             raise click.ClickException(str(exc)) from exc
+        except EngineBootFloorError as exc:
+            # RDR-229 P4.0: the engine serves migration-only and refused a collection route; one message names what it waits for.
+            raise click.ClickException(str(exc)) from exc
         except VectorServiceError as exc:
+            # RDR-229 P4.0: a 503 boot_floor that outlasted the vector client's gateway retry.
+            if (floor := boot_floor_error_from_exception(exc)) is not None:
+                raise click.ClickException(str(floor)) from exc
             # nexus-sis0m.1: the service answered with an error mid-run (a 5xx,
             # a refusal); its message already carries any remedy.
             raise click.ClickException(f"the nexus service returned an error: {exc}") from exc
+        except httpx.HTTPStatusError as exc:
+            # RDR-229 P4.0: a 503 boot_floor that outlasted the T2 and catalog clients' gateway retry. Any other status is not ours.
+            if (floor := boot_floor_error_from_exception(exc)) is None:
+                raise
+            raise click.ClickException(str(floor)) from exc
         except (urllib.error.URLError, ConnectionError, httpx.ConnectError, httpx.ConnectTimeout) as exc:
             # nexus-sis0m.1: the other shape of a stopped service, a lease or
             # endpoint naming a port nothing answers on. The vector client

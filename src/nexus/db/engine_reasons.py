@@ -143,6 +143,14 @@ COLLECTION_BUSY_REASON: str = "collection_busy"
 #: others are ``p35b_list_missing``, ``readiness_unreadable``, ``p35c_readers_absent`` and ``latch_row_missing``. Nothing was renamed.
 RENAME_REFUSED_REASON: str = "rename_refused"
 
+#: A collection-scoped route while the engine serves migration-only (HTTP 503 with ``Retry-After``, RDR-229 P4.0). The engine
+#: refuses every route that reads or writes a collection-keyed table until gate 3 has latched, the name-key drop move has
+#: completed and every P3.5b changeset has applied; the routes that name no collection keep serving. Also carries ``error``,
+#: ``missing`` (the conditions it waits for, spelled as the ``missing`` of ``rename_refused`` plus ``gate3_latch``) and
+#: ``retry_after_seconds``. A 503 so the gateway retry rides out a window of seconds; it is about the route class, not the edge,
+#: so it records no shared hold. ``nx doctor`` shows where the floor stands (``GET /v1/status`` ``boot_floor``).
+BOOT_FLOOR_REASON: str = "boot_floor"
+
 
 def error_reason(body: Any) -> str | None:
     """The ``reason`` of a decoded error body, or None when it has none.

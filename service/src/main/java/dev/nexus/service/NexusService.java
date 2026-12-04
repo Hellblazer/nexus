@@ -162,6 +162,8 @@ public final class NexusService {
 
     private final HttpServer server;
     private dev.nexus.service.http.CollectionSelectorFilter collectionSelectorFilter;
+    /** RDR-229 P4.0 stage A (nexus-p2m1x.34): the boot floor {@code Main} binds before the listener starts; null (a test engine) serves everything. */
+    private volatile dev.nexus.service.datamove.BootFloor bootFloor;
     private final TenantScope tenantScope;
     /** RDR-229 P3.5a and P3.5c: the one gate 3 signal Main builds; every repository and the drain below take this instance. */
     private final dev.nexus.service.datamove.Gate3 gate3;
@@ -746,7 +748,7 @@ public final class NexusService {
                         versionHandler.processStartMillis(), ownerlessWritePolicy, this::reaperStatus,
                         dev.nexus.service.db.ChunksIsolationCheck.statusSupplier(dataSource, java.time.Clock.systemUTC()),
                         this::perCollectionIndexesStatus, this::chunksLeafBloatStatus)
-                        .embedPosture(() -> this.embedPosture).chunkKeyCheckPolicy(chunkKeyAllowlistCheck.policy()), () -> this.bootWork)
+                        .embedPosture(() -> this.embedPosture).chunkKeyCheckPolicy(chunkKeyAllowlistCheck.policy()), () -> this.bootWork, () -> this.bootFloor)
                         .aspectQueue(() -> this.aspectQueueDrainResult).testTenantResetRoute(tenantResetRoute)
                         .collectionTupleIndex(dev.nexus.service.db.CollectionTupleIndexProbe.statusSupplier(dataSource)).liveLabelIndex(dev.nexus.service.db.LiveLabelIndexProbe.statusSupplier(dataSource)).catalogEpoch(dev.nexus.service.db.CatalogEpochStatus.statusSupplier(dataSource)));
 
@@ -766,7 +768,9 @@ public final class NexusService {
         // Idempotency-Key on a route that cannot use it is a 400, never an ignored key.
         // RDR-229 P3.5a: CollectionSelectorFilter resolves collection_id to the label on the collection-taking routes.
         collectionSelectorFilter = new dev.nexus.service.http.CollectionSelectorFilter(dev.nexus.service.db.CollectionRegistry.shared(), tenantScope);
+        // RDR-229 P4.0 stage A (nexus-p2m1x.34): the boot floor's route boundary, after authentication and before the guard that would reserve a key.
         var authFilter = List.of(new AuthFilter(tokenCache, tokenStore, catalogRepo),
+                new dev.nexus.service.http.BootFloorFilter(() -> this.bootFloor),
                 new dev.nexus.service.http.IdempotencyKeyGuard(), collectionSelectorFilter);
 
         var whoamiCtx = server.createContext("/v1/_whoami", new WhoamiHandler(tenantScope));
@@ -2211,6 +2215,15 @@ public final class NexusService {
     /** The chunk-key allow-list's mode holder; the test seam (nexus-6pfgb.66). */
     public dev.nexus.service.vectors.ChunkKeyCheckPolicy chunkKeyCheckPolicy() { return chunkKeyAllowlistCheck.policy(); }
     public dev.nexus.service.db.TaxonomyCoverage taxonomyCoverage() { return vectorHandler.taxonomyCoverage(); } // RDR-134 Step 2: shared by the vector, taxonomy and catalog handlers
+
+    /**
+     * Binds the boot floor: while it is closed the collection-scoped routes answer 503 {@code boot_floor} and {@code /v1/status} reports
+     * {@code boot_floor}. {@code Main} calls this before {@link #start}, with a floor that is closed while the completion check does not exist yet.
+     */
+    public NexusService bootFloor(dev.nexus.service.datamove.BootFloor floor) {
+        this.bootFloor = floor;
+        return this;
+    }
 
     /** The collection route boundary's filter, for a test that sets its seams (RDR-229 P3.5a). */
     public dev.nexus.service.http.CollectionSelectorFilter collectionSelectorFilter() {
