@@ -58,7 +58,6 @@ LESSONS = (
 _NOT_YET = {
     "02-memory-in-practice.md",
     "03-agents-and-a-shared-brief.md",
-    "08-team-lessons.md",
 }
 
 HEADINGS = ("Do", "Check", "Why", "Undo", "Deeper")
@@ -288,11 +287,49 @@ def test_the_catalog_server_prefix_is_checked_against_its_own_tool_list() -> Non
     assert scan("x.md", f"`{_TOOL_PREFIX}link`") == [("tool", f"x.md: unknown tool `{_TOOL_PREFIX}link`")]
 
 
-def test_team_lesson_fixture(tmp_path: Path) -> None:
+_TEAM_GOOD = "# Lesson 1: Ours\n\n## Do\n\nx\n\n## Check\n\nx\n\n## Why\n\nx\n\n## Undo\n\nx\n\n## Deeper\n\nx\n"
+
+
+@pytest.mark.parametrize(
+    ("text", "status"),
+    [
+        pytest.param(_TEAM_GOOD, "ok", id="good"),
+        pytest.param(_TEAM_GOOD.replace("## Check\n\nx\n\n", ""), "skipped: missing Check", id="missing-check"),
+        pytest.param(_TEAM_GOOD.replace("## Undo\n\nx\n\n", ""), "skipped: missing Undo", id="missing-undo-not-check"),
+        pytest.param(_TEAM_GOOD.replace("# Lesson 1: Ours\n\n", ""), "skipped: missing title", id="missing-title"),
+        pytest.param(
+            _TEAM_GOOD.replace("## Check\n\nx\n\n## Why\n\nx\n\n", "## Why\n\nx\n\n## Check\n\nx\n\n"),
+            "skipped: out of order: Do Why Check Undo Deeper",
+            id="out-of-order",
+        ),
+        pytest.param(
+            _TEAM_GOOD.replace("## Check\n\nx\n\n", "## Do\n\nx\n\n## Check\n\nx\n\n"),
+            "skipped: out of order: Do Do Check Why Undo Deeper",
+            id="duplicate-heading",
+        ),
+        pytest.param(_TEAM_GOOD.replace("## Undo\n\nx\n\n", "```\n## Undo\n```\n\n"), "skipped: missing Undo", id="heading-only-in-a-fence"),
+    ],
+)
+def test_team_lesson_fixture(tmp_path: Path, text: str, status: str) -> None:
     team = tmp_path / ".nexus" / "tutorial"
     team.mkdir(parents=True)
-    good = "# Lesson 1: Ours\n\n## Do\n\nx\n\n## Check\n\nx\n\n## Why\n\nx\n\n## Undo\n\nx\n\n## Deeper\n\nx\n"
-    (team / "01-good.md").write_text(good, encoding="utf-8")
-    (team / "02-bad.md").write_text(good.replace("## Check\n\nx\n\n", "").replace("Lesson 1", "Lesson 2"), encoding="utf-8")
-    assert team_lesson_status(team / "01-good.md") == "ok"
-    assert team_lesson_status(team / "02-bad.md") == "skipped: missing Check"
+    (team / "01-ours.md").write_text(text, encoding="utf-8")
+    assert team_lesson_status(team / "01-ours.md") == status
+
+
+def test_the_skill_states_the_team_lesson_rule_the_helper_applies() -> None:
+    """The skill's Team Lessons section names each skip the helper makes, the directory it reads, and the Undo rule."""
+    text = _SKILL.read_text(encoding="utf-8")
+    section = text.split("## Team Lessons", 1)[1].split("\n## ", 1)[0]
+    for phrase in (
+        "unless a lesson names another directory",
+        "which directory was read",
+        "# Lesson <n>: <title>",
+        "skipped: missing title",
+        "skipped: missing, naming the heading",
+        "skipped: out of order",
+        "appears twice",
+        "inside a code fence",
+        "Undo and run it only after the learner says yes",
+    ):
+        assert phrase in section, f"SKILL.md Team Lessons does not say: {phrase!r}"

@@ -90,6 +90,7 @@ conexus/skills/tutorial/lessons/04-a-second-session-and-mail.md 4099
 conexus/skills/tutorial/lessons/05-the-board-and-asks.md 5391
 conexus/skills/tutorial/lessons/06-guardrails.md 4145
 conexus/skills/tutorial/lessons/07-review-discipline.md 4808
+conexus/skills/tutorial/lessons/08-team-lessons.md 4075
 conexus/skills/upgrade/SKILL.md 12005
 conexus/skills/why-was-this-written/SKILL.md 4166
 conexus/skills/writing-nx-skills/SKILL.md 6032
