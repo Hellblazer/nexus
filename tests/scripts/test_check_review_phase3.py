@@ -30,6 +30,7 @@ CENSUS = {
     "tests/_pipefail_or_true_report.py": "pipefail_early_exit_consumer_lint",
     "tests/test_walk_site_ratchet.py": "walk_site_ratchet",
     "tests/_cc_validation_scenario_count.py": "cc_validation_plugin_install",
+    "tests/test_private_handle_access_census.py": "private_handle_access_census",
 }
 
 

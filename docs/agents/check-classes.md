@@ -162,7 +162,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 
 ## The table
 
-359 modules: 122 class U, 237 class A.
+360 modules: 122 class U, 238 class A.
 
 | Module | Class | Owner | Why |
 | --- | --- | --- | --- |
@@ -429,7 +429,8 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_plugin_text_operator_records_lint.py` | U | plugin | shipped plugin text names no record only the operator has |
 | `tests/test_privacy_policy_release_date.py` | U | docs | the published privacy policy must not keep a placeholder date |
 | `tests/test_private_file_lint.py` | U | windows | a 0o600 credential write restricts nothing on Windows |
-| `tests/test_private_handle_access_census.py` | A | client | production code must not reach into another object's private handle: code-shape |
+| `tests/test_private_handle_access_census.py` | A | client | production code must not reach into another object's private handle: code-shape; the total fails only above 4 reaches, every file drift is a report item (Sam 2026-12-04) |
+| `tests/test_private_handle_access_census_report_mode.py` | A | client | tests of the private-handle census's report mode and its 4 alarm line |
 | `tests/test_procedure_front_doors_lint.py` | A | client | code-shape rule for two entry points |
 | `tests/test_process_group_killpg_lint.py` | U | client | a group kill that hits the multiprocessing resource tracker leaks POSIX semaphores machine-wide (exhaustion on macOS) |
 | `tests/test_ps_command_width_lint.py` | U | client | ps output cut at COLUMNS makes a match on the tail of a command line miss; weak,; class confirmed by Sam 2026-12-04 |
