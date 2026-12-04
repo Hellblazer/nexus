@@ -4,17 +4,18 @@
 
 A repository can carry lessons of its own, in a folder called `.nexus/tutorial/`. You will write two small ones in the throwaway repository from lessons 6 and 7, then list them.
 
-Use the sandbox: read `sandbox_dir:` from the progress note, and use it only if it passes the skill's directory test and `<sandbox>/repo` is a git repository. If the line is missing or the path is gone, make a new one. Run these, call the printed path `<sandbox>`, rewrite `sandbox_dir:`, and replace the `created: dir` line with the new path, or add one if `cleanup` removed it:
+Use the sandbox: read the newest `sandbox_dir:` line of the progress note, and use it only if it passes the skill's directory test and `<sandbox>/repo` is a git repository. If the path is gone (you ran `cleanup`, or the machine restarted), or exists but fails the test or holds no repository, say which, and make a new sandbox. Keep the old `created: dir` line, because cleanup reports or removes it. Run these, call the printed path `<sandbox>` and put it in double quotes in every command, and add a new `sandbox_dir:` line and a new `created: dir` line for it (use `python` if `python3` is not found):
 
 ```text
 python3 -c 'import os, tempfile; print(os.path.realpath(tempfile.mkdtemp(prefix="tutorial-sandbox-")))'
-git init -b main <sandbox>/repo
-git -C <sandbox>/repo config user.name "Tutorial Learner"
-git -C <sandbox>/repo config user.email "tutorial@example.invalid"
-git -C <sandbox>/repo commit --allow-empty -m "first commit"
+git init -b main "<sandbox>/repo"
+git -C "<sandbox>/repo" config user.name "Tutorial Learner"
+git -C "<sandbox>/repo" config user.email "tutorial@example.invalid"
+git -C "<sandbox>/repo" config commit.gpgsign false
+git -C "<sandbox>/repo" commit --allow-empty -m "first commit"
 ```
 
-Everything below lives inside `<sandbox>`, which the `created: dir` line already covers. With the Write tool, make `<sandbox>/repo/.nexus/tutorial/01-example.md`, a lesson in the same five parts as this one:
+Everything below lives inside `<sandbox>`, which a `created: dir` line already covers. With the Write tool, make `<sandbox>/repo/.nexus/tutorial/01-example.md`, a lesson in the same five parts as this one:
 
 ````markdown
 # Lesson 1: Where am I
@@ -43,8 +44,8 @@ Ask a teammate where the team keeps its branch rules.
 Then make a second file, `<sandbox>/repo/.nexus/tutorial/02-half-written.md`, with the same text under the title `# Lesson 2: Half written` but without the `## Check` part. It is an exercise file, left incomplete so you can see how an incomplete lesson is handled. Commit both:
 
 ```text
-git -C <sandbox>/repo add .nexus/tutorial
-git -C <sandbox>/repo commit -m "add team lessons"
+git -C "<sandbox>/repo" add .nexus/tutorial
+git -C "<sandbox>/repo" commit -m "add team lessons"
 ```
 
 Now run the team-lesson listing as the skill describes it, and name this folder as the one to read: `<sandbox>/repo/.nexus/tutorial/`. Say that the temporary repository was read, because after this lesson the listing reads the repository you are working in. Show each file under a label that names it. Do not run the example now.
@@ -63,16 +64,16 @@ A team can keep its own first-day steps next to its code, and everyone who clone
 
 ## Undo
 
-This is the last lesson that uses the sandbox. Remove it, only after the directory test passes: the real path of `sandbox_dir:` has a final component that starts with `tutorial-sandbox-`, lies inside the real path of the operating system's temporary location, and is the path you were told. This prints the path and `True` when it passes:
+This is the last lesson that uses the sandbox. Remove it, only after the directory test passes: the real path of `sandbox_dir:` has a final component that starts with `tutorial-sandbox-`, lies inside the real path of the operating system's temporary location, and is the path you were told. This prints the path and `True` when it passes (use `python` if `python3` is not found):
 
 ```text
-python3 -c 'import os, sys, tempfile; p = os.path.realpath(sys.argv[1]); t = os.path.realpath(tempfile.gettempdir()); print(p, os.path.commonpath([p, t]) == t and p != t and os.path.basename(p).startswith("tutorial-sandbox-"))' <sandbox>
+python3 -c 'import os, sys, tempfile; p = os.path.realpath(sys.argv[1]); t = os.path.realpath(tempfile.gettempdir()); print(p, os.path.commonpath([p, t]) == t and p != t and os.path.basename(p).startswith("tutorial-sandbox-"))' "<sandbox>"
 ```
 
-If it prints `True`, remove that exact path, with no wildcard, then delete the `created: dir` and `sandbox_dir:` lines. If you say no, the directory stays until you run `cleanup`:
+If it prints `True`, remove that exact path, with no wildcard, then delete the `created: dir` and `sandbox_dir:` lines for it. If you say no, the directory stays until you run `cleanup`:
 
 ```text
-rm -rf <sandbox>
+rm -rf "<sandbox>"
 ```
 
 ## Deeper

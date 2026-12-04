@@ -2,26 +2,27 @@
 
 ## Do
 
-You will ask two agents to review a small change that has one defect I put there on purpose. It is an exercise input, built for this lesson. It is not a record of anything that happened.
+You will ask two agents to review a small change that has one defect I put there on purpose. It is an exercise input, built for this lesson. It is not a record of anything that happened. Each agent run costs tokens on your plan, and the skill asks for a yes for each run. So before anything is written, ask one question that names both runs: a yes for the first agent and a yes for the second. If you decline either, stop here: a skipped lesson writes nothing, and it is offered again on resume.
 
-Use the sandbox from lesson 6: read `sandbox_dir:` from the progress note. Use it only if it passes the skill's directory test and `<sandbox>/repo` is a git repository. If the line is missing, or the path is gone (you ran `cleanup`, or the machine restarted), make a new one. Run these, call the printed path `<sandbox>`, rewrite `sandbox_dir:`, and replace the `created: dir` line with the new path, or add one if `cleanup` removed it:
+After the two yeses, use the sandbox from lesson 6: read the newest `sandbox_dir:` line of the progress note. Use it only if it passes the skill's directory test and `<sandbox>/repo` is a git repository. If the path is gone (you ran `cleanup`, or the machine restarted), or exists but fails the test or holds no repository, say which, and make a new sandbox. Keep the old `created: dir` line, because cleanup reports or removes it. Run these, call the printed path `<sandbox>` and put it in double quotes in every command, and add a new `sandbox_dir:` line and a new `created: dir` line for it (use `python` if `python3` is not found):
 
 ```text
 python3 -c 'import os, tempfile; print(os.path.realpath(tempfile.mkdtemp(prefix="tutorial-sandbox-")))'
-git init -b main <sandbox>/repo
-git -C <sandbox>/repo config user.name "Tutorial Learner"
-git -C <sandbox>/repo config user.email "tutorial@example.invalid"
-git -C <sandbox>/repo commit --allow-empty -m "first commit"
+git init -b main "<sandbox>/repo"
+git -C "<sandbox>/repo" config user.name "Tutorial Learner"
+git -C "<sandbox>/repo" config user.email "tutorial@example.invalid"
+git -C "<sandbox>/repo" config commit.gpgsign false
+git -C "<sandbox>/repo" commit --allow-empty -m "first commit"
 ```
 
-Everything below lives inside `<sandbox>`, which the `created: dir` line already covers. With the Write tool, make `<sandbox>/repo/average.py`:
+Everything below lives inside `<sandbox>`, which a `created: dir` line already covers. If `git -C "<sandbox>/repo" ls-files average.py` prints the name, `average.py` is already committed, as after a retry: skip the Write and the commit, then run `git -C "<sandbox>/repo" status --short`. If it prints ` M average.py`, the change below is already there; skip it too. Otherwise, with the Write tool, make `<sandbox>/repo/average.py`:
 
 ```python
 def average(numbers):
     return sum(numbers) / len(numbers)
 ```
 
-Commit it with `git -C <sandbox>/repo add average.py` and `git -C <sandbox>/repo commit -m "add average"`. Now, with the Edit tool, make the exercise input: a change that should skip missing values. It is three changed lines. The defect is that it divides by the count of all values, missing ones included:
+Commit it with `git -C "<sandbox>/repo" add average.py` and `git -C "<sandbox>/repo" commit -m "add average"`. Now, with the Edit tool, make the exercise input: a change that should skip missing values. It is three changed lines. The defect is that it divides by the count of all values, missing ones included:
 
 ```python
 def average(numbers):
@@ -31,27 +32,28 @@ def average(numbers):
 
 Before any agent starts, write two lines in your reply. The expectation: what you think both reviewers will say. The falsifier: what a reviewer would say or do that shows you wrong. For example, "Both name the divisor" and "a reviewer approves the change, or blames only the style". Then note what T1 holds now, so you can compare later. Call `mcp__plugin_conexus_nexus__scratch` with action `list` and keep the ids.
 
-Each agent costs tokens, so the skill asks you for a yes before it starts. After the yes, start two `general-purpose` agents with the Agent tool, at the same time. They get the same brief, apart from the Ship-when line, which is the bar the change must clear to ship:
+Start two `general-purpose` agents with the Agent tool, at the same time. They get the same brief, apart from the Ship-when line, which is the bar the change must clear to ship:
 
 ```text
-Task: Review the uncommitted change in <sandbox>/repo. Read it with `git -C <sandbox>/repo diff`. It is an exercise input.
-Bead: none
+Task: Review the uncommitted change in "<sandbox>/repo". Read it with `git -C "<sandbox>/repo" diff`. It is an exercise input.
 Input Artifacts: <sandbox>/repo/average.py
 Deliverable: a verdict, and each defect you find, with the line it is on.
 Quality Criteria:
 - [ ] Ship-when (first agent): the function returns the mean of the numbers that are present, for every list.
-- [ ] Ship-when (second agent): a list with one missing value gives the same answer as the list without it. You may try it with `python3 -B`, which writes no file.
-- [ ] Write nothing: no file, no scratch, no memory_put, no store_put, no bd, no agent memory.
+- [ ] Ship-when (second agent): a list with one missing value gives the same answer as the list without it. You may try it with `python3 -B` (or `python -B`), which writes no file.
+- [ ] Write nothing: no file, no scratch, no memory_put, no store_put, no agent memory.
 - [ ] You may be nudged once to write a note to T1 when you stop. Decline, and put your findings in your reply.
 ```
 
 ## Check
 
-Pass is all of these:
+Declined a yes: an expected skip. Nothing was written, and the lesson is offered again on resume.
+
+Otherwise pass is all of these:
 
 - Both hand-backs name the defect, the divisor that counts missing values, and each answers your falsifier. If one does not name it, your falsifier fired: say so.
 - Call `mcp__plugin_conexus_nexus__scratch` with action `list` again. The ids are the ones you noted: the agents wrote no T1 entry.
-- `git -C <sandbox>/repo status --short` prints only ` M average.py`.
+- `git -C "<sandbox>/repo" status --short` prints only ` M average.py`.
 
 ## Why
 
@@ -62,8 +64,8 @@ A review with no bar gives opinions. A Ship-when line gives each reviewer someth
 Revert the exercise input, which leaves the committed `average.py` and your sandbox for lesson 8:
 
 ```text
-git -C <sandbox>/repo checkout -- average.py
-git -C <sandbox>/repo status --short
+git -C "<sandbox>/repo" checkout -- average.py
+git -C "<sandbox>/repo" status --short
 ```
 
 The status prints nothing.

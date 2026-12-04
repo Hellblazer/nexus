@@ -7,7 +7,7 @@ An agent starts with none of your conversation. Here you give one a brief by wri
 After the yes:
 
 1. Call `mcp__plugin_conexus_nexus__scratch` with action `list` and a limit high enough for every entry. Note which rows are tagged `tutorial` now.
-2. Write the brief with `mcp__plugin_conexus_nexus__scratch`, action `put`, tags `tutorial` and this content. Right away, add `created: scratch <id>` for the id it returns.
+2. Write the brief with `mcp__plugin_conexus_nexus__scratch`, action `put`, tags `tutorial` and this content. Add `created: scratch <id>` for the id it returns.
 
    ```text
    Brief: name the tier. In one sentence, say which tier (T1, T2 or T3) you would use
@@ -23,7 +23,6 @@ After the yes:
    ## Relay: general-purpose
 
    **Task**: Read the brief in T1 and do what it says.
-   **Bead**: none
 
    ### Input Artifacts
    - nx scratch: <the brief's id>
@@ -34,10 +33,10 @@ After the yes:
    ### Quality Criteria
    - [ ] Read the brief with the scratch tool, action get, using the id above
    - [ ] Wrote exactly one entry, tagged tutorial, and nothing else anywhere
-   - [ ] The hand-back names that entry's id, and ends with a line saying nothing else is checkable
+   - [ ] The hand-back names that entry's id
    ```
 
-4. Wait for the hand-back. Add `created: scratch <finding id>` for the id it names, before you report the result. If it names no id, take the one new row besides the brief, since step 1, and say you did.
+4. Wait for the hand-back. Add `created: scratch <finding id>` for the id it names. If it names no id, take the one new row besides the brief, since step 1, and say you did.
 
 ## Check
 
@@ -45,7 +44,7 @@ Call `mcp__plugin_conexus_nexus__scratch` with action `list` again. Pass is all 
 
 - The finding's 8-character id is on a row whose tag list includes `tutorial`, and that row was not there in step 1. Only `list` prints tags; `get` does not.
 - Action `get` with the finding's id returns a sentence. Whether the sentence is right is not judged.
-- It is the only new row besides the brief. A second new row means the agent wrote beyond its brief: that is a fail, so name the extra rows.
+- It is the only new row besides the brief. A second new row means the agent wrote beyond its brief: that is a fail, so name the extra rows, and add `created: scratch <id>` for each one tagged `tutorial` so the cleanup can find it.
 
 ## Why
 
@@ -53,7 +52,7 @@ An agent starts with only the prompt you give it. T1 is the one pad that a sessi
 
 ## Undo
 
-Apply the cleanup guards from the skill. Call `mcp__plugin_conexus_nexus__scratch` with action `delete` for the brief's id and the finding's id, each only when `list` shows it tagged `tutorial`. For an extra row from the Check, name it and delete it only if the learner says yes. Call `list` again to confirm the entries are gone, then remove their `created: scratch` lines. T1 also ends with the session.
+Apply the cleanup guards from the skill. Call `mcp__plugin_conexus_nexus__scratch` with action `delete` for the brief's id and the finding's id, each only when `list` shows it tagged `tutorial`. An extra row from the Check is deleted only when its `list` row is tagged `tutorial` and the learner says yes; an untagged row is named and left alone. Call `list` again to confirm the entries are gone, then remove their `created: scratch` lines. T1 also ends with the session.
 
 ## Deeper
 
