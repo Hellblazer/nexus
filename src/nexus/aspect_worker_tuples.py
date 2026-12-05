@@ -378,12 +378,14 @@ def registry_collection_id(label: str) -> int | None:
         get = getattr(w._resolve_catalog_reader(), "get_collection", None)
         row = get(label) if get is not None else None
     except Exception:  # noqa: BLE001 — an unanswerable registry read is "no id": the write goes by label
-        # once per process at WARNING (a registry that cannot answer is worth one line), then at debug: every claim of a batch asks
+        # once per outage at WARNING (a registry that cannot answer is worth one line, re-armed by the next answer), then at
+        # debug: every claim of a batch asks
         (_log.debug if _id_read_failure_logged else _log.warning)(
             "aspect_worker_collection_id_read_failed", collection=label, exc_info=True,
         )
         _id_read_failure_logged = True
         return None
+    _id_read_failure_logged = False  # an answer re-arms the warning: the next outage is news again
     cid = row.get("collection_id") if isinstance(row, dict) else None
     return cid if isinstance(cid, int) and not isinstance(cid, bool) else None
 
@@ -800,7 +802,7 @@ class TupleQueueSide:
             )
             if self._gone_now(row.doc_id):
                 self._gone_verdict(claim)
-            elif claim.collection_id is None and self._collection_id_for(row.collection) is None:
+            elif claim.collection_id is None and self._label_has_no_registry_row(row.collection):
                 # RDR-229 P4.0, the window: no id was read for the claimed label (a rename landed between the claim and the read,
                 # which frees the label) and the registry still has no row for it, so the write by label could only register it
                 # again and the engine refused ("both live for the tuple"). That is the retired name's event, not an integrity
@@ -874,6 +876,14 @@ class TupleQueueSide:
                 "aspect_worker_retry_scheduled",
                 task_id=claim.task_id, attempts=claim.attempts + 1, interval_seconds=interval,
             )
+
+    def _label_has_no_registry_row(self, label: str) -> bool:
+        """True when the registry answers that *label* holds no id now; a read that raises is not an answer (False)."""
+        try:
+            return self._collection_id_for(label) is None
+        except Exception:  # noqa: BLE001 — an unanswerable read is not "gone": the conflict stays a counted retry
+            _log.debug("aspect_worker_collection_id_failed", collection=label, exc_info=True)
+            return False
 
     def _superseded_verdict(
         self, claim: HeldClaim, exc: BaseException,
