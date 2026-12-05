@@ -737,6 +737,8 @@ public final class Main {
             completionRef.set(completionCheck);
             if (dataMoveWorker != null) {
                 dataMoveWorker.onMoveCompleted(completionCheck::onMoveCompleted);
+                // RDR-229 P4.0: the floor names the worker libraries as its cause while a move over a table with rows waits for them
+                completionCheck.workerCause(dataMoveWorker::libraryCause);
                 // RDR-229 P4.0: while the boot floor is closed the worker looks for work every second, not every poll interval, so a fresh install's
                 // chain of moves (each registered by a pass and finished here) is not paid a 10 s idle at every link.
                 dataMoveWorker.hurryWhile(() -> !completionCheck.bootFloor().held());
