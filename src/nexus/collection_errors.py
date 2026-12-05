@@ -400,6 +400,7 @@ class EngineBootFloorError(RuntimeError):
         elif "data_move_libraries" in self.missing:
             tail = (
                 "Waiting does not lift this. If the library install failed on a lock timeout, restart the engine and it tries again; "
+                "if the engine runs with one database role, give it a separate admin role (NX_DB_ADMIN_USER and NX_DB_ADMIN_PASSWORD). "
                 "`nx doctor` shows why the libraries are not installed."
             )
         else:
