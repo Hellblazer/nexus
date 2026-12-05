@@ -34,7 +34,7 @@ import static org.assertj.core.api.Assertions.assertThatCode;
  *
  * <p>The drop waits for the stamp move {@code rdr229-stamp-catalog_collections} to have completed: a precondition with
  * {@code onFail="CONTINUE"} on its {@code completed_at}. A skip records nothing, so the changeset is retried at every boot. The
- * empty-registry arm (a fresh install drops at boot 1) is provisional on Sam's ask rdr229-p40-fresh and passes only where the migrating
+ * empty-registry arm (a fresh install drops at boot 1) is settled (Sam, ask rdr229-p40-fresh, option 2) and passes only where the migrating
  * role provably sees every tenant's rows: the owner-read policy exists, or the role is a superuser or has BYPASSRLS.
  *
  * <p>Every test runs as a NOBYPASSRLS, non-superuser owner (the production migration role's shape).
