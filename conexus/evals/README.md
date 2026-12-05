@@ -227,6 +227,12 @@ written only after it (13a31b4dde), o33 ran 3 more times: 0 of 3, $0.99. The `re
 all three runs the model wrote `lesson_done:` before any reply text and its closing message held the Undo, the
 Deeper link and the offer of lesson 2, with no Why. The ordering text alone does not change that behaviour.
 
+Sam then ruled that the Why is taught in the lesson's opening reply, before the learner says go, and recalled
+in one line after the Check (5976e71e03). o33 ran 3 more times: 2 of 3, $0.96; the bar is met. The two passing
+runs put the tiers in their one closing message and the failing run again taught no Why. The scripted single
+turn therefore does not show the opening-reply order: the model runs the Do without stopping at the opening
+reply, so this case measures that the Why is taught, not when.
+
 ## Layout
 
 ```
