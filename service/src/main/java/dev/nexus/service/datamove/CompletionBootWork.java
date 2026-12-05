@@ -16,11 +16,13 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
 /**
  * RDR-229 P3.1 (nexus-p2m1x.17): runs {@link CompletionCheck} after the schema walk, on its own admin session and its own
@@ -92,6 +94,9 @@ public final class CompletionBootWork implements AutoCloseable {
     private volatile Instant lastSampleAt;
     private volatile Duration safetyPoll = SAFETY_POLL;
     private volatile CompletionCheck.Result latest;
+    /** Where the floor reads why the data-move worker cannot run a move over a table with rows ({@code DataMoveWorker#libraryCause}); none by default. */
+    private volatile Supplier<Optional<String>> workerCause = Optional::empty;
+
     private volatile boolean gate3Latched;
     private volatile boolean gate3LatchPciOff;
     /** True once any sample read the readiness as NONE: its facts are monotone, so a later unreadable sample keeps answering NONE. */
@@ -266,10 +271,8 @@ public final class CompletionBootWork implements AutoCloseable {
         return missing.isEmpty() ? BootFloor.State.HELD : BootFloor.State.refused(missing);
     }
 
-    private volatile java.util.function.Supplier<java.util.Optional<String>> workerCause = java.util.Optional::empty;
-
-    /** Where the floor reads why the data-move worker cannot run a move over a table with rows ({@code DataMoveWorker#libraryCause}); none by default. */
-    public void workerCause(java.util.function.Supplier<java.util.Optional<String>> cause) {
+    /** Sets where the floor reads the worker's cause ({@link #workerCause}). */
+    public void workerCause(Supplier<Optional<String>> cause) {
         this.workerCause = Objects.requireNonNull(cause, "cause");
     }
 

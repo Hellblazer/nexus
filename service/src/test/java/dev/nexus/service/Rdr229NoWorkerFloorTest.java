@@ -70,14 +70,38 @@ class Rdr229NoWorkerFloorTest {
     }
 
     /**
+     * A registry with a live collection and no chunk is a store with rows: the chunks key's validation moves drive the registry, a run over its row needs
+     * the libraries, and the floor, closed on gate 3 and the drop move, names the cause for them. (Round 1's reading, that no cause belongs here, was wrong:
+     * the cause is absent only where the probe saw no row or could not see, which {@code DataMoveWorkerNoLibrariesIntegrationTest} covers.)
+     */
+    @Test
+    void aPopulatedRegistryWithNoChunks_isAStoreWithRows_andTheFloorNamesPgBackground() throws Exception {
+        try (var engine = Rdr229RenameEngine.withoutLibraries().completeOnEmpty(true).workerAtBoot(false).bootFloor(true).productionSchedules(true)) {
+            engine.boot();
+            String tenant = "p40-registry-only";
+            engine.newTenant(tenant);
+            engine.su(ctx -> {
+                PgContainerHelper.insertCollection(ctx, tenant, "knowledge__p40reg__minilm-l6-v2-384__v1");
+                return null;
+            });
+            engine.startWorker();
+            boolean named = Rdr229RenameEngine.await(Duration.ofSeconds(30), () -> engine.floorState().missing().contains("pg_background"));
+            assertThat(named).as("the registry row keeps a move that needs the libraries; floor %s", engine.floorState()).isTrue();
+            assertThat(engine.floorState().held()).as("the floor holds").isFalse();
+            assertThat(engine.floorState().missing()).contains("gate3_latch");
+        }
+    }
+
+    /**
      * The BYO posture, one role (RDR-246: the migrating role IS nexus_svc), on a fresh install with the walk's step on. Measured 2026-12-05: the
      * floor does NOT lift. With no owner-read policy the migrating role reads no row of the FORCE row-secured registry and chunks tables
      * ({@code nexus.data_move_reads_every_row} is false for both), so the worker's empty-store finish refuses and the floor holds on gate 3 and
-     * the name-key drop move, naming {@code data_move_libraries}. This pins that outcome so no document claims otherwise; whether the posture
-     * should lift is Sam's call (his ruling said "every posture").
+     * the name-key drop move. The read is narrowed, so the worker has seen no row and the floor names no library cause ({@code data_move_libraries} was
+     * named before fix round r1 made the cause need rows the probe saw). This pins that outcome so no document claims otherwise; Sam ruled
+     * (ask {@code rdr229-p40-one-role}, option 2) that an empty one-role install lifts, which replaces this test when that route is built.
      */
     @Test
-    void aFreshOneRoleInstallWithNoWorkerLibraries_holdsTheFloor_andNamesTheLibraries() throws Exception {
+    void aFreshOneRoleInstallWithNoWorkerLibraries_holdsTheFloor_andNamesNoLibraryCause() throws Exception {
         try (var engine = Rdr229RenameEngine.oneRoleWithoutLibraries().completeOnEmpty(true).bootFloor(true).productionSchedules(true)) {
             engine.boot();
             try (java.sql.Connection c = java.sql.DriverManager.getConnection(engine.pg.getJdbcUrl(), PgContainerHelper.SVC_USERNAME, PgContainerHelper.SVC_PASSWORD);
@@ -86,9 +110,11 @@ class Rdr229NoWorkerFloorTest {
                 rs.next();
                 assertThat(rs.getBoolean(1)).as("the migrating role cannot read every registry row: no owner-read policy in the one-role posture").isFalse();
             }
-            assertThat(Rdr229RenameEngine.await(Duration.ofSeconds(40), () -> engine.floorState().missing().contains("data_move_libraries")))
-                .as("the floor names the libraries; floor %s", engine.floorState()).isTrue();
-            assertThat(engine.floorState().held()).as("the floor is not lifted (held means satisfied)").isFalse();
+            Thread.sleep(15_000);
+            var state = engine.floorState();
+            assertThat(state.held()).as("the floor is not lifted (held means satisfied); floor %s", state).isFalse();
+            assertThat(state.missing()).as("it waits on gate 3 and the drop move, and the narrowed read names no library cause")
+                .contains("gate3_latch", "name_key_drop_move").doesNotContain("pg_background", "data_move_libraries");
         }
     }
 }

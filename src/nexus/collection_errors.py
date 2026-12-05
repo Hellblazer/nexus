@@ -398,7 +398,10 @@ class EngineBootFloorError(RuntimeError):
                 "and restarts the engine; `nx doctor` shows where the engine stands."
             )
         elif "data_move_libraries" in self.missing:
-            tail = "Waiting does not lift this; `nx doctor` shows why the libraries are not installed."
+            tail = (
+                "Waiting does not lift this. If the library install failed on a lock timeout, restart the engine and it tries again; "
+                "`nx doctor` shows why the libraries are not installed."
+            )
         else:
             tail = "Run the command again in a minute or two; `nx doctor` shows where the engine stands."
         super().__init__(

@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import dev.nexus.service.PgContainerHelper;
 import dev.nexus.service.db.DmlUtilsInstaller;
 import dev.nexus.service.vectors.LeafIndexPass;
+import dev.nexus.service.vectors.Rdr229ChunksFk;
 import dev.nexus.service.vectors.Rdr229SwapMove;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -72,6 +73,7 @@ class DataMoveWorkerNoLibrariesIntegrationTest extends DataMoveIntegrationBase {
         Rdr229SwapMove.CHILD_TABLES.forEach(t -> expected.add(Rdr229SwapMove.validationLabel(t)));
         expected.add(QuarantineOriginBackfill.LABEL);
         expected.add(NameKeyDropMove.LABEL);
+        expected.add(Rdr229ChunksFk.ADOPT_LABEL);
         assertThat(DataMoveWorker.EMPTY_STORE_FINISHABLE).containsExactlyInAnyOrderElementsOf(expected);
         assertThat(DataMoveWorker.EMPTY_STORE_FINISHABLE).as("literal pins, so a rename of a constant cannot move the list unseen")
             .contains("rdr229-name-key-drop", "rdr229-quarantine-origin-id", "rdr229-swap-chunks", "rdr229-swap-taxonomy_centroids")
@@ -79,7 +81,13 @@ class DataMoveWorkerNoLibrariesIntegrationTest extends DataMoveIntegrationBase {
         List<String> membersOutsideTheRead = new ArrayList<>(DataMoveWorker.EMPTY_STORE_FINISHABLE);
         membersOutsideTheRead.removeAll(CompletionCheck.ReadSet.boot().gate1Labels());
         membersOutsideTheRead.removeAll(CompletionCheck.ReadSet.boot().gate2Labels());
-        assertThat(membersOutsideTheRead).as("beyond gate 3's read set, only the drop move").containsExactly(NameKeyDropMove.LABEL);
+        assertThat(membersOutsideTheRead).as("beyond gate 3's read set, only the drop move and the chunks key adoption the swap waits on")
+            .containsExactlyInAnyOrder(NameKeyDropMove.LABEL, Rdr229ChunksFk.ADOPT_LABEL);
+        assertThat(DataMoveWorker.EMPTY_STORE_FINISHABLE_PREFIXES).as("the one prefix: a chunks leaf's key validation")
+            .containsExactly("rdr229-fkvalidate-chunks-leaf-");
+        assertThat(DataMoveWorker.finishableOnEmpty("rdr229-fkvalidate-chunks-leaf-chunks_m1_t_x")).isTrue();
+        assertThat(DataMoveWorker.finishableOnEmpty("rdr229-fkvalidate-taxonomy-leaf-x")).isFalse();
+        assertThat(DataMoveWorker.finishableOnEmpty("rdr229-reown-repo-stems-from-curator")).isFalse();
     }
 
     // ---- what is finished -----------------------------------------------------------------------------------------
