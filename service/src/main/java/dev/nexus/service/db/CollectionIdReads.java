@@ -37,7 +37,7 @@ import java.util.Collection;
  * a clause built from it does not have to survive a return to the names. It is still read on every call, never cached here, so
  * the switch needs no restart.
  */
-final class CollectionIdReads {
+public final class CollectionIdReads {
 
     private CollectionIdReads() {
     }
@@ -118,20 +118,31 @@ final class CollectionIdReads {
     }
 
     /**
-     * The {@code superseded_by} a registry row shows on the wire (RDR-229 Q4: the Phase 3 wire stays byte-identical). Before gate 3
-     * the text column. From gate 3 a tombstone whose successor still exists shows that successor's current label; a live row
-     * ({@code ''}) and a retired tombstone with no successor (its {@code superseded_by_id} is its own {@code collection_id}) show the
-     * stored text, exactly as before.
+     * What {@code superseded_by} says on the wire for a retired row that names no live successor (RDR-229 P4.1, linda's Q4 ruling of
+     * 2026-12-05, board ask rdr229-p41-no-successor-label). A fixed marker, not a label: P4.1 drops the stored label text, and the text
+     * of a tombstone whose successor was deleted was a dead successor's label, which a later registration may take. It is NON-EMPTY, so
+     * every released reader of {@code superseded_by} ("a row that names a successor is not live") still reads the row as not live; it is
+     * a printed text that changes (a released client prints it where it printed the dead label).
      */
-    static Field<String> successor(Gate3 gate3) {
+    public static final String NO_SUCCESSOR_LABEL = "retired_no_successor";
+
+    /**
+     * The {@code superseded_by} a registry row shows on the wire (RDR-229 P4.1 A8, nexus-p2m1x.35; Q4). Before gate 3 the text column. From
+     * gate 3 it is derived from {@code superseded_by_id}: the successor's CURRENT label for a tombstone whose successor row exists;
+     * {@link #NO_SUCCESSOR_LABEL} for a tombstone that names no live successor (its {@code superseded_by_id} is its own
+     * {@code collection_id}, or names no row); the stored text, {@code ''}, for a row with no {@code superseded_by_id} (a live row). A row
+     * that has the id and a stale text shows the label of the id, never the text.
+     */
+    public static Field<String> successor(Gate3 gate3) {
         var t = CATALOG_COLLECTIONS;
         if (!gate3.holds()) {
             return t.SUPERSEDED_BY;
         }
         var c = CATALOG_COLLECTIONS.as("cis");
-        return DSL.when(t.SUPERSEDED_BY_ID.isNull().or(t.SUPERSEDED_BY_ID.eq(t.COLLECTION_ID)), t.SUPERSEDED_BY)
+        return DSL.when(t.SUPERSEDED_BY_ID.isNull(), t.SUPERSEDED_BY)
+            .when(t.SUPERSEDED_BY_ID.eq(t.COLLECTION_ID), DSL.val(NO_SUCCESSOR_LABEL))
             .otherwise(DSL.coalesce(DSL.field(DSL.select(c.NAME).from(c)
-                .where(c.TENANT_ID.eq(t.TENANT_ID).and(c.COLLECTION_ID.eq(t.SUPERSEDED_BY_ID)))), t.SUPERSEDED_BY));
+                .where(c.TENANT_ID.eq(t.TENANT_ID).and(c.COLLECTION_ID.eq(t.SUPERSEDED_BY_ID)))), DSL.val(NO_SUCCESSOR_LABEL)));
     }
 
     /**

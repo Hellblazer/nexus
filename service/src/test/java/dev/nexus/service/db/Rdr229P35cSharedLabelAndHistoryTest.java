@@ -465,10 +465,10 @@ class Rdr229P35cSharedLabelAndHistoryTest extends AtomicWriteTestBase {
             .allSatisfy(m -> assertThat(String.valueOf(m.get("tumbler"))).startsWith("new.doc."));
     }
 
-    // ---- Q4: the wire stays byte-identical -----------------------------------------------------------------------------
+    // ---- Q4: the wire label (revised 2026-12-05, P4.1 A8: the marker replaces the dead label from the latch) --------------------
 
     @Test
-    void aRetiredNoSuccessorRowsWireOutputIsTheStoredText_andALiveRowsIsEmpty_beforeAndAfterTheLatch() throws Exception {
+    void aRetiredNoSuccessorRowsWireOutputIsTheStoredTextThenTheMarker_andALiveRowsIsEmpty_beforeAndAfterTheLatch() throws Exception {
         String dead = "the-dead-successor-" + seq.incrementAndGet();
         String retired = label("retired");
         registerRetiredNoSuccessor(retired, dead, "wireowner-r");
@@ -476,11 +476,12 @@ class Rdr229P35cSharedLabelAndHistoryTest extends AtomicWriteTestBase {
         registerRow(live, "", null, "wireowner-l");
         for (boolean gate : new boolean[] {false, true}) {
             latched.set(gate);
-            assertThat(gated.getCollection(TENANT, retired).get("superseded_by")).as("gate " + gate + ": the stored text, not its own name")
-                .isEqualTo(dead);
+            String shown = gate ? "retired_no_successor" : dead;
+            assertThat(gated.getCollection(TENANT, retired).get("superseded_by")).as("gate " + gate + ": the stored text before the latch, the marker from it, never its own name")
+                .isEqualTo(shown);
             assertThat(gated.getCollection(TENANT, live).get("superseded_by")).as("gate " + gate + ": live").isEqualTo("");
             assertThat(gated.listCollections(TENANT, null, null)).filteredOn(m -> retired.equals(m.get("name")))
-                .extracting(m -> m.get("superseded_by")).containsExactly(dead);
+                .extracting(m -> m.get("superseded_by")).containsExactly(shown);
             assertThat(gated.collectionForTuple(TENANT, "knowledge", "wireowner-l", MODEL).get("superseded_by")).isEqualTo("");
         }
     }

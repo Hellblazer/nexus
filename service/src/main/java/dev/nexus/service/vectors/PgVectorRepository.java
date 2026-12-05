@@ -14,6 +14,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.nexus.service.db.CatalogRepository;
 import dev.nexus.service.db.ChashHex;
+import dev.nexus.service.db.CollectionIdReads;
 import dev.nexus.service.db.CollectionIds;
 import dev.nexus.service.db.CollectionRegistry;
 import dev.nexus.service.db.CollectionRow;
@@ -5813,7 +5814,8 @@ public final class PgVectorRepository {
     public List<Map<String, Object>> collectionStats(String tenant, String lifecycleFilter) {
         // RDR-229 P3.5c: gate 3 read once; from it the view joins the registry by the id its trailing collection_id column carries
         // (vectors-077-82: the view's collection is already the registry's label of that id) and the wire stays byte-identical
-        // (linda Q4): superseded_by is the stored text, so a retired tombstone with no successor reports what it always did.
+        // (linda Q4, revised 2026-12-05 for P4.1): superseded_by is derived from superseded_by_id as the registry routes derive it
+        // (CollectionIdReads.successor), so a retired tombstone with no successor reports the fixed marker, not a dead label.
         final boolean byId = gate3.holds();
         org.jooq.Condition lifecycleCond = lifecycleCondition(lifecycleFilter, byId);
         long statsStartNanos = System.nanoTime();
@@ -5826,7 +5828,9 @@ public final class PgVectorRepository {
                        CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
                        CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.LIFECYCLE_STATE,
                        COLLECTION_VECTOR_STATS.STORED_COUNT,
-                       CATALOG_COLLECTIONS.SUPERSEDED_BY)
+                       CollectionIdReads.successor(gate3),
+                       CATALOG_COLLECTIONS.SUPERSEDED_BY_ID,
+                       CATALOG_COLLECTIONS.COLLECTION_ID, COLLECTION_VECTOR_STATS.COLLECTION_ID)
                .from(COLLECTION_VECTOR_STATS)
                .leftJoin(CATALOG_COLLECTIONS)
                .on(CATALOG_COLLECTIONS.TENANT_ID.eq(COLLECTION_VECTOR_STATS.TENANT_ID)
@@ -5877,6 +5881,15 @@ public final class PgVectorRepository {
             String supersededBy = rec.value10();
             if (supersededBy != null && !supersededBy.isEmpty()) {
                 row.put("superseded_by", supersededBy);
+            }
+            // RDR-229 P4.1 A8 (ledger L1): the row's identity and, on a tombstone, its successor's, so a client keys a row by id and two
+            // rows of one label are two rows. Omitted when null, as the columns above: a collection with no registry row has the view's id.
+            Long registryId = rec.value12() != null ? rec.value12() : rec.value13();
+            if (registryId != null) {
+                row.put("collection_id", registryId);
+            }
+            if (rec.value11() != null) {
+                row.put("superseded_by_id", rec.value11());
             }
             out.add(row);
         }
@@ -5931,7 +5944,7 @@ public final class PgVectorRepository {
         var result = tenantScope.withTenant(tenant, ctx ->
             ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
                        CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.LIFECYCLE_STATE,
-                       CATALOG_COLLECTIONS.SUPERSEDED_BY)
+                       CollectionIdReads.successor(gate3), CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, CATALOG_COLLECTIONS.COLLECTION_ID)
                .from(CATALOG_COLLECTIONS)
                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))
                .and(DSL.exists(ctx.selectOne().from(CHUNKS)
@@ -5954,6 +5967,8 @@ public final class PgVectorRepository {
             if (rec.value5() != null) row.put("lifecycle_state", rec.value5());
             String supersededBy = rec.value6();
             if (supersededBy != null && !supersededBy.isEmpty()) row.put("superseded_by", supersededBy);
+            if (rec.value8() != null) row.put("collection_id", rec.value8());   // RDR-229 P4.1 A8 (ledger L1)
+            if (rec.value7() != null) row.put("superseded_by_id", rec.value7());
             out.add(row);
         }
         return out;

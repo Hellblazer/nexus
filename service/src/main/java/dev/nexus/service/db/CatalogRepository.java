@@ -10294,12 +10294,13 @@ public final class CatalogRepository {
             var r = ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID, CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
                                CATALOG_COLLECTIONS.DISPLAY_NAME,
                                CollectionIdReads.successor(gate3), F_COL_SUPAT, F_COL_CRTAT,
-                               CATALOG_COLLECTIONS.ASPECTS_ENABLED, CATALOG_COLLECTIONS.COLLECTION_ID)
+                               CATALOG_COLLECTIONS.ASPECTS_ENABLED, CATALOG_COLLECTIONS.COLLECTION_ID,
+                               CATALOG_COLLECTIONS.SUPERSEDED_BY_ID)
                        .from(CATALOG_COLLECTIONS).where(CATALOG_COLLECTIONS.NAME.eq(name))
                        .orderBy(CollectionIdReads.liveFirst()).limit(1).fetchOne();
             return r != null ? collRowWithAspects(r.value1(), r.value2(), r.value3(), r.value4(), r.value5(),
                                         r.value6(), r.value7(), r.value8(), r.value9(), r.value10(),
-                                        r.value11()) : null;
+                                        r.value11(), r.value12()) : null;
         });
     }
 
@@ -10425,11 +10426,11 @@ public final class CatalogRepository {
                            CATALOG_COLLECTIONS.DISPLAY_NAME,
                            CollectionIdReads.successor(gate3), F_COL_SUPAT, F_COL_CRTAT,
                            CATALOG_COLLECTIONS.DIMENSION, CATALOG_COLLECTIONS.LIFECYCLE_STATE, CATALOG_COLLECTIONS.ASPECTS_ENABLED,
-                           CATALOG_COLLECTIONS.COLLECTION_ID)
+                           CATALOG_COLLECTIONS.COLLECTION_ID, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID)
                        .from(CATALOG_COLLECTIONS).where(cond).orderBy(CATALOG_COLLECTIONS.NAME).fetch()
                        .map(r -> collRowWithLifecycle(r.value1(), r.value2(), r.value3(), r.value4(), r.value5(),
                                                        r.value6(), r.value7(), r.value8(), r.value9(),
-                                                       r.value10(), r.value11(), r.value12(), r.value13()));
+                                                       r.value10(), r.value11(), r.value12(), r.value13(), r.value14()));
         });
     }
 
@@ -11007,7 +11008,8 @@ public final class CatalogRepository {
             var r = ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID, CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
                                CATALOG_COLLECTIONS.DISPLAY_NAME,
                                CollectionIdReads.successor(gate3), F_COL_SUPAT, F_COL_CRTAT,
-                               CATALOG_COLLECTIONS.LIFECYCLE_STATE, CATALOG_COLLECTIONS.COLLECTION_ID)
+                               CATALOG_COLLECTIONS.LIFECYCLE_STATE, CATALOG_COLLECTIONS.COLLECTION_ID,
+                               CATALOG_COLLECTIONS.SUPERSEDED_BY_ID)
                        .from(CATALOG_COLLECTIONS)
                        .where(CATALOG_COLLECTIONS.CONTENT_TYPE.eq(contentType)
                               .and(CATALOG_COLLECTIONS.OWNER_ID.eq(ownerId))
@@ -11047,7 +11049,7 @@ public final class CatalogRepository {
                        .limit(1).fetchOne();
             if (r == null) return null;
             Map<String, Object> row = collRow(r.value1(), r.value2(), r.value3(), r.value4(), r.value5(),
-                                              r.value6(), r.value7(), r.value8(), r.value9());
+                                              r.value6(), r.value7(), r.value8(), r.value9(), r.value12());
             // RDR-229 P2.5 (nexus-p2m1x.10): the row says its own state, so the client refuses
             // a quarantine row from the row (HttpCatalogClient.collection_for), not from a name
             // that fails to parse. The filter above still keeps quarantine out; this is the
@@ -12583,7 +12585,7 @@ public final class CatalogRepository {
                     // attributable to it alone). The sweep after those rows expire or are restored reclaims it.
                     out.add(new SweptRow(name, SweepDisposition.HELD_QUARANTINED_ORIGIN));
                 } else if (!holdsContent && supersededBy != null && !supersededBy.isEmpty() && !supersededBy.equals(name)
-                        && registered.contains(supersededBy)) {
+                        && !CollectionIdReads.NO_SUCCESSOR_LABEL.equals(supersededBy) && registered.contains(supersededBy)) {
                     // nexus-s80u9: a retired row (a rename's tombstone) whose successor is registered in this
                     // tenant is a live redirect, not a ghost: `nx collection info A` reads "renamed to B" from it
                     // and the client refuses a write to A because of it. Reported as unchanged, so the response

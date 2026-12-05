@@ -471,9 +471,13 @@ class Rdr229P35cSearchByIdIntegrationTest extends AtomicWriteTestBase {
         }
     }
 
-    /** linda Q4: the wire stays byte-identical. A retired tombstone with no successor reports the stored text, never itself. */
+    /**
+     * linda Q4 (revised 2026-12-05, P4.1 A8): before the latch the stats rows say what they always did, the stored text. From it a retired
+     * tombstone with no successor reports the fixed marker {@code retired_no_successor}, never a dead label and never itself; the id and
+     * the successor id ride beside it. Both stats routes.
+     */
     @Test
-    void aTombstoneWithNoSuccessorReportsTheStoredSupersededByOnTheNameAndTheIdPath() throws Exception {
+    void aTombstoneWithNoSuccessorReportsTheStoredTextBeforeTheLatchAndTheMarkerFromIt() throws Exception {
         String name = "code__p35ctomb" + seq.incrementAndGet() + "__minilm-l6-v2-384__v1";
         registerCollection(name);
         seededCollection(name, "tomb");
@@ -496,9 +500,12 @@ class Rdr229P35cSearchByIdIntegrationTest extends AtomicWriteTestBase {
 
         assertThat(statsName).hasSize(1);
         assertThat(statsName.get(0)).containsEntry("superseded_by", "gone-successor");
-        assertThat(statsId).as("stats: byte-identical to the name path").isEqualTo(statsName);
+        assertThat(statsId).hasSize(1);
+        assertThat(statsId.get(0)).as("stats from the latch: the marker").containsEntry("superseded_by", "retired_no_successor");
+        assertThat(statsId.get(0)).containsEntry("superseded_by_id", statsId.get(0).get("collection_id"));
         assertThat(routingName.get(0)).containsEntry("superseded_by", "gone-successor");
-        assertThat(routingId).as("routing: byte-identical to the name path").isEqualTo(routingName);
+        assertThat(routingId.get(0)).as("routing from the latch: the marker").containsEntry("superseded_by", "retired_no_successor");
+        assertThat(routingId.get(0)).containsEntry("superseded_by_id", routingId.get(0).get("collection_id"));
     }
 
     @Test

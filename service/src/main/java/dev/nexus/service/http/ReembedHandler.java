@@ -594,7 +594,7 @@ public final class ReembedHandler implements HttpHandler {
             return null;
         }
         Map<String, Object> row = catalog.getCollection(tenant, source);
-        if (row == null || !newest.targetCollection().equals(String.valueOf(row.get("superseded_by")))) {
+        if (!dev.nexus.service.db.SupersededByTarget.is(row, newest.targetCollection(), l -> catalog.getCollection(tenant, l))) {
             return null;
         }
         return newest;
