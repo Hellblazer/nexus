@@ -4087,7 +4087,23 @@ its acceptance is that test green plus the census pin it lowers.
   drop move completes and the floor lifts in boot 1 (`Rdr229FreshInstallRenameRestartTest`:
   the floor held, the drop move completed and a collection route served in the
   same process). The tuple unique index still lands at boot 2, because the re-own
-  move it waits for is outside that scope. P3.7's
+  move it waits for is outside that scope. The floor needs no worker library on an
+  empty store (Sam, ask `rdr229-p40-noworker`, option 1, 2026-12-05, T2
+  `nexus/sam-ruling-rdr229-p40-p43-p41-asks-2026-12-05`): where the install has no
+  `pg_background` (a bundle older than 0.1.190, a one-role database, the Java test
+  image, the Python substrates) the worker still finishes every move whose driving
+  table is empty, through its verifying finisher and no run
+  (`DataMoveWorker#finishedOnEmpty`, under the same `nexus.complete_move_on_empty`
+  switch and `nexus.data_move_reads_every_row` guard as `vectors-087`), because a
+  run over no row makes no chunk. That reaches the FK-twin validations, the swaps,
+  the quarantine backfill and the name-key drop move, so gate 3 latches and the
+  floor lifts in boot 1 (`Rdr229NoWorkerFloorTest`). On a store with rows and no
+  `pg_background` the floor holds: the 503, `/v1/status` `boot_floor.missing` and
+  `nx doctor` name `pg_background` (`data_move_libraries` for another install
+  failure), the clients raise at the first answer instead of waiting out their
+  minute, and the message says to refresh the bundle with `nx upgrade`. The paired
+  Phase 4 release requires `pg_background`: an install that holds rows is not
+  served by it until its bundle has the extension. P3.7's
   engine asks for that restart with the `rdr229-restart` notice
   (`rename_missing` reads `none` until gate 3 has latched), and P4.0 owns
   no separate request (item 6; Sam,
@@ -4441,6 +4457,13 @@ None.
   served with no restart; `catalog_collections_live_tuple_uq` is absent until the
   next boot (the re-own move is open) and present after it
   (`Rdr229FreshInstallRenameRestartTest`).
+- **Scenario**: an engine with P4.0 boots with no `pg_background`, on a fresh
+  store and on a store with rows — **Verify**: the fresh store lifts the floor in
+  boot 1 with the drop move completed and serves a collection route; the store
+  with rows holds the floor, its 503 and `/v1/status` name `pg_background` in
+  `missing`, and a collection route stays refused
+  (`Rdr229NoWorkerFloorTest`; the client message and doctor row:
+  `tests/test_boot_floor_client.py`, `tests/test_health_rdr229_completion.py`).
 - **Scenario**: rename a collection that has chunk and `canary_query_ring`
   rows after P3.7, on a store that has had its restart: a rename test on a
   half-stamped fixture first boots, waits for the stamp moves,
@@ -5027,3 +5050,4 @@ large, and moved under a ratchet.
 - 2026-12-04: P4.2 and P4.3's non-mint subset landed (grant 3, nexus-p2m1x.36 and .37; T2 `nexus/confirm-crit-8d5dbf5cbe-2026-12-04-r2`): P4.2's drop of `legacy_grandfathered` and its index is changeset `catalog-054-1`, held from release (item 11 and P4.2 say what shipped); P4.3's non-mint subset removes the 14 `fnmatch` calls that read no collection name from the client census (five over file paths, nine over configured globs; `file-path` retired), the pin is 198 (mint 129, diagnostic 43, migration-source 22, label-pattern 2, uri-classifier 2), and the pin history, the shape list and the label-pattern paragraph say so. The mint class stays at 129 through Phase 4, P4.3's floor line names it and the census alarm line is 203 (Sam, 2026-12-04, ask `rdr229-p43-mint`, option 1; T2 `nexus/sam-ruling-rdr229-p40-fresh-and-p43-mint-2026-12-04`), and `catalog-054-1`'s empty-registry arm is no longer provisional (ask `rdr229-p40-fresh`, option 2). The 2026-11-27 line above that says the mint class retires with the Phase 4 parsers is the record of that date.
 - 2026-12-05: P4.3's two engine name reads are decided (Sam, ask `rdr229-p43-engine-reads`, choice 2, T2 `nexus/sam-ruling-rdr229-p40-p43-p41-asks-2026-12-05`; grant 3, nexus-p2m1x.37): the engine no longer reads a model from a name at run time, and reads a version only as the fallback for a client that predates the request's new optional `model_version`, which retires at Phase 4's P4.4 step. `modelOfConformantName` is deleted, replaced by `reembed_jobs.source_embedding_model` (filled at job start, backfilled once by the post-serve data move `rdr229-reembed-source-model` from the registry row or, for a gone row, the name; an unstamped job whose row is gone is never filled, which Sam accepted on the same day, ask `rdr229-p43-orphan-jobs`, option 1). The "open ruling" wording of 2026-12-04 is the record of that date. The version regex literal pin stays at 4.
 - 2026-12-04: P4.0 option C, the fresh-install chain (Sam's ruling, ask `rdr229-p40-fresh`, option 2, T2 `nexus/sam-ruling-rdr229-p40-fresh-and-p43-mint-2026-12-04`; reviewed code, bead nexus-p2m1x.34; RDR-246 records the exception and its rule 2 carve-out): the stamp moves complete in the walk over empty tables (`vectors-087-2`, scope the stamp moves only), so a fresh install applies P3.5b, latches gate 3, completes the drop move and lifts P4.0's floor in boot 1, with no `rdr229-restart` notice; the re-own move is outside the scope, so `catalog_collections_live_tuple_uq` still lands at boot 2 and the doctor row says so; the half-stamped chain and its one restart are unchanged, and the restart notice stays P3.7's (Sam, 2026-11-24). Item 6's order text, P3.5's and P3.7's tests, P4.0's bullet and test, the Test Plan's fresh-install scenarios and the downgrade window say so. Supersedes the 2026-11-27 "Accept for now" for fresh installs. No other decision changed.
+- 2026-12-05: P4.0's floor with no worker library (Sam's ruling, ask `rdr229-p40-noworker`, option 1, T2 `nexus/sam-ruling-rdr229-p40-p43-p41-asks-2026-12-05`; bead nexus-p2m1x.34): on an empty store every move whose driving table is empty finishes in the worker through its verifying finisher with no run, so the floor lifts in boot 1 where `pg_background` is absent; on a store with rows the floor holds and names `pg_background` (client and `nx doctor`: refresh the bundle with `nx upgrade`, no waiting); the paired Phase 4 release requires `pg_background`. The mechanism is the worker's, not `vectors-087`'s function (which never runs a move's text, and the swaps' and the drop move's `on_complete` are DDL only the finisher runs); the walk's step is unchanged. No other decision changed.

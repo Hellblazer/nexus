@@ -1048,6 +1048,25 @@ change and not a one-line edit: each move added needs a proof that a new write
 cannot leave rows the move would have finished (for the stamp moves, the NOT
 VALID id-or-name CHECK refuses a name-only insert after completion,
 `Rdr229CompleteOnEmptyTest.aNameOnlyInsertIntoATableWhoseMoveCompletedOnEmpty_raisesCheckViolation`).
+
+**A move finished by the worker without its libraries (RDR-229 P4.0; Sam,
+2026-12-05, ask `rdr229-p40-noworker`, option 1, T2
+`nexus/sam-ruling-rdr229-p40-p43-p41-asks-2026-12-05`).** Where the library
+install is not applied (no `pg_background`, a one-role database, a failed
+install), the worker used to block every open move at its preflight. Now, before
+the preflight, it finishes a move whose driving table is empty
+(`DataMoveWorker#finishedOnEmpty`): the same switch
+(`nexus.complete_move_on_empty`) and the same read guard
+(`nexus.data_move_reads_every_row`) as the walk's step, one `EXISTS` probe, and
+then the verifying finisher with no run, because a run over no row makes no
+chunk. Unlike the walk's step it runs the move's own verification and
+`on_complete` through the finisher (the swaps' DDL, the drop move's key drops),
+so it adds no function and no rule 4 entry, and an `on_complete` is never text a
+function runs. A move over a table with rows stays blocked with the install's
+reason ("pg_background is not installed", reason class `missing_prerequisite`),
+and the engine's boot floor names that cause (`missing` = `pg_background`, or
+`data_move_libraries` for any other install failure), because no wait lifts it.
+The paired Phase 4 release requires `pg_background`.
 The re-own move (`rdr229-reown-repo-stems-from-curator`) is outside the scope,
 so the changeset that waits on it (`collections-001-2`) still applies at the
 second boot of a fresh install.
@@ -1675,3 +1694,4 @@ the first registered move.
 - 2026-11-26: wording to landed, reviewed code (grant 3), nexus-p2m1x.48, the two boot_work warm-up commits of the next engine cut: the `MoveBootWork` sampler runs every 250 ms for the first 60 s after it starts and every 5 s after that (it was every 5 s from the start, so a move registered after the first sample showed up to 5 s late); a sample that cannot read the registry is retried at 5 s.
 - 2026-11-26: wording to reviewed code (grant 3), nexus-p2m1x.21 residual, feature/rdr229-nextcut-recheck (the re-check budget, round-trip floor and table-wide-only marker commits of the next engine cut): the re-check's shared `statement_timeout_ms` is a budget of database time, not a wall clock over round trips (T2 nexus/review-83ffd850a4-nexus-p2m1x.21-2026-11-26 and critique-83ffd850a4-nexus-p2m1x.21-2026-11-26; a 78 ms RTT fork walk spent it at the 4th of 6 tenants); a verification that reads only the catalogs declares `/* nexus:table-wide-only */` and its re-check runs no per-tenant statement (the contract is in the verification-query bullet; a swap row registered by an earlier engine keeps the per-tenant path); the wall hold of the registry row for any other move is not bounded by it. No bound or constant changed.
 - 2026-12-04: RDR-229 P4.0 option C (Sam's ruling, ask `rdr229-p40-fresh`, option 2, T2 `nexus/sam-ruling-rdr229-p40-fresh-and-p43-mint-2026-12-04`; reviewed code, bead nexus-p2m1x.34): the exception to "a gated changeset applies at the first boot after the move completes" for a stamp move over empty tables, which `vectors-087-2` completes in the walk; "Finishing a move" gains the walk-completed move (no worker verification or `on_complete`, no `migration_run` row, the scope and its widening); rule 2 gains its one carve-out (`nexus.data_move_complete_on_empty` over four tables, the driving table only, under `lock_timeout` 5 s and `statement_timeout` 60 s) and the gate gains rule 4 with its stated limits. No other decision changed.
+- 2026-12-05: RDR-229 P4.0, no worker libraries (Sam's ruling, ask `rdr229-p40-noworker`, option 1; bead nexus-p2m1x.34): "Finishing a move" gains the move finished by the worker over an empty table when the libraries are not applied (the paragraph after the walk-completed move); no gate rule, function or changeset changed. No other decision changed.
