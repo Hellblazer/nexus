@@ -93,28 +93,53 @@ class Rdr229NoWorkerFloorTest {
     }
 
     /**
-     * The BYO posture, one role (RDR-246: the migrating role IS nexus_svc), on a fresh install with the walk's step on. Measured 2026-12-05: the
-     * floor does NOT lift. With no owner-read policy the migrating role reads no row of the FORCE row-secured registry and chunks tables
-     * ({@code nexus.data_move_reads_every_row} is false for both), so the worker's empty-store finish refuses and the floor holds on gate 3 and
-     * the name-key drop move. The read is narrowed, so the worker has seen no row and the floor names no library cause ({@code data_move_libraries} was
-     * named before fix round r1 made the cause need rows the probe saw). This pins that outcome so no document claims otherwise; Sam ruled
-     * (ask {@code rdr229-p40-one-role}, option 2) that an empty one-role install lifts, which replaces this test when that route is built.
+     * The BYO posture, one role (RDR-246: the migrating role IS nexus_svc), on a fresh install with the walk's step on (Sam, ask
+     * {@code rdr229-p40-one-role}, option 2). With no owner-read policy the migrating role reads no row of the FORCE row-secured registry and chunks tables
+     * ({@code nexus.data_move_reads_every_row} is false for both), so the worker proves emptiness from storage ({@link dev.nexus.service.datamove.StorageProof}:
+     * the heap has no block) and the floor lifts in boot 1 as it does on a two-role install.
      */
     @Test
-    void aFreshOneRoleInstallWithNoWorkerLibraries_holdsTheFloor_andNamesNoLibraryCause() throws Exception {
+    void aFreshOneRoleInstallWithNoWorkerLibraries_liftsTheFloorInBoot1_andServesACollectionRoute() throws Exception {
         try (var engine = Rdr229RenameEngine.oneRoleWithoutLibraries().completeOnEmpty(true).bootFloor(true).productionSchedules(true)) {
             engine.boot();
             try (java.sql.Connection c = java.sql.DriverManager.getConnection(engine.pg.getJdbcUrl(), PgContainerHelper.SVC_USERNAME, PgContainerHelper.SVC_PASSWORD);
                  var st = c.createStatement();
                  var rs = st.executeQuery("SELECT nexus.data_move_reads_every_row(to_regclass('nexus.catalog_collections'))")) {
                 rs.next();
-                assertThat(rs.getBoolean(1)).as("the migrating role cannot read every registry row: no owner-read policy in the one-role posture").isFalse();
+                assertThat(rs.getBoolean(1)).as("non-vacuity: the migrating role cannot read every registry row, so the read guard alone would refuse").isFalse();
             }
-            Thread.sleep(15_000);
-            var state = engine.floorState();
-            assertThat(state.held()).as("the floor is not lifted (held means satisfied); floor %s", state).isFalse();
-            assertThat(state.missing()).as("it waits on gate 3 and the drop move, and the narrowed read names no library cause")
-                .contains("gate3_latch", "name_key_drop_move").doesNotContain("pg_background", "data_move_libraries");
+            boolean held = Rdr229RenameEngine.await(FLOOR_BOUND, () -> engine.floorState().held());
+            assertThat(held).as("the floor lifts within %s on one role; still %s", FLOOR_BOUND, engine.floorState()).isTrue();
+            assertThat(engine.boots()).as("in the first process").isEqualTo(1);
+            assertThat(engine.moveRows(Rdr229RenameEngine.DROP_LABEL)).as("the drop move was registered once").isEqualTo(1);
+            assertThat(engine.moveCompleted(Rdr229RenameEngine.DROP_LABEL)).as("and completed").isTrue();
+            String token = engine.newTenant("p40-one-role");
+            assertThat(engine.call("GET", "/v1/catalog/collections/list", token, null).statusCode())
+                .as("a collection-scoped route is served").isEqualTo(200);
+        }
+    }
+
+    /** A one-role store with rows keeps the floor closed and the cause is the libraries: the storage proof shows pages and the read shows nothing. */
+    @Test
+    void aPopulatedOneRoleStoreWithNoWorkerLibraries_holdsTheFloor_andNamesTheLibraries() throws Exception {
+        try (var engine = Rdr229RenameEngine.oneRoleWithoutLibraries().completeOnEmpty(true).workerAtBoot(false).bootFloor(true)
+                .productionSchedules(true)) {
+            engine.boot();
+            String tenant = "p40-one-role-rows";
+            String token = engine.newTenant(tenant);
+            engine.su(ctx -> {
+                Rdr229RenameSeeds.chunksAndRing(ctx, tenant, "knowledge__p40onerole__minilm-l6-v2-384__v1");
+                return null;
+            });
+            engine.startWorker();
+            boolean named = Rdr229RenameEngine.await(Duration.ofSeconds(30), () -> engine.floorState().missing().contains("data_move_libraries"));
+            assertThat(named).as("the floor names the libraries; floor %s", engine.floorState()).isTrue();
+            assertThat(engine.floorState().held()).as("the floor holds: the store has rows").isFalse();
+            var refused = engine.call("GET", "/v1/catalog/collections/list", token, null);
+            assertThat(refused.statusCode()).isEqualTo(503);
+            assertThat(refused.body()).contains("boot_floor").contains("data_move_libraries");
+            Thread.sleep(3_000);
+            assertThat(engine.floorState().held()).as("and it stays closed").isFalse();
         }
     }
 }

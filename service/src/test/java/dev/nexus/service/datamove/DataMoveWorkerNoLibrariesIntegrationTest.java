@@ -130,11 +130,29 @@ class DataMoveWorkerNoLibrariesIntegrationTest extends DataMoveIntegrationBase {
     }
 
     @Test
-    void aReadRowSecurityNarrows_staysBlocked_andNamesNoCause() {
+    void aReadRowSecurityNarrows_andTheStorageHoldsPages_staysBlocked_andNamesTheCause() {
         register(LISTED, "forced_noread", 50, 0);
         assertThat(ctx().fetchCount(table("dm_test", "forced_noread"))).as("non-vacuity: the table has rows").isPositive();
         blockedAndNotFinished(LISTED);
-        assertThat(worker.libraryCause()).as("a narrowed read says nothing of the rows").isEmpty();
+        assertThat(worker.libraryCause()).as("the read saw nothing, the heap has blocks: the move needs the libraries")
+            .contains(DataMoveWorker.causeOf(noLibs.status().reason()));
+    }
+
+    @Test
+    void aReadRowSecurityNarrows_andTheStorageIsEmpty_isFinished() {
+        ctx().truncate(table("dm_test", "forced_noread")).execute();
+        register(LISTED, "forced_noread", 50, 0);
+        assertThat(worker.runCycle()).isEqualTo(1);
+        assertThat(finished).as("the storage proof stands in for the narrowed read").containsExactly(LISTED);
+        assertThat(worker.libraryCause()).isEmpty();
+    }
+
+    @Test
+    void aMoveOffTheAllowList_overANarrowedEmptyTable_isNotFinished_andNamesNothing() {
+        ctx().truncate(table("dm_test", "forced_noread")).execute();
+        register("some-other-move", "forced_noread", 50, 0);
+        blockedAndNotFinished("some-other-move");
+        assertThat(worker.libraryCause()).isEmpty();
     }
 
     @Test
