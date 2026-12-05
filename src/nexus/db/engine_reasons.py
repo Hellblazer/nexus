@@ -134,10 +134,11 @@ COLLECTION_BUSY_REASON: str = "collection_busy"
 
 #: A collection rename (``POST /v1/catalog/collections/rename`` and the per-store rename routes) while the engine cannot yet
 #: run the one-row rename (HTTP 409, RDR-229 P3.5a). Also carries ``error`` and ``missing``. The normal window, on a fresh or
-#: half-stamped install, is ``name_key_drop_move``: it starts at the latch of gate 3 (which the restart brings; before the latch a
-#: rename is the name path and is not refused) and lasts as long as the drop move, about 10 s on an empty store and longer while the
+#: half-stamped install, is ``name_key_drop_move``: it starts at the latch of gate 3 (which a fresh install reaches in its first boot,
+#: ``vectors-087-2`` having completed its stamp moves over empty tables, and a half-stamped one reaches at its restart; before the
+#: latch a rename is the name path and is not refused) and lasts as long as the drop move, about 10 s on an empty store and longer while the
 #: move waits behind an index build; a rename run again after it succeeds, and a stalled move gives the same refusal. ``restart`` is
-#: not that window: the restart's walk normally applies every listed
+#: not that window: the walk that latches gate 3 normally applies every listed
 #: P3.5b changeset, so ``restart`` appears only when one fails or is skipped on its own (``vectors-078-4`` under lock contention)
 #: and the engine must restart to apply it. The
 #: others are ``p35b_list_missing``, ``readiness_unreadable``, ``p35c_readers_absent`` and ``latch_row_missing``. Nothing was renamed.

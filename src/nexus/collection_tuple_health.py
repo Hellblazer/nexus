@@ -18,8 +18,9 @@ A second warning covers an index that is absent with nothing else naming why. ``
 listing, and ``boot_work`` has no re-own entry, no ``rdr229-restart`` notice and no other RDR-229 move, the row is still a
 warning and says what to do (nexus-p2m1x.48): the engine builds the index at its next start, and the row names the restart
 command. That is the window on a fresh install between the moves finishing (the re-own move completes seconds after boot 1,
-after the Liquibase walk skipped the changeset) and the first restart, which no ``rdr229-restart`` notice covers because every
-P3.5b changeset applied at boot 1. A second suggestion keeps the older diagnosis for an index still absent after a restart:
+after the Liquibase walk skipped the changeset; it is outside the scope of ``vectors-087-2``, the step that completes the
+stamp moves in the walk, Sam 2026-12-04) and the first restart, which no ``rdr229-restart`` notice covers because every
+P3.5b changeset applied in boot 1 (``vectors-087-2`` completed the stamp moves they wait for in that same walk). A second suggestion keeps the older diagnosis for an index still absent after a restart:
 read the boot log for ``collections-001-2``; a precondition error (for example its duplicate counter erroring under
 ``onError="CONTINUE"``) is indistinguishable from the client. An absent key is an engine that predates the field: no row. The
 status body carries one boolean and no tenant text. A pending ``rdr229-restart`` notice, or another RDR-229 move still open,
@@ -101,9 +102,10 @@ def _index_waits_unexplained(rows: list[dict[str, Any]], dups: list[DuplicateTup
     Three entries explain it, each the engine saying what it is doing (nexus-p2m1x.48). The re-own move itself (working,
     blocked, stalled, paused, queued or failed: the data-move rows report it). The ``rdr229-restart`` notice: one restart
     applies RDR-229's CONTINUE changesets, and the same boot walks ``collections-001-2``. Another RDR-229 move still open: on
-    a fresh install the re-own move completes within seconds of the first boot, after the walk skipped the changeset, so the
-    index waits for the first restart after the moves finish, and the restart notice is published only once every stamp move
-    is complete. The row stays for the case it was written for: none of the three is listed.
+    a fresh install the re-own move completes within seconds of the first boot, after the walk skipped the changeset (the walk
+    completes the stamp moves over empty tables, ``vectors-087-2``, and not this one), so the index waits for the first restart
+    after the moves finish, and the restart notice is published only once every stamp move is complete and a listed P3.5b
+    changeset is unapplied, which a fresh install's first walk does not leave. The row stays for the case it was written for: none of the three is listed.
     """
     if not isinstance(engine_status, dict) or dups:
         return False
