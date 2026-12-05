@@ -306,7 +306,11 @@ migration_wal_bytes_per_worker = 13999204
 # carries the two was not measured separately, so the attribution stops there. Alarm lines unchanged.
 # Measured: qwent lab-4c8g via lab-remote, 2026-12-04, scoped substrate run of tests/test_scenario_journeys.py::test_store_put_is_searchable_and_catalogued
 # (gate jar rebuilt in the same command): ddl: migration=2963 on f22c60035d, migration=2965 on this branch.
-migration_ddl_per_worker = 2965
+# 2965 -> 2967 (2026-12-05, nexus-kp0xx, the board-read token scope): service-tokens-008-1 is one DROP CONSTRAINT IF EXISTS and one ADD CONSTRAINT on
+# nexus.service_tokens (chk_service_tokens_scope widened by one value), counted from the changeset: 2. DDL only, no row changed.
+# Measured: chas lab-m via lab-remote, 2026-12-05, scoped substrate run of tests/test_scenario_journeys.py::test_store_put_is_searchable_and_catalogued
+# on 00b684cba7 (base develop 3c512d691d; gate jar rebuilt in the same command): ddl: migration=2967.
+migration_ddl_per_worker = 2967
 migration_ddl_per_worker_tolerance = 0.0
 # Sam's alarm lines (2026-11-28, RDR-258 Phase 3; T2 nexus/sam-ruling-rdr258-phase3-alarm-lines-2026-11-28): the baselines
 # above are where the migration stood (2961 DDL; 13999204 WAL bytes, both measured on CI 46123695176); a run fails only above
