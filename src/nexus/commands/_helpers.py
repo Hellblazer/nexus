@@ -14,6 +14,7 @@ monkeypatches on ``nexus.config.default_db_path`` reach the live
 binding via attribute access at call time. The ``from x import y``
 form captures ``y`` at import time and silently bypasses the patch.
 """
+import json
 import sys
 from contextlib import contextmanager
 from pathlib import Path
@@ -109,8 +110,9 @@ def default_db_path() -> Path:
 def _board_read_refusal(exc: Any) -> str | None:
     """The message for a 403 from a ``board-read`` service token (nexus-kp0xx), or ``None`` for any other error.
 
-    The engine's refusal body names the scope. Without this a write made with that token ended in "T2 storage service
-    error ... Check the storage service: nx doctor", which sends the reader to a service that is working."""
+    The engine's refusal body names the scope and what it may read. Without this a refused command ended in "T2 storage
+    service error ... Check the storage service: nx doctor", which sends the reader to a service that is working. The
+    message carries the engine's own error text (why this request was refused) and then says what the command needs."""
     response = getattr(exc, "response", None)
     if response is None or response.status_code != 403:
         return None
@@ -120,10 +122,15 @@ def _board_read_refusal(exc: Any) -> str | None:
         return None
     if "'board-read'" not in body:
         return None
+    engine_text = body.strip()
+    try:
+        parsed = json.loads(body)
+        if isinstance(parsed, dict) and isinstance(parsed.get("error"), str):
+            engine_text = parsed["error"]
+    except ValueError:
+        pass  # not JSON: the raw body is the engine's text
     return (
-        "this service token has the board-read scope: it reads the threads board and the ask records and nothing else, "
-        "so it is read-only and this command was refused. A command that writes needs a token that can: "
-        "set NX_SERVICE_TOKEN to a tenant token (nx service token issue --tenant <tenant>)."
+        f"{engine_text}. This command needs a read-write token; the configured token is board-read (read-only)."
     )
 
 
