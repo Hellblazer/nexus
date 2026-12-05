@@ -27,6 +27,7 @@ import nexus.rdr229_completion_health as rdr229_completion_health
 from nexus.catalog.engine_reads.route_unavailable import EngineRouteUnavailable
 from nexus.health import HealthResult
 from nexus.rdr229_completion_health import (
+    BOOT_FLOOR_LABEL,
     DANGLING_LABEL,
     DANGLING_QUERY,
     ID_INDEX_LABEL,
@@ -340,3 +341,27 @@ def test_a_rename_the_engine_refuses_is_one_informational_row_naming_what_it_wai
             field["rename_missing"] = value
         assert not [r for r in h.check_rdr229_completion({**base, "rdr229_completion": field}, counts_reader=lambda: {})
                     if r.label == h.RENAME_LABEL]
+
+
+# ── RDR-229 P4.0 (nexus-p2m1x.34): the boot floor row ────────────────────────────────────────────────────────────────────
+
+def _floor_status(held: bool, *missing: str) -> dict:
+    return {**_fixture("all_stamps_done_gate3_waiting"), "boot_floor": {"held": held, "missing": list(missing)}}
+
+
+def test_a_floor_that_names_pg_background_is_a_warning_that_says_to_refresh_the_bundle():
+    rows = _by_label(_check(_floor_status(False, "gate3_latch", "pg_background")))
+    row = rows[BOOT_FLOOR_LABEL]
+    assert row.warn and not row.ok
+    assert "pg_background" in row.detail and "collection" in row.detail
+    assert any("nx upgrade" in f for f in row.fix_suggestions)
+    _never_red(list(rows.values()))
+
+
+def test_a_floor_that_waits_for_something_else_is_information_and_a_held_floor_has_no_row():
+    waiting = _by_label(_check(_floor_status(False, "gate3_latch")))[BOOT_FLOOR_LABEL]
+    assert waiting.ok and not waiting.warn
+    assert "gate3_latch" in waiting.detail and "nx upgrade" not in waiting.detail
+    assert BOOT_FLOOR_LABEL not in _by_label(_check(_floor_status(True)))
+    assert BOOT_FLOOR_LABEL not in _by_label(_check(_fixture("all_stamps_done_gate3_waiting"))), "an engine with no boot_floor field says nothing"
+    assert BOOT_FLOOR_LABEL not in _by_label(_check({**_fixture("all_stamps_done_gate3_waiting"), "boot_floor": "garbage"}))
