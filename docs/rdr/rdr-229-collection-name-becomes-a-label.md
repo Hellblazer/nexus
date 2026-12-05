@@ -3731,18 +3731,22 @@ its acceptance is that test green plus the census pin it lowers.
     the marker, because a client sweep found that a released client breaks
     against it once a tombstone with no successor still holds chunks (bead
     nexus-p2m1x.25, comments of 2026-11-24 04:53, 10:52 and 10:53 UTC;
-    owner elsinore). No code of it is in this tree: `git grep
-    RETIRED_NO_SUCCESSOR -- . ':!docs/rdr'` finds nothing, and `service/`,
-    `src/` and `tests/` hold no such marker. Only the partial R7 ships in
-    this cut, on the stack: a re-embed refusal names the successor's label
-    or says the collection is retired with no successor, the by-id 409, and
-    `TargetSelection` refusing a target with no successor. Deferred to
-    Phase 4, P4.0 (bead nexus-p2m1x.34; linda's ruling of 2026-11-24, bead
+    owner elsinore). No code of it was in the Phase 3 cuts: `git grep
+    RETIRED_NO_SUCCESSOR -- . ':!docs/rdr'` found nothing there. Only the
+    partial R7 shipped in them, on the stack: a re-embed refusal names the
+    successor's label or says the collection is retired with no successor,
+    the by-id 409, and `TargetSelection` refusing a target with no
+    successor. Deferred to Phase 4, P4.0, and built there (bead
+    nexus-p2m1x.34; linda's ruling of 2026-11-24, bead
     nexus-p2m1x.25, corrected at 10:53 UTC, first put it in the next paired
     cut, after 0.1.202 / 8.5.6, and Sam's ruling on ask `rdr229-r7-defer`,
     2026-11-27, T2 `nexus/sam-ruling-rdr229-p3-mint-pin-and-fresh-rename-2026-11-27`, moved it to Phase 4): the
-    label-addressed read refusal, the marker on the wire, the typed client
-    error and the client's not-retried read of it. The acceptance that the chunks of a no-successor tombstone are readable by no route travels with them to P4.0, undecided (it goes back to Sam with R7). In Phase 3 a read by id is refused already (409, `CollectionRetiredNoSuccessorReadersTest`); a read by label is not (it answers 200). The per-reader tests Sam's wording put in
+    label-addressed read refusal (`RetiredLabelReadGuard`, for the routes in
+    `CollectionSelectors.RETIRED_LABEL_REFUSED`), the marker on the wire (the
+    `retired_no_successor` reason, `HttpUtil.RETIRED_NO_SUCCESSOR_REASON`,
+    `HttpUtil.java:980`), the typed client error (`RetiredNoSuccessorError`,
+    `src/nexus/collection_errors.py:299`) and the client's not-retried read of
+    it. The acceptance that the chunks of a no-successor tombstone are readable by no route travels with them to P4.0, undecided (it goes back to Sam with R7). In Phase 3 a read by id is refused already (409, `CollectionRetiredNoSuccessorReadersTest`); a read by label is not (it answers 200). The per-reader tests Sam's wording put in
     this cut shipped after the landing line, over today's 409:
     `CollectionRetiredNoSuccessorReadersTest` (commits 21c4b06b57, 28fd6a73fe
     and 3904bdc8a7; its 51 readers in both gate states), beside the
@@ -3753,33 +3757,43 @@ its acceptance is that test green plus the census pin it lowers.
     through `ReembedSourceReader.java:77-91`) and names its current label,
     or, with none, says "collection X was retired and has no successor" and
     names none: for the source of a plan or a start
-    (`ReembedHandler.java:378-391`) and for the target of a re-entry
-    (`ReembedHandler.java:614-623`). `TargetSelection.decide` refuses a
+    (`ReembedHandler.java:378-392`) and for the target of a re-entry
+    (`ReembedHandler.java:618-627`). `TargetSelection.decide` refuses a
     retired target with no live successor, "it cannot be this job's
     target", where it revived the target when the dead text happened to be
     this job's source, and `select` keeps the row's id for it to follow
-    (`TargetSelection.java:110-116`, `:349-366`; `ReembedHandler.java:428-437`).
-    By label, for a source with no successor, the 409 carries `error` and
-    `collection`, with no `reason` and no `superseded_by`; with a live
-    successor the body carries `superseded_by` naming its current label
-    (`ReembedHandler.java:387-390`; `docs/wire-contract-pending.md:119`). By id a request keeps today's 409
-    `collection_superseded`, whose body names no successor when none is
-    live (`CollectionSupersededBody.java:31-51`). The ledger line is
-    [additive], and says no released client reads the changed
-    `superseded_by` of a re-embed 409 (`docs/wire-contract-pending.md:119`;
-    `src/nexus/commands/collection.py:1991-2010` prints `error` and reads
-    `job_id` and `state`). Tests: `ReembedRetiredNoSuccessorTest` (plan and
+    (`TargetSelection.java:110-116`, `:355-372`; `ReembedHandler.java:429-441`).
+    By label, for a source or a target with no successor, the 409 carries
+    `error`, `collection` and `reason` `retired_no_successor`, with no
+    `superseded_by` (`ReembedHandler.java:383-387`, `:431-435`;
+    `docs/wire-contract-pending.md:71`); with a live successor the source's
+    body carries `superseded_by` naming its current label and no `reason`
+    (`ReembedHandler.java:388-391`; `docs/wire-contract-pending.md:126`). By id a request keeps the 409
+    `collection_superseded`, and when no successor is live its `reason` is
+    `retired_no_successor` and it names none
+    (`CollectionSupersededBody.java:32-52`, `:35`; its own ledger entry,
+    `docs/wire-contract-pending.md:70`, is [not-additive]). The re-embed
+    ledger lines are [additive]: the P3.5c entry says no released client
+    reads the changed `superseded_by` of a re-embed 409
+    (`docs/wire-contract-pending.md:126`), and the R7 entry says a released
+    client ignores the new `reason` (`docs/wire-contract-pending.md:71`);
+    `src/nexus/commands/collection.py:2056-2082` prints `error` and reads
+    `job_id` and `state`. Tests: `ReembedRetiredNoSuccessorTest` (plan and
     start, source and target, by label and by id, with the live-successor,
     renamed-successor and revive controls and an unregistered source),
     `TargetSelectionTest` (its R7 block) and `ReembedTargetTest`; every
     other reader class is covered by `CollectionRetiredNoSuccessorReadersTest`
-    (its 409 at the route boundary, not each reader's own id path). Not changed: the supersede and writer messages that still
-    print the stored text (`CatalogHandler.java:2707-2708`, `:2721`,
-    `:2758-2760`; `CatalogHandler.java:2931`, `:2993`;
-    `ReembedRunner.java:567`; `CollectionSupersededException.java:28-29`), which linda
-    moved to the paired cut with a `CollectionSuccessor` lookup and a test
-    each (bead nexus-p2m1x.25, comment of 2026-11-24 10:42 UTC), and which
-    now go to P4.0 (bead nexus-p2m1x.34) with R7's remainder. P3.1 builds
+    (its 409 at the route boundary, not each reader's own id path). Not changed in the Phase 3 cuts: the supersede and writer messages that
+    printed the stored text, which linda moved to the paired cut with a
+    `CollectionSuccessor` lookup and a test each (bead nexus-p2m1x.25,
+    comment of 2026-11-24 10:42 UTC), and which P4.0 (bead nexus-p2m1x.34)
+    changed with R7's remainder: every one now finds the successor by id and
+    names its current label, or says the collection names no live successor
+    (`SuccessorWording` at `CatalogHandler.java:2702`, `:2715`, `:2749`,
+    `:2922`, `:2986`; `ReembedRunner.java:568-571`;
+    `CollectionSupersededException.noSuccessor` and `hasSuccessor`,
+    `CollectionSupersededException.java:48-57`, chosen at
+    `CollectionRegistry.java:1207-1208`). P3.1 builds
     only R7's pre-flight counts and the doctor's listing queries (item 6).
 - P3.6 Label rule, after P2.9 and P2.10: partial UNIQUE on live `(tenant_id, name)`;
   `validate_collection_name` becomes the label rule (item 7). Test: a
@@ -4016,10 +4030,10 @@ its acceptance is that test green plus the census pin it lowers.
   client halves are held on branches): the `RETIRED_NO_SUCCESSOR` marker on
   the wire; the typed client error for a chunk write to a no-successor
   tombstone (a released client gets a generic 409 today,
-  `aspect_worker_tuples.py:513`, `corpus.py:2500`); the label-addressed read
+  `aspect_worker_tuples.py:729`, `corpus.py:2500`); the label-addressed read
   refusal; and the `CollectionSuccessor` message sites
-  (`CatalogHandler.java:2708-2993`, `ReembedRunner.java:567`,
-  `CollectionSupersededException.java:28-29`). The client half ships first
+  (`CatalogHandler.java:2702-2986`, `ReembedRunner.java:568-571`,
+  `CollectionSupersededException.java:48-57`). The client half ships first
   (the reverse of the usual order, Versioning): the label-read refusal breaks
   a released client that meets a no-successor tombstone that still holds
   chunks, in an inventory loop or `get_by_id`, so the release that skips such
