@@ -26,7 +26,7 @@ import java.util.List;
  *
  * <p>The shapes are the ones row-level security can build: no RLS, an owner who is exempt or FORCEd, with no policy or one that admits, a RESTRICTIVE
  * policy that hides rows, a policy for a role the session is not, a member that does not inherit its owner's policy and one that does, BYPASSRLS, a
- * superuser, a policy for PUBLIC, a restrictive policy whose qual is true, and a permissive policy for INSERT only.
+ * superuser, a policy for PUBLIC, a restrictive policy whose qual is true, and a permissive policy for UPDATE only (it admits no read).
  */
 class Rdr229CompleteOnEmptyGuardTest {
 
@@ -84,7 +84,7 @@ class Rdr229CompleteOnEmptyGuardTest {
                 new Shape("coe_d_public_policy", force, List.of(new Pol("p_pub", perm, "SELECT", "PUBLIC", true)), "coe_reader", pw, true, false),
                 new Shape("coe_d_restrictive_true", force, List.of(new Pol("p_pub", perm, "ALL", "PUBLIC", true), new Pol("p_rt", restr, "ALL", "PUBLIC", true)),
                     "coe_reader", pw, true, false),
-                new Shape("coe_d_insert_only", force, List.of(new Pol("p_ins", perm, "INSERT", "PUBLIC", true)), "coe_reader", pw, false, true));
+                new Shape("coe_d_update_only", force, List.of(new Pol("p_upd", perm, "UPDATE", "PUBLIC", true)), "coe_reader", pw, false, true));
 
             // the tables: created and filled by their owner before row security is switched on, then read by the shape's role
             try (Connection own = DriverManager.getConnection(engine.pg.getJdbcUrl(), "coe_own", pw)) {
