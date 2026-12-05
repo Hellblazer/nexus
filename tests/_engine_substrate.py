@@ -1947,6 +1947,14 @@ def _bind_wait_phase(scanner: MigrationLogScanner) -> str:
     return "before any migration output"
 
 
+def _wait_past_boot_floor(port: int) -> None:
+    """Bound is not served (RDR-229 P4.0, nexus-p2m1x.34): a fresh engine answers every collection route 503 ``boot_floor`` until it
+    has latched gate 3 (seconds, more under load), so the first request of a test raced it. Wait on ``GET /v1/status``."""
+    from tests._boot_floor_wait import wait_past_boot_floor  # noqa: PLC0415 — deferred: test-only helper
+
+    wait_past_boot_floor("127.0.0.1", port, timeout=_ENGINE_STALL_S)
+
+
 def _wait_engine_ready(
     proc: subprocess.Popen, port: int, log_path: str, stall_s: float, ceiling_s: float,
     *, migrating_stall_s: float | None = None, connect_s: float | None = None,
@@ -2802,6 +2810,7 @@ def _boot() -> dict:
                 svc, svc_port, svc_log_path, _ENGINE_STALL_S, _ENGINE_CEILING_S,
                 migrating_stall_s=_ENGINE_MIGRATING_STALL_S, connect_s=_ENGINE_CONNECT_S,
             )
+            _wait_past_boot_floor(svc_port)
             break
         except _PortLost as lost:
             kill_group(svc)
@@ -3864,6 +3873,7 @@ def restart_engine(state: dict) -> None:
     try:
         _wait_engine_ready(svc, state["svc_port"], log_path, _ENGINE_STALL_S, _ENGINE_CEILING_S,
                            migrating_stall_s=_ENGINE_MIGRATING_STALL_S, connect_s=_ENGINE_CONNECT_S)
+        _wait_past_boot_floor(state["svc_port"])
     except BaseException:
         kill_group(svc)
         raise
