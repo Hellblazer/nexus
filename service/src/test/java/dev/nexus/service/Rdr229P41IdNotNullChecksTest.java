@@ -231,7 +231,7 @@ class Rdr229P41IdNotNullChecksTest {
             assertThat(fresh.stream().map(IdNotNullSignal.Check::constraint))
                 .containsExactlyInAnyOrderElementsOf(concat(CHUNK_FAMILY, CONTINUE_VALIDATED).stream().map(Check::constraint).toList());
             for (Check c : concat(CHUNK_FAMILY, CONTINUE_VALIDATED)) {
-                ctx.execute("ALTER TABLE nexus." + c.table() + " VALIDATE CONSTRAINT " + c.constraint());
+                PgContainerHelper.validateConstraintStandalone(f.superuserConnection(), DSL.table(DSL.name("nexus", c.table())), c.constraint());
             }
             List<String> warns = new ArrayList<>();
             assertThat(capture(warns, () -> IdNotNullSignal.warnAtBoot(ctx))).isEmpty();

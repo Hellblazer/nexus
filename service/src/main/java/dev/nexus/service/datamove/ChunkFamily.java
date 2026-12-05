@@ -65,7 +65,7 @@ final class ChunkFamily {
 
     /**
      * True for the P4.1 id NOT NULL moves: chunk-family by their driving table ({@code catalog_document_chunks}, {@code chunk_orphaned_at}), but
-     * their completion is {@code VALIDATE CONSTRAINT} of a CHECK of that one table, which takes SHARE UPDATE EXCLUSIVE on it and conflicts with no
+     * their completion is the validation of a CHECK of that one table, which takes SHARE UPDATE EXCLUSIVE on it and conflicts with no
      * lock a {@code CREATE INDEX CONCURRENTLY} holds on a chunk leaf, so there is nothing to end and nothing to wait for (A1 fix round, review S5;
      * Sam 2026-11-23: do not end a build that is not in the way).
      */
