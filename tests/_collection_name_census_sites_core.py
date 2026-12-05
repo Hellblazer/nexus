@@ -68,7 +68,7 @@ SITES: tuple[S, ...] = (
       ('from nexus.corpus import write_with_registration_retry  # noqa: PLC0415 — circular-dep avoidance (corpus)', 'data = write_with_registration_retry('),
       'primitive_call', 'mint', MINT_REG),
     S('src/nexus/db/t2/http_document_aspects_store.py',
-      ('try:', 'r = write_with_registration_retry('),
+      ('else:', 'r = write_with_registration_retry('),
       'primitive_call', 'mint', MINT_REG),
     S('src/nexus/db/t2/http_document_aspects_store.py',
       ('from nexus.corpus import write_with_registration_retry  # noqa: PLC0415 — circular-dep avoidance (corpus)', 'r = write_with_registration_retry('),
