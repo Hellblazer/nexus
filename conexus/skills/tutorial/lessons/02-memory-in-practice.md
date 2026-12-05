@@ -36,7 +36,7 @@ Order, ranking and the number of results are not checked. An empty search says s
 
 ## Why
 
-Each tier answers a different question. You read T1 back by the id its write gave you, and it ends with the session. You find T2 by project and title, or by words in a search. You find T3 by meaning, in a collection you named. A T2 search keeps only notes that hold every word you typed, so when one comes back empty, try fewer words, then the title.
+Each tier answers a different question. You read T1 back by the id its write gives you, and it ends with the session. You find T2 by project and title, or by words in a search. You find T3 by meaning, in a collection you named. A T2 search keeps only notes that hold every word you typed, so when one comes back empty, try fewer words, then the title.
 
 ## Undo
 

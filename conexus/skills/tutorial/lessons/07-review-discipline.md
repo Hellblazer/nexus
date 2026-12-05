@@ -67,7 +67,7 @@ Otherwise pass is all of these:
 
 ## Why
 
-A review with no bar gives opinions. A Ship-when line gives each reviewer something to answer, so the hand-back is a verdict you can compare with what you expected. You write the expectation and the falsifier first so that a surprise counts as one. The agents write nothing so that a review has no side effects: it changes what you know, not what your project holds. Nexus tells every agent to leave notes in T1 and sends a reminder once when an agent stops with nothing written (`t1_nudge` in [the settings page](https://github.com/Hellblazer/nexus/blob/main/docs/settings.md) turns it off), which is why the brief says to decline.
+A review with no bar gives opinions. A Ship-when line gives each reviewer something to answer, so the hand-back is a verdict you can compare with what you expected. You write the expectation and the falsifier first so that a surprise counts as one. The agents write nothing so that a review has no side effects: it changes what you know, not what your project holds. Nexus tells every agent to leave notes in T1 and sends a reminder once when an agent stops with nothing written (`t1_nudge` in [the settings page](https://github.com/Hellblazer/nexus/blob/main/docs/settings.md) turns it off), which is why the brief will say to decline.
 
 ## Undo
 

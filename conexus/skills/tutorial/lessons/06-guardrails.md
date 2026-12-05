@@ -56,7 +56,7 @@ Nexus takes the strictest value of the files and the default, from loosest to st
 
 ## Why
 
-Subagents run git for you, and a guard decides which git commands they may run. With `seatbelt`, the default, a short list of dangerous commands is denied, such as a force push. `target` adds one rule to that list: a git command run in the primary checkout, the repository directory itself, may only read, so an agent that must commit works in a linked worktree like the one you made. `strict` runs the full guard as well as that rule. A project file can only tighten what you have, because the strictest value wins, so a repository you open cannot weaken your own protection.
+Subagents run git for you, and a guard decides which git commands they may run. With `seatbelt`, the default, a short list of dangerous commands is denied, such as a force push. `target` adds one rule to that list: a git command run in the primary checkout, the repository directory itself, may only read, so an agent that must commit works in a linked worktree, like the one this lesson makes. `strict` runs the full guard as well as that rule. A project file can only tighten what you have, because the strictest value wins, so a repository you open cannot weaken your own protection.
 
 ## Undo
 
