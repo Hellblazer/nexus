@@ -100,14 +100,33 @@ final class Rdr229RenameEngine implements AutoCloseable {
 
     /** A database on the pg_background image with the roles and libraries a data-move engine needs; nothing is walked yet. */
     Rdr229RenameEngine() throws Exception {
+        this(true);
+    }
+
+    /**
+     * {@code libraries} false is an engine with no data-move worker libraries (RDR-229 P4.0, nexus-p2m1x.34): the same container, but the
+     * pg_background extension is never created and the library roles are never bootstrapped, so the install reports "pg_background is not installed"
+     * and no move can run through dml_utils, as on a bundle older than 0.1.190, a one-role database, or the Python substrates. Only the pgvector
+     * extension the walk needs is created.
+     */
+    Rdr229RenameEngine(boolean libraries) throws Exception {
         this.pg = PgContainerHelper.startDataMove();
         try (Connection su = pg.createConnection("")) {
             su.setAutoCommit(true);
-            PgContainerHelper.createDataMoveExtensions(su);
+            if (libraries) {
+                PgContainerHelper.createDataMoveExtensions(su);
+            }
             DmlUtilsTestFixtures.createAdmin(su);
-            DmlUtilsTestFixtures.bootstrapDmlUtils(su);
+            if (libraries) {
+                DmlUtilsTestFixtures.bootstrapDmlUtils(su);
+            }
         }
         this.admin = new AdminConnection(pg.getJdbcUrl(), DmlUtilsTestFixtures.ADMIN, DmlUtilsTestFixtures.ADMIN_PASSWORD);
+    }
+
+    /** An engine with no worker libraries ({@link #Rdr229RenameEngine(boolean)}); {@code Rdr229RenameEngine.withoutLibraries()}. */
+    static Rdr229RenameEngine withoutLibraries() throws Exception {
+        return new Rdr229RenameEngine(false);
     }
 
     // ---- boot and restart -----------------------------------------------------------------------------------------------

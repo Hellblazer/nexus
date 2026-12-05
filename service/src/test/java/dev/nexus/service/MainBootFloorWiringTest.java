@@ -58,4 +58,14 @@ class MainBootFloorWiringTest {
         assertThat(code("http/StatusHandler.java")).contains("boot_floor");
         assertThat(code("NexusService.java")).as("the route reads the floor the service holds").contains("() -> this.bootWork, () -> this.bootFloor)");
     }
+
+    /** RDR-229 P4.0 (Sam 2026-12-05): the floor names a missing worker library only if Main hands the check the worker's cause. */
+    @Test
+    void theFloorReadsWhyTheWorkerCannotRunAMoveFromTheWorker() throws Exception {
+        String main = code("Main.java");
+        assertThat(main).as("Main gives the completion check the worker's library cause")
+            .contains("completionCheck.workerCause(dataMoveWorker::libraryCause);");
+        assertThat(main.indexOf("completionCheck.workerCause(")).as("inside the branch that has both the check and the worker")
+            .isGreaterThan(main.indexOf("dataMoveWorker.onMoveCompleted(completionCheck::onMoveCompleted);"));
+    }
 }
