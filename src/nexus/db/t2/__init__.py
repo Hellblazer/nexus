@@ -923,9 +923,8 @@ class T2Database:
                 # RDR-235: the write is fenced on the live claim (a 403/404
                 # raises the typed error here, before the ack: no ack, no
                 # retry).
-                upserted = self.document_aspects.upsert(
-                    record, claim_id=claim_id, claimant=claimant, collection_id=collection_id,
-                )
+                by_id = {} if collection_id is None else {"collection_id": collection_id}
+                upserted = self.document_aspects.upsert(record, claim_id=claim_id, claimant=claimant, **by_id)
             # The cleanup runs BEFORE the ack: an ack that raises ClaimNotFoundError after the
             # write must not skip it for good (the retry's probe would see the same-path row).
             if upserted and stray is not None:
