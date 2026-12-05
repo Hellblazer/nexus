@@ -276,14 +276,15 @@ class CollectionParseGateTest {
      * pattern that reads the {@code vN} of a conformant name. It has two callers: the ETL import of a NEW row that
      * carries no {@code model_version} (a name from another install or an older era, a MIGRATION SOURCE in the RDR's
      * classification), and {@code ReembedHandler.register}, which reads the version off the target name the client
-     * minted. It is the only place the engine reads a version out of a name, and it is KEPT at P4.3 (nexus-p2m1x.37):
-     * neither caller has another source for the value (the re-embed route sends no version field; an old export
-     * carries none). The total ceiling of 4 is this 1 plus {@code NoteUri}'s 3 (the fifth class), the floor.
+     * minted. It is the only place the engine reads a version out of a name. Neither caller has another source for the
+     * value today (the re-embed route sends no version field; an old export carries none), and whether the re-embed
+     * read stays at RDR-229 P4.3 is open (ask {@code rdr229-p43-engine-reads}). The total ceiling of 4 is this 1 plus
+     * {@code NoteUri}'s 3 (the fifth class); with the version read kept, that is the floor.
      *
      * <p>The same regex also reads a MODEL out of a name ({@code CollectionRegistration.modelOfConformantName}),
      * which adds no literal, so this per-file census cannot see it. Its callers are pinned separately by
      * {@code NameModelReadCensusTest.NAME_MODEL_READ_CALLS} (nexus-p2m1x.28): the one caller is {@code TargetSelection.foreignOrigin}, a
-     * MIGRATION-SOURCE read of a re-embed source row deleted by cutover; kept at P4.3, for the reason that pin states.
+     * MIGRATION-SOURCE read of a re-embed source row deleted by cutover; whether it stays is open, as that pin states.
      */
     private static final Map<String, Integer> COLLECTION_LITERAL_CENSUS = Map.of(
         "dev/nexus/service/db/CollectionRegistration.java", 1,
@@ -386,14 +387,16 @@ class CollectionParseGateTest {
      * mover registers whatever it is given as a quarantine collection). The same registration-side name-guard class as
      * the client route's refusal; nothing else was lowered to hide it.
      *
-     * <p>RDR-229 P4.3 (nexus-p2m1x.37), 36 stays, at its floor: the literal pin is 0, and each read left reads no row
-     * because none exists or none can answer. The engine's own sibling name (ChunkReaper, PgVectorRepository,
-     * QuarantineOrigin). The row-less fallback of {@code isQuarantine}, and the {@code requireNotQuarantine} calls that
-     * reach it (rename, rehome and store-delete, the target of which has no row yet). A registration-side name guard or
-     * the import fallback for an export that predates {@code lifecycle_state} (CollectionRegistration, ReembedHandler,
-     * {@code requireMoverSibling}), and ChunkReaper's check of an operator setting. The allow-list CHECK's bypass set
-     * (ChunkKeyPlan, ChunkConstraintAdmin, ChunkKeyAllowlistCheck, ChunkKeySweep), a name rule on chunk rows that a CHECK
-     * constraint cannot read a row for, a permanent residual (the RDR author's ruling, 2026-11-20).
+     * <p>RDR-229 P4.3 (nexus-p2m1x.37): the pin stays 36, and the literal pin is 0. Each read that is left is a name
+     * where no catalog row exists or none can answer. ChunkReaper, PgVectorRepository and QuarantineOrigin render the
+     * engine's own sibling name. {@code isQuarantine} falls back to the prefix for a name with no row, and the
+     * {@code requireNotQuarantine} calls that reach it guard a rename or rehome target, which has no row yet, or a
+     * store-delete of a collection that may have none. CollectionRegistration, ReembedHandler and
+     * {@code requireMoverSibling} guard a registration, and CollectionRegistration's import fallback serves an export
+     * that predates {@code lifecycle_state}. ChunkReaper also checks an operator setting, which names a collection
+     * with no row to read. The bypass set (ChunkKeyPlan, ChunkConstraintAdmin, ChunkKeyAllowlistCheck, ChunkKeySweep)
+     * feeds a CHECK constraint on chunk rows, which cannot read a catalog row; it is a permanent residual (the RDR
+     * author's ruling, 2026-11-20).
      */
     private static final Map<String, Integer> QUARANTINE_READ_CENSUS = Map.ofEntries(
         Map.entry("dev/nexus/service/ChunkReaper.java", 3),

@@ -46,11 +46,11 @@ public final class CollectionRegistration {
     /**
      * The {@code vN} suffix of a conformant collection name, or {@code null} when the name is not conformant. The
      * ONE reader of a version out of a name: a conformant name, migration source (RDR-229 item 1) and the reembed
-     * target's minted name. Kept at P4.3 (nexus-p2m1x.37), each caller for a reason that has no other source: the ETL
-     * import fallback ({@link #importModelVersion}) reads an export that carries no {@code model_version}, and
-     * {@code ReembedHandler.register} reads the {@code v1} of the target name every client mints, because
-     * {@code POST /v1/reembed/jobs} has no version field. The callers are pinned by
-     * {@code NameModelReadCensusTest.NAME_VERSION_READ_CALLS}.
+     * target's minted name. Two callers, neither with another source for the value today. The ETL import fallback
+     * ({@link #importModelVersion}) reads an export that carries no {@code model_version}, and retires with the import
+     * route (RDR-187 .11). {@code ReembedHandler.register} reads the {@code v1} of the target name every client mints,
+     * because {@code POST /v1/reembed/jobs} has no version field; a request field is the alternative. Whether that
+     * read stays at RDR-229 P4.3 is open (ask {@code rdr229-p43-engine-reads}).
      */
     public static String versionOfConformantName(String name) {
         if (name == null) {
@@ -64,13 +64,12 @@ public final class CollectionRegistration {
      * The embedding-model token of a conformant collection name, or {@code null} when the name is not conformant.
      * The same migration-source read as {@link #versionOfConformantName} (the one regex, so the declared parse-site
      * count is unchanged), for one caller: {@code TargetSelection.foreignOrigin}, which reads the model of a re-embed
-     * job's source whose registry row is gone (a default cutover deletes it). A model never changes on a collection,
-     * so the name's token is what the row held. Kept at RDR-229 P4.3 (nexus-p2m1x.37): {@code reembed_jobs} holds no
-     * source model, so retiring the read would make a gone row's model unknown, which refuses a move that is accepted
-     * today.
+     * job's source whose registry row is gone (a default cutover deletes it). It assumes the name's token is what the
+     * row held, because a model never changes on a collection; nothing enforces that. {@code reembed_jobs} holds no
+     * source model, so without this read a gone row's model is unknown, which refuses a move that is accepted today.
+     * Whether the read stays at RDR-229 P4.3 is open (ask {@code rdr229-p43-engine-reads}).
      *
-     * <p><b>Census:</b> a migration-source name-read site ("a re-embed source row deleted by cutover"; kept at
-     * P4.3). The engine's parse census counts string literals per file, not call sites, and this reuses the version
+     * <p><b>Census:</b> a migration-source name-read site ("a re-embed source row deleted by cutover"). The engine's parse census counts string literals per file, not call sites, and this reuses the version
      * regex, so it adds no literal; {@code NameModelReadCensusTest.NAME_MODEL_READ_CALLS} pins its callers instead.
      */
     public static String modelOfConformantName(String name) {
