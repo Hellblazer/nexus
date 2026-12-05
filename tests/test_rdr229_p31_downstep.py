@@ -334,7 +334,10 @@ def test_the_client_lag_ledger_has_an_additive_entry_for_the_completion_status_f
         sys.path.insert(0, str(ROOT / "scripts"))
     wire = importlib.import_module("check_wire_contract_pairing")
     ledger = wire.parse_ledger(ROOT / "docs" / "wire-contract-pending.md")
-    entries = [e for e in _ledger_entries(ledger) if "rdr229_completion" in e.note]
+    # The entries about the field. The boot floor's entry (RDR-229 P4.0) names it only as the neighbour of its own
+    # `boot_floor` object and is deliberately not additive (an old client against the new engine on a store below the
+    # floor gets 503s); its direction-safety is judged by the pairing lint, so it is left out here by what it is about.
+    entries = [e for e in _ledger_entries(ledger) if "rdr229_completion" in e.note and "boot_floor" not in e.note]
     assert entries, "no ledger entry (Unshipped or Shipped) names the rdr229_completion status field"
     for e in entries:
         assert e.additive is True, "an optional status field is additive"
