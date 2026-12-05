@@ -31,6 +31,7 @@ import java.util.List;
 class Rdr229CompleteOnEmptyGuardTest {
 
     private static final int ROWS = 6;
+    private static final String SCHEMA = "coe_diff";
     private static final DefaultDataType<Object> REGCLASS = new DefaultDataType<>(SQLDialect.POSTGRES, Object.class, "regclass");
 
     private record Pol(String name, PgContainerHelper.PolicyKind kind, String command, String role, boolean qual) {}
@@ -39,7 +40,7 @@ class Rdr229CompleteOnEmptyGuardTest {
 
     private static boolean guard(DSLContext ctx, String table) {
         return Boolean.TRUE.equals(ctx.select(DSL.function(DSL.name("nexus", "data_move_reads_every_row"), SQLDataType.BOOLEAN,
-            DSL.val("public." + table).cast(REGCLASS))).fetchOne(0, Boolean.class));
+            DSL.val(SCHEMA + "." + table).cast(REGCLASS))).fetchOne(0, Boolean.class));
     }
 
     @Test
@@ -55,9 +56,11 @@ class Rdr229CompleteOnEmptyGuardTest {
                 PgContainerHelper.createSuperuserLoginRole(su, "coe_su", pw);
                 PgContainerHelper.grantRoleMembership(su, "coe_own", "coe_noinherit", false, false);
                 PgContainerHelper.grantRoleMembership(su, "coe_own", "coe_inherit", true, false);
-                PgContainerHelper.grantSchemaCreate(su, "public", "coe_own");
+                DSL.using(su, SQLDialect.POSTGRES).createSchema(SCHEMA).execute();
+                PgContainerHelper.grantSchemaCreate(su, SCHEMA, "coe_own");
                 for (String role : List.of("coe_own", "coe_reader", "coe_other", "coe_bypass", "coe_su", "coe_noinherit", "coe_inherit")) {
                     PgContainerHelper.grantSchemaUsage(su, "nexus", role);
+                    PgContainerHelper.grantSchemaUsage(su, SCHEMA, role);
                 }
             }
             String mpw = PgContainerHelper.MEMBER_PASSWORD;
@@ -88,8 +91,8 @@ class Rdr229CompleteOnEmptyGuardTest {
                 own.setAutoCommit(true);
                 DSLContext ctx = DSL.using(own, SQLDialect.POSTGRES);
                 for (Shape s : shapes) {
-                    Table<?> t = DSL.table(DSL.name("public", s.table()));
-                    ctx.createTable(DSL.name("public", s.table())).column("id", SQLDataType.INTEGER).column("tenant_id", SQLDataType.VARCHAR).execute();
+                    Table<?> t = DSL.table(DSL.name(SCHEMA, s.table()));
+                    ctx.createTable(DSL.name(SCHEMA, s.table())).column("id", SQLDataType.INTEGER).column("tenant_id", SQLDataType.VARCHAR).execute();
                     for (int i = 1; i <= ROWS; i++) {
                         ctx.insertInto(t, DSL.field(DSL.name("id"), Integer.class), DSL.field(DSL.name("tenant_id"), String.class)).values(i, "t" + (i % 3)).execute();
                     }
@@ -99,7 +102,7 @@ class Rdr229CompleteOnEmptyGuardTest {
                 su.setAutoCommit(true);
                 DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
                 for (Shape s : shapes) {
-                    Table<?> t = DSL.table(DSL.name("public", s.table()));
+                    Table<?> t = DSL.table(DSL.name(SCHEMA, s.table()));
                     for (String role : List.of("coe_reader", "coe_other", "coe_bypass", "coe_noinherit", "coe_inherit")) {
                         ctx.grant(DSL.privilege("SELECT")).on(t).to(DSL.role(role)).execute();
                     }
@@ -120,7 +123,7 @@ class Rdr229CompleteOnEmptyGuardTest {
                     c.setAutoCommit(true);
                     DSLContext ctx = DSL.using(c, SQLDialect.POSTGRES);
                     boolean g = guard(ctx, s.table());
-                    int counted = ctx.fetchCount(DSL.table(DSL.name("public", s.table())));
+                    int counted = ctx.fetchCount(DSL.table(DSL.name(SCHEMA, s.table())));
                     answers.add(s.table() + " as " + s.role() + ": guard=" + g + " count=" + counted);
                     if (g) {
                         assertThat(counted).as(s.table() + " as " + s.role() + ": the guard says this role reads every row, so its count is the table's").isEqualTo(ROWS);

@@ -311,7 +311,7 @@ class Rdr229CompleteOnEmptyTest {
             engine.boot();
             var moves = engine.su(ctx -> ctx.select(LABEL, DSL.field(DSL.name("driving_schema"), String.class), DSL.field(DSL.name("driving_table"), String.class),
                     DSL.field(DSL.name("on_complete"), String.class)).from(MOVES).where(LABEL.like("rdr229-stamp-%")).orderBy(LABEL).fetch());
-            assertThat(moves.size()).as("non-vacuity: the shipped stamp moves (vectors-070)").isGreaterThanOrEqualTo(16);
+            assertThat(moves.size()).as("non-vacuity: the shipped stamp moves (vectors-070; the aspect queue's is retired)").isGreaterThanOrEqualTo(15);
             int mutations = 0;
             try (Connection c = asMigrator(engine)) {
                 DSLContext ctx = ctx(c);
