@@ -63,7 +63,7 @@ def test_a_write_is_not_a_read():
 
 _DISPOSITIONS = _REPO / "service" / "src" / "test" / "resources" / "rdr229" / "p35b-reader-dispositions.tsv"
 _VOCABULARY = {"id", "both", "label-kept", "parse-removed", "writer-kept", "name-kept", "id-twin", "no-caller", "unchanged-fallback",
-               "child-name-stamp"}
+               "child-name-stamp", "name-from-id-stamp"}
 #: RDR-229 P3.7 (nexus-p2m1x.27, linda 2026-11-23): vectors-079's child-row name triggers, the only child-name-stamp objects.
 _CHILD_NAME_STAMPS = {"nexus.catalog_document_chunks_name_from_chunk", "nexus.chunk_orphaned_at_name_from_chunk",
                       "nexus.topic_assignments_name_from_chunk"}
@@ -139,6 +139,8 @@ def _rule_breaches(dispositions, forms, parses, writers=frozenset()) -> list[str
             out.append(f"{where}: id-twin is for a function <name>{_TWIN} whose original <name> is name-kept")
         elif disposition == "child-name-stamp" and (kind != "function" or obj not in _CHILD_NAME_STAMPS or not reason):
             out.append(f"{where}: child-name-stamp is for one of vectors-079's three child-row name triggers, with its reason")
+        elif disposition == "name-from-id-stamp" and (kind != "function" or not obj.endswith("_name_from_id") or not reason):
+            out.append(f"{where}: name-from-id-stamp is for one of vectors-090's <table>_name_from_id trigger functions, with its reason")
     return out
 
 
@@ -204,7 +206,8 @@ def test_after_p35b_a_form_a_object_reads_no_name_but_the_label_or_a_writers_sta
     writer-kept stamp resolve of an object P3.5b left unchanged. Anything else is a form A reader still keyed on the name."""
     live = _live_rows()
     assert len(live) > 200, f"only {len(live)} live rows: --live stopped seeing the readers"
-    kept = {(k, o, c) for (k, o, c), (d, _r) in _dispositions().items() if d == "writer-kept"}
+    # writer-kept; and vectors-090's W-B trigger functions (RDR-229 P4.1 A3a), which set the name they read, until P4.1 drops the column
+    kept = {(k, o, c) for (k, o, c), (d, _r) in _dispositions().items() if d in ("writer-kept", "name-from-id-stamp")}
     bad = sorted({(r[0], r[1], r[4]) for r in live
                   if r[5] == "A" and r[4] != "catalog_collections.name" and (r[0], r[1], r[4]) not in kept})
     assert not bad, f"form A objects still read a name column after P3.5b: {bad}"
@@ -248,7 +251,10 @@ def test_a_both_or_id_disposition_names_an_object_p35b_redefines():
 # 129 -> 132 (RDR-229 P3.7, nexus-p2m1x.27; linda 2026-11-23): vectors-079's three child-row trigger functions (on
 # catalog_document_chunks, chunk_orphaned_at and topic_assignments) read chunks.collection to stamp the child's name, by
 # design until P4.1 drops the name keys. P4.1's checklist: drop those three triggers and their functions with the name keys.
-_LIVE_NAME_READERS_PIN = 132
+# 132 -> 147 (RDR-229 P4.1 step 0, A3a, nexus-p2m1x.35): vectors-090's fifteen <table>_name_from_id trigger functions read (and set) the
+# collection name column they stamp, by design until P4.1 step 4 drops the columns. P4.1's checklist: drop those fifteen triggers and functions
+# with the name columns.
+_LIVE_NAME_READERS_PIN = 147
 
 
 def test_the_live_name_readers_are_pinned_for_p41_to_lower():
