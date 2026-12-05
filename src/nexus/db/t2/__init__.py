@@ -851,6 +851,7 @@ class T2Database:
         record_fields: dict[str, Any],
         claim_id: str | None = None,
         claimant: str | None = None,
+        collection_id: int | None = None,
     ) -> bool:
         """Persist an extracted aspect, and consume its task when claimed.
 
@@ -899,6 +900,11 @@ class T2Database:
         :class:`~nexus.collection_errors.SupersededCollectionWriteError`
         with the claim still live. Given one of the two: ``ValueError``.
         Given neither: the upsert alone (there is no task to consume).
+
+        RDR-229 P4.0: *collection_id* (with the claim pair) names the collection by its registry id, so the write lands in the
+        collection under whatever label it holds now: a one-row rename between the claim and this write leaves no retired row to
+        refuse the old label, and the old label would be re-registered if it were written. Without it the write goes by the
+        record's label, as it always has.
         """
         from nexus.db.t2.records import AspectRecord  # noqa: PLC0415 — deferred import — circular-dep avoidance between T2 facade and stores
         if (claim_id is None) != (claimant is None):
@@ -918,7 +924,7 @@ class T2Database:
                 # raises the typed error here, before the ack: no ack, no
                 # retry).
                 upserted = self.document_aspects.upsert(
-                    record, claim_id=claim_id, claimant=claimant,
+                    record, claim_id=claim_id, claimant=claimant, collection_id=collection_id,
                 )
             # The cleanup runs BEFORE the ack: an ack that raises ClaimNotFoundError after the
             # write must not skip it for good (the retry's probe would see the same-path row).

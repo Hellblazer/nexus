@@ -123,6 +123,9 @@ class HeldClaim:
     row: QueueRow | None
     #: Set at claim time when this host cannot place the task (:func:`placed_on_another_host`).
     elsewhere: bool = False
+    #: The registry id of the collection the task names, read at claim time (RDR-229 P4.0). The write goes by it, so a rename
+    #: between the claim and the write lands the row in the renamed collection; ``None`` when the registry could not say.
+    collection_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -361,6 +364,22 @@ class ClaimRenewer:
                     )
 
 
+def registry_collection_id(label: str) -> int | None:
+    """The registry's ``collection_id`` for *label*, or ``None`` when there is no row, the engine sends no id, or the read fails.
+
+    The write by id is an optimisation of the write by label, never a condition of it: every ``None`` leaves the write as it was."""
+    from nexus import aspect_worker as w  # noqa: PLC0415 — deferred: aspect_worker imports this module lazily
+
+    try:
+        get = getattr(w._resolve_catalog_reader(), "get_collection", None)
+        row = get(label) if get is not None else None
+    except Exception:  # noqa: BLE001 — an unanswerable registry read is "no id": the write goes by label
+        _log.debug("aspect_worker_collection_id_read_failed", collection=label, exc_info=True)
+        return None
+    cid = row.get("collection_id") if isinstance(row, dict) else None
+    return cid if isinstance(cid, int) and not isinstance(cid, bool) else None
+
+
 class TupleQueueSide:
     """Claims, renews and finishes tasks of the ``aspects`` queue for one worker.
 
@@ -377,7 +396,7 @@ class TupleQueueSide:
         worker_id: str,
         batch_size: int,
         tuples_call: Callable[[Callable[[Any], Any]], Any],
-        complete: Callable[[dict[str, Any], str, str], Any],
+        complete: Callable[..., Any],
         extract: Callable[[list[HeldClaim]], list[Any]],
         on_self_fault: Callable[[str, HeldClaim, BaseException], None],
         lease_s: int = LEASE_S,
@@ -386,6 +405,7 @@ class TupleQueueSide:
         deadline_s: Callable[[int], float] | None = None,
         document_gone: Callable[[str], bool] | None = None,
         document_sensitive: Callable[[str], bool] | None = None,
+        collection_id_for: Callable[[str], int | None] | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         from nexus.aspect_extractor import worst_case_extract_seconds  # noqa: PLC0415 — deferred: heavy module
@@ -404,6 +424,7 @@ class TupleQueueSide:
         )
         self._document_gone = document_gone or (lambda _doc_id: False)
         self._document_sensitive = document_sensitive or (lambda _doc_id: False)
+        self._collection_id_for = collection_id_for or (lambda _label: None)
         self._clock = clock
         self._held: dict[str, HeldClaim] = {}
         self._held_lock = threading.Lock()
@@ -508,9 +529,16 @@ class TupleQueueSide:
                 elsewhere = placed_on_another_host(queue_row.collection, queue_row.source_path, queue_row.doc_id)
             except Exception:  # noqa: BLE001 — an unanswerable placement check is not "elsewhere": extraction decides
                 _log.debug("aspect_worker_placement_check_failed", task_id=row.id, exc_info=True)
+        collection_id = None
+        if queue_row is not None and not elsewhere:
+            try:
+                collection_id = self._collection_id_for(queue_row.collection)
+            except Exception:  # noqa: BLE001 — no id is the write by label
+                _log.debug("aspect_worker_collection_id_failed", task_id=row.id, exc_info=True)
         claim = HeldClaim(
             slot=slot, claimant=claimant, claim_id=claim_id, task_id=row.id,
             attempts=int(getattr(row, "attempts", 0) or 0), row=queue_row, elsewhere=elsewhere,
+            collection_id=collection_id,
         )
         with self._held_lock:
             self._held[claim_id] = claim
@@ -717,7 +745,8 @@ class TupleQueueSide:
             return
         lapse = _lapse_errors()
         try:
-            self._complete(dataclasses.asdict(attributed), claim.claim_id, claim.claimant)
+            by_id = {} if claim.collection_id is None else {"collection_id": claim.collection_id}
+            self._complete(dataclasses.asdict(attributed), claim.claim_id, claim.claimant, **by_id)
         except lapse:
             # 404 or 403: the claim is not ours any more. Write nothing, do not ack.
             _log.warning(

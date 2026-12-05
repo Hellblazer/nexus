@@ -232,6 +232,7 @@ class HttpDocumentAspectsStore(RawHandleGuardMixin, RefreshableHttpStoreMixin):
         *,
         claim_id: str | None = None,
         claimant: str | None = None,
+        collection_id: int | None = None,
     ) -> bool:
         """Persist *record* — complete overwrite if the key already exists.
 
@@ -249,7 +250,9 @@ class HttpDocumentAspectsStore(RawHandleGuardMixin, RefreshableHttpStoreMixin):
         (400) and :class:`AspectUpsertConflictError` (409 integrity). A
         retired collection name is still
         :class:`~nexus.collection_errors.SupersededCollectionWriteError`.
-        None of them is retried here, and none leaves a row written. Only
+        With *collection_id* (a claim-fenced write only) the body names the collection by its registry id and carries no label, so
+        the engine writes under the label the row holds now and this client registers nothing: a rename that landed after the claim
+        was read is followed, where the old label would be registered again (RDR-229 P4.0). None of them is retried here, and none leaves a row written. Only
         the fenced call translates; an unfenced refusal is the bare
         ``httpx.HTTPStatusError`` it always was.
         """
@@ -285,11 +288,16 @@ class HttpDocumentAspectsStore(RawHandleGuardMixin, RefreshableHttpStoreMixin):
             body["claim_id"] = claim_id
             body["claimant"] = claimant
         try:
-            r = write_with_registration_retry(
-                record.collection,
-                lambda: self._post("/upsert", body),
-                registrar=self._catalog_registrar,
-            )
+            if collection_id is not None and claim_id is not None:
+                body.pop("collection")
+                body["collection_id"] = collection_id
+                r = self._post("/upsert", body)
+            else:
+                r = write_with_registration_retry(
+                    record.collection,
+                    lambda: self._post("/upsert", body),
+                    registrar=self._catalog_registrar,
+                )
         except httpx.HTTPStatusError as exc:
             if claim_id is None:
                 raise

@@ -380,7 +380,7 @@ class AspectExtractionWorker:
         # skips claiming for an hour.
         # *tuple_options* overrides the side's lease, park, renewal and deadline
         # (tests).
-        from nexus.aspect_worker_tuples import TupleQueueSide, worker_id  # noqa: PLC0415 — deferred: that module imports this one lazily
+        from nexus.aspect_worker_tuples import TupleQueueSide, registry_collection_id, worker_id  # noqa: PLC0415 — deferred: that module imports this one lazily
 
         self._worker_id: str = worker_id(tenant, pid=os.getpid(), nonce=secrets.token_hex(4))
         self._tuple_side = TupleQueueSide(
@@ -394,6 +394,7 @@ class AspectExtractionWorker:
             ),
             document_gone=self._document_gone,
             document_sensitive=self._document_sensitive,
+            collection_id_for=registry_collection_id,
             **(tuple_options or {}),
         )
 
@@ -407,11 +408,11 @@ class AspectExtractionWorker:
         return t2_index_write(lambda db: fn(db.tuples))
 
     @staticmethod
-    def _complete_with_claim(fields: dict[str, Any], claim_id: str, claimant: str) -> Any:
+    def _complete_with_claim(fields: dict[str, Any], claim_id: str, claimant: str, **by_id: int) -> Any:
         from nexus.mcp_infra import t2_index_write  # noqa: PLC0415 — deferred to avoid circular import (mcp_infra <-> aspect_worker)
 
         return t2_index_write(
-            lambda db: db.complete_aspect(fields, claim_id=claim_id, claimant=claimant)
+            lambda db: db.complete_aspect(fields, claim_id=claim_id, claimant=claimant, **by_id)
         )
 
     @staticmethod

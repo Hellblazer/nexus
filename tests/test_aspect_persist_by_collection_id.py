@@ -1,0 +1,104 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+"""RDR-229 P4.0 (nexus-p2m1x.34): the aspect worker's persist goes by the collection's registry id.
+
+A fresh store has latched gate 3, so a rename is the one-row rename and leaves no retired row behind. A claimed task
+that names the old label, written by label, registers that label again and the engine refuses it ("both live for the
+tuple"), which the worker counted as an attempt. The write by id lands in the renamed collection. The end-to-end journey is
+``test_aspect_worker_tuples.py`` scenario 10; these are the seams it rests on, with no tenant:
+
+* the store's fenced upsert names the collection by ``collection_id`` and carries no label, and registers nothing;
+* without an id, or without a claim, it is the write by label it always was;
+* the registry read answers ``None`` for every shape that is not an integer id, and never raises.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from nexus.aspect_worker_tuples import registry_collection_id
+from nexus.db.t2.http_document_aspects_store import HttpDocumentAspectsStore
+from nexus.db.t2.records import AspectRecord
+
+
+def _record() -> AspectRecord:
+    return AspectRecord(
+        collection="knowledge__old", source_path="/a.md", problem_formulation="p", proposed_method=None,
+        experimental_datasets=[], experimental_baselines=[], experimental_results=None, extras={}, confidence=0.9,
+        extracted_at="2026-12-05T00:00:00+00:00", model_version="m", extractor_name="e", source_uri=None,
+        doc_id="1.1.1", salient_sentences=[],
+    )
+
+
+class _Wire:
+    def __init__(self) -> None:
+        self.posts: list[tuple[str, dict[str, Any]]] = []
+        self.registered: list[str] = []
+
+    def store(self, monkeypatch: pytest.MonkeyPatch) -> HttpDocumentAspectsStore:
+        store = object.__new__(HttpDocumentAspectsStore)
+        monkeypatch.setattr(store, "_post", lambda path, body: self.posts.append((path, body)) or {"written": True}, raising=False)
+        monkeypatch.setattr(
+            "nexus.corpus.write_with_registration_retry",
+            lambda name, fn, registrar=None: self.registered.append(name) or fn(),
+        )
+        return store
+
+
+def test_a_fenced_upsert_with_an_id_names_the_collection_by_it_and_registers_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    wire = _Wire()
+    assert wire.store(monkeypatch).upsert(_record(), claim_id="c1", claimant="w1", collection_id=42) is True
+    [(path, body)] = wire.posts
+    assert path == "/upsert"
+    assert body["collection_id"] == 42 and "collection" not in body, "the engine refuses a body that names the collection twice"
+    assert (body["claim_id"], body["claimant"]) == ("c1", "w1")
+    assert wire.registered == [], "the old label is never registered again"
+
+
+@pytest.mark.parametrize("claim", [{"claim_id": "c1", "claimant": "w1"}, {}], ids=["fenced, no id", "unfenced"])
+def test_without_an_id_the_write_goes_by_label_and_registers_it(monkeypatch: pytest.MonkeyPatch, claim: dict[str, str]) -> None:
+    wire = _Wire()
+    wire.store(monkeypatch).upsert(_record(), **claim)
+    [(_, body)] = wire.posts
+    assert body["collection"] == "knowledge__old" and "collection_id" not in body
+    assert wire.registered == ["knowledge__old"]
+
+
+def test_an_id_without_a_claim_is_not_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the claim-fenced write goes by id: an unfenced write has no worker holding a stale label."""
+    wire = _Wire()
+    wire.store(monkeypatch).upsert(_record(), collection_id=42)
+    [(_, body)] = wire.posts
+    assert body["collection"] == "knowledge__old" and "collection_id" not in body
+
+
+class _Reader:
+    def __init__(self, row: Any = None, raises: bool = False) -> None:
+        self._row, self._raises = row, raises
+
+    def get_collection(self, name: str) -> Any:
+        if self._raises:
+            raise RuntimeError("registry unreachable")
+        return self._row
+
+
+@pytest.mark.parametrize(
+    ("reader", "expected"),
+    [
+        (_Reader({"name": "x", "collection_id": 7}), 7),
+        (_Reader({"name": "x", "collection_id": None}), None),
+        (_Reader({"name": "x", "collection_id": True}), None),
+        (_Reader({"name": "x", "collection_id": "7"}), None),
+        (_Reader(None), None),
+        (_Reader(raises=True), None),
+        (object(), None),
+        (None, None),
+    ],
+    ids=["id", "engine sends none", "bool", "string", "unregistered", "read fails", "no get_collection", "no reader"],
+)
+def test_the_registry_read_answers_an_integer_id_or_none(
+    monkeypatch: pytest.MonkeyPatch, reader: Any, expected: int | None,
+) -> None:
+    monkeypatch.setattr("nexus.aspect_worker._resolve_catalog_reader", lambda: reader)
+    assert registry_collection_id("knowledge__x") == expected
