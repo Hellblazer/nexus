@@ -17,6 +17,7 @@ import httpx
 import pytest
 from click.testing import CliRunner
 
+from nexus.commands._helpers import _board_read_refusal
 from nexus.commands.ask import Seams, ask_group
 from nexus.identity.bind_client import IdentityClient
 from nexus.commands.service_cmd import service
@@ -176,8 +177,6 @@ class _Exc(Exception):
 
 
 def test_the_refusal_message_carries_the_engine_text_and_names_what_the_command_needs() -> None:
-    from nexus.commands._helpers import _board_read_refusal
-
     engine = "forbidden: a 'board-read' credential is read-only: it may only GET /v1/memory/list"
     msg = _board_read_refusal(_Exc(_Resp(403, json.dumps({"error": engine}))))
     assert msg == f"{engine}. This command needs a read-write token; the configured token is board-read (read-only)."
