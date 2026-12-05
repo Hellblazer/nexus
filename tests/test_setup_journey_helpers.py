@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 
 from tests._platform import posix_only
+from tests._tmp_root import child_env_with_tmpdir
 
 REPO = Path(__file__).resolve().parent.parent
 LIB = REPO / "tests" / "e2e" / "lib" / "setup_journey.py"
@@ -496,7 +497,7 @@ class TestTheWrapper:
             (bindir / "uname").symlink_to(shutil.which("uname"))
         seed = tmp_path / "empty-seed"
         seed.mkdir()
-        env = {"HOME": str(tmp_path / "home"), "PATH": str(bindir), "TMPDIR": str(tmp_path), "NX_JOURNEY_SEED": str(seed),
+        env = {**child_env_with_tmpdir({}, tmp_path), "HOME": str(tmp_path / "home"), "PATH": str(bindir), "NX_JOURNEY_SEED": str(seed),
                "NX_CANARY_FROM_THE_HOST": "leaked"}
         (tmp_path / "home").mkdir()
         done = subprocess.run([str(bindir / "bash"), str(WRAPPER), *args], capture_output=True, text=True, env=env, timeout=60)

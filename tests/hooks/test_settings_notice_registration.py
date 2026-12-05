@@ -21,6 +21,7 @@ import subprocess
 from pathlib import Path
 
 from tests.hooks._registered import Box, matching, registrations
+from tests._tmp_root import child_env_with_tmpdir
 
 #: The text of the problem the fixture plants, as the notice words it.
 _PROBLEM = "did you mean subagent_git"
@@ -37,7 +38,7 @@ def _broken_repo(path: Path) -> Path:
 def _box(tmp_path: Path) -> Box:
     temp = tmp_path / "tmp"
     temp.mkdir()
-    return Box(tmp_path, env_extra={"TMPDIR": str(temp), "TMP": str(temp), "TEMP": str(temp)})
+    return Box(tmp_path, env_extra=child_env_with_tmpdir({"TMP": str(temp), "TEMP": str(temp)}, temp))
 
 
 def _shown(proc: subprocess.CompletedProcess[str]) -> int:

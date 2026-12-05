@@ -26,6 +26,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from tests._tmp_root import child_env_with_tmpdir
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 E2E = REPO_ROOT / "tests" / "e2e"
@@ -276,7 +277,7 @@ def test_run_sh_resolves_an_interpreter_and_then_sources_every_scenario(tmp_path
     uv = home / ".local" / "bin" / "uv"
     uv.write_text("#!/bin/sh\nexit 0\n")
     uv.chmod(0o755)
-    env = {**os.environ, "HOME": str(home), "TMPDIR": str(tmp_path), "ANTHROPIC_API_KEY": "stub", "VOYAGE_API_KEY": "stub"}
+    env = {**child_env_with_tmpdir(os.environ, tmp_path), "HOME": str(home), "ANTHROPIC_API_KEY": "stub", "VOYAGE_API_KEY": "stub"}
     r = subprocess.run([shutil.which("bash") or "/bin/bash", str(e2e / "run.sh")], capture_output=True, text=True,
                        timeout=60, cwd=tmp_path, env=env)
     assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
