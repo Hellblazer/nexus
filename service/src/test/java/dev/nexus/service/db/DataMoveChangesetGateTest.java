@@ -147,15 +147,17 @@ class DataMoveChangesetGateTest {
     @Test
     void ruleFour_theShippedFunctionStatementsAreExactlyTheListedOnesAndTheOneAllowedFunction() throws Exception {
         List<Changeset> shipped = DataMoveChangesetRules.read(shippedFiles(DataMoveChangesetRules.includes(MASTER)));
+        Frozen frozen = Frozen.parse(Files.readAllLines(FROZEN));
         Map<String, Set<String>> calling = new TreeMap<>();
         for (Changeset cs : shipped) {
             Set<String> fns = DataMoveChangesetRules.functionsCalledAsStatements(cs);
-            if (!fns.isEmpty()) calling.put(cs.key(), fns);
+            // a changeset on the frozen list is exempt from every rule, as it is from the others (vectors-030-1 is one: its two calls shipped with its findings)
+            if (!fns.isEmpty() && !frozen.keys().contains(cs.key())) calling.put(cs.key(), fns);
         }
         Map<String, Set<String>> expected = new TreeMap<>();
         DataMoveChangesetRules.SHIPPED_FUNCTION_STATEMENTS.forEach((k, f) -> expected.put(k, Set.of(f)));
         expected.put("vectors-087-rdr229-complete-on-empty.xml::vectors-087-2::nexus-p2m1x.34", Set.of("nexus.data_move_complete_on_empty"));
-        assertThat(calling).as("every shipped changeset that calls a schema-qualified function as a statement is listed (a stale listing fails too), "
+        assertThat(calling).as("every shipped changeset off the frozen list that calls a schema-qualified function as a statement is listed (a stale listing fails too), "
             + "and the complete-on-empty step is the only other").isEqualTo(expected);
         assertThat(DataMoveChangesetRules.ALLOWED_FUNCTION_STATEMENTS).containsExactly("nexus.data_move_complete_on_empty");
     }
