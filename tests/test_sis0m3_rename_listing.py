@@ -51,6 +51,48 @@ def test_a_renamed_collection_is_not_listed_as_live(t2_service_env, tmp_path):
     assert not any(ln.startswith(_OLD) for ln in listed_all.output.splitlines()), listed_all.output
     assert info_old.exit_code != 0
     assert "not found" in info_old.output, info_old.output
+    # the hint a person reads after typing the old label (commands/collection.py info_cmd): the one-row rename leaves nothing under
+    # it, so the message says so and names where to look, instead of a bare "not found"
+    assert "use: nx collection list" in info_old.output, info_old.output
+    assert "leaves no row under its old name" in info_old.output, info_old.output
+
+
+def test_a_collection_renamed_away_and_back_keeps_its_id_and_its_rows_under_the_first_label(t2_service_env, tmp_path):
+    """RDR-229 P4.0: rows follow the collection id and a rename moves nothing, so A -> B -> A is the same collection
+    answering to A again: same id, the chunks it held, readable under A, and nothing left listed under B."""
+    from nexus.catalog.http_catalog_client import HttpCatalogClient
+    from nexus.doc_indexer import index_markdown
+
+    client = HttpVectorClient(tenant=t2_service_env)
+    label_a = "docs__sis0m3-back-a__bge-base-en-v15-768__v1"
+    label_b = "docs__sis0m3-back-b__bge-base-en-v15-768__v1"
+    md = tmp_path / "sis0m3-back.md"
+    md.write_text("# sis0m3 back\n\n" + " ".join(f"sis0m3 back sentence {j}." for j in range(60)))
+    assert index_markdown(md, corpus="sis0m3-back", t3=client, collection_name=label_a)
+
+    def row(label):
+        with HttpCatalogClient() as cat:
+            return cat.get_collection(label)
+
+    first = row(label_a)
+    assert first is not None and isinstance(first["collection_id"], int)
+    held = next(c["count"] for c in client.list_collections() if c["name"] == label_a)
+    assert held > 0
+
+    runner = CliRunner()
+    with patch("nexus.commands.collection._t3", return_value=client):
+        away = runner.invoke(main, ["collection", "rename", label_a, label_b])
+        assert away.exit_code == 0, away.output
+        assert row(label_a) is None and row(label_b)["collection_id"] == first["collection_id"]
+        back = runner.invoke(main, ["collection", "rename", label_b, label_a])
+        assert back.exit_code == 0, back.output
+
+    again = row(label_a)
+    assert again is not None and again["collection_id"] == first["collection_id"], "a rename back is the same collection"
+    assert row(label_b) is None
+    names = {c["name"]: c["count"] for c in client.list_collections()}
+    assert names.get(label_a) == held, names
+    assert label_b not in names, names
 
 
 def test_a_retired_name_still_holding_chunks_stays_listed(monkeypatch):
