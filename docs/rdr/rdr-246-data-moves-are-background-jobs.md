@@ -1011,11 +1011,46 @@ Liquibase precondition on `nexus.data_moves.completed_at` for that label with
 `onFail="CONTINUE"`, so it is skipped and retried on each boot until the move
 completes; a VALIDATE CONSTRAINT never goes in such a changeset on a gate
 rule 2 table. The gate (below) refuses a dependent destructive changeset
-without the precondition. On a fresh install a
-gated changeset applies at the first boot after the move completes, not the
-first boot. If the move it waits for is superseded, the changeset that
+without the precondition. A gated changeset applies at the first boot after
+the move completes, which on a fresh install is the second boot, with one
+exception: a stamp move over empty tables, which the walk itself completes
+(the paragraph after this one). If the move it waits for is superseded, the changeset that
 registers the replacement also re-points the waiting step: it is re-issued
 under a new id with a precondition on the new label.
+
+**A move completed by the walk (RDR-229 P4.0 option C; Sam, 2026-12-04, T2
+`nexus/sam-ruling-rdr229-p40-fresh-and-p43-mint-2026-12-04`).** `vectors-087-2`
+calls `nexus.data_move_complete_on_empty(label)` for each open move whose label
+is `LIKE 'rdr229-stamp-%'` (`vectors-087-rdr229-complete-on-empty.xml`: the one
+predicate, marked `SCOPE:`). The function sets `completed_at` only when the
+driving table holds no row (one `SELECT EXISTS` probe), the session reads every
+tenant's rows (`nexus.data_move_reads_every_row`) and the move's `on_complete`
+is NULL, blank or exactly the guarded `VALIDATE CONSTRAINT` of its own table
+(`nexus.data_move_on_complete_validates`, a closed allow-list; the step builds
+`ALTER TABLE ... VALIDATE CONSTRAINT` itself from the constraint names it read
+and never runs the stored text). The changesets that wait on those moves come
+after `vectors-087` in master order (`Rdr229CompleteOnEmptyTest`,
+`theRegisteringChangesetsComeAfterTheStampMovesAndBeforeEveryP35bChangeset`),
+so a fresh install applies them in its first boot
+(`Rdr229FreshInstallRenameRestartTest`). A move completed this way runs no
+worker verification, no `on_complete` through the worker and no builder
+termination, and has no `dml_utils_data.migration_run` row: the header of
+`vectors-087` says "rows_changed is zero by construction: nothing ran, so no
+migration_run row exists for a move completed here". A reader of `migration_run`
+therefore cannot read a missing row as a failed move (inferred, not read: the
+round-1 review of this change found no consumer of `migration_run` for a
+completed move). The step runs under `lock_timeout` 5 s and `statement_timeout`
+60 s (function-level `SET`, and `SET LOCAL` in `vectors-087-2`); any error, a
+lock wait past 5 s or a CHECK the table violates returns false and leaves the
+move open for the worker, which is today's path. A store whose stamp tables
+hold rows is unchanged. The scope is the stamp moves. Widening it is a separate
+change and not a one-line edit: each move added needs a proof that a new write
+cannot leave rows the move would have finished (for the stamp moves, the NOT
+VALID id-or-name CHECK refuses a name-only insert after completion,
+`Rdr229CompleteOnEmptyTest.aNameOnlyInsertIntoATableWhoseMoveCompletedOnEmpty_raisesCheckViolation`).
+The re-own move (`rdr229-reown-repo-stems-from-curator`) is outside the scope,
+so the changeset that waits on it (`collections-001-2`) still applies at the
+second boot of a fresh install.
 
 **Writers during a move.** The engine keeps writing while a move runs, so a
 new row can fall into a chunk already done. Three rules cover it. Writers
@@ -1037,7 +1072,7 @@ the gate, this INSERT is how a move is registered or replaced, and it closes
 the old move without an UPDATE.
 
 **The check that stops a new boot move.** `DataMoveChangesetGateTest` is an
-engine test that reads every changelog. It has three rules.
+engine test that reads every changelog. It has four rules.
 
 1. *Row DML.* It refuses UPDATE, DELETE, MERGE, INSERT ... SELECT, ALTER
    COLUMN TYPE, a generated column re-added, CREATE TABLE AS, a data-modifying
@@ -1054,7 +1089,17 @@ engine test that reads every changelog. It has three rules.
    tables are `nexus.chunks` and its per-model tables,
    `nexus.catalog_document_chunks` (the manifest), `nexus.catalog_documents`,
    `nexus.catalog_links` and `nexus.topic_assignments`,
-   listed in the test. An ADD CONSTRAINT ... NOT VALID passes.
+   listed in the test. An ADD CONSTRAINT ... NOT VALID passes. One carve-out
+   (RDR-229 P4.0, Sam 2026-12-04): `vectors-087-2` runs a `VALIDATE CONSTRAINT`
+   at boot on a rule 2 table through one function,
+   `nexus.data_move_complete_on_empty`, which rule 4 allows by name. The
+   function validates only the CHECKs of the move's own driving table, among
+   `chunks`, `catalog_document_chunks`, `catalog_documents` and
+   `topic_assignments` (the tables its stamp moves drive), only after the probe
+   found that table empty, under `lock_timeout` 5 s and `statement_timeout`
+   60 s (the `vectors-087` header: CAVEAT 1, FAIL SAFE, and its note on the
+   rule 2 tables). A changeset that runs `VALIDATE CONSTRAINT` on a rule 2
+   table in its own SQL, or through any other function, stays refused.
 3. *Waiting for a move.* A changeset that runs a destructive statement (DROP
    COLUMN, with or without the COLUMN keyword, DROP TABLE, or a rename of the
    table or a column) on a table some registered move drives must
@@ -1070,17 +1115,36 @@ engine test that reads every changelog. It has three rules.
    `completed_at` and the literal label of a move that drives the table (a
    superseded move's label and its replacement's both count), and the review
    checks that it is the right one.
+4. *A function called as a statement.* A function's body is invisible to rules
+   1 to 3, so a changeset that wraps data work in one would pass all three. The
+   gate refuses a top-level `SELECT`, `PERFORM` or `CALL` of a schema-qualified
+   function (finding `r4.function-wrapper`, `DataMoveChangesetRules`
+   `FUNCTION_CALL`), except a function of `pg_catalog`, the one function
+   `nexus.data_move_complete_on_empty` (`ALLOWED_FUNCTION_STATEMENTS`) and the
+   two statements that shipped before the rule, `catalog-014-0` and
+   `vectors-070-27` (`SHIPPED_FUNCTION_STATEMENTS`, a list that can only shrink,
+   pinned exactly by `DataMoveChangesetGateTest`'s rule-4 test over the shipped
+   changelogs). No exemption line lifts it. Its stated limits (the class
+   javadoc): it does not see a function called inside a `DO` body or another
+   function's body, in a `FROM` or `JOIN` (`SELECT * FROM nexus.f()`), in a CTE
+   or a subselect, or without a schema qualifier; those shapes are left to
+   review. First live run: 270 changelog files examined, three changesets off
+   the frozen list call a function as a statement (`catalog-014-0`,
+   `vectors-070-27`, `vectors-087-2`), and one frozen changeset
+   (`vectors-030-1`) does.
 
 An exemption line, `data-move-exempt: <table>: <reason>` in the changeset's
 comment, naming a table the changeset touches whose size does not grow with
-user data, lifts the three rules for that table in that changeset: a finding
+user data, lifts rules 1 to 3 for that table in that changeset: a finding
 on any other table stays, and so does one whose statement also names a table
 that grows or that a move drives. A line naming a rule 2 table, a chunk table,
 a driven table or a table the changeset does not touch is itself refused. The
 verification placeholder rules are never lifted. The frozen list holds the
 shipped changesets the rules find when the gate landed (the offenders, not
 every changeset; derived from the changelogs at that commit and stored as a
-resource) and exempts them from all three rules. An entry with no finding, or
+resource) and exempts them from rules 1 to 3 and, for the one frozen changeset that calls
+a function as a statement (`vectors-030-1`), from rule 4 (observed in the first
+live run of rule 4, not read from the matching code). An entry with no finding, or
 one in or after the last include at the freeze, fails the test, so the list
 only shrinks.
 
@@ -1610,3 +1674,4 @@ the first registered move.
 - 2026-11-24: wording to the tree at the 8.5.6 docs audit (nexus-856): the per-leaf Critical Assumption and the cloud pg_background Critical Assumption are marked verified (the leaf tests in `DataMoveWorkerIntegrationTest`; the 2026-11-19 live install and AMI re-bake), the Prerequisites that waited on Phase 1 Step 4, Step 3c and Activation Step 1 are ticked, and Activation Step 1 says it was done. No design change; status unchanged.
 - 2026-11-26: wording to landed, reviewed code (grant 3), nexus-p2m1x.48, the two boot_work warm-up commits of the next engine cut: the `MoveBootWork` sampler runs every 250 ms for the first 60 s after it starts and every 5 s after that (it was every 5 s from the start, so a move registered after the first sample showed up to 5 s late); a sample that cannot read the registry is retried at 5 s.
 - 2026-11-26: wording to reviewed code (grant 3), nexus-p2m1x.21 residual, feature/rdr229-nextcut-recheck (the re-check budget, round-trip floor and table-wide-only marker commits of the next engine cut): the re-check's shared `statement_timeout_ms` is a budget of database time, not a wall clock over round trips (T2 nexus/review-83ffd850a4-nexus-p2m1x.21-2026-11-26 and critique-83ffd850a4-nexus-p2m1x.21-2026-11-26; a 78 ms RTT fork walk spent it at the 4th of 6 tenants); a verification that reads only the catalogs declares `/* nexus:table-wide-only */` and its re-check runs no per-tenant statement (the contract is in the verification-query bullet; a swap row registered by an earlier engine keeps the per-tenant path); the wall hold of the registry row for any other move is not bounded by it. No bound or constant changed.
+- 2026-12-04: RDR-229 P4.0 option C (Sam's ruling, ask `rdr229-p40-fresh`, option 2, T2 `nexus/sam-ruling-rdr229-p40-fresh-and-p43-mint-2026-12-04`; reviewed code, bead nexus-p2m1x.34): the exception to "a gated changeset applies at the first boot after the move completes" for a stamp move over empty tables, which `vectors-087-2` completes in the walk; "Finishing a move" gains the walk-completed move (no worker verification or `on_complete`, no `migration_run` row, the scope and its widening); rule 2 gains its one carve-out (`nexus.data_move_complete_on_empty` over four tables, the driving table only, under `lock_timeout` 5 s and `statement_timeout` 60 s) and the gate gains rule 4 with its stated limits. No other decision changed.
