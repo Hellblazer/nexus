@@ -140,7 +140,7 @@ DECLARE
     n        integer;
     i        integer;
 BEGIN
-    IF p_sql IS NULL OR btrim(p_sql) = '' THEN
+    IF p_sql IS NULL OR p_sql !~ '\S' THEN
         RETURN '{}'::text[];
     END IF;
     IF p_schema IS NULL OR p_table IS NULL OR p_schema !~ '^[a-z_][a-z0-9_]*$' OR p_table !~ '^[a-z_][a-z0-9_]*$' THEN
