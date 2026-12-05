@@ -20,6 +20,7 @@ import org.junit.jupiter.api.TestInstance;
 import org.testcontainers.containers.PostgreSQLContainer;
 
 import java.sql.Connection;
+import org.jooq.DSLContext;
 import java.time.OffsetDateTime;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -152,7 +153,18 @@ class PciQueryRingReaderByIdIntegrationTest {
     void aNullIdIsNoCollection_theEmptyLabelNeverFallsBackToAnEmptyName() throws Exception {
         String t = newTenant();
         collectionWithRing(t, label(t, "x"), 1);
-        insert(t, "", null, 9);   // a ring row whose name is '' keeps a NULL id (NULLIF rule)
+        // a ring row whose name is '' keeps a NULL id (NULLIF rule); vectors-088-6's CHECK (collection_id IS NOT NULL) refuses it too, so both CHECKs
+        // are lifted for the insert and put back NOT VALID (RDR-229 P4.1 A1)
+        try (Connection su = pg.createConnection("")) {
+            su.setAutoCommit(true);
+            DSLContext sctx = DSL.using(su, SQLDialect.POSTGRES);
+            dev.nexus.service.P31CheckReplay.lift(sctx, "vectors-068-12");
+            try {
+                insert(t, "", null, 9);
+            } finally {
+                dev.nexus.service.P31CheckReplay.restore(sctx, "vectors-068-12");
+            }
+        }
 
         assertThat(new PciQueryRingReader(scope, () -> true).load(t, "")).as("the id arm has no name arm").isEmpty();
         assertThat(new PciQueryRingReader(scope, () -> true).load(t, label(t, "unregistered"))).isEmpty();

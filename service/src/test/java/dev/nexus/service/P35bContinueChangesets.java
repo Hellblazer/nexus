@@ -30,7 +30,7 @@ public final class P35bContinueChangesets {
      * so they skip on every fresh walk. (-20 is the retired queue's: its precondition passes where the table is gone, so it is recorded as a no-op,
      * as are -10 and vectors-090-15, the guarded pair.)
      */
-    static final List<String> P41_VALIDATE_WAITS = List.of("vectors-088-13", "vectors-088-14", "vectors-088-15", "vectors-088-16",
+    public static final List<String> P41_VALIDATE_WAITS = List.of("vectors-088-13", "vectors-088-14", "vectors-088-15", "vectors-088-16",
         "vectors-088-17", "vectors-088-18", "vectors-088-19", "vectors-088-21");
 
     private P35bContinueChangesets() {}
