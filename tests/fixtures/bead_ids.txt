@@ -5840,6 +5840,7 @@ nexus-mm3u5
 nexus-mm5jl
 nexus-mm5tx
 nexus-mm5tx.1
+nexus-mm7xj
 nexus-mmf5
 nexus-mmfag
 nexus-mmfag.1
@@ -6585,6 +6586,8 @@ nexus-p2m1x.34
 nexus-p2m1x.35
 nexus-p2m1x.35.1
 nexus-p2m1x.35.2
+nexus-p2m1x.35.3
+nexus-p2m1x.35.4
 nexus-p2m1x.36
 nexus-p2m1x.37
 nexus-p2m1x.38
