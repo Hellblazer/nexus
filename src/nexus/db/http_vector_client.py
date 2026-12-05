@@ -53,6 +53,7 @@ from nexus.db.gateway_backoff import (
     _EMBED_WRITE_504_BACKOFF_FLOOR_S,
     _GATEWAY_RETRY_CODES,
     _GATEWAY_RETRY_SLEEPS,
+    boot_floor_schedule,
     _is_embed_server_side_write_path,
     is_non_idempotent_sweep_path,
 )
@@ -61,6 +62,7 @@ from nexus.db.expire_sweep import ExpireIncompleteError, ExpireReport, RetiredNo
 from nexus.collection_errors import RetiredNoSuccessorError, chunk_key_refused_error_from_body, retired_no_successor_error_from_body, superseded_write_error_from_body
 from nexus.db.engine_errors.vector_errors import VectorServiceError  # noqa: F401 — defined in a leaf module so collection_errors can subclass it; re-exported here
 from nexus.db.engine_reasons import (
+    BOOT_FLOOR_REASON,
     QUARANTINE_RESTORE_BUSY_REASON,
     RENAME_BUSY_REASON,
     UNREGISTERED_COLLECTION_REASON,
@@ -1567,6 +1569,22 @@ def _error_body(exc: Any) -> bytes:
         return b""
 
 
+def _peek_error_body(exc: Any) -> bytes:
+    """An ``HTTPError``'s body as :func:`_error_body` reads it, with the stream put back so the caller that gets the
+    exception raised still reads the same bytes (RDR-229 P4.0 reads the reason of every 503 before deciding to raise)."""
+    raw = _error_body(exc)
+    try:
+        import io  # noqa: PLC0415 — deferred import — branch-local
+
+        buf = io.BytesIO(raw)
+        # HTTPError delegates read() to its file once and caches the bound method on itself, so the cached one is replaced too.
+        exc.fp = exc.file = buf
+        exc.read = buf.read
+    except Exception:  # noqa: BLE001 — a body that cannot be put back was already unreadable to the caller
+        pass
+    return raw
+
+
 def _request(
     method: str, path: str, *, tenant: str, timeout: float, body: dict | None
 ) -> Any:
@@ -1621,7 +1639,12 @@ def _request(
     def _once_with_gateway_retry() -> Any:
         slept_until: float | None = None
         sent_to = ""  # the endpoint the previous attempt reached
-        for i, delay in enumerate((*_GATEWAY_RETRY_SLEEPS, None)):
+        schedule: tuple[float | None, ...] = (*_GATEWAY_RETRY_SLEEPS, None)
+        on_floor_schedule = False   # RDR-229 P4.0: a boot_floor 503 swaps in the longer, Retry-After-paced schedule once
+        i = -1   # the index into schedule, and the attempt count the log lines show less one
+        while True:
+            i += 1
+            delay = schedule[i]
             # nexus-v1929: another process's 503 holds this one too, before every send.
             _prefetched_endpoint.value = None  # a pair left by an interrupted attempt is not this one's
             if (
@@ -1637,6 +1660,13 @@ def _request(
                     method, path, tenant=tenant, timeout=timeout, body=body
                 )
             except urllib.error.HTTPError as exc:
+                reason = gateway_hold.reason_from_body(_peek_error_body(exc)) if exc.code == 503 else None
+                if reason == BOOT_FLOOR_REASON and not on_floor_schedule and not no_auto_retry:
+                    # RDR-229 P4.0: the engine is serving migration-only for a bounded while; keep asking at its Retry-After.
+                    schedule = boot_floor_schedule(parse_retry_after(exc.headers))
+                    on_floor_schedule, i = True, 0
+                    delay = schedule[0]
+                    _log.warning("vector_boot_floor_wait", path=path, note="engine boot floor: waiting for it to lift")
                 if exc.code not in _GATEWAY_RETRY_CODES or delay is None or no_auto_retry:
                     raise
                 sent_to = _attempt_url()
@@ -1655,7 +1685,7 @@ def _request(
                     # about one tenant, not the edge, so it holds no one else.
                     sleep_s = gateway_hold.record_503(
                         sleep_s, retry_after=parse_retry_after(exc.headers), url=sent_to,
-                        reason=gateway_hold.reason_from_body(_error_body(exc)),
+                        reason=reason,
                     )
                 _log.warning(
                     "vector_gateway_retry_embed_write_504" if floored else "vector_gateway_retry",
@@ -1669,7 +1699,6 @@ def _request(
             else:
                 gateway_hold.record_success(url=_attempt_url())
                 return result
-        raise AssertionError("unreachable")  # loop always returns or raises
 
     try:
         return _once_with_gateway_retry()
