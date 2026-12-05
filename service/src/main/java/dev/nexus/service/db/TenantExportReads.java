@@ -170,8 +170,9 @@ public final class TenantExportReads {
             for (ExportTable t : TenantExport.TABLES) {
                 if (!t.exported()) continue;
                 List<Column> columns = liveColumns(ctx, t).stream().map(LiveColumn::column).toList();
+                ExportTable keyed = TenantExport.keyedFor(t, columns.stream().map(Column::name).toList());
                 tables.add(new TableHeader(t.name(), t.exportClass(),
-                    t.primaryKey().stream().map(Column::name).toList(), columns));
+                    keyed.primaryKey().stream().map(Column::name).toList(), columns));
             }
             var models = ctx.select(EMBEDDING_MODELS.fields())
                 .from(EMBEDDING_MODELS)
@@ -201,9 +202,26 @@ public final class TenantExportReads {
      */
     public Page page(String snapshotId, String tenant, ExportTable table, List<Object> after, int targetBytes,
                      int maxRows) {
+        return pageKeyed(snapshotId, tenant, table, keyed -> after, targetBytes, maxRows);
+    }
+
+    /**
+     * As {@link #page(String, String, ExportTable, List, int, int)} with the cursor still as text: it is decoded against the key the
+     * table has in this snapshot ({@link TenantExport#keyedFor}), because the chunk family's key is by name before the P4.1 drop
+     * and by collection id after it. A malformed cursor is a {@link TenantExportKeys.MalformedKeyException}.
+     */
+    public Page pageAfterText(String snapshotId, String tenant, ExportTable table, String afterText, int targetBytes, int maxRows) {
+        return pageKeyed(snapshotId, tenant, table, keyed -> afterText == null ? null
+            : TenantExportKeys.binds(keyed.primaryKey(), TenantExportKeys.decode(afterText, keyed.primaryKey())), targetBytes, maxRows);
+    }
+
+    private Page pageKeyed(String snapshotId, String tenant, ExportTable declared,
+                      java.util.function.Function<ExportTable, List<Object>> afterFor, int targetBytes, int maxRows) {
         return inSnapshot(snapshotId, tenant, txn -> {
             DSLContext ctx = txn.ctx;
-            List<LiveColumn> columns = liveColumns(ctx, table);
+            List<LiveColumn> columns = liveColumns(ctx, declared);
+            ExportTable table = TenantExport.keyedFor(declared, columns.stream().map(c -> c.column().name()).toList());
+            List<Object> after = afterFor.apply(table);
             pinOrderedScan(ctx, table);
             Long tableRows = null;
             if (after == null) {

@@ -162,6 +162,11 @@ final class RestoreIdFill {
         return computedColumns(table.name()).stream().filter(c -> stageHasColumn(ctx, rows, c)).toList();
     }
 
+    /** The id column that twins {@code nameColumn} of {@code table}, when the expand's list pairs them. */
+    static java.util.Optional<String> idTwin(String table, String nameColumn) {
+        return PAIRS.getOrDefault(table, List.of()).stream().filter(p -> p.nameColumn().equals(nameColumn)).map(Pair::idColumn).findFirst();
+    }
+
     /**
      * The id columns of {@code table} this class computes on every restore, whatever the file holds: the registry's own
      * ids, and every other table's ids from the expand's list. The import's plan does not require them from the file

@@ -309,22 +309,14 @@ public final class TenantExportHandler implements HttpHandler {
             return;
         }
         ExportTable table = entry.get();
-        List<Object> after = null;
-        if (afterText != null) {
-            try {
-                after = TenantExportKeys.binds(table.primaryKey(),
-                    TenantExportKeys.decode(afterText, table.primaryKey()));
-            } catch (TenantExportKeys.MalformedKeyException e) {
-                error(exchange, 400, "malformed_after", e.getMessage());
-                return;
-            }
-        }
-        final List<Object> bounds = after;
         TenantExportReads.Page page;
         long read0 = System.nanoTime();
         try {
-            page = s.withPage(session, held -> s.reads().page(held.snapshotId(), held.owner(), table, bounds,
+            page = s.withPage(session, held -> s.reads().pageAfterText(held.snapshotId(), held.owner(), table, afterText,
                 s.config().pageBytes(), s.config().pageMaxRows()));
+        } catch (TenantExportKeys.MalformedKeyException e) {
+            error(exchange, 400, "malformed_after", e.getMessage());
+            return;
         } catch (TenantExportReads.SnapshotGoneException e) {
             s.forget(session);
             error(exchange, 410, "session_closed", "the export session's snapshot no longer exists; open a new session");
