@@ -31,6 +31,8 @@ from __future__ import annotations
 import asyncio
 import importlib
 import re
+import subprocess
+import sys
 from functools import lru_cache
 from pathlib import Path
 
@@ -429,9 +431,7 @@ def test_the_catalog_server_prefix_is_checked_against_its_own_tool_list() -> Non
 _TEAM_GOOD = "# Lesson 1: Ours\n\n## Do\n\nx\n\n## Check\n\nx\n\n## Why\n\nx\n\n## Undo\n\nx\n\n## Deeper\n\nx\n"
 
 
-@pytest.mark.parametrize(
-    ("text", "status"),
-    [
+_TEAM_CASES = [
         pytest.param(_TEAM_GOOD, "ok", id="good"),
         pytest.param(_TEAM_GOOD.replace("## Check\n\nx\n\n", ""), "skipped: missing Check", id="missing-check"),
         pytest.param(_TEAM_GOOD.replace("## Undo\n\nx\n\n", ""), "skipped: missing Undo", id="missing-undo-not-check"),
@@ -447,8 +447,10 @@ _TEAM_GOOD = "# Lesson 1: Ours\n\n## Do\n\nx\n\n## Check\n\nx\n\n## Why\n\nx\n\n
             id="duplicate-heading",
         ),
         pytest.param(_TEAM_GOOD.replace("## Undo\n\nx\n\n", "```\n## Undo\n```\n\n"), "skipped: missing Undo", id="heading-only-in-a-fence"),
-    ],
-)
+]
+
+
+@pytest.mark.parametrize(("text", "status"), _TEAM_CASES)
 def test_team_lesson_fixture(tmp_path: Path, text: str, status: str) -> None:
     team = tmp_path / ".nexus" / "tutorial"
     team.mkdir(parents=True)
@@ -502,3 +504,52 @@ def test_the_skill_states_the_team_lesson_rule_the_helper_applies() -> None:
         "Undo and run it only after the learner says yes",
     ):
         assert phrase in section, f"SKILL.md Team Lessons does not say: {phrase!r}"
+
+
+def _lesson_eight_listing_code() -> str:
+    """The python source of the one command lesson 8 tells the learner to run, taken from the lesson's fenced blocks."""
+    text = (_LESSON_DIR / "08-team-lessons.md").read_text(encoding="utf-8")
+    blocks = [b for b in split_fences(text)[0] if b.startswith("python3 -c '") and "glob.glob" in b]
+    assert len(blocks) == 1, f"{len(blocks)} listing commands in lesson 8, want 1"
+    code = blocks[0][len("python3 -c '"): blocks[0].rindex("' ")]
+    assert "'" not in code, "the listing code holds a single quote, which would end the shell string"
+    return code
+
+
+def _run_listing(directory: Path) -> list[str]:
+    done = subprocess.run([sys.executable, "-c", _lesson_eight_listing_code(), str(directory)], capture_output=True, text=True, check=True)
+    return done.stdout.splitlines()
+
+
+@pytest.mark.parametrize(("text", "status"), _TEAM_CASES)
+def test_lesson_eight_listing_command_matches_the_helper_on_each_fixture(tmp_path: Path, text: str, status: str) -> None:
+    team = tmp_path / ".nexus" / "tutorial"
+    team.mkdir(parents=True)
+    (team / "01-ours.md").write_text(text, encoding="utf-8")
+    assert team_lessons(team) == {"01-ours.md": status}
+    assert _run_listing(team) == [f"from {team}:", f"01-ours.md: {status}"]
+
+
+def test_lesson_eight_listing_command_lists_every_file_in_name_order_like_the_helper(tmp_path: Path) -> None:
+    team = tmp_path / ".nexus" / "tutorial"
+    team.mkdir(parents=True)
+    for i, case in enumerate(_TEAM_CASES):
+        (team / f"{i:02d}-case.md").write_text(case.values[0], encoding="utf-8")
+    (team / "notes.txt").write_text("not a lesson", encoding="utf-8")
+    want = [f"{name}: {status}" for name, status in team_lessons(team).items()]
+    assert len(want) == len(_TEAM_CASES), f"listed {len(want)} files"
+    assert _run_listing(team) == [f"from {team}:", *want]
+
+
+def test_lesson_eight_listing_command_gives_the_lessons_own_two_verdicts(tmp_path: Path) -> None:
+    """The example lesson in lesson 8 is listed ok, and the same text without its Check is skipped, as the Check says."""
+    text = (_LESSON_DIR / "08-team-lessons.md").read_text(encoding="utf-8")
+    examples = [c for c in split_fences(text)[0] if c.startswith("# Lesson 1: Where am I")]
+    assert len(examples) == 1, f"{len(examples)} example lessons in lesson 8, want 1"
+    half = examples[0].replace("# Lesson 1: Where am I", "# Lesson 2: Half written").replace("## Check\n\nOne branch name is printed, such as `main`.\n\n", "")
+    assert half != examples[0].replace("# Lesson 1: Where am I", "# Lesson 2: Half written"), "the Check part was not cut"
+    team = tmp_path / "repo" / ".nexus" / "tutorial"
+    team.mkdir(parents=True)
+    (team / "01-example.md").write_text(examples[0] + "\n", encoding="utf-8")
+    (team / "02-half-written.md").write_text(half + "\n", encoding="utf-8")
+    assert _run_listing(team) == [f"from {team}:", "01-example.md: ok", "02-half-written.md: skipped: missing Check"]

@@ -48,23 +48,39 @@ git -C "<sandbox>/repo" add .nexus/tutorial
 git -C "<sandbox>/repo" commit -m "add team lessons"
 ```
 
-Now run the team-lesson listing as the skill describes it on this folder, `<sandbox>/repo/.nexus/tutorial/`, in these steps, in this order:
+Now list the team lessons with one command. It applies the skill's team-lesson rule to the folder you give it, `<sandbox>/repo/.nexus/tutorial`, which is the temporary repository, because after this lesson the listing reads the repository you are working in. It prints the folder it read on the first line, then one line per `.md` file, `ok` or `skipped:` with the reason. Run it as written (use `python` if `python3` is not found). Its output is the listing:
 
-1. Run `ls "<sandbox>/repo/.nexus/tutorial/"` and `grep -n '^#' "<sandbox>/repo/.nexus/tutorial/"*.md`.
-2. Write the listing as text in your reply, and call no other tool until it is written. The learner sees only your reply text, never a tool result. Name the directory you read, and say that it is the temporary repository, because after this lesson the listing reads the repository you are working in. Then write one line per file, under a label that names it: `01-example.md: ok`, and `02-half-written.md: skipped: missing Check`.
-3. Then the Check line, as the loop's step 4 says.
+```bash
+python3 -c '
+import glob, os, re, sys
+d = sys.argv[1]
+print("from " + d + ":")
+for p in sorted(glob.glob(os.path.join(d, "*.md"))):
+    fence, title, heads = False, False, []
+    for line in open(p, encoding="utf-8").read().split("\n"):
+        if re.match(r"\s*(~~~|" + chr(96) * 3 + ")", line):
+            fence = not fence
+        elif not fence:
+            title = title or bool(re.match(r"# Lesson \d+: \S", line))
+            heads += re.findall(r"^## (\S+)\s*$", line)
+    want = ["Do", "Check", "Why", "Undo", "Deeper"]
+    got = [h for h in heads if h in want]
+    miss = [h for h in want if h not in heads]
+    why = "missing title" if not title else "missing " + miss[0] if miss else "out of order: " + " ".join(got) if got != want else ""
+    print(os.path.basename(p) + ": " + ("skipped: " + why if why else "ok"))
+' "<sandbox>/repo/.nexus/tutorial"
+```
 
 Do not run the example now.
 
 ## Check
 
-Pass is all of these, and each is in your reply text, not only in a tool result:
+Pass is when the command's output shows both of these lines, after its first line `from <sandbox>/repo/.nexus/tutorial:`:
 
-- The reply names the directory the listing read, the temporary repository.
-- The reply has one line for `01-example.md`, `ok`, under a label naming that file, as a lesson you can start.
-- The reply has one line for `02-half-written.md`, `skipped: missing Check`, and does not offer it.
+- `01-example.md: ok`, a lesson you can start.
+- `02-half-written.md: skipped: missing Check`, which is not offered.
 
-If the reply does not show that listing, the Check has not passed: write it now, and do not write `lesson_done: 8` until it is shown.
+The learner sees the output, so the reply need not repeat it.
 
 ## Why
 
