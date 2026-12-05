@@ -9,40 +9,57 @@
     twins), so a fresh install's gate 3 could not latch in boot 1 and a rename ran the name path until a restart nobody prompted for.
 
     THE CHANGE. After the stamp moves (vectors-070) and their owner-read policies, and the restamp function (vectors-071), and before every P3.5b changeset, one
-    changeset calls nexus.data_move_complete_on_empty(label) for each open stamp move. The function completes a move (completed_at = now()) when EVERY table
-    it drives is empty, and does nothing otherwise, so a store with rows keeps today's path unchanged: the worker stamps them, the move completes, a later boot
-    applies P3.5b. The P3.5b gates are untouched. They read each stamp move's completed_at and each CHECK's convalidated, and this step sets both, in the same
-    walk and before they are evaluated, because Liquibase runs the changesets of one walk in master order and evaluates a changeset's preconditions when it
-    reaches it. Nothing is read or written on a table that holds a row: an emptiness probe is SELECT EXISTS (SELECT 1 FROM t), one index-free scan that stops at
-    the first row, and the work beyond it (VALIDATE CONSTRAINT) happens only on a table already seen to be empty.
+    changeset (vectors-087-2) calls nexus.data_move_complete_on_empty(label) for each open move it names. The function completes a move (completed_at = now())
+    when EVERY table it drives is empty, and does nothing otherwise, so a store with rows keeps today's path unchanged: the worker stamps them, the move
+    completes, a later boot applies P3.5b. The P3.5b gates are untouched. They read each stamp move's completed_at and each CHECK's convalidated, and this step
+    sets both, in the same walk and before they are evaluated, because Liquibase runs the changesets of one walk in master order and evaluates a changeset's
+    preconditions when it reaches it. A table that holds a row is read once: SELECT EXISTS (SELECT 1 FROM t) is one scan that stops at the first row. The step
+    writes no row of a user-data table. THE SCOPE of the step (which moves vectors-087-2 offers it) is ONE predicate in that changeset, marked SCOPE: the
+    stamp moves today. Widening it to every move whose on_complete is empty or only the stamp VALIDATE is that predicate and nothing else; the function is
+    generic and each move it is given still has to pass every check below.
 
-    CAVEAT 1, a move whose on_complete has work (RDR-246, "Finishing a move"). A move registered complete never runs its verification or its on_complete through the
-    worker. Verification of an empty table is vacuous. on_complete is run HERE, by the step itself, in the same transaction, so nothing is skipped; and the step runs it
-    only when nexus.data_move_on_complete_is_validate_only says it is empty or does nothing but VALIDATE CONSTRAINT (every stamp move's on_complete is a
-    guarded VALIDATE; an orphan guard reads the empty table and passes). Any other on_complete (a DROP, a swap, an index, a constraint added, a chunk-family
-    finishing step, anything the text does not prove harmless) makes the step REFUSE: the move stays open and takes the worker's path. The classifier reads
-    the SQL text with string literals removed: it strips them, removes every ALTER TABLE x VALIDATE CONSTRAINT y, and refuses if any other verb word is left.
-    It fails closed. A VALIDATE can queue behind a running CREATE INDEX CONCURRENTLY (both take SHARE UPDATE EXCLUSIVE): the step bounds its lock wait to 5 s
-    (the worker's on_complete bound) and, past it or if the CHECK is violated, leaves the move open and returns false.
+    CAVEAT 1, a move whose on_complete has work (RDR-246, "Finishing a move"). A move registered complete never runs its verification or its on_complete through
+    the worker. Verification of an empty table is vacuous. The on_complete is done HERE, and only for the one text that is nothing but work this step can do:
+    nexus.data_move_on_complete_validates(on_complete, schema, table) is a CLOSED ALLOW-LIST. It accepts NULL or blank (no work), or a text that, after
+    whitespace is normalised, is EXACTLY the guarded VALIDATE the sixteen stamp moves carry (vectors-070): a DO block of IF ... THEN ALTER TABLE <driving table>
+    VALIDATE CONSTRAINT <name> statements, whose conditions are the constraint-exists test (by regclass cast or to_regclass), the to_regclass test or the orphan
+    guard of vectors-070, each naming the move's own driving table and nothing else. Its alphabet is closed (no comment, backslash, quoted name or dollar quote
+    but the frame's own, so no E'' or U&'' string and no comment can desynchronise a reader), every IF is closed in order, and a text that is any other shape,
+    names another table, or has one more statement than the shape is REFUSED: the move stays open and takes the worker's path. The step never runs the text: it
+    runs one ALTER TABLE ... VALIDATE CONSTRAINT it builds from each constraint name the allow-list read, for a constraint the driving table has. A VALIDATE
+    can queue behind a running CREATE INDEX CONCURRENTLY (both take SHARE UPDATE EXCLUSIVE); the step bounds its lock waits to 5 s and, past it or if a CHECK is
+    violated, leaves the move open (see FAIL SAFE). The worker, on completing a chunk-family move, first ends the per-collection index builders
+    (PciBuilders.terminateOrThrow, VerifyingFinisher): the step does not, so a builder that is running makes the VALIDATE wait out its 5 s and leave the move to
+    the worker, which ends the builder and completes it. On a fresh install no builder exists.
 
     CAVEAT 2, row-level security. An emptiness read must see every tenant's rows: under FORCE row-level security a role that RLS narrows reads zero rows
     of a full table and would call it empty. nexus.data_move_reads_every_row(table) is the guard (the SQL form of AdminDdlSession.requireUnrestrictedView and
     MovePreflight.rowSecurity): the session is a superuser or BYPASSRLS; or the table has no row security; or the session owns the table and it is not
     FORCE; or a PERMISSIVE policy FOR SELECT/ALL with the qual true applies to it and no RESTRICTIVE one with another qual does. Otherwise the step refuses. The
-    migrating role passes by the owner-read policies of vectors-070 (and vectors-065, catalog-050), which is why this file is included after them. Rdr229CompleteOnEmptyTest
-    reads a full store as the migrating role and as a NOBYPASSRLS role.
+    migrating role passes by the owner-read policies of vectors-070 (and vectors-065, catalog-050), which is why this file is included after them.
+    Rdr229CompleteOnEmptyTest reads a full store as the migrating role and as a NOBYPASSRLS role; Rdr229CompleteOnEmptyGuardTest compares the guard with what a
+    role really counts over twelve table shapes.
 
-    THE SWITCH. The setting nexus.complete_move_on_empty, read with current_setting(..., true), turns the step off when it is 'off' (any other value or none: on).
-    It exists for the engine's own test suite: the suites build a store with rows by walking the changelog on an empty database and then seeding it, and a step that
-    completes every move there would leave them nothing to run, so the test containers start with it 'off' (PgContainerRecipe). An operator can use it the same
-    way, ALTER DATABASE ... SET nexus.complete_move_on_empty = 'off' before an upgrade, to keep today's path. It changes no data.
+    FAIL SAFE. nexus.data_move_complete_on_empty returns false on ANY error, and the move stays open for the worker: a lock wait past 5 s, a CHECK the table
+    violates, a role that does not own the table, a deadlock, a cancelled statement. The function's own SET clauses give it lock_timeout 5 s and
+    statement_timeout 60 s for the whole call, the emptiness probe and the row lock on nexus.data_moves included, and restore the caller's settings on every exit
+    path. The changeset sets statement_timeout 60 s for its own statement too, which a function's SET cannot do for a statement already running. Every outcome
+    RAISEs a NOTICE with the move's label and the reason, so a walk's log says what the step did and what it left.
 
-    NO USER DATA IS WRITTEN. The registry nexus.data_moves gains completed_at on rows whose tables are empty, and a CHECK of an empty table is validated. A store with
-    rows is left as it is (RDR "no boot-time data migrations"). A superseded, paused, failed or already complete move is skipped. rows_changed is zero by
-    construction: nothing ran, so no migration_run row exists for a move completed here.
+    THE SWITCH. The setting nexus.complete_move_on_empty is read through nexus.data_move_complete_on_empty_enabled: no setting, the empty string and any
+    value but off leave the step ON, off in any case turns it off. The default is ON, and that is what every install gets. The setting exists for the engine's own
+    test suite: the suites build a store with rows by walking the changelog on an empty database and then seeding it, and a step that completes every move
+    there would leave them nothing to run, so the test containers start with it off (PgContainerRecipe). An operator can use it the same way, ALTER DATABASE
+    ... SET nexus.complete_move_on_empty = 'off' before an upgrade, to keep today's path. It changes no data.
 
-    DATA EFFECT: completed_at set on the data_moves rows of stamp moves whose driving table is empty; the CHECKs of those tables validated (no row scanned: the tables
-    are empty). No row of any user-data table is read beyond one EXISTS probe, none written.
+    NO USER DATA IS WRITTEN. The registry nexus.data_moves gains completed_at on rows whose tables are empty, and a CHECK of an empty table is validated. A store
+    with rows is left as it is (RDR "no boot-time data migrations"). A superseded, paused, failed or already complete move is skipped. rows_changed is zero by
+    construction: nothing ran, so no migration_run row exists for a move completed here. The VALIDATE this runs on a table the DataMoveChangesetGate lists under
+    rule 2 (chunks, catalog_document_chunks, topic_assignments) is a boot-time VALIDATE the gate cannot see through the function; it runs on an empty table only,
+    and the gate allows this one function by name (DataMoveChangesetRules rule 4) so no other wrapper can do the same.
+
+    DATA EFFECT: completed_at set on the data_moves rows of the offered moves whose driving table is empty; the CHECKs of those tables validated (no row scanned: the
+    tables are empty). No row of any user-data table is read beyond one EXISTS probe, none written.
 -->
 <databaseChangeLog
     xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
@@ -51,7 +68,7 @@
         http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
 
     <changeSet id="vectors-087-1" author="nexus-p2m1x.34">
-        <comment>Three functions for complete-on-empty data moves (RDR-229 P4.0 option C, nexus-p2m1x.34): nexus.data_move_reads_every_row(regclass) (caveat 2), nexus.data_move_on_complete_is_validate_only(text) (caveat 1) and nexus.data_move_complete_on_empty(text), which completes one open move over empty tables. Definitions only. DATA EFFECT: none.</comment>
+        <comment>Four functions for complete-on-empty data moves (RDR-229 P4.0 option C, nexus-p2m1x.34): nexus.data_move_reads_every_row(regclass) (caveat 2), nexus.data_move_on_complete_validates(text, text, text) (caveat 1, the allow-list), nexus.data_move_complete_on_empty_enabled(text) (the switch) and nexus.data_move_complete_on_empty(text), which completes one open move over empty tables. Definitions only. DATA EFFECT: none.</comment>
         <sql splitStatements="false" stripComments="false"><![CDATA[
 -- Whether the session reads EVERY row of p_rel. False is the safe answer: a role that row-level security narrows reads zero rows of a full table.
 CREATE OR REPLACE FUNCTION nexus.data_move_reads_every_row(p_rel regclass) RETURNS boolean
@@ -255,15 +272,18 @@ $f$;
     </changeSet>
 
     <changeSet id="vectors-087-2" author="nexus-p2m1x.34">
-        <comment>Complete every open stamp move whose driving table is empty (RDR-229 P4.0 option C, nexus-p2m1x.34): on a fresh install all of them, in this walk, before vectors-078's and vectors-084's CONTINUE gates read their completed_at and their CHECKs' convalidated. A move over a table with a row is left open for the worker. DATA EFFECT: completed_at set on stamp moves over empty tables, their CHECKs validated; no row of a user-data table is written; the rollback does not reopen a move.</comment>
-        <sql splitStatements="false" stripComments="false"><![CDATA[
+        <comment>Complete every open move this step is offered whose driving table is empty (RDR-229 P4.0 option C, nexus-p2m1x.34): on a fresh install all the stamp moves, in this walk, before vectors-078's and vectors-084's CONTINUE gates read their completed_at and their CHECKs' convalidated. A move over a table with a row is left open for the worker. SCOPE: the one predicate marked below. DATA EFFECT: completed_at set on the offered moves over empty tables, their CHECKs validated; no row of a user-data table is written; the rollback does not reopen a move.</comment>
+        <sql>
+SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '60s';
 SELECT nexus.data_move_complete_on_empty(m.label)
   FROM nexus.data_moves m
- WHERE m.label LIKE 'rdr229-stamp-%'
-   AND m.completed_at IS NULL
+ WHERE m.completed_at IS NULL
    AND m.failed_at IS NULL
+   -- SCOPE: the stamp moves only. The one predicate that decides which moves this step is offered, open scope question nexus-p2m1x.34
+   AND m.label LIKE 'rdr229-stamp-%'
  ORDER BY m.registered_at, m.label;
-]]></sql>
+        </sql>
         <rollback>
             <sql>SELECT 1</sql>
         </rollback>
