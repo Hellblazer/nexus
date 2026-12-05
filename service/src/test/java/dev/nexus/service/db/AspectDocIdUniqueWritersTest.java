@@ -230,6 +230,7 @@ class AspectDocIdUniqueWritersTest {
         try (Connection su = pg.createConnection("")) {
             var ctx = DSL.using(su, SQLDialect.POSTGRES);
             ctx.alterTable(DOCUMENT_ASPECTS).dropConstraintIfExists(DSL.name("document_aspects_collection_id_check")).execute();
+            ctx.alterTable(DOCUMENT_ASPECTS).dropConstraintIfExists(DSL.name("document_aspects_collection_id_not_null")).execute();   // vectors-088-3 (RDR-229 P4.1 A1) refuses the NULL id too
             assertThat(ctx.update(DOCUMENT_ASPECTS).set(DOCUMENT_ASPECTS.COLLECTION_ID, (Long) null)
                     .where(DOCUMENT_ASPECTS.DOC_ID.eq(d)).execute())
                 .as("the sibling is made a pre-stamp row").isEqualTo(1);

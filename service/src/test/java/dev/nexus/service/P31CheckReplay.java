@@ -63,6 +63,28 @@ public final class P31CheckReplay {
         });
     }
 
+    /**
+     * Runs {@code work} on {@code ctx}'s connection with the W-B trigger of {@code table} (vectors-090, {@code trg_<table>_name_from_id}) disabled:
+     * the trigger moves a row's name with its id by design, and a fixture that plants a name on another collection's id (the state a one-row
+     * rename leaves) must not have it follow. The trigger is enabled again afterwards.
+     */
+    public static void withNameFromIdTriggerOff(DSLContext ctx, String table, Runnable work) {
+        ctx.connection(c -> {
+            try {
+                PgContainerHelper.disableTrigger(c, table, "trg_" + table + "_name_from_id");
+                try {
+                    work.run();
+                } finally {
+                    PgContainerHelper.enableTrigger(c, table, "trg_" + table + "_name_from_id");
+                }
+            } catch (SQLException | RuntimeException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        });
+    }
+
     /** Adds the changeset's CHECK constraints again NOT VALID, so rows written while lifted stay as they are. */
     public static void restore(DSLContext ctx, String changesetId) {
         ctx.connection(c -> {

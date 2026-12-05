@@ -60,8 +60,11 @@ class Rdr229P35cManifestChunkNamesTest extends AtomicWriteTestBase {
             PgContainerHelper.insertChunks(ctx, TENANT, small, List.of(hex), List.of("t"), List.of(new float[768]), List.of(Map.of()));
             Long bigId = ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
                 .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.NAME.eq(big)).fetchOne(CATALOG_COLLECTIONS.COLLECTION_ID);
-            int moved = ctx.update(CHUNKS).set(CHUNKS.COLLECTION_ID, bigId)
-                .where(CHUNKS.TENANT_ID.eq(TENANT)).and(CHUNKS.COLLECTION.eq(small)).execute();
+            int[] movedBox = new int[1];
+            // the W-B trigger (vectors-090) would move the name with the id; the fixture is the state a one-row rename leaves
+            dev.nexus.service.P31CheckReplay.withNameFromIdTriggerOff(ctx, "chunks", () -> movedBox[0] = ctx.update(CHUNKS)
+                .set(CHUNKS.COLLECTION_ID, bigId).where(CHUNKS.TENANT_ID.eq(TENANT)).and(CHUNKS.COLLECTION.eq(small)).execute());
+            int moved = movedBox[0];
             assertThat(moved).as("fixture: the 768 chunk row carries the 384 collection's id").isEqualTo(1);
             return bigId;
         });
