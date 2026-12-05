@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+package dev.nexus.service.vectors;
+
+import dev.nexus.service.vectors.PciRedRemedy.Decision;
+import dev.nexus.service.vectors.PciRedRemedyPolicy.Choice;
+import dev.nexus.service.vectors.PciRedRemedyPolicy.Remedy;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.OptionalDouble;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * nexus-enew7 step 2: what the remedy decides ({@link PciRedRemedy}), what the anchor says of it ({@link PciCatalog}), and what
+ * the router reads of it ({@link PciExactRoute}). Pure; the substrate half is {@code PciRedRemedyIntegrationTest}.
+ */
+class PciRedRemedyTest {
+
+    static final Instant AT = Instant.parse("2026-12-05T10:00:00Z");
+    static final PciCatalog.Anchor BUILT = new PciCatalog.Anchor(AT, 110_000, 900_000_000L, PciCatalog.ORIGIN_BUILT, 4242L);
+    static final String QID = "0123456789abcdef";
+
+    @AfterEach
+    void reset() {
+        PciRedRemedyPolicy.resetForTests();
+    }
+
+    // -- the choice point ----------------------------------------------------------------------------------------
+
+    @Test
+    void theChoicePoint_isTodaysBehaviourByDefault() {
+        assertThat(PciRedRemedyPolicy.REMEDY).as("shipping a remedy is changing this constant, and nothing else").isEqualTo(Remedy.NONE);
+        assertThat(PciRedRemedyPolicy.current().remedy()).isEqualTo(Remedy.NONE);
+        assertThat(PciRedRemedy.decide(PciRedRemedyPolicy.current(), BUILT)).isEqualTo(Decision.NONE);
+        assertThat(PciRedRemedy.decide(PciRedRemedyPolicy.current(), null)).as("no anchor: still nothing").isEqualTo(Decision.NONE);
+    }
+
+    @Test
+    void aTestChoice_isInForceUntilReset() {
+        PciRedRemedyPolicy.overrideForTests(Choice.of(Remedy.REBUILD));
+        assertThat(PciRedRemedyPolicy.current().remedy()).isEqualTo(Remedy.REBUILD);
+        PciRedRemedyPolicy.resetForTests();
+        assertThat(PciRedRemedyPolicy.current().remedy()).isEqualTo(Remedy.NONE);
+    }
+
+    @Test
+    void thePolicysNumbers_areInPgvectorsRange_andAboveTheBuildsOwn() {
+        var p = Choice.of(Remedy.REBUILD).rebuildAt();   // the constructor refuses what pgvector refuses
+        assertThat(p.m()).isGreaterThan(PciBuilderSession.BUILD_M);
+        assertThat(p.efConstruction()).isGreaterThan(PciBuilderSession.BUILD_EF_CONSTRUCTION);
+        assertThat(p.efConstruction()).isGreaterThanOrEqualTo(2 * p.m());
+    }
+
+    // -- decide --------------------------------------------------------------------------------------------------
+
+    @Test
+    void rebuild_rebuildsAnIndexAtTheDefaults_andNotOneAlreadyAtOrAboveTheTarget() {
+        Choice rebuild = Choice.of(Remedy.REBUILD);
+        Decision first = PciRedRemedy.decide(rebuild, BUILT);
+        assertThat(first.kind()).isEqualTo(Decision.Kind.REBUILD);
+        assertThat(first.params()).isEqualTo(rebuild.rebuildAt());
+
+        Decision weaker = PciRedRemedy.decide(rebuild, BUILT.withBuildParams(new PciCatalog.BuildParams(24, 100)));
+        assertThat(weaker.kind()).as("below the target on either number: rebuilt at the target").isEqualTo(Decision.Kind.REBUILD);
+
+        Decision again = PciRedRemedy.decide(rebuild, BUILT.withBuildParams(rebuild.rebuildAt()));
+        assertThat(again.kind()).isEqualTo(Decision.Kind.UNFIXABLE);
+        assertThat(again.reason()).startsWith("rebuild_exhausted").contains("m=" + rebuild.rebuildAt().m());
+
+        assertThat(PciRedRemedy.decide(rebuild, null).reason()).isEqualTo("no_anchor");
+    }
+
+    @Test
+    void exactRoute_routesACollectionUpToItsBound_andNamesTheBoundWhenItIsOver() {
+        Choice exact = new Choice(Remedy.EXACT_ROUTE, Choice.of(Remedy.NONE).rebuildAt(), 110_000);
+        Decision at = PciRedRemedy.decide(exact, BUILT);
+        assertThat(at.kind()).as("rows == bound is in").isEqualTo(Decision.Kind.ROUTE);
+        assertThat(at.maxRows()).isEqualTo(110_000);
+
+        Decision over = PciRedRemedy.decide(exact, new PciCatalog.Anchor(AT, 110_001, 1, PciCatalog.ORIGIN_BUILT, 1L));
+        assertThat(over.kind()).isEqualTo(Decision.Kind.UNFIXABLE);
+        assertThat(over.reason()).isEqualTo("too_large_for_exact rows=110001 max_rows=110000");
+
+        assertThat(PciRedRemedy.decide(exact, null).reason()).isEqualTo("no_anchor");
+    }
+
+    // -- the anchor ----------------------------------------------------------------------------------------------
+
+    @Test
+    void anAnchorWithNoRemedyField_writesTheTextItAlwaysWrote() {
+        String text = BUILT.toJson();
+        assertThat(text).doesNotContain("build").doesNotContain("exact_route").doesNotContain("reason");
+        assertThat(PciCatalog.parseAnchor(text)).contains(BUILT);
+    }
+
+    @Test
+    void theBuildParameters_andTheExactRoute_areAdditiveFieldsThatRoundTrip() {
+        var route = new PciCatalog.ExactRoute(Instant.parse("2026-12-05T11:00:00.123456Z"), 4242L, 110_000L, 150_000);
+        var anchor = BUILT.withBuildParams(new PciCatalog.BuildParams(32, 200)).withExactRoute(route);
+        String text = anchor.toJson();
+
+        assertThat(text).contains("\"build\":{\"m\":32,\"ef_construction\":200}")
+            .contains("\"exact_route\":{\"at\":\"2026-12-05T11:00:00.123456Z\",\"relfilenode\":4242,\"rows\":110000,\"max_rows\":150000}");
+        assertThat(PciCatalog.parseAnchor(text)).contains(anchor);
+        assertThat(anchor.withRelfilenode(9L).buildParams()).as("carried through a stamp").isEqualTo(anchor.buildParams());
+        assertThat(anchor.withRedUnfixed(new PciCatalog.RedUnfixed(AT, 4242L, 110_000, List.of(QID))).exactRoute())
+            .as("carried through red_unfixed").isEqualTo(route);
+        assertThat(anchor.sameFigures(BUILT)).as("figures are when, rows, bytes and origin").isTrue();
+    }
+
+    @Test
+    void aMalformedRemedyField_readsAsNone_andNeverMakesTheAnchorUnparseable() {
+        for (String bad : new String[] {"1", "\"x\"", "{}", "{\"m\":1,\"ef_construction\":200}", "{\"m\":32,\"ef_construction\":10}",
+            "{\"m\":\"32\",\"ef_construction\":200}", "{\"m\":32}", "{\"m\":101,\"ef_construction\":1000}"}) {
+            assertThat(PciCatalog.parseAnchor(BUILT.toJson().replace("}", ",\"build\":" + bad + "}"))).as(bad)
+                .hasValueSatisfying(a -> assertThat(a.buildParams()).isNull());
+        }
+        for (String bad : new String[] {"1", "{}", "{\"at\":\"yesterday\",\"relfilenode\":1,\"rows\":1,\"max_rows\":1}",
+            "{\"at\":\"2026-12-05T11:00:00Z\",\"relfilenode\":1,\"rows\":1,\"max_rows\":0}",
+            "{\"at\":\"2026-12-05T11:00:00Z\",\"relfilenode\":-1,\"rows\":1,\"max_rows\":5}",
+            "{\"at\":\"2026-12-05T11:00:00Z\",\"relfilenode\":1,\"rows\":1}"}) {
+            assertThat(PciCatalog.parseAnchor(BUILT.toJson().replace("}", ",\"exact_route\":" + bad + "}"))).as(bad)
+                .hasValueSatisfying(a -> assertThat(a.exactRoute()).isNull());
+        }
+        assertThatThrownBy(() -> new PciCatalog.BuildParams(32, 63)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new PciCatalog.BuildParams(1, 64)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void redUnfixedsReason_isOptional_roundTrips_andIsNotTakenFromTextThatCouldInjectJson() {
+        var red = new PciCatalog.RedUnfixed(AT, 4242L, 110_000, List.of(QID), "rebuild_exhausted m=32 ef_construction=200");
+        var anchor = BUILT.withRedUnfixed(red);
+
+        assertThat(anchor.toJson()).contains("\"reason\":\"rebuild_exhausted m=32 ef_construction=200\"");
+        assertThat(PciCatalog.parseAnchor(anchor.toJson())).contains(anchor);
+        assertThat(BUILT.withRedUnfixed(new PciCatalog.RedUnfixed(AT, 4242L, 110_000, List.of(QID))).toJson())
+            .as("no reason, no field: the text of the step 1 engine").doesNotContain("reason");
+        assertThatThrownBy(() -> new PciCatalog.RedUnfixed(AT, 1, 1, List.of(QID), "a\"b")).isInstanceOf(IllegalArgumentException.class);
+        // a reason in the stored text that this engine would refuse reads as none, and the field still reads
+        String hostile = anchor.toJson().replace("rebuild_exhausted m=32 ef_construction=200", "x\\\"y");
+        assertThat(PciCatalog.parseAnchor(hostile)).hasValueSatisfying(a -> {
+            assertThat(a.redUnfixed()).isNotNull();
+            assertThat(a.redUnfixed().reason()).isNull();
+        });
+    }
+
+    @Test
+    void theBuildParameters_areReadFromTheIndexsReloptions_andTheDefaultsReadAsNone() {
+        assertThat(PciCatalog.BuildParams.ofReloptions(null)).isNull();
+        assertThat(PciCatalog.BuildParams.ofReloptions(List.of("m=16", "ef_construction=64"))).isNull();
+        assertThat(PciCatalog.BuildParams.ofReloptions(List.of("m=32", "ef_construction=200")))
+            .isEqualTo(new PciCatalog.BuildParams(32, 200));
+        assertThat(PciCatalog.BuildParams.ofReloptions(List.of("ef_construction=200")))
+            .as("an option the index does not carry is the default").isEqualTo(new PciCatalog.BuildParams(16, 200));
+        assertThat(PciCatalog.BuildParams.ofReloptions(List.of("m=x"))).isNull();
+        assertThat(PciCatalog.BuildParams.ofReloptions(List.of("fillfactor=90"))).isNull();
+        assertThat(new PciCatalog.BuildParams(32, 200).atLeast(new PciCatalog.BuildParams(32, 200))).isTrue();
+        assertThat(new PciCatalog.BuildParams(32, 100).atLeast(new PciCatalog.BuildParams(32, 200))).isFalse();
+    }
+
+    // -- the router ----------------------------------------------------------------------------------------------
+
+    @Test
+    void theRouter_readsTheRouteOnlyWhileTheIndexIsTheOneItNames() {
+        var route = new PciCatalog.ExactRoute(AT, 4242L, 110_000L, 150_000);
+        assertThat(PciExactRoute.maxRows(Optional.of(BUILT.withExactRoute(route)))).isEqualTo(150_000);
+        assertThat(PciExactRoute.maxRows(Optional.of(BUILT))).as("no route").isZero();
+        assertThat(PciExactRoute.maxRows(Optional.empty())).isZero();
+        assertThat(PciExactRoute.maxRows(null)).isZero();
+        assertThat(PciExactRoute.maxRows(Optional.of(BUILT.withRelfilenode(7L).withExactRoute(route))))
+            .as("the index was rebuilt since: the route is over").isZero();
+        assertThat(PciExactRoute.maxRows(Optional.of(new PciCatalog.Anchor(AT, 1, 1, PciCatalog.ORIGIN_BUILT, null, null, null, route))))
+            .as("an anchor not yet stamped with a relfilenode names no index").isZero();
+    }
+
+    // -- the bound's ceiling (found by the 110k measurement: a bound of Integer.MAX_VALUE wrapped the probe's limit negative) ---
+
+    @Test
+    void theRouterProbe_neverWrapsItsLimitNegative_whateverTheBound() {
+        var ctx = org.jooq.impl.DSL.using(org.jooq.SQLDialect.POSTGRES);
+        for (int bound : new int[] {20_000, Integer.MAX_VALUE - 1, Integer.MAX_VALUE}) {
+            String sql = ctx.renderInlined(PgVectorRepository.probeSelectedRowsQuery(ctx, 1024,
+                CollectionSelector.byName(List.of("c")), "voyage-code-3", "t", bound));
+            assertThat(sql).as("bound " + bound).contains(bound == 20_000 ? "fetch next 20001 rows" : "fetch next 2147483647 rows");
+        }
+    }
+
+    @Test
+    void aRouteBound_aboveTheRoutersOwnCeiling_isRefusedByTheChoice_andReadsAsNoRouteFromTheAnchor() {
+        int ceiling = dev.nexus.service.db.PgSession.SEARCH_EXACT_MAX_ROWS_MAX;
+        assertThatThrownBy(() -> new Choice(Remedy.EXACT_ROUTE, Choice.of(Remedy.NONE).rebuildAt(), ceiling + 1))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThat(new Choice(Remedy.EXACT_ROUTE, Choice.of(Remedy.NONE).rebuildAt(), ceiling).exactMaxRows()).isEqualTo(ceiling);
+        assertThatThrownBy(() -> new PciCatalog.ExactRoute(AT, 1L, 1L, ceiling + 1)).isInstanceOf(IllegalArgumentException.class);
+        String hostile = BUILT.toJson().replace("}", ",\"exact_route\":{\"at\":\"2026-12-05T11:00:00Z\",\"relfilenode\":4242,"
+            + "\"rows\":1,\"max_rows\":2147483647}}");
+        assertThat(PciCatalog.parseAnchor(hostile)).hasValueSatisfying(a -> assertThat(a.exactRoute()).isNull());
+    }
+
+    // -- the install reference -----------------------------------------------------------------------------------
+
+    @Test
+    void theInstallReference_isTheDefaultBuildsSize_notAGraphRebuiltAtOtherParameters() {
+        var plain = new PciCatalog.Anchor(AT, 1000, 8_200_000L, PciCatalog.ORIGIN_BUILT, 1L);
+        var rebuilt = new PciCatalog.Anchor(AT, 1000, 16_400_000L, PciCatalog.ORIGIN_BUILT, 2L)
+            .withBuildParams(new PciCatalog.BuildParams(32, 200));
+
+        OptionalDouble ref = PciReindexPolicy.installReference(1024, List.of(plain, rebuilt, rebuilt));
+
+        assertThat(ref).hasValue(8_200.0);
+    }
+}

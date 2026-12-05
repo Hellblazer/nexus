@@ -47,7 +47,7 @@ import java.util.function.Predicate;
  * once the transaction has committed, so a rolled-back or timed-out one cannot move a baseline past deletes it never
  * counted. Logs under {@link PciReconciler}'s logger name, so one filter sees the whole story.
  */
-final class PciAnchorLedger {
+final class PciAnchorLedger implements PciReindexPhase.RemedyMarks {
 
     private static final Logger log = LoggerFactory.getLogger(PciReconciler.class);
 
@@ -63,7 +63,12 @@ final class PciAnchorLedger {
      * @param relfilenode     the index's when read: the write is refused if it has changed
      */
     record Write(Index index, Kind kind, String reason, long rows, long bytes, PciCatalog.Anchor anchor,
-                 Long oldRelfilenode, Long relfilenode) { }
+                 Long oldRelfilenode, Long relfilenode, PciCatalog.BuildParams buildParams) {
+        Write(Index index, Kind kind, String reason, long rows, long bytes, PciCatalog.Anchor anchor,
+              Long oldRelfilenode, Long relfilenode) {
+            this(index, kind, reason, rows, bytes, anchor, oldRelfilenode, relfilenode, null);
+        }
+    }
 
     /** What the counting transaction read; applied only once the transaction has committed. */
     record Reads(PciAnchorReads.LeafStats stats, Map<String, IndexReading> readings, List<Write> writes) {
@@ -75,6 +80,8 @@ final class PciAnchorLedger {
     private final Clock clock;
     private final IntFunction<OptionalDouble> reference;
     private final Predicate<String> owed;
+    /** Runs after a remedy's anchor write, so the router's set sees it without waiting for the read half's next tick. */
+    private volatile Runnable afterWrite = () -> { };
     /** Per leaf id, the statistics at the last committed look; per (leaf, index name), what that look read. */
     private final Map<String, PciAnchorReads.LeafStats> lastStats = new ConcurrentHashMap<>();
     private final Map<Key, IndexReading> readings = new ConcurrentHashMap<>();
@@ -124,7 +131,7 @@ final class PciAnchorLedger {
             if (anchor.isEmpty()) {
                 long rows = rowsOf(tx, dim, leaf, index);
                 writes.add(new Write(index, Kind.ADOPT, facts.comment() == null ? "missing" : "unparsable", rows,
-                    facts.bytes(), null, null, null));
+                    facts.bytes(), null, null, null, facts.buildParams()));
                 continue;
             }
             PciCatalog.Anchor a = anchor.get();
@@ -134,7 +141,7 @@ final class PciAnchorLedger {
                 // no reading this pass: the next one reads the new anchor.
                 long rows = rowsOf(tx, dim, leaf, index);
                 writes.add(new Write(index, Kind.REBUILT, "rebuilt", rows, facts.bytes(), null, a.relfilenode(),
-                    facts.relfilenode()));
+                    facts.relfilenode(), facts.buildParams()));
                 continue;
             }
             if (!mine && a.relfilenode() == null && facts.relfilenode() != null && a.writable()) {
@@ -190,23 +197,74 @@ final class PciAnchorLedger {
      */
     boolean markRedUnfixed(PciBuilderSession.Pass pass, Leaf leaf, String indexName, String collection, Instant at,
                            java.util.List<String> queries) {
+        return markRedUnfixed(pass, leaf, new Index(indexName, true, collection), at, queries, null);
+    }
+
+    /** As above for the index itself (of either family), with the {@code reason} no remedy cured it (nexus-enew7), or null. */
+    @Override
+    public boolean unfixed(PciBuilderSession.Pass pass, Leaf leaf, Index index, Instant at, java.util.List<String> queries,
+                           String reason) {
+        return markRedUnfixed(pass, leaf, index, at, queries, reason);
+    }
+
+    private boolean markRedUnfixed(PciBuilderSession.Pass pass, Leaf leaf, Index index, Instant at,
+                                   java.util.List<String> queries, String reason) {
+        String indexName = index.name();
         String id = PciReconciler.leafId(leaf);
         IndexReading r = readings.get(new Key(id, indexName));
         if (r == null || r.anchor().relfilenode() == null) {
             return false;   // its fresh anchor is not written (owed): the retry writes it, and the next red marks it
         }
-        var red = new PciCatalog.RedUnfixed(at, r.anchor().relfilenode(), r.anchor().rows(), queries);
-        var written = pass.write(leaf, new Index(indexName, true, collection), r.anchor().withRedUnfixed(red),
-            r.anchor().relfilenode());
+        var red = new PciCatalog.RedUnfixed(at, r.anchor().relfilenode(), r.anchor().rows(), queries, reason);
+        var written = pass.write(leaf, index, r.anchor().withRedUnfixed(red), r.anchor().relfilenode());
         if (written.outcome() != DdlOutcome.DONE) {
             log.info("event=pci_red_unfixed_not_written index={} leaf={} outcome={}", indexName, id, written.outcome());
             return false;
         }
         readings.put(new Key(id, indexName), reading(r, written.anchor()));
         log.info("event=pci_red_unfixed_recorded index={} leaf={} relfilenode={} detail=\"still red after the REINDEX; "
-            + "no red-canary REINDEX while the index, the red queries and the collection's size are unchanged\"",
-            indexName, id, red.relfilenode());
+            + "no red-canary REINDEX while the index, the red queries and the collection's size are unchanged\"{}",
+            indexName, id, red.relfilenode(), reason == null ? "" : " reason=\"" + reason + "\"");
         return true;
+    }
+
+    /** The anchor the engine holds for the index: the one its last write or look read, or null. */
+    @Override
+    public PciCatalog.Anchor anchor(Leaf leaf, String indexName) {
+        IndexReading r = readings.get(new Key(PciReconciler.leafId(leaf), indexName));
+        return r == null ? null : r.anchor();
+    }
+
+    /**
+     * Remedy B (nexus-enew7): write the anchor again with an {@code exact_route} for the index's current storage, and the
+     * router's set is refreshed ({@link #afterWrite}). The index stays valid and keeps its graph; only the router's decision for the
+     * collection changes. Refused when the engine holds no anchor with a relfilenode or the index was rebuilt since.
+     *
+     * @return whether the field was written
+     */
+    @Override
+    public boolean route(PciBuilderSession.Pass pass, Leaf leaf, Index index, Instant at, int maxRows) {
+        String id = PciReconciler.leafId(leaf);
+        IndexReading r = readings.get(new Key(id, index.name()));
+        if (r == null || r.anchor().relfilenode() == null) {
+            return false;
+        }
+        var route = new PciCatalog.ExactRoute(at, r.anchor().relfilenode(), r.anchor().rows(), maxRows);
+        var written = pass.write(leaf, index, r.anchor().withExactRoute(route).withoutRedUnfixed(), r.anchor().relfilenode());
+        if (written.outcome() != DdlOutcome.DONE) {
+            log.info("event=pci_exact_route_not_written index={} leaf={} outcome={}", index.name(), id, written.outcome());
+            return false;
+        }
+        readings.put(new Key(id, index.name()), reading(r, written.anchor()));
+        log.info("event=pci_exact_route_recorded index={} leaf={} relfilenode={} rows={} max_rows={}", index.name(), id,
+            route.relfilenode(), route.rows(), maxRows);
+        afterWrite.run();
+        return true;
+    }
+
+    /** Sets what runs after a remedy's anchor write. */
+    void afterWrite(Runnable refresh) {
+        this.afterWrite = java.util.Objects.requireNonNull(refresh, "refresh");
     }
 
     /**
@@ -251,8 +309,10 @@ final class PciAnchorLedger {
         String id = PciReconciler.leafId(leaf);
         PciCatalog.Anchor anchor = switch (w.kind()) {
             case STAMP -> w.anchor();
-            case REBUILT -> new PciCatalog.Anchor(clock.instant(), w.rows(), w.bytes(), PciCatalog.ORIGIN_BUILT);
-            case ADOPT -> new PciCatalog.Anchor(clock.instant(), w.rows(), w.bytes(), PciCatalog.ORIGIN_ADOPTED);
+            case REBUILT -> new PciCatalog.Anchor(clock.instant(), w.rows(), w.bytes(), PciCatalog.ORIGIN_BUILT)
+                .withBuildParams(w.buildParams());
+            case ADOPT -> new PciCatalog.Anchor(clock.instant(), w.rows(), w.bytes(), PciCatalog.ORIGIN_ADOPTED)
+                .withBuildParams(w.buildParams());
         };
         if (w.kind() == Kind.REBUILT) {
             log.info("event=pci_anchor_rebuilt_detected index={} leaf={} old_relfilenode={} new_relfilenode={} rows={} "

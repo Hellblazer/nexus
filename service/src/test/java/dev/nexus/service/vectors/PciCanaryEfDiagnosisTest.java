@@ -109,7 +109,9 @@ class PciCanaryEfDiagnosisTest {
             base.remove(0);
             base.add(new Hit("tied", 0.001 * 120));
         }
-        return page(base, PciCanaryEfDiagnosis.WIDE_PAGE);
+        List<Hit> wide = new ArrayList<>(page(base, PciCanaryEfDiagnosis.WIDE_PAGE));
+        wide.sort(java.util.Comparator.comparingDouble(Hit::distance));   // a served page is nearest first; a missed row lands farther down
+        return wide;
     }
 
     static List<Hit> redThenWide(int q, int k) {
@@ -215,7 +217,9 @@ class PciCanaryEfDiagnosisTest {
             for (int i = 99; i < 120; i++) {
                 base.set(i, far(i));
             }
-            return page(base, PciCanaryEfDiagnosis.WIDE_PAGE);
+            List<Hit> wide = new ArrayList<>(page(base, PciCanaryEfDiagnosis.WIDE_PAGE));
+            wide.sort(java.util.Comparator.comparingDouble(Hit::distance));   // a served page is nearest first
+            return wide;
         }));
 
         canary(statements, t -> UNFIXED).run(TARGET, "daily");
@@ -394,6 +398,73 @@ class PciCanaryEfDiagnosisTest {
 
         assertThat(r.state()).isEqualTo(State.RED);
         assertThat(lines("pci_canary_ef_diag_failed")).hasSize(1).allMatch(l -> l.contains("stage=gate"));
+    }
+
+    /** nexus-enew7 step 2, minor note: the wide record scores the first k rows as the k nearest, so a page that is not nearest first is refused. */
+    @Test
+    void aWidePageThatIsNotNearestFirst_isNotRecorded() {
+        Observing statements = new Observing(new Script((q, k) -> {
+            if (k <= PciCanaryPolicy.EXACT_K) {
+                return servingPage(k);
+            }
+            List<Hit> p = new ArrayList<>(widePage(q));
+            java.util.Collections.swap(p, 3, 400);
+            return p;
+        }));
+
+        Result r = canary(statements, t -> UNFIXED).run(TARGET, "daily");
+
+        assertThat(r.state()).isEqualTo(State.RED);
+        assertThat(lines("pci_canary_ef_diag")).isEmpty();
+        assertThat(lines("pci_canary_ef_diag_failed")).hasSize(1).allMatch(l -> l.contains("stage=wide_page_unordered"));
+    }
+
+    @Test
+    void nearestFirst_countsATieAtTheBoundaryAsOrdered() {
+        assertThat(PciCanaryEfDiagnosis.nearestFirst(List.of())).isTrue();
+        assertThat(PciCanaryEfDiagnosis.nearestFirst(List.of(new Hit("a", 0.1), new Hit("b", 0.1), new Hit("c", 0.2)))).isTrue();
+        assertThat(PciCanaryEfDiagnosis.nearestFirst(List.of(new Hit("a", 0.1), new Hit("b", 0.1 - 1e-9)))).isFalse();
+        assertThat(PciCanaryEfDiagnosis.nearestFirst(List.of(new Hit("a", 0.1), new Hit("b", 0.1 - 1e-13)))).isTrue();
+    }
+
+    /** Minor note: the diagnosis has a limit of its own; a run that spent its own on a slow exact leg still gets its wide pass. */
+    @Test
+    void aRunThatSpentItsOwnLimit_stillGetsItsWidePass() {
+        AtomicLong now = new AtomicLong();
+        Observing statements = redScript();
+        int[] exactCalls = {0};
+        PciCanary.Statements slowExact = new PciCanary.Statements() {
+            @Override public PciCanary.Leg hnsw(PciCanary.Target target, float[] query, int k, boolean explain) {
+                return statements.hnsw(target, query, k, explain);
+            }
+
+            @Override public List<Hit> exact(PciCanary.Target target, float[] query, int k) {
+                if (exactCalls[0]++ == 2) {
+                    now.addAndGet(PciCanaryPolicy.RUN_LIMIT.toNanos() + 1);   // the last query's exact leg: no check follows, the run ends red past its limit
+                }
+                return statements.exact(target, query, k);
+            }
+        };
+        PciCanary canary = new PciCanary((t, c) -> PciCanaryTest.ring(3), slowExact, Clock.systemUTC(), now::get);
+        canary.diagnoseRedWith(t -> UNFIXED);
+
+        Result r = canary.run(TARGET, "daily");
+
+        assertThat(r.state()).isEqualTo(State.RED);
+        assertThat(lines("pci_canary_ef_diag_failed")).as("no run_limit: the diagnosis began its own clock").isEmpty();
+        assertThat(lines("pci_canary_ef_diag_summary")).hasSize(1);
+    }
+
+    /** Minor note: the first re-measure of an index the engine rebuilt at other parameters is diagnosed, beside the red_unfixed run before it. */
+    @Test
+    void aRedRunOfAnIndexRebuiltAtOtherParameters_isDiagnosed_withNoRedUnfixedQueryListed() {
+        PciCatalog.Anchor rebuilt = PLAIN.withBuildParams(new PciCatalog.BuildParams(32, 200));
+        Result r = canary(redScript(), t -> rebuilt).run(TARGET, "daily");
+
+        assertThat(r.state()).isEqualTo(State.RED);
+        assertThat(lines("pci_canary_ef_diag")).isNotEmpty().allMatch(l -> l.contains("in_red_unfixed=no"));
+        assertThat(lines("pci_canary_ef_diag_summary")).hasSize(1);
+        assertThat(lines("pci_canary_ef_diag_skipped")).isEmpty();
     }
 
     @Test

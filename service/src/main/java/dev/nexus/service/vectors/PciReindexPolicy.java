@@ -62,7 +62,8 @@ final class PciReindexPolicy {
     /**
      * The install reference for {@code dimension}: the median bytes per row over the anchors in
      * {@code anchorsAtDimension} whose origin is {@code built} (an adopted anchor is a snapshot of an index of unknown
-     * age, not a build figure). The caller passes the anchors of this install's indexes at that dimension; an anchor
+     * age, not a build figure) and that has no {@code build} parameters (an index rebuilt at stronger ones is bigger per row at
+     * some dimensions, and is not the default build the reference stands for). The caller passes the anchors of this install's indexes at that dimension; an anchor
      * with no rows or no bytes carries no ratio and is skipped. With none left, {@link #FALLBACK_BYTES_PER_ROW} at
      * {@link #FALLBACK_DIMENSION}, and empty at any other dimension (the rule that needs it is then inactive).
      *
@@ -72,7 +73,8 @@ final class PciReindexPolicy {
     static OptionalDouble installReference(int dimension, Collection<PciCatalog.Anchor> anchorsAtDimension) {
         List<Double> perRow = new ArrayList<>();
         for (PciCatalog.Anchor a : anchorsAtDimension) {
-            if (PciCatalog.ORIGIN_BUILT.equals(a.origin()) && a.rows() > 0 && a.bytes() > 0) {
+            // A graph the engine rebuilt at other parameters (nexus-enew7) is not a default build's size.
+            if (PciCatalog.ORIGIN_BUILT.equals(a.origin()) && a.rows() > 0 && a.bytes() > 0 && a.buildParams() == null) {
                 perRow.add((double) a.bytes() / a.rows());
             }
         }

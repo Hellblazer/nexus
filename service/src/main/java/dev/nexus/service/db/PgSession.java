@@ -825,7 +825,7 @@ public final class PgSession {
 
     /** Upper bound on the {@code NX_SEARCH_EXACT_MAX_ROWS} override: an exact scan over more rows than
      *  this would no longer be the cheap plan the router exists to take. */
-    static final int SEARCH_EXACT_MAX_ROWS_MAX = 1_000_000;
+    public static final int SEARCH_EXACT_MAX_ROWS_MAX = 1_000_000;
 
     private static final int SEARCH_EXACT_MAX_ROWS =
         searchExactMaxRows(System.getenv("NX_SEARCH_EXACT_MAX_ROWS"));

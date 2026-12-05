@@ -134,6 +134,13 @@ public final class PciBuilderSession {
     /** RDR-230: the old index serves until the swap, and the swap keeps its name. */
     private static final String REINDEX_TEMPLATE = "REINDEX INDEX CONCURRENTLY %I.%I";
 
+    /**
+     * nexus-enew7: the index's own HNSW options, which a {@code REINDEX} reads from the index it replaces. {@code %s} takes two
+     * integers {@link PciCatalog.BuildParams} has already range-checked.
+     */
+    private static final String ALTER_BUILD_OPTIONS_TEMPLATE =
+        "ALTER INDEX %I.%I SET (m = %s, ef_construction = %s)";
+
     /** RDR-230: reaps the leaf's dead tuples after a bulk delete; {@code ANALYZE} refreshes its statistics. */
     private static final String VACUUM_TEMPLATE = "VACUUM (ANALYZE) %I.%I";
 
@@ -938,6 +945,33 @@ public final class PciBuilderSession {
             return run("reindex", BUILD_LOCK_TIMEOUT, owner.buildStatementTimeout, index.name(), leaf, () -> {
                 String sql = render(REINDEX_TEMPLATE, leaf.schema(), index.name());
                 runReindex(sql);
+            });
+        }
+
+        /**
+         * nexus-enew7, remedy A: rebuild {@code index} at {@code params}. {@code ALTER INDEX ... SET (m, ef_construction)}
+         * changes the index's options, then {@code REINDEX INDEX CONCURRENTLY} builds the replacement from them (a REINDEX
+         * takes the options of the index it replaces) and swaps it in under the same name, as {@link #reindex} does: the old
+         * graph serves until the swap. Only an index {@link #ownsForReindex} accepts is touched. If the REINDEX fails after the
+         * ALTER, the options stand and the next REINDEX of this index builds at them; the anchor reads them from the index
+         * ({@link PciAnchorReads#figures}), so it records what the index has either way.
+         */
+        public DdlOutcome rebuildAt(PciCatalog.Leaf leaf, PciCatalog.Index index, PciCatalog.BuildParams params) {
+            if (ended != null) {
+                return ended;
+            }
+            Objects.requireNonNull(leaf, "leaf");
+            Objects.requireNonNull(index, "index");
+            Objects.requireNonNull(params, "params");
+            if (!ownsForReindex(leaf, index)) {
+                log.warn("event=pci_ddl_rejected op=rebuild reason=not_builders_index name={} parsed={} valid={}",
+                    index.name(), index.parsed(), index.valid());
+                return DdlOutcome.REJECTED;
+            }
+            return run("rebuild", BUILD_LOCK_TIMEOUT, owner.buildStatementTimeout, index.name(), leaf, () -> {
+                runReindex(render(ALTER_BUILD_OPTIONS_TEMPLATE, leaf.schema(), index.name(),
+                    Integer.toString(params.m()), Integer.toString(params.efConstruction())));
+                runReindex(render(REINDEX_TEMPLATE, leaf.schema(), index.name()));
             });
         }
 
