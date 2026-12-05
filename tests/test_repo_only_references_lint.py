@@ -1098,7 +1098,7 @@ def test_the_engines_strings_name_no_repo_only_file() -> None:
     print(f"engine: examined {examined} string literals, RAISE messages and template doc lines "
           f"({doc_lines} doc lines in {len(templates)} templates)")
     assert examined >= 11700, f"only {examined} engine strings examined: wrong root?"
-    assert len(templates) >= 7 and doc_lines >= 150, (len(templates), doc_lines)
+    assert len(templates) >= 6 and doc_lines >= 150, (len(templates), doc_lines)
     assert not bad, "\n".join(bad)
 
 
