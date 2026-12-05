@@ -4202,7 +4202,11 @@ its acceptance is that test green plus the census pin it lowers.
   two unrefused routes that write one, `/v1/group` (`GroupRepository`) and
   `/v1/identity` (`IdentityRetention`), both through
   `CatalogRepository.insertGcAuditRow`, write collection `""`, so the id of the row
-  they add stays NULL and the move has nothing to stamp. The writers that are not routes act on rows or jobs
+  they add stays NULL and the move has nothing to stamp. The other `gc_audit` writers
+  that name a collection (`QuarantineOrigin` and the manifest sweep's
+  `sweep_superseded_chunks` row) also go through `insertGcAuditRow`, which sets
+  `collection_id` from the label at insert (`CollectionIds.idOf`), so their rows are
+  born stamped and the stamp move has nothing to do for them either. The writers that are not routes act on rows or jobs
   that already exist or that a refused route created: the chunk reaper reaps
   existing chunks, the re-embed runner runs jobs a refused `/v1/vectors/reembed`
   route creates, the aspect queue drain drains rows a refused route queued, the
