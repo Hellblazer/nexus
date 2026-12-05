@@ -47,7 +47,8 @@ import java.util.stream.Stream;
  * refused, because its body is invisible to the three rules above. Allowed: functions of {@code pg_catalog}, the one function
  * {@code nexus.data_move_complete_on_empty} (it validates the CHECKs of a move's own EMPTY table, from names an allow-list read, with every error caught; this
  * is the named carve-out from rule 2's boot-time VALIDATE) and the two shipped statements listed in {@code DataMoveChangesetRules.SHIPPED_FUNCTION_STATEMENTS}.
- * No exemption line lifts it.
+ * No exemption line lifts it. It sees a top-level statement only: a call inside a {@code DO} or function body, in a {@code FROM}/{@code JOIN}, a CTE
+ * or a subselect, or without a schema qualifier is not seen (see {@code DataMoveChangesetRules.ALLOWED_FUNCTION_STATEMENTS}).
  *
  * <p><b>Exemption line.</b> A line {@code data-move-exempt: <table>: <reason>} in the changeset's {@code <comment>}, naming a table
  * the changeset touches whose size does not grow with user data, lifts the rules for that table in that changeset; a changeset touching two small tables carries one line for each. The RDR fixes
