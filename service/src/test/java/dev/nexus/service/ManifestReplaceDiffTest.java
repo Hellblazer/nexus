@@ -336,12 +336,10 @@ class ManifestReplaceDiffTest extends AtomicWriteTestBase {
             su.setAutoCommit(true);
             DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
             P31CheckReplay.lift(ctx, P31CheckReplay.MANIFEST);
-            P31CheckReplay.liftP41(ctx, P31CheckReplay.P41_MANIFEST);   // vectors-088-2's CHECK refuses a NULL id too
             ctx.update(CATALOG_DOCUMENT_CHUNKS).set(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, (Long) null)
                 .where(CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(TENANT)).and(CATALOG_DOCUMENT_CHUNKS.DOC_ID.eq(f.docId()))
                 .and(CATALOG_DOCUMENT_CHUNKS.POSITION.eq(1)).execute();
             P31CheckReplay.restore(ctx, P31CheckReplay.MANIFEST);
-            P31CheckReplay.restoreP41(ctx, P31CheckReplay.P41_MANIFEST);
         }
         assertThat(snapshotId(f.docId(), 1)).as("precondition: row 1 unstamped").isNull();
         var before = snapshot(f.docId());

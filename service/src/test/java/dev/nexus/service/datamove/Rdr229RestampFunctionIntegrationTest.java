@@ -155,14 +155,12 @@ class Rdr229RestampFunctionIntegrationTest {
     void anOrphanOnTheSecondNameColumnOfATwoNameTableRefuses_too() {
         register("rdr229-stamp-chash_remap", "chash_remap", true, null);
         P31CheckReplay.lift(ctx, "vectors-068-14");
-        P31CheckReplay.liftP41(ctx, P31CheckReplay.P41_CHASH_REMAP);   // vectors-088-7's CHECK refuses the NULL source id too
         try {
             ctx.insertInto(REMAP).set(text("tenant_id"), TENANT).set(text("source_collection"), LIVE).set(text("old_id"), "o")
                 .set(DSL.field(DSL.name("new_chash"), byte[].class), new byte[32]).set(text("target_collection"), GHOST)
                 .set(stamp("created_at"), OffsetDateTime.now()).set(text("provenance"), "test").execute();
         } finally {
             P31CheckReplay.restore(ctx, "vectors-068-14");
-            P31CheckReplay.restoreP41(ctx, P31CheckReplay.P41_CHASH_REMAP);
         }
         assertThat(restamp("chash_remap")).startsWith("not registered:").contains("target_collection");
     }
