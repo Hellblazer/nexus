@@ -7,7 +7,8 @@
 -- owner, an orphan past its grace, a quarantine sibling, a deliberately contradictory registry row) builds it in ONE place,
 -- which breaks in the commit that changes the schema, instead of in a hand-kept INSERT that stays green until a release.
 --
--- Follows the schema through changeset catalog-054-1 (the last changeset before the grants blocks of db.changelog-master.xml; it drops
+-- Follows the schema through changeset vectors-091-2 (the last changeset before the grants blocks of db.changelog-master.xml; vectors-091
+-- adds reembed_jobs.source_embedding_model and its backfill move, a table nothing here names, RDR-229 P4.3; catalog-054-1 drops
 -- catalog_collections.legacy_grandfathered, which nothing here names, RDR-229 P4.2; the
 -- last definer of the quarantine functions called below is vectors-085-2, of the reaper expiry vectors-086-2; aspects-006-1/-2 add a
 -- read-only duplicate counter and a unique index on document_aspects (tenant_id, collection_id, doc_id), which nx_seed_aspects meets as
