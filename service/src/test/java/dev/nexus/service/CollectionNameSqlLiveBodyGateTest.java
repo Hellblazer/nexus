@@ -168,9 +168,10 @@ class CollectionNameSqlLiveBodyGateTest {
     // signatures beside the three names the key count equalled before; the name count is unchanged.
     // 168 -> 169: nexus-8ps97, aspects-006-1 adds document_aspects_doc_id_duplicates_unscoped (a read-only counter over document_aspects.collection_id;
     // it reads no name column and parses no name).
-    // 169 -> 172: nexus-p2m1x.34 (RDR-229 P4.0 option C), vectors-087-1 adds nexus.data_move_reads_every_row, nexus.data_move_on_complete_is_validate_only and
-    // nexus.data_move_complete_on_empty (complete-on-empty data moves); they read pg_catalog and nexus.data_moves by label equality and parse no collection name.
-    static final int LIVE_FUNCTIONS_PIN = 172;
+    // 169 -> 173: nexus-p2m1x.34 (RDR-229 P4.0 option C), vectors-087-1 adds nexus.data_move_reads_every_row, nexus.data_move_on_complete_validates,
+    // nexus.data_move_complete_on_empty_enabled and nexus.data_move_complete_on_empty (complete-on-empty data moves); they read pg_catalog, a text, a setting and
+    // nexus.data_moves by label equality and parse no collection name.
+    static final int LIVE_FUNCTIONS_PIN = 173;
 
     /**
      * The only live overloads: vectors-084's by-id taxonomy_ann_query_<dim> (a trailing {@code p_collection_id bigint}, the form A plan fix)
