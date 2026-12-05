@@ -60,6 +60,15 @@ final class DataMoveChangesetRules {
      */
     static final Set<String> ALLOWED_FUNCTION_STATEMENTS = Set.of("nexus.data_move_complete_on_empty");
 
+    /**
+     * The two function statements that shipped before rule 4 existed, by changeset and function; the list only shrinks and a changeset not on it cannot join it.
+     * {@code catalog-014-0} (nexus.manifest_backfill, the manifest's collection stamp, long before the freeze point) and {@code vectors-070-27}
+     * ({@code nexus.partition_sync_access}, a grants sync that writes no row of a user table).
+     */
+    static final Map<String, String> SHIPPED_FUNCTION_STATEMENTS = Map.of(
+        "catalog-014-manifest-collection-stamp.xml::catalog-014-0::nexus-x6kdz", "nexus.manifest_backfill",
+        "vectors-070-collection-id-stamp-moves.xml::vectors-070-27::nexus-p2m1x.17", "nexus.partition_sync_access");
+
     // ---- model -------------------------------------------------------------------------------------------------------
 
     /** One statement: lowercased text with literals replaced by {@code '#n#'}, and the literals of its whole body. */
@@ -576,6 +585,7 @@ final class DataMoveChangesetRules {
             }
             for (Stmt s : cs.statements()) {
                 row1(s, findings);
+                functionWrapper(s, cs, findings);
                 alterTable(s, cs, moves, findings);
                 dropTable(s, cs, moves, findings);
             }
@@ -664,6 +674,27 @@ final class DataMoveChangesetRules {
         return new Finding(kind, shown, table, text);
     }
 
+    /** The schema-qualified functions {@code cs} calls as a statement (rule 4's input), pg_catalog's excluded. */
+    static Set<String> functionsCalledAsStatements(Changeset cs) {
+        Set<String> out = new LinkedHashSet<>();
+        for (Stmt s : cs.statements()) {
+            Matcher call = FUNCTION_CALL.matcher(s.text());
+            if (call.find() && !call.group(1).startsWith("pg_catalog.")) out.add(call.group(1));
+        }
+        return out;
+    }
+
+    /** Rule 4: a schema-qualified function called as a statement, unless it is allowed ({@link #ALLOWED_FUNCTION_STATEMENTS}) or the shipped changeset is listed. */
+    private static void functionWrapper(Stmt s, Changeset cs, List<Finding> findings) {
+        String t = s.text();
+        Matcher call = FUNCTION_CALL.matcher(t);
+        if (!call.find()) return;
+        String function = call.group(1);
+        if (function.startsWith("pg_catalog.") || ALLOWED_FUNCTION_STATEMENTS.contains(function)) return;
+        if (function.equals(SHIPPED_FUNCTION_STATEMENTS.get(cs.key()))) return;
+        findings.add(at("r4.function-wrapper", abbreviate(t) + " [" + function + "]", null, t));
+    }
+
     /** Rule 1: row DML. */
     private static void row1(Stmt s, List<Finding> findings) {
         String t = s.text();
@@ -677,10 +708,6 @@ final class DataMoveChangesetRules {
             if (SELECT_WORD.matcher(t).find()) findings.add(at("r1.insert-select", shown, target(INSERT_INTO, t), t));
         } else if (SELECT_INTO.matcher(t).find()) findings.add(at("r1.select-into", shown, null, t));
         else if (isCreateTableAs(t)) findings.add(at("r1.ctas", shown, null, t));
-        Matcher call = FUNCTION_CALL.matcher(t);
-        if (call.find() && !call.group(1).startsWith("pg_catalog.") && !ALLOWED_FUNCTION_STATEMENTS.contains(call.group(1))) {
-            findings.add(at("r4.function-wrapper", shown + " [" + call.group(1) + "]", null, t));
-        }
         Matcher alter = ALTER_TABLE.matcher(t);
         if (alter.matches()) {
             String table = bare(alter.group(1));
