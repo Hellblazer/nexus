@@ -181,7 +181,7 @@ class Rdr229P31TaxonomyDualWriteTest {
     }
 
     private void unstampAssignments(String collection) throws Exception {
-        unstamp("vectors-068-7", null, d -> d.update(TOPIC_ASSIGNMENTS).setNull(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID)
+        unstamp("vectors-068-7", "vectors-088-22", d -> d.update(TOPIC_ASSIGNMENTS).setNull(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID)
             .where(TOPIC_ASSIGNMENTS.TENANT_ID.eq(TENANT)).and(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION.eq(collection)).execute());
     }
 
