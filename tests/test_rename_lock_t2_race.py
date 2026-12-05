@@ -245,6 +245,8 @@ def _registry_has(label: str) -> bool:
 # conformant names: the engine refuses to register the freed label beside the renamed collection of the same tuple
 _FREED = "knowledge__nx138t-freed__bge-base-en-v15-768__v1"
 _RENAMED = "knowledge__nx138t-freed__bge-base-en-v15-768__v2"
+_FREED2 = "knowledge__nx138t-freedb__bge-base-en-v15-768__v1"
+_RENAMED2 = "knowledge__nx138t-freedb__bge-base-en-v15-768__v2"
 
 
 class TestWriteAfterTheLabelIsFreed:
@@ -255,22 +257,7 @@ class TestWriteAfterTheLabelIsFreed:
     and lands in the renamed collection, or names the freed label and is refused. Neither re-registers the label. (The names are
     conformant: a legacy name has no tuple to conflict, so the engine takes the freed label as a new collection.)"""
 
-    def test_a_write_by_the_id_read_before_the_rename_lands_in_the_renamed_collection(self, tmp_path: Path) -> None:
-        db_path = tmp_path / "memory.db"
-        db = _make_db(db_path)
-        try:
-            _register(_FREED)
-            collection_id = _registry_id(_FREED)
-            _rename_in_registry(_FREED, _RENAMED)
-            assert db.complete_aspect(_aspect_fields(_FREED, _SRC), collection_id=collection_id) is True
-        finally:
-            db.close()
-
-        da_old, da_new = _aspect_presence(db_path, _FREED, _RENAMED, _SRC)
-        assert da_new and not da_old, f"the write did not follow the collection: old={da_old} new={da_new}"
-        assert not _registry_has(_FREED), "the freed label was registered again"
-
-    def test_a_write_by_the_freed_label_is_refused_and_registers_nothing(self, tmp_path: Path) -> None:
+    def test_a_write_after_a_rename_follows_the_id_or_is_refused_and_never_registers_the_freed_label(self, tmp_path: Path) -> None:
         import httpx
 
         from nexus.collection_errors import LabelReservedError
@@ -278,16 +265,26 @@ class TestWriteAfterTheLabelIsFreed:
         db_path = tmp_path / "memory.db"
         db = _make_db(db_path)
         try:
+            # by the id read before the rename: the row lands in the renamed collection
             _register(_FREED)
+            collection_id = _registry_id(_FREED)
             _rename_in_registry(_FREED, _RENAMED)
+            assert db.complete_aspect(_aspect_fields(_FREED, _SRC), collection_id=collection_id) is True
+            by_id = _aspect_presence(db_path, _FREED, _RENAMED, _SRC)
+            assert not _registry_has(_FREED), "the freed label was registered again"
+
+            # by the freed label: refused, and nothing is registered or written
+            _register(_FREED2)
+            _rename_in_registry(_FREED2, _RENAMED2)
             with pytest.raises((httpx.HTTPStatusError, LabelReservedError)):
-                db.complete_aspect(_aspect_fields(_FREED, _SRC))
+                db.complete_aspect(_aspect_fields(_FREED2, _SRC))
+            by_label = _aspect_presence(db_path, _FREED2, _RENAMED2, _SRC)
+            assert not _registry_has(_FREED2), "the freed label was registered again"
         finally:
             db.close()
 
-        da_old, da_new = _aspect_presence(db_path, _FREED, _RENAMED, _SRC)
-        assert not da_old and not da_new, f"a refused write left a row: old={da_old} new={da_new}"
-        assert not _registry_has(_FREED), "the freed label was registered again"
+        assert by_id == (False, True), f"the write did not follow the collection: (old, new)={by_id}"
+        assert by_label == (False, False), f"a refused write left a row: (old, new)={by_label}"
 
 
 # ── Hardening (T4 test-validator follow-ups) ──────────────────────────────────
