@@ -6066,18 +6066,49 @@ class HttpVectorClient:
 
     _REEMBED = "/v1/vectors/reembed"
 
-    def reembed_plan(self, source_collection: str, *, target_collection: str | None = None) -> dict:
+    def _reembed_accepts_model_version(self) -> bool:
+        """Does the serving engine take ``model_version`` on the plan and start bodies (RDR-229 P4.3)?
+
+        True only when ``GET /version``'s ``release_version`` parses to at or above
+        :data:`~nexus.catalog.engine_writes.floors.REEMBED_MODEL_VERSION_MIN_ENGINE_VERSION`. An older engine answers an unknown
+        field 400, so any other answer (an unreadable engine, a null release on a tree-built one) is False and the client sends
+        the body it always sent. A release that was read is remembered for the life of this client; an unreadable one is asked again.
+        """
+        known = getattr(self, "_reembed_mv_accepted", None)
+        if known is not None:
+            return known
+        from nexus.catalog.engine_writes.floors import REEMBED_MODEL_VERSION_MIN_ENGINE_VERSION  # noqa: PLC0415 — deferred: rare, branch-local
+        from nexus.engine_version import parse_engine_version  # noqa: PLC0415 — leaf module, deferred with the rest
+
+        try:
+            info = _get("/version", tenant=self._tenant, timeout=10.0)
+        except Exception as exc:  # noqa: BLE001 — advisory read: "cannot tell" sends no field
+            _log.debug("reembed_model_version_probe_unread", error=str(exc))
+            return False
+        release = parse_engine_version(info.get("release_version")) if isinstance(info, dict) else None
+        if release is None:
+            return False
+        self._reembed_mv_accepted = release >= REEMBED_MODEL_VERSION_MIN_ENGINE_VERSION
+        return self._reembed_mv_accepted
+
+    def reembed_plan(
+        self, source_collection: str, *, target_collection: str | None = None, model_version: int | None = None,
+    ) -> dict:
         """POST /v1/vectors/reembed/plan: what a job on ``source_collection`` would do, writing nothing.
 
         ``target_collection`` is the conformant name the engine registers when no live sibling of the
         source's ``(content_type, owner_id)`` carries the profile model; it is ignored when one does, and it
-        goes on the start request too. Returns the plan as the engine sends it (counts, token estimate,
+        goes on the start request too. ``model_version`` is the version a registered target gets; it is sent only to an engine
+        that takes it (:meth:`_reembed_accepts_model_version`), and an older engine reads it off ``target_collection``.
+        Returns the plan as the engine sends it (counts, token estimate,
         target and what would happen to it); 409 raises :class:`VectorServiceError` with the engine's
         reason, naming the holding job when a job holds the source.
         """
         body: dict[str, Any] = {"source_collection": source_collection}
         if target_collection:
             body["target_collection"] = target_collection
+        if model_version is not None and self._reembed_accepts_model_version():
+            body["model_version"] = int(model_version)
         return _post(f"{self._REEMBED}/plan", body, tenant=self._tenant)
 
     def reembed_start(
@@ -6088,11 +6119,13 @@ class HttpVectorClient:
         token_cap: int | None = None,
         keep_source: bool = False,
         force_delete: bool = False,
+        model_version: int | None = None,
     ) -> dict:
         """POST /v1/vectors/reembed/jobs: start the job (201, the job row).
 
         ``keep_source``, ``force_delete`` and ``token_cap`` are stored on the job row, so the runner and a
-        later re-entry honour them with no client. ``token_cap`` is omitted when ``None`` (no cap). A resent
+        later re-entry honour them with no client. ``token_cap`` is omitted when ``None`` (no cap). ``model_version`` is the
+        version a registered target gets, sent only to an engine that takes it (see :meth:`reembed_plan`). A resent
         start finds the source's lock and answers 409 naming the existing job.
         """
         body: dict[str, Any] = {
@@ -6104,6 +6137,8 @@ class HttpVectorClient:
             body["target_collection"] = target_collection
         if token_cap is not None:
             body["token_cap"] = int(token_cap)
+        if model_version is not None and self._reembed_accepts_model_version():
+            body["model_version"] = int(model_version)
         return _post(f"{self._REEMBED}/jobs", body, tenant=self._tenant)
 
     def reembed_reenter(self, source_collection: str) -> dict:

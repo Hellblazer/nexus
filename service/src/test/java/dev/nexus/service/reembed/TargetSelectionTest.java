@@ -380,10 +380,18 @@ class TargetSelectionTest {
     private static final String VC3 = "voyage-context-3";
     private static final String TARGET = "docs__1-7__bge-base-en-v15-768__v1";
 
-    /** A job of the log: {@code source} moved {@code moved} documents into {@link #TARGET}. */
-    private static Job job(String source, long moved) {
+    /**
+     * A job of the log: {@code source} moved {@code moved} documents into {@link #TARGET}, out of a source whose model the job row recorded
+     * as {@code sourceModel} ({@code reembed_jobs.source_embedding_model}, RDR-229 P4.3; null for a row no backfill could fill).
+     */
+    private static Job job(String source, long moved, String sourceModel) {
         return new Job(UUID.randomUUID(), source, TARGET, "done", "deleted", "", 1, null, moved, 0, 0, 0, 0, null,
-            false, false, null, null, null, null, null);
+            false, false, null, null, null, null, null, null, null, false, false, sourceModel);
+    }
+
+    /** The job of a source whose model the log recorded as {@link #VC3}. */
+    private static Job job(String source, long moved) {
+        return job(source, moved, VC3);
     }
 
     private static CollectionRow rowOf(String name, String owner, String model) {
@@ -403,17 +411,34 @@ class TargetSelectionTest {
 
     @Test
     void aSiblingOnAnotherModelIsNotATwin_whetherItsRowIsThereOrGone() {
-        Job moved = job("docs__1-7__bge-base-en-v15-768__v1", 3);
+        Job moved = job("docs__1-7__bge-base-en-v15-768__v1", 3, "bge-base-en-v15-768");
         assertThat(foreign(List.of(moved), List.of(rowOf(moved.sourceCollection(), OWNER, "bge-base-en-v15-768"))))
             .as("row present").isNull();
-        assertThat(foreign(List.of(moved), List.of())).as("row gone: the conformant name's model token").isNull();
+        assertThat(foreign(List.of(moved), List.of())).as("row gone: the model the job row recorded").isNull();
     }
 
+    /** RDR-229 P4.3 (Sam, 2026-12-05): the model of a job's source is the job row's own column, never the source's name. */
     @Test
-    void aTwinWhoseRowIsGoneIsReadByItsNamesModel_andAnUnreadableNameCounts() {
-        assertThat(foreign(List.of(job("docs__wow-addon-dev__voyage-context-3__v1", 3)), List.of())).isNotNull();
-        assertThat(foreign(List.of(job("docs__legacy", 3)), List.of())).as("model unknown: refuse, never merge")
+    void aTwinWhoseRowIsGoneIsReadByTheModelTheJobRecorded_notByItsName() {
+        assertThat(foreign(List.of(job("docs__wow-addon-dev__voyage-context-3__v1", 3, VC3)), List.of())).isNotNull();
+        // the name says voyage, the job recorded bge: the record wins, so this is no twin
+        assertThat(foreign(List.of(job("docs__wow-addon-dev__voyage-context-3__v1", 3, "bge-base-en-v15-768")), List.of()))
+            .as("the column, not the name's model token").isNull();
+        // the name says this source's model, the job recorded nothing: unknown counts, the name is not read
+        assertThat(foreign(List.of(job("docs__wow-addon-dev__bge-base-en-v15-768__v1", 3, null)), List.of()))
+            .as("an unrecorded model is unknown, and unknown refuses; the name is not consulted").isNotNull();
+        assertThat(foreign(List.of(job("docs__legacy", 3, null)), List.of())).as("model unknown: refuse, never merge")
             .isNotNull();
+    }
+
+    /** A job the backfill could not fill but whose source row is still there is read by that row, as before the column. */
+    @Test
+    void aJobWithNoRecordedModelIsReadByItsSourceRowWhileThereIsOne() {
+        Job unrecorded = job("docs__1-7__bge-base-en-v15-768__v1", 3, null);
+        assertThat(foreign(List.of(unrecorded), List.of(rowOf(unrecorded.sourceCollection(), OWNER, "bge-base-en-v15-768"))))
+            .as("the row says bge: another model, no twin").isNull();
+        assertThat(foreign(List.of(unrecorded), List.of(rowOf(unrecorded.sourceCollection(), OWNER, VC3))))
+            .as("the row says this source's model: a twin").isSameAs(unrecorded);
     }
 
     @Test
@@ -428,7 +453,8 @@ class TargetSelectionTest {
     void aJobThatMovedNoDocumentIsNotAnOrigin_andNeitherIsOneIntoAnotherTargetOrFromThisSource() {
         assertThat(foreign(List.of(job("docs__wow-addon-dev__voyage-context-3__v1", 0)), List.of())).isNull();
         var other = new Job(UUID.randomUUID(), "docs__wow-addon-dev__voyage-context-3__v1", "docs__elsewhere__v1",
-            "done", "deleted", "", 1, null, 3, 0, 0, 0, 0, null, false, false, null, null, null, null, null);
+            "done", "deleted", "", 1, null, 3, 0, 0, 0, 0, null, false, false, null, null, null, null, null, null, null, false,
+            false, VC3);
         assertThat(foreign(List.of(other), List.of())).isNull();
         assertThat(foreign(List.of(job(SOURCE, 3)), List.of())).isNull();
     }
@@ -436,7 +462,7 @@ class TargetSelectionTest {
     @Test
     void aV2OfAMovedSourceIsRefused_aDeliberateConservativeRefusal() {
         Job moved = job("docs__1-7__voyage-context-3__v1", 3);
-        // The v1 row is gone and its name carries this source's model; the log is keyed by name, so v2 is another source.
+        // The v1 row is gone and the job recorded this source's model; the log is keyed by name, so v2 is another source.
         assertThat(TargetSelection.foreignOrigin(List.of(moved), List.of(), TARGET,
             "docs__1-7__voyage-context-3__v2", VC3)).isSameAs(moved);
     }

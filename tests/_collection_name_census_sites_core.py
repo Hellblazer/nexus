@@ -271,7 +271,7 @@ SITES: tuple[S, ...] = (
       ('return ProjectionThreshold(', 'default_projection_threshold(collection_name),'),
       'primitive_call', 'mint', MINT_NOROW),
     S('src/nexus/reembed_job.py',
-      ('name = f"{content_type}__{owner.replace(\'.\', \'-\')}__{target_model}__v1"', 'if not is_conformant_collection_name(name):'),
+      ('name = f"{content_type}__{owner.replace(\'.\', \'-\')}__{target_model}__v{TARGET_MODEL_VERSION}"', 'if not is_conformant_collection_name(name):'),
       'primitive_call', 'mint', MINT_A),
     S('src/nexus/registration_retry.py',
       ('from nexus import corpus  # noqa: PLC0415 — circular-dep avoidance (corpus)', 'corpus.ensure_collection_registered(name, registrar=registrar)'),

@@ -139,3 +139,13 @@ def explain_mint_refusal(
         f"{what} refused: engine {raw} does not mint collection labels; minimum engine version: {floor}. "
         "Upgrade the engine to that release or newer. Nothing was written."
     ) from exc
+
+
+#: RDR-229 P4.3 (nexus-p2m1x.37, Sam 2026-12-05): the first engine release whose ``POST /v1/vectors/reembed/plan`` and ``/jobs`` take the optional
+#: ``model_version`` field (a positive integer, the version a registered target gets), and whose job row records its source's model. An older engine
+#: answers 400 to the field, so ``HttpVectorClient.reembed_plan`` and ``reembed_start`` send it only to an engine whose ``GET /version``
+#: ``release_version`` is at or above this; to any other (below it, unreadable, or a tree-built engine with a null release) they send the body they
+#: always sent and the engine reads the ``v<n>`` off the target name the client minted. HAND-KEPT and PROVISIONAL: the engine tag is not cut, so this
+#: is the next tag after engine-service-v0.1.207 (the wire ledger names it ``engine-service-vNEXT``); set it to the tag that carries the change when the
+#: engine is cut. A floor above the carrying tag only withholds the field (the fallback still works); one below it sends a field the engine 400s.
+REEMBED_MODEL_VERSION_MIN_ENGINE_VERSION: tuple[int, int, int] = (0, 1, 208)
