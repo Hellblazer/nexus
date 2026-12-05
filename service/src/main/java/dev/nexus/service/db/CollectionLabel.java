@@ -122,7 +122,8 @@ public final class CollectionLabel {
      * it than a homoglyph can, which no rule catches either.
      *
      * <p>Called only where a user's label enters and only for a label that is NEW: the client registration of a new
-     * row, the rename target, a re-embed target and (shape only) an imported new row. An existing row keeps its
+     * row, the rename target, a re-embed target and an imported new row (the shape and {@code not_reserved}, never {@code not_minted}:
+     * {@link #validateImport}). An existing row keeps its
      * label whatever it is (RDR-229 item 8). The engine's own minter (P3.8) renders its label with
      * {@link #mintedLabel} and never passes through here, so it stays able to write the form this rule refuses.
      */
