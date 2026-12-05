@@ -517,17 +517,124 @@ class P41DropMoveIntegrationTest {
     @Order(14)
     void noSurvivorBodyOfTheRealSchemaNamesAColumnTheStep2DroppedAndTheLateBodiesAreTheOnesTheMoveWrote() throws Exception {
         requireDropped();
-        var stale = Rdr229PostDropSchemaFixture.staleBodies(ctx);
         var survivors = P41DropMoveDefinitionTest.survivors();
-        var hits = stale.stream().filter(s -> survivors.contains(s.function().replaceFirst("\\(.*$", ""))).toList();
-        // a candidate list (a word match): `collection` alone is the history column of gc_audit and a label some bodies return
-        assertThat(hits).as("a survivor flagged for a dropped column other than the gc_audit/label word `collection`: %s", hits)
-            .allSatisfy(s -> assertThat(s.columns()).containsOnly("collection"));
+        // the fixture's word match is only the candidate list (`collection` alone is gc_audit's history column and a label some bodies return);
+        // the verdict is the body's STRUCTURE: each survivor's live definition, parsed as the definition test parses the resource, names no
+        // chunk-family column through any alias it binds (derived from the body's own FROM and JOIN), no source_collection and no superseded_by
         var definitions = PgCatalogProbes.functionDefinitionsIn(ctx, "nexus");
+        int examined = 0;
         for (String name : survivors) {
-            assertThat(definitions.keySet()).as("%s exists on the real schema", name).anyMatch(k -> k.startsWith(name + "("));
+            var defs = definitions.entrySet().stream().filter(k -> k.getKey().startsWith(name + "(")).toList();
+            assertThat(defs).as("%s exists on the real schema", name).isNotEmpty();
+            for (var d : defs) {
+                assertThat(P41DropMoveDefinitionTest.bodyProblems(P41DropMoveDefinitionTest.parse(d.getValue().definition() + ";")))
+                    .as("the live body of %s", d.getKey()).isEmpty();
+                examined++;
+            }
         }
+        assertThat(examined).as("non-vacuity: every survivor's body was read").isGreaterThanOrEqualTo(survivors.size());
         assertThat(elapsedMs).as("the real run was timed").isGreaterThanOrEqualTo(0);
+    }
+
+    /**
+     * G7: a leaf created AFTER the move gets one unique key, not two. {@code partition_ensure_leaf} (vectors-073) builds {@code <leaf>_cid_uq}
+     * only when the parent carries no UNIQUE constraint on the id key; chunks keeps {@code chunks_cid_uq} (Q1: no primary key), so PostgreSQL's own
+     * clone is the only key. Read from the real schema: this was expected to be a strict failure naming A2, and is not (T1 p41-phase-c). A2's
+     * case is the table whose key BECOMES a primary key ({@code taxonomy_centroids}, step 4: the function's check is for contype 'u'), which is not
+     * this move's.
+     */
+    @Test
+    @Order(15)
+    void aLeafCreatedAfterTheMoveGetsOneIdUniqueKey() throws Exception {
+        requireDropped();
+        String t = "p41-leaf";
+        PgContainerHelper.insertCollection(ctx, t, docs("leaf"));
+        Table<?> leaf = leafOf(t);
+        List<String> keys = PgCatalogProbes.indexDefs(ctx, "nexus", leaf.getName()).stream()
+            .filter(d -> d.contains("UNIQUE") && d.contains("(tenant_id, collection_id, chash, embedding_model)")).toList();
+        assertThat(keys).as("the one cloned parent key").hasSize(1);
+        assertThat(keys.get(0)).as("not the leaf's own _cid_uq").doesNotContain(leaf.getName() + "_cid_uq");
+    }
+
+    /**
+     * The registry delete on the store the move leaves. STRICT EXPECTED FAILURE: {@code CatalogRepository#deleteCollectionTxn} still reads
+     * {@code chunks.collection} (its step 1), which the move dropped, so the delete fails with 42703. The Java half is P4.0 stage B (G0 of the
+     * plan: every read of the 17 name columns id-only), which is not in this base; Phase C is not mergeable ahead of it. The test pins the failure
+     * and goes red when stage B lands, the cue to replace it with the end-to-end assertions below it.
+     */
+    @Test
+    @Order(16)
+    void deleteCollectionOnTheStoreTheMoveLeavesFailsOnTheDroppedColumnUntilStageBLands_strictExpectedFailure() throws Exception {
+        requireDropped();
+        String t = "p41-del";
+        String c = docs("del");
+        PgContainerHelper.insertCollection(ctx, t, c);
+        long cid = id(t, c);
+        byte[] held = chunk(t, c, "held", 1, false);
+        byte[] orphan = chunk(t, c, "orphan", 90, false);
+        document(t, "del.1", c);
+        manifest(t, "del.1", 0, held, c, false);
+        orphaned(t, cid, orphan, OffsetDateTime.now().minusDays(1));
+        assertThat(ctx.fetchCount(CHUNKS, CHUNKS.TENANT_ID.eq(t))).as("non-vacuity: the chunks are there").isEqualTo(2);
+
+        var cfg = new com.zaxxer.hikari.HikariConfig();
+        cfg.setJdbcUrl(pg.getJdbcUrl());
+        cfg.setUsername(PgContainerHelper.SVC_USERNAME);
+        cfg.setPassword(PgContainerHelper.SVC_PASSWORD);
+        cfg.setMaximumPoolSize(2);
+        cfg.setAutoCommit(true);
+        try (var svc = new com.zaxxer.hikari.HikariDataSource(cfg)) {
+            var repo = new CatalogRepository(new dev.nexus.service.db.TenantScope(svc));
+            assertThatThrownBy(() -> repo.deleteCollection(t, c)).as("stage B (P4.0, .34) is not in this base: when it is, this delete works")
+                .hasStackTraceContaining("does not exist");
+        }
+        assertThat(ctx.fetchCount(CHUNKS, CHUNKS.TENANT_ID.eq(t))).as("the refused delete rolled back: nothing was removed").isEqualTo(2);
+        assertThat(ctx.fetchCount(CATALOG_COLLECTIONS, CATALOG_COLLECTIONS.TENANT_ID.eq(t), CATALOG_COLLECTIONS.COLLECTION_ID.eq(cid))).isEqualTo(1);
+    }
+
+    /**
+     * topic_assignments after the drop: the statement triggers that survive ({@code topics_doc_count_recount_ins} and {@code _del}, bodies
+     * redefined by the move) recount {@code topics.doc_count} through an id-only insert and delete. The column {@code source_collection} is gone,
+     * so a recount that still read it would fail the first statement.
+     */
+    @Test
+    @Order(17)
+    void topicAssignmentsRecountDocCountThroughTheSurvivingTriggersAfterTheDrop() throws Exception {
+        requireDropped();
+        String t = "p41-ta";
+        String c = docs("ta");
+        PgContainerHelper.insertCollection(ctx, t, c);
+        long cid = id(t, c);
+        byte[] a = chunk(t, c, "a", 1, false);
+        byte[] b = chunk(t, c, "b", 1, false);
+        assertThat(PgCatalogProbes.columnExists(ctx, "nexus", "topic_assignments", "source_collection")).as("non-vacuity: the column is gone").isFalse();
+        for (String trigger : List.of("trg_topic_assignments_doc_count_ins", "trg_topic_assignments_doc_count_del")) {
+            assertThat(ctx.fetchExists(DSL.selectOne().from(DSL.table(DSL.name("pg_catalog", "pg_trigger")))
+                .where(DSL.field(DSL.name("tgname"), String.class).eq(trigger)))).as("%s survives the move", trigger).isTrue();
+        }
+        long topic = ctx.insertInto(TOPICS).set(TOPICS.TENANT_ID, t).set(TOPICS.LABEL, "ta").set(TOPICS.COLLECTION, c)
+            .set(TOPICS.COLLECTION_ID, cid).set(TOPICS.CREATED_AT, OffsetDateTime.now()).returning(TOPICS.ID).fetchOne().getId();
+        assertThat(docCount(t, topic)).as("a new topic counts nothing").isZero();
+
+        assign(t, topic, a, cid);
+        assertThat(docCount(t, topic)).as("one assignment inserted").isEqualTo(1);
+        assign(t, topic, b, cid);
+        assertThat(docCount(t, topic)).as("a second one").isEqualTo(2);
+        ctx.deleteFrom(TOPIC_ASSIGNMENTS).where(TOPIC_ASSIGNMENTS.TENANT_ID.eq(t)).and(TOPIC_ASSIGNMENTS.TOPIC_ID.eq(topic))
+            .and(TOPIC_ASSIGNMENTS.DOC_ID.eq(a)).execute();
+        assertThat(docCount(t, topic)).as("one deleted: recounted by the delete trigger").isEqualTo(1);
+        ctx.deleteFrom(TOPIC_ASSIGNMENTS).where(TOPIC_ASSIGNMENTS.TENANT_ID.eq(t)).and(TOPIC_ASSIGNMENTS.TOPIC_ID.eq(topic)).execute();
+        assertThat(docCount(t, topic)).as("all deleted").isZero();
+    }
+
+    private void assign(String tenant, long topic, byte[] doc, long cid) {
+        ctx.insertInto(TOPIC_ASSIGNMENTS).set(TOPIC_ASSIGNMENTS.TENANT_ID, tenant).set(TOPIC_ASSIGNMENTS.DOC_ID, doc)
+            .set(TOPIC_ASSIGNMENTS.TOPIC_ID, topic).set(TOPIC_ASSIGNMENTS.ASSIGNED_BY, "it").set(TOPIC_ASSIGNMENTS.SIMILARITY, 0.5)
+            .set(TOPIC_ASSIGNMENTS.EMBEDDING_MODEL, M768).set(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID, cid).execute();
+    }
+
+    private int docCount(String tenant, long topic) {
+        return ctx.select(TOPICS.DOC_COUNT).from(TOPICS).where(TOPICS.TENANT_ID.eq(tenant)).and(TOPICS.ID.eq(topic)).fetchOne(TOPICS.DOC_COUNT);
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────────────────────────────────────────────────────

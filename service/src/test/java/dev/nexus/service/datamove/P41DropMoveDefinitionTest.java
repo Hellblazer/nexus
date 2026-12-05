@@ -412,7 +412,7 @@ class P41DropMoveDefinitionTest {
     }
 
     /** Bodies read no superseded_by (dropped at step 5) and no chunk-family name column through an alias (dropped now): a survivor is redefined once. */
-    private static List<String> bodyProblems(List<Stmt> stmts) {
+    static List<String> bodyProblems(List<Stmt> stmts) {
         List<String> problems = new ArrayList<>();
         for (Stmt s : stmts) {
             if (s.kind() != Kind.CREATE_FUNCTION) {
