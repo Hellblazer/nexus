@@ -20,8 +20,8 @@ import java.time.OffsetDateTime;
 /**
  * RDR-229 P4.1 Phase C (nexus-p2m1x.35, P41-C, linda's conditions 1 to 3): {@link CompletionCheck}'s read of the manifest's id key. Before the drop
  * move ({@link P41DropGuard#LABEL}) has {@code completed_at} the key is {@code fk_catalog_chunks_chunk_id}; after it, {@code fk_catalog_chunks_chunk}
- * (the drop move renames it). The window between the rename and {@code completed_at} must not read as a broken store, and a completed drop move
- * whose key kept the old name must.
+ * (the drop move renames it). A completed drop move whose key kept the old name reads as broken. There is no crash window to tolerate: the move is
+ * bounded, so {@code VerifyingFinisher} runs its {@code on_complete} in the transaction that writes {@code completed_at}.
  */
 class CompletionCheckP41ManifestKeyTest {
 
@@ -36,7 +36,7 @@ class CompletionCheckP41ManifestKeyTest {
     }
 
     @Test
-    void beforeTheDropMoveTheOldNameIsRead_theWindowAfterTheRenameIsNotBroken_afterItOnlyTheNewNameIs() throws Exception {
+    void beforeTheDropMoveTheOldNameIsRead_afterItOnlyTheNewNameIs() throws Exception {
         PostgreSQLContainer<?> pg = BootedSchema.startContainer();
         try (Connection su = pg.createConnection("")) {
             Rdr229PostDropSchemaFixture.bootPreDropStore(su);
@@ -48,17 +48,14 @@ class CompletionCheckP41ManifestKeyTest {
             assertThat(state(ctx, label).status()).as("pre-drop: the label is complete on the old name (%s)", state(ctx, label))
                 .isEqualTo(CompletionCheck.Status.COMPLETE);
 
-            // 2. the window: the drop move's transaction has committed (the name key dropped, the id key renamed) and completed_at is not
-            // written (no row at all, then a registered row without completed_at)
+            // 2. the key is renamed but the drop move is not complete: only the old name is read. The state cannot be reached by the worker (the move is
+            // bounded, so its on_complete and completed_at are one transaction, VerifyingFinisher), so the switch is the one thing this pins.
             ctx.alterTable(DSL.table(DSL.name("nexus", TABLE))).dropConstraint(DSL.name(NEW)).execute();   // the name key, which holds the name
             ctx.alterTable(DSL.table(DSL.name("nexus", TABLE))).renameConstraint(DSL.name(OLD)).to(DSL.name(NEW)).execute();
-            assertThat(state(ctx, label).status()).as("renamed, no drop row: not broken (%s)", state(ctx, label))
-                .isEqualTo(CompletionCheck.Status.COMPLETE);
             assertThat(P41DropMove.registerIfAbsent(ctx, "test")).isTrue();
             assertThat(ctx.fetchCount(DATA_MOVES, DATA_MOVES.LABEL.eq(P41DropGuard.LABEL), DATA_MOVES.COMPLETED_AT.isNull()))
                 .as("non-vacuity: the drop row is there and open").isEqualTo(1);
-            assertThat(state(ctx, label).status()).as("renamed, drop row open (crashed between the rename and completed_at): not broken (%s)", state(ctx, label))
-                .isEqualTo(CompletionCheck.Status.COMPLETE);
+            assertThat(state(ctx, label).status()).as("renamed, drop row open: the old name is the one read").isEqualTo(CompletionCheck.Status.INCOMPLETE);
 
             // 3. completed: the new name is what it reads
             complete(ctx);
@@ -69,6 +66,27 @@ class CompletionCheckP41ManifestKeyTest {
             var broken = state(ctx, label);
             assertThat(broken.status()).as("drop complete, key still under the old name").isEqualTo(CompletionCheck.Status.INCOMPLETE);
             assertThat(broken.why()).contains(NEW).contains("missing");
+        } finally {
+            pg.stop();
+        }
+    }
+
+    /** The legacy name key is also called {@code fk_catalog_chunks_chunk}, so a read that accepts the new name when the old is absent reads this as complete. */
+    @Test
+    void beforeTheDropMoveAnAbsentIdKeyReadsMissingEvenThoughTheNameKeyHasTheNewName() throws Exception {
+        PostgreSQLContainer<?> pg = BootedSchema.startContainer();
+        try (Connection su = pg.createConnection("")) {
+            Rdr229PostDropSchemaFixture.bootPreDropStore(su);
+            DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
+            String label = Rdr229SwapMove.validationLabel(TABLE);
+            assertThat(PgCatalogProbes.constraintExists(ctx, NEW)).as("non-vacuity: the pre-drop name key carries the new name").isTrue();
+            assertThat(state(ctx, label).status()).as("non-vacuity: complete with the id key in place").isEqualTo(CompletionCheck.Status.COMPLETE);
+
+            ctx.alterTable(DSL.table(DSL.name("nexus", TABLE))).dropConstraint(DSL.name(OLD)).execute();
+            assertThat(ctx.fetchCount(DATA_MOVES, DATA_MOVES.LABEL.eq(P41DropGuard.LABEL))).as("no drop row").isZero();
+            var missing = state(ctx, label);
+            assertThat(missing.status()).as("id key absent, drop move not registered").isEqualTo(CompletionCheck.Status.INCOMPLETE);
+            assertThat(missing.why()).contains(OLD).contains("missing");
         } finally {
             pg.stop();
         }

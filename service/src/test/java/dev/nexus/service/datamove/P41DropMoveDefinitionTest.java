@@ -110,6 +110,8 @@ class P41DropMoveDefinitionTest {
             P41DropMove.onComplete(), null, null, null, 0, null, null, DataMove.DEFAULT_VERIFY_STATEMENT_TIMEOUT_MS);
         assertThat(ChunkFamily.touches(m)).as("its on_complete names nexus.chunks: ChunkFamily counts it by that text").isTrue();
         assertThat(VerifyingFinisher.lockTimeoutMs(m)).as("half the statement bound, under deadlock_timeout").isEqualTo(700);
+        assertThat(m.unbounded()).as("a bounded move: its on_complete runs in the transaction that writes completed_at (VerifyingFinisher), which"
+            + " CompletionCheck's switch on completed_at relies on").isFalse();
     }
 
     // ── the structure ──────────────────────────────────────────────────────────────────────────────────────────
