@@ -27,7 +27,7 @@ def test_catalog_export_writes_jsonl_bundle_file(tmp_path, monkeypatch):
 
     def _fake_export(reader, t3, path):
         path.write_text(
-            json.dumps({"format": "nexus-recovery-bundle", "format_version": 1}) + "\n"
+            json.dumps({"format": "nexus-recovery-bundle", "format_version": 3}) + "\n"
         )
         return ExportSummary(docs_exported=3, links_exported=7, ghosts_skipped=1)
 
@@ -49,7 +49,7 @@ def test_catalog_import_prints_summary_and_exits_nonzero_when_a_note_failed(
 ):
     bundle = tmp_path / "recovery.jsonl"
     bundle.write_text(
-        json.dumps({"format": "nexus-recovery-bundle", "format_version": 1}) + "\n"
+        json.dumps({"format": "nexus-recovery-bundle", "format_version": 3}) + "\n"
     )
 
     summary = ImportSummary(
@@ -98,7 +98,7 @@ def test_catalog_import_requires_existing_file(tmp_path):
 def _invoke_import(tmp_path, monkeypatch, summary):
     bundle = tmp_path / "recovery.jsonl"
     bundle.write_text(
-        json.dumps({"format": "nexus-recovery-bundle", "format_version": 1}) + "\n"
+        json.dumps({"format": "nexus-recovery-bundle", "format_version": 3}) + "\n"
     )
     monkeypatch.setattr("nexus.commands.catalog._get_catalog", lambda: object())
     monkeypatch.setattr("nexus.commands.catalog._get_catalog_writer", lambda: object())
@@ -151,7 +151,7 @@ def test_unresolvable_links_alone_do_not_change_the_exit_status(tmp_path, monkey
 def test_catalog_export_names_the_notes_whose_keys_could_not_be_recovered(tmp_path, monkeypatch):
     """nexus-6pfgb.14: a legacy note on a shared chunk exports with empty keys, and the command says so."""
     def _fake_export(reader, t3, path):
-        path.write_text(json.dumps({"format": "nexus-recovery-bundle", "format_version": 1}) + "\n")
+        path.write_text(json.dumps({"format": "nexus-recovery-bundle", "format_version": 3}) + "\n")
         return ExportSummary(docs_exported=3, note_keys_unrecovered=2,
                              note_keys_unrecovered_notes=[("knowledge__x", "legacy-a"),
                                                           ("knowledge__y", ""),
@@ -177,7 +177,7 @@ def test_catalog_export_caps_the_unrecovered_titles_it_prints(tmp_path, monkeypa
     notes = [("knowledge__x", f"legacy-{i}") for i in range(23)]
 
     def _fake_export(reader, t3, path):
-        path.write_text(json.dumps({"format": "nexus-recovery-bundle", "format_version": 1}) + "\n")
+        path.write_text(json.dumps({"format": "nexus-recovery-bundle", "format_version": 3}) + "\n")
         return ExportSummary(note_keys_unrecovered=23, note_keys_unrecovered_notes=notes)
 
     monkeypatch.setattr("nexus.commands.catalog._get_catalog", lambda: object())
@@ -194,7 +194,7 @@ def test_catalog_export_names_the_split_notes_left_out_for_a_missing_piece(tmp_p
     notes = [("knowledge__y", "bad\x1b[2Jtitle")] + [("knowledge__x", f"split-{i}") for i in range(21)]
 
     def _fake_export(reader, t3, path):
-        path.write_text(json.dumps({"format": "nexus-recovery-bundle", "format_version": 1}) + "\n")
+        path.write_text(json.dumps({"format": "nexus-recovery-bundle", "format_version": 3}) + "\n")
         return ExportSummary(docs_exported=3, notes_incomplete=22, notes_incomplete_notes=notes)
 
     monkeypatch.setattr("nexus.commands.catalog._get_catalog", lambda: object())
@@ -243,7 +243,7 @@ def test_catalog_export_reports_an_unreachable_local_store_without_a_traceback(t
 def test_catalog_export_exits_zero_when_only_ghosts_were_skipped(tmp_path, monkeypatch):
     """nexus-6pfgb.37: a ghost has nothing left to save, so it does not fail the export."""
     def _fake_export(reader, t3, path):
-        path.write_text(json.dumps({"format": "nexus-recovery-bundle", "format_version": 1}) + "\n")
+        path.write_text(json.dumps({"format": "nexus-recovery-bundle", "format_version": 3}) + "\n")
         return ExportSummary(docs_exported=3, ghosts_skipped=4)
 
     monkeypatch.setattr("nexus.commands.catalog._get_catalog", lambda: object())

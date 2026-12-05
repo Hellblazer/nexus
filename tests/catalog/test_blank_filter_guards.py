@@ -442,7 +442,7 @@ def test_links_accept_a_real_link_types_list(monkeypatch: pytest.MonkeyPatch) ->
 def test_a_blank_link_endpoint_in_a_recovery_bundle_is_unresolvable_not_an_abort(uri: str, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     bundle = tmp_path / "b.jsonl"
     bundle.write_text("\n".join(json.dumps(r) for r in [
-        {"format": "nexus-recovery-bundle", "format_version": 1},
+        {"format": "nexus-recovery-bundle", "format_version": 3},
         {"record": "link", "from_source_uri": uri, "to_source_uri": "file:///a/b.py", "link_type": "cites"},
         {"record": "link", "from_source_uri": "file:///a/b.py", "to_source_uri": uri, "link_type": "cites"},
     ]) + "\n")

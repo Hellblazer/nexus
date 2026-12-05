@@ -429,6 +429,10 @@ for _site in LEDGER:
 #:
 #: P4.3 review r1: ``entity_keys``' match of a configured glob against the name a registry row renders stays COUNTED (RDR item 5: its
 #: meaning depends on the name grammar). label-pattern 1 -> 2, fnmatch 0 -> 1, total 197 -> 198.
+#:
+#: P4.4 (nexus-p2m1x.38): a recovery bundle below format 3 is refused by ``read_bundle``, and no census site goes with it, so the pin
+#: stays 198. The three ``target_collection_for`` sites and its two callers stay live: an export of a collection with no usable registry
+#: row still writes format 3 notes with ``collection_id: null`` (``export_collection_rows``), and import restores those by name.
 PARSE_SITE_PIN: int = 198
 CLASS_PIN: dict[str, int] = {
     "mint": 129, "diagnostic": 43, "migration-source": 22,

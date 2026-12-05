@@ -587,13 +587,14 @@ def test_import_is_idempotent_on_links(fake_catalog, tmp_path):
     assert s2.links_merged == s1.links_created + s1.links_merged
 
 
-def test_read_bundle_still_reads_a_version_1_bundle(tmp_path):
-    """Version 2 only changed what a note's ``tags`` is (a list, nexus-6pfgb.38); the importer
-    accepts both shapes, so a bundle an older client wrote reads as before."""
+def test_read_bundle_refuses_a_version_1_bundle(tmp_path):
+    """Version 2 only changed what a note's ``tags`` is (a list, nexus-6pfgb.38). Until RDR-229 P4.4 an older client's
+    bundle read as before; format 2 and older now record names only and are refused (see
+    ``test_rdr229_p44_bundle_refusal.py`` for the message)."""
     p = tmp_path / "v1.jsonl"
     p.write_text(json.dumps({"format": "nexus-recovery-bundle", "format_version": 1}) + "\n")
-    header, records = read_bundle(p)
-    assert header["format_version"] == 1 and records == []
+    with pytest.raises(ValueError, match="format_version 1"):
+        read_bundle(p)
 
 
 def test_read_bundle_refuses_future_format(tmp_path):
@@ -1226,9 +1227,11 @@ def test_a_positive_ttl_reaches_put_note(note_writer):
 
 
 def _old_bundle(path, *, docs=(), links=()) -> None:
-    """A bundle as a pre-RDR-231 client wrote it: every note identity is chroma://."""
+    """A bundle whose note identities are all chroma:// (as a pre-RDR-231 client wrote them), under a format 3 header:
+    a format 1 header is refused since RDR-229 P4.4, and these tests guard the URI canonicalisation, which the import
+    still does."""
     header = {
-        "format": "nexus-recovery-bundle", "format_version": 1,
+        "format": "nexus-recovery-bundle", "format_version": 3,
         "knowledge_docs": len(docs), "links": len(links),
     }
     lines = [json.dumps(header)]

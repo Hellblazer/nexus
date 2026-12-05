@@ -65,7 +65,7 @@ from nexus.aspect_readers import (
 )
 from nexus.catalog.dchash import check_link_span
 from nexus.catalog.types import CatalogEntry
-from nexus.errors import NoteUriEngineTooOldError, RecoveryBundleFormatTooNewError
+from nexus.errors import NoteUriEngineTooOldError, RecoveryBundleFormatTooNewError, RecoveryBundleFormatTooOldError
 from nexus.ttl import MAX_TTL_DAYS
 
 _log = structlog.get_logger(__name__)
@@ -77,9 +77,16 @@ _log = structlog.get_logger(__name__)
 #: version 2 bundle refuses it by this number. Version 3 (RDR-229 P3.9, nexus-p2m1x.29): the bundle carries each
 #: collection's registry row (a ``collection`` record) and every note carries its source ``collection_id``;
 #: import registers from the row, never from the name, and treats the id as a bundle-local key. A bundle of
-#: version 2 or below still imports through the name path (:func:`target_collection_for`).
+#: version 2 or below is refused (RDR-229 P4.4, nexus-p2m1x.38): it carries names only. A note of a format 3 bundle
+#: that has no source ``collection_id`` (its collection had no usable row at export) still goes through the name path
+#: (:func:`target_collection_for`).
 RECOVERY_BUNDLE_FORMAT_VERSION: int = 3
 MAX_SUPPORTED_RECOVERY_FORMAT_VERSION: int = 3
+#: The first format that carries each collection's registry row; a bundle below it is refused by :func:`read_bundle`.
+MIN_SUPPORTED_RECOVERY_FORMAT_VERSION: int = 3
+#: The last conexus release line (minor) that imports a bundle below the floor, which the refusal names. A bundle may
+#: outlive its source install, so the user must learn which release can still restore it.
+LAST_LEGACY_BUNDLE_IMPORT_VERSION: str = "8.25"  # Sam 2026-12-05, ask rdr229-p44-n: N=20 minor releases after 8.5.9; 8.26.0 refuses
 
 #: Page size for the link_query exhaustion loop (the ``bulk_unlink``
 #: dry_run idiom — http_catalog_client.py's own pagination shape).
@@ -448,7 +455,7 @@ def export_collection_rows(reader: Any, docs: list[dict]) -> list[dict]:
     parse of the label. A collection with no usable row (an engine below P3.1, a note left under an
     unregistered name, or a row with an empty content_type or owner_id, which import could not register)
     gets no record and its notes carry ``collection_id: null``; import restores those through the name
-    path, as it does a bundle of format 2."""
+    path (:func:`target_collection_for`), which is why that path outlives the refusal of format 2 bundles."""
     registry = _registry_rows(reader) if docs else {}
     records: list[dict] = []
     ids: dict[str, Any] = {}
@@ -656,8 +663,8 @@ _exported_by = exported_by
 
 
 def read_bundle(path: Path) -> tuple[dict, list[dict]]:
-    """Parse a bundle; returns (header, records). Fails loud on a future
-    format_version (mirrors ``exporter.py``'s MAX_SUPPORTED contract)."""
+    """Parse a bundle; returns (header, records). Fails loud on a future format_version (mirrors ``exporter.py``'s
+    MAX_SUPPORTED contract) and on one below the first row-carrying format (RDR-229 P4.4)."""
     with path.open("r", encoding="utf-8") as f:
         header = _checked_header(path, f.readline())
         records = [json.loads(line) for line in f if line.strip()]
@@ -675,6 +682,9 @@ def _checked_header(path: Path, header_line: str) -> dict:
     if header.get("format") != "nexus-recovery-bundle":
         raise ValueError(f"{path} is not a nexus recovery bundle (header: {header})")
     version = int(header.get("format_version", 0))
+    if version < MIN_SUPPORTED_RECOVERY_FORMAT_VERSION:
+        raise RecoveryBundleFormatTooOldError(
+            path, version, MIN_SUPPORTED_RECOVERY_FORMAT_VERSION, LAST_LEGACY_BUNDLE_IMPORT_VERSION)
     if version > MAX_SUPPORTED_RECOVERY_FORMAT_VERSION:
         raise RecoveryBundleFormatTooNewError(path, version, MAX_SUPPORTED_RECOVERY_FORMAT_VERSION)
     return header
@@ -820,8 +830,8 @@ def _default_import_doc(t3: Any, rec: dict, *, ack_external_embedder: bool = Fal
 
 def _import_target(rec: dict, t3: Any) -> str:
     """The collection a note is written to. A record the importer resolved from a format 3 collection row
-    carries it as ``target_collection`` (the label, kept); a record of an older bundle, or one with no
-    source id, goes through the name path."""
+    carries it as ``target_collection`` (the label, kept); a record with no source id (its collection had no
+    usable row at export; a format 2 bundle never gets this far, ``read_bundle`` refuses it) goes through the name path."""
     resolved = rec.get("target_collection")
     if resolved:
         return resolved

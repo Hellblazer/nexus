@@ -117,7 +117,7 @@ def test_the_imported_log_carries_the_refused_count(fake_catalog, tmp_path, monk
 
 def test_the_cli_prints_the_refused_count_and_one_line_per_record_and_exits_zero(tmp_path, monkeypatch):
     bundle = tmp_path / "recovery.jsonl"
-    bundle.write_text(json.dumps({"format": "nexus-recovery-bundle", "format_version": 1}) + "\n")
+    bundle.write_text(json.dumps({"format": "nexus-recovery-bundle", "format_version": 3}) + "\n")
     summary = ImportSummary(
         docs_imported=2, links_created=1,
         links_refused_span=[{
@@ -139,7 +139,7 @@ def test_the_cli_prints_the_refused_count_and_one_line_per_record_and_exits_zero
 
 def test_the_cli_prints_no_refused_block_when_none_were_refused(tmp_path, monkeypatch):
     bundle = tmp_path / "recovery.jsonl"
-    bundle.write_text(json.dumps({"format": "nexus-recovery-bundle", "format_version": 1}) + "\n")
+    bundle.write_text(json.dumps({"format": "nexus-recovery-bundle", "format_version": 3}) + "\n")
     monkeypatch.setattr("nexus.commands.catalog._get_catalog", lambda: object())
     monkeypatch.setattr("nexus.commands.catalog._get_catalog_writer", lambda: object())
     monkeypatch.setattr("nexus.catalog.recovery_bundle.import_bundle", lambda r, w, t, p: ImportSummary())

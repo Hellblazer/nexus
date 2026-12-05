@@ -140,13 +140,14 @@ def import_cmd(bundle: Path, ack_external_embedder: bool = False) -> None:
     from nexus.catalog.recovery_bundle import import_bundle, read_bundle_header  # noqa: PLC0415 — command-local import
     from nexus.commands import catalog as _cat_cmd  # noqa: PLC0415 — module-routed helper access keeps import acyclic + monkeypatch-visible
     from nexus.db import make_t3  # noqa: PLC0415 — command-local import
-    from nexus.errors import RecoveryBundleFormatTooNewError  # noqa: PLC0415 — command-local import
+    from nexus.errors import RecoveryBundleFormatTooNewError, RecoveryBundleFormatTooOldError  # noqa: PLC0415 — command-local import
 
     # RDR-229 P3.9 follow-up: a bundle newer than this client is refused by its header, before the command connects
-    # to anything, as one message and exit 1 (it used to surface as a traceback).
+    # to anything, as one message and exit 1 (it used to surface as a traceback). P4.4: so is one older than the
+    # first row-carrying format, the message naming the re-export and the last release line that imports it.
     try:
         read_bundle_header(bundle)
-    except RecoveryBundleFormatTooNewError as exc:
+    except (RecoveryBundleFormatTooNewError, RecoveryBundleFormatTooOldError) as exc:
         raise click.ClickException(str(exc)) from exc
     except (ValueError, TypeError) as exc:  # a malformed header (bad JSON, wrong format, a non-integer version)
         raise click.ClickException(f"{bundle} is not a readable recovery bundle: {exc}") from exc
