@@ -81,8 +81,9 @@ the sonnet model (`conexus/agents/substantive-critic.md:5`, relay at
 `conexus/skills/rdr-gate-checklist/SKILL.md:180-213`). The fix check is three such
 runs (`conexus/skills/rdr-gate-checklist/SKILL.md:94`). Accept can dispatch a
 `strategic-planner`, which runs on the opus model
-(`conexus/agents/strategic-planner.md:5`), when the learner says yes to the planning
-handoff (`conexus/skills/rdr-accept-checklist/SKILL.md:62-78`). A first pass pays for one
+(`conexus/agents/strategic-planner.md:5`), in its planning handoff
+(`conexus/skills/rdr-accept-checklist/SKILL.md:62-78`). The track declines that handoff
+and runs no planner (Decision 8). A first pass pays for one
 critic run. A learner who opts into the fix check and a real re-gate pays for five.
 Accept refuses a re-gated record that has no fix check, so a learner who takes the
 free path to the re-gate cannot reach accept on their own RDR
@@ -145,9 +146,12 @@ large enough that every step has something to do.
   (with `rdr-create`, `rdr-research`, `rdr-gate`, `rdr-verdict`, `rdr-fix`,
   `rdr-accept`, `rdr-audit`, `rdr-list`) and `set-status`
   (`nx rdr --help`, `nx rdr preamble --help`).
-- Beads (`bd`, version 1.0.5 on this machine) holds the epic and its child tasks if
-  accept's planning handoff runs. On the default path no lesson needs `bd`: lesson 7
-  runs the Abandoned close flow, which has no bead step (263-research-20, -21).
+- Beads (`bd`, version 1.0.5 on this machine) holds the epic and its child tasks when
+  accept's planning handoff runs. The track does not run that handoff, so no lesson needs
+  `bd` and none runs `bd init`: lesson 6 declines the handoff, and lesson 7 runs the
+  Abandoned close flow, which has no bead step (263-research-20, -21, -29). The one `bd`
+  call a lesson can reach is the rdr-create preamble's optional `bd list`, which
+  tolerates a failure (`src/nexus/commands/rdr.py:1629`, `:1633-1634`) [263-research-29].
 
 ## Research Findings
 
@@ -186,7 +190,7 @@ The records were written by hand with the builder's field shape, on Sam's go of
 | --- | --- | --- |
 | nexus `nx rdr` and the `research_add` procedure | Yes | Repository name comes from the git common directory's parent (`commands/rdr.py:72-99`). The RDR directory defaults to `docs/rdr` (`commands/rdr.py:103-110`). `research_add` takes its repository from the session (`research_add.lua:53`). |
 | conexus RDR skills | Yes (six of eight) | Layer 3 is one critic run. The fix check is three runs. Accept's planning chain dispatches an opus planner. Gate titles follow fixed patterns. |
-| beads `bd` | Yes (spike, one command) | In a repository with no beads database, `bd list` prints `Error: no beads database found` [263-research-21]. The Abandoned close flow runs no `bd` command [263-research-20]. |
+| beads `bd` | Yes (spike, one command) | In a repository with no beads database, `bd list` prints `Error: no beads database found` [263-research-21]. The Abandoned close flow runs no `bd` command [263-research-20], and the track runs no planning chain [263-research-29]. |
 | Claude Code subagents | Yes (agent frontmatter) | Models: substantive-critic sonnet, strategic-planner opus. Per-run cost is not in the frontmatter. |
 
 ### Key Discoveries
@@ -228,9 +232,15 @@ The records were written by hand with the builder's field shape, on Sam's go of
 - **Verified** (source search) [263-research-1 for the tool rule]. A gate outcome is always PASSED or BLOCKED, and the
   verdict tool computes it from the critique (`rdr-gate-checklist/SKILL.md:225-254`).
   Rounds 1 and 2 block on any Critical. From round 3 they block only on ship-blockers.
-- **Verified** (source search) [263-research-3]. Accept's planning handoff defaults to yes when the RDR
-  has two or more steps. It runs the planner, `nx_plan_audit` and `nx_enrich_beads`
-  in order (`conexus/skills/rdr-accept-checklist/SKILL.md:62-78`, `:82-85`).
+- **Verified** (source search) [263-research-3, corrected by -29]. Accept's planning handoff
+  is mandatory when the RDR's plan has two or more step-like subheadings, and below that it
+  is asked with a default of yes: "If 2+ steps → mandatory; otherwise → default yes (opt-out,
+  not opt-in)" (`conexus/skills/rdr-accept-checklist/SKILL.md:65`). It runs the planner,
+  `nx_plan_audit` and `nx_enrich_beads` in order (`:62-78`, `:82-85`). The skill does not say
+  whether the question is still asked at two or more steps (inferred, not read), so the
+  toy RDR's plan keeps one step-like subheading. A plan written from the template has
+  five (`conexus/resources/rdr/TEMPLATE.md:222`, `:224`, `:228`, `:232`, `:237`), so the
+  shipped draft does not follow the template's plan headings [263-research-29].
 - **Verified** (source search, re-read 2026-12-05) [263-research-20]. The Abandoned close flow
   has seven steps: a reason, an offered post-mortem, a T2 update,
   `nx rdr set-status NNN abandoned`, a reindex only if the RDR body changed, a T3 archive
@@ -442,10 +452,17 @@ says go.
    and regenerate the README index so that it has a row for 002 (rdr-create Step 5).
    Accept needs no fix check for that record [263-research-27]. Then run accept's
    checks on it, flip the status with
-   `nx rdr set-status 002 accepted`, and decline the planning handoff. The decline is
-   the default for the track, because the handoff runs an opus planner. Check: the
-   output says it ran on the fixture copy, the file's `status:` and the README row both
-   read `accepted`, and the T2 record agrees.
+   `nx rdr set-status 002 accepted`, and stop after accept. The fixture copy's plan has
+   one step-like subheading, below accept's threshold of two (`rdr-accept-checklist/SKILL.md:65`),
+   so accept asks the planning handoff question as an opt-out [263-research-29]. The lesson
+   answers no and offers no yes, which keeps the opus planner, `nx_plan_audit` and
+   `nx_enrich_beads` out of the track. It then prints the chain a yes would have run
+   (`sed -n '62,78p'` of the accept skill) and a pointer to planning in a real repository:
+   `/conexus:rdr-accept <id>` asks the same question and runs the chain, and
+   `/conexus:create-plan` is the stand-alone planning command. No `bd` command runs.
+   Check: the output says it ran on the fixture copy, the file's `status:` and the README
+   row both read `accepted`, the T2 record agrees, and the printed chain is marked as
+   not run.
 7. **Close as abandoned, then clean up.** Do: close the fixture copy with the Abandoned
    flow of the rdr-close skill (`conexus/skills/rdr-close/SKILL.md:254-262`), which has
    no critic dispatch and no bead gate [263-research-20]. The lesson takes a free-text
@@ -508,8 +525,8 @@ checks them first:
   lesson 5 opt-in) is an agent whose own instructions allow a `store_put`
   (`conexus/agents/substantive-critic.md:132`, `:143`, `:276`). The Test Plan therefore
   compares `nx collection list` before and after the whole run.
-- Beads: none is created. Accept's planning handoff is declined. A learner who
-  accepts it gets an extra prompt.
+- Beads: none is created and no `bd` command runs. Accept's planning handoff is declined
+  in lesson 6, and the track does not offer the yes.
 
 **Paid steps and defaults.** Each paid step has its own yes, which RDR-262's paid-yes
 rule already requires for off-machine reads and writes. On a learner's first pass the
@@ -520,12 +537,12 @@ only paid step is the gate critic, and the other steps take their default:
 | Lesson 3, gate Layer 3 | asked; one critic run behind its own yes | yes | 1 |
 | Lesson 5, fix check | taught, not run (the refusal and the consensus rule) | yes | 3 |
 | Lesson 5, re-gate Layer 3 | fixture path, labelled | yes | 1 |
-| Lesson 6, planning handoff | declined | yes, opus planner and enrichment | 1 plus enrichment |
+| Lesson 6, planning handoff | declined, shown and not run | not offered | 0 |
 | Lesson 7, close (Abandoned flow) | no critic, no bead gate, post-mortem declined | not offered | 0 |
 
 A first pass runs one critic run. The fix check and the real re-gate add four more if
 the learner opts in, five in all. Lessons 6 and 7 add none: lesson 6 runs on the fixture
-copy, and lesson 7 uses the Abandoned close flow, which dispatches no critic (the
+copy and declines the planning handoff without offering it, and lesson 7 uses the Abandoned close flow, which dispatches no critic (the
 Implemented close would dispatch a sixth, at its Step 1.75) [263-research-25]. At the
 measured $0.3 to $1.6 per dispatched run, a first pass costs about $0.3 to $1.6, and the
 full set about $1.5 to $8 (inferred from the eval notes, not read). With the gate step
@@ -554,7 +571,8 @@ checks: the shape of every lesson (five headings in order); that the lesson ids 
 the file names are 1a, 1b and 2 to 7, in the order the skill's pick rule names them; that every `nx rdr <path>`
 and `nx rdr preamble <name>` a lesson names exists in the click tree; that every
 `mcp__plugin_conexus_nexus__<tool>` a lesson names exists; that `research_add` exists
-as a shipped procedure; and that the skill is in the registry. It checks names and
+as a shipped procedure; that the fixture copy's plan section has exactly one step-like
+subheading, below accept's threshold of two; and that the skill is in the registry. It checks names and
 shape, not behavior. The behavior is checked by the clean-account run in the
 Implementation Plan.
 
@@ -736,7 +754,8 @@ listing's byte budget test.
 Create the toy decision's fixture under `conexus/skills/rdr-tutorial/fixtures/`: the
 `greet` program, the `vendor/split_lines` helper with its quirk, the draft RDR, and the
 fixture critique labelled as a fixture; the round-2 fixture critique for lesson 5; and
-the fixture copy for lesson 6, with its labelled round-1 critique.
+the fixture copy for lesson 6, with its labelled round-1 critique and a plan section of
+one step-like subheading (accept's threshold is two).
 Plugin text: no nexus-only ids, no person
 names, no hosts, no branch names (RDR-262 rule).
 
@@ -745,7 +764,8 @@ names, no hosts, no branch names (RDR-262 rule).
 Write `lessons/01a-...`, `01b-...` and `02-...` to `07-...`, each with the five
 sections. Lesson 1a carries the bootstrap and the restart instruction. Lesson 1b
 carries the two-name check and the empty-project check. Lesson 3 carries the paid yes
-and the fixture path. Lesson 6 carries the fixture copy. Lesson 7 carries the
+and the fixture path. Lesson 6 carries the fixture copy and the planning decline with
+its printed chain. Lesson 7 carries the
 Abandoned close and cleanup. The skill's pick rule is the one under The progress note:
 the first lesson id in the order 1a, 1b, 2 to 7 with no `lesson_done:` line. It
 replaces RDR-262's numeric pick, and the lessons write `lesson_done: <id>` with these
@@ -792,9 +812,9 @@ and the website link go in the same release.
 
 ### New Dependencies
 
-None. The track uses conexus, `nx` and `git`. On the default path it does not use `bd`;
-only a learner who opts in to accept's planning handoff needs it (263-research-21). No
-third-party license is involved.
+None. The track uses conexus, `nx` and `git`. It does not use `bd`: the planning handoff
+is declined and shown, and the Abandoned close flow runs no bead command
+(263-research-20, -21, -29). No third-party license is involved.
 
 ## Test Plan
 
@@ -824,9 +844,11 @@ third-party license is involved.
   taught in the output.
 - **Scenario**: Lesson 5 opted in. **Verify**: exactly three dispatches, each under its
   own yes; a defect counts only when two raise it.
-- **Scenario**: Lesson 6 on the fixture copy with the planning handoff declined by
-  default. **Verify**: the output labels the copy and its records as fixtures; no planner
-  dispatch; `nx rdr set-status 002 accepted` succeeds and changes the file, the README
+- **Scenario**: Lesson 6 on the fixture copy with the planning handoff declined and
+  shown, not run. **Verify**: the output labels the copy and its records as fixtures; no
+  planner dispatch, no `nx_plan_audit` or `nx_enrich_beads` call and no `bd` command in
+  the transcript; the output prints the chain a yes would have run, marked as not run,
+  with the real-repository pointer; `nx rdr set-status 002 accepted` succeeds and changes the file, the README
   and the T2 record; the copy's gate record is round 1 with no `prior:` chain, and no
   fix-check record exists for it.
 - **Scenario**: Lesson 7 on the fixture copy. **Verify**: zero critic dispatches and no
@@ -902,7 +924,7 @@ re-gate and does not test A5 [263-research-26].
 | `research_add` procedure | nexus | Source Search (`research_add.lua:52-70`), Spike (built record, no write) |
 | `memory_put` without `ttl` | nexus MCP | Docs Only (skill text) |
 | `nx rdr set-status` | nexus | Docs Only (skill text) |
-| `bd list` in a repository with no beads database | beads | Spike: prints `Error: no beads database found` [263-research-21]. No lesson runs it on the default path (263-research-20). |
+| `bd list` in a repository with no beads database | beads | Spike: prints `Error: no beads database found` [263-research-21]. No lesson runs it (263-research-20, -29); the one `bd list` a lesson can reach is the rdr-create preamble's, which tolerates a failure. |
 
 ### Scope Verification
 
@@ -982,6 +1004,14 @@ Recorded in T2 `nexus/sam-ruling-rdr263-gate-r1-fixes-2026-12-05`, after gate ro
 7. Lesson 1 is split into 1a and 1b around a restart of the session. This needed no
    ruling. The skill's pick rule for this track (first lesson id in the order 1a, 1b,
    2 to 7 with no `lesson_done:` line) replaces RDR-262's numeric pick.
+
+Recorded in T2 `nexus/sam-ruling-rdr263-design-2026-12-05` (Sam, 2026-12-05 about 11:05 PST,
+"agree with all three, go ahead"; that record now holds these three rulings and no
+others):
+
+8. Planning handoff: the sandbox skips it. Lesson 6 stops after accept and shows the
+   planning command it would have run, plus a pointer to how planning works in a real
+   repository. No `bd` dependency and no `bd init` [263-research-29].
 
 ## Revision History
 
