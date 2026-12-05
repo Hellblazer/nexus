@@ -119,6 +119,10 @@ _CONTINUE_ALLOWLIST: dict[tuple[str, str], str] = {
     # absent or has no collection_id column; skipped while the migration role does not own a kept table. The precondition reads pg_class and takes
     # no lock. The body names no chunk table, leaf, partition helper or builder object (RDR-229 P4.1 step 0, A1, nexus-p2m1x.35).
     ("vectors-088-rdr229-p41-id-not-null.xml", "vectors-088-10"): "aspect queue id not-null CHECK (RDR-229 P4.1 A1)",
+    # vectors-090-15: the W-B trigger on the retired aspect queue. SET LOCAL lock_timeout = '5s', then a DO block that returns without a table or without its
+    # collection_id column, else CREATE OR REPLACE FUNCTION, CREATE TRIGGER (SHARE ROW EXCLUSIVE on that one table, held for this changeset only) and a REVOKE.
+    # The precondition reads pg_class and pg_has_role. The body names no chunk table, leaf, partition helper or builder object (RDR-229 P4.1 step 0, A3a, nexus-p2m1x.35).
+    ("vectors-090-rdr229-p41-name-from-id-triggers.xml", "vectors-090-15"): "aspect queue W-B trigger (RDR-229 P4.1 A3a)",
     # SET LOCAL lock_timeout = '5s', then ALTER TABLE nexus.document_aspects VALIDATE CONSTRAINT (SHARE UPDATE EXCLUSIVE on that one table, which blocks no DML and
     # holds no foreign key into nexus.chunks), failOnError="false" so a lock it cannot get or a row that still violates the CHECK skips the changeset
     # unrecorded; the precondition reads nexus.data_moves, pg_constraint and to_regclass (ACCESS SHARE). A CREATE INDEX CONCURRENTLY on a chunk leaf
