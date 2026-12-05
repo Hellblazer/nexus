@@ -1023,12 +1023,20 @@ under a new id with a precondition on the new label.
 calls `nexus.data_move_complete_on_empty(label)` for each open move whose label
 is `LIKE 'rdr229-stamp-%'` (`vectors-087-rdr229-complete-on-empty.xml`: the one
 predicate, marked `SCOPE:`). The function sets `completed_at` only when the
-driving table holds no row (one `SELECT EXISTS` probe), the session reads every
-tenant's rows (`nexus.data_move_reads_every_row`) and the move's `on_complete`
+driving table is empty and the move's `on_complete`
 is NULL, blank or exactly the guarded `VALIDATE CONSTRAINT` of its own table
 (`nexus.data_move_on_complete_validates`, a closed allow-list; the step builds
 `ALTER TABLE ... VALIDATE CONSTRAINT` itself from the constraint names it read
-and never runs the stored text). The changesets that wait on those moves come
+and never runs the stored text). "Empty" is proved by one `SELECT EXISTS` probe
+where the session reads every tenant's rows (`nexus.data_move_reads_every_row`),
+and, where it does not (one role: FORCE row security shows `nexus_svc` no row), by
+the table's storage: no block in the table or any partition of its tree
+(`pg_relation_size(rel, 'main') = 0` over `pg_inherits`, RDR-229 P4.0, Sam, ask
+`rdr229-p40-one-role`, option 2). That change alters the evidence, not the scope:
+the `rdr229-stamp-%` predicate and the set of moves are unchanged, and the walk
+runs before any listener, so no route writes during it. A table whose rows were
+all deleted still has its blocks until a vacuum truncates it, so such a store is
+held, not completed, until then; the doctor text for that case says to vacuum. The changesets that wait on those moves come
 after `vectors-087` in master order (`Rdr229CompleteOnEmptyTest`,
 `theRegisteringChangesetsComeAfterTheStampMovesAndBeforeEveryP35bChangeset`),
 so a fresh install applies them in its first boot
@@ -1059,7 +1067,8 @@ the preflight, it finishes a move on a closed allow-list
 the name-key drop move, and the chunks key adoption move with its leaf validations) whose driving table is empty
 (`DataMoveWorker#finishedOnEmpty`): the same switch
 (`nexus.complete_move_on_empty`) and the same read guard
-(`nexus.data_move_reads_every_row`) as the walk's step, one `EXISTS` probe, and
+(`nexus.data_move_reads_every_row`) as the walk's step, the `EXISTS` probe where
+that read sees every row and the storage proof where it does not, and
 then the verifying finisher with no run, because a run over no row makes no
 chunk. The run the libraries would have made is a zero-row run, and what
 follows a run (verification, `on_complete`) is the same finisher either way, so
@@ -1072,9 +1081,10 @@ function runs. A move over a table with rows stays blocked with the install's
 reason ("pg_background is not installed", reason class `missing_prerequisite`),
 and the engine's boot floor names the cause (`missing` = `pg_background`, or
 `data_move_libraries` for any other install failure, a lock timeout on the
-install among them) only for an allow-listed move over a table the probe read
-whole and found rows in: never on a probe error, with the switch off or on a
-read row security narrowed. The paired Phase 4 release requires `pg_background`.
+install among them) only for an allow-listed move over a table that is not empty: a row the probe read
+or, where row security narrowed the read, a heap that has blocks. Never on a probe
+error, with the switch off, for a move off the list or for a table the proof
+cannot read. The paired Phase 4 release requires `pg_background`.
 The re-own move (`rdr229-reown-repo-stems-from-curator`) is outside the list, so
 the changeset that waits on it (`collections-001-2`) still applies at the second
 boot of a fresh install that has the libraries, and not at all until they exist
@@ -1085,8 +1095,10 @@ read guard refuses there; the worker then proves emptiness from storage
 empty one-role install lifts the floor in boot 1, while a populated one holds and
 names `data_move_libraries` (Sam, ask `rdr229-p40-one-role`, option 2,
 2026-12-05). A SECURITY DEFINER function owned by `nexus_svc` is filtered by
-FORCE row security as its caller is, and a policy for `nexus_svc` would end the
-tenant isolation that role serves, so the proof reads a size and no row and
+FORCE row security as its caller is, and a blanket policy for `nexus_svc` would end the
+tenant isolation that role serves (a policy gated on a setting keeps it, but adds a
+policy and a copy per partition to every move's table, with a cleanup migration, for
+a gate any session of that role can set), so the proof reads a size and no row and
 creates nothing (the worker runs it, and so does `nexus.data_move_complete_on_empty`
 in the walk, where the read guard is false); RDR-229 P4.0 gives the argument and the writers audit.
 
@@ -1713,4 +1725,7 @@ the first registered move.
 - 2026-11-26: wording to landed, reviewed code (grant 3), nexus-p2m1x.48, the two boot_work warm-up commits of the next engine cut: the `MoveBootWork` sampler runs every 250 ms for the first 60 s after it starts and every 5 s after that (it was every 5 s from the start, so a move registered after the first sample showed up to 5 s late); a sample that cannot read the registry is retried at 5 s.
 - 2026-11-26: wording to reviewed code (grant 3), nexus-p2m1x.21 residual, feature/rdr229-nextcut-recheck (the re-check budget, round-trip floor and table-wide-only marker commits of the next engine cut): the re-check's shared `statement_timeout_ms` is a budget of database time, not a wall clock over round trips (T2 nexus/review-83ffd850a4-nexus-p2m1x.21-2026-11-26 and critique-83ffd850a4-nexus-p2m1x.21-2026-11-26; a 78 ms RTT fork walk spent it at the 4th of 6 tenants); a verification that reads only the catalogs declares `/* nexus:table-wide-only */` and its re-check runs no per-tenant statement (the contract is in the verification-query bullet; a swap row registered by an earlier engine keeps the per-tenant path); the wall hold of the registry row for any other move is not bounded by it. No bound or constant changed.
 - 2026-12-04: RDR-229 P4.0 option C (Sam's ruling, ask `rdr229-p40-fresh`, option 2, T2 `nexus/sam-ruling-rdr229-p40-fresh-and-p43-mint-2026-12-04`; reviewed code, bead nexus-p2m1x.34): the exception to "a gated changeset applies at the first boot after the move completes" for a stamp move over empty tables, which `vectors-087-2` completes in the walk; "Finishing a move" gains the walk-completed move (no worker verification or `on_complete`, no `migration_run` row, the scope and its widening); rule 2 gains its one carve-out (`nexus.data_move_complete_on_empty` over four tables, the driving table only, under `lock_timeout` 5 s and `statement_timeout` 60 s) and the gate gains rule 4 with its stated limits. No other decision changed.
-- 2026-12-05: RDR-229 P4.0, no worker libraries (Sam's ruling, ask `rdr229-p40-noworker`, option 1; bead nexus-p2m1x.34): "Finishing a move" gains the move finished by the worker over an empty table when the libraries are not applied (the paragraph after the walk-completed move); no gate rule, function or changeset changed. No other decision changed.
+- 2026-12-05: RDR-229 P4.0, no worker libraries (Sam's ruling, ask `rdr229-p40-noworker`, option 1; bead nexus-p2m1x.34): "Finishing a move" gains the move finished by the worker over an empty table when the libraries are not applied (the paragraph after the walk-completed move); no gate rule or changeset changed (the function is the next entry's). No other decision changed.
+- 2026-12-05: the allow-list round (RDR-229 P4.0 fix round r1, nexus-p2m1x.34): the worker finishes only the closed allow-list `DataMoveWorker.EMPTY_STORE_FINISHABLE` and the chunks leaf-validation prefix, not every move over an empty table; the per-member table is in RDR-229 P4.0. The rule 4 list is unchanged.
+- 2026-12-05: one role, empty store (RDR-229 P4.0, Sam's ruling, ask `rdr229-p40-one-role`, option 2, T2 `nexus/sam-ruling-rdr229-p43-orphans-p40-one-role-2026-12-05`; nexus-p2m1x.34): the walk's `nexus.data_move_complete_on_empty` (`vectors-087`, not on develop, edited in place) and the worker prove emptiness from storage where the read guard is false. A function change inside the one recorded exception, its scope still the `rdr229-stamp-%` moves; no new function, policy, changeset or rule 4 entry. The proof differs from the ruling's wording ("a policy or a SECURITY DEFINER function") for the reason in the walk paragraph. A store emptied by deletes is held until a vacuum.
+- 2026-12-05: fix round r2 (nexus-p2m1x.34): the walk paragraph's evidence and cause wording follow the code (a narrowed read is decided by storage blocks, not rows); the storage proof answers UNKNOWN for a view and a deeper tree than it reads. No decision changed.

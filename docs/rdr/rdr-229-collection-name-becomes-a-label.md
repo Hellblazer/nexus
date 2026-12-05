@@ -4106,7 +4106,24 @@ its acceptance is that test green plus the census pin it lowers.
   table with no row makes no chunk, so the run the libraries path would make is a
   zero-row run, and what follows a run, the move's verification and its
   `on_complete`, is the same reviewed finisher either way; the worker path is the
-  libraries path with the run left out. Beyond the list a move has no such
+  libraries path with the run left out. Per member, what the run does and why zero
+  rows means it has no effect:
+
+  | Label | Driving table | What the run does | Why zero rows is no effect |
+  |---|---|---|---|
+  | `rdr229-stamp-<table>`, one per table of `p31-checks.tsv` | that table | re-stamps rows whose id is NULL from their name | no row to re-stamp; `on_complete` is NULL or the guarded `VALIDATE CONSTRAINT` of that table |
+  | `rdr229-fkvalidate-<table>`, the seven id-twin keys (`p33a-fk-twins.tsv`) | the referencing table | re-stamps the twin's source id | no row to re-stamp; the validation is the finisher's `on_complete` |
+  | `rdr229-swap-chunks`, `rdr229-swap-taxonomy_centroids` | that table | a no-op re-stamp (matches no row once the stamp has run) | the run never changed a row; the swap is DDL in `on_complete`, the finisher's |
+  | `rdr229-fkvalidate-<child>-chunk-fk`, three children of chunks | the child table | re-stamps the child's id | no row to re-stamp; the validation is the finisher's |
+  | `rdr229-quarantine-origin-id` | `nexus.chunks` | writes the origin id on quarantine chunks | no chunk, so none to write |
+  | `rdr229-name-key-drop` | `nexus.catalog_collections` | a no-op | the key drops are `on_complete`, the finisher's |
+  | `rdr229-fkadopt-chunks` | `nexus.catalog_collections` | a registry re-stamp | an empty registry has none; adopting the leaf keys is `on_complete`, the finisher's |
+  | `rdr229-fkvalidate-chunks-leaf-<leaf>`, by prefix | `nexus.catalog_collections` | a registry re-stamp | as the adoption move |
+
+  For the last two the driving table is the registry, so the registry's emptiness is the
+  run's emptiness; the work on `nexus.chunks` (adopting and validating the leaf keys) is
+  the finisher's `on_complete`, which runs the same with and without libraries, and the
+  worker's check does not read chunks. Beyond the list a move has no such
   argument, and `vectors-087`'s widening rule (a proof, per move, that a later
   write cannot leave rows the move would have finished) still applies, so the
   worker leaves it to its libraries. That reaches the FK-twin validations, the swaps,
@@ -4114,11 +4131,14 @@ its acceptance is that test green plus the census pin it lowers.
   floor lifts in boot 1 (`Rdr229NoWorkerFloorTest`). On a store with rows and no
   `pg_background` the floor holds, and the 503, `/v1/status` `boot_floor.missing`
   and `nx doctor` name the cause, only when an allow-listed move is blocked over a
-  table the probe read whole and found rows in: `pg_background` when the install
+  table that is not empty, the evidence being a row the probe read or, where row
+  security narrowed the read (one role), a heap that has blocks: `pg_background` when the install
   reports exactly that, `data_move_libraries` for another install failure (a
   missing role, a failed install, a lock timeout on the install, for which the
   message says to restart the engine). The floor never names the cause on a probe
-  error, with the switch off or on a read row security narrowed. The clients
+  error (a lock held past the session's `lock_timeout` among them), with the switch
+  off, for a move off the list or for a table the proof cannot read (missing, not a
+  table, or a partition tree deeper than it reads). The clients
   raise at the first answer instead of waiting out their minute, and the message
   says to refresh the bundle with `nx upgrade`. The one-role (BYO) install, where
   the migrating role is `nexus_svc` and row security shows it no row, lifts the floor
@@ -4127,9 +4147,13 @@ its acceptance is that test green plus the census pin it lowers.
   `Rdr229NoWorkerFloorTest`
   `aFreshOneRoleInstallWithNoWorkerLibraries_liftsTheFloorInBoot1_andServesACollectionRoute`),
   and a populated one holds and names `data_move_libraries` (its message says to
-  give the engine a separate admin role, `NX_DB_ADMIN_USER` and
-  `NX_DB_ADMIN_PASSWORD`). The mechanism differs from the ruling's wording ("a
-  policy or a SECURITY DEFINER function"), and the reason is the posture. FORCE row
+  give the engine a separate admin role: `NX_DB_ADMIN_URL`, `NX_DB_ADMIN_USER`
+  and `NX_DB_ADMIN_PASS`, all three or none, as `Main` and `AdminConnection`
+  read them). A store whose rows were all deleted is a populated store here: its heap
+  keeps its blocks until a vacuum truncates it, so the floor holds and `nx doctor` says
+  to vacuum. The storage proof is a divergence from the ruling's wording ("a
+  policy or a SECURITY DEFINER function"), made for the reason below; its design was written down
+  and approved before it was built, and it is not a reading of the ruling. FORCE row
   security binds the table owner, so a SECURITY DEFINER function owned by
   `nexus_svc` runs as `nexus_svc` and is filtered exactly as its caller is; only a
   superuser, a BYPASSRLS role or a policy that admits the role is not filtered. On a
@@ -4170,8 +4194,14 @@ its acceptance is that test green plus the census pin it lowers.
   every route that writes a table the allow-listed moves drive (the refused
   prefixes of `BootFloorFilter`: `/v1/vectors`, `/v1/catalog`, `/v1/taxonomy`,
   `/v1/aspects`, `/v1/chash`, `/v1/remap`, `/v1/pipeline`, `/v1/tenant` and the
-  telemetry routes that write collection rows), bound before the listener starts
-  (`MainBootFloorWiringTest`). The writers that are not routes act on rows or jobs
+  telemetry routes that write collection rows: `relevance`, `search`,
+  `rename_collection`, `hook_failures`, and, added by the r2 fix round, `import`
+  and `import_batch`, which write `relevance_log` and `search_telemetry`), bound
+  before the listener starts (`MainBootFloorWiringTest`). No route-to-table map exists
+  in code to derive this from (a handler reaches its tables through repositories), so
+  `BootFloorFilterTest.everyStampMoveDrivingTableHasAnAuditedWriterRoute_behindTheFloor`
+  holds the audited map: every table of `p31-checks.tsv` has an entry, and every
+  route named is behind the floor. The writers that are not routes act on rows or jobs
   that already exist or that a refused route created: the chunk reaper reaps
   existing chunks, the re-embed runner runs jobs a refused `/v1/vectors/reembed`
   route creates, the aspect queue drain drains rows a refused route queued, the
@@ -4542,6 +4572,16 @@ None.
   `missing`, and a collection route stays refused
   (`Rdr229NoWorkerFloorTest`; the client message and doctor row:
   `tests/test_boot_floor_client.py`, `tests/test_health_rdr229_completion.py`).
+- **Scenario**: an engine with P4.0 boots with no `pg_background` and one database
+  role (the migrating role is `nexus_svc`, row security shows it no row), on a fresh
+  store and on a store with rows — **Verify**: the fresh store lifts the floor in
+  boot 1 and serves a collection route; the store with rows holds the floor and names
+  `data_move_libraries`; a store whose rows were all deleted holds it too until a vacuum
+  (`Rdr229NoWorkerFloorTest`, the two one-role tests; `StorageProofIntegrationTest`;
+  `DataMoveWorkerNoLibrariesIntegrationTest`). Caveat: the one-role fixture runs on the
+  Java test image, whose role has no BYPASSRLS, and not on a real BYO database; the
+  posture it reproduces (FORCE row security on a role that owns the tables, no separate
+  admin) is the one the ruling names, but no managed-database run has been made.
 - **Scenario**: rename a collection that has chunk and `canary_query_ring`
   rows after P3.7, on a store that has had its restart: a rename test on a
   half-stamped fixture first boots, waits for the stamp moves,
@@ -5128,4 +5168,7 @@ large, and moved under a ratchet.
 - 2026-12-04: P4.2 and P4.3's non-mint subset landed (grant 3, nexus-p2m1x.36 and .37; T2 `nexus/confirm-crit-8d5dbf5cbe-2026-12-04-r2`): P4.2's drop of `legacy_grandfathered` and its index is changeset `catalog-054-1`, held from release (item 11 and P4.2 say what shipped); P4.3's non-mint subset removes the 14 `fnmatch` calls that read no collection name from the client census (five over file paths, nine over configured globs; `file-path` retired), the pin is 198 (mint 129, diagnostic 43, migration-source 22, label-pattern 2, uri-classifier 2), and the pin history, the shape list and the label-pattern paragraph say so. The mint class stays at 129 through Phase 4, P4.3's floor line names it and the census alarm line is 203 (Sam, 2026-12-04, ask `rdr229-p43-mint`, option 1; T2 `nexus/sam-ruling-rdr229-p40-fresh-and-p43-mint-2026-12-04`), and `catalog-054-1`'s empty-registry arm is no longer provisional (ask `rdr229-p40-fresh`, option 2). The 2026-11-27 line above that says the mint class retires with the Phase 4 parsers is the record of that date.
 - 2026-12-05: P4.3's two engine name reads are decided (Sam, ask `rdr229-p43-engine-reads`, choice 2, T2 `nexus/sam-ruling-rdr229-p40-p43-p41-asks-2026-12-05`; grant 3, nexus-p2m1x.37): the engine no longer reads a model from a name at run time, and reads a version only as the fallback for a client that predates the request's new optional `model_version`, which retires at Phase 4's P4.4 step. `modelOfConformantName` is deleted, replaced by `reembed_jobs.source_embedding_model` (filled at job start, backfilled once by the post-serve data move `rdr229-reembed-source-model` from the registry row or, for a gone row, the name; an unstamped job whose row is gone is never filled, which Sam accepted on the same day, ask `rdr229-p43-orphan-jobs`, option 1). The "open ruling" wording of 2026-12-04 is the record of that date. The version regex literal pin stays at 4.
 - 2026-12-04: P4.0 option C, the fresh-install chain (Sam's ruling, ask `rdr229-p40-fresh`, option 2, T2 `nexus/sam-ruling-rdr229-p40-fresh-and-p43-mint-2026-12-04`; reviewed code, bead nexus-p2m1x.34; RDR-246 records the exception and its rule 2 carve-out): the stamp moves complete in the walk over empty tables (`vectors-087-2`, scope the stamp moves only), so a fresh install applies P3.5b, latches gate 3, completes the drop move and lifts P4.0's floor in boot 1, with no `rdr229-restart` notice; the re-own move is outside the scope, so `catalog_collections_live_tuple_uq` still lands at boot 2 and the doctor row says so; the half-stamped chain and its one restart are unchanged, and the restart notice stays P3.7's (Sam, 2026-11-24). Item 6's order text, P3.5's and P3.7's tests, P4.0's bullet and test, the Test Plan's fresh-install scenarios and the downgrade window say so. Supersedes the 2026-11-27 "Accept for now" for fresh installs. No other decision changed.
-- 2026-12-05: P4.0's floor with no worker library (Sam's ruling, ask `rdr229-p40-noworker`, option 1, T2 `nexus/sam-ruling-rdr229-p40-p43-p41-asks-2026-12-05`; bead nexus-p2m1x.34): on an empty store every move whose driving table is empty finishes in the worker through its verifying finisher with no run, so the floor lifts in boot 1 where `pg_background` is absent; on a store with rows the floor holds and names `pg_background` (client and `nx doctor`: refresh the bundle with `nx upgrade`, no waiting); the paired Phase 4 release requires `pg_background`. The mechanism is the worker's, not `vectors-087`'s function (which never runs a move's text, and the swaps' and the drop move's `on_complete` are DDL only the finisher runs); the walk's step is unchanged. No other decision changed.
+- 2026-12-05: P4.0's floor with no worker library (Sam's ruling, ask `rdr229-p40-noworker`, option 1, T2 `nexus/sam-ruling-rdr229-p40-p43-p41-asks-2026-12-05`; bead nexus-p2m1x.34): on an empty store a move on a closed allow-list (`DataMoveWorker.EMPTY_STORE_FINISHABLE`, the per-member table in P4.0) whose driving table is empty finishes in the worker through its verifying finisher with no run, so the floor lifts in boot 1 where `pg_background` is absent; on a store with rows the floor holds and names `pg_background` (client and `nx doctor`: refresh the bundle with `nx upgrade`, no waiting); the paired Phase 4 release requires `pg_background`. The mechanism is the worker's, not `vectors-087`'s function (which never runs a move's text, and the swaps' and the drop move's `on_complete` are DDL only the finisher runs). The walk's step is unchanged for the two-role install and gains the storage proof in the next entry. No other decision changed.
+- 2026-12-05: the allow-list round (fix round r1, nexus-p2m1x.34): the worker's finish is no longer "every move whose driving table is empty" but the closed allow-list `EMPTY_STORE_FINISHABLE` plus the leaf-validation prefix, pinned by `DataMoveWorkerNoLibrariesIntegrationTest`; the cause the floor names is observed (rows seen) and never guessed; the lock-timeout message says to restart.
+- 2026-12-05: one role, empty store (Sam's ruling, ask `rdr229-p40-one-role`, option 2, T2 `nexus/sam-ruling-rdr229-p43-orphans-p40-one-role-2026-12-05`; nexus-p2m1x.34): an empty one-role install lifts the floor in boot 1 and a populated one holds, naming `data_move_libraries`. The proof is `StorageProof` (`pg_relation_size(rel, 'main')` summed over the `pg_inherits` tree), not the ruling's "policy or SECURITY DEFINER function": FORCE row security binds the owner, so a definer function owned by `nexus_svc` is filtered like its caller, the engine has no superuser or BYPASSRLS on a BYO database, and a policy for `nexus_svc` would end tenant isolation; the proof reads a size, creates nothing, and meets the ruling's goal. `vectors-087` is edited in place (not on develop) so the walk's function takes the same branch where `nexus.data_move_reads_every_row` is false. The cause rule is "rows seen, or a narrowed read whose heap has blocks", so a store emptied by deletes holds until a vacuum truncates it.
+- 2026-12-05: fix round r2 (nexus-p2m1x.34): the engine's admin variables are `NX_DB_ADMIN_URL`, `NX_DB_ADMIN_USER` and `NX_DB_ADMIN_PASS` (the earlier text said `NX_DB_ADMIN_PASSWORD`); `/v1/telemetry/import` and `/v1/telemetry/import_batch` are refused while the floor is closed (the writers audit named them under "telemetry routes that write collection rows" without their being in `REFUSED_PREFIXES`); the per-member table; `StorageProof` answers UNKNOWN for a view and for a tree deeper than it reads. No decision changed.
