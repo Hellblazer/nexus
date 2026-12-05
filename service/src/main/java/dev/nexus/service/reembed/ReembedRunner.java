@@ -542,7 +542,7 @@ public final class ReembedRunner {
             Map<String, Object> row = catalog.getCollection(tenant, source);
             if (reader.anyCandidate(tenant, source)) {
                 boolean superseded = job.cutoverStep() != null
-                    || dev.nexus.service.db.SupersededByTarget.is(row, job.targetCollection(), l -> catalog.getCollection(tenant, l));
+                    || dev.nexus.service.db.SupersededByTarget.is(row, job.targetCollection(), job.targetCollectionId(), l -> catalog.getCollection(tenant, l));
                 if (!superseded) {
                     transition(tenant, job, Event.CUTOVER_SKIPS, Transition.NONE);
                 } else if (reader.anyUntriedCandidate(tenant, source, job.jobId())) {

@@ -28,6 +28,16 @@ public final class SupersededByTarget {
      * @param registryRowOf  the registry row of a label (null when none), as {@code CatalogRepository#getCollection}
      */
     public static boolean is(Map<String, Object> row, String target, Function<String, Map<String, Object>> registryRowOf) {
+        return is(row, target, null, registryRowOf);
+    }
+
+    /**
+     * As {@link #is(Map, String, Function)}, for a job that recorded its target's collection id ({@code targetId}, null when it recorded
+     * none). After label reuse (P4.1 step 5) the target's label can be taken by another collection; the row that label names then is not the
+     * job's target, whose id has no live row, so a source marked as having no successor is still superseded by that dead target and the
+     * re-entry is refused as before ("no longer registered") instead of failing as an unrelated retired collection.
+     */
+    public static boolean is(Map<String, Object> row, String target, Long targetId, Function<String, Map<String, Object>> registryRowOf) {
         if (row == null) {
             return false;
         }
@@ -38,7 +48,19 @@ public final class SupersededByTarget {
         if (!CollectionIdReads.NO_SUCCESSOR_LABEL.equals(text)) {
             return false;
         }
-        Map<String, Object> targetRow = registryRowOf.apply(target);
+        Map<String, Object> targetRow = jobsTargetRow(registryRowOf.apply(target), targetId);
         return targetRow == null || !String.valueOf(targetRow.get("superseded_by")).isEmpty();
+    }
+
+    /**
+     * The registry row the job's target is: {@code labelRow} (the row its label names), or null when the job recorded the target's id and the
+     * label's row has another one. A job with no recorded id reads the label's row, as before.
+     */
+    public static Map<String, Object> jobsTargetRow(Map<String, Object> labelRow, Long targetId) {
+        if (labelRow == null || targetId == null) {
+            return labelRow;
+        }
+        Object id = labelRow.get("collection_id");
+        return id instanceof Number n && n.longValue() == targetId ? labelRow : null;
     }
 }

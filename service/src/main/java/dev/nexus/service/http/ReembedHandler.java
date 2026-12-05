@@ -594,7 +594,7 @@ public final class ReembedHandler implements HttpHandler {
             return null;
         }
         Map<String, Object> row = catalog.getCollection(tenant, source);
-        if (!dev.nexus.service.db.SupersededByTarget.is(row, newest.targetCollection(), l -> catalog.getCollection(tenant, l))) {
+        if (!dev.nexus.service.db.SupersededByTarget.is(row, newest.targetCollection(), newest.targetCollectionId(), l -> catalog.getCollection(tenant, l))) {
             return null;
         }
         return newest;
@@ -615,7 +615,9 @@ public final class ReembedHandler implements HttpHandler {
                 ? "source " + source + " is held by"
                 : "source " + source + " is the target of");
         }
-        Map<String, Object> targetRow = catalog.getCollection(tenant, earlier.targetCollection());
+        // The row the job's target IS: after label reuse the label can name another collection, which is not it (RDR-229 P4.1 A8, I3).
+        Map<String, Object> targetRow = dev.nexus.service.db.SupersededByTarget.jobsTargetRow(
+            catalog.getCollection(tenant, earlier.targetCollection()), earlier.targetCollectionId());
         if (targetRow == null || !String.valueOf(targetRow.get("superseded_by")).isEmpty()) {
             throw new Reply(409, jsonOf(orderedMap(
                 "error", "job " + earlier.jobId() + " kept " + source + " superseded by " + earlier.targetCollection()
