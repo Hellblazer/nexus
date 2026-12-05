@@ -535,34 +535,47 @@ class BoardReadTokenScopeTest {
     }
 
     /**
-     * Every path a {@code createContext} call in the engine registers, read from the sources of the four classes that make
-     * them: a string literal, a {@code Handler.PATH} constant (resolved by reflection), or a manifest check's path. An
-     * argument of any other shape fails the test, so a new form cannot be skipped silently.
+     * Every path a {@code createContext} call in the engine registers, read from EVERY source file under
+     * {@code service/src/main/java} that contains the call: a string literal, a {@code Handler.PATH} constant (resolved by
+     * reflection), or a manifest check's path. An argument of any other shape fails the test, the four files known to
+     * register must be among those found, and the number of call sites matched must equal the number of
+     * {@code createContext(} occurrences, so a new registering file or a new call form cannot escape the sweep.
      */
     private static List<String> registeredContextPaths() throws Exception {
-        java.nio.file.Path root = java.nio.file.Path.of("src", "main", "java", "dev", "nexus", "service");
-        var sources = List.of(root.resolve("NexusService.java"), root.resolve("TenantImportWiring.java"),
-            root.resolve("ManifestCheckWiring.java"), root.resolve("http").resolve("TenantDataRoutes.java"));
+        java.nio.file.Path root = java.nio.file.Path.of("src", "main", "java");
         var call = java.util.regex.Pattern.compile("createContext\\(\\s*([^,]+?)\\s*,");
         var constant = java.util.regex.Pattern.compile("(?:[\\w.]*\\.)?(\\w+)\\.(PATH|MARKER_PATH)");
         var out = new java.util.LinkedHashSet<String>();
-        for (var src : sources) {
-            assertThat(src).as("source to scan").exists();
-            var m = call.matcher(java.nio.file.Files.readString(src));
-            while (m.find()) {
-                String arg = m.group(1);
-                if (arg.startsWith("\"") && arg.endsWith("\"")) {
-                    out.add(arg.substring(1, arg.length() - 1));
-                } else if (arg.equals("check.path()")) {
-                    for (var check : dev.nexus.service.db.ManifestCheck.values()) out.add(check.path());
-                } else {
-                    var c = constant.matcher(arg);
-                    assertThat(c.matches()).as("a createContext path argument of an unknown shape: %s in %s", arg, src).isTrue();
-                    Class<?> cls = Class.forName("dev.nexus.service.http." + c.group(1));
-                    out.add((String) cls.getField(c.group(2)).get(null));
+        var filesFound = new java.util.TreeSet<String>();
+        int occurrences = 0;
+        int matched = 0;
+        try (var walk = java.nio.file.Files.walk(root)) {
+            for (var src : walk.filter(f -> f.toString().endsWith(".java")).toList()) {
+                String text = java.nio.file.Files.readString(src);
+                int here = text.split("createContext\\(", -1).length - 1;
+                if (here == 0) continue;
+                filesFound.add(src.getFileName().toString());
+                occurrences += here;
+                var m = call.matcher(text);
+                while (m.find()) {
+                    matched++;
+                    String arg = m.group(1);
+                    if (arg.startsWith("\"") && arg.endsWith("\"")) {
+                        out.add(arg.substring(1, arg.length() - 1));
+                    } else if (arg.equals("check.path()")) {
+                        for (var check : dev.nexus.service.db.ManifestCheck.values()) out.add(check.path());
+                    } else {
+                        var c = constant.matcher(arg);
+                        assertThat(c.matches()).as("a createContext path argument of an unknown shape: %s in %s", arg, src).isTrue();
+                        Class<?> cls = Class.forName("dev.nexus.service.http." + c.group(1));
+                        out.add((String) cls.getField(c.group(2)).get(null));
+                    }
                 }
             }
         }
+        assertThat(filesFound).as("the sweep found the files known to register contexts")
+            .contains("NexusService.java", "TenantDataRoutes.java", "TenantImportWiring.java", "ManifestCheckWiring.java");
+        assertThat(matched).as("every createContext( occurrence is a call site the sweep understood").isEqualTo(occurrences);
         return new ArrayList<>(out);
     }
 
