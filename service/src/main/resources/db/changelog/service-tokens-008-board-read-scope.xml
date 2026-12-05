@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    nexus-kp0xx — board-read credential. Adds 'board-read' to the scope CHECK constraint
+    service-tokens-006 last extended (root|tenant|mint|mint-locked|data|board-ci).
+
+    A board-read token reads the threads board and the ask answer records and nothing else:
+    AuthFilter admits it only on GET /v1/memory/list, /get and /all, only for project threads or asks
+    (BoardReadGuard); TokenAdminHandler refuses it on the entire admin surface. It exists so a lab panel
+    can list the board with a credential that cannot write, instead of a copy of a tenant token.
+
+    DDL only: the constraint is dropped and re-added with a wider set; no existing row's scope is touched,
+    so no DATA EFFECT line applies per scripts/data_effect_lint.py's own scope. Nothing runs at boot but
+    the migration itself. A separate file because service-tokens-006 is already applied.
+
+    Rollback: re-adding the narrow CHECK fails once any row carries scope 'board-read'; revoke and delete
+    those rows before a rollback.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="service-tokens-008-1" author="nexus-kp0xx">
+        <comment>
+            Add 'board-read' to the service_tokens scope vocabulary: a credential confined to
+            GET /v1/memory/list, /get and /all for the threads and asks projects. Constraint change only.
+        </comment>
+        <sql splitStatements="true" stripComments="false">
+ALTER TABLE nexus.service_tokens DROP CONSTRAINT IF EXISTS chk_service_tokens_scope;
+ALTER TABLE nexus.service_tokens ADD CONSTRAINT chk_service_tokens_scope
+    CHECK (scope IN ('root','tenant','mint','data','mint-locked','board-ci','board-read'));
+        </sql>
+        <rollback>
+ALTER TABLE nexus.service_tokens DROP CONSTRAINT IF EXISTS chk_service_tokens_scope;
+ALTER TABLE nexus.service_tokens ADD CONSTRAINT chk_service_tokens_scope
+    CHECK (scope IN ('root','tenant','mint','data','mint-locked','board-ci'));
+        </rollback>
+    </changeSet>
+</databaseChangeLog>

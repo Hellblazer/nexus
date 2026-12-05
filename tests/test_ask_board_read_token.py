@@ -13,7 +13,6 @@ import contextlib
 import json
 from pathlib import Path
 
-import click
 import httpx
 import pytest
 from click.testing import CliRunner
