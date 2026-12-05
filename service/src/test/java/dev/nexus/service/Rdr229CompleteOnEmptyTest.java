@@ -64,6 +64,85 @@ class Rdr229CompleteOnEmptyTest {
         return "knowledge__" + owner + "__minilm-l6-v2-384__v" + version;
     }
 
+    // ---- the texts the classifier is handed, read from rdr229/complete-on-empty-cases.tsv and -edits.tsv ----------------------------------------
+
+    private record Case(String expect, String text) { }
+
+    private static final Map<String, Case> CASES = readCases();
+
+    private static String unescape(String t) {
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < t.length(); i++) {
+            char c = t.charAt(i);
+            if (c != '\\' || i + 1 == t.length()) {
+                out.append(c);
+                continue;
+            }
+            char n = t.charAt(++i);
+            out.append(switch (n) { case 'n' -> '\n'; case 't' -> '\t'; case 's' -> ' '; case '\\' -> '\\'; default -> throw new IllegalStateException("escape \\" + n); });
+        }
+        return out.toString();
+    }
+
+    private static List<String[]> rows(String resource, int columns) {
+        try (InputStream in = Rdr229CompleteOnEmptyTest.class.getClassLoader().getResourceAsStream(resource)) {
+            assertThat(in).as(resource + " is on the classpath").isNotNull();
+            List<String[]> out = new ArrayList<>();
+            for (String line : new String(in.readAllBytes(), StandardCharsets.UTF_8).split("\n")) {
+                if (line.isEmpty() || line.startsWith("#")) {
+                    continue;
+                }
+                String[] f = line.split("\t", -1);
+                assertThat(f).as(resource + ": " + line).hasSize(columns);
+                out.add(f);
+            }
+            return out;
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static Map<String, Case> readCases() {
+        Map<String, Case> cases = new TreeMap<>();
+        for (String[] f : rows("rdr229/complete-on-empty-cases.tsv", 3)) {
+            assertThat(cases.put(f[0], new Case(f[1], unescape(f[2])))).as("one row per id: " + f[0]).isNull();
+        }
+        assertThat(cases.size()).as("non-vacuity: the cases file lists its texts").isGreaterThanOrEqualTo(25);
+        return cases;
+    }
+
+    private static String text(String id) {
+        return java.util.Objects.requireNonNull(CASES.get(id), id).text();
+    }
+
+    /** The cases of one expectation, by id. */
+    private static Map<String, String> texts(String expect) {
+        Map<String, String> out = new TreeMap<>();
+        CASES.forEach((id, c) -> {
+            if (c.expect().equals(expect)) {
+                out.put(id, c.text());
+            }
+        });
+        return out;
+    }
+
+    /** The seven single edits of {@code oc}, from the edits file, in the order of its first rows per id. */
+    private static List<String> editsOf(String oc) {
+        Map<String, String> edited = new java.util.LinkedHashMap<>();
+        for (String[] f : rows("rdr229/complete-on-empty-edits.tsv", 4)) {
+            String from = unescape(f[2]);
+            String to = unescape(f[3]);
+            String cur = edited.getOrDefault(f[0], oc);
+            edited.put(f[0], switch (f[1]) {
+                case "replace" -> cur.replace(from, to);
+                case "regexFirst" -> cur.replaceFirst(from, to);
+                case "append" -> cur + to;
+                default -> throw new IllegalStateException("mode " + f[1]);
+            });
+        }
+        return List.copyOf(edited.values());
+    }
+
     private static Connection asMigrator(Rdr229RenameEngine engine) throws SQLException {
         Connection c = DriverManager.getConnection(engine.pg.getJdbcUrl(), DmlUtilsTestFixtures.ADMIN, DmlUtilsTestFixtures.ADMIN_PASSWORD);
         c.setAutoCommit(true);
@@ -177,8 +256,8 @@ class Rdr229CompleteOnEmptyTest {
                 DSL.field(DSL.name("sleep_ms"), Integer.class), DSL.field(DSL.name("statement_timeout_ms"), Integer.class),
                 DSL.field(DSL.name("verification"), String.class), DSL.field(DSL.name("on_complete"), String.class),
                 DSL.field(DSL.name("changeset_id"), String.class))
-            .values(label, "UPDATE <driving_table> SET collection_id = collection_id WHERE <chunking_clause>", "nexus", table, 1000, 0, 60000,
-                "SELECT 1 FROM nexus.topics t WHERE false AND (t.tenant_id = $1 OR $1 IS NULL)", onComplete, "coe-test").execute());
+            .values(label, text("move-template"), "nexus", table, 1000, 0, 60000,
+                text("move-verification"), onComplete, "coe-test").execute());
     }
 
     @Test
@@ -187,42 +266,14 @@ class Rdr229CompleteOnEmptyTest {
             engine.boot();
             assertThat(hasRows(engine, "nexus", "topics")).as("non-vacuity: the table the moves drive is empty").isFalse();
             // an on_complete the allow-list accepts, with whitespace the text may carry
-            String accepted = "DO $v$ BEGIN\n  IF EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = 'nexus.topics'::pg_catalog.regclass\n"
-                + "AND conname = 'topics_collection_id_check') THEN ALTER TABLE nexus.topics VALIDATE CONSTRAINT topics_collection_id_check; END IF; END $v$";
+            String accepted = text("coe-validate-only-spread");
             registerMove(engine, "coe-validate-only-spread", "topics", accepted);
-            Map<String, String> refused = new TreeMap<>();
-            refused.put("coe-ddl", "CREATE TABLE nexus.coe_marker_ddl (x int)");
-            refused.put("coe-drop", "ALTER TABLE nexus.topics DROP COLUMN IF EXISTS coe_no_such_column");
-            refused.put("coe-dml", "DELETE FROM nexus.data_moves WHERE label = 'coe-no-such-label'");
-            refused.put("coe-mixed", "DO $v$ BEGIN ALTER TABLE nexus.topics VALIDATE CONSTRAINT topics_collection_id_check; "
-                + "CREATE TABLE nexus.coe_marker_mixed (x int); END $v$");
-            refused.put("coe-validate-then-drop", "ALTER TABLE nexus.topics VALIDATE CONSTRAINT topics_collection_id_check; "
-                + "DROP TABLE IF EXISTS nexus.coe_marker_drop");
-            // the reviewer's five proven bypasses of a verb deny-list (review r1), and the shapes an allow-list must also refuse
-            refused.put("coe-select-fn", "SELECT pg_sleep(0)");
-            refused.put("coe-validate-then-select-fn", "ALTER TABLE nexus.topics VALIDATE CONSTRAINT topics_collection_id_check;SELECT pg_terminate_backend(0)");
-            refused.put("coe-estring-desync", "DO $v$ BEGIN IF EXISTS (SELECT 1 WHERE E'\\'' IS NOT NULL) THEN NULL; END IF; "
-                + "ALTER TABLE nexus.topics VALIDATE CONSTRAINT topics_collection_id_check; SELECT pg_sleep(0); SELECT ''''; END $v$");
-            refused.put("coe-comment-desync", "ALTER TABLE nexus.topics VALIDATE CONSTRAINT topics_collection_id_check -- '\n; SELECT pg_sleep(0); SELECT '");
-            refused.put("coe-validate-then-disable-trigger", "ALTER TABLE nexus.topics VALIDATE CONSTRAINT topics_collection_id_check, DISABLE TRIGGER ALL");
-            refused.put("coe-framed-disable-trigger", "DO $v$ BEGIN IF EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = 'nexus.topics'::pg_catalog.regclass "
-                + "AND conname = 'topics_collection_id_check') THEN ALTER TABLE nexus.topics VALIDATE CONSTRAINT topics_collection_id_check, DISABLE TRIGGER ALL; END IF; END $v$");
-            refused.put("coe-block-comment", "DO $v$ BEGIN /* x */ ALTER TABLE nexus.topics VALIDATE CONSTRAINT topics_collection_id_check; END $v$");
-            refused.put("coe-u-ampersand-string", "DO $v$ BEGIN IF EXISTS (SELECT 1 WHERE U&'a' = 'a') THEN "
-                + "ALTER TABLE nexus.topics VALIDATE CONSTRAINT topics_collection_id_check; END IF; END $v$");
-            refused.put("coe-validate-other-table", "DO $v$ BEGIN IF EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = 'nexus.chunks'::pg_catalog.regclass "
-                + "AND conname = 'chunks_collection_id_check') THEN ALTER TABLE nexus.chunks VALIDATE CONSTRAINT chunks_collection_id_check; END IF; END $v$");
-            refused.put("coe-guard-calls-a-function", "DO $v$ BEGIN IF EXISTS (SELECT pg_sleep(0)) THEN "
-                + "ALTER TABLE nexus.topics VALIDATE CONSTRAINT topics_collection_id_check; END IF; END $v$");
-            refused.put("coe-orphan-guard-calls-a-function", "DO $v$ BEGIN IF NOT EXISTS (SELECT 1 FROM nexus.topics t WHERE (NULLIF(t.collection, '') IS NOT NULL "
-                + "AND pg_sleep(0) IS NULL)) THEN ALTER TABLE nexus.topics VALIDATE CONSTRAINT topics_collection_id_check; END IF; END $v$");
-            refused.put("coe-no-end-if", "DO $v$ BEGIN IF EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = 'nexus.topics'::pg_catalog.regclass "
-                + "AND conname = 'topics_collection_id_check') THEN ALTER TABLE nexus.topics VALIDATE CONSTRAINT topics_collection_id_check; END $v$");
+            // the refused shapes, in the cases file: the reviewer's five proven bypasses of a verb deny-list (review r1) and the shapes an allow-list must also refuse
+            Map<String, String> refused = texts("REFUSE");
+            refused.remove("coe-notice-work");
             refused.forEach((label, work) -> registerMove(engine, label, "topics", work));
             registerMove(engine, "coe-none", "topics", null);
-            registerMove(engine, "coe-validate-only", "topics",
-                "DO $v$ BEGIN IF EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = 'nexus.topics'::pg_catalog.regclass "
-                    + "AND conname = 'topics_collection_id_check') THEN ALTER TABLE nexus.topics VALIDATE CONSTRAINT topics_collection_id_check; END IF; END $v$");
+            registerMove(engine, "coe-validate-only", "topics", text("coe-validate-only"));
 
             try (Connection c = asMigrator(engine)) {
                 DSLContext ctx = ctx(c);
@@ -322,14 +373,7 @@ class Rdr229CompleteOnEmptyTest {
                     assertThat(names).as(label + ": the allow-list is the shape of this move's own on_complete, so it accepts it").isNotNull().isNotEmpty();
                     assertThat(names).as(label + ": every name is a CHECK of its own table").allMatch(n -> n.startsWith(m.value3() + "_"));
                     // the shape is closed: one edit of the real text and it is refused
-                    List<String> edits = List.of(
-                        oc.replace("END $v$", "PERFORM pg_sleep(0); END $v$"),
-                        oc.replace("VALIDATE CONSTRAINT ", "DISABLE TRIGGER ALL, VALIDATE CONSTRAINT "),
-                        oc + " -- x",
-                        oc.replace("DO $v$ BEGIN ", "DO $v$ BEGIN /* x */ "),
-                        oc.replaceFirst("ALTER TABLE nexus\\.[a-z_]+ VALIDATE", "ALTER TABLE nexus.some_other_table VALIDATE"),
-                        oc.replace("DO $v$", "DO $w$").replace("END $v$", "END $w$"),
-                        oc.replace("; END IF;", "; DROP TABLE nexus.x; END IF;"));
+                    List<String> edits = editsOf(oc);   // complete-on-empty-edits.tsv: seven single edits of the real text
                     for (String edit : edits) {
                         assertThat(edit).as(label + ": the edit changes the text").isNotEqualTo(oc);
                         assertThat(validates(ctx, edit, m.value2(), m.value3())).as(label + " edited: " + edit).isNull();
@@ -397,7 +441,7 @@ class Rdr229CompleteOnEmptyTest {
     void eachCompletionAndEachRefusal_raisesANoticeNamingTheMoveAndTheReason() throws Exception {
         try (var engine = new Rdr229RenameEngine().workerAtBoot(false)) {
             fullStore(engine, "coe-notice");
-            registerMove(engine, "coe-notice-work", "topics", "DROP TABLE nexus.coe_no_such");
+            registerMove(engine, "coe-notice-work", "topics", text("coe-notice-work"));
             try (Connection c = asMigrator(engine)) {
                 DSLContext ctx = ctx(c);
                 setting(ctx, "off");
@@ -442,9 +486,7 @@ class Rdr229CompleteOnEmptyTest {
                 ctx.grant(DSL.privilege("SELECT"), DSL.privilege("UPDATE")).on(MOVES).to(DSL.role("coe_nonowner")).execute();
                 return null;
             });
-            registerMove(engine, "coe-nonowner", "coe_plain",
-                "DO $v$ BEGIN IF EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = 'nexus.coe_plain'::pg_catalog.regclass "
-                    + "AND conname = 'coe_plain_check') THEN ALTER TABLE nexus.coe_plain VALIDATE CONSTRAINT coe_plain_check; END IF; END $v$");
+            registerMove(engine, "coe-nonowner", "coe_plain", text("coe-nonowner"));
             try (Connection c = DriverManager.getConnection(engine.pg.getJdbcUrl(), "coe_nonowner", "coe_nonowner_pw")) {
                 c.setAutoCommit(false);
                 DSLContext ctx = ctx(c);
@@ -557,8 +599,8 @@ class Rdr229CompleteOnEmptyTest {
 
         // within the file: the function is created before the changeset that calls it
         String file = resource("db/changelog/vectors-087-rdr229-complete-on-empty.xml");
-        int create = file.indexOf("CREATE OR REPLACE FUNCTION nexus.data_move_complete_on_empty");
-        int call = file.indexOf("SELECT nexus.data_move_complete_on_empty(");
+        int create = file.indexOf(text("needle-create"));
+        int call = file.indexOf(text("needle-call"));
         assertThat(create).as("the function is defined in the file").isNotNegative();
         assertThat(call).as("and called in it, after its definition").isGreaterThan(create);
     }

@@ -1,0 +1,13 @@
+# RDR-229 P4.0 option C (nexus-p2m1x.34): the single edits Rdr229CompleteOnEmptyTest makes to each shipped stamp move's on_complete text, every one of which
+# the allow-list classifier (nexus.data_move_on_complete_validates) must refuse. Text handed to the classifier as data; never run as SQL.
+# Columns: id, mode, from, to. Rows with one id apply in order to one text. mode: replace (every occurrence of from becomes to), regexFirst (from is a
+# regular expression; its first match becomes to), append (to is added at the end; from is unused and written -).
+# Escapes: \n newline, \t tab, \s space (so a leading or trailing space survives an editor), \\ backslash.
+end-perform	replace	END $v$	PERFORM pg_sleep(0); END $v$
+disable-trigger	replace	VALIDATE\sCONSTRAINT\s	DISABLE TRIGGER ALL, VALIDATE CONSTRAINT\s
+line-comment	append	-	\s-- x
+block-comment	replace	DO $v$ BEGIN\s	DO $v$ BEGIN /* x */\s
+other-table	regexFirst	ALTER TABLE nexus\\.[a-z_]+ VALIDATE	ALTER TABLE nexus.some_other_table VALIDATE
+dollar-tag	replace	DO $v$	DO $w$
+dollar-tag	replace	END $v$	END $w$
+drop-inside	replace	; END IF;	; DROP TABLE nexus.x; END IF;
