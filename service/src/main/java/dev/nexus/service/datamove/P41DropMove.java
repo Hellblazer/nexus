@@ -27,8 +27,8 @@ import java.nio.charset.StandardCharsets;
  * columns those builds' predicates name.
  *
  * <p><b>The statement timeout.</b> {@value #STATEMENT_TIMEOUT_MS} ms, the name-key drop move's (lock_timeout 700 ms under deadlock_timeout
- * 1 s). The on_complete's own time (about 330 KB of function bodies, four ACCESS EXCLUSIVE ALTERs) is measured locally by
- * {@code P41DropMoveIntegrationTest#theOnCompleteTimeIsRecorded}; the 1400 ms figure is confirmed only by the fork rehearsal (plan Phase R),
+ * 1 s). The on_complete's own time (about 330 KB of function bodies, four ACCESS EXCLUSIVE ALTERs) is measured locally and printed (not asserted) by
+ * {@code P41DropMoveIntegrationTest#theRealOnCompleteRunsAndLosesNoRow}; the 1400 ms figure is confirmed only by the fork rehearsal (plan Phase R),
  * and if it is not well under, this move's timeout alone is raised with the figure in the commit (bead .35 notes, ask C).
  */
 public final class P41DropMove {

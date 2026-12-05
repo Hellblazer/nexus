@@ -90,7 +90,6 @@ class P41DropMoveIntegrationTest {
 
     private byte[] heldChunk;
     private byte[] orphanChunk;
-    private long elapsedMs = -1;
 
     @BeforeAll
     void bootAndSeed() throws Exception {
@@ -236,7 +235,7 @@ class P41DropMoveIntegrationTest {
         } finally {
             su.setAutoCommit(true);
         }
-        elapsedMs = Duration.ofNanos(System.nanoTime() - t0).toMillis();
+        long elapsedMs = Duration.ofNanos(System.nanoTime() - t0).toMillis();
         dropped = true;
         System.err.println("P41-C on_complete elapsed " + elapsedMs + " ms on the local container (the 1400 ms bound is Phase R's)");
 
@@ -523,17 +522,23 @@ class P41DropMoveIntegrationTest {
         // chunk-family column through any alias it binds (derived from the body's own FROM and JOIN), no source_collection and no superseded_by
         var definitions = PgCatalogProbes.functionDefinitionsIn(ctx, "nexus");
         int examined = 0;
+        int wordsExamined = 0;
         for (String name : survivors) {
             var defs = definitions.entrySet().stream().filter(k -> k.getKey().startsWith(name + "(")).toList();
             assertThat(defs).as("%s exists on the real schema", name).isNotEmpty();
             for (var d : defs) {
-                assertThat(P41DropMoveDefinitionTest.bodyProblems(P41DropMoveDefinitionTest.parse(d.getValue().definition() + ";")))
-                    .as("the live body of %s", d.getKey()).isEmpty();
+                var parsed = P41DropMoveDefinitionTest.parse(d.getValue().definition() + ";");
+                assertThat(parsed).as("the live body of %s parses to its statement", d.getKey()).isNotEmpty();
+                for (var stmt : parsed) {
+                    wordsExamined += stmt.bodyWords().size();
+                }
+                assertThat(P41DropMoveDefinitionTest.bodyProblems(parsed)).as("the live body of %s", d.getKey()).isEmpty();
                 examined++;
             }
         }
-        assertThat(examined).as("non-vacuity: every survivor's body was read").isGreaterThanOrEqualTo(survivors.size());
-        assertThat(elapsedMs).as("the real run was timed").isGreaterThanOrEqualTo(0);
+        assertThat(examined).as("non-vacuity: every survivor's definition was parsed").isGreaterThanOrEqualTo(survivors.size());
+        // the check is on the words the parser read out of the bodies: a parse that found no body would pass the problem check on nothing
+        assertThat(wordsExamined).as("non-vacuity: parsed body words examined (44 survivors, thousands of words)").isGreaterThan(1000);
     }
 
     /**
@@ -586,7 +591,16 @@ class P41DropMoveIntegrationTest {
         try (var svc = new com.zaxxer.hikari.HikariDataSource(cfg)) {
             var repo = new CatalogRepository(new dev.nexus.service.db.TenantScope(svc));
             assertThatThrownBy(() -> repo.deleteCollection(t, c)).as("stage B (P4.0, .34) is not in this base: when it is, this delete works")
-                .hasStackTraceContaining("does not exist");
+                .satisfies(e -> {
+                    // 42703 undefined_column (the SQLState, not the message text), for the dropped chunks.collection
+                    org.postgresql.util.PSQLException psql = null;
+                    for (Throwable x = e; x != null && psql == null; x = x.getCause()) {
+                        if (x instanceof org.postgresql.util.PSQLException p) psql = p;
+                    }
+                    assertThat((Object) psql).as("a database error is the cause").isNotNull();
+                    assertThat(psql.getSQLState()).as("undefined_column").isEqualTo("42703");
+                    assertThat(psql.getMessage()).as("the column the server names").contains("chunks.collection");
+                });
         }
         assertThat(ctx.fetchCount(CHUNKS, CHUNKS.TENANT_ID.eq(t))).as("the refused delete rolled back: nothing was removed").isEqualTo(2);
         assertThat(ctx.fetchCount(CATALOG_COLLECTIONS, CATALOG_COLLECTIONS.TENANT_ID.eq(t), CATALOG_COLLECTIONS.COLLECTION_ID.eq(cid))).isEqualTo(1);

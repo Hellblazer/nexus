@@ -174,10 +174,9 @@ class TenantExportRegistryParityP41Test {
             assertThat(keyed.get("catalog_document_chunks")).as("the manifest's key never named the collection")
                 .containsExactly("tenant_id", "doc_id", "position");
             assertThat(primaryKeyMismatches(post, TenantExport.TABLES)).as("every entry's effective key is the live one").isEmpty();
-            // the declared (name) key on its own is wrong against this shape: the keyed read is what makes it right
-            Map<String, LiveTable> asDeclared = new TreeMap<>(post);
-            assertThat(TenantExport.exportable("chunks").orElseThrow().primaryKey()).extracting(Column::name).contains("collection");
-            assertThat(asDeclared.get("chunks").columns()).doesNotContainKey("collection");
+            // the declared (name) key on its own names a column this shape does not have: the keyed read is what makes it right
+            assertThat(TenantExport.exportable("chunks").orElseThrow().primaryKey()).extracting(Column::name)
+                .anySatisfy(n -> assertThat(post.get("chunks").columns()).as("declared key column %s", n).doesNotContainKey(n));
         } finally {
             dropped.stop();
         }
