@@ -936,6 +936,7 @@ nexus-3tnfr
 nexus-3tx9c
 nexus-3u1i2
 nexus-3uaag
+nexus-3ufgc
 nexus-3ukvr
 nexus-3ukvr.1
 nexus-3uxbc
@@ -4242,6 +4243,7 @@ nexus-gd3b9
 nexus-gdb3
 nexus-gdllu
 nexus-gdqca
+nexus-ge349
 nexus-ge3zt
 nexus-gednd
 nexus-ger02
@@ -5435,6 +5437,7 @@ nexus-kopmj
 nexus-kosc
 nexus-kouhf
 nexus-kouhf.1
+nexus-kp0xx
 nexus-kp5q3
 nexus-kp5q3.1
 nexus-kpgy
@@ -5837,6 +5840,7 @@ nexus-mm3u5
 nexus-mm5jl
 nexus-mm5tx
 nexus-mm5tx.1
+nexus-mm7xj
 nexus-mmf5
 nexus-mmfag
 nexus-mmfag.1
@@ -6580,6 +6584,10 @@ nexus-p2m1x.32
 nexus-p2m1x.33
 nexus-p2m1x.34
 nexus-p2m1x.35
+nexus-p2m1x.35.1
+nexus-p2m1x.35.2
+nexus-p2m1x.35.3
+nexus-p2m1x.35.4
 nexus-p2m1x.36
 nexus-p2m1x.37
 nexus-p2m1x.38
@@ -6901,6 +6909,7 @@ nexus-qkbo7
 nexus-qkbo7.1
 nexus-qke1e
 nexus-qke1e.1
+nexus-qkj8a
 nexus-ql1wf
 nexus-ql5m5
 nexus-qlfa
@@ -7932,6 +7941,7 @@ nexus-tr1rj.9
 nexus-troas
 nexus-trwxr
 nexus-trwxr.1
+nexus-ts23x
 nexus-tsyg
 nexus-tsyg.1
 nexus-tt5vm
