@@ -196,9 +196,23 @@ final class PciReindexPolicy {
      */
     static boolean redUnfixedHolds(PciCatalog.Anchor anchor, java.util.List<String> redQueries, long rows) {
         PciCatalog.RedUnfixed red = anchor.redUnfixed();
+        if (remedyDue(anchor, red)) {
+            return false;
+        }
         return red != null && anchor.relfilenode() != null && anchor.relfilenode() == red.relfilenode()
             && redQueries != null && !redQueries.isEmpty() && red.queries().containsAll(redQueries)
             && rows * 100 < red.rows() * (100 + RED_UNFIXED_GROWTH_PERCENT);
+    }
+
+    /**
+     * A remedy is configured ({@link PciRedRemedyPolicy}) and the index's {@code red_unfixed} predates it: the anchor records no
+     * remedy outcome (no rebuild's {@code build}, no {@code exact_route}, no reason). The hold lifts once, so the red-canary
+     * REINDEX the remedy runs inside can happen; the remedy's own outcome, written by that run, holds it again. With no remedy
+     * configured this is false and the hold is what it always was.
+     */
+    private static boolean remedyDue(PciCatalog.Anchor anchor, PciCatalog.RedUnfixed red) {
+        return red != null && PciRedRemedyPolicy.current().remedy() != PciRedRemedyPolicy.Remedy.NONE
+            && anchor.buildParams() == null && anchor.exactRoute() == null && red.reason() == null;
     }
 
     /** {@code max(0, anchor.rows + written_since - rows_now)} is at least {@link #DELETES_SINCE_BUILD_FRACTION} of the rows. */

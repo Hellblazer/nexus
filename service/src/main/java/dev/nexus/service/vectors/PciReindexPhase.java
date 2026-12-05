@@ -56,6 +56,9 @@ final class PciReindexPhase {
         boolean unfixed(PciBuilderSession.Pass pass, Leaf leaf, PciCatalog.Index index, Instant at, List<String> queries,
                         String reason);
 
+        /** The remedy rebuilt the index at {@code params}: the engine's anchor for it records them before its fresh anchor is written. */
+        void noteBuild(Leaf leaf, String index, PciCatalog.BuildParams params);
+
         /** Records the {@code exact_route}; @return whether the field is written */
         boolean route(PciBuilderSession.Pass pass, Leaf leaf, PciCatalog.Index index, Instant at, int maxRows);
     }
@@ -74,6 +77,8 @@ final class PciReindexPhase {
                                        int maxRows) {
             return false;
         }
+
+        @Override public void noteBuild(Leaf leaf, String index, PciCatalog.BuildParams params) { }
     };
 
     private final PciReindexState state;
@@ -82,6 +87,17 @@ final class PciReindexPhase {
     private final Anchorer anchorer;
     private final RedMarker redMarker;
     private final RemedyMarks marks;
+    /** The remedy's rebuild: {@link PciBuilderSession.Pass#rebuildAt}; a test replaces it to script an outcome. */
+    @FunctionalInterface
+    interface Rebuilder {
+        DdlOutcome rebuild(PciBuilderSession.Pass pass, Leaf leaf, PciCatalog.Index index, PciCatalog.BuildParams params);
+    }
+
+    private volatile Rebuilder rebuilder = PciBuilderSession.Pass::rebuildAt;
+
+    void rebuilderForTests(Rebuilder replacement) {
+        this.rebuilder = Objects.requireNonNull(replacement, "replacement");
+    }
     /** Whether the canary measures id indexes now: the reconciler's latch (gate 3 latched, id readers present). Before it an id REINDEX is not re-measured. */
     private volatile java.util.function.BooleanSupplier idCanary = () -> false;
 
@@ -297,6 +313,14 @@ final class PciReindexPhase {
                 if (rebuilt.cured()) {
                     return;
                 }
+                if (rebuilt.retry()) {
+                    // A lock timeout, a deadlock or an ended pass says nothing about the index: no hold, so the normal
+                    // 24 hour REINDEX floor decides when the remedy is tried again.
+                    log.warn("event=pci_red_remedy_retry remedy=rebuild index={} leaf={} reason=\"{}\" detail=\"the index stands "
+                        + "as the REINDEX left it; the remedy is tried at the next red-canary REINDEX\"", name,
+                        PciReconciler.leafId(leaf), rebuilt.reason());
+                    return;
+                }
                 last = rebuilt.after() != null ? rebuilt.after() : after;
                 reason = rebuilt.reason();
             }
@@ -311,7 +335,11 @@ final class PciReindexPhase {
     }
 
     /** The end of a remedy rebuild: cured, or not and why; {@code after} is the red re-measure when there is one. */
-    private record Rebuilt(boolean cured, PciCanary.Result after, String reason) { }
+    private record Rebuilt(boolean cured, PciCanary.Result after, String reason, boolean retry) {
+        Rebuilt(boolean cured, PciCanary.Result after, String reason) {
+            this(cured, after, reason, false);
+        }
+    }
 
     /** Remedy A: rebuild at {@code params}, record the parameters in the fresh anchor, and re-measure with the same queries. */
     private Rebuilt rebuild(PciBuilderSession.Pass pass, PciReindexState.Subject subject, Reindex r,
@@ -323,15 +351,17 @@ final class PciReindexPhase {
         state.running(name);
         DdlOutcome outcome;
         try {
-            outcome = pass.rebuildAt(leaf, subject.index(), params);
+            outcome = rebuilder.rebuild(pass, leaf, subject.index(), params);
         } finally {
             state.running(null);
         }
         if (outcome != DdlOutcome.DONE) {
             log.warn("event=pci_red_remedy_failed remedy=rebuild index={} leaf={} outcome={} detail=\"the index stands as "
                 + "the REINDEX left it\"", name, PciReconciler.leafId(leaf), outcome);
-            return new Rebuilt(false, null, "rebuild_" + outcome.name().toLowerCase(java.util.Locale.ROOT));
+            return new Rebuilt(false, null, "rebuild_" + outcome.name().toLowerCase(java.util.Locale.ROOT),
+                PciRedRemedy.retryable(outcome));
         }
+        marks.noteBuild(leaf, name, params);
         state.finished(name, PciReconcilePlanner.Trigger.RED_CANARY, clock.instant(), true);
         if (!writeAnchor(pass, leaf, subject.dimension(), new Build(name, r.collection(), id))) {
             state.anchorOwed(name, leaf, subject.dimension(), r.collection(), id);

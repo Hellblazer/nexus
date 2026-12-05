@@ -151,17 +151,70 @@ class PciRedRemedyTest {
     }
 
     @Test
-    void theBuildParameters_areReadFromTheIndexsReloptions_andTheDefaultsReadAsNone() {
-        assertThat(PciCatalog.BuildParams.ofReloptions(null)).isNull();
-        assertThat(PciCatalog.BuildParams.ofReloptions(List.of("m=16", "ef_construction=64"))).isNull();
-        assertThat(PciCatalog.BuildParams.ofReloptions(List.of("m=32", "ef_construction=200")))
-            .isEqualTo(new PciCatalog.BuildParams(32, 200));
-        assertThat(PciCatalog.BuildParams.ofReloptions(List.of("ef_construction=200")))
-            .as("an option the index does not carry is the default").isEqualTo(new PciCatalog.BuildParams(16, 200));
-        assertThat(PciCatalog.BuildParams.ofReloptions(List.of("m=x"))).isNull();
-        assertThat(PciCatalog.BuildParams.ofReloptions(List.of("fillfactor=90"))).isNull();
+    void theBuildParameters_compare_onBothNumbers_andTakeTheStrongerOfEach() {
         assertThat(new PciCatalog.BuildParams(32, 200).atLeast(new PciCatalog.BuildParams(32, 200))).isTrue();
         assertThat(new PciCatalog.BuildParams(32, 100).atLeast(new PciCatalog.BuildParams(32, 200))).isFalse();
+        assertThat(new PciCatalog.BuildParams(16, 64).atOrBelow(new PciCatalog.BuildParams(16, 64))).isTrue();
+        assertThat(new PciCatalog.BuildParams(16, 100).atOrBelow(new PciCatalog.BuildParams(16, 64))).isFalse();
+        assertThat(new PciCatalog.BuildParams(40, 100).max(new PciCatalog.BuildParams(32, 200)))
+            .isEqualTo(new PciCatalog.BuildParams(40, 200));
+    }
+
+    // -- the rebuild target (nexus-enew7 review round 1) -----------------------------------------------------------------
+
+    @Test
+    void aRebuildTarget_atOrBelowTheBuildsOwn_isRefused() {
+        var none = Choice.of(Remedy.NONE).rebuildAt();
+        for (var weak : List.of(new PciCatalog.BuildParams(16, 64), new PciCatalog.BuildParams(8, 64), new PciCatalog.BuildParams(4, 8),
+            new PciCatalog.BuildParams(16, 40))) {
+            assertThatThrownBy(() -> new Choice(Remedy.REBUILD, weak, 1000)).as(weak.toString())
+                .isInstanceOf(IllegalArgumentException.class);
+        }
+        assertThat(new Choice(Remedy.REBUILD, new PciCatalog.BuildParams(16, 100), 1000).rebuildAt().efConstruction()).isEqualTo(100);
+        assertThat(new Choice(Remedy.REBUILD, new PciCatalog.BuildParams(17, 64), 1000).rebuildAt().m()).isEqualTo(17);
+        assertThat(none.m()).isGreaterThan(PciBuilderSession.BUILD_M);
+    }
+
+    @Test
+    void aRebuild_neverWeakensEitherNumberOfWhatTheIndexHas() {
+        Choice rebuild = Choice.of(Remedy.REBUILD);   // (32, 200)
+        Decision d = PciRedRemedy.decide(rebuild, BUILT.withBuildParams(new PciCatalog.BuildParams(40, 100)));
+        assertThat(d.kind()).isEqualTo(Decision.Kind.REBUILD);
+        assertThat(d.params()).isEqualTo(new PciCatalog.BuildParams(40, 200));
+
+        Decision stronger = PciRedRemedy.decide(rebuild, BUILT.withBuildParams(new PciCatalog.BuildParams(40, 300)));
+        assertThat(stronger.kind()).as("already above the target on both: nothing to rebuild to").isEqualTo(Decision.Kind.UNFIXABLE);
+        assertThat(stronger.reason()).isEqualTo("rebuild_exhausted m=40 ef_construction=300");
+    }
+
+    @Test
+    void onlyTheOutcomesThatSayNothingAboutTheIndex_areRetryable() {
+        for (var o : PciBuilderSession.DdlOutcome.values()) {
+            boolean expected = o == PciBuilderSession.DdlOutcome.BUSY || o == PciBuilderSession.DdlOutcome.CONNECTION_LOST
+                || o == PciBuilderSession.DdlOutcome.INACTIVE || o == PciBuilderSession.DdlOutcome.SKIPPED_MIGRATION;
+            assertThat(PciRedRemedy.retryable(o)).as(o.name()).isEqualTo(expected);
+        }
+    }
+
+    // -- the hold (nexus-enew7 review round 1) -----------------------------------------------------------------------------
+
+    @Test
+    void aHeldRedUnfixed_liftsOnceWhenARemedyIsConfigured_andNotUnderNone() {
+        var red = new PciCatalog.RedUnfixed(AT, 4242L, 110_000, List.of(QID));
+        var held = BUILT.withRedUnfixed(red);
+        assertThat(PciReindexPolicy.redUnfixedHolds(held, List.of(QID), 110_000)).as("default: today's hold").isTrue();
+
+        PciRedRemedyPolicy.overrideForTests(Choice.of(Remedy.REBUILD));
+        assertThat(PciReindexPolicy.redUnfixedHolds(held, List.of(QID), 110_000)).as("a remedy is due").isFalse();
+        // what the remedy's own run wrote holds it again
+        assertThat(PciReindexPolicy.redUnfixedHolds(BUILT.withRedUnfixed(new PciCatalog.RedUnfixed(AT, 4242L, 110_000, List.of(QID),
+            "rebuild_exhausted m=32 ef_construction=200")), List.of(QID), 110_000)).isTrue();
+        assertThat(PciReindexPolicy.redUnfixedHolds(held.withBuildParams(new PciCatalog.BuildParams(32, 200)), List.of(QID), 110_000))
+            .isTrue();
+        assertThat(PciReindexPolicy.redUnfixedHolds(held.withExactRoute(new PciCatalog.ExactRoute(AT, 4242L, 1L, 10)), List.of(QID),
+            110_000)).isTrue();
+        PciRedRemedyPolicy.overrideForTests(Choice.of(Remedy.NONE));
+        assertThat(PciReindexPolicy.redUnfixedHolds(held, List.of(QID), 110_000)).isTrue();
     }
 
     // -- the router ----------------------------------------------------------------------------------------------

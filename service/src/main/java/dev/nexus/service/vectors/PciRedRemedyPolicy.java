@@ -22,6 +22,28 @@ import dev.nexus.service.db.PgSession;
  *       sends a statement over this collection exact up to {@link #EXACT_ROUTE_MAX_ROWS} rows. A collection over that bound
  *       records {@code red_unfixed} with the reason {@code too_large_for_exact}.
  * </ul>
+ *
+ * <p>A {@code red_unfixed} recorded before a remedy was configured lifts once ({@link PciReindexPolicy#redUnfixedHolds}), so the
+ * red-canary REINDEX the remedy runs inside can happen; what the remedy then writes holds it again. A rebuild that lost to a lock or
+ * a deadlock is not held at all and is tried at the next red-canary REINDEX.
+ *
+ * <p><b>What the evidence does not say.</b>
+ * <ul>
+ *   <li>The tests' red comes from a weak build (m 4, ef_construction 8). Production's index was built at the defaults and stayed red
+ *       after its REINDEX, so the fixture does not model production's failure. The 32/200 target never runs through the rebuild path in
+ *       a test: they rebuild at 16/100, because at 8000 rows the planner does not use an index of m 20 or more. The 110 thousand row
+ *       measurement timed {@code CREATE INDEX}, not {@code ALTER INDEX} and {@code REINDEX}, through the test helper, which sets
+ *       no {@code maintenance_work_mem}, so the builder's {@code PciBuildMemory} value was not in play.</li>
+ *   <li>32/200 is a prior, not a result. That the production queries sit off the documents' manifold is a hypothesis until the
+ *       step 1 production read. 16/200 is the cheaper measured alternative (168 s, recall 1.0000).</li>
+ *   <li>The 50,000 row bound is extrapolated from 110,000 rows. A routed collection's router probe counts up to the bound plus one
+ *       rows on every search (not measured), and its canary reads unmeasured from then on. With {@code NX_SEARCH_EXACT_MAX_ROWS=0} a
+ *       routed collection still routes. At 110,000 rows {@link Remedy#EXACT_ROUTE} always ends {@code too_large_for_exact}.</li>
+ *   <li>{@link Remedy#REBUILD} costs two builds in the pass: the default REINDEX, then the remedy's.</li>
+ *   <li>"No size cost" was measured at 1024 dimensions only.</li>
+ *   <li>The router's route check compares the anchor's own fields, not the live relfilenode, so a rebuilt index can keep routing
+ *       until its anchor is rewritten. The answer stays correct (exact); it is slower than the graph.</li>
+ * </ul>
  */
 final class PciRedRemedyPolicy {
 
@@ -60,6 +82,10 @@ final class PciRedRemedyPolicy {
         Choice {
             java.util.Objects.requireNonNull(remedy, "remedy");
             java.util.Objects.requireNonNull(rebuildAt, "rebuildAt");
+            if (rebuildAt.atOrBelow(new PciCatalog.BuildParams(PciBuilderSession.BUILD_M, PciBuilderSession.BUILD_EF_CONSTRUCTION))) {
+                throw new IllegalArgumentException("a rebuild target must be stronger than the build's own (m "
+                    + PciBuilderSession.BUILD_M + ", ef_construction " + PciBuilderSession.BUILD_EF_CONSTRUCTION + "), got " + rebuildAt);
+            }
             if (exactMaxRows < 1 || exactMaxRows > PgSession.SEARCH_EXACT_MAX_ROWS_MAX) {
                 throw new IllegalArgumentException("exactMaxRows must be in 1.." + PgSession.SEARCH_EXACT_MAX_ROWS_MAX);
             }

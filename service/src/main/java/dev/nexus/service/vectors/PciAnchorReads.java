@@ -33,16 +33,10 @@ final class PciAnchorReads {
      * @param bytes   {@code pg_relation_size} of the index
      * @param relfilenode {@code pg_class.relfilenode} of the index, which every rebuild changes; {@code null} when not
      *                known (a caller that read none), which is never evidence of a rebuild
-     * @param buildParams the index's HNSW {@code m} and {@code ef_construction} when they are not the defaults (read from
-     *                {@code pg_class.reloptions}, which a REINDEX keeps), else {@code null} (nexus-enew7)
      */
-    record IndexFacts(String comment, long bytes, Long relfilenode, PciCatalog.BuildParams buildParams) {
-        IndexFacts(String comment, long bytes, Long relfilenode) {
-            this(comment, bytes, relfilenode, null);
-        }
-
+    record IndexFacts(String comment, long bytes, Long relfilenode) {
         IndexFacts(String comment, long bytes) {
-            this(comment, bytes, null, null);
+            this(comment, bytes, null);
         }
     }
 
@@ -60,8 +54,8 @@ final class PciAnchorReads {
         }
     }
 
-    /** What a fresh anchor of a built or REINDEXed index records: the rows its predicate selects, its size, its build parameters. */
-    record Figures(long rows, long bytes, PciCatalog.BuildParams buildParams) { }
+    /** What a fresh anchor of a built or REINDEXed index records: the rows its predicate selects and its size. */
+    record Figures(long rows, long bytes) { }
 
     /**
      * The figures of the index {@code build} names, in the counting transaction ({@code lockTimeout} bounds a lock on the index),
@@ -75,7 +69,7 @@ final class PciAnchorReads {
         }
         long rows = build.byId() ? countRowsById(tx, leaf.model(), leaf.tenant(), build.collectionId())
             : countRows(tx, dim, leaf.model(), leaf.tenant(), build.collection());
-        return new Figures(rows, facts.bytes(), facts.buildParams());
+        return new Figures(rows, facts.bytes());
     }
 
     /** The anchor text and size of {@code schema.indexName}, or {@code null} when no such index exists (it went away). */
@@ -85,8 +79,7 @@ final class PciAnchorReads {
             DSL.inline("pg_class"));
         Field<Long> bytes = DSL.function(DSL.name("pg_catalog", "pg_relation_size"), SQLDataType.BIGINT, oid);
         Field<Long> relfilenode = DSL.field(DSL.name("c", "relfilenode")).cast(SQLDataType.BIGINT);
-        Field<String[]> reloptions = DSL.field(DSL.name("c", "reloptions"), SQLDataType.VARCHAR.getArrayDataType());
-        Record row = tx.select(comment, bytes, relfilenode, reloptions)
+        Record row = tx.select(comment, bytes, relfilenode)
             .from(DSL.table(DSL.name("pg_catalog", "pg_class")).as("c"))
             .join(DSL.table(DSL.name("pg_catalog", "pg_namespace")).as("n"))
             .on(DSL.field(DSL.name("n", "oid")).eq(DSL.field(DSL.name("c", "relnamespace"))))
@@ -97,9 +90,7 @@ final class PciAnchorReads {
         if (row == null || row.get(bytes) == null) {
             return null;
         }
-        String[] options = row.get(reloptions);
-        return new IndexFacts(row.get(comment), row.get(bytes), row.get(relfilenode),
-            PciCatalog.BuildParams.ofReloptions(options == null ? null : java.util.List.of(options)));
+        return new IndexFacts(row.get(comment), row.get(bytes), row.get(relfilenode));
     }
 
     /**

@@ -134,6 +134,7 @@ final class TenantKeyedStateTables {
             + "job that holds it is evicted under EngineJobs.jobs");
         notKeyed.put("NexusService.chunkKeysSweepForTests", TEST_HOOK);
         notKeyed.put("PciRedRemedyPolicy.override", TEST_HOOK);
+        notKeyed.put("PciReindexPhase.rebuilder", TEST_HOOK);
         notKeyed.put("PciAnchorLedger.afterWrite", "a callback the reconciler installs once at construction (refresh the index sweep after an "
             + "anchor write, nexus-enew7); it holds no tenant's data");
         notKeyed.put("CollectionTupleLock.Tuple.tenantId", "one component of a tuple a caller passes to take a per-tuple "

@@ -291,6 +291,11 @@ public final class PciReconciler {
     private final Gate3 readGate;
 
     private final Map<LeafKey, Failure> failures = new ConcurrentHashMap<>();
+    /** Replaces the remedy's rebuild with a scripted one (a test). */
+    void remedyRebuilderForTests(PciReindexPhase.Rebuilder rebuilder) {
+        phase.rebuilderForTests(rebuilder);
+    }
+
     /** What the DDL half last read of each index's anchor, and the anchors it writes on what it finds (nexus-4lnn1.1.10). */
     final PciAnchorLedger ledger;   // package-private: the ef diagnosis gate (create) and PciRedRemedyIntegrationTest read it
     /** RDR-230 Phase 2: what the REINDEX half remembers (previous counts, 24 h limits, backoff, counters). */
@@ -1178,14 +1183,15 @@ public final class PciReconciler {
                 leafId(leaf), next);
             return false;
         }
+        PciCatalog.Anchor previous = afterReindex ? ledger.anchor(leaf, build.name()) : null;   // nexus-enew7: the remedy's marks carry across
         var written = pass.write(leaf, index,
-            new PciCatalog.Anchor(builtAt, figures.rows(), figures.bytes(), PciCatalog.ORIGIN_BUILT)
-                .withBuildParams(figures.buildParams()));
+            ledger.carry(previous, new PciCatalog.Anchor(builtAt, figures.rows(), figures.bytes(), PciCatalog.ORIGIN_BUILT)));
         DdlOutcome outcome = written.outcome();
         if (outcome == DdlOutcome.DONE) {
             ledger.put(leafId(leaf), build.name(), new IndexReading(written.anchor(), figures.bytes(), figures.rows(), 0, builtAt));
             log.info("event=pci_anchor_written origin=built index={} leaf={} rows={} bytes={}", build.name(),
                 leafId(leaf), figures.rows(), figures.bytes());
+            ledger.carryRoute(pass, leaf, index, previous, figures.rows());
             refreshSweep("anchor", false);
             return true;
         }

@@ -105,6 +105,17 @@ public final class PciBuilderSession {
     static final int LOGIN_TIMEOUT_SECONDS = 30;
 
     private static final String BUILD_LOCK_TIMEOUT = "0";
+
+    /**
+     * The remedy's {@code ALTER INDEX ... SET (m, ef_construction)} takes an AccessExclusiveLock on the index (pgvector registers both
+     * reloptions with that lock mode), which waits behind every running search and holds back every new one while it waits. Under
+     * {@link #BUILD_LOCK_TIMEOUT} (no timeout) it would wait for the longest reader, so it has a short one of its own, and a timeout is
+     * a {@link DdlOutcome#BUSY}, tried again later.
+     */
+    static final String ALTER_LOCK_TIMEOUT = "2s";
+
+    /** {@code lock_not_available}, {@code deadlock_detected}, {@code serialization_failure}. */
+    private static final java.util.Set<String> REBUILD_BUSY_STATES = java.util.Set.of("55P03", "40P01", "40001");
     private static final String DROP_LOCK_TIMEOUT = "5s";
     private static final String COMMENT_LOCK_TIMEOUT = "5s";
     private static final String VACUUM_LOCK_TIMEOUT = "5s";
@@ -195,7 +206,12 @@ public final class PciBuilderSession {
          * says nothing about the statement: the same build may succeed on the next pass, so a caller that backs off
          * failing builds must not charge it.
          */
-        CONNECTION_LOST
+        CONNECTION_LOST,
+        /**
+         * The remedy's rebuild lost to a lock timeout, a deadlock or a serialization failure (nexus-enew7): the statement did not
+         * run, and says nothing about the index. Only {@link Pass#rebuildAt} returns it.
+         */
+        BUSY
     }
 
     private final String url;
@@ -968,9 +984,10 @@ public final class PciBuilderSession {
                     index.name(), index.parsed(), index.valid());
                 return DdlOutcome.REJECTED;
             }
-            return run("rebuild", BUILD_LOCK_TIMEOUT, owner.buildStatementTimeout, index.name(), leaf, () -> {
+            return run("rebuild", ALTER_LOCK_TIMEOUT, owner.buildStatementTimeout, index.name(), leaf, () -> {
                 runReindex(render(ALTER_BUILD_OPTIONS_TEMPLATE, leaf.schema(), index.name(),
                     Integer.toString(params.m()), Integer.toString(params.efConstruction())));
+                setSession("lock_timeout", BUILD_LOCK_TIMEOUT);   // the REINDEX waits as every build does
                 runReindex(render(REINDEX_TEMPLATE, leaf.schema(), index.name()));
             });
         }
@@ -1129,7 +1146,10 @@ public final class PciBuilderSession {
                 leaf.schema(), leaf.name(), sqlState, e.getMessage());
             // If the connection is gone (network, or terminated by the migrator) nothing more can run,
             // and the statement is not at fault.
-            return connectionLost(sqlState) ? DdlOutcome.CONNECTION_LOST : DdlOutcome.FAILED;
+            if (connectionLost(sqlState)) {
+                return DdlOutcome.CONNECTION_LOST;
+            }
+            return "rebuild".equals(op) && REBUILD_BUSY_STATES.contains(sqlState) ? DdlOutcome.BUSY : DdlOutcome.FAILED;
         }
 
         private boolean migrationHolds() {
