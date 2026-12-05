@@ -95,9 +95,9 @@ class TenantExportRetiredPlaceholderTest {
     @Test
     void theDetectorFiresOnAPlaceholderThatSurvivesWhatItStandsFor() {
         List<String> none = List.of("vectors-068-1", "catalog-054-1");
-        assertThat(survivingPlaceholders(false, none, TenantExport.P41_DROP_CHANGESET, TenantExport.P41_TABLE_CHANGESET,
+        assertThat(survivingPlaceholders(false, none, DROP_PLACEHOLDER, TenantExport.P41_TABLE_CHANGESET,
             TenantExport.P41_REGISTRY_CHANGESET)).as("nothing real yet: placeholders are right").isEmpty();
-        assertThat(survivingPlaceholders(true, none, TenantExport.P41_DROP_CHANGESET, TenantExport.P41_TABLE_CHANGESET,
+        assertThat(survivingPlaceholders(true, none, DROP_PLACEHOLDER, TenantExport.P41_TABLE_CHANGESET,
             TenantExport.P41_REGISTRY_CHANGESET)).singleElement().asString().startsWith("P41DropMove exists");
         List<String> withE = List.of("vectors-068-1", "rdr229-p41-step4-document-aspects");
         assertThat(survivingPlaceholders(false, withE, DROP_PLACEHOLDER, TABLE_PLACEHOLDER, REGISTRY_PLACEHOLDER)).singleElement().asString()

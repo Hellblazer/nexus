@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 package dev.nexus.service.datamove;
 
+import dev.nexus.service.db.P41DropGuard;
 import dev.nexus.service.db.PgSession;
 import dev.nexus.service.vectors.LeafIndexPass;
 import dev.nexus.service.vectors.Rdr229SwapMove;
@@ -123,6 +124,23 @@ public final class CompletionCheck {
         m.put(LeafIndexPass.swapLabel("chunks"), new ConstraintRef("chunks", Rdr229SwapMove.COMPOSITE_CONSTRAINT));
         return Map.copyOf(m);
     }
+
+    /**
+     * RDR-229 P4.1: the manifest's id key is renamed by the drop move ({@link Rdr229SwapMove#MANIFEST_KEY_AFTER_P41_DROP}). Once the drop move's
+     * {@code completed_at} is set only the new name is read, so a completed move whose key kept the old name reads as missing. Before it, the
+     * old name is read, and the new one is accepted when the old is absent: the rename and {@code completed_at} are two writes, and a crash between
+     * them must not read as a broken store. Any other key is returned as it is.
+     */
+    private static ConstraintRef p41ManifestKey(ConstraintRef ref, boolean p41Dropped, Map<String, Boolean> twinValidated) {
+        if (!ref.table().equals(MANIFEST_TABLE) || !ref.constraint().equals(Rdr229SwapMove.childKeyConstraint(MANIFEST_TABLE))) {
+            return ref;
+        }
+        String renamed = Rdr229SwapMove.MANIFEST_KEY_AFTER_P41_DROP;
+        boolean useNew = p41Dropped || (twinValidated.get(ref.constraint()) == null && twinValidated.get(renamed) != null);
+        return useNew ? new ConstraintRef(ref.table(), renamed) : ref;
+    }
+
+    private static final String MANIFEST_TABLE = "catalog_document_chunks";
 
     /** The labels each gate reads. A later release adds its labels here (and to the test that pins the set). */
     public record ReadSet(List<String> gate1Labels, List<String> gate2Labels) {
@@ -853,8 +871,9 @@ public final class CompletionCheck {
                                          Map<String, List<P31Checks.Row>> checksByTable, Set<String> tables,
                                          Map<String, Boolean> checkValidated, Map<String, Boolean> twinValidated,
                                          ViolatorCounter counter, List<Violators> violators) {
+        boolean p41Dropped = complete(ctx, P41DropGuard.LABEL, moves, new HashSet<>());
         Optional<ConstraintRef> twin = FkTwins.byLabel(label).map(r -> new ConstraintRef(r.table(), r.twin()))
-            .or(() -> Optional.ofNullable(P33C_CONSTRAINTS.get(label)));
+            .or(() -> Optional.ofNullable(P33C_CONSTRAINTS.get(label)).map(r -> p41ManifestKey(r, p41Dropped, twinValidated)));
         String table = twin.map(ConstraintRef::table).orElseGet(() -> StampLabels.tableOf(label).orElse(null));
         Move row = moves.get(label);
 
@@ -1040,6 +1059,9 @@ public final class CompletionCheck {
             if (tables.contains(r.table())) {
                 tableOfTwin.put(r.constraint(), r.table());
             }
+        }
+        if (tables.contains(MANIFEST_TABLE)) {
+            tableOfTwin.put(Rdr229SwapMove.MANIFEST_KEY_AFTER_P41_DROP, MANIFEST_TABLE);   // P4.1: the key under the name the drop move gives it
         }
         Map<String, Boolean> out = new HashMap<>();
         if (tableOfTwin.isEmpty()) {

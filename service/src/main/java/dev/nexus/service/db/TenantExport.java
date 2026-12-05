@@ -87,11 +87,11 @@ public final class TenantExport {
     }
 
     /**
-     * The {@code changeset_id} the chunk family's drop move will carry, in the run-time form of every engine-registered move
-     * ({@code engine:<label>:<engine version>}, as {@code NameKeyDropMove#changesetId} writes it): a retired entry names the move that
-     * removes its column, and the version is the registering engine's, so it is not known here.
+     * The {@code changeset_id} family the chunk family's drop move carries ({@code dev.nexus.service.datamove.P41DropMove}), in the run-time form of
+     * every engine-registered move ({@code engine:<label>:<engine version>}, as {@code P41DropMove#changesetId} writes it). The version is the
+     * registering engine's and is not known here, so the entry names the family with {@code *} for it; a retired entry's changeset is documentation.
      */
-    public static final String P41_DROP_CHANGESET = "engine:" + P41DropGuard.LABEL + ":<version>";
+    public static final String P41_DROP_CHANGESET = "engine:" + P41DropGuard.LABEL + ":*";
 
     /**
      * What retires {@code catalog_collections.superseded_by} (step 5, the registry changeset) and each non-chunk table's name column
