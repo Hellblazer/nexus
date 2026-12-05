@@ -190,8 +190,8 @@ ALLOWED_CALLERS: dict[tuple[str, tuple[str, ...]], str] = {
         "it is what creates one). Reads the string's own parsed "
         "segments, never the row-based helpers, which would raise "
         "CollectionNotRegisteredError for a name this install has never "
-        "seen. Retires after RDR-229 P4.1 Phase F (registry keyed by id, every "
-        "collection has a row): until then a format 3 note with collection_id "
+        "seen. Retires in the first release from 8.26.0 (needs RDR-229 P4.1 "
+        "Phase F too: registry keyed by id, every collection has a row): until then a format 3 note with collection_id "
         "null is restored by name (RDR-229 P4.4, nexus-p2m1x.38)."
     ),
     (

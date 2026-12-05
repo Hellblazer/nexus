@@ -5,8 +5,8 @@
 """The RDR-229 item 9 non-stranding guards are all still there (P2.1, nexus-p2m1x.6).
 
 Item 9: Phase 2 may repoint a reader off the name only after every migration source it serves has a test that
-runs a row-less legacy name through it. Those guards stay in the suite until P4.4 retires the fallback they
-guard, and a guard that is deleted, renamed or emptied would let a reader repoint strand a restore or an upgrade
+runs a row-less legacy name through it. Those guards stay in the suite until the fallback they guard retires
+(the recovery-bundle name path: in the first release from 8.26.0 (which needs RDR-229 P4.1 Phase F too)), and a guard that is deleted, renamed or emptied would let a reader repoint strand a restore or an upgrade
 without a red test. This lint lists them by name, reads the test files from disk (never ``session.items``, so a
 ``-m lint`` or ``-k`` run sees the same thing), and fails when
 
@@ -14,7 +14,7 @@ without a red test. This lint lists them by name, reads the test files from disk
 * a guard's docstring (Java: its javadoc) lost the phrase ``non-stranding guard (RDR-229 item 9; keep until P4.4)``,
 * fewer guards are present than the floor below (a rewrite that empties both lists cannot pass).
 
-THE CHANGE THAT RETIRES THE FALLBACK (P4.4) DELETES THE GUARDS AND THIS LIST TOGETHER. Until then, adding a guard
+THE CHANGE THAT RETIRES THE FALLBACK DELETES ITS GUARDS AND THEIR NAMES IN THIS LIST TOGETHER (the phrase "keep until P4.4" is matched as written; read it as "until the fallback retires"). Until then, adding a guard
 adds its name here; removing one is a decision, not a cleanup.
 """
 from __future__ import annotations

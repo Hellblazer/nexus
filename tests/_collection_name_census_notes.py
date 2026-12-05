@@ -38,7 +38,7 @@ MIG_SRC: str = (
 )
 MIG_SRC_P41F: str = (
     'Migration source: the name comes from another install or an older era. '
-    'Retires after RDR-229 P4.1 Phase F (registry keyed by id, every collection has a row): until then a format 3 bundle\'s '
+    'Retires in the first release from 8.26.0 (needs RDR-229 P4.1 Phase F too: registry keyed by id, every collection has a row): until then a format 3 bundle\'s '
     'note with collection_id null (its collection had no usable row at export) is restored by name (RDR-229 P4.4, nexus-p2m1x.38).'
 )
 BYPASS: str = (

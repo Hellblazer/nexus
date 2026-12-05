@@ -1,9 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """RDR-229 item 9 non-stranding guards, client half (P2.1, nexus-p2m1x.6).
 
-KEEP THESE TESTS until P4.4 retires the name-parse fallbacks they guard.
+KEEP THESE TESTS until the name-parse fallbacks they guard retire. P4.4 (nexus-p2m1x.38) refuses a recovery bundle of
+format 2 or older by its header, but a format 3 note with a null ``collection_id`` still goes through the name path, so
+the recovery-bundle guards stay: that path retires in the first release from 8.26.0 (which needs RDR-229 P4.1 Phase F too).
 ``tests/test_rdr229_non_stranding_inventory.py`` (lint bucket) lists every guard by name and fails when one goes
-missing, so a guard is removed on purpose, by editing that list in the P4.4 change, or not at all.
+missing, so a guard is removed on purpose, by editing that list in the change that retires its fallback, or not at all.
+(The phrase "keep until P4.4" in a guard's docstring is matched by that lint and is kept as written; read it as "until
+the fallback retires".)
 
 RDR-229 retires name parsing as the way the client learns a collection's content type, owner and model: the
 row carries them. Phase 2 repoints the readers to the row. Five code paths still receive a collection NAME that
@@ -165,6 +169,7 @@ def test_a_bundle_note_recorded_under_a_name_with_no_row_restores_to_the_targets
     put_note_calls, tmp_path, recorded, content_type, owner, entity_key,
 ):
     """Non-stranding guard (RDR-229 item 9; keep until P4.4): source 1, recovery bundle import.
+    (This fallback retires in the first release from 8.26.0, which needs RDR-229 P4.1 Phase F too; P4.4 refuses only format 2 or older.)
 
     The bundle carries the NAME the source install recorded and no row (item 10 changes that from Phase 3), and
     the target install has no row for it. The import must still put the note into the collection that name
@@ -190,6 +195,7 @@ def test_a_bundle_note_recorded_under_a_name_with_no_row_restores_to_the_targets
 
 def test_a_two_segment_and_a_four_segment_bundle_name_restore_with_the_same_attributes(put_note_calls, tmp_path):
     """Non-stranding guard (RDR-229 item 9; keep until P4.4): source 1, the Test Plan scenario.
+    (This fallback retires in the first release from 8.26.0, which needs RDR-229 P4.1 Phase F too; P4.4 refuses only format 2 or older.)
 
     A bundle recorded under a legacy two-segment name and one recorded under the four-segment name of the same
     collection restore to ONE target with the same attributes, so a Phase 2 or Phase 3 bead cannot make the two
@@ -209,6 +215,7 @@ def test_a_two_segment_and_a_four_segment_bundle_name_restore_with_the_same_attr
 @pytest.mark.usefixtures("cloud_mode")
 def test_a_bundle_recorded_in_the_other_mode_restores_to_a_cloud_targets_model(put_note_calls, tmp_path, monkeypatch):
     """Non-stranding guard (RDR-229 item 9; keep until P4.4): source 1, the cross-mode case the other way.
+    (This fallback retires in the first release from 8.26.0, which needs RDR-229 P4.1 Phase F too; P4.4 refuses only format 2 or older.)
 
     A bundle recorded on a local install (bge tokens, and a two-segment legacy name) restores onto a cloud
     install to the CLOUD model, not the recorded bge token, which would leave the note in a collection the cloud
