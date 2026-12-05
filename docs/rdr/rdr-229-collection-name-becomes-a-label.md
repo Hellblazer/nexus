@@ -654,8 +654,10 @@ does Phase 4 drop the name columns and the parsers. Up to P3.4 the old
 path still works, so each of those steps ships on its own and can stop.
 P3.5 and P3.7 ship in one engine cut, because P3.5a's rename refusal
 ends only when the name-key drop move that P3.7 ships and registers has
-completed and every P3.5b changeset has applied, which needs a restart,
-and the engine can read that readiness (`RenameReadiness.java:28-58`;
+completed and every P3.5b changeset has applied, which needs a restart on a
+store whose stamp moves had rows to stamp (a fresh install's first walk completes
+its stamp moves over empty tables and applies them, `vectors-087-2`; Sam,
+2026-12-04), and the engine can read that readiness (`RenameReadiness.java:28-58`;
 T2 `229-research-329`; the changesets are the fifteen that
 `p35b-continue-changesets.txt` lists, twelve of `vectors-078` and three of
 `vectors-084`, each to be in `databasechangelog`,
@@ -1967,7 +1969,8 @@ while the engine serves:
     its own: the boot that latches gate 3 applies every listed changeset
     that does not fail (`vectors-078-4` has `failOnError="false"` and a 5 s
     `lock_timeout`, so lock contention can skip it, which is a restart
-    case), so a fresh or half-stamped install normally sees
+    case), so a fresh install (its first boot: `vectors-087-2` completes its stamp
+    moves in the walk) or a half-stamped one (after its restart) normally sees
     `name_key_drop_move` and then `none` (`Rdr229P37RestartValueTest`,
     `Rdr229FreshInstallRenameRestartTest`; the corrected versions of these are
     on develop). The same
@@ -2051,7 +2054,11 @@ while the engine serves:
     name-key and P4.1 drop moves, the Java readers, the one-row rename and
     P4.0's floor) take effect once they hold, with no restart of their own (T2 `229-research-64`). A
     CONTINUE changeset still "applies at the first boot after the move
-    completes" (RDR-246 lines 942-944): P3.5b's SQL readers on tables
+    completes" (RDR-246 lines 942-944), except on a fresh install, whose stamp
+    moves the walk completes over empty tables (`vectors-087-2`, the exception
+    RDR-246 records; Sam, 2026-12-04, T2
+    `nexus/sam-ruling-rdr229-p40-fresh-and-p43-mint-2026-12-04`), so that its
+    P3.5b changesets apply in its first boot: P3.5b's SQL readers on tables
     outside the chunk family, and P4.1's CONTINUE changesets (the registry
     and other-table drops). Until P3.5b's apply,
     those readers read the name columns, which a one-row rename no longer
@@ -2074,10 +2081,15 @@ while the engine serves:
     which nx doctor shows, reads `none` until gate 3 has latched
     (`CompletionBootWork.java:199-203`), and then `restart` only once the
     drop move has `completed_at` and a listed changeset is still unapplied
-    (`CompletionCheck.java:424-437`). On a fresh or half-stamped store the
-    restart is asked for by the notice alone: `rename_missing` reads `none`
-    until gate 3 latches, which happens only at the boot that applies
-    `vectors-078` and `vectors-084` (P3.5). That boot's walk applies every
+    (`CompletionCheck.java:424-437`). On a half-stamped store (stamp
+    moves over tables that hold rows) the restart is asked for by the notice
+    alone: `rename_missing` reads `none` until gate 3 latches, which happens only
+    at the boot that applies `vectors-078` and `vectors-084` (P3.5). A fresh
+    install is asked for none: its first walk applies every listed changeset, so
+    gate 1 holds with nothing unapplied and the notice is not published
+    (`Rdr229FreshInstallRenameRestartTest` asserts `restartEntryPresent` false;
+    the notice needs a listed changeset still unapplied when gate 1 holds,
+    `CompletionCheck.java:444-446`). That boot's walk applies every
     listed P3.5b changeset that does not fail, so after the latch the wait is
     normally `name_key_drop_move`; `rename_missing` reads `restart` only when
     a listed changeset fails to apply on its own (`vectors-078-4` skipped
@@ -2089,8 +2101,10 @@ while the engine serves:
     `engine_busy_reason` and the boot-write harness's `boot_work_settled`
     skip by its id (`pg_bundle_refresh.py:393-397`, `:418`;
     `upgrade_boot_writes.py:531-542`). P4.0 owns no separate request (Sam,
-    T2 `nexus/sam-ruling-rdr229-restart-request-follows-p37-code-2026-11-24`; T2 `229-research-329`). That is the one restart the
-    chain from a half-stamped store needs. A client cache
+    T2 `nexus/sam-ruling-rdr229-restart-request-follows-p37-code-2026-11-24`; T2 `229-research-329`); the 2026-12-04 ruling changes which installs reach the
+    notice, not who asks for it. That is the one restart the
+    chain from a half-stamped store needs, and a fresh install needs it for no
+    P3.5b changeset (the tuple index below is the one thing that waits). A client cache
     keyed by id holds a stable id only from the name-key drop move's
     `completed_at` on the install, and only once the rename answer's
     `ids_stable` says so (`http_catalog_client.py:518-524`), when the
@@ -2829,7 +2843,9 @@ every script and note URI that names one.
   move completes (Sam, 2026-11-20, "Only before a stamp completes"). The
   registry's own stamp, `rdr229-stamp-catalog_collections`, does not close
   the window (Sam, 2026-11-21): it registers first, is small, and completes
-  about a minute after the first boot wherever the moves run, and what a
+  about a minute after the first boot wherever the moves run (on a fresh
+  install it completes in the first walk, before the engine serves, so no
+  window is left to read: inferred, not read, from `vectors-087-2`), and what a
   previous engine writes to the registry meanwhile is repaired by the
   re-add and `nexus.rdr229_restamp('catalog_collections')`. Outside the
   window a downgrade is PITR only. In practice the window lasts until the
@@ -3464,8 +3480,17 @@ its acceptance is that test green plus the census pin it lowers.
   waits for, an engine pass registers the name-key drop move, and from the
   latch until that move completes a rename is refused (409 `rename_refused`,
   `missing` = `name_key_drop_move`); after it the rename is the one-row path
-  and the id survives. A fresh install follows the same chain, its stamp moves
-  completing on empty tables in boot 1. The rename behaviour of this chain is
+  and the id survives. A fresh install does not follow it: its stamp moves
+  are over empty tables, the walk completes them (`vectors-087-2`, RDR-246's
+  recorded exception) and applies `vectors-078-8` and `vectors-084-1` to `-3` in
+  the same walk, so gate 3 latches in boot 1 once the id-index pass has built
+  what it waits for, the name-key drop move completes, a boot-1 rename is the
+  one-row path (`ids_stable` true) and no `rdr229-restart` notice is published
+  (`Rdr229FreshInstallRenameRestartTest`). The re-own move is outside that
+  step's scope (RDR-246), so `catalog_collections_live_tuple_uq`
+  (`collections-001-2`, which waits for it) still lands at the second boot, and
+  `nx doctor`'s collection-tuple row says so as it does today. The rename
+  behaviour of this chain is
   tested over HTTP on a booted engine running the production id-index pass,
   which simulates only gate 3's PCI-coverage input: `Rdr229P35HalfStampedStoreTest`
   (half-stamped), `Rdr229FreshInstallRenameRestartTest` (fresh install) and
@@ -3888,7 +3913,9 @@ its acceptance is that test green plus the census pin it lowers.
   `completed_at` or a P3.5b changeset has not applied, the engine refuses
   a rename with a typed error that names the missing condition (item 6
   lists the values; P3.7 also asks for the restart that applies the P3.5b
-  changesets, with the `rdr229-restart` notice and `rename_missing`, item 6), because
+  changesets, with the `rdr229-restart` notice and `rename_missing`, item 6, on a
+  store whose stamp moves had rows to stamp: a fresh install's walk applies them
+  and asks for none), because
   readers are on the id and the name-path rename would give the
   collection a new id (item 6; T2 `229-research-63`). P3.7 ships in one
   engine cut with P3.5: the rename refusal, the name-key drop move's
@@ -4042,7 +4069,16 @@ its acceptance is that test green plus the census pin it lowers.
   worker records a `completed_at` and when a reconciler pass ends, so the
   floor lifts in the running process once it holds (item 6). From a
   half-stamped store the chain needs one restart: the boot after the
-  stamp moves complete, which applies P3.5b's CONTINUE changesets. P3.7's
+  stamp moves complete, which applies P3.5b's CONTINUE changesets. A fresh
+  install needs none for the floor (Sam, ask `rdr229-p40-fresh`, option 2,
+  2026-12-04, T2 `nexus/sam-ruling-rdr229-p40-fresh-and-p43-mint-2026-12-04`):
+  the walk completes its stamp moves over empty tables (`vectors-087-2`,
+  RDR-246's recorded exception, scope the stamp moves only), P3.5b applies in the
+  same walk, gate 3 latches once the id-index pass has built its indexes, the
+  drop move completes and the floor lifts in boot 1 (`Rdr229FreshInstallRenameRestartTest`:
+  the floor held, the drop move completed and a collection route served in the
+  same process). The tuple unique index still lands at boot 2, because the re-own
+  move it waits for is outside that scope. P3.7's
   engine asks for that restart with the `rdr229-restart` notice
   (`rename_missing` reads `none` until gate 3 has latched), and P4.0 owns
   no separate request (item 6; Sam,
@@ -4269,7 +4305,8 @@ also for the name-key drop move's `completed_at` and for every P3.5b
 changeset to have applied, and from the latch until then the engine refuses
 a rename. P3.5b's SQL readers outside the chunk family wait for
 the stamp moves, and apply at the first boot after them
-(`vectors-078:3-5`); those on the chunk family read both shapes, except the
+(`vectors-078:3-5`; on a fresh install the walk completes the stamp moves
+first, `vectors-087-2`, so in its first boot); those on the chunk family read both shapes, except the
 search functions, which keep their name bodies beside `_by_id` twins, and
 apply at once (`vectors-077:3-5`; T2 `229-research-315`). P4.0's engine
 serves migration-only until gate 3, the
@@ -4332,8 +4369,10 @@ None.
   until the restart, and `rename_missing` reads `none` until the latch. From the latch until the name-key drop move completes, a rename is
   refused (409 `rename_refused`, `missing` = `name_key_drop_move`); after it
   the rename is the one-row path (the same id, `ids_stable` true). A fresh
-  install follows the same chain, its stamp moves completing on empty tables
-  in boot 1. `missing` = `restart` appears only when a listed P3.5b changeset
+  install does not need the restart: the walk completes its stamp moves over
+  empty tables (`vectors-087-2`), applies P3.5b in the same walk, gate 3 latches
+  in boot 1, the drop move completes and a rename is then the one-row path; the
+  tuple unique index still waits for boot 2. `missing` = `restart` appears only when a listed P3.5b changeset
   fails to apply on its own. Tests of the rename behaviour (search is pinned
   at the repository, see P3.5): `Rdr229P35HalfStampedStoreTest`,
   `Rdr229FreshInstallRenameRestartTest`, `Rdr229P37RenameStagesTest` and
@@ -4345,9 +4384,18 @@ None.
   `rdr229-restart` notice once the stamp completes, `rename_missing`
   staying `none`, and after that restart it reaches gate 3, the
   name-key drop move and the floor in one process and serves by the id.
+- **Scenario**: an engine with P4.0 boots on a fresh store (every stamp move
+  over an empty table) — **Verify**: with the complete-on-empty step at its
+  production default, every stamp move has `completed_at` and every P3.5b
+  changeset is in `databasechangelog` when the walk returns, with no worker run;
+  no `rdr229-restart` notice is published; gate 3 latches, the drop move
+  completes and the floor is held in the same process, and a collection route is
+  served with no restart; `catalog_collections_live_tuple_uq` is absent until the
+  next boot (the re-own move is open) and present after it
+  (`Rdr229FreshInstallRenameRestartTest`).
 - **Scenario**: rename a collection that has chunk and `canary_query_ring`
   rows after P3.7, on a store that has had its restart: a rename test on a
-  fresh or half-stamped fixture first boots, waits for the stamp moves,
+  half-stamped fixture first boots, waits for the stamp moves,
   restarts, waits for gate 3 to latch and for the engine's readiness
   (`RenameReadiness`) to read `none`, the name-key drop move done too
   (`Rdr229RenameRestartPrecondition`), and then renames — **Verify**: one registry
@@ -4537,7 +4585,7 @@ found these in those fixes, now resolved in the text:
   every P3.5b changeset has applied (item 6, P3.5a, P3.7, Versioning; T2
   `229-research-63`, `229-research-69`).
 - P4.0's floor waited on restarts with no trigger: the check is re-read
-  in process, and the one restart the chain needs is asked for (item 6,
+  in process, and the one restart a half-stamped store's chain needs is asked for (item 6,
   P3.7, P4.0, Test Plan; T2 `229-research-64`).
 - `backfill-source-uri` refused moved and repaired residue: P2.10 relaxes
   its check to the residue's own segment (P2.10; T2 `229-research-65`).
@@ -4929,3 +4977,4 @@ large, and moved under a ratchet.
 - 2026-11-27: correction batch 2 (grant 3, nexus-p2m1x.48, .34, .28; fix check `229-fix-check-4a034623990a`): P4.0's bullet and the Versioning paragraph carry R7's remainder, its client-first pairing and the open acceptance (readable by no route; reads by id are refused already, a read by label is not), which goes to P4.0 undecided; the restart signal and the order sentence say `restart` is reached only when a listed changeset fails on its own, `vectors-078-4` under lock contention included; the `rdr229-restart` notice needs gate 1; the P3.7 lane tests are cited as corrected versions on the lane with develop's older versions named, and search is cited to its repository-level pins; `topic_assignments_collection_fk` is named where `that key` stood; the mint class's retirement is marked as inferred from P4.3; item 12's census arithmetic reaches 212, the current pin. No decision changed.
 - 2026-11-27: the test-location wording: the corrected fresh-install, refusal-window, restart-value and half-stamped tests are on develop, no longer on a separate lane (both lanes are stacked on one branch before the push; no decision changed).
 - 2026-12-04: P4.2 and P4.3's non-mint subset landed (grant 3, nexus-p2m1x.36 and .37; T2 `nexus/confirm-crit-8d5dbf5cbe-2026-12-04-r2`): P4.2's drop of `legacy_grandfathered` and its index is changeset `catalog-054-1`, held from release (item 11 and P4.2 say what shipped); P4.3's non-mint subset removes the 14 `fnmatch` calls that read no collection name from the client census (five over file paths, nine over configured globs; `file-path` retired), the pin is 198 (mint 129, diagnostic 43, migration-source 22, label-pattern 2, uri-classifier 2), and the pin history, the shape list and the label-pattern paragraph say so. The mint class stays at 129 through Phase 4, P4.3's floor line names it and the census alarm line is 203 (Sam, 2026-12-04, ask `rdr229-p43-mint`, option 1; T2 `nexus/sam-ruling-rdr229-p40-fresh-and-p43-mint-2026-12-04`), and `catalog-054-1`'s empty-registry arm is no longer provisional (ask `rdr229-p40-fresh`, option 2). The 2026-11-27 line above that says the mint class retires with the Phase 4 parsers is the record of that date.
+- 2026-12-04: P4.0 option C, the fresh-install chain (Sam's ruling, ask `rdr229-p40-fresh`, option 2, T2 `nexus/sam-ruling-rdr229-p40-fresh-and-p43-mint-2026-12-04`; reviewed code, bead nexus-p2m1x.34; RDR-246 records the exception and its rule 2 carve-out): the stamp moves complete in the walk over empty tables (`vectors-087-2`, scope the stamp moves only), so a fresh install applies P3.5b, latches gate 3, completes the drop move and lifts P4.0's floor in boot 1, with no `rdr229-restart` notice; the re-own move is outside the scope, so `catalog_collections_live_tuple_uq` still lands at boot 2 and the doctor row says so; the half-stamped chain and its one restart are unchanged, and the restart notice stays P3.7's (Sam, 2026-11-24). Item 6's order text, P3.5's and P3.7's tests, P4.0's bullet and test, the Test Plan's fresh-install scenarios and the downgrade window say so. Supersedes the 2026-11-27 "Accept for now" for fresh installs. No other decision changed.
