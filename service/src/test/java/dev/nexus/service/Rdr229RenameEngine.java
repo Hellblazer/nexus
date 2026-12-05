@@ -266,6 +266,11 @@ final class Rdr229RenameEngine implements AutoCloseable {
         boot();
     }
 
+    /** Stops the engine, the worker and the check and leaves the database (and its container) up: the window a post-drop fixture shapes the store in. {@link #boot} starts it again. */
+    void stop() {
+        stopEngine();
+    }
+
     /** Starts the data-move worker (it is started by {@link #boot} already; this is for a test that stopped it). */
     void startWorker() {
         if (worker != null) {

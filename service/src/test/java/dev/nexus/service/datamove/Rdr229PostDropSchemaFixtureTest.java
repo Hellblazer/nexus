@@ -8,6 +8,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import dev.nexus.service.DmlUtilsTestFixtures;
+import dev.nexus.service.Rdr229LatchedStore;
 import dev.nexus.service.Rdr229CompleteStamps;
 import dev.nexus.service.datamove.Rdr229PostDropSchemaFixture.Shape;
 import dev.nexus.service.db.DmlUtilsInstaller;
@@ -15,6 +16,7 @@ import dev.nexus.service.db.SchemaMigrator;
 import dev.nexus.service.PgCatalogProbes;
 import dev.nexus.service.PgContainerHelper;
 import org.jooq.DSLContext;
+import org.jooq.exception.DataAccessException;
 import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
 import org.junit.jupiter.api.Test;
@@ -22,7 +24,9 @@ import org.testcontainers.containers.PostgreSQLContainer;
 
 import java.sql.Connection;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
@@ -37,6 +41,10 @@ import java.util.regex.Pattern;
  * <p>post2: the four chunk-family tables' name columns are gone (chunks.collection, catalog_document_chunks.collection,
  * chunk_orphaned_at.collection, topic_assignments.source_collection) and the other eleven tables' kept. post5: all 17 name columns and
  * catalog_collections.superseded_by are gone. Both keep every id twin VALID.
+ *
+ * <p>The shape tests run on {@link Rdr229PostDropSchemaFixture#bootPreDropStore}'s store through {@code applyShapeOnly} (no engine, so no
+ * latch). {@link #aLatchedSeededStoreGoesThroughBothShapesAndKeepsItsRows} is the one test on the real starting state: the harness engine drives
+ * the store to the gate 3 latch and the completed name-key drop move, rows are seeded, the engine stops, the strict {@code apply} runs.
  */
 class Rdr229PostDropSchemaFixtureTest {
 
@@ -53,9 +61,8 @@ class Rdr229PostDropSchemaFixtureTest {
             .as("15 NAME_ID tables plus the registry").hasSize(16).contains("catalog_collections");
         assertThat(list).extracting(Rdr229PostDropSchemaFixture.DropColumn::column).contains("superseded_by", "physical_collection",
             "source_collection", "target_collection");
-        assertThat(Rdr229PostDropSchemaFixture.dropList().stream().map(c -> c.table() + "." + c.column()).toList())
-            .as("every one comes from a tsv row")
-            .isSubsetOf(Rdr229CompleteStamps.checkRows().stream().map(r -> r[0] + "." + r[1]).toList());
+        assertThat(list).as("the id column each name column is replaced by, from the tsv's third column")
+            .extracting(Rdr229PostDropSchemaFixture.DropColumn::idColumn).allMatch(c -> c.endsWith("_id"));
     }
 
     @Test
@@ -92,7 +99,7 @@ class Rdr229PostDropSchemaFixtureTest {
             Rdr229PostDropSchemaFixture.bootPreDropStore(su);
             assertThat(columnsPresent(su)).as("non-vacuity: the pre-drop store has every name column it should").hasSizeGreaterThanOrEqualTo(17);
 
-            Rdr229PostDropSchemaFixture.apply(Shape.POST2, su);
+            Rdr229PostDropSchemaFixture.applyShapeOnly(Shape.POST2, su);
 
             assertShape(su, Shape.POST2);
             assertThat(keyColumns(su, "document_aspects_tenant_col_path_uq"))
@@ -112,7 +119,7 @@ class Rdr229PostDropSchemaFixtureTest {
         try (Connection su = pg.createConnection("")) {
             Rdr229PostDropSchemaFixture.bootPreDropStore(su);
 
-            Rdr229PostDropSchemaFixture.apply(Shape.POST5, su);
+            Rdr229PostDropSchemaFixture.applyShapeOnly(Shape.POST5, su);
 
             assertShape(su, Shape.POST5);
             assertThat(keyColumns(su, "taxonomy_meta_pk")).as("the name key went with the column").isNull();
@@ -126,7 +133,7 @@ class Rdr229PostDropSchemaFixtureTest {
                 .as("the live-label index is re-created over the id").contains("superseded_by_id IS NULL");
             assertThat(PgCatalogProbes.constraintExists(ctx(su), "catalog_collections_tenant_name_model_uq")).isFalse();
 
-            Rdr229PostDropSchemaFixture.apply(Shape.POST5, su);   // idempotent: a second call finds nothing to drop
+            Rdr229PostDropSchemaFixture.applyShapeOnly(Shape.POST5, su);   // idempotent: a second call finds nothing to drop
             assertShape(su, Shape.POST5);
             assertBootsAgain(su);
         } finally {
@@ -139,10 +146,12 @@ class Rdr229PostDropSchemaFixtureTest {
         PostgreSQLContainer<?> pg = BootedSchema.startContainer();
         try (Connection su = pg.createConnection("")) {
             Rdr229PostDropSchemaFixture.bootPreDropStore(su);
-            Rdr229PostDropSchemaFixture.apply(Shape.POST2, su);
+            Rdr229PostDropSchemaFixture.applyShapeOnly(Shape.POST2, su);
             assertShape(su, Shape.POST2);
-            Rdr229PostDropSchemaFixture.apply(Shape.POST5, su);
+            var stalePost2 = staleNames(su);
+            Rdr229PostDropSchemaFixture.applyShapeOnly(Shape.POST5, su);
             assertShape(su, Shape.POST5);
+            assertThat(staleNames(su)).as("more columns dropped, no fewer stale bodies").containsAll(stalePost2);
         } finally {
             pg.stop();
         }
@@ -156,7 +165,7 @@ class Rdr229PostDropSchemaFixtureTest {
             int before = columnsPresent(su).size();
 
             PgContainerHelper.dropIndex(su, "nexus", "idx_pdf_pipeline_id_uq");
-            assertThatThrownBy(() -> Rdr229PostDropSchemaFixture.apply(Shape.POST5, su))
+            assertThatThrownBy(() -> Rdr229PostDropSchemaFixture.applyShapeOnly(Shape.POST5, su))
                 .as("a twin that is not there").isInstanceOf(IllegalStateException.class).hasMessageContaining("idx_pdf_pipeline_id_uq");
             assertThat(columnsPresent(su)).as("nothing was dropped").hasSize(before);
 
@@ -164,11 +173,136 @@ class Rdr229PostDropSchemaFixtureTest {
                 DSL.field(DSL.name("tenant_id")), DSL.field(DSL.name("content_hash")), DSL.field(DSL.name("collection_id")), DSL.field(DSL.name("pdf_path"))).execute();
             PgContainerHelper.runSuperuserTestChangelog(su, "db/changelog-test/db.changelog-test-rdr229-unvalidate-check.xml",
                 "databasechangelog_test_rdr229_unvalidate", java.util.Map.of());
-            assertThatThrownBy(() -> Rdr229PostDropSchemaFixture.apply(Shape.POST2, su))
+            assertThatThrownBy(() -> Rdr229PostDropSchemaFixture.applyShapeOnly(Shape.POST2, su))
                 .as("a CHECK the stamp never validated").isInstanceOf(IllegalStateException.class).hasMessageContaining("topics_collection_id_check");
             assertThat(columnsPresent(su)).hasSize(before);
         } finally {
             pg.stop();
+        }
+    }
+
+    @Test
+    void aStoreThatNeverLatchedIsRefusedBeforeAnyDdl_andAHalfLatchedOneIsToo() throws Exception {
+        PostgreSQLContainer<?> pg = BootedSchema.startContainer();
+        try (Connection su = pg.createConnection("")) {
+            Rdr229PostDropSchemaFixture.bootPreDropStore(su);
+            int before = columnsPresent(su).size();
+            assertThat(before).as("non-vacuity").isGreaterThanOrEqualTo(17);
+
+            assertThatThrownBy(() -> Rdr229PostDropSchemaFixture.apply(Shape.POST2, su))
+                .as("no gate 3 latch row").isInstanceOf(IllegalStateException.class).hasMessageContaining("not latched");
+            assertThatThrownBy(() -> Rdr229PostDropSchemaFixture.apply(Shape.POST5, su))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("not latched");
+            assertThat(columnsPresent(su)).as("nothing was dropped").hasSize(before);
+
+            // a latch row alone is not the starting state: the drop move must have completed. The row is written here to test the refusal only;
+            // no shape is applied to this store
+            dev.nexus.service.datamove.CompletionCheck.insertLatch(ctx(su), dev.nexus.service.datamove.CompletionCheck.GATE3, "test", false);
+            assertThatThrownBy(() -> Rdr229PostDropSchemaFixture.apply(Shape.POST2, su))
+                .as("latched, drop move not complete").isInstanceOf(IllegalStateException.class).hasMessageContaining(NameKeyDropMove.LABEL);
+            assertThat(columnsPresent(su)).hasSize(before);
+        } finally {
+            pg.stop();
+        }
+    }
+
+    @Test
+    void aStoreAlreadyPastTheShapeIsRefused_andAnAbsentIdCheckIsNotStamped() throws Exception {
+        PostgreSQLContainer<?> pg = BootedSchema.startContainer();
+        try (Connection su = pg.createConnection("")) {
+            Rdr229PostDropSchemaFixture.bootPreDropStore(su);
+
+            // an id CHECK that is not on its table while the name column is: never stamped (before, the null read passed)
+            ctx(su).alterTable(DSL.table(DSL.name("nexus", "topics"))).dropConstraint(DSL.name("topics_collection_id_check")).execute();
+            assertThatThrownBy(() -> Rdr229PostDropSchemaFixture.applyShapeOnly(Shape.POST2, su))
+                .as("an absent CHECK where the name column is").isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("topics_collection_id_check").hasMessageContaining("absent");
+        } finally {
+            pg.stop();
+        }
+
+        PostgreSQLContainer<?> pg2 = BootedSchema.startContainer();
+        try (Connection su = pg2.createConnection("")) {
+            Rdr229PostDropSchemaFixture.bootPreDropStore(su);
+            Rdr229PostDropSchemaFixture.applyShapeOnly(Shape.POST5, su);
+            assertThatThrownBy(() -> Rdr229PostDropSchemaFixture.applyShapeOnly(Shape.POST2, su))
+                .as("POST2 on a POST5 store: a shape cannot be put back").isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("already past POST2");
+            assertShape(su, Shape.POST5);
+        } finally {
+            pg2.stop();
+        }
+    }
+
+    @Test
+    void aPciIndexOverANamePredicateIsRefusedBecauseDropColumnWouldTakeItSilently() throws Exception {
+        PostgreSQLContainer<?> pg = BootedSchema.startContainer();
+        try (Connection su = pg.createConnection("")) {
+            Rdr229PostDropSchemaFixture.bootPreDropStore(su);
+            assertThat(PgCatalogProbes.indexesIn(ctx(su), List.of("nexus")).stream().filter(i -> i.indexname().startsWith("pci_")))
+                .as("a store the harness reaches has no PCI index (it runs no reconciler): the guard is for a store that has one").isEmpty();
+            int before = columnsPresent(su).size();
+            ctx(su).createIndex(DSL.name("pci_p41_probe")).on(DSL.table(DSL.name("nexus", "chunks")), DSL.field(DSL.name("tenant_id")))
+                .where(DSL.field(DSL.name("collection"), String.class).eq("probe")).execute();
+
+            assertThatThrownBy(() -> Rdr229PostDropSchemaFixture.applyShapeOnly(Shape.POST2, su))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("pci_p41_probe").hasMessageContaining("silently");
+            assertThat(columnsPresent(su)).as("nothing was dropped").hasSize(before);
+        } finally {
+            pg.stop();
+        }
+    }
+
+    /**
+     * The one test on P4.1's real starting state, with rows: the harness engine (the real walk, the real passes, the real worker) latches gate 3 and
+     * completes {@code rdr229-name-key-drop}; a tenant is seeded (a live registry row, a tombstoned one, a chunk, a manifest row, an orphaned_at
+     * row, topics, assignments, taxonomy rows); the engine stops; the strict {@code apply} runs POST2 then POST5. Every table keeps its rows, the
+     * tombstone keeps its successor's id, and both shapes pass the catalog oracle.
+     */
+    @Test
+    void aLatchedSeededStoreGoesThroughBothShapesAndKeepsItsRows() throws Exception {
+        String live = "knowledge__p41seed__minilm-l6-v2-384__v2";
+        String tombstone = "knowledge__p41seed__minilm-l6-v2-384__v1";
+        try (var store = Rdr229LatchedStore.reach()) {
+            var world = store.seedWorld("p41-seed", live, tombstone);
+            store.stopEngine();
+            try (Connection su = store.superuser()) {
+                Map<String, Integer> before = rowCounts(su, world.tenant());
+                for (String t : List.of("catalog_collections", "chunks", "catalog_document_chunks", "chunk_orphaned_at", "topics", "topic_assignments",
+                    "taxonomy_meta", "taxonomy_centroids", "catalog_documents")) {
+                    assertThat(before.get(t)).as("non-vacuity: the seed put a row in %s", t).isGreaterThan(0);
+                }
+                assertThat(before.get("catalog_collections")).as("a live row and a tombstone").isEqualTo(2);
+                assertThat(supersededById(su, world.tenant(), world.tombstone())).as("the tombstone names its successor").isEqualTo(world.liveId());
+
+                Rdr229PostDropSchemaFixture.apply(Shape.POST2, su);
+                assertShape(su, Shape.POST2);
+                assertThat(rowCounts(su, world.tenant())).as("POST2 loses no row").isEqualTo(before);
+                assertThat(supersededById(su, world.tenant(), world.tombstone())).isEqualTo(world.liveId());
+                assertThat(ctx(su).fetchCount(DSL.table(DSL.name("nexus", "live_chunks")), DSL.field(DSL.name("tenant_id"), String.class).eq(world.tenant())))
+                    .as("the live view reads the seeded chunk through the registry").isEqualTo(1);
+                assertThat(ctx(su).select(DSL.field(DSL.name("collection"), String.class)).from(DSL.table(DSL.name("nexus", "live_chunks")))
+                    .where(DSL.field(DSL.name("tenant_id"), String.class).eq(world.tenant())).fetchOne(0, String.class)).isEqualTo(live);
+                // the positive control for staleBodies: a stale statement trigger really does fail, on the zero-row statement or the real one
+                assertThatThrownBy(() -> ctx(su).deleteFrom(DSL.table(DSL.name("nexus", "catalog_document_chunks")))
+                    .where(DSL.field(DSL.name("tenant_id"), String.class).eq(world.tenant())).execute())
+                    .as("a manifest write on the fixture (the stale stamp_chunks_on_manifest_delete body, Phase C's)")
+                    .isInstanceOfSatisfying(DataAccessException.class, e -> assertThat(e.sqlState()).isEqualTo("42703"));
+                assertThat(rowCounts(su, world.tenant())).as("the failed statement changed nothing").isEqualTo(before);
+                var stalePost2 = staleNames(su);
+
+                store.restartEngine();
+                assertThat(store.statusCode()).as("the engine boots over POST2 and answers /v1/status").isBetween(200, 299);
+                store.stopEngine();
+
+                Rdr229PostDropSchemaFixture.apply(Shape.POST5, su);
+                assertShape(su, Shape.POST5);
+                assertThat(rowCounts(su, world.tenant())).as("POST5 loses no row").isEqualTo(before);
+                assertThat(ctx(su).select(DSL.field(DSL.name("superseded_by_id"), Long.class)).from(DSL.table(DSL.name("nexus", "catalog_collections")))
+                    .where(DSL.field(DSL.name("tenant_id"), String.class).eq(world.tenant()))
+                    .and(DSL.field(DSL.name("name"), String.class).eq(world.tombstone())).fetchOne(0, Long.class)).isEqualTo(world.liveId());
+                assertThat(staleNames(su)).containsAll(stalePost2);
+            }
         }
     }
 
@@ -252,20 +386,52 @@ class Rdr229PostDropSchemaFixtureTest {
             .as("chunk_orphaned_at's primary key is the twin, under its name").isEqualTo("PRIMARY KEY (tenant_id, collection_id, chash)");
         assertThat(PgCatalogProbes.columnNotNull(ctx, "nexus", "catalog_document_chunks", "collection_id")).isTrue();
 
+        // primary keys (contype p): where the name key was the primary key, the shape says which key it is now. A twin's index existing is not
+        // that: the twin exists before promotion, so this reads the constraint
+        for (String table : List.of("taxonomy_meta", "canary_query_ring", "chash_remap", "chunk_orphaned_at", "taxonomy_centroids")) {
+            ArbiterTwins a = ArbiterTwins.ALL.stream().filter(t -> t.table().equals(table)).findFirst().orElseThrow();
+            boolean promoted = shape == Shape.POST5 || table.equals("chunk_orphaned_at");
+            assertThat(primaryKey(ctx, table)).as("%s: the primary key in %s", table, shape)
+                .isEqualTo("PRIMARY KEY (" + (promoted ? a.idColumns() : a.nameColumns()) + ")");
+        }
+
+        // the registry's live indexes: POST5 re-creates both over the id and the lifecycle predicate (a missing re-creation is DROP COLUMN's silent loss)
+        String liveTuple = PgCatalogProbes.indexDef(ctx, "nexus", "catalog_collections_live_tuple_uq");
+        String liveLabel = PgCatalogProbes.indexDef(ctx, "nexus", "idx_catalog_collections_live_label");
+        assertThat(liveTuple).as("%s: catalog_collections_live_tuple_uq", shape).isNotNull().contains("UNIQUE").contains("quarantine");
+        assertThat(liveLabel).as("%s: idx_catalog_collections_live_label", shape).isNotNull().contains("UNIQUE");
+        if (shape == Shape.POST5) {
+            assertThat(liveTuple).contains("superseded_by_id IS NULL").contains("lifecycle_state").doesNotContain("superseded_by = ");
+            assertThat(keyColumns(su, "catalog_collections_live_tuple_uq")).isEqualTo("tenant_id, content_type, owner_id, embedding_model, model_version");
+            assertThat(liveLabel).contains("superseded_by_id IS NULL").doesNotContain("superseded_by = ");
+        } else {
+            assertThat(liveTuple).as("POST2 keeps the registry's own predicate").contains("superseded_by = ");
+        }
+
         // the name-fill triggers and their functions are gone with the columns (step 2 item 6)
         assertThat(nameFillTriggers(ctx)).as("name-fill triggers").isEmpty();
         assertThat(PgCatalogProbes.routineNamesLike(ctx, "nexus", "%\\_name\\_from\\_chunk")).as("name-fill functions").isEmpty();
 
-        // the two views name no dropped column and still answer, with their label column and the appended id
-        assertThat(ctx.fetchCount(DSL.table(DSL.name("nexus", "live_chunks")))).isZero();
-        assertThat(ctx.fetchCount(DSL.table(DSL.name("nexus", "collection_vector_stats")))).isZero();
-        assertThat(PgCatalogProbes.viewDefinition(ctx, "nexus", "live_chunks")).doesNotContain("c.collection <>").doesNotContain("c.collection =");
+        // the two views still answer with their label column and the appended id, and keep security_invoker (a CREATE OR REPLACE without it resets
+        // the option, and a view that runs as its owner bypasses tenant RLS). That no view names a dropped column is DROP COLUMN RESTRICT's own
+        // check, which the apply ran.
+        assertThat(ctx.fetchCount(DSL.table(DSL.name("nexus", "live_chunks")))).as("the query runs (a stale view fails it)").isGreaterThanOrEqualTo(0);
+        assertThat(ctx.fetchCount(DSL.table(DSL.name("nexus", "collection_vector_stats")))).isGreaterThanOrEqualTo(0);
         for (String view : List.of("live_chunks", "collection_vector_stats")) {
             assertThat(PgCatalogProbes.columnNames(ctx, "nexus", view)).as(view).contains("collection", "collection_id");
+            assertThat(PgCatalogProbes.relOptions(ctx, "nexus", view)).as("%s: pg_class.reloptions in %s", view, shape).contains("security_invoker=true");
         }
+
+        // the inventory of bodies this fixture does not redefine: non-empty in both shapes, and the manifest statement triggers are on it
+        assertThat(staleNames(su)).as("%s: staleBodies", shape).isNotEmpty().anyMatch(n -> n.startsWith("clear_orphaned_on_manifest_insert("))
+            .anyMatch(n -> n.startsWith("stamp_chunks_on_manifest_delete(")).anyMatch(n -> n.startsWith("stamp_chunks_on_manifest_update("));
     }
 
-    /** The shape is one the engine's own walk accepts: Liquibase on the migrated store applies nothing and fails on nothing. */
+    /**
+     * The walk over the shape is inert: Liquibase on the migrated store applies nothing and fails on nothing. This is weaker than it reads: every
+     * changeset is already recorded in databasechangelog, so it can fail only for a runAlways changeset (the grants) or a changeset not yet
+     * recorded that names a dropped column. It does NOT show the shape is bootable by the engine; the latched test's restart and a stage B IT do.
+     */
     private static void assertBootsAgain(Connection su) throws Exception {
         DSLContext ctx = ctx(su);
         var changelog = DSL.table(DSL.name("public", "databasechangelog"));
@@ -304,6 +470,35 @@ class Rdr229PostDropSchemaFixtureTest {
             }
         }
         return out;
+    }
+
+    /** {@code pg_get_constraintdef} of the table's primary key, or null when it has none. */
+    private static String primaryKey(DSLContext ctx, String table) {
+        return PgCatalogProbes.constraintDefinitionsIn(ctx, List.of("nexus")).stream()
+            .filter(c -> c.table().equals(table) && c.definition().startsWith("PRIMARY KEY")).map(PgCatalogProbes.ConstraintDefinition::definition)
+            .findFirst().orElse(null);
+    }
+
+    /** The identities of {@link Rdr229PostDropSchemaFixture#staleBodies}, in order. */
+    private static List<String> staleNames(Connection su) {
+        return Rdr229PostDropSchemaFixture.staleBodies(ctx(su)).stream().map(Rdr229PostDropSchemaFixture.StaleBody::function).toList();
+    }
+
+    private static final List<String> COUNTED_TABLES = List.of("catalog_collections", "chunks", "catalog_document_chunks", "chunk_orphaned_at",
+        "topics", "topic_assignments", "taxonomy_meta", "taxonomy_centroids", "catalog_documents", "document_aspects", "document_highlights");
+
+    /** Row counts of one tenant, by table. */
+    private static Map<String, Integer> rowCounts(Connection su, String tenant) {
+        Map<String, Integer> out = new LinkedHashMap<>();
+        for (String t : COUNTED_TABLES) {
+            out.put(t, ctx(su).fetchCount(DSL.table(DSL.name("nexus", t)), DSL.field(DSL.name("tenant_id"), String.class).eq(tenant)));
+        }
+        return out;
+    }
+
+    private static Long supersededById(Connection su, String tenant, String name) {
+        return ctx(su).select(DSL.field(DSL.name("superseded_by_id"), Long.class)).from(DSL.table(DSL.name("nexus", "catalog_collections")))
+            .where(DSL.field(DSL.name("tenant_id"), String.class).eq(tenant)).and(DSL.field(DSL.name("name"), String.class).eq(name)).fetchOne(0, Long.class);
     }
 
     private static final Pattern INDEX_COLUMNS = Pattern.compile("USING \\w+ \\(([^)]*)\\)");

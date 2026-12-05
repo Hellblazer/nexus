@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+package dev.nexus.service;
+
+import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
+import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENT_CHUNKS;
+import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
+import static dev.nexus.service.jooq.nexus.Tables.CHUNK_ORPHANED_AT;
+
+import dev.nexus.service.db.CollectionIds;
+import org.jooq.DSLContext;
+import org.jooq.SQLDialect;
+import org.jooq.impl.DSL;
+import org.testcontainers.containers.PostgreSQLContainer;
+
+import java.net.http.HttpResponse;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.time.OffsetDateTime;
+
+/**
+ * RDR-229 P4.1 Phase 0 (nexus-p2m1x.35, P41-0): a store at P4.1's real starting state, reached by the real engine, for
+ * {@code Rdr229PostDropSchemaFixture} and the stage B boot ITs that use it. Public wrapper over the package-private {@link Rdr229RenameEngine}
+ * (the rename tests' engine harness, which is {@code Main}'s boot in one JVM) and {@link Rdr229RenameRestartPrecondition#reach}: boot, wait for
+ * the stamp moves, restart (the second walk applies the P3.5b changesets), wait for gate 3 to latch ({@code nexus.rdr229_gate_latch}) and for
+ * the name-key drop move ({@code rdr229-name-key-drop}) to complete. Nothing is written by hand: the latch row and the completed move are the
+ * engine's. The one simulated clause is the harness's (gate 3's PCI coverage, answered at its input; {@link Rdr229RenameEngine}).
+ *
+ * <p>The order a stage B IT follows: {@link #reach}, seed ({@link #seedWorld}), {@link #stopEngine}, shape the store with
+ * {@code Rdr229PostDropSchemaFixture.apply(shape, superuser())}, {@link #restartEngine}, then wait for the boot floor to hold and assert a 2xx
+ * ({@link #statusCode}).
+ */
+public final class Rdr229LatchedStore implements AutoCloseable {
+
+    private final Rdr229RenameEngine engine;
+
+    private Rdr229LatchedStore(Rdr229RenameEngine engine) {
+        this.engine = engine;
+    }
+
+    /** The seeded rows' names and ids. */
+    public record World(String tenant, String live, long liveId, String tombstone, long tombstoneId) { }
+
+    /** Boots the harness engine to P4.1's starting state: gate 3 latched, the name-key drop move complete. Fails (never returns a half state) when it does not get there. */
+    public static Rdr229LatchedStore reach() throws Exception {
+        var engine = new Rdr229RenameEngine();
+        try {
+            Rdr229RenameRestartPrecondition.reach(engine).reached().require();
+            if (!engine.moveCompleted(Rdr229RenameEngine.DROP_LABEL)) {
+                throw new AssertionError("the engine reached readiness NONE but the " + Rdr229RenameEngine.DROP_LABEL + " move is not complete");
+            }
+        } catch (Throwable t) {
+            engine.close();
+            throw t;
+        }
+        return new Rdr229LatchedStore(engine);
+    }
+
+    public PostgreSQLContainer<?> container() {
+        return engine.pg;
+    }
+
+    /** A new superuser connection to the store, in autocommit (the caller closes it). */
+    public Connection superuser() throws SQLException {
+        Connection c = engine.pg.createConnection("");
+        c.setAutoCommit(true);
+        return c;
+    }
+
+    /**
+     * Seeds one tenant, with the engine up: a live registry row with its document, chunks, manifest row, topics, assignments, taxonomy rows and
+     * aspects ({@link Rdr229RenameSeeds#full}), a TOMBSTONED registry row (superseded_by and superseded_by_id naming the live one), and a
+     * {@code chunk_orphaned_at} row on one of the live collection's chunks that no manifest row names.
+     */
+    public World seedWorld(String tenant, String live, String tombstone) throws Exception {
+        engine.newTenant(tenant);
+        return engine.su(ctx -> {
+            // the tombstone first: the live-tuple UNIQUE admits one live row per tuple, so it is retired (superseded_by set) before the live row exists,
+            // and names its successor's id once that exists
+            PgContainerHelper.insertCollection(ctx, tenant, tombstone);
+            ctx.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.SUPERSEDED_BY, live).set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, 1L)
+                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.NAME.eq(tombstone)).execute();
+            Rdr229RenameSeeds.full(ctx, tenant, live);
+            long liveId = CollectionIds.require(ctx, tenant, live);
+            long tombstoneId = CollectionIds.require(ctx, tenant, tombstone);
+            ctx.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, liveId)
+                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.NAME.eq(tombstone)).execute();
+            byte[] orphan = ctx.select(CHUNKS.CHASH).from(CHUNKS)
+                .where(CHUNKS.TENANT_ID.eq(tenant)).and(CHUNKS.COLLECTION.eq(live))
+                .andNotExists(ctx.selectOne().from(CATALOG_DOCUMENT_CHUNKS)
+                    .where(CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(CHUNKS.TENANT_ID)).and(CATALOG_DOCUMENT_CHUNKS.CHASH.eq(CHUNKS.CHASH)))
+                .limit(1).fetchOne(CHUNKS.CHASH);
+            if (orphan == null) {
+                throw new IllegalStateException("the seed holds no chunk without a manifest row to orphan");
+            }
+            ctx.insertInto(CHUNK_ORPHANED_AT, CHUNK_ORPHANED_AT.TENANT_ID, CHUNK_ORPHANED_AT.COLLECTION, CHUNK_ORPHANED_AT.CHASH,
+                    CHUNK_ORPHANED_AT.ORPHANED_AT, CHUNK_ORPHANED_AT.EMBEDDING_MODEL, CHUNK_ORPHANED_AT.COLLECTION_ID)
+                .values(tenant, live, orphan, OffsetDateTime.now(), PgContainerHelper.collectionModel(ctx, tenant, live), liveId)
+                .execute();
+            return new World(tenant, live, liveId, tombstone, tombstoneId);
+        });
+    }
+
+    /** Stops the engine, its worker and its passes; the database stays up. */
+    public void stopEngine() {
+        engine.stop();
+    }
+
+    /** Boots the engine again on the same database (a second {@link #stopEngine} is not needed first). */
+    public void restartEngine() throws Exception {
+        engine.restart();
+    }
+
+    /** {@code GET /v1/status} (unauthenticated): the HTTP status the engine answers now. */
+    public int statusCode() throws Exception {
+        HttpResponse<String> r = engine.call("GET", "/v1/status", null, null);
+        return r.statusCode();
+    }
+
+    @Override
+    public void close() {
+        engine.close();
+    }
+
+    /** A typed context over {@code su}, for a test that reads the store. */
+    public static DSLContext ctx(Connection su) {
+        return DSL.using(su, SQLDialect.POSTGRES);
+    }
+}

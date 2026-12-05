@@ -5,7 +5,9 @@
     replaces them. Run before the four name columns drop, after the chunk-family name FKs are gone and the id key is renamed:
 
       item 3  live_chunks and collection_vector_stats without the name arm (the label comes from the registry by id; collection_id stays last).
-              CREATE OR REPLACE VIEW only appends columns, so the column lists are exactly the live views'.
+              CREATE OR REPLACE VIEW only appends columns, so the column lists are exactly the live views'. WITH (security_invoker = true) is part of
+              the statement because a CREATE OR REPLACE without it RESETS the option (the standing rule, RDR-154; vectors-077 sets it): a view that
+              runs as its owner bypasses the tenant RLS of the tables it reads.
       item 5  fk_catalog_chunks_chunk (the renamed id key) DEFERRABLE INITIALLY IMMEDIATE.
 
     Both statements name only id columns, so running them again is a no-op in effect. runAlways, bookkeeping in its own table.
@@ -18,7 +20,7 @@
 
     <changeSet id="rdr229-post2-live-chunks" author="nexus-p2m1x.35" runAlways="true">
         <sql splitStatements="false">
-            CREATE OR REPLACE VIEW nexus.live_chunks AS
+            CREATE OR REPLACE VIEW nexus.live_chunks WITH (security_invoker = true) AS
             SELECT c.tenant_id,
                    r.name AS collection,
                    c.chash,
@@ -44,7 +46,7 @@
 
     <changeSet id="rdr229-post2-collection-vector-stats" author="nexus-p2m1x.35" runAlways="true">
         <sql splitStatements="false">
-            CREATE OR REPLACE VIEW nexus.collection_vector_stats AS
+            CREATE OR REPLACE VIEW nexus.collection_vector_stats WITH (security_invoker = true) AS
             SELECT tenant_id,
                    collection,
                    dim,

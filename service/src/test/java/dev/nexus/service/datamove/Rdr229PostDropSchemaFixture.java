@@ -35,13 +35,13 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
- * RDR-229 P4.1 Phase 0 (nexus-p2m1x.35, P41-0): the schema of a stamped store after P4.1's drops, produced by direct DDL, so the engine's
- * boot (P4.0 stage B, nexus-p2m1x.34) can be exercised against it before the real drop artifacts exist.
+ * RDR-229 P4.1 Phase 0 (nexus-p2m1x.35, P41-0): the schema of a stamped, latched store after P4.1's drops, produced by direct DDL, so the
+ * engine's boot (P4.0 stage B, nexus-p2m1x.34) can be exercised against it before the real drop artifacts exist.
  *
  * <p><b>Test-only, and temporary.</b> P4.1's real drops are the drop move's {@code on_complete} (Phase C, the chunk family), the eleven
  * CONTINUE changesets (Phase E) and the registry changeset (Phase F). When they land, the ITs that use this class switch to them, and a
  * shape-equality test (pg_attribute, pg_index, pg_constraint of a store walked the real way against a store this fixture shaped) keeps the
- * two honest; this class is then deleted. Until then it is the stand-in, and it is as faithful to design §6 steps 2 to 5 as the DDL
+ * two honest; this class is then deleted. Until then it is the stand-in, and it is as faithful to design section 6 steps 2 to 5 as the DDL
  * alone allows.
  *
  * <p><b>The two shapes.</b>
@@ -58,34 +58,58 @@ import java.util.stream.Collectors;
  *
  * <p><b>What it reproduces</b> (what the shape needs to be bootable): the registry name FKs are gone in both shapes (P3.7's state, which
  * P4.1's registration requires); in step 2, the two views {@code live_chunks} and {@code collection_vector_stats} are redefined without
- * the name arm, the chunk-family name FKs drop, {@code fk_catalog_chunks_chunk_id} takes the name {@code fk_catalog_chunks_chunk} and
- * becomes DEFERRABLE INITIALLY IMMEDIATE, the {@code *_name_from_chunk} triggers and their functions drop, the four columns drop with
+ * the name arm and WITH {@code security_invoker = true} (the standing rule, RDR-154; a plain CREATE OR REPLACE would reset it), the
+ * chunk-family name FKs drop, {@code fk_catalog_chunks_chunk_id} takes the name {@code fk_catalog_chunks_chunk} and becomes DEFERRABLE
+ * INITIALLY IMMEDIATE, the name-fill triggers and their functions drop ({@link #NAME_FILL_FUNCTION_PATTERNS}), the four columns drop with
  * RESTRICT, {@code chunk_orphaned_at} promotes its id twin to the primary key under the twin's own name, and
- * {@code catalog_document_chunks.collection_id} is NOT NULL; in step 4, each table's columns drop with RESTRICT, the tables whose name key
- * was a primary key take the id twin as the primary key under the twin's own name ({@code taxonomy_meta}, {@code canary_query_ring},
- * {@code chash_remap}), and {@code taxonomy_centroids} gets a plain primary key on its id key in place of the id UNIQUE; in step 5, the
- * registry's {@code superseded_by} drops, the live-label and live-tuple indexes are re-created over {@code superseded_by_id IS NULL}, the
- * name-model UNIQUE drops and the primary key moves to {@code (tenant_id, collection_id)}.
+ * {@code catalog_document_chunks.collection_id} is NOT NULL; in step 4, the name-fill triggers drop again (the W-B hook), each table's
+ * columns drop with RESTRICT, the tables whose name key was a primary key take the id twin as the primary key under the twin's own name
+ * ({@code taxonomy_meta}, {@code canary_query_ring}, {@code chash_remap}), and {@code taxonomy_centroids} gets a plain primary key on its id
+ * key in place of the id UNIQUE; in step 5, the registry's {@code superseded_by} drops, the live-label and live-tuple indexes are
+ * re-created over {@code superseded_by_id IS NULL}, the name-model UNIQUE drops and the primary key moves to
+ * {@code (tenant_id, collection_id)}. After the DDL, {@code apply} reads the catalog and fails unless every drop-list column of the shape is
+ * absent (only {@code aspect_extraction_queue} may be absent as a table).
  *
- * <p><b>What it does not reproduce.</b> The bodies of the surviving plpgsql functions are NOT redefined (step 2 item 2 is Phase C's: 49
- * census rows and the vectors-085 bodies), so a function that names a dropped column fails with 42703 when it runs; a test that
- * exercises a name-arm SQL function against this fixture sees that, and it is the pg_proc body test's (step 7) to find, not this class's
- * to fix. Also absent: the W-B name-fill triggers (A3a), the {@code catalog_documents} id indexes and the id NOT NULL CHECKs (A1), the
- * promoted-key awareness of {@code partition_ensure_leaf} and the leaf pass (A2), and the {@code rdr229-p41-drop} and
- * {@code rdr229-name-key-drop} rows in {@code nexus.data_moves}. When A3a lands its triggers, {@code *_name_from_chunk} is joined by its
- * own function-name suffix in {@link #NAME_FILL_TRIGGER_FUNCTION}.
+ * <p><b>What it does NOT reproduce, and what a test on it cannot exercise.</b> The bodies of the surviving plpgsql functions are NOT
+ * redefined (step 2 item 2 is Phase C's: 49 census rows and the vectors-085 bodies). {@link #staleBodies} is the executable inventory of the
+ * functions whose source still names a dropped column of the applied shape (a candidate list: a word match on the body, comments and RAISE
+ * statements removed, not proof that the statement fails). The consequence, until Phase C: <b>write routes and the manifest statement
+ * triggers ({@code clear_orphaned_on_manifest_insert}, {@code stamp_chunks_on_manifest_delete}, {@code stamp_chunks_on_manifest_update} on
+ * {@code catalog_document_chunks}, which plan their body even for a zero-row statement) fail with 42703 on EVERY manifest insert, update and
+ * delete of this fixture, and the vectors-085 gc and reaper bodies fail when they reach a row</b>; on an empty store a sweep never reaches
+ * its body, so a green sweep there proves nothing. A stage B IT on this fixture is limited to read routes and read workers; the SQL half
+ * (write routes, gc, reaper) is a Phase C IT. Also absent: the 38 name-kept functions and the {@code hybrid_search} and
+ * {@code taxonomy_ann_query} text overloads (step 5 item 6; a caller of them is green here and 42883 on a real post-drop store), the
+ * W-B name-fill triggers (A3a) unless their function names are added to {@link #NAME_FILL_FUNCTION_PATTERNS}, the {@code catalog_documents}
+ * id indexes and the id NOT NULL CHECKs (A1; NULL ids are accepted here), the promoted-key awareness of {@code partition_ensure_leaf} and
+ * the leaf pass (A2: the post5 centroid primary key is a constraint the pre-A2 leaf code does not read, so a post5 leg that creates a tenant
+ * leaf or runs the leaf pass runs pre-A2 behaviour), the {@code rdr229-p41-drop} data move row, and a partial step-4 state (one CONTINUE
+ * changeset skipped). It is not step 2 under a running engine: the real {@code on_complete} runs inside the engine's transaction, this runs
+ * with the engine stopped.
  *
- * <p><b>Use.</b> A stage B boot IT calls {@link #bootPreDropStore} on a superuser connection to a {@code BootedSchema.startContainer()}
- * database, then {@link #apply(Shape, Connection)} (or the {@code DataSource} form), then starts the engine against the database.
- * {@code apply} refuses with {@link IllegalStateException}, before any DDL, a store that is not stamped (an id CHECK not validated) or
- * whose id twins are not all VALID, so a fixture built on the wrong store cannot claim a shape it does not have. It is not atomic (the
- * statements the test tree may send through jOOQ commit one by one, the rest through test changelogs), so a failure part way leaves a
- * half-shaped store: discard it. It takes the locks DROP COLUMN takes and so wants a quiet store. Calling it again for the same shape
- * does nothing; calling it for {@code POST5} after {@code POST2} does steps 4 and 5.
+ * <p><b>Use</b> (this order; the starting state is P4.1's real one, gate 3 latched and the name-key drop move complete):
+ * <ol>
+ *   <li>Reach the starting state with the real engine, never by writing the rows: {@code dev.nexus.service.Rdr229LatchedStore.reach()}
+ *       boots the harness engine, restarts it (the second walk applies the P3.5b changesets), and waits for the latch row
+ *       ({@code nexus.rdr229_gate_latch}) and the completed {@code rdr229-name-key-drop} move. Seed rows now, through it, if the IT needs data.</li>
+ *   <li>Stop the engine ({@code Rdr229LatchedStore#stopEngine}): the DDL takes locks DROP COLUMN takes and wants a quiet store.</li>
+ *   <li>{@code Rdr229PostDropSchemaFixture.apply(Shape, DataSource | Connection)}. It refuses, before any DDL, a store that is not latched
+ *       (no gate 3 latch row, or no completed name-key drop move), not stamped (an id CHECK absent where its name column is, or not validated,
+ *       or an id twin not VALID), already past the shape (POST2 on a POST5 store), or holding a PCI index whose predicate names a column the
+ *       shape drops (DROP COLUMN would take it silently). {@link #applyShapeOnly} is the explicit opt-out of the latch check, for a DDL test
+ *       of the shape that has no engine ({@link #bootPreDropStore} builds such a store); an IT whose subject is the engine's boot must not
+ *       use it.</li>
+ *   <li>Restart the engine ({@code Rdr229LatchedStore#restartEngine}) and wait for {@code boot_floor} to HOLD, then assert a 2xx. A boot
+ *       IT that asserts only "no 42703" passes on a 503: with the floor closed the engine answers nothing.</li>
+ * </ol>
+ * {@code apply} is not atomic (the statements the test tree may send through jOOQ commit one by one, the rest through test changelogs), so a
+ * failure part way leaves a half-shaped store: discard it. Calling it again for the same shape does nothing; calling it for {@code POST5}
+ * after {@code POST2} does steps 4 and 5; calling it for {@code POST2} on a POST5 store throws.
  *
  * <p>No SQL text in Java (Sam's rule nexus-zrcj7, pinned by RawSqlGateTest and SqlStringLiteralGateTest): the statements with a typed jOOQ form
  * are typed, the catalog reads are typed over pg_catalog, and the ones with no typed form (the two views, ALTER CONSTRAINT, PRIMARY KEY
- * USING INDEX, DROP TRIGGER, DROP FUNCTION) live in test changelogs under {@code db/changelog-test/}, run through {@link PgContainerHelper#runSuperuserTestChangelog}.
+ * USING INDEX, DROP TRIGGER, DROP FUNCTION) live in test changelogs under {@code db/changelog-test/}, run through
+ * {@link PgContainerHelper#runSuperuserTestChangelog}.
  */
 public final class Rdr229PostDropSchemaFixture {
 
@@ -102,10 +126,13 @@ public final class Rdr229PostDropSchemaFixture {
     static final Set<String> CHUNK_FAMILY = Set.of("chunks", "catalog_document_chunks", "chunk_orphaned_at", "topic_assignments");
 
     /**
-     * A name-fill trigger's function, as a LIKE pattern: vectors-079's three end in {@code _name_from_chunk}. The W-B triggers (A3a) add their
-     * function suffix here when they land.
+     * The name-fill trigger functions, as LIKE patterns over {@code pg_proc.proname}: a trigger whose function matches is dropped, then the
+     * function, in step 2 (the chunk family) and again in step 4 (the other tables). vectors-079's three end in {@code _name_from_chunk}. THE
+     * HOOK FOR A3a: the W-B name-fill triggers (nexus-p2m1x.35 A3a, vectors-090) are not on develop yet (the A1/A2 branch carries no vectors-09x
+     * changeset), so their function names are not known here; when A3a lands, its function-name patterns are added to this list, and
+     * {@link #staleBodies} finds any that was missed, because a name-fill function names the column it fills.
      */
-    static final String NAME_FILL_TRIGGER_FUNCTION = "%\\_name\\_from\\_chunk";
+    static final List<String> NAME_FILL_FUNCTION_PATTERNS = List.of("%\\_name\\_from\\_chunk");
 
     private static final String SCHEMA = "nexus";
     private static final String REGISTRY = "catalog_collections";
@@ -192,6 +219,7 @@ public final class Rdr229PostDropSchemaFixture {
 
     // -- apply ------------------------------------------------------------------------------------------------------
 
+    /** {@link #apply(Shape, Connection)} over a connection of {@code ds}. */
     public static void apply(Shape shape, DataSource ds) {
         try (Connection conn = ds.getConnection()) {
             apply(shape, conn);
@@ -202,16 +230,36 @@ public final class Rdr229PostDropSchemaFixture {
 
     /**
      * Shapes the store behind {@code conn} (a superuser, or the owner of the nexus tables) into {@code shape}. Leaves the connection in autocommit.
+     * The store must be at P4.1's starting state: latched and stamped (see the class doc's Use).
      *
-     * @throws IllegalStateException when the store is not stamped or an id twin is not VALID (nothing is changed), or a statement fails (the store
-     *                               is then half-shaped); a DROP COLUMN that finds a dependent this class does not know is the second
+     * @throws IllegalStateException when the store is not latched, not stamped, an id twin is not VALID, the store is already past {@code shape},
+     *                               or a PCI index would be dropped silently (nothing is changed); when a statement fails (the store is then
+     *                               half-shaped, discard it); when a column of the shape is still there afterwards
      */
     public static void apply(Shape shape, Connection conn) {
+        apply(shape, conn, true);
+    }
+
+    /**
+     * {@link #apply(Shape, Connection)} without the latch check: the opt-out for a test of the shape's DDL that has no engine. It still
+     * refuses an unstamped store. An IT whose subject is the engine's boot must use {@link #apply(Shape, Connection)}: a store that never
+     * latched is a state P4.1 never starts from.
+     */
+    public static void applyShapeOnly(Shape shape, Connection conn) {
+        apply(shape, conn, false);
+    }
+
+    private static void apply(Shape shape, Connection conn, boolean requireLatch) {
         List<DropColumn> list = dropList();
         try {
             conn.setAutoCommit(true);
             DSLContext ctx = DSL.using(conn, SQLDialect.POSTGRES);
             requireStamped(ctx);
+            if (requireLatch) {
+                requireLatched(ctx);
+            }
+            requireNotPast(ctx, shape, list);
+            requireNoNamePredicateIndexes(ctx, shape, list);
             Shaper s = new Shaper(conn, ctx, list);
             s.dropNameForeignKeys();
             s.step2ChunkFamily();
@@ -219,6 +267,7 @@ public final class Rdr229PostDropSchemaFixture {
                 s.step4ElevenTables();
                 s.step5Registry();
             }
+            requireShape(ctx, shape, list);
         } catch (IllegalStateException e) {
             throw e;
         } catch (Exception e) {
@@ -226,7 +275,15 @@ public final class Rdr229PostDropSchemaFixture {
         }
     }
 
-    /** The store is what P4.1 starts from: every id CHECK of the tsv that is on its table is validated, and every id twin is VALID. */
+    /** The columns {@code shape} drops, as {@code table.column}. */
+    private static List<DropColumn> droppedBy(Shape shape, List<DropColumn> list) {
+        return list.stream().filter(c -> shape == Shape.POST5 || CHUNK_FAMILY.contains(c.table())).toList();
+    }
+
+    /**
+     * The store is what P4.1 starts from: every id CHECK of the tsv is present and validated wherever its name column is (a CHECK goes with its
+     * name column, so an absent CHECK on a column that is still there is a store that was never stamped), and every id twin is VALID.
+     */
     private static void requireStamped(DSLContext ctx) {
         List<String[]> rows;
         try {
@@ -238,8 +295,14 @@ public final class Rdr229PostDropSchemaFixture {
             if (r[3].equals("-") || !PgCatalogProbes.tableExists(ctx, SCHEMA, r[0])) {
                 continue;
             }
-            if (Boolean.FALSE.equals(PgCatalogProbes.constraintValidated(ctx, r[3]))) {
+            boolean checkExpected = r[4].equals("NOT_NULL") || PgCatalogProbes.columnExists(ctx, SCHEMA, r[0], r[1]);
+            Boolean validated = PgCatalogProbes.constraintValidated(ctx, r[3]);
+            if (Boolean.FALSE.equals(validated)) {
                 throw new IllegalStateException("the store is not stamped: " + r[3] + " on " + r[0] + " is NOT VALID");
+            }
+            if (validated == null && checkExpected) {
+                throw new IllegalStateException("the store is not stamped: " + r[3] + " is absent from " + r[0] + ", which still has "
+                    + (r[4].equals("NOT_NULL") ? "its id column" : "the name column " + r[1]));
             }
         }
         for (IdUniqueIndexPass.Spec spec : IdUniqueIndexPass.SPECS) {
@@ -251,6 +314,120 @@ public final class Rdr229PostDropSchemaFixture {
         if (!IdUniqueIndexPass.allValid(ctx)) {
             throw new IllegalStateException("IdUniqueIndexPass.allValid is false: a waited-for changeset is unrecorded");
         }
+    }
+
+    /**
+     * P4.1 starts from a store whose gate 3 has latched ({@code nexus.rdr229_gate_latch} holds the gate3 row) and whose name-key drop move
+     * ({@code rdr229-name-key-drop}) has completed. Both are read, never written: a fixture that wrote the row would claim a state the engine
+     * never reached, and the boot floor reads exactly these two facts.
+     */
+    static void requireLatched(DSLContext ctx) {
+        Table<?> latch = DSL.table(DSL.name(SCHEMA, "rdr229_gate_latch"));
+        Table<?> moves = DSL.table(DSL.name(SCHEMA, "data_moves"));
+        if (!PgCatalogProbes.tableExists(ctx, SCHEMA, "rdr229_gate_latch")
+            || !ctx.fetchExists(latch, DSL.field(DSL.name("gate"), String.class).eq(CompletionCheck.GATE3))) {
+            throw new IllegalStateException("the store is not latched: nexus.rdr229_gate_latch has no " + CompletionCheck.GATE3
+                + " row. P4.1 starts from a latched store; drive the engine to the latch (Rdr229LatchedStore.reach), do not write the row.");
+        }
+        if (!ctx.fetchExists(moves, DSL.field(DSL.name("label"), String.class).eq(NameKeyDropMove.LABEL),
+            DSL.field(DSL.name("completed_at"), java.time.OffsetDateTime.class).isNotNull())) {
+            throw new IllegalStateException("the store's " + NameKeyDropMove.LABEL + " move is not complete (no nexus.data_moves row of that label"
+                + " with completed_at): P4.1 registers its drop only after the name keys are gone.");
+        }
+    }
+
+    /** POST2 is refused on a store that is already past it: a drop-list column of a table outside the chunk family is already gone. */
+    private static void requireNotPast(DSLContext ctx, Shape shape, List<DropColumn> list) {
+        if (shape != Shape.POST2) {
+            return;
+        }
+        for (DropColumn c : list) {
+            if (!CHUNK_FAMILY.contains(c.table()) && PgCatalogProbes.tableExists(ctx, SCHEMA, c.table())
+                && !PgCatalogProbes.columnExists(ctx, SCHEMA, c.table(), c.column())) {
+                throw new IllegalStateException("the store is already past POST2: " + c.table() + "." + c.column()
+                    + " is gone. A shape cannot be put back.");
+            }
+        }
+    }
+
+    /**
+     * DROP COLUMN silently drops an index whose predicate or key names the column, and a per-collection PCI index ({@code pci_*}) is built over a
+     * name predicate. The fixture does not know what the real drop does about them, so it refuses a store that has one, before any DDL. (None
+     * exists on a store the harness engine reaches the latch with: it runs no PCI reconciler.)
+     */
+    private static void requireNoNamePredicateIndexes(DSLContext ctx, Shape shape, List<DropColumn> list) {
+        for (var index : PgCatalogProbes.indexesIn(ctx, List.of(SCHEMA))) {
+            if (!index.indexname().startsWith("pci_")) {
+                continue;
+            }
+            for (DropColumn c : droppedBy(shape, list)) {
+                if (wordPattern(c.column()).matcher(index.indexdef()).find()) {
+                    throw new IllegalStateException("the PCI index " + index.indexname() + " names " + c.column()
+                        + ", which " + shape + " drops: DROP COLUMN would take it silently. Decide what P4.1 does with it first.");
+                }
+            }
+        }
+    }
+
+    /** After the DDL: every drop-list column of the shape is absent (a table that is absent altogether is {@code aspect_extraction_queue}'s case only). */
+    private static void requireShape(DSLContext ctx, Shape shape, List<DropColumn> list) {
+        for (DropColumn c : droppedBy(shape, list)) {
+            if (!PgCatalogProbes.tableExists(ctx, SCHEMA, c.table())) {
+                if (!c.table().equals("aspect_extraction_queue")) {
+                    throw new IllegalStateException(shape + " left no table " + c.table() + ": only aspect_extraction_queue may be absent");
+                }
+                continue;
+            }
+            if (PgCatalogProbes.columnExists(ctx, SCHEMA, c.table(), c.column())) {
+                throw new IllegalStateException(shape + " left " + c.table() + "." + c.column() + " in place");
+            }
+        }
+    }
+
+    // -- the stale-body inventory ---------------------------------------------------------------------------------------
+
+    /** A function of schema nexus whose source still names a column the applied shape dropped. */
+    public record StaleBody(String function, List<String> columns) { }
+
+    private static final Pattern LINE_COMMENT = Pattern.compile("--[^\\n]*");
+    private static final Pattern BLOCK_COMMENT = Pattern.compile("/\\*.*?\\*/", Pattern.DOTALL);
+    private static final Pattern RAISE_STATEMENT = Pattern.compile("\\braise\\b[^;]*;", Pattern.CASE_INSENSITIVE);
+
+    private static Pattern wordPattern(String name) {
+        return Pattern.compile("(?<![A-Za-z0-9_$])" + Pattern.quote(name) + "(?![A-Za-z0-9_$])");
+    }
+
+    /**
+     * The plpgsql and sql functions of schema nexus whose source names a drop-list column that is absent from the store now (so the answer is
+     * for the shape applied, whichever it is): the bodies P4.1's steps 2 and 5 must redefine or drop, which this fixture does not (class doc).
+     * Comments and RAISE statements are removed first and the match is word-bounded ({@code collection} does not match {@code p_collection}).
+     * A CANDIDATE list: a name that also exists on a table the shape keeps (POST2 keeps eleven tables' {@code collection}), or as a result
+     * column or a JSON key, is listed too. Sorted by function identity.
+     */
+    public static List<StaleBody> staleBodies(DSLContext ctx) {
+        Map<String, Pattern> gone = new LinkedHashMap<>();
+        for (DropColumn c : dropList()) {
+            if (PgCatalogProbes.tableExists(ctx, SCHEMA, c.table()) && !PgCatalogProbes.columnExists(ctx, SCHEMA, c.table(), c.column())) {
+                gone.computeIfAbsent(c.column(), Rdr229PostDropSchemaFixture::wordPattern);
+            }
+        }
+        List<StaleBody> out = new ArrayList<>();
+        PgCatalogProbes.functionDefinitionsIn(ctx, SCHEMA).forEach((identity, f) -> {
+            if (!(f.language().equals("plpgsql") || f.language().equals("sql"))) {
+                return;
+            }
+            String body = RAISE_STATEMENT.matcher(BLOCK_COMMENT.matcher(LINE_COMMENT.matcher(f.body()).replaceAll("")).replaceAll("")).replaceAll("");
+            List<String> hits = new ArrayList<>();
+            gone.forEach((column, p) -> {
+                if (p.matcher(body).find()) {
+                    hits.add(column);
+                }
+            });
+            if (!hits.isEmpty()) {
+                out.add(new StaleBody(identity, List.copyOf(hits)));
+            }
+        });
+        return List.copyOf(out);
     }
 
     /** One application of the DDL, over one connection and one drop list. */
@@ -347,24 +524,7 @@ public final class Rdr229PostDropSchemaFixture {
             PgContainerHelper.runSuperuserTestChangelog(conn, POST2_CHANGELOG, "databasechangelog_test_rdr229_post2", Map.of());
 
             // item 6: the name-fill triggers, then their functions (left behind they would name dropped columns)
-            Set<String> functions = new LinkedHashSet<>();
-            Field<String> proname = DSL.field(DSL.name("p", "proname"), String.class);
-            Field<String> tgname = DSL.field(DSL.name("t", "tgname"), String.class);
-            var triggers = ctx.select(CON_REL_NAME, tgname, proname).from(PG_TRIGGER)
-                .join(PG_CLASS_OF_CONSTRAINT).on(DSL.field(DSL.name("c", "oid")).eq(DSL.field(DSL.name("t", "tgrelid"))))
-                .join(PG_NAMESPACE).on(DSL.field(DSL.name("n", "oid")).eq(DSL.field(DSL.name("c", "relnamespace"))))
-                .join(PG_PROC).on(DSL.field(DSL.name("p", "oid")).eq(DSL.field(DSL.name("t", "tgfoid"))))
-                .where(NSP.eq(SCHEMA)).and(DSL.field(DSL.name("t", "tgisinternal"), Boolean.class).isFalse())
-                .and(proname.like(NAME_FILL_TRIGGER_FUNCTION, '\\'))
-                .orderBy(CON_REL_NAME, tgname)
-                .fetch();
-            for (var t : triggers) {
-                PgContainerHelper.dropTrigger(conn, table(t.get(CON_REL_NAME)), t.get(tgname));
-                functions.add(t.get(proname));
-            }
-            for (String f : functions) {
-                PgContainerHelper.dropFunction(conn, SCHEMA, f);
-            }
+            dropNameFillTriggers();
 
             // the keys that were the name key: remembered before the column takes them
             Set<String> hadNamePrimaryKey = tablesWhoseNameKeyIsThePrimaryKey(CHUNK_FAMILY);
@@ -381,10 +541,37 @@ public final class Rdr229PostDropSchemaFixture {
             ctx.alterTable(table("catalog_document_chunks")).alterColumn(DSL.name("collection_id")).setNotNull().execute();
         }
 
+        /** Every name-fill trigger of schema nexus (function name matching {@link #NAME_FILL_FUNCTION_PATTERNS}), then its function. Idempotent. */
+        void dropNameFillTriggers() throws Exception {
+            Set<String> functions = new LinkedHashSet<>();
+            Field<String> proname = DSL.field(DSL.name("p", "proname"), String.class);
+            Field<String> tgname = DSL.field(DSL.name("t", "tgname"), String.class);
+            Condition named = DSL.falseCondition();
+            for (String pattern : NAME_FILL_FUNCTION_PATTERNS) {
+                named = named.or(proname.like(pattern, '\\'));
+            }
+            var triggers = ctx.select(CON_REL_NAME, tgname, proname).from(PG_TRIGGER)
+                .join(PG_CLASS_OF_CONSTRAINT).on(DSL.field(DSL.name("c", "oid")).eq(DSL.field(DSL.name("t", "tgrelid"))))
+                .join(PG_NAMESPACE).on(DSL.field(DSL.name("n", "oid")).eq(DSL.field(DSL.name("c", "relnamespace"))))
+                .join(PG_PROC).on(DSL.field(DSL.name("p", "oid")).eq(DSL.field(DSL.name("t", "tgfoid"))))
+                .where(NSP.eq(SCHEMA)).and(DSL.field(DSL.name("t", "tgisinternal"), Boolean.class).isFalse())
+                .and(named)
+                .orderBy(CON_REL_NAME, tgname)
+                .fetch();
+            for (var t : triggers) {
+                PgContainerHelper.dropTrigger(conn, table(t.get(CON_REL_NAME)), t.get(tgname));
+                functions.add(t.get(proname));
+            }
+            for (String f : functions) {
+                PgContainerHelper.dropFunction(conn, SCHEMA, f);
+            }
+        }
+
         /** Design section 6 step 4: the eleven tables, one CONTINUE changeset each in the design; here one pass. */
         void step4ElevenTables() throws Exception {
             List<String> eleven = columnsOf.keySet().stream().filter(t -> !CHUNK_FAMILY.contains(t) && !t.equals(REGISTRY)).toList();
             Set<String> hadNamePrimaryKey = tablesWhoseNameKeyIsThePrimaryKey(new LinkedHashSet<>(eleven));
+            dropNameFillTriggers();   // the W-B hook (A3a): a name-fill trigger on one of the eleven would 42703 every insert
             for (String table : eleven) {
                 dropColumns(table);
             }
