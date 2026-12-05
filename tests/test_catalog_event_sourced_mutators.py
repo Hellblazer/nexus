@@ -243,7 +243,10 @@ class TestRenameCollectionEventSourced:
         )
 
         n = cat.rename_collection(old, new)
-        assert n == 2
+        # RDR-229 P3.7 / P4.0: a fresh store has latched gate 3, so the rename is the one-row rename: the registry row takes the new
+        # label and no document row is rewritten (a document carries the collection's id, which a rename keeps). The count of
+        # re-homed document rows is 0; the reads below are the property, that both documents followed the label.
+        assert n == 0
 
         assert len(cat.list_by_collection(new)) == 2
         assert cat.list_by_collection(old) == []

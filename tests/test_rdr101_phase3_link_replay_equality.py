@@ -223,8 +223,12 @@ class TestBulkUnlinkRenameInterleaving:
             f"seed did not land: expected 3 links, snapshot has "
             f"{len(links_before)}"
         )
+        # RDR-229 P3.7 / P4.0: a fresh store has latched gate 3, so the rename is the one-row rename: the registry row takes the new
+        # label and no document row is rewritten (a document carries the collection's id, which a rename keeps). The count of
+        # re-homed document rows is 0; the documents followed the label, which the read below shows.
         renamed = cat.rename_collection(old_coll, new_coll)
-        assert renamed == 3
+        assert renamed == 0
+        assert len(cat.list_by_collection(new_coll)) == 3
         links_after = _link_snapshot(cat, [a, b, c])
         assert links_before == links_after, (
             "rename_collection mutated link rows — "
@@ -278,8 +282,12 @@ class TestBulkUnlinkRenameInterleaving:
         assert links_pre_rename == [], (
             f"bulk_unlink left links behind: {links_pre_rename}"
         )
+        # RDR-229 P3.7 / P4.0: a fresh store has latched gate 3, so the rename is the one-row rename: the registry row takes the new
+        # label and no document row is rewritten (a document carries the collection's id, which a rename keeps). The count of
+        # re-homed document rows is 0; the documents followed the label, which the read below shows.
         renamed = cat.rename_collection(old_coll, new_coll)
-        assert renamed == 2
+        assert renamed == 0
+        assert len(cat.list_by_collection(new_coll)) == 2
         links_post_rename = _link_snapshot(cat, [a, b])
         assert links_pre_rename == links_post_rename, (
             "rename_collection resurrected or mutated link rows; "
