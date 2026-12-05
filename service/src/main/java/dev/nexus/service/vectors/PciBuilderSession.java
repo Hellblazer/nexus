@@ -969,8 +969,9 @@ public final class PciBuilderSession {
          * changes the index's options, then {@code REINDEX INDEX CONCURRENTLY} builds the replacement from them (a REINDEX
          * takes the options of the index it replaces) and swaps it in under the same name, as {@link #reindex} does: the old
          * graph serves until the swap. Only an index {@link #ownsForReindex} accepts is touched. If the REINDEX fails after the
-         * ALTER, the options stand and the next REINDEX of this index builds at them; the anchor reads them from the index
-         * ({@link PciAnchorReads#figures}), so it records what the index has either way.
+         * ALTER, the options stand with no {@code build} recorded in the anchor (the anchor does not read reloptions; only the
+         * remedy's own successful rebuild records them), and the next REINDEX builds at them. {@link PciRedRemedy#decide} then
+         * rebuilds at the target again.
          */
         public DdlOutcome rebuildAt(PciCatalog.Leaf leaf, PciCatalog.Index index, PciCatalog.BuildParams params) {
             if (ended != null) {

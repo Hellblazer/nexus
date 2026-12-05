@@ -206,7 +206,7 @@ final class PciReindexPolicy {
 
     /**
      * A remedy is configured ({@link PciRedRemedyPolicy}) and the index's {@code red_unfixed} predates it: the anchor records no
-     * remedy outcome (no rebuild's {@code build}, no {@code exact_route}, no reason). The hold lifts once, so the red-canary
+     * remedy outcome (no rebuild's {@code build}, no {@code exact_route}, no reason). The hold lifts until the remedy records an outcome (a reason, a build or a route), and the 24 hour floor still gates retries, so the red-canary
      * REINDEX the remedy runs inside can happen; the remedy's own outcome, written by that run, holds it again. With no remedy
      * configured this is false and the hold is what it always was.
      */

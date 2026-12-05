@@ -23,8 +23,9 @@ import dev.nexus.service.db.PgSession;
  *       records {@code red_unfixed} with the reason {@code too_large_for_exact}.
  * </ul>
  *
- * <p>A {@code red_unfixed} recorded before a remedy was configured lifts once ({@link PciReindexPolicy#redUnfixedHolds}), so the
- * red-canary REINDEX the remedy runs inside can happen; what the remedy then writes holds it again. A rebuild that lost to a lock or
+ * <p>A {@code red_unfixed} recorded before a remedy was configured lifts until the remedy records an outcome (a reason, a
+ * build or a route) ({@link PciReindexPolicy#redUnfixedHolds}), so the red-canary REINDEX the remedy runs inside can happen; the
+ * 24 hour floor still gates retries, and what the remedy then writes holds it again. A rebuild that lost to a lock or
  * a deadlock is not held at all and is tried at the next red-canary REINDEX.
  *
  * <p><b>What the evidence does not say.</b>

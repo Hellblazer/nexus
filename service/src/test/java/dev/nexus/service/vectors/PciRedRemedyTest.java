@@ -188,6 +188,14 @@ class PciRedRemedyTest {
     }
 
     @Test
+    void aRebuild_withNoBuildRecorded_neverDropsBelowTheDefaultsOnEitherNumber() {
+        // (8, 200): m below the default 16, ef_construction above the default 64
+        Decision d = PciRedRemedy.decide(new Choice(Remedy.REBUILD, new PciCatalog.BuildParams(8, 200), 1000), BUILT);
+        assertThat(d.kind()).isEqualTo(Decision.Kind.REBUILD);
+        assertThat(d.params()).isEqualTo(new PciCatalog.BuildParams(PciBuilderSession.BUILD_M, 200));
+    }
+
+    @Test
     void onlyTheOutcomesThatSayNothingAboutTheIndex_areRetryable() {
         for (var o : PciBuilderSession.DdlOutcome.values()) {
             boolean expected = o == PciBuilderSession.DdlOutcome.BUSY || o == PciBuilderSession.DdlOutcome.CONNECTION_LOST
