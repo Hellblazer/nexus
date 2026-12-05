@@ -258,8 +258,10 @@ What each measurement shows, and what it does not:
   spend cap for these cases was reached. The recorded 2 of 3 stands because the change in grader cannot move
   those three verdicts: the two passes (`e-2Bw4zZ`, `e-8bW06A`) named T1, T2 and T3 with what each is for in
   their closing text, so they pass under either reading, and the failure (`e-EoZbjL`) named the tiers only in
-  a preview of lesson 2, which the grader's criteria do not count, so it fails under either. A rerun is owed before the grader's verdict on a run that differs from these
-  three is trusted.
+  a preview of lesson 2, which the grader's criteria do not count, so it fails under either. That is a reading
+  of the criteria against the three stored traces; the new grader itself has not judged them. The recorded
+  round also ran on the skill as it stood before the step 5 rewording and the lesson Why edits. A rerun is owed
+  before the grader's verdict on a run that differs from these three is trusted.
 
 ## Layout
 

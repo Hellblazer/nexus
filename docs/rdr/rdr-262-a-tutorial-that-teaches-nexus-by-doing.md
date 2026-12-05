@@ -724,8 +724,9 @@ SKILL.md body, in this order:
    (`SKILL.md:36`; Sam's ruling 2026-12-05, recorded on nexus-c3y18.10);
    right after the Do runs,
    before any result is reported, write a `created:` line for each thing
-   the Do made; run the Check and say pass or
-   fail with the output that decided it, naming any expected skip; on fail,
+   the Do made; run the Check and make its result visible to the learner,
+   in a command's output or in the reply, with the output that decided it,
+   naming any expected skip (`SKILL.md:39`); on fail,
    explain and offer to retry or skip; on a pass, recall the Why in one line
    (the opening reply already taught it) and write
    `lesson_done: <n>` and `next: <n of the following lesson>` (`SKILL.md:39-40`); offer to run the Undo now, under the
