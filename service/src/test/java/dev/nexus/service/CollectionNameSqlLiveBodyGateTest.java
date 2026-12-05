@@ -170,9 +170,10 @@ class CollectionNameSqlLiveBodyGateTest {
     // it reads no name column and parses no name).
     // 169 -> 184: nexus-p2m1x.35 (RDR-229 P4.1 step 0, A3a), vectors-090 adds the fifteen <table>_name_from_id W-B trigger functions. Each reads the
     // row's name column only by NULL, empty and equality tests (to decide whether to set it) and parses no name, so the census is unchanged.
-    // 184 -> 187: nexus-p2m1x.34 (RDR-229 P4.0 option C), vectors-087-1 adds nexus.data_move_reads_every_row, nexus.data_move_on_complete_is_validate_only and
-    // nexus.data_move_complete_on_empty (complete-on-empty data moves); they read pg_catalog and nexus.data_moves by label equality and parse no collection name.
-    static final int LIVE_FUNCTIONS_PIN = 187;
+    // 184 -> 188: nexus-p2m1x.34 (RDR-229 P4.0 option C), vectors-087-1 adds nexus.data_move_reads_every_row, nexus.data_move_on_complete_validates,
+    // nexus.data_move_complete_on_empty_enabled and nexus.data_move_complete_on_empty (complete-on-empty data moves); they read pg_catalog, a text, a setting and
+    // nexus.data_moves by label equality and parse no collection name.
+    static final int LIVE_FUNCTIONS_PIN = 188;
 
     /**
      * The only live overloads: vectors-084's by-id taxonomy_ann_query_<dim> (a trailing {@code p_collection_id bigint}, the form A plan fix)
