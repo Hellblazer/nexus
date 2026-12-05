@@ -7,8 +7,9 @@
 -- owner, an orphan past its grace, a quarantine sibling, a deliberately contradictory registry row) builds it in ONE place,
 -- which breaks in the commit that changes the schema, instead of in a hand-kept INSERT that stays green until a release.
 --
--- Follows the schema through changeset service-tokens-008-1 (the last changeset before the grants blocks of db.changelog-master.xml; it widens
--- the service_tokens scope CHECK by one value, a table nothing here names, nexus-kp0xx; before it, RDR-229 P4.1 step 0, nexus-p2m1x.35:
+-- Follows the schema through changeset vectors-091-2 (the last changeset before the grants blocks of db.changelog-master.xml; vectors-091
+-- adds reembed_jobs.source_embedding_model and its backfill move, a table nothing here names, RDR-229 P4.3; before it, service-tokens-008-1
+-- widens the service_tokens scope CHECK by one value, a table nothing here names, nexus-kp0xx; before it, RDR-229 P4.1 step 0, nexus-p2m1x.35:
 -- vectors-088's id NOT NULL CHECKs are met, every INSERT below supplies its collection_id; vectors-089 redefines the leaf
 -- helper, which nothing here calls; vectors-090's name-from-id triggers leave a row written with its name and id as it is. Before them,
 -- catalog-054-1 drops catalog_collections.legacy_grandfathered, which nothing here names, RDR-229 P4.2; the
