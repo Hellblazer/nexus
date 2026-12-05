@@ -255,7 +255,22 @@ public final class CompletionBootWork implements AutoCloseable {
         if (m != RenameReadiness.Missing.NONE) {
             missing.add(dev.nexus.service.db.RenameRefusedException.wireValue(m));
         }
+        if (!missing.isEmpty()) {
+            // a closed floor with a move that waits for the worker libraries names that cause too: no wait lifts it (RDR-229 P4.0, nexus-p2m1x.34)
+            try {
+                workerCause.get().ifPresent(missing::add);
+            } catch (RuntimeException e) {
+                log.debug("event=boot_floor_worker_cause_unread cause=\"{}\"", e.toString());
+            }
+        }
         return missing.isEmpty() ? BootFloor.State.HELD : BootFloor.State.refused(missing);
+    }
+
+    private volatile java.util.function.Supplier<java.util.Optional<String>> workerCause = java.util.Optional::empty;
+
+    /** Where the floor reads why the data-move worker cannot run a move over a table with rows ({@code DataMoveWorker#libraryCause}); none by default. */
+    public void workerCause(java.util.function.Supplier<java.util.Optional<String>> cause) {
+        this.workerCause = Objects.requireNonNull(cause, "cause");
     }
 
     private RenameReadiness.Missing readinessOrUnreadable() {

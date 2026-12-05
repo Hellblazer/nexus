@@ -29,6 +29,15 @@ public interface BootFloor {
     /** The wire value of the floor's first condition: gate 3 has not latched on this install. */
     String GATE3_LATCH = "gate3_latch";
 
+    /**
+     * The wire value of the floor's cause when the data-move worker's pg_background library is missing and a move over a table with rows waits for
+     * it (RDR-229 P4.0): the bundle needs refreshing ({@code nx upgrade}); waiting does not help.
+     */
+    String PG_BACKGROUND = "pg_background";
+
+    /** As {@link #PG_BACKGROUND}, for any other reason the worker libraries are not installed (a one-role database, a failed install, a missing role). */
+    String DATA_MOVE_LIBRARIES = "data_move_libraries";
+
     /** {@code reason} of the 503 a collection-scoped route answers while the floor is closed. Wire contract. */
     String REASON = HttpUtil.BOOT_FLOOR_REASON;
 

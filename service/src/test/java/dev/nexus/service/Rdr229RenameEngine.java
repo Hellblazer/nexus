@@ -351,6 +351,7 @@ final class Rdr229RenameEngine implements AutoCloseable {
             productionSchedules ? DataMoveWorker.Settings.of(null) : new DataMoveWorker.Settings(Duration.ofMillis(100), Duration.ofMillis(100), 0),
             BackendReaper.newApplicationName("rdr229-rename-engine-" + boots), true);
         worker.onMoveCompleted(check::onMoveCompleted);
+        check.workerCause(worker::libraryCause);   // as Main wires it
         if (productionSchedules) {
             var watched = check;
             worker.hurryWhile(() -> !watched.bootFloor().held());   // as Main wires it
