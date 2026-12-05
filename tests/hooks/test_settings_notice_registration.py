@@ -18,8 +18,10 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time
 from pathlib import Path
 
+from tests._platform import IS_WINDOWS
 from tests.hooks._registered import Box, matching, registrations
 from tests._tmp_root import child_env_with_tmpdir
 
@@ -60,8 +62,16 @@ def test_the_notice_prints_once_on_the_first_prompt_and_never_at_session_start(t
 
 
 #: A drain that cannot run: ``NX_HOOK_PYTHON`` names an interpreter that passes the launcher's probe (``-c ""`` exits 0) and
-#: then exits 3 for the script, so the drain's re-exec lands on it.
-_FAILING_PYTHON = "import sys\nsys.exit(0 if sys.argv[1:2] == ['-c'] else 3)\n"
+#: then, for the script, leaves a marker beside itself and exits 3, so the drain's re-exec lands on it. The marker is the
+#: proof the drain failed on every platform: on Windows ``execv`` is a spawn followed by an exit 0 of the parent
+#: (``_interpreter.py``), so the drain's own exit status cannot show the 3.
+_FAILING_PYTHON = (
+    "import pathlib, sys\n"
+    "if sys.argv[1:2] == ['-c']:\n"
+    "    sys.exit(0)\n"
+    "pathlib.Path(sys.argv[0]).with_name('failing-python.ran').write_text('ran')\n"
+    "sys.exit(3)\n"
+)
 
 
 def test_a_prompt_hook_that_fails_does_not_take_the_notice_with_it(tmp_path: Path) -> None:
@@ -72,6 +82,12 @@ def test_a_prompt_hook_that_fails_does_not_take_the_notice_with_it(tmp_path: Pat
     by_script = {Path(r.hook["args"][-1]).name: r for r in registrations("UserPromptSubmit")}
     assert set(by_script) == {"mailbox_drain.py", "settings_notice.py"}, sorted(by_script)
     drain = box.run(by_script["mailbox_drain.py"].hook, prompt, harness=False, NX_HOOK_PYTHON=str(failing))
-    assert drain.returncode == 3, ("the drain was meant to fail", drain.returncode, drain.stderr)
+    marker = failing.parent / "failing-python.ran"
+    deadline = time.monotonic() + 30  # on Windows the re-exec'd child can outlive the parent that returned
+    while not marker.exists() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert marker.exists(), ("the drain never reached the failing interpreter", drain.returncode, drain.stderr)
+    if not IS_WINDOWS:
+        assert drain.returncode == 3, ("the drain was meant to fail", drain.returncode, drain.stderr)
     notice = box.run(by_script["settings_notice.py"].hook, prompt)
     assert notice.returncode == 0 and _shown(notice) == 1, (notice.returncode, notice.stdout, notice.stderr)
