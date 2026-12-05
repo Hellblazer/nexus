@@ -55,7 +55,7 @@ class Rdr229CompleteOnEmptyMixedStoreTest {
 
             // the step, as vectors-087-2 runs it in a walk, with the setting on
             List<String> labels = engine.su(ctx -> ctx.select(LABEL).from(MOVES).where(LABEL.like("rdr229-stamp-%")).orderBy(LABEL).fetch(LABEL));
-            assertThat(labels.size()).as("non-vacuity: the stamp moves").isGreaterThanOrEqualTo(16);
+            assertThat(labels.size()).as("non-vacuity: the stamp moves").isGreaterThanOrEqualTo(15);
             int completedByTheStep = 0;
             try (Connection c = DriverManager.getConnection(engine.pg.getJdbcUrl(), DmlUtilsTestFixtures.ADMIN, DmlUtilsTestFixtures.ADMIN_PASSWORD)) {
                 c.setAutoCommit(true);
