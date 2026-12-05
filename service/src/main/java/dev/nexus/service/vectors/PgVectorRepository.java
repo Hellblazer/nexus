@@ -1728,6 +1728,10 @@ public final class PgVectorRepository {
             && (sel.byId() ? soleId != null && pciIndexes.hasValidIdIndex(model, tenant, soleId)
                            : pciIndexes.hasValidIndex(model, tenant, colls[0]));
         final boolean walkWide = colls.length == 1 && !indexed;
+        // nexus-enew7: a collection whose index the REINDEX left red may carry an exact route (its anchor): exact up to its own bound.
+        final int routeBound = colls.length != 1 ? 0 : PciExactRoute.maxRows(sel.byId()
+            ? (soleId == null ? java.util.Optional.empty() : pciIndexes.anchorById(model, tenant, soleId))
+            : pciIndexes.anchor(model, tenant, colls[0]));
         // The value the batch sets, as the setter returns it: the one the telemetry and the route label record
         // is the one Postgres was given, never a second computation of it.
         final int[] efSet = {-1};
@@ -1762,7 +1766,7 @@ public final class PgVectorRepository {
                 phases.setupNanos = startNanos - setupStartNanos;
                 phases.efSearch = efSearch;
             }
-            int exactMaxRows = PgSession.searchExactMaxRows();
+            int exactMaxRows = Math.max(PgSession.searchExactMaxRows(), routeBound);
             int probedRows = -1;
             boolean exact = false;
             boolean completed = false;
@@ -1905,7 +1909,8 @@ public final class PgVectorRepository {
                            .where(ch.embeddingModel().eq(model))
                            .and(ch.tenantId().eq(tenant))
                            .and(selected)
-                           .limit(limit + 1)
+                           // saturating: a bound of Integer.MAX_VALUE (a test seam, or an unvalidated source) must not wrap negative
+                           .limit((int) Math.min((long) limit + 1, Integer.MAX_VALUE))
                            .asTable("probe"));
     }
 

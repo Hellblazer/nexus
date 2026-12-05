@@ -133,6 +133,9 @@ final class TenantKeyedStateTables {
         notKeyed.put("EngineJobs.Job.state", "a job's lifecycle enum (running, done, failed); no tenant's data, and the "
             + "job that holds it is evicted under EngineJobs.jobs");
         notKeyed.put("NexusService.chunkKeysSweepForTests", TEST_HOOK);
+        notKeyed.put("PciRedRemedyPolicy.override", TEST_HOOK);
+        notKeyed.put("PciAnchorLedger.afterWrite", "a callback the reconciler installs once at construction (refresh the index sweep after an "
+            + "anchor write, nexus-enew7); it holds no tenant's data");
         notKeyed.put("CollectionTupleLock.Tuple.tenantId", "one component of a tuple a caller passes to take a per-tuple "
             + "advisory lock for that transaction; never stored, so a tenant reset has nothing to drop");
         notKeyed.put("RestoreIdFill.Filled.map", "one restore load's source-to-target id map, a value returned from a table's fill and dropped when the load ends (RDR-229 P3.11); never cached");
