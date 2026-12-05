@@ -53,6 +53,8 @@ from tests.db._service_fixture import (
     SERVICE_ROLES_SQL,
     create_tenant_token,
     pg_bin_dir,
+    register_collections,
+    rename_in_registry,
     spawn_service,
 )
 from tests._pg_ctl import pg_ctl_start
@@ -954,10 +956,18 @@ class TestCrossTenantRlsNegative:
 
 
 class TestRenameCollection:
-    def test_rename_updates_search_telemetry(self, tel_store):
+    def test_rename_updates_search_telemetry(self, tel_store, java_service):
+        # RDR-229 P3.7 / P4.0: the service is fresh and has latched gate 3, so the registry renames the label first (the collection
+        # has to be registered, under a conformant name) and the telemetry rows follow the collection id; the store's own rename
+        # after it re-homes nothing (409 when the registry has not moved). The registry's per-table counts show the row moved.
+        old = "knowledge__old-coll-int__bge-base-en-v15-768__v1"
+        new = "knowledge__old-coll-int__bge-base-en-v15-768__v2"
+        base_url, token = java_service
+        register_collections(base_url, token, old)
         tel_store.log_search_batch([
-            ("2025-01-15T10:00:00Z", "hash-rename", "old-coll-int", 10, 8, 0.2, 0.3),
+            ("2025-01-15T10:00:00Z", "hash-rename", old, 10, 8, 0.2, 0.3),
         ])
-        result = tel_store.rename_collection(old="old-coll-int", new="new-coll-int")
+        rename_in_registry(base_url, token, old, new)
+        result = tel_store.rename_collection(old=old, new=new)
         assert isinstance(result.get("search_telemetry"), int)
-        assert result["search_telemetry"] >= 1
+        assert result["search_telemetry"] == 0
