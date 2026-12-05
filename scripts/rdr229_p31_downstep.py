@@ -16,6 +16,11 @@ holds back while a tombstone with a blank model_version has no superseded_by_id 
 held back here on the same condition, with a NOTICE; the operator runs the re-add again once that move has completed. The
 runbook runs it after the redeploy and before it releases the pause.
 
+RDR-229 P4.1 (nexus-p2m1x.35, plan K5): the down-step refuses once nexus.data_moves holds a row labelled rdr229-p41-drop, from the move's
+registration and whatever the row's state (SQLSTATE 55000, before any statement that changes a constraint), and so do the vectors-068
+rollbacks. After the drop the name columns the CHECKs name are gone, and between registration and completion the move's on_complete relies on
+the CHECKs. The pause is not refused: it only holds moves, and the runbook releases it with the unpause when the down-step refuses.
+
 The constraint names come from service/src/main/resources/db/rdr229/p31-checks.tsv, the list the changesets, the
 completion check and this script share, so a table added to it is added to both, and from p41-idnn-checks.tsv, the
 id NOT NULL CHECKs of vectors-088 (RDR-229 P4.1 step 0): a pre-P3.1 engine's writes (a name and no id) violate those as they
@@ -62,6 +67,14 @@ REVALIDATE_END = "<!-- p41-revalidate:end -->"
 
 # What paused_by says, so the unpause releases only the rows this procedure paused and never an operator's own hold.
 PAUSED_BY = "rdr229 down-step"
+
+# RDR-229 P4.1 (P41-A7, nexus-p2m1x.35, plan K5): the label the drop move registers under. From its registration the down-step refuses, and so
+# do the vectors-068 rollbacks (tests/test_rdr229_p31_downstep.py compares the changelog text with this constant).
+P41_DROP_LABEL = "rdr229-p41-drop"
+P41_REFUSAL = (
+    "rdr229 down-step refused: the P4.1 drop move (" + P41_DROP_LABEL + ") is registered, so the CHECKs this script removes are the ones its "
+    "on_complete relies on, and once it completes the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm"
+)
 
 # vectors-068-19's precondition, word for word (tests/test_rdr229_p31_downstep.py compares it with the changeset text).
 SUPERSEDED_HELD_BACK = "c.superseded_by <> '' AND c.superseded_by_id IS NULL AND c.model_version = ''"
@@ -134,7 +147,21 @@ def generate_down_step(list_text: str, p41_text: str | None = None) -> str:
         "-- no id (a NULL id passes a MATCH SIMPLE foreign key), and each twin copies its name key's delete action, so an",
         "-- old engine runs unchanged. The validation moves' on_completes are existence-guarded (pg_constraint), so a twin",
         "-- that is absent is a no-op and not a 42704.",
+        "--",
+        "-- RDR-229 P4.1 (nexus-p2m1x.35, plan K5): it REFUSES, before any statement that changes a constraint, once the registry of",
+        f"-- moves holds a row labelled {P41_DROP_LABEL}, whatever that row's state: from the move's registration its on_complete relies",
+        "-- on these CHECKs, and once it has completed the name columns they name are gone. psql --single-transaction with ON_ERROR_STOP",
+        "-- then stops with SQLSTATE 55000 and changes nothing. If the pause was already applied, release it with the unpause.",
         "SET LOCAL lock_timeout = '5s';",
+        "DO $refuse$",
+        "BEGIN",
+        "    IF to_regclass('nexus.data_moves') IS NOT NULL THEN",
+        f"        IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = '{P41_DROP_LABEL}') THEN",
+        f"            RAISE EXCEPTION '{P41_REFUSAL}' USING ERRCODE = '55000';",
+        "        END IF;",
+        "    END IF;",
+        "END",
+        "$refuse$;",
     ]
     lines += [f"ALTER TABLE IF EXISTS nexus.{table} DROP CONSTRAINT IF EXISTS {constraint};" for table, constraint in rows]
     return "\n".join(lines) + "\n"

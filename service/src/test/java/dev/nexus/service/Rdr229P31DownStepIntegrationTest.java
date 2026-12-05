@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 package dev.nexus.service;
 
+import static dev.nexus.service.jooq.nexus.Tables.DATA_MOVES;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 
@@ -255,5 +256,101 @@ class Rdr229P31DownStepIntegrationTest {
         } finally {
             RetiredAspectQueueTable.drop(ctx);
         }
+    }
+
+    // ---- RDR-229 P4.1 (P41-A7, nexus-p2m1x.35, plan K5): the refusals -------------------------------------------------------------------
+
+    private static final String P41_DROP = "rdr229-p41-drop";
+
+    /** Each listed constraint name with the number of pg_constraint rows (parent and leaf copies) that bear it. */
+    private Map<String, Integer> listedConstraintRows() throws IOException {
+        Map<String, Integer> out = new java.util.TreeMap<>();
+        for (Row r : checks()) out.put(r.constraint(), constraintRows(r.constraint()));
+        return out;
+    }
+
+    private void registerMove(String label, java.util.function.Consumer<org.jooq.InsertSetMoreStep<dev.nexus.service.jooq.nexus.tables.records.DataMovesRecord>> more) {
+        var step = ctx.insertInto(DATA_MOVES)
+            .set(DATA_MOVES.LABEL, label)
+            .set(DATA_MOVES.TEMPLATE, "the template text of a move")
+            .set(DATA_MOVES.DRIVING_SCHEMA, "nexus")
+            .set(DATA_MOVES.DRIVING_TABLE, "chunks")
+            .set(DATA_MOVES.CHUNK_SIZE, 1000)
+            .set(DATA_MOVES.SLEEP_MS, 50)
+            .set(DATA_MOVES.STATEMENT_TIMEOUT_MS, 1400)
+            .set(DATA_MOVES.VERIFICATION, "the verification query of a move")
+            .set(DATA_MOVES.CHANGESET_ID, "engine:" + P41_DROP + ":test");
+        more.accept(step);
+        step.execute();
+    }
+
+    @Test
+    void onceTheP41DropMoveIsRegisteredTheDownStepRefusesInEveryStateOfThatRowAndChangesNothing() throws Exception {
+        Map<String, Integer> before = listedConstraintRows();
+        assertThat(before.values().stream().mapToInt(Integer::intValue).sum()).as("non-vacuity: constraints exist before").isGreaterThan(19);
+        record State(String name, java.util.function.Consumer<org.jooq.InsertSetMoreStep<dev.nexus.service.jooq.nexus.tables.records.DataMovesRecord>> set) { }
+        List<State> states = List.of(
+            new State("just registered", m -> { }),
+            new State("paused", m -> m.set(DATA_MOVES.PAUSED_AT, OffsetDateTime.now()).set(DATA_MOVES.PAUSED_BY, "rdr229 down-step")),
+            new State("failed", m -> m.set(DATA_MOVES.FAILED_AT, OffsetDateTime.now()).set(DATA_MOVES.FAILURE, "a failure")),
+            new State("completed", m -> m.set(DATA_MOVES.COMPLETED_AT, OffsetDateTime.now())));
+        for (State state : states) {
+            registerMove(P41_DROP, state.set());
+            try {
+                assertThat(sqlState(this::runDownStep)).as("the down-step with the drop move %s", state.name())
+                    .startsWith("55000").contains("down-step refused").contains(P41_DROP);
+                assertThat(listedConstraintRows()).as("a refused down-step changes no constraint (%s)", state.name()).isEqualTo(before);
+            } finally {
+                ctx.deleteFrom(DATA_MOVES).where(DATA_MOVES.LABEL.eq(P41_DROP)).execute();
+            }
+        }
+    }
+
+    @Test
+    void theDownStepIsUnchangedWhenNoRowBearsTheP41DropLabel_aNeighbouringLabelDoesNotRefuseIt() throws Exception {
+        // the label is matched exactly: a move that merely begins with it, or any other rdr229 move, is not the drop move
+        registerMove(P41_DROP + "-not-this-one", m -> { });
+        registerMove("rdr229-p41-dro", m -> { });
+        try {
+            Map<String, Integer> before = listedConstraintRows();
+            assertThat(before.values().stream().mapToInt(Integer::intValue).sum()).as("non-vacuity").isGreaterThan(19);
+            runDownStep();
+            assertThat(listedConstraintRows().values()).as("every listed constraint is gone").containsOnly(0);
+        } finally {
+            ctx.deleteFrom(DATA_MOVES).where(DATA_MOVES.LABEL.in(P41_DROP + "-not-this-one", "rdr229-p41-dro")).execute();
+        }
+    }
+
+    @Test
+    void everyVectors068RollbackRefusesOnceTheP41DropMoveIsRegistered_andRunsAsBeforeWithoutIt() throws Exception {
+        List<String> changesets = new ArrayList<>();
+        for (int i = 1; i <= 19; i++) if (i != 2 && i != 17) changesets.add("vectors-068-" + i);   // 068-2 and 068-17 have an empty rollback
+        Map<String, Integer> before = listedConstraintRows();
+        assertThat(before.values().stream().mapToInt(Integer::intValue).sum()).as("non-vacuity: constraints exist before").isGreaterThan(19);
+
+        registerMove(P41_DROP, m -> { });
+        int refused = 0;
+        try {
+            for (String id : changesets) {
+                String outcome = sqlState(() -> PgContainerHelper.replayChangesetRollback(su, P31CheckReplay.CHANGELOG, id));
+                assertThat(outcome).as("the rollback of %s with the drop move registered", id).startsWith("55000").contains("rollback refused");
+                refused++;
+            }
+            assertThat(listedConstraintRows()).as("no refused rollback dropped anything").isEqualTo(before);
+        } finally {
+            ctx.deleteFrom(DATA_MOVES).where(DATA_MOVES.LABEL.eq(P41_DROP)).execute();
+        }
+        assertThat(refused).as("non-vacuity: every rollback that drops something was tried").isEqualTo(17);
+
+        // without the drop move they run as before, in the reverse order a Liquibase rollback runs them (068-1's registry key is the target
+        // of the later id-twin foreign keys, so alone on a store at head it fails on that dependency, and not with the refusal)
+        List<String> reversed = new ArrayList<>(changesets);
+        java.util.Collections.reverse(reversed);
+        for (String id : reversed) {
+            String outcome = sqlState(() -> PgContainerHelper.replayChangesetRollback(su, P31CheckReplay.CHANGELOG, id));
+            if (id.equals("vectors-068-1")) assertThat(outcome).as("068-1 is not refused by the drop move").doesNotStartWith("55000");
+            else assertThat(outcome).as("the rollback of %s without the drop move", id).isEqualTo("ok");
+        }
+        assertThat(listedConstraintRows().values()).as("without the drop move the rollbacks drop every listed constraint").containsOnly(0);
     }
 }

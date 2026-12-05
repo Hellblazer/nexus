@@ -90,7 +90,9 @@ UPDATE nexus.data_moves SET paused_at = now(), paused_by = 'rdr229 down-step'
 3. **Run the down-step.** As `nexus_admin`, in one transaction. The engine may keep serving while it runs: each statement waits
    at most 5 s for its lock and the whole transaction fails if one cannot get it, so re-run in a quieter moment rather than
    raising the timeout. `chunks` and `taxonomy_centroids` are partitioned; dropping a constraint on the parent drops its copies
-   on every leaf, and the test for this file asserts it. `psql -X -v ON_ERROR_STOP=1 --single-transaction -f p31-downstep.sql`
+   on every leaf, and the test for this file asserts it. **The down-step refuses (SQLSTATE 55000, nothing changed) once `data_moves` holds a row labelled
+   `rdr229-p41-drop`**, from that move's registration and whatever its state: its on_complete relies on these CHECKs, and after it completes the name columns they name are gone. Then there is no
+   down-step: the way back is the PITR point taken before the arm. Release the pause of step 2 with the unpause (step 8's statement) and stop. `psql -X -v ON_ERROR_STOP=1 --single-transaction -f p31-downstep.sql`
    runs this text, or paste it:
 
 <!-- p31-downstep:begin -->
@@ -112,7 +114,21 @@ UPDATE nexus.data_moves SET paused_at = now(), paused_by = 'rdr229 down-step'
 -- no id (a NULL id passes a MATCH SIMPLE foreign key), and each twin copies its name key's delete action, so an
 -- old engine runs unchanged. The validation moves' on_completes are existence-guarded (pg_constraint), so a twin
 -- that is absent is a no-op and not a 42704.
+--
+-- RDR-229 P4.1 (nexus-p2m1x.35, plan K5): it REFUSES, before any statement that changes a constraint, once the registry of
+-- moves holds a row labelled rdr229-p41-drop, whatever that row's state: from the move's registration its on_complete relies
+-- on these CHECKs, and once it has completed the name columns they name are gone. psql --single-transaction with ON_ERROR_STOP
+-- then stops with SQLSTATE 55000 and changes nothing. If the pause was already applied, release it with the unpause.
 SET LOCAL lock_timeout = '5s';
+DO $refuse$
+BEGIN
+    IF to_regclass('nexus.data_moves') IS NOT NULL THEN
+        IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN
+            RAISE EXCEPTION 'rdr229 down-step refused: the P4.1 drop move (rdr229-p41-drop) is registered, so the CHECKs this script removes are the ones its on_complete relies on, and once it completes the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000';
+        END IF;
+    END IF;
+END
+$refuse$;
 ALTER TABLE IF EXISTS nexus.catalog_collections DROP CONSTRAINT IF EXISTS catalog_collections_superseded_by_id_check;
 ALTER TABLE IF EXISTS nexus.chunks DROP CONSTRAINT IF EXISTS chunks_collection_id_check;
 ALTER TABLE IF EXISTS nexus.chunks DROP CONSTRAINT IF EXISTS chunks_collection_id_not_null;

@@ -69,8 +69,10 @@ def test_the_generated_down_step_drops_every_listed_constraint_once_and_only_tho
     assert len(re.findall(r"DROP CONSTRAINT", sql)) == 31
     # The statements the operator relies on: a bounded lock wait and a safe re-run (IF EXISTS on table and constraint).
     assert "SET LOCAL lock_timeout = '5s';" in sql
-    for forbidden in ("DROP COLUMN", "DROP TABLE", "DELETE", "UPDATE ", "TRUNCATE", "data_moves"):
+    for forbidden in ("DROP COLUMN", "DROP TABLE", "DELETE", "UPDATE ", "INSERT ", "TRUNCATE"):
         assert forbidden not in sql, f"the down-step must leave the id columns, the identity column and data_moves alone: {forbidden}"
+    # data_moves is read once, by the P4.1 refusal (below), and never written
+    assert len(re.findall(r"data_moves", sql)) == 2 and "FROM nexus.data_moves WHERE label = 'rdr229-p41-drop'" in sql
 
 
 def test_the_down_step_follows_the_list_not_a_copy_of_it():
@@ -433,3 +435,74 @@ def test_the_runbook_revalidate_query_is_generated_from_the_p41_list_and_drift_i
     stale = text.replace(block, stale_block, 1)
     problems = mod.runbook_problems(stale, LIST.read_text(encoding="utf-8"), p41)
     assert any("re-validate" in p for p in problems), problems
+
+
+# ── P4.1 refusal (RDR-229 P4.1, P41-A7, nexus-p2m1x.35; plan K5 stricter than D13) ──────────────────────────────────────────────────
+
+P41_LABEL = "rdr229-p41-drop"
+CHANGELOG_DIR = ROOT / "service" / "src" / "main" / "resources" / "db" / "changelog"
+
+
+def test_the_down_step_refuses_from_the_registration_of_the_p41_drop_move_and_before_any_statement_that_changes_a_constraint():
+    """Once nexus.data_moves holds a row labelled rdr229-p41-drop (from registration: a down-step between registration and completion
+    removes the CHECKs the move's on_complete relies on, and after completion the name columns the CHECKs name are gone) the SQL raises
+    before its first DROP CONSTRAINT, so a psql --single-transaction run changes nothing."""
+    mod = _load()
+    sql = mod.generate_down_step(LIST.read_text(encoding="utf-8"), P41_LIST.read_text(encoding="utf-8"))
+    guard_at = sql.index(f"label = '{P41_LABEL}'")
+    first_drop = sql.index("DROP CONSTRAINT")
+    assert guard_at < first_drop, "the refusal comes before the first statement that changes a constraint"
+    block = sql[sql.rindex("DO $", 0, guard_at): sql.index("$refuse$;", guard_at) + len("$refuse$;")]
+    flat = " ".join(block.split())
+    assert "RAISE EXCEPTION" in flat and "USING ERRCODE = '55000'" in flat
+    # any row of that label refuses, whatever its state (registered, paused, failed or completed): no state column is read
+    for column in ("completed_at", "failed_at", "paused_at"):
+        assert column not in flat, f"the refusal must not wait on {column}"
+    # a store with no registry of moves has nothing to refuse on (the nested IF: a missing table is not planned)
+    assert "to_regclass('nexus.data_moves') IS NOT NULL" in flat
+    # the operator is told what to do instead
+    assert "rdr-229-p41" in flat or "PITR" in flat
+
+
+def test_the_refusal_is_in_the_script_and_the_committed_sql_and_the_runbook_copy():
+    mod = _load()
+    assert mod.P41_DROP_LABEL == P41_LABEL
+    assert f"label = '{P41_LABEL}'" in SQL.read_text(encoding="utf-8")
+    text = RUNBOOK.read_text(encoding="utf-8")
+    assert f"label = '{P41_LABEL}'" in text, "the runbook's embedded down-step carries the refusal"
+    assert mod.runbook_problems(text, LIST.read_text(encoding="utf-8"), P41_LIST.read_text(encoding="utf-8")) == []
+    flat = " ".join(text.split())
+    assert "refuses" in flat and P41_LABEL in flat, "the runbook says the down-step refuses once the drop move is registered"
+
+
+def test_the_readd_does_not_carry_the_refusal_and_the_pause_is_unchanged():
+    """The re-add runs after a down-step that ran, so a store that registered the drop move never reaches it; the pause is the
+    stamp-move hold and stays one UPDATE (the runbook releases it with the unpause if the down-step refuses)."""
+    mod = _load()
+    assert P41_LABEL not in mod.generate_readd(LIST.read_text(encoding="utf-8"), P41_LIST.read_text(encoding="utf-8"))
+    assert P41_LABEL not in mod.generate_pause()
+
+
+def _vectors_068_rollbacks() -> dict[str, str]:
+    """changeset id -> the text of its <rollback> element, read from the changelog file."""
+    text = (CHANGELOG_DIR / "vectors-068-collection-id-expand.xml").read_text(encoding="utf-8")
+    out = {}
+    for m in re.finditer(r'<changeSet id="(vectors-068-\d+)".*?</changeSet>', text, re.S):
+        r = re.search(r"<rollback>(.*?)</rollback>", m.group(0), re.S)
+        out[m.group(1)] = r.group(1) if r else ""
+    return out
+
+
+def test_every_vectors_068_rollback_that_drops_something_refuses_first_once_the_p41_drop_move_exists():
+    rollbacks = _vectors_068_rollbacks()
+    assert len(rollbacks) == 19, "non-vacuity: the 19 changesets of vectors-068 were read"
+    with_body = {k: v for k, v in rollbacks.items() if "DROP CONSTRAINT" in v}
+    assert len(with_body) == 17, "non-vacuity: 17 rollbacks drop constraints (068-2 and 068-17 have an empty rollback)"
+    for changeset, body in with_body.items():
+        guard_at = body.find(f"label = '{P41_LABEL}'")
+        assert guard_at >= 0, f"{changeset}: its rollback does not refuse once the P4.1 drop move exists"
+        assert guard_at < body.index("DROP CONSTRAINT"), f"{changeset}: the refusal comes after a DROP"
+        assert "RAISE EXCEPTION" in body and "55000" in body
+        assert "to_regclass('nexus.data_moves') IS NOT NULL" in body
+    for changeset in ("vectors-068-2", "vectors-068-17"):
+        assert not rollbacks[changeset].strip(), f"{changeset} has nothing to roll back and must stay empty"
