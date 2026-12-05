@@ -1647,10 +1647,10 @@ def _run_visible_outside_manifest(
             t3 = make_t3()
         listing = list(t3.list_collections())
         retired_skipped = RetiredSkips("catalog_doctor_visible_outside_manifest")
-        names = sorted(
+        names = sorted({  # a set: the census is by label, so a tombstone sharing a live row's label is the same census
             c["name"] for c in listing
             if c.get("content_type") == _VISIBLE_CHECK_CONTENT_TYPE and c.get("lifecycle_state") != "quarantine"
-        )
+        })
         # A listing row with no content_type has no catalog row behind it (RDR-229 P2.9): counted, not read as
         # "no knowledge collection here".
         report["unrowed_collections"] = sum(1 for c in listing if not c.get("content_type"))

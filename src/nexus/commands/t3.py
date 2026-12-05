@@ -1017,9 +1017,8 @@ def backfill_manifest_cmd(
         collections_to_process = [collection]
     else:
         # All collections registered in the catalog.
-        collections_to_process = [
-            c["name"] for c in cat.list_collections()
-        ]
+        # One per label (dict.fromkeys keeps registry order): a label a tombstone shares with a live row is backfilled by label once.
+        collections_to_process = list(dict.fromkeys(c["name"] for c in cat.list_collections()))
         if not collections_to_process:
             click.echo("No collections registered in catalog; nothing to do.")
             return
@@ -1791,10 +1790,10 @@ def census_manifest_less_cmd(
             # on, which this verb must not change. strict=True re-raises
             # instead, so exit 3 below can mean "listed zero collections",
             # never "the listing itself failed".
-            names = [
+            names = list(dict.fromkeys(  # one census per label: a tombstone sharing a live row's label is the same by-label census
                 c["name"] for c in t3_db.list_collections(strict=True, routing=True)  # routing rows carry lifecycle_state
                 if c.get("lifecycle_state") != "quarantine"
-            ]
+            ))
         except VectorServiceError as exc:
             click.echo(f"Failed to list T3 collections: {exc}", err=True)
             # Review round 2 CRITICAL: this used to sys.exit before the
