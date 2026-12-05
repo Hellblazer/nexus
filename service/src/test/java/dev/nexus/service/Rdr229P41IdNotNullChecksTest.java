@@ -10,6 +10,7 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import dev.nexus.service.datamove.IdNotNullSignal;
 import dev.nexus.service.db.SchemaMigrator;
 import liquibase.Contexts;
 import liquibase.LabelExpression;
@@ -144,6 +145,111 @@ class Rdr229P41IdNotNullChecksTest {
             assertThatCode(() -> SchemaMigrator.migrate(f.adminDs)).doesNotThrowAnyException();
             assertThat(PgCatalogProbes.constraintValidated(ctx, c.constraint())).as("repaired: the next boot validates").isTrue();
             assertThat(recorded(ctx, c.validateId())).isTrue();
+        }
+    }
+
+    // ── a row with an empty name and no id (the A1 fix round, critique C1) ──────────────────────────────────────
+
+    /**
+     * -13 to -20 carry the same no-violator arm -21 has, and an onFailMessage that names the skip's cause, so a table that still holds a
+     * NULL id is skipped by its precondition and never reaches a VALIDATE that scans and raises 23514 at every boot.
+     */
+    @Test
+    void everyContinueValidatorCarriesANoViolatorArmAndANamedCause() throws Exception {
+        String xml;
+        try (var in = getClass().getClassLoader().getResourceAsStream(CHANGELOG)) {
+            xml = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+        List<String[]> all = new ArrayList<>();
+        for (Check c : CONTINUE_VALIDATED) {
+            all.add(new String[] {c.validateId(), c.table(), c.idColumn()});
+        }
+        all.add(new String[] {QUEUE_VALIDATE, "aspect_extraction_queue", "collection_id"});
+        for (String[] v : all) {
+            int a = xml.indexOf("<changeSet id=\"" + v[0] + "\"");
+            assertThat(a).as("%s is in the changelog", v[0]).isGreaterThanOrEqualTo(0);
+            String seg = xml.substring(a, xml.indexOf("</changeSet>", a));
+            String pre = seg.substring(seg.indexOf("<preConditions"), seg.indexOf("</preConditions>"));
+            assertThat(pre).as("%s: the no-violator arm", v[0])
+                .contains("NOT EXISTS (SELECT 1 FROM nexus." + v[1] + " WHERE " + v[2] + " IS NULL)");
+            assertThat(pre).as("%s: the cause is named", v[0]).contains("onFailMessage=\"vectors-088 id NOT NULL validation skipped").contains("NULL id");
+        }
+    }
+
+    /**
+     * ('' , NULL) is allowed by the P3.1 NAME_ID CHECK and refused by this one, so a row that predates the CHECK keeps it NOT VALID, cannot
+     * be updated, and its changeset is skipped by the precondition, unrecorded, at every boot. The boot signal names the CHECK while it is
+     * open and stops naming it once the row is gone and the next boot validates it.
+     */
+    @Test
+    void aBlankNameRowWithNoId_keepsTheCheckNotValid_isSkippedByTheArm_andIsNamedByTheBootSignal() throws Exception {
+        try (Fixture f = Fixture.fresh()) {
+            DSLContext ctx = f.superuser();
+            Check c = CONTINUE_VALIDATED.get(0);   // document_aspects
+            ctx.alterTable(DOCUMENT_ASPECTS).dropConstraint(c.constraint()).execute();
+            ctx.set(DSL.name("session_replication_role"), DSL.inline("replica")).execute();
+            ctx.insertInto(DOCUMENT_ASPECTS)   // the P3.1 NAME_ID CHECK admits it: NULLIF('', '') IS NULL = (id IS NULL)
+                .set(DOCUMENT_ASPECTS.TENANT_ID, "p41blank").set(DOCUMENT_ASPECTS.COLLECTION, "")
+                .set(DOCUMENT_ASPECTS.SOURCE_PATH, "/blank.md").set(DOCUMENT_ASPECTS.EXTRACTED_AT, OffsetDateTime.now())
+                .set(DOCUMENT_ASPECTS.MODEL_VERSION, "v").set(DOCUMENT_ASPECTS.EXTRACTOR_NAME, "x").set(DOCUMENT_ASPECTS.DOC_ID, "blank1")
+                .set(DOCUMENT_ASPECTS.SOURCE_URI, "chroma://blank/blank.md")
+                .execute();
+            ctx.set(DSL.name("session_replication_role"), DSL.inline("origin")).execute();
+            replay(f, c.addId());   // the CHECK again, NOT VALID
+            completeMove(ctx, c.stampLabel());
+
+            assertThatCode(() -> SchemaMigrator.migrate(f.adminDs)).doesNotThrowAnyException();
+            assertThat(PgCatalogProbes.constraintValidated(ctx, c.constraint())).as("never validates while the row stays").isFalse();
+            assertThat(recorded(ctx, c.validateId())).as("skipped by the arm, unrecorded, retried each boot").isFalse();
+            assertThatCode(() -> ctx.update(DOCUMENT_ASPECTS).set(DOCUMENT_ASPECTS.MODEL_VERSION, "w")
+                .where(DOCUMENT_ASPECTS.TENANT_ID.eq("p41blank")).execute())
+                .as("a NOT VALID CHECK still applies to a new version of the row: it cannot be updated").hasMessageContaining(c.constraint());
+
+            List<String> warns = new ArrayList<>();
+            List<IdNotNullSignal.Check> open = capture(warns, () -> IdNotNullSignal.warnAtBoot(ctx));
+            assertThat(open.stream().map(IdNotNullSignal.Check::label)).as("the signal names the open CHECK")
+                .contains("document_aspects." + c.constraint());
+            assertThat(warns).as("one WARN").hasSize(1);
+            assertThat(warns.get(0)).contains("event=rdr229_id_not_null_check_not_valid").contains("document_aspects." + c.constraint());
+
+            ctx.deleteFrom(DOCUMENT_ASPECTS).where(DOCUMENT_ASPECTS.TENANT_ID.eq("p41blank")).execute();
+            assertThatCode(() -> SchemaMigrator.migrate(f.adminDs)).doesNotThrowAnyException();
+            assertThat(PgCatalogProbes.constraintValidated(ctx, c.constraint())).as("row gone: the next boot validates").isTrue();
+            warns.clear();
+            List<IdNotNullSignal.Check> after = capture(warns, () -> IdNotNullSignal.warnAtBoot(ctx));
+            assertThat(after.stream().map(IdNotNullSignal.Check::label)).doesNotContain("document_aspects." + c.constraint());
+        }
+    }
+
+    @Test
+    void theBootSignalListsOnlyChecksThatExistAndAreNotValid_andIsSilentWhenEveryOneIsValid() throws Exception {
+        try (Fixture f = Fixture.fresh()) {
+            DSLContext ctx = f.superuser();
+            assertThat(IdNotNullSignal.checks()).as("the list is the ten").hasSize(10);
+            // a fresh install: the nine tables carry the CHECK NOT VALID; the retired queue is absent on a fresh install
+            List<IdNotNullSignal.Check> fresh = IdNotNullSignal.notValid(ctx);
+            assertThat(fresh.stream().map(IdNotNullSignal.Check::constraint))
+                .containsExactlyInAnyOrderElementsOf(concat(CHUNK_FAMILY, CONTINUE_VALIDATED).stream().map(Check::constraint).toList());
+            for (Check c : concat(CHUNK_FAMILY, CONTINUE_VALIDATED)) {
+                ctx.execute("ALTER TABLE nexus." + c.table() + " VALIDATE CONSTRAINT " + c.constraint());
+            }
+            List<String> warns = new ArrayList<>();
+            assertThat(capture(warns, () -> IdNotNullSignal.warnAtBoot(ctx))).isEmpty();
+            assertThat(warns).as("nothing open, nothing logged").isEmpty();
+        }
+    }
+
+    private static List<IdNotNullSignal.Check> capture(List<String> warns, java.util.function.Supplier<List<IdNotNullSignal.Check>> body) {
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(IdNotNullSignal.class);
+        var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            return body.get();
+        } finally {
+            logger.detachAppender(appender);
+            appender.list.stream().filter(e -> e.getLevel() == ch.qos.logback.classic.Level.WARN)
+                .forEach(e -> warns.add(e.getFormattedMessage()));
         }
     }
 
