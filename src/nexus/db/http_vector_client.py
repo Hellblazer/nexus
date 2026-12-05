@@ -60,6 +60,7 @@ from nexus.db.client_identity import client_identity_headers
 from nexus.db.expire_sweep import ExpireIncompleteError, ExpireReport, RetiredNote, sweep_expired  # noqa: F401 — the report types are re-exported: callers import them from here
 from nexus.collection_errors import RetiredNoSuccessorError, chunk_key_refused_error_from_body, retired_no_successor_error_from_body, superseded_write_error_from_body
 from nexus.db.engine_errors.vector_errors import VectorServiceError  # noqa: F401 — defined in a leaf module so collection_errors can subclass it; re-exported here
+from nexus.db.rows.registry_rows import by_label, is_tombstone, label_rows_map, row_key
 from nexus.db.engine_reasons import (
     QUARANTINE_RESTORE_BUSY_REASON,
     RENAME_BUSY_REASON,
@@ -3357,7 +3358,9 @@ def is_live_collection_row(row: Any) -> bool:
     # nexus-4w07i: a rename's old name keeps lifecycle 'live' as a tombstone
     # with superseded_by naming its successor; it is not a routing target
     # even when it holds chunks. An engine that predates the key omits it.
-    if row.get("superseded_by"):
+    # RDR-229 P4.1 A8: "names a successor" reads the successor's id where the engine sends it, and the text (a label, or the engine's
+    # fixed retired_no_successor marker, both non-empty) otherwise.
+    if is_tombstone(row):
         return False
     return row.get("lifecycle_state", "live") == "live"
 
@@ -3655,7 +3658,7 @@ class HttpVectorClient:
         """
         names = list(dict.fromkeys(collections))
         if self._row_resolver is None and self._tenant != _process_default_tenant():
-            listing = {row.get("name"): row for row in self.list_collections(routing=True)}
+            listing = label_rows_map(self.list_collections(routing=True))
             return {
                 n: row if (row := listing.get(n)) is not None and "content_type" in row else None
                 for n in names
@@ -6175,6 +6178,8 @@ class HttpVectorClient:
         "content_type", "owner_id", "embedding_model", "lifecycle_state", "superseded_by",
         # RDR-229 P2.2: kept when the listing sends them (collection_id is P3.1's).
         "collection_id", "model_version", "dimension",
+        # RDR-229 P4.1 A8 (ledger L1): the successor's id, where the engine sends it (absent on a live row and on an older engine).
+        "superseded_by_id",
     )
 
     def list_collections(
@@ -6311,24 +6316,28 @@ class HttpVectorClient:
         routing_form = bool(stats) and not any(
             isinstance(r, dict) and ("count" in r or "dim" in r) for r in stats
         )
-        merged: dict[str, dict] = {}
+        # RDR-229 P4.1 A8 (ledger L1): a row is keyed by its collection_id when the engine sends one, so a tombstone and a live row of one
+        # label (label reuse) are two entries; a row with no id keys by name, as every row did before. A collection in two dims is one id.
+        merged: dict[int | str, dict] = {}
         for row in stats:
             name = row.get("name", "")
             if not name:
                 continue
+            key = row_key(row)
             if routing_form:
-                entry = merged.setdefault(name, {"name": name})
+                entry = merged.setdefault(key, {"name": name})
             else:
-                entry = merged.setdefault(name, {"name": name, "count": 0, "stored_count": 0})
+                entry = merged.setdefault(key, {"name": name, "count": 0, "stored_count": 0})
                 # `or 0` guards an explicit null count, not just an absent key
                 entry["count"] += int(row.get("count") or 0)
                 # A row from an engine older than the RDR-192 Step 5 amendment has
                 # no stored_count; its single count then stands for both.
                 entry["stored_count"] += int(row.get("stored_count", row.get("count")) or 0)
-            for key in self._STATS_CATALOG_ATTR_KEYS:
-                if key in row and key not in entry:
-                    entry[key] = row[key]
-        return [merged[n] for n in sorted(merged)]
+            for attr in self._STATS_CATALOG_ATTR_KEYS:
+                if attr in row and attr not in entry:
+                    entry[attr] = row[attr]
+        groups = by_label(merged.values())
+        return [row for name in sorted(groups) for row in groups[name]]
 
     def list_live_collections(self, *, routing: bool = False) -> list[dict]:
         """The ROUTING view of :meth:`list_collections` (nexus-bc7ps): rows

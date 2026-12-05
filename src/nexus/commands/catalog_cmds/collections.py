@@ -314,9 +314,14 @@ def rename_collection_cmd(
             f"is an existing collection that has not been registered."
         )
     if old_row.get("superseded_by"):
+        from nexus.db.rows.registry_rows import successor_label  # noqa: PLC0415 — command-local import (RDR-229 P4.1 A8)
+
+        # The engine's retired_no_successor marker is not a label to print as a successor.
+        by = successor_label(old_row)
         raise click.ClickException(
             f"old name {old!r} is already superseded by "
-            f"{old_row['superseded_by']!r}. Refusing to rename a stale entry."
+            f"{by!r}. Refusing to rename a stale entry." if by else
+            f"old name {old!r} is already retired and names no successor. Refusing to rename a stale entry."
         )
 
     # Source-exists check fires BEFORE collision check so an operator

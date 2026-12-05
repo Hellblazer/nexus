@@ -84,10 +84,12 @@ def classify_t3_orphan_collections(cat: "CatalogReader", t3_db: Any) -> list[dic
     # nexus-5z0us sibling: the listing carries each collection's physical
     # chunk count (stored_count; an older engine sends count only). Asking
     # get_collection per name re-listed the whole tenant each time.
-    listing = {
-        c["name"]: c for c in t3_db.list_collections()
+    from nexus.db.rows.registry_rows import label_rows_map  # noqa: PLC0415 — command-local import (RDR-229 P4.1 A8: a label's live row)
+
+    listing = label_rows_map(
+        c for c in t3_db.list_collections()
         if not bypasses_canonical_schema(c["name"], c)
-    }
+    )
     t3_names = set(listing)
     docs_per_coll: dict[str, int] = cat.collection_doc_counts()
     docs_per_coll_all: dict[str, int] = cat.collection_doc_counts(include_deleted=True)

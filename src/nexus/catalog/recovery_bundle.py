@@ -432,7 +432,10 @@ def _registry_rows(reader: Any) -> dict[str, dict]:
     import httpx  # noqa: PLC0415 — deferred, as the module's other lazy imports
 
     try:
-        return {r["name"]: r for r in reader.list_collections()}
+        # RDR-229 P4.1 A8: the live row of a label, never the tombstone that shares it.
+        from nexus.db.rows.registry_rows import label_rows_map  # noqa: PLC0415 — deferred, as the module's other lazy imports
+
+        return label_rows_map(reader.list_collections())
     except httpx.HTTPStatusError as exc:
         if exc.response is not None and exc.response.status_code == 404:
             return {}
@@ -1027,7 +1030,11 @@ def _resolve_collection(reader: Any, writer: Any, rec: dict, registry: dict[str,
         theirs = _attrs_text(existing.get("content_type", ""), existing.get("owner_id", ""))
         held_state = existing.get("lifecycle_state") or "live"
         if held_state != "live" or existing.get("superseded_by"):
-            held_state = held_state if held_state != "live" else f"superseded by {existing['superseded_by']!r}"
+            from nexus.db.rows.registry_rows import successor_label  # noqa: PLC0415 — deferred, as the module's other lazy imports
+
+            held_state = held_state if held_state != "live" else (
+                f"superseded by {successor_label(existing)!r}" if successor_label(existing) else "retired with no successor"
+            )
             return _Resolved(refusal=(
                 f"label {label!r} is {held_state!r} on this install ({theirs}), so the bundle's collection "
                 f"({_attrs_text(content_type, owner_id)}) cannot import onto it"))

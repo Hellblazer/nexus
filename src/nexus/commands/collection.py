@@ -21,6 +21,15 @@ from nexus.commands._collection_delete import run_delete
 from nexus.commands._help_links import COLLECTIONS_RULES_EPILOG
 from nexus.commands.store import _t3
 from nexus.config import DEFAULT_EXTRACTOR
+from nexus.db.rows.registry_rows import (
+    by_id,
+    is_tombstone,
+    label_row,
+    label_rows_map,
+    names_no_successor,
+    row_key,
+    successor_label,
+)
 from nexus.corpus import (
     CANONICAL_EMBEDDING_MODELS,
     LOCAL_EMBEDDING_MODELS,
@@ -105,18 +114,18 @@ _LIST_COLUMNS: tuple[tuple[str, str], ...] = (
 )
 
 
-def _catalog_collection_rows() -> tuple[dict[str, dict], str]:
-    """The catalog's collection rows keyed by name, and an error text
-    ("" on success). The rows are the columns of record (RDR-204); the
-    vectors stats join carries four of the five but not ``dimension``."""
-    # Keyed by name until P4.1 moves the registry's key to the id; then this rekeys by id (nexus-p2m1x.35).
+def _catalog_collection_rows() -> tuple[dict[int | str, dict], str]:
+    """The catalog's collection rows keyed by ``collection_id`` (by name for a row the engine sent no id for), and an error text
+    ("" on success). The rows are the columns of record (RDR-204); the vectors stats join carries four of the five but not
+    ``dimension``. Two rows of one label (a tombstone beside the live row, after label reuse, RDR-229 P4.1) are two entries; read a
+    label through :func:`nexus.db.rows.registry_rows.label_row`."""
     try:
         from nexus.catalog.factory import make_catalog_reader  # noqa: PLC0415 — deferred to avoid import cycle / CLI startup cost
 
         cat = make_catalog_reader()
         if cat is None:
             return {}, "catalog reader unavailable"
-        return {str(r.get("name", "")): r for r in cat.list_collections()}, ""
+        return by_id(cat.list_collections()), ""
     except Exception as exc:  # noqa: BLE001 — boundary: the listing still prints names and counts; the columns are reported as unread, never parsed from the name
         return {}, f"{type(exc).__name__}: {exc}"
 
@@ -150,44 +159,79 @@ def list_cmd(show_all: bool) -> None:
     # nexus-sis0m.1: strict, so a service error is reported rather than read
     # as "No collections found." at exit 0.
     listed = _t3().list_collections(strict=True)
-    counts = {c["name"]: c.get("count", 0) for c in listed}
+    rows, rows_error = _catalog_collection_rows()
+    label_rows = label_rows_map(rows.values())
+
+    # RDR-229 P4.1 A8: one item per collection, not per label. A listed entry joins the registry row of its own id (by label, live
+    # first, for an engine that sends no ids); a registry row no entry names (no chunk) is an item of its own. Two rows of one
+    # label are two items, each printed with its own ID.
+    items: list[tuple[dict, dict]] = []
+    covered: set[int | str] = set()
+    for entry in listed:
+        cid = entry.get("collection_id")
+        row = rows.get(cid) if isinstance(cid, int) and cid in rows else label_rows.get(str(entry["name"]), {})
+        if isinstance(cid, int) and isinstance(row.get("collection_id"), int) and row["collection_id"] != cid:
+            row = {}   # the label's resolving row is another collection's, not this entry's
+        if not isinstance(cid, int) and row:
+            # an entry with no id of its own must not claim a registry row an id-carrying entry already holds
+            if row_key(row) in covered:
+                row = {}
+        if row:
+            covered.add(row_key(row))
+        items.append((entry, row))
+    items.extend(({}, row) for key, row in rows.items() if key not in covered)
+
+    def _name(item: tuple[dict, dict]) -> str:
+        entry, row = item
+        return str(entry.get("name") or row.get("name") or "")
+
+    def _tombstone(item: tuple[dict, dict]) -> bool:
+        entry, row = item
+        return is_tombstone(row) or is_tombstone(entry)
+
+    def _stored(item: tuple[dict, dict]) -> int:
+        entry = item[0]
+        return entry.get("stored_count", entry.get("count", 0))
+
     # nexus-7q8zg: CHUNKS is live (owned) chunks; STORED is what physically
     # sits in the collection. They differ for quarantine siblings and for
     # chunks with no manifest owner, which shape and catalog verify count.
-    stored = {c["name"]: c.get("stored_count", c.get("count", 0)) for c in listed}
-    rows, rows_error = _catalog_collection_rows()
-
-    def _successor(name: str) -> str:
-        return str(rows.get(name, {}).get("superseded_by") or "")
-
-    names = sorted(
-        n for n in set(counts) | set(rows)
-        if show_all or not _successor(n) or stored.get(n, 0)
+    shown = sorted(
+        (i for i in items if show_all or not _tombstone(i) or _stored(i)),
+        key=lambda i: (_name(i), _tombstone(i), -(i[1].get("collection_id") or i[0].get("collection_id") or 0)),
     )
-    if not names:
+    if not shown:
         click.echo("No collections found.")
         return
     if rows_error:
         click.echo(f"catalog columns could not be read ({rows_error}); names and counts only")
-    width = max(len(n) for n in names)
-    def _cell(name: str, key: str) -> str:
-        if key == "lifecycle_state" and _successor(name):
-            return f"superseded->{_successor(name)}"
-        val = rows.get(name, {}).get(key)
+    width = max(len(_name(i)) for i in shown)
+
+    def _cell(item: tuple[dict, dict], key: str) -> str:
+        entry, row = item
+        if key == "lifecycle_state" and _tombstone(item):
+            merged = {**entry, **row}
+            if names_no_successor(merged):
+                return "retired, no successor"
+            return f"superseded->{successor_label(merged)}"
+        val = row.get(key)
+        if val is None and key == "collection_id":
+            val = entry.get("collection_id")   # a registry that could not be read: the stats row still names the id
         return "-" if val is None or val == "" else str(val)
 
-    cells = {n: [_cell(n, key) for _, key in _LIST_COLUMNS] for n in names}
+    cells = [[_cell(i, key) for _, key in _LIST_COLUMNS] for i in shown]
     col_widths = [
-        max(len(label), *(len(cells[n][i]) for n in names))
-        for i, (label, _) in enumerate(_LIST_COLUMNS)
+        max(len(label), *(len(c[idx]) for c in cells))
+        for idx, (label, _) in enumerate(_LIST_COLUMNS)
     ]
     header = f"{'NAME':<{width}}  {'CHUNKS':>6}  {'STORED':>6}  " + "  ".join(
         f"{label:<{w}}" for (label, _), w in zip(_LIST_COLUMNS, col_widths)
     )
     click.echo(header.rstrip())
-    for n in names:
-        line = f"{n:<{width}}  {counts.get(n, 0):>6}  {stored.get(n, 0):>6}  " + "  ".join(
-            f"{cell:<{w}}" for cell, w in zip(cells[n], col_widths)
+    for item, row_cells in zip(shown, cells):
+        entry = item[0]
+        line = f"{_name(item):<{width}}  {entry.get('count', 0):>6}  {_stored(item):>6}  " + "  ".join(
+            f"{cell:<{w}}" for cell, w in zip(row_cells, col_widths)
         )
         click.echo(line.rstrip())
 
@@ -286,14 +330,20 @@ def info_cmd(name: str) -> None:
     """Show details for a single collection."""
     db = _t3()
     cols = db.list_collections()
-    match = next((c for c in cols if c["name"] == name), None)
+    # RDR-229 P4.1 A8: a label names its live row, else its newest tombstone, as the engine resolves it.
+    match = label_row(cols, name)
     if match is None:
         # nexus-sis0m.3: a collection retired by a re-entry job, or renamed on an engine older than 0.1.202, keeps
         # a retired catalog row naming its successor; say where it went. A one-row rename leaves no row.
-        successor = str(_catalog_collection_rows()[0].get(name, {}).get("superseded_by") or "")
+        retired = label_row(_catalog_collection_rows()[0].values(), name) or {}
+        successor = successor_label(retired)
         if successor:
             raise click.ClickException(
                 f"collection {name!r} was renamed to {successor} — use: nx collection info {shlex.quote(successor)}"
+            )
+        if names_no_successor(retired):
+            raise click.ClickException(
+                f"collection {name!r} was retired and names no successor — use: nx collection list --all"
             )
         raise click.ClickException(
             f"collection not found: {name!r} — use: nx collection list "
@@ -330,6 +380,8 @@ def info_cmd(name: str) -> None:
     last_indexed = _latest_document_indexed_at(name)
 
     click.echo(f"Collection:  {match['name']}")
+    if match.get("collection_id") is not None:
+        click.echo(f"ID:          {match['collection_id']}")
     stored_count = match.get("stored_count", match["count"])
     if stored_count != match["count"]:
         click.echo(f"Chunks:      {match['count']} live, {stored_count} stored "

@@ -81,3 +81,34 @@ def test_each_query_returns_exactly_the_seeded_row_and_none_of_the_others() -> N
         assert [tenant, "knowledge", self_id] in _psql(SELF_ID_QUERY.rstrip().rstrip(";") + ";")
     finally:
         _psql(cleanup)
+
+
+def test_each_query_runs_on_a_registry_whose_superseded_by_column_is_gone() -> None:
+    """RDR-229 P4.1 A8 (nexus-p2m1x.35): step 5 drops ``catalog_collections.superseded_by`` and keeps ``superseded_by_id``. A hint query
+    that names the column then fails with 42703 on the install the operator most needs it on. The queries are column-aware: run on a
+    scratch copy of the registry WITHOUT the column (the post-step-5 shape, in a schema of its own, rolled back), they must run, the
+    by-name one reading no dangling tombstone (there is no text left to name a missing row), the self-id one still listing the retired row.
+    """
+    assert DANGLING_QUERY.count("nexus.catalog_collections") == 2 and SELF_ID_QUERY.count("nexus.catalog_collections") == 1
+    tag = uuid.uuid4().hex[:8]
+    tenant = f"r7p41-{tag}"
+    scratch = f"p41shape{tag}"
+
+    def on_scratch(query: str) -> str:
+        return query.rstrip().rstrip(";").replace("nexus.catalog_collections", f"{scratch}.catalog_collections")
+
+    rows = [(1, "live", "NULL"), (2, "selfid", "2"), (3, "pointing", "1")]
+    seed = "\n".join(
+        f"INSERT INTO {scratch}.catalog_collections VALUES ({_lit(tenant)}, 'knowledge', {_lit(f'k{tag}{n}')}, {cid}, {sid});"
+        for (cid, n, sid) in rows
+    )
+    sql = "\n".join([
+        f"CREATE SCHEMA {scratch};",
+        f"CREATE TABLE {scratch}.catalog_collections (tenant_id text, content_type text, name text, collection_id bigint, superseded_by_id bigint);",
+        seed,
+        f"SELECT 'dangling', * FROM ({on_scratch(DANGLING_QUERY)}) q;",
+        f"SELECT 'selfid', * FROM ({on_scratch(SELF_ID_QUERY)}) q;",
+        "ROLLBACK;",
+    ])
+    got = [line for line in _psql(sql) if line and line[0] in ("dangling", "selfid")]
+    assert got == [["selfid", tenant, "knowledge", f"k{tag}selfid"]], got

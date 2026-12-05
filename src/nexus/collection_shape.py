@@ -240,8 +240,11 @@ def gather_facts(
     kept (with ``catalog_row=False``) so it can be reported; dropping it
     would hide exactly the registration gap Rule 6 is about.
     """
-    rows = {str(r.get("name") or ""): r for r in catalog_rows if r.get("name")}
-    stats = {str(s.get("name") or ""): s for s in stats_rows if s.get("name")}
+    # RDR-229 P4.1 A8: a label joins its live row (the one it resolves to), never a tombstone that shares it.
+    from nexus.db.rows.registry_rows import label_rows_map  # noqa: PLC0415 — deferred: the shape module is imported at CLI start
+
+    rows = label_rows_map(r for r in catalog_rows if r.get("name"))
+    stats = label_rows_map(s for s in stats_rows if s.get("name"))
     facts: list[CollectionFacts] = []
     for name in sorted(set(rows) | set(stats)):
         row = rows.get(name, {"name": name})

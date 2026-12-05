@@ -52,6 +52,12 @@ class SupersededCollectionWriteError(RuntimeError):
             if remedy is not None
             else f"Write to {successor!r} instead."
         )
+        from nexus.db.rows.registry_rows import NO_SUCCESSOR_LABEL  # noqa: PLC0415 — deferred: this module stays import-free for the CLI boundary
+
+        if successor == NO_SUCCESSOR_LABEL:
+            # RDR-229 P4.1: the engine's fixed marker for a retired collection that names no live successor; it is not a label.
+            super().__init__(retired_no_successor_message(name))
+            return
         super().__init__(
             f"collection {name!r} was superseded by {successor!r}, so a write to "
             f"{name!r} is refused. {advice}"

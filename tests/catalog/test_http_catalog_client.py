@@ -504,6 +504,8 @@ class FakeCatalogHandler(BaseHTTPRequestHandler):
                 # RDR-229 P3.5a (nexus-p2m1x.23): the registry's identity, a number on
                 # an engine that has the column.
                 "collection_id": 41,
+                # RDR-229 P4.1 A8 (ledger L2): the successor's id, an explicit null on a live row.
+                "superseded_by_id": None,
             }]})
         elif op == "/collections/get":
             # nexus-8y1tm: echo the requested name; full collRow shape.
@@ -521,6 +523,7 @@ class FakeCatalogHandler(BaseHTTPRequestHandler):
                     "display_name": name,
                     "superseded_by": "", "superseded_at": "",
                     "created_at": "2026-07-01T00:00:00+00:00",
+                    "superseded_by_id": None,   # RDR-229 P4.1 A8 (ledger L2)
                     # No dimension/lifecycle_state: getCollection builds
                     # collRowWithAspects, which only /collections/list's
                     # collRowWithLifecycle widens (nexus-oy689).
@@ -2111,6 +2114,8 @@ class TestHttpCatalogClientRoundTrip:
     def test_collections_list_and_supersede(self, client: HttpCatalogClient) -> None:
         colls = client.list_collections()
         assert len(colls) == 1
+        # RDR-229 P4.1 A8 (ledger L2): the successor's id rides the row untouched, an explicit null on a live row.
+        assert "superseded_by_id" in colls[0] and colls[0]["superseded_by_id"] is None
 
         # nexus-cecqy: the engine returns {"updated": N} and the client used to
         # DISCARD it, asserting only `result is None` — wire shape, not behaviour.

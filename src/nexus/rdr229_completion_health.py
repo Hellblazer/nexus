@@ -76,16 +76,21 @@ SUPERSEDED_BY_CHECK = "catalog_collections_superseded_by_id_check"
 #: The registry's tombstones whose ``superseded_by`` names no row of their tenant: the engine's count
 #: (``CompletionCheck.danglingTombstones``) as a listing by name. Pinned against a real registry by
 #: ``tests/test_rdr229_completion_queries.py``.
+#:
+#: Column-aware (RDR-229 P4.1 A8): step 5 drops ``catalog_collections.superseded_by``. The text is read as ``to_jsonb(c) ->> 'superseded_by'``,
+#: which is NULL for a column that is gone, so the query runs on both shapes (before: the text; after: no text names a missing row, so it
+#: lists nothing, as the engine's check reads an absent name column as complete).
 DANGLING_QUERY = (
     "SELECT c.tenant_id, c.content_type, c.name FROM nexus.catalog_collections c "
-    "WHERE c.superseded_by <> '' AND NOT EXISTS (SELECT 1 FROM nexus.catalog_collections s "
-    "WHERE s.tenant_id = c.tenant_id AND s.name = c.superseded_by) ORDER BY 1, 2, 3;"
+    "WHERE COALESCE(to_jsonb(c) ->> 'superseded_by', '') <> '' AND NOT EXISTS (SELECT 1 FROM nexus.catalog_collections s "
+    "WHERE s.tenant_id = c.tenant_id AND s.name = to_jsonb(c) ->> 'superseded_by') ORDER BY 1, 2, 3;"
 )
 
-#: The tombstones the stamp resolved to their own id (retired, no successor): ``superseded_by_id`` equals ``collection_id``.
+#: The tombstones the stamp resolved to their own id (retired, no successor): ``superseded_by_id`` equals ``collection_id``. The id
+#: columns survive step 5, and a row with its own id is a tombstone whatever the text said, so this reads no dropped column.
 SELF_ID_QUERY = (
     "SELECT c.tenant_id, c.content_type, c.name FROM nexus.catalog_collections c "
-    "WHERE c.superseded_by <> '' AND c.superseded_by_id = c.collection_id ORDER BY 1, 2, 3;"
+    "WHERE c.superseded_by_id = c.collection_id ORDER BY 1, 2, 3;"
 )
 
 

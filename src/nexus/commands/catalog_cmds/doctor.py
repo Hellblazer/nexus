@@ -505,9 +505,11 @@ def _run_collections_drift() -> dict:
 
     projection = cat.list_collections()
     projection_names = {r["name"] for r in projection}
-    superseded_names = {
-        r["name"] for r in projection if r.get("superseded_by")
-    }
+    # RDR-229 P4.1 A8: a label is retired when no row of it is live. A tombstone that shares a label with a live row must not take the
+    # live collection out of the drift check.
+    from nexus.db.rows.registry_rows import retired_labels  # noqa: PLC0415 — command-local import
+
+    superseded_names = retired_labels(projection)
 
     # nexus-xnz0o: use distinct_doc_collections() (uniform API).
     doc_collections = set(cat.distinct_doc_collections())
@@ -977,10 +979,12 @@ def _run_t3_vs_catalog() -> dict:
     cat = _cat_cmd._get_catalog()
     try:
         t3_db = make_t3()
-        t3_listing = {
-            c["name"]: c for c in t3_db.list_collections()
+        from nexus.db.rows.registry_rows import label_rows_map  # noqa: PLC0415 — command-local import (RDR-229 P4.1 A8: a label's live row)
+
+        t3_listing = label_rows_map(
+            c for c in t3_db.list_collections()
             if not bypasses_canonical_schema(c["name"], c)
-        }
+        )
     except Exception as exc:  # noqa: BLE001 — best-effort fallback path; failure is non-fatal here
         return {
             "pass": False,
