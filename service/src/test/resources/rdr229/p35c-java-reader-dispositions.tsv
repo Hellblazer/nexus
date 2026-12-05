@@ -331,7 +331,6 @@ java	vectors/PgVectorRepository.java catalog_collections join_on	name	id	from ga
 java	vectors/PgVectorRepository.java catalog_collections order_by	name	label-kept	the listings order by the registry label they return
 java	vectors/PgVectorRepository.java catalog_collections result	name	label-kept	the sibling names are the registry labels the restore then addresses
 java	vectors/PgVectorRepository.java catalog_collections select	name	label-kept	the registry label is what listCollections, the stats and the routing listing return, and what the sibling resolution reads
-java	vectors/PgVectorRepository.java catalog_collections select	superseded_by	id	from gate 3 the tombstone's successor is the registry label of superseded_by_id
 java	vectors/PgVectorRepository.java catalog_collections where	name	label-kept	the sibling resolution's quarantine-label match; the label is the input
 java	vectors/PgVectorRepository.java catalog_collections where	superseded_by	id	the live routing filter reads superseded_by_id IS NULL from gate 3
 java	vectors/PgVectorRepository.java catalog_document_chunks select	collection	id	the document's chunk reads return the registry label of each manifest row's collection_id from gate 3; a NULL id has no collection and refuses
