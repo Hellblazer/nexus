@@ -8,7 +8,7 @@ tuple"), which the worker counted as an attempt. The write by id lands in the re
 ``test_aspect_worker_tuples.py`` scenario 10; these are the seams it rests on, with no tenant:
 
 * the store's fenced upsert names the collection by ``collection_id`` and carries no label, and registers nothing;
-* without an id, or without a claim, it is the write by label it always was;
+* without an id it is the write by label it always was;
 * the registry read answers ``None`` for every shape that is not an integer id, and never raises.
 """
 from __future__ import annotations
@@ -56,7 +56,7 @@ def test_a_fenced_upsert_with_an_id_names_the_collection_by_it_and_registers_not
     assert wire.registered == [], "the old label is never registered again"
 
 
-@pytest.mark.parametrize("claim", [{"claim_id": "c1", "claimant": "w1"}, {}], ids=["fenced, no id", "unfenced"])
+@pytest.mark.parametrize("claim", [{"claim_id": "c1", "claimant": "w1"}, {}], ids=["fenced, no id", "unfenced, no id"])
 def test_without_an_id_the_write_goes_by_label_and_registers_it(monkeypatch: pytest.MonkeyPatch, claim: dict[str, str]) -> None:
     wire = _Wire()
     wire.store(monkeypatch).upsert(_record(), **claim)
@@ -65,12 +65,13 @@ def test_without_an_id_the_write_goes_by_label_and_registers_it(monkeypatch: pyt
     assert wire.registered == ["knowledge__old"]
 
 
-def test_an_id_without_a_claim_is_not_sent(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Only the claim-fenced write goes by id: an unfenced write has no worker holding a stale label."""
+def test_an_unfenced_upsert_with_an_id_goes_by_the_id_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``nx enrich aspects`` and every claim-less writer reads the id as its work starts and writes by it (RDR-229 P4.0)."""
     wire = _Wire()
     wire.store(monkeypatch).upsert(_record(), collection_id=42)
     [(_, body)] = wire.posts
-    assert body["collection"] == "knowledge__old" and "collection_id" not in body
+    assert body["collection_id"] == 42 and "collection" not in body and "claim_id" not in body
+    assert wire.registered == []
 
 
 class _Reader:

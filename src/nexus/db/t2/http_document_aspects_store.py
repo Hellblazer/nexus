@@ -250,7 +250,7 @@ class HttpDocumentAspectsStore(RawHandleGuardMixin, RefreshableHttpStoreMixin):
         (400) and :class:`AspectUpsertConflictError` (409 integrity). A
         retired collection name is still
         :class:`~nexus.collection_errors.SupersededCollectionWriteError`.
-        With *collection_id* (a claim-fenced write only) the body names the collection by its registry id and carries no label, so
+        With *collection_id* the body names the collection by its registry id and carries no label, so
         the engine writes under the label the row holds now and this client registers nothing: a rename that landed after the claim
         was read is followed, where the old label would be registered again (RDR-229 P4.0). None of them is retried here, and none leaves a row written. Only
         the fenced call translates; an unfenced refusal is the bare
@@ -288,7 +288,7 @@ class HttpDocumentAspectsStore(RawHandleGuardMixin, RefreshableHttpStoreMixin):
             body["claim_id"] = claim_id
             body["claimant"] = claimant
         try:
-            if collection_id is not None and claim_id is not None:
+            if collection_id is not None:
                 body.pop("collection")
                 body["collection_id"] = collection_id
                 r = self._post("/upsert", body)
