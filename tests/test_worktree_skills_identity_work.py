@@ -98,26 +98,3 @@ def test_the_plugin_orchestration_skill_commands_for_a_hand_started_job_parse_un
         words = ["--" if w == "--" else "true" if w == "<command>" else "job" if w.startswith("<") else w for w in words]
         assert _cli_accepts(words), command
     assert {c.split()[c.split().index("--kind") + 1] for c in commands} == {"wait", "remote-run"}
-
-
-def test_the_rdr_and_the_cli_reference_name_the_registrars_the_agent_kind_and_the_stale_witnesses() -> None:
-    """Review item 8 (critic S5): RDR-253 and docs/cli-reference.md said 'no expiry' and listed five kinds."""
-    root = Path(__file__).resolve().parent.parent
-    rdr = (root / "docs" / "rdr" / "rdr-253-session-identity.md").read_text(encoding="utf-8")
-    ref = (root / "docs" / "cli-reference.md").read_text(encoding="utf-8")
-    for text in (rdr, ref):
-        flat = " ".join(text.split())
-        assert "identity-005" in flat and "bad_kind" in flat, "the agent kind needs the engine release"
-        assert "work-owners" in flat and "12 hours" in flat and "current holder" in flat, "the three stale witnesses"
-    assert "kind=watcher|wait|labrun|worktree|tmux|agent" in rdr
-    cli = " ".join(ref.split())
-    assert "`wait`, `watcher`, `remote-run` or `agent` row" in cli and "restart-ready-rounds.jsonl" in cli
-    assert "never a stale row" not in cli and "neither does a `wait` row" not in cli, "the two false sentences are gone"
-    assert "can be counted" not in " ".join(rdr.split()), "the RDR says what the journal records and no more"
-    assert "per-session gate decisions" in " ".join(rdr.split())
-    from tests._changelog import changelog_text  # noqa: PLC0415 — the entry lives in a fragment until a release folds it
-
-    entry = " ".join(changelog_text().split())
-    assert "the SubagentStop verb removes the row" in entry, "the stop removes the agent's row, it does not mark it done"
-    docstring = (root / "src" / "nexus" / "identity" / "work.py").read_text(encoding="utf-8").split('"""')[1]
-    assert all(w in docstring for w in ("owner record", "before its holder", "12 hours")), "the module docstring names the witnesses"

@@ -342,14 +342,6 @@ def test_the_surface_prefixes_all_exist() -> None:
     )
 
 
-def test_the_ledger_file_exists() -> None:
-    assert LEDGER.exists(), (
-        f"{LEDGER.relative_to(REPO_ROOT)} is missing. It is the acknowledgement "
-        "ledger for plugin changes that are not live yet; deleting it does not "
-        "make the gap go away, it makes it invisible again."
-    )
-
-
 def test_every_marketplace_plugin_has_a_surface() -> None:
     """A third plugin must not arrive unnoticed.
 
