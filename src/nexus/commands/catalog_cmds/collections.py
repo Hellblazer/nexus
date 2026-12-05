@@ -247,7 +247,7 @@ def _registry_row_moved(cat, old_row: dict, new: str) -> bool:
     default=False,
     help="Skip the is_conformant_collection_name gate on the new name. "
     "The renamed collection still gets a row in the projection. Use only "
-    "when migrating between two pre-RDR-103 names (rare).",
+    "when migrating between two names of the older, non-conformant form (rare).",
 )
 def rename_collection_cmd(
     old: str, new: str, dry_run: bool, yes: bool, allow_legacy: bool,
