@@ -102,6 +102,36 @@ class Rdr229FreshInstallRenameRestartTest {
     }
 
     /**
+     * The floor lifts promptly (RDR-229 P4.0, Sam 2026-12-04: "the floor lifts in boot 1"): on a fresh install, with the complete-on-empty step at
+     * its production setting, the engine running its worker and its chain passes on the schedules {@code Main} gives them, the boot floor is held
+     * within {@link #FLOOR_BOUND} of the walk's end, in the same process, with the drop move completed and no restart, and a collection route is served.
+     * Measured with the bound's slack in the failure text; before the chain passes were paced it took 103 s on these schedules.
+     */
+    @Test
+    void aFreshInstall_liftsTheBootFloorPromptly_onProductionSchedules_andServesACollectionRouteInTheSameProcess() throws Exception {
+        try (var engine = new Rdr229RenameEngine().completeOnEmpty(true).bootFloor(true).productionSchedules(true)) {
+            engine.boot();
+            long t0 = System.nanoTime();
+            assertThat(engine.status().path("boot_floor").path("held").asBoolean(true))
+                .as("non-vacuity: the floor is closed when the walk returns (the engine is not born open)").isFalse();
+            boolean held = Rdr229RenameEngine.await(FLOOR_BOUND, () -> engine.floorState().held());
+            long ms = (System.nanoTime() - t0) / 1_000_000;
+            System.out.println("FLOOR_TIMING fresh install, production schedules: floor held after " + ms + " ms (bound " + FLOOR_BOUND.toMillis() + " ms)");
+            assertThat(held).as("the floor lifts within %s of ready on a fresh install; still %s after %d ms", FLOOR_BOUND, engine.floorState(), ms).isTrue();
+            assertThat(engine.status().path("boot_floor").path("held").asBoolean(false)).as("GET /v1/status says held").isTrue();
+            assertThat(engine.boots()).as("in the first process").isEqualTo(1);
+            assertThat(engine.restartEntryPresent()).as("with no restart asked for").isFalse();
+            assertThat(engine.moveRows(Rdr229RenameEngine.DROP_LABEL)).as("the drop move was registered once").isEqualTo(1);
+            assertThat(engine.moveCompleted(Rdr229RenameEngine.DROP_LABEL)).as("and completed").isTrue();
+            String token = engine.newTenant("p40-floor");
+            assertThat(engine.call("GET", "/v1/catalog/collections/list", token, null).statusCode())
+                .as("a collection-scoped route is served, not refused 503 boot_floor").isEqualTo(200);
+        }
+    }
+
+    private static final java.time.Duration FLOOR_BOUND = java.time.Duration.ofSeconds(15);
+
+    /**
      * The registration is the walk's, not the worker's: with no worker started, every stamp move already has {@code completed_at} when
      * {@code boot()} returns, and the P3.5b changesets are applied.
      */
