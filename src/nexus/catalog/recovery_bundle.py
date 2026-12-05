@@ -73,8 +73,8 @@ _log = structlog.get_logger(__name__)
 #: Bundle format version written by this implementation; mirrors
 #: ``exporter.py``'s FORMAT_VERSION / MAX_SUPPORTED_FORMAT_VERSION pair. Version 2 (nexus-6pfgb.38):
 #: a note record's ``tags`` is a list, where version 1 wrote the comma string. The importer accepts
-#: both (a string is split once), so a version 1 bundle still reads; an older client reading a
-#: version 2 bundle refuses it by this number. Version 3 (RDR-229 P3.9, nexus-p2m1x.29): the bundle carries each
+#: both (a string is split once; the split is kept as a defence, since a version 1 bundle is now refused by its
+#: number, RDR-229 P4.4); an older client reading a version 2 bundle refuses it by this number. Version 3 (RDR-229 P3.9, nexus-p2m1x.29): the bundle carries each
 #: collection's registry row (a ``collection`` record) and every note carries its source ``collection_id``;
 #: import registers from the row, never from the name, and treats the id as a bundle-local key. A bundle of
 #: version 2 or below is refused (RDR-229 P4.4, nexus-p2m1x.38): it carries names only. A note of a format 3 bundle
@@ -82,11 +82,13 @@ _log = structlog.get_logger(__name__)
 #: (:func:`target_collection_for`).
 RECOVERY_BUNDLE_FORMAT_VERSION: int = 3
 MAX_SUPPORTED_RECOVERY_FORMAT_VERSION: int = 3
+#: The conexus release that first writes format 3, so the earliest install that can re-export an old bundle in it.
+FIRST_ROW_BUNDLE_RELEASE: str = "8.5.6"
 #: The first format that carries each collection's registry row; a bundle below it is refused by :func:`read_bundle`.
 MIN_SUPPORTED_RECOVERY_FORMAT_VERSION: int = 3
 #: The last conexus release line (minor) that imports a bundle below the floor, which the refusal names. A bundle may
 #: outlive its source install, so the user must learn which release can still restore it.
-LAST_LEGACY_BUNDLE_IMPORT_VERSION: str = "8.25"  # Sam 2026-12-05, ask rdr229-p44-n: N=20 minor releases after 8.5.9; 8.26.0 refuses
+LAST_LEGACY_BUNDLE_IMPORT_VERSION: str = "8.25"  # Sam 2026-12-05, ask rdr229-p44-n: N=20 minor releases after 8.5.6; 8.26.0 refuses
 
 #: Page size for the link_query exhaustion loop (the ``bulk_unlink``
 #: dry_run idiom — http_catalog_client.py's own pagination shape).
@@ -684,7 +686,8 @@ def _checked_header(path: Path, header_line: str) -> dict:
     version = int(header.get("format_version", 0))
     if version < MIN_SUPPORTED_RECOVERY_FORMAT_VERSION:
         raise RecoveryBundleFormatTooOldError(
-            path, version, MIN_SUPPORTED_RECOVERY_FORMAT_VERSION, LAST_LEGACY_BUNDLE_IMPORT_VERSION)
+            path, version, MIN_SUPPORTED_RECOVERY_FORMAT_VERSION, LAST_LEGACY_BUNDLE_IMPORT_VERSION,
+            FIRST_ROW_BUNDLE_RELEASE)
     if version > MAX_SUPPORTED_RECOVERY_FORMAT_VERSION:
         raise RecoveryBundleFormatTooNewError(path, version, MAX_SUPPORTED_RECOVERY_FORMAT_VERSION)
     return header
@@ -831,7 +834,8 @@ def _default_import_doc(t3: Any, rec: dict, *, ack_external_embedder: bool = Fal
 def _import_target(rec: dict, t3: Any) -> str:
     """The collection a note is written to. A record the importer resolved from a format 3 collection row
     carries it as ``target_collection`` (the label, kept); a record with no source id (its collection had no
-    usable row at export; a format 2 bundle never gets this far, ``read_bundle`` refuses it) goes through the name path."""
+    usable row at export; a format 2 bundle never gets this far, ``read_bundle`` refuses it) goes through the name path,
+    which retires in the first release from 8.26.0 (needs RDR-229 P4.1 Phase F too: every collection has a row)."""
     resolved = rec.get("target_collection")
     if resolved:
         return resolved

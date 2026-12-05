@@ -121,7 +121,7 @@ tests/_storage_touch_guard.py 1633
 tests/catalog/test_http_catalog_client.py 3276
 tests/catalog/test_manifest_write_many.py 1280
 tests/catalog/test_multi_batch_write.py 1193
-tests/catalog/test_recovery_bundle.py 1414
+tests/catalog/test_recovery_bundle.py 1418
 tests/conftest.py 5733
 tests/daemon/test_rdr149_lifecycle_conformance.py 3093
 tests/daemon/test_service_registry.py 1170

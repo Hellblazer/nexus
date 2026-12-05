@@ -48,7 +48,7 @@ class _Untouchable:
         raise AssertionError(f"a refused bundle touched {name!r}")
 
 
-@pytest.mark.parametrize("version", [None, 1, 2])
+@pytest.mark.parametrize("version", [None, 0, 1, 2])
 def test_a_bundle_below_format_3_is_refused_by_read_bundle(tmp_path, version):
     path = _bundle(tmp_path, version)
     with pytest.raises(errors.RecoveryBundleFormatTooOldError) as info:
@@ -68,11 +68,17 @@ def test_the_message_says_to_re_export_and_names_the_last_release_that_imports_i
     assert rb.LAST_LEGACY_BUNDLE_IMPORT_VERSION == "8.25"
     assert f"conexus {rb.LAST_LEGACY_BUNDLE_IMPORT_VERSION}.x" in text
     assert str(path) in text and "format_version 2" in text
+    # An install that wrote format 2 is older than 8.5.6 and would write it again: the advice is to upgrade first.
+    assert rb.FIRST_ROW_BUNDLE_RELEASE == "8.5.6" and "8.5.6" in text
+    assert f"{rb.LAST_LEGACY_BUNDLE_IMPORT_VERSION}.x" in text and "8.25" in text
 
 
-def test_a_header_with_no_format_version_says_so(tmp_path):
-    with pytest.raises(errors.RecoveryBundleFormatTooOldError, match="no format_version"):
-        rb.read_bundle(_bundle(tmp_path, None))
+@pytest.mark.parametrize("version", [None, 0], ids=["missing", "zero"])
+def test_a_header_with_a_missing_or_zero_format_version_says_it_is_unusable(tmp_path, version):
+    """A missing key and an explicit 0 read the same, so the wording is true for both."""
+    with pytest.raises(errors.RecoveryBundleFormatTooOldError, match="no usable format_version") as info:
+        rb.read_bundle(_bundle(tmp_path, version))
+    assert info.value.bundle_version == 0
 
 
 def test_the_header_reader_the_cli_calls_refuses_it_too(tmp_path):

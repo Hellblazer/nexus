@@ -43,6 +43,7 @@ from nexus.catalog.recovery_bundle import (
 from nexus.catalog.types import CatalogEntry
 from nexus.catalog.tumbler import Tumbler
 from nexus.db.http_vector_client import VectorServiceError
+from nexus.errors import RecoveryBundleFormatTooOldError
 
 pytestmark = pytest.mark.usefixtures("named_collection_rows")  # RDR-229 P2.9: prefix-named fixtures get a catalog row
 
@@ -593,7 +594,7 @@ def test_read_bundle_refuses_a_version_1_bundle(tmp_path):
     ``test_rdr229_p44_bundle_refusal.py`` for the message)."""
     p = tmp_path / "v1.jsonl"
     p.write_text(json.dumps({"format": "nexus-recovery-bundle", "format_version": 1}) + "\n")
-    with pytest.raises(ValueError, match="format_version 1"):
+    with pytest.raises(RecoveryBundleFormatTooOldError, match="format_version 1"):
         read_bundle(p)
 
 

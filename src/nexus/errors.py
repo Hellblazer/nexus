@@ -1029,21 +1029,28 @@ class RecoveryBundleFormatTooOldError(NexusError, ValueError):
     """A recovery bundle's ``format_version`` is below the first format that carries each collection's registry row
     (RDR-229 P4.4, nexus-p2m1x.38). A bundle of format 2 or older records collections by name only, and a name no
     longer says what a collection is. Raised by ``read_bundle`` and ``read_bundle_header`` before any record is parsed,
-    so nothing is imported; the CLI turns it into one message and exit 1. The message says to re-export from the
-    source install and names the last conexus release line that still imports the bundle, because a bundle may
-    outlive its source. *last_legacy_release* is passed in (``recovery_bundle.LAST_LEGACY_BUNDLE_IMPORT_VERSION``)
-    so this module imports nothing from the catalog. Also a ``ValueError``, as ``RecoveryBundleFormatTooNewError`` is."""
+    so nothing is imported; the CLI turns it into one message and exit 1. The message tells the user to upgrade the
+    install that wrote the bundle to *first_row_release* (an older one would write the same format again), re-export
+    there, and import the new file; or, when that install is gone, to import the bundle under the last conexus release
+    line that reads the old format (in a separate environment), export it again and import that file here. The release strings are passed in (``recovery_bundle.LAST_LEGACY_BUNDLE_IMPORT_VERSION``
+    and ``FIRST_ROW_BUNDLE_RELEASE``) so this module imports nothing from the catalog. A header with no
+    ``format_version`` key, or with 0, reads as 0 and is worded as unusable. Also a ``ValueError``, as
+    ``RecoveryBundleFormatTooNewError`` is."""
 
-    def __init__(self, path: object, bundle_version: int, min_supported: int, last_legacy_release: str) -> None:
+    def __init__(self, path: object, bundle_version: int, min_supported: int, last_legacy_release: str,
+                 first_row_release: str) -> None:
         self.path = path
         self.bundle_version = bundle_version
         self.min_supported = min_supported
         self.last_legacy_release = last_legacy_release
+        self.first_row_release = first_row_release
         what = (f"format_version {bundle_version}" if bundle_version
-                else f"no format_version, so it predates format_version {min_supported}")
+                else f"no usable format_version (missing or 0), so it predates format_version {min_supported}")
         super().__init__(
-            f"{path}: this recovery bundle has {what}, which records collections by name only, and this client reads "
-            f"format_version {min_supported} and later. To restore it, re-export it from the install that wrote it "
-            f"(nx catalog export there), then import the new file here. If that install is gone, conexus "
-            f"{last_legacy_release}.x is the last release line that imports this format."
+            f"{path}: this recovery bundle has {what}, which records collections by name only; this client reads "
+            f"format_version {min_supported} and later. Either upgrade the install that wrote it to conexus "
+            f"{first_row_release} or later, re-export it there (nx catalog export), and import the new file here; or, if "
+            f"that install is gone, install conexus {last_legacy_release}.x in a separate environment (not over this nx), "
+            f"import the bundle there, export it again, and import that file here. See \"Old recovery bundles\" in "
+            f"docs/catalog.md."
         )
