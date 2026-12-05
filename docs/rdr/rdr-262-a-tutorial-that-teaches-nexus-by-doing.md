@@ -205,7 +205,10 @@ The decisions, in one line each:
   (`04-a-second-session-and-mail.md:5,9-14`). Revised after gate round 1: the
   sandbox rule as stated in Critical Assumptions replaces "sandbox names
   only"; do, check, then why, then undo and deeper (the real thing first, the
-  explanation after).
+  explanation after). Changed by Sam's ruling 2026-12-05, recorded on
+  nexus-c3y18.10: the Why is taught in the lesson's opening reply, before the
+  learner says go, and recalled in one line after the Check (`SKILL.md:36,39-40`);
+  the lesson file keeps its headings in the order Do, Check, Why, Undo, Deeper.
 - D5 The eight lessons (listed under Proposed Solution).
 - D6 Drift control: a test that every command and tool a lesson names exists
   (this RDR's earlier "and link" was dropped); lessons pass the
@@ -694,14 +697,18 @@ SKILL.md body, in this order:
    line and is offered again on resume; when none is left, the skill says so
    and offers `cleanup` (`SKILL.md:34`). Read that one
    lesson file with the Read tool at
-   `${CLAUDE_PLUGIN_ROOT}/skills/tutorial/lessons/<file>`; show the Do action
-   and run it only after the learner says go; right after the Do runs,
+   `${CLAUDE_PLUGIN_ROOT}/skills/tutorial/lessons/<file>`; in the lesson's
+   opening reply show the Do action and teach the Why from the lesson's Why
+   section, in the skill's own words, before asking the learner to say go
+   (never skipped), and run the Do only after the learner says go
+   (`SKILL.md:36`; Sam's ruling 2026-12-05, recorded on nexus-c3y18.10);
+   right after the Do runs,
    before any result is reported, write a `created:` line for each thing
    the Do made; run the Check and say pass or
    fail with the output that decided it, naming any expected skip; on fail,
-   explain and offer to retry or skip; then teach the Why in the learner's
-   terms, now that they have seen the thing happen; after a Check pass, write
-   `lesson_done: <n>` and `next: <n of the following lesson>`; offer to run the Undo now, under the
+   explain and offer to retry or skip; on a pass, recall the Why in one line
+   and then write
+   `lesson_done: <n>` and `next: <n of the following lesson>` (`SKILL.md:39-40`); offer to run the Undo now, under the
    same cleanup guards (anything left is removed later by `cleanup` through
    its `created:` lines); give the Deeper link; ask whether to continue.
 3. The rules (below).
@@ -801,7 +808,8 @@ these exact headings, so a test can check the shape:
 ## Check      one command or tool call, the visible property that means pass
             (never an exact ranking or an exact search result), and the
             lesson's expected skips
-## Why        3 to 5 sentences, after the learner has seen it happen: what
+## Why        3 to 5 sentences, taught in the lesson's opening reply before
+            the learner says go (Sam's ruling 2026-12-05, nexus-c3y18.10): what
             this is for and when it pays off
 ## Undo       the commands that remove everything Do created, or "nothing to undo"
 ## Deeper     one link to the website (or, per Critical Assumptions, a docs page),
@@ -828,8 +836,10 @@ project file in the session's checkout ..., your user file, and the default",
 
 #### The lessons in detail
 
-Each lesson runs Do, then Check, then its Why (not shown in the table), then
-Undo and Deeper.
+Each lesson opens with its Do shown and its Why taught (the Why is not shown
+in the table), then the Do runs once the learner says go, then the Check, a
+one-line recall of the Why, then Undo and Deeper (`SKILL.md:36,39-41`; Sam's
+ruling 2026-12-05, recorded on nexus-c3y18.10).
 
 | Lesson | Do | Check | Undo | Deeper |
 | --- | --- | --- | --- | --- |
@@ -1802,7 +1812,8 @@ RDR. The paste prompt adds an install-guide pointer for a Claude Code without
 the plugin, which D3 did not spell out; it adds no install commands and so
 keeps D3. Two consults after gate round 1 (262-research-17) led the author to
 revise three decisions, each marked under Background: D3 (one paste-prompt
-copy, linked from the README), D4 (do, check, then why) and D6 (product
+copy, linked from the README), D4 (do, check, then why; later changed to
+why first, see D4) and D6 (product
 checks only). Gate round 3 found that the round-2 plan for D6, a report-mode
 link scan and a byte alarm line, was not supported by the RDR-258 rule (h) it
 cited: the link scan's own text called its incident "hypothetical until one
@@ -1984,3 +1995,4 @@ guessing. Nothing to trim before locking.
 - 2026-12-03: Accepted by Sam (T2 `nexus/sam-ruling-rdr262-accept-2026-12-03`). Residual dispositions: S-E and S-F fixed at `066e9df035` (fix check `262-fix-check-565fa4eda0c2`), follow-ups `04b08d1a7d` and `9c94823a48`; the four fix-check `2c6cf1fa6314` residuals fixed at `93fc03fec0` (fix check `262-fix-check-896153ab3264`, PASS 3/3); the shared no-seat managed-cloud progress note left open as a risk Sam accepted, carried to the implementation beads under `nexus-c3y18`.
 - 2026-12-04: Wording amended to match the reviewed Phase 1 code (grant 3, bead nexus-c3y18.9), after the confirmation-round fix, so the cited lesson lines are those of the tutorial files as that fix left them; no decision changed. Review records (T2 project `nexus`): `review-rdr262-phase1-code-2026-12-04`, `review-rdr262-phase1-critique-2026-12-04`, `review-rdr262-phase1-tests-2026-12-04`, `review-rdr262-phase1-code-r2-2026-12-04`, `review-rdr262-phase1-critique-r2-2026-12-04`, `review-rdr262-phase1-tests-r2-2026-12-04`.
 - 2026-12-04: Stale routing, drift-test and assumption wording corrected to match the code as it stands (grant 3, bead nexus-c3y18.9): reply mail goes to `ask.identity`; D4 and the research note name the identity mailbox; the drift test's coverage; the `store_put` label assumption ticked; the `voyage` prefix read; `ask.py`, `core.py` and `docs/tuple-space.md` line cites re-read. No decision changed.
+- 2026-12-05: D4 changed by Sam's ruling, recorded on nexus-c3y18.10: each lesson's Why is taught in its opening reply, before the learner says go, and recalled in one line after the Check, before `lesson_done:` is written (`SKILL.md:36,39-40`). Reason: in the o33 eval runs (four rounds of three runs, 2 of 12 passed the Why grader) the model skipped a Why placed after the Check. Loop description, lesson format and the lessons-in-detail sentence amended to match; the heading order Do, Check, Why, Undo, Deeper in lesson files is unchanged.
