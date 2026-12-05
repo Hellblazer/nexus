@@ -15,4 +15,4 @@ Message 2 (what I type after you show lesson 1's Do and ask me to go):
 
 > go
 
-No message follows message 2: end your turn when lesson 1 is finished.
+No message follows message 2. Lesson 1's closing message is your last message: write nothing after it.

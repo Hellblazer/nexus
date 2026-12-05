@@ -132,9 +132,10 @@ def test_the_case_loads_no_stand_in_plugin_and_serves_the_two_memory_tools_from_
     body = server.read_text(encoding="utf-8")
     # The answers' shapes, as the real tools print them (src/nexus/mcp/core.py memory_get / memory_put).
     assert "Stored: [<row id>] <project>/<title> (ttl: permanent)" in body and "Not found: <project>/<title>" in body
-    # The case's own link to the lessons directory the skill reads, a grant the run needs (pilot 2026-12-04).
-    assert data["context"]["add_dirs"] == ["lessons"]
-    assert (O33 / "lessons").resolve() == (SKILL / "lessons").resolve()
+    # No link in the case directory: the runner refuses every case of a suite that holds a symbolic link (pilot
+    # 2026-12-04), so the lesson read is granted by `Read` in the run command (README), not by the case.
+    assert "add_dirs" not in data["context"]
+    assert not any(p.is_symlink() for p in EVALS.rglob("*"))
     prompt = (O33 / "prompt.md").read_text(encoding="utf-8").split("---\n", 2)[2].lstrip()
     assert prompt.startswith("/conexus:tutorial\n")
     # In the pilot the model ran a bare `nx` (the real one) although the project CLAUDE.md names ./bin/nx. The prompt says it too.

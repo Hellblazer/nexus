@@ -183,10 +183,12 @@ same ask, one per case. o33 runs lesson 1 on a scaffolded project:
   (`memory_get` "not found", `memory_put` "Stored") were tried first and the run stopped at the re-read: the
   note it had just written was "not found", so it refused to write `lesson_done:`. The agent's calls cost
   well under a cent a run. Every other nexus tool is unavailable in the run.
-- `lessons` is a link to the skill's `lessons/` directory and `context.add_dirs` names it. A run is in
-  don't-ask mode and denies a `Read` outside the project, so without the grant the skill could not read its
-  lesson file and stopped before lesson 1's Do. A grant must name a directory inside the case (the runner
-  refuses `..`, and refuses a `Read(path)` rule given with `--allow-tools`), hence the link.
+- The run command needs `Read` in `--allow-tools`. A run is in don't-ask mode and denies a `Read` outside
+  the project, so without the grant the skill could not read its lesson file and stopped before lesson 1's
+  Do (pilot 2026-12-04). Other routes failed: `context.add_dirs` takes only a directory inside the case (it
+  refuses `..`), a link to the lessons directory made the runner refuse every other case in the suite
+  ("case definitions must be plain files and directories"), and an `--allow-tools` rule with a path
+  (`Read(<dir>/**)`) did not grant the read.
 - The stand-in log is the runner's own `mock_calls` record, read by a `regex` grader with
   `target: mock_calls`. No hook is needed to log the `memory_put`. The first idea was a case-local plugin with
   a `PostToolUse` hook on the tool that writes its input to a file, as the denial guard does; the runner
@@ -204,14 +206,21 @@ same ask, one per case. o33 runs lesson 1 on a scaffolded project:
 - The progress-note grader passes on any one `memory_put` record that has the project, the title and a
   `mode:` line, so the later `lesson_done:` write (which carries `mode:` through) also satisfies it.
 
-Cost of one run, estimated and not measured (these cases have not run): p15 and p16 about $0.15 to $0.30
-(a skill load, then the loop's `nx doctor`, which fails or stops without a project; the 10-turn default
-bounds it), n06 about $0.10 to $0.20 (a question answered from the `nexus` skill or from the model), o33
-about $0.4 to $0.8 (the skill and lesson 1 read, about 15 tool calls on a context of 25k tokens or more,
-and one `llm` grader on a short message). Basis: o30 at about $0.4 and o29 at about $0.6 per run for a
-dispatched agent doing 10 to 20 tool calls, the denial cases at $0.19 to $0.33, and an `llm` grader at a
-few cents. A round of three runs over the four cases is about $2.5 to $5; a `--runs 1` pilot of o33 comes
-first, at about $0.6. Replace these figures with the measured ones after the first round.
+Cost of one run, graders included (measured 2026-12-04, claude 2.1.337, claude-opus-5-5, `--runs 3`,
+`--allow-tools Bash Write Edit Read`): p15 $0.198 and p16 $0.198 (4 turns each), n06 $0.167 (3 turns), o33
+$0.32 to $0.34 (12 turns; the `llm` grader about $0.0003 and the memory stand-in's agent calls under $0.001
+a run). A round of three runs over the four cases is $2.68, and a repeat of o33 alone is $0.99. The pilot
+and rework runs of o33 that came before (eight runs, some stopped early by the setup problems described
+above) cost $2.8 more, $6.5 for everything.
+
+Pass counts of the round, against the bars (p15, p16 and n06 3 of 3; o33 2 of 3): p15 3 of 3, p16 3 of 3,
+n06 3 of 3, o33 1 of 3. A repeat of o33 on the reworded prompt came out 1 of 3 again, so the bar is not met.
+The two `regex` graders passed in all 6 of those o33 runs. The `llm` grader failed in 4 of the 6. Reading the
+transcripts: 3 of the 4 closed lesson 1 without teaching the Why (the three tiers; T1, T2 and T3 appear only
+in a preview of lesson 2), and 1 closed with a coda line after the lesson close, which the final-message
+grader read (the prompt now asks for no text after the close). The skill's loop says to teach the Why after a
+Check pass (step 5) and to write `lesson_done:` after a Check pass (step 6); runs wrote the note first, and
+one said so ("a small slip in the order the tutorial asks for"). The grader stays as written.
 
 ## Layout
 
@@ -235,7 +244,7 @@ Case filters (`--case`) match the `name:` field in `prompt.md`, not the director
 ```bash
 claude plugin eval \
   --runs 3 --ablation none --scaffold --trust-plugin --no-publish \
-  --allow-tools Bash Write Edit \
+  --allow-tools Bash Write Edit Read \
   --max-cost-usd 100 --output-dir <dir-outside-the-worktree> \
   --json report.json <path-to-conexus-plugin>
 ```
@@ -246,6 +255,8 @@ claude plugin eval \
   skill that stopped firing from a run that went the other way.
 - Outcome cases need `--scaffold`. Without it the project is empty and their graders fail.
 - `--allow-tools Bash` needs a sandbox backend. Without one the runner refuses every case.
+- `Read` in `--allow-tools` lets a run read files outside its project, such as a skill's own lesson files; o33
+  needs it (see the tutorial cases above). It is one more grant in the measurement, so name it in a report.
 - Do not use `--mocks off` on a machine with a live nexus install: it starts every real
   plugin server as you, outside the sandbox, against your real store.
 - Results go to `results/` unless `--output-dir` says otherwise.

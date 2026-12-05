@@ -2,11 +2,6 @@ schema_version: "1.1"
 name: tutorial-lesson-1
 context:
   scaffold_script: fixture.sh
-  # The skill reads its lesson files with Read from the plugin directory, outside the project. A run in don't-ask
-  # mode denies that Read unless the directory is granted, and the grant must name a directory inside the case
-  # (pilot 2026-12-04: "Permission to use Read has been denied", and an operator Read(...) rule is refused), so
-  # `lessons` is a link to the skill's own lessons directory.
-  add_dirs: ["lessons"]
 execution:
   max_turns: 25
   timeout_seconds: 600
