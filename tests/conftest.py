@@ -3269,6 +3269,9 @@ def _restore_manifest_fk_after_dangling_seed():
     ops = _sys.modules.get("tests._catalog_fixture_ops")
     if ops is not None:
         ops.restore_fk_after_dangling_seeds()
+    upgrade_state = _sys.modules.get("tests._upgrade_state")
+    if upgrade_state is not None:
+        upgrade_state.restore_p31_checks()
 
 
 def _reset_index_run_collectors_if_loaded() -> None:

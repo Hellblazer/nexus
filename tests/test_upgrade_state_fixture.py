@@ -60,6 +60,18 @@ def test_the_seeded_ordinals_are_distinct_per_owner():
     assert first != second
 
 
+def test_the_check_is_validated_again_after_the_seeding_tests():
+    """A fresh store holds the CHECK VALIDATED and a seed leaves it NOT VALID for the rest of its test; the per-test restore in
+    ``tests/conftest.py`` deletes the seeded rows and validates it again, so nothing later on the worker sees the upgraded
+    state. Order is file order: the two seeding tests above ran before this one, and ``_check_state() == "f"`` there proves the
+    seed took effect (their own assertion), so a leak would read ``f`` here."""
+    assert _check_state() == "t", "a seeding test left the CHECK NOT VALID for the rest of the process"
+    assert _psql_superuser(
+        _pg_state(),
+        f"SELECT count(*) FROM nexus.catalog_documents WHERE physical_collection = {_lit(_ORPHAN)}",
+    ) == "0", "a seeding test left its pre-P3.1 document behind"
+
+
 def test_changeset_sql_selects_the_part_asked_for_and_never_replays_nothing():
     rollback = changeset_sql(CATALOG_DOCUMENTS, rollback=True)
     forward = changeset_sql(CATALOG_DOCUMENTS, rollback=False)
