@@ -470,8 +470,13 @@ says go.
      name the same project, `<sandbox>_rdr`, and that project must be empty. If the two
      names differ, the session did not start in the practice repository: the lesson
      stops with nothing written and prints the restart instruction again. If the
-     project holds records, the lesson stops and sends the learner back to 1a for a new
-     name. Then run `/conexus:rdr-create`, whose steps (`conexus/skills/rdr-create/SKILL.md:64-121`)
+     project holds records, the lesson stops with nothing written and sends the learner
+     to `/conexus:tutorial rdr reset`, which removes this sandbox and the note, and then
+     to `/conexus:tutorial rdr`, whose pick lands on 1a and makes a new sandbox with a new
+     name. Only `reset` makes the pick offer 1a again, because 1a has its `lesson_done:`
+     line (`SKILL.md:19`, `:34`) [263-research-33]. `reset` removes the sandbox, which is
+     the session's own directory, so the stop tells the learner to run it from a session
+     started outside the sandbox. Then run `/conexus:rdr-create`, whose steps (`conexus/skills/rdr-create/SKILL.md:64-121`)
      take `Next ID: RDR-001` from the preamble and confirm in T2 that `001` is free,
      write the draft RDR from the template, write the T2 record `001` and regenerate the
      README index; the lesson then replaces the file's body below its frontmatter with the
@@ -812,7 +817,8 @@ of its own (Decision 9).
 - **Risk**: A practice repository's name collides with an existing `<name>_rdr`
   project.
   **Mitigation**: Eight random hex characters, and a check that the project is empty
-  before lesson 1b writes (A2).
+  before lesson 1b writes (A2). On a non-empty project 1b stops, and `reset` is the route
+  to a new name.
 - **Risk**: The free path is taken so often that the paid gate is never exercised, and
   the learner believes the verdict is the gate's judgement.
   **Mitigation**: The output of each lesson says which path ran. The Why of lesson 3
@@ -963,7 +969,10 @@ is declined and shown, and the Abandoned close flow runs no bead command
 - **Scenario**: Lesson 1b run in a session not started in the practice repository.
   **Verify**: the check names the mismatch and stops before any write to `<sandbox>_rdr`.
 - **Scenario**: Lesson 1b where `<name>_rdr` already has records. **Verify**: the lesson
-  refuses and sends the learner back to 1a for a new name; no write.
+  refuses with no write to `<name>_rdr` and sends the learner to `reset`; after
+  `/conexus:tutorial rdr reset` the sandbox directory, its `created:` line and the note are
+  gone, the foreign records are untouched, and `/conexus:tutorial rdr` picks 1a and makes
+  a sandbox with a different name.
 - **Scenario**: Lesson 3 after lesson 2 appended research to the draft. **Verify**: the
   draft is committed before the gate, and the gate record's `blob:` is filled;
   `001-gate-critique-<date>-r1` and `001-gate-latest` exist, each with a `created:`
