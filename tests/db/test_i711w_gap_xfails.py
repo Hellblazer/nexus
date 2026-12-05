@@ -253,7 +253,7 @@ class TestSupersedeCollectionSemantics:
     """
 
     # nexus-i711w.1 item 14 -> nexus-cecqy
-    def test_supersede_after_rename_marks_old_row(self, cat) -> None:
+    def test_supersede_of_a_label_a_rename_freed_is_refused_and_writes_nothing(self, cat) -> None:
         old = "code__i711w-sup__bge-base-en-v15-768__v1"
         new = "code__i711w-sup__bge-base-en-v15-768__v2"
         cat.register_collection(

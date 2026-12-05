@@ -63,6 +63,9 @@ def test_a_retired_name_holding_chunks_is_not_routed_to(t2_service_env, tmp_path
 
     stale = tmp_path / "stale.md"
     stale.write_text("# stale\n\n" + " ".join(f"4w07i stale sentence {j}." for j in range(60)))
+    # nexus-p2m1x.35 (RDR-229 P4.1): the refusal below is the P3.7 reservation, which holds only while a name-keyed table can still
+    # carry the freed label. When P4.1 drops the name columns the label frees, this write registers a NEW collection under it and
+    # these two assertions change with that bead, not by accident.
     with pytest.raises(LabelReservedError):
         index_markdown(stale, corpus="4w07i", t3=client, collection_name=_OLD)
     with patch("nexus.corpus._revalidate_cached_registration", return_value=True):
@@ -70,6 +73,8 @@ def test_a_retired_name_holding_chunks_is_not_routed_to(t2_service_env, tmp_path
             index_markdown(stale, corpus="4w07i", t3=client, collection_name=_OLD)
     assert _OLD in str(refused.value), "the engine's refusal names the reserved label"
 
+    # Dead on a latched store (the one-row rename leaves no row under the old label, so `_OLD in inventory` is False); kept for a
+    # store that has not latched, where the tombstone stays and names its successor. nexus-p2m1x.35 removes it with the name columns.
     inventory = {r["name"]: r for r in client.list_collections()}
     if _OLD in inventory:
         assert inventory[_OLD].get("superseded_by") == _NEW
