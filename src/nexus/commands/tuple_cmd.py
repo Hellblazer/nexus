@@ -82,8 +82,8 @@ def tuple_group() -> None:
     "--body", default=None,
     help=(
         "Tuple payload -- a short message or signal, not a document. At "
-        "most 4096 bytes UTF-8 (a template may set lower; directory/<name>'s "
-        "is 0); refused as TooLarge over the limit. Put longer content in T2 "
+        "most 4096 bytes UTF-8 (a template may set lower; board/<topic>'s "
+        "is 1024); refused as TooLarge over the limit. Put longer content in T2 "
         "(memory_put) or T3 (store_put) and pass a reference here "
         "(project/title or document id)."
     ),
