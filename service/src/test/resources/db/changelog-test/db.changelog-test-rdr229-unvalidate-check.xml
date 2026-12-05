@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    RDR-229 P4.1 Phase 0 (nexus-p2m1x.35, P41-0): the planted failure for Rdr229PostDropSchemaFixtureTest. topics_collection_id_check put back
+    NOT VALID, as the P3.1 down-step leaves a CHECK (docs/runbooks/rdr-229-p31-readd.sql), so a store whose stamp never validated it can be
+    offered to the fixture. jOOQ cannot add a CHECK NOT VALID. runAlways, bookkeeping in its own table.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="rdr229-unvalidate-topics-check" author="nexus-p2m1x.35" runAlways="true">
+        <sql splitStatements="false">
+            ALTER TABLE nexus.topics DROP CONSTRAINT topics_collection_id_check;
+            ALTER TABLE nexus.topics ADD CONSTRAINT topics_collection_id_check
+                CHECK ((NULLIF(collection, '') IS NULL) = (collection_id IS NULL)) NOT VALID
+        </sql>
+    </changeSet>
+</databaseChangeLog>

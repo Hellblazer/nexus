@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    RDR-229 P4.1 Phase 0 (nexus-p2m1x.35, P41-0; Sam's rule nexus-zrcj7: no SQL strings in Java, tests included): the parts of design section 6
+    step 2 that jOOQ has no typed form for, for Rdr229PostDropSchemaFixture. TEST-ONLY STAND-INS for the drop move's on_complete (Phase C), which
+    replaces them. Run before the four name columns drop, after the chunk-family name FKs are gone and the id key is renamed:
+
+      item 3  live_chunks and collection_vector_stats without the name arm (the label comes from the registry by id; collection_id stays last).
+              CREATE OR REPLACE VIEW only appends columns, so the column lists are exactly the live views'.
+      item 5  fk_catalog_chunks_chunk (the renamed id key) DEFERRABLE INITIALLY IMMEDIATE.
+
+    Both statements name only id columns, so running them again is a no-op in effect. runAlways, bookkeeping in its own table.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="rdr229-post2-live-chunks" author="nexus-p2m1x.35" runAlways="true">
+        <sql splitStatements="false">
+            CREATE OR REPLACE VIEW nexus.live_chunks AS
+            SELECT c.tenant_id,
+                   r.name AS collection,
+                   c.chash,
+                   c.chunk_text,
+                   COALESCE(c.embedding_384, c.embedding_768, c.embedding_1024) AS embedding,
+                   c.chunk_tsv,
+                   c.metadata,
+                   c.created_at,
+                   CASE WHEN c.embedding_384 IS NOT NULL THEN 384
+                        WHEN c.embedding_768 IS NOT NULL THEN 768
+                        WHEN c.embedding_1024 IS NOT NULL THEN 1024
+                        ELSE NULL::integer END AS dim,
+                   c.collection_id
+            FROM nexus.chunks c
+            LEFT JOIN nexus.catalog_collections r ON r.tenant_id = c.tenant_id AND r.collection_id = c.collection_id
+            WHERE EXISTS (SELECT 1
+                          FROM nexus.catalog_document_chunks m
+                          JOIN nexus.catalog_documents d ON d.tenant_id = m.tenant_id AND d.tumbler = m.doc_id
+                          WHERE m.tenant_id = c.tenant_id AND m.chash = c.chash AND d.deleted_at IS NULL
+                            AND c.collection_id = m.collection_id)
+        </sql>
+    </changeSet>
+
+    <changeSet id="rdr229-post2-collection-vector-stats" author="nexus-p2m1x.35" runAlways="true">
+        <sql splitStatements="false">
+            CREATE OR REPLACE VIEW nexus.collection_vector_stats AS
+            SELECT tenant_id,
+                   collection,
+                   dim,
+                   count(DISTINCT chash) FILTER (WHERE live) AS chunk_count,
+                   max(created_at) FILTER (WHERE live) AS last_write,
+                   count(DISTINCT chash) AS stored_count,
+                   collection_id
+            FROM (SELECT c.tenant_id,
+                         r.name AS collection,
+                         c.collection_id,
+                         CASE WHEN c.embedding_384 IS NOT NULL THEN 384
+                              WHEN c.embedding_768 IS NOT NULL THEN 768
+                              WHEN c.embedding_1024 IS NOT NULL THEN 1024
+                              ELSE NULL::integer END AS dim,
+                         c.chash,
+                         c.created_at,
+                         mi.chash IS NOT NULL AS live
+                  FROM nexus.chunks c
+                  LEFT JOIN nexus.catalog_collections r ON r.tenant_id = c.tenant_id AND r.collection_id = c.collection_id
+                  LEFT JOIN (nexus.catalog_document_chunks mi
+                             JOIN nexus.catalog_documents di
+                               ON di.tenant_id = mi.tenant_id AND di.tumbler = mi.doc_id AND di.deleted_at IS NULL)
+                         ON mi.tenant_id = c.tenant_id AND mi.collection_id = c.collection_id AND mi.chash = c.chash
+                  WHERE c.collection_id IS NOT NULL) s
+            GROUP BY tenant_id, collection_id, collection, dim
+        </sql>
+    </changeSet>
+
+    <changeSet id="rdr229-post2-manifest-key-immediate" author="nexus-p2m1x.35" runAlways="true">
+        <sql>ALTER TABLE nexus.catalog_document_chunks ALTER CONSTRAINT fk_catalog_chunks_chunk DEFERRABLE INITIALLY IMMEDIATE</sql>
+    </changeSet>
+</databaseChangeLog>

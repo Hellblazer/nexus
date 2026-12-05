@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    RDR-229 P4.1 Phase 0 (nexus-p2m1x.35, P41-0): DROP FUNCTION ${function}, RESTRICT, for the name-fill trigger functions once their triggers
+    are gone (design section 6 step 2 item 6: left behind they are orphaned bodies that name dropped columns). jOOQ (open source) has no DROP
+    FUNCTION. Run by Rdr229PostDropSchemaFixture with a validated nexus-qualified identifier. runAlways, bookkeeping in its own table.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="rdr229-drop-name-fill-function" author="nexus-p2m1x.35" runAlways="true">
+        <sql>DROP FUNCTION ${function}</sql>
+    </changeSet>
+</databaseChangeLog>

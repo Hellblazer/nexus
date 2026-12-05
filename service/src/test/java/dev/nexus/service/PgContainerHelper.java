@@ -1650,6 +1650,42 @@ public final class PgContainerHelper {
     }
 
     /**
+     * {@code ALTER TABLE table ADD CONSTRAINT index PRIMARY KEY USING INDEX index} (RDR-229 P4.1 Phase 0, nexus-p2m1x.35): an id twin
+     * becoming the table's primary key under its own name. jOOQ has no USING INDEX form. The table is rendered from a jOOQ Table, the index
+     * goes through {@link #requireTestIdentifier}.
+     */
+    public static void addPrimaryKeyUsingIndex(Connection conn, Table<?> table, String index) throws Exception {
+        requireTestIdentifier(index);
+        runSuperuserTestChangelog(conn, "db/changelog-test/db.changelog-test-rdr229-promote-twin.xml",
+            "databasechangelog_test_rdr229_promote",
+            Map.of("table", renderTableParam(DSL.using(conn, SQLDialect.POSTGRES), table), "index", index));
+    }
+
+    /** {@code DROP TRIGGER trigger ON table} (RDR-229 P4.1 Phase 0): jOOQ (open source) has no DROP TRIGGER. */
+    public static void dropTrigger(Connection conn, Table<?> table, String trigger) throws Exception {
+        requireTestIdentifier(trigger);
+        runSuperuserTestChangelog(conn, "db/changelog-test/db.changelog-test-rdr229-drop-trigger.xml",
+            "databasechangelog_test_rdr229_drop_trigger",
+            Map.of("table", renderTableParam(DSL.using(conn, SQLDialect.POSTGRES), table), "trigger", trigger));
+    }
+
+    /** {@code DROP FUNCTION schema.function} (RESTRICT; RDR-229 P4.1 Phase 0): jOOQ (open source) has no DROP FUNCTION. */
+    public static void dropFunction(Connection conn, String schema, String function) throws Exception {
+        requireTestIdentifier(schema);
+        requireTestIdentifier(function);
+        runSuperuserTestChangelog(conn, "db/changelog-test/db.changelog-test-rdr229-drop-function.xml",
+            "databasechangelog_test_rdr229_drop_function", Map.of("function", schema + "." + function));
+    }
+
+    /** {@code DROP INDEX schema.index} (RDR-229 P4.1 Phase 0): jOOQ renders DROP INDEX for PostgreSQL without the schema. */
+    public static void dropIndex(Connection conn, String schema, String index) throws Exception {
+        requireTestIdentifier(schema);
+        requireTestIdentifier(index);
+        runSuperuserTestChangelog(conn, "db/changelog-test/db.changelog-test-rdr229-drop-index.xml",
+            "databasechangelog_test_rdr229_drop_index", Map.of("index", schema + "." + index));
+    }
+
+    /**
      * {@code ALTER TABLE table VALIDATE CONSTRAINT constraint} (RDR-229 P3.1) on a superuser connection, in a database without
      * {@code nexus_test.validate_constraint} (the data-move and empty-database containers).
      */

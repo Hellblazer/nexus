@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    RDR-229 P4.1 Phase 0 (nexus-p2m1x.35, P41-0): DROP INDEX ${index}, schema-qualified, for the planted failure of Rdr229PostDropSchemaFixtureTest
+    (an id twin that is not there). jOOQ renders DROP INDEX for PostgreSQL without the schema, which the test connection's search_path does not
+    reach. runAlways, bookkeeping in its own table.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="rdr229-drop-index" author="nexus-p2m1x.35" runAlways="true">
+        <sql>DROP INDEX ${index}</sql>
+    </changeSet>
+</databaseChangeLog>

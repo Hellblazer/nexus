@@ -3134,6 +3134,10 @@ class RawSqlGateTest {
         // nexus-p2m1x.27 (RDR-229 P3.7): ALTER TABLE ... DISABLE/ENABLE TRIGGER, the control of the vectors-079 tests, behind
         // PgContainerHelper.disableTrigger and enableTrigger (both names through requireTestIdentifier)
         "trigger-disable", "trigger-enable",
+        // nexus-p2m1x.35 (RDR-229 P4.1 Phase 0): Rdr229PostDropSchemaFixture's statements with no typed form, behind
+        // PgContainerHelper.addPrimaryKeyUsingIndex, dropTrigger, dropFunction and dropIndex (identifiers through requireTestIdentifier, the
+        // table rendered from a jOOQ Table)
+        "rdr229-promote-twin", "rdr229-drop-trigger", "rdr229-drop-function", "rdr229-drop-index",
         // earlier batches, each behind a requireTestIdentifier helper (or taking no caller input) and named nowhere
         // else in code
         "role-planner-guc", "nologin-role", "schema-usage", "schema-default-select-acl", "table-owner",
