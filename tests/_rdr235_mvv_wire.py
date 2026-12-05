@@ -226,12 +226,12 @@ class Ledger:
         def release(self_, claim_id, claimant):
             return _end("release", lambda: orig_release(self_, claim_id, claimant), claim_id, claimant)
 
-        def upsert(self_, record, *, claim_id=None, claimant=None):
+        def upsert(self_, record, *, claim_id=None, claimant=None, **by_id):
             rec = {
                 "doc_id": record.doc_id, "claim_id": claim_id, "claimant": claimant, "error": None,
             }
             try:
-                return orig_upsert(self_, record, claim_id=claim_id, claimant=claimant)
+                return orig_upsert(self_, record, claim_id=claim_id, claimant=claimant, **by_id)
             except BaseException as exc:
                 rec["error"] = type(exc).__name__
                 raise
