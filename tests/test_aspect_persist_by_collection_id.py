@@ -103,3 +103,40 @@ def test_the_registry_read_answers_an_integer_id_or_none(
 ) -> None:
     monkeypatch.setattr("nexus.aspect_worker._resolve_catalog_reader", lambda: reader)
     assert registry_collection_id("knowledge__x") == expected
+
+
+def test_a_failing_registry_read_warns_once_per_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A registry that cannot answer is worth one WARNING line, not one per claim (every claim of a batch asks)."""
+    import nexus.aspect_worker_tuples as tuples
+
+    events: list[str] = []
+    monkeypatch.setattr(tuples, "_id_read_failure_logged", False)
+    monkeypatch.setattr(tuples._log, "warning", lambda event, **kw: events.append("warning"))
+    monkeypatch.setattr(tuples._log, "debug", lambda event, **kw: events.append("debug"))
+    monkeypatch.setattr("nexus.aspect_worker._resolve_catalog_reader", lambda: _Reader(raises=True))
+    for _ in range(3):
+        assert registry_collection_id("knowledge__x") is None
+    assert events == ["warning", "debug", "debug"]
+
+
+def test_a_batch_reads_the_registry_once_per_collection(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    from nexus import aspect_worker_tuples as tuples
+
+    reads: list[str] = []
+    side = object.__new__(tuples.TupleQueueSide)
+    side._collection_id_for = lambda label: reads.append(label) or 5
+    side._batch_ids = {}
+    side._held_lock = threading.Lock()
+    side._held = {}
+    monkeypatch.setattr(tuples, "placed_on_another_host", lambda *a: False)
+
+    class _Row:
+        id = "t"
+        attempts = 0
+        body = '{"collection": "knowledge__a", "source_path": "/p", "doc_id": "1.1.1", "content_hash": "h"}'
+
+    claims = [side._hold(slot, f"w{slot}", (_Row(), f"c{slot}")) for slot in range(3)]
+    assert [c.collection_id for c in claims] == [5, 5, 5]
+    assert reads == ["knowledge__a"]

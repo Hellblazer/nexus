@@ -249,12 +249,14 @@ class HttpDocumentAspectsStore(RawHandleGuardMixin, RefreshableHttpStoreMixin):
         :class:`ClaimTaskMismatchError` (403), :class:`AspectUpsertBadRequestError`
         (400) and :class:`AspectUpsertConflictError` (409 integrity). A
         retired collection name is still
-        :class:`~nexus.collection_errors.SupersededCollectionWriteError`.
-        With *collection_id* the body names the collection by its registry id and carries no label, so
-        the engine writes under the label the row holds now and this client registers nothing: a rename that landed after the claim
-        was read is followed, where the old label would be registered again (RDR-229 P4.0). None of them is retried here, and none leaves a row written. Only
-        the fenced call translates; an unfenced refusal is the bare
+        :class:`~nexus.collection_errors.SupersededCollectionWriteError`. None of them is retried here, and none
+        leaves a row written. Only the fenced call translates; an unfenced refusal is the bare
         ``httpx.HTTPStatusError`` it always was.
+
+        RDR-229 P4.0: with *collection_id* the body names the collection by its registry id and carries no label, so
+        the engine writes under the label the row holds now and this client registers nothing: a rename that landed after the
+        id was read is followed, where the old label would be registered again. A deleted collection answers a bare 404
+        ``unknown_collection_id`` (before the claim fence); the worker consumes that task as moot.
         """
         if (claim_id is None) != (claimant is None) or (
             claim_id is not None and not (claim_id and claimant)

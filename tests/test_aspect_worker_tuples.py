@@ -506,7 +506,10 @@ def test_task_shapes_and_a_retired_collection_on_the_engine(
 
     # ── S10: superseded ─────────────────────────────────────────────────────────
     _a_rename_after_the_claim_lands_the_write_in_the_renamed_collection(db, monkeypatch)
+    _a_rename_between_the_claim_and_the_id_read_releases_once(db, monkeypatch)
+    _a_delete_after_the_claim_drops_the_task_as_moot(db, monkeypatch)
     _a_task_that_keeps_answering_409_is_nacked_dead_on_the_second(db, monkeypatch)
+    _a_supersede_after_the_claim_releases_by_the_id(db, monkeypatch)
 
 
 def _tuple_tasks_drain_in_tuples_mode(
@@ -599,6 +602,128 @@ def _a_rename_after_the_claim_lands_the_write_in_the_renamed_collection(
     assert landed is not None, "S10: the write landed"
     assert landed.collection == new, "S10: in the collection under its new label"
     assert db.document_aspects.get(old, landed.source_path) is None, "S10: nothing under the old label"
+
+
+def _names_for(prefix: str) -> tuple[str, str]:
+    owner = uuid.uuid4().hex[:8]
+    return (
+        f"knowledge__{prefix}-{owner}__bge-base-en-v15-768__v1",
+        f"knowledge__{prefix}-{owner}__bge-base-en-v15-768__v2",
+    )
+
+
+def _a_rename_between_the_claim_and_the_id_read_releases_once(
+    db: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """S10, the window: the collection is renamed after the claim and BEFORE the worker reads the registry id, so the label it holds
+    is already freed and there is no id to write by. A row already under the old label makes the engine refuse the freed label
+    (409 ``label_reserved``). That refusal is the same event as the retired name's 409: the task is released with no attempt
+    counted, the rename has already rewritten its body, and the next claim writes under the new name. A second refusal is dead."""
+    from nexus.aspect_worker_tuples import registry_collection_id
+    from nexus.catalog.factory import make_catalog_writer
+    from nexus.catalog.http_catalog_client import HttpCatalogClient
+    from nexus.corpus import collection_registration_kwargs
+
+    old, new = _names_for("nx235x")
+    make_catalog_writer().register_collection(old, **collection_registration_kwargs(old))
+    earlier = _doc("win-earlier", old)
+    assert db.document_aspects.upsert(_record(old, "/win-earlier.md", doc_id=earlier)) is True
+    doc = _doc("win", old)
+    _out(db, doc, collection=old, source="/win.md")
+    monkeypatch.setattr(
+        "nexus.aspect_worker._extract_aspects",
+        lambda content, source_path, collection, **kw: _record(collection, source_path),
+    )
+    side = _worker()._tuple_side
+    renamed: list[bool] = []
+
+    def read_after_the_rename(label: str) -> int | None:
+        if not renamed:
+            with HttpCatalogClient() as cat:
+                cat.rename_collection_cascade(old, new)
+            renamed.append(True)
+        return registry_collection_id(label)
+
+    side._collection_id_for = read_after_the_rename
+    claims, _ = side.claim_batch(park=False)
+    assert claims[0].row.collection == old and claims[0].collection_id is None, "the label was freed before the id was read"
+
+    side.process(claims)
+
+    rows = _tasks(db)
+    assert len(rows) == 1 and rows[0].attempts == 0 and rows[0].claim_state != "dead", "S10 window: released, no attempt counted"
+    assert db.document_aspects.get_by_doc_id(doc) is None, "S10 window: nothing was written under the freed label"
+    side._collection_id_for = registry_collection_id
+    again, _ = side.claim_batch(park=False)
+    assert [c.row.collection for c in again] == [new], "S10 window: the next claim carries the new name"
+    side.process(again)
+    landed = db.document_aspects.get_by_doc_id(doc)
+    assert landed is not None and landed.collection == new
+    assert _tasks(db) == []
+
+
+def _a_supersede_after_the_claim_releases_by_the_id(db: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The task names the collection by the id read at claim time; the collection is then superseded. The engine answers the retired id
+    409 ``collection_superseded`` and the worker releases the claim with no attempt counted, as it does for the retired name."""
+    from nexus.catalog.factory import make_catalog_writer
+    from nexus.corpus import collection_registration_kwargs
+
+    old, new = _names_for("nx235y")
+    w = make_catalog_writer()
+    for name in (old, new):
+        w.register_collection(name, **collection_registration_kwargs(name))
+    doc = _doc("sup-after", old)
+    _out(db, doc, collection=old, source="/sup-after.md")
+    superseded: list[bool] = []
+
+    def extract_then_supersede(content, source_path, collection, **kw):
+        if not superseded:
+            w.supersede_collection(old, new)
+            superseded.append(True)
+        return _record(collection, source_path)
+
+    monkeypatch.setattr("nexus.aspect_worker._extract_aspects", extract_then_supersede)
+    side = _worker()._tuple_side
+    claims, _ = side.claim_batch(park=False)
+    assert claims[0].collection_id is not None, "the id was read at claim time"
+
+    side.process(claims)
+
+    ours = [r for r in _tasks(db) if json.loads(r.body)["doc_id"] == doc]  # an earlier arm left its dead row in the queue
+    assert len(ours) == 1 and ours[0].attempts == 0 and ours[0].claim_state != "dead", "released, no attempt counted"
+    assert db.document_aspects.get_by_doc_id(doc) is None
+
+
+def _a_delete_after_the_claim_drops_the_task_as_moot(db: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The collection is DELETED after the claim. The engine answers the id 404 ``unknown_collection_id`` (before the claim fence), and
+    nothing can ever be written for the task: its collection is gone with its documents. The task is acked as dropped and logged
+    (``aspect_task_dropped_collection_gone``), not dead-lettered: a dead row would sit in the queue until an operator
+    requeued it into the same 404."""
+    from nexus.catalog.factory import make_catalog_writer
+    from nexus.corpus import collection_registration_kwargs
+
+    old, _ = _names_for("nx235z")
+    w = make_catalog_writer()
+    w.register_collection(old, **collection_registration_kwargs(old))
+    doc = _doc("del-after", old)
+    _out(db, doc, collection=old, source="/del-after.md")
+    deleted: list[bool] = []
+
+    def extract_then_delete(content, source_path, collection, **kw):
+        if not deleted:
+            w.delete_collection(old)
+            deleted.append(True)
+        return _record(collection, source_path)
+
+    monkeypatch.setattr("nexus.aspect_worker._extract_aspects", extract_then_delete)
+    side = _worker()._tuple_side
+    claims, _ = side.claim_batch(park=False)
+    assert claims[0].collection_id is not None
+
+    side.process(claims)
+
+    assert [r for r in _tasks(db) if r.claim_state != "dead"] == [], "the moot task is consumed, not retried"
+    assert db.document_aspects.get_by_doc_id(doc) is None
 
 
 def _a_task_that_keeps_answering_409_is_nacked_dead_on_the_second(
