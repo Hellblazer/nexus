@@ -134,20 +134,20 @@ except httpx.HTTPStatusError as exc:  # pragma: no cover -- only if _raise_typed
 # it locally first (RequestTooLargeError/TooLargeError raised client-side,
 # never sent). The genuine engine-only gap is a template's LOWER
 # max_body_bytes, which the client has no copy of (RDR-205 §Technical
-# Design: "no client carries a copy" of the registry) -- directory/<name>
-# declares max_body_bytes: 0, so even a 1-byte body passes every client-side
+# Design: "no client carries a copy" of the registry) -- board/<topic>
+# declares max_body_bytes: 1024, so a 1025-byte body passes every client-side
 # check and is refused only when the engine itself applies the template's cap.
 oversize_session = f"native-smoke-tuples-oversize-{uuid.uuid4().hex[:12]}"
 try:
     tuples.out(
-        f"directory/{oversize_session}",
-        {"name": oversize_session},
-        {"session_id": "native-smoke-oversize-session"},
-        "x",
+        f"board/{oversize_session}",
+        {"topic": oversize_session},
+        {"from": "native-smoke-oversize-session"},
+        "x" * 1025,
         nonce="native-smoke-oversize-nonce",
     )
     raise AssertionError(
-        "an out() to directory/<name> (max_body_bytes: 0) with a 1-byte "
+        "an out() to board/<topic> (max_body_bytes: 1024) with a 1025-byte "
         "body must raise TooLargeError from the ENGINE"
     )
 except TooLargeError:

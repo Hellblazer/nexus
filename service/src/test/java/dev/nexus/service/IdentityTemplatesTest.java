@@ -46,7 +46,7 @@ class IdentityTemplatesTest {
         TemplateRegistry registry = TemplateRegistry.loadAtBoot(null, null, NexusService.SWEEP_INTERVAL_HOURS * 3600L);
         TemplateSchema mailbox = registry.resolve("mailbox/i12");
         assertThat(mailbox.name()).isEqualTo("mailbox/<address>");
-        assertThat(mailbox.dimensions().get("address_kind").values()).containsExactly("agent", "session", "identity");
+        assertThat(mailbox.dimensions().get("address_kind").values()).containsExactly("agent", "identity");
         // The permanent records, memberships and work included, are tables, not templates: nothing resolves for them.
         for (String name : new String[] {"identity/i12", "alias/marginalia", "binding/i12", "session/s-1", "member/i12", "work/i12"}) {
             assertThat(registry.resolve(name)).as(name).isNull();

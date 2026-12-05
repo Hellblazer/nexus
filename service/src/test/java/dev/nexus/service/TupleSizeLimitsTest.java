@@ -187,23 +187,6 @@ class TupleSizeLimitsTest {
                 .isInstanceOf(TooLargeException.class);
     }
 
-    @Test
-    void directoryTemplate_maxBodyBytesZero_nullAndEmptyPass_nonEmptyRefused() {
-        // directory/<name> declares max_body_bytes: 0, as the retired ledger did.
-        byte[] idNullBody = repo.out(TENANT, "directory/size-dir-1",
-                Map.of("name", "size-dir-1"), Map.of("session_id", "s1"), null, "n1", null);
-        assertThat(idNullBody).isNotNull();
-
-        byte[] idEmptyBody = repo.out(TENANT, "directory/size-dir-2",
-                Map.of("name", "size-dir-2"), Map.of("session_id", "s2"), "", "n2", null);
-        assertThat(idEmptyBody).isNotNull();
-
-        assertThatThrownBy(() -> repo.out(TENANT, "directory/size-dir-3",
-                Map.of("name", "size-dir-3"), Map.of("session_id", "s3"), "x", "n3", null))
-                .isInstanceOf(TooLargeException.class)
-                .satisfies(e -> assertThat(((TooLargeException) e).limitBytes()).isEqualTo(0L));
-    }
-
     // ── subspace: 256-byte cap ───────────────────────────────────────────────
 
     @Test

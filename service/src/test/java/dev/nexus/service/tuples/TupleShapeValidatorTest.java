@@ -56,8 +56,6 @@ class TupleShapeValidatorTest {
                 Map.of("topic", "t"), Map.of("from", "a"), "hello", "n1", false));
         m.put("board/ci/<topic>", () -> TupleShapeValidator.validateOut(template("board/ci/<topic>"),
                 Map.of("topic", "t"), Map.of("from", "a", "kind", "k"), "hello", "n1", false));
-        m.put("directory/<name>", () -> TupleShapeValidator.validateOut(template("directory/<name>"),
-                Map.of("name", "n"), Map.of("session_id", "s"), null, "n1", false));
         m.put("lock/<resource>", () -> TupleShapeValidator.validateOut(template("lock/<resource>"),
                 Map.of("resource", "r"), Map.of("from", "a"), null, null, false));
         m.put("mailbox/<address>", () -> TupleShapeValidator.validateOut(template("mailbox/<address>"),
@@ -187,7 +185,7 @@ class TupleShapeValidatorTest {
                 TupleShapeValidator.validateOut(template("mailbox/<address>"), Map.of("to", "x"),
                         Map.of("from", "a", "address_kind", "bogus"), null, "n", false));
         assertEquals("address_kind", ex.field());
-        assertTrue(ex.getMessage().contains("not in [agent, session, identity]"), ex.getMessage());
+        assertTrue(ex.getMessage().contains("not in [agent, identity]"), ex.getMessage());
     }
 
     // ── nonce ────────────────────────────────────────────────────────────
@@ -241,15 +239,6 @@ class TupleShapeValidatorTest {
                         Map.of("from", "a"), bytes(TupleLimits.MAX_BODY_BYTES + 1), "n", false));
         assertEquals("body", ex.field());
         assertEquals((long) TupleLimits.MAX_BODY_BYTES, ex.limitBytes());
-    }
-
-    @Test
-    void anyBodyOnAZeroCeilingTemplateIsRefused() {
-        var ex = assertThrows(TooLargeException.class, () ->
-                TupleShapeValidator.validateOut(template("directory/<name>"), Map.of("name", "n"),
-                        Map.of("session_id", "s"), "x", "n", false));
-        assertEquals("body", ex.field());
-        assertEquals(0L, ex.limitBytes());
     }
 
     @Test
