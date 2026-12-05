@@ -103,53 +103,20 @@ final class ImportTestEnv implements AutoCloseable {
     }
 
     /**
-     * An engine on the schema RDR-229 P4.1 leaves, as {@link Rdr229PostDropSchemaFixture} shapes it (P41-A6; T2 nexus/rdr229-p41-plan-2026-12-05,
-     * Phase 0): a store the real boot walked and stamped ({@code bootPreDropStore}), then the fixture's {@code shape} by direct DDL, then
-     * {@link #dropStaleTriggers}. The shape-only opt-out of the fixture's latch check is the right one here: no engine of this env ever
+     * An engine on the schema RDR-229 P4.1 leaves (P41-A6/P41-C; T2 nexus/rdr229-p41-plan-2026-12-05): a store the real boot walked and stamped
+     * ({@code bootPreDropStore}), then the drop move's REAL {@code on_complete} ({@link P41RealDrop}: the chunk family's name columns, the surviving
+     * trigger bodies, the key rename), which is post2; post5 is then the fixture's shape on top of it (the other thirteen name columns and the
+     * registry's, which Phases E and F drop). The shape-only opt-out of the fixture's latch check is the right one here: no engine of this env ever
      * latched, and the subject is a restore onto the shape, not the engine's boot.
      */
     static ImportTestEnv startPostDrop(Rdr229PostDropSchemaFixture.Shape shape) throws Exception {
         PostgreSQLContainer<?> pg = BootedSchema.startContainer();
         try (Connection su = pg.createConnection("")) {
             Rdr229PostDropSchemaFixture.bootPreDropStore(su);
+            dev.nexus.service.datamove.P41RealDrop.apply(su);
             Rdr229PostDropSchemaFixture.applyShapeOnly(shape, su);
-            dropStaleTriggers(su);
         }
         return serve(pg, null, false);
-    }
-
-    /**
-     * The statement triggers the fixture leaves in place whose function bodies still name a dropped column (it leaves the surviving plpgsql
-     * bodies to P4.1's Phase C, and says so): table, trigger, function. They FIRE on a restore's INSERTs (the load inserts into their tables,
-     * and a statement trigger plans its body even for a zero-row statement), so each fails the first COPY with 42703. Each was checked by
-     * bisection: a restore test fails without it.
-     */
-    private static final List<String[]> STALE_TRIGGERS = List.of(
-        new String[] {"catalog_document_chunks", "trg_catalog_chunks_clear_orphan_on_insert", "clear_orphaned_on_manifest_insert"},
-        new String[] {"catalog_document_chunks", "trg_catalog_chunks_stamp_on_delete", "stamp_chunks_on_manifest_delete"},
-        new String[] {"catalog_document_chunks", "trg_catalog_chunks_stamp_on_update", "stamp_chunks_on_manifest_update"},
-        new String[] {"topic_assignments", "trg_topic_assignments_doc_count_ins", "topics_doc_count_recount_ins"},
-        new String[] {"topic_assignments", "trg_topic_assignments_doc_count_del", "topics_doc_count_recount_del"});
-
-    /**
-     * Drops {@link #STALE_TRIGGERS}, after asserting the fixture's own inventory ({@code staleBodies}) still names each one's function.
-     * That is the tripwire: when Phase C redefines the bodies, the inventory stops naming them and this fails, saying to delete this
-     * workaround rather than leave a drop that no longer drops anything real.
-     */
-    private static void dropStaleTriggers(Connection su) throws Exception {
-        DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
-        java.util.Set<String> stale = new java.util.HashSet<>();
-        for (var body : Rdr229PostDropSchemaFixture.staleBodies(ctx)) {
-            stale.add(body.function().substring(0, body.function().indexOf('(')));
-        }
-        for (String[] t : STALE_TRIGGERS) {
-            if (!stale.contains(t[2])) {
-                throw new AssertionError("Rdr229PostDropSchemaFixture.staleBodies no longer names " + t[2] + ", the function of trigger " + t[1]
-                    + ": Phase C has redefined the bodies. Delete ImportTestEnv.STALE_TRIGGERS and dropStaleTriggers (the backup tests then"
-                    + " restore with the real triggers in place).");
-            }
-            PgContainerHelper.dropTrigger(su, DSL.table(DSL.name("nexus", t[0])), t[1]);
-        }
     }
 
     private static ImportTestEnv serve(PostgreSQLContainer<?> pg, dev.nexus.service.vectors.EmbedderRouter router, boolean oneRow) throws Exception {
