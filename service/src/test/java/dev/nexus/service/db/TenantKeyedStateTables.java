@@ -216,6 +216,7 @@ final class TenantKeyedStateTables {
         TenantKeyedStateTablesRdr229.fillBuildWait(notKeyed);   // RDR-229 P3.7 (nexus-p2m1x.27): the drop move's wait for index builds is engine-wide
         TenantKeyedStateTablesRdr229.fillP35c(notKeyed);   // RDR-229 P3.5c (nexus-p2m1x.25): the id-keyed readers' per-call state and two counters
         TenantKeyedStateTablesRdr229.fillRegistryRowReads(notKeyed);   // RDR-229 P3.5a (nexus-p2m1x.23): per-transaction registry-row read records
+        TenantKeyedStateTablesRdr229.fillBootFloor(notKeyed);   // RDR-229 P4.0 (nexus-p2m1x.34): the boot floor, the empty-store finish and their callbacks are engine-wide
         // nexus-f3yqd.2.18: the engine's own database passwords, set once at startup; the engine's, so no tenant's
         notKeyed.put("SecretMask.SECRETS", "the engine's own database passwords (the admin and the application role), added once "
             + "at startup; process-wide credentials of the engine, never a tenant's, and nothing a tenant's reset has to clear");

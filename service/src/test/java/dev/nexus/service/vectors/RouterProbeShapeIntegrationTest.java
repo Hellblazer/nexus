@@ -383,12 +383,29 @@ class RouterProbeShapeIntegrationTest {
         });
     }
 
+    /**
+     * What decides between the index scan and the sequential scan here: the share of the leaf's pages the visibility map marks all-visible (an index
+     * scan answers from the index alone only for those) and the sessions whose snapshot could have held VACUUM's horizon back while the fixture was
+     * vacuumed. Read from the catalogs and shown in the failure message, so a failure on a loaded box says whether the vacuum set the map.
+     */
+    private String leafVisibility(String leafName) {
+        return tenantScope.withTenant(HI_TENANT, ctx -> {
+            var klass = DSL.table(DSL.name("pg_catalog", "pg_class"));
+            var rows = ctx.select(DSL.field(DSL.name("relpages"), Integer.class), DSL.field(DSL.name("relallvisible"), Integer.class))
+                .from(klass).where(DSL.field(DSL.name("relname"), String.class).eq(leafName)).fetch();
+            var activity = DSL.table(DSL.name("pg_catalog", "pg_stat_activity"));
+            int holders = ctx.fetchCount(activity, DSL.field(DSL.name("backend_xmin")).isNotNull()
+                .and(DSL.field(DSL.name("datname"), String.class).eq(DSL.function("current_database", String.class))));
+            return "leaf " + leafName + " relpages/relallvisible=" + rows + ", sessions holding a snapshot in this database now: " + holders;
+        });
+    }
+
     @Test
     void probe_readsOneLeaf_byIndex_whenTheScopeIsMostOfTheLeaf() {
         String plan = planOf(HI_TENANT, hiScope);
         assertThat(plan)
-            .as(() -> String.format("scope of %d rows in a leaf of %d: the probe reads that tenant's leaf by index. "
-                + "Plan:%n%s%n%s", HI_SCOPE_ROWS, HI_SCOPE_ROWS + HI_OTHER_ROWS, plan, plannerInputs(HI_TENANT)))
+            .as(() -> String.format("scope of %d rows in a leaf of %d: the probe reads that tenant's leaf by index. %s. "
+                + "Plan:%n%s%n%s", HI_SCOPE_ROWS, HI_SCOPE_ROWS + HI_OTHER_ROWS, leafVisibility(hiLeaf), plan, plannerInputs(HI_TENANT)))
             .contains(hiLeaf)
             .doesNotContain("Seq Scan")
             .containsPattern("Index (Only )?Scan using \"?" + hiLeaf);
