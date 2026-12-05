@@ -25,9 +25,16 @@ pausing first leaves the registry as the P3.1 engine wrote it.
 down-step: whoever authorises the down-step authorises the pause with it, and conexus runs both in the one change window. It
 needs no separate approval, and it must not be run without the down-step's go.
 
-The 20 constraints are one list, `service/src/main/resources/db/rdr229/p31-checks.tsv`. The SQL below, the down-step and its
-re-add, is generated from it (`scripts/rdr229_p31_downstep.py`, with a drift check over both) and the same files ship as
-`service/src/main/resources/db/rdr229/p31-downstep.sql` and `docs/runbooks/rdr-229-p31-readd.sql`.
+The constraints come from TWO lists, and the down-step drops and re-adds both:
+
+- `service/src/main/resources/db/rdr229/p31-checks.tsv`: the 20 constraints of the P3.1 expand (vectors-068), the ones the stamp moves
+  validate and the completion check reads.
+- `service/src/main/resources/db/rdr229/p41-idnn-checks.tsv`: the 10 `<id> IS NOT NULL` CHECKs vectors-088 adds for RDR-229 P4.1 (name
+  `<table>_<id column>_not_null`). A previous engine writes a name and no id, so each refuses its INSERTs exactly as the P3.1 CHECKs do
+  (`23514`), and each goes with the others. They are NOT in `p31-checks.tsv` and the completion check does not read them.
+
+The SQL below, the down-step and its re-add, is generated from both (`scripts/rdr229_p31_downstep.py`, with a drift check over both) and
+the same files ship as `service/src/main/resources/db/rdr229/p31-downstep.sql` and `docs/runbooks/rdr-229-p31-readd.sql`.
 
 ## The window (Sam, 2026-11-20: "Only before a stamp completes"; 2026-11-21: the registry stamp does not count)
 
@@ -470,6 +477,32 @@ $q$;
 
    Then run the verification query of step 4 again: it must return one row per listed constraint (more where `chunks` and
    `taxonomy_centroids` have leaves; the retired queue's only where that table is kept).
+
+   **Re-validate the vectors-088 CHECKs after the stamp moves have run again (nothing does it for you).** The re-add brings the ten
+   `p41-idnn-checks.tsv` CHECKs back `NOT VALID`. Their validations ran once and are recorded (the `vectors-088-13` to `-21` changesets) or
+   completed (the `rdr229-p41-idnn-*` moves), so they do not run again, and `NOT VALID` is what RDR-229 P4.1's drop gate refuses.
+   After step 8, once the stamp moves of the tables have completed (`SELECT label FROM nexus.data_moves WHERE label LIKE 'rdr229-stamp-%'
+   AND completed_at IS NULL` returns no row for a table), list what is still not validated, as `nexus_admin`:
+
+   ```sql
+   SELECT format('ALTER TABLE nexus.%I VALIDATE CONSTRAINT %I;', c.relname, k.conname) AS statement
+     FROM pg_catalog.pg_constraint k
+     JOIN pg_catalog.pg_class c ON c.oid = k.conrelid
+     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'nexus' AND NOT k.convalidated
+      AND k.conname IN ('chunk_orphaned_at_collection_id_not_null', 'catalog_document_chunks_collection_id_not_null',
+                        'document_aspects_collection_id_not_null', 'topics_collection_id_not_null', 'taxonomy_meta_collection_id_not_null',
+                        'canary_query_ring_collection_id_not_null', 'chash_remap_source_collection_id_not_null',
+                        'pdf_pipeline_collection_id_not_null', 'reembed_jobs_source_collection_id_not_null',
+                        'aspect_extraction_queue_collection_id_not_null')
+    ORDER BY c.relname;
+   ```
+
+   Run each `statement` it returns (a `VALIDATE CONSTRAINT` takes `SHARE UPDATE EXCLUSIVE` and blocks no writer; a large table scans once). A
+   statement that fails with `23514` means a row of that table still has a `NULL` id: a row the stamp has not reached, or one with an
+   empty name and no id (the P3.1 CHECK allows it, this one does not; such a row cannot be updated while the CHECK is `NOT VALID`). The
+   engine logs `event=rdr229_id_not_null_check_not_valid`, once per boot, while any of the ten is `NOT VALID`; the query above returns
+   nothing when none is. The same query is what the P4.1 gate reads (`convalidated`).
 8. **After the re-add, release the pause.** The stamp moves then run under that engine. This releases only the rows step 2 paused:
 
 <!-- p31-unpause:begin -->
