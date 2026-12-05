@@ -257,10 +257,12 @@ public final class TargetSelection {
      * unknown model, which counts (a refusal, never a merge). The newest such job wins ({@code jobs} is newest
      * first). The name read is a
      * migration-source site, declared in {@code NameModelReadCensusTest.NAME_MODEL_READ_CALLS}: a re-embed source
-     * row deleted by cutover; retires at RDR-229 P4. When it retires, a job whose source row is gone reads as an
-     * unknown model and refuses, so the sibling narrowing reverts to conservative for a deleted source (a sibling on
-     * another model is refused again once the first source's row has been deleted); one whose row is kept is read
-     * by its row, as now.
+     * row deleted by cutover. Kept at RDR-229 P4.3 (nexus-p2m1x.37): {@code reembed_jobs} holds no source model, so
+     * the name is the only record of it once the row is gone. Retiring the read would make a job whose source row is
+     * gone read as an unknown model and refuse, so the sibling narrowing would revert to conservative for a deleted
+     * source (a sibling on another model refused again once the first source's row has been deleted): a client-visible
+     * tightening that needs Sam's ruling, or a {@code reembed_jobs} source-model column that cannot be backfilled for
+     * the jobs already recorded. A job whose row is kept is read by its row, as now.
      *
      * <p><b>Scope:</b> this closes same-model twins only. The target is keyed on content type, owner and the PROFILE
      * model, while both guards key on the SOURCE model, so two shared-curator sources on different source models
