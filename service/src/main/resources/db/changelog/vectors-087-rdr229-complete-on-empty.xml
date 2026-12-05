@@ -15,8 +15,12 @@
     sets both, in the same walk and before they are evaluated, because Liquibase runs the changesets of one walk in master order and evaluates a changeset's
     preconditions when it reaches it. A table that holds a row is read once: SELECT EXISTS (SELECT 1 FROM t) is one scan that stops at the first row. The step
     writes no row of a user-data table. THE SCOPE of the step (which moves vectors-087-2 offers it) is ONE predicate in that changeset, marked SCOPE: the
-    stamp moves today. Widening it to every move whose on_complete is empty or only the stamp VALIDATE is that predicate and nothing else; the function is
-    generic and each move it is given still has to pass every check below.
+    stamp moves today. The function is generic and each move it is given still has to pass every check below, but widening the predicate also needs, per move,
+    a proof that a new write cannot leave rows the move would have finished: for the stamp moves that proof is the NOT VALID id-or-name CHECK on each table (a
+    name-only insert after the move completed is refused, Rdr229CompleteOnEmptyTest.aNameOnlyInsertIntoATableWhoseMoveCompletedOnEmpty_raisesCheckViolation).
+    A move outside the scope stays open for the worker. The re-own move (rdr229-reown-repo-stems-from-curator) is outside it, so a fresh install still builds
+    catalog_collections_live_tuple_uq (collections-001-2, which waits for that move) at its SECOND boot, once the worker has completed the move; P3.5b, gate 3 and
+    the name-key drop move are in boot 1, the tuple index is not (Rdr229FreshInstallRenameRestartTest pins both).
 
     CAVEAT 1, a move whose on_complete has work (RDR-246, "Finishing a move"). A move registered complete never runs its verification or its on_complete through
     the worker. Verification of an empty table is vacuous. The on_complete is done HERE, and only for the one text that is nothing but work this step can do:
@@ -55,8 +59,11 @@
     NO USER DATA IS WRITTEN. The registry nexus.data_moves gains completed_at on rows whose tables are empty, and a CHECK of an empty table is validated. A store
     with rows is left as it is (RDR "no boot-time data migrations"). A superseded, paused, failed or already complete move is skipped. rows_changed is zero by
     construction: nothing ran, so no migration_run row exists for a move completed here. The VALIDATE this runs on a table the DataMoveChangesetGate lists under
-    rule 2 (chunks, catalog_document_chunks, topic_assignments) is a boot-time VALIDATE the gate cannot see through the function; it runs on an empty table only,
-    and the gate allows this one function by name (DataMoveChangesetRules rule 4) so no other wrapper can do the same.
+    rule 2 (chunks, catalog_document_chunks, catalog_documents, topic_assignments) is a boot-time VALIDATE the gate cannot see through the function; it runs on an
+    empty table only, and the gate allows this one function by name (DataMoveChangesetRules rule 4) so no other wrapper can do the same. Rule 4 refuses a
+    top-level SELECT, PERFORM or CALL of a schema-qualified function (pg_catalog's excepted; two shipped statements are listed by changeset). It does not see
+    a function called inside a DO body or a function body, in a FROM or JOIN (SELECT * FROM nexus.f()), a CTE or a subselect, or an unqualified call: those
+    shapes are for review, and the data-move rules 1 to 3 still read every statement they can see.
 
     DATA EFFECT: completed_at set on the data_moves rows of the offered moves whose driving table is empty; the CHECKs of those tables validated (no row scanned: the
     tables are empty). No row of any user-data table is read beyond one EXISTS probe, none written.
