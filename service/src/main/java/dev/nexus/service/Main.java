@@ -658,12 +658,7 @@ public final class Main {
         // the gate 3 signal reads, and answers closed while that is unset, so in the window between the listener and the check's first sample no
         // collection-scoped route serves with the floor unknown. The engine never exits at boot for it: the worker and the reconciler below start after
         // service.start() and are what the floor waits for.
-        if (dev.nexus.service.datamove.BootFloor.enabled(System::getenv)) {
-            service.bootFloor(dev.nexus.service.datamove.BootFloor.over(completionRef::get));
-        } else {
-            log.warn("event=boot_floor_off env={} detail=\"the boot floor is not bound: collection routes serve before gate 3, the drop move and P3.5b hold\"",
-                    dev.nexus.service.datamove.BootFloor.OFF_ENV);
-        }
+        service.bootFloor(dev.nexus.service.datamove.BootFloor.over(completionRef::get));
         service.start();
         // The read half runs in every engine, whatever NX_SEARCH_PCI says: one read now, then one per
         // NX_SEARCH_PCI_SWEEP_SECONDS. Started after the service so the pool is serving; stopped in the
@@ -740,6 +735,9 @@ public final class Main {
             completionRef.set(completionCheck);
             if (dataMoveWorker != null) {
                 dataMoveWorker.onMoveCompleted(completionCheck::onMoveCompleted);
+                // RDR-229 P4.0: while the boot floor is closed the worker looks for work every second, not every poll interval, so a fresh install's
+                // chain of moves (each registered by a pass and finished here) is not paid a 10 s idle at every link.
+                dataMoveWorker.hurryWhile(() -> !completionCheck.bootFloor().held());
             }
             pciReconciler.onPassEnded(completionCheck::onReconcilerPassEnded);
         }
@@ -991,6 +989,8 @@ public final class Main {
                 var latest = completionCheck.latest();
                 return latest != null && latest.gate2();
             });
+            // gate 3 waits for these indexes: the check reads again as soon as the pass has built, not at its next 60 s poll (RDR-229 P4.0)
+            pass.onBuilt(completionCheck::onIdIndexPassBuilt);
             pass.start();
             return pass;
         } catch (VirtualMachineError e) {
