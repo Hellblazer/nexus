@@ -391,6 +391,51 @@ class IdUniqueIndexPassIntegrationTest extends DataMoveIntegrationBase {
         assertThat(pass(new BootWorkRegistry(Clock.systemUTC()), true).runOnce().built()).as("a second pass builds nothing").isZero();
     }
 
+    /**
+     * RDR-229 P4.1 step 0, A2 (nexus-p2m1x.35): at P4.1's step 4 taxonomy_meta (and canary_query_ring, chash_remap) swaps its name-key primary key for
+     * a PRIMARY KEY on the id key that takes the twin's own name (the rule of design section 2: the constraint's index IS the twin, so a name lookup
+     * keeps working). The pass judges a twin by the index of its name (valid, unique, its columns and predicate), not by what backs it, so it finds
+     * the primary key's index valid and builds nothing, and gate 3 still reads true. Green before A2 on purpose: this pins the behaviour A2 relies on
+     * (the plan's "no rebuild of a twin served by a PK of the same name"), so a later change to the pass that reads the index's backing breaks here.
+     */
+    @Test
+    void aTwinServedByAPrimaryKeyOfTheSameNameIsNotRebuilt_andGate3StillReadsTrue() throws Exception {
+        var first = pass(new BootWorkRegistry(Clock.systemUTC()), true).runOnce();
+        assertThat(first.corrupt()).isEmpty();
+        assertThat(IdUniqueIndexPass.allValid(ctx())).as("premise: every twin is built").isTrue();
+        String twin = "idx_taxonomy_meta_id_uq";
+        var spec = IdUniqueIndexPass.SPECS.stream().filter(sp -> sp.index().equals(twin)).findFirst().orElseThrow();
+        var oldPk = asSuperuser(d -> PgCatalogProbes.constraintDefinitionsIn(d, List.of("nexus")).stream()
+            .filter(c -> c.table().equals("taxonomy_meta") && c.definition().startsWith("PRIMARY KEY")).findFirst().orElseThrow());
+        var oldPkColumns = java.util.Arrays.stream(oldPk.definition().substring(oldPk.definition().indexOf('(') + 1, oldPk.definition().lastIndexOf(')'))
+            .split(", ")).map(c -> DSL.field(DSL.name(c))).toList();
+        asSuperuser(d -> {   // the swap's end state: the primary key on the id key, its index named as the twin was
+            d.set(DSL.name("search_path"), DSL.inline("nexus")).execute();
+            d.dropIndex(DSL.name(twin)).execute();
+            d.alterTable(TAXONOMY_META).dropConstraint(DSL.name(oldPk.conname())).execute();
+            return d.alterTable(TAXONOMY_META).add(DSL.constraint(DSL.name(twin)).primaryKey(DSL.field(DSL.name("tenant_id")),
+                DSL.field(DSL.name("collection_id")))).execute();
+        });
+        try {
+            assertThat(PgCatalogProbes.constraintCountByType(ctx(), "nexus", "taxonomy_meta", "p")).as("premise: the id key is a primary key").isEqualTo(1);
+            assertThat(IdUniqueIndexPass.valid(ctx(), spec)).as("the primary key's index is the twin: valid, unique, the id columns").isTrue();
+            assertThat(IdUniqueIndexPass.allValid(ctx())).as("gate 3 still reads true").isTrue();
+
+            var again = pass(new BootWorkRegistry(Clock.systemUTC()), true).runOnce();
+
+            assertThat(again.built()).as("a pass after the swap builds no index").isZero();
+            assertThat(again.corrupt()).isEmpty();
+            assertThat(PgCatalogProbes.constraintCountByType(ctx(), "nexus", "taxonomy_meta", "u")).as("and stacks no UNIQUE beside the primary key").isZero();
+            assertThat(PgCatalogProbes.indexDefs(ctx(), "nexus", "taxonomy_meta")).as("one unique index on the id key, the primary key's")
+                .filteredOn(def -> def.contains("(tenant_id, collection_id)")).hasSize(1);
+        } finally {
+            asSuperuser(d -> {
+                d.alterTable(TAXONOMY_META).dropConstraint(DSL.name(twin)).execute();
+                return d.alterTable(TAXONOMY_META).add(DSL.constraint(DSL.name(oldPk.conname())).primaryKey(oldPkColumns)).execute();
+            });
+        }
+    }
+
     /** The state a killed build leaves (an INVALID index of the name) is dropped and built again. */
     @Test
     void anInvalidLeftoverIsDroppedAndRebuilt() throws Exception {

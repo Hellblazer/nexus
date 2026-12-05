@@ -83,7 +83,7 @@ class Rdr229ArbiterTwinCensusIntegrationTest extends Rdr229SwapMovesFixtures {
 
         TreeSet<String> live = nameHoldingUniques();
         for (Arbiter a : ARBITERS) {
-            assertThat(live).as("the name key " + a.table() + " arbitrates on is there").contains(key(a.table(), a.nameColumns(), a.predicate()));
+            assertThat(nameKeyProblems(a, live, nameColumnExists(a))).as(a.table() + ": the name key it arbitrates on, per shape").isEmpty();
             if (a.idColumns() != null) {
                 assertThat(idUniques(a.table())).as(a.table() + ": a VALID unique index on the id key, the predicate the upsert names")
                     .contains(key(a.table(), a.idColumns(), a.predicate()));
@@ -161,6 +161,41 @@ class Rdr229ArbiterTwinCensusIntegrationTest extends Rdr229SwapMovesFixtures {
         assertThat(seen).as("every id column of a base table is guarded or exempt with a reason").isSubsetOf(accounted);
         assertThat(seen).as("non-vacuous: the census read the guarded tables").containsAll(
             ID_GUARDED.entrySet().stream().map(e -> e.getKey() + "." + e.getValue()[1]).toList());
+    }
+
+    /**
+     * RDR-229 P4.1 step 0, A2 (nexus-p2m1x.35): the name-key half of the census is per shape. While the table has its name column the name key an
+     * upsert arbitrates on must be there; once P4.1's step 4 (or the chunk-family move's on_complete) has dropped the column the key is gone with it,
+     * and its presence would be a stale census, so the half asks for absence there. The id-twin half (the arbiter's id key is VALID) is the same in
+     * both shapes.
+     */
+    static List<String> nameKeyProblems(Arbiter a, java.util.Set<String> live, boolean nameColumnExists) {
+        boolean present = live.contains(key(a.table(), a.nameColumns(), a.predicate()));
+        if (nameColumnExists && !present) {
+            return List.of("the name key of " + a.table() + " is missing while its name column exists");
+        }
+        if (!nameColumnExists && present) {
+            return List.of("the name key of " + a.table() + " is present with no name column: the census is stale");
+        }
+        return List.of();
+    }
+
+    /** Whether the table still has the collection-name column its name key is on. */
+    boolean nameColumnExists(Arbiter a) {
+        String column = java.util.Arrays.stream(a.nameColumns().split(",\\s*")).filter(c -> NAME_COLUMNS.contains(c) || (a.table().equals("catalog_collections") && c.equals("name"))).findFirst().orElseThrow();
+        return PgCatalogProbes.columnExists(ctx(), "nexus", a.table(), column);
+    }
+
+    @Test
+    void theNameKeyHalfIsPerShape_presentWhileTheNameColumnExistsAndAbsentOnceItIsGone() {
+        var a = new Arbiter("taxonomy_meta", "tenant_id, collection", "tenant_id, collection_id", null);
+        var withKey = new TreeSet<String>(List.of(key("taxonomy_meta", "tenant_id, collection", null)));
+        var withoutKey = new TreeSet<String>();
+        assertThat(nameKeyProblems(a, withKey, true)).as("the shape before step 4: key present, column present").isEmpty();
+        assertThat(nameKeyProblems(a, withoutKey, false)).as("the shape after step 4: key absent, column absent").isEmpty();
+        assertThat(nameKeyProblems(a, withoutKey, true)).as("a key lost while the column stands is a finding").hasSize(1);
+        assertThat(nameKeyProblems(a, withKey, false)).as("a key standing with no column is a stale census").hasSize(1);
+        assertThat(nameColumnExists(a)).as("on today's schema the column exists, so the live half asks for the key").isTrue();
     }
 
     TreeSet<String> idUniques(String table) {
