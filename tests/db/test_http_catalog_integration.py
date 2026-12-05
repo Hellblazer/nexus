@@ -453,6 +453,10 @@ def cat(service):
     _saved_token = os.environ.get("NX_SERVICE_TOKEN")
     os.environ["NX_SERVICE_TOKEN"] = token
     c = HttpCatalogClient(base_url=base_url, tenant="default", _token=token)
+    # A tenant's first request runs the engine's ghost sweep (AuthFilter.ensureGhostSweepRanOnce), which deletes an empty
+    # registry row; spent here, so a stub row a test seeds by SQL and then registers under survives a run of that test
+    # alone (it 422'd "not registered" before, nexus-p2m1x.37).
+    c.stats()
     yield c
     c.close()
     # Restore: leaking this module's token past its service's lifetime poisons
