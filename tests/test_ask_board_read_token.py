@@ -18,9 +18,11 @@ import pytest
 from click.testing import CliRunner
 
 from nexus.commands.ask import Seams, ask_group
+from nexus.identity.bind_client import IdentityClient
 from nexus.commands.service_cmd import service
 from nexus.console.threads import BeadsResult
 from nexus.db.t2.http_token_store import HttpTokenStore
+from tests import _tenant_pool
 from tests._engine_substrate import ensure_engine, minted_test_tenant
 
 FIXTURES = Path(__file__).parent / "fixtures" / "asks"
@@ -46,7 +48,17 @@ def board_read_only(engine: dict, monkeypatch: pytest.MonkeyPatch):
     """A tenant with one ask on its threads board and one answer record, and an environment whose only credential
     is the tenant's board-read token. Yields ``(tenant, board_read_token, tenant_token)``."""
     with minted_test_tenant(engine) as (tenant, tenant_token):
-        _put(engine, tenant_token, "threads", "halcyon", (FIXTURES / "halcyon.txt").read_text(encoding="utf-8"))
+        # The engine fences a threads entry that carries an identity: line (RDR-253): the identity must exist.
+        seat = IdentityClient(engine["base_url"], tenant_token).create_seat("lab-panel-asker")["id"]
+        # A seat nobody holds still wants its owner's token for a write; a lease of "unleased" is the engine's own
+        # tokenless case (an attested write), so staging the row needs no identity token. The same psql the identity
+        # journeys use to backdate a renewal sets it.
+        staged = _tenant_pool.psql(
+            engine, "UPDATE nexus.identity_records SET lease = 'unleased' WHERE tenant_id = :'tenant' AND id = :'id' RETURNING id;",
+            tenant=tenant, id=seat)
+        assert staged.returncode == 0 and seat in staged.stdout, f"could not stage {seat}: {staged.stderr} {staged.stdout}"
+        board_text = (FIXTURES / "halcyon.txt").read_text(encoding="utf-8").replace("identity: i12", f"identity: {seat}", 1)
+        _put(engine, tenant_token, "threads", "halcyon", board_text)
         _put(engine, tenant_token, "private", "not-the-board", "a project the board-read token must not see")
         with HttpTokenStore(base_url=engine["base_url"], _token=engine["bearer"]) as admin:
             issued = admin.issue_token(tenant, label="lab-panel", scope="board-read")
@@ -87,6 +99,33 @@ def test_ask_list_json_reads_the_answer_records_project_with_only_a_board_read_t
          (FIXTURES / "answer_record_v1.json").read_text(encoding="utf-8"))
     again = json.loads(CliRunner().invoke(ask_group, ["list", "--json"], obj=_seams()).stdout)
     assert [a["ref"] for a in again["answered"]] == [REF], again
+
+
+def test_the_real_nx_entry_point_hits_no_refused_route_with_only_a_board_read_token(board_read_only, monkeypatch) -> None:
+    """``nx ask list --json`` through the top-level ``nexus.cli.main`` (its startup hooks included), with only
+    NX_SERVICE_URL and NX_SERVICE_TOKEN set. Every HTTP request the process makes is recorded: none may be refused
+    (401 or 403), and every authenticated one is a GET of the three board-read routes."""
+    from nexus.cli import main  # noqa: PLC0415 -- the entry point under test, imported after the env is set
+
+    seen: list[tuple[str, str, int]] = []
+    real_send = httpx.Client.send
+
+    def recording_send(self, request, **kwargs):
+        response = real_send(self, request, **kwargs)
+        seen.append((request.method, request.url.path, response.status_code))
+        return response
+
+    monkeypatch.setattr(httpx.Client, "send", recording_send)
+    result = CliRunner().invoke(main, ["ask", "list", "--json"])
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)
+    assert REF in [a["ref"] for name in ("interrupt", "batch", "quiet", "conditional", "answered") for a in data[name]]
+    assert seen, "the command made no HTTP request: the recording saw nothing"
+    refused = [r for r in seen if r[2] in (401, 403)]
+    assert not refused, f"a startup hook or the command hit a refused route: {refused}"
+    board_routes = {"/v1/memory/all", "/v1/memory/get", "/v1/memory/list"}
+    other = [r for r in seen if r[1].startswith("/v1/") and not (r[0] == "GET" and r[1] in board_routes)]
+    assert not other, f"requests outside the board-read surface: {other}"
 
 
 def test_ask_show_json_reads_an_answer_record_with_only_a_board_read_token(board_read_only) -> None:
