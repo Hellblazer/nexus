@@ -118,6 +118,16 @@ class Rdr229P31SqlCatalogDualWriteIntegrationTest {
             assertThat(twins).as("non-vacuity: vectors-077 adds id twins").isNotEmpty();
             assertThat(addedAfter).as("every vectors-077 id twin appeared").containsAll(twins);
             addedAfter.removeAll(twins);
+            // RDR-229 P4.1 step 0, A3a (vectors-090): the <table>_name_from_id W-B trigger functions set a row's name from the registry on the
+            // table's own insert or update; each appears, but the retired aspect queue's (guarded: no queue table in a fresh walk) does not.
+            Set<String> wb = new TreeSet<>();
+            java.util.regex.Matcher wm = java.util.regex.Pattern.compile("CREATE\\s+OR\\s+REPLACE\\s+FUNCTION\\s+nexus\\.(\\w+_name_from_id)\\s*\\(")
+                .matcher(java.nio.file.Files.readString(P41_TRIGGERS_FILE));
+            while (wm.find()) wb.add(wm.group(1));
+            wb.remove("aspect_extraction_queue_name_from_id");
+            assertThat(wb).as("non-vacuity: vectors-090 adds the W-B trigger functions").hasSize(14);
+            assertThat(addedAfter).as("every vectors-090 W-B trigger function appeared").containsAll(wb);
+            addedAfter.removeAll(wb);
             assertThat(addedAfter).as("the functions that appeared after vectors-069 are exactly the named ones").isEqualTo(ADDED_AFTER_DUAL_WRITE);
             assertThat(before.keySet().stream().filter(k -> !after.containsKey(k)).toList()).as("no function went").isEmpty();
             Set<String> redefined = redefinedFunctions();
@@ -284,6 +294,7 @@ class Rdr229P31SqlCatalogDualWriteIntegrationTest {
     private static final Set<String> REDEFINED_AFTER_DUAL_WRITE = new TreeSet<>(Set.of("collection_tuple_lock_key", "partition_ensure_leaf"));
 
     /** RDR-229 P3.5b's form-B readers (nexus-p2m1x.24): every function it redefines is named by a CREATE OR REPLACE in it. */
+    private static final Path P41_TRIGGERS_FILE = Path.of("src", "main", "resources", "db", "changelog", "vectors-090-rdr229-p41-name-from-id-triggers.xml");
     private static final Path P35B_FILE = Path.of("src", "main", "resources", "db", "changelog", "vectors-077-rdr229-p35b-readers-both.xml");
 
     private static Set<String> functionsCreatedIn(Path file) throws Exception {

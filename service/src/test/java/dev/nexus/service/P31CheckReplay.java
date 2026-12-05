@@ -31,7 +31,38 @@ public final class P31CheckReplay {
     /** {@code catalog_documents.physical_collection_id}'s CHECK. */
     public static final String CATALOG_DOCUMENTS = "vectors-068-13";
 
+    /** vectors-088 (RDR-229 P4.1 step 0, A1): the id NOT NULL CHECKs, one changeset per table; the chash_remap and canary_query_ring ones. */
+    public static final String CHANGELOG_P41 = "db/changelog/vectors-088-rdr229-p41-id-not-null.xml";
+    public static final String P41_CANARY_RING = "vectors-088-6";
+    public static final String P41_CHASH_REMAP = "vectors-088-7";
+
     private P31CheckReplay() {}
+
+    /** As {@link #lift}, for one of vectors-088's changesets (its CHECK refuses a NULL id, which these fixtures write on purpose). */
+    public static void liftP41(DSLContext ctx, String changesetId) {
+        ctx.connection(c -> {
+            try {
+                PgContainerHelper.replayChangesetRollback(c, CHANGELOG_P41, changesetId);
+            } catch (SQLException | RuntimeException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        });
+    }
+
+    /** As {@link #restore}, for one of vectors-088's changesets: the CHECK back NOT VALID. */
+    public static void restoreP41(DSLContext ctx, String changesetId) {
+        ctx.connection(c -> {
+            try {
+                PgContainerHelper.replayChangeset(c, CHANGELOG_P41, changesetId);
+            } catch (SQLException | RuntimeException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        });
+    }
 
     /** Drops the changeset's CHECK constraints on {@code ctx}'s connection (the connection must be autocommit). */
     public static void lift(DSLContext ctx, String changesetId) {

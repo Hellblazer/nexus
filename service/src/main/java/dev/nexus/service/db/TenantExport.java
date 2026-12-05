@@ -408,7 +408,12 @@ public final class TenantExport {
             .seeded(true, true, "knowledge").seeded(true, true, "docs").seeded(true, true, "rdr")
             .seeded(true, true, "code").seeded(true, true, "unknown")
             .build(),
-        data("catalog_documents").pk("tenant_id text", "tumbler text")
+        data("catalog_documents")
+            // RDR-229 P4.1 step 0, A3a (vectors-090): each table with a collection name column has a trg_<table>_name_from_id BEFORE INSERT OR UPDATE row
+            // trigger that sets the name from the registry by id only when the name is NULL or empty (or an UPDATE moves the id and leaves the name). An exported
+            // row carries both, so a load replaces nothing.
+            .trigger("trg_catalog_documents_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
+            .pk("tenant_id text", "tumbler text")
             // catalog-044's owner trigger reads catalog_owners and rewrites catalog_collections.owner_id.
             .trigger("catalog_documents_owner_to_collection",
                 "AFTER INSERT OR UPDATE OF physical_collection, deleted_at FOR EACH ROW")
@@ -423,14 +428,18 @@ public final class TenantExport {
             .build(),
         data("catalog_sensitivity_changes").pk("id bigint").reassigned("id")
             .build(),
-        data("chunks").pk("tenant_id text", "collection text", "chash bytea", "embedding_model text")
+        data("chunks")
+            .trigger("trg_chunks_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
+            .pk("tenant_id text", "collection text", "chash bytea", "embedding_model text")
             .fk(COLLECTION_KEY, "catalog_collections", "tenant_id,name,embedding_model")
             .notRefs("metadata")
             
             .importComputedRef("tenant_id,collection_id,embedding_model", "catalog_collections",
                 "tenant_id,collection_id,embedding_model")
             .build(),
-        data("catalog_document_chunks").pk("tenant_id text", "doc_id text", "position integer")
+        data("catalog_document_chunks")
+            .trigger("trg_catalog_document_chunks_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
+            .pk("tenant_id text", "doc_id text", "position integer")
             .fk("tenant_id,doc_id", "catalog_documents", "tenant_id,tumbler")
             .fk(CHUNK_KEY, "chunks", CHUNK_KEY)
             // The stamp triggers fire on delete and update only; the clear trigger (vectors-061, nexus-z0o2p.29)
@@ -455,7 +464,9 @@ public final class TenantExport {
             .importComputedRef("tenant_id,collection_id,chash,embedding_model", "chunks",
                 "tenant_id,collection_id,chash,embedding_model")
             .build(),
-        derived("chunk_orphaned_at").pk("tenant_id text", "collection text", "chash bytea")
+        derived("chunk_orphaned_at")
+            .trigger("trg_chunk_orphaned_at_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
+            .pk("tenant_id text", "collection text", "chash bytea")
             .fk(CHUNK_KEY, "chunks", CHUNK_KEY)
             // RDR-229 P3.7 (vectors-079): the same name-from-chunk rule as the manifest's; a load replaces nothing: its rows carry their chunk's name.
             .trigger("trg_chunk_orphaned_at_name_from_chunk", "BEFORE INSERT OR UPDATE FOR EACH ROW")
@@ -467,7 +478,9 @@ public final class TenantExport {
             .fk("tenant_id,to_tumbler", "catalog_documents", "tenant_id,tumbler")
             .notRefs("metadata")
             .build(),
-        data("document_aspects").pk("id bigint").reassigned("id")
+        data("document_aspects")
+            .trigger("trg_document_aspects_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
+            .pk("id bigint").reassigned("id")
             .fk("tenant_id,collection", "catalog_collections", "tenant_id,name")
             .fk("tenant_id,doc_id", "catalog_documents", "tenant_id,tumbler")
             // BEFORE UPDATE only: a load inserts, so updated_at keeps the exported value.
@@ -476,7 +489,9 @@ public final class TenantExport {
             
             .importComputedRef("tenant_id,collection_id", "catalog_collections", "tenant_id,collection_id")
             .build(),
-        data("document_highlights").pk("id bigint").reassigned("id")
+        data("document_highlights")
+            .trigger("trg_document_highlights_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
+            .pk("id bigint").reassigned("id")
             .fk("tenant_id,collection", "catalog_collections", "tenant_id,name")
             .fk("tenant_id,doc_id", "catalog_documents", "tenant_id,tumbler")
             
@@ -499,7 +514,9 @@ public final class TenantExport {
             .fk("run_id", "nx_answer_runs", "id")
             .build(),
         // ── taxonomy ──
-        data("topics").pk("id bigint").reassigned("id")
+        data("topics")
+            .trigger("trg_topics_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
+            .pk("id bigint").reassigned("id")
             .fk("tenant_id,parent_id", "topics", "tenant_id,id")
             .fk("tenant_id,collection", "catalog_collections", "tenant_id,name")
             // doc_count is kept by topic_assignments' triggers, and that update restamps updated_at.
@@ -508,7 +525,9 @@ public final class TenantExport {
             
             .importComputedRef("tenant_id,collection_id", "catalog_collections", "tenant_id,collection_id")
             .build(),
-        data("topic_assignments").pk("tenant_id text", "doc_id bytea", "topic_id bigint")
+        data("topic_assignments")
+            .trigger("trg_topic_assignments_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
+            .pk("tenant_id text", "doc_id bytea", "topic_id bigint")
             .fk("tenant_id,topic_id", "topics", "tenant_id,id")
             .fk("tenant_id,source_collection,doc_id,embedding_model", "chunks", CHUNK_KEY)
             .fk("tenant_id,source_collection", "catalog_collections", "tenant_id,name")
@@ -528,12 +547,15 @@ public final class TenantExport {
             .fk("tenant_id,to_topic_id", "topics", "tenant_id,id")
             .notRefs("link_types")
             .build(),
-        data("taxonomy_meta").pk("tenant_id text", "collection text")
+        data("taxonomy_meta")
+            .trigger("trg_taxonomy_meta_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
+            .pk("tenant_id text", "collection text")
             .fk("tenant_id,collection", "catalog_collections", "tenant_id,name")
             
             .importComputedRef("tenant_id,collection_id", "catalog_collections", "tenant_id,collection_id")
             .build(),
         derived("taxonomy_centroids")
+            .trigger("trg_taxonomy_centroids_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
             .pk("tenant_id text", "collection text", "topic_id bigint", "embedding_model text")
             .ref(Reference.soft("topic_id", "topics", "id", SoftRule.DROP_ROW))
             .importComputed("collection_id")
@@ -583,7 +605,9 @@ public final class TenantExport {
             .notRefs("ack_deadline_by_topic", "serves")
             .build(),
         // ── excluded ──
-        excluded("pdf_pipeline", IN_FLIGHT).pk("tenant_id text", "pipeline_id bigint")
+        excluded("pdf_pipeline", IN_FLIGHT)
+            .trigger("trg_pdf_pipeline_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
+            .pk("tenant_id text", "pipeline_id bigint")
             .reassigned("pipeline_id")
             
             .importComputed("collection_id")
@@ -594,7 +618,9 @@ public final class TenantExport {
         excluded("pdf_chunks", IN_FLIGHT).pk("tenant_id text", "pipeline_id bigint", "chunk_index integer")
             .fk("tenant_id,pipeline_id", "pdf_pipeline", "tenant_id,pipeline_id")
             .build(),
-        excluded("reembed_jobs", IN_FLIGHT).pk("tenant_id text", "job_id uuid")
+        excluded("reembed_jobs", IN_FLIGHT)
+            .trigger("trg_reembed_jobs_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
+            .pk("tenant_id text", "job_id uuid")
             
             .importComputed("source_collection_id")
             .importComputed("target_collection_id")
@@ -618,6 +644,7 @@ public final class TenantExport {
         excluded("aspect_promotion_log", OPERATIONAL).pk("id bigint").reassigned("id")
             .build(),
         excluded("canary_query_ring", OPERATIONAL)
+            .trigger("trg_canary_query_ring_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
             .pk("tenant_id text", "collection text", "vector_digest bytea")
             .fk(COLLECTION_KEY, "catalog_collections", "tenant_id,name,embedding_model")
             
@@ -632,6 +659,7 @@ public final class TenantExport {
             .pk("tenant_id text", "run_id text", "file_path text")
             .build(),
         excluded("chash_remap", OPERATIONAL)
+            .trigger("trg_chash_remap_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
             .pk("tenant_id text", "source_collection text", "old_id text")
             
             .importComputed("source_collection_id")

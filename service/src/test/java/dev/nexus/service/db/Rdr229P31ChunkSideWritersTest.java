@@ -142,8 +142,14 @@ class Rdr229P31ChunkSideWritersTest extends AtomicWriteTestBase {
         long otherId = registryId(other);
         try (Connection su = pg.createConnection("")) {
             su.setAutoCommit(true);
-            DSL.using(su, SQLDialect.POSTGRES).update(CHUNKS).set(CHUNKS.COLLECTION_ID, otherId)
-                .where(CHUNKS.TENANT_ID.eq(T)).and(CHUNKS.COLLECTION.eq(sibling)).execute();
+            // the W-B trigger (vectors-090) would move the name with the id; the state under test is a stored id that is another row's
+            PgContainerHelper.disableTrigger(su, "chunks", "trg_chunks_name_from_id");
+            try {
+                DSL.using(su, SQLDialect.POSTGRES).update(CHUNKS).set(CHUNKS.COLLECTION_ID, otherId)
+                    .where(CHUNKS.TENANT_ID.eq(T)).and(CHUNKS.COLLECTION.eq(sibling)).execute();
+            } finally {
+                PgContainerHelper.enableTrigger(su, "chunks", "trg_chunks_name_from_id");
+            }
         }
         assertThat(row(sibling, keptHex).collectionId()).as("fixture: the stored id is another row's").isEqualTo(otherId).isNotEqualTo(registryId(sibling));
         assertThat(row(nullSibling, nullHex).collectionId()).as("fixture: the other row is unstamped").isNull();

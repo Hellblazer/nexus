@@ -168,7 +168,9 @@ class CollectionNameSqlLiveBodyGateTest {
     // signatures beside the three names the key count equalled before; the name count is unchanged.
     // 168 -> 169: nexus-8ps97, aspects-006-1 adds document_aspects_doc_id_duplicates_unscoped (a read-only counter over document_aspects.collection_id;
     // it reads no name column and parses no name).
-    static final int LIVE_FUNCTIONS_PIN = 169;
+    // 169 -> 184: nexus-p2m1x.35 (RDR-229 P4.1 step 0, A3a), vectors-090 adds the fifteen <table>_name_from_id W-B trigger functions. Each reads the
+    // row's name column only by NULL, empty and equality tests (to decide whether to set it) and parses no name, so the census is unchanged.
+    static final int LIVE_FUNCTIONS_PIN = 184;
 
     /**
      * The only live overloads: vectors-084's by-id taxonomy_ann_query_<dim> (a trailing {@code p_collection_id bigint}, the form A plan fix)

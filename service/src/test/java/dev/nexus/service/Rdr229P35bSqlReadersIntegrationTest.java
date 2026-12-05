@@ -530,7 +530,13 @@ class Rdr229P35bSqlReadersIntegrationTest {
             var ringId = DSL.field(DSL.name("collection_id"), Long.class);
             var mine = DSL.field(DSL.name("tenant_id"), String.class).eq(TENANT)
                 .and(DSL.field(DSL.name("vector_digest"), byte[].class).eq(digest));
-            ctx.update(ring).set(ringId, otherId).where(mine).execute();
+            // the W-B trigger (vectors-090) would move the name with the id; the state under test is a name key row on another id
+            PgContainerHelper.disableTrigger(su, "canary_query_ring", "trg_canary_query_ring_name_from_id");
+            try {
+                ctx.update(ring).set(ringId, otherId).where(mine).execute();
+            } finally {
+                PgContainerHelper.enableTrigger(su, "canary_query_ring", "trg_canary_query_ring_name_from_id");
+            }
             assertThat(ctx.fetchCount(ring, mine.and(ringId.eq(otherId)))).as("non-vacuity: the name key row carries another id").isEqualTo(1);
 
             List<String> warnings = new ArrayList<>();
@@ -559,10 +565,12 @@ class Rdr229P35bSqlReadersIntegrationTest {
             var mine = DSL.field(DSL.name("tenant_id"), String.class).eq(TENANT)
                 .and(DSL.field(DSL.name("vector_digest"), byte[].class).eq(digest));
             P31CheckReplay.lift(ctx, "vectors-068-12"); // canary_query_ring_collection_id_check
+            P31CheckReplay.liftP41(ctx, P31CheckReplay.P41_CANARY_RING);   // and vectors-088-6's canary_query_ring_collection_id_not_null
             try {
                 ctx.update(ring).set(ringId, (Long) null).where(mine).execute();
             } finally {
                 P31CheckReplay.restore(ctx, "vectors-068-12");
+                P31CheckReplay.restoreP41(ctx, P31CheckReplay.P41_CANARY_RING);
             }
             assertThat(ctx.fetchCount(ring, mine.and(ringId.isNull()))).as("non-vacuity: the name key row has no id").isEqualTo(1);
 
