@@ -372,7 +372,7 @@ the toy decision, shows a check, and says what the step is for. The learner runs
 lessons in order, and the progress note lets them stop and resume. Lesson 1 has two
 parts, 1a and 1b, with a restart of the session between them. The track picks the next
 lesson by its own rule, in `TRACK.md` and stated under The progress note, which replaces
-RDR-262's numeric pick for this track.
+RDR-262's numbering for this track and keeps its within-run skip rule.
 
 The track runs on the RDR-262 skill's one lesson loop, one set of guards and one
 cleanup: the loop steps (a) to (f) and 1 to 6, the lesson file format, the progress note
@@ -581,14 +581,17 @@ again by the same title rule (RDR-262 `:944-948`) [263-research-18].
 
 The pick rule, which `TRACK.md` carries and the skill applies under `rdr`. RDR-262 and
 its skill pick the next lesson from the `lesson_done:` lines
-only, as the lowest-numbered lesson with none, and ignore `next:` (RDR-262 `:711-714`;
+only, and ignore `next:`. Within a run, after a skip, the next lesson is the
+lowest-numbered one above the skipped lesson with no `lesson_done:` line, and on resume it
+is the lowest-numbered one with none (RDR-262 `:712-716`;
 `conexus/skills/tutorial/SKILL.md:34`). That numeric rule cannot name 1a and 1b, and it
-would return 1a again after the restart. This track replaces it with its own. The
-lesson ids, in order, are 1a, 1b, 2, 3, 4, 5, 6, 7. The next lesson is the first id
-with no `lesson_done:` line. `next:` stays a record for the learner and the pick still
+would return 1a again after the restart. This track replaces the numbering and keeps both
+halves of the rule [263-research-28, -32]. The lesson ids, in order, are
+1a, 1b, 2, 3, 4, 5, 6, 7. On resume the next lesson is the first id with no `lesson_done:`
+line. Within a run, after a skip, it is the first id after the skipped one with no
+`lesson_done:` line. `next:` stays a record for the learner and the pick still
 ignores it, and its value is one of those ids. A lesson that is declined or skipped
-writes no `lesson_done:` line and is offered again on resume, as in RDR-262
-[263-research-28].
+writes no `lesson_done:` line and is offered again on resume, as in RDR-262.
 
 **Sandbox bounds.** The track may write only inside these bounds, and each delete
 checks them first:
@@ -896,9 +899,10 @@ carries the two-name check and the empty-project check. Lesson 3 carries the pai
 and the fixture path. Lesson 6 carries the fixture copy and the planning decline with
 its printed chain. Lesson 7 carries the
 Abandoned close and cleanup. `TRACK.md` carries the pick rule under The progress note:
-the first lesson id in the order 1a, 1b, 2 to 7 with no `lesson_done:` line. Under `rdr`
-it replaces RDR-262's numeric pick, and the lessons write `lesson_done: <id>` with these
-ids.
+on resume the first lesson id in the order 1a, 1b, 2 to 7 with no `lesson_done:` line, and
+within a run, after a skip, the first id after the skipped one with none. Under `rdr` it
+replaces RDR-262's numbering and keeps its skip rule, and the lessons write
+`lesson_done: <id>` with these ids.
 
 #### Step 4: Drift test
 
@@ -953,6 +957,9 @@ is declined and shown, and the Abandoned close flow runs no bead command
   note holds `lesson_done: 1a` and `next: 1b`; `<sandbox>_rdr` holds no record.
 - **Scenario**: Resume after the 1a restart. **Verify**: the pick lands on 1b, not on
   1a, and no second sandbox directory or `created: dir` line is made.
+- **Scenario**: A lesson skipped within a run, after a failed Check. **Verify**: the next
+  lesson offered is the first id after the skipped one with no `lesson_done:` line, and on
+  the next start the skipped lesson is offered again.
 - **Scenario**: Lesson 1b run in a session not started in the practice repository.
   **Verify**: the check names the mismatch and stops before any write to `<sandbox>_rdr`.
 - **Scenario**: Lesson 1b where `<name>_rdr` already has records. **Verify**: the lesson
@@ -1149,8 +1156,9 @@ Recorded in T2 `nexus/sam-ruling-rdr263-gate-r1-fixes-2026-12-05`, after gate ro
 6. Lesson 7 runs the Abandoned close flow: no critic dispatch, no bead gate, and an
    optional post-mortem that the track declines.
 7. Lesson 1 is split into 1a and 1b around a restart of the session. This needed no
-   ruling. The skill's pick rule for this track (first lesson id in the order 1a, 1b,
-   2 to 7 with no `lesson_done:` line) replaces RDR-262's numeric pick.
+   ruling. The pick rule for this track (on resume the first lesson id in the order 1a,
+   1b, 2 to 7 with no `lesson_done:` line, and within a run, after a skip, the first id
+   after the skipped one with none) replaces RDR-262's numbering and keeps its skip rule.
 
 Recorded in T2 `nexus/sam-ruling-rdr263-design-2026-12-05` (Sam, 2026-12-05 about 11:05 PST,
 "agree with all three, go ahead"; that record now holds these three rulings and no
