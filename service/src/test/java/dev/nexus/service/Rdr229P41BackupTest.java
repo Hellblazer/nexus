@@ -5,6 +5,7 @@ package dev.nexus.service;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import dev.nexus.service.datamove.Rdr229PostDropSchemaFixture.Shape;
 import org.jooq.impl.DSL;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -26,7 +27,7 @@ import java.util.function.UnaryOperator;
  * repoint a tombstone from the file's own {@code superseded_by} text (the target has no such column to read), and restore a file
  * written after P4.1, which carries ids only, with a tombstone that shares its label with a live row.
  *
- * <p>The post5 shape is made by {@link Post5ShapeForBackups} (TODO(P41-A6): the Phase 0 {@code Rdr229PostDropSchemaFixture}). An export
+ * <p>The post5 and post2 shapes are Phase 0's {@code Rdr229PostDropSchemaFixture} ({@link ImportTestEnv#startPostDrop}). An export
  * cannot be taken from it yet: the registry's declared keys (and the keys of the tables that lose their name key) still name the dropped columns until
  * Phases C, E and F flip them (T2 nexus/rdr229-p41-plan-2026-12-05, K3), so the post-P4.1 file here is made from a real export of today's engine by
  * removing the columns P4.1 drops, which is what such an engine writes.
@@ -41,10 +42,8 @@ class Rdr229P41BackupTest {
     @BeforeAll
     void startAll() throws Exception {
         pre = ImportTestEnv.start();
-        post5 = ImportTestEnv.start();
-        Post5ShapeForBackups.apply(post5);
-        post2 = ImportTestEnv.start();
-        Post5ShapeForBackups.applyPost2(post2);
+        post5 = ImportTestEnv.startPostDrop(Shape.POST5);
+        post2 = ImportTestEnv.startPostDrop(Shape.POST2);
     }
 
     @AfterAll
@@ -54,29 +53,28 @@ class Rdr229P41BackupTest {
         if (post2 != null) post2.close();
     }
 
-    /** The fixture is the shape the expand's own list says P4.1 leaves: its changelog drops exactly the list's name columns, and each is gone. */
+    /**
+     * The post5 database is the shape the expand's own list says P4.1 leaves: every one of the 17 name columns and the registry's
+     * {@code superseded_by} is gone. The check is {@link BackupShapeChecks#shapeViolations}, and it is not vacuous: the same predicate names
+     * the columns that disagree on a store of another shape (post2 keeps the other thirteen name columns and {@code superseded_by}; the
+     * unshaped store keeps all eighteen), so a wrong shape fails this test instead of passing it.
+     */
     @Test
-    void thePost5ChangelogDropsExactlyTheNameColumnsOfTheExpandList() throws Exception {
-        String xml = new String(Rdr229P41BackupTest.class.getResourceAsStream("/" + Post5ShapeForBackups.CHANGELOG).readAllBytes(),
-            StandardCharsets.UTF_8);
-        java.util.Set<String> dropped = new java.util.TreeSet<>();
-        for (String line : xml.split("\n")) {
-            if (!line.contains("COLUMN IF EXISTS")) continue;
-            String[] tok = line.trim().split(" ");   // the table is the fifth token (nexus.<table>), the column the tenth
-            dropped.add(tok[4].substring("nexus.".length()) + "." + tok[9]);
-        }
-        java.util.Set<String> listed = new java.util.TreeSet<>();
-        for (String[] tc : Post5ShapeForBackups.droppedNameColumns()) listed.add(tc[0] + "." + tc[1]);
-        assertThat(listed).as("non-vacuity: the 17 name columns P4.1 drops").hasSize(17);
-        assertThat(dropped).isEqualTo(listed);
-        post5.su(ctx -> {
-            for (String tc : listed) {
-                String[] p = tc.split("\\.");
-                assertThat(Post5ShapeForBackups.columnAbsent(ctx, p[0], p[1])).as("%s on the post5 database", tc).isTrue();
-            }
-            assertThat(Post5ShapeForBackups.columnAbsent(ctx, "catalog_collections", "superseded_by")).isTrue();
-            return null;
-        });
+    void thePost5ShapeDropsEveryNameColumnOfTheExpandListAndTheCheckFailsOnAnyOtherShape() {
+        assertThat(BackupShapeChecks.droppedNameColumns()).as("non-vacuity: the 17 name columns P4.1 drops").hasSize(17);
+        assertThat(violations(post5, Shape.POST5)).as("post5 on the post5 predicate").isEmpty();
+        assertThat(violations(post2, Shape.POST2)).as("post2 on the post2 predicate").isEmpty();
+
+        assertThat(violations(post2, Shape.POST5))
+            .as("post2 keeps the thirteen name columns outside the chunk family, and superseded_by (aspect_extraction_queue's is absent with its table on a store without it)")
+            .hasSizeBetween(13, 14).contains("catalog_collections.superseded_by", "catalog_documents.physical_collection", "topics.collection")
+            .doesNotContain("chunks.collection", "catalog_document_chunks.collection", "chunk_orphaned_at.collection", "topic_assignments.source_collection");
+        assertThat(violations(pre, Shape.POST5)).as("an unshaped store on the post5 predicate").hasSizeBetween(17, 18);
+        assertThat(violations(pre, Shape.POST2)).as("an unshaped store on the post2 predicate").hasSize(4).contains("chunks.collection");
+    }
+
+    private static List<String> violations(ImportTestEnv env, Shape shape) {
+        return env.su(ctx -> BackupShapeChecks.shapeViolations(ctx, shape));
     }
 
     // ── file helpers ────────────────────────────────────────────────────────────────────────────
@@ -190,8 +188,8 @@ class Rdr229P41BackupTest {
         // the file as a post-P4.1 engine writes it: no name column of any table, no superseded_by
         file = withoutDroppedColumns(file);
 
-        // one registry row becomes a tombstone that shares the label of another AND its tenant, model and tuple (D17: a tombstone and a live
-        // row share tenant, label and model), with the third as its successor
+        // one registry row becomes a tombstone that shares the label of another (and its content type, owner and model version; its embedding
+        // model stays its own, see the class note), with the third as its successor
         String live = TenantExportBatteryTest.Seed.collection(src, 768);
         String tomb = TenantExportBatteryTest.Seed.collection(src, 384);
         String succ = TenantExportBatteryTest.Seed.collection(src, 1024);
@@ -208,16 +206,18 @@ class Rdr229P41BackupTest {
         final BinaryCopyTestSupport.Row liveSrcRow = liveSrcRow0;
         long tombSrcId = srcId.get(tomb), liveSrcId = srcId.get(live), succSrcId = srcId.get(succ);
         final ImportTestEnv.BackupFile shared0 = file;
-        ImportTestEnv.BackupFile shared = editRows(file, "catalog_collections", rows -> rows.stream().map(r -> {
+        ImportTestEnv.BackupFile shared1 = editRows(file, "catalog_collections", rows -> rows.stream().map(r -> {
             if (bigint(r, idAt) != tombSrcId) return r;
             BinaryCopyTestSupport.Row t = with(with(r, nameAt, live.getBytes(StandardCharsets.UTF_8)), successorAt,
                 ByteBuffer.allocate(8).putLong(succSrcId).array());
-            for (String column : TUPLE) {   // the live row's tenant-visible tuple, so the two rows differ in nothing but their ids
+            for (String column : TUPLE) {   // the live row's tuple but its model: the tombstone's children are of its own model's dimension
+                if (column.equals("embedding_model")) continue;
                 int at = shared0.columnIndex("catalog_collections", column);
                 t = with(t, at, liveSrcRow.fields().get(at));
             }
             return t;
         }).toList());
+        ImportTestEnv.BackupFile shared = shared1;
 
         String dst = "t-p41-bk-dst";
         JsonNode end = post5.restore(post5.newTenant(dst), shared);
@@ -267,7 +267,7 @@ class Rdr229P41BackupTest {
         String tombstoned = text(registry.get(0), nameAt), successor = text(registry.get(1), nameAt);
         BinaryCopyTestSupport.Row live = registry.get(1);
         assertThat(text(live, successorAt)).as("non-vacuity: the successor is live in the file").isEmpty();
-        ImportTestEnv.BackupFile shared = editRows(file, "catalog_collections", rows -> rows.stream().map(r -> {
+        ImportTestEnv.BackupFile tupleShared = editRows(file, "catalog_collections", rows -> rows.stream().map(r -> {
             if (!text(r, nameAt).equals(tombstoned)) return r;
             BinaryCopyTestSupport.Row t = with(r, successorAt, successor.getBytes(StandardCharsets.UTF_8));
             for (String column : TUPLE) {
@@ -276,6 +276,7 @@ class Rdr229P41BackupTest {
             }
             return t;
         }).toList());
+        ImportTestEnv.BackupFile shared = withoutChildrenOf(tupleShared, tombstoned, null);
         for (String column : TUPLE) {
             int at = shared.columnIndex("catalog_collections", column);
             assertThat(allRows(shared, "catalog_collections").stream().filter(r -> text(r, nameAt).equals(tombstoned) || text(r, nameAt).equals(successor))
@@ -394,10 +395,35 @@ class Rdr229P41BackupTest {
     /** The tuple columns the live-tuple check and D17 name: content type, owner, model, model version. */
     private static final List<String> TUPLE = List.of("content_type", "owner_id", "embedding_model", "model_version");
 
+    /**
+     * {@code file} without the rows of every table that name collection {@code tombName} / {@code tombId} (by the file's id when it has ids,
+     * else by the name column). A tombstone that takes on its live successor's whole tuple takes its embedding model too, and a child's key
+     * into the registry is {@code (tenant_id, collection_id, embedding_model)} on the shape P4.1 leaves (the stamped fixture enforces it; the
+     * unstamped copy this test first ran on did not), with a per-model dimension check on the chunks, so a child cannot follow its collection
+     * to another model. The tombstone here is an empty collection of the same model.
+     */
+    private static ImportTestEnv.BackupFile withoutChildrenOf(ImportTestEnv.BackupFile file, String tombName, Long tombId) {
+        int removed = 0;
+        java.util.Set<String> done = new java.util.HashSet<>();
+        for (String[] tc : BackupShapeChecks.droppedNameColumns()) {
+            String table = tc[0];
+            if (!file.tableNames().contains(table) || !done.add(table)) continue;
+            boolean byId = tombId != null && has(file, table, tc[2]);
+            if (!byId && !has(file, table, tc[1])) continue;
+            int refAt = file.columnIndex(table, byId ? tc[2] : tc[1]);
+            int before = allRows(file, table).size();
+            file = editRows(file, table, rows -> rows.stream()
+                .filter(r -> !(byId ? tombId.equals(bigint(r, refAt)) : tombName.equals(text(r, refAt)))).toList());
+            removed += before - allRows(file, table).size();
+        }
+        assertThat(removed).as("non-vacuity: child rows of the tombstone taken out of the file").isPositive();
+        return file;
+    }
+
     /** {@code file} without the 17 name columns and {@code superseded_by}: what a post-P4.1 engine writes. */
     private static ImportTestEnv.BackupFile withoutDroppedColumns(ImportTestEnv.BackupFile file) {
         int removed = 0;
-        for (String[] tc : Post5ShapeForBackups.droppedNameColumns()) {
+        for (String[] tc : BackupShapeChecks.droppedNameColumns()) {
             if (has(file, tc[0], tc[1])) {
                 file = file.withoutColumn(tc[0], tc[1]);
                 removed++;
@@ -419,7 +445,7 @@ class Rdr229P41BackupTest {
     private long assertEveryIdColumnLandsOnItsOwnCollection(ImportTestEnv.BackupFile file, String dst, Map<Long, Long> toDst, long onCollection) {
         int examined = 0;
         long on = 0;
-        for (String[] tc : Post5ShapeForBackups.droppedNameColumns()) {
+        for (String[] tc : BackupShapeChecks.droppedNameColumns()) {
             if (!has(file, tc[0], tc[2])) continue;
             int at = file.columnIndex(tc[0], tc[2]);
             Map<Long, Long> expected = new TreeMap<>(java.util.Comparator.nullsFirst(Long::compare));
@@ -429,7 +455,7 @@ class Rdr229P41BackupTest {
                 if (id != null && mapped == null) throw new AssertionError(tc[0] + "." + tc[2] + " holds id " + id + ", a collection the registry of the file lacks");
                 expected.merge(mapped, 1L, Long::sum);
             }
-            Map<Long, Long> actual = post5.su(ctx -> Post5ShapeForBackups.actualIdCounts(ctx, dst, tc[0], tc[2]));
+            Map<Long, Long> actual = post5.su(ctx -> BackupShapeChecks.actualIdCounts(ctx, dst, tc[0], tc[2]));
             assertThat(actual).as(tc[0] + "." + tc[2] + " on the restored ids").isEqualTo(expected);
             on += expected.getOrDefault(onCollection, 0L);
             examined++;

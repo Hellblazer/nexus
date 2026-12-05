@@ -146,6 +146,25 @@ class TenantImportPlanTest {
     }
 
     @Test
+    void anIdColumnP41MadeNotNullThatAFileFromBeforeP31LacksIsFilledNotRefused() {
+        // RDR-229 P4.1 (P41-A6): the shape P4.1 leaves has no name column and its id twins NOT NULL with no default (catalog_document_chunks in
+        // step 2, taxonomy_meta where the twin is the promoted key in step 4). A file from before P3.1 has no id: RestoreIdFill computes it before
+        // the insert, so the plan lists it as defaulted and does not call it a mismatch. A column the fill does NOT compute stays required.
+        List<Column> older = List.of(new Column("tenant_id", "text"), new Column("collection", "text"));
+        Map<String, List<TargetColumn>> t = Map.of("taxonomy_meta", List.of(new TargetColumn("tenant_id", "text", true, false),
+            new TargetColumn("collection_id", "bigint", true, false), new TargetColumn("note", "text", true, false)));
+        List<Retired> nameGone = List.of(new Retired("taxonomy_meta", "collection", "p41-drop"));
+        Plan plan = TenantImportPlan.analyze(List.of(new FileTable("taxonomy_meta", older)), t, nameGone);
+        assertThat(plan.refusals()).singleElement().asString().contains("taxonomy_meta.note").doesNotContain("collection_id");
+
+        Map<String, List<TargetColumn>> noNote = Map.of("taxonomy_meta", List.of(new TargetColumn("tenant_id", "text", true, false),
+            new TargetColumn("collection_id", "bigint", true, false)));
+        Plan filled = TenantImportPlan.analyze(List.of(new FileTable("taxonomy_meta", older)), noNote, nameGone);
+        assertThat(filled.refusals()).isEmpty();
+        assertThat(filled.tables().get("taxonomy_meta").defaultedColumns()).containsExactly("collection_id");
+    }
+
+    @Test
     void aKeyColumnTheFileLacksIsRefusedEvenWhenTheTargetWouldDefaultIt() {
         List<Column> noId = new ArrayList<>(MEMORY);
         noId.removeIf(c -> c.name().equals("id"));

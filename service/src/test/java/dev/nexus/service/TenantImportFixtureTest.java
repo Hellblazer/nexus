@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import dev.nexus.service.datamove.Rdr229PostDropSchemaFixture;
 import dev.nexus.service.db.TenantExport;
 import dev.nexus.service.db.TenantExport.ExportTable;
 import org.jooq.impl.DSL;
@@ -70,8 +71,7 @@ class TenantImportFixtureTest {
     @BeforeAll
     void startAll() throws Exception {
         env = ImportTestEnv.start();
-        post5 = ImportTestEnv.start();
-        Post5ShapeForBackups.apply(post5);
+        post5 = ImportTestEnv.startPostDrop(Rdr229PostDropSchemaFixture.Shape.POST5);
     }
 
     @AfterAll
@@ -220,12 +220,12 @@ class TenantImportFixtureTest {
         ImportTestEnv.BackupFile file = TenantBackupFiles.read(committed());
         String tenant = "t-fixture-post5";
         // the shape this test means to load onto: none of the dropped columns exists
-        List<String[]> dropped = Post5ShapeForBackups.droppedNameColumns();
+        List<String[]> dropped = BackupShapeChecks.droppedNameColumns();
         post5.su(ctx -> {
             for (String[] tc : dropped) {
-                assertThat(Post5ShapeForBackups.columnAbsent(ctx, tc[0], tc[1])).as(tc[0] + "." + tc[1] + " is dropped on the post5 shape").isTrue();
+                assertThat(BackupShapeChecks.columnAbsent(ctx, tc[0], tc[1])).as(tc[0] + "." + tc[1] + " is dropped on the post5 shape").isTrue();
             }
-            assertThat(Post5ShapeForBackups.columnAbsent(ctx, "catalog_collections", "superseded_by")).isTrue();
+            assertThat(BackupShapeChecks.columnAbsent(ctx, "catalog_collections", "superseded_by")).isTrue();
             return null;
         });
 
@@ -257,8 +257,8 @@ class TenantImportFixtureTest {
         int examined = 0;
         for (String[] tc : dropped) {
             if (!file.tableNames().contains(tc[0]) || !hasColumn(file, tc[0], tc[1])) continue;
-            Map<Long, Long> expected = Post5ShapeForBackups.expectedIdCounts(file, tc[0], tc[1], idOfName);
-            Map<Long, Long> actual = post5.su(ctx -> Post5ShapeForBackups.actualIdCounts(ctx, tenant, tc[0], tc[2]));
+            Map<Long, Long> expected = BackupShapeChecks.expectedIdCounts(file, tc[0], tc[1], idOfName);
+            Map<Long, Long> actual = post5.su(ctx -> BackupShapeChecks.actualIdCounts(ctx, tenant, tc[0], tc[2]));
             assertThat(actual).as("the ids of " + tc[0] + "." + tc[2] + ", by the file's names").isEqualTo(expected);
             assertThat(expected.values().stream().mapToLong(Long::longValue).sum()).as("rows of " + tc[0]).isEqualTo(file.rows(tc[0]));
             examined++;

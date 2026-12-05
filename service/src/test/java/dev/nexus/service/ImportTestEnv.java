@@ -10,6 +10,8 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import dev.nexus.service.datamove.BootedSchema;
+import dev.nexus.service.datamove.Rdr229PostDropSchemaFixture;
 import dev.nexus.service.db.TenantConstants;
 import dev.nexus.service.db.TenantExportSessions;
 import dev.nexus.service.db.TokenStore;
@@ -97,6 +99,33 @@ final class ImportTestEnv implements AutoCloseable {
                     .as("the latch row exists whenever the readiness says NONE").isPresent();
             }
         }
+        return serve(pg, router, oneRow);
+    }
+
+    /**
+     * An engine on the schema RDR-229 P4.1 leaves, as {@link Rdr229PostDropSchemaFixture} shapes it (P41-A6; T2 nexus/rdr229-p41-plan-2026-12-05,
+     * Phase 0): a store the real boot walked and stamped ({@code bootPreDropStore}), then the fixture's {@code shape} by direct DDL, then
+     * {@link #POST_DROP_SUPPLEMENT}. The shape-only opt-out of the fixture's latch check is the right one here: no engine of this env ever
+     * latched, and the subject is a restore onto the shape, not the engine's boot.
+     */
+    static ImportTestEnv startPostDrop(Rdr229PostDropSchemaFixture.Shape shape) throws Exception {
+        PostgreSQLContainer<?> pg = BootedSchema.startContainer();
+        try (Connection su = pg.createConnection("")) {
+            Rdr229PostDropSchemaFixture.bootPreDropStore(su);
+            Rdr229PostDropSchemaFixture.applyShapeOnly(shape, su);
+            PgContainerHelper.runSuperuserTestChangelog(su, POST_DROP_SUPPLEMENT, "databasechangelog_test_p41_backups_supplement", Map.of());
+        }
+        return serve(pg, null, false);
+    }
+
+    /**
+     * What a restore needs of a post-drop store that the fixture does not do (it leaves the surviving plpgsql bodies to Phase C): the statement
+     * triggers whose bodies still read dropped columns are dropped, so a COPY into their tables is not a 42703. They go as P4.1's step 2 item 6
+     * and the doc-count recount (redefined by id) take them; the restore under test inserts rows, never reads those triggers.
+     */
+    static final String POST_DROP_SUPPLEMENT = "db/changelog-test/db.changelog-test-p41-backups-supplement.xml";
+
+    private static ImportTestEnv serve(PostgreSQLContainer<?> pg, dev.nexus.service.vectors.EmbedderRouter router, boolean oneRow) throws Exception {
         try (Connection su = pg.createConnection("")) {
             su.setAutoCommit(true);
             DSLContext dsl = DSL.using(su, SQLDialect.POSTGRES);
