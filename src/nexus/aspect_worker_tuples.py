@@ -805,6 +805,9 @@ class TupleQueueSide:
                 # which frees the label) and the registry still has no row for it, so the write by label could only register it
                 # again and the engine refused ("both live for the tuple"). That is the retired name's event, not an integrity
                 # fault of this record: released once with no attempt counted, dead on the second.
+                # Why only on a refusal, not on every claim whose label has no registry row: a never-registered collection and a
+                # renamed-away one look the same (the one-row rename leaves no tombstone), and the first registers by label on write,
+                # as it always did. Only the engine's refusal of that registration says the label is gone.
                 self._superseded_verdict(claim, exc)
             else:
                 self._retry_or_dead(claim)

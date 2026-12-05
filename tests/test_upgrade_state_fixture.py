@@ -54,22 +54,18 @@ def test_seed_builds_the_pre_p31_document_and_restores_the_check_not_valid():
 
 
 def test_the_seeded_ordinals_are_distinct_per_owner():
+    # RDR-229 P4.0: a fresh store holds the CHECK VALIDATED and a seed leaves it NOT VALID for the rest of its test; the per-test restore
+    # in ``tests/conftest.py`` deletes the seeded rows and validates it again, so the seeding test before this one (file order) must
+    # have left neither the lifted CHECK nor its document behind. Its own ``== "f"`` assertion proves the seed took effect.
+    assert _check_state() == "t", "the previous seeding test left the CHECK NOT VALID for the rest of the process"
+    assert _psql_superuser(
+        _pg_state(),
+        f"SELECT count(*) FROM nexus.catalog_documents WHERE physical_collection = {_lit(_ORPHAN)}",
+    ) == "0", "the previous seeding test left its pre-P3.1 document behind"
     owner = ActiveCatalog().register_owner("upgrade-state-seed", "curator", repo_hash="")
     first = seed_pre_p31_document(owner, title="a", physical_collection=_ORPHAN)
     second = seed_pre_p31_document(owner, title="b", physical_collection=_ORPHAN)
     assert first != second
-
-
-def test_the_check_is_validated_again_after_the_seeding_tests():
-    """A fresh store holds the CHECK VALIDATED and a seed leaves it NOT VALID for the rest of its test; the per-test restore in
-    ``tests/conftest.py`` deletes the seeded rows and validates it again, so nothing later on the worker sees the upgraded
-    state. Order is file order: the two seeding tests above ran before this one, and ``_check_state() == "f"`` there proves the
-    seed took effect (their own assertion), so a leak would read ``f`` here."""
-    assert _check_state() == "t", "a seeding test left the CHECK NOT VALID for the rest of the process"
-    assert _psql_superuser(
-        _pg_state(),
-        f"SELECT count(*) FROM nexus.catalog_documents WHERE physical_collection = {_lit(_ORPHAN)}",
-    ) == "0", "a seeding test left its pre-P3.1 document behind"
 
 
 def test_changeset_sql_selects_the_part_asked_for_and_never_replays_nothing():

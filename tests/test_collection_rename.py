@@ -710,7 +710,16 @@ class TestDocumentAspectsRename:
         return len(store.list_by_collection(collection))
 
     def test_updates_matching_rows(self, tmp_path: Path) -> None:
+        import httpx
+
         store = self._seed(tmp_path)
+        # The store's rename is a no-op only after the registry rename; asked first (on a label the registry never renames here) it
+        # refuses and moves no row.
+        with pytest.raises(httpx.HTTPStatusError, match="rename the collection in the registry first"):
+            store.rename_collection(old="code__stays", new="code__elsewhere")
+        assert (self._count(store, "code__stays"), self._count(store, "code__elsewhere")) == (1, 0), (
+            "a refused store rename moved a row"
+        )
         self._rename_in_registry("code__old", "code__new")
 
         assert (
@@ -720,15 +729,6 @@ class TestDocumentAspectsRename:
         ) == (0, 2, 1)
         # The registry has moved the label, so the store's own rename has nothing to rewrite.
         assert store.rename_collection(old="code__old", new="code__new") == 0
-
-    def test_store_rename_before_the_registry_moves_the_label_is_refused(self, tmp_path: Path) -> None:
-        """The store's rename is a no-op only after the registry rename; asked first it refuses and writes nothing."""
-        import httpx
-
-        store = self._seed(tmp_path)
-        with pytest.raises(httpx.HTTPStatusError, match="rename the collection in the registry first"):
-            store.rename_collection(old="code__old", new="code__new")
-        assert (self._count(store, "code__old"), self._count(store, "code__new")) == (2, 0)
 
     def test_source_path_untouched(self, tmp_path: Path) -> None:
         """source_path denorm cache must be byte-identical pre/post rename."""
