@@ -2261,6 +2261,41 @@ class TestTupleVerdictMap:
         assert tuples.ops("nack") == [] and len(tuples.ops("release")) == 1
 
     @pytest.mark.parametrize(
+        ("body", "verdict"),
+        [
+            ({"error": "collection_id 7 is not a registered collection", "reason": "unknown_collection_id", "collection_id": 7}, "ack"),
+            ({"error": "claim not found", "reason": "something_else"}, "dead"),
+            ({"error": "not found"}, "dead"),
+            (None, "dead"),
+        ],
+        ids=["unknown-collection-id-is-moot", "another-reason-is-dead", "no-reason-is-dead", "no-body-is-dead"],
+    )
+    def test_only_a_404_unknown_collection_id_is_consumed_as_moot(
+        self, tuple_env, monkeypatch, body, verdict,  # noqa: ANN001
+    ) -> None:
+        """RDR-229 P4.0: a collection deleted after the claim answers the by-id write 404 ``unknown_collection_id`` and the task is acked
+        as moot (nothing can be written for a collection that is gone), logged. Any other 404, or one with no reason, is still the
+        bare failure it was: raised and dead-lettered, so widening the verdict to ``status == 404`` goes red here."""
+        import httpx
+
+        req = httpx.Request("POST", "http://engine/v1/aspects/upsert")
+        response = httpx.Response(404, request=req, **({} if body is None else {"json": body}))
+        exc = httpx.HTTPStatusError("404", request=req, response=response)
+        tuples, db = self._run(
+            tuple_env, monkeypatch, _record_for("knowledge__delos", "/p0.md"),
+            db_setup=lambda d: d.complete_raises.append(exc),
+        )
+
+        assert db.completed == []
+        if verdict == "ack":
+            assert len(tuples.ops("ack")) == 1 and tuples.ops("nack") == [] and tuples.ops("release") == []
+            assert "aspect_task_dropped_collection_gone" in tuple_env.events
+        else:
+            (nack,) = tuples.ops("nack")
+            assert nack[3]["dead"] is True and tuples.ops("ack") == []
+            assert "aspect_task_dropped_collection_gone" not in tuple_env.events
+
+    @pytest.mark.parametrize(
         "code, dead",
         [(500, False), (400, True)],
         ids=["500-is-a-ladder-retry", "400-control-is-dead"],
@@ -2395,6 +2430,46 @@ class TestSupersededBound:
         (nack,) = tuples.ops("nack")
         assert nack[3]["dead"] is True and "aspect_worker_superseded_repeat_dead" in tuple_env.events
         assert db.completed == []
+
+    def test_a_label_reserved_refusal_releases_once_and_the_repeat_is_nacked_dead(
+        self, tuple_env, monkeypatch,  # noqa: ANN001
+    ) -> None:
+        """RDR-229 P4.0: the freed label's write refused 409 ``label_reserved`` is the retired name's event: released once, no
+        attempt counted, dead-lettered on the repeat."""
+        from nexus.collection_errors import LabelReservedError
+
+        tuples, db, side = self._side(tuple_env, monkeypatch)
+        db.complete_raises += [LabelReservedError("knowledge__delos")] * 2
+
+        claims, _ = side.claim_batch(park=False)
+        side.process(claims)
+        assert len(tuples.ops("release")) == 1 and tuples.ops("nack") == []
+
+        tuples.tasks.append(_NS(id="task0", body=_json.dumps(_task_body(0)), attempts=0))
+        claims, _ = side.claim_batch(park=False)
+        side.process(claims)
+        (nack,) = tuples.ops("nack")
+        assert nack[3]["dead"] is True and "aspect_worker_superseded_repeat_dead" in tuple_env.events
+        assert db.completed == []
+
+    def test_each_batch_reads_the_registry_id_afresh(
+        self, tuple_env, monkeypatch,  # noqa: ANN001
+    ) -> None:
+        """The per-batch memo of the registry read dies with its batch: a collection deleted and created again under the same label
+        between two batches has a new id, and the second batch's claim carries it (a memo that outlived its batch would write the
+        old id and be answered 404 ``unknown_collection_id``)."""
+        ids = {"now": 7}
+        monkeypatch.setattr("nexus.aspect_worker_tuples.registry_collection_id", lambda _label: ids["now"])
+        tuples, db, side = self._side(tuple_env, monkeypatch)
+
+        first, _ = side.claim_batch(park=False)
+        assert [c.collection_id for c in first] == [7]
+        side.process(first)
+
+        ids["now"] = 8  # deleted and registered again under the same label
+        tuples.tasks.append(_NS(id="task0", body=_json.dumps(_task_body(0)), attempts=0))
+        second, _ = side.claim_batch(park=False)
+        assert [c.collection_id for c in second] == [8]
 
     def test_a_release_that_answers_claim_not_found_is_not_an_error(
         self, tuple_env, monkeypatch,  # noqa: ANN001

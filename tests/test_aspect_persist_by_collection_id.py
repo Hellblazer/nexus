@@ -140,3 +140,52 @@ def test_a_batch_reads_the_registry_once_per_collection(monkeypatch: pytest.Monk
     claims = [side._hold(slot, f"w{slot}", (_Row(), f"c{slot}")) for slot in range(3)]
     assert [c.collection_id for c in claims] == [5, 5, 5]
     assert reads == ["knowledge__a"]
+
+
+def test_the_uri_backfill_writes_by_the_collection_id_read_once_for_the_collection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``nx enrich aspects-backfill-uri --apply`` repairs rows through the same id path as the extraction verb (RDR-229 P4.0)."""
+    from click.testing import CliRunner
+
+    from nexus.commands.enrich import enrich
+
+    writes: list[dict[str, Any]] = []
+
+    class _Aspects:
+        def list_by_collection(self, coll: str) -> list[AspectRecord]:
+            return [_record()]
+
+        def upsert(self, record: AspectRecord, **kw: Any) -> bool:
+            writes.append(kw)
+            return True
+
+    class _Db:
+        document_aspects = _Aspects()
+
+        def __enter__(self) -> "_Db":
+            return self
+
+        def __exit__(self, *exc: Any) -> None:
+            return None
+
+    reads: list[str] = []
+    monkeypatch.setattr("nexus.db.t2.T2Database", lambda path: _Db())
+    monkeypatch.setattr("nexus.commands._helpers.default_db_path", lambda: "unused")
+    monkeypatch.setattr("nexus.aspect_worker_tuples.registry_collection_id", lambda label: reads.append(label) or 9)
+    result = CliRunner().invoke(enrich, ["aspects-backfill-uri", "--collection", "knowledge__old", "--apply", "--json"])
+    assert result.exit_code == 0, result.output
+    assert writes == [{"collection_id": 9}], result.output
+    assert reads == ["knowledge__old"]
+
+
+def test_the_registry_outage_warning_is_re_armed_by_an_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """warn, debug, an answer, then a second outage warns again: a process that lives for weeks does not stay silent about the next one."""
+    import nexus.aspect_worker_tuples as tuples
+
+    events: list[str] = []
+    monkeypatch.setattr(tuples, "_id_read_failure_logged", False)
+    monkeypatch.setattr(tuples._log, "warning", lambda event, **kw: events.append("warning"))
+    monkeypatch.setattr(tuples._log, "debug", lambda event, **kw: events.append("debug"))
+    for reader in (_Reader(raises=True), _Reader(raises=True), _Reader({"collection_id": 3}), _Reader(raises=True)):
+        monkeypatch.setattr("nexus.aspect_worker._resolve_catalog_reader", lambda r=reader: r)
+        registry_collection_id("knowledge__x")
+    assert events == ["warning", "debug", "warning"]

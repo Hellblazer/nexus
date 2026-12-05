@@ -239,10 +239,14 @@ class TestT3GcTombstoneSafety:
 
 
 class TestSupersedeCollectionSemantics:
-    """The rename -> supersede pair must leave the OLD name present and
-    marked superseded — the documented "keeps the event log and projection
-    in sync" contract, and a Stage-2 exit criterion (no service-side
-    semantic test existed at all; the only one asserted wire shape).
+    """The supersede contract: ``supersede_collection(old, new)`` leaves the OLD
+    row present, marked superseded, naming its successor — the documented
+    "keeps the event log and projection in sync" contract, and a Stage-2 exit
+    criterion (no service-side semantic test existed at all; the only one
+    asserted wire shape). RDR-229 P4.0: a RENAME no longer leaves that row (a
+    fresh store renames in place and frees the old label), so the tests that
+    used rename to make the pair now pin what a rename leaves instead: nothing
+    under the old label, a refusal to supersede it.
 
     RDR-204 (nexus-f5wwx): every register_collection call in this class
     uses bge-base-en-v15-768, not the historical voyage-code-3 -- this

@@ -507,7 +507,7 @@ def test_task_shapes_and_a_retired_collection_on_the_engine(
     # ── S10: superseded ─────────────────────────────────────────────────────────
     _a_rename_after_the_claim_lands_the_write_in_the_renamed_collection(db, monkeypatch)
     _a_rename_between_the_claim_and_the_id_read_releases_once(db, monkeypatch)
-    _a_delete_after_the_claim_drops_the_task_as_moot(db, monkeypatch)
+    _a_delete_after_the_claim_purges_the_task_and_leaves_nothing_behind(db, monkeypatch)
     _a_task_that_keeps_answering_409_is_nacked_dead_on_the_second(db, monkeypatch)
     _a_supersede_after_the_claim_releases_by_the_id(db, monkeypatch)
 
@@ -694,11 +694,12 @@ def _a_supersede_after_the_claim_releases_by_the_id(db: Any, monkeypatch: pytest
     assert db.document_aspects.get_by_doc_id(doc) is None
 
 
-def _a_delete_after_the_claim_drops_the_task_as_moot(db: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The collection is DELETED after the claim. The engine answers the id 404 ``unknown_collection_id`` (before the claim fence), and
-    nothing can ever be written for the task: its collection is gone with its documents. The task is acked as dropped and logged
-    (``aspect_task_dropped_collection_gone``), not dead-lettered: a dead row would sit in the queue until an operator
-    requeued it into the same 404."""
+def _a_delete_after_the_claim_purges_the_task_and_leaves_nothing_behind(db: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The collection is DELETED after the claim. The engine's delete purges the collection's aspect tasks, claimed ones included, in
+    its own transaction (``AspectTaskRefs.deleteNaming``), so the claim is gone before the worker writes: what the worker then does
+    with its write is harmless and this arm pins only the outcome. No queue row for this document is left in ANY state (a dead
+    row would be an operator's task to requeue into a deleted collection), and nothing is written. The worker's own verdict on a
+    404 ``unknown_collection_id`` is pinned by ``TestTupleVerdictMap``, not here: the engine never lets this arm reach it."""
     from nexus.catalog.factory import make_catalog_writer
     from nexus.corpus import collection_registration_kwargs
 
@@ -722,7 +723,9 @@ def _a_delete_after_the_claim_drops_the_task_as_moot(db: Any, monkeypatch: pytes
 
     side.process(claims)
 
-    assert [r for r in _tasks(db) if r.claim_state != "dead"] == [], "the moot task is consumed, not retried"
+    assert deleted, "the delete ran between the claim and the write"
+    ours = [r for r in _tasks(db) if json.loads(r.body)["doc_id"] == doc]
+    assert ours == [], f"a task row for the deleted collection's document is left, in state {[r.claim_state for r in ours]}"
     assert db.document_aspects.get_by_doc_id(doc) is None
 
 
