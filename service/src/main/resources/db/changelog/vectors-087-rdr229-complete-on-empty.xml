@@ -93,17 +93,82 @@ BEGIN
 END
 $f$;
 
--- True when p_sql does nothing but ALTER TABLE ... VALIDATE CONSTRAINT ... (or is empty): string literals removed, every such statement removed,
--- and no verb word left. Fails closed: a verb it does not know is not in the list, but every statement form it does not match must be one of the listed words.
-CREATE OR REPLACE FUNCTION nexus.data_move_on_complete_is_validate_only(p_sql text) RETURNS boolean
-LANGUAGE sql IMMUTABLE SET search_path = pg_catalog AS $f$
-    SELECT p_sql IS NULL OR btrim(p_sql) = '' OR NOT (
-        regexp_replace(
-            regexp_replace(p_sql, '''(?:[^'']|'''')*''', '', 'g'),
-            'alter\s+table\s+(only\s+)?("?[A-Za-z_][A-Za-z0-9_$]*"?\.)?"?[A-Za-z_][A-Za-z0-9_$]*"?\s+validate\s+constraint\s+"?[A-Za-z_][A-Za-z0-9_$]*"?',
-            '', 'gi')
-        ~* '\m(alter|insert|update|delete|merge|drop|create|truncate|grant|revoke|rename|set|reset|add|attach|detach|copy|call|perform|execute|vacuum|analyze|reindex|cluster|lock|comment|into|refresh|notify|listen|load|import|security|owner)\M'
-    )
+-- The constraints a move's on_complete validates, when its text is EXACTLY the guarded VALIDATE the stamp moves carry (vectors-070) and nothing else; NULL
+-- when it is any other text. A closed allow-list, not a list of forbidden words: the text is matched whole, piece by piece, against the one shape.
+--   NULL or blank           no work: returns an empty array.
+--   DO $v$ BEGIN <body> END $v$, the body being statements that each end with a semicolon, each either END IF or
+--   IF <cond> THEN [IF <cond> THEN ...] ALTER TABLE <driving table> VALIDATE CONSTRAINT <name>, where <cond> is one of
+--     EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = '<driving table>'::pg_catalog.regclass AND conname = '<name>')
+--     EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = to_regclass('<driving table>') AND conname = '<name>')
+--     to_regclass('<driving table>') IS NOT NULL
+--     NOT EXISTS (SELECT 1 FROM <driving table> t WHERE <orphan unit> [OR <orphan unit>])        (the orphan guard)
+--   <orphan unit> is (NULLIF(t.c, '') IS NOT NULL AND t.c_id IS NULL AND NOT EXISTS (SELECT 1 FROM nexus.catalog_collections cc WHERE cc.tenant_id = t.tenant_id AND cc.name = t.c)).
+-- Whitespace is normalised first. The alphabet is closed: letters, digits, underscore, space, . , ( ) ' = : ; and the frame's own $, so there is no comment, no
+-- backslash, no quoted name, no U&' or E' escape and no second dollar quote to desynchronise a reader of the text. Every IF is closed by an END IF, in order. The
+-- target of every ALTER TABLE and every table a condition names is p_schema.p_table: the move's own driving table, never another one.
+CREATE OR REPLACE FUNCTION nexus.data_move_on_complete_validates(p_sql text, p_schema text, p_table text) RETURNS text[]
+LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog AS $f$
+DECLARE
+    v_text   text;
+    v_body   text;
+    v_st     text;
+    v_unit1  text;
+    v_unit2  text;
+    v_cond   text;
+    v_open   text;
+    v_pieces text[];
+    v_piece  text;
+    v_names  text[] := '{}';
+    v_depth  integer := 0;
+    n        integer;
+    i        integer;
+BEGIN
+    IF p_sql IS NULL OR btrim(p_sql) = '' THEN
+        RETURN '{}'::text[];
+    END IF;
+    IF p_schema IS NULL OR p_table IS NULL OR p_schema !~ '^[a-z_][a-z0-9_]*$' OR p_table !~ '^[a-z_][a-z0-9_]*$' THEN
+        RETURN NULL;
+    END IF;
+    v_text := btrim(regexp_replace(p_sql, '\s+', ' ', 'g'));
+    IF v_text !~ $q$^[A-Za-z0-9_ .,()'=:;$]+$$q$ THEN
+        RETURN NULL;
+    END IF;
+    v_body := (regexp_match(v_text, $q$^DO \$v\$ BEGIN (.*) END \$v\$$$q$))[1];
+    IF v_body IS NULL OR position('$' IN v_body) > 0 THEN
+        RETURN NULL;
+    END IF;
+    v_st := p_schema || $q$\.$q$ || p_table;
+    v_unit1 := $q$\(NULLIF\(t\.([a-z0-9_]+), ''\) IS NOT NULL AND t\.\1_id IS NULL AND NOT EXISTS \(SELECT 1 FROM nexus\.catalog_collections cc WHERE cc\.tenant_id = t\.tenant_id AND cc\.name = t\.\1\)\)$q$;
+    v_unit2 := replace(v_unit1, $q$\1$q$, $q$\2$q$);
+    v_cond := $q$(?:EXISTS \(SELECT 1 FROM pg_catalog\.pg_constraint WHERE conrelid = '$q$ || v_st || $q$'::pg_catalog\.regclass AND conname = '[a-z0-9_]+'\)$q$
+        || $q$|EXISTS \(SELECT 1 FROM pg_catalog\.pg_constraint WHERE conrelid = to_regclass\('$q$ || v_st || $q$'\) AND conname = '[a-z0-9_]+'\)$q$
+        || $q$|to_regclass\('$q$ || v_st || $q$'\) IS NOT NULL$q$
+        || $q$|NOT EXISTS \(SELECT 1 FROM $q$ || v_st || $q$ t WHERE $q$ || v_unit1 || $q$(?: OR $q$ || v_unit2 || $q$)?\))$q$;
+    v_open := $q$^(?:IF $q$ || v_cond || $q$ THEN )*ALTER TABLE $q$ || v_st || $q$ VALIDATE CONSTRAINT ([a-z0-9_]+)$$q$;
+    v_pieces := regexp_split_to_array(v_body, ';');
+    n := array_length(v_pieces, 1);
+    IF n < 2 OR btrim(v_pieces[n]) <> '' THEN
+        RETURN NULL;
+    END IF;
+    FOR i IN 1 .. n - 1 LOOP
+        v_piece := btrim(v_pieces[i]);
+        IF v_piece = 'END IF' THEN
+            v_depth := v_depth - 1;
+            IF v_depth < 0 THEN
+                RETURN NULL;
+            END IF;
+        ELSIF v_piece ~ v_open THEN
+            v_names := v_names || (regexp_match(v_piece, v_open))[3];
+            v_depth := v_depth + array_length(regexp_split_to_array(v_piece, ' THEN '), 1) - 1;
+        ELSE
+            RETURN NULL;
+        END IF;
+    END LOOP;
+    IF v_depth <> 0 OR cardinality(v_names) = 0 THEN
+        RETURN NULL;
+    END IF;
+    RETURN ARRAY(SELECT DISTINCT x FROM unnest(v_names) AS u(x) ORDER BY x);
+END
 $f$;
 
 -- Completes the open move p_label when every table it drives is empty. True when it completed it, false when it did nothing (and it changes nothing then).
@@ -114,6 +179,8 @@ DECLARE
     v_rel  regclass;
     v_rows boolean;
     v_lt   text;
+    v_names text[];
+    v_name  text;
 BEGIN
     IF lower(btrim(coalesce(current_setting('nexus.complete_move_on_empty', true), 'on'))) = 'off' THEN
         RETURN false;
@@ -123,8 +190,10 @@ BEGIN
        OR EXISTS (SELECT 1 FROM nexus.data_moves s WHERE s.supersedes = p_label) THEN
         RETURN false;
     END IF;
-    -- caveat 1: this step runs the move's on_complete itself, so it takes only the one that cannot do harm
-    IF NOT nexus.data_move_on_complete_is_validate_only(m.on_complete) THEN
+    -- caveat 1: this step does the move's on_complete itself, so it takes only the one text that is nothing but the guarded VALIDATE of its own table's
+    -- CHECKs, and it runs the VALIDATEs it builds from the names it read, never the text
+    v_names := nexus.data_move_on_complete_validates(m.on_complete, m.driving_schema, m.driving_table);
+    IF v_names IS NULL THEN
         RETURN false;
     END IF;
     v_rel := to_regclass(quote_ident(m.driving_schema) || '.' || quote_ident(m.driving_table));
@@ -142,9 +211,11 @@ BEGIN
     v_lt := current_setting('lock_timeout');
     PERFORM set_config('lock_timeout', '5s', true);
     BEGIN
-        IF m.on_complete IS NOT NULL AND btrim(m.on_complete) <> '' THEN
-            EXECUTE m.on_complete;
-        END IF;
+        FOREACH v_name IN ARRAY v_names LOOP
+            IF EXISTS (SELECT 1 FROM pg_catalog.pg_constraint c WHERE c.conrelid = v_rel AND c.conname = v_name) THEN
+                EXECUTE format('ALTER TABLE %s VALIDATE CONSTRAINT %I', v_rel, v_name);
+            END IF;
+        END LOOP;
         UPDATE nexus.data_moves d SET completed_at = now() WHERE d.label = p_label;
     EXCEPTION WHEN lock_not_available OR check_violation THEN
         PERFORM set_config('lock_timeout', v_lt, true);
@@ -158,7 +229,7 @@ $f$;
         <rollback>
             <sql>
                 DROP FUNCTION IF EXISTS nexus.data_move_complete_on_empty(text);
-                DROP FUNCTION IF EXISTS nexus.data_move_on_complete_is_validate_only(text);
+                DROP FUNCTION IF EXISTS nexus.data_move_on_complete_validates(text, text, text);
                 DROP FUNCTION IF EXISTS nexus.data_move_reads_every_row(regclass);
             </sql>
         </rollback>
