@@ -152,11 +152,37 @@ def test_a_write_command_with_a_board_read_token_says_it_is_read_only(board_read
         ask_group, ["answer", REF, "1", "--expect", version, "--via", "cli"], obj=seams,
     )
     assert result.exit_code != 0, result.output
-    assert "board-read" in result.output and "read-only" in result.output, result.output
-    assert "nx doctor" not in result.output, result.output
+    # The engine's own refusal text, then what the command needs; no advice to issue a token or to check the service.
+    assert "a 'board-read' credential is read-only: it may only GET /v1/memory/list" in result.output, result.output
+    assert "This command needs a read-write token; the configured token is board-read (read-only)." in result.output, result.output
+    assert "nx doctor" not in result.output and "nx service token issue" not in result.output, result.output
 
 
 def test_the_cli_offers_board_read_to_issue_and_rotate() -> None:
     for verb in ("issue", "rotate"):
         out = CliRunner().invoke(service, ["token", verb, "--help"]).output
         assert "board-read" in out, (verb, out)
+
+
+class _Resp:
+    def __init__(self, status_code: int, text: str) -> None:
+        self.status_code, self.text = status_code, text
+
+
+class _Exc(Exception):
+    def __init__(self, response: object) -> None:
+        super().__init__("boom")
+        self.response = response
+
+
+def test_the_refusal_message_carries_the_engine_text_and_names_what_the_command_needs() -> None:
+    from nexus.commands._helpers import _board_read_refusal
+
+    engine = "forbidden: a 'board-read' credential is read-only: it may only GET /v1/memory/list"
+    msg = _board_read_refusal(_Exc(_Resp(403, json.dumps({"error": engine}))))
+    assert msg == f"{engine}. This command needs a read-write token; the configured token is board-read (read-only)."
+    raw = _board_read_refusal(_Exc(_Resp(403, "plain 'board-read' text")))
+    assert raw is not None and raw.startswith("plain 'board-read' text.")
+    assert _board_read_refusal(_Exc(_Resp(403, json.dumps({"error": "forbidden"})))) is None
+    assert _board_read_refusal(_Exc(_Resp(500, engine))) is None
+    assert _board_read_refusal(_Exc(None)) is None
