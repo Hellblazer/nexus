@@ -131,6 +131,7 @@ from typing import Any, Protocol
 
 import structlog
 
+from nexus.db.rows.registry_rows import label_rows_map
 from nexus.upgrade_ladder.auto_guard import (
     INTERACTIVE_REMEDY,
     managed_service,
@@ -506,9 +507,15 @@ def _default_census(
 
     client = reach(make_t3)
     rows = reach(lambda: client.list_collections(strict=True))
+    # One row per label, the row the label resolves to (its live row, else its newest tombstone): the census asks the engine by label
+    # and the engine resolves a label live-first, so a tombstone that shares a live row's label is neither the row the note is keyed
+    # by nor a second census of the live collection (RDR-229 P4.1 label reuse, nexus-3ufgc).
+    for listed_row in rows:
+        listed_row["name"]  # noqa: B018 — a row with no name is a listing bug and stays loud (KeyError); label_rows_map would drop it silently
+    census_rows = list(label_rows_map(rows).values())
     cached: dict[str, dict[str, Any]] = {}
     if progress is not None:
-        listed = {r["name"]: _listing_stored(r) for r in rows if "name" in r}
+        listed = {r["name"]: _listing_stored(r) for r in census_rows}
         cached = guarded("usable", lambda: progress.usable(version, listed), {})
     fresh: dict[str, dict[str, Any]] = {}
     flushed = 0
@@ -542,7 +549,7 @@ def _default_census(
             flush()
 
     try:
-        for row in rows:
+        for row in census_rows:
             # Catalog-authoritative, never a name-prefix parse (RDR-204):
             # quarantine siblings are out of the census by construction.
             if row.get("lifecycle_state") == "quarantine":
@@ -572,7 +579,7 @@ def _default_census(
             if active_expired():
                 raise CensusDeadlineReached(
                     f"the `nx upgrade --auto` time limit passed after {len(readings)} of "
-                    f"{len(rows)} collection(s) were censused; the census resumes from there on the next `nx upgrade`"
+                    f"{len(census_rows)} collection(s) were censused; the census resumes from there on the next `nx upgrade`"
                 )
             try:
                 page = reach(lambda n=name: client.manifest_less_census(n, limit=1, offset=0))

@@ -1,0 +1,3 @@
+### Fixed
+
+- **The RDR-192 manifest backfill rung no longer stalls or double-counts when a retired collection and a live one share a label.** After label reuse (RDR-229 P4.1) the registry listing can hold both rows under one name; the rung kept the last row it saw and measured the live collection once per row, so a retired row still holding chunks beside an empty live namesake made the census raise "scope is empty" and the rung stall, and a non-empty live namesake was recorded twice. The rung now reads each label once, against the row the label resolves to (its live row, else its newest retired one), whatever order the listing sends them in. A listing with no shared label behaves as before.
