@@ -1675,7 +1675,7 @@ class _FakeTupleDb:
         self.completed: list = []
         self.complete_raises: list = []
 
-    def complete_aspect(self, fields, claim_id=None, claimant=None):  # noqa: ANN001
+    def complete_aspect(self, fields, claim_id=None, claimant=None, collection_id=None):  # noqa: ANN001
         if claim_id is not None and self.complete_raises:
             raise self.complete_raises.pop(0)
         self.completed.append((fields["source_path"], claim_id, claimant))
@@ -2239,9 +2239,26 @@ class TestTupleVerdictMap:
         tuples, _ = self._run(tuple_env, monkeypatch, rec,
                               db_setup=lambda d: d.complete_raises.append(AspectUpsertBadRequestError("400")))
         assert tuples.ops("nack")[0][3]["dead"] is True
+        # a registered collection has an id (RDR-229 P4.0): its integrity conflict is the ladder's retry
+        monkeypatch.setattr("nexus.aspect_worker_tuples.registry_collection_id", lambda _label: 7)
         tuples, _ = self._run(tuple_env, monkeypatch, rec,
                               db_setup=lambda d: d.complete_raises.append(AspectUpsertConflictError("409")))
         assert tuples.ops("nack")[0][3]["dead"] is False and tuples.ops("nack")[0][3]["retry_after_s"]
+
+    def test_a_conflict_with_no_registry_id_is_the_freed_labels_release_not_a_counted_retry(
+        self, tuple_env, monkeypatch,  # noqa: ANN001
+    ) -> None:
+        """RDR-229 P4.0, the window between the claim and the id read: a task whose label the registry no longer holds
+        (no id was read) and whose write by label the engine refused is released once with no attempt counted; the
+        counted ladder is for a conflict on a collection the registry knows."""
+        from nexus.db.t2.http_document_aspects_store import AspectUpsertConflictError
+
+        monkeypatch.setattr("nexus.aspect_worker_tuples.registry_collection_id", lambda _label: None)
+        tuples, _ = self._run(
+            tuple_env, monkeypatch, _record_for("knowledge__delos", "/p0.md"),
+            db_setup=lambda d: d.complete_raises.append(AspectUpsertConflictError("409")),
+        )
+        assert tuples.ops("nack") == [] and len(tuples.ops("release")) == 1
 
     @pytest.mark.parametrize(
         "code, dead",
