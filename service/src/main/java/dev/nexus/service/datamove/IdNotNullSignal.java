@@ -2,7 +2,6 @@
 // Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 package dev.nexus.service.datamove;
 
-import dev.nexus.service.db.AdminConnection;
 import org.jooq.DSLContext;
 import org.jooq.Field;
 import org.jooq.SQLDialect;
@@ -16,11 +15,10 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import javax.sql.DataSource;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Properties;
 
 /**
  * RDR-229 P4.1 step 0, A1 fix round (nexus-p2m1x.35): the boot-time signal for the id NOT NULL CHECKs of vectors-088
@@ -44,9 +42,6 @@ public final class IdNotNullSignal {
 
     /** The classpath location of the list. */
     static final String RESOURCE = "db/rdr229/p41-idnn-checks.tsv";
-
-    private static final int CONNECT_SECONDS = 15;
-    private static final int SOCKET_SECONDS = 60;
 
     private IdNotNullSignal() { /* static */ }
 
@@ -119,18 +114,12 @@ public final class IdNotNullSignal {
     }
 
     /**
-     * Logs the one WARN of this boot, or nothing when every CHECK that exists is validated. Reads on a short-lived admin connection;
-     * a failure is logged once at WARN and swallowed. Returns the CHECKs it listed, for the test.
+     * Logs the one WARN of this boot, or nothing when every CHECK that exists is validated. The catalogs it reads are readable by every role, so
+     * it takes a connection of the service pool (no second login, no new outbound site). A failure is logged once at WARN and swallowed. Returns
+     * the CHECKs it listed, for the test.
      */
-    public static List<Check> warnAtBoot(AdminConnection admin) {
-        Properties props = new Properties();
-        props.setProperty("user", admin.user());
-        props.setProperty("password", admin.password());
-        props.setProperty("ApplicationName", "nexus-rdr229-id-not-null-signal");
-        props.setProperty("connectTimeout", Integer.toString(CONNECT_SECONDS));
-        props.setProperty("loginTimeout", Integer.toString(CONNECT_SECONDS));
-        props.setProperty("socketTimeout", Integer.toString(SOCKET_SECONDS));
-        try (Connection conn = DriverManager.getConnection(admin.url(), props)) {
+    public static List<Check> warnAtBoot(DataSource service) {
+        try (Connection conn = service.getConnection()) {
             return warnAtBoot(DSL.using(conn, SQLDialect.POSTGRES));
         } catch (Exception e) {
             log.warn("event=rdr229_id_not_null_signal_failed cause=\"{}\"", String.valueOf(e.getMessage()).replace('\n', ' '));
@@ -138,7 +127,7 @@ public final class IdNotNullSignal {
         }
     }
 
-    /** {@link #warnAtBoot(AdminConnection)} on a caller's context. */
+    /** {@link #warnAtBoot(DataSource)} on a caller's context. */
     public static List<Check> warnAtBoot(DSLContext ctx) {
         List<Check> open = notValid(ctx);
         if (!open.isEmpty()) {

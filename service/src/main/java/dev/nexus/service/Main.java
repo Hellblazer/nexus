@@ -297,7 +297,7 @@ public final class Main {
         }
         migrationDs.close();
         // nexus-p2m1x.35 (RDR-229 P4.1 step 0, A1): one WARN listing each id NOT NULL CHECK of vectors-088 still NOT VALID (a catalog read).
-        dev.nexus.service.datamove.IdNotNullSignal.warnAtBoot(adminConnection);
+        dev.nexus.service.datamove.IdNotNullSignal.warnAtBoot(ds);
 
         // nexus-wbfpw.48: identity-based tenant-isolation backstop for nexus.chunks, on the SERVICE pool so
         // current_user is the role that actually serves tenant traffic, whatever NX_DB_USER names. Refuses to
