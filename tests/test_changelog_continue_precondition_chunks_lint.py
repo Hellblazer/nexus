@@ -114,6 +114,57 @@ _CONTINUE_ALLOWLIST: dict[tuple[str, str], str] = {
     # keys run the other way: dropping a column takes no lock on a referencing table), and a CREATE INDEX CONCURRENTLY on a chunk leaf
     # holds no lock on the registry. No chunk table, leaf, partition helper or builder object is named (RDR-229 P4.2, nexus-p2m1x.36).
     ("catalog-054-drop-legacy-grandfathered.xml", "catalog-054-1"): "drop legacy_grandfathered and its index (RDR-229 P4.2)",
+    # SET LOCAL lock_timeout = '5s', then ALTER TABLE nexus.aspect_extraction_queue ADD CONSTRAINT ... CHECK (collection_id IS NOT NULL) NOT VALID
+    # (ACCESS EXCLUSIVE on that one table for an instant, bounded by the 5 s lock_timeout), inside a DO block that does nothing when the table is
+    # absent or has no collection_id column; skipped while the migration role does not own a kept table. The precondition reads pg_class and takes
+    # no lock. The body names no chunk table, leaf, partition helper or builder object (RDR-229 P4.1 step 0, A1, nexus-p2m1x.35).
+    ("vectors-088-rdr229-p41-id-not-null.xml", "vectors-088-10"): "aspect queue id not-null CHECK (RDR-229 P4.1 A1)",
+    # SET LOCAL lock_timeout = '5s', then ALTER TABLE nexus.document_aspects VALIDATE CONSTRAINT (SHARE UPDATE EXCLUSIVE on that one table, which blocks no DML and
+    # holds no foreign key into nexus.chunks), failOnError="false" so a lock it cannot get or a row that still violates the CHECK skips the changeset
+    # unrecorded; the precondition reads nexus.data_moves, pg_constraint and to_regclass (ACCESS SHARE). A CREATE INDEX CONCURRENTLY on a chunk leaf
+    # holds no lock on document_aspects. No chunk table, leaf, partition helper or builder object is named (RDR-229 P4.1 step 0, A1, nexus-p2m1x.35).
+    ("vectors-088-rdr229-p41-id-not-null.xml", "vectors-088-13"): "document_aspects id not-null CHECK validation (RDR-229 P4.1 A1)",
+    # SET LOCAL lock_timeout = '5s', then ALTER TABLE nexus.topics VALIDATE CONSTRAINT (SHARE UPDATE EXCLUSIVE on that one table, which blocks no DML and
+    # holds no foreign key into nexus.chunks), failOnError="false" so a lock it cannot get or a row that still violates the CHECK skips the changeset
+    # unrecorded; the precondition reads nexus.data_moves, pg_constraint and to_regclass (ACCESS SHARE). A CREATE INDEX CONCURRENTLY on a chunk leaf
+    # holds no lock on topics. No chunk table, leaf, partition helper or builder object is named (RDR-229 P4.1 step 0, A1, nexus-p2m1x.35).
+    ("vectors-088-rdr229-p41-id-not-null.xml", "vectors-088-14"): "topics id not-null CHECK validation (RDR-229 P4.1 A1)",
+    # SET LOCAL lock_timeout = '5s', then ALTER TABLE nexus.taxonomy_meta VALIDATE CONSTRAINT (SHARE UPDATE EXCLUSIVE on that one table, which blocks no DML and
+    # holds no foreign key into nexus.chunks), failOnError="false" so a lock it cannot get or a row that still violates the CHECK skips the changeset
+    # unrecorded; the precondition reads nexus.data_moves, pg_constraint and to_regclass (ACCESS SHARE). A CREATE INDEX CONCURRENTLY on a chunk leaf
+    # holds no lock on taxonomy_meta. No chunk table, leaf, partition helper or builder object is named (RDR-229 P4.1 step 0, A1, nexus-p2m1x.35).
+    ("vectors-088-rdr229-p41-id-not-null.xml", "vectors-088-15"): "taxonomy_meta id not-null CHECK validation (RDR-229 P4.1 A1)",
+    # SET LOCAL lock_timeout = '5s', then ALTER TABLE nexus.canary_query_ring VALIDATE CONSTRAINT (SHARE UPDATE EXCLUSIVE on that one table, which blocks no DML and
+    # holds no foreign key into nexus.chunks), failOnError="false" so a lock it cannot get or a row that still violates the CHECK skips the changeset
+    # unrecorded; the precondition reads nexus.data_moves, pg_constraint and to_regclass (ACCESS SHARE). A CREATE INDEX CONCURRENTLY on a chunk leaf
+    # holds no lock on canary_query_ring. No chunk table, leaf, partition helper or builder object is named (RDR-229 P4.1 step 0, A1, nexus-p2m1x.35).
+    ("vectors-088-rdr229-p41-id-not-null.xml", "vectors-088-16"): "canary_query_ring id not-null CHECK validation (RDR-229 P4.1 A1)",
+    # SET LOCAL lock_timeout = '5s', then ALTER TABLE nexus.chash_remap VALIDATE CONSTRAINT (SHARE UPDATE EXCLUSIVE on that one table, which blocks no DML and
+    # holds no foreign key into nexus.chunks), failOnError="false" so a lock it cannot get or a row that still violates the CHECK skips the changeset
+    # unrecorded; the precondition reads nexus.data_moves, pg_constraint and to_regclass (ACCESS SHARE). A CREATE INDEX CONCURRENTLY on a chunk leaf
+    # holds no lock on chash_remap. No chunk table, leaf, partition helper or builder object is named (RDR-229 P4.1 step 0, A1, nexus-p2m1x.35).
+    ("vectors-088-rdr229-p41-id-not-null.xml", "vectors-088-17"): "chash_remap id not-null CHECK validation (RDR-229 P4.1 A1)",
+    # SET LOCAL lock_timeout = '5s', then ALTER TABLE nexus.pdf_pipeline VALIDATE CONSTRAINT (SHARE UPDATE EXCLUSIVE on that one table, which blocks no DML and
+    # holds no foreign key into nexus.chunks), failOnError="false" so a lock it cannot get or a row that still violates the CHECK skips the changeset
+    # unrecorded; the precondition reads nexus.data_moves, pg_constraint and to_regclass (ACCESS SHARE). A CREATE INDEX CONCURRENTLY on a chunk leaf
+    # holds no lock on pdf_pipeline. No chunk table, leaf, partition helper or builder object is named (RDR-229 P4.1 step 0, A1, nexus-p2m1x.35).
+    ("vectors-088-rdr229-p41-id-not-null.xml", "vectors-088-18"): "pdf_pipeline id not-null CHECK validation (RDR-229 P4.1 A1)",
+    # SET LOCAL lock_timeout = '5s', then ALTER TABLE nexus.reembed_jobs VALIDATE CONSTRAINT (SHARE UPDATE EXCLUSIVE on that one table, which blocks no DML and
+    # holds no foreign key into nexus.chunks), failOnError="false" so a lock it cannot get or a row that still violates the CHECK skips the changeset
+    # unrecorded; the precondition reads nexus.data_moves, pg_constraint and to_regclass (ACCESS SHARE). A CREATE INDEX CONCURRENTLY on a chunk leaf
+    # holds no lock on reembed_jobs. No chunk table, leaf, partition helper or builder object is named (RDR-229 P4.1 step 0, A1, nexus-p2m1x.35).
+    ("vectors-088-rdr229-p41-id-not-null.xml", "vectors-088-19"): "reembed_jobs id not-null CHECK validation (RDR-229 P4.1 A1)",
+    # SET LOCAL lock_timeout = '5s', then VALIDATE CONSTRAINT on nexus.aspect_extraction_queue inside a DO block that does nothing when the table is absent
+    # (SHARE UPDATE EXCLUSIVE on that one table, no foreign key into nexus.chunks), failOnError="false" so a lock it cannot get or a violating row skips it
+    # unrecorded; the precondition reads pg_class, nexus.data_moves and pg_constraint. No chunk table, leaf, partition helper or builder object is named
+    # (RDR-229 P4.1 step 0, A1, nexus-p2m1x.35).
+    ("vectors-088-rdr229-p41-id-not-null.xml", "vectors-088-20"): "aspect queue id not-null CHECK validation (RDR-229 P4.1 A1)",
+    # SET LOCAL lock_timeout = '5s', then VALIDATE CONSTRAINT catalog_collections_superseded_by_id_check on nexus.catalog_collections only (SHARE UPDATE
+    # EXCLUSIVE, no DML waits; a registry of hundreds of rows), failOnError="false" so a lock it cannot get or a row the guard could not see skips it
+    # unrecorded; the precondition reads nexus.data_moves, pg_constraint and the registry (ACCESS SHARE). The registry holds no foreign key into
+    # nexus.chunks and a CREATE INDEX CONCURRENTLY on a leaf holds no lock on it. No chunk table, leaf, partition helper or builder object is named
+    # (RDR-229 P4.1 step 0, A1, nexus-p2m1x.35).
+    ("vectors-088-rdr229-p41-id-not-null.xml", "vectors-088-21"): "registry superseded_by_id CHECK validation (RDR-229 P4.1 A1)",
     # CREATE FUNCTION of a plain read-only SQL counter over nexus.document_aspects (no table lock; the function body is validated
     # against the table's columns), skipped while the table lacks collection_id; the guard reads information_schema.columns. No
     # chunk table, leaf or builder object is named (nexus-8ps97).

@@ -22,6 +22,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "rdr229_p31_downstep.py"
 LIST = ROOT / "service" / "src" / "main" / "resources" / "db" / "rdr229" / "p31-checks.tsv"
+P41_LIST = ROOT / "service" / "src" / "main" / "resources" / "db" / "rdr229" / "p41-idnn-checks.tsv"
+CHANGELOG_088 = ROOT / "service" / "src" / "main" / "resources" / "db" / "changelog" / "vectors-088-rdr229-p41-id-not-null.xml"
 SQL = ROOT / "service" / "src" / "main" / "resources" / "db" / "rdr229" / "p31-downstep.sql"
 RUNBOOK = ROOT / "docs" / "runbooks" / "rdr-229-p31-rollback.md"
 
@@ -33,6 +35,12 @@ def _load():
     sys.modules["rdr229_p31_downstep"] = module
     spec.loader.exec_module(module)
     return module
+
+
+def _p41_constraints() -> list[str]:
+    """The vectors-088 id NOT NULL constraint names, read here directly (RDR-229 P4.1 step 0, A1)."""
+    return [line.split("\t")[3] for line in P41_LIST.read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.startswith("#") and not line.startswith("table\t")]
 
 
 def _constraints() -> list[str]:
@@ -57,8 +65,8 @@ def test_the_generated_down_step_drops_every_listed_constraint_once_and_only_tho
     mod = _load()
     sql = mod.generate_down_step(LIST.read_text(encoding="utf-8"))
     drops = re.findall(r"^ALTER TABLE IF EXISTS nexus\.(\w+) DROP CONSTRAINT IF EXISTS (\w+);$", sql, re.M)
-    assert [name for _, name in drops] == _constraints()
-    assert len(re.findall(r"DROP CONSTRAINT", sql)) == 20
+    assert [name for _, name in drops] == _constraints() + _p41_constraints()
+    assert len(re.findall(r"DROP CONSTRAINT", sql)) == 30
     # The statements the operator relies on: a bounded lock wait and a safe re-run (IF EXISTS on table and constraint).
     assert "SET LOCAL lock_timeout = '5s';" in sql
     for forbidden in ("DROP COLUMN", "DROP TABLE", "DELETE", "UPDATE ", "TRUNCATE", "data_moves"):
@@ -90,14 +98,14 @@ def test_an_empty_or_malformed_list_is_refused_not_turned_into_an_empty_down_ste
 def test_the_committed_sql_equals_a_fresh_run():
     mod = _load()
     assert SQL.exists(), f"{SQL} is missing: run scripts/rdr229_p31_downstep.py --write"
-    assert SQL.read_text(encoding="utf-8") == mod.generate_down_step(LIST.read_text(encoding="utf-8"))
+    assert SQL.read_text(encoding="utf-8") == mod.generate_down_step(LIST.read_text(encoding="utf-8"), P41_LIST.read_text(encoding="utf-8"))
 
 
 def test_the_check_command_passes_on_the_tree_and_fails_on_a_doctored_sql_file(tmp_path: Path):
     ok = subprocess.run([sys.executable, str(SCRIPT), "--root", str(ROOT), "--check"], capture_output=True, text=True)
     assert ok.returncode == 0, ok.stdout + ok.stderr
     # A tree whose committed SQL has lost a statement and whose runbook still embeds the full text.
-    for rel in (LIST, SQL, RUNBOOK):
+    for rel in (LIST, P41_LIST, SQL, RUNBOOK):
         target = tmp_path / rel.relative_to(ROOT)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(rel.read_text(encoding="utf-8"), encoding="utf-8")
@@ -201,11 +209,17 @@ def test_the_readd_recreates_every_listed_constraint_with_the_expression_the_cha
     mod = _load()
     sql = mod.generate_readd(LIST.read_text(encoding="utf-8"))
     readd = _readd_statements(sql)
-    assert list(readd) == _constraints(), "one statement per listed constraint, in list order"
+    assert list(readd) == _constraints() + _p41_constraints(), "one statement per listed constraint, in list order, the P4.1 ones last"
     changeset = _changeset_checks()
     assert len(changeset) >= 20, "non-vacuity: the changeset text yields every CHECK it adds"
     for name in _constraints():
         assert readd[name] == changeset[name], f"{name}: the re-add differs from vectors-068's expression"
+    # RDR-229 P4.1 step 0, A1: the vectors-088 CHECKs, against vectors-088's own text (the queue's is in a DO block, one line)
+    text = CHANGELOG_088.read_text(encoding="utf-8")
+    p41 = {n: " ".join(e.split()) for n, e in re.findall(r"ADD CONSTRAINT (\w+)\s+CHECK \((.+?)\) NOT VALID;", text, re.S)}
+    assert len(p41) == 10, "non-vacuity: vectors-088 adds ten CHECKs"
+    for name in _p41_constraints():
+        assert readd[name] == p41[name], f"{name}: the re-add differs from vectors-088's expression"
 
 
 def test_the_readd_is_not_valid_guarded_and_touches_no_row():
@@ -242,9 +256,9 @@ def test_the_readd_holds_back_the_superseded_by_check_exactly_where_068_19_does_
     where = condition.split(" WHERE ", 1)[1]
     assert where in flat, "the re-add's guard is the precondition of vectors-068-19, word for word"
     assert "RAISE NOTICE" in flat and "skipped" in flat and "repair-catalog-collection-model-version" in flat
-    # the other nineteen are not held back by it
+    # the other nineteen P3.1 CHECKs and the ten vectors-088 ones are not held back by it
     others = [b for b in sql.split("DO $q$") if "ADD CONSTRAINT" in b and "catalog_collections_superseded_by_id_check" not in b]
-    assert len(others) == 19 and not any("RAISE NOTICE" in b for b in others), "only the superseded_by CHECK has the precondition"
+    assert len(others) == 29 and not any("RAISE NOTICE" in b for b in others), "only the superseded_by CHECK has the precondition"
 
 
 def test_the_readd_follows_the_list_not_a_copy_of_it():
@@ -260,9 +274,9 @@ def test_the_readd_follows_the_list_not_a_copy_of_it():
 def test_the_committed_readd_equals_a_fresh_run_and_the_check_command_covers_it(tmp_path: Path):
     mod = _load()
     assert READD_SQL.exists(), f"{READD_SQL} is missing: run scripts/rdr229_p31_downstep.py --write"
-    assert READD_SQL.read_text(encoding="utf-8") == mod.generate_readd(LIST.read_text(encoding="utf-8"))
+    assert READD_SQL.read_text(encoding="utf-8") == mod.generate_readd(LIST.read_text(encoding="utf-8"), P41_LIST.read_text(encoding="utf-8"))
     assert READD_DB_SQL.read_text(encoding="utf-8") == READD_SQL.read_text(encoding="utf-8"), "the classpath copy the engine test runs"
-    for rel in (LIST, SQL, RUNBOOK, READD_SQL, READD_DB_SQL):
+    for rel in (LIST, P41_LIST, SQL, RUNBOOK, READD_SQL, READD_DB_SQL):
         target = tmp_path / rel.relative_to(ROOT)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(rel.read_text(encoding="utf-8"), encoding="utf-8")
@@ -356,3 +370,48 @@ def test_the_runbook_says_a_completed_stamp_needs_its_restamp_after_the_pause_is
     assert "registered: rdr229-stamp-catalog_collections-rerun-1" in step
     assert "Rdr229P31RegistryStampRoundTripIntegrationTest" in step
     assert "blank `model_version`" in step and "run the re-add again" in step
+
+
+# ── RDR-229 P4.1 step 0, A1 (nexus-p2m1x.35): the vectors-088 id NOT NULL CHECKs ride the same down-step and re-add ───────────────────
+
+def test_a_pre_p31_engine_writes_no_id_so_the_p41_id_not_null_checks_are_on_the_down_step_and_the_readd():
+    """A pre-P3.1 engine writes the name and no id, which `CHECK (<id> IS NOT NULL)` refuses (23514) as the P3.1 CHECKs do; the down-step
+    must therefore drop the ten vectors-088 CHECKs and the re-add must put them back NOT VALID. The list is a second file, not rows of
+    p31-checks.tsv: the completion check and the censuses pin that one."""
+    mod = _load()
+    names = _p41_constraints()
+    assert len(names) == 10 and len(set(names)) == 10, "non-vacuity: the ten tables vectors-088-1 to -10 guard"
+    assert not set(names) & set(_constraints()), "a constraint is on one list only"
+    down = mod.generate_down_step(LIST.read_text(encoding="utf-8"), P41_LIST.read_text(encoding="utf-8"))
+    readd = mod.generate_readd(LIST.read_text(encoding="utf-8"), P41_LIST.read_text(encoding="utf-8"))
+    verify = mod.generate_verification(LIST.read_text(encoding="utf-8"), P41_LIST.read_text(encoding="utf-8"))
+    for name in names:
+        assert f"DROP CONSTRAINT IF EXISTS {name};" in down
+        assert f"ADD CONSTRAINT {name} CHECK" in readd
+        assert f"'{name}'" in verify
+    # a constraint on both lists is refused, not generated twice
+    import pytest
+    with pytest.raises(ValueError):
+        mod.generate_down_step(LIST.read_text(encoding="utf-8") + "chunks\t-\tcollection_id\t" + names[0] + "\tNOT_NULL\n",
+                               P41_LIST.read_text(encoding="utf-8"))
+    # the list names exactly the constraints vectors-088 adds
+    added = re.findall(r"ADD CONSTRAINT (\w+)\s+CHECK", CHANGELOG_088.read_text(encoding="utf-8"))
+    assert sorted(added) == sorted(names)
+
+
+def test_the_check_command_reads_the_p41_list_and_the_runbook_embeds_its_constraints(tmp_path: Path):
+    mod = _load()
+    text = RUNBOOK.read_text(encoding="utf-8")
+    for name in _p41_constraints():
+        assert name in text, f"the runbook's embedded down-step, re-add and verification carry {name}"
+    assert mod.runbook_problems(text, LIST.read_text(encoding="utf-8"), P41_LIST.read_text(encoding="utf-8")) == []
+    # a list file that drops a P4.1 row makes the committed SQL stale
+    for rel in (LIST, P41_LIST, SQL, RUNBOOK, READD_SQL, READD_DB_SQL):
+        target = tmp_path / rel.relative_to(ROOT)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(rel.read_text(encoding="utf-8"), encoding="utf-8")
+    shorter = tmp_path / P41_LIST.relative_to(ROOT)
+    shorter.write_text("\n".join(l for l in shorter.read_text(encoding="utf-8").splitlines() if "topics_collection_id_not_null" not in l) + "\n",
+                       encoding="utf-8")
+    bad = subprocess.run([sys.executable, str(SCRIPT), "--root", str(tmp_path), "--check"], capture_output=True, text=True)
+    assert bad.returncode == 1 and "p31-downstep.sql" in bad.stdout, bad.stdout + bad.stderr

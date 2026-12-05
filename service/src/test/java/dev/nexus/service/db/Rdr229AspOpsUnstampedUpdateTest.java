@@ -80,6 +80,10 @@ class Rdr229AspOpsUnstampedUpdateTest {
             PgContainerHelper.dropConstraint(su, PDF_PIPELINE, "pdf_pipeline_collection_id_check");
             PgContainerHelper.dropConstraint(su, REEMBED_JOBS, "reembed_jobs_source_collection_id_check");
             PgContainerHelper.dropConstraint(su, REEMBED_JOBS, "reembed_jobs_target_collection_id_check");
+            // vectors-088's CHECK (<id> IS NOT NULL) refuses an unstamped row too (RDR-229 P4.1 step 0, A1)
+            PgContainerHelper.dropConstraint(su, DOCUMENT_ASPECTS, "document_aspects_collection_id_not_null");
+            PgContainerHelper.dropConstraint(su, PDF_PIPELINE, "pdf_pipeline_collection_id_not_null");
+            PgContainerHelper.dropConstraint(su, REEMBED_JOBS, "reembed_jobs_source_collection_id_not_null");
         }
         var cfg = new HikariConfig();
         cfg.setJdbcUrl(pg.getJdbcUrl());

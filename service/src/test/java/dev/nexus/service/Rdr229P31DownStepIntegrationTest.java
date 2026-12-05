@@ -45,6 +45,7 @@ import java.util.Map;
 class Rdr229P31DownStepIntegrationTest {
 
     private static final Path LIST = Path.of("src", "main", "resources", "db", "rdr229", "p31-checks.tsv");
+    private static final Path P41_LIST = Path.of("src", "main", "resources", "db", "rdr229", "p41-idnn-checks.tsv");
     private static final String DOWN_STEP = "db/changelog-test/db.changelog-test-p31-downstep.xml";
     private static final String TENANT = "p31-down";
     private static final String COLLECTION = "code__p31-down__voyage-code-3__v1";
@@ -144,6 +145,43 @@ class Rdr229P31DownStepIntegrationTest {
         assertThat(sqlState(chunkInsert)).as("after the down-step the old engine's chunk INSERT passes").isEqualTo("ok");
         assertThat(sqlState(supersede)).as("and its supersede UPDATE").isEqualTo("ok");
         assertThat(sqlState(carrier)).as("and its carrier INSERT").isEqualTo("ok");
+    }
+
+    private static List<Row> p41Checks() throws IOException {
+        List<Row> rows = new ArrayList<>();
+        for (String line : Files.readAllLines(P41_LIST)) {
+            if (line.isBlank() || line.startsWith("#") || line.startsWith("table\t")) continue;
+            String[] f = line.split("\t");
+            rows.add(new Row(f[0], f[2], f[3]));
+        }
+        return rows;
+    }
+
+    /**
+     * RDR-229 P4.1 step 0, A1 (nexus-p2m1x.35): vectors-088's CHECK ({@code <id> IS NOT NULL}) is violated by every pre-P3.1 write, which sets the
+     * name and no id, exactly as the P3.1 CHECKs are. So the down-step drops them too (p41-idnn-checks.tsv, read by the same generator), or the old
+     * engine's carrier INSERT would fail 23514 on them after the P3.1 CHECKs are gone.
+     */
+    @Test
+    void theP41IdNotNullChecksAreDroppedByTheDownStepToo_andAnOldEnginesWritesPassOnEveryOne() throws Exception {
+        List<Row> rows = p41Checks();
+        assertThat(rows).as("non-vacuity: the ten tables vectors-088-1 to -10 guard").hasSize(10);
+        long present = rows.stream().filter(r -> constraintRows(r.constraint()) > 0).count();
+        assertThat(present).as("non-vacuity: every listed CHECK of a table that exists is there before: 9 (the queue is absent)").isEqualTo(9);
+
+        PgContainerHelper.insertCollection(ctx, TENANT, COLLECTION);
+        var topics = DSL.table(DSL.name("nexus", "topics"));
+        Action carrier = () -> ctx.insertInto(topics).set(DSL.field(DSL.name("tenant_id"), String.class), TENANT)
+            .set(DSL.field(DSL.name("label"), String.class), "l").set(DSL.field(DSL.name("collection"), String.class), COLLECTION)
+            .set(DSL.field(DSL.name("created_at"), OffsetDateTime.class), OffsetDateTime.now()).execute();
+        assertThat(sqlState(carrier)).as("an old engine's carrier INSERT, id NULL, is refused before the down-step").startsWith("23514");
+
+        runDownStep();
+
+        for (Row r : rows) {
+            assertThat(constraintRows(r.constraint())).as("%s on any relation after the down-step", r.constraint()).isZero();
+        }
+        assertThat(sqlState(carrier)).as("and passes after it: no vectors-088 CHECK is left to refuse it").isEqualTo("ok");
     }
 
     @Test

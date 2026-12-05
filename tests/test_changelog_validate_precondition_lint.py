@@ -584,6 +584,11 @@ ALLOWLIST: tuple[tuple[str, str, str, str], ...] = (
     ("vectors-072-15", "nexus.document_highlights", "document_highlights_collection_id_fk", "on_complete literal, guarded inside its own DO block, run by the engine after boot"),
     ("vectors-072-16", "nexus.canary_query_ring", "canary_query_ring_collection_id_fk", "on_complete literal, guarded inside its own DO block, run by the engine after boot"),
     ("vectors-072-17", "nexus.aspect_extraction_queue", "aspect_extraction_queue_collection_id_fk", "on_complete literal, guarded inside its own DO block, run by the engine after boot"),
+    # RDR-229 P4.1 step 0, A1 (nexus-p2m1x.35): the two chunk-family id NOT NULL CHECKs are validated by a registered move's on_complete, as
+    # vectors-070-N and -072-N are: a VALIDATE inside the string literal of a data_moves.on_complete value, guarded by pg_constraint conrelid and
+    # conname and by "no row of the table has a NULL id" inside its own DO block, run by the engine after it serves.
+    ("vectors-088-11", "nexus.chunk_orphaned_at", "chunk_orphaned_at_collection_id_not_null", "on_complete literal, guarded inside its own DO block, run by the engine after boot"),
+    ("vectors-088-12", "nexus.catalog_document_chunks", "catalog_document_chunks_collection_id_not_null", "on_complete literal, guarded inside its own DO block, run by the engine after boot"),
 )
 
 

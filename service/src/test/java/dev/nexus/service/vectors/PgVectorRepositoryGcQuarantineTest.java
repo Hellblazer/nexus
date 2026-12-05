@@ -231,7 +231,8 @@ class PgVectorRepositoryGcQuarantineTest {
                 conn.setAutoCommit(true);
                 dropP31Checks(conn, dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENTS,
                     "catalog_documents_physical_collection_id_check");
-                dropP31Checks(conn, CATALOG_DOCUMENT_CHUNKS, "catalog_document_chunks_collection_id_check");
+                dropP31Checks(conn, CATALOG_DOCUMENT_CHUNKS, "catalog_document_chunks_collection_id_check",
+                    "catalog_document_chunks_collection_id_not_null");   // vectors-088's id CHECK (RDR-229 P4.1 step 0, A1); the re-add puts it back
                 DSL.using(conn, SQLDialect.POSTGRES)
                     .insertInto(dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENTS)
                     .set(dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENTS.TENANT_ID, tenant)

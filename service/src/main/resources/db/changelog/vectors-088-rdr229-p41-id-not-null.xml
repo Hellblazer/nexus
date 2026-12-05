@@ -1,0 +1,411 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    RDR-229 P4.1 step 0, A1 (bead nexus-p2m1x.35, task P41-A1; design [53192] section 2 "NULL ids", section 6 step 0): the id twins' NULL guard.
+
+    WHY. After P4.1 every twin is a plain UNIQUE on the id columns, and "two null values are not considered equal", so a row whose id is NULL escapes
+    its twin. Until now the NAME_ID CHECK ((NULLIF(name, '') IS NULL) = (id IS NULL), p31-checks.tsv) is what forces an id wherever a name is set; it goes
+    with the name column. chunks and taxonomy_centroids already carry an id-only CHECK (<table>_collection_id_not_null, vectors-068). This file adds the
+    same CHECK (<id> IS NOT NULL) to every other table whose name column was NOT NULL: chunk_orphaned_at, catalog_document_chunks, document_aspects, topics,
+    taxonomy_meta, canary_query_ring, chash_remap.source_collection, pdf_pipeline, reembed_jobs.source_collection and the retired aspect queue (where it
+    is kept). document_highlights and topic_assignments had a nullable name and get none. THE CHECK IS THE GUARD: nothing here runs SET NOT NULL.
+    The CHECK names are <table>_<id column>_not_null. They are NOT in p31-checks.tsv: that list is the P3.1 expand's, pinned by the completion check,
+    the stamp labels, the down-step and the readd; the down-step leaves these CHECKs in place, as it leaves the 072 twins.
+
+    THE ADDS (vectors-088-1 to -10). One changeset per table, ADD CONSTRAINT ... NOT VALID under SET LOCAL lock_timeout = '5s': enforced on every new or
+    updated row at once, scanning nothing, so an upgrade boot rewrites no row of a table that grows (RDR-246 rule 2). The queue's (-10) is guarded the way
+    vectors-068-18 is (a DO guard for the absent table; a CONTINUE precondition while another role owns a kept table).
+
+    THE VALIDATIONS. A CHECK is validated once its table's stamp label (rdr229-stamp-<table>, vectors-070) has completed: the stamp is what fills the ids.
+      - Chunk family (chunk_orphaned_at, catalog_document_chunks): a registered data move each (-11, -12), rdr229-p41-idnn-<table>, modelled on
+        vectors-072-11..17: the stamp move's template and verification word for word (a re-stamp of the rows whose id is still NULL), and an on_complete
+        that validates the CHECK when no row of the table has a NULL id. The CONTINUE-chunks lint refuses a chunk-family table in a CONTINUE changeset
+        (a boot-time VALIDATE there could queue behind an index build), so these two cannot be changesets. A row with an empty name and no id
+        satisfies the NAME_ID CHECK and violates this one; it keeps the CHECK NOT VALID (the move still completes) and shows in the P4.1 drop gate's census.
+      - Every other table (-13 to -19, the queue's -20): a CONTINUE changeset (failOnError="false", precondition onFail/onError="CONTINUE") that waits for
+        the stamp label's completed_at and the CHECK, then runs VALIDATE CONSTRAINT under lock_timeout 5 s. CONTINUE skips the changeset WITHOUT recording
+        it, so every boot re-evaluates it; a row that violates the CHECK raises 23514, which failOnError="false" turns into the same skip and retry (never a
+        failed boot). No chunk table, leaf, partition helper or index-builder name is in any of them. SHARE UPDATE EXCLUSIVE blocks no DML.
+      - The registry (-21): catalog_collections_superseded_by_id_check (vectors-068-19, NOT VALID) is validated by a CONTINUE changeset once rdr229-stamp-
+        catalog_collections has completed and no row violates it.
+    The empty-registry arm of catalog-054-1 is deliberately NOT used here: the id guard is the P4.1 gate's input, and a table the stamp has not reached is not
+    "validated".
+
+    THE REGISTERED MOVES (-11, -12) ONLY REGISTER: each is one INSERT into nexus.data_moves; no row of a user-data table is read or written at boot. Sizing is
+    the stamp moves' (chunk_size 1000, sleep_ms 4000, statement_timeout_ms 60000). The two labels join no completion-check set: P4.1's drop gate (Phase B)
+    reads their CHECKs' validity directly.
+
+    DATA EFFECT notes are on each changeset. Numbering: vectors-088 is reserved for this task (K6) and is renumbered at merge if .34's branches take it.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="vectors-088-1" author="nexus-p2m1x.35">
+        <comment>nexus.chunk_orphaned_at: chunk_orphaned_at_collection_id_not_null CHECK (collection_id IS NOT NULL), NOT VALID (RDR-229 P4.1 step 0, A1): enforced on every new or updated row from this changeset on, validated after the table's stamp label has completed (see the file header). The CHECK is the guard; no SET NOT NULL. DATA EFFECT: none. ADD CONSTRAINT ... NOT VALID scans no row and writes none. The ALTER takes ACCESS EXCLUSIVE on chunk_orphaned_at for an instant, under lock_timeout 5 s. The rollback drops the CHECK.</comment>
+        <sql splitStatements="true" stripComments="false">
+SET LOCAL lock_timeout = '5s';
+ALTER TABLE nexus.chunk_orphaned_at ADD CONSTRAINT chunk_orphaned_at_collection_id_not_null CHECK (collection_id IS NOT NULL) NOT VALID;
+        </sql>
+        <rollback>
+            <sql splitStatements="true" stripComments="false">
+ALTER TABLE nexus.chunk_orphaned_at DROP CONSTRAINT IF EXISTS chunk_orphaned_at_collection_id_not_null;
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-088-2" author="nexus-p2m1x.35">
+        <comment>nexus.catalog_document_chunks: catalog_document_chunks_collection_id_not_null CHECK (collection_id IS NOT NULL), NOT VALID (RDR-229 P4.1 step 0, A1): enforced on every new or updated row from this changeset on, validated after the table's stamp label has completed (see the file header). The CHECK is the guard; no SET NOT NULL. DATA EFFECT: none. ADD CONSTRAINT ... NOT VALID scans no row and writes none. The ALTER takes ACCESS EXCLUSIVE on catalog_document_chunks for an instant, under lock_timeout 5 s. The rollback drops the CHECK.</comment>
+        <sql splitStatements="true" stripComments="false">
+SET LOCAL lock_timeout = '5s';
+ALTER TABLE nexus.catalog_document_chunks ADD CONSTRAINT catalog_document_chunks_collection_id_not_null CHECK (collection_id IS NOT NULL) NOT VALID;
+        </sql>
+        <rollback>
+            <sql splitStatements="true" stripComments="false">
+ALTER TABLE nexus.catalog_document_chunks DROP CONSTRAINT IF EXISTS catalog_document_chunks_collection_id_not_null;
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-088-3" author="nexus-p2m1x.35">
+        <comment>nexus.document_aspects: document_aspects_collection_id_not_null CHECK (collection_id IS NOT NULL), NOT VALID (RDR-229 P4.1 step 0, A1): enforced on every new or updated row from this changeset on, validated after the table's stamp label has completed (see the file header). The CHECK is the guard; no SET NOT NULL. DATA EFFECT: none. ADD CONSTRAINT ... NOT VALID scans no row and writes none. The ALTER takes ACCESS EXCLUSIVE on document_aspects for an instant, under lock_timeout 5 s. The rollback drops the CHECK.</comment>
+        <sql splitStatements="true" stripComments="false">
+SET LOCAL lock_timeout = '5s';
+ALTER TABLE nexus.document_aspects ADD CONSTRAINT document_aspects_collection_id_not_null CHECK (collection_id IS NOT NULL) NOT VALID;
+        </sql>
+        <rollback>
+            <sql splitStatements="true" stripComments="false">
+ALTER TABLE nexus.document_aspects DROP CONSTRAINT IF EXISTS document_aspects_collection_id_not_null;
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-088-4" author="nexus-p2m1x.35">
+        <comment>nexus.topics: topics_collection_id_not_null CHECK (collection_id IS NOT NULL), NOT VALID (RDR-229 P4.1 step 0, A1): enforced on every new or updated row from this changeset on, validated after the table's stamp label has completed (see the file header). The CHECK is the guard; no SET NOT NULL. DATA EFFECT: none. ADD CONSTRAINT ... NOT VALID scans no row and writes none. The ALTER takes ACCESS EXCLUSIVE on topics for an instant, under lock_timeout 5 s. The rollback drops the CHECK.</comment>
+        <sql splitStatements="true" stripComments="false">
+SET LOCAL lock_timeout = '5s';
+ALTER TABLE nexus.topics ADD CONSTRAINT topics_collection_id_not_null CHECK (collection_id IS NOT NULL) NOT VALID;
+        </sql>
+        <rollback>
+            <sql splitStatements="true" stripComments="false">
+ALTER TABLE nexus.topics DROP CONSTRAINT IF EXISTS topics_collection_id_not_null;
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-088-5" author="nexus-p2m1x.35">
+        <comment>nexus.taxonomy_meta: taxonomy_meta_collection_id_not_null CHECK (collection_id IS NOT NULL), NOT VALID (RDR-229 P4.1 step 0, A1): enforced on every new or updated row from this changeset on, validated after the table's stamp label has completed (see the file header). The CHECK is the guard; no SET NOT NULL. DATA EFFECT: none. ADD CONSTRAINT ... NOT VALID scans no row and writes none. The ALTER takes ACCESS EXCLUSIVE on taxonomy_meta for an instant, under lock_timeout 5 s. The rollback drops the CHECK.</comment>
+        <sql splitStatements="true" stripComments="false">
+SET LOCAL lock_timeout = '5s';
+ALTER TABLE nexus.taxonomy_meta ADD CONSTRAINT taxonomy_meta_collection_id_not_null CHECK (collection_id IS NOT NULL) NOT VALID;
+        </sql>
+        <rollback>
+            <sql splitStatements="true" stripComments="false">
+ALTER TABLE nexus.taxonomy_meta DROP CONSTRAINT IF EXISTS taxonomy_meta_collection_id_not_null;
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-088-6" author="nexus-p2m1x.35">
+        <comment>nexus.canary_query_ring: canary_query_ring_collection_id_not_null CHECK (collection_id IS NOT NULL), NOT VALID (RDR-229 P4.1 step 0, A1): enforced on every new or updated row from this changeset on, validated after the table's stamp label has completed (see the file header). The CHECK is the guard; no SET NOT NULL. DATA EFFECT: none. ADD CONSTRAINT ... NOT VALID scans no row and writes none. The ALTER takes ACCESS EXCLUSIVE on canary_query_ring for an instant, under lock_timeout 5 s. The rollback drops the CHECK.</comment>
+        <sql splitStatements="true" stripComments="false">
+SET LOCAL lock_timeout = '5s';
+ALTER TABLE nexus.canary_query_ring ADD CONSTRAINT canary_query_ring_collection_id_not_null CHECK (collection_id IS NOT NULL) NOT VALID;
+        </sql>
+        <rollback>
+            <sql splitStatements="true" stripComments="false">
+ALTER TABLE nexus.canary_query_ring DROP CONSTRAINT IF EXISTS canary_query_ring_collection_id_not_null;
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-088-7" author="nexus-p2m1x.35">
+        <comment>nexus.chash_remap: chash_remap_source_collection_id_not_null CHECK (source_collection_id IS NOT NULL), NOT VALID (RDR-229 P4.1 step 0, A1): enforced on every new or updated row from this changeset on, validated after the table's stamp label has completed (see the file header). The CHECK is the guard; no SET NOT NULL. DATA EFFECT: none. ADD CONSTRAINT ... NOT VALID scans no row and writes none. The ALTER takes ACCESS EXCLUSIVE on chash_remap for an instant, under lock_timeout 5 s. The rollback drops the CHECK.</comment>
+        <sql splitStatements="true" stripComments="false">
+SET LOCAL lock_timeout = '5s';
+ALTER TABLE nexus.chash_remap ADD CONSTRAINT chash_remap_source_collection_id_not_null CHECK (source_collection_id IS NOT NULL) NOT VALID;
+        </sql>
+        <rollback>
+            <sql splitStatements="true" stripComments="false">
+ALTER TABLE nexus.chash_remap DROP CONSTRAINT IF EXISTS chash_remap_source_collection_id_not_null;
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-088-8" author="nexus-p2m1x.35">
+        <comment>nexus.pdf_pipeline: pdf_pipeline_collection_id_not_null CHECK (collection_id IS NOT NULL), NOT VALID (RDR-229 P4.1 step 0, A1): enforced on every new or updated row from this changeset on, validated after the table's stamp label has completed (see the file header). The CHECK is the guard; no SET NOT NULL. DATA EFFECT: none. ADD CONSTRAINT ... NOT VALID scans no row and writes none. The ALTER takes ACCESS EXCLUSIVE on pdf_pipeline for an instant, under lock_timeout 5 s. The rollback drops the CHECK.</comment>
+        <sql splitStatements="true" stripComments="false">
+SET LOCAL lock_timeout = '5s';
+ALTER TABLE nexus.pdf_pipeline ADD CONSTRAINT pdf_pipeline_collection_id_not_null CHECK (collection_id IS NOT NULL) NOT VALID;
+        </sql>
+        <rollback>
+            <sql splitStatements="true" stripComments="false">
+ALTER TABLE nexus.pdf_pipeline DROP CONSTRAINT IF EXISTS pdf_pipeline_collection_id_not_null;
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-088-9" author="nexus-p2m1x.35">
+        <comment>nexus.reembed_jobs: reembed_jobs_source_collection_id_not_null CHECK (source_collection_id IS NOT NULL), NOT VALID (RDR-229 P4.1 step 0, A1): enforced on every new or updated row from this changeset on, validated after the table's stamp label has completed (see the file header). The CHECK is the guard; no SET NOT NULL. DATA EFFECT: none. ADD CONSTRAINT ... NOT VALID scans no row and writes none. The ALTER takes ACCESS EXCLUSIVE on reembed_jobs for an instant, under lock_timeout 5 s. The rollback drops the CHECK.</comment>
+        <sql splitStatements="true" stripComments="false">
+SET LOCAL lock_timeout = '5s';
+ALTER TABLE nexus.reembed_jobs ADD CONSTRAINT reembed_jobs_source_collection_id_not_null CHECK (source_collection_id IS NOT NULL) NOT VALID;
+        </sql>
+        <rollback>
+            <sql splitStatements="true" stripComments="false">
+ALTER TABLE nexus.reembed_jobs DROP CONSTRAINT IF EXISTS reembed_jobs_source_collection_id_not_null;
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-088-10" author="nexus-p2m1x.35">
+        <preConditions onFail="CONTINUE" onError="CONTINUE">
+            <sqlCheck expectedResult="0">SELECT count(*) FROM pg_class WHERE oid = to_regclass('nexus.aspect_extraction_queue') AND NOT pg_has_role(current_user, relowner, 'USAGE')</sqlCheck>
+        </preConditions>
+        <comment>nexus.aspect_extraction_queue (retired by aspects-005; kept only on a store whose queue held rows): aspect_extraction_queue_collection_id_not_null CHECK (collection_id IS NOT NULL), NOT VALID. Guarded the way vectors-068-18 is: when to_regclass('nexus.aspect_extraction_queue') is NULL (a fresh install, and almost every other) the DO block does nothing and the changeset is recorded as run; a precondition with onFail="CONTINUE" onError="CONTINUE" skips it, unrecorded and retried at every boot, while the table exists and the migration role does not own it. A kept table without the collection_id column (vectors-068-18 was skipped) raises 42703 inside the DO block, which stops that boot's walk, so the DO block names the column in its guard and does nothing without it. DATA EFFECT: none. A NOT VALID constraint touches no row.</comment>
+        <sql splitStatements="false" stripComments="false">
+SET LOCAL lock_timeout = '5s';
+DO $q$
+BEGIN
+    IF to_regclass('nexus.aspect_extraction_queue') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM pg_attribute a
+                    WHERE a.attrelid = to_regclass('nexus.aspect_extraction_queue') AND a.attname = 'collection_id' AND NOT a.attisdropped) THEN
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                        WHERE conrelid = to_regclass('nexus.aspect_extraction_queue') AND conname = 'aspect_extraction_queue_collection_id_not_null') THEN
+            ALTER TABLE nexus.aspect_extraction_queue ADD CONSTRAINT aspect_extraction_queue_collection_id_not_null CHECK (collection_id IS NOT NULL) NOT VALID;
+        END IF;
+    END IF;
+END
+$q$;
+        </sql>
+        <rollback>
+            <sql splitStatements="false" stripComments="false">
+DO $q$
+BEGIN
+    IF to_regclass('nexus.aspect_extraction_queue') IS NOT NULL THEN
+        ALTER TABLE nexus.aspect_extraction_queue DROP CONSTRAINT IF EXISTS aspect_extraction_queue_collection_id_not_null;
+    END IF;
+END
+$q$;
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-088-11" author="nexus-p2m1x.35">
+        <comment>Register the data move rdr229-p41-idnn-chunk_orphaned_at over nexus.chunk_orphaned_at (RDR-229 P4.1 step 0, A1): one INSERT into nexus.data_moves, no row of chunk_orphaned_at read or written at boot. chunk_orphaned_at is chunk family, and the CONTINUE-chunks lint refuses a chunk-family table in a CONTINUE changeset, so the validation of chunk_orphaned_at_collection_id_not_null is this move's on_complete. chunk_size 1000, sleep_ms 4000, statement_timeout_ms 60000 (the stamp move's). Template and verification are the stamp move rdr229-stamp-chunk_orphaned_at's, word for word: a re-stamp of the rows whose id is still NULL. A chunk-family move: its on_complete ends the per-collection index builders first (VerifyingFinisher). DATA EFFECT: one row added to the global registry nexus.data_moves; no existing row of any table changes at boot. The registered move, run by the engine after it serves, sets the id from the registry row of the same tenant and name where it is NULL, then validates chunk_orphaned_at_collection_id_not_null (SHARE UPDATE EXCLUSIVE, no DML blocked) only if pg_constraint has it and no row of chunk_orphaned_at has a NULL id; a row that no registry row names keeps the CHECK NOT VALID and the move still completes. The rollback unregisters the move and does not undo a stamp or a validation that ran.</comment>
+        <sql splitStatements="false" stripComments="false"><![CDATA[
+INSERT INTO nexus.data_moves (label, template, driving_schema, driving_table, chunk_size, sleep_ms,
+                              statement_timeout_ms, verification, on_complete, changeset_id)
+VALUES ('rdr229-p41-idnn-chunk_orphaned_at',
+        'UPDATE <driving_table> SET collection_id = COALESCE(t.collection_id, (SELECT cc.collection_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = t.tenant_id AND cc.name = t.collection)) WHERE NULLIF(t.collection, '''') IS NOT NULL AND t.collection_id IS NULL AND EXISTS (SELECT 1 FROM nexus.catalog_collections cc WHERE cc.tenant_id = t.tenant_id AND cc.name = t.collection) AND <chunking_clause>',
+        'nexus', 'chunk_orphaned_at', 1000, 4000, 60000,
+        'SELECT 1 FROM nexus.chunk_orphaned_at t WHERE NULLIF(t.collection, '''') IS NOT NULL AND t.collection_id IS NULL AND EXISTS (SELECT 1 FROM nexus.catalog_collections cc WHERE cc.tenant_id = t.tenant_id AND cc.name = t.collection) AND (t.tenant_id = $1 OR $1 IS NULL)',
+        'DO $v$ BEGIN IF EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = ''nexus.chunk_orphaned_at''::pg_catalog.regclass AND conname = ''chunk_orphaned_at_collection_id_not_null'') THEN IF NOT EXISTS (SELECT 1 FROM nexus.chunk_orphaned_at t WHERE t.collection_id IS NULL) THEN ALTER TABLE nexus.chunk_orphaned_at VALIDATE CONSTRAINT chunk_orphaned_at_collection_id_not_null; END IF; END IF; END $v$',
+        'vectors-088-11');
+        ]]></sql>
+        <rollback>
+            <sql>DELETE FROM nexus.data_moves WHERE label = 'rdr229-p41-idnn-chunk_orphaned_at'</sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-088-12" author="nexus-p2m1x.35">
+        <comment>Register the data move rdr229-p41-idnn-catalog_document_chunks over nexus.catalog_document_chunks (RDR-229 P4.1 step 0, A1): one INSERT into nexus.data_moves, no row of catalog_document_chunks read or written at boot. catalog_document_chunks is chunk family, and the CONTINUE-chunks lint refuses a chunk-family table in a CONTINUE changeset, so the validation of catalog_document_chunks_collection_id_not_null is this move's on_complete. chunk_size 1000, sleep_ms 4000, statement_timeout_ms 60000 (the stamp move's). Template and verification are the stamp move rdr229-stamp-catalog_document_chunks's, word for word: a re-stamp of the rows whose id is still NULL. A chunk-family move: its on_complete ends the per-collection index builders first (VerifyingFinisher). DATA EFFECT: one row added to the global registry nexus.data_moves; no existing row of any table changes at boot. The registered move, run by the engine after it serves, sets the id from the registry row of the same tenant and name where it is NULL, then validates catalog_document_chunks_collection_id_not_null (SHARE UPDATE EXCLUSIVE, no DML blocked) only if pg_constraint has it and no row of catalog_document_chunks has a NULL id; a row that no registry row names keeps the CHECK NOT VALID and the move still completes. The rollback unregisters the move and does not undo a stamp or a validation that ran.</comment>
+        <sql splitStatements="false" stripComments="false"><![CDATA[
+INSERT INTO nexus.data_moves (label, template, driving_schema, driving_table, chunk_size, sleep_ms,
+                              statement_timeout_ms, verification, on_complete, changeset_id)
+VALUES ('rdr229-p41-idnn-catalog_document_chunks',
+        'UPDATE <driving_table> SET collection_id = COALESCE(t.collection_id, (SELECT cc.collection_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = t.tenant_id AND cc.name = t.collection)) WHERE NULLIF(t.collection, '''') IS NOT NULL AND t.collection_id IS NULL AND EXISTS (SELECT 1 FROM nexus.catalog_collections cc WHERE cc.tenant_id = t.tenant_id AND cc.name = t.collection) AND <chunking_clause>',
+        'nexus', 'catalog_document_chunks', 1000, 4000, 60000,
+        'SELECT 1 FROM nexus.catalog_document_chunks t WHERE NULLIF(t.collection, '''') IS NOT NULL AND t.collection_id IS NULL AND EXISTS (SELECT 1 FROM nexus.catalog_collections cc WHERE cc.tenant_id = t.tenant_id AND cc.name = t.collection) AND (t.tenant_id = $1 OR $1 IS NULL)',
+        'DO $v$ BEGIN IF EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = ''nexus.catalog_document_chunks''::pg_catalog.regclass AND conname = ''catalog_document_chunks_collection_id_not_null'') THEN IF NOT EXISTS (SELECT 1 FROM nexus.catalog_document_chunks t WHERE t.collection_id IS NULL) THEN ALTER TABLE nexus.catalog_document_chunks VALIDATE CONSTRAINT catalog_document_chunks_collection_id_not_null; END IF; END IF; END $v$',
+        'vectors-088-12');
+        ]]></sql>
+        <rollback>
+            <sql>DELETE FROM nexus.data_moves WHERE label = 'rdr229-p41-idnn-catalog_document_chunks'</sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-088-13" author="nexus-p2m1x.35" failOnError="false">
+        <preConditions onFail="CONTINUE" onError="CONTINUE">
+            <sqlCheck expectedResult="1">SELECT CASE WHEN EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-stamp-document_aspects' AND completed_at IS NOT NULL) AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = to_regclass('nexus.document_aspects') AND conname = 'document_aspects_collection_id_not_null') THEN 1 ELSE 0 END</sqlCheck>
+        </preConditions>
+        <comment>Validate nexus.document_aspects.document_aspects_collection_id_not_null (RDR-229 P4.1 step 0, A1). Guarded by a precondition with onFail="CONTINUE" onError="CONTINUE": the stamp move rdr229-stamp-document_aspects has completed and the CHECK exists. CONTINUE skips the changeset WITHOUT recording it, so every boot re-evaluates it; failOnError="false" and a 5 s lock_timeout make a lock wait or a row that still violates the CHECK (23514) a skip with the same retry, never a failed boot. The body names no chunk table, leaf, partition helper or index builder. DATA EFFECT: none. VALIDATE CONSTRAINT takes SHARE UPDATE EXCLUSIVE (no DML waits), scans document_aspects once and writes pg_constraint only. The rollback is a no-op: a validated CHECK stays validated.</comment>
+        <sql splitStatements="false" stripComments="false">
+SET LOCAL lock_timeout = '5s';
+DO $v$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'document_aspects_collection_id_not_null') THEN
+        ALTER TABLE nexus.document_aspects VALIDATE CONSTRAINT document_aspects_collection_id_not_null;
+    END IF;
+END
+$v$;
+        </sql>
+        <rollback>
+            <sql>SELECT 1</sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-088-14" author="nexus-p2m1x.35" failOnError="false">
+        <preConditions onFail="CONTINUE" onError="CONTINUE">
+            <sqlCheck expectedResult="1">SELECT CASE WHEN EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-stamp-topics' AND completed_at IS NOT NULL) AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = to_regclass('nexus.topics') AND conname = 'topics_collection_id_not_null') THEN 1 ELSE 0 END</sqlCheck>
+        </preConditions>
+        <comment>Validate nexus.topics.topics_collection_id_not_null (RDR-229 P4.1 step 0, A1). Guarded by a precondition with onFail="CONTINUE" onError="CONTINUE": the stamp move rdr229-stamp-topics has completed and the CHECK exists. CONTINUE skips the changeset WITHOUT recording it, so every boot re-evaluates it; failOnError="false" and a 5 s lock_timeout make a lock wait or a row that still violates the CHECK (23514) a skip with the same retry, never a failed boot. The body names no chunk table, leaf, partition helper or index builder. DATA EFFECT: none. VALIDATE CONSTRAINT takes SHARE UPDATE EXCLUSIVE (no DML waits), scans topics once and writes pg_constraint only. The rollback is a no-op: a validated CHECK stays validated.</comment>
+        <sql splitStatements="false" stripComments="false">
+SET LOCAL lock_timeout = '5s';
+DO $v$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'topics_collection_id_not_null') THEN
+        ALTER TABLE nexus.topics VALIDATE CONSTRAINT topics_collection_id_not_null;
+    END IF;
+END
+$v$;
+        </sql>
+        <rollback>
+            <sql>SELECT 1</sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-088-15" author="nexus-p2m1x.35" failOnError="false">
+        <preConditions onFail="CONTINUE" onError="CONTINUE">
+            <sqlCheck expectedResult="1">SELECT CASE WHEN EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-stamp-taxonomy_meta' AND completed_at IS NOT NULL) AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = to_regclass('nexus.taxonomy_meta') AND conname = 'taxonomy_meta_collection_id_not_null') THEN 1 ELSE 0 END</sqlCheck>
+        </preConditions>
+        <comment>Validate nexus.taxonomy_meta.taxonomy_meta_collection_id_not_null (RDR-229 P4.1 step 0, A1). Guarded by a precondition with onFail="CONTINUE" onError="CONTINUE": the stamp move rdr229-stamp-taxonomy_meta has completed and the CHECK exists. CONTINUE skips the changeset WITHOUT recording it, so every boot re-evaluates it; failOnError="false" and a 5 s lock_timeout make a lock wait or a row that still violates the CHECK (23514) a skip with the same retry, never a failed boot. The body names no chunk table, leaf, partition helper or index builder. DATA EFFECT: none. VALIDATE CONSTRAINT takes SHARE UPDATE EXCLUSIVE (no DML waits), scans taxonomy_meta once and writes pg_constraint only. The rollback is a no-op: a validated CHECK stays validated.</comment>
+        <sql splitStatements="false" stripComments="false">
+SET LOCAL lock_timeout = '5s';
+DO $v$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'taxonomy_meta_collection_id_not_null') THEN
+        ALTER TABLE nexus.taxonomy_meta VALIDATE CONSTRAINT taxonomy_meta_collection_id_not_null;
+    END IF;
+END
+$v$;
+        </sql>
+        <rollback>
+            <sql>SELECT 1</sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-088-16" author="nexus-p2m1x.35" failOnError="false">
+        <preConditions onFail="CONTINUE" onError="CONTINUE">
+            <sqlCheck expectedResult="1">SELECT CASE WHEN EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-stamp-canary_query_ring' AND completed_at IS NOT NULL) AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = to_regclass('nexus.canary_query_ring') AND conname = 'canary_query_ring_collection_id_not_null') THEN 1 ELSE 0 END</sqlCheck>
+        </preConditions>
+        <comment>Validate nexus.canary_query_ring.canary_query_ring_collection_id_not_null (RDR-229 P4.1 step 0, A1). Guarded by a precondition with onFail="CONTINUE" onError="CONTINUE": the stamp move rdr229-stamp-canary_query_ring has completed and the CHECK exists. CONTINUE skips the changeset WITHOUT recording it, so every boot re-evaluates it; failOnError="false" and a 5 s lock_timeout make a lock wait or a row that still violates the CHECK (23514) a skip with the same retry, never a failed boot. The body names no chunk table, leaf, partition helper or index builder. DATA EFFECT: none. VALIDATE CONSTRAINT takes SHARE UPDATE EXCLUSIVE (no DML waits), scans canary_query_ring once and writes pg_constraint only. The rollback is a no-op: a validated CHECK stays validated.</comment>
+        <sql splitStatements="false" stripComments="false">
+SET LOCAL lock_timeout = '5s';
+DO $v$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'canary_query_ring_collection_id_not_null') THEN
+        ALTER TABLE nexus.canary_query_ring VALIDATE CONSTRAINT canary_query_ring_collection_id_not_null;
+    END IF;
+END
+$v$;
+        </sql>
+        <rollback>
+            <sql>SELECT 1</sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-088-17" author="nexus-p2m1x.35" failOnError="false">
+        <preConditions onFail="CONTINUE" onError="CONTINUE">
+            <sqlCheck expectedResult="1">SELECT CASE WHEN EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-stamp-chash_remap' AND completed_at IS NOT NULL) AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = to_regclass('nexus.chash_remap') AND conname = 'chash_remap_source_collection_id_not_null') THEN 1 ELSE 0 END</sqlCheck>
+        </preConditions>
+        <comment>Validate nexus.chash_remap.chash_remap_source_collection_id_not_null (RDR-229 P4.1 step 0, A1). Guarded by a precondition with onFail="CONTINUE" onError="CONTINUE": the stamp move rdr229-stamp-chash_remap has completed and the CHECK exists. CONTINUE skips the changeset WITHOUT recording it, so every boot re-evaluates it; failOnError="false" and a 5 s lock_timeout make a lock wait or a row that still violates the CHECK (23514) a skip with the same retry, never a failed boot. The body names no chunk table, leaf, partition helper or index builder. DATA EFFECT: none. VALIDATE CONSTRAINT takes SHARE UPDATE EXCLUSIVE (no DML waits), scans chash_remap once and writes pg_constraint only. The rollback is a no-op: a validated CHECK stays validated.</comment>
+        <sql splitStatements="false" stripComments="false">
+SET LOCAL lock_timeout = '5s';
+DO $v$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chash_remap_source_collection_id_not_null') THEN
+        ALTER TABLE nexus.chash_remap VALIDATE CONSTRAINT chash_remap_source_collection_id_not_null;
+    END IF;
+END
+$v$;
+        </sql>
+        <rollback>
+            <sql>SELECT 1</sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-088-18" author="nexus-p2m1x.35" failOnError="false">
+        <preConditions onFail="CONTINUE" onError="CONTINUE">
+            <sqlCheck expectedResult="1">SELECT CASE WHEN EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-stamp-pdf_pipeline' AND completed_at IS NOT NULL) AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = to_regclass('nexus.pdf_pipeline') AND conname = 'pdf_pipeline_collection_id_not_null') THEN 1 ELSE 0 END</sqlCheck>
+        </preConditions>
+        <comment>Validate nexus.pdf_pipeline.pdf_pipeline_collection_id_not_null (RDR-229 P4.1 step 0, A1). Guarded by a precondition with onFail="CONTINUE" onError="CONTINUE": the stamp move rdr229-stamp-pdf_pipeline has completed and the CHECK exists. CONTINUE skips the changeset WITHOUT recording it, so every boot re-evaluates it; failOnError="false" and a 5 s lock_timeout make a lock wait or a row that still violates the CHECK (23514) a skip with the same retry, never a failed boot. The body names no chunk table, leaf, partition helper or index builder. DATA EFFECT: none. VALIDATE CONSTRAINT takes SHARE UPDATE EXCLUSIVE (no DML waits), scans pdf_pipeline once and writes pg_constraint only. The rollback is a no-op: a validated CHECK stays validated.</comment>
+        <sql splitStatements="false" stripComments="false">
+SET LOCAL lock_timeout = '5s';
+DO $v$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'pdf_pipeline_collection_id_not_null') THEN
+        ALTER TABLE nexus.pdf_pipeline VALIDATE CONSTRAINT pdf_pipeline_collection_id_not_null;
+    END IF;
+END
+$v$;
+        </sql>
+        <rollback>
+            <sql>SELECT 1</sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-088-19" author="nexus-p2m1x.35" failOnError="false">
+        <preConditions onFail="CONTINUE" onError="CONTINUE">
+            <sqlCheck expectedResult="1">SELECT CASE WHEN EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-stamp-reembed_jobs' AND completed_at IS NOT NULL) AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = to_regclass('nexus.reembed_jobs') AND conname = 'reembed_jobs_source_collection_id_not_null') THEN 1 ELSE 0 END</sqlCheck>
+        </preConditions>
+        <comment>Validate nexus.reembed_jobs.reembed_jobs_source_collection_id_not_null (RDR-229 P4.1 step 0, A1). Guarded by a precondition with onFail="CONTINUE" onError="CONTINUE": the stamp move rdr229-stamp-reembed_jobs has completed and the CHECK exists. CONTINUE skips the changeset WITHOUT recording it, so every boot re-evaluates it; failOnError="false" and a 5 s lock_timeout make a lock wait or a row that still violates the CHECK (23514) a skip with the same retry, never a failed boot. The body names no chunk table, leaf, partition helper or index builder. DATA EFFECT: none. VALIDATE CONSTRAINT takes SHARE UPDATE EXCLUSIVE (no DML waits), scans reembed_jobs once and writes pg_constraint only. The rollback is a no-op: a validated CHECK stays validated.</comment>
+        <sql splitStatements="false" stripComments="false">
+SET LOCAL lock_timeout = '5s';
+DO $v$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'reembed_jobs_source_collection_id_not_null') THEN
+        ALTER TABLE nexus.reembed_jobs VALIDATE CONSTRAINT reembed_jobs_source_collection_id_not_null;
+    END IF;
+END
+$v$;
+        </sql>
+        <rollback>
+            <sql>SELECT 1</sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-088-20" author="nexus-p2m1x.35" failOnError="false">
+        <preConditions onFail="CONTINUE" onError="CONTINUE">
+            <sqlCheck expectedResult="1">SELECT CASE WHEN to_regclass('nexus.aspect_extraction_queue') IS NULL THEN 1 WHEN EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-stamp-aspect_extraction_queue' AND completed_at IS NOT NULL) AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = to_regclass('nexus.aspect_extraction_queue') AND conname = 'aspect_extraction_queue_collection_id_not_null') THEN 1 ELSE 0 END</sqlCheck>
+        </preConditions>
+        <comment>Validate nexus.aspect_extraction_queue.aspect_extraction_queue_collection_id_not_null where the retired queue is kept (RDR-229 P4.1 step 0, A1). Where to_regclass('nexus.aspect_extraction_queue') is NULL the precondition passes and the DO block does nothing, so a fresh install records it and never retries. Where the table exists the stamp move rdr229-stamp-aspect_extraction_queue must have completed and the CHECK must exist (vectors-088-10 may have been skipped), else the changeset is skipped, unrecorded and retried at every boot; a row that still violates the CHECK (23514) is the same skip (failOnError="false"). The body names no chunk table, leaf, partition helper or index builder. DATA EFFECT: none. VALIDATE CONSTRAINT takes SHARE UPDATE EXCLUSIVE and writes pg_constraint only. The rollback is a no-op.</comment>
+        <sql splitStatements="false" stripComments="false">
+SET LOCAL lock_timeout = '5s';
+DO $q$
+BEGIN
+    IF to_regclass('nexus.aspect_extraction_queue') IS NOT NULL THEN
+        IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'aspect_extraction_queue_collection_id_not_null') THEN
+            ALTER TABLE nexus.aspect_extraction_queue VALIDATE CONSTRAINT aspect_extraction_queue_collection_id_not_null;
+        END IF;
+    END IF;
+END
+$q$;
+        </sql>
+        <rollback>
+            <sql>SELECT 1</sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-088-21" author="nexus-p2m1x.35" failOnError="false">
+        <preConditions onFail="CONTINUE" onError="CONTINUE">
+            <sqlCheck expectedResult="1">SELECT CASE WHEN EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-stamp-catalog_collections' AND completed_at IS NOT NULL) AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = 'nexus.catalog_collections'::regclass AND conname = 'catalog_collections_superseded_by_id_check') AND NOT EXISTS (SELECT 1 FROM nexus.catalog_collections c WHERE (c.superseded_by = '') &lt;&gt; (c.superseded_by_id IS NULL)) THEN 1 ELSE 0 END</sqlCheck>
+        </preConditions>
+        <comment>Validate nexus.catalog_collections.catalog_collections_superseded_by_id_check (RDR-229 P4.1 step 0, A1; design [53192] section 6 step 0 "the registry CHECK validation changeset"). vectors-068-19 adds it NOT VALID and validates it only when no row violates it at that boot; the stamp move's on_complete validates it after the stamp. An install where neither ran (a tombstone unstamped when the stamp finished, a repair since) keeps it NOT VALID, and the post-P4.1 reads of superseded_by_id need it validated. Guarded by a precondition with onFail="CONTINUE" onError="CONTINUE": the stamp move rdr229-stamp-catalog_collections has completed, the CHECK exists, and no registry row violates it. CONTINUE skips the changeset WITHOUT recording it, so every boot re-evaluates it; failOnError="false" turns a 23514 from a row the guard could not see (the single-role posture, where the registry reads as empty: vectors-068-19's comment) into the same skip. The registry is a few hundred rows, so the SHARE UPDATE EXCLUSIVE hold is milliseconds. The body names only catalog_collections. DATA EFFECT: none. VALIDATE CONSTRAINT writes pg_constraint only. The rollback is a no-op.</comment>
+        <sql splitStatements="false" stripComments="false">
+SET LOCAL lock_timeout = '5s';
+DO $v$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'catalog_collections_superseded_by_id_check') THEN
+        ALTER TABLE nexus.catalog_collections VALIDATE CONSTRAINT catalog_collections_superseded_by_id_check;
+    END IF;
+END
+$v$;
+        </sql>
+        <rollback>
+            <sql>SELECT 1</sql>
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>

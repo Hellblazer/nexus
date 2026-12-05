@@ -130,6 +130,11 @@ public final class IdUniqueIndexPass implements AutoCloseable {
             return new Spec(table, index, columns, null, false, optional);
         }
 
+        /** A partial supporting index; {@code predicate} is in the form {@code pg_get_expr} deparses it, without the outer parentheses. */
+        static Spec supportWhere(String table, String index, String columns, String predicate) {
+            return new Spec(table, index, columns, predicate, false, false);
+        }
+
         /** The arguments of {@link #BUILD_TEMPLATE}: the UNIQUE keyword, index, schema, table, column list and WHERE clause (constants of this class and {@link ArbiterTwins}). */
         String[] buildArguments() {
             return new String[] {unique ? "UNIQUE " : "", index, SCHEMA, table, columns, predicate == null ? "" : " WHERE " + predicate};
@@ -152,7 +157,13 @@ public final class IdUniqueIndexPass implements AutoCloseable {
         Spec.support("aspect_extraction_queue", "idx_aspect_queue_collection_id", "tenant_id, collection_id", true),
         // the id twin of idx_catalog_chunks_collection (tenant_id, collection) WHERE collection IS NOT NULL, for the R2 anti-join on the
         // id path (linda 2026-11-22); a full index, and gate 3 requires it
-        Spec.support("catalog_document_chunks", "idx_catalog_chunks_collection_id", "tenant_id, collection_id", false))).toList();
+        Spec.support("catalog_document_chunks", "idx_catalog_chunks_collection_id", "tenant_id, collection_id", false),
+        // The id twins of catalog_documents' two partial name indexes (RDR-229 P4.1 step 0, A1; design [53192] section 1: the name indexes idx_catalog_documents_collection_live
+        // (catalog-003) and idx_catalog_documents_sensitive_live (catalog-047) go with physical_collection at P4.1, and the live-document, sensitivity and per-collection
+        // reads need an index on the id). Built here and not by a changeset: catalog_documents grows with user data (RDR-246 rule 2).
+        Spec.supportWhere("catalog_documents", "idx_catalog_documents_collection_id_live", "tenant_id, physical_collection_id", "deleted_at IS NULL"),
+        Spec.supportWhere("catalog_documents", "idx_catalog_documents_collection_id_sensitive_live", "tenant_id, physical_collection_id",
+            "sensitive AND (deleted_at IS NULL)"))).toList();
 
     /** Gate 2 of the completion check; production wires the completion reporter's latest read. */
     @FunctionalInterface

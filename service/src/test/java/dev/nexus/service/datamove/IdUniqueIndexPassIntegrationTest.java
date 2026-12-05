@@ -369,6 +369,28 @@ class IdUniqueIndexPassIntegrationTest extends DataMoveIntegrationBase {
         assertThat(pass(registry, true).runOnce().built()).as("a second pass builds nothing").isZero();
     }
 
+    /**
+     * RDR-229 P4.1 step 0, A1 (nexus-p2m1x.35): the id twins of catalog_documents' two partial name indexes (catalog-003's
+     * idx_catalog_documents_collection_live and catalog-047's idx_catalog_documents_sensitive_live) are built by the pass, with the name indexes' own
+     * predicates, and gate 3 requires them.
+     */
+    @Test
+    void theCatalogDocumentsIdIndexesAreBuiltWithTheNameIndexesPredicates_andGate3RequiresThem() {
+        assertThat(IdUniqueIndexPass.SPECS.stream().map(IdUniqueIndexPass.Spec::index))
+            .contains("idx_catalog_documents_collection_id_live", "idx_catalog_documents_collection_id_sensitive_live");
+        assertThat(IdUniqueIndexPass.allValid(ctx())).as("premise: neither index exists, so gate 3 does not read true").isFalse();
+
+        var r = pass(new BootWorkRegistry(Clock.systemUTC()), true).runOnce();
+
+        assertThat(r.corrupt()).isEmpty();
+        assertThat(PgCatalogProbes.indexDef(ctx(), "nexus", "idx_catalog_documents_collection_id_live")).startsWith("CREATE ").doesNotContain("UNIQUE")
+            .endsWith("ON nexus.catalog_documents USING btree (tenant_id, physical_collection_id) WHERE (deleted_at IS NULL)");
+        assertThat(PgCatalogProbes.indexDef(ctx(), "nexus", "idx_catalog_documents_collection_id_sensitive_live")).startsWith("CREATE ").doesNotContain("UNIQUE")
+            .endsWith("ON nexus.catalog_documents USING btree (tenant_id, physical_collection_id) WHERE (sensitive AND (deleted_at IS NULL))");
+        assertThat(IdUniqueIndexPass.allValid(ctx())).as("gate 3's read, with them built").isTrue();
+        assertThat(pass(new BootWorkRegistry(Clock.systemUTC()), true).runOnce().built()).as("a second pass builds nothing").isZero();
+    }
+
     /** The state a killed build leaves (an INVALID index of the name) is dropped and built again. */
     @Test
     void anInvalidLeftoverIsDroppedAndRebuilt() throws Exception {
