@@ -704,7 +704,7 @@ site. Three are callers of `legacy_names`: **mint** (the name is the user's
 own input or one `nx` is about to register, so no row exists yet; this class
 keeps the parsers of the names a user types and the names `nx` is about to
 register, so it does not empty at Phase 3. The census pins it at 129
-(`tests/test_collection_name_parse_census.py:418`; an equality, so the count
+(`tests/test_collection_name_parse_census.py:434`; an equality, so the count
 can neither grow nor fall without a re-pin),
 and it retires with the Phase 4 parsers, an inference from P4.3, which deletes every parser outside `legacy_names`), **migration
 source** (the name comes from another install or an older era: recovery
@@ -735,8 +735,17 @@ whose ledger note names the P2.n step that moves it (45 at the P1.R re-pin: P2.2
 and P2.7 have since landed and no holdover names either, so the live total was
 23: P2.2 19, P2.4 4; at the Phase 2 integration re-pin, 7817cd3251, P2.2 takes
 it 23 -> 4 and P2.4 4 -> 0, so the class is empty).
-Two non-parse labels cover `fnmatch` sites, `label-pattern` and `file-path`
-(5), with one exception. `label-pattern` is 10 since P2.7: nine `fnmatch` sites and one that is not, the
+One non-parse label, `label-pattern`, covers the `fnmatch` sites that remain. An
+`fnmatch` over a source file path, or over a glob the user configured against a
+label, reads no fact out of a collection name, so it is no census site: P4.3's
+non-mint subset (nexus-p2m1x.37) removed 14 such calls by judgement
+(`tests/_collection_name_census_exclusions.py`), five over file paths and nine over
+configured globs, and the `file-path` class went with them
+(`test_the_ledger_holds_no_file_path_class`). An `fnmatch` whose glob is spelled in
+code is never one of them (`test_no_fnmatch_exclusion_has_a_literal_glob`).
+`label-pattern` is 2: one `fnmatch` site, `entity_keys`' match of a configured glob
+against the name a registry row renders, which stays counted because its meaning
+depends on the name grammar (item 5), and one site that is not an `fnmatch`, the
 `resolve_corpus` stage-3 fallback, a prefix match on the label the user typed
 that decomposes nothing; the census accepts a non-`fnmatch` `label-pattern` site
 only with that one note (`LABEL_TYPED`). The client census is a content-anchored per-site ledger pinned by total,
@@ -746,7 +755,11 @@ routing 36, diagnostic 30, migration-source 14), 244 with the one-off P1.2
 collections-census parse (a diagnostic, deleted before Phase 4), and 265 at the
 P1.R fix round (mint 111, holdover 45, routing 36, diagnostic 40,
 migration-source 17): the helper set now takes roots across modules
-(`tests/_collection_name_census_cross.py`), which added 21 sites. RDR-204's
+(`tests/_collection_name_census_cross.py`), which added 21 sites. The pin is 198
+now (mint 129, diagnostic 43, migration-source 22, label-pattern 2,
+uri-classifier 2): 212 at P3.8, 207 when P4.3's non-mint subset removed the five
+file-path `fnmatch` calls, 197 when it removed the configured-glob ones, and 198
+when `entity_keys`' rendered-name match went back on the ledger. RDR-204's
 four dispositions (a) to (d) map onto the first three; its class (b),
 write-model resolution, becomes a row read and leaves the list.
 
@@ -895,8 +908,10 @@ gates are widened and re-pinned at the measured count:
   bound by a loop or comprehension over a prefix constant, a prefix-keyed
   dict or its `.items()`/`.keys()`. It also matches a default glob string
   `<type>__*`, client SQL text with `starts_with(..., '<type>__')`, `LIKE
-  '<type>...'` or `split_part(..., '__', ...)`, and every `fnmatch` call,
-  each labelled as a label pattern, a file path or routing.
+  '<type>...'` or `split_part(..., '__', ...)`, and every `fnmatch` call. One
+  over a source file path or over a glob the user configured against a label is
+  removed as no site (P4.3 non-mint subset); one that remains is labelled a
+  label pattern or routing, and a glob spelled in code is never removed.
 - Engine: the Java gate also counts the `quarantine-` literal outside the
   one constant that renders it. A new SQL gate resolves each live plpgsql
   function to its last definer, as the research census did, and pins the
@@ -2454,7 +2469,14 @@ restart (T2 `229-research-193`, `229-research-195`).
 client stops deriving it, and `collectionForTuple` drops its
 `legacy_grandfathered = false` filter (a grandfathered collection has the
 same attributes as any other). Phase 4 drops the column and
-`idx_catalog_collections_legacy` with it.
+`idx_catalog_collections_legacy` with it. P4.2 (nexus-p2m1x.36) ships that as
+changeset `catalog-054-1` (`catalog-054-drop-legacy-grandfathered.xml`): on an install
+whose registry holds rows it waits for the `rdr229-stamp-catalog_collections` move's
+`completed_at`, and `scripts/release-holds.txt` keeps it out of every engine tag until
+every Phase 3 bead is deployed on both production tenants. The engine reads and writes
+neither; a `.nxtenant` backup written before the drop still restores, the import
+skipping the column (`TenantExport.RETIRED`); and the client has no reader of the key,
+no `is_legacy_collection` and no `grandfathered-relic` doctor finding.
 
 *Amended 2026-11-20 (lead ruling, T2
 `nexus_rdr/229-lead-ruling-for-tuple-filter-drop-to-phase-2-2026-11-20`).* The
@@ -2555,7 +2577,10 @@ has. The routing class is 24 sites plus the `taxonomy__` half of the 12
   179 -> 177). One P3.8 fallout site follows: `entity_keys` matches a minted
   label's configured glob against the name its row renders, a second
   label-pattern `fnmatch` (label-pattern 10 -> 11, fnmatch 14 -> 15), so the
-  total is 212, the current `PARSE_SITE_PIN`.
+  total is 212. P4.3's non-mint subset (nexus-p2m1x.37) then removed the 14 `fnmatch`
+  calls that read no name, the five over file paths and nine over configured globs
+  (fnmatch 15 -> 1, label-pattern 11 -> 2, file-path 5 -> 0), so the total is 198,
+  the current `PARSE_SITE_PIN`.
 - *The shipped default exclude pattern.* `config.py:1391`
   (`"local_exclude_collections": ["code__*"]`) excludes code collections
   from local-mode taxonomy by name. P2.9 replaces that default with a
@@ -2951,7 +2976,7 @@ its acceptance is that test green plus the census pin it lowers.
 
 - P1.1 Widen the client census (new shapes, derived helper set, class label
   per site, an interim `holdover` class, and the non-parse labels `label-pattern`
-  and `file-path`) and re-pin at the measured count (243; 265 after P1.R's
+  and `file-path`; P4.3's non-mint subset retired `file-path`) and re-pin at the measured count (243; 265 after P1.R's
   cross-module roots). The shapes include every shape
   of the routing census (item 4; T2 `229-research-39`), so the routing
   class is measured, not listed. First live run pasted into the bead.
@@ -2961,8 +2986,10 @@ its acceptance is that test green plus the census pin it lowers.
   partial UNIQUE (Critical Assumption 6); live `(content_type, owner_id,
   embedding_model)` tuples with more than one candidate row, which
   `collectionForTuple` settled by `NAME ASC` behind a grandfathered
-  filter D5 drops (P1.4 moved the tie to `created_at` then name; the filter
-  drops at 0.1.200, item 11); and live names that already match `^c[0-9]+$`, the
+  filter D5 dropped (P1.4 moved the tie to `created_at` then name; the filter
+  went in 0.1.200, item 11; since P4.2 dropped the column, the census reports one
+  candidate view, `multi_candidate` and `tied_at_top_version`, not a with and a
+  without pair); and live names that already match `^c[0-9]+$`, the
   minted form (T2 `229-research-38`); and tombstones whose `superseded_by`
   names no row of their tenant, which the stamp cannot give an id (item 6;
   T2 `229-research-50`). Bounded load, results in T2.
@@ -4195,7 +4222,17 @@ its acceptance is that test green plus the census pin it lowers.
   exactly on live rows. Test: a superseded
   row's label can be reused by a new live collection, and P3.6's test that
   refuses a second live row with one label still passes.
-- P4.2 Drop `legacy_grandfathered` and `idx_catalog_collections_legacy`.
+- P4.2 Drop `legacy_grandfathered` and `idx_catalog_collections_legacy`. Shipped
+  (nexus-p2m1x.36): changeset `catalog-054-1` drops both, waits for the
+  `rdr229-stamp-catalog_collections` move on an install whose registry holds rows, and
+  is held out of every engine tag by `scripts/release-holds.txt` until every Phase 3
+  bead is deployed on both production tenants (Sam's ruling, T2
+  `nexus/sam-ruling-rdr229-p4-on-develop-2026-12-04`). The engine reads and writes
+  neither (the collection row loses the key, additive on the wire, engine first), an old
+  `.nxtenant` backup skips the column (`TenantExport.RETIRED`), and the client's
+  readers go: `is_legacy_collection`, the `grandfathered-relic` doctor finding and the
+  census's grandfathered views. Tests: `CatalogCollectionsLegacyGrandfatheredDropTest`,
+  `SchemaRollbackRoundTripIntegrationTest`.
 - P4.3 Delete every parser outside `legacy_names`; both census gates fall to
   the migration-source and diagnostic floor. The routing class has been
   zero since P2.9, as P1.1's widened census measures it.
@@ -4886,3 +4923,4 @@ large, and moved under a ratchet.
 - 2026-11-27: R7 is deferred to Phase 4 (Sam, ask `rdr229-r7-defer`, option 1, T2 `nexus/sam-ruling-rdr229-p3-mint-pin-and-fresh-rename-2026-11-27`; grant 3, nexus-p2m1x.25 and .34): the label-addressed read refusal, `RETIRED_NO_SUCCESSOR`, its typed client error and not-retried read, go to P4.0 (nexus-p2m1x.34), not nexus-p2m1x.25, and so does the open acceptance that a no-successor tombstone's chunks are readable by no route (undecided, back to Sam with R7; reads by id are refused already in Phase 3, a read by label is not); the per-reader tests over today's 409 are named as shipped (`CollectionRetiredNoSuccessorReadersTest`, 3904bdc8a7 and its two predecessors), not as owed. The 2026-11-24 lines above that say they stay on .25 are the record of that date.
 - 2026-11-27: correction batch 2 (grant 3, nexus-p2m1x.48, .34, .28; fix check `229-fix-check-4a034623990a`): P4.0's bullet and the Versioning paragraph carry R7's remainder, its client-first pairing and the open acceptance (readable by no route; reads by id are refused already, a read by label is not), which goes to P4.0 undecided; the restart signal and the order sentence say `restart` is reached only when a listed changeset fails on its own, `vectors-078-4` under lock contention included; the `rdr229-restart` notice needs gate 1; the P3.7 lane tests are cited as corrected versions on the lane with develop's older versions named, and search is cited to its repository-level pins; `topic_assignments_collection_fk` is named where `that key` stood; the mint class's retirement is marked as inferred from P4.3; item 12's census arithmetic reaches 212, the current pin. No decision changed.
 - 2026-11-27: the test-location wording: the corrected fresh-install, refusal-window, restart-value and half-stamped tests are on develop, no longer on a separate lane (both lanes are stacked on one branch before the push; no decision changed).
+- 2026-12-04: P4.2 and P4.3's non-mint subset landed (grant 3, nexus-p2m1x.36 and .37; T2 `nexus/confirm-crit-8d5dbf5cbe-2026-12-04-r2`): P4.2's drop of `legacy_grandfathered` and its index is changeset `catalog-054-1`, held from release (item 11 and P4.2 say what shipped); P4.3's non-mint subset removes the 14 `fnmatch` calls that read no collection name from the client census (five over file paths, nine over configured globs; `file-path` retired), the pin is 198 (mint 129, diagnostic 43, migration-source 22, label-pattern 2, uri-classifier 2), and the pin history, the shape list and the label-pattern paragraph say so. The mint-class retirement and P4.3's floor are unchanged.
