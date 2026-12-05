@@ -57,7 +57,7 @@ what happens when they are broken. A learner needs a decision to carry through e
 step, a place to do it safely, and a check at each step that shows whether the step
 worked.
 
-#### Gap 2: The loop's state spans files, T2 and beads, so practice must reach all three
+#### Gap 2: The loop's state spans files, T2 and beads, so a practice run must confine and remove what it writes
 
 One RDR's state lives in three places. The file is in `docs/rdr` (or the
 directory named by `indexing.rdr_paths`, `conexus/skills/rdr-create/SKILL.md:27-46`),
@@ -68,8 +68,9 @@ gate records `NNN-gate-critique-<date>-rN`, `NNN-gate-latest` and
 `NNN-fix-check-<sha>` (`conexus/skills/rdr-gate-checklist/SKILL.md:93`, `:260-261`;
 `conexus/skills/rdr-research/SKILL.md:51-54`). The beads tracker holds the work
 after accept, and close is gated on it (`conexus/skills/rdr-close/SKILL.md:123-145`).
-A practice run that cleans only one of these leaves residue in a real project or in
-shared stores. A learner's real project and a practice repository can also share a
+A practice run that cleans only one of the places it writes leaves residue in a real
+project or in shared stores. The track writes to the file and to T2 and creates no beads
+(Decision 8). A learner's real project and a practice repository can also share a
 T2 project name, because the name comes from the repository's basename
 (`src/nexus/commands/rdr.py:61-99`). Gap 2 is about making every write in the
 practice run belong to the practice repository and be removed by name.
@@ -962,7 +963,7 @@ and the website link go in the same release.
 | --- | --- | --- | --- | --- | --- |
 | T2 records in `<sandbox>_rdr` and `<sandbox>` (the second holds only what a paid critic run wrote) | In scope: `memory_get` with empty title (`conexus/skills/rdr-gate-checklist/SKILL.md:336`) | `nx rdr preamble rdr-gate` | Exact titles from `created:` lines | Both empty after cleanup | N/A: practice records |
 | T2 progress note in `rdr-tutorial` | In scope | `memory_get` | `/conexus:tutorial rdr reset` only, by exact title | Absent after reset | N/A |
-| Temporary repository and its worktree | In scope: `ls` under the sandbox prefix | `git -C` status | Guarded removal, `dir` and `worktree` lines, after the T2 deletes | Path absent, checked by its absolute path | N/A |
+| Temporary repository | In scope: `ls` under the sandbox prefix | `git -C` status | Guarded removal, the `dir` line, after the T2 deletes | Path absent, checked by its absolute path | N/A |
 | Beads | Not created | N/A | N/A | N/A | N/A |
 
 ### New Dependencies
