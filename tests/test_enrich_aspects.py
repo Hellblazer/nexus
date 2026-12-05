@@ -922,6 +922,38 @@ class TestDefaultExtraction:
             count = len(db.document_aspects.list_by_collection("knowledge__delos"))
         assert count == 2
 
+    @pytest.mark.parametrize(("registry_id", "expected"), [(77, {"collection_id": 77}), (None, {})], ids=["id read", "no id"])
+    def test_aspect_persist_goes_by_the_collection_id_read_as_the_work_starts(
+        self, env, monkeypatch: pytest.MonkeyPatch, registry_id: int | None, expected: dict,
+    ) -> None:
+        """RDR-229 P4.0: the collection's registry id is read once, before the extractions, and every write names the collection by
+        it, so a rename during the run lands the rows in the renamed collection instead of registering the freed label again.
+        With no id (no registry row, or a registry that cannot answer) the write is by label, as it was."""
+        _, _db_path, cat = env
+        _register_entries(cat, ["/papers/p1.pdf", "/papers/p2.pdf"])
+        reads: list[str] = []
+        monkeypatch.setattr(
+            "nexus.aspect_worker_tuples.registry_collection_id", lambda label: reads.append(label) or registry_id,
+        )
+        monkeypatch.setattr(
+            "nexus.aspect_extractor.extract_aspects",
+            lambda content, source_path, collection, **_kw: _make_record(source_path=source_path, doc_id=""),
+        )
+        written: list[dict] = []
+
+        class _Db:
+            def complete_aspect(self, fields: dict, **kw: object) -> bool:
+                written.append(kw)
+                return True
+
+        import nexus.mcp_infra as _mi
+
+        monkeypatch.setattr(_mi, "t2_index_write", lambda fn: fn(_Db()))
+        result = CliRunner().invoke(enrich, ["aspects", "knowledge__delos", "--validate-sample", "0"])
+        assert result.exit_code == 0, result.output
+        assert reads == ["knowledge__delos"], "one registry read, as the work starts"
+        assert written == [expected, expected]
+
 
     def test_null_fields_record_counted_separately(
         self, env, monkeypatch: pytest.MonkeyPatch,

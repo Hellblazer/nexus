@@ -2328,6 +2328,11 @@ def _run_extraction(
     from nexus.sensitive_output import CliDocumentLines  # noqa: PLC0415 — deferred to avoid CLI startup cost
 
     skip_lines = CliDocumentLines()
+    # RDR-229 P4.0: the collection's registry id, read as the work starts, so a rename during the extractions lands each row in the
+    # renamed collection instead of registering the freed label again. No id (no row, or the registry cannot say): by label.
+    from nexus.aspect_worker_tuples import registry_collection_id  # noqa: PLC0415 — deferred: heavy module
+    _cid = registry_collection_id(collection)
+    by_id = {} if _cid is None else {"collection_id": _cid}
     with T2Database(db_path) as db:  # boundary-allow: read-only handle; the aspect WRITE routes via t2_index_write -> complete_aspect (nexus-hb99x)
         for i, entry in enumerate(entries, 1):
             source_path = entry.file_path or entry.title
@@ -2448,7 +2453,7 @@ def _run_extraction(
             try:
                 stored = t2_index_write(
                     lambda t2db, _rec=record: t2db.complete_aspect(
-                        _dataclasses.asdict(_rec)
+                        _dataclasses.asdict(_rec), **by_id
                     )
                 )
             except Exception as exc:  # noqa: BLE001 — best-effort; failure logged via _log.warning and counted, batch continues
