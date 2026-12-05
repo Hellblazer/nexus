@@ -855,9 +855,12 @@ These name reads stay, as named residuals (P2.5, nexus-p2m1x.10):
   target's minted name (Sam's D1, T2
   `nexus/sam-ruling-rdr229-p12-row-decisions-2026-11-20`). It is a
   migration source with two callers. The import caller reads an export that carries no `model_version`
-  and goes with the ETL import route (RDR-187 .11). The re-embed caller reads the `v1` of the target
-  name every client mints, because the route has no version field (any other body field is a 400).
-  Whether that read stays is open (ask `rdr229-p43-engine-reads`); the alternative is a request field.
+  and goes with the ETL import route (RDR-187 .11). The re-embed caller read the `v1` of the target
+  name every client mints, because the route had no version field. Sam ruled on 2026-12-05 (ask
+  `rdr229-p43-engine-reads`, choice 2) that the request carry the version: `POST /v1/vectors/reembed/plan`
+  and `/jobs` take an optional `model_version` (a positive integer, stored as `v<n>`), and the name read
+  stays only as the fallback for a client that predates the field. That read is a legacy fallback, not a
+  migration source, and it retires when no supported client lacks the field.
 - *The chunk-key allow-list bypass set.* `ChunkKeyPlan.BYPASS_PREFIXES`
   and its readers (`ChunkConstraintAdmin`'s `chunks_allow_list` CHECK,
   `ChunkKeyAllowlistCheck`, `ChunkKeySweep`) still exempt a `quarantine-`
@@ -4253,14 +4256,27 @@ its acceptance is that test green plus the census pin it lowers.
   SQL live-body name-parsing pin is already 0. The routing class has been zero since P2.9, as
   P1.1's widened census measures it.
 
-  The engine's two reads of a name, `versionOfConformantName` and `modelOfConformantName`, have
-  no source today other than the name. Whether they stay is open (ask `rdr229-p43-engine-reads`).
-  `ReembedHandler.register` reads the version of a new re-embed target off a name the client
-  mints, and the alternative is a request field. `TargetSelection.foreignOrigin` reads the model
-  of a source whose row cutover deleted, because `reembed_jobs` holds no source model; the
-  alternatives are to accept that a gone source row then refuses a move that is accepted today
-  (a client-visible tightening), or a source-model column on `reembed_jobs` that a one-shot
-  backfill could fill from the rows and names.
+  The engine's two reads of a name, `versionOfConformantName` and `modelOfConformantName`, were
+  decided by Sam on 2026-12-05 (ask `rdr229-p43-engine-reads`, choice 2: "retire both properly"),
+  and one engine change, one client change and one schema migration carry it (nexus-p2m1x.37).
+  `modelOfConformantName` is retired and deleted: `reembed_jobs` gets a nullable
+  `source_embedding_model` column (`vectors-091-1`) that the job start fills from the locked source
+  row, and `TargetSelection.foreignOrigin` reads it, never the name; its callers are pinned at zero by
+  `NameModelReadCensusTest`. Jobs that predate the column are backfilled once by the registered data
+  move `rdr229-reembed-source-model` (`vectors-091-2`): from the source's registry row, else, where
+  that row is already gone, from the model token of the source's conformant name, read there at
+  migration time and nowhere else. The backfill is a data move and not a boot-time update because
+  `reembed_jobs` is driven by the registered stamp move `rdr229-stamp-reembed_jobs`, so RDR-246's
+  small-table exemption does not reach it; the changeset adds the column and registers the move and
+  rewrites no row at boot. A job whose model neither source tells stays unrecorded and reads as an
+  unknown model, which refuses and never merges; until the move completes on an upgraded install a
+  job whose row is gone reads the same way. `versionOfConformantName` stays with two callers, both
+  fallbacks: the import (a migration source) and `ReembedHandler.targetModelVersion` (a legacy
+  fallback for a client that predates the request's `model_version`). `nx collection re-embed`
+  sends the field only to an engine whose release is at or above the one that carries it
+  (`REEMBED_MODEL_VERSION_MIN_ENGINE_VERSION`, provisional until the engine tag is cut), because an
+  older engine answers an unknown field 400. The literal pin stays at 4: the one version regex
+  remains for the two fallbacks.
 
   The `taxonomy__` install census (the P2.9 paragraph on the routing helper) was not run at
   P4.3, so the taxonomy handling stays migration-source, `ChunkKeyPlan.TAXONOMY_PREFIX` in the
@@ -4953,3 +4969,4 @@ large, and moved under a ratchet.
 - 2026-11-27: correction batch 2 (grant 3, nexus-p2m1x.48, .34, .28; fix check `229-fix-check-4a034623990a`): P4.0's bullet and the Versioning paragraph carry R7's remainder, its client-first pairing and the open acceptance (readable by no route; reads by id are refused already, a read by label is not), which goes to P4.0 undecided; the restart signal and the order sentence say `restart` is reached only when a listed changeset fails on its own, `vectors-078-4` under lock contention included; the `rdr229-restart` notice needs gate 1; the P3.7 lane tests are cited as corrected versions on the lane with develop's older versions named, and search is cited to its repository-level pins; `topic_assignments_collection_fk` is named where `that key` stood; the mint class's retirement is marked as inferred from P4.3; item 12's census arithmetic reaches 212, the current pin. No decision changed.
 - 2026-11-27: the test-location wording: the corrected fresh-install, refusal-window, restart-value and half-stamped tests are on develop, no longer on a separate lane (both lanes are stacked on one branch before the push; no decision changed).
 - 2026-12-04: P4.2 and P4.3's non-mint subset landed (grant 3, nexus-p2m1x.36 and .37; T2 `nexus/confirm-crit-8d5dbf5cbe-2026-12-04-r2`): P4.2's drop of `legacy_grandfathered` and its index is changeset `catalog-054-1`, held from release (item 11 and P4.2 say what shipped); P4.3's non-mint subset removes the 14 `fnmatch` calls that read no collection name from the client census (five over file paths, nine over configured globs; `file-path` retired), the pin is 198 (mint 129, diagnostic 43, migration-source 22, label-pattern 2, uri-classifier 2), and the pin history, the shape list and the label-pattern paragraph say so. The mint class stays at 129 through Phase 4, P4.3's floor line names it and the census alarm line is 203 (Sam, 2026-12-04, ask `rdr229-p43-mint`, option 1; T2 `nexus/sam-ruling-rdr229-p40-fresh-and-p43-mint-2026-12-04`), and `catalog-054-1`'s empty-registry arm is no longer provisional (ask `rdr229-p40-fresh`, option 2). The 2026-11-27 line above that says the mint class retires with the Phase 4 parsers is the record of that date.
+- 2026-12-05: P4.3's two engine name reads are decided and retired (Sam, ask `rdr229-p43-engine-reads`, choice 2, T2 `nexus/sam-ruling-rdr229-p40-p43-p41-asks-2026-12-05`; grant 3, nexus-p2m1x.37): the re-embed plan and start take an optional `model_version`, and the name read of a version stays only as the fallback for older clients; `modelOfConformantName` is deleted, replaced by `reembed_jobs.source_embedding_model` (filled at job start, backfilled once by the move `rdr229-reembed-source-model`, from the registry row or, for a gone row, the name at migration time). The "open ruling" wording of 2026-12-04 is the record of that date. The version regex literal pin stays at 4.
