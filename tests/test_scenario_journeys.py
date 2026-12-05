@@ -1029,13 +1029,13 @@ def test_cross_instance_request_and_ack_two_sessions_one_box(t2_service_env) -> 
     b = _tuple_uniq("conexus-b")
     correlation_id = _tuple_uniq("corr")
 
-    # A -> B: the request, address_kind session (RDR-205 Phase 6 addressing,
-    # re-addressed by session id at RDR-208 Phase 3).
+    # A -> B: the request, address_kind identity (RDR-205 Phase 6 addressing, re-addressed by identity at
+    # RDR-253 Phase 2; the engine refuses address_kind session since nexus-hczdo.2.1).
     out = runner.invoke(main, [
         "tuple", "out", f"mailbox/{b}",
         "--key", f"to={b}", "--dim", f"from={a}",
         "--dim", "kind=request", "--dim", f"correlation_id={correlation_id}",
-        "--dim", "address_kind=session", "--body", "deploy and re-gate",
+        "--dim", "address_kind=identity", "--body", "deploy and re-gate",
         "--nonce", correlation_id,
     ])
     assert out.exit_code == 0, out.output
