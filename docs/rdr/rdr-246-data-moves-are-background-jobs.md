@@ -1054,22 +1054,35 @@ VALID id-or-name CHECK refuses a name-only insert after completion,
 `nexus/sam-ruling-rdr229-p40-p43-p41-asks-2026-12-05`).** Where the library
 install is not applied (no `pg_background`, a failed
 install), the worker used to block every open move at its preflight. Now, before
-the preflight, it finishes a move whose driving table is empty
+the preflight, it finishes a move on a closed allow-list
+(`DataMoveWorker.EMPTY_STORE_FINISHABLE`: the moves RDR-229's gate 3 waits on,
+the name-key drop move, and the chunks key adoption move with its leaf validations) whose driving table is empty
 (`DataMoveWorker#finishedOnEmpty`): the same switch
 (`nexus.complete_move_on_empty`) and the same read guard
 (`nexus.data_move_reads_every_row`) as the walk's step, one `EXISTS` probe, and
 then the verifying finisher with no run, because a run over no row makes no
-chunk. Unlike the walk's step it runs the move's own verification and
+chunk. The run the libraries would have made is a zero-row run, and what
+follows a run (verification, `on_complete`) is the same finisher either way, so
+the worker path is the libraries path with the run left out; a move off the list
+has no such argument and stays at the preflight. Unlike the walk's step it runs
+the move's own verification and
 `on_complete` through the finisher (the swaps' DDL, the drop move's key drops),
 so it adds no function and no rule 4 entry, and an `on_complete` is never text a
 function runs. A move over a table with rows stays blocked with the install's
 reason ("pg_background is not installed", reason class `missing_prerequisite`),
-and the engine's boot floor names that cause (`missing` = `pg_background`, or
-`data_move_libraries` for any other install failure), because no wait lifts it.
-The paired Phase 4 release requires `pg_background`.
-The re-own move (`rdr229-reown-repo-stems-from-curator`) is outside the scope,
-so the changeset that waits on it (`collections-001-2`) still applies at the
-second boot of a fresh install.
+and the engine's boot floor names the cause (`missing` = `pg_background`, or
+`data_move_libraries` for any other install failure, a lock timeout on the
+install among them) only for an allow-listed move over a table the probe read
+whole and found rows in: never on a probe error, with the switch off or on a
+read row security narrowed. The paired Phase 4 release requires `pg_background`.
+The re-own move (`rdr229-reown-repo-stems-from-curator`) is outside the list, so
+the changeset that waits on it (`collections-001-2`) still applies at the second
+boot of a fresh install that has the libraries, and not at all until they exist
+on one that has none; the floor does not wait for it. A one-role install (the
+migrating role is `nexus_svc`) reads no row of a FORCE row-secured table, so the
+guard refuses there and its floor holds, naming no library cause (the worker saw no row); Sam ruled
+(ask `rdr229-p40-one-role`, option 2, 2026-12-05) that an empty one-role install
+lifts, through an owner-read route for the check, built after this change.
 
 **Writers during a move.** The engine keeps writing while a move runs, so a
 new row can fall into a chunk already done. Three rules cover it. Writers

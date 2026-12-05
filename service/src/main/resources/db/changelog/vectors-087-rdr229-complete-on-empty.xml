@@ -21,6 +21,9 @@
     A move outside the scope stays open for the worker. The re-own move (rdr229-reown-repo-stems-from-curator) is outside it, so a fresh install still builds
     catalog_collections_live_tuple_uq (collections-001-2, which waits for that move) at its SECOND boot, once the worker has completed the move; P3.5b, gate 3 and
     the name-key drop move are in boot 1, the tuple index is not (Rdr229FreshInstallRenameRestartTest pins both).
+    A fresh install with no worker libraries (no pg_background) reaches the same end through the data-move worker instead of this step: DataMoveWorker finishes an
+    empty-table move on its own allow-list (the moves gate 3 waits on and the name-key drop move, DataMoveWorker#EMPTY_STORE_FINISHABLE) under this step's switch and
+    read guard, so what the stamp scope above leaves to the worker does not need the libraries when the store is empty.
 
     CAVEAT 1, a move whose on_complete has work (RDR-246, "Finishing a move"). A move registered complete never runs its verification or its on_complete through
     the worker. Verification of an empty table is vacuous. The on_complete is done HERE, and only for the one text that is nothing but work this step can do:
