@@ -2240,7 +2240,10 @@ Labels are compared as exact strings, with no Unicode normalization, so
 the NFC and NFD spellings of one word are two labels. The engine enforces
 the rule (`CollectionLabel`) on a new collection's registration, on a
 rename target that does not exist yet, on a re-embed target that does not
-exist yet, and on a new row in a catalog import. An existing row keeps its
+exist yet, and on a new row in a catalog import. A new row in a catalog
+import that carries the no-successor word `retired_no_successor` is refused
+under `not_reserved`; existing rows and a whole-tenant restore are exempt.
+An existing row keeps its
 label even if the rule refuses it, as item 8 says existing collections keep
 their names. The client checks it at the rename target and leaves
 registration to the engine. The rule may drop the conformant shape only
