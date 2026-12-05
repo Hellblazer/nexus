@@ -60,3 +60,4 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `conexus/README.md`: skill count 40 to 41 (RDR-262 Phase 1)
 
 ## Deferred to the next client release
+- `conexus/skills/mailbox/SKILL.md`: the template line says `session` is retired with `instance` (client stopped sending it in v8.6.0, the engine refuses it); deferred because the bead straddles `service/`: it ships with the engine half at the next paired release (RDR-253 Phase 2 step 7, nexus-hczdo.2.1)
