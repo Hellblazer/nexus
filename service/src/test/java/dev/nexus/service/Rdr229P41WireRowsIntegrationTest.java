@@ -211,6 +211,9 @@ class Rdr229P41WireRowsIntegrationTest extends AtomicWriteTestBase {
      * {@code superseded_by_id} CHECK is held back for) sends its STORED text from gate 3 too, never the marker and never {@code ''}: with no id there is
      * nothing to derive a successor from, and '' would read as live.
      */
+    private static final String CHECK_CHANGELOG = "db/changelog/vectors-068-collection-id-expand.xml";
+    private static final String CHECK_CHANGESET = "vectors-068-19";
+
     @Test
     void aTombstoneWithNoIdYetSendsItsStoredTextAtGate3() {
         int n = seq.incrementAndGet();
@@ -225,20 +228,19 @@ class Rdr229P41WireRowsIntegrationTest extends AtomicWriteTestBase {
         // The superseded_by_id CHECK ties a tombstone to an id on every new write, so the row this test needs (the rows the CHECK is held back
         // for on an install the stamp has not reached) is made with the CHECK off, and the CHECK is put back as it was.
         try (var c = pg.createConnection("")) {
+            c.setAutoCommit(true);
             var su = org.jooq.impl.DSL.using(c, org.jooq.SQLDialect.POSTGRES);
-            String def = su.fetchValue("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'catalog_collections_superseded_by_id_check'")
-                .toString();
-            su.execute("ALTER TABLE nexus.catalog_collections DROP CONSTRAINT catalog_collections_superseded_by_id_check");
+            PgContainerHelper.replayChangesetRollback(c, CHECK_CHANGELOG, CHECK_CHANGESET);
             try {
-                su.execute("UPDATE nexus.catalog_collections SET superseded_by = ?, superseded_by_id = NULL WHERE tenant_id = ? AND name = ?",
-                    text, TENANT, unstamped);
+                su.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.SUPERSEDED_BY, text).setNull(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID)
+                    .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.NAME.eq(unstamped)).execute();
                 assertWireText(unstamped, text);
             } finally {
-                su.execute("UPDATE nexus.catalog_collections SET superseded_by = '', superseded_by_id = NULL WHERE tenant_id = ? AND name = ?",
-                    TENANT, unstamped);
-                su.execute("ALTER TABLE nexus.catalog_collections ADD CONSTRAINT catalog_collections_superseded_by_id_check " + def);
+                su.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.SUPERSEDED_BY, "").setNull(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID)
+                    .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.NAME.eq(unstamped)).execute();
+                PgContainerHelper.replayChangeset(c, CHECK_CHANGELOG, CHECK_CHANGESET);
             }
-        } catch (java.sql.SQLException e) {
+        } catch (Exception e) {
             throw new IllegalStateException(e);
         }
     }
