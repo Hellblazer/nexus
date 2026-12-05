@@ -203,4 +203,68 @@ class Rdr229P41WireRowsIntegrationTest extends AtomicWriteTestBase {
         assertThat(row.get("superseded_by_id")).isNull();
         assertThat(row.get("superseded_by")).isEqualTo("");
     }
+
+    // ---- A8 fix round -------------------------------------------------------------------------------------------
+
+    /**
+     * F1: a tombstone the stamp has not reached (a non-blank {@code superseded_by}, a NULL {@code superseded_by_id}; the rows the
+     * {@code superseded_by_id} CHECK is held back for) sends its STORED text from gate 3 too, never the marker and never {@code ''}: with no id there is
+     * nothing to derive a successor from, and '' would read as live.
+     */
+    @Test
+    void aTombstoneWithNoIdYetSendsItsStoredTextAtGate3() {
+        int n = seq.incrementAndGet();
+        String unstamped = "code__p41unstamped" + n + "__minilm-l6-v2-384__v1";
+        String text = "code__p41-its-successor" + n + "__minilm-l6-v2-384__v1";
+        tenantScope.withTenant(TENANT, ctx -> {
+            PgContainerHelper.insertCollection(ctx, TENANT, unstamped);
+            PgContainerHelper.insertChunks(ctx, TENANT, unstamped, List.of(Chash.ofText("p41 " + unstamped).toHex()), List.of("t"),
+                List.of(new float[384]), List.of(Map.of()));
+            return null;
+        });
+        // The superseded_by_id CHECK ties a tombstone to an id on every new write, so the row this test needs (the rows the CHECK is held back
+        // for on an install the stamp has not reached) is made with the CHECK off, and the CHECK is put back as it was.
+        try (var c = pg.createConnection("")) {
+            var su = org.jooq.impl.DSL.using(c, org.jooq.SQLDialect.POSTGRES);
+            String def = su.fetchValue("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'catalog_collections_superseded_by_id_check'")
+                .toString();
+            su.execute("ALTER TABLE nexus.catalog_collections DROP CONSTRAINT catalog_collections_superseded_by_id_check");
+            try {
+                su.execute("UPDATE nexus.catalog_collections SET superseded_by = ?, superseded_by_id = NULL WHERE tenant_id = ? AND name = ?",
+                    text, TENANT, unstamped);
+                assertWireText(unstamped, text);
+            } finally {
+                su.execute("UPDATE nexus.catalog_collections SET superseded_by = '', superseded_by_id = NULL WHERE tenant_id = ? AND name = ?",
+                    TENANT, unstamped);
+                su.execute("ALTER TABLE nexus.catalog_collections ADD CONSTRAINT catalog_collections_superseded_by_id_check " + def);
+            }
+        } catch (java.sql.SQLException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private void assertWireText(String unstamped, String text) {
+        for (boolean gate : new boolean[] {false, true}) {
+            latched.set(gate);
+            assertThat(gated.getCollection(TENANT, unstamped).get("superseded_by")).as("getCollection, gate " + gate).isEqualTo(text);
+            assertThat(byName(vectors.collectionStats(TENANT)).get(unstamped).get("superseded_by")).as("stats, gate " + gate).isEqualTo(text);
+            assertThat(gated.getCollection(TENANT, unstamped).get("superseded_by_id")).as("no id to send").isNull();
+        }
+    }
+
+    /** The marker is the wire's word for "retired, no successor": a collection may not be registered under it (a user label, a NEW row). */
+    @Test
+    void aCollectionCannotBeRegisteredUnderTheNoSuccessorMarker() {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("name", MARKER);
+        m.put("content_type", "code");
+        m.put("owner_id", "p41");
+        m.put("embedding_model", "minilm-l6-v2-384");
+        m.put("model_version", "v1");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> gated.upsertCollection(TENANT, m, true))
+            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("reserved");
+        int written = tenantScope.withTenant(TENANT, ctx -> ctx.fetchCount(CATALOG_COLLECTIONS,
+            CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT).and(CATALOG_COLLECTIONS.NAME.eq(MARKER))));
+        assertThat(written).as("nothing was written").isZero();
+    }
 }

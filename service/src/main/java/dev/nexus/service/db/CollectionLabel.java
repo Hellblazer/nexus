@@ -121,6 +121,20 @@ public final class CollectionLabel {
     public static void validateUserLabel(String label) {
         validateShape(label);
         requireNotMinted(label);
+        requireNotReserved(label);
+    }
+
+    /** Whether {@code label} is the word the wire says for a retired collection with no live successor ({@link CollectionIdReads#NO_SUCCESSOR_LABEL}). */
+    public static boolean isReservedWord(String label) {
+        return CollectionIdReads.NO_SUCCESSOR_LABEL.equals(label);
+    }
+
+    /** Refuses the wire's no-successor marker as a label (RDR-229 P4.1 A8): a collection that held it would read as a retired one with no successor. */
+    public static void requireNotReserved(String label) {
+        if (isReservedWord(label)) {
+            throw new IllegalArgumentException("collection label " + quoted(label) + " is reserved: the engine says it for a retired "
+                + "collection that has no live successor");
+        }
     }
 
     /**

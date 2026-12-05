@@ -118,7 +118,8 @@ class CollectionLabelTest {
 
     private static String engineRule(String label) {
         return CollectionLabel.shapeBreach(label).map(CollectionLabel.Breach::rule)
-            .orElse(CollectionLabel.isMintedForm(label) ? "not_minted" : null);
+            .orElse(CollectionLabel.isMintedForm(label) ? "not_minted"
+                : CollectionLabel.isReservedWord(label) ? "not_reserved" : null);
     }
 
     @Test
@@ -128,6 +129,7 @@ class CollectionLabelTest {
         CASES.get("cases").forEach(c -> named.add(c.get("rule").isNull() ? "legal" : c.get("rule").asText()));
         java.util.Set<String> expected = new java.util.HashSet<>(CollectionLabel.shapeRules());
         expected.add("not_minted");
+        expected.add("not_reserved");
         expected.add("legal");
         assertThat(named).isEqualTo(expected);
     }
@@ -137,6 +139,7 @@ class CollectionLabelTest {
     void theEngineChecksTheClausesInTheTablesOrder() {
         List<String> order = new ArrayList<>(CollectionLabel.shapeRules());
         order.add("not_minted");
+        order.add("not_reserved");
         List<String> table = new ArrayList<>();
         CASES.get("rules").forEach(r -> table.add(r.asText()));
         assertThat(order).isEqualTo(table);
@@ -161,6 +164,8 @@ class CollectionLabelTest {
     @Test
     void theRefusalsNameTheirReason() {
         assertThatThrownBy(() -> CollectionLabel.validateUserLabel("c42")).hasMessageContaining("minted");
+        // RDR-229 P4.1 A8: the wire's no-successor marker is a word the engine says, never a label a collection may hold
+        assertThatThrownBy(() -> CollectionLabel.validateUserLabel(CollectionIdReads.NO_SUCCESSOR_LABEL)).hasMessageContaining("reserved");
         assertThatThrownBy(() -> CollectionLabel.validateUserLabel(repeat("é", 128))).hasMessageContaining("256 bytes");
         assertThatThrownBy(() -> CollectionLabel.validateUserLabel("a\u0001b")).hasMessageContaining("control");
     }

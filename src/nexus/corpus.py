@@ -102,6 +102,15 @@ def _label_is_not_minted_form(name: str) -> None:
         )
 
 
+def _label_is_not_reserved(name: str) -> None:
+    # RDR-229 P4.1 A8: the word the engine's wire says for a retired collection with no live successor (``superseded_by``); a label
+    # of it would read as that marker, so no collection may hold it (the engine's twin: CollectionLabel.requireNotReserved).
+    from nexus.db.rows.registry_rows import NO_SUCCESSOR_LABEL  # noqa: PLC0415 — deferred: corpus is imported at CLI start
+
+    if name == NO_SUCCESSOR_LABEL:
+        raise ValueError(f"collection label {name!r} is reserved: the engine says it for a retired collection that has no successor")
+
+
 #: The label rule's clauses, in the order they are checked, each under the rule name the engine gives it
 #: (``CollectionLabel.SHAPE_CLAUSES``, then ``requireNotMinted``; the name is the import report's ``rule`` on the
 #: wire). The order is the engine's, so a label that breaks two clauses gets the same refusal from both sides
@@ -117,6 +126,7 @@ _LABEL_CLAUSES: tuple[tuple[str, Callable[[str], None]], ...] = (
     ("no_comma", _label_has_no_comma),
     ("no_edge_whitespace", _label_has_no_edge_whitespace),
     ("not_minted", _label_is_not_minted_form),
+    ("not_reserved", _label_is_not_reserved),
 )
 
 #: The rule names of :data:`_LABEL_CLAUSES`, in order.
