@@ -4250,7 +4250,9 @@ its acceptance is that test green plus the census pin it lowers.
   re-embed target, and `TargetSelection.foreignOrigin` has none for the model of a source whose
   row cutover deleted (`reembed_jobs` holds no source model); retiring the second refuses a move
   that is accepted today, which is Sam's to rule. The routing class has been zero since P2.9, as P1.1's widened census
-  measures it.
+  measures it. The `taxonomy__` install census (item 4's paragraph on the routing helper) was not run at P4.3, so the
+  taxonomy handling stays migration-source, `ChunkKeyPlan.TAXONOMY_PREFIX` in the bypass set included, until a census
+  shows that no install holds a `taxonomy__` collection.
 - P4.4 At minor release N+1 after P3.9 (Open Item O1): old bundles refused with the
   re-export message naming the last version that imports them;
   `legacy_names` loses its bundle callers.
