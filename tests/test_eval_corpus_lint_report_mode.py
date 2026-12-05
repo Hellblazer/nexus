@@ -2,9 +2,9 @@
 # owner: plugin
 # guards: nexus-2jomg.1, nexus-7zup9; conexus/evals
 # class: A
-"""RDR-258 Phase 0 step 5 (nexus-2jomg.1): the eval corpus lint's two population counts are report mode, lines 45 and 175.
+"""RDR-258 Phase 0 step 5 (nexus-2jomg.1): the eval corpus lint's two population counts are report mode, lines 49 and 181 (raised from 45 and 175 for the tutorial cases, nexus-c3y18.10).
 
-The corpus holds 43 prompt files and 173 grader files (T2 ``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``, line 20). Each
+The corpus holds 47 prompt files and 179 grader files (T2 ``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``, line 20). Each
 lint test runs here against a fixture population: the line itself reports and passes, line+1 fails naming the check and the line, a
 fall reports. The frontmatter, bound and scaffold tests of the lint stay failing.
 """
@@ -37,10 +37,10 @@ def counted(request, monkeypatch):
             lint.GRADERS_ALARM_LINE, lambda n: monkeypatch.setattr(lint, "_population", lambda: (10, n)))
 
 
-def test_the_live_corpus_is_under_the_lines_of_45_and_175() -> None:
-    assert (lint.PROMPTS_ALARM_LINE, lint.GRADERS_ALARM_LINE) == (45, 175)
+def test_the_live_corpus_is_under_the_lines_of_49_and_181() -> None:
+    assert (lint.PROMPTS_ALARM_LINE, lint.GRADERS_ALARM_LINE) == (49, 181)
     prompts, graders = lint._population()
-    assert prompts <= 45 and graders <= 175 and lint._frontmatter_files()  # within the lines; the scan walked files
+    assert prompts <= 49 and graders <= 181 and lint._frontmatter_files()  # within the lines; the scan walked files
 
 
 def test_a_count_at_its_baseline_is_ok(counted) -> None:
@@ -85,8 +85,8 @@ def test_a_count_above_its_line_fails_naming_the_check_and_the_line(counted, ove
 
 
 def test_the_two_counts_are_judged_apart(monkeypatch) -> None:
-    monkeypatch.setattr(lint, "_population", lambda: (46, 100))
-    with pytest.raises(pytest.fail.Exception, match="46 eval prompt files is 1 above the alarm line 45"):
+    monkeypatch.setattr(lint, "_population", lambda: (50, 100))
+    with pytest.raises(pytest.fail.Exception, match="50 eval prompt files is 1 above the alarm line 49"):
         lint.test_eval_corpus_prompt_count_is_within_its_alarm_line()
     with pytest.warns(UserWarning):
         lint.test_eval_corpus_grader_count_is_within_its_alarm_line()
