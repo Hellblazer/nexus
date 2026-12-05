@@ -358,6 +358,12 @@ def test_a_floor_that_names_pg_background_is_a_warning_that_says_to_refresh_the_
     _never_red(list(rows.values()))
 
 
+def test_a_floor_that_names_data_move_libraries_says_a_lock_timeout_install_needs_an_engine_restart():
+    row = _by_label(_check(_floor_status(False, "gate3_latch", "data_move_libraries")))[BOOT_FLOOR_LABEL]
+    assert row.warn and not row.ok
+    assert any("lock timeout" in f and "restart the engine" in f for f in row.fix_suggestions)
+
+
 def test_a_floor_that_waits_for_something_else_is_information_and_a_held_floor_has_no_row():
     waiting = _by_label(_check(_floor_status(False, "gate3_latch")))[BOOT_FLOOR_LABEL]
     assert waiting.ok and not waiting.warn
