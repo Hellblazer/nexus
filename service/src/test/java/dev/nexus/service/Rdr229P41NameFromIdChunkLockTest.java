@@ -135,6 +135,9 @@ class Rdr229P41NameFromIdChunkLockTest {
                 renamer.setAutoCommit(false);
                 DSLContext wd = DSL.using(writer, SQLDialect.POSTGRES);
                 DSLContext rd = DSL.using(renamer, SQLDialect.POSTGRES);
+                // the writer is the service role under row-level security, as in production: a row lock needs UPDATE on the chunk and passes its policy
+                wd.set(DSL.name("role"), DSL.inline(PgContainerHelper.SVC_USERNAME)).execute();
+                wd.set(DSL.name("nexus.tenant"), DSL.inline(w.tenant)).execute();
                 assertThat(wd.execute(m.update().apply(wd))).as("%s: the child row moved, uncommitted", m.table()).isEqualTo(1);
 
                 rd.set(DSL.name("lock_timeout"), DSL.inline("300ms")).execute();
