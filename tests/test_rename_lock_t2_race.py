@@ -129,13 +129,16 @@ class TestCompleteAspectCascadeAtomicity:
     (before the cascade), ``document_aspects`` lands under exactly one collection.
     """
 
-    def test_complete_before_cascade_leaves_no_drift(
+    def test_a_row_written_before_the_rename_is_read_under_the_new_label(
         self, tmp_path: Path
     ) -> None:
-        """Deterministic ordering: complete_aspect fully, then cascade.
+        """Deterministic ordering: complete_aspect fully, then the rename.
 
-        document_aspects(OLD) is written, then the cascade renames it OLD->NEW. Final state
-        is consistent: one document_aspects row under NEW, nothing under OLD.
+        RDR-229 P4.0: the row follows the collection id, so the REGISTRY rename alone puts it under NEW and nothing under OLD;
+        the T2 cascade that follows is a no-op check that re-homes nothing (it 409s if the registry has not moved). This
+        test therefore pins the registry rename's effect on a row already written, and that the cascade after it is harmless
+        and reports 0 rows per table; it cannot tell a broken T2 cascade from a working one, because there is no data
+        for a cascade to move any more.
         """
         db_path = tmp_path / "memory.db"
         db = _make_db(db_path)
@@ -143,10 +146,11 @@ class TestCompleteAspectCascadeAtomicity:
             _register(_OLD)
             db.complete_aspect(_aspect_fields(_OLD, _SRC))
             _rename_in_registry(_OLD, _NEW)
-            db.rename_collection_cascade(old=_OLD, new=_NEW)
+            moved = db.rename_collection_cascade(old=_OLD, new=_NEW)
         finally:
             db.close()
 
+        assert not any(moved.values()), f"the cascade re-homed rows after the registry rename: {moved}"
         da_old, da_new = _aspect_presence(db_path, _OLD, _NEW, _SRC)
         assert not da_old, "document_aspects drifted: row left under OLD"
         assert da_new, "extraction not preserved under NEW"
