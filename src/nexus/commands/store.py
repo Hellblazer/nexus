@@ -967,6 +967,13 @@ def expire_cmd(dry_run: bool) -> None:
         if report.notes_tombstoned:
             n = report.notes_tombstoned
             click.echo(f"{n} {'note' if n == 1 else 'notes'} retired; {count} {'chunk' if count == 1 else 'chunks'} deleted.")
+    skipped = report.retired_collections_skipped
+    if skipped:
+        click.echo(
+            f"{len(skipped)} retired collection{' was' if len(skipped) == 1 else 's were'} not swept (the engine "
+            f"refuses a read of a retired collection that has no live successor): {', '.join(skipped)}",
+            err=True,
+        )
     if report.row_ttl_unattributed:
         click.echo(
             f"{report.row_ttl_unattributed} chunk(s) carry a lapsed TTL on the chunk row but are held by "
@@ -1137,7 +1144,13 @@ def export_cmd(
         out_dir = Path(output) if output else Path.cwd()
         if output and not out_dir.exists():
             out_dir.mkdir(parents=True, exist_ok=True)
+        from nexus.collection_errors import RetiredNoSuccessorError  # noqa: PLC0415 — deferred: CLI startup cost
+        from nexus.db.engine_errors.retired_rows import RetiredSkips  # noqa: PLC0415 — deferred: CLI startup cost
+
+        # RDR-229 R7: the engine refuses a by-label read of a retired collection that has no live successor. The
+        # listing cannot say which rows those are, so the export decides: it is reported below, never an ERROR line.
         collections_info = db.list_collections()
+        retired_skipped = RetiredSkips("store_export_all")
         if not collections_info:
             click.echo("No collections found.")
             return
@@ -1160,9 +1173,20 @@ def export_cmd(
                     f"{col_name}  ->  {out_path.name}"
                 )
                 total_exported += result["exported_count"]
+            except RetiredNoSuccessorError:
+                retired_skipped.add(col_name)
             except Exception as exc:  # noqa: BLE001 — per-collection export failure surfaced via click.echo, loop continues
                 click.echo(f"ERROR exporting {col_name}: {exc}", err=True)
-        click.echo(f"\nTotal: {total_exported} records across {len(collections_info)} collections.")
+        exported_n = len(collections_info) - len(retired_skipped.names)
+        click.echo(f"\nTotal: {total_exported} records across {exported_n} collections.")
+        if retired_skipped:
+            n = len(retired_skipped.names)
+            click.echo(
+                f"{n} retired collection{' was' if n == 1 else 's were'} "
+                f"not exported (the engine refuses a read of a retired collection that has no live successor): "
+                f"{', '.join(retired_skipped.names)}",
+                err=True,
+            )
     else:
         col_name = _resolve_bare_subject(collection, t3=db)
         out_path = Path(output) if output else Path(f"{safe_label_filename(col_name)}.nxexp")

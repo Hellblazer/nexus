@@ -67,8 +67,10 @@ import structlog
 # against a future local-redefinition drift.
 from nexus._log_safe_url import log_endpoint
 from nexus.collection_errors import (
+    RetiredNoSuccessorError,
     chunk_key_refused_error_from_body,
     label_reserved_error_from_body,
+    retired_no_successor_error_from_body,
     superseded_write_error_from_body,
 )
 from nexus.db.client_identity import client_identity_headers
@@ -524,6 +526,16 @@ def _numeric_timeout(value: Any) -> float | None:
         return float(value)
     read = getattr(value, "read", None)
     return float(read) if isinstance(read, (int, float)) else None
+
+
+class _RetiredNoSuccessorHttpError(RetiredNoSuccessorError, httpx.HTTPStatusError):
+    """:class:`RetiredNoSuccessorError` as this transport raises it: also the ``httpx.HTTPStatusError`` this 409 was
+    before the type existed, with its ``request`` and ``response``, so a caller that recovers from a 409 by catching the
+    status error (or a ``VectorServiceError``) still does, and the CLI boundary sees the specific type."""
+
+    def __init__(self, typed: RetiredNoSuccessorError, failure: httpx.HTTPStatusError) -> None:
+        RetiredNoSuccessorError.__init__(self, typed.name, typed.collection_id, engine_body=typed.engine_body)
+        httpx.HTTPStatusError.__init__(self, str(typed), request=failure.request, response=failure.response)
 
 
 class RefreshableHttpStoreMixin:
@@ -1436,8 +1448,8 @@ class RefreshableHttpStoreMixin:
         # nexus-mp8ys, nexus-i15oc: the engine refused a write to a retired collection
         # name: a chunk write (the combined write_many / append / append_many), or a
         # taxonomy, aspect, highlight or aspect-queue write. Typed, naming the
-        # successor. It is not an HTTPStatusError, so neither retry ladder in
-        # this mixin (both key on that type) can resend it.
+        # successor. The superseded and label_reserved types are not HTTPStatusErrors, and the retired
+        # no-successor one is a 409 that no ladder retries (both key on 502/503/504 and request_in_flight), so none is resent.
         if resp.status_code == 422:
             # nexus-6pfgb.66 (RDR-236 Phase 4): the engine refused chunk metadata keys on a chunk write
             # (append, append_many, write_many). Typed and final, like the 409s below: not an HTTPStatusError.
@@ -1454,6 +1466,12 @@ class RefreshableHttpStoreMixin:
                 superseded = None
             if superseded is not None:
                 raise superseded from failure
+            try:
+                retired = retired_no_successor_error_from_body(409, resp.json())
+            except Exception:  # noqa: BLE001 — an unreadable body is never this error; the generic 409 stands
+                retired = None
+            if retired is not None:  # RDR-229 R7: retired with no successor; a 409 either way, so no retry ladder resends it
+                raise _RetiredNoSuccessorHttpError(retired, failure) from failure
             try:
                 reserved = label_reserved_error_from_body(409, resp.json())
             except Exception:  # noqa: BLE001 — an unreadable body is never this error; the generic 409 stands

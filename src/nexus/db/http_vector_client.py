@@ -58,7 +58,8 @@ from nexus.db.gateway_backoff import (
 )
 from nexus.db.client_identity import client_identity_headers
 from nexus.db.expire_sweep import ExpireIncompleteError, ExpireReport, RetiredNote, sweep_expired  # noqa: F401 — the report types are re-exported: callers import them from here
-from nexus.collection_errors import chunk_key_refused_error_from_body, superseded_write_error_from_body
+from nexus.collection_errors import RetiredNoSuccessorError, chunk_key_refused_error_from_body, retired_no_successor_error_from_body, superseded_write_error_from_body
+from nexus.db.engine_errors.vector_errors import VectorServiceError  # noqa: F401 — defined in a leaf module so collection_errors can subclass it; re-exported here
 from nexus.db.engine_reasons import (
     QUARANTINE_RESTORE_BUSY_REASON,
     RENAME_BUSY_REASON,
@@ -2066,6 +2067,10 @@ def _post(path: str, body: dict, *, tenant: str = "default", timeout: float = 12
         _key_refused = chunk_key_refused_error_from_body(e.code, err)
         if _key_refused is not None:
             raise _key_refused from e
+        # RDR-229 R7: a read by label of a retired collection that names no successor (the same body, no successor).
+        _retired = retired_no_successor_error_from_body(e.code, err)
+        if _retired is not None:
+            raise _retired from e
         # nexus-8ooxn: a 401/403 body can echo the rejected credential;
         # redact where it enters the message so every renderer sees it gone.
         msg = f"POST {path} → HTTP {e.code}: {redact_credentials(str(err.get('error', err)))}"
@@ -2199,6 +2204,9 @@ def _get(path: str, *, tenant: str = "default", timeout: float = 30) -> Any:
             err = json.loads(body_bytes)
         except Exception:  # noqa: BLE001 — error-body decode is best-effort; fall back to raw bytes
             err = {"error": body_bytes.decode(errors="replace")}
+        _retired = retired_no_successor_error_from_body(e.code, err)
+        if _retired is not None:  # RDR-229 R7: see _post
+            raise _retired from e
         msg = f"GET {path} → HTTP {e.code}: {redact_credentials(str(err.get('error', err)))}"
         _unregistered = _unregistered_collection_message(e.code, err)
         if _unregistered:
@@ -2738,44 +2746,6 @@ def _take_embeddings(envelope: dict, payload: Any) -> None:
         decoded.append(raw)
     envelope["embedding_dim"] = dim
     envelope["result_embeddings"] = decoded
-
-
-class VectorServiceError(RuntimeError):
-    """Raised when the vector service returns an error.
-
-    ``code`` carries the HTTP status when the failure was an HTTP error
-    response (404 from an older service JAR, 422 model-unavailable, ...);
-    ``None`` for transport-level failures. Callers use it for
-    deployment-skew fallbacks (RDR-156 P3: /stats absent on a pre-catalog-005
-    JAR → fall back to /collections + /count).
-    """
-
-    def __init__(
-        self,
-        message: str,
-        *,
-        code: int | None = None,
-        edge_refusal: bool = False,
-        reason: str | None = None,
-        engine_body: dict | None = None,
-    ) -> None:
-        super().__init__(message)
-        self.code = code
-        #: The engine's decoded error body when it sent a JSON object, else
-        #: ``None``. A typed error carries fields beyond ``reason`` that a caller
-        #: acts on (``nothing_moved`` / ``audit_ids`` on the restore verb's
-        #: ``quarantine_restore_busy`` 503, nexus-wbfpw.55); a caller reads them
-        #: with ``.get`` since an older engine sends none of them.
-        self.engine_body = engine_body
-        #: nexus-bgvnx: the engine's stable machine-readable ``reason`` from a
-        #: typed error body (``unregistered_collection`` on the 422 for a
-        #: collection with no catalog row); ``None`` when the body carried
-        #: none, which includes every engine that predates the field.
-        self.reason = reason
-        #: nexus-1jtob: True when the EDGE (AWS ALB/WAF) generated this
-        #: response and the application never saw the request. Deterministic
-        #: in the request body — a caller must not retry it.
-        self.edge_refusal = edge_refusal
 
 
 class SensitivityExcludeUnavailable(VectorServiceError):
@@ -5198,6 +5168,9 @@ class HttpVectorClient:
     def get_by_id(self, collection: str, doc_id: str, *, sensitivity: Sensitivity) -> dict | None:
         """Fetch a single chunk by ID.
 
+        A collection retired with no live successor raises :class:`~nexus.collection_errors.RetiredNoSuccessorError`
+        (RDR-229 R7): that is not a missing chunk, so it is not read as one.
+
         ``sensitivity`` (RDR-243 Phase 2, nexus-rfvyy.7.8; see :meth:`search`): under ``exclude`` a chunk with a
         live sensitive owner is absent from the engine's answer and this returns ``None``. A refusal
         (:class:`SensitivityExcludeUnavailable`) is raised BEFORE the request, outside the ``try`` below that reads
@@ -5216,6 +5189,8 @@ class HttpVectorClient:
         self._stamp_sensitivity(request, sensitivity)
         try:
             result = _post("/v1/vectors/store-get", request, tenant=self._tenant)
+        except RetiredNoSuccessorError:
+            raise  # RDR-229 R7: a read of a retired collection with no live successor is refused, never "no such chunk"
         except VectorServiceError:
             return None
 
