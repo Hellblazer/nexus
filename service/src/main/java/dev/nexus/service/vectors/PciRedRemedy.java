@@ -29,6 +29,10 @@ final class PciRedRemedy {
         }
     }
 
+    /** The build's own parameters: what an index with no {@code build} in its anchor is taken to have. */
+    private static final PciCatalog.BuildParams DEFAULTS =
+        new PciCatalog.BuildParams(PciBuilderSession.BUILD_M, PciBuilderSession.BUILD_EF_CONSTRUCTION);
+
     /**
      * Whether a failed rebuild says nothing about the index: the statement lost to a lock or a deadlock, or the pass ended. Such a
      * failure is tried again at the next red-canary REINDEX; any other holds the index as {@code red_unfixed}.
@@ -55,7 +59,7 @@ final class PciRedRemedy {
                 // Never weaker than what the index already has on either number: a rebuild at the target's m with a lower
                 // ef_construction (or the reverse) would make part of the graph worse.
                 PciCatalog.BuildParams has = anchor.buildParams();
-                PciCatalog.BuildParams target = has == null ? choice.rebuildAt() : has.max(choice.rebuildAt());
+                PciCatalog.BuildParams target = (has == null ? DEFAULTS : has).max(choice.rebuildAt());
                 yield target.equals(has)
                     ? Decision.unfixable("rebuild_exhausted m=" + has.m() + " ef_construction=" + has.efConstruction())
                     : new Decision(Decision.Kind.REBUILD, target, 0, null);
