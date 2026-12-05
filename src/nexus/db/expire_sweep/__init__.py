@@ -287,7 +287,10 @@ def sweep_expired(client: HttpVectorClient, *, dry_run: bool = False) -> ExpireR
         return reader_box[0]
 
     try:
-        for entry in client.list_collections(routing=True):  # reads name and content_type only (nexus-mjmjl)
+        # RDR-229 P4.1 A8: a label is swept once, by its live row (a tombstone that shares it is the same label to the engine's read)
+        from nexus.db.rows.registry_rows import label_rows_map  # noqa: PLC0415 — deferred, as the other imports here
+
+        for entry in label_rows_map(client.list_collections(routing=True)).values():  # reads name and content_type only (nexus-mjmjl)
             name = entry.get("name", "")
             # RDR-204 Phase 3 repoint (nexus-ft04v.26), class (c): `entry`
             # already carries `content_type` when a catalog row backs this

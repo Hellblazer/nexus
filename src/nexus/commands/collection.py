@@ -2640,19 +2640,30 @@ def _reembed_all(
     )
 
 
-def _kept_tombstoned_job(db: object, name: str, row: dict) -> dict | None:
-    """The newest job on *name* when it ended ``done``/``kept_tombstoned`` and *name* is still superseded by its target."""
+def _kept_tombstoned_job(db: object, name: str, row: dict, reader: object | None = None) -> dict | None:
+    """The newest job on *name* when it ended ``done``/``kept_tombstoned`` and *name* is still superseded by its target.
+
+    "Superseded by its target" is :func:`nexus.reembed_job.superseded_by_target`, the rule ``--all`` uses (RDR-229 P4.1): the engine's
+    ``retired_no_successor`` marker stands for a successor that is gone, so it matches a target with no live row."""
+    from nexus.reembed_job import superseded_by_target  # noqa: PLC0415 — deferred to avoid import cycle / CLI startup cost
+
     try:
         jobs = db.reembed_status()  # type: ignore[attr-defined]
     except Exception:  # noqa: BLE001 — a hint only: an unreadable status leaves the plain refusal
         return None
     newest = next((j for j in jobs if j.get("source_collection") == name), None)
-    if (
-        newest is not None and newest.get("state") == "done" and newest.get("disposition") == "kept_tombstoned"
-        and newest.get("target_collection") == row.get("superseded_by")
-    ):
-        return newest
-    return None
+    if newest is None or newest.get("state") != "done" or newest.get("disposition") != "kept_tombstoned":
+        return None
+    target = str(newest.get("target_collection"))
+    target_rows: dict[str, dict] = {}
+    if reader is not None and row.get("superseded_by") != target:   # the row names no label of its own: the target's row decides
+        try:
+            target_row = reader.get_collection(target)  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001 — a hint only: an unreadable target row leaves the plain refusal
+            return None
+        if target_row is not None:
+            target_rows[target] = target_row
+    return newest if superseded_by_target(row, target, target_rows) else None
 
 
 def _reembed_cross_model(
@@ -2672,16 +2683,19 @@ def _reembed_cross_model(
         raise _reembed_job_error(exc) from exc
     if row is None:
         raise click.ClickException(f"collection {name!r} has no catalog row; there is nothing to move.")
-    if row.get("lifecycle_state") == "live" and is_superseded(row) and _kept_tombstoned_job(db, name, row) is not None:
+    if row.get("lifecycle_state") == "live" and is_superseded(row) and _kept_tombstoned_job(db, name, row, reader) is not None:
         raise click.ClickException(
             f"collection {name!r} is the superseded source of a re-embed job that kept it because tombstoned "
             f"documents still held it. Once they are purged or restored, `nx collection re-embed --all` re-enters "
             f"that job; NAME --to MODEL starts new jobs only."
         )
     if row.get("lifecycle_state") != "live" or is_superseded(row):
+        by = ""
+        if is_superseded(row):
+            # the engine's marker for a retired collection with no live successor is not a label (RDR-229 P4.1)
+            by = f", superseded by {successor_label(row)}" if successor_label(row) else ", retired with no successor"
         raise click.ClickException(
-            f"collection {name!r} is not a live, current collection ({row.get('lifecycle_state')}"
-            f"{', superseded by ' + str(row['superseded_by']) if is_superseded(row) else ''}); it is not re-embedded."
+            f"collection {name!r} is not a live, current collection ({row.get('lifecycle_state')}{by}); it is not re-embedded."
         )
     want = profile.get(str(row.get("content_type")))
     if want is None:

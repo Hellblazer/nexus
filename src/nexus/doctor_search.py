@@ -167,7 +167,12 @@ def _model_for_rows(rows: list[dict[str, Any]]) -> Callable[[str], str]:
     (``quarantine-docs``) means its origin's type. A collection whose row has no content type, or one that function does not know, is
     judged by its label as before.
     """
-    content_type = {str(r["name"]): str(r["content_type"]) for r in rows if r.get("name") and r.get("content_type")}
+    # RDR-229 P4.1 A8: a label reads its live row's content type, never a tombstone's that shares it
+    from nexus.db.rows.registry_rows import label_rows_map  # noqa: PLC0415 — deferred, as the other imports in this module
+
+    content_type = {
+        str(name): str(r["content_type"]) for name, r in label_rows_map(x for x in rows if x.get("name")).items() if r.get("content_type")
+    }
 
     def model_for(col: str) -> str:
         ct = content_type.get(col)

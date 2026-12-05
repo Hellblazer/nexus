@@ -259,11 +259,13 @@ def format_report(results: list[CollectionDrift], *, sample: int, seed: int) -> 
 def run_check_embeddings(*, sample: int, collections: tuple[str, ...], seed: int | None) -> None:
     """CLI entry for ``nx doctor --check-embeddings``."""
     from nexus.db import make_t3  # noqa: PLC0415 — deferred to avoid circular import
+    from nexus.db.rows.registry_rows import label_rows_map  # noqa: PLC0415 — deferred, as the other imports here
 
     run_seed = default_seed() if seed is None else seed
     try:
         t3 = make_t3()
-        listed = {str(c.get("name", "")): int(c.get("count", 0) or 0) for c in t3.list_collections()}
+        # RDR-229 P4.1 A8: a label lists once, as its live row (a tombstone that shares it has no chunks to sample)
+        listed = {name: int(row.get("count", 0) or 0) for name, row in label_rows_map(t3.list_collections()).items()}
     except Exception as exc:  # noqa: BLE001 — boundary: an unreadable tenant is a hard failure here
         click.echo(f"[✗] Embedding drift: T3 UNREADABLE ({type(exc).__name__}: {exc})")
         raise SystemExit(1) from exc

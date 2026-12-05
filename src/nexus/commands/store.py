@@ -301,7 +301,9 @@ def list_cmd(collection: str, limit: int, offset: int, docs: bool, reapable: boo
     else:
         scope, rows = _store_scope(collection, db, counts=True)
         if len(scope) > 1 and collection.strip() == "knowledge":
-            counts = {r["name"]: r.get("count", "?") for r in rows if isinstance(r, dict) and "name" in r}
+            from nexus.db.rows.registry_rows import label_rows_map  # noqa: PLC0415 — command-local import (RDR-229 P4.1 A8)
+
+            counts = {n: r.get("count", "?") for n, r in label_rows_map(r for r in rows if isinstance(r, dict) and "name" in r).items()}
             click.echo(f"{len(scope)} knowledge collections (pass one as --collection to list its entries):")
             for name in scope:
                 click.echo(f"  {name}  {counts.get(name, '?')} entries")
