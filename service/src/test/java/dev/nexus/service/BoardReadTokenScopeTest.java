@@ -428,7 +428,143 @@ class BoardReadTokenScopeTest {
         }
     }
 
+
+    // ── a board-read read writes nothing (no access tracking) ────────────────
+
+    @Test
+    void aBoardReadRead_recordsNoAccess_whereATenantGetDoes() throws Exception {
+        put(tenantAToken, "threads", "access-probe", "a row to read");
+        var before = accessOf("threads", "access-probe");
+
+        // Every read the credential has: /get, /all and /list.
+        assertThat(get(boardReadA, "/v1/memory/get?project=threads&title=access-probe").statusCode()).isEqualTo(200);
+        assertThat(get(boardReadA, "/v1/memory/all?project=threads").statusCode()).isEqualTo(200);
+        assertThat(get(boardReadA, "/v1/memory/list?project=threads").statusCode()).isEqualTo(200);
+        var afterBoardRead = accessOf("threads", "access-probe");
+        assertThat(afterBoardRead).as("board-read reads leave access_count and last_accessed untouched").isEqualTo(before);
+
+        // Control: the same /get as a tenant token does record an access, so the assertion above can fail.
+        assertThat(get(tenantAToken, "/v1/memory/get?project=threads&title=access-probe").statusCode()).isEqualTo(200);
+        var afterTenant = accessOf("threads", "access-probe");
+        assertThat(afterTenant.accessCount()).isEqualTo(before.accessCount() + 1);
+        assertThat(afterTenant.lastAccessed()).isNotEqualTo(before.lastAccessed());
+    }
+
+    @Test
+    void aBoardReadGet_returnsTheRowAsStored_notWithAnIncrementedCount() throws Exception {
+        put(tenantAToken, "asks", "access-shape", "{\"answer\":\"x\"}");
+        var stored = accessOf("asks", "access-shape");
+        JsonNode viaBoardRead = MAPPER.readTree(get(boardReadA, "/v1/memory/get?project=asks&title=access-shape").body());
+        assertThat(viaBoardRead.get("access_count").asInt()).isEqualTo(stored.accessCount());
+        JsonNode viaTenant = MAPPER.readTree(get(tenantAToken, "/v1/memory/get?project=asks&title=access-shape").body());
+        assertThat(viaTenant.get("access_count").asInt()).isEqualTo(stored.accessCount() + 1);
+    }
+
+    // ── every registered route, the encoded path ─────────────────────────────
+
+    /** Paths whose context carries no auth filter: a scope never reaches them. */
+    private static final java.util.Set<String> UNAUTHENTICATED_CONTEXTS = java.util.Set.of(
+        "/health", "/livez", "/version", "/v1/status", "/v1/install-ping");
+
+    @Test
+    void everyRegisteredContextOutsideMemory_refusesABoardReadBearer() throws Exception {
+        List<String> paths = registeredContextPaths();
+        assertThat(paths).as("the scan of the createContext calls found the contexts").hasSizeGreaterThanOrEqualTo(30)
+            .contains("/v1/catalog", "/v1/vectors", "/v1/service-tokens", "/v1/tuples", "/v1/memory", "/v1/plans",
+                "/v1/admin/manifest-labels-check");
+        int refused = 0;
+        for (String path : paths) {
+            if (UNAUTHENTICATED_CONTEXTS.contains(path) || path.equals("/v1/memory")) continue;
+            // A conditionally registered context (the test-only tenant reset) is absent here: its 404 is not a pass.
+            boolean conditional = path.equals(dev.nexus.service.http.TenantResetHandler.PATH);
+            for (String target : new String[] {path, path + "/x"}) {
+                for (String method : new String[] {"GET", "POST"}) {
+                    var req = TestHttp.request(base() + target).header("Authorization", "Bearer " + boardReadA)
+                        .header("Content-Type", "application/json")
+                        .method(method, "GET".equals(method) ? HttpRequest.BodyPublishers.noBody()
+                            : HttpRequest.BodyPublishers.ofString("{}")).build();
+                    var resp = http.send(req, HttpResponse.BodyHandlers.ofString());
+                    if (conditional && resp.statusCode() == 404) continue;
+                    assertThat(resp.statusCode()).as("%s %s: %s", method, target, resp.body()).isEqualTo(403);
+                    assertThat(resp.body()).as("%s %s names the scope", method, target).contains("'board-read'");
+                    refused++;
+                }
+            }
+        }
+        assertThat(refused).as("non-vacuity: the loop refused requests").isGreaterThanOrEqualTo(100);
+    }
+
+    @Test
+    void aPercentEncodedPath_isJudgedTheSameByBothLayers() throws Exception {
+        // The filter and the handler both read the DECODED path (getRequestURI().getPath()), so %6C is the letter l in both.
+        var plain = get(boardReadA, "/v1/memory/list?project=threads");
+        var encoded = get(boardReadA, "/v1/memory/%6Cist?project=threads");
+        assertThat(plain.statusCode()).isEqualTo(200);
+        assertThat(encoded.statusCode()).as("the encoded list route is the list route: %s", encoded.body()).isEqualTo(200);
+        assertThat(MAPPER.readTree(encoded.body())).isEqualTo(MAPPER.readTree(plain.body()));
+        // Encoding grants nothing: another project and a write route stay refused, by the filter's rule.
+        assertThat(get(boardReadA, "/v1/memory/%6Cist?project=secret").statusCode()).isEqualTo(403);
+        assertThat(get(boardReadA, "/v1/memory/%61ll?project=secret").statusCode()).isEqualTo(403);
+        assertThat(get(boardReadA, "/v1/memory/%67et?id=1").statusCode()).isEqualTo(403);
+        assertThat(sendAs(boardReadA, "POST", "/v1/memory/%70ut", Map.of(
+            "project", "threads", "title", "forged-encoded", "content", "x")).statusCode()).isEqualTo(403);
+        assertThat(get(tenantAToken, "/v1/memory/get?project=threads&title=forged-encoded").statusCode())
+            .as("nothing was written").isEqualTo(404);
+        // An encoded slash and a dot segment do not reach another route either.
+        assertThat(get(boardReadA, "/v1/memory/..%2Fcatalog?project=threads").statusCode()).isEqualTo(403);
+        assertThat(get(boardReadA, "/v1/memory/list%2F?project=threads").statusCode()).isEqualTo(403);
+    }
+
     // ── Helpers ───────────────────────────────────────────────────────────────
+
+    /** The memory row's access columns, read straight from the table (superuser: not through any route). */
+    private record Access(int accessCount, java.time.OffsetDateTime lastAccessed) {}
+
+    private Access accessOf(String project, String title) throws Exception {
+        try (Connection su = pg.createConnection("")) {
+            var row = DSL.using(su, SQLDialect.POSTGRES)
+                .select(dev.nexus.service.jooq.nexus.Tables.MEMORY.ACCESS_COUNT, dev.nexus.service.jooq.nexus.Tables.MEMORY.LAST_ACCESSED)
+                .from(dev.nexus.service.jooq.nexus.Tables.MEMORY)
+                .where(dev.nexus.service.jooq.nexus.Tables.MEMORY.TENANT_ID.eq(TENANT_A)
+                    .and(dev.nexus.service.jooq.nexus.Tables.MEMORY.PROJECT.eq(project))
+                    .and(dev.nexus.service.jooq.nexus.Tables.MEMORY.TITLE.eq(title)))
+                .fetchOne();
+            assertThat(row).as("%s/%s exists", project, title).isNotNull();
+            return new Access(row.value1(), row.value2());
+        }
+    }
+
+    /**
+     * Every path a {@code createContext} call in the engine registers, read from the sources of the four classes that make
+     * them: a string literal, a {@code Handler.PATH} constant (resolved by reflection), or a manifest check's path. An
+     * argument of any other shape fails the test, so a new form cannot be skipped silently.
+     */
+    private static List<String> registeredContextPaths() throws Exception {
+        java.nio.file.Path root = java.nio.file.Path.of("src", "main", "java", "dev", "nexus", "service");
+        var sources = List.of(root.resolve("NexusService.java"), root.resolve("TenantImportWiring.java"),
+            root.resolve("ManifestCheckWiring.java"), root.resolve("http").resolve("TenantDataRoutes.java"));
+        var call = java.util.regex.Pattern.compile("createContext\\(\\s*([^,]+?)\\s*,");
+        var constant = java.util.regex.Pattern.compile("(?:[\\w.]*\\.)?(\\w+)\\.(PATH|MARKER_PATH)");
+        var out = new java.util.LinkedHashSet<String>();
+        for (var src : sources) {
+            assertThat(src).as("source to scan").exists();
+            var m = call.matcher(java.nio.file.Files.readString(src));
+            while (m.find()) {
+                String arg = m.group(1);
+                if (arg.startsWith("\"") && arg.endsWith("\"")) {
+                    out.add(arg.substring(1, arg.length() - 1));
+                } else if (arg.equals("check.path()")) {
+                    for (var check : dev.nexus.service.db.ManifestCheck.values()) out.add(check.path());
+                } else {
+                    var c = constant.matcher(arg);
+                    assertThat(c.matches()).as("a createContext path argument of an unknown shape: %s in %s", arg, src).isTrue();
+                    Class<?> cls = Class.forName("dev.nexus.service.http." + c.group(1));
+                    out.add((String) cls.getField(c.group(2)).get(null));
+                }
+            }
+        }
+        return new ArrayList<>(out);
+    }
 
     private String base() {
         return "http://127.0.0.1:" + port;

@@ -126,17 +126,28 @@ public final class MemoryRepository {
      * @return the entry with updated access tracking, or empty if absent / RLS-filtered
      */
     public Optional<MemoryRecord> findByTitle(String tenant, String project, String title) {
+        return findByTitle(tenant, project, title, true);
+    }
+
+    /**
+     * {@link #findByTitle(String, String, String)} with the access tracking switchable (nexus-kp0xx): with
+     * {@code trackAccess=false} the row is read and returned unchanged, {@code access_count} and
+     * {@code last_accessed} untouched. The read-only {@code board-read} credential reads this way, so it writes nothing.
+     */
+    public Optional<MemoryRecord> findByTitle(String tenant, String project, String title, boolean trackAccess) {
         return tenantScope.withTenant(tenant, ctx -> {
             var opt = ctx.selectFrom(MEMORY)
                          .where(MEMORY.PROJECT.eq(project)
                              .and(MEMORY.TITLE.eq(title))
                              .and(NOT_QUARANTINED))
                          .fetchOptional();
-            opt.ifPresent(row -> {
-                trackAccess(ctx, row.getId());
-                row.setAccessCount(row.getAccessCount() + 1);
-                row.setLastAccessed(OffsetDateTime.now(ZoneOffset.UTC));
-            });
+            if (trackAccess) {
+                opt.ifPresent(row -> {
+                    trackAccess(ctx, row.getId());
+                    row.setAccessCount(row.getAccessCount() + 1);
+                    row.setLastAccessed(OffsetDateTime.now(ZoneOffset.UTC));
+                });
+            }
             return opt;
         });
     }
