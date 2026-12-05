@@ -191,5 +191,7 @@ def test_the_residue_row_and_the_census_on_a_local_engine(t2_service_env) -> Non
     assert nc[NOVER]["empty_fields"] == ["model_version"] and "legacy_grandfathered" not in nc[NOVER]
     assert nc[LABEL]["empty_fields"] == [] and nc[LABEL]["content_type"] == "docs"
     assert cj["minted_form_names"]["names"] == [MINTED]
-    assert cj["dangling_tombstones"]["rows"] == [{"name": OLD, "superseded_by": NEW}]
+    # RDR-229 P4.0: a fresh store has latched gate 3, so the tombstone's successor is read through its id. With NEW's row deleted the
+    # engine names no successor label and sends the R7 reason in its place; the census still counts the tombstone as dangling.
+    assert cj["dangling_tombstones"]["rows"] == [{"name": OLD, "superseded_by": "retired_no_successor"}]
     assert cj["dangling_tombstones"]["dangling"] == 1
