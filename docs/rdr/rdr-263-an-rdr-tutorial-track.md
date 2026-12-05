@@ -1157,9 +1157,10 @@ Expectations section, which says only that cost is the number that matters.
 - `src/nexus/procedures/research_add.lua` (`:52-70`).
 - `conexus/evals/README.md` (`:100-102`, `:172-196`).
 - T2 `nexus/rdr262-hand-run-2026-12-04` (rounds 1 to 6).
-- T2 `nexus/sam-ruling-rdr263-design-2026-12-05` (Sam's three rulings of 2026-12-05 at about
-  11:05 PST, Decisions 8 to 10; the record no longer holds the four answers of Decisions 1
+- T2 `nexus/sam-ruling-rdr263-design-2026-12-05` (Sam's four design answers, Decisions 1
   to 4).
+- T2 `nexus/sam-ruling-rdr263-design-r2-2026-12-05` (Sam's three rulings of 2026-12-05 at
+  about 11:05 PST, Decisions 8 to 10).
 - T2 `nexus/sam-ruling-rdr263-gate-r1-fixes-2026-12-05` (Sam's rulings after gate round 1).
 - T2 `nexus_rdr/263-gate-critique-2026-12-05-r1` (gate round 1).
 - T2 `nexus_rdr/263-research-1` to `-35`. Records 1-12, 13-17 and 18-35 were written by hand
@@ -1195,9 +1196,8 @@ Recorded in T2 `nexus/sam-ruling-rdr263-gate-r1-fixes-2026-12-05`, after gate ro
    1b, 2 to 7 with no `lesson_done:` line, and within a run, after a skip, the first id
    after the skipped one with none) replaces RDR-262's numbering and keeps its skip rule.
 
-Recorded in T2 `nexus/sam-ruling-rdr263-design-2026-12-05` (Sam, 2026-12-05 about 11:05 PST,
-"agree with all three, go ahead"; that record now holds these three rulings and no
-others):
+Recorded in T2 `nexus/sam-ruling-rdr263-design-r2-2026-12-05` (Sam, 2026-12-05 about
+11:05 PST, "agree with all three, go ahead"):
 
 8. Planning handoff: the sandbox skips it. Lesson 6 stops after accept and shows the
    planning command it would have run, plus a pointer to how planning works in a real
@@ -1221,5 +1221,5 @@ others):
 - 2026-12-05: research verify pass (Sam, `/conexus:rdr-research verify 263`): A2 and A4 verified by spike, A1 verified in part, A3 documented, A5 assumed; 263-research-7, -8 and -10 verified; records 13-17 added. No gate round yet.
 - 2026-12-05: gate round 1 BLOCKED; fixed Criticals 1-3 (author's rulings T2 nexus/sam-ruling-rdr263-gate-r1-fixes-2026-12-05) and Significants 3-6; research 263-research-18 to -27 (fixture amended to a round-1 PASSED gate, no fixture fix check).
 - 2026-12-05: fix check 263-fix-check-227b16ac93ef FAILED (1 BLOCKS-PLANNING); fixed the lesson pick rule, lesson 3's gate-record write, the T3 decline and lesson 5's fix_check: wording; research 263-research-28.
-- 2026-12-05: second fix check 263-fix-check-af355391fd94 PASSED (0 counted BLOCKS-PLANNING, 3 counted DISCOVER rows). Sam's three design rulings (T2 `nexus/sam-ruling-rdr263-design-2026-12-05`, about 11:05 PST) folded in: lesson 6 shows the planning handoff and runs no `bd` (Decision 8, 263-research-29, which also corrects 263-research-3 on accept's mandatory rule); the track is `/conexus:tutorial rdr`, a track argument on the RDR-262 skill, with the skill changes listed under Relationship and the lessons calling the `/conexus:rdr-*` commands except the gate's free path (Decision 9, 263-research-30, closes gate r1 Significant 1); the planted defect is a contradiction between two draft sections and the paid lesson-3 check is one Critical, with A6 listed (Decision 10, 263-research-31, closes gate r1 Significant 2).
+- 2026-12-05: second fix check 263-fix-check-af355391fd94 PASSED (0 counted BLOCKS-PLANNING, 3 counted DISCOVER rows). Sam's three design rulings (T2 `nexus/sam-ruling-rdr263-design-r2-2026-12-05`, about 11:05 PST) folded in: lesson 6 shows the planning handoff and runs no `bd` (Decision 8, 263-research-29, which also corrects 263-research-3 on accept's mandatory rule); the track is `/conexus:tutorial rdr`, a track argument on the RDR-262 skill, with the skill changes listed under Relationship and the lessons calling the `/conexus:rdr-*` commands except the gate's free path (Decision 9, 263-research-30, closes gate r1 Significant 1); the planted defect is a contradiction between two draft sections and the paid lesson-3 check is one Critical, with A6 listed (Decision 10, 263-research-31, closes gate r1 Significant 2).
 - 2026-12-05: closed the three counted DISCOVER rows: the within-run skip half of the pick rule (263-research-32), lesson 1b's `reset` route to a new sandbox name (263-research-33), the paid critic's T2 rows under project `<sandbox>` in the bound, the ledger and the cleanup Checks (263-research-34); fixed the Gap 2 wording and the Day 2 temporary-repository row (263-research-35).
