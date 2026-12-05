@@ -174,12 +174,11 @@ class DataMoveWorkerNoLibrariesIntegrationTest extends DataMoveIntegrationBase {
      */
     @Test
     void aProbeThatErrors_onALockHeldPastLockTimeout_finishesNothing_andNamesNoCause() throws Exception {
+        PgContainerHelper.installTestObjects(su);   // nexus_test.lock_table, the typed route to a LOCK statement
         register(LISTED, "four_key_plain", 50, 0);
         try (var holder = pg.createConnection("")) {
             holder.setAutoCommit(false);
-            try (var st = holder.createStatement()) {
-                st.execute("LOCK TABLE dm_test.four_key_plain IN ACCESS EXCLUSIVE MODE");
-            }
+            PgContainerHelper.lockTable(holder, table("dm_test", "four_key_plain"), PgContainerHelper.LockMode.ACCESS_EXCLUSIVE);
             worker.runCycle();
             holder.rollback();
         }

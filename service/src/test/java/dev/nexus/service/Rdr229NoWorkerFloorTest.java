@@ -102,11 +102,12 @@ class Rdr229NoWorkerFloorTest {
     void aFreshOneRoleInstallWithNoWorkerLibraries_liftsTheFloorInBoot1_andServesACollectionRoute() throws Exception {
         try (var engine = Rdr229RenameEngine.oneRoleWithoutLibraries().completeOnEmpty(true).bootFloor(true).productionSchedules(true)) {
             engine.boot();
-            try (java.sql.Connection c = java.sql.DriverManager.getConnection(engine.pg.getJdbcUrl(), PgContainerHelper.SVC_USERNAME, PgContainerHelper.SVC_PASSWORD);
-                 var st = c.createStatement();
-                 var rs = st.executeQuery("SELECT nexus.data_move_reads_every_row(to_regclass('nexus.catalog_collections'))")) {
-                rs.next();
-                assertThat(rs.getBoolean(1)).as("non-vacuity: the migrating role cannot read every registry row, so the read guard alone would refuse").isFalse();
+            try (java.sql.Connection c = java.sql.DriverManager.getConnection(engine.pg.getJdbcUrl(), PgContainerHelper.SVC_USERNAME, PgContainerHelper.SVC_PASSWORD)) {
+                Boolean reads = org.jooq.impl.DSL.using(c, org.jooq.SQLDialect.POSTGRES)
+                    .select(org.jooq.impl.DSL.function(org.jooq.impl.DSL.name("nexus", "data_move_reads_every_row"), org.jooq.impl.SQLDataType.BOOLEAN,
+                        org.jooq.impl.DSL.function("to_regclass", org.jooq.impl.SQLDataType.OTHER, org.jooq.impl.DSL.val("nexus.catalog_collections"))))
+                    .fetchOne(0, Boolean.class);
+                assertThat(reads).as("non-vacuity: the migrating role cannot read every registry row, so the read guard alone would refuse").isFalse();
             }
             boolean held = Rdr229RenameEngine.await(FLOOR_BOUND, () -> engine.floorState().held());
             assertThat(held).as("the floor lifts within %s on one role; still %s", FLOOR_BOUND, engine.floorState()).isTrue();
