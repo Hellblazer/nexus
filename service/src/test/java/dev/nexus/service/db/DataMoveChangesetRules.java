@@ -31,7 +31,8 @@ import java.util.regex.Pattern;
  * ({@code sqlFile}, a custom change). The test class states those limits next to the RDR's own.
  *
  * <p>Every finding has a kind, named {@code r1.*} (row DML), {@code r2.*} (boot scans on a table that grows),
- * {@code r3.*} (a destructive statement on a registered move's table) or {@code exemption}.
+ * {@code r3.*} (a destructive statement on a registered move's table), {@code r4.*} (a function called as a statement, whose body the rules cannot read)
+ * or {@code exemption}.
  */
 final class DataMoveChangesetRules {
 
@@ -47,6 +48,17 @@ final class DataMoveChangesetRules {
     static boolean growsWithUserData(String bareTable) {
         return bareTable.equals("chunks") || bareTable.startsWith("chunks_") || GROWING_TABLES.contains(bareTable);
     }
+
+    // ---- the one function a changeset may call ----------------------------------------------------------------------
+
+    /**
+     * The schema-qualified functions a changeset may call as a statement ({@code SELECT f(...)}, {@code PERFORM f(...)}, {@code CALL f(...)}). A function's
+     * body is invisible to every rule here, so a changeset that wraps data work in one passes them all; the shape is refused unless the function is named
+     * here. The one entry is {@code nexus.data_move_complete_on_empty} (RDR-229 P4.0 option C, nexus-p2m1x.34, vectors-087-2): a function that validates a
+     * move's own empty table's CHECKs from the names an allow-list read and completes the move, with every error caught. It is the RDR-246 rule 2 carve-out
+     * for boot-time VALIDATE on a table the rules list; no other function is allowed that way. Functions of {@code pg_catalog} are the server's own.
+     */
+    static final Set<String> ALLOWED_FUNCTION_STATEMENTS = Set.of("nexus.data_move_complete_on_empty");
 
     // ---- model -------------------------------------------------------------------------------------------------------
 
@@ -388,6 +400,7 @@ final class DataMoveChangesetRules {
         "^(?:(?:using \\w+|with \\([^)]*\\)|tablespace \\w+|on commit (?:drop|delete rows|preserve rows)) )*as\\b");
     private static final Pattern ADD_CONSTRAINT = Pattern.compile(
         "^add (?:constraint\\b|(?:primary key|unique|foreign key|check|exclude)\\b)");
+    private static final Pattern FUNCTION_CALL = Pattern.compile("^(?:select|perform|call) ((?:[a-z_][\\w$]*\\.)+[a-z_][\\w$]*) ?\\(");
     private static final Pattern NOT_VALID = Pattern.compile("\\bnot valid\\b");
     private static final Pattern VALIDATE = Pattern.compile("^validate constraint\\b");
     private static final Pattern SET_NOT_NULL = Pattern.compile("^alter (?:column )?" + IDENT + " set not null\\b");
@@ -664,6 +677,10 @@ final class DataMoveChangesetRules {
             if (SELECT_WORD.matcher(t).find()) findings.add(at("r1.insert-select", shown, target(INSERT_INTO, t), t));
         } else if (SELECT_INTO.matcher(t).find()) findings.add(at("r1.select-into", shown, null, t));
         else if (isCreateTableAs(t)) findings.add(at("r1.ctas", shown, null, t));
+        Matcher call = FUNCTION_CALL.matcher(t);
+        if (call.find() && !call.group(1).startsWith("pg_catalog.") && !ALLOWED_FUNCTION_STATEMENTS.contains(call.group(1))) {
+            findings.add(at("r4.function-wrapper", shown + " [" + call.group(1) + "]", null, t));
+        }
         Matcher alter = ALTER_TABLE.matcher(t);
         if (alter.matches()) {
             String table = bare(alter.group(1));
@@ -763,6 +780,7 @@ final class DataMoveChangesetRules {
      * {@code UPDATE chunks ... (SELECT ... FROM plans)}.
      */
     private static boolean lifts(String table, Finding f, Moves moves) {
+        if (f.kind().startsWith("r4.")) return false;   // an exemption names a small table, not a function whose body nothing reads
         if (GROWING_WORD.matcher(f.text()).find()) return false;
         for (String driven : moves.labelsByTable.keySet()) {
             if (namesTable(driven).matcher(f.text()).find()) return false;
