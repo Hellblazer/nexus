@@ -119,6 +119,15 @@ final class ImportTestEnv implements AutoCloseable {
         return serve(pg, null, false);
     }
 
+    /** The stamped pre-drop store ({@code bootPreDropStore}) served as it is, so a test can run the drop move's real {@code on_complete} itself, later. */
+    static ImportTestEnv startStampedPreDrop() throws Exception {
+        PostgreSQLContainer<?> pg = BootedSchema.startContainer();
+        try (Connection su = pg.createConnection("")) {
+            Rdr229PostDropSchemaFixture.bootPreDropStore(su);
+        }
+        return serve(pg, null, false);
+    }
+
     private static ImportTestEnv serve(PostgreSQLContainer<?> pg, dev.nexus.service.vectors.EmbedderRouter router, boolean oneRow) throws Exception {
         try (Connection su = pg.createConnection("")) {
             su.setAutoCommit(true);

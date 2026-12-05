@@ -305,7 +305,7 @@ public final class TenantExport {
      * collection by name; the drop move removes that column, and the key is then the collection id beside it ({@code chunks}:
      * {@code tenant_id, collection_id, chash, embedding_model}, the UNIQUE key the drop leaves; {@code chunk_orphaned_at}: its new primary
      * key). A key column whose name is not live and whose id twin is ({@link RestoreIdFill#idTwin}) is swapped for the twin, in place; any
-     * other key is returned as declared. Export pages and cursors, and the import's identity check, read the key through this.
+     * other key is returned as declared. The export's header, pages and cursors read the key through this; the import does not (it stages by the file's columns and fills the id twins itself, {@link RestoreIdFill}).
      */
     public static ExportTable keyedFor(ExportTable t, Collection<String> liveColumns) {
         List<Column> key = new ArrayList<>();
@@ -321,6 +321,19 @@ public final class TenantExport {
         }
         return !swapped ? t : new ExportTable(t.schema(), t.table(), t.exportClass(), t.reason(), key, t.reassignedId(), t.references(),
             t.triggers(), t.loadsAfter(), t.triggerMaintained(), t.notReferences(), t.seededKeys());
+    }
+
+    /**
+     * The key {@code t} has once every collection-name column of it is gone: {@link #keyedFor} against a store that holds only the id twins.
+     * A cursor the declared key does not decode may still be a cursor of this one (the drop move changes the key's types), so the export route
+     * accepts either before it opens a read; the read itself decodes against the key of its own snapshot.
+     */
+    public static List<Column> idTwinKey(ExportTable t) {
+        List<String> twins = new ArrayList<>();
+        for (Column c : t.primaryKey()) {
+            RestoreIdFill.idTwin(t.name(), c.name()).ifPresent(twins::add);
+        }
+        return keyedFor(t, twins).primaryKey();
     }
 
     /** {@code memory}, or {@code t1.scratch} for a table outside the {@code nexus} schema. */

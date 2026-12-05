@@ -59,11 +59,25 @@ public final class TenantExportReads {
 
     /** SQLSTATE of a statement cancelled by {@code statement_timeout} (the page's time budget). */
     private static final String QUERY_CANCELED = "57014";
+    private static final String UNDEFINED_COLUMN = "42703";
 
     /** The snapshot is gone: the session's holding transaction ended (closed, expired or its connection died). */
     public static final class SnapshotGoneException extends RuntimeException {
         public SnapshotGoneException(String snapshotId) {
             super("snapshot " + snapshotId + " no longer exists");
+        }
+
+        private SnapshotGoneException(String message, Throwable cause) {
+            super(message, cause);
+        }
+
+        /**
+         * A column the session's snapshot lists was dropped after it opened (RDR-229 P4.1's drop move commits while a session is open): the
+         * snapshot still shows the old shape, the statement is planned on the new one and fails 42703. The export cannot finish consistently;
+         * the client opens a new session, which reads the new shape.
+         */
+        static SnapshotGoneException schemaChanged(Throwable cause) {
+            return new SnapshotGoneException("the table's columns changed after this export session opened (a column was dropped); open a new session", cause);
         }
     }
 
@@ -403,6 +417,7 @@ public final class TenantExportReads {
             if (c instanceof SQLException s) {
                 if (QUERY_CANCELED.equals(s.getSQLState())) return new PageOverBudgetException(e);
                 if (LOCK_NOT_AVAILABLE.equals(s.getSQLState())) return new PageBusyException(e);
+                if (UNDEFINED_COLUMN.equals(s.getSQLState())) return SnapshotGoneException.schemaChanged(e);
             }
         }
         return null;

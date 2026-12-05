@@ -42,15 +42,18 @@ class Rdr229P41ExportTest {
     private static final String BGE = "bge-base-en-v15-768";
 
     private ImportTestEnv post2;
+    private ImportTestEnv pre;
 
     @BeforeAll
     void start() throws Exception {
         post2 = ImportTestEnv.startPostDrop(Shape.POST2);
+        pre = ImportTestEnv.startStampedPreDrop();
     }
 
     @AfterAll
     void stop() {
         if (post2 != null) post2.close();
+        if (pre != null) pre.close();
     }
 
     @Test
@@ -117,6 +120,70 @@ class Rdr229P41ExportTest {
             String snapshot = opened.session().snapshotId();
             assertThat(pagedKeys(sessions, snapshot, t, header, "chunks", 4, 4)).as("every chunk, in key order, across pages").isEqualTo(chunkKeys);
             assertThat(pagedKeys(sessions, snapshot, t, header, "chunk_orphaned_at", 2, 3)).as("every orphan row, in key order").isEqualTo(orphanKeys);
+        }
+    }
+
+    /**
+     * A cursor that decodes as neither the declared key nor its id twin is a 400 before any session read, on the store before the drop and on the
+     * one after it. A cursor of the declared (name) shape on a post-drop store passes that first check and is refused by the read's own decode
+     * against the key its snapshot has: still a 400, never a 500.
+     */
+    @Test
+    void aMalformedCursorIs400BeforeAndAfterTheDrop() throws Exception {
+        for (var env : List.of(pre, post2)) {
+            String tenant = env == pre ? "t-p41-bad-pre" : "t-p41-bad-post";
+            String token = env.newTenant(tenant);
+            var open = env.call("POST", "/v1/tenant/export", token);
+            assertThat(open.statusCode()).as(open.body()).isEqualTo(200);
+            String id = ImportTestEnv.json(open).get("session_id").asText();
+            String wrongArity = TenantExportKeys.encode(List.of("only-one-part"));
+            for (String after : List.of("!!not-base64", wrongArity)) {
+                var r = env.call("GET", "/v1/tenant/export/" + id + "/rows?table=chunks&after=" + ImportTestEnv.enc(after), token);
+                assertThat(r.statusCode()).as("%s: after=%s -> %s", tenant, after, r.body()).isEqualTo(400);
+                assertThat(r.body()).contains("malformed_after");
+            }
+            if (env == post2) {
+                String nameShaped = TenantExportKeys.encode(List.of(tenant, "docs__some-collection__m__v1", "aa", "bge-base-en-v15-768"));
+                var r = env.call("GET", "/v1/tenant/export/" + id + "/rows?table=chunks&after=" + ImportTestEnv.enc(nameShaped), token);
+                assertThat(r.statusCode()).as("a name-shaped cursor on the id key: %s", r.body()).isEqualTo(400);
+                assertThat(r.body()).contains("malformed_after");
+            }
+            assertThat(env.call("DELETE", "/v1/tenant/export/" + id, token).statusCode()).isEqualTo(200);
+        }
+    }
+
+    /**
+     * An export session open across the drop move's {@code on_complete}: the snapshot still shows {@code chunks.collection}, the statement is
+     * planned on the new shape and fails 42703. That is a 410 session_closed ("open a new session"), not a 500; a new session then exports.
+     */
+    @Test
+    void aSessionOpenAcrossTheDropIsGoneAndANewOneExports() throws Exception {
+        ImportTestEnv env = ImportTestEnv.startStampedPreDrop();
+        try {
+            String tenant = "t-p41-across";
+            String token = env.newTenant(tenant);
+            List<String> failures = new ArrayList<>();
+            env.su(ctx -> {
+                TenantExportBatteryTest.Seed.rows(ctx, tenant, 1, failures);
+                return null;
+            });
+            assertThat(failures).as("the seed").isEmpty();
+            var open = env.call("POST", "/v1/tenant/export", token);
+            assertThat(open.statusCode()).as(open.body()).isEqualTo(200);
+            String id = ImportTestEnv.json(open).get("session_id").asText();
+
+            try (var su = env.pg.createConnection("")) {
+                dev.nexus.service.datamove.P41RealDrop.apply(su);
+            }
+            var page = env.call("GET", "/v1/tenant/export/" + id + "/rows?table=chunks", token);
+            assertThat(page.statusCode()).as("a page of the session that was open when the drop committed: %s", page.body()).isEqualTo(410);
+            assertThat(page.body()).contains("session_closed").contains("open a new session");
+
+            ImportTestEnv.BackupFile file = env.export(token);
+            assertThat(file.rows("chunks")).as("a new session exports the chunks on the new shape").isPositive();
+            assertThat(columns(file, "chunks")).doesNotContain("collection");
+        } finally {
+            env.close();
         }
     }
 
