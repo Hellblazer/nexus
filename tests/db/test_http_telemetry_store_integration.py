@@ -53,10 +53,9 @@ from tests.db._service_fixture import (
     SERVICE_ROLES_SQL,
     create_tenant_token,
     pg_bin_dir,
-    register_collections,
-    rename_in_registry,
     spawn_service,
 )
+from tests.db._service_registry_ops import register_collections, rename_in_registry
 from tests._pg_ctl import pg_ctl_start
 
 # ── Prerequisite paths ────────────────────────────────────────────────────────
