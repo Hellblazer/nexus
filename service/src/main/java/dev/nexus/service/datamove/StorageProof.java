@@ -22,7 +22,8 @@ import org.jooq.impl.SQLDataType;
  *
  * <p><b>Conservative.</b> A table whose rows were all deleted and not yet vacuumed still has blocks and reads {@link Proof#HAS_PAGES}; so does a table with
  * a single row in one leaf of a partition tree (the parent's own heap is always empty, so the tree is summed). {@link Proof#HAS_PAGES} says the heap has
- * blocks, not that a row is live. A table or schema that is not there is {@link Proof#UNKNOWN}, never {@link Proof#EMPTY}.
+ * blocks, not that a row is live. A table or schema that is not there, and anything that is not an ordinary or partitioned table (a view has no heap),
+ * is {@link Proof#UNKNOWN}, never {@link Proof#EMPTY}.
  *
  * <p>The tree is walked through {@code pg_inherits}, {@value #MAX_DEPTH} levels deep (a chunks tree is root, model partition, tenant leaf); a deeper tree is
  * {@link Proof#UNKNOWN}.
@@ -52,29 +53,35 @@ final class StorageProof {
     /**
      * The proof for {@code schema.table}, on any session (the answer does not depend on the role's row visibility).
      *
-     * @return {@link Proof#EMPTY} when the root exists and no relation of its tree has a block; {@link Proof#HAS_PAGES} when one has; {@link Proof#UNKNOWN}
-     *         when the root is not there, or its tree is deeper than the proof reads
+     * @return {@link Proof#EMPTY} when the root is a table and no relation of its tree has a block; {@link Proof#HAS_PAGES} when one has;
+     *         {@link Proof#UNKNOWN} when the root is not there or not a table, or its tree is deeper than the proof reads
      */
-    static Proof of(DSLContext ctx, String schema, String table, int maxDepth) {
-        return of(ctx, schema, table);   // STUB: the fix honours maxDepth
+    static Proof of(DSLContext ctx, String schema, String table) {
+        return of(ctx, schema, table, MAX_DEPTH);
     }
 
-    static Proof of(DSLContext ctx, String schema, String table) {
+    /**
+     * As {@link #of(DSLContext, String, String)}, reading at most {@code maxDepth} partition levels below the root; a tree with a level below that is
+     * {@link Proof#UNKNOWN}, never {@link Proof#EMPTY}. (The walk's SQL function, {@code nexus.data_move_complete_on_empty}, recurses with no bound: the
+     * two agree wherever this answers, and this one declines a tree it cannot read to the end.)
+     */
+    static Proof of(DSLContext ctx, String schema, String table, int maxDepth) {
         var root = CLASS.as("root");
         var rn = NAMESPACE.as("rn");
-        Condition rootIsThere = text("rn", "nspname").eq(schema).and(text("root", "relname").eq(table));
+        Condition rootIsThere = text("rn", "nspname").eq(schema).and(text("root", "relname").eq(table))
+            .and(DSL.field(DSL.name("root", "relkind"), String.class).in(DSL.inline("r"), DSL.inline("p")));
         var rootJoin = DSL.selectOne().from(root).join(rn).on(col("rn", "oid").eq(col("root", "relnamespace")));
         if (!ctx.fetchExists(rootJoin.where(rootIsThere))) {
             return Proof.UNKNOWN;
         }
         if (ctx.fetchExists(DSL.selectOne().from(root).join(rn).on(col("rn", "oid").eq(col("root", "relnamespace")))
-                .where(rootIsThere).and(DSL.exists(chain(MAX_DEPTH + 1, null))))) {
+                .where(rootIsThere).and(DSL.exists(chain(maxDepth + 1, null))))) {
             return Proof.UNKNOWN;
         }
         var rel = CLASS.as("rel");
         Field<Long> size = DSL.function("pg_relation_size", SQLDataType.BIGINT, col("rel", "oid"), DSL.val("main"));
         Condition inTree = col("rel", "oid").eq(col("root", "oid"));
-        for (int d = 1; d <= MAX_DEPTH; d++) {
+        for (int d = 1; d <= maxDepth; d++) {
             inTree = inTree.or(DSL.exists(chain(d, col("rel", "oid"))));
         }
         boolean pages = ctx.fetchExists(DSL.selectOne().from(root)
