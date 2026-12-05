@@ -2028,7 +2028,7 @@ while the engine serves:
     not-retried read move to Phase 4, to P4.0 (bead nexus-p2m1x.34; Sam, ask
     `rdr229-r7-defer`, option 1, 2026-11-27, T2 `nexus/sam-ruling-rdr229-p3-mint-pin-and-fresh-rename-2026-11-27`; the split itself is Sam's
     "Split" and linda's, 2026-11-24; T2 `229-research-328`, `229-research-336`).
-    The acceptance that the chunks of a no-successor tombstone are readable by no route travels with them to P4.0, undecided (it goes back to Sam with R7). In Phase 3 a read by id is refused already (409, `CollectionRetiredNoSuccessorReadersTest`); a read by label is not (it answers 200). The per-reader
+    Sam accepted that the chunks of a no-successor tombstone are readable by no route (ask `r7-no-successor-unreadable`, option 1, 2026-12-04), and R7 landed on develop at ffcf776fae, ahead of P4.0's cut (Sam's ruling that RDR-229 work lands on develop, 2026-12-04, T2 `nexus/sam-ruling-rdr229-p4-on-develop-2026-12-04`). In Phase 3 a read by id was refused already (409, `CollectionRetiredNoSuccessorReadersTest`); a read by label was not (it answered 200). The per-reader
     tests over today's 409 shipped after the P3.5c landing line:
     `CollectionRetiredNoSuccessorReadersTest` sends the id of such a tombstone
     to every read route of the census (51 readers, in both gate states;
@@ -3775,7 +3775,7 @@ its acceptance is that test green plus the census pin it lowers.
     `retired_no_successor` reason, `HttpUtil.RETIRED_NO_SUCCESSOR_REASON`,
     `HttpUtil.java:980`), the typed client error (`RetiredNoSuccessorError`,
     `src/nexus/collection_errors.py:299`) and the client's not-retried read of
-    it. The acceptance that the chunks of a no-successor tombstone are readable by no route travels with them to P4.0, undecided (it goes back to Sam with R7). In Phase 3 a read by id is refused already (409, `CollectionRetiredNoSuccessorReadersTest`); a read by label is not (it answers 200). The per-reader tests Sam's wording put in
+    it. Sam accepted that the chunks of a no-successor tombstone are readable by no route (ask `r7-no-successor-unreadable`, option 1, 2026-12-04), and R7 landed on develop at ffcf776fae, ahead of P4.0's cut (Sam's ruling that RDR-229 work lands on develop, 2026-12-04, T2 `nexus/sam-ruling-rdr229-p4-on-develop-2026-12-04`). In Phase 3 a read by id was refused already (409, `CollectionRetiredNoSuccessorReadersTest`); a read by label was not (it answered 200). The per-reader tests Sam's wording put in
     this cut shipped after the landing line, over today's 409:
     `CollectionRetiredNoSuccessorReadersTest` (commits 21c4b06b57, 28fd6a73fe
     and 3904bdc8a7; its 51 readers in both gate states), beside the
@@ -4053,10 +4053,10 @@ its acceptance is that test green plus the census pin it lowers.
   completes `boot_work` carries the `rdr229-restart` notice and
   `rename_missing` stays `none`; after that one restart, gates 1 to 3,
   the name-key drop move and the floor follow in one process with no
-  further restart, and it then serves by the id. P4.0's cut also carries
-  R7's remainder, deferred from P3.5c (Sam, ask `rdr229-r7-defer`,
-  2026-11-27, T2 `nexus/sam-ruling-rdr229-p3-mint-pin-and-fresh-rename-2026-11-27`; bead nexus-p2m1x.34; the engine and
-  client halves are held on branches): the `RETIRED_NO_SUCCESSOR` marker on
+  further restart, and it then serves by the id. R7's remainder,
+  deferred from P3.5c (Sam, ask `rdr229-r7-defer`,
+  2026-11-27, T2 `nexus/sam-ruling-rdr229-p3-mint-pin-and-fresh-rename-2026-11-27`; bead nexus-p2m1x.34), landed on
+  develop at ffcf776fae ahead of P4.0's cut (Sam, 2026-12-04, T2 `nexus/sam-ruling-rdr229-p4-on-develop-2026-12-04`): the `RETIRED_NO_SUCCESSOR` marker on
   the wire; the typed client error for a chunk write to a no-successor
   tombstone (a released client gets a generic 409 today,
   `aspect_worker_tuples.py:729`, `corpus.py:2500`); the label-addressed read
