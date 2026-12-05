@@ -615,9 +615,10 @@ public final class ReembedHandler implements HttpHandler {
                 ? "source " + source + " is held by"
                 : "source " + source + " is the target of");
         }
-        // The row the job's target IS: after label reuse the label can name another collection, which is not it (RDR-229 P4.1 A8, I3).
-        Map<String, Object> targetRow = dev.nexus.service.db.SupersededByTarget.jobsTargetRow(
-            catalog.getCollection(tenant, earlier.targetCollection()), earlier.targetCollectionId());
+        // By LABEL, on purpose (RDR-229 P4.1 A8, I3): after label reuse the label can name another collection, which this check lets through,
+        // and the repository's re-entry (it locks both ends by their stored ids) then refuses with its own EndRefused body, "its target T is
+        // no longer registered", as it did before. The job's target IS matched by id where keptTombstonedJobOf decided to re-enter at all.
+        Map<String, Object> targetRow = catalog.getCollection(tenant, earlier.targetCollection());
         if (targetRow == null || !String.valueOf(targetRow.get("superseded_by")).isEmpty()) {
             throw new Reply(409, jsonOf(orderedMap(
                 "error", "job " + earlier.jobId() + " kept " + source + " superseded by " + earlier.targetCollection()

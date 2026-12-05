@@ -82,6 +82,8 @@ class ReembedRoutesTest {
     private RecordingExecutor executor;
     private HttpClient http;
     private final AtomicInteger seq = new AtomicInteger();
+    /** Gate 3, for the engine and the test's own repository alike; false but for the test that needs the wire's derived label. */
+    private final java.util.concurrent.atomic.AtomicBoolean latched = new java.util.concurrent.atomic.AtomicBoolean();
 
     /** An executor that records what is executed on it and runs none of it. */
     private static final class RecordingExecutor extends ScheduledThreadPoolExecutor {
@@ -167,12 +169,13 @@ class ReembedRoutesTest {
         cfg.setAutoCommit(true);
         svcDs = new HikariDataSource(cfg);
         scope = new TenantScope(svcDs);
-        catalog = new CatalogRepository(scope);
+        catalog = new CatalogRepository(scope, latched::get, dev.nexus.service.db.RenameGuard.open());
         jobs = new ReembedJobRepository(scope);
         executor = new RecordingExecutor();
         service = new NexusService(0, "reembed-routes-root", svcDs,
             new EmbedderRouter(new Fake(MINI, 384), "document"), null, null, null, null, null,
-            name -> name.equals("NX_ENGINE_LOCAL") ? "1" : null, () -> false, executor, null);
+            name -> name.equals("NX_ENGINE_LOCAL") ? "1" : null, () -> false, executor, null, latched::get,
+            () -> dev.nexus.service.datamove.RenameReadiness.Missing.NAME_KEY_DROP_MOVE);
         service.start();
         // One fake embedder serves one model; the routes read the served models from here so a test can serve the
         // three the other tests use. The real router is exercised by theRealRouterIsWhatTheRoutesReadByDefault.
@@ -1371,6 +1374,49 @@ class ReembedRoutesTest {
         assertThat(r.statusCode()).as(r.body()).isEqualTo(409);
         assertThat(json(r).get("error").toString()).contains("already superseded by somewhere-else");
         assertThat(job(t, first).state()).isEqualTo("done");
+    }
+
+    /**
+     * RDR-229 P4.1 A8, I3. Gate 3 has latched, the kept source's target was deleted (the source reads as retired with no successor: the marker),
+     * and the target's LABEL is taken by another collection. The handler must still find the job (the job's target is matched by the id the
+     * job recorded: a null there reads the live row of the label and says the source is not a kept source at all) and the re-entry is refused
+     * by the repository, which locks both ends by their stored ids, with its own body {error, job_id}: the handler's target check reads the
+     * label, which the retaking collection satisfies, and does not answer for it.
+     */
+    @Test
+    void aKeptSourceWhoseTargetLabelWasRetakenIsRefusedWithTheRepositorysBody() throws Exception {
+        Tn t = tenant("retaken");
+        UUID first = keptTombstonedLeg(t);
+        Long targetId = job(t, first).targetCollectionId();
+        assertThat(targetId).as("setup: the job recorded its target's id").isNotNull();
+        latched.set(true);
+        try {
+            // The target dies and its row goes, the source's own id standing in as "retired, no successor" (R7's convention); a direct write, as
+            // deleteCollection takes a successor's retired predecessors with it.
+            su(ctx -> {
+                ctx.deleteFrom(CATALOG_COLLECTIONS).where(CATALOG_COLLECTIONS.TENANT_ID.eq(t.tenant()))
+                    .and(CATALOG_COLLECTIONS.NAME.eq(t.tgt())).execute();
+                ctx.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, CATALOG_COLLECTIONS.COLLECTION_ID)
+                    .where(CATALOG_COLLECTIONS.TENANT_ID.eq(t.tenant())).and(CATALOG_COLLECTIONS.NAME.eq(t.src())).execute();
+                return null;
+            });
+            assertThat(catalog.getCollection(t.tenant(), t.src()).get("superseded_by"))
+                .as("setup: the source is retired with no successor, the wire's marker").isEqualTo("retired_no_successor");
+            register(t, t.tgt());
+            assertThat(((Number) catalog.getCollection(t.tenant(), t.tgt()).get("collection_id")).longValue())
+                .as("setup: the label now names another collection").isNotEqualTo(targetId);
+
+            var r = post(t, "/jobs", startBody(t.src()));
+
+            assertThat(r.statusCode()).as(r.body()).isEqualTo(409);
+            assertThat(json(r)).as("the repository's body, and only it").containsOnlyKeys("error", "job_id")
+                .containsEntry("job_id", first.toString())
+                .containsEntry("error", "job " + first + " cannot be re-entered: its target " + t.tgt()
+                    + " is no longer registered; the source is not re-entered");
+            assertThat(job(t, first).state()).as("nothing changed").isEqualTo("done");
+        } finally {
+            latched.set(false);
+        }
     }
 
     @Test

@@ -175,6 +175,40 @@ class ReembedCutoverTest extends ReembedFixture {
         assertThat(chunkCount(fx, fx.src())).as("the source keeps its chunks").isEqualTo(9);
     }
 
+    /**
+     * RDR-229 P4.1 A8, I3, the runner's half. Gate 3 has latched; the source reads as retired with no successor (the marker), its target was
+     * deleted and the target's LABEL is taken by another collection. A cutover that finds live documents in a source takes the skip
+     * (done_with_skips) unless the source is superseded by the job's target; here it is (the job recorded the target's id and no live row bears
+     * it), so the cutover sends the job back to running to move them. A null in place of the recorded id reads the live row the label names,
+     * finds the source "not superseded by it", and ends done_with_skips.
+     */
+    @Test
+    void aSourceRetiredWithNoSuccessorWhoseTargetLabelWasRetaken_isStillTheJobsSupersededSource_atCutover() {
+        Fx fx = pair("retaken");
+        seedDocs(fx, 2, 3);
+        Job started = startJob(fx, null, false);
+        assertThat(started.targetCollectionId()).as("setup: the job recorded its target's id").isNotNull();
+        Job cutover = inCutover(fx, started);
+        su(ctx -> {
+            ctx.deleteFrom(CATALOG_COLLECTIONS).where(CATALOG_COLLECTIONS.TENANT_ID.eq(fx.tenant())).and(CATALOG_COLLECTIONS.NAME.eq(fx.tgt())).execute();
+            ctx.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.SUPERSEDED_BY, fx.tgt())
+                .set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, CATALOG_COLLECTIONS.COLLECTION_ID)
+                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(fx.tenant())).and(CATALOG_COLLECTIONS.NAME.eq(fx.src())).execute();
+            return null;
+        });
+        register(fx.tenant(), fx.tgt());
+        var gated = new dev.nexus.service.db.CatalogRepository(scope, () -> true, dev.nexus.service.db.RenameGuard.open());
+        assertThat(gated.getCollection(fx.tenant(), fx.src()).get("superseded_by")).as("setup: the marker").isEqualTo("retired_no_successor");
+        assertThat(((Number) gated.getCollection(fx.tenant(), fx.tgt()).get("collection_id")).longValue())
+            .as("setup: the label names another collection").isNotEqualTo(started.targetCollectionId());
+        ReembedRunner runner = new ReembedRunner(jobs, reader, gated, moveSvc, () -> List.of(fx.tenant()), ONE_DOC_PER_BATCH);
+
+        runner.tick();
+
+        Job after = job(fx, cutover.jobId());
+        assertThat(after.state()).as("the source is the job's superseded source, so not the skip (%s)", after.lastError()).isEqualTo(RUNNING);
+    }
+
     @Test
     void candidatesLeftAtCutover_endDoneWithSkips_nothingIsSupersededOrDeleted() {
         Fx fx = pair("leftover");
