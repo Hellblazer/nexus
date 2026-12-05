@@ -539,6 +539,21 @@ public final class DataMoveWorker implements AutoCloseable {
         return true;
     }
 
+    /**
+     * The moves the worker may finish over an empty table with no worker libraries (RDR-229 P4.0, nexus-p2m1x.34): the closed set gate 3 waits on
+     * ({@link CompletionCheck.ReadSet#boot()}: the registry stamp moves, the FK-twin validations, the two swaps, the child validations and the
+     * quarantine-origin backfill) and the name-key drop move. Any other move stays at the preflight.
+     */
+    static final Set<String> EMPTY_STORE_FINISHABLE = emptyStoreFinishable();
+
+    private static Set<String> emptyStoreFinishable() {
+        var labels = new HashSet<String>();
+        labels.addAll(CompletionCheck.ReadSet.boot().gate1Labels());
+        labels.addAll(CompletionCheck.ReadSet.boot().gate2Labels());
+        labels.add(NameKeyDropMove.LABEL);
+        return Set.copyOf(labels);
+    }
+
     /** Labels whose last pass found no worker libraries and a driving table with rows: they wait for a bundle that has pg_background. */
     private final Set<String> libraryBlocked = java.util.concurrent.ConcurrentHashMap.newKeySet();
 

@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+package dev.nexus.service.datamove;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import dev.nexus.service.PgContainerHelper;
+import dev.nexus.service.db.DmlUtilsInstaller;
+import dev.nexus.service.vectors.LeafIndexPass;
+import dev.nexus.service.vectors.Rdr229SwapMove;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+/**
+ * RDR-229 P4.0 (nexus-p2m1x.34), fix round r1: what the worker does with no worker libraries. A move on the closed allow-list
+ * ({@link DataMoveWorker#EMPTY_STORE_FINISHABLE}) over an empty table is finished through the finisher with no run, when the switch is on and
+ * the emptiness read sees every row; every other case stays blocked at the preflight, and the cause the boot floor names
+ * ({@link DataMoveWorker#libraryCause}) is present only when an allow-listed move was blocked over rows the probe saw.
+ *
+ * <p>The finisher here records the labels it is handed and leaves the move open: whether a move was FINISHED is what the worker did, and the
+ * finish's own work is the reviewed finisher's ({@code Rdr229NoWorkerFloorTest} walks it end to end).
+ */
+class DataMoveWorkerNoLibrariesIntegrationTest extends DataMoveIntegrationBase {
+
+    /** An allow-listed label: the registry's own stamp move. */
+    private static final String LISTED = StampLabels.all().get(0);
+
+    private final List<String> finished = new CopyOnWriteArrayList<>();
+    private DataMoveWorker worker;
+    private DmlUtilsInstaller noLibs;
+
+    @BeforeEach
+    void noLibraries() throws Exception {
+        DataMoveTestFixtures.dropLibraryRoles(su);
+        var installer = installed();
+        noLibs = installer;
+        assertThat(installer.status().state()).as("non-vacuity: no worker libraries").isEqualTo(DmlUtilsInstaller.State.SKIPPED);
+        PgContainerHelper.setCompleteOnEmpty(su, true);
+        finished.clear();
+        MoveFinisher recording = context -> {
+            finished.add(context.move().label());
+            return MoveFinisher.Result.leftOpen();
+        };
+        worker = worker(installer, null, FailureHandler.BLOCK_ALWAYS, recording);
+    }
+
+    private void emptyTable(String table) {
+        ctx().deleteFrom(table("dm_test", table)).execute();
+        assertThat(ctx().fetchCount(table("dm_test", table))).as("non-vacuity: %s is empty", table).isZero();
+    }
+
+    private void blockedAndNotFinished(String label) {
+        assertThat(worker.runCycle()).isEqualTo(1);
+        assertThat(finished).as("the move was not finished").isEmpty();
+        assertThat(worker.states().state(label).orElseThrow().kind()).isEqualTo(MoveStates.Kind.BLOCKED);
+    }
+
+    // ---- the allow-list -------------------------------------------------------------------------------------------
+
+    @Test
+    void theAllowList_isTheMovesGate3WaitsOnAndTheNameKeyDropMove_andNothingElse() {
+        Set<String> expected = new HashSet<>(StampLabels.all());
+        expected.addAll(FkTwins.labels());
+        expected.add(LeafIndexPass.swapLabel("chunks"));
+        expected.add(LeafIndexPass.swapLabel("taxonomy_centroids"));
+        Rdr229SwapMove.CHILD_TABLES.forEach(t -> expected.add(Rdr229SwapMove.validationLabel(t)));
+        expected.add(QuarantineOriginBackfill.LABEL);
+        expected.add(NameKeyDropMove.LABEL);
+        assertThat(DataMoveWorker.EMPTY_STORE_FINISHABLE).containsExactlyInAnyOrderElementsOf(expected);
+        assertThat(DataMoveWorker.EMPTY_STORE_FINISHABLE).as("literal pins, so a rename of a constant cannot move the list unseen")
+            .contains("rdr229-name-key-drop", "rdr229-quarantine-origin-id", "rdr229-swap-chunks", "rdr229-swap-taxonomy_centroids")
+            .allMatch(l -> l.startsWith("rdr229-"));
+        List<String> membersOutsideTheRead = new ArrayList<>(DataMoveWorker.EMPTY_STORE_FINISHABLE);
+        membersOutsideTheRead.removeAll(CompletionCheck.ReadSet.boot().gate1Labels());
+        membersOutsideTheRead.removeAll(CompletionCheck.ReadSet.boot().gate2Labels());
+        assertThat(membersOutsideTheRead).as("beyond gate 3's read set, only the drop move").containsExactly(NameKeyDropMove.LABEL);
+    }
+
+    // ---- what is finished -----------------------------------------------------------------------------------------
+
+    @Test
+    void anAllowListedMoveOverAnEmptyTable_isFinishedWithNoLibraries_andNamesNoCause() {
+        emptyTable("tenant_plain");
+        register(LISTED, "tenant_plain", 50, 0);
+        assertThat(worker.runCycle()).isEqualTo(1);
+        assertThat(finished).containsExactly(LISTED);
+        assertThat(worker.libraryCause()).as("a move that finished waits on nothing").isEmpty();
+    }
+
+    @Test
+    void aMoveOffTheAllowList_overAnEmptyTable_staysBlocked_andNamesNoCause() {
+        emptyTable("tenant_plain");
+        register("some-other-move", "tenant_plain", 50, 0);
+        blockedAndNotFinished("some-other-move");
+        assertThat(worker.libraryCause()).as("not a move the floor waits on").isEmpty();
+    }
+
+    // ---- what names the cause -------------------------------------------------------------------------------------
+
+    @Test
+    void anAllowListedMoveOverRowsTheProbeSaw_staysBlocked_andNamesTheCauseTheInstallGives() {
+        register(LISTED, "four_key_plain", 50, 0);
+        blockedAndNotFinished(LISTED);
+        String reason = noLibs.status().reason();
+        assertThat(worker.libraryCause()).contains(DataMoveWorker.causeOf(reason)).contains(BootFloor.DATA_MOVE_LIBRARIES);
+    }
+
+    @Test
+    void withTheSwitchOff_anEmptyAndAPopulatedTable_stayBlocked_andNameNoCause() throws Exception {
+        PgContainerHelper.setCompleteOnEmpty(su, false);
+        emptyTable("tenant_plain");
+        register(LISTED, "tenant_plain", 50, 0);
+        blockedAndNotFinished(LISTED);
+        assertThat(worker.libraryCause()).as("the switch is off: the probe did not run, so no rows were seen").isEmpty();
+        PgContainerHelper.setCompleteOnEmpty(su, true);
+    }
+
+    @Test
+    void aReadRowSecurityNarrows_staysBlocked_andNamesNoCause() {
+        register(LISTED, "forced_noread", 50, 0);
+        assertThat(ctx().fetchCount(table("dm_test", "forced_noread"))).as("non-vacuity: the table has rows").isPositive();
+        blockedAndNotFinished(LISTED);
+        assertThat(worker.libraryCause()).as("a narrowed read says nothing of the rows").isEmpty();
+    }
+
+    @Test
+    void aMoveWhoseDrivingTableIsMissing_staysBlocked_andNamesNoCause() {
+        DataMoveTestFixtures.registerOn(ctx(), LISTED, "dm_test", "no_such_table", 50, 0, null, "stamp-template.sql");
+        blockedAndNotFinished(LISTED);
+        assertThat(worker.libraryCause()).isEmpty();
+    }
+
+    // ---- the label leaves when its move does ----------------------------------------------------------------------
+
+    @Test
+    void theCauseGoesWhenTheMoveIsPaused() {
+        register(LISTED, "four_key_plain", 50, 0);
+        blockedAndNotFinished(LISTED);
+        assertThat(worker.libraryCause()).as("non-vacuity: named while blocked").isPresent();
+        DataMoveTestFixtures.pause(ctx(), LISTED, true);
+        worker.runCycle();
+        assertThat(worker.libraryCause()).as("a paused move is waiting on an operator, not on the libraries").isEmpty();
+    }
+
+    @Test
+    void theCauseGoesWhenTheMoveIsNoLongerOpen() {
+        register(LISTED, "four_key_plain", 50, 0);
+        blockedAndNotFinished(LISTED);
+        assertThat(worker.libraryCause()).as("non-vacuity: named while blocked").isPresent();
+        ctx().deleteFrom(table("nexus", "data_moves")).where(LABEL.eq(LISTED)).execute();
+        worker.runCycle();
+        assertThat(worker.libraryCause()).isEmpty();
+    }
+
+    // ---- the mapping ----------------------------------------------------------------------------------------------
+
+    @Test
+    void causeOf_namesPgBackgroundOnlyForTheExactReason() {
+        assertThat(DataMoveWorker.causeOf("pg_background is not installed")).isEqualTo(BootFloor.PG_BACKGROUND);
+        assertThat(DataMoveWorker.causeOf("no separate admin role (NX_DB_ADMIN_* unset): the engine's one role holds no x grant"))
+            .isEqualTo(BootFloor.DATA_MOVE_LIBRARIES);
+        assertThat(DataMoveWorker.causeOf("library role dml_utils_owner is missing")).isEqualTo(BootFloor.DATA_MOVE_LIBRARIES);
+        assertThat(DataMoveWorker.causeOf("a library changelog failed: lock timeout")).isEqualTo(BootFloor.DATA_MOVE_LIBRARIES);
+    }
+}
