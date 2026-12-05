@@ -14,12 +14,19 @@ import httpx
 import pytest
 from click.testing import CliRunner
 
+import io
+import urllib.error
+
+import nexus.db.http_vector_client as hv
 from nexus.cli import main
 from nexus.collection_errors import EngineBootFloorError, boot_floor_error_from_body
 from nexus.db import gateway_hold
+from nexus.db.gateway_backoff import _GATEWAY_RETRY_SLEEPS, BOOT_FLOOR_WAIT_S, boot_floor_schedule
+from nexus.db.t2 import _refreshable_client as mod
 from nexus.db.engine_reasons import BOOT_FLOOR_REASON
 from nexus.db.http_vector_client import VectorServiceError
 from tests._cli_tree import missing_commands, named_commands
+from tests._module_seam import module_time
 
 
 def _body(*missing: str) -> dict:
@@ -103,3 +110,110 @@ def test_another_503_keeps_its_own_error() -> None:
     finally:
         main.commands.pop("zz-other", None)
     assert "migration-only" not in result.output
+
+
+# ── RDR-229 P4.0 (nexus-p2m1x.34): the client waits out the floor ───────────────────────────────────────────────────
+#
+# A fresh install lifts the floor within seconds of ready, but a client that arrives first meets 503 boot_floor. The
+# gateway schedule alone (2 + 5 + 10 s) gave up after about 17 s; a 503 with this reason is a known, bounded wait, so the
+# client keeps asking at the engine's Retry-After for up to BOOT_FLOOR_WAIT_S in total, then raises the typed error.
+
+_FLOOR_BODY = b'{"error":"the engine is serving migration-only","reason":"boot_floor","missing":["gate3_latch"]}'
+
+
+def _floor_503_then_ok(floor_503s: int, raise_exc, ok: object = None):
+    calls: list[int] = []
+
+    def fake_once(*_a, **_k):
+        calls.append(1)
+        if len(calls) <= floor_503s:
+            raise raise_exc()
+        return ok if ok is not None else {"ok": True}
+
+    return calls, fake_once
+
+
+def test_the_wait_is_bounded_at_about_a_minute_and_paced_by_the_engines_retry_after() -> None:
+    assert 55.0 <= BOOT_FLOOR_WAIT_S <= 65.0
+    schedule = boot_floor_schedule(5.0)
+    assert schedule[-1] is None
+    assert all(s == 5.0 for s in schedule[:-1])
+    assert BOOT_FLOOR_WAIT_S - 5.0 < sum(s for s in schedule if s is not None) <= BOOT_FLOOR_WAIT_S
+    assert boot_floor_schedule(None)[0] == 5.0, "no Retry-After: the engine's own default"
+    assert boot_floor_schedule(0.0)[0] >= 1.0, "never a busy loop"
+    assert boot_floor_schedule(600.0)[0] <= 30.0, "never longer than the whole bound allows a retry for"
+
+
+def test_the_t2_client_keeps_asking_through_a_floor_that_lifts_after_half_a_minute(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path))
+    sleeps: list[float] = []
+    module_time(monkeypatch, mod).sleep = sleeps.append
+    store = mod.RefreshableHttpStoreMixin(base_url="http://127.0.0.1:9", _token="t")
+    request = httpx.Request("GET", "http://127.0.0.1:9/v1/catalog/collections/list")
+    calls, fake_once = _floor_503_then_ok(7, lambda: httpx.HTTPStatusError(
+        "503", request=request,
+        response=httpx.Response(503, headers={"Retry-After": "5"}, content=_FLOOR_BODY, request=request)))
+    monkeypatch.setattr(store, "_request_once", fake_once)
+    assert store._once_with_gateway_retry("GET", "/v1/catalog/collections/list") == {"ok": True}
+    assert len(calls) == 8, "seven refusals and the answer: past the 3 retries the ordinary schedule allows"
+    assert sleeps == [5.0] * 7
+    assert not (tmp_path / "gateway_hold.json").exists() and not list(tmp_path.glob("*hold*")), "the floor holds no other client"
+
+
+def test_the_t2_client_gives_up_after_about_a_minute_and_the_boundary_names_the_floor(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path))
+    sleeps: list[float] = []
+    module_time(monkeypatch, mod).sleep = sleeps.append
+    store = mod.RefreshableHttpStoreMixin(base_url="http://127.0.0.1:9", _token="t")
+    request = httpx.Request("GET", "http://127.0.0.1:9/v1/catalog/collections/list")
+    calls, fake_once = _floor_503_then_ok(10_000, lambda: httpx.HTTPStatusError(
+        "503", request=request,
+        response=httpx.Response(503, headers={"Retry-After": "5"}, content=_FLOOR_BODY, request=request)))
+    monkeypatch.setattr(store, "_request_once", fake_once)
+    with pytest.raises(httpx.HTTPStatusError) as caught:
+        store._once_with_gateway_retry("GET", "/v1/catalog/collections/list")
+    assert 55.0 <= sum(sleeps) <= 65.0, sum(sleeps)
+    assert len(calls) == len(sleeps) + 1
+    err = boot_floor_error_from_body(503, {"reason": "boot_floor", "missing": ["gate3_latch"]})
+    assert err is not None and "migration-only" in str(err), "what the CLI boundary then says"
+    assert caught.value.response.status_code == 503
+
+
+def test_a_plain_edge_503_keeps_the_short_schedule(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path))
+    sleeps: list[float] = []
+    module_time(monkeypatch, mod).sleep = sleeps.append
+    store = mod.RefreshableHttpStoreMixin(base_url="http://127.0.0.1:9", _token="t")
+    request = httpx.Request("GET", "http://127.0.0.1:9/v1/x")
+    calls, fake_once = _floor_503_then_ok(10_000, lambda: httpx.HTTPStatusError(
+        "503", request=request, response=httpx.Response(503, content=b"<html>503</html>", request=request)))
+    monkeypatch.setattr(store, "_request_once", fake_once)
+    with pytest.raises(httpx.HTTPStatusError):
+        store._once_with_gateway_retry("GET", "/v1/x")
+    assert len(calls) == len(_GATEWAY_RETRY_SLEEPS) + 1, "an overloaded edge is not given the floor's minute"
+
+
+def test_the_t3_client_keeps_asking_through_a_floor_that_lifts_after_half_a_minute(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path))
+    sleeps: list[float] = []
+    module_time(monkeypatch, hv).sleep = sleeps.append
+    calls, fake_once = _floor_503_then_ok(7, lambda: urllib.error.HTTPError(
+        url="http://svc/v1/vectors/x", code=503, msg="err", hdrs={"Retry-After": "5"}, fp=io.BytesIO(_FLOOR_BODY)))
+    monkeypatch.setattr(hv, "_request_once", fake_once)
+    assert hv._request("GET", "/v1/vectors/store-get", tenant="default", timeout=5, body=None) == {"ok": True}
+    assert len(calls) == 8
+    assert sleeps == [5.0] * 7
+
+
+def test_the_t3_client_gives_up_after_about_a_minute(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path))
+    sleeps: list[float] = []
+    module_time(monkeypatch, hv).sleep = sleeps.append
+    calls, fake_once = _floor_503_then_ok(10_000, lambda: urllib.error.HTTPError(
+        url="http://svc/v1/vectors/x", code=503, msg="err", hdrs={"Retry-After": "5"}, fp=io.BytesIO(_FLOOR_BODY)))
+    monkeypatch.setattr(hv, "_request_once", fake_once)
+    with pytest.raises(Exception) as caught:
+        hv._request("GET", "/v1/vectors/store-get", tenant="default", timeout=5, body=None)
+    assert 55.0 <= sum(sleeps) <= 65.0, sum(sleeps)
+    assert getattr(caught.value, "code", None) == 503
+    assert caught.value.read() == _FLOOR_BODY, "the raised error still carries the engine's body, which names what the floor waits for"
