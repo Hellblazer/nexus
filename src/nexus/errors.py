@@ -1051,6 +1051,6 @@ class RecoveryBundleFormatTooOldError(NexusError, ValueError):
             f"format_version {min_supported} and later. Either upgrade the install that wrote it to conexus "
             f"{first_row_release} or later, re-export it there (nx catalog export), and import the new file here; or, if "
             f"that install is gone, install conexus {last_legacy_release}.x in a separate environment (not over this nx), "
-            f"import the bundle there, export it again, and import that file here. See \"Old recovery bundles\" in "
-            f"docs/catalog.md."
+            f"import the bundle there, export it again, and import that file here. See \"Old recovery bundles\": "
+            f"https://github.com/Hellblazer/nexus/blob/main/docs/catalog.md#old-recovery-bundles"
         )
