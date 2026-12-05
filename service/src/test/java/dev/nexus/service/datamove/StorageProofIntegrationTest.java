@@ -64,10 +64,31 @@ class StorageProofIntegrationTest extends DataMoveIntegrationBase {
             .isEqualTo(StorageProof.Proof.HAS_PAGES);
     }
 
+    /** The proof does not depend on what the session may read: the admin role sees no row of a FORCE row-secured table, and the proof still says pages. */
     @Test
-    void aTableRowSecurityHidesRowsOf_hasPagesWhoseOwnerReadIsNarrowed() {
-        assertThat(ctx().fetchCount(table("dm_test", "forced_noread"))).as("non-vacuity: the table has rows").isPositive();
-        assertThat(StorageProof.of(ctx(), "dm_test", "forced_noread")).isEqualTo(StorageProof.Proof.HAS_PAGES);
+    void aForceRowSecuredTableThatTheAdminRoleReadsNothingOf_stillHasPages() throws Exception {
+        assertThat(ctx().fetchCount(table("dm_test", "forced_noread"))).as("non-vacuity: the table has rows (the superuser sees them)").isPositive();
+        try (var c = adminPool.getConnection()) {
+            var asAdmin = DSL.using(c, org.jooq.SQLDialect.POSTGRES);
+            assertThat(asAdmin.fetchCount(table("dm_test", "forced_noread"))).as("non-vacuity: the admin role's read is narrowed to nothing").isZero();
+            assertThat(StorageProof.of(asAdmin, "dm_test", "forced_noread")).isEqualTo(StorageProof.Proof.HAS_PAGES);
+        }
+    }
+
+    @Test
+    void aViewIsUnknown_neverEmpty() {
+        ctx().dropViewIfExists(table("dm_test", "sp_view")).execute();
+        ctx().createView(DSL.name("dm_test", "sp_view")).as(DSL.select(DSL.field(DSL.name("id"), Long.class)).from(table("dm_test", SCRATCH))).execute();
+        freshScratch();
+        assertThat(StorageProof.of(ctx(), "dm_test", "sp_view")).as("a view has no heap of its own").isEqualTo(StorageProof.Proof.UNKNOWN);
+        ctx().dropView(table("dm_test", "sp_view")).execute();
+    }
+
+    @Test
+    void aTreeDeeperThanTheProofReads_isUnknown_neverEmpty() {
+        ctx().truncate(table("dm_test", "leafed")).execute();
+        assertThat(StorageProof.of(ctx(), "dm_test", "leafed", 2)).as("leafed is root, model partition, tenant leaf: two levels").isEqualTo(StorageProof.Proof.EMPTY);
+        assertThat(StorageProof.of(ctx(), "dm_test", "leafed", 1)).as("one level read, a second exists").isEqualTo(StorageProof.Proof.UNKNOWN);
     }
 
     @Test

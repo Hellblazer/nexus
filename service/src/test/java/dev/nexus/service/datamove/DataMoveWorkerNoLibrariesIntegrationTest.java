@@ -56,6 +56,16 @@ class DataMoveWorkerNoLibrariesIntegrationTest extends DataMoveIntegrationBase {
         assertThat(ctx().fetchCount(table("dm_test", table))).as("non-vacuity: %s is empty", table).isZero();
     }
 
+    /** What the admin role's emptiness read is worth on {@code dm_test.<table>}: the worker's own guard, asked on a session of the same role. */
+    private boolean adminReadsEveryRow(String table) throws Exception {
+        try (var c = adminPool.getConnection()) {
+            return Boolean.TRUE.equals(org.jooq.impl.DSL.using(c, org.jooq.SQLDialect.POSTGRES)
+                .select(org.jooq.impl.DSL.function(org.jooq.impl.DSL.name("nexus", "data_move_reads_every_row"), org.jooq.impl.SQLDataType.BOOLEAN,
+                    org.jooq.impl.DSL.function("to_regclass", org.jooq.impl.SQLDataType.OTHER, org.jooq.impl.DSL.val("dm_test." + table))))
+                .fetchOne(0, Boolean.class));
+        }
+    }
+
     private void blockedAndNotFinished(String label) {
         assertThat(worker.runCycle()).isEqualTo(1);
         assertThat(finished).as("the move was not finished").isEmpty();
@@ -130,7 +140,8 @@ class DataMoveWorkerNoLibrariesIntegrationTest extends DataMoveIntegrationBase {
     }
 
     @Test
-    void aReadRowSecurityNarrows_andTheStorageHoldsPages_staysBlocked_andNamesTheCause() {
+    void aReadRowSecurityNarrows_andTheStorageHoldsPages_staysBlocked_andNamesTheCause() throws Exception {
+        assertThat(adminReadsEveryRow("forced_noread")).as("non-vacuity: the read guard is false, so the storage proof is what answers").isFalse();
         register(LISTED, "forced_noread", 50, 0);
         assertThat(ctx().fetchCount(table("dm_test", "forced_noread"))).as("non-vacuity: the table has rows").isPositive();
         blockedAndNotFinished(LISTED);
@@ -139,8 +150,9 @@ class DataMoveWorkerNoLibrariesIntegrationTest extends DataMoveIntegrationBase {
     }
 
     @Test
-    void aReadRowSecurityNarrows_andTheStorageIsEmpty_isFinished() {
+    void aReadRowSecurityNarrows_andTheStorageIsEmpty_isFinished() throws Exception {
         ctx().truncate(table("dm_test", "forced_noread")).execute();
+        assertThat(adminReadsEveryRow("forced_noread")).as("non-vacuity: the read guard is false, so the storage proof is what answers").isFalse();
         register(LISTED, "forced_noread", 50, 0);
         assertThat(worker.runCycle()).isEqualTo(1);
         assertThat(finished).as("the storage proof stands in for the narrowed read").containsExactly(LISTED);
@@ -148,11 +160,29 @@ class DataMoveWorkerNoLibrariesIntegrationTest extends DataMoveIntegrationBase {
     }
 
     @Test
-    void aMoveOffTheAllowList_overANarrowedEmptyTable_isNotFinished_andNamesNothing() {
+    void aMoveOffTheAllowList_overANarrowedEmptyTable_isNotFinished_andNamesNothing() throws Exception {
         ctx().truncate(table("dm_test", "forced_noread")).execute();
+        assertThat(adminReadsEveryRow("forced_noread")).as("non-vacuity: the read is narrowed").isFalse();
         register("some-other-move", "forced_noread", 50, 0);
         blockedAndNotFinished("some-other-move");
         assertThat(worker.libraryCause()).isEmpty();
+    }
+
+    /**
+     * A probe that errors is neither rows nor empty: another session holds ACCESS EXCLUSIVE on the driving table past the session's lock_timeout, so the
+     * emptiness read raises. The move is not finished and no cause is named.
+     */
+    @Test
+    void aProbeThatErrors_onALockHeldPastLockTimeout_finishesNothing_andNamesNoCause() throws Exception {
+        register(LISTED, "four_key_plain", 50, 0);
+        try (var holder = pg.createConnection("")) {
+            holder.setAutoCommit(false);
+            PgContainerHelper.lockTable(holder, table("dm_test", "four_key_plain"), PgContainerHelper.LockMode.ACCESS_EXCLUSIVE);
+            worker.runCycle();
+            holder.rollback();
+        }
+        assertThat(finished).as("the probe errored: nothing was finished").isEmpty();
+        assertThat(worker.libraryCause()).as("and nothing was seen: no cause").isEmpty();
     }
 
     @Test
