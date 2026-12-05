@@ -11,7 +11,7 @@ import java.time.Duration;
 
 /**
  * RDR-229 P4.0 (nexus-p2m1x.34; Sam 2026-12-05, ask {@code rdr229-p40-noworker}, option 1): the boot floor with no data-move worker libraries
- * (no pg_background: a bundle older than 0.1.190, a one-role database, the Python substrates). The floor lifts only after gate 3 latches and the
+ * (no pg_background: a bundle older than 0.1.190, the Python substrates). The floor lifts only after gate 3 latches and the
  * name-key drop move completes, and every move on the way needs the worker; so on an EMPTY store each move whose driving table is empty completes
  * without the worker (the way vectors-087 completes the stamp moves), and on a store WITH rows the floor holds and the 503 names the cause,
  * {@code pg_background}.
@@ -66,6 +66,29 @@ class Rdr229NoWorkerFloorTest {
             assertThat(refused.body()).contains("boot_floor").contains("pg_background");
             Thread.sleep(3_000);
             assertThat(engine.floorState().held()).as("and it stays closed: nothing completes a populated store's moves without the worker").isFalse();
+        }
+    }
+
+    /**
+     * The BYO posture, one role (RDR-246: the migrating role IS nexus_svc), on a fresh install with the walk's step on. Measured 2026-12-05: the
+     * floor does NOT lift. With no owner-read policy the migrating role reads no row of the FORCE row-secured registry and chunks tables
+     * ({@code nexus.data_move_reads_every_row} is false for both), so the worker's empty-store finish refuses and the floor holds on gate 3 and
+     * the name-key drop move, naming {@code data_move_libraries}. This pins that outcome so no document claims otherwise; whether the posture
+     * should lift is Sam's call (his ruling said "every posture").
+     */
+    @Test
+    void aFreshOneRoleInstallWithNoWorkerLibraries_holdsTheFloor_andNamesTheLibraries() throws Exception {
+        try (var engine = Rdr229RenameEngine.oneRoleWithoutLibraries().completeOnEmpty(true).bootFloor(true).productionSchedules(true)) {
+            engine.boot();
+            try (java.sql.Connection c = java.sql.DriverManager.getConnection(engine.pg.getJdbcUrl(), PgContainerHelper.SVC_USERNAME, PgContainerHelper.SVC_PASSWORD);
+                 var st = c.createStatement();
+                 var rs = st.executeQuery("SELECT nexus.data_move_reads_every_row(to_regclass('nexus.catalog_collections'))")) {
+                rs.next();
+                assertThat(rs.getBoolean(1)).as("the migrating role cannot read every registry row: no owner-read policy in the one-role posture").isFalse();
+            }
+            assertThat(Rdr229RenameEngine.await(Duration.ofSeconds(40), () -> engine.floorState().missing().contains("data_move_libraries")))
+                .as("the floor names the libraries; floor %s", engine.floorState()).isTrue();
+            assertThat(engine.floorState().held()).as("the floor is not lifted (held means satisfied)").isFalse();
         }
     }
 }

@@ -106,22 +106,45 @@ final class Rdr229RenameEngine implements AutoCloseable {
     /**
      * {@code libraries} false is an engine with no data-move worker libraries (RDR-229 P4.0, nexus-p2m1x.34): the same container, but the
      * pg_background extension is never created and the library roles are never bootstrapped, so the install reports "pg_background is not installed"
-     * and no move can run through dml_utils, as on a bundle older than 0.1.190, a one-role database, or the Python substrates. Only the pgvector
+     * and no move can run through dml_utils, as on a bundle older than 0.1.190 or the Python substrates. Only the pgvector
      * extension the walk needs is created.
      */
     Rdr229RenameEngine(boolean libraries) throws Exception {
+        this(libraries, false);
+    }
+
+    /**
+     * {@code oneRole} true is the BYO posture (RDR-246): the migrating role IS {@code nexus_svc}, as in {@code Rdr229P31SingleRoleSupersededByCheckTest},
+     * so the owner-read policies of vectors-065 and vectors-070 are skipped, the FORCE row-secured tables show the migrating role no row, and the
+     * installer is the one an engine with no separate admin role builds.
+     */
+    Rdr229RenameEngine(boolean libraries, boolean oneRole) throws Exception {
         this.pg = PgContainerHelper.startDataMove();
+        this.oneRole = oneRole;
         try (Connection su = pg.createConnection("")) {
             su.setAutoCommit(true);
             if (libraries) {
                 PgContainerHelper.createDataMoveExtensions(su);
             }
-            DmlUtilsTestFixtures.createAdmin(su);
+            if (oneRole) {
+                PgContainerHelper.bootstrapNonSuperuserOwner(su, PgContainerHelper.SVC_USERNAME, PgContainerHelper.SVC_PASSWORD);
+            } else {
+                DmlUtilsTestFixtures.createAdmin(su);
+            }
             if (libraries) {
                 DmlUtilsTestFixtures.bootstrapDmlUtils(su);
             }
         }
-        this.admin = new AdminConnection(pg.getJdbcUrl(), DmlUtilsTestFixtures.ADMIN, DmlUtilsTestFixtures.ADMIN_PASSWORD);
+        this.admin = oneRole
+            ? new AdminConnection(pg.getJdbcUrl(), PgContainerHelper.SVC_USERNAME, PgContainerHelper.SVC_PASSWORD)
+            : new AdminConnection(pg.getJdbcUrl(), DmlUtilsTestFixtures.ADMIN, DmlUtilsTestFixtures.ADMIN_PASSWORD);
+    }
+
+    private final boolean oneRole;
+
+    /** A one-role engine with no worker libraries ({@link #Rdr229RenameEngine(boolean, boolean)}). */
+    static Rdr229RenameEngine oneRoleWithoutLibraries() throws Exception {
+        return new Rdr229RenameEngine(false, true);
     }
 
     /** An engine with no worker libraries ({@link #Rdr229RenameEngine(boolean)}); {@code Rdr229RenameEngine.withoutLibraries()}. */
@@ -186,7 +209,7 @@ final class Rdr229RenameEngine implements AutoCloseable {
     /** One boot: walk the schema, start the engine, the worker and the completion check. */
     void boot() throws Exception {
         boots++;
-        installer = new DmlUtilsInstaller(true);
+        installer = new DmlUtilsInstaller(!oneRole);
         try (HikariDataSource migration = pool(2, "rename-engine-migration")) {
             SchemaMigrator.migrate(migration, installer);
         }
