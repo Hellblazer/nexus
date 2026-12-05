@@ -41,15 +41,15 @@ TaxonomyRepository.java	topics	445,468,483,499,1819,2238,2462,2851,2990,3132	hol
 TelemetryRepository.java	hook_failures	1876,1911,2452	n/a	a history row (relevance_log, search_telemetry, hook_failures): stamped by CollectionIds.stampHistory / historyLabel, unlocked by linda's ruling; a request by id stamps the row's current label
 TelemetryRepository.java	relevance_log	193,221,412,2372	n/a	a history row (relevance_log, search_telemetry, hook_failures): stamped by CollectionIds.stampHistory / historyLabel, unlocked by linda's ruling; a request by id stamps the row's current label
 TelemetryRepository.java	search_telemetry	447,775,2390	n/a	a history row (relevance_log, search_telemetry, hook_failures): stamped by CollectionIds.stampHistory / historyLabel, unlocked by linda's ruling; a request by id stamps the row's current label
-TenantImportLoad.java	catalog_collections	362	n/a	fidelity import: the file's label and the id the import resolved for it are written together; no request names an id
-TenantImportLoad.java	catalog_document_chunks	362	n/a	fidelity import: the file's label and the id the import resolved for it are written together; no request names an id
-TenantImportLoad.java	catalog_documents	362	n/a	fidelity import: the file's label and the id the import resolved for it are written together; no request names an id
-TenantImportLoad.java	chunks	362	n/a	fidelity import: the file's label and the id the import resolved for it are written together; no request names an id
-TenantImportLoad.java	document_aspects	362	n/a	fidelity import: the file's label and the id the import resolved for it are written together; no request names an id
-TenantImportLoad.java	document_highlights	362	n/a	fidelity import: the file's label and the id the import resolved for it are written together; no request names an id
-TenantImportLoad.java	taxonomy_meta	362	n/a	fidelity import: the file's label and the id the import resolved for it are written together; no request names an id
-TenantImportLoad.java	topic_assignments	362	n/a	fidelity import: the file's label and the id the import resolved for it are written together; no request names an id
-TenantImportLoad.java	topics	362	n/a	fidelity import: the file's label and the id the import resolved for it are written together; no request names an id
+TenantImportLoad.java	catalog_collections	366	n/a	fidelity import: the file's label and the id the import resolved for it are written together; no request names an id
+TenantImportLoad.java	catalog_document_chunks	366	n/a	fidelity import: the file's label and the id the import resolved for it are written together; no request names an id
+TenantImportLoad.java	catalog_documents	366	n/a	fidelity import: the file's label and the id the import resolved for it are written together; no request names an id
+TenantImportLoad.java	chunks	366	n/a	fidelity import: the file's label and the id the import resolved for it are written together; no request names an id
+TenantImportLoad.java	document_aspects	366	n/a	fidelity import: the file's label and the id the import resolved for it are written together; no request names an id
+TenantImportLoad.java	document_highlights	366	n/a	fidelity import: the file's label and the id the import resolved for it are written together; no request names an id
+TenantImportLoad.java	taxonomy_meta	366	n/a	fidelity import: the file's label and the id the import resolved for it are written together; no request names an id
+TenantImportLoad.java	topic_assignments	366	n/a	fidelity import: the file's label and the id the import resolved for it are written together; no request names an id
+TenantImportLoad.java	topics	366	n/a	fidelity import: the file's label and the id the import resolved for it are written together; no request names an id
 nexus.assign_from_chashes_1024	topic_assignments	50	holds	P3.5c: TaxonomyRepository.assignFromChashesRetryingDeadlocks reads the row FOR KEY SHARE in each of its two transactions and calls the function with the row's CURRENT label (Rdr229P35cIdAddressedRenameRaceTest, own and cross pass)
 nexus.assign_from_chashes_384	topic_assignments	353	holds	P3.5c: TaxonomyRepository.assignFromChashesRetryingDeadlocks reads the row FOR KEY SHARE in each of its two transactions and calls the function with the row's CURRENT label (Rdr229P35cIdAddressedRenameRaceTest, own and cross pass)
 nexus.assign_from_chashes_768	topic_assignments	674	holds	P3.5c: TaxonomyRepository.assignFromChashesRetryingDeadlocks reads the row FOR KEY SHARE in each of its two transactions and calls the function with the row's CURRENT label (Rdr229P35cIdAddressedRenameRaceTest, own and cross pass)
