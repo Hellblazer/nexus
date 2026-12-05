@@ -148,11 +148,6 @@ class _StorageBackendGuardGroup(click.Group):
             # nexus-sis0m.1: the service answered with an error mid-run (a 5xx,
             # a refusal); its message already carries any remedy.
             raise click.ClickException(f"the nexus service returned an error: {exc}") from exc
-        except httpx.HTTPStatusError as exc:
-            # RDR-229 P4.0: a 503 boot_floor that outlasted the T2 and catalog clients' gateway retry. Any other status is not ours.
-            if (floor := boot_floor_error_from_exception(exc)) is None:
-                raise
-            raise click.ClickException(str(floor)) from exc
         except (urllib.error.URLError, ConnectionError, httpx.ConnectError, httpx.ConnectTimeout) as exc:
             # nexus-sis0m.1: the other shape of a stopped service, a lease or
             # endpoint naming a port nothing answers on. The vector client
@@ -191,6 +186,12 @@ class _StorageBackendGuardGroup(click.Group):
             raise click.ClickException(
                 f"{exc}. Set it with `nx config set pdf.{exc.key}=<integer>`."
             ) from exc
+        except httpx.HTTPStatusError as exc:
+            # Last, because TokenAdminAuthError and other HTTPStatusError subclasses have handlers above that this one would shadow.
+            # RDR-229 P4.0: a 503 boot_floor that outlasted the T2 and catalog clients' gateway retry. Any other status is not ours.
+            if (floor := boot_floor_error_from_exception(exc)) is None:
+                raise
+            raise click.ClickException(str(floor)) from exc
 
 
 @click.group(cls=_StorageBackendGuardGroup)
