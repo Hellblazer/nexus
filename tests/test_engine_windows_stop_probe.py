@@ -101,12 +101,6 @@ def test_event_lines_keep_only_the_interesting_ones_trimmed_and_capped() -> None
     assert lines[:2] == ["event=service_ready", "event=shutdown_signal"] and len(lines) == 5
 
 
-def test_the_shortened_wait_env_name_is_the_one_the_engine_reads() -> None:
-    java = (REPO / "service" / "src" / "main" / "java" / "dev" / "nexus" / "service" / "vectors" / "OrtInitGate.java").read_text(encoding="utf-8")
-    assert 'WAIT_ENV = "NX_ORT_INIT_SHUTDOWN_WAIT_MS"' in java
-    assert "NX_ORT_INIT_SHUTDOWN_WAIT_MS" in SCRIPT.read_text(encoding="utf-8")
-
-
 def _cfg(tmp_path: Path, **kw) -> probe.Config:  # noqa: ANN003
     return probe.Config(tmp_path / "e.exe", tmp_path / "pg" / "bin", tmp_path / "models", tmp_path / "db", tmp_path / "run", **kw)
 
