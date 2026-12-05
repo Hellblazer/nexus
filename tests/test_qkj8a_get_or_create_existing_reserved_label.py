@@ -55,3 +55,39 @@ def test_the_other_label_clauses_still_refuse_a_new_label_before_the_conformance
 
     with pytest.raises(ValueError, match="'/'"):
         t3.get_or_create_collection("docs__a/b", strict=False)
+
+
+def _probe_counter(t3: T3Database) -> list[str]:
+    """Count the ``collection_exists`` probes *t3* makes (the real method still answers)."""
+    probes: list[str] = []
+    real = t3.collection_exists
+
+    def counting(name: str) -> bool:
+        probes.append(name)
+        return real(name)
+
+    t3.collection_exists = counting  # type: ignore[method-assign]
+    return probes
+
+
+@pytest.mark.parametrize("label", LEGACY_LABELS)
+def test_opening_an_existing_legacy_label_costs_one_existence_probe(label: str) -> None:
+    client = InMemoryVectorClient()
+    client.create_collection(label, metadata={"hnsw:space": "cosine"}, embedding_function=_ToyEF())
+    t3 = _t3(client)
+    probes = _probe_counter(t3)
+
+    t3.get_or_create_collection(label)
+
+    assert probes == [label]
+
+
+def test_a_label_the_rule_accepts_adds_no_probe_of_its_own() -> None:
+    # the strict conformance check probes once, as it did before nexus-qkj8a; the label rule's refusal path adds none
+    name = "docs__owner__toy-ef__v1"
+    t3 = _t3(InMemoryVectorClient())
+    probes = _probe_counter(t3)
+
+    t3.get_or_create_collection(name)
+
+    assert probes == [name]
