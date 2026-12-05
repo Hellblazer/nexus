@@ -76,8 +76,48 @@ class P41DropMoveDefinitionTest {
     private static final Pattern RAISE_STATEMENT = Pattern.compile("(?is)\\braise\\b[^;]*;");
     private static final Set<String> NOISE = Set.of("OR", "REPLACE", "IF", "EXISTS");
 
-    /** Aliases the survivor bodies give the chunk family's tables: {@code alias.collection} there names a column step 2 drops. */
-    private static final Set<String> CHUNK_FAMILY_ALIASES = Set.of("c", "ct", "q", "m", "mi", "mn", "o", "x", "k", "v", "cdc", "ta", "ch");
+    /** The tables step 2 drops a name column from: {@code <alias>.collection} on one of them names a column that is gone. */
+    private static final Set<String> CHUNK_FAMILY_TABLES = Set.of("chunks", "catalog_document_chunks", "chunk_orphaned_at", "topic_assignments");
+    private static final Set<String> FROM_WORDS = Set.of("from", "join", "update", "into", "only");
+    /** What can follow a table in a FROM list without being its alias. */
+    private static final Set<String> NOT_AN_ALIAS = Set.of("where", "on", "join", "left", "right", "inner", "cross", "full", "outer", "natural",
+        "lateral", "set", "using", "group", "order", "limit", "offset", "for", "union", "intersect", "except", "select", "values", "returning",
+        "and", "or", "tablesample", "having", "window", "when", "then", "else", "end", "is", "not", "in");
+
+    /**
+     * The aliases ONE body binds to the chunk family's tables, read from the body itself ({@code FROM chunks c}, {@code JOIN nexus.chunks AS ct}),
+     * plus the table names, which qualify a column without an alias. A fixed set of aliases misses the ones a body picks for itself.
+     */
+    static Set<String> chunkFamilyAliases(List<String> bodyWords) {
+        Set<String> aliases = new TreeSet<>(CHUNK_FAMILY_TABLES);
+        for (int i = 1; i < bodyWords.size(); i++) {
+            String w = bodyWords.get(i).toLowerCase(Locale.ROOT);
+            String table = w.startsWith("nexus.") ? w.substring("nexus.".length()) : w;
+            if (!CHUNK_FAMILY_TABLES.contains(table) || !FROM_WORDS.contains(bodyWords.get(i - 1).toLowerCase(Locale.ROOT))) {
+                continue;
+            }
+            int at = i + 1;
+            if (at < bodyWords.size() && bodyWords.get(at).equalsIgnoreCase("as")) {
+                at++;
+            }
+            if (at < bodyWords.size()) {
+                String alias = bodyWords.get(at).toLowerCase(Locale.ROOT);
+                if (!NOT_AN_ALIAS.contains(alias) && alias.indexOf('.') < 0) {
+                    aliases.add(alias);
+                }
+            }
+        }
+        return aliases;
+    }
+
+    @Test
+    void aBodysAliasesAreReadFromItsFromAndJoinNotFromAFixedSet() {
+        assertThat(chunkFamilyAliases(List.of("SELECT", "FROM", "nexus.catalog_document_chunks", "lm", "JOIN", "chunks", "AS", "mc", "ON", "x")))
+            .contains("lm", "mc", "chunks", "catalog_document_chunks");
+        assertThat(chunkFamilyAliases(List.of("FROM", "chunks", "WHERE", "UPDATE", "chunk_orphaned_at", "oc", "SET", "x")))
+            .as("a keyword after the table is not its alias; an UPDATE alias is").contains("oc").doesNotContain("where", "set");
+        assertThat(chunkFamilyAliases(List.of("FROM", "catalog_collections", "cc"))).as("another table's alias").doesNotContain("cc");
+    }
 
     // ── the move's row ─────────────────────────────────────────────────────────────────────────────────────────
 
@@ -215,10 +255,13 @@ class P41DropMoveDefinitionTest {
         bw.add("superseded_by");
         assertThat(bodyProblems(replaced(stale, fn, stale.get(fn).withBodyWords(bw)))).as("superseded_by in a body").isNotEmpty();
         List<String> cw = new ArrayList<>(stale.get(fn).bodyWords());
-        cw.add("c.collection");
-        assertThat(bodyProblems(replaced(stale, fn, stale.get(fn).withBodyWords(cw)))).as("a dropped column read through an alias").isNotEmpty();
+        cw.addAll(List.of("FROM", "nexus.catalog_document_chunks", "AS", "lm", "WHERE", "lm.collection"));
+        assertThat(bodyProblems(replaced(stale, fn, stale.get(fn).withBodyWords(cw)))).as("a dropped column read through an alias the body picked").isNotEmpty();
+        List<String> other = new ArrayList<>(stale.get(fn).bodyWords());
+        other.addAll(List.of("FROM", "catalog_collections", "lm", "WHERE", "lm.collection"));
+        assertThat(bodyProblems(replaced(stale, fn, stale.get(fn).withBodyWords(other)))).as("the same alias bound to a table that keeps its column").isEmpty();
         List<String> sw = new ArrayList<>(stale.get(fn).bodyWords());
-        sw.add("ta.source_collection");
+        sw.addAll(List.of("JOIN", "topic_assignments", "tt", "ON", "tt.source_collection"));
         assertThat(bodyProblems(replaced(stale, fn, stale.get(fn).withBodyWords(sw)))).as("source_collection through an alias").isNotEmpty();
 
         // the recheck: a RAISE that does not carry the lock-not-available class
@@ -375,6 +418,7 @@ class P41DropMoveDefinitionTest {
             if (s.kind() != Kind.CREATE_FUNCTION) {
                 continue;
             }
+            Set<String> aliases = chunkFamilyAliases(s.bodyWords());
             for (String w : s.bodyWords()) {
                 String bare = w.toLowerCase(Locale.ROOT);
                 int dot = bare.lastIndexOf('.');
@@ -382,9 +426,9 @@ class P41DropMoveDefinitionTest {
                 String alias = dot < 0 ? "" : bare.substring(0, dot);
                 if (column.equals("superseded_by")) {
                     problems.add(s.object() + " names " + w);
-                } else if (column.equals("source_collection") && CHUNK_FAMILY_ALIASES.contains(alias)) {
+                } else if (column.equals("source_collection") && aliases.contains(alias)) {
                     problems.add(s.object() + " names " + w);
-                } else if (column.equals("collection") && CHUNK_FAMILY_ALIASES.contains(alias)) {
+                } else if (column.equals("collection") && aliases.contains(alias)) {
                     problems.add(s.object() + " names " + w);
                 }
             }
