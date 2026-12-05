@@ -165,6 +165,21 @@ class TenantImportPlanTest {
     }
 
     @Test
+    void anIdColumnNeitherItsNameNorItsIdIsInTheFileIsRefusedNotLeftToFailMidLoad() {
+        // RDR-229 P4.1 (P41-A6 fix round): RestoreIdFill skips a pair whose name column and id column are both absent from the file, so a
+        // NOT NULL id twin of such a file is written by nobody and the load fails with 23502 half way. The plan refuses it up front.
+        List<Column> neither = List.of(new Column("tenant_id", "text"));
+        Map<String, List<TargetColumn>> t = Map.of("taxonomy_meta", List.of(new TargetColumn("tenant_id", "text", true, false),
+            new TargetColumn("collection_id", "bigint", true, false)));
+        Plan plan = TenantImportPlan.analyze(List.of(new FileTable("taxonomy_meta", neither)), t, List.of());
+        assertThat(plan.refusals()).singleElement().asString().contains("taxonomy_meta.collection_id");
+
+        List<Column> idOnly = List.of(new Column("tenant_id", "text"), new Column("collection_id", "bigint"));
+        assertThat(TenantImportPlan.analyze(List.of(new FileTable("taxonomy_meta", idOnly)), t, List.of()).refusals())
+            .as("the file's own id column is filled through the map").isEmpty();
+    }
+
+    @Test
     void aKeyColumnTheFileLacksIsRefusedEvenWhenTheTargetWouldDefaultIt() {
         List<Column> noId = new ArrayList<>(MEMORY);
         noId.removeIf(c -> c.name().equals("id"));

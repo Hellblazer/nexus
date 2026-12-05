@@ -250,6 +250,78 @@ class Rdr229P41BackupTest {
         assertThat(onTombstone).as("non-vacuity: rows that sit on the tombstone and not on the live row of its label").isPositive();
     }
 
+    /**
+     * What a post-P4.1 engine writes when a tombstone and its live successor hold one whole tuple (tenant, content type, owner, model, model
+     * version) and the tombstone keeps its children: {@code stagedLive} must tell the two apart by the file's {@code superseded_by_id}, the
+     * only liveness column a post-P4.1 file has, else the live-tuple check calls them a conflicting pair and refuses. (The check pairs rows
+     * of different names, {@code a.name < b.name}; a pair of one label is the case above, kept by the live-label index.) The tombstone is a
+     * second collection of the live one's dimension, registered under another owner so the source engine accepts it, with the owner then
+     * aligned in the file; its chunks stay in the file and land on its own restored row.
+     */
+    @Test
+    void aBackupTakenAfterP41WithATombstoneAndItsLiveSuccessorOnOneTupleKeepsTheTombstonesChildren() throws Exception {
+        String src = "t-p41-bk-tuple-src";
+        String token = pre.newTenant(src);
+        String live = TenantExportBatteryTest.Seed.collection(src, 768);
+        String second = TenantExportBatteryTest.Seed.collection(src, 768, "b");
+        List<String> failures = new ArrayList<>();
+        pre.su(ctx -> {
+            TenantExportBatteryTest.Seed.rows(ctx, src, 1, failures);
+            TenantExportBatteryTest.Seed.collectionWithChunks(ctx, src, second, 3);
+            return null;
+        });
+        assertThat(failures).as("the seed").isEmpty();
+        ImportTestEnv.BackupFile file = withoutDroppedColumns(pre.export(token));
+
+        int nameAt = file.columnIndex("catalog_collections", "name");
+        int idAt = file.columnIndex("catalog_collections", "collection_id");
+        int ownerAt = file.columnIndex("catalog_collections", "owner_id");
+        int successorAt = file.columnIndex("catalog_collections", "superseded_by_id");
+        Map<String, Long> srcId = new LinkedHashMap<>();
+        BinaryCopyTestSupport.Row liveRow0 = null;
+        for (var r : allRows(file, "catalog_collections")) {
+            srcId.put(text(r, nameAt), bigint(r, idAt));
+            if (text(r, nameAt).equals(live)) liveRow0 = r;
+        }
+        assertThat(srcId).as("the seed's registry rows").containsKeys(live, second);
+        final BinaryCopyTestSupport.Row liveRow = liveRow0;
+        long liveSrcId = srcId.get(live), tombSrcId = srcId.get(second);
+        ImportTestEnv.BackupFile shared = editRows(file, "catalog_collections", rows -> rows.stream().map(r -> {
+            if (bigint(r, idAt) != tombSrcId) return r;
+            // the live row's owner (the rest of the tuple already agrees), and superseded by it
+            return with(with(r, ownerAt, liveRow.fields().get(ownerAt)), successorAt, ByteBuffer.allocate(8).putLong(liveSrcId).array());
+        }).toList());
+        for (String column : TUPLE) {
+            int at = shared.columnIndex("catalog_collections", column);
+            assertThat(allRows(shared, "catalog_collections").stream().filter(r -> bigint(r, idAt) == liveSrcId || bigint(r, idAt) == tombSrcId)
+                .map(r -> text(r, at)).distinct().count()).as("non-vacuity: the tombstone and the live row share %s", column).isEqualTo(1);
+        }
+        int chunkRefAt = shared.columnIndex("chunks", "collection_id");
+        assertThat(allRows(shared, "chunks").stream().filter(r -> tombSrcId == bigint(r, chunkRefAt)).count())
+            .as("non-vacuity: the tombstone's chunks are in the file").isEqualTo(3);
+
+        String dst = "t-p41-bk-tuple-dst";
+        JsonNode end = post5.restore(post5.newTenant(dst), shared);
+        assertThat(end.get("status").asText()).as(end.toString()).isEqualTo("committed");
+
+        Map<String, long[]> byName = post5.su(ctx -> {
+            Map<String, long[]> out = new LinkedHashMap<>();
+            ctx.select(DSL.field(DSL.name("name"), String.class), DSL.field(DSL.name("collection_id"), Long.class),
+                    DSL.field(DSL.name("superseded_by_id"), Long.class))
+                .from(DSL.table(DSL.name("nexus", "catalog_collections")))
+                .where(DSL.field(DSL.name("tenant_id"), String.class).eq(dst))
+                .forEach(r -> out.put(r.value1(), new long[] {r.value2(), r.value3() == null ? -1 : r.value3()}));
+            return out;
+        });
+        assertThat(byName).containsKeys(live, second);
+        assertThat(byName.get(second)[1]).as("the tombstone's successor is the restored live row").isEqualTo(byName.get(live)[0]);
+        assertThat(byName.get(live)[1]).as("the live row has no successor").isEqualTo(-1L);
+        Map<Long, Long> toDst = new TreeMap<>();
+        for (var e : srcId.entrySet()) toDst.put(e.getValue(), byName.get(e.getKey())[0]);
+        long onTombstone = assertEveryIdColumnLandsOnItsOwnCollection(shared, dst, toDst, byName.get(second)[0]);
+        assertThat(onTombstone).as("non-vacuity: rows that sit on the tombstone and not on the live row of its tuple").isEqualTo(3);
+    }
+
     // ── F1: a tombstone and its live successor share a tuple (the staged column, not the loaded one, says which is live) ───────────────
 
     /**

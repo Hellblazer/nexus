@@ -29,7 +29,7 @@ import java.util.regex.Pattern;
  * <li>a file column that is in the target with the same type loads; one the target lacks and the retired list names
  *     is skipped and reported; any other column, or one with another type, is a MISMATCH;</li>
  * <li>a target column the file lacks takes its default; one that is NOT NULL with no default (and is not
- *     {@code tenant_id}, which the load always supplies, nor an id column {@link RestoreIdFill#computedColumns} fills before the insert)
+ *     {@code tenant_id}, which the load always supplies, nor an id column {@link RestoreIdFill#fillsFrom} fills before the insert)
  *     is a MISMATCH, and so is a key or reference column the file
  *     lacks, because the load cannot rebuild a row's identity without it;</li>
  * <li>a MISMATCH on a {@code data} table REFUSES the open, naming the table and column; on a {@code derived} table
@@ -209,13 +209,13 @@ public final class TenantImportPlan {
             List<String> defaulted = new ArrayList<>();
             Set<String> mustHave = identityColumns(e);
             // RDR-229 P4.1 makes the id twins NOT NULL where their name column goes (the chunk family's in step 2, the promoted keys in
-            // step 4): a column RestoreIdFill computes before the insert is written whether or not the file has it
-            List<String> computed = RestoreIdFill.computedColumns(e.name());
+            // step 4): a column RestoreIdFill fills before the insert is written whether or not the file has it, but only when the file
+            // carries the pair's name or id column (the fill skips a pair with neither, and the NOT NULL column then fails the load)
             for (TargetColumn t : live) {
                 if (fileNames.contains(t.name()) || "tenant_id".equals(t.name())) continue;
                 if (mustHave.contains(t.name())) {
                     problems.add("column " + e.name() + "." + t.name() + " is a key or reference column the file lacks");
-                } else if (!t.mayBeOmitted() && !computed.contains(t.name())) {
+                } else if (!t.mayBeOmitted() && !RestoreIdFill.fillsFrom(e.name(), t.name(), fileNames)) {
                     problems.add("column " + e.name() + "." + t.name() + " is NOT NULL with no default in the target and"
                         + " the file lacks it");
                 } else {

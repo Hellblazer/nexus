@@ -172,6 +172,17 @@ final class RestoreIdFill {
             : PAIRS.getOrDefault(table, List.of()).stream().map(Pair::idColumn).toList();
     }
 
+    /**
+     * True when {@link #fill} writes {@code idColumn} of {@code table} for a file with these columns: the registry's ids always (it draws them),
+     * any other table's id when the file carries that pair's name column or its id column ({@link #fillIds} skips a pair with neither, and
+     * the column is then written by nobody).
+     */
+    static boolean fillsFrom(String table, String idColumn, Set<String> fileColumns) {
+        if (REGISTRY.equals(table)) return computedColumns(table).contains(idColumn);
+        return PAIRS.getOrDefault(table, List.of()).stream().anyMatch(p -> p.idColumn().equals(idColumn)
+            && (fileColumns.contains(p.nameColumn()) || fileColumns.contains(p.idColumn())));
+    }
+
     // ── the refusal ─────────────────────────────────────────────────────────────────────────────
 
     /**
