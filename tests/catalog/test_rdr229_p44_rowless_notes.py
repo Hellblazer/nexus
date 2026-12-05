@@ -24,14 +24,20 @@ from nexus.db.http_vector_client import HttpVectorClient
 from tests.catalog.test_rdr229_p39_recovery_bundle_v3 import _label
 
 
+def _uri(collection: str, title: str) -> str:
+    """A note's stored identity, written out: ``uri_for`` routes by the collection's content type and would reach the
+    engine, which the export-only test has none of."""
+    return f"nx-note://{collection}/{title}"
+
+
 def _note(collection: str, title: str) -> dict:
-    return {"record": "knowledge_doc", "source_uri": uri_for(collection, title), "collection": collection,
+    return {"record": "knowledge_doc", "source_uri": _uri(collection, title), "collection": collection,
             "title": title, "tags": [], "category": "", "ttl_days": None, "entity_key": "", "sensitive": False,
             "content": f"p44 rowless body of {title} in {collection}"}
 
 
 def _link(collection: str, a: str, b: str) -> dict:
-    return {"record": "link", "from_source_uri": uri_for(collection, a), "to_source_uri": uri_for(collection, b),
+    return {"record": "link", "from_source_uri": _uri(collection, a), "to_source_uri": _uri(collection, b),
             "link_type": "relates", "from_span": "", "to_span": "", "created_by": "user"}
 
 
@@ -71,7 +77,7 @@ def test_import_of_a_format_3_bundle_with_null_ids_lands_the_notes_where_the_nam
     records = export_collection_rows(SimpleNamespace(list_collections=lambda: []), docs)
     assert records == [] and [d["collection_id"] for d in docs] == [None, None, None]
     links = [_link(conformant, "a1", "a2"),
-             {**_link(conformant, "a1", "a1"), "to_source_uri": uri_for(legacy, "b1")}]      # across the two
+             {**_link(conformant, "a1", "a1"), "to_source_uri": _uri(legacy, "b1")}]      # across the two
     bundle = tmp_path / "rowless.jsonl"
     write_bundle(bundle, docs, links, ExportSummary(), collections=records)
     reader = make_catalog_reader()
