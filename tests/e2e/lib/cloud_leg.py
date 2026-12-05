@@ -288,6 +288,8 @@ def core_steps() -> list[Step]:
 #: Release additions: a wire-ledger route -> the client call that exercises it. A route absent here is UNMAPPED, which
 #: fails the run unless --accept-skip names it with a reason.
 ROUTE_MAP: dict[str, Step] = {
+    # RDR-229 P4.1 A8 (nexus-p2m1x.35): `nx collection list` reads the stats rows, which now carry collection_id and superseded_by_id.
+    "GET /v1/vectors/stats": Step("route-vectors-stats", "nx", ["collection", "list"], expect_route="/v1/vectors/stats"),
     "GET /v1/catalog/docs/by-scheme": Step("route-docs-by-scheme", "nx", ["doctor", "--check-references"],
                                            expect_route="/v1/catalog/docs/by-scheme"),
     "GET /v1/catalog/docs/by-meta": Step("route-docs-by-meta", "nx", ["catalog", "list", "--meta", "cloudleg=@run@", "--json"],
