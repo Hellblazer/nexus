@@ -459,8 +459,7 @@ Locked format decisions (design of record: T2
   import` reads the header before it connects, and a bundle newer than this
   client is refused with the `format_version` it holds and the newest this
   client reads ("Upgrade conexus, then import it again"), exit 1. A bundle of
-  format 1 or 2 still imports through the name path, for the minor releases
-  RDR-229 sets.
+  format 1 or 2 is refused the same way; see "Old recovery bundles" below.
 - **No embeddings.** Import writes each note through the note writer
   (the one `store_put` uses), which re-embeds — the bundle is portable across embedding models. For an
   embedding-preserving per-collection backup use `nx store export COLLECTION`
@@ -515,6 +514,23 @@ Locked format decisions (design of record: T2
   past its expiry but not yet reaped is exported (expiry cannot be judged
   from the catalog) and comes back with a full TTL. Importing over an
   existing permanent note of the same title makes it expiring.
+
+##### Old recovery bundles
+
+A bundle of format 1 or 2 records each collection by name only, and a name no longer says what a collection is. From
+conexus 8.26.0 `nx catalog import` refuses it with one message and exit 1, before it connects to anything or writes
+anything (RDR-229 P4.4). Format 3 first shipped in conexus 8.5.6, so an install older than that writes the old format
+again when it exports. Two ways to restore one:
+
+1. **The install that wrote it still exists.** Upgrade it to conexus 8.5.6 or later, run `nx catalog export` there, and
+   import the new file here.
+2. **That install is gone.** conexus 8.25.x is the last release line that imports a format 1 or 2 bundle. Install it in a
+   separate environment, with its own empty config directory and not over this `nx` (for example `uvx --from
+   'conexus==8.25.*' nx ...`), import the bundle there, run `nx catalog export` again (it writes format 3), and import
+   that file here.
+
+A note in a format 3 bundle whose collection had no registry row at export carries `collection_id: null` and is still
+restored by name, until a later release removes that path (from 8.26.0, and only once RDR-229 P4.1 Phase F makes every collection have a row).
 
 
 ```bash

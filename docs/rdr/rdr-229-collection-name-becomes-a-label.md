@@ -4245,7 +4245,7 @@ its acceptance is that test green plus the census pin it lowers.
   re-export message naming the last version that imports them (the refusal is by
   the header: a format below 3 is refused). The name path itself, which a format 3
   note with a null `collection_id` still uses (a collection with no usable row at
-  export), retires after P4.1 Phase F (registry keyed by id, every collection has a
+  export), retires in the first release from 8.26.0 (needs P4.1 Phase F too: registry keyed by id, every collection has a
   row; linda 2026-12-05), and `legacy_names` loses its bundle callers then, not at
   P4.4.
 - P4.G Phase-review gate across all four phases before close.
@@ -4421,7 +4421,7 @@ threads board, recorded through halcyon's session).
   and the refusal message names the last version that still imports one
   either way.
   **Ruled 2026-12-05 (Sam, ask `rdr229-p44-n`, option 1): N = 20.** The
-  last importing line is 8.25.x (20 minor releases after 8.5.9, patch tags not
+  last importing line is 8.25.x (20 minor releases after 8.5.6, which first wrote format 3, patch tags not
   counted) and 8.26.0 refuses; the refusal message names conexus 8.25.x.
 
 ## Finalization Gate
