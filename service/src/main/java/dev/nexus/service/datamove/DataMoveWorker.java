@@ -259,7 +259,7 @@ public final class DataMoveWorker implements AutoCloseable {
                     log.error("event=data_move_cycle_failed cause=\"{}\"", FailureHandler.oneLine(t.toString()), t);
                 }
                 try {
-                    Thread.sleep(settings.pollInterval().toMillis());
+                    Thread.sleep(idleMillis());
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     break;
@@ -269,6 +269,30 @@ public final class DataMoveWorker implements AutoCloseable {
             closeConnection();
             closeRegistry();
             log.info("event=data_move_worker_stopped");
+        }
+    }
+
+    /** While the boot floor is closed the worker looks for work this often, whatever {@link Settings#pollInterval()} says (RDR-229 P4.0). */
+    static final long HURRY_POLL_MS = 1_000;
+
+    private volatile java.util.function.BooleanSupplier hurry = () -> false;
+
+    /**
+     * Idles at most {@value #HURRY_POLL_MS} ms between passes while {@code hurry} is true. {@code Main} passes "the boot floor is closed": a fresh
+     * install's chain to the floor is a series of moves each registered by a pass and finished by this worker, so a 10 s idle between passes is paid
+     * at every link (measured 103 s end to end on production schedules). A pass over the open moves is one registry read; a blocked or backed-off move
+     * keeps its own retry delay ({@link Settings#blockedRetry()}, {@link MoveRetryPolicy}), so this does not retry a failing move faster.
+     */
+    public void hurryWhile(java.util.function.BooleanSupplier hurry) {
+        this.hurry = Objects.requireNonNull(hurry);
+    }
+
+    private long idleMillis() {
+        long idle = settings.pollInterval().toMillis();
+        try {
+            return hurry.getAsBoolean() ? Math.min(idle, HURRY_POLL_MS) : idle;
+        } catch (RuntimeException e) {
+            return idle;
         }
     }
 

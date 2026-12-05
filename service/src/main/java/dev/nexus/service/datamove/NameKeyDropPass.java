@@ -51,8 +51,9 @@ public final class NameKeyDropPass implements AutoCloseable {
 
     /** The backend's {@code application_name}. */
     public static final String APPLICATION_NAME = "nexus-rdr229-name-key-drop-pass";
-    static final Duration INITIAL_DELAY = Duration.ofSeconds(5);
     static final Duration PERIOD = Duration.ofSeconds(10);
+    /** While the latch is not yet read (no snapshot, or gate 3 not latched) a tick opens no connection, so the production schedule looks again this soon. */
+    static final Duration WAITING_POLL = Duration.ofSeconds(1);
 
     /** What one tick did. */
     public enum Outcome {
@@ -104,9 +105,43 @@ public final class NameKeyDropPass implements AutoCloseable {
         this.engineVersion = engineVersion;
     }
 
-    /** Starts the schedule: a tick every {@link #PERIOD}, the first after {@link #INITIAL_DELAY}. Never throws into the executor. */
+    /**
+     * Starts the production schedule: the first tick at once, the next {@link #WAITING_POLL} later while the latch is not read (a memory read, no
+     * connection: RDR-229 P4.0 lets a fresh install register the drop move seconds after gate 3 latches), {@link #PERIOD} later otherwise. Never
+     * throws into the executor.
+     */
     public synchronized void start() {
-        start(INITIAL_DELAY, PERIOD);
+        if (scheduler != null) {
+            return;
+        }
+        scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "name-key-drop-pass");
+            t.setDaemon(true);
+            return t;
+        });
+        scheduler.schedule(this::pacedTick, 0, TimeUnit.MILLISECONDS);
+    }
+
+    private void pacedTick() {
+        Duration next = PERIOD;
+        try {
+            if (runOnce() == Outcome.WAITING) {
+                next = WAITING_POLL;
+            }
+        } catch (VirtualMachineError e) {
+            throw e;
+        } catch (Throwable e) {
+            log.warn("event=name_key_drop_pass_failed cause=\"{}\"", e.toString());
+        }
+        synchronized (this) {
+            if (scheduler != null) {
+                try {
+                    scheduler.schedule(this::pacedTick, next.toMillis(), TimeUnit.MILLISECONDS);
+                } catch (java.util.concurrent.RejectedExecutionException closed) {
+                    // close() shut the scheduler down between the check and the call
+                }
+            }
+        }
     }
 
     /** As {@link #start()} with the schedule given (a test runs it every 100 ms). */

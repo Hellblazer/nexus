@@ -229,6 +229,7 @@ final class Rdr229RenameEngine implements AutoCloseable {
             return latest != null && latest.gate2();
         });
         if (productionSchedules) {
+            idPass.onBuilt(watched::onIdIndexPassBuilt);   // as Main wires it
             idPass.start();   // the schedule Main gives it
             return;
         }
@@ -331,6 +332,10 @@ final class Rdr229RenameEngine implements AutoCloseable {
             productionSchedules ? DataMoveWorker.Settings.of(null) : new DataMoveWorker.Settings(Duration.ofMillis(100), Duration.ofMillis(100), 0),
             BackendReaper.newApplicationName("rdr229-rename-engine-" + boots), true);
         worker.onMoveCompleted(check::onMoveCompleted);
+        if (productionSchedules) {
+            var watched = check;
+            worker.hurryWhile(() -> !watched.bootFloor().held());   // as Main wires it
+        }
         worker.start();
         if (bootFloor) {
             if (moveBootWork != null) {
