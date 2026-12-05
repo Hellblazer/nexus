@@ -127,6 +127,9 @@ class Taxonomy010BackfillDirectIntegrationTest {
             // product schema and the changeset keep theirs (no install runs taxonomy-010-1 after vectors-068).
             DSL.using(su, SQLDialect.POSTGRES).alterTable(TOPIC_ASSIGNMENTS)
                 .dropConstraint("topic_assignments_source_collection_id_check").execute();
+            // RDR-229 P4.1 A1 round 2: and the id NOT NULL CHECK of vectors-088-22, for the same reason (the seeded row has no id).
+            DSL.using(su, SQLDialect.POSTGRES).alterTable(TOPIC_ASSIGNMENTS)
+                .dropConstraint("topic_assignments_source_collection_id_not_null").execute();
             // RDR-194 P3c (nexus-tk070.p3c): startAll()'s full migration now
             // ALSO runs taxonomy-011-1, converting doc_id to bytea. This test
             // replays taxonomy-010-1's OWN <sql> text unmodified (PgContainerHelper.replayChangeset,
