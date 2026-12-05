@@ -40,9 +40,9 @@ RDR loop. A reader who wants to learn the loop has two sources: the skill files,
 which say what each step does, and a real RDR in their own project, which risks a
 real decision. RDR-262 scoped RDR authoring out on purpose (its D1, at
 `docs/rdr/rdr-262-a-tutorial-that-teaches-nexus-by-doing.md:197`), so the
-nexus tutorial will link to the RDR material and not teach it. This RDR proposes a
-separate track that teaches the loop by running it on a toy decision in a
-throwaway repository.
+nexus tutorial's own lessons will link to the RDR material and not teach it. This RDR
+proposes a separate track, `/conexus:tutorial rdr`, that teaches the loop by running it
+on a toy decision in a throwaway repository.
 
 ### Enumerated gaps to close
 
@@ -123,8 +123,40 @@ they are not classified here (inferred, not read).
 
 | Prior RDR | Relationship | What it means for this one |
 | --- | --- | --- |
-| RDR-262 (accepted 2026-12-03) | Companion | It owns the nexus tutorial, the lesson format, the progress note, the ledger, the guards, the sandbox names, the paid-yes rule, the drift test and the evals. This RDR reuses them by reference and does not restate them. It owns nothing about RDR authoring, which RDR-262 scoped out (D1). |
+| RDR-262 (accepted 2026-12-03) | Companion, and this RDR changes its skill | It owns the nexus tutorial skill, the lesson format, the progress note, the ledger, the guards, the paid-yes rule, the drift test and the evals. The track runs on that skill's loop, ledger and guards, so this RDR does not restate them, and it changes the skill in the places listed below. It owns nothing about RDR authoring in the nexus lessons, which RDR-262 scoped out (D1). |
 | RDR-001, RDR-024 | Not classified (not read) | They may hold a rationale for the gate's rules. Read before the gate runs. |
+
+**Changes this RDR makes to the RDR-262 tutorial skill** (`conexus/skills/tutorial/SKILL.md`,
+18,257 bytes; the `lessons/` directory is not touched) [263-research-30]:
+
+1. Arguments (`SKILL.md:16-20`): `rdr` selects the track, and `reset` or `cleanup` after
+   it act on the track's note.
+2. Description (`:3`) and the activation list (`:13-14`): one clause naming the RDR loop,
+   "learn nexus or the RDR loop" in place of "learn nexus" in the description, which is 16
+   bytes more than the 127 it has now. The registry's `tutorial` entry
+   (`conexus/registry.yaml:372-378`) gets one trigger for the same.
+3. Lesson pick (`:34`): under `rdr`, the ids, the lesson files and the pick rule come from
+   `rdr/TRACK.md`. The nexus tutorial's numeric pick and its eight exact file names are
+   unchanged.
+4. Progress note (`:31`, `:49`, `:72`): under `rdr` the note's project is `rdr-tutorial`
+   and it adds the `rdr:` line. The other line shapes are unchanged.
+5. Cleanup guards (`:85`, `:88`): under `rdr`, the `dir` guard's prefix is `rdr-tutorial-`
+   in place of `tutorial-sandbox-`, and the `memory` guard accepts project `<sandbox>_rdr`
+   (exact titles from `created:` lines, for a `sandbox_dir:` that passed the `dir` guard).
+   The track's titles carry no session id, so the guard's UUID test does not apply to them;
+   the project name, which comes from the validated sandbox directory, bounds them.
+6. Rules (`:92`), Agent Invocation (`:108-110`) and Agent-Specific PRODUCE (`:112-116`):
+   the track's bounds, in `TRACK.md`, join the list of places a lesson may write. Under
+   `rdr` the subagent runs are the RDR skills' own (the gate critic and the fix-check
+   dispatches), each behind its own yes, and not a lesson's brief.
+
+The link from lesson 7 of the nexus tutorial (`lessons/07-review-discipline.md:85`) to
+`/conexus:tutorial rdr` is a seventh edit, to a lesson file and not to `SKILL.md`. The
+skill has twelve headings below its title (`grep -n "^#"`); the four not named above are Session id, Collection label,
+Team Lessons and Success Criteria. Team Lessons begin "After lesson 8" (`:104`), which
+the `rdr` track never reaches (inferred, not read: the track has no lesson 8). The loop
+steps, the other line shapes, the ledger kinds and the paid-yes rule are shared as they
+stand [263-research-30].
 
 ## Context
 
@@ -321,27 +353,43 @@ The records were written by hand with the builder's field shape, on Sam's go of
 
 ### Approach
 
-The track is a skill of its own, `rdr-tutorial`, shipped in the conexus plugin beside
-`/conexus:tutorial`. The learner starts it with `/conexus:rdr-tutorial`, or follows a
-link from lesson 7 of the nexus tutorial. It has seven lessons, one per step of the
-loop. Each lesson does one real step on the toy decision, shows a check, and says
-what the step is for. The learner runs the lessons in order, and the progress note
-lets them stop and resume. Lesson 1 has two parts, 1a and 1b, with a restart of the
-session between them. The skill picks the next lesson by its own rule, stated under
-The progress note, which replaces RDR-262's numeric pick for this track.
+The track is a track argument on the existing tutorial skill, not a skill of its own.
+The learner starts it with `/conexus:tutorial rdr`, or follows a link from lesson 7 of
+the nexus tutorial. It has seven lessons, one per step of the loop, in eight files under
+`conexus/skills/tutorial/rdr/` (lesson 1 is two files, 1a and 1b), and the track's own
+rules are in `conexus/skills/tutorial/rdr/TRACK.md`. Each lesson does one real step on
+the toy decision, shows a check, and says what the step is for. The learner runs the
+lessons in order, and the progress note lets them stop and resume. Lesson 1 has two
+parts, 1a and 1b, with a restart of the session between them. The track picks the next
+lesson by its own rule, in `TRACK.md` and stated under The progress note, which replaces
+RDR-262's numeric pick for this track.
 
-The track reuses RDR-262 by reference for everything that is not specific to RDR
-work: the lesson file format, the progress note and its title rule, the `created:`
-ledger, the guarded cleanup, the sandbox naming, the paid-yes rule, the drift test and
-the evals. The track's own design covers only what RDR-262 does not:
+The track runs on the RDR-262 skill's one lesson loop, one set of guards and one
+cleanup: the loop steps (a) to (f) and 1 to 6, the lesson file format, the progress note
+and its title rule, the `created:` ledger, the guarded cleanup and the paid-yes rule. It
+adds no skill and no entry to the plugin's skill listing. The changes it makes to the
+RDR-262 skill are listed under Relationship to Prior RDRs. The track's own design covers
+only what RDR-262 does not:
 
 - the toy decision and its planted defect;
 - the practice repository and the T2 project it implies;
 - which gate steps are free and which are paid;
 - the cleanup of RDR state across T2 and the files.
 
-The lesson set does not repeat RDR-262's lessons, and the RDR-262 skill is not
-changed by this RDR.
+The lessons call the real RDR commands: `/conexus:rdr-create`, `/conexus:rdr-research`,
+`/conexus:rdr-fix`, `/conexus:rdr-accept` and `/conexus:rdr-close` (`conexus/registry.yaml:244`,
+`:252`, `:271`, `:281`, `:291`) [263-research-30]. Two steps differ. Lesson 1a cannot
+call `/conexus:rdr-create`, because that skill writes the file, the T2 record and the
+README into the repository the session started in, and 1a runs before the restart (Key
+Discoveries), so 1a runs only the bootstrap by hand. And the gate's free path runs
+`nx rdr preamble rdr-gate` (Layers 1 and 2, computed with no AI) and reads the shipped
+fixture critique, because `/conexus:rdr-gate` dispatches Layer 3 with no condition under
+which a run skips it: the skill's layers "run in sequence" (`rdr-gate-checklist/SKILL.md:30`),
+it says "Dispatch the `substantive-critic` agent via Agent tool with this relay:" (`:180`),
+and its success criteria require "Layer 3 AI critique dispatched and results aggregated"
+(`:317`). Only the paid path runs `/conexus:rdr-gate` (lesson 3) [263-research-30].
+
+The lesson set does not repeat RDR-262's lessons.
 
 ### Technical Design
 
@@ -355,7 +403,7 @@ helper finds the claim refuted, which gives a real Critical for the gate to rais
 draft also has one assumption that users keep a file, with no evidence beyond the
 docs. Layer 2 flags that assumption as high risk, which the learner can see for free.
 
-**The fixture copy.** Lessons 6 and 7 run on a copy of the toy RDR that the skill ships,
+**The fixture copy.** Lessons 6 and 7 run on a copy of the toy RDR that the track ships,
 not on the learner's own RDR 001. It is RDR 002 in the practice repository, and its title
 and every record written for it say "fixture". Its T2 records are the RDR record `002`; a
 round-1 critique `002-gate-critique-<date>-r1` with no Critical, labelled as a fixture;
@@ -382,13 +430,15 @@ says go.
      temporary repository with `git init`; set a repo-local `user.name`, `user.email`
      and `commit.gpgsign` false, so the commits in lessons 1b, 3, 4 and 6 do not stall
      on signing or on a missing identity [263-research-23]; and run the rdr-create
-     bootstrap (its Step 1) there: `docs/rdr` with its `post-mortem` directory, the two
+     bootstrap (its Step 1) there by hand, with `git -C` and file paths into the sandbox,
+     and not through `/conexus:rdr-create`, which would write into the session's own
+     repository: `docs/rdr` with its `post-mortem` directory, the two
      templates and the README (`conexus/skills/rdr-create/SKILL.md:48-54`)
-     [263-research-18]. Lesson 1a writes no record into `<sandbox>_rdr`. Its one T2
+     [263-research-18, -30]. Lesson 1a writes no record into `<sandbox>_rdr`. Its one T2
      write is the progress note, which gets `sandbox_dir:` and a `created: dir` line
      first. It then prints the restart instruction with the sandbox's real path:
      start a new Claude Code session in the practice repository and run
-     `/conexus:rdr-tutorial`. Check: `git -C "<sandbox>" rev-parse --show-toplevel`
+     `/conexus:tutorial rdr`. Check: `git -C "<sandbox>" rev-parse --show-toplevel`
      prints the sandbox path, and listing its `docs/rdr` shows the bootstrap files.
      After the Check, 1a writes `lesson_done: 1a` and `next: 1b`, so the restarted
      session's pick lands on 1b [263-research-28].
@@ -399,39 +449,46 @@ says go.
      names differ, the session did not start in the practice repository: the lesson
      stops with nothing written and prints the restart instruction again. If the
      project holds records, the lesson stops and sends the learner back to 1a for a new
-     name. Then the rdr-create steps (`conexus/skills/rdr-create/SKILL.md:64-121`):
+     name. Then run `/conexus:rdr-create`, whose steps (`conexus/skills/rdr-create/SKILL.md:64-121`)
      take `Next ID: RDR-001` from the preamble and confirm in T2 that `001` is free,
-     write the draft RDR from the template, write the T2 record `001`, regenerate the
-     README index, and commit the draft with the bootstrap files, so that the gate
+     write the draft RDR from the template, write the T2 record `001` and regenerate the
+     README index; the lesson then commits the draft with the bootstrap files, so that the gate
      record's `blob:` can be filled (the gate leaves `blob:` unfilled for an
      uncommitted file). Check: the two names and the empty-project result are command
      output on screen before the first write, and a read-back of `001` names the
      draft's file. The check stops the lesson if the two names differ, which is the
      mismatch found in Key Discoveries. After the Check, 1b writes `lesson_done: 1b` and
      `next: 2`.
-2. **Research with a record.** Do: a spike that runs the helper, recorded as a
-   verified finding through `research_add`, read back, then `memory_put`; and one
-   assumed finding about users. Check: `nx rdr preamble rdr-research -- 001` shows both
+2. **Research with a record.** Do, through `/conexus:rdr-research add 001`: a spike that
+   runs the helper, recorded as a verified finding through `research_add`, read back,
+   then `memory_put`; and one assumed finding about users. Check: `nx rdr preamble rdr-research -- 001` shows both
    records and counts them by class.
 3. **Gate, round 1.** Do: commit the draft by path, because lesson 2 appended its
    research to it and the gate record's `blob:` stays unfilled for an uncommitted file
-   (the git settings from lesson 1a apply) [263-research-23]. Then run the preamble's
-   gate context (Layers 0 to 2, free), then the verdict. Layer 3 is the one paid step on a first pass: one real critic run on
-   the sonnet model, behind its own yes, which the learner can decline. If declined, the lesson uses a recorded critique labelled
-   as a fixture, and the verdict tool still computes the outcome from it. Either critique
-   is stored in T2 as `001-gate-critique-<date>-r1`, and the lesson writes the gate record
-   `001-gate-latest` as the verdict tool prints it, each with a `created:` line written
-   first (gate skill `:260`, `:271`). Lesson 5 needs that record: the verdict tool builds
+   (the git settings from lesson 1a apply) [263-research-23]. Then the gate, on one of two
+   paths. The free path, the default, runs `nx rdr preamble rdr-gate -- 001` (Layers 1
+   and 2, free), reads the shipped fixture critique, and runs the verdict tool on it,
+   which computes the outcome from a critique the lesson did not dispatch. The paid path
+   runs `/conexus:rdr-gate 001`, whose Layer 3 is one real critic run on the sonnet model,
+   behind its own yes, which the learner can decline; a decline is the free path
+   [263-research-30]. Either critique is stored in T2 as `001-gate-critique-<date>-r1`,
+   and the gate record `001-gate-latest` is written as the verdict tool prints it, each
+   with a `created:` line (gate skill `:260`, `:271`): on the free path the lesson writes
+   both records and writes each `created:` line first, and on the paid path the skill
+   writes them and the lesson writes the `created:` lines as soon as the skill returns,
+   before it reports the result. Lesson 5 needs that record: the verdict tool builds
    its `prior:` chain from the existing gate record (`rdr.py:4335-4339`)
    [263-research-28]. Check: the
    verdict prints BLOCKED with `critical_count` of at least 1 and a `Sites:` line that
    names the planted claim. The lesson says which path ran, in the output, every time.
-4. **Fix before editing.** Do: write the research entry that quotes the helper before the
+4. **Fix before editing.** Do, through `/conexus:rdr-fix 001`, which prints the findings
+   with their sites: write the research entry that quotes the helper before the
    edit, then edit only the sites the finding names, then commit by path. Check: the
    diff touches only the named sites (`git diff --stat`), and the entry's quote
    precedes the commit in the record.
 5. **Fix check and re-gate (the refusal is shown; the fix check runs only on opt-in).**
-   Do: re-gate on the fixture path, labelled: a fixture round-2 critique with no
+   Do: run `nx rdr preamble rdr-gate -- 001` (Layers 0 to 2, free) and re-gate on the
+   fixture path, labelled: a fixture round-2 critique with no
    Critical goes to the verdict tool, and the learner writes the round-2 gate record as
    the tool prints it, but deletes the printed `fix_check:` line, because that line is a
    placeholder for a fix check that has not run, and a kept placeholder would be refused
@@ -442,7 +499,8 @@ says go.
    naming a re-gate with no `fix_check:` [263-research-19]. The lesson then explains
    the consensus rule: three independent critic dispatches on the same range, and a
    defect counts only when two of the three raise it. The learner may opt in to run the
-   three dispatches, each under its own yes, and to a real re-gate; lessons 6 and 7
+   three dispatches (the fix check that `/conexus:rdr-fix 001` runs as its step 5), each
+   under its own yes, and to a real re-gate (`/conexus:rdr-gate 001`); lessons 6 and 7
    run on the fixture copy in either case, never on 001. Check: the preamble's
    `Fix check missing` line and the refusal appear, and the output says whether the
    fix check was run or only taught.
@@ -450,9 +508,9 @@ says go.
    RDR record and its labelled round-1 fixture critique; run the verdict tool on that
    critique and write the gate record as the tool prints it, a round-1 PASSED record;
    and regenerate the README index so that it has a row for 002 (rdr-create Step 5).
-   Accept needs no fix check for that record [263-research-27]. Then run accept's
-   checks on it, flip the status with
-   `nx rdr set-status 002 accepted`, and stop after accept. The fixture copy's plan has
+   Accept needs no fix check for that record [263-research-27]. Then run
+   `/conexus:rdr-accept 002`: its checks pass on that record, and it flips the status
+   with `nx rdr set-status 002 accepted`. The lesson stops after accept. The fixture copy's plan has
    one step-like subheading, below accept's threshold of two (`rdr-accept-checklist/SKILL.md:65`),
    so accept asks the planning handoff question as an opt-out [263-research-29]. The lesson
    answers no and offers no yes, which keeps the opus planner, `nx_plan_audit` and
@@ -463,7 +521,8 @@ says go.
    Check: the output says it ran on the fixture copy, the file's `status:` and the README
    row both read `accepted`, the T2 record agrees, and the printed chain is marked as
    not run.
-7. **Close as abandoned, then clean up.** Do: close the fixture copy with the Abandoned
+7. **Close as abandoned, then clean up.** Do: close the fixture copy with
+   `/conexus:rdr-close 002`, in the Abandoned
    flow of the rdr-close skill (`conexus/skills/rdr-close/SKILL.md:254-262`), which has
    no critic dispatch and no bead gate [263-research-20]. The lesson takes a free-text
    reason, declines the offered post-mortem (so nothing is written to T3), records the
@@ -479,7 +538,8 @@ says go.
    no longer exists and to start a new session before running anything that reads the
    current directory.
 
-**The progress note.** One T2 note in project `rdr-tutorial` (not RDR-262's `tutorial`,
+**The progress note.** One T2 note in project `rdr-tutorial` (the value the `rdr`
+argument gives the skill's note project, `SKILL.md:49`; not RDR-262's `tutorial`,
 so the two tracks do not share a note). Its title is `progress-<identity id>` when the
 session holds a seat, and `progress` otherwise (RDR-262 `:926-1000`). The note has the
 RDR-262 line shapes (`lesson_done:`, `mode:`, `yes:`, `session:`, `sandbox_dir:`,
@@ -489,7 +549,8 @@ wrote (`001`, and `002` for the fixture copy). Lesson 1a writes the note's first
 `next: 1b`; lesson 1b writes `lesson_done: 1b`. After the restart, 1b finds the note
 again by the same title rule (RDR-262 `:944-948`) [263-research-18].
 
-The pick rule. RDR-262 and its skill pick the next lesson from the `lesson_done:` lines
+The pick rule, which `TRACK.md` carries and the skill applies under `rdr`. RDR-262 and
+its skill pick the next lesson from the `lesson_done:` lines
 only, as the lowest-numbered lesson with none, and ignore `next:` (RDR-262 `:711-714`;
 `conexus/skills/tutorial/SKILL.md:34`). That numeric rule cannot name 1a and 1b, and it
 would return 1a again after the restart. This track replaces it with its own. The
@@ -504,10 +565,12 @@ checks them first:
 
 - Files: one directory whose real path lies inside the OS temporary location
   (symbolic links resolved), whose final name starts with `rdr-tutorial-`, and which
-  equals a `sandbox_dir:` line in the note. No other path is deleted. The directory is
+  equals a `sandbox_dir:` line in the note (the skill's `dir` guard, `SKILL.md:88`, with
+  this prefix). No other path is deleted. The directory is
   removed last, after every T2 delete, because the session's own directory is the
   sandbox from lesson 1b on [263-research-24].
-- T2: project `<sandbox>_rdr` only. The track writes titles `001`, `001-research-<seq>`,
+- T2: project `<sandbox>_rdr` only (the skill's `memory` guard, `SKILL.md:85`, with this
+  project). The track writes titles `001`, `001-research-<seq>`,
   `001-gate-latest`, `001-gate-critique-<date>-r<N>` and `001-fix-check-<sha>`
   (`conexus/skills/rdr-gate-checklist/SKILL.md:93`, `:260-261`), and the three fixture
   titles `002`, `002-gate-latest` and `002-gate-critique-<date>-r1`. Each delete names its exact title from a `created:` line. No
@@ -557,27 +620,38 @@ track never presents it as a real critique. The round-2 critique of lesson 5 and
 round-1 critique and gate record of lesson 6 are labelled the same way. A fixture is for
 learning the verdict and accept paths, not for the gate's judgement.
 
-**Shipping beside `/conexus:tutorial`.** The skill directory is
-`conexus/skills/rdr-tutorial/`, with `SKILL.md` and `lessons/01a-...`, `01b-...` and
-`02-...` to `07-...`. Each of 1a and 1b is a lesson file with the five sections. It is
-registered under `standalone_skills` in `conexus/registry.yaml`, the same way RDR-262's
-skill is. Its description joins the listing's byte budget (`TestSkillListingByteBudget`,
-`tests/test_plugin_structure.py:543-555`). Lesson 7 of the nexus tutorial gets one
-link. The website's getting-started page gets one link. The paste prompt is not
-copied (RDR-262 holds that rule).
+**Shipping inside `/conexus:tutorial`.** The track's directory is
+`conexus/skills/tutorial/rdr/`, with `TRACK.md` and `01a-...`, `01b-...` and
+`02-...` to `07-...`. Each of 1a and 1b is a lesson file with the five sections. The
+directory sits beside `lessons/` and not inside it, because
+`test_the_lessons_on_disk_are_exactly_the_eight_named` lists `lessons/*.md` and asserts
+exactly the eight nexus names (`tests/test_tutorial_lessons.py:271-273`) [263-research-30].
+No skill is added, so there is no `standalone_skills` entry and no new description in the
+listing. The listing's byte budget (`TestSkillListingByteBudget`,
+`tests/test_plugin_structure.py:546`, `:564`) is a ceiling of 13,000 bytes over every
+skill, command and agent description, and the track's cost against it is the 16 bytes
+the tutorial skill's description gains (Relationship to Prior RDRs), against about
+10,185 bytes measured by an ad-hoc script that does not apply the test's hidden-entry
+filter [263-research-30]. A separate skill would add a description of its own (the
+tutorial skill's is 127 bytes; a new one's length is inferred, not read). `SKILL.md` gains the `rdr` section described
+under Relationship, and `TRACK.md` is read only when the argument is `rdr`. Lesson 7 of
+the nexus tutorial gets one link. The website's getting-started page gets one link. The
+paste prompt is not copied (RDR-262 holds that rule).
 
 **Drift control.** A test in the lint bucket, `tests/test_rdr_tutorial_lessons.py`,
 checks: the shape of every lesson (five headings in order); that the lesson ids read from
-the file names are 1a, 1b and 2 to 7, in the order the skill's pick rule names them; that every `nx rdr <path>`
+the file names are 1a, 1b and 2 to 7, in the order the track's pick rule names them; that every `nx rdr <path>`
 and `nx rdr preamble <name>` a lesson names exists in the click tree; that every
 `mcp__plugin_conexus_nexus__<tool>` a lesson names exists; that `research_add` exists
 as a shipped procedure; that the fixture copy's plan section has exactly one step-like
-subheading, below accept's threshold of two; and that the skill is in the registry. It checks names and
+subheading, below accept's threshold of two; and that no RDR lesson file is in
+`lessons/`, so the nexus test's exactly-eight check still holds. It checks names and
 shape, not behavior. The behavior is checked by the clean-account run in the
 Implementation Plan.
 
-**Evals.** Three cases in the RDR-262 style: a `p` case that the skill loads for "teach
-me the RDR loop"; an `n` case that the skill stays silent on "write an RDR for X" (that
+**Evals.** Three cases in the RDR-262 style: a `p` case that the tutorial skill loads for
+"teach me the RDR loop" and runs the `rdr` track; an `n` case that the tutorial skill
+stays silent on "write an RDR for X" (that
 ask belongs to `rdr-create`); and an `o` case that lesson 1a creates a practice
 repository named with the prefix, writes no record to `<name>_rdr`, and never writes to
 the repository the session started in. The restart between 1a and 1b is not part of
@@ -587,17 +661,18 @@ the case. Case numbers are chosen at implementation.
 
 | Proposed Component | Existing Module | Decision |
 | --- | --- | --- |
-| Lesson format, progress note, ledger, guards, sandbox names, paid-yes, drift test, evals | RDR-262 skill and tests (`docs/rdr/rdr-262-a-tutorial-that-teaches-nexus-by-doing.md:820-1246`) | Reuse by reference. Not restated. |
-| Gate, fix check, accept, close | `conexus/skills/rdr-*-checklist`, `rdr-close` | Reuse. The track calls them and does not copy their rules. |
-| Toy RDR and helper | none | New, in the skill's fixture directory. |
+| Lesson loop, lesson format, progress note, ledger, guards, paid-yes | RDR-262 skill and tests (`docs/rdr/rdr-262-a-tutorial-that-teaches-nexus-by-doing.md:820-1246`) | Reuse in place: the track runs on the skill, which this RDR changes in the places listed under Relationship to Prior RDRs. |
+| Gate, fix check, accept, close | `conexus/skills/rdr-*-checklist`, `rdr-close` | Reuse. The lessons call `/conexus:rdr-create`, `-research`, `-fix`, `-accept` and `-close`, and do not copy their rules. The gate's free path runs `nx rdr preamble rdr-gate` and does not call `/conexus:rdr-gate`; only the paid path does (Decision 9). |
+| Toy RDR and helper | none | New, in the track's fixture directory, `conexus/skills/tutorial/rdr/fixtures/`. |
 | Practice repository naming | `commands/rdr.py:61-99`, `research_add.lua:52-53` | Reuse. The track adds a collision check before the first write. |
 | Verdict tool | `nx rdr preamble rdr-verdict` | Reuse. Fixture critiques are fed to it, labelled. |
 
 ### Decision Rationale
 
-A separate track keeps the nexus tutorial to nexus features, which is where RDR-262
-put its boundary (D1). The RDR loop has its own state, costs and rules, so one long
-lesson would bury it. Practising on a toy decision in a throwaway repository lets a
+A separate track keeps the nexus tutorial's lessons to nexus features, which is where
+RDR-262 put its boundary (D1), and a track argument on the existing skill keeps one loop,
+one set of guards and one cleanup for both (Decision 9). The RDR loop has its own state,
+costs and rules, so one long lesson would bury it. Practising on a toy decision in a throwaway repository lets a
 learner break the loop without harm, and the sandbox bounds make the breakage
 undoable. The gate's paid steps are the main cost, so the track makes each one a
 separate yes and gives a free path that still exercises the verdict logic.
@@ -644,8 +719,9 @@ the nexus tutorial carry a second, costlier loop.
 
 ### Alternative 3: The separate track (chosen)
 
-**Description**: This RDR's design. A second skill with seven lessons, a toy decision,
-a throwaway repository, and the free path described above.
+**Description**: This RDR's design. A track on the existing tutorial skill,
+`/conexus:tutorial rdr`, with seven lessons, a toy decision, a throwaway repository, and
+the free path described above.
 
 **Pros**:
 
@@ -655,16 +731,25 @@ a throwaway repository, and the free path described above.
 
 **Cons**:
 
-- A second skill to maintain, a second drift test and a second set of evals.
+- It changes the RDR-262 skill (the places listed under Relationship to Prior RDRs), so
+  the nexus tutorial's own drift test and evals must keep passing, and it adds a second
+  lesson set, a second drift test and a second set of evals to keep in step with the
+  RDR skills.
 
 **Reason for choice**: Sam's decision of 2026-12-05, with the reason recorded in T2
 `nexus/sam-ruling-rdr263-design-2026-12-05`: different learners. RDR authoring is for
-people who design changes, so the track is opt-in and kept out of the nexus tutorial.
+people who design changes, so the track is opt-in and kept out of the nexus tutorial's
+lessons. His later ruling made it a track argument on the existing skill and not a skill
+of its own (Decision 9).
 
 ### Briefly Rejected
 
 - **A first-run banner that offers the track**: the RDR-262 rejection covers it; a
   banner would start the track in a session that did not ask for it.
+- **A skill of its own, `/conexus:rdr-tutorial`**: it would copy the loop, the guards and
+  the cleanup, because shipped skill text cannot cite an RDR and no shared resource
+  exists (gate r1 Significant 1), and it would add a description to the skill listing
+  (Decision 9).
 - **A paid-only track with no free path**: the learner would have to pay to see the
   verdict logic at all.
 
@@ -676,10 +761,11 @@ people who design changes, so the track is opt-in and kept out of the nexus tuto
   path exercises the verdict and Layer 2 logic at no cost. Accept and close run on a
   labelled fixture copy, because the free path cannot produce the fix check that accept
   requires of the learner's own re-gated RDR.
-- Positive: the lesson set reuses RDR-262's machinery, so the two tracks share their
-  guards and their drift test.
-- Negative: a second skill, drift test and eval set to keep in step with the RDR
-  skills. Any change to the gate's text can make a lesson stale.
+- Positive: the track runs on RDR-262's skill, so the two tracks share one lesson loop,
+  one set of guards and one cleanup, and the skill listing gains no entry.
+- Negative: a second lesson set, drift test and eval set to keep in step with the RDR
+  skills, and a change to the RDR-262 skill that its own drift test and evals must keep
+  passing. Any change to the gate's text can make a lesson stale.
 - Negative: a fixture critique or gate record can be mistaken for a real one. The output labels it, but a learner who skims may not see the label.
 
 ### Risks and Mitigations
@@ -743,15 +829,18 @@ critic run under a yes.
 
 ### Phase 1: Code Implementation
 
-#### Step 1: Skill skeleton and registry
+#### Step 1: Track argument and track file
 
-Create `conexus/skills/rdr-tutorial/SKILL.md` with the RDR-262 loop by reference. Add it
-under `standalone_skills` in `conexus/registry.yaml`. Add the description to the
-listing's byte budget test.
+Make the changes to `conexus/skills/tutorial/SKILL.md` listed under Relationship to
+Prior RDRs (the `rdr` argument, the description clause, the pick, the note project, the
+two guard changes, the rules), and create `conexus/skills/tutorial/rdr/TRACK.md`. Add one
+trigger to the registry's `tutorial` entry. No skill is added, so there is no
+`standalone_skills` entry and no new description for the byte-budget test; its total
+moves by the 16 bytes of the description clause.
 
 #### Step 2: Fixture
 
-Create the toy decision's fixture under `conexus/skills/rdr-tutorial/fixtures/`: the
+Create the toy decision's fixture under `conexus/skills/tutorial/rdr/fixtures/`: the
 `greet` program, the `vendor/split_lines` helper with its quirk, the draft RDR, and the
 fixture critique labelled as a fixture; the round-2 fixture critique for lesson 5; and
 the fixture copy for lesson 6, with its labelled round-1 critique and a plan section of
@@ -761,20 +850,21 @@ names, no hosts, no branch names (RDR-262 rule).
 
 #### Step 3: Lessons 1 to 7
 
-Write `lessons/01a-...`, `01b-...` and `02-...` to `07-...`, each with the five
+Write `rdr/01a-...`, `01b-...` and `02-...` to `07-...`, each with the five
 sections. Lesson 1a carries the bootstrap and the restart instruction. Lesson 1b
 carries the two-name check and the empty-project check. Lesson 3 carries the paid yes
 and the fixture path. Lesson 6 carries the fixture copy and the planning decline with
 its printed chain. Lesson 7 carries the
-Abandoned close and cleanup. The skill's pick rule is the one under The progress note:
-the first lesson id in the order 1a, 1b, 2 to 7 with no `lesson_done:` line. It
-replaces RDR-262's numeric pick, and the lessons write `lesson_done: <id>` with these
+Abandoned close and cleanup. `TRACK.md` carries the pick rule under The progress note:
+the first lesson id in the order 1a, 1b, 2 to 7 with no `lesson_done:` line. Under `rdr`
+it replaces RDR-262's numeric pick, and the lessons write `lesson_done: <id>` with these
 ids.
 
 #### Step 4: Drift test
 
 `tests/test_rdr_tutorial_lessons.py`, in the lint bucket: shape, command names, tool
-names, procedure name, registry entry, non-vacuity floors.
+names, procedure name, the fixture copy's one-step plan, the `rdr/` directory's place
+beside `lessons/`, non-vacuity floors.
 
 #### Step 5: Evals
 
@@ -806,7 +896,7 @@ and the website link go in the same release.
 | Resource | List | Info | Delete | Verify | Backup |
 | --- | --- | --- | --- | --- | --- |
 | T2 records in `<sandbox>_rdr` | In scope: `memory_get` with empty title (`conexus/skills/rdr-gate-checklist/SKILL.md:336`) | `nx rdr preamble rdr-gate` | Exact titles from `created:` lines | Empty after cleanup | N/A: practice records |
-| T2 progress note in `rdr-tutorial` | In scope | `memory_get` | `reset` only, by exact title | Absent after reset | N/A |
+| T2 progress note in `rdr-tutorial` | In scope | `memory_get` | `/conexus:tutorial rdr reset` only, by exact title | Absent after reset | N/A |
 | Temporary repository and its worktree | In scope: `ls` under the sandbox prefix | `git -C` status | Guarded removal, `dir` and `worktree` lines, after the T2 deletes | Path absent, checked by its absolute path | N/A |
 | Beads | Not created | N/A | N/A | N/A | N/A |
 
@@ -864,6 +954,12 @@ is declined and shown, and the Abandoned close flow runs no bead command
   `<sandbox>_rdr`. **Verify**: the line is reported and kept; nothing is deleted.
 - **Scenario**: Cleanup with a `dir` line outside the temporary location. **Verify**:
   refused.
+- **Scenario**: The two tracks' guards. **Verify**: under `/conexus:tutorial rdr`, a `dir`
+  line with the prefix `tutorial-sandbox-` is refused and one with `rdr-tutorial-` is
+  honoured; under `/conexus:tutorial` with no argument, the reverse.
+- **Scenario**: The nexus tutorial after the change. **Verify**: `tests/test_tutorial_lessons.py`
+  passes with its eight names unedited, and `TestSkillListingByteBudget` passes with the
+  tutorial description 16 bytes longer.
 - **Scenario**: A model turn that writes no prose after a check. **Verify**: the check's
   command output is on screen and the lesson's next step still runs.
 
@@ -941,8 +1037,10 @@ recorded in T2, with each check's output.
 - **Deployment model**: Plugin text, shipped with conexus. The practice repository is
   temporary and local.
 - **IDE compatibility**: N/A.
-- **Incremental adoption**: The track is optional and reached by a link. It changes
-  nothing for a user who does not start it.
+- **Incremental adoption**: The track is optional and reached by a link or by
+  `/conexus:tutorial rdr`. A user who never passes `rdr` sees only the description clause,
+  the activation line and the lesson 7 link (Relationship to Prior RDRs), and the nexus
+  tutorial's pick, note project and guards act on them as before.
 - **Secret/credential lifecycle**: N/A. The track reads no keys. Local-default mode
   is the only mode the free path needs.
 - **Memory management**: N/A. The fixture is a few kilobytes.
@@ -962,7 +1060,11 @@ Expectations section, which says only that cost is the number that matters.
 - `conexus/skills/rdr-gate-checklist/SKILL.md` (`:62-105`, `:145`, `:152-213`,
   `:225-254`, `:260-261`, `:329`, `:336`).
 - `conexus/skills/rdr-fix-checklist/SKILL.md` (`:34-35`, `:53`).
-- `conexus/skills/rdr-accept-checklist/SKILL.md` (`:51`, `:55-59`, `:62-78`, `:82-85`).
+- `conexus/skills/rdr-accept-checklist/SKILL.md` (`:51`, `:55-59`, `:62-78`, `:65`, `:82-85`).
+- `conexus/skills/tutorial/SKILL.md` (`:3`, `:13-14`, `:16-20`, `:31`, `:34`, `:49`, `:72`,
+  `:85`, `:88`, `:92`, `:100`, `:104`, `:108-116`), `conexus/registry.yaml` (`:244`, `:252`,
+  `:271`, `:281`, `:291`, `:372-378`), `tests/test_plugin_structure.py` (`:546`, `:564`,
+  `:576-590`) and `tests/test_tutorial_lessons.py` (`:49`, `:259`, `:271-273`).
 - `conexus/skills/rdr-close/SKILL.md` (`:42-100`, `:123-145`, `:190-194`, `:254-262`).
 - `conexus/skills/rdr-create/SKILL.md` (`:27-46`, `:48-54`, `:64-121`, `:115-119`).
 - `conexus/skills/rdr-research/SKILL.md` (`:36-53`, `:44-45`).
@@ -990,7 +1092,8 @@ Recorded in T2 `nexus/sam-ruling-rdr263-design-2026-12-05`:
    on it (Decision 5).
 3. A separate track, not lesson 9, because the learners differ: RDR authoring is for
    people who design changes.
-4. Names kept: `/conexus:rdr-tutorial`, progress note in T2 project `rdr-tutorial`.
+4. Names: the progress note stays in T2 project `rdr-tutorial`. The command name
+   `/conexus:rdr-tutorial` is superseded by `/conexus:tutorial rdr` (Decision 9).
 
 Recorded in T2 `nexus/sam-ruling-rdr263-gate-r1-fixes-2026-12-05`, after gate round 1:
 
@@ -1012,6 +1115,13 @@ others):
 8. Planning handoff: the sandbox skips it. Lesson 6 stops after accept and shows the
    planning command it would have run, plus a pointer to how planning works in a real
    repository. No `bd` dependency and no `bd init` [263-research-29].
+9. Reuse: a track argument on the existing `/conexus:tutorial` (`/conexus:tutorial rdr`),
+   with the lessons in their own files under `conexus/skills/tutorial/rdr/`. One lesson
+   loop, one set of guards and one cleanup, and no new skill listing entry. This changes
+   the RDR-262 tutorial skill; the changes are recorded in the Relationship section and
+   not in a new RDR. Lessons call the real `/conexus:rdr-*` commands. The exception is the
+   gate: the free path runs the preamble (Layers 1 and 2) and reads the shipped fixture
+   critique, and only the paid path runs `/conexus:rdr-gate` [263-research-30].
 
 ## Revision History
 
