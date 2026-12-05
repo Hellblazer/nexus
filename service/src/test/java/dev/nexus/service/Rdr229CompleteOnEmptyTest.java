@@ -5,9 +5,13 @@ package dev.nexus.service;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import org.jooq.DSLContext;
+import org.jooq.Field;
 import org.jooq.Record3;
 import org.jooq.SQLDialect;
+import org.jooq.Table;
 import org.jooq.impl.DSL;
+import org.jooq.impl.DefaultDataType;
+import org.jooq.impl.SQLDataType;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -46,7 +50,9 @@ import java.util.regex.Pattern;
  */
 class Rdr229CompleteOnEmptyTest {
 
-    private static final String FN = "nexus.data_move_complete_on_empty";
+    private static final Table<?> MOVES = DSL.table(DSL.name("nexus", "data_moves"));
+    private static final Field<String> LABEL = DSL.field(DSL.name("label"), String.class);
+    private static final DefaultDataType<Object> REGCLASS = new DefaultDataType<>(SQLDialect.POSTGRES, Object.class, "regclass");
 
     private static String coll(String owner, int version) {
         return "knowledge__" + owner + "__minilm-l6-v2-384__v" + version;
@@ -62,12 +68,22 @@ class Rdr229CompleteOnEmptyTest {
         return DSL.using(c, SQLDialect.POSTGRES);
     }
 
+    private static void setting(DSLContext ctx, String value) {
+        ctx.select(DSL.function("set_config", SQLDataType.VARCHAR, DSL.inline("nexus.complete_move_on_empty"), DSL.inline(value), DSL.inline(false))).fetch();
+    }
+
     private static void switchOn(DSLContext ctx) {
-        ctx.execute("SELECT set_config('nexus.complete_move_on_empty', 'on', false)");
+        setting(ctx, "on");
     }
 
     private static boolean call(DSLContext ctx, String label) {
-        return Boolean.TRUE.equals(ctx.fetchValue("SELECT " + FN + "(?)", label));
+        return Boolean.TRUE.equals(ctx.select(DSL.function(DSL.name("nexus", "data_move_complete_on_empty"), SQLDataType.BOOLEAN, DSL.val(label)))
+            .fetchOne(0, Boolean.class));
+    }
+
+    private static boolean readsEveryRow(DSLContext ctx, String schema, String table) {
+        return Boolean.TRUE.equals(ctx.select(DSL.function(DSL.name("nexus", "data_move_reads_every_row"), SQLDataType.BOOLEAN,
+            DSL.val(schema + "." + table).cast(REGCLASS))).fetchOne(0, Boolean.class));
     }
 
     private static boolean completed(Rdr229RenameEngine engine, String label) {
@@ -75,13 +91,13 @@ class Rdr229CompleteOnEmptyTest {
     }
 
     private static boolean hasRows(Rdr229RenameEngine engine, String schema, String table) {
-        return Boolean.TRUE.equals(engine.su(ctx -> ctx.fetchValue(
-            DSL.field("EXISTS (SELECT 1 FROM {0})", Boolean.class, DSL.table(DSL.name(schema, table))))));
+        return engine.su(ctx -> ctx.fetchExists(DSL.selectOne().from(DSL.table(DSL.name(schema, table)))));
     }
 
     private static boolean checkValidated(Rdr229RenameEngine engine, String conname) {
-        return Boolean.TRUE.equals(engine.su(ctx -> ctx.fetchValue(
-            "SELECT convalidated FROM pg_catalog.pg_constraint WHERE conname = ? AND contype = 'c' LIMIT 1", conname)));
+        return Boolean.TRUE.equals(engine.su(ctx -> ctx.select(DSL.field(DSL.name("convalidated"), Boolean.class))
+            .from(DSL.table(DSL.name("pg_catalog", "pg_constraint")))
+            .where(DSL.field(DSL.name("conname"), String.class).eq(conname)).limit(1).fetchOne(0, Boolean.class)));
     }
 
     /** An engine walked with the step off, with a tenant that holds a collection with chunks and a ring row; the stamp moves are all open. */
@@ -140,7 +156,7 @@ class Rdr229CompleteOnEmptyTest {
             engine.boot();
             try (Connection c = asMigrator(engine)) {
                 DSLContext ctx = ctx(c);
-                ctx.execute("SELECT set_config('nexus.complete_move_on_empty', 'off', false)");
+                setting(ctx, "off");
                 assertThat(call(ctx, "rdr229-stamp-topics")).as("off: nothing completes, even over an empty table").isFalse();
             }
             assertThat(completed(engine, "rdr229-stamp-topics")).isFalse();
@@ -150,12 +166,13 @@ class Rdr229CompleteOnEmptyTest {
     // ---- caveat 1 ---------------------------------------------------------------------------------------------------------------
 
     private static void registerMove(Rdr229RenameEngine engine, String label, String table, String onComplete) {
-        engine.su(ctx -> ctx.execute("""
-            INSERT INTO nexus.data_moves (label, template, driving_schema, driving_table, chunk_size, sleep_ms, statement_timeout_ms,
-                                          verification, on_complete, changeset_id)
-            VALUES (?, 'UPDATE <driving_table> SET collection_id = collection_id WHERE <chunking_clause>', 'nexus', ?, 1000, 0, 60000,
-                    'SELECT 1 FROM nexus.topics t WHERE false AND (t.tenant_id = $1 OR $1 IS NULL)', ?, 'coe-test')
-            """, label, table, onComplete));
+        engine.su(ctx -> ctx.insertInto(MOVES, LABEL, DSL.field(DSL.name("template"), String.class), DSL.field(DSL.name("driving_schema"), String.class),
+                DSL.field(DSL.name("driving_table"), String.class), DSL.field(DSL.name("chunk_size"), Integer.class),
+                DSL.field(DSL.name("sleep_ms"), Integer.class), DSL.field(DSL.name("statement_timeout_ms"), Integer.class),
+                DSL.field(DSL.name("verification"), String.class), DSL.field(DSL.name("on_complete"), String.class),
+                DSL.field(DSL.name("changeset_id"), String.class))
+            .values(label, "UPDATE <driving_table> SET collection_id = collection_id WHERE <chunking_clause>", "nexus", table, 1000, 0, 60000,
+                "SELECT 1 FROM nexus.topics t WHERE false AND (t.tenant_id = $1 OR $1 IS NULL)", onComplete, "coe-test").execute());
     }
 
     @Test
@@ -190,7 +207,8 @@ class Rdr229CompleteOnEmptyTest {
             assertThat(completed(engine, "coe-none")).isTrue();
             assertThat(completed(engine, "coe-validate-only")).isTrue();
             for (String marker : List.of("coe_marker_ddl", "coe_marker_mixed", "coe_marker_drop")) {
-                boolean exists = Boolean.TRUE.equals(engine.su(ctx -> ctx.fetchValue("SELECT to_regclass(?) IS NOT NULL", "nexus." + marker)));
+                boolean exists = engine.su(ctx -> ctx.select(DSL.function("to_regclass", Object.class, DSL.val("nexus." + marker)))
+                    .fetchOne(0)) != null;
                 assertThat(exists).as("a refused move's work did not run: " + marker).isFalse();
             }
         }
@@ -212,10 +230,12 @@ class Rdr229CompleteOnEmptyTest {
             try (Connection su = engine.pg.createConnection("")) {
                 PgContainerHelper.createLoginRole(su, "coe_narrowed", "coe_narrowed_pw", false);
             }
+            try (Connection su = engine.pg.createConnection("")) {
+                PgContainerHelper.grantSchemaUsage(su, "nexus", "coe_narrowed");
+            }
             engine.su(ctx -> {
-                ctx.execute("GRANT USAGE ON SCHEMA nexus TO coe_narrowed");
-                ctx.execute("GRANT SELECT ON nexus.chunks TO coe_narrowed");
-                ctx.execute("GRANT SELECT, UPDATE ON nexus.data_moves TO coe_narrowed");
+                ctx.grant(DSL.privilege("SELECT")).on(DSL.table(DSL.name("nexus", "chunks"))).to(DSL.role("coe_narrowed")).execute();
+                ctx.grant(DSL.privilege("SELECT"), DSL.privilege("UPDATE")).on(MOVES).to(DSL.role("coe_narrowed")).execute();
                 return null;
             });
 
@@ -223,11 +243,10 @@ class Rdr229CompleteOnEmptyTest {
             try (Connection c = DriverManager.getConnection(engine.pg.getJdbcUrl(), "coe_narrowed", "coe_narrowed_pw")) {
                 c.setAutoCommit(true);
                 DSLContext ctx = ctx(c);
-                assertThat(ctx.fetchValue("SELECT count(*) FROM nexus.chunks"))
-                    .as("the narrowed role's own count of chunks, which RLS empties").isEqualTo(0L);
+                assertThat(ctx.fetchCount(DSL.table(DSL.name("nexus", "chunks"))))
+                    .as("the narrowed role's own count of chunks, which RLS empties").isZero();
                 switchOn(ctx);
-                assertThat(Boolean.TRUE.equals(ctx.fetchValue("SELECT nexus.data_move_reads_every_row('nexus.chunks'::regclass)")))
-                    .as("the step knows this role does not read every row").isFalse();
+                assertThat(readsEveryRow(ctx, "nexus", "chunks")).as("the step knows this role does not read every row").isFalse();
                 assertThat(call(ctx, "rdr229-stamp-chunks")).as("so it does not complete the chunks move on the strength of a count of zero").isFalse();
             }
             assertThat(completed(engine, "rdr229-stamp-chunks")).as("the chunks stamp stays open").isFalse();
@@ -236,12 +255,10 @@ class Rdr229CompleteOnEmptyTest {
             try (Connection c = asMigrator(engine)) {
                 DSLContext ctx = ctx(c);
                 switchOn(ctx);
-                assertThat(Boolean.TRUE.equals(ctx.fetchValue("SELECT nexus.data_move_reads_every_row('nexus.chunks'::regclass)")))
-                    .as("the migrating role reads every row of chunks").isTrue();
-                assertThat(ctx.fetchValue("SELECT count(*) FROM nexus.chunks")).as("and counts both tenants' chunks").isEqualTo(4L);
+                assertThat(readsEveryRow(ctx, "nexus", "chunks")).as("the migrating role reads every row of chunks").isTrue();
+                assertThat(ctx.fetchCount(DSL.table(DSL.name("nexus", "chunks")))).as("and counts both tenants' chunks").isEqualTo(4);
                 assertThat(call(ctx, "rdr229-stamp-chunks")).as("rows exist, so the move stays open").isFalse();
-                assertThat(Boolean.TRUE.equals(ctx.fetchValue("SELECT nexus.data_move_reads_every_row('nexus.topics'::regclass)")))
-                    .as("and an empty table it reads whole: completing it is safe").isTrue();
+                assertThat(readsEveryRow(ctx, "nexus", "topics")).as("and an empty table it reads whole: completing it is safe").isTrue();
                 assertThat(call(ctx, "rdr229-stamp-topics")).isTrue();
             }
         }

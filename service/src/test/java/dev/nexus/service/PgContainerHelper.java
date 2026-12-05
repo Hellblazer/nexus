@@ -1025,6 +1025,18 @@ public final class PgContainerHelper {
     }
 
     /**
+     * {@code ALTER DATABASE <current database> SET nexus.complete_move_on_empty = 'on' | 'off'} on a superuser connection, through
+     * {@code db.changelog-test-complete-on-empty-on.xml} or {@code -off.xml} (jOOQ has no ALTER DATABASE ... SET). New sessions of that database see
+     * it, and it overrides the cluster's own setting ({@code PgContainerRecipe} starts every test cluster with the step off). Leaves {@code su}
+     * autoCommit.
+     */
+    public static void setCompleteOnEmpty(Connection su, boolean on) throws Exception {
+        String which = on ? "on" : "off";
+        runSuperuserTestChangelog(su, "db/changelog-test/db.changelog-test-complete-on-empty-" + which + ".xml",
+            "databasechangelog_test_complete_on_empty_" + which, Map.of());
+    }
+
+    /**
      * Gives {@code role} what the scratch tests need on the t1 schema (nexus-cbo4a): USAGE on the schema,
      * through {@code db.changelog-test-t1-schema-usage.xml} (jOOQ has no GRANT ON SCHEMA), then SELECT,
      * INSERT, UPDATE and DELETE on {@code t1.scratch} through jOOQ. {@link #bootstrapServiceRole} covers
