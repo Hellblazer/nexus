@@ -60,9 +60,9 @@ MARKETPLACE = REPO_ROOT / ".claude-plugin" / "marketplace.json"
 
 #: Per-plugin BEHAVIOURAL surface -- what a session actually executes or reads
 #: from the INSTALLED (pinned) copy. Keyed by the plugin name in
-#: marketplace.json; ``test_every_marketplace_plugin_has_a_surface`` fails if a
-#: plugin ships without an entry here, so a third plugin cannot arrive
-#: unnoticed.
+#: marketplace.json; tests/test_plugin_surface_map_behaviour.py fails for a
+#: plugin that ships without an entry here (its changes would never be seen),
+#: so a third plugin cannot arrive unnoticed.
 #:
 #: WHY EACH CONEXUS ENTRY IS IN. hooks/commands/skills/agents are loaded or read
 #: by Claude Code from $CLAUDE_PLUGIN_ROOT. resources/ is here because it is
@@ -339,21 +339,6 @@ def test_the_surface_prefixes_all_exist() -> None:
         f"SURFACE names paths that do not exist: {missing}. Either the "
         "plugin layout moved (update SURFACE) or a path was deleted. Until "
         "corrected, the drift check is watching nothing."
-    )
-
-
-def test_every_marketplace_plugin_has_a_surface() -> None:
-    """A third plugin must not arrive unnoticed.
-
-    sn was originally outside this file entirely, despite shipping its own
-    routing guard and being pinned independently -- the identical inertness
-    class, silently exempt (review finding, 2026-07-25).
-    """
-    unmapped = sorted(set(_pinned_refs()) - set(SURFACE_BY_PLUGIN))
-    assert not unmapped, (
-        f"marketplace.json ships plugin(s) with no SURFACE entry: {unmapped}. "
-        "Their behavioural files are pinned exactly like conexus's, so they are "
-        "equally inert when edited -- and currently unchecked. Add a surface."
     )
 
 

@@ -233,7 +233,7 @@ tests/test_plan_answer_kind.py 1013
 tests/test_plan_bundle.py 1165
 tests/test_plan_match.py 1273
 tests/test_plan_run.py 5349
-tests/test_plugin_release_drift_ledger.py 1077
+tests/test_plugin_release_drift_ledger.py 1062
 tests/test_plugin_structure.py 1821
 tests/test_procedure_transcripts.py 1682
 tests/test_quarantine_sibling_resolution.py 1127
