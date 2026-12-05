@@ -174,13 +174,9 @@ class SqlStringLiteralGateTest {
         // verification texts handed to DataMove#tableWideOnly under test: parsed for the marker, never sent to a database (nexus-p2m1x.21)
         Map.entry("dev/nexus/service/datamove/RecheckBudgetTest.java", 5),
         // texts handed to the marker's catalog-only reader check under test: parsed, never sent to a database (nexus-p2m1x.21)
-        Map.entry("dev/nexus/service/datamove/TableWideOnlyMarkerTest.java", 4),
-        // on_complete texts registered in nexus.data_moves as DATA, input to the allow-list classifier under test
-        // (nexus.data_move_on_complete_validates, which only parses them and never runs the stored text), the edits of the shipped
-        // texts it must refuse, and the two function-body anchors the order test searches for (RDR-229 P4.0 option C, nexus-p2m1x.34)
-        Map.entry("dev/nexus/service/Rdr229CompleteOnEmptyTest.java", 34));
+        Map.entry("dev/nexus/service/datamove/TableWideOnlyMarkerTest.java", 4));
 
-    private static final int TEXT_TOTAL = 148;
+    private static final int TEXT_TOTAL = 114;
 
     /** JDBC calls that take SQL text, per file, exact. Each entry says what the SQL is. */
     private static final Map<String, Integer> JDBC_ENTRY = Map.ofEntries(

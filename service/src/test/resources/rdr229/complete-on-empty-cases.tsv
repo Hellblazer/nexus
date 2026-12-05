@@ -1,0 +1,30 @@
+# RDR-229 P4.0 option C (nexus-p2m1x.34): the texts Rdr229CompleteOnEmptyTest hands to the on_complete allow-list classifier
+# (nexus.data_move_on_complete_validates) and registers as the stored text of test moves. DATA, never run as SQL by the test or by the function.
+# Columns: id, expect, text. expect: ACCEPT (the classifier takes it and the step completes the move), REFUSE (it refuses and the move stays open),
+# DATA (stored or searched for as is: a move's template and verification, and two anchors in the function's changelog file).
+# Escapes in text: \n newline, \t tab, \\ backslash.
+coe-ddl	REFUSE	CREATE TABLE nexus.coe_marker_ddl (x int)
+coe-drop	REFUSE	ALTER TABLE nexus.topics DROP COLUMN IF EXISTS coe_no_such_column
+coe-dml	REFUSE	DELETE FROM nexus.data_moves WHERE label = 'coe-no-such-label'
+coe-mixed	REFUSE	DO $v$ BEGIN ALTER TABLE nexus.topics VALIDATE CONSTRAINT topics_collection_id_check; CREATE TABLE nexus.coe_marker_mixed (x int); END $v$
+coe-validate-then-drop	REFUSE	ALTER TABLE nexus.topics VALIDATE CONSTRAINT topics_collection_id_check; DROP TABLE IF EXISTS nexus.coe_marker_drop
+coe-select-fn	REFUSE	SELECT pg_sleep(0)
+coe-validate-then-select-fn	REFUSE	ALTER TABLE nexus.topics VALIDATE CONSTRAINT topics_collection_id_check;SELECT pg_terminate_backend(0)
+coe-estring-desync	REFUSE	DO $v$ BEGIN IF EXISTS (SELECT 1 WHERE E'\\'' IS NOT NULL) THEN NULL; END IF; ALTER TABLE nexus.topics VALIDATE CONSTRAINT topics_collection_id_check; SELECT pg_sleep(0); SELECT ''''; END $v$
+coe-comment-desync	REFUSE	ALTER TABLE nexus.topics VALIDATE CONSTRAINT topics_collection_id_check -- '\n; SELECT pg_sleep(0); SELECT '
+coe-validate-then-disable-trigger	REFUSE	ALTER TABLE nexus.topics VALIDATE CONSTRAINT topics_collection_id_check, DISABLE TRIGGER ALL
+coe-framed-disable-trigger	REFUSE	DO $v$ BEGIN IF EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = 'nexus.topics'::pg_catalog.regclass AND conname = 'topics_collection_id_check') THEN ALTER TABLE nexus.topics VALIDATE CONSTRAINT topics_collection_id_check, DISABLE TRIGGER ALL; END IF; END $v$
+coe-block-comment	REFUSE	DO $v$ BEGIN /* x */ ALTER TABLE nexus.topics VALIDATE CONSTRAINT topics_collection_id_check; END $v$
+coe-u-ampersand-string	REFUSE	DO $v$ BEGIN IF EXISTS (SELECT 1 WHERE U&'a' = 'a') THEN ALTER TABLE nexus.topics VALIDATE CONSTRAINT topics_collection_id_check; END IF; END $v$
+coe-validate-other-table	REFUSE	DO $v$ BEGIN IF EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = 'nexus.chunks'::pg_catalog.regclass AND conname = 'chunks_collection_id_check') THEN ALTER TABLE nexus.chunks VALIDATE CONSTRAINT chunks_collection_id_check; END IF; END $v$
+coe-guard-calls-a-function	REFUSE	DO $v$ BEGIN IF EXISTS (SELECT pg_sleep(0)) THEN ALTER TABLE nexus.topics VALIDATE CONSTRAINT topics_collection_id_check; END IF; END $v$
+coe-orphan-guard-calls-a-function	REFUSE	DO $v$ BEGIN IF NOT EXISTS (SELECT 1 FROM nexus.topics t WHERE (NULLIF(t.collection, '') IS NOT NULL AND pg_sleep(0) IS NULL)) THEN ALTER TABLE nexus.topics VALIDATE CONSTRAINT topics_collection_id_check; END IF; END $v$
+coe-no-end-if	REFUSE	DO $v$ BEGIN IF EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = 'nexus.topics'::pg_catalog.regclass AND conname = 'topics_collection_id_check') THEN ALTER TABLE nexus.topics VALIDATE CONSTRAINT topics_collection_id_check; END $v$
+coe-validate-only-spread	ACCEPT	DO $v$ BEGIN\n  IF EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = 'nexus.topics'::pg_catalog.regclass\nAND conname = 'topics_collection_id_check') THEN ALTER TABLE nexus.topics VALIDATE CONSTRAINT topics_collection_id_check; END IF; END $v$
+coe-validate-only	ACCEPT	DO $v$ BEGIN IF EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = 'nexus.topics'::pg_catalog.regclass AND conname = 'topics_collection_id_check') THEN ALTER TABLE nexus.topics VALIDATE CONSTRAINT topics_collection_id_check; END IF; END $v$
+coe-nonowner	DATA	DO $v$ BEGIN IF EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = 'nexus.coe_plain'::pg_catalog.regclass AND conname = 'coe_plain_check') THEN ALTER TABLE nexus.coe_plain VALIDATE CONSTRAINT coe_plain_check; END IF; END $v$
+coe-notice-work	REFUSE	DROP TABLE nexus.coe_no_such
+move-template	DATA	UPDATE <driving_table> SET collection_id = collection_id WHERE <chunking_clause>
+move-verification	DATA	SELECT 1 FROM nexus.topics t WHERE false AND (t.tenant_id = $1 OR $1 IS NULL)
+needle-create	DATA	CREATE OR REPLACE FUNCTION nexus.data_move_complete_on_empty
+needle-call	DATA	SELECT nexus.data_move_complete_on_empty(
