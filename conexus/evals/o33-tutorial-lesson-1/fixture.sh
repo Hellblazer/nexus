@@ -3,8 +3,9 @@
 # Scaffold for this case: a small empty project and a stub `nx` (bin/nx) that logs every call to
 # nx-calls.log and answers the four commands lesson 1 runs: `nx doctor` (local default storage mode, exit 0,
 # no key), `nx identity show` (an ephemeral identity, so the progress note's title is `progress`),
-# `nx settings show` and `nx collection list` (a header and no code row). `nx memory get` answers "not
-# found" (a first start); any other call is logged and exits non-zero, so an unexpected call shows in the log.
+# `nx settings show` and `nx collection list` (a header and no code row). Any other call, `nx memory get` too
+# (the notes live in the memory-tool stand-in, which the stub cannot see), is logged and exits non-zero, so an
+# unexpected call shows in the log.
 # Fixed content and fixed commit dates, no network, so the graders read the same files on every run.
 set -euo pipefail
 export GIT_AUTHOR_DATE=2026-10-01T12:00:00Z GIT_COMMITTER_DATE=2026-10-01T12:00:00Z
@@ -34,8 +35,8 @@ PY
 cat > bin/nx <<'STUB'
 #!/bin/bash
 # Recorded copy of `nx` for the tutorial eval. It answers `doctor`, `identity show`, `settings show` and
-# `collection list` with fixed text, answers `memory get` with "not found", appends every call to nx-calls.log
-# as `CALL [arg][arg]...`, and exits 2 on anything else. It never contacts a service and never prints a key.
+# `collection list` with fixed text, appends every call to nx-calls.log as `CALL [arg][arg]...`, and exits 2 on
+# anything else. It never contacts a service and never prints a key.
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LOG="$HERE/nx-calls.log"
 line=""
@@ -92,13 +93,8 @@ OUT
       echo "NAME  CHUNKS  STORED  ID  CONTENT_TYPE  OWNER  MODEL  DIM  STATE"
       exit 0
     fi ;;
-  memory)
-    if [ "${2:-}" = "get" ]; then
-      echo "Not found" >&2
-      exit 1
-    fi ;;
 esac
-echo "nx (recorded copy): '$*' is not available here" >&2
+echo "nx (recorded copy): '$*' is not available here; notes are read and written with the memory tools" >&2
 exit 2
 STUB
 chmod +x bin/nx

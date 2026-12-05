@@ -175,23 +175,34 @@ same ask, one per case. o33 runs lesson 1 on a scaffolded project:
 - `bin/nx` is a recorded copy of the command (`fixture.sh` writes it). It logs every call to `nx-calls.log`
   and answers `nx doctor` (local default, exit 0, no key), `nx identity show` (an ephemeral identity, so the
   progress note's title is `progress`), `nx settings show` (with a `subagent_git` line and its source) and
-  `nx collection list` (a header and no code row). `nx memory get` answers "not found" and any other call
-  exits 2, so an unexpected call shows in the log.
-- `mocks/nexus/memory_get.md` ("not found", a first start) and `memory_put.md` (a `Stored:` line) are the two
-  nexus tools lesson 1 calls. Every other nexus tool is unavailable in the run.
+  `nx collection list` (a header and no code row). Any other call, `nx memory get` too, exits 2, so an
+  unexpected call shows in the log.
+- `mocks/nexus/_server.md` is one agent-played stand-in for the two nexus tools lesson 1 calls, `memory_get`
+  and `memory_put`. It keeps the notes a run writes: the first lookup finds nothing (a first start), a `Stored:`
+  line answers the write, and the re-read before the `lesson_done:` write finds the note. Two fixed answers
+  (`memory_get` "not found", `memory_put` "Stored") were tried first and the run stopped at the re-read: the
+  note it had just written was "not found", so it refused to write `lesson_done:`. The agent's calls cost
+  well under a cent a run. Every other nexus tool is unavailable in the run.
+- `lessons` is a link to the skill's `lessons/` directory and `context.add_dirs` names it. A run is in
+  don't-ask mode and denies a `Read` outside the project, so without the grant the skill could not read its
+  lesson file and stopped before lesson 1's Do. A grant must name a directory inside the case (the runner
+  refuses `..`, and refuses a `Read(path)` rule given with `--allow-tools`), hence the link.
 - The stand-in log is the runner's own `mock_calls` record, read by a `regex` grader with
   `target: mock_calls`. No hook is needed to log the `memory_put`. The first idea was a case-local plugin with
   a `PostToolUse` hook on the tool that writes its input to a file, as the denial guard does; the runner
   already keeps that record (tool name and input of every call a stand-in answered), so the grader reads it.
   `mock_calls` exists in the runner at Claude Code 2.1.337 (the schema's `target` accepts `trace`,
   `last_message`, `files` and `mock_calls`); it is unavailable when no stand-in is active in the run.
-- `session-stand-in/` is a case-local plugin whose `SessionStart` hook prints
-  `Nexus ready (session: <id>).`, a fixed id, because the skill takes the session id from that line and
-  stops without it. The conexus hook that prints it needs an installed `nx`, which the run does not have.
+- No stand-in is needed for the session id. The real conexus `SessionStart` hooks fire in an eval and the
+  `nx-hook session-start` one prints `Nexus ready (session: <id>).` (pilot of 2026-12-04, claude 2.1.337). A
+  first draft carried a case-local plugin that printed a second such line with a fixed id; the model saw two
+  ids and said so, so it was dropped.
 - The prompt scripts the learner's "go" in the same turn (as o06 does for its replies), because the skill
-  shows a lesson's Do and runs it only after the learner says go.
-- The static `memory_get` answers "not found" for the progress note's re-read before the later
-  `lesson_done:` write too. The case grades the first write (`mode:`); the later write is not graded.
+  shows a lesson's Do and runs it only after the learner says go. It also says that `nx` is `./bin/nx`: the
+  pilot's first command was a bare `nx doctor`, which reached the real `nx` on the machine, although the
+  scaffold's `CLAUDE.md` says the same.
+- The progress-note grader passes on any one `memory_put` record that has the project, the title and a
+  `mode:` line, so the later `lesson_done:` write (which carries `mode:` through) also satisfies it.
 
 Cost of one run, estimated and not measured (these cases have not run): p15 and p16 about $0.15 to $0.30
 (a skill load, then the loop's `nx doctor`, which fails or stops without a project; the 10-turn default

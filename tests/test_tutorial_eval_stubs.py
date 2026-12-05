@@ -3,22 +3,21 @@
 # guards: nexus-c3y18.10, RDR-262; conexus/evals
 # class: A
 """The tutorial evals (conexus/evals/p15, p16, n06, o33) rest on a stub `nx` that o33's fixture.sh writes to
-bin/nx, a stand-in for the session-start line, two nexus-tool stand-ins and three graders that read what those
-leave behind. Nothing drove them before a paid run, so a stub that answered the wrong text, a log line the grader
-could not match, or a hook that printed nothing would have shown first as a failed run (RDR-262 Activation Step 2).
+bin/nx, two nexus-tool stand-ins and three graders that read what those leave behind. Nothing drove them before a
+paid run, so a stub that answered the wrong text or a log line the grader could not match would have shown first as
+a failed run (RDR-262 Activation Step 2). The session-start line needs no stand-in: the pilot run showed the real
+SessionStart hook fires in an eval and prints its own `Nexus ready (session: <id>)` line.
 
 Pinned here, with no model run:
 
 * the stub: it answers the four commands lesson 1 runs with the text the skill reads (local default, an
   ephemeral identity, a `subagent_git` line with its source, a collection list with no code row), logs every
-  call as `CALL [arg]...`, answers `memory get` with a not-found and refuses anything else;
-* the stand-ins: the session-start hook prints the line the skill takes the session id from, and the two nexus-tool
-  answers are the real tools' own shapes;
+  call as `CALL [arg]...` and refuses anything else, `memory get` included;
+* the stand-ins: the two nexus-tool answers are the real tools' own shapes;
 * the graders: a golden session satisfies the stub-log grader, and the skill-trigger graders match the tutorial
   skill's name and no other."""
 from __future__ import annotations
 
-import json
 import os
 import re
 import subprocess
@@ -99,10 +98,11 @@ def test_collection_list_is_a_header_and_no_code_row(project: Path) -> None:
     assert not any(re.search(r"\bcode\b", ln) for ln in lines[1:])
 
 
-def test_memory_get_is_not_found_and_anything_else_is_refused_and_logged(project: Path) -> None:
+def test_anything_else_is_refused_and_logged_a_note_read_included(project: Path) -> None:
+    """The notes live in the memory stand-in, which the stub cannot see, so a CLI `memory get` is refused, not answered."""
     before = _log(project)
     got = _nx(project, "memory", "get", "--project", "tutorial", "--title", "progress")
-    assert got.returncode == 1 and "Not found" in got.stderr
+    assert got.returncode == 2 and "not available" in got.stderr
     other = _nx(project, "ask", "list")
     assert other.returncode == 2 and "not available" in other.stderr
     new = _log(project)[len(before):]
@@ -120,25 +120,25 @@ def test_a_golden_lesson_1_session_satisfies_the_stub_log_grader(tmp_path: Path)
     assert pattern.search(_log(tmp_path)), _log(tmp_path)
 
 
-def test_the_session_stand_in_prints_the_line_the_skill_reads_the_session_id_from() -> None:
-    plugin = O33 / "session-stand-in"
-    assert json.loads((plugin / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["name"] == "session-stand-in"
-    hooks = json.loads((plugin / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
-    assert list(hooks) == ["SessionStart"]
-    (group,) = hooks["SessionStart"]
-    (hook,) = group["hooks"]
-    out = subprocess.run(["bash", "-c", hook["command"]], capture_output=True, text=True, timeout=30)
-    assert out.returncode == 0
-    # SKILL.md: "the line the session-start hook printed ... `Nexus ready (session: <id>)`", a lower-case canonical UUID.
-    assert re.fullmatch(r"Nexus ready \(session: [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\)\.\n", out.stdout), out.stdout
-
-
-def test_the_case_loads_the_plugin_under_test_and_the_stand_in_and_ships_both_nexus_answers() -> None:
+def test_the_case_loads_no_stand_in_plugin_and_serves_the_two_memory_tools_from_one_agent_stand_in() -> None:
+    """A fixed `memory_get` answered "not found" after the write, and the run stopped before `lesson_done:` (pilot
+    2026-12-04), so one agent-played stand-in keeps the notes a run writes."""
     data = yaml.safe_load((O33 / "case.yaml").read_text(encoding="utf-8"))
-    assert data["plugins"] == ["../..", "session-stand-in"]
-    assert (O33 / "mocks" / "nexus" / "memory_get.md").read_text(encoding="utf-8").startswith("Not found: tutorial/progress")
-    assert re.match(r"Stored: \[\d+\] tutorial/progress", (O33 / "mocks" / "nexus" / "memory_put.md").read_text(encoding="utf-8"))
-    assert (O33 / "prompt.md").read_text(encoding="utf-8").split("---\n", 2)[2].lstrip().startswith("/conexus:tutorial\n")
+    assert "plugins" not in data and not (O33 / "session-stand-in").exists()
+    assert not (O33 / "mocks" / "nexus" / "memory_get.md").exists() and not (O33 / "mocks" / "nexus" / "memory_put.md").exists()
+    server = O33 / "mocks" / "nexus" / "_server.md"
+    meta = _frontmatter(server)
+    assert meta == {"type": "agent", "tools": ["memory_get", "memory_put"]}
+    body = server.read_text(encoding="utf-8")
+    # The answers' shapes, as the real tools print them (src/nexus/mcp/core.py memory_get / memory_put).
+    assert "Stored: [<row id>] <project>/<title> (ttl: permanent)" in body and "Not found: <project>/<title>" in body
+    # The case's own link to the lessons directory the skill reads, a grant the run needs (pilot 2026-12-04).
+    assert data["context"]["add_dirs"] == ["lessons"]
+    assert (O33 / "lessons").resolve() == (SKILL / "lessons").resolve()
+    prompt = (O33 / "prompt.md").read_text(encoding="utf-8").split("---\n", 2)[2].lstrip()
+    assert prompt.startswith("/conexus:tutorial\n")
+    # In the pilot the model ran a bare `nx` (the real one) although the project CLAUDE.md names ./bin/nx. The prompt says it too.
+    assert "`./bin/nx`" in prompt and "never as a bare `nx`" in prompt
 
 
 def test_the_skill_trigger_graders_match_the_tutorial_skill_and_no_other() -> None:
