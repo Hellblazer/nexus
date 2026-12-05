@@ -53,6 +53,7 @@ from nexus.db.gateway_backoff import (
     _EMBED_WRITE_504_BACKOFF_FLOOR_S,
     _GATEWAY_RETRY_CODES,
     _GATEWAY_RETRY_SLEEPS,
+    boot_floor_is_permanent,
     boot_floor_schedule,
     _is_embed_server_side_write_path,
     is_non_idempotent_sweep_path,
@@ -1660,7 +1661,10 @@ def _request(
                     method, path, tenant=tenant, timeout=timeout, body=body
                 )
             except urllib.error.HTTPError as exc:
-                reason = gateway_hold.reason_from_body(_peek_error_body(exc)) if exc.code == 503 else None
+                floor_body = _peek_error_body(exc) if exc.code == 503 else b""
+                reason = gateway_hold.reason_from_body(floor_body) if exc.code == 503 else None
+                if reason == BOOT_FLOOR_REASON and boot_floor_is_permanent(floor_body):
+                    raise   # RDR-229 P4.0: the engine names a cause no wait lifts (pg_background); the typed error carries it to the CLI
                 if reason == BOOT_FLOOR_REASON and not on_floor_schedule and not no_auto_retry:
                     # RDR-229 P4.0: the engine is serving migration-only for a bounded while; keep asking at its Retry-After.
                     schedule = boot_floor_schedule(parse_retry_after(exc.headers))

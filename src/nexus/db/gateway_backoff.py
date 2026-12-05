@@ -38,6 +38,25 @@ _BOOT_FLOOR_DEFAULT_STEP_S = 5.0   # the engine's own Retry-After (BootFloor.RET
 _BOOT_FLOOR_MAX_STEP_S = 30.0
 
 
+#: What the engine's ``missing`` names when no wait lifts the floor: a move over a table with rows needs the data-move worker's
+#: pg_background library (or another worker library) and the install has none. The engine can say so only after its worker has met
+#: such a move, so a floor that is closed for a transient reason never carries these.
+BOOT_FLOOR_PERMANENT_MISSING = frozenset({"pg_background", "data_move_libraries"})
+
+
+def boot_floor_is_permanent(raw_body: bytes | str | None) -> bool:
+    """Whether a ``boot_floor`` 503 body names a cause no wait lifts (:data:`BOOT_FLOOR_PERMANENT_MISSING`): the client raises at
+    once instead of asking for a minute. An unreadable body is not permanent. Never raises."""
+    import json  # noqa: PLC0415 — deferred import: only a boot_floor 503 reads its body
+
+    try:
+        body = json.loads(raw_body) if raw_body else None
+    except (ValueError, TypeError):
+        return False
+    missing = body.get("missing") if isinstance(body, dict) else None
+    return isinstance(missing, list) and any(m in BOOT_FLOOR_PERMANENT_MISSING for m in missing if isinstance(m, str))
+
+
 def boot_floor_schedule(retry_after: float | None) -> tuple[float | None, ...]:
     """The retry sleeps for a ``boot_floor`` 503: the response's ``Retry-After`` (5 s when it names none, at least 1 s and at
     most 30 s) repeated until their sum reaches :data:`BOOT_FLOOR_WAIT_S`, then ``None`` (the loops' "no more retries")."""

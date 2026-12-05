@@ -367,6 +367,8 @@ _BOOT_FLOOR_WAITS: dict[str, str] = {
     "p35b_list_missing": "this engine build does not name its pending changes, and a restart does not fix that: upgrade the engine",
     "readiness_unreadable": "the engine has not read its own migration state yet (it has just started, or the read failed)",
     "p35c_readers_absent": "this engine's id readers are not present",
+    "pg_background": "the data-move library pg_background is not in this install's PostgreSQL bundle, and the engine's moves over tables that hold rows need it",
+    "data_move_libraries": "the engine could not install its data-move libraries, and its moves over tables that hold rows need them",
 }
 
 
@@ -382,9 +384,20 @@ class EngineBootFloorError(RuntimeError):
     def __init__(self, missing: tuple[str, ...]) -> None:
         self.missing = tuple(missing)
         waits = "; ".join(_BOOT_FLOOR_WAITS.get(m, m) for m in self.missing) or "its migration state"
+        self.needs_bundle = "pg_background" in self.missing
+        if self.needs_bundle:
+            # waiting does not help: the move that holds the floor cannot run until the bundle has the library
+            tail = (
+                "Waiting does not lift this: refresh the PostgreSQL bundle with `nx upgrade`, which installs one that has the library "
+                "and restarts the engine; `nx doctor` shows where the engine stands."
+            )
+        elif "data_move_libraries" in self.missing:
+            tail = "Waiting does not lift this; `nx doctor` shows why the libraries are not installed."
+        else:
+            tail = "Run the command again in a minute or two; `nx doctor` shows where the engine stands."
         super().__init__(
             "The engine is serving migration-only: collection operations are refused until it finishes its collection migration "
-            f"(RDR-229). Waiting for: {waits}. Run the command again in a minute or two; `nx doctor` shows where the engine stands."
+            f"(RDR-229). Waiting for: {waits}. {tail}"
         )
 
 

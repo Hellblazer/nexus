@@ -60,6 +60,7 @@ SELF_ID_LABEL = "RDR-229 self-id tombstones"
 ID_INDEX_LABEL = "RDR-229 id-predicate index"
 LATCH_POSTURE_LABEL = "RDR-229 gate 3 latch posture"
 RENAME_LABEL = "RDR-229 collection rename"
+BOOT_FLOOR_LABEL = "RDR-229 boot floor"
 NOT_KNOWN = (
     "not known: the engine has not reported its RDR-229 completion state yet (it has not read it, or it predates the check)"
 )
@@ -168,6 +169,40 @@ def _rename_row(field: dict[str, Any]) -> HealthResult | None:
         return None
     what = RENAME_WAITS.get(missing, f"the condition the engine names {missing!r}")
     return HealthResult(label=RENAME_LABEL, ok=True, detail=f"a collection rename is refused (409 rename_refused, missing={missing}) until {what}.")
+
+
+#: ``boot_floor.missing`` values that no wait lifts (``BootFloor.PG_BACKGROUND``, ``BootFloor.DATA_MOVE_LIBRARIES``).
+_FLOOR_NEEDS_LIBRARY = ("pg_background", "data_move_libraries")
+
+
+def _boot_floor_row(status: dict[str, Any]) -> HealthResult | None:
+    """The engine's boot floor (RDR-229 P4.0, the top-level ``boot_floor`` of ``/v1/status``): nothing when it holds or the engine
+    says nothing; a warning when it names a worker library no wait supplies (a store with rows and no pg_background); information
+    while it waits for anything else (a fresh install lifts it within seconds)."""
+    floor = status.get("boot_floor")
+    if not isinstance(floor, dict) or floor.get("held") is not False:
+        return None
+    raw = floor.get("missing")
+    missing = [m for m in (raw if isinstance(raw, list) else []) if isinstance(m, str) and m]
+    if "pg_background" in missing:
+        return HealthResult(
+            label=BOOT_FLOOR_LABEL, ok=False, warn=True,
+            detail=("collection operations are refused (503 boot_floor): the engine's data moves over tables that hold rows need pg_background, "
+                    "and this install's PostgreSQL bundle does not have it. Waiting does not lift it."),
+            fix_suggestions=["nx upgrade replaces the bundle with one that has pg_background (it restarts PostgreSQL and the storage service; "
+                             "`nx upgrade --dry-run` lists it)"],
+        )
+    if "data_move_libraries" in missing:
+        return HealthResult(
+            label=BOOT_FLOOR_LABEL, ok=False, warn=True,
+            detail=("collection operations are refused (503 boot_floor): the engine could not install its data-move libraries, and its moves over "
+                    "tables that hold rows need them. Waiting does not lift it."),
+            fix_suggestions=["The 'RDR-246 data moves' row shows why the install was skipped or failed"],
+        )
+    return HealthResult(
+        label=BOOT_FLOOR_LABEL, ok=True,
+        detail="the engine is serving migration-only (collection routes answer 503 boot_floor) until: " + (", ".join(missing) or "its migration state is read"),
+    )
 
 
 def _check_row(constraint: str, what: str, counts: dict[str, Any] | None = None) -> HealthResult:
@@ -334,6 +369,9 @@ def check_rdr229_completion(
     rename_row = _rename_row(field)
     if rename_row is not None:
         rows.append(rename_row)
+    floor_row = _boot_floor_row(status)
+    if floor_row is not None:
+        rows.append(floor_row)
     for c in _dicts(field.get("checks_missing")):
         constraint = c.get("constraint")
         if isinstance(constraint, str) and constraint:

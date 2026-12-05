@@ -84,6 +84,7 @@ from nexus.db.gateway_backoff import (
     _GATEWAY_RETRY_CODES,
     _GATEWAY_RETRY_SLEEPS,
     _is_embed_server_side_write_path,
+    boot_floor_is_permanent,
     boot_floor_schedule,
 )
 from nexus.rate_brake import DEADLINE_OUTCOME_HEADER, parse_retry_after
@@ -1353,19 +1354,15 @@ class RefreshableHttpStoreMixin:
             try:
                 result = self._request_once(method, path, **kwargs)
             except httpx.HTTPStatusError as exc:
-                reason = (
-                    gateway_hold.reason_from_body(_response_body(exc.response))
-                    if exc.response.status_code == 503 else None
-                )
+                reason = gateway_hold.reason_from_body(_response_body(exc.response)) if exc.response.status_code == 503 else None
+                if reason == BOOT_FLOOR_REASON and boot_floor_is_permanent(_response_body(exc.response)):
+                    raise   # RDR-229 P4.0: the engine names a cause no wait lifts (pg_background); the typed error carries it to the CLI
                 if reason == BOOT_FLOOR_REASON and not on_floor_schedule:
                     # RDR-229 P4.0: the engine is serving migration-only for a bounded while; keep asking at its Retry-After.
                     schedule = boot_floor_schedule(parse_retry_after(exc.response.headers))
                     on_floor_schedule, i = True, 0
                     delay = schedule[0]
-                    _log.warning(
-                        "refreshable_http_store.boot_floor_wait",
-                        store=type(self).__name__, path=path, note="engine boot floor: waiting for it to lift",
-                    )
+                    _log.warning("refreshable_http_store.boot_floor_wait", store=type(self).__name__, path=path, note="engine boot floor: waiting for it to lift")
                 if exc.response.status_code not in _GATEWAY_RETRY_CODES or delay is None:
                     raise
                 floored = exc.response.status_code == 504 and embed_write_path
