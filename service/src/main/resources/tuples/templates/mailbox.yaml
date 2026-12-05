@@ -52,7 +52,7 @@ doc:
     - nx tuple wait, and tuple_in for a manual claim
   fields:
     to: the address, an agent id or an identity id; the same as the subspace's last segment
-    from: the sender's session or agent id; a claim the engine does not check, and mailbox_send fills it in
+    from: the sender's identity id or agent id (a session id when the sender is bound to no identity); a claim the engine does not check, and mailbox_send fills it in
     kind:
       request: ask the addressee to do something and reply
       ack: the reply to a request, written by tuple_ack

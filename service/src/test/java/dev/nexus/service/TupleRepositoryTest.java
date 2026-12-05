@@ -190,6 +190,25 @@ class TupleRepositoryTest {
         assertThat(rows).isEmpty();
     }
 
+    /** probe-ro declares {@code max_body_bytes: 0}: a zero ceiling, not "no ceiling". Null and empty bodies are
+     *  written, any byte is refused with limit 0 and no row (nexus-hczdo.2.1: directory/<name> carried the
+     *  same ceiling, and this is the engine-level proof now it is gone). */
+    @Test
+    void out_zeroBodyCeilingTemplate_nullAndEmptyPass_nonEmptyRefusedWithLimitZero() {
+        byte[] idNull = repo.out(TENANT_A, "probe-ro/session-zero-null",
+                Map.of("agent_id", "agent-zero", "kind", "start"), Map.of(), null, null, null);
+        assertThat(idNull).isNotNull();
+        byte[] idEmpty = repo.out(TENANT_A, "probe-ro/session-zero-empty",
+                Map.of("agent_id", "agent-zero", "kind", "start"), Map.of(), "", null, null);
+        assertThat(idEmpty).isNotNull();
+
+        assertThatThrownBy(() -> repo.out(TENANT_A, "probe-ro/session-zero-byte",
+                Map.of("agent_id", "agent-zero", "kind", "start"), Map.of(), "x", null, null))
+                .isInstanceOf(dev.nexus.service.db.TooLargeException.class)
+                .satisfies(e -> assertThat(((dev.nexus.service.db.TooLargeException) e).limitBytes()).isEqualTo(0L));
+        assertThat(repo.rdp(TENANT_A, "probe-ro/session-zero-byte", null, 10, null)).isEmpty();
+    }
+
     @Test
     void out_unknownSubspace_refused() {
         assertThatThrownBy(() -> repo.out(TENANT_A, "bogus/nowhere",
@@ -1381,14 +1400,11 @@ class TupleRepositoryTest {
     @Test
     void registry_returnsDigestAndTemplates() {
         var snap = repo.registry();
-        // board, lock, mailbox, queue (bundled resources, five
-        // since RDR-211 Phase 1 Step 2, bead nexus-rplay.8) + probe (this class's
-        // extra template directory, bead nexus-em75s.39's multi-pinned-key fixture) +
-        // probe-lease (nexus-xapt8's default_lease_seconds fixture) + probe-ro (the retired
-        // ledger's shape, nexus-onjvw) -- see startAll.
-        // The bundled set is 6: RDR-220 added board/ci/<topic>, RDR-235 E3 the literal aspects
-        // (nexus-5r2sc.2.4), nexus-onjvw retired ledger/<session_id>, and nexus-hczdo.2.1 (RDR-253
-        // Phase 2 step 7) retired directory/<name>.
+        // The bundled set is 6: aspects, board/<topic>, board/ci/<topic>, lock/<resource>, mailbox/<address>,
+        // queue/<name>. nexus-onjvw retired ledger/<session_id> and nexus-hczdo.2.1 (RDR-253 Phase 2 step 7)
+        // retired directory/<name>. Plus three from this class's extra template directory (see startAll): probe
+        // (nexus-em75s.39's multi-pinned-key fixture), probe-lease (nexus-xapt8's default_lease_seconds fixture)
+        // and probe-ro (the retired ledger's shape).
         assertThat(snap.templates()).hasSize(9);
         assertThat(snap.digest()).isNotBlank();
     }
@@ -1671,10 +1687,10 @@ class TupleRepositoryTest {
     // ── board/<topic>: generic out/rd lifecycle (these ran on the retired directory/<name>, RDR-253 Phase 2 step 7) ──
 
     @Test
-    void out_boardMissingSessionId_schemaViolation_noRowWritten() {
-        String name = "session-missing-sid-" + UUID.randomUUID();
+    void out_boardMissingFrom_schemaViolation_noRowWritten() {
+        String name = "board-missing-sid-" + UUID.randomUUID();
         assertThatThrownBy(() -> repo.out(TENANT_A, "board/" + name, Map.of("topic", name), Map.of(),
-                null, "nonce-dir-missing-sid", 300L))
+                null, "nonce-board-missing-sid", 300L))
                 .isInstanceOf(SchemaViolationException.class)
                 .hasMessageContaining("from");
         assertThat(repo.rdp(TENANT_A, "board/" + name, null, 10, null)).isEmpty();
@@ -1682,22 +1698,22 @@ class TupleRepositoryTest {
 
     @Test
     void out_boardTtl300Accepted_aboveRetentionRefusedWithTtlTooLong() {
-        String name1 = "session-ttl300-" + UUID.randomUUID();
+        String name1 = "board-ttl300-" + UUID.randomUUID();
         byte[] id = repo.out(TENANT_A, "board/" + name1, Map.of("topic", name1),
-                Map.of("from", "sess-ttl300"), null, "nonce-dir-ttl300", 300L);
+                Map.of("from", "sender-ttl300"), null, "nonce-board-ttl300", 300L);
         assertThat(id).isNotNull();
         assertThat(repo.rdp(TENANT_A, "board/" + name1, null, 10, null)).hasSize(1);
 
-        String name2 = "session-ttl-too-long-" + UUID.randomUUID();
+        String name2 = "board-ttl-too-long-" + UUID.randomUUID();
         assertThatThrownBy(() -> repo.out(TENANT_A, "board/" + name2, Map.of("topic", name2),
-                Map.of("from", "sess-toolong"), null, "nonce-dir-toolong", 999_999_999L))
+                Map.of("from", "sender-toolong"), null, "nonce-board-toolong", 999_999_999L))
                 .isInstanceOf(TtlTooLongException.class);
         assertThat(repo.rdp(TENANT_A, "board/" + name2, null, 10, null)).isEmpty();
     }
 
     @Test
     void in_boardTakeDisabled_refused() {
-        String name = "session-take-disabled-" + UUID.randomUUID();
+        String name = "board-take-disabled-" + UUID.randomUUID();
         assertThatThrownBy(() -> repo.in(TENANT_A, "board/" + name, Map.of("topic", name),
                 "claimant", 30, 0))
                 .isInstanceOf(TakeDisabledException.class);
@@ -1705,10 +1721,10 @@ class TupleRepositoryTest {
 
     @Test
     void out_boardResentSameNameSessionAndNonce_movesExpiresAtForward_bodyAndDimsUnchanged() throws Exception {
-        String name = "session-resend-" + UUID.randomUUID();
-        String sessionId = "sess-resend-" + UUID.randomUUID();
+        String name = "board-resend-" + UUID.randomUUID();
+        String sender = "sender-resend-" + UUID.randomUUID();
         byte[] id1 = repo.out(TENANT_A, "board/" + name, Map.of("topic", name),
-                Map.of("from", sessionId), null, "nonce-dir-resend", 300L);
+                Map.of("from", sender), null, "nonce-board-resend", 300L);
         assertThat(repo.rdp(TENANT_A, "board/" + name, null, 10, null)).hasSize(1);
 
         // Backdate expires_at well below what a fresh 300s ttl resend would set,
@@ -1725,8 +1741,8 @@ class TupleRepositoryTest {
         }
 
         byte[] id2 = repo.out(TENANT_A, "board/" + name, Map.of("topic", name),
-                Map.of("from", sessionId), null, "nonce-dir-resend", 300L);
-        assertThat(id2).as("re-send with the same name/session_id/nonce adds no row").isEqualTo(id1);
+                Map.of("from", sender), null, "nonce-board-resend", 300L);
+        assertThat(id2).as("re-send with the same topic/from/nonce adds no row").isEqualTo(id1);
 
         var secondRead = repo.rdp(TENANT_A, "board/" + name, null, 10, null);
         assertThat(secondRead).as("the resend refreshes the SAME row, not a second one").hasSize(1);
@@ -1734,7 +1750,7 @@ class TupleRepositoryTest {
                 .as("resend moves expires_at forward from the backdated value")
                 .isAfter(nearExpiry.plusSeconds(60));
         assertThat(secondRead.get(0).body()).isNull();
-        assertThat(secondRead.get(0).dims()).isEqualTo(Map.of("from", sessionId));
+        assertThat(secondRead.get(0).dims()).isEqualTo(Map.of("from", sender));
     }
 
     /**
@@ -1752,10 +1768,10 @@ class TupleRepositoryTest {
      */
     @Test
     void out_boardTtl1_expiresQuickly_rdDropsEntryAfterLapse() throws Exception {
-        String name = "session-ttl1-" + UUID.randomUUID();
-        String sessionId = "sess-ttl1-" + UUID.randomUUID();
+        String name = "board-ttl1-" + UUID.randomUUID();
+        String sender = "sender-ttl1-" + UUID.randomUUID();
         repo.out(TENANT_A, "board/" + name, Map.of("topic", name),
-                Map.of("from", sessionId), null, "nonce-dir-ttl1", 1L);
+                Map.of("from", sender), null, "nonce-board-ttl1", 1L);
 
         assertThat(repo.rdp(TENANT_A, "board/" + name, null, 10, null)).hasSize(1);
 
@@ -1774,7 +1790,7 @@ class TupleRepositoryTest {
     /**
      * The genuine RESEND-shortens-expiry property the test above does NOT
      * cover: a live, longer-lived row (ttl=300, ~5 minutes out) resent with
-     * the SAME id (same name/session_id/nonce) but a short {@code
+     * the SAME id (same topic/from/nonce) but a short {@code
      * ttl_seconds=1} pulls {@code expires_at} BACKWARD to ~1s out, not
      * forward. This is exactly what P2.1's release-on-self-stop needs
      * (nexus-galkv.9: the watcher re-sends its CURRENT entry with {@code
@@ -1793,10 +1809,10 @@ class TupleRepositoryTest {
      */
     @Test
     void out_boardResentWithShorterTtl_expiresAtMovesBackward_thenRdDropsAfterLapse() throws Exception {
-        String name = "session-shrink-" + UUID.randomUUID();
-        String sessionId = "sess-shrink-" + UUID.randomUUID();
+        String name = "board-shrink-" + UUID.randomUUID();
+        String sender = "sender-shrink-" + UUID.randomUUID();
         byte[] id1 = repo.out(TENANT_A, "board/" + name, Map.of("topic", name),
-                Map.of("from", sessionId), null, "nonce-dir-shrink", 300L);
+                Map.of("from", sender), null, "nonce-board-shrink", 300L);
 
         var firstRead = repo.rdp(TENANT_A, "board/" + name, null, 10, null);
         assertThat(firstRead).hasSize(1);
@@ -1806,8 +1822,8 @@ class TupleRepositoryTest {
                 .isAfter(OffsetDateTime.now(java.time.ZoneOffset.UTC).plusSeconds(200));
 
         byte[] id2 = repo.out(TENANT_A, "board/" + name, Map.of("topic", name),
-                Map.of("from", sessionId), null, "nonce-dir-shrink", 1L);
-        assertThat(id2).as("same name/session_id/nonce -- the RESEND path, not an insert").isEqualTo(id1);
+                Map.of("from", sender), null, "nonce-board-shrink", 1L);
+        assertThat(id2).as("same topic/from/nonce -- the RESEND path, not an insert").isEqualTo(id1);
 
         var secondRead = repo.rdp(TENANT_A, "board/" + name, null, 10, null);
         assertThat(secondRead).hasSize(1);
@@ -1837,10 +1853,10 @@ class TupleRepositoryTest {
      */
     @Test
     void boardPostLapsedTtl_excludedFromRdAndRdp_rowStillExistsBeforePurge() throws Exception {
-        String name = "session-lapsed-" + UUID.randomUUID();
-        String sessionId = "sess-lapsed-" + UUID.randomUUID();
+        String name = "board-lapsed-" + UUID.randomUUID();
+        String sender = "sender-lapsed-" + UUID.randomUUID();
         byte[] id = repo.out(TENANT_A, "board/" + name, Map.of("topic", name),
-                Map.of("from", sessionId), null, "nonce-dir-lapsed", 300L);
+                Map.of("from", sender), null, "nonce-board-lapsed", 300L);
 
         OffsetDateTime past = OffsetDateTime.now(java.time.ZoneOffset.UTC).minusMinutes(5);
         try (Connection su = pg.createConnection("")) {

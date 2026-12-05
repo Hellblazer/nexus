@@ -241,6 +241,32 @@ class TupleShapeValidatorTest {
         assertEquals((long) TupleLimits.MAX_BODY_BYTES, ex.limitBytes());
     }
 
+    /** A {@code max_body_bytes: 0} template (the shape {@code directory/<name>} had) is a zero ceiling,
+     *  not "no ceiling": null and empty pass, any byte is refused with limit 0. Pins the
+     *  {@code t.maxBodyBytes() != null} test in {@link TupleShapeValidator}, which a {@code > 0} would break. */
+    @Test
+    void aZeroBodyCeilingTemplateAcceptsNoBodyAndRefusesEveryByte() {
+        Map<String, Object> doc = new LinkedHashMap<>();
+        doc.put("name", "zero-ceiling/<id>");
+        doc.put("keys", java.util.List.of("id"));
+        doc.put("id_from", "keys");
+        Map<String, Object> take = new LinkedHashMap<>();
+        take.put("enabled", false);
+        doc.put("take", take);
+        doc.put("retention_seconds", 3600L);
+        doc.put("max_body_bytes", 0L);
+        TemplateSchema zero = TemplateSchemaParser.parse("zero-ceiling.yaml", doc);
+        assertEquals(0L, zero.maxBodyBytes());
+
+        Map<String, String> keys = Map.of("id", "k");
+        assertDoesNotThrow(() -> TupleShapeValidator.validateOut(zero, keys, Map.of(), null, null, false));
+        assertDoesNotThrow(() -> TupleShapeValidator.validateOut(zero, keys, Map.of(), "", null, false));
+        var ex = assertThrows(TooLargeException.class, () ->
+                TupleShapeValidator.validateOut(zero, keys, Map.of(), "x", null, false));
+        assertEquals("body", ex.field());
+        assertEquals(0L, ex.limitBytes());
+    }
+
     @Test
     void keyValueOverTheFieldLimitIsRefusedNamingTheKeyField() {
         var ex = assertThrows(TooLargeException.class, () ->
