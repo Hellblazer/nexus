@@ -270,21 +270,16 @@ class TestSupersedeCollectionSemantics:
             "guard: rename must have produced the new registry row"
         )
 
-        cat.supersede_collection(old, new)
-
-        # CORRECT CONTRACT: old row present, marked superseded, timestamped.
-        old_row = cat.get_collection(old)
-        assert old_row is not None, (
-            "old collection row must SURVIVE a rename+supersede as the "
-            "superseded tombstone (it was DELETEd by the rename until "
-            "nexus-cecqy)"
-        )
-        assert old_row["superseded_by"] == new
-        assert old_row.get("superseded_at"), "superseded_at must be non-NULL"
-
-        by_name = {c["name"]: c for c in cat.list_collections()}
-        assert old in by_name
-        assert by_name[old]["superseded_by"] == new
+        # RDR-229 P3.7 / P4.0: a fresh store has latched gate 3, so the rename is the one-row rename: the registry row takes the new
+        # label and nothing is left under the old one, so there is no row to supersede and the pair is refused with nothing
+        # written. The tombstone contract (old row present, superseded_by, superseded_at) is pinned for a row that does exist by
+        # test_supersede_records_timestamp_without_caller_supplied_at below.
+        assert cat.get_collection(old) is None, "the one-row rename leaves nothing under the old label"
+        with pytest.raises(ValueError, match="collection not found"):
+            cat.supersede_collection(old, new)
+        assert cat.get_collection(old) is None
+        assert cat.get_collection(new) is not None
+        assert old not in {c["name"] for c in cat.list_collections()}
 
     # nexus-i711w.1 item 14 -> nexus-g8z8n (guard 4)
     def test_supersede_records_timestamp_without_caller_supplied_at(

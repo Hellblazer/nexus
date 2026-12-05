@@ -85,6 +85,7 @@ from tests.db._service_fixture import (
     SERVICE_ROLES_SQL,
     create_tenant_token,
     pg_bin_dir,
+    rename_in_registry,
     spawn_service,
     wait_for_service,
 )
@@ -407,8 +408,11 @@ class TestChashMVV:
         ch1 = _seed_chunk(service, pg_instance, text="rdr187 rename chunk one", collection=old)
         ch2 = _seed_chunk(service, pg_instance, text="rdr187 rename chunk two", collection=old)
 
-        updated = chash_store.rename_collection(old=old, new=new)
-        assert updated == 2
+        # RDR-229 P3.7 / P4.0: the service is fresh and has latched gate 3, so the registry renames the label first and the chunks
+        # follow their collection id; the store's own rename after it re-homes nothing (409 when the registry has not moved).
+        base_url, token, _ = service
+        rename_in_registry(base_url, token, old, new)
+        assert chash_store.rename_collection(old=old, new=new) == 0
 
         assert chash_store.count_for_collection(old) == 0
         assert chash_store.count_for_collection(new) == 2

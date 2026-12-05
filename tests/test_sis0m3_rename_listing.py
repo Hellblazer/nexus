@@ -42,15 +42,15 @@ def test_a_renamed_collection_is_not_listed_as_live(t2_service_env, tmp_path):
     assert _NEW in names, listed.output
     assert _OLD not in names, listed.output
 
-    # --all still shows the tombstone, labelled with its successor.
+    # RDR-229 P3.7 / P4.0: a fresh store has latched gate 3, so the rename is the one-row rename and the registry keeps no tombstone
+    # for the old label: ``--all`` lists nothing under it and ``info`` on it is the plain "not found" it is, the collection having
+    # been renamed in place. (On a store that has not latched, the tombstone stays and both name the successor; the stub test
+    # below pins that listing.)
     assert listed_all.exit_code == 0, listed_all.output
-    old_line = next(ln for ln in listed_all.output.splitlines() if ln.startswith(_OLD))
-    assert f"superseded->{_NEW}" in old_line, listed_all.output
-
-    # info on the old name names where it went, not "not found".
+    assert _NEW in listed_all.output, listed_all.output
+    assert not any(ln.startswith(_OLD) for ln in listed_all.output.splitlines()), listed_all.output
     assert info_old.exit_code != 0
-    assert f"renamed to {_NEW}" in info_old.output, info_old.output
-    assert "not found" not in info_old.output, info_old.output
+    assert "not found" in info_old.output, info_old.output
 
 
 def test_a_retired_name_still_holding_chunks_stays_listed(monkeypatch):

@@ -326,8 +326,11 @@ class TestCollectionMoveBibPreservation:
         )
         cat.update(tumbler, **_BIB_KWARGS)
 
+        # RDR-229 P3.7 / P4.0: a fresh store has latched gate 3, so the rename is the one-row rename: the registry row takes the new
+        # label and no document row is rewritten (a document carries the collection's id, which a rename keeps). The count of
+        # re-homed document rows is 0; the reads that follow are the property, that the document followed the label.
         n = cat.rename_collection(old, new)
-        assert n == 1
+        assert n == 0
 
         entry = cat.resolve(tumbler)
         assert entry is not None
