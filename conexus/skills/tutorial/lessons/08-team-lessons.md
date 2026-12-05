@@ -48,9 +48,7 @@ git -C "<sandbox>/repo" add .nexus/tutorial
 git -C "<sandbox>/repo" commit -m "add team lessons"
 ```
 
-The listing is its own turn, so that the learner sees it. After the commit, stop. Your reply says what you made, which is the sandbox, the two files and the commit, and asks the learner to say go for the listing. Run no listing command, and write no `lesson_done:` line, in that reply.
-
-When the learner says go, the whole turn is the listing of `<sandbox>/repo/.nexus/tutorial/`, as the skill describes it, in these steps, in this order:
+Now run the team-lesson listing as the skill describes it on this folder, `<sandbox>/repo/.nexus/tutorial/`, in these steps, in this order:
 
 1. Run `ls "<sandbox>/repo/.nexus/tutorial/"` and `grep -n '^#' "<sandbox>/repo/.nexus/tutorial/"*.md`.
 2. Write the listing as text in your reply, and call no other tool until it is written. The learner sees only your reply text, never a tool result. Name the directory you read, and say that it is the temporary repository, because after this lesson the listing reads the repository you are working in. Then write one line per file, under a label that names it: `01-example.md: ok`, and `02-half-written.md: skipped: missing Check`.
