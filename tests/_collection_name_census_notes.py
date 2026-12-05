@@ -36,6 +36,11 @@ DIAG_P12: str = (
 MIG_SRC: str = (
     'Migration source: the name comes from another install or an older era.'
 )
+MIG_SRC_P41F: str = (
+    'Migration source: the name comes from another install or an older era. '
+    'Retires after RDR-229 P4.1 Phase F (registry keyed by id, every collection has a row): until then a format 3 bundle\'s '
+    'note with collection_id null (its collection had no usable row at export) is restored by name (RDR-229 P4.4, nexus-p2m1x.38).'
+)
 BYPASS: str = (
     'The taxonomy__ half of the schema-bypass test, one site since P2.5 gathered the twelve into db/rows/lifecycle.py: a legacy name no row backs and no row can tell apart, so a migration source (RDR-229 P2.9 ruling). P2.2 (nexus-p2m1x.7) moves it into legacy_names; the quarantine- half of the same test reads the row (P2.5).'
 )

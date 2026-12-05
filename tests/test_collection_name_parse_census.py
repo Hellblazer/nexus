@@ -431,8 +431,11 @@ for _site in LEDGER:
 #: meaning depends on the name grammar). label-pattern 1 -> 2, fnmatch 0 -> 1, total 197 -> 198.
 #:
 #: P4.4 (nexus-p2m1x.38): a recovery bundle below format 3 is refused by ``read_bundle``, and no census site goes with it, so the pin
-#: stays 198. The three ``target_collection_for`` sites and its two callers stay live: an export of a collection with no usable registry
-#: row still writes format 3 notes with ``collection_id: null`` (``export_collection_rows``), and import restores those by name.
+#: stays 198. The three ``target_collection_for`` body sites and the two call sites (``_import_target``, ``_resolve_link_endpoint``'s
+#: re-derive fallback) stay, and their ledger notes say they retire after RDR-229 P4.1 Phase F (registry keyed by id, every collection
+#: has a row; linda 2026-12-05): an export of a collection with no usable registry row still writes format 3 notes with
+#: ``collection_id: null`` (``export_collection_rows``), and import restores those by name. Pinned by
+#: ``tests/catalog/test_rdr229_p44_rowless_notes.py``.
 PARSE_SITE_PIN: int = 198
 CLASS_PIN: dict[str, int] = {
     "mint": 129, "diagnostic": 43, "migration-source": 22,
