@@ -517,12 +517,14 @@ public final class DataMoveWorker implements AutoCloseable {
      * {@link #EMPTY_STORE_FINISHABLE} whose driving table is EMPTY, through the verifying finisher and no run (a run over no row makes no chunk).
      * The same switch and the same read guard as the walk's complete-on-empty step ({@code vectors-087}): {@code nexus.complete_move_on_empty}
      * off leaves every move to the libraries, and {@code nexus.data_move_reads_every_row} says whether this session's emptiness read sees every
-     * tenant's rows (row-level security can narrow it, and a narrowed read of a full table says empty). The move's own verification and
+     * tenant's rows (row-level security can narrow it, and a narrowed read of a full table says empty); where it is narrowed the emptiness is proved from
+     * the table's storage instead ({@link StorageProof}, the one-role posture). The move's own verification and
      * {@code on_complete} run as they do after a run, so a swap's DDL and the drop move's key drops are the reviewed finisher's, never text this
      * method runs.
      *
      * @return FINISHED when the move was finished here (completed, or left to its own retry by the finisher); SAW_ROWS when the probe read the table
-     *         whole and found a row (the move needs the libraries); NOT_ELIGIBLE for everything else (the pass goes on to the preflight, which blocks
+     *         whole and found a row, or, where the read is narrowed, the table's heap has blocks ({@link StorageProof}); the move needs the libraries;
+     *         NOT_ELIGIBLE for everything else (the pass goes on to the preflight, which blocks
      *         the move with the library install's reason)
      */
     private EmptyFinish finishedOnEmpty(DataMove move, AdminDdlSession session) {
@@ -541,11 +543,22 @@ public final class DataMoveWorker implements AutoCloseable {
                 DSL.val(DSL.name(move.drivingSchema(), move.drivingTable()).toString()));
             Boolean sees = ctx.select(DSL.function(DSL.name("nexus", "data_move_reads_every_row"), SQLDataType.BOOLEAN, rel))
                 .fetchOne(0, Boolean.class);
-            if (!Boolean.TRUE.equals(sees)) {
-                return EmptyFinish.NOT_ELIGIBLE;   // a narrowed read proves neither rows nor emptiness
-            }
-            if (ctx.fetchExists(DSL.table(DSL.name(move.drivingSchema(), move.drivingTable())))) {
-                return EmptyFinish.SAW_ROWS;
+            if (Boolean.TRUE.equals(sees)) {
+                if (ctx.fetchExists(DSL.table(DSL.name(move.drivingSchema(), move.drivingTable())))) {
+                    return EmptyFinish.SAW_ROWS;
+                }
+            } else {
+                // a narrowed read (row security, the one-role posture) proves neither rows nor emptiness; the storage does: a heap with no block holds
+                // no tuple, and a heap with blocks says the table may hold rows (RDR-229 P4.0, ask rdr229-p40-one-role)
+                switch (StorageProof.of(ctx, move.drivingSchema(), move.drivingTable())) {
+                    case HAS_PAGES -> {
+                        return EmptyFinish.SAW_ROWS;
+                    }
+                    case UNKNOWN -> {
+                        return EmptyFinish.NOT_ELIGIBLE;
+                    }
+                    case EMPTY -> { /* finished below */ }
+                }
             }
         } catch (DataAccessException e) {
             log.debug("event=data_move_empty_check_failed label={} cause=\"{}\"", move.label(), FailureHandler.oneLine(e.toString()));

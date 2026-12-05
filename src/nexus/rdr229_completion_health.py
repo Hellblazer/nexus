@@ -203,7 +203,8 @@ def _boot_floor_row(status: dict[str, Any]) -> HealthResult | None:
             detail=("collection operations are refused (503 boot_floor): the engine could not install its data-move libraries, and its moves over "
                     "tables that hold rows need them. Waiting does not lift it."),
             fix_suggestions=["The 'RDR-246 data moves' row shows why the install was skipped or failed",
-                             "if it failed on a lock timeout, restart the engine: the install runs again at boot"],
+                             "if it failed on a lock timeout, restart the engine: the install runs again at boot",
+                             "on a one-role install, give the engine a separate admin role (NX_DB_ADMIN_USER and NX_DB_ADMIN_PASSWORD)"],
         )
     return HealthResult(
         label=BOOT_FLOOR_LABEL, ok=True,
