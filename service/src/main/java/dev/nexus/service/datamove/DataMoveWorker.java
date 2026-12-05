@@ -478,8 +478,9 @@ public final class DataMoveWorker implements AutoCloseable {
             states.working(move);   // a retry that runs for hours is working; the state keeps the time it was first blocked
             if (!installer.status().applied()) {
                 // RDR-229 P4.0 (nexus-p2m1x.34): no worker libraries. A move on the allow-list over an empty table has no run to make, so it
-                // finishes without them. One over rows the probe saw cannot, and the floor names the cause (libraryCause); any other outcome
-                // (not on the list, the switch off, a narrowed read, a probe error, a missing table) names nothing.
+                // finishes without them. One over a table that is not empty cannot, and the floor names the cause (libraryCause): the probe read a row,
+                // or, where row security narrowed the read (one role), the table's heap has blocks (StorageProof). Any other outcome (not on the list,
+                // the switch off, a probe error, a missing table or one the proof cannot read) names nothing.
                 switch (finishedOnEmpty(move, session)) {
                     case FINISHED -> {
                         libraryBlocked.remove(move.label());
@@ -523,16 +524,43 @@ public final class DataMoveWorker implements AutoCloseable {
      * method runs.
      *
      * @return FINISHED when the move was finished here (completed, or left to its own retry by the finisher); SAW_ROWS when the probe read the table
-     *         whole and found a row, or, where the read is narrowed, the table's heap has blocks ({@link StorageProof}); the move needs the libraries;
+     *         whole and found a row, or, where the read is narrowed, the table's heap has blocks ({@link StorageProof}), which may be space an
+     *         earlier delete left: the move needs the libraries;
      *         NOT_ELIGIBLE for everything else (the pass goes on to the preflight, which blocks
      *         the move with the library install's reason)
      */
+    private static String currentSetting(DSLContext ctx, String name) {
+        return ctx.select(DSL.function("current_setting", SQLDataType.VARCHAR, DSL.val(name))).fetchOne(0, String.class);
+    }
+
+    private void restoreSetting(AdminDdlSession session, String name, String prior) {
+        if (prior == null) {
+            return;
+        }
+        try {
+            session.setSession(name, prior);
+        } catch (DataAccessException e) {
+            log.debug("event=data_move_empty_probe_setting_not_restored setting={} cause=\"{}\"", name, FailureHandler.oneLine(e.toString()));
+        }
+    }
+
+    private static final String EMPTY_PROBE_LOCK_TIMEOUT = "5s";
+    private static final String EMPTY_PROBE_STATEMENT_TIMEOUT = "60s";
+
     private EmptyFinish finishedOnEmpty(DataMove move, AdminDdlSession session) {
         if (!finishableOnEmpty(move.label())) {
             return EmptyFinish.NOT_ELIGIBLE;
         }
         DSLContext ctx = session.ctx();
+        String priorLock = null;
+        String priorStatement = null;
         try {
+            // the probe reads a table the engine does not own the lock on: a lock another session holds (a swap, a DDL) must cost one cycle, never
+            // the worker, so the session is bounded before the first read, as the walk's step is (lock_timeout 5 s, statement_timeout 60 s)
+            priorLock = currentSetting(ctx, "lock_timeout");
+            priorStatement = currentSetting(ctx, "statement_timeout");
+            session.setSession("lock_timeout", EMPTY_PROBE_LOCK_TIMEOUT);
+            session.setSession("statement_timeout", EMPTY_PROBE_STATEMENT_TIMEOUT);
             Boolean enabled = ctx.select(DSL.function(DSL.name("nexus", "data_move_complete_on_empty_enabled"), SQLDataType.BOOLEAN,
                     DSL.function("current_setting", SQLDataType.VARCHAR, DSL.val("nexus.complete_move_on_empty"), DSL.inline(true))))
                 .fetchOne(0, Boolean.class);
@@ -563,6 +591,10 @@ public final class DataMoveWorker implements AutoCloseable {
         } catch (DataAccessException e) {
             log.debug("event=data_move_empty_check_failed label={} cause=\"{}\"", move.label(), FailureHandler.oneLine(e.toString()));
             return EmptyFinish.NOT_ELIGIBLE;   // the preflight reports the library install's reason; an unreadable emptiness is never "empty" and never "rows"
+        } finally {
+            // the finisher and the preflight set their own bounds; the probe's must not outlast it (a validation move runs with no statement bound)
+            restoreSetting(session, "lock_timeout", priorLock);
+            restoreSetting(session, "statement_timeout", priorStatement);
         }
         log.info("event=data_move_finish_on_empty label={} table={}.{}", move.label(), move.drivingSchema(), move.drivingTable());
         finish(move, List.of(), ctx);
@@ -596,8 +628,8 @@ public final class DataMoveWorker implements AutoCloseable {
     }
 
     /**
-     * Labels of {@link #EMPTY_STORE_FINISHABLE} moves whose last pass found no worker libraries and a driving table the probe read whole and found
-     * rows in: they wait for the libraries. A label leaves when its move is finished, paused, failed, superseded or no longer open, or when a later
+     * Labels of {@link #EMPTY_STORE_FINISHABLE} moves whose last pass found no worker libraries and a driving table that is not empty (the probe read a
+     * row, or, where row security narrowed the read, its heap has blocks): they wait for the libraries. A label leaves when its move is finished, paused, failed, superseded or no longer open, or when a later
      * pass finds it not so blocked.
      */
     private final Set<String> libraryBlocked = java.util.concurrent.ConcurrentHashMap.newKeySet();
@@ -608,9 +640,11 @@ public final class DataMoveWorker implements AutoCloseable {
     }
 
     /**
-     * Why moves are waiting on the worker libraries, for the boot floor (RDR-229 P4.0): present only while an allow-listed move over a table the probe
-     * saw rows in is blocked by the library install. Empty on a fresh install, whose moves finish without the libraries, and whenever the probe did not
-     * run or could not see (the switch off, a narrowed read, an error), so the floor never names a cause it did not observe.
+     * Why moves are waiting on the worker libraries, for the boot floor (RDR-229 P4.0): present only while an allow-listed move over a table that is
+     * not empty is blocked by the library install, the evidence being a row the probe read or, where row security narrowed the read, blocks in the
+     * table's heap. Empty on a fresh install, whose moves finish without the libraries, and whenever the probe did not run or could not tell (the switch
+     * off, an error, a missing table), so the floor never names a cause it did not observe. A store emptied by deletes has blocks until a vacuum
+     * returns them, and holds the floor until then.
      */
     public Optional<String> libraryCause() {
         if (libraryBlocked.isEmpty()) {

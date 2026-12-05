@@ -373,8 +373,8 @@ _BOOT_FLOOR_WAITS: dict[str, str] = {
     "p35b_list_missing": "this engine build does not name its pending changes, and a restart does not fix that: upgrade the engine",
     "readiness_unreadable": "the engine has not read its own migration state yet (it has just started, or the read failed)",
     "p35c_readers_absent": "this engine's id readers are not present",
-    "pg_background": "the data-move library pg_background is not in this install's PostgreSQL bundle, and the engine's moves over tables that hold rows need it",
-    "data_move_libraries": "the engine could not install its data-move libraries, and its moves over tables that hold rows need them",
+    "pg_background": "the data-move library pg_background is not in this install's PostgreSQL bundle, and the engine's moves over tables whose storage is not empty need it",
+    "data_move_libraries": "the engine could not install its data-move libraries, and its moves over tables whose storage is not empty need them",
 }
 
 
@@ -400,7 +400,7 @@ class EngineBootFloorError(RuntimeError):
         elif "data_move_libraries" in self.missing:
             tail = (
                 "Waiting does not lift this. If the library install failed on a lock timeout, restart the engine and it tries again; "
-                "if the engine runs with one database role, give it a separate admin role (NX_DB_ADMIN_USER and NX_DB_ADMIN_PASSWORD). "
+                "if the engine runs with one database role, give it a separate admin role (NX_DB_ADMIN_URL, NX_DB_ADMIN_USER and NX_DB_ADMIN_PASS, all three). "
                 "`nx doctor` shows why the libraries are not installed."
             )
         else:
