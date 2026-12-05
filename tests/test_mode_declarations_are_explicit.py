@@ -775,7 +775,12 @@ _MODE_LINT_EXCLUDE_FILES_CEILING = 1
 # 65 -> 64 (nexus-cnxjk, RDR-210 P6.3): test_collection_reembed_cross_model_rejected_service_mode was
 # deleted; in local mode a cross-model --to is a re-embed job, and the refusal outside it is pinned in
 # tests/test_reembed_verb.py.
-_MODE_LINT_EXCLUDE_NODEIDS_CEILING = 64
+# 64 -> 66 (nexus-p2m1x.37, 2026-12-05): +2, the two offenders the census reported:
+# tests/test_indexer_e2e.py::test_smart_index_rdr_routing (voyage token only in its docstring, which explains why
+# it must not declare cloud_mode) and tests/db/test_http_catalog_integration.py::TestRegisterAndResolve::
+# test_register_all_fields_round_trip (the token is a segment of a registered collection name, not posture).
+# Rationale beside each entry in conftest.py.
+_MODE_LINT_EXCLUDE_NODEIDS_CEILING = 66
 
 
 def test_mode_lint_exclude_files_ratchet() -> None:
