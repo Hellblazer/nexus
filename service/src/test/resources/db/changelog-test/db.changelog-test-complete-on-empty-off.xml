@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    nexus-p2m1x.34 (RDR-229 P4.0 option C) - ALTER DATABASE the current database SET nexus.complete_move_on_empty = 'off', so a test can pick the walk's
+    complete-on-empty step (vectors-087) for its own database when the test cluster starts with it off (PgContainerRecipe). jOOQ has no
+    ALTER DATABASE ... SET. One file per value, no placeholder.
+
+    Run on a superuser connection through its own databasechangelog table (see PgContainerHelper#setCompleteOnEmpty). runAlways, so a repeat call
+    runs again.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="test-complete-on-empty-off-1" author="nexus-p2m1x.34" runAlways="true">
+        <comment>ALTER DATABASE current_database() SET nexus.complete_move_on_empty = 'off'.</comment>
+        <sql splitStatements="false" stripComments="false">
+DO $$ BEGIN
+    EXECUTE format('ALTER DATABASE %I SET nexus.complete_move_on_empty = %L', current_database(), 'off');
+END $$;
+        </sql>
+        <rollback>
+            <!-- Test-only; the container is thrown away. -->
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>

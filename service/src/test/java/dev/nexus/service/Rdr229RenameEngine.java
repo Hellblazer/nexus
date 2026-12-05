@@ -115,11 +115,12 @@ final class Rdr229RenameEngine implements AutoCloseable {
         if (boots > 0) {
             throw new IllegalStateException("completeOnEmpty is read by the walk: set it before the first boot");
         }
-        su(ctx -> {
-            ctx.execute("DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET nexus.complete_move_on_empty = %L', current_database(), '"
-                + (on ? "on" : "off") + "'); END $$");
-            return null;
-        });
+        try (Connection c = pg.createConnection("")) {
+            c.setAutoCommit(true);
+            PgContainerHelper.setCompleteOnEmpty(c, on);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
         return this;
     }
 
