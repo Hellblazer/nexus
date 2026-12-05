@@ -222,6 +222,11 @@ grader read (the prompt now asks for no text after the close). The skill's loop 
 Check pass (step 5) and to write `lesson_done:` after a Check pass (step 6); runs wrote the note first, and
 one said so ("a small slip in the order the tutorial asks for"). The grader stays as written.
 
+After the loop's steps 5 and 6 were merged into one that says the Why is never skipped and `lesson_done:` is
+written only after it (13a31b4dde), o33 ran 3 more times: 0 of 3, $0.99. The `regex` graders passed again; in
+all three runs the model wrote `lesson_done:` before any reply text and its closing message held the Undo, the
+Deeper link and the offer of lesson 2, with no Why. The ordering text alone does not change that behaviour.
+
 ## Layout
 
 ```
