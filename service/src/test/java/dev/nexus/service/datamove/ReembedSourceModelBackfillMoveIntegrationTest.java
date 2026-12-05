@@ -26,7 +26,7 @@ import java.util.UUID;
  * RDR-229 P4.3 (nexus-p2m1x.37, Sam's ruling 2026-12-05): the move {@code rdr229-reembed-source-model} that vectors-091-2 registers backfills
  * {@code reembed_jobs.source_embedding_model} once, on the rows that predate the column: from the registry row of the job's source, else, for a
  * job whose source row is already gone, from the model token of the source's conformant name, read here at migration time and nowhere else in
- * the engine. A row whose model cannot be told stays NULL and the move still completes. A row that already has a model is not written.
+ * the engine. A row whose model cannot be told stays NULL and the move still completes. A row that already has a model is not written, and neither is an unstamped row whose source or target name no registry row backs (the table's NOT VALID id checks would refuse the write; such a job stays unrecorded and reads as an unknown model).
  * The move also fills the id twins of a row the stamp move has not reached, by the stamp's rule, because the table's NOT VALID id checks judge
  * every updated row.
  */
@@ -177,10 +177,21 @@ class ReembedSourceModelBackfillMoveIntegrationTest extends DataMoveIntegrationB
         collection(T1, unstamped, VC3);
         UUID unstampedJob = unstampedJob(T1, unstamped, target, null);
 
+        // Two unstamped rows the move must leave whole, because the table's NOT VALID id checks would refuse an UPDATE of either: the stamp's rule
+        // cannot fill an id for a name no registry row has. The source name is conformant, so only the guard keeps the name-token fallback off it.
+        String orphanSource = conformant(T1, "orphan-src", MINI);     // name set, id NULL, no registry row
+        UUID orphanSourceJob = unstampedJob(T1, orphanSource, target, null);
+        String presentForTarget = conformant(T1, "src-ok", BGE);      // the source resolves, but the target name resolves to nothing
+        collection(T1, presentForTarget, VC3);
+        UUID orphanTargetJob = unstampedJob(T1, presentForTarget, conformant(T1, "orphan-tgt", BGE), null);
+
         assertThat(row(T1, unstampedJob).sourceId()).as("non-vacuity: the unstamped row has no id").isNull();
-        assertThat(verificationRows(T1)).as("present, gone and unstamped are pending; the legacy name and the filled row are not").isEqualTo(3);
+        assertThat(row(T1, orphanSourceJob).sourceId()).as("non-vacuity: the orphan has no id and no registry row").isNull();
+        assertThat(verificationRows(T1)).as("present, gone and unstamped are pending; the legacy name, the filled row and the two orphans are not").isEqualTo(3);
         Row filledBefore = row(T1, filledJob);
         Row legacyBefore = row(T1, legacyJob);
+        Row orphanSourceBefore = row(T1, orphanSourceJob);
+        Row orphanTargetBefore = row(T1, orphanTargetJob);
         registerMove();
 
         assertThat(productionWorker().runCycle()).isEqualTo(1);
@@ -191,6 +202,9 @@ class ReembedSourceModelBackfillMoveIntegrationTest extends DataMoveIntegrationB
         assertThat(row(T1, legacyJob)).as("no row and no conformant name: unknown, left whole").isEqualTo(legacyBefore);
         assertThat(row(T1, legacyJob).model()).isNull();
         assertThat(row(T1, filledJob)).as("a recorded model is never rewritten").isEqualTo(filledBefore);
+        assertThat(row(T1, orphanSourceJob)).as("name set, id NULL, no registry row: the id check would refuse the write, so the row is left whole")
+            .isEqualTo(orphanSourceBefore);
+        assertThat(row(T1, orphanTargetJob)).as("a target name that resolves to nothing leaves the whole row alone").isEqualTo(orphanTargetBefore);
         Row stamped = row(T1, unstampedJob);
         assertThat(stamped.model()).as("the unstamped row is filled").isEqualTo(VC3);
         assertThat(stamped.sourceId()).as("and stamped by the stamp's rule").isEqualTo(StampMoveSeeds.id(ctx(), T1, unstamped));

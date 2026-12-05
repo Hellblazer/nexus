@@ -150,7 +150,7 @@ class ReembedModelVersionRoutesTest {
     void aModelVersionThatIsNotAPositiveInteger_is400_andNothingIsRegistered(String route) {
         String owner = owner();
         String source = source(owner);
-        for (String bad : new String[] {"0", "-1", "1.5", "\"v1\"", "\"1\"", "true", "[1]"}) {
+        for (String bad : new String[] {"0", "-1", "1.5", "\"v1\"", "\"1\"", "true", "[1]", "2147483648", "9223372036854775807"}) {
             String target = name(owner, MINI, 1);
 
             Resp r = fx.post(route, body(source, target, bad));
@@ -161,6 +161,22 @@ class ReembedModelVersionRoutesTest {
         }
     }
 
+    /**
+     * The newest-version ordering casts the stored digits to a 32-bit integer ({@code CatalogRepository.COL_VERSION_NUM}), so the largest
+     * version a registration can carry is Integer.MAX_VALUE; that one is accepted and registers.
+     */
+    @Test
+    void theLargestVersionTheOrderingCanCast_isAccepted() {
+        String owner = owner();
+        String source = source(owner);
+        String target = name(owner, MINI, 1);
+
+        Resp r = fx.post(JOBS, body(source, target, "2147483647"));
+
+        assertThat(r.status()).as(r.body()).isEqualTo(201);
+        assertThat(modelVersionOf(target)).isEqualTo("v2147483647");
+    }
+
     /** A model_version beside a target the start does not register (a live sibling) changes nothing: it is read only by a registration. */
     @Test
     void aStartThatUsesALiveTargetIgnoresTheVersion_itNeverRepointsARow() {
@@ -168,13 +184,14 @@ class ReembedModelVersionRoutesTest {
         String source = source(owner);
         String live = name(owner, MINI, 1);
         fx.register(live);
-        String before = modelVersionOf(live);
+        fx.asSuperuser(ctx -> ctx.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.MODEL_VERSION, "v2")
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(fx.tenant)).and(CATALOG_COLLECTIONS.NAME.eq(live)).execute());
 
         Resp r = fx.post(JOBS, body(source, null, "9"));
 
         assertThat(r.status()).as(r.body()).isEqualTo(201);
         assertThat(r.json().path("target_action").asText()).isEqualTo("existing");
-        assertThat(modelVersionOf(live)).as("an existing row's version is never re-pointed").isEqualTo(before).isNotEqualTo("v9");
+        assertThat(modelVersionOf(live)).as("an existing row's version is never re-pointed (the row was set to v2, off the v1 and the v9)").isEqualTo("v2");
     }
 
     // ---- the job row's source model -------------------------------------------------------------------------------------------------

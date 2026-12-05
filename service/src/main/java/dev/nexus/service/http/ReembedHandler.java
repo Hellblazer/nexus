@@ -466,7 +466,7 @@ public final class ReembedHandler implements HttpHandler {
         Map<String, Object> body = readBody(exchange, PLAN_FIELDS);
         String source = requireString(body, "source_collection");
         String requestedTarget = optionalString(body, "target_collection");
-        Long modelVersion = optionalPositiveLong(body, "model_version");
+        Long modelVersion = optionalModelVersion(body);
         Resolved r = resolve(tenant, source, requestedTarget, modelVersion);
 
         final String target;
@@ -514,7 +514,7 @@ public final class ReembedHandler implements HttpHandler {
         String source = requireString(body, "source_collection");
         String requestedTarget = optionalString(body, "target_collection");
         Long requestedCap = optionalPositiveLong(body, "token_cap");
-        Long modelVersion = optionalPositiveLong(body, "model_version");
+        Long modelVersion = optionalModelVersion(body);
         boolean keepSource = optionalBoolean(body, "keep_source");
         boolean forceDelete = optionalBoolean(body, "force_delete");
 
@@ -1010,6 +1010,19 @@ public final class ReembedHandler implements HttpHandler {
             throw new IllegalArgumentException(key + " must be a positive integer");
         }
         return ((Number) v).longValue();
+    }
+
+    /**
+     * The request's {@code model_version}: a positive integer no larger than {@link Integer#MAX_VALUE}, because the newest-version ordering
+     * ({@code CatalogRepository.COL_VERSION_NUM}) casts the stored digits to a 32-bit integer, so a registered row above that fails every read
+     * that orders its owner's collections.
+     */
+    private static Long optionalModelVersion(Map<String, Object> body) {
+        Long v = optionalPositiveLong(body, "model_version");
+        if (v != null && v > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("model_version must be a positive integer no greater than " + Integer.MAX_VALUE);
+        }
+        return v;
     }
 
     private static boolean optionalBoolean(Map<String, Object> body, String key) {
