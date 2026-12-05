@@ -171,64 +171,83 @@ BEGIN
 END
 $f$;
 
+-- Whether the setting nexus.complete_move_on_empty leaves the step on: NULL (the setting is absent, the production default), the empty string and any value but
+-- off are on; off, in any case and with spaces around it, is off.
+CREATE OR REPLACE FUNCTION nexus.data_move_complete_on_empty_enabled(p_setting text) RETURNS boolean
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog AS $f$
+    SELECT lower(btrim(coalesce(p_setting, 'on'))) <> 'off'
+$f$;
+
 -- Completes the open move p_label when every table it drives is empty. True when it completed it, false when it did nothing (and it changes nothing then).
+-- Fail safe: ANY error returns false and leaves the move open, so the walk never stops on this step. lock_timeout and statement_timeout are set for the whole
+-- call by the function's own SET clauses (the settings are restored on every exit path, an error included), so the first lock this takes is bounded too.
+-- Every outcome RAISEs a NOTICE with the label and the reason.
 CREATE OR REPLACE FUNCTION nexus.data_move_complete_on_empty(p_label text) RETURNS boolean
-LANGUAGE plpgsql SET search_path = pg_catalog, nexus AS $f$
+LANGUAGE plpgsql SET search_path = pg_catalog, nexus SET lock_timeout = '5s' SET statement_timeout = '60s' AS $f$
 DECLARE
-    m      record;
-    v_rel  regclass;
-    v_rows boolean;
-    v_lt   text;
+    m       record;
+    v_rel   regclass;
+    v_rows  boolean;
     v_names text[];
     v_name  text;
 BEGIN
-    IF lower(btrim(coalesce(current_setting('nexus.complete_move_on_empty', true), 'on'))) = 'off' THEN
+    IF NOT nexus.data_move_complete_on_empty_enabled(current_setting('nexus.complete_move_on_empty', true)) THEN
+        RAISE NOTICE 'data move %: not completed in the walk (the step is switched off by nexus.complete_move_on_empty)', p_label;
         RETURN false;
     END IF;
-    SELECT * INTO m FROM nexus.data_moves d WHERE d.label = p_label FOR UPDATE;
-    IF NOT FOUND OR m.completed_at IS NOT NULL OR m.failed_at IS NOT NULL OR m.paused_at IS NOT NULL
-       OR EXISTS (SELECT 1 FROM nexus.data_moves s WHERE s.supersedes = p_label) THEN
-        RETURN false;
-    END IF;
-    -- caveat 1: this step does the move's on_complete itself, so it takes only the one text that is nothing but the guarded VALIDATE of its own table's
-    -- CHECKs, and it runs the VALIDATEs it builds from the names it read, never the text
-    v_names := nexus.data_move_on_complete_validates(m.on_complete, m.driving_schema, m.driving_table);
-    IF v_names IS NULL THEN
-        RETURN false;
-    END IF;
-    v_rel := to_regclass(quote_ident(m.driving_schema) || '.' || quote_ident(m.driving_table));
-    IF v_rel IS NULL THEN
-        RETURN false;
-    END IF;
-    -- caveat 2: an emptiness read that row-level security could narrow proves nothing
-    IF NOT nexus.data_move_reads_every_row(v_rel) THEN
-        RETURN false;
-    END IF;
-    EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I)', m.driving_schema, m.driving_table) INTO v_rows;
-    IF v_rows THEN
-        RETURN false;
-    END IF;
-    v_lt := current_setting('lock_timeout');
-    PERFORM set_config('lock_timeout', '5s', true);
     BEGIN
+        SELECT * INTO m FROM nexus.data_moves d WHERE d.label = p_label FOR UPDATE;
+        IF NOT FOUND OR m.completed_at IS NOT NULL OR m.failed_at IS NOT NULL OR m.paused_at IS NOT NULL
+           OR EXISTS (SELECT 1 FROM nexus.data_moves s WHERE s.supersedes = p_label) THEN
+            RAISE NOTICE 'data move %: not completed in the walk (not an open move: absent, complete, failed, paused or superseded)', p_label;
+            RETURN false;
+        END IF;
+        -- caveat 1: the step does the move's on_complete itself, so it takes only the one text that is nothing but the guarded VALIDATE of the move's own table's
+        -- CHECKs, and it runs the VALIDATEs it builds from the names it read, never the text
+        v_names := nexus.data_move_on_complete_validates(m.on_complete, m.driving_schema, m.driving_table);
+        IF v_names IS NULL THEN
+            RAISE NOTICE 'data move %: not completed in the walk (its on_complete is not the guarded VALIDATE of the move''s own table, so the worker runs it)', p_label;
+            RETURN false;
+        END IF;
+        v_rel := to_regclass(quote_ident(m.driving_schema) || '.' || quote_ident(m.driving_table));
+        IF v_rel IS NULL THEN
+            RAISE NOTICE 'data move %: not completed in the walk (the table %.% does not exist)', p_label, m.driving_schema, m.driving_table;
+            RETURN false;
+        END IF;
+        -- caveat 2: an emptiness read that row-level security could narrow proves nothing
+        IF NOT nexus.data_move_reads_every_row(v_rel) THEN
+            RAISE NOTICE 'data move %: not completed in the walk (this session does not read every row of %)', p_label, v_rel;
+            RETURN false;
+        END IF;
+        EXECUTE format('SELECT EXISTS (SELECT 1 FROM %s)', v_rel) INTO v_rows;
+        IF v_rows THEN
+            RAISE NOTICE 'data move %: not completed in the walk (% holds rows, the worker stamps them)', p_label, v_rel;
+            RETURN false;
+        END IF;
         FOREACH v_name IN ARRAY v_names LOOP
             IF EXISTS (SELECT 1 FROM pg_catalog.pg_constraint c WHERE c.conrelid = v_rel AND c.conname = v_name) THEN
                 EXECUTE format('ALTER TABLE %s VALIDATE CONSTRAINT %I', v_rel, v_name);
             END IF;
         END LOOP;
         UPDATE nexus.data_moves d SET completed_at = now() WHERE d.label = p_label;
-    EXCEPTION WHEN lock_not_available OR check_violation THEN
-        PERFORM set_config('lock_timeout', v_lt, true);
-        RETURN false;
+        RAISE NOTICE 'data move %: completed in the walk (% is empty; validated: %)', p_label, v_rel, coalesce(array_to_string(v_names, ', '), '');
+        RETURN true;
+    EXCEPTION
+        -- a lock wait past the 5 s bound, a CHECK the table violates, a role that does not own the table, a deadlock, a cancelled statement: the move stays open
+        WHEN query_canceled THEN
+            RAISE NOTICE 'data move %: not completed in the walk (error %: %); the move stays open for the worker', p_label, SQLSTATE, SQLERRM;
+            RETURN false;
+        WHEN OTHERS THEN
+            RAISE NOTICE 'data move %: not completed in the walk (error %: %); the move stays open for the worker', p_label, SQLSTATE, SQLERRM;
+            RETURN false;
     END;
-    PERFORM set_config('lock_timeout', v_lt, true);
-    RETURN true;
 END
 $f$;
 ]]></sql>
         <rollback>
             <sql>
                 DROP FUNCTION IF EXISTS nexus.data_move_complete_on_empty(text);
+                DROP FUNCTION IF EXISTS nexus.data_move_complete_on_empty_enabled(text);
                 DROP FUNCTION IF EXISTS nexus.data_move_on_complete_validates(text, text, text);
                 DROP FUNCTION IF EXISTS nexus.data_move_reads_every_row(regclass);
             </sql>
