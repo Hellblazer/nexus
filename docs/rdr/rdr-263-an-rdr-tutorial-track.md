@@ -173,12 +173,12 @@ All readings were done in the nexus worktree at `3c512d691d`
 
 Research records. Each finding below is recorded in T2 project `nexus_rdr` as
 `263-research-<seq>`, and the bracketed title after each finding names its record
-(`263-research-1` to `263-research-26`, written 2026-12-05 and read back; the census is
-`263-research-26`). The
+(`263-research-1` to `263-research-27`, written 2026-12-05 and read back; the census of
+records 1 to 25 is `263-research-26`). The
 `research_add` builder had returned project `ah_rdr`, because the session started in
 `git/ah`, and the skill says to stop when the project is wrong (`conexus/skills/rdr-research/SKILL.md:44-45`).
 The records were written by hand with the builder's field shape, on Sam's go of
-2026-12-05; records 13-26 say so in a `filed:` line.
+2026-12-05; records 13-27 say so in a `filed:` line.
 
 #### Dependency Source Verification
 
@@ -347,13 +347,15 @@ docs. Layer 2 flags that assumption as high risk, which the learner can see for 
 **The fixture copy.** Lessons 6 and 7 run on a copy of the toy RDR that the skill ships,
 not on the learner's own RDR 001. It is RDR 002 in the practice repository, and its title
 and every record written for it say "fixture". Its T2 records are the RDR record `002`; a
-round-2 gate record `002-gate-latest` with outcome PASSED, whose `fix_check:` names
-`002-fix-check-<blob>`; the round-2 critique `002-gate-critique-<date>-r2`; and the
-fix-check record itself, which carries `dispatches: 3` and three lines reading
-`FIX CHECK: PASS (fixture, no critic ran)`, because accept's code counts those lines
-(`src/nexus/commands/rdr.py:1023-1027`, [263-research-19]). No critic ran for any of
-them, and the lesson says so in its output every time. The fixture is never written as
-`fix_check: none`, and the lesson never offers it as evidence about the learner's own RDR.
+round-1 critique `002-gate-critique-<date>-r1` with no Critical, labelled as a fixture;
+and the gate record `002-gate-latest`, which the lesson writes as the verdict tool
+prints it for a first gate: outcome PASSED, no `prior:` chain, and
+`fix_check: none (first gate)` (`src/nexus/commands/rdr.py:4382`, `:4388`). Accept
+demands a fix check only of a record that has a `prior:` chain (accept skill `:51`;
+`rdr.py:1040-1044`) [263-research-27], so lesson 6 runs a real accept, and no
+fix-check record exists for the copy. No critic ran for the critique, and the lesson
+says so in its output every time. The lesson never offers the copy as evidence about the
+learner's own RDR.
 
 **The seven lessons.** Each lesson file has the five sections of RDR-262's lesson
 format (`docs/rdr/rdr-262-a-tutorial-that-teaches-nexus-by-doing.md:820-837`): Do,
@@ -422,10 +424,12 @@ says go.
    run on the fixture copy in either case, never on 001. Check: the preamble's
    `Fix check missing` line and the refusal appear, and the output says whether the
    fix check was run or only taught.
-6. **Accept, on the fixture copy.** Do: commit the fixture copy as RDR 002, write its
-   four labelled fixture records, with the committed file's blob in the gate record's
-   `blob:` and in the fix-check title, and regenerate the README index so that it has a
-   row for 002 (rdr-create Step 5). Then run accept's checks on it, flip the status with
+6. **Accept, on the fixture copy.** Do: commit the fixture copy as RDR 002; write its
+   RDR record and its labelled round-1 fixture critique; run the verdict tool on that
+   critique and write the gate record as the tool prints it, a round-1 PASSED record;
+   and regenerate the README index so that it has a row for 002 (rdr-create Step 5).
+   Accept needs no fix check for that record [263-research-27]. Then run accept's
+   checks on it, flip the status with
    `nx rdr set-status 002 accepted`, and decline the planning handoff. The decline is
    the default for the track, because the handoff runs an opus planner. Check: the
    output says it ran on the fixture copy, the file's `status:` and the README row both
@@ -466,9 +470,8 @@ checks them first:
   sandbox from lesson 1b on [263-research-24].
 - T2: project `<sandbox>_rdr` only. The track writes titles `001`, `001-research-<seq>`,
   `001-gate-latest`, `001-gate-critique-<date>-r<N>` and `001-fix-check-<sha>`
-  (`conexus/skills/rdr-gate-checklist/SKILL.md:93`, `:260-261`), and the four fixture
-  titles `002`, `002-gate-latest`, `002-gate-critique-<date>-r2` and
-  `002-fix-check-<blob>`. Each delete names its exact title from a `created:` line. No
+  (`conexus/skills/rdr-gate-checklist/SKILL.md:93`, `:260-261`), and the three fixture
+  titles `002`, `002-gate-latest` and `002-gate-critique-<date>-r1`. Each delete names its exact title from a `created:` line. No
   lesson or cleanup deletes a whole project.
 - Session: the RDR skills write into the repository their session started in, so the
   learner starts Claude Code in the practice repository before lesson 1b. Lesson 1a
@@ -506,7 +509,7 @@ the fixture copy and the close flow are in T2
 
 A recorded critique is a fixture. Lesson 3 labels it as one in its output, and the
 track never presents it as a real critique. The round-2 critique of lesson 5 and the
-gate record and fix check of lesson 6 are labelled the same way. A fixture is for
+round-1 critique and gate record of lesson 6 are labelled the same way. A fixture is for
 learning the verdict and accept paths, not for the gate's judgement.
 
 **Shipping beside `/conexus:tutorial`.** The skill directory is
@@ -630,8 +633,7 @@ people who design changes, so the track is opt-in and kept out of the nexus tuto
   guards and their drift test.
 - Negative: a second skill, drift test and eval set to keep in step with the RDR
   skills. Any change to the gate's text can make a lesson stale.
-- Negative: a fixture critique, gate record or fix check can be mistaken for a real
-  one. The output labels it, but a learner who skims may not see the label.
+- Negative: a fixture critique or gate record can be mistaken for a real one. The output labels it, but a learner who skims may not see the label.
 
 ### Risks and Mitigations
 
@@ -679,7 +681,7 @@ people who design changes, so the track is opt-in and kept out of the nexus tuto
 - [ ] A3 verified for the track's own checks. Documented only, on RDR-262's lessons
   (263-research-15).
 - [x] Sam's design answers recorded (see Decisions).
-- [x] The T2 research records `263-research-1` to `263-research-26` written and read
+- [x] The T2 research records `263-research-1` to `263-research-27` written and read
   back (see Research Findings).
 
 ### Minimum Viable Validation
@@ -705,7 +707,7 @@ listing's byte budget test.
 Create the toy decision's fixture under `conexus/skills/rdr-tutorial/fixtures/`: the
 `greet` program, the `vendor/split_lines` helper with its quirk, the draft RDR, and the
 fixture critique labelled as a fixture; the round-2 fixture critique for lesson 5; and
-the fixture copy for lesson 6, with its labelled gate record, critique and fix check.
+the fixture copy for lesson 6, with its labelled round-1 critique.
 Plugin text: no nexus-only ids, no person
 names, no hosts, no branch names (RDR-262 rule).
 
@@ -789,7 +791,8 @@ third-party license is involved.
 - **Scenario**: Lesson 6 on the fixture copy with the planning handoff declined by
   default. **Verify**: the output labels the copy and its records as fixtures; no planner
   dispatch; `nx rdr set-status 002 accepted` succeeds and changes the file, the README
-  and the T2 record; no record is written as `fix_check: none`.
+  and the T2 record; the copy's gate record is round 1 with no `prior:` chain, and no
+  fix-check record exists for it.
 - **Scenario**: Lesson 7 on the fixture copy. **Verify**: zero critic dispatches and no
   `bd` command in the transcript; the post-mortem offer is declined and
   `nx collection list` is unchanged; the file's `status:` reads `abandoned` before
@@ -911,7 +914,7 @@ Expectations section, which says only that cost is the number that matters.
 - T2 `nexus/sam-ruling-rdr263-design-2026-12-05` (Sam's four answers, 2026-12-05).
 - T2 `nexus/sam-ruling-rdr263-gate-r1-fixes-2026-12-05` (Sam's rulings after gate round 1).
 - T2 `nexus_rdr/263-gate-critique-2026-12-05-r1` (gate round 1).
-- T2 `nexus_rdr/263-research-1` to `-26`. Records 1-12, 13-17 and 18-26 were written by hand
+- T2 `nexus_rdr/263-research-1` to `-27`. Records 1-12, 13-17 and 18-27 were written by hand
   with `memory_put`, on Sam's go of 2026-12-05, because the `research_add` helper took the
   project (`ah_rdr`) from the session's start directory, not this repository.
 - Not read: RDR-001 and RDR-024 (see Relationship to Prior RDRs).
@@ -932,11 +935,10 @@ Recorded in T2 `nexus/sam-ruling-rdr263-design-2026-12-05`:
 Recorded in T2 `nexus/sam-ruling-rdr263-gate-r1-fixes-2026-12-05`, after gate round 1:
 
 5. Lesson 5 shows accept's refusal of the learner's re-gated record, which has no fix
-   check. Lessons 6 and 7 run on a labelled fixture copy, with no forged fix-check
-   record and no `fix_check: none`. (The ruling's words are "already accepted". A copy
-   that is already accepted would make lesson 6 a no-op, so this RDR gives the copy a
-   PASSED gate record and a labelled fixture fix check, and lesson 6 runs accept. The
-   author should confirm this reading.)
+   check. Lessons 6 and 7 run on a labelled fixture copy (RDR 002) whose gate record is
+   a round-1 PASSED record from a labelled fixture verdict. It has no `prior:` chain, so
+   accept needs no fix check, lesson 6 runs a real accept, and no fixture fix-check
+   record exists anywhere (amended ruling; [263-research-27]).
 6. Lesson 7 runs the Abandoned close flow: no critic dispatch, no bead gate, and an
    optional post-mortem that the track declines.
 7. Lesson 1 is split into 1a and 1b around a restart of the session. This needed no
@@ -946,4 +948,4 @@ Recorded in T2 `nexus/sam-ruling-rdr263-gate-r1-fixes-2026-12-05`, after gate ro
 
 - 2026-12-05: drafted; Sam's four design answers folded in (T2 `nexus/sam-ruling-rdr263-design-2026-12-05`).
 - 2026-12-05: research verify pass (Sam, `/conexus:rdr-research verify 263`): A2 and A4 verified by spike, A1 verified in part, A3 documented, A5 assumed; 263-research-7, -8 and -10 verified; records 13-17 added. No gate round yet.
-- 2026-12-05: gate round 1 BLOCKED; fixed Criticals 1-3 (author's rulings T2 nexus/sam-ruling-rdr263-gate-r1-fixes-2026-12-05) and Significants 3-6; research 263-research-18 to -26.
+- 2026-12-05: gate round 1 BLOCKED; fixed Criticals 1-3 (author's rulings T2 nexus/sam-ruling-rdr263-gate-r1-fixes-2026-12-05) and Significants 3-6; research 263-research-18 to -27 (fixture amended to a round-1 PASSED gate, no fixture fix check).
