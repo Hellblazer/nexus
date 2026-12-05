@@ -33,6 +33,7 @@ public final class P31CheckReplay {
 
     /** vectors-088 (RDR-229 P4.1 step 0, A1): the id NOT NULL CHECKs, one changeset per table; the chash_remap and canary_query_ring ones. */
     public static final String CHANGELOG_P41 = "db/changelog/vectors-088-rdr229-p41-id-not-null.xml";
+    public static final String P41_MANIFEST = "vectors-088-2";
     public static final String P41_CANARY_RING = "vectors-088-6";
     public static final String P41_CHASH_REMAP = "vectors-088-7";
 
