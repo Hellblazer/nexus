@@ -108,7 +108,8 @@ class ReembedJobsSchemaLiquibaseTest {
             assertThat(jobs).containsOnlyKeys("reembed_jobs_pk", "reembed_jobs_state_check",
                 "reembed_jobs_disposition_check", "reembed_jobs_cutover_step_check",
                 "reembed_jobs_failure_reason_check",
-                "reembed_jobs_source_collection_id_check", "reembed_jobs_target_collection_id_check");
+                "reembed_jobs_source_collection_id_check", "reembed_jobs_target_collection_id_check",
+                "reembed_jobs_source_collection_id_not_null");   // RDR-229 P4.1 A1 (vectors-088-9): CHECK (source_collection_id IS NOT NULL), NOT VALID until its stamp completes
             assertThat(jobs.get("reembed_jobs_pk")).isEqualTo("PRIMARY KEY (tenant_id, job_id)");
             assertThat(jobs.get("reembed_jobs_state_check")).contains("'planned'", "'running'", "'paused'",
                 "'failed'", "'aborted'", "'cutover'", "'done'", "'done_with_skips'");

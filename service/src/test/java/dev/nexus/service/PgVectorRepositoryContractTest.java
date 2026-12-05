@@ -1720,8 +1720,11 @@ class PgVectorRepositoryContractTest {
                 .where(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT_A)
                     .and(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS.NAME.eq(col)))
                 .fetchOne(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS.COLLECTION_ID);
-            int stamped = dsl.update(CHUNKS).set(CHUNKS.COLLECTION_ID, otherId)
-                .where(CHUNKS.COLLECTION.eq(col), CHUNKS.CHASH.eq(java.util.HexFormat.of().parseHex(chash))).execute();
+            // the W-B trigger (vectors-090) would move the name with the id; the state under test is a row stamped to another collection's id
+            int[] stampedBox = new int[1];
+            P31CheckReplay.withNameFromIdTriggerOff(dsl, "chunks", () -> stampedBox[0] = dsl.update(CHUNKS).set(CHUNKS.COLLECTION_ID, otherId)
+                .where(CHUNKS.COLLECTION.eq(col), CHUNKS.CHASH.eq(java.util.HexFormat.of().parseHex(chash))).execute());
+            int stamped = stampedBox[0];
             assertThat(stamped).as("setup: the row is stamped to another collection's id").isEqualTo(1);
         }
         assertThat(otherId).as("setup: the label resolves to a different id").isNotEqualTo(labelId);

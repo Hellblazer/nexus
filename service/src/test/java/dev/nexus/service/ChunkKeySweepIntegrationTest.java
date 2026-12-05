@@ -153,7 +153,10 @@ class ChunkKeySweepIntegrationTest extends ChunkKeysTestBase {
     @Test
     void theDryRunRunsNoUpdateAndLocksNoRow_notEvenOneThatIsRolledBack() throws Exception {
         Fx f = tenantFixture("sw-readonly");
-        assertThat(xmaxOf(f.tenant(), f.live())).as("fixture: untouched rows").containsOnly("0").hasSize(7);
+        // The seed's own UPDATE of the rows (last_written_at) carries the fixture's xid in xmax when a BEFORE UPDATE row trigger is on the table
+        // (vectors-090's W-B trigger locks the old tuple first), so "untouched" is the rows' state before the dry run, not a bare "0".
+        List<String> untouched = xmaxOf(f.tenant(), f.live());
+        assertThat(untouched).as("fixture: seven rows, all in one state").hasSize(7).containsOnly(untouched.get(0));
 
         HttpResponse<String> r = sweep(f.token(), plan());
 
@@ -161,7 +164,7 @@ class ChunkKeySweepIntegrationTest extends ChunkKeysTestBase {
         assertThat(json(r).path("batch_cost").path("samples").get(0).path("rows").asLong()).isEqualTo(5);
         assertThat(xmaxOf(f.tenant(), f.live()))
             .as("a row the dry run locked or rewrote (even in a rolled-back transaction) would carry its xid")
-            .containsOnly("0");
+            .isEqualTo(untouched);
     }
 
     @Test
