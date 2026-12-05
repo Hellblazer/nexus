@@ -168,6 +168,7 @@ def test_the_uri_backfill_writes_by_the_collection_id_read_once_for_the_collecti
             return None
 
     reads: list[str] = []
+    monkeypatch.setattr("nexus.aspect_readers.is_file_routed_collection", lambda *a, **k: False)  # the registry row lookup, no engine here
     monkeypatch.setattr("nexus.db.t2.T2Database", lambda path: _Db())
     monkeypatch.setattr("nexus.commands._helpers.default_db_path", lambda: "unused")
     monkeypatch.setattr("nexus.aspect_worker_tuples.registry_collection_id", lambda label: reads.append(label) or 9)
