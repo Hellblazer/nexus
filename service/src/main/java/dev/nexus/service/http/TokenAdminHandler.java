@@ -102,8 +102,9 @@ public final class TokenAdminHandler implements HttpHandler {
         // for data routes but must never administer credentials — a leaked data
         // token stays "one tenant's data, one TTL window"). nexus-r3ur5 extends
         // this to board-ci: a board-ci token must not ISSUE anything, including
-        // another board-ci token — its AuthFilter choke point already fires first
-        // here too, same defense-in-depth shape as mint.
+        // another board-ci token. nexus-kp0xx: the same holds for board-read (it reads the
+        // board and issues nothing). For both, the AuthFilter choke point already fires
+        // first here too, same defense-in-depth shape as mint.
         String callerScope = RequestContext.scope();
         if (TokenStore.SCOPE_MINT.equals(callerScope) || TokenStore.SCOPE_MINT_LOCKED.equals(callerScope)
                 || TokenStore.SCOPE_DATA.equals(callerScope) || TokenStore.SCOPE_BOARD_CI.equals(callerScope)
@@ -164,8 +165,8 @@ public final class TokenAdminHandler implements HttpHandler {
         // exclusively by /v1/data-tokens/mint and 'root' is never issuable. Mint
         // issuance is privilege escalation (the credential can mint data tokens for
         // ANY tenant), so it is OPERATOR-ONLY even for the caller's own tenant.
-        // board-ci and board-read (nexus-kp0xx) carry NO such escalation — each is confined to one narrow
-        // surface — so they follow the plain 'tenant' authorization model instead:
+        // board-ci and board-read (nexus-kp0xx) carry NO such escalation: each is confined to one narrow
+        // surface, so they follow the plain 'tenant' authorization model instead:
         // the authorizedForTenant() check above already narrows a non-operator to
         // issuing for its OWN tenant, same as issuing an ordinary tenant token.
         String scope = optString(body, "scope");
@@ -217,7 +218,7 @@ public final class TokenAdminHandler implements HttpHandler {
 
     /**
      * Validate {@code scope} against the issuable vocabulary ('tenant', 'mint',
-     * 'mint-locked', 'board-ci', 'board-read' — never 'data' or 'root'), and gate the
+     * 'mint-locked', 'board-ci', 'board-read'; never 'data' or 'root'), and gate the
      * privilege-escalating scopes ('mint', 'mint-locked') to the operator. Shared by
      * issue and rotate (nexus-r3ur5) so the two surfaces cannot drift. Sends 403 and
      * returns {@code false} when a non-operator requests an operator-only scope;

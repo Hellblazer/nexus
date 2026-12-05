@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-    nexus-kp0xx — board-read credential. Adds 'board-read' to the scope CHECK constraint
+    nexus-kp0xx: board-read credential. Adds 'board-read' to the scope CHECK constraint
     service-tokens-006 last extended (root|tenant|mint|mint-locked|data|board-ci).
 
     A board-read token reads the threads board and the ask answer records and nothing else:
@@ -14,6 +14,12 @@
 
     Rollback: re-adding the narrow CHECK fails once any row carries scope 'board-read'; revoke and delete
     those rows before a rollback.
+
+    ROLLING THE ENGINE BACK is a separate hazard: an engine binary older than the tag that carries
+    service-tokens-008 does not know the scope. It reads a token's scope from the row with no vocabulary
+    check, so a leftover board-read row there is an unrestricted tenant token. Revoke every board-read token
+    before rolling the engine back below the tag that carries service-tokens-008. This engine refuses any
+    scope it has no branch for (AuthFilter.CLASSIFIED_SCOPES), but an older one does not.
 -->
 <databaseChangeLog
     xmlns="http://www.liquibase.org/xml/ns/dbchangelog"

@@ -220,7 +220,8 @@ public final class TokenStore {
      *  The credential a lab panel runs {@code nx ask list --json} with. */
     public static final String SCOPE_BOARD_READ = "board-read";
 
-    private static final java.util.Set<String> VALID_SCOPES =
+    /** Every scope the CHECK constraint and issuance accept; AuthFilter classifies each (a test pins the two together). */
+    public static final java.util.Set<String> VALID_SCOPES =
         java.util.Set.of(SCOPE_ROOT, SCOPE_TENANT, SCOPE_MINT, SCOPE_MINT_LOCKED, SCOPE_DATA,
                           SCOPE_BOARD_CI, SCOPE_BOARD_READ);
 

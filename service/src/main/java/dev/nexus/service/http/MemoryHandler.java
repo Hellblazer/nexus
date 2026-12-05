@@ -344,7 +344,9 @@ public final class MemoryHandler implements HttpHandler {
         } else {
             String project = requireParam(params, "project");
             String title   = requireParam(params, "title");
-            row = repo.findByTitle(tenant, project, title);
+            // nexus-kp0xx: a board-read credential is read-only, so its /get records no access (/all and /list never do).
+            boolean track = !dev.nexus.service.db.TokenStore.SCOPE_BOARD_READ.equals(RequestContext.scope());
+            row = repo.findByTitle(tenant, project, title, track);
         }
 
         if (row.isEmpty()) {
