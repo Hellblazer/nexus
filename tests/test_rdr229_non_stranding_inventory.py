@@ -86,11 +86,11 @@ def _asserts_something(node: ast.FunctionDef) -> bool:
 
 
 def test_every_python_non_stranding_guard_is_present_and_says_why_it_stays():
-    """The Python half of the inventory (RDR-229 item 9; guards stay until P4.4, which also deletes this list)."""
+    """The Python half of the inventory (RDR-229 item 9; guards stay until the name path retires in the first release from 8.26.0 (needs RDR-229 P4.1 Phase F too); the change that retires it also deletes this list)."""
     found = _python_guards()
 
     missing = [name for name in _PY_GUARDS if name not in found]
-    assert not missing, f"non-stranding guards removed or renamed (P4.4 is the only change that may): {missing}"
+    assert not missing, f"non-stranding guards removed or renamed (only the change that retires the name path may): {missing}"
     unlisted = sorted(set(found) - set(_PY_GUARDS))
     assert not unlisted, f"a guard exists that this inventory does not list: add it: {unlisted}"
     assert len(found) >= _MIN_PY_GUARDS, f"only {len(found)} guards present, the floor is {_MIN_PY_GUARDS}"
@@ -103,13 +103,13 @@ def test_every_python_non_stranding_guard_is_present_and_says_why_it_stays():
 
 def test_the_java_etl_import_guard_class_and_its_tests_are_present_and_say_why_they_stay():
     """The engine half of the inventory: the class and each test, by name, with the phrase in the class javadoc
-    and above every test (RDR-229 item 9; guards stay until P4.4, which also deletes this list)."""
-    assert _JAVA_FILE.is_file(), f"{_JAVA_FILE} is gone: the ETL-import non-stranding guard (P4.4 only)"
+    and above every test (RDR-229 item 9; guards stay until the name path retires in the first release from 8.26.0 (needs RDR-229 P4.1 Phase F too); the change that retires it also deletes this list)."""
+    assert _JAVA_FILE.is_file(), f"{_JAVA_FILE} is gone: the ETL-import non-stranding guard (only the change that retires the name path may)"
     text = _JAVA_FILE.read_text(encoding="utf-8")
 
     tests = re.findall(r"@Test\s+void\s+(\w+)\s*\(", text)
     missing = [name for name in _JAVA_GUARDS if name not in tests]
-    assert not missing, f"Java non-stranding guards removed or renamed (P4.4 is the only change that may): {missing}"
+    assert not missing, f"Java non-stranding guards removed or renamed (only the change that retires the name path may): {missing}"
     assert len(tests) >= _MIN_JAVA_GUARDS, f"only {len(tests)} Java guards present, the floor is {_MIN_JAVA_GUARDS}"
     assert sorted(set(tests) - set(_JAVA_GUARDS)) == [], "a Java guard exists that this inventory does not list"
     squashed = " ".join(text.lower().replace("*", " ").replace("//", " ").split())

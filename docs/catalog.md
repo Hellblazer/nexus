@@ -530,7 +530,7 @@ again when it exports. Two ways to restore one:
    that file here.
 
 A note in a format 3 bundle whose collection had no registry row at export carries `collection_id: null` and is still
-restored by name, until a later release removes that path (from 8.26.0, and only once RDR-229 P4.1 Phase F makes every collection have a row).
+restored by name. The name path that reads such notes stays until the first release from 8.26.0 that also has RDR-229 P4.1 Phase F.
 
 
 ```bash

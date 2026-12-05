@@ -193,7 +193,7 @@ def chunk_content_type_for_collection(collection: str, *, catalog: bool = True) 
     client's cache. RDR-229 item 1's NoRow outcome then applies, as at every router a write reaches
     (:func:`nexus.corpus.routing_content_type`): the candidate name's own content-type segment answers, so a
     note put into a new ``code`` collection is stamped ``code`` and takes no entity key (the
-    non-stranding guard of item 9 holds this until P4.4).
+    non-stranding guard of item 9 holds this until the name path retires in the first release from 8.26.0 (needs RDR-229 P4.1 Phase F too)).
     """
     from nexus.corpus import candidate_content_type, routing_content_type  # noqa: PLC0415 — deferred: corpus imports this module
 

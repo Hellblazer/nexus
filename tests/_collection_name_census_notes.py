@@ -25,7 +25,7 @@ MINT_ROUTE: str = (
     "Item 1 NoRow/Unreadable outcome at a router (RDR-229 P2.9): the row's content_type decides, and the name's own `<type>__` segment (corpus.routing_content_type / candidate_content_type) answers only for a collection with no row (P3.8 registers every new collection with its row). Stays in the mint class (see MINT_A)."
 )
 MIG_BUNDLE_STEM: str = (
-    "RDR-229 owner-is-source: reads a collection name's owner stem (`<slug>-<hash8>`, the repo owner's repo_hash) from a name no row of this catalog backs: a name from another install's .nxexp bundle, or a name of an older era's collections on this install (the code__ collections whose stem is compared), so a migration source (RDR-229 item 1). The parse itself is legacy_names.owner_stem (the floor, moved there from nxexp_owner.py; P2.2 missed it), so the sites here are the two callers in nxexp_owner.py; P4.4 removes those with the old-bundle import."
+    "RDR-229 owner-is-source: reads a collection name's owner stem (`<slug>-<hash8>`, the repo owner's repo_hash) from a name no row of this catalog backs: a name from another install's .nxexp bundle, or a name of an older era's collections on this install (the code__ collections whose stem is compared), so a migration source (RDR-229 item 1). The parse itself is legacy_names.owner_stem (the floor, moved there from nxexp_owner.py; P2.2 missed it), so the sites here are the two callers in nxexp_owner.py; the old-bundle import that calls them retires in the first release from 8.26.0 (needs RDR-229 P4.1 Phase F too)."
 )
 DIAG_D: str = (
     'RDR-204 (d): its purpose is to report or discover a name the catalog row does not back, so a row read would make it vacuous.'

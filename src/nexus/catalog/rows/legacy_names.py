@@ -13,8 +13,8 @@ that picks behaviour by the name's content-type prefix is *routing*, which never
 calls this module (it reads the row's ``content_type``, item 12).
 
 Every other name read is a classified census caller of something here. P4.3 deletes the
-parsers outside this module (RDR-229, Phase 4); this module stays as the floor, and P4.4
-removes the bundle callers of it. The blank-``model_version`` fallback
+parsers outside this module (RDR-229, Phase 4); this module stays as the floor, and the bundle callers of it go with the name path, which
+retires in the first release from 8.26.0 (needs RDR-229 P4.1 Phase F too). The blank-``model_version`` fallback
 (:func:`version_of_blank_row_label`) is removed once D2's cloud run
 (``nexus-f3yqd.2.23``) completes; no bead owns that removal. Nothing in this module imports
 another ``nexus`` module, because ``nexus.corpus`` imports it.
