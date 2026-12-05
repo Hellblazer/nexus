@@ -457,7 +457,7 @@ final class VerifyingFinisher implements MoveFinisher {
      * @return null on success, otherwise the result that ends the finish
      */
     private Result validateBeforeClaim(DSLContext admin, DataMove move, Context context) {
-        if (ChunkFamily.touches(move) && !isLeafValidation(move)) {
+        if (ChunkFamily.endsIndexBuilds(move) && !isLeafValidation(move)) {
             Optional<DataMove> now = DataMoveRegistry.reload(admin, move.label());
             if (now.isEmpty()) {
                 return Result.gone();

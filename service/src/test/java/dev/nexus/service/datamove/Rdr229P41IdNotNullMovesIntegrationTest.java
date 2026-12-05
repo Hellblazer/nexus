@@ -142,6 +142,49 @@ class Rdr229P41IdNotNullMovesIntegrationTest extends DataMoveIntegrationBase {
         }
     }
 
+    // ── no index builder is ended (the A1 fix round, review S5) ───────────────────────────────────────────────
+
+    /**
+     * The two moves are chunk-family by their driving table, so the finisher would end the in-flight index builders before a VALIDATE that
+     * conflicts with none of them (a CHECK of catalog_document_chunks or chunk_orphaned_at takes SHARE UPDATE EXCLUSIVE on that table only, never on
+     * a chunk leaf). They are exempt, as the name-key drop is (Sam, 2026-11-23: wait, do not end): the builder named as the pool's is still there
+     * after the completion.
+     */
+    @Test
+    void theCompletionOfAnIdNotNullMoveEndsNoIndexBuilder() throws Exception {
+        for (Target t : TARGETS) {
+            registerOnly(t);
+            collectionAndUnstampedRow(t);
+            var props = new java.util.Properties();
+            props.setProperty("user", ADMIN);
+            props.setProperty("password", ADMIN_PASSWORD);
+            props.setProperty("ApplicationName", "nexus-pci-builder-p41idnn-" + t.table());
+            try (Connection builder = java.sql.DriverManager.getConnection(pg.getJdbcUrl(), props)) {
+                builder.setAutoCommit(false);
+                DSL.using(builder, org.jooq.SQLDialect.POSTGRES).select(DSL.one()).from(table("nexus", "chunks")).forShare().fetch();
+
+                var seen = new CopyOnWriteArrayList<FailureHandler.Failure>();
+                workUntilIdle(finishingWorker(seen));
+
+                assertThat(seen).as("%s: no failure", t.table()).isEmpty();
+                assertThat(completedAt(t.label())).as("%s completed", t.label()).isNotNull();
+                assertThat(PgCatalogProbes.constraintValidated(ctx(), t.check())).as("%s validated", t.check()).isTrue();
+                assertThat(builder.isValid(2)).as("%s: the in-flight builder was not ended", t.label()).isTrue();
+            }
+        }
+    }
+
+    @Test
+    void theIdNotNullMovesAreChunkFamilyButEndNoBuilderAndWaitForNone() {
+        for (Target t : TARGETS) {
+            registerOnly(t);
+            DataMove m = DataMoveRegistry.reload(ctx(), t.label()).orElseThrow();
+            assertThat(ChunkFamily.touches(m)).as("non-vacuity: %s is chunk-family by its driving table", t.label()).isTrue();
+            assertThat(ChunkFamily.endsIndexBuilds(m)).as("%s ends no builder", t.label()).isFalse();
+            assertThat(ChunkFamily.waitsForIndexBuilds(m)).as("it needs no wait either: its VALIDATE conflicts with no build").isFalse();
+        }
+    }
+
     // ── the fixture ──────────────────────────────────────────────────────────────────────────────────────
 
     /** Puts {@code t}'s CHECK back NOT VALID (a validated one, or the NAME_ID one, would refuse the planted row). */

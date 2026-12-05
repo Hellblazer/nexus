@@ -60,9 +60,25 @@ final class ChunkFamily {
         return NameKeyDropMove.LABEL.equals(move.label());
     }
 
-    /** True when a completion attempt of {@code move} ends the in-flight index builds: chunk-family, and not a move that waits for them. */
+    /** The label prefix of RDR-229 P4.1's id NOT NULL validation moves ({@code rdr229-p41-idnn-<table>}, vectors-088-11 and -12). */
+    static final String ID_NOT_NULL_LABEL_PREFIX = "rdr229-p41-idnn-";
+
+    /**
+     * True for the P4.1 id NOT NULL moves: chunk-family by their driving table ({@code catalog_document_chunks}, {@code chunk_orphaned_at}), but
+     * their completion is {@code VALIDATE CONSTRAINT} of a CHECK of that one table, which takes SHARE UPDATE EXCLUSIVE on it and conflicts with no
+     * lock a {@code CREATE INDEX CONCURRENTLY} holds on a chunk leaf, so there is nothing to end and nothing to wait for (A1 fix round, review S5;
+     * Sam 2026-11-23: do not end a build that is not in the way).
+     */
+    static boolean validatesWithoutConflict(DataMove move) {
+        return move.label().startsWith(ID_NOT_NULL_LABEL_PREFIX);
+    }
+
+    /**
+     * True when a completion attempt of {@code move} ends the in-flight index builds: chunk-family, and not a move that waits for them or one whose
+     * completion conflicts with no build ({@link #validatesWithoutConflict}).
+     */
     static boolean endsIndexBuilds(DataMove move) {
-        return touches(move) && !waitsForIndexBuilds(move);
+        return touches(move) && !waitsForIndexBuilds(move) && !validatesWithoutConflict(move);
     }
 
     static String normalise(String text) {
