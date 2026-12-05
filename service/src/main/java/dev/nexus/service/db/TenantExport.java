@@ -91,12 +91,15 @@ public final class TenantExport {
      * ({@code engine:<label>:<engine version>}, as {@code NameKeyDropMove#changesetId} writes it): a retired entry names the move that
      * removes its column, and the version is the registering engine's, so it is not known here.
      */
-    public static final String P41_DROP_CHANGESET = "engine:rdr229-p41-drop:<version>";
+    public static final String P41_DROP_CHANGESET = "engine:" + P41DropGuard.LABEL + ":<version>";
 
     /**
      * What retires {@code catalog_collections.superseded_by} (step 5, the registry changeset) and each non-chunk table's name column
      * (step 4, one CONTINUE changeset per table) of RDR-229 P4.1. Their ids are the changesets' own once Phases E and F write them; these
-     * stand for them until then, and a retired entry's changeset is documentation (nothing matches on it).
+     * stand for them until then, and a retired entry's changeset is documentation (nothing matches on it). They are placeholders, and
+     * {@code TenantExportRetiredPlaceholderTest} fails once the real class or changeset exists and a placeholder survives: the move's class
+     * {@code dev.nexus.service.datamove.P41DropMove} (for {@link #P41_DROP_CHANGESET}), or a changeset in {@code db/changelog} whose id
+     * starts {@code rdr229-p41-step4-} (the table entries) or {@code rdr229-p41-step5-} (the registry entry). Phases B, E and F replace the placeholders with the real ids in the change that adds them.
      */
     public static final String P41_REGISTRY_CHANGESET = "rdr229-p41-step5-registry";
     public static final String P41_TABLE_CHANGESET = "rdr229-p41-step4-table";

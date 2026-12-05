@@ -47,7 +47,19 @@ class TenantExportRegistryParityTest {
      */
     static final Set<String> ID_SHAPED_TYPES = Set.of("bigint", "bigint[]", "jsonb");
 
-    record LiveColumn(String name, String type, String defaultExpr, String identity, String generated) {
+    /**
+     * {@code notNullGuaranteed}: the column is NOT NULL, or a validated {@code CHECK (col IS NOT NULL)} covers it (RDR-229 P4.1, Q1: the
+     * wording under which a UNIQUE key may stand in for the primary key). A planted column that does not say defaults to true.
+     */
+    record LiveColumn(String name, String type, String defaultExpr, String identity, String generated, boolean notNullGuaranteed) {
+        LiveColumn(String name, String type, String defaultExpr, String identity, String generated) {
+            this(name, type, defaultExpr, identity, generated, true);
+        }
+
+        LiveColumn withNotNullGuaranteed(boolean value) {
+            return new LiveColumn(name, type, defaultExpr, identity, generated, value);
+        }
+
         boolean serial() {
             return (defaultExpr != null && defaultExpr.startsWith("nextval("))
                 || "a".equals(identity) || "d".equals(identity);
@@ -99,6 +111,24 @@ class TenantExportRegistryParityTest {
         return DSL.field(DSL.name(alias, column), type);
     }
 
+    /** A validated {@code CHECK (col IS NOT NULL)} on one column guarantees it as NOT NULL does (a NOT VALID one guarantees nothing). */
+    private static void coverByValidatedNotNullChecks(DSLContext ctx, Set<Long> relations, Map<Long, Map<Short, LiveColumn>> columnsByNum) {
+        Field<Long> conrelid = f("k", "conrelid", Long.class);
+        Field<Short[]> conkey = f("k", "conkey", Short[].class);
+        Field<String> def = DSL.function("pg_get_constraintdef", String.class, f("k", "oid", Long.class));
+        for (Record r : ctx.select(conrelid, conkey, def).from(DSL.table(DSL.name("pg_constraint")).as("k"))
+                .where(conrelid.in(relations), f("k", "contype", String.class).eq("c"), f("k", "convalidated", Boolean.class).isTrue(),
+                    f("k", "conparentid", Long.class).eq(0L))
+                .fetch()) {
+            Short[] key = r.get(conkey);
+            Map<Short, LiveColumn> cols = columnsByNum.get(r.get(conrelid));
+            if (key == null || key.length != 1 || cols == null || cols.get(key[0]) == null) continue;
+            LiveColumn c = cols.get(key[0]);
+            String d = r.get(def).replaceAll("[()\"\\s]", "");
+            if (d.equals("CHECK" + c.name() + "ISNOTNULL")) cols.put(key[0], c.withNotNullGuaranteed(true));
+        }
+    }
+
     static Map<String, LiveTable> readLiveRlsTables(DSLContext ctx) {
         Field<Long> oid = f("c", "oid", Long.class);
         Field<String> nsp = f("n", "nspname", String.class);
@@ -127,11 +157,12 @@ class TenantExportRegistryParityTest {
             f("a", "atttypid", Long.class), f("a", "atttypmod", Integer.class));
         Field<String> identity = f("a", "attidentity", String.class);
         Field<String> generated = f("a", "attgenerated", String.class);
+        Field<Boolean> attNotNull = f("a", "attnotnull", Boolean.class);
         Field<String> def = DSL.function("pg_get_expr", String.class,
             f("d", "adbin", Object.class), f("d", "adrelid", Long.class));
 
         Map<Long, Map<Short, LiveColumn>> columnsByNum = new HashMap<>();
-        for (Record r : ctx.select(attrelid, attname, attnum, type, identity, generated, def)
+        for (Record r : ctx.select(attrelid, attname, attnum, type, identity, generated, def, attNotNull)
                 .from(DSL.table(DSL.name("pg_attribute")).as("a"))
                 .leftJoin(DSL.table(DSL.name("pg_attrdef")).as("d"))
                 .on(f("d", "adrelid", Long.class).eq(attrelid).and(f("d", "adnum", Short.class).eq(attnum)))
@@ -142,8 +173,9 @@ class TenantExportRegistryParityTest {
                 .fetch()) {
             columnsByNum.computeIfAbsent(r.get(attrelid), k -> new LinkedHashMap<>())
                 .put(r.get(attnum), new LiveColumn(r.get(attname), r.get(type), r.get(def),
-                    blankToNull(r.get(identity)), blankToNull(r.get(generated))));
+                    blankToNull(r.get(identity)), blankToNull(r.get(generated)), r.get(attNotNull)));
         }
+        coverByValidatedNotNullChecks(ctx, rlsParents, columnsByNum);
 
         Field<Long> conrelid = f("k", "conrelid", Long.class);
         Field<String> contype = f("k", "contype", String.class);
@@ -291,8 +323,18 @@ class TenantExportRegistryParityTest {
                     u.forEach(c -> cols.add(new Column(c, t.columns().get(c).type())));
                     uniques.add(cols);
                 }
+                if (e.primaryKey().isEmpty()) return;   // a keyless table declared keyless: as before the UNIQUE rule
                 if (!uniques.contains(e.primaryKey())) {
                     wrong.add(name + ": live has no primary key and unique keys " + uniques + ", entry " + e.primaryKey());
+                } else {
+                    // Q1's wording: a UNIQUE stands in for the primary key only where each of its columns is NOT NULL or covered by a
+                    // validated IS NOT NULL CHECK (a UNIQUE admits NULLs as distinct, so a nullable column would let duplicates in)
+                    List<String> nullable = e.primaryKey().stream().map(Column::name)
+                        .filter(c -> !t.columns().get(c).notNullGuaranteed()).toList();
+                    if (!nullable.isEmpty()) {
+                        wrong.add(name + ": the unique key " + e.primaryKey() + " stands in for the primary key but " + nullable
+                            + " may be NULL (neither NOT NULL nor covered by a validated IS NOT NULL CHECK)");
+                    }
                 }
             } else if (!expected.equals(e.primaryKey())) {
                 wrong.add(name + ": live " + expected + ", entry " + e.primaryKey());

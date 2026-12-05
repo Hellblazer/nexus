@@ -9,6 +9,7 @@ import static dev.nexus.service.db.TenantExportRegistryParityTest.replacing;
 import static dev.nexus.service.db.TenantExportRegistryParityTest.retiredButStillLive;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import dev.nexus.service.PgContainerHelper;
 import dev.nexus.service.datamove.BootedSchema;
 import dev.nexus.service.db.TenantExport.Column;
 import dev.nexus.service.db.TenantExport.ExportTable;
@@ -72,7 +73,7 @@ class TenantExportRegistryParityP41Test {
             String key = r.table() + "." + r.column();
             if (CHUNK_FAMILY_NAME_COLUMNS.contains(key)) {
                 assertThat(r.changeset()).as(key + " is dropped by the drop move, not by a changeset")
-                    .isEqualTo("engine:rdr229-p41-drop:<version>");
+                    .isEqualTo(TenantExport.P41_DROP_CHANGESET);
             } else {
                 assertThat(r.changeset()).as(key + " is dropped by a changeset, not by the drop move").doesNotStartWith("engine:");
             }
@@ -96,7 +97,8 @@ class TenantExportRegistryParityP41Test {
         cols.remove("collection_id");
         noTwin.put("chunks", new LiveTable("chunks", cols, chunks.primaryKey(), chunks.foreignKeys(), chunks.triggers(), chunks.uniqueKeys()));
         assertThat(retiredButStillLive(noTwin, TenantExport.RETIRED.stream().filter(r -> r.table().equals("chunks")).toList()))
-            .singleElement().asString().startsWith("chunks.collection: retired by engine:rdr229-p41-drop:<version> and still a live column");
+            .singleElement().asString()
+            .startsWith("chunks.collection: retired by " + TenantExport.P41_DROP_CHANGESET + " and still a live column");
         // after the drop the entries name nothing live, and the check passes on the shape P4.1 leaves (every dropped column removed)
         Map<String, LiveTable> post = new TreeMap<>(live);
         p41Twins().keySet().forEach(k -> {
@@ -124,7 +126,10 @@ class TenantExportRegistryParityP41Test {
         List<String> idKey = List.of("tenant_id", "collection_id", "chash", "embedding_model");
         LiveTable chunks = live.get("chunks");
         Map<String, LiveTable> post = new TreeMap<>(live);
-        post.put("chunks", new LiveTable("chunks", chunks.columns(), List.of(), chunks.foreignKeys(), chunks.triggers(), List.of(idKey)));
+        // every key column guaranteed (the nullability half of Q1's wording has its own test below)
+        Map<String, LiveColumn> guaranteed = new LinkedHashMap<>(chunks.columns());
+        guaranteed.replaceAll((n, c) -> c.withNotNullGuaranteed(true));
+        post.put("chunks", new LiveTable("chunks", guaranteed, List.of(), chunks.foreignKeys(), chunks.triggers(), List.of(idKey)));
         List<ExportTable> declared = replacing("chunks", t -> copy(t,
             List.of(new Column("tenant_id", "text"), new Column("collection_id", "bigint"), new Column("chash", "bytea"),
                 new Column("embedding_model", "text")),
@@ -137,5 +142,72 @@ class TenantExportRegistryParityP41Test {
         assertThat(primaryKeyMismatches(post, declared)).singleElement().asString().startsWith("chunks: live has no primary key");
         // the shape with a primary key is judged by it, as before
         assertThat(primaryKeyMismatches(live, TenantExport.TABLES)).isEmpty();
+    }
+
+    private static final List<String> ID_KEY = List.of("tenant_id", "collection_id", "chash", "embedding_model");
+
+    private static List<ExportTable> chunksKeyedById() {
+        return replacing("chunks", t -> copy(t,
+            List.of(new Column("tenant_id", "text"), new Column("collection_id", "bigint"), new Column("chash", "bytea"),
+                new Column("embedding_model", "text")),
+            t.reassignedId(), t.references(), t.triggers(), t.triggerMaintained(), t.notReferences()));
+    }
+
+    private Map<String, LiveTable> chunksWithUniqueAndNoPk(Map<String, LiveColumn> columns) {
+        LiveTable chunks = live.get("chunks");
+        Map<String, LiveTable> post = new TreeMap<>(live);
+        post.put("chunks", new LiveTable("chunks", columns, List.of(), chunks.foreignKeys(), chunks.triggers(), List.of(ID_KEY)));
+        return post;
+    }
+
+    /** F2 of the A6/A7 review, Q1's wording: a UNIQUE key stands in for the primary key only where each column is NOT NULL or covered. */
+    @Test
+    void aUniqueKeyStandsInForThePrimaryKeyOnlyWhereEachColumnIsNotNullOrCoveredByAValidatedIsNotNullCheck() {
+        Map<String, LiveColumn> cols = new LinkedHashMap<>(live.get("chunks").columns());
+        cols.replaceAll((n, c) -> c.withNotNullGuaranteed(true));
+        assertThat(primaryKeyMismatches(chunksWithUniqueAndNoPk(cols), chunksKeyedById())).as("every key column guaranteed").isEmpty();
+        for (String column : ID_KEY) {
+            Map<String, LiveColumn> one = new LinkedHashMap<>(cols);
+            one.put(column, cols.get(column).withNotNullGuaranteed(false));
+            assertThat(primaryKeyMismatches(chunksWithUniqueAndNoPk(one), chunksKeyedById()))
+                .as("%s may be NULL", column).singleElement().asString()
+                .startsWith("chunks: the unique key").contains("[" + column + "] may be NULL");
+        }
+    }
+
+    @Test
+    void theLiveReaderMarksAColumnGuaranteedByNotNullOrByAValidatedCheckAndByNothingElse() throws Exception {
+        Map<String, LiveColumn> chunks = live.get("chunks").columns();
+        assertThat(chunks.get("tenant_id").notNullGuaranteed()).as("NOT NULL").isTrue();
+        assertThat(chunks.get("chash").notNullGuaranteed()).as("NOT NULL").isTrue();
+        assertThat(live.get("catalog_collections").columns().get("superseded_by_id").notNullGuaranteed())
+            .as("a nullable column with no IS NOT NULL check").isFalse();
+        assertThat(chunks.get("collection_id").notNullGuaranteed()).as("chunks.collection_id: held by a validated IS NOT NULL check in the booted schema").isTrue();
+        assertThat(live.get("topics").columns().get("collection_id").notNullGuaranteed()).as("topics.collection_id is nullable here").isFalse();
+        try (Connection su = pg.createConnection("")) {
+            PgContainerHelper.runSuperuserTestChangelog(su, "db/changelog-test/db.changelog-test-p41-notnull-check.xml",
+                "databasechangelog_test_p41_notnull", Map.of());
+            Map<String, LiveTable> notValid = TenantExportRegistryParityTest.readLiveRlsTables(DSL.using(su, SQLDialect.POSTGRES));
+            assertThat(notValid.get("topics").columns().get("collection_id").notNullGuaranteed()).as("a NOT VALID IS NOT NULL check guarantees nothing").isFalse();
+            PgContainerHelper.runSuperuserTestChangelog(su, "db/changelog-test/db.changelog-test-p41-notnull-validate.xml",
+                "databasechangelog_test_p41_notnull_validate", Map.of());
+            Map<String, LiveTable> valid = TenantExportRegistryParityTest.readLiveRlsTables(DSL.using(su, SQLDialect.POSTGRES));
+            assertThat(valid.get("topics").columns().get("collection_id").notNullGuaranteed()).as("the same check validated does").isTrue();
+        }
+    }
+
+    /** A keyless table declared keyless was never a mismatch: the UNIQUE rule must not newly flag one. */
+    @Test
+    void aKeylessTableWhoseEntryDeclaresNoKeyIsNotFlaggedByTheUniqueKeyRule() {
+        LiveTable chunks = live.get("chunks");
+        Map<String, LiveTable> post = new TreeMap<>(live);
+        post.put("chunks", new LiveTable("chunks", chunks.columns(), List.of(), chunks.foreignKeys(), chunks.triggers(), List.of()));
+        List<ExportTable> keyless = replacing("chunks", t -> copy(t, List.of(), t.reassignedId(), t.references(), t.triggers(),
+            t.triggerMaintained(), t.notReferences()));
+        assertThat(primaryKeyMismatches(post, keyless)).isEmpty();
+        // and in the booted schema no RLS table is keyless with an entry the rule would reject
+        assertThat(live.values().stream().filter(t -> t.primaryKey().isEmpty()).map(LiveTable::name).toList())
+            .as("the RLS tables with no primary key in the booted schema").allSatisfy(n ->
+                assertThat(primaryKeyMismatches(live, TenantExport.TABLES)).noneMatch(m -> m.startsWith(n + ":")));
     }
 }

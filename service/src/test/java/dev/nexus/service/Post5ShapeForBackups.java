@@ -57,6 +57,17 @@ final class Post5ShapeForBackups {
         }
     }
 
+    static final String CHANGELOG_POST2 = "db/changelog-test/db.changelog-test-p41-post2-backups.xml";
+
+    /** Applies the post2 shape (the four chunk-family name columns gone, the rest still there) to {@code env}'s database. */
+    static void applyPost2(ImportTestEnv env) {
+        try (java.sql.Connection su = env.pg.createConnection("")) {
+            PgContainerHelper.runSuperuserTestChangelog(su, CHANGELOG_POST2, "databasechangelog_test_p41_post2", java.util.Map.of());
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     /** True when {@code table.column} is absent from the live schema. */
     static boolean columnAbsent(DSLContext ctx, String table, String column) {
         return !PgCatalogProbes.columnExists(ctx, "nexus", table, column);

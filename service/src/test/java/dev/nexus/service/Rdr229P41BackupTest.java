@@ -36,18 +36,22 @@ class Rdr229P41BackupTest {
 
     private ImportTestEnv pre;
     private ImportTestEnv post5;
+    private ImportTestEnv post2;
 
     @BeforeAll
     void startAll() throws Exception {
         pre = ImportTestEnv.start();
         post5 = ImportTestEnv.start();
         Post5ShapeForBackups.apply(post5);
+        post2 = ImportTestEnv.start();
+        Post5ShapeForBackups.applyPost2(post2);
     }
 
     @AfterAll
     void stopAll() {
         if (pre != null) pre.close();
         if (post5 != null) post5.close();
+        if (post2 != null) post2.close();
     }
 
     /** The fixture is the shape the expand's own list says P4.1 leaves: its changelog drops exactly the list's name columns, and each is gone. */
@@ -184,21 +188,10 @@ class Rdr229P41BackupTest {
         assertThat(failures).as("the seed").isEmpty();
         ImportTestEnv.BackupFile file = pre.export(token);
         // the file as a post-P4.1 engine writes it: no name column of any table, no superseded_by
-        List<String[]> dropped = Post5ShapeForBackups.droppedNameColumns();
-        int removed = 0;
-        for (String[] tc : dropped) {
-            if (has(file, tc[0], tc[1])) {
-                file = file.withoutColumn(tc[0], tc[1]);
-                removed++;
-            }
-        }
-        if (has(file, "catalog_collections", "superseded_by")) {
-            file = file.withoutColumn("catalog_collections", "superseded_by");
-            removed++;
-        }
-        assertThat(removed).as("non-vacuity: name columns the file lost").isGreaterThan(10);
+        file = withoutDroppedColumns(file);
 
-        // one registry row becomes a tombstone that shares the label of another, with the third as its successor
+        // one registry row becomes a tombstone that shares the label of another AND its tenant, model and tuple (D17: a tombstone and a live
+        // row share tenant, label and model), with the third as its successor
         String live = TenantExportBatteryTest.Seed.collection(src, 768);
         String tomb = TenantExportBatteryTest.Seed.collection(src, 384);
         String succ = TenantExportBatteryTest.Seed.collection(src, 1024);
@@ -206,12 +199,24 @@ class Rdr229P41BackupTest {
         int idAt = file.columnIndex("catalog_collections", "collection_id");
         int successorAt = file.columnIndex("catalog_collections", "superseded_by_id");
         Map<String, Long> srcId = new LinkedHashMap<>();
-        for (var r : allRows(file, "catalog_collections")) srcId.put(text(r, nameAt), bigint(r, idAt));
+        BinaryCopyTestSupport.Row liveSrcRow0 = null;
+        for (var r : allRows(file, "catalog_collections")) {
+            srcId.put(text(r, nameAt), bigint(r, idAt));
+            if (text(r, nameAt).equals(live)) liveSrcRow0 = r;
+        }
         assertThat(srcId).as("the seed's registry rows").containsKeys(live, tomb, succ);
+        final BinaryCopyTestSupport.Row liveSrcRow = liveSrcRow0;
         long tombSrcId = srcId.get(tomb), liveSrcId = srcId.get(live), succSrcId = srcId.get(succ);
+        final ImportTestEnv.BackupFile shared0 = file;
         ImportTestEnv.BackupFile shared = editRows(file, "catalog_collections", rows -> rows.stream().map(r -> {
             if (bigint(r, idAt) != tombSrcId) return r;
-            return with(with(r, nameAt, live.getBytes(StandardCharsets.UTF_8)), successorAt, ByteBuffer.allocate(8).putLong(succSrcId).array());
+            BinaryCopyTestSupport.Row t = with(with(r, nameAt, live.getBytes(StandardCharsets.UTF_8)), successorAt,
+                ByteBuffer.allocate(8).putLong(succSrcId).array());
+            for (String column : TUPLE) {   // the live row's tenant-visible tuple, so the two rows differ in nothing but their ids
+                int at = shared0.columnIndex("catalog_collections", column);
+                t = with(t, at, liveSrcRow.fields().get(at));
+            }
+            return t;
         }).toList());
 
         String dst = "t-p41-bk-dst";
@@ -241,13 +246,184 @@ class Rdr229P41BackupTest {
         toDst.put(tombSrcId, tombRow[0]);
         toDst.put(succSrcId, dstOfName.get(succ));
 
+        long onTombstone = assertEveryIdColumnLandsOnItsOwnCollection(shared, dst, toDst, tombRow[0]);
+        assertThat(onTombstone).as("non-vacuity: rows that sit on the tombstone and not on the live row of its label").isPositive();
+    }
+
+    // ── F1: a tombstone and its live successor share a tuple (the staged column, not the loaded one, says which is live) ───────────────
+
+    /**
+     * {@code stagedOrDefault} reads the column from the FILE'S stage, not from the columns the target loads. Post5 loads no
+     * {@code superseded_by}, so reading the load plan would call every tombstone live and refuse a file whose tombstone and live
+     * successor share a tuple (a model bump keeps the tuple and supersedes the old row). Restored onto post5, it commits, and both rows land.
+     */
+    @Test
+    void anOldFileWhoseTombstoneAndLiveSuccessorShareATupleRestoresOntoPost5() throws Exception {
+        ImportTestEnv.BackupFile file = fixture();
+        int nameAt = file.columnIndex("catalog_collections", "name");
+        int successorAt = file.columnIndex("catalog_collections", "superseded_by");
+        List<BinaryCopyTestSupport.Row> registry = allRows(file, "catalog_collections");
+        assertThat(registry.size()).isGreaterThanOrEqualTo(2);
+        String tombstoned = text(registry.get(0), nameAt), successor = text(registry.get(1), nameAt);
+        BinaryCopyTestSupport.Row live = registry.get(1);
+        assertThat(text(live, successorAt)).as("non-vacuity: the successor is live in the file").isEmpty();
+        ImportTestEnv.BackupFile shared = editRows(file, "catalog_collections", rows -> rows.stream().map(r -> {
+            if (!text(r, nameAt).equals(tombstoned)) return r;
+            BinaryCopyTestSupport.Row t = with(r, successorAt, successor.getBytes(StandardCharsets.UTF_8));
+            for (String column : TUPLE) {
+                int at = file.columnIndex("catalog_collections", column);
+                t = with(t, at, live.fields().get(at));
+            }
+            return t;
+        }).toList());
+        for (String column : TUPLE) {
+            int at = shared.columnIndex("catalog_collections", column);
+            assertThat(allRows(shared, "catalog_collections").stream().filter(r -> text(r, nameAt).equals(tombstoned) || text(r, nameAt).equals(successor))
+                .map(r -> text(r, at)).distinct().count()).as("non-vacuity: the two rows share %s", column).isEqualTo(1);
+        }
+
+        String tenant = "t-p41-bk-sharedtuple";
+        JsonNode end = post5.restore(post5.newTenant(tenant), shared);
+
+        assertThat(end.get("status").asText()).as(end.toString()).isEqualTo("committed");
+        Map<String, long[]> byName = post5.su(ctx -> {
+            Map<String, long[]> out = new LinkedHashMap<>();
+            ctx.select(DSL.field(DSL.name("name"), String.class), DSL.field(DSL.name("collection_id"), Long.class),
+                    DSL.field(DSL.name("superseded_by_id"), Long.class))
+                .from(DSL.table(DSL.name("nexus", "catalog_collections")))
+                .where(DSL.field(DSL.name("tenant_id"), String.class).eq(tenant))
+                .forEach(r -> out.put(r.value1(), new long[] {r.value2(), r.value3() == null ? -1 : r.value3()}));
+            return out;
+        });
+        assertThat(byName).as("both rows restored").containsKeys(tombstoned, successor);
+        assertThat(byName.get(tombstoned)[1]).as("the tombstone points at its live successor of the same tuple").isEqualTo(byName.get(successor)[0]);
+        assertThat(byName.get(successor)[1]).isEqualTo(-1L);
+    }
+
+    // ── S5a: a P3.x file (names AND ids) restored onto post5 ────────────────────────────────────
+
+    /**
+     * What a P3.x engine writes: every name column AND every id column, the registry with both {@code superseded_by} and
+     * {@code superseded_by_id}. Restored onto post5 the names are staged and dropped, the ids are the file's and are remapped: every row lands
+     * on the restored row of its collection, and the tombstone's successor is the restored successor.
+     */
+    @Test
+    void aP3xBackupWithNamesAndIdsRestoresOntoPost5EveryRowOnItsOwnCollection() throws Exception {
+        String src = "t-p41-bk-p3x-src";
+        String token = pre.newTenant(src);
+        List<String> failures = new ArrayList<>();
+        pre.su(ctx -> {
+            TenantExportBatteryTest.Seed.rows(ctx, src, 1, failures);
+            return null;
+        });
+        assertThat(failures).as("the seed").isEmpty();
+        ImportTestEnv.BackupFile file = pre.export(token);
+        assertThat(has(file, "catalog_collections", "superseded_by") && has(file, "catalog_collections", "superseded_by_id"))
+            .as("non-vacuity: the file carries both the name and the id of the successor").isTrue();
+        assertThat(has(file, "chunks", "collection") && has(file, "chunks", "collection_id")).as("and both on a data table").isTrue();
+        int nameAt = file.columnIndex("catalog_collections", "name");
+        int idAt = file.columnIndex("catalog_collections", "collection_id");
+        int nameSucc = file.columnIndex("catalog_collections", "superseded_by");
+        int idSucc = file.columnIndex("catalog_collections", "superseded_by_id");
+        Map<String, Long> srcId = new LinkedHashMap<>();
+        Map<Long, String> nameOfId = new TreeMap<>();
+        for (var r : allRows(file, "catalog_collections")) {
+            srcId.put(text(r, nameAt), bigint(r, idAt));
+            nameOfId.put(bigint(r, idAt), text(r, nameAt));
+        }
+        String tomb = null, succ = null;
+        for (var r : allRows(file, "catalog_collections")) {
+            if (bigint(r, idSucc) == null) continue;
+            tomb = text(r, nameAt);
+            succ = nameOfId.get(bigint(r, idSucc));
+            assertThat(succ).as("the file's successor id names a registry row of the file; its name is %s", text(r, nameSucc)).isEqualTo(text(r, nameSucc));
+        }
+        assertThat(tomb).as("non-vacuity: the seed's tombstone").isNotNull();
+
+        String dst = "t-p41-bk-p3x-dst";
+        JsonNode end = post5.restore(post5.newTenant(dst), file);
+        assertThat(end.get("status").asText()).as(end.toString()).isEqualTo("committed");
+
+        Map<String, long[]> byName = post5.su(ctx -> {
+            Map<String, long[]> out = new LinkedHashMap<>();
+            ctx.select(DSL.field(DSL.name("name"), String.class), DSL.field(DSL.name("collection_id"), Long.class),
+                    DSL.field(DSL.name("superseded_by_id"), Long.class))
+                .from(DSL.table(DSL.name("nexus", "catalog_collections")))
+                .where(DSL.field(DSL.name("tenant_id"), String.class).eq(dst))
+                .forEach(r -> out.put(r.value1(), new long[] {r.value2(), r.value3() == null ? -1 : r.value3()}));
+            return out;
+        });
+        assertThat(byName.keySet()).as("the restored registry").isEqualTo(srcId.keySet());
+        assertThat(byName.get(tomb)[1]).as("the tombstone's successor is the restored successor").isEqualTo(byName.get(succ)[0]);
+        Map<Long, Long> toDst = new TreeMap<>();
+        srcId.forEach((n, id) -> toDst.put(id, byName.get(n)[0]));
+        assertEveryIdColumnLandsOnItsOwnCollection(file, dst, toDst, byName.get(tomb)[0]);
+    }
+
+    // ── S5b: a post-P4.1 file onto a store that still has the name columns is refused ──────────
+
+    /**
+     * A file written after P4.1 has no name column. A store before the drop (or after step 2 only) still has the NAME_ID CHECKs, which read
+     * the name: a restore that wrote ids and no names would break them on every row, and a restore that invented names would write the
+     * label of a collection that may share it. The restore refuses, leaving the tenant empty.
+     */
+    @Test
+    void aPostP41FileOntoAStoreThatStillHasNameColumnsIsRefusedAndWritesNothing() throws Exception {
+        String src = "t-p41-bk-refuse-src";
+        String token = pre.newTenant(src);
+        List<String> failures = new ArrayList<>();
+        pre.su(ctx -> {
+            TenantExportBatteryTest.Seed.rows(ctx, src, 1, failures);
+            return null;
+        });
+        assertThat(failures).as("the seed").isEmpty();
+        ImportTestEnv.BackupFile postDrop = withoutDroppedColumns(pre.export(token));
+        for (var target : List.of(Map.entry("pre-drop", pre), Map.entry("post2", post2))) {
+            String dst = "t-p41-bk-refuse-" + target.getKey();
+            ImportTestEnv env = target.getValue();
+            var open = env.open(env.newTenant(dst), postDrop);
+            assertThat(open.statusCode()).as("%s: %s", target.getKey(), open.body()).isEqualTo(422);
+            assertThat(ImportTestEnv.json(open).get("reason").asText()).isEqualTo("file_not_loadable");
+            assertThat(open.body()).as("%s names the missing name column", target.getKey()).contains("is a key or reference column the file lacks");
+            long rows = env.su(ctx -> ctx.fetchCount(DSL.table(DSL.name("nexus", "catalog_collections")),
+                DSL.field(DSL.name("tenant_id"), String.class).eq(dst)));
+            assertThat(rows).as("%s: a refused restore leaves the tenant empty", target.getKey()).isZero();
+        }
+    }
+
+    /** The tuple columns the live-tuple check and D17 name: content type, owner, model, model version. */
+    private static final List<String> TUPLE = List.of("content_type", "owner_id", "embedding_model", "model_version");
+
+    /** {@code file} without the 17 name columns and {@code superseded_by}: what a post-P4.1 engine writes. */
+    private static ImportTestEnv.BackupFile withoutDroppedColumns(ImportTestEnv.BackupFile file) {
+        int removed = 0;
+        for (String[] tc : Post5ShapeForBackups.droppedNameColumns()) {
+            if (has(file, tc[0], tc[1])) {
+                file = file.withoutColumn(tc[0], tc[1]);
+                removed++;
+            }
+        }
+        if (has(file, "catalog_collections", "superseded_by")) {
+            file = file.withoutColumn("catalog_collections", "superseded_by");
+            removed++;
+        }
+        assertThat(removed).as("non-vacuity: name columns the file lost").isGreaterThan(10);
+        return file;
+    }
+
+    /**
+     * For every dropped name column's id column the file holds: the restored rows of {@code dst} count per collection id exactly as the file's
+     * rows do once each file id is mapped through {@code toDst} (computed from the file, not read back from the load). Returns how many
+     * rows (summed over the columns) sit on {@code onCollection}.
+     */
+    private long assertEveryIdColumnLandsOnItsOwnCollection(ImportTestEnv.BackupFile file, String dst, Map<Long, Long> toDst, long onCollection) {
         int examined = 0;
-        long onTombstone = 0;
-        for (String[] tc : dropped) {
-            if (!has(shared, tc[0], tc[2])) continue;
-            int at = shared.columnIndex(tc[0], tc[2]);
+        long on = 0;
+        for (String[] tc : Post5ShapeForBackups.droppedNameColumns()) {
+            if (!has(file, tc[0], tc[2])) continue;
+            int at = file.columnIndex(tc[0], tc[2]);
             Map<Long, Long> expected = new TreeMap<>(java.util.Comparator.nullsFirst(Long::compare));
-            for (var r : allRows(shared, tc[0])) {
+            for (var r : allRows(file, tc[0])) {
                 Long id = bigint(r, at);
                 Long mapped = id == null ? null : toDst.get(id);
                 if (id != null && mapped == null) throw new AssertionError(tc[0] + "." + tc[2] + " holds id " + id + ", a collection the registry of the file lacks");
@@ -255,10 +431,10 @@ class Rdr229P41BackupTest {
             }
             Map<Long, Long> actual = post5.su(ctx -> Post5ShapeForBackups.actualIdCounts(ctx, dst, tc[0], tc[2]));
             assertThat(actual).as(tc[0] + "." + tc[2] + " on the restored ids").isEqualTo(expected);
-            onTombstone += expected.getOrDefault(tombRow[0], 0L);
+            on += expected.getOrDefault(onCollection, 0L);
             examined++;
         }
         assertThat(examined).as("non-vacuity: id columns compared").isGreaterThan(5);
-        assertThat(onTombstone).as("non-vacuity: rows that sit on the tombstone and not on the live row of its label").isPositive();
+        return on;
     }
 }
