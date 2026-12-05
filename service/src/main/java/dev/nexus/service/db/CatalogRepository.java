@@ -13951,10 +13951,10 @@ public final class CatalogRepository {
             // of the existing names for the whole batch.
             Set<String> existing = existingCollectionNames(ctx, tenant,
                 deduped.stream().map(c -> s(c, "name")).toList());
-            // RDR-229 P3.6 and item 10: the label rule's shape on a NEW row, which is refused alone, never the
-            // minted-form clause (an import carries another install's labels, engine-minted ones included) and never
+            // RDR-229 P3.6 and item 10: the label rule an import applies (the shape and not_reserved) to a NEW row, which
+            // is refused alone, never the minted-form clause (an import carries another install's labels, engine-minted ones included) and never
             // an existing row (skipped here). A row refused for its label is judged by no later check.
-            List<Map<String, Object>> shaped = refusals.keepShaped(
+            List<Map<String, Object>> shaped = refusals.keepImportable(
                 deduped.stream().filter(c -> !existing.contains(s(c, "name"))).toList(), c -> s(c, "name"));
             // nexus-3fsyx: validate the WHOLE deduped batch before any chunk's INSERT
             // executes, mirroring doImportCollection's single-row guard -- a row with no

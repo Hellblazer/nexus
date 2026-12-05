@@ -428,6 +428,12 @@ class CollectionLabelRuleRouteTest {
         assertThat(isRegistered("import before marker")).isTrue();
         assertThat(isRegistered("retired_no_successor2")).isTrue();
 
+        // a bare body is one row (CatalogHandler.handleImportCollection wraps it) and is reported the same way, never a 400
+        var bare = post("/v1/catalog/import/collection", importRow("retired_no_successor"));
+        assertThat(refusedRules(bare)).containsExactly(Map.entry("retired_no_successor", "not_reserved"));
+        assertThat(bare.body()).contains("\"imported\":0");
+        assertThat(isRegistered("retired_no_successor")).isFalse();
+
         // one row at the repository is the call refused
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> repo.importCollection(TENANT, importRow("retired_no_successor")))
             .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("reserved");

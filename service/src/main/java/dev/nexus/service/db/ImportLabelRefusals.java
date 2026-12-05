@@ -39,7 +39,7 @@ public final class ImportLabelRefusals {
      * The rows whose label meets the rule an import applies ({@link CollectionLabel#importBreach}: the shape clauses and
      * {@code not_reserved}, which refuses the wire's no-successor marker, nexus-qkj8a); the others are refused.
      */
-    List<Map<String, Object>> keepShaped(List<Map<String, Object>> rows, Function<Map<String, Object>, String> name) {
+    List<Map<String, Object>> keepImportable(List<Map<String, Object>> rows, Function<Map<String, Object>, String> name) {
         return keep(rows, name, CollectionLabel::importBreach);
     }
 
