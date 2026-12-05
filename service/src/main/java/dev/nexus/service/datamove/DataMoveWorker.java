@@ -7,6 +7,7 @@ import dev.nexus.service.db.AdminDdlSession;
 import dev.nexus.service.db.BackendReaper;
 import dev.nexus.service.db.DmlUtilsInstaller;
 import dev.nexus.service.log.SecretMask;
+import dev.nexus.service.vectors.Rdr229ChunksFk;
 import org.jooq.DSLContext;
 import org.jooq.exception.DataAccessException;
 import org.jooq.impl.DSL;
@@ -364,6 +365,7 @@ public final class DataMoveWorker implements AutoCloseable {
             finisher.forget(gone);
         }
         failures.retainOnly(labels);
+        libraryBlocked.retainAll(labels);   // superseded or no longer open: its wait on the libraries is not the floor's
         int worked = 0;
         for (DataMove move : open) {
             if (stopped) {
@@ -475,13 +477,17 @@ public final class DataMoveWorker implements AutoCloseable {
             }
             states.working(move);   // a retry that runs for hours is working; the state keeps the time it was first blocked
             if (!installer.status().applied()) {
-                // RDR-229 P4.0 (nexus-p2m1x.34): no worker libraries. A move over an empty table has no run to make, so it finishes without them; a move
-                // over a table with rows cannot, and the floor names the cause (libraryCause).
-                if (finishedOnEmpty(move, session)) {
-                    libraryBlocked.remove(move.label());
-                    return;
+                // RDR-229 P4.0 (nexus-p2m1x.34): no worker libraries. A move on the allow-list over an empty table has no run to make, so it
+                // finishes without them. One over rows the probe saw cannot, and the floor names the cause (libraryCause); any other outcome
+                // (not on the list, the switch off, a narrowed read, a probe error, a missing table) names nothing.
+                switch (finishedOnEmpty(move, session)) {
+                    case FINISHED -> {
+                        libraryBlocked.remove(move.label());
+                        return;
+                    }
+                    case SAW_ROWS -> libraryBlocked.add(move.label());
+                    case NOT_ELIGIBLE -> libraryBlocked.remove(move.label());
                 }
-                libraryBlocked.add(move.label());
             } else {
                 libraryBlocked.remove(move.label());
             }
@@ -503,58 +509,84 @@ public final class DataMoveWorker implements AutoCloseable {
         }
     }
 
+    /** What {@link #finishedOnEmpty} found: the move was finished here; the probe saw rows in the table; or the move is not eligible and nothing was seen. */
+    private enum EmptyFinish { FINISHED, SAW_ROWS, NOT_ELIGIBLE }
+
     /**
-     * RDR-229 P4.0 (nexus-p2m1x.34, Sam 2026-12-05, ask {@code rdr229-p40-noworker}): with no worker libraries, finishes a move whose driving table is
-     * EMPTY, through the verifying finisher and no run (a run over no row makes no chunk). The same switch and the same read guard as the walk's
-     * complete-on-empty step ({@code vectors-087}): {@code nexus.complete_move_on_empty} off leaves every move to the libraries, and
-     * {@code nexus.data_move_reads_every_row} says whether this session's emptiness read sees every tenant's rows (row-level security can narrow it,
-     * and a narrowed read of a full table says empty). The move's own verification and {@code on_complete} run as they do after a run, so a
-     * swap's DDL and the drop move's key drops are the reviewed finisher's, never text this method runs.
+     * RDR-229 P4.0 (nexus-p2m1x.34, Sam 2026-12-05, ask {@code rdr229-p40-noworker}): with no worker libraries, finishes a move on
+     * {@link #EMPTY_STORE_FINISHABLE} whose driving table is EMPTY, through the verifying finisher and no run (a run over no row makes no chunk).
+     * The same switch and the same read guard as the walk's complete-on-empty step ({@code vectors-087}): {@code nexus.complete_move_on_empty}
+     * off leaves every move to the libraries, and {@code nexus.data_move_reads_every_row} says whether this session's emptiness read sees every
+     * tenant's rows (row-level security can narrow it, and a narrowed read of a full table says empty). The move's own verification and
+     * {@code on_complete} run as they do after a run, so a swap's DDL and the drop move's key drops are the reviewed finisher's, never text this
+     * method runs.
      *
-     * @return true when the move was finished here (completed, or left to its own retry by the finisher); false when it is not eligible and the
-     *         pass goes on to the preflight, which blocks it with the library install's reason
+     * @return FINISHED when the move was finished here (completed, or left to its own retry by the finisher); SAW_ROWS when the probe read the table
+     *         whole and found a row (the move needs the libraries); NOT_ELIGIBLE for everything else (the pass goes on to the preflight, which blocks
+     *         the move with the library install's reason)
      */
-    private boolean finishedOnEmpty(DataMove move, AdminDdlSession session) {
+    private EmptyFinish finishedOnEmpty(DataMove move, AdminDdlSession session) {
+        if (!finishableOnEmpty(move.label())) {
+            return EmptyFinish.NOT_ELIGIBLE;
+        }
         DSLContext ctx = session.ctx();
         try {
             Boolean enabled = ctx.select(DSL.function(DSL.name("nexus", "data_move_complete_on_empty_enabled"), SQLDataType.BOOLEAN,
                     DSL.function("current_setting", SQLDataType.VARCHAR, DSL.val("nexus.complete_move_on_empty"), DSL.inline(true))))
                 .fetchOne(0, Boolean.class);
             if (!Boolean.TRUE.equals(enabled) || !MovePreflight.tableExists(ctx, move)) {
-                return false;
+                return EmptyFinish.NOT_ELIGIBLE;
             }
             var rel = DSL.function("to_regclass", SQLDataType.OTHER,
                 DSL.val(DSL.name(move.drivingSchema(), move.drivingTable()).toString()));
             Boolean sees = ctx.select(DSL.function(DSL.name("nexus", "data_move_reads_every_row"), SQLDataType.BOOLEAN, rel))
                 .fetchOne(0, Boolean.class);
-            if (!Boolean.TRUE.equals(sees) || ctx.fetchExists(DSL.table(DSL.name(move.drivingSchema(), move.drivingTable())))) {
-                return false;
+            if (!Boolean.TRUE.equals(sees)) {
+                return EmptyFinish.NOT_ELIGIBLE;   // a narrowed read proves neither rows nor emptiness
+            }
+            if (ctx.fetchExists(DSL.table(DSL.name(move.drivingSchema(), move.drivingTable())))) {
+                return EmptyFinish.SAW_ROWS;
             }
         } catch (DataAccessException e) {
             log.debug("event=data_move_empty_check_failed label={} cause=\"{}\"", move.label(), FailureHandler.oneLine(e.toString()));
-            return false;   // the preflight reports the library install's reason; an unreadable emptiness is never "empty"
+            return EmptyFinish.NOT_ELIGIBLE;   // the preflight reports the library install's reason; an unreadable emptiness is never "empty" and never "rows"
         }
         log.info("event=data_move_finish_on_empty label={} table={}.{}", move.label(), move.drivingSchema(), move.drivingTable());
         finish(move, List.of(), ctx);
-        return true;
+        return EmptyFinish.FINISHED;
     }
 
     /**
      * The moves the worker may finish over an empty table with no worker libraries (RDR-229 P4.0, nexus-p2m1x.34): the closed set gate 3 waits on
      * ({@link CompletionCheck.ReadSet#boot()}: the registry stamp moves, the FK-twin validations, the two swaps, the child validations and the
-     * quarantine-origin backfill) and the name-key drop move. Any other move stays at the preflight.
+     * quarantine-origin backfill), the name-key drop move, and the chunks foreign-key adoption move ({@link Rdr229ChunksFk#ADOPT_LABEL}), which the
+     * chunks swap waits on. Any other move stays at the preflight. The leaf validation moves of that adoption are named by prefix
+     * ({@link #EMPTY_STORE_FINISHABLE_PREFIXES}), because their labels carry a leaf table the pass names at run time.
      */
     static final Set<String> EMPTY_STORE_FINISHABLE = emptyStoreFinishable();
+
+    /** The one label prefix of the list: a leaf validation move of the chunks foreign key ({@link Rdr229ChunksFk#LEAF_LABEL_PREFIX}). */
+    static final List<String> EMPTY_STORE_FINISHABLE_PREFIXES = List.of(Rdr229ChunksFk.LEAF_LABEL_PREFIX);
 
     private static Set<String> emptyStoreFinishable() {
         var labels = new HashSet<String>();
         labels.addAll(CompletionCheck.ReadSet.boot().gate1Labels());
         labels.addAll(CompletionCheck.ReadSet.boot().gate2Labels());
         labels.add(NameKeyDropMove.LABEL);
+        labels.add(Rdr229ChunksFk.ADOPT_LABEL);
         return Set.copyOf(labels);
     }
 
-    /** Labels whose last pass found no worker libraries and a driving table with rows: they wait for a bundle that has pg_background. */
+    /** Whether {@code label} is on the list ({@link #EMPTY_STORE_FINISHABLE}, or a label with one of its prefixes). */
+    static boolean finishableOnEmpty(String label) {
+        return EMPTY_STORE_FINISHABLE.contains(label) || EMPTY_STORE_FINISHABLE_PREFIXES.stream().anyMatch(label::startsWith);
+    }
+
+    /**
+     * Labels of {@link #EMPTY_STORE_FINISHABLE} moves whose last pass found no worker libraries and a driving table the probe read whole and found
+     * rows in: they wait for the libraries. A label leaves when its move is finished, paused, failed, superseded or no longer open, or when a later
+     * pass finds it not so blocked.
+     */
     private final Set<String> libraryBlocked = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     /** The floor's name for a missing worker library ({@link BootFloor#PG_BACKGROUND}, or {@link BootFloor#DATA_MOVE_LIBRARIES}). */
@@ -563,9 +595,9 @@ public final class DataMoveWorker implements AutoCloseable {
     }
 
     /**
-     * Why moves are waiting on the worker libraries, for the boot floor (RDR-229 P4.0): present only while a move over a table with rows is blocked by
-     * the library install. Empty on a fresh install, whose moves finish without the libraries, so the floor does not name a cause for the seconds it
-     * takes them.
+     * Why moves are waiting on the worker libraries, for the boot floor (RDR-229 P4.0): present only while an allow-listed move over a table the probe
+     * saw rows in is blocked by the library install. Empty on a fresh install, whose moves finish without the libraries, and whenever the probe did not
+     * run or could not see (the switch off, a narrowed read, an error), so the floor never names a cause it did not observe.
      */
     public Optional<String> libraryCause() {
         if (libraryBlocked.isEmpty()) {
@@ -603,6 +635,7 @@ public final class DataMoveWorker implements AutoCloseable {
 
     /** The move is paused: its state says so, and the finisher's per-move memory (a wait's start) does not outlive the pause. */
     private void pausedMove(DataMove move) {
+        libraryBlocked.remove(move.label());
         states.paused(move);
         finisher.forget(move.label());
     }
@@ -626,6 +659,7 @@ public final class DataMoveWorker implements AutoCloseable {
         String sqlstate = d.sqlstate() != null ? d.sqlstate() : failure.raised() == null ? null : failure.raised().getSQLState();
         if (d.kind() == FailureHandler.Kind.FAILED) {
             MoveEvents.failed(move.label(), stage.name(), failure.tenant(), sqlstate, d.reason());
+            libraryBlocked.remove(move.label());
             states.failed(move, d.reason());
         } else {
             // a handler that counted no retry leaves the row's count as it was

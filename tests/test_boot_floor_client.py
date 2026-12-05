@@ -278,6 +278,63 @@ def test_the_t3_client_raises_at_the_first_answer_when_the_floor_names_pg_backgr
     assert caught.value.read() == _PG_BG_BODY, "the raised error still carries the body that names the cause"
 
 
+def test_the_message_for_data_move_libraries_covers_a_lock_timeout_install_with_a_restart() -> None:
+    err = EngineBootFloorError(("gate3_latch", "data_move_libraries"))
+    text = " ".join(str(err).split())
+    assert err.needs_bundle is False
+    assert "lock timeout" in text and "restart the engine" in text and "nx doctor" in text
+    assert "again in a minute" not in text, "waiting does not lift it"
+    assert named_commands(text) and missing_commands(text) == [], "the command it names exists"
+
+
+def _floor_answers(*bodies: bytes):
+    """A fake ``_request_once`` that answers each call with the next floor body (the last one repeats) as a 503, by call order."""
+    calls: list[int] = []
+
+    def answer() -> bytes:
+        return bodies[min(len(calls), len(bodies)) - 1]
+
+    return calls, answer
+
+
+def test_the_t2_client_waits_on_a_transient_floor_then_raises_at_once_when_the_next_answer_names_pg_background(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path))
+    sleeps: list[float] = []
+    module_time(monkeypatch, mod).sleep = sleeps.append
+    store = mod.RefreshableHttpStoreMixin(base_url="http://127.0.0.1:9", _token="t")
+    request = httpx.Request("GET", "http://127.0.0.1:9/v1/catalog/collections/list")
+    calls, answer = _floor_answers(_FLOOR_BODY, _PG_BG_BODY)
+
+    def fake_once(*_a, **_k):
+        calls.append(1)
+        raise httpx.HTTPStatusError("503", request=request, response=httpx.Response(
+            503, headers={"Retry-After": "5"}, content=answer(), request=request))
+
+    monkeypatch.setattr(store, "_request_once", fake_once)
+    with pytest.raises(httpx.HTTPStatusError) as caught:
+        store._once_with_gateway_retry("GET", "/v1/catalog/collections/list")
+    assert len(calls) == 2 and sleeps == [5.0], "one wait for the transient answer, then the permanent one ends it"
+    err = boot_floor_error_from_exception(caught.value)
+    assert err is not None and err.needs_bundle
+
+
+def test_the_t3_client_waits_on_a_transient_floor_then_raises_at_once_when_the_next_answer_names_pg_background(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path))
+    sleeps: list[float] = []
+    module_time(monkeypatch, hv).sleep = sleeps.append
+    calls, answer = _floor_answers(_FLOOR_BODY, _PG_BG_BODY)
+
+    def fake_once(*_a, **_k):
+        calls.append(1)
+        raise urllib.error.HTTPError(url="http://svc/v1/vectors/x", code=503, msg="err", hdrs={"Retry-After": "5"}, fp=io.BytesIO(answer()))
+
+    monkeypatch.setattr(hv, "_request_once", fake_once)
+    with pytest.raises(Exception) as caught:
+        hv._request("GET", "/v1/vectors/store-get", tenant="default", timeout=5, body=None)
+    assert len(calls) == 2 and sleeps == [5.0], "one wait for the transient answer, then the permanent one ends it"
+    assert caught.value.read() == _PG_BG_BODY
+
+
 def test_the_cli_boundary_renders_a_missing_pg_background_with_the_upgrade_command() -> None:
     @click.command("zz-pgbg")
     def zz_pgbg() -> None:
