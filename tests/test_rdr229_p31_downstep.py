@@ -228,8 +228,10 @@ def test_the_readd_is_not_valid_guarded_and_touches_no_row():
     mod = _load()
     sql = mod.generate_readd(LIST.read_text(encoding="utf-8"))
     assert "SET LOCAL lock_timeout = '5s';" in sql
-    for forbidden in ("VALIDATE", "UPDATE ", "DELETE", "TRUNCATE", "DROP ", "data_moves"):
+    for forbidden in ("VALIDATE", "UPDATE ", "DELETE", "TRUNCATE", "DROP "):
         assert forbidden not in sql, f"the re-add only adds NOT VALID CHECKs: {forbidden}"
+    # data_moves is only read, by the P4.1 refusal (S4): the one reference is a SELECT under the guard
+    assert sql.count("data_moves") == 2 and "SELECT 1 FROM nexus.data_moves WHERE label" in sql
     # Safe to run twice and on an install that lacks a table or a column: each statement is guarded.
     assert sql.count("NOT VALID") >= 20
     assert sql.count("to_regclass(") >= 20 and sql.count("pg_catalog.pg_constraint") >= 20
@@ -461,7 +463,9 @@ def test_the_down_step_refuses_from_the_registration_of_the_p41_drop_move_and_be
     # a store with no registry of moves has nothing to refuse on (the nested IF: a missing table is not planned)
     assert "to_regclass('nexus.data_moves') IS NOT NULL" in flat
     # the operator is told what to do instead
-    assert "rdr-229-p41" in flat or "PITR" in flat
+    assert "PITR" in flat, "the refusal tells the operator the way back is the PITR point taken before the arm"
+    # the lock is taken first, before the data_moves check, so a registration cannot land between the check and the commit
+    assert flat.index(mod.P41_LOCK_CALL) < flat.index("to_regclass('nexus.data_moves')"), "the lock comes before the check"
 
 
 def test_the_refusal_is_in_the_script_and_the_committed_sql_and_the_runbook_copy():
@@ -475,12 +479,48 @@ def test_the_refusal_is_in_the_script_and_the_committed_sql_and_the_runbook_copy
     assert "refuses" in flat and P41_LABEL in flat, "the runbook says the down-step refuses once the drop move is registered"
 
 
-def test_the_readd_does_not_carry_the_refusal_and_the_pause_is_unchanged():
-    """The re-add runs after a down-step that ran, so a store that registered the drop move never reaches it; the pause is the
-    stamp-move hold and stays one UPDATE (the runbook releases it with the unpause if the down-step refuses)."""
+def test_the_readd_refuses_when_the_drop_move_is_registered_or_a_name_column_is_gone_and_the_pause_is_unchanged():
+    """S4 of the A6/A7 critique: the re-add adds P3.1 CHECKs back, and a store past the drop has neither the move's precondition nor the name
+    columns they compare. It refuses (55000) before it adds anything, under the registration's lock, on the label and on an absent name column
+    of a table that exists; the pause is the stamp-move hold and stays one UPDATE."""
     mod = _load()
-    assert P41_LABEL not in mod.generate_readd(LIST.read_text(encoding="utf-8"), P41_LIST.read_text(encoding="utf-8"))
+    sql = mod.generate_readd(LIST.read_text(encoding="utf-8"), P41_LIST.read_text(encoding="utf-8"))
+    first_add = sql.index("ADD CONSTRAINT")
+    label_at = sql.index(f"label = '{P41_LABEL}'")
+    assert sql.index(mod.P41_LOCK_CALL) < sql.index("to_regclass('nexus.data_moves')") < label_at < first_add
+    assert "RDR229 RE-ADD REFUSED".lower() in sql.lower() and "55000" in sql
+    # every table-and-name-column pair of the list has an absence check ahead of the first add, and it raises 55000
+    absent = sql[sql.index("DO $absent$"): sql.index("$absent$;")]
+    assert absent.count("RAISE EXCEPTION") >= 17, "non-vacuity: one refusal per name column of the list"
+    assert absent.count("RAISE EXCEPTION") == absent.count("USING ERRCODE = '55000'")
+    checked = 0
+    for table, name_column, _id, _constraint, kind in mod.parse_rows(LIST.read_text(encoding="utf-8")):
+        if name_column == "-":
+            continue
+        checked += 1
+        assert f"attname = '{name_column}' AND NOT attisdropped" in absent
+        assert f"nexus.{table}.{name_column} is absent" in absent
+    assert checked >= 17, "non-vacuity: name columns checked"
+    assert sql.index("$absent$;") < first_add, "the absence checks come before the first add"
     assert P41_LABEL not in mod.generate_pause()
+
+
+def test_the_readd_and_the_downstep_and_every_vectors_068_guard_take_the_same_lock_key_the_engine_names():
+    """Linda agreed (nexus-p2m1x.35): registration of the drop move and every guard serialise on one advisory xact lock. The engine's copy,
+    P41DropGuard.LOCK_KEY_NAME, is the one text; this pins the generator's text to it by reading the Java source."""
+    mod = _load()
+    java = (ROOT / "service" / "src" / "main" / "java" / "dev" / "nexus" / "service" / "db" / "P41DropGuard.java").read_text(encoding="utf-8")
+    assert f'LOCK_KEY_NAME = "{mod.P41_LOCK_KEY_NAME}"' in java
+    assert f'LABEL = "{mod.P41_DROP_LABEL}"' in java
+    call = mod.P41_LOCK_CALL
+    assert call in mod.generate_down_step(LIST.read_text(encoding="utf-8"))
+    assert call in mod.generate_readd(LIST.read_text(encoding="utf-8"))
+    rollbacks = {k: v for k, v in _vectors_068_rollbacks().items() if "DROP CONSTRAINT" in v}
+    assert len(rollbacks) == 17
+    for changeset, body in rollbacks.items():
+        assert call in body, f"{changeset}: its guard does not take the registration lock"
+        assert body.index(call) < body.index("to_regclass('nexus.data_moves')"), f"{changeset}: the lock comes after the check"
+        assert body.index("to_regclass('nexus.data_moves')") < body.index("DROP CONSTRAINT")
 
 
 def _vectors_068_rollbacks() -> dict[str, str]:
@@ -506,3 +546,18 @@ def test_every_vectors_068_rollback_that_drops_something_refuses_first_once_the_
         assert "to_regclass('nexus.data_moves') IS NOT NULL" in body
     for changeset in ("vectors-068-2", "vectors-068-17"):
         assert not rollbacks[changeset].strip(), f"{changeset} has nothing to roll back and must stay empty"
+
+
+def test_the_runbook_names_p41_registration_as_a_closing_condition_with_a_check_query_before_the_pause():
+    """F4 of the A6/A7 review: an operator who pauses first and meets the refusal at the down-step has paused for nothing. The window section
+    and step 1 name the registration of rdr229-p41-drop as a condition, with the query, ahead of the pause (step 2)."""
+    text = RUNBOOK.read_text(encoding="utf-8")
+    window = text[text.index("## The window"): text.index("## Procedure")]
+    flat = " ".join(window.split())
+    assert "registration" in flat and P41_LABEL in flat and "55000" in flat
+    assert f"WHERE label = '{P41_LABEL}'" in window, "the check query is in the window section"
+    assert "before you pause anything" in flat
+    procedure = text[text.index("## Procedure"):]
+    step1 = procedure[procedure.index("1. **Check the window**"): procedure.index("2. **Pause")]
+    assert P41_LABEL in step1, "step 1 names the P4.1 row"
+    assert procedure.index(P41_LABEL) < procedure.index("2. **Pause"), "named before the pause step"

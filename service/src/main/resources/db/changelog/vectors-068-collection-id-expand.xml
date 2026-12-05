@@ -26,8 +26,11 @@
 
     P4.1 (nexus-p2m1x.35, plan K5): every non-empty rollback below refuses, before it drops anything, once nexus.data_moves holds a
     row labelled rdr229-p41-drop (SQLSTATE 55000), from the move's registration and whatever its state: the move's on_complete relies on
-    these CHECKs, and after it completes the name columns they name are gone. The operator down-step refuses likewise
-    (scripts/rdr229_p31_downstep.py). tests/test_rdr229_p31_downstep.py and Rdr229P31ExpandIntegrationTest pin it.
+    these CHECKs, and after it completes the name columns they name are gone. Each guard takes the registration's advisory xact lock first
+    (pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)), P41DropGuard.LOCK_KEY_NAME), the lock Phase B's registration
+    takes too, so a registration cannot land between the check and the commit. The label is the plan's, matched exactly; Phase B's accept
+    line pins P41DropMove.LABEL to it. The operator down-step refuses likewise (scripts/rdr229_p31_downstep.py). Pinned by
+    tests/test_rdr229_p31_downstep.py and Rdr229P31DownStepIntegrationTest (the rollbacks are replayed there, with and without the row).
 
     THE QUEUE (R3). nexus.aspect_extraction_queue is absent on most installs, so its column and CHECK are one changeset of their own
     (vectors-068-18), guarded by to_regclass like aspects-005-1.
@@ -61,7 +64,7 @@ ALTER TABLE nexus.catalog_collections ADD CONSTRAINT catalog_collections_tenant_
         </sql>
         <rollback>
             <sql splitStatements="false" stripComments="false">
-DO $g$ BEGIN IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these CHECKs are the ones its on_complete relies on and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these CHECKs are the ones its on_complete relies on and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
             </sql>
             <sql splitStatements="true" stripComments="false">
 ALTER TABLE nexus.catalog_collections DROP CONSTRAINT IF EXISTS catalog_collections_tenant_collection_id_model_key;
@@ -88,7 +91,7 @@ ALTER TABLE nexus.chunks ADD CONSTRAINT chunks_collection_id_not_null CHECK (col
         </sql>
         <rollback>
             <sql splitStatements="false" stripComments="false">
-DO $g$ BEGIN IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these CHECKs are the ones its on_complete relies on and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these CHECKs are the ones its on_complete relies on and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
             </sql>
             <sql splitStatements="true" stripComments="false">
 ALTER TABLE nexus.chunks DROP CONSTRAINT IF EXISTS chunks_collection_id_check;
@@ -107,7 +110,7 @@ ALTER TABLE nexus.taxonomy_centroids ADD CONSTRAINT taxonomy_centroids_collectio
         </sql>
         <rollback>
             <sql splitStatements="false" stripComments="false">
-DO $g$ BEGIN IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these CHECKs are the ones its on_complete relies on and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these CHECKs are the ones its on_complete relies on and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
             </sql>
             <sql splitStatements="true" stripComments="false">
 ALTER TABLE nexus.taxonomy_centroids DROP CONSTRAINT IF EXISTS taxonomy_centroids_collection_id_check;
@@ -125,7 +128,7 @@ ALTER TABLE nexus.catalog_document_chunks ADD CONSTRAINT catalog_document_chunks
         </sql>
         <rollback>
             <sql splitStatements="false" stripComments="false">
-DO $g$ BEGIN IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these CHECKs are the ones its on_complete relies on and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these CHECKs are the ones its on_complete relies on and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
             </sql>
             <sql splitStatements="true" stripComments="false">
 ALTER TABLE nexus.catalog_document_chunks DROP CONSTRAINT IF EXISTS catalog_document_chunks_collection_id_check;
@@ -142,7 +145,7 @@ ALTER TABLE nexus.chunk_orphaned_at ADD CONSTRAINT chunk_orphaned_at_collection_
         </sql>
         <rollback>
             <sql splitStatements="false" stripComments="false">
-DO $g$ BEGIN IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these CHECKs are the ones its on_complete relies on and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these CHECKs are the ones its on_complete relies on and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
             </sql>
             <sql splitStatements="true" stripComments="false">
 ALTER TABLE nexus.chunk_orphaned_at DROP CONSTRAINT IF EXISTS chunk_orphaned_at_collection_id_check;
@@ -159,7 +162,7 @@ ALTER TABLE nexus.topic_assignments ADD CONSTRAINT topic_assignments_source_coll
         </sql>
         <rollback>
             <sql splitStatements="false" stripComments="false">
-DO $g$ BEGIN IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these CHECKs are the ones its on_complete relies on and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these CHECKs are the ones its on_complete relies on and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
             </sql>
             <sql splitStatements="true" stripComments="false">
 ALTER TABLE nexus.topic_assignments DROP CONSTRAINT IF EXISTS topic_assignments_source_collection_id_check;
@@ -176,7 +179,7 @@ ALTER TABLE nexus.document_aspects ADD CONSTRAINT document_aspects_collection_id
         </sql>
         <rollback>
             <sql splitStatements="false" stripComments="false">
-DO $g$ BEGIN IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these CHECKs are the ones its on_complete relies on and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these CHECKs are the ones its on_complete relies on and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
             </sql>
             <sql splitStatements="true" stripComments="false">
 ALTER TABLE nexus.document_aspects DROP CONSTRAINT IF EXISTS document_aspects_collection_id_check;
@@ -193,7 +196,7 @@ ALTER TABLE nexus.topics ADD CONSTRAINT topics_collection_id_check CHECK ((NULLI
         </sql>
         <rollback>
             <sql splitStatements="false" stripComments="false">
-DO $g$ BEGIN IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these CHECKs are the ones its on_complete relies on and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these CHECKs are the ones its on_complete relies on and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
             </sql>
             <sql splitStatements="true" stripComments="false">
 ALTER TABLE nexus.topics DROP CONSTRAINT IF EXISTS topics_collection_id_check;
@@ -210,7 +213,7 @@ ALTER TABLE nexus.taxonomy_meta ADD CONSTRAINT taxonomy_meta_collection_id_check
         </sql>
         <rollback>
             <sql splitStatements="false" stripComments="false">
-DO $g$ BEGIN IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these CHECKs are the ones its on_complete relies on and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these CHECKs are the ones its on_complete relies on and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
             </sql>
             <sql splitStatements="true" stripComments="false">
 ALTER TABLE nexus.taxonomy_meta DROP CONSTRAINT IF EXISTS taxonomy_meta_collection_id_check;
@@ -227,7 +230,7 @@ ALTER TABLE nexus.document_highlights ADD CONSTRAINT document_highlights_collect
         </sql>
         <rollback>
             <sql splitStatements="false" stripComments="false">
-DO $g$ BEGIN IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these CHECKs are the ones its on_complete relies on and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these CHECKs are the ones its on_complete relies on and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
             </sql>
             <sql splitStatements="true" stripComments="false">
 ALTER TABLE nexus.document_highlights DROP CONSTRAINT IF EXISTS document_highlights_collection_id_check;
@@ -244,7 +247,7 @@ ALTER TABLE nexus.canary_query_ring ADD CONSTRAINT canary_query_ring_collection_
         </sql>
         <rollback>
             <sql splitStatements="false" stripComments="false">
-DO $g$ BEGIN IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these CHECKs are the ones its on_complete relies on and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these CHECKs are the ones its on_complete relies on and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
             </sql>
             <sql splitStatements="true" stripComments="false">
 ALTER TABLE nexus.canary_query_ring DROP CONSTRAINT IF EXISTS canary_query_ring_collection_id_check;
@@ -261,7 +264,7 @@ ALTER TABLE nexus.catalog_documents ADD CONSTRAINT catalog_documents_physical_co
         </sql>
         <rollback>
             <sql splitStatements="false" stripComments="false">
-DO $g$ BEGIN IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these CHECKs are the ones its on_complete relies on and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these CHECKs are the ones its on_complete relies on and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
             </sql>
             <sql splitStatements="true" stripComments="false">
 ALTER TABLE nexus.catalog_documents DROP CONSTRAINT IF EXISTS catalog_documents_physical_collection_id_check;
@@ -280,7 +283,7 @@ ALTER TABLE nexus.chash_remap ADD CONSTRAINT chash_remap_target_collection_id_ch
         </sql>
         <rollback>
             <sql splitStatements="false" stripComments="false">
-DO $g$ BEGIN IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these CHECKs are the ones its on_complete relies on and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these CHECKs are the ones its on_complete relies on and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
             </sql>
             <sql splitStatements="true" stripComments="false">
 ALTER TABLE nexus.chash_remap DROP CONSTRAINT IF EXISTS chash_remap_source_collection_id_check;
@@ -298,7 +301,7 @@ ALTER TABLE nexus.pdf_pipeline ADD CONSTRAINT pdf_pipeline_collection_id_check C
         </sql>
         <rollback>
             <sql splitStatements="false" stripComments="false">
-DO $g$ BEGIN IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these CHECKs are the ones its on_complete relies on and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these CHECKs are the ones its on_complete relies on and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
             </sql>
             <sql splitStatements="true" stripComments="false">
 ALTER TABLE nexus.pdf_pipeline DROP CONSTRAINT IF EXISTS pdf_pipeline_collection_id_check;
@@ -317,7 +320,7 @@ ALTER TABLE nexus.reembed_jobs ADD CONSTRAINT reembed_jobs_target_collection_id_
         </sql>
         <rollback>
             <sql splitStatements="false" stripComments="false">
-DO $g$ BEGIN IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these CHECKs are the ones its on_complete relies on and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these CHECKs are the ones its on_complete relies on and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
             </sql>
             <sql splitStatements="true" stripComments="false">
 ALTER TABLE nexus.reembed_jobs DROP CONSTRAINT IF EXISTS reembed_jobs_source_collection_id_check;
@@ -360,7 +363,7 @@ $q$;
         </sql>
         <rollback>
             <sql splitStatements="false" stripComments="false">
-DO $g$ BEGIN IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these CHECKs are the ones its on_complete relies on and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these CHECKs are the ones its on_complete relies on and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
             </sql>
             <sql splitStatements="false" stripComments="false">
 DO $q$
@@ -395,7 +398,7 @@ $v$;
         </sql>
         <rollback>
             <sql splitStatements="false" stripComments="false">
-DO $g$ BEGIN IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these CHECKs are the ones its on_complete relies on and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these CHECKs are the ones its on_complete relies on and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
             </sql>
             <sql splitStatements="true" stripComments="false">
 ALTER TABLE nexus.catalog_collections DROP CONSTRAINT IF EXISTS catalog_collections_superseded_by_id_check;

@@ -12,7 +12,99 @@
 -- or completed and do not run again, so validate them by hand (the constraint clause of ALTER TABLE) before RDR-229 P4.1 is armed.
 -- catalog_collections_superseded_by_id_check is held back, with a NOTICE, while a tombstone with a blank model_version
 -- has no superseded_by_id (vectors-068-19's precondition): run this script again once D2's repair move has completed.
+--
+-- RDR-229 P4.1 (nexus-p2m1x.35, S4 of the A6/A7 critique): it REFUSES with SQLSTATE 55000, before it adds anything, when the
+-- registry of moves holds a row labelled rdr229-p41-drop (the down-step refuses on the same row, under the same lock, so a
+-- store that registered the move was never down-stepped), or when the table of a CHECK exists and the name column that CHECK
+-- compares has been dropped: the CHECK would read a column that is gone (42703), and a P3.1 CHECK on a store past the drop
+-- has nothing left to say. Like the down-step it takes the registration's advisory lock first.
 SET LOCAL lock_timeout = '5s';
+DO $refuse$
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0));
+    IF to_regclass('nexus.data_moves') IS NOT NULL THEN
+        IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN
+            RAISE EXCEPTION 'rdr229 re-add refused: the P4.1 drop move (rdr229-p41-drop) is registered, so no P3.1 CHECK is added back; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000';
+        END IF;
+    END IF;
+END
+$refuse$;
+DO $absent$
+BEGIN
+    IF to_regclass('nexus.catalog_collections') IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = to_regclass('nexus.catalog_collections') AND attname = 'superseded_by' AND NOT attisdropped) THEN
+        RAISE EXCEPTION 'rdr229 re-add refused: nexus.catalog_collections.superseded_by is absent, the P3.1 CHECK that compares it cannot be added back' USING ERRCODE = '55000';
+    END IF;
+    IF to_regclass('nexus.chunks') IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = to_regclass('nexus.chunks') AND attname = 'collection' AND NOT attisdropped) THEN
+        RAISE EXCEPTION 'rdr229 re-add refused: nexus.chunks.collection is absent, the P3.1 CHECK that compares it cannot be added back' USING ERRCODE = '55000';
+    END IF;
+    IF to_regclass('nexus.taxonomy_centroids') IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = to_regclass('nexus.taxonomy_centroids') AND attname = 'collection' AND NOT attisdropped) THEN
+        RAISE EXCEPTION 'rdr229 re-add refused: nexus.taxonomy_centroids.collection is absent, the P3.1 CHECK that compares it cannot be added back' USING ERRCODE = '55000';
+    END IF;
+    IF to_regclass('nexus.catalog_document_chunks') IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = to_regclass('nexus.catalog_document_chunks') AND attname = 'collection' AND NOT attisdropped) THEN
+        RAISE EXCEPTION 'rdr229 re-add refused: nexus.catalog_document_chunks.collection is absent, the P3.1 CHECK that compares it cannot be added back' USING ERRCODE = '55000';
+    END IF;
+    IF to_regclass('nexus.chunk_orphaned_at') IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = to_regclass('nexus.chunk_orphaned_at') AND attname = 'collection' AND NOT attisdropped) THEN
+        RAISE EXCEPTION 'rdr229 re-add refused: nexus.chunk_orphaned_at.collection is absent, the P3.1 CHECK that compares it cannot be added back' USING ERRCODE = '55000';
+    END IF;
+    IF to_regclass('nexus.topic_assignments') IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = to_regclass('nexus.topic_assignments') AND attname = 'source_collection' AND NOT attisdropped) THEN
+        RAISE EXCEPTION 'rdr229 re-add refused: nexus.topic_assignments.source_collection is absent, the P3.1 CHECK that compares it cannot be added back' USING ERRCODE = '55000';
+    END IF;
+    IF to_regclass('nexus.document_aspects') IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = to_regclass('nexus.document_aspects') AND attname = 'collection' AND NOT attisdropped) THEN
+        RAISE EXCEPTION 'rdr229 re-add refused: nexus.document_aspects.collection is absent, the P3.1 CHECK that compares it cannot be added back' USING ERRCODE = '55000';
+    END IF;
+    IF to_regclass('nexus.topics') IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = to_regclass('nexus.topics') AND attname = 'collection' AND NOT attisdropped) THEN
+        RAISE EXCEPTION 'rdr229 re-add refused: nexus.topics.collection is absent, the P3.1 CHECK that compares it cannot be added back' USING ERRCODE = '55000';
+    END IF;
+    IF to_regclass('nexus.taxonomy_meta') IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = to_regclass('nexus.taxonomy_meta') AND attname = 'collection' AND NOT attisdropped) THEN
+        RAISE EXCEPTION 'rdr229 re-add refused: nexus.taxonomy_meta.collection is absent, the P3.1 CHECK that compares it cannot be added back' USING ERRCODE = '55000';
+    END IF;
+    IF to_regclass('nexus.document_highlights') IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = to_regclass('nexus.document_highlights') AND attname = 'collection' AND NOT attisdropped) THEN
+        RAISE EXCEPTION 'rdr229 re-add refused: nexus.document_highlights.collection is absent, the P3.1 CHECK that compares it cannot be added back' USING ERRCODE = '55000';
+    END IF;
+    IF to_regclass('nexus.canary_query_ring') IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = to_regclass('nexus.canary_query_ring') AND attname = 'collection' AND NOT attisdropped) THEN
+        RAISE EXCEPTION 'rdr229 re-add refused: nexus.canary_query_ring.collection is absent, the P3.1 CHECK that compares it cannot be added back' USING ERRCODE = '55000';
+    END IF;
+    IF to_regclass('nexus.aspect_extraction_queue') IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = to_regclass('nexus.aspect_extraction_queue') AND attname = 'collection' AND NOT attisdropped) THEN
+        RAISE EXCEPTION 'rdr229 re-add refused: nexus.aspect_extraction_queue.collection is absent, the P3.1 CHECK that compares it cannot be added back' USING ERRCODE = '55000';
+    END IF;
+    IF to_regclass('nexus.catalog_documents') IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = to_regclass('nexus.catalog_documents') AND attname = 'physical_collection' AND NOT attisdropped) THEN
+        RAISE EXCEPTION 'rdr229 re-add refused: nexus.catalog_documents.physical_collection is absent, the P3.1 CHECK that compares it cannot be added back' USING ERRCODE = '55000';
+    END IF;
+    IF to_regclass('nexus.chash_remap') IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = to_regclass('nexus.chash_remap') AND attname = 'source_collection' AND NOT attisdropped) THEN
+        RAISE EXCEPTION 'rdr229 re-add refused: nexus.chash_remap.source_collection is absent, the P3.1 CHECK that compares it cannot be added back' USING ERRCODE = '55000';
+    END IF;
+    IF to_regclass('nexus.chash_remap') IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = to_regclass('nexus.chash_remap') AND attname = 'target_collection' AND NOT attisdropped) THEN
+        RAISE EXCEPTION 'rdr229 re-add refused: nexus.chash_remap.target_collection is absent, the P3.1 CHECK that compares it cannot be added back' USING ERRCODE = '55000';
+    END IF;
+    IF to_regclass('nexus.pdf_pipeline') IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = to_regclass('nexus.pdf_pipeline') AND attname = 'collection' AND NOT attisdropped) THEN
+        RAISE EXCEPTION 'rdr229 re-add refused: nexus.pdf_pipeline.collection is absent, the P3.1 CHECK that compares it cannot be added back' USING ERRCODE = '55000';
+    END IF;
+    IF to_regclass('nexus.reembed_jobs') IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = to_regclass('nexus.reembed_jobs') AND attname = 'source_collection' AND NOT attisdropped) THEN
+        RAISE EXCEPTION 'rdr229 re-add refused: nexus.reembed_jobs.source_collection is absent, the P3.1 CHECK that compares it cannot be added back' USING ERRCODE = '55000';
+    END IF;
+    IF to_regclass('nexus.reembed_jobs') IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = to_regclass('nexus.reembed_jobs') AND attname = 'target_collection' AND NOT attisdropped) THEN
+        RAISE EXCEPTION 'rdr229 re-add refused: nexus.reembed_jobs.target_collection is absent, the P3.1 CHECK that compares it cannot be added back' USING ERRCODE = '55000';
+    END IF;
+END
+$absent$;
 DO $q$
 BEGIN
     IF to_regclass('nexus.catalog_collections') IS NOT NULL

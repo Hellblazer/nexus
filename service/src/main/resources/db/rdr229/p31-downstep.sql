@@ -20,9 +20,13 @@
 -- moves holds a row labelled rdr229-p41-drop, whatever that row's state: from the move's registration its on_complete relies
 -- on these CHECKs, and once it has completed the name columns they name are gone. psql --single-transaction with ON_ERROR_STOP
 -- then stops with SQLSTATE 55000 and changes nothing. If the pause was already applied, release it with the unpause.
+-- The guard takes pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0))
+-- first, the lock the registration of that move takes too, so a registration cannot land between the check and the commit of the drops.
+-- The label is matched exactly and is the plan's: Phase B's accept line pins P41DropMove.LABEL to rdr229-p41-drop.
 SET LOCAL lock_timeout = '5s';
 DO $refuse$
 BEGIN
+    PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0));
     IF to_regclass('nexus.data_moves') IS NOT NULL THEN
         IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN
             RAISE EXCEPTION 'rdr229 down-step refused: the P4.1 drop move (rdr229-p41-drop) is registered, so the CHECKs this script removes are the ones its on_complete relies on, and once it completes the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000';

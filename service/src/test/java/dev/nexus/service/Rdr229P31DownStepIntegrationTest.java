@@ -260,7 +260,8 @@ class Rdr229P31DownStepIntegrationTest {
 
     // ---- RDR-229 P4.1 (P41-A7, nexus-p2m1x.35, plan K5): the refusals -------------------------------------------------------------------
 
-    private static final String P41_DROP = "rdr229-p41-drop";
+    private static final String P41_DROP = dev.nexus.service.db.P41DropGuard.LABEL;
+    private static final String READD = "db/changelog-test/db.changelog-test-p31-readd.xml";
 
     /** Each listed constraint name with the number of pg_constraint rows (parent and leaf copies) that bear it. */
     private Map<String, Integer> listedConstraintRows() throws IOException {
@@ -270,7 +271,12 @@ class Rdr229P31DownStepIntegrationTest {
     }
 
     private void registerMove(String label, java.util.function.Consumer<org.jooq.InsertSetMoreStep<dev.nexus.service.jooq.nexus.tables.records.DataMovesRecord>> more) {
-        var step = ctx.insertInto(DATA_MOVES)
+        registerMoveOn(ctx, label, more);
+    }
+
+    private static void registerMoveOn(DSLContext on, String label,
+                                       java.util.function.Consumer<org.jooq.InsertSetMoreStep<dev.nexus.service.jooq.nexus.tables.records.DataMovesRecord>> more) {
+        var step = on.insertInto(DATA_MOVES)
             .set(DATA_MOVES.LABEL, label)
             .set(DATA_MOVES.TEMPLATE, "the template text of a move")
             .set(DATA_MOVES.DRIVING_SCHEMA, "nexus")
@@ -352,5 +358,90 @@ class Rdr229P31DownStepIntegrationTest {
             else assertThat(outcome).as("the rollback of %s without the drop move", id).isEqualTo("ok");
         }
         assertThat(listedConstraintRows().values()).as("without the drop move the rollbacks drop every listed constraint").containsOnly(0);
+    }
+
+    // ---- the registration lock (nexus-p2m1x.35, agreed with linda; S1 of the A6/A7 critique) -----------------------------------------
+
+    private void runReadd() throws Exception {
+        PgContainerHelper.runSuperuserTestChangelog(su, READD, "databasechangelog_test_p31_readd", Map.of());
+    }
+
+    /**
+     * A registration in flight: another connection takes the registration lock, the way Phase B's registration will, and the guard under
+     * test starts on this one. It must WAIT (an unlocked guard would read an empty data_moves and go on to drop the CHECKs), then, once the
+     * registration commits, see its row and refuse with 55000 and change nothing.
+     */
+    private String guardWaitsForARegistrationInFlight(Action guard) throws Exception {
+        Map<String, Integer> before = listedConstraintRows();
+        try (Connection registrar = pg.createConnection("")) {
+            registrar.setAutoCommit(false);
+            DSLContext on = DSL.using(registrar, SQLDialect.POSTGRES);
+            dev.nexus.service.db.P41DropGuard.lockRegistration(on);
+            registerMoveOn(on, P41_DROP, m -> { });   // inserted, not committed: the guard cannot see it
+            var pool = java.util.concurrent.Executors.newSingleThreadExecutor();
+            try {
+                var outcome = pool.submit(() -> sqlState(guard));
+                Thread.sleep(1200);
+                assertThat(outcome.isDone()).as("the guard waits on the registration lock, it does not read data_moves past it").isFalse();
+                registrar.commit();
+                String result = outcome.get(30, java.util.concurrent.TimeUnit.SECONDS);
+                assertThat(listedConstraintRows()).as("a guard that waited and then refused changed nothing").isEqualTo(before);
+                return result;
+            } finally {
+                pool.shutdownNow();
+                ctx.deleteFrom(DATA_MOVES).where(DATA_MOVES.LABEL.eq(P41_DROP)).execute();
+            }
+        }
+    }
+
+    @Test
+    void theDownStepTakesTheRegistrationLockBeforeItLooksAtDataMoves() throws Exception {
+        assertThat(guardWaitsForARegistrationInFlight(this::runDownStep)).startsWith("55000").contains("down-step refused");
+    }
+
+    @Test
+    void theReaddTakesTheRegistrationLockBeforeItLooksAtDataMoves() throws Exception {
+        runDownStep();   // the re-add follows a down-step that ran
+        assertThat(guardWaitsForARegistrationInFlight(this::runReadd)).startsWith("55000").contains("re-add refused");
+    }
+
+    @Test
+    void everyVectors068RollbackGuardTakesTheRegistrationLockBeforeItLooksAtDataMoves() throws Exception {
+        int tried = 0;
+        for (int i = 1; i <= 19; i++) {
+            if (i == 2 || i == 17) continue;
+            String id = "vectors-068-" + i;
+            assertThat(guardWaitsForARegistrationInFlight(() -> PgContainerHelper.replayChangesetRollback(su, P31CheckReplay.CHANGELOG, id)))
+                .as(id).startsWith("55000").contains("rollback refused");
+            tried++;
+        }
+        assertThat(tried).as("non-vacuity").isEqualTo(17);
+    }
+
+    // ---- the re-add refuses on a store past the drop (S4 of the critique) ------------------------------------------------------------
+
+    @Test
+    void theReaddRefusesOnceTheP41DropMoveIsRegistered_andAddsNothing() throws Exception {
+        runDownStep();
+        assertThat(listedConstraintRows().values()).containsOnly(0);
+        registerMove(P41_DROP, m -> { });
+        try {
+            assertThat(sqlState(this::runReadd)).startsWith("55000").contains("re-add refused").contains(P41_DROP);
+            assertThat(listedConstraintRows().values()).as("a refused re-add adds no CHECK").containsOnly(0);
+        } finally {
+            ctx.deleteFrom(DATA_MOVES).where(DATA_MOVES.LABEL.eq(P41_DROP)).execute();
+        }
+        assertThat(sqlState(this::runReadd)).as("without the row it runs as before").isEqualTo("ok");
+        assertThat(listedConstraintRows().values().stream().filter(n -> n > 0).count()).as("non-vacuity: the CHECKs are back").isGreaterThan(15);
+    }
+
+    @Test
+    void theReaddRefusesWhenANameColumnOfAnExistingTableIsGone_andAddsNothing() throws Exception {
+        runDownStep();
+        // a store past the drop of one name column: the down-step removed the CHECK that named it, so the drop goes through
+        ctx.alterTable(DSL.table(DSL.name("nexus", "topics"))).dropColumn(DSL.field(DSL.name("collection"))).cascade().execute();
+        assertThat(PgCatalogProbes.columnExists(ctx, "nexus", "topics", "collection")).as("non-vacuity: the column is gone").isFalse();
+        assertThat(sqlState(this::runReadd)).startsWith("55000").contains("re-add refused").contains("nexus.topics.collection is absent");
+        assertThat(listedConstraintRows().values()).as("a refused re-add adds no CHECK, not even the ones before the absent column").containsOnly(0);
     }
 }

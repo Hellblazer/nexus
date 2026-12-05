@@ -68,13 +68,43 @@ REVALIDATE_END = "<!-- p41-revalidate:end -->"
 # What paused_by says, so the unpause releases only the rows this procedure paused and never an operator's own hold.
 PAUSED_BY = "rdr229 down-step"
 
-# RDR-229 P4.1 (P41-A7, nexus-p2m1x.35, plan K5): the label the drop move registers under. From its registration the down-step refuses, and so
-# do the vectors-068 rollbacks (tests/test_rdr229_p31_downstep.py compares the changelog text with this constant).
+# RDR-229 P4.1 (P41-A7, nexus-p2m1x.35, plan K5): the label the drop move registers under. From its registration the down-step, the
+# re-add and the vectors-068 rollbacks refuse (tests/test_rdr229_p31_downstep.py compares the changelog text with this constant).
+# THE LABEL IS THE PLAN'S, EXACT-MATCHED (linda's decision): Phase B's accept line (T2 nexus/rdr229-p41-plan-2026-12-05) pins
+# P41DropMove.LABEL equal to P41_DROP_LABEL, to P41DropGuard.LABEL (the engine's copy, db/P41DropGuard.java) and to the text of every guard
+# generated here; until Phase B lands nothing registers a row under it, so the guards have nothing to refuse.
 P41_DROP_LABEL = "rdr229-p41-drop"
+# The advisory xact lock the registration of the drop move and every guard take FIRST (nexus-p2m1x.35, agreed with linda): the guard's
+# check of data_moves and the drops that follow it are one transaction, so without it a registration committing between the check and the
+# commit would leave a registered move and no CHECKs. The key is the repo's named-bigint form, pg_advisory_xact_lock(hashtextextended(name, 0))
+# (RestoreLoadLock); P41DropGuard.LOCK_KEY_NAME in the engine is the same text and a test pins the two.
+P41_LOCK_KEY_NAME = "nexus.p41_drop_registration"
+P41_LOCK_CALL = f"pg_advisory_xact_lock(hashtextextended('{P41_LOCK_KEY_NAME}', 0))"
 P41_REFUSAL = (
     "rdr229 down-step refused: the P4.1 drop move (" + P41_DROP_LABEL + ") is registered, so the CHECKs this script removes are the ones its "
     "on_complete relies on, and once it completes the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm"
 )
+P41_READD_REFUSAL = (
+    "rdr229 re-add refused: the P4.1 drop move (" + P41_DROP_LABEL + ") is registered, so no P3.1 CHECK is added back; "
+    "a rollback past P4.1 is the PITR point taken before the arm"
+)
+
+
+def p41_guard_lines(refusal: str) -> list[str]:
+    """The DO block every guard opens with: take the lock, then refuse when a row labelled rdr229-p41-drop exists, in any state."""
+    return [
+        "DO $refuse$",
+        "BEGIN",
+        f"    PERFORM {P41_LOCK_CALL};",
+        "    IF to_regclass('nexus.data_moves') IS NOT NULL THEN",
+        f"        IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = '{P41_DROP_LABEL}') THEN",
+        f"            RAISE EXCEPTION '{refusal}' USING ERRCODE = '55000';",
+        "        END IF;",
+        "    END IF;",
+        "END",
+        "$refuse$;",
+    ]
+
 
 # vectors-068-19's precondition, word for word (tests/test_rdr229_p31_downstep.py compares it with the changeset text).
 SUPERSEDED_HELD_BACK = "c.superseded_by <> '' AND c.superseded_by_id IS NULL AND c.model_version = ''"
@@ -152,16 +182,11 @@ def generate_down_step(list_text: str, p41_text: str | None = None) -> str:
         f"-- moves holds a row labelled {P41_DROP_LABEL}, whatever that row's state: from the move's registration its on_complete relies",
         "-- on these CHECKs, and once it has completed the name columns they name are gone. psql --single-transaction with ON_ERROR_STOP",
         "-- then stops with SQLSTATE 55000 and changes nothing. If the pause was already applied, release it with the unpause.",
+        f"-- The guard takes {P41_LOCK_CALL}",
+        "-- first, the lock the registration of that move takes too, so a registration cannot land between the check and the commit of the drops.",
+        f"-- The label is matched exactly and is the plan's: Phase B's accept line pins P41DropMove.LABEL to {P41_DROP_LABEL}.",
         "SET LOCAL lock_timeout = '5s';",
-        "DO $refuse$",
-        "BEGIN",
-        "    IF to_regclass('nexus.data_moves') IS NOT NULL THEN",
-        f"        IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = '{P41_DROP_LABEL}') THEN",
-        f"            RAISE EXCEPTION '{P41_REFUSAL}' USING ERRCODE = '55000';",
-        "        END IF;",
-        "    END IF;",
-        "END",
-        "$refuse$;",
+        *p41_guard_lines(P41_REFUSAL),
     ]
     lines += [f"ALTER TABLE IF EXISTS nexus.{table} DROP CONSTRAINT IF EXISTS {constraint};" for table, constraint in rows]
     return "\n".join(lines) + "\n"
@@ -197,8 +222,29 @@ def generate_readd(list_text: str, p41_text: str | None = None) -> str:
         "-- or completed and do not run again, so validate them by hand (the constraint clause of ALTER TABLE) before RDR-229 P4.1 is armed.",
         "-- catalog_collections_superseded_by_id_check is held back, with a NOTICE, while a tombstone with a blank model_version",
         "-- has no superseded_by_id (vectors-068-19's precondition): run this script again once D2's repair move has completed.",
+        "--",
+        "-- RDR-229 P4.1 (nexus-p2m1x.35, S4 of the A6/A7 critique): it REFUSES with SQLSTATE 55000, before it adds anything, when the",
+        f"-- registry of moves holds a row labelled {P41_DROP_LABEL} (the down-step refuses on the same row, under the same lock, so a",
+        "-- store that registered the move was never down-stepped), or when the table of a CHECK exists and the name column that CHECK",
+        "-- compares has been dropped: the CHECK would read a column that is gone (42703), and a P3.1 CHECK on a store past the drop",
+        "-- has nothing left to say. Like the down-step it takes the registration's advisory lock first.",
         "SET LOCAL lock_timeout = '5s';",
+        *p41_guard_lines(P41_READD_REFUSAL),
+        "DO $absent$",
+        "BEGIN",
     ]
+    checked = []
+    for table, name_column, _id_column, _constraint, kind in all_rows(list_text, p41_text):
+        if kind == "NOT_NULL" or name_column == "-" or (table, name_column) in checked:
+            continue
+        checked.append((table, name_column))
+        lines += [
+            f"    IF to_regclass('nexus.{table}') IS NOT NULL",
+            f"       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = to_regclass('nexus.{table}') AND attname = '{name_column}' AND NOT attisdropped) THEN",
+            f"        RAISE EXCEPTION 'rdr229 re-add refused: nexus.{table}.{name_column} is absent, the P3.1 CHECK that compares it cannot be added back' USING ERRCODE = '55000';",
+            "    END IF;",
+        ]
+    lines += ["END", "$absent$;"]
     for table, name_column, id_column, constraint, kind in all_rows(list_text, p41_text):
         expression = check_expression(name_column, id_column, kind)
         add = f"ALTER TABLE nexus.{table} ADD CONSTRAINT {constraint} CHECK ({expression}) NOT VALID;"
