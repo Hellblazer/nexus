@@ -98,6 +98,26 @@ _NEW = "knowledge__new"
 _SRC = "doc.md"
 
 
+def _register(*names: str) -> None:
+    """Register the collections in the registry. A fresh store has latched gate 3 (RDR-229 P4.0), so a document_aspects row follows its
+    collection's id and the registry is where a rename starts."""
+    import nexus.corpus as corpus
+    from nexus.catalog.http_catalog_client import HttpCatalogClient
+
+    with HttpCatalogClient() as cat:
+        for name in names:
+            cat.register_collection(name, **corpus.collection_registration_kwargs(name))
+
+
+def _rename_in_registry(old: str, new: str) -> None:
+    """The registry renames the label first; the T2 cascade after it is then the no-op that checks the label moved (409
+    ``rename_not_in_registry`` when it has not, test_collection_rename.py TestDocumentAspectsRename)."""
+    from nexus.catalog.http_catalog_client import HttpCatalogClient
+
+    with HttpCatalogClient() as cat:
+        cat.rename_collection_cascade(old, new)
+
+
 # ── Scenario 2a: complete_aspect's two writes are never split by a cascade ────
 
 
@@ -120,7 +140,9 @@ class TestCompleteAspectCascadeAtomicity:
         db_path = tmp_path / "memory.db"
         db = _make_db(db_path)
         try:
+            _register(_OLD)
             db.complete_aspect(_aspect_fields(_OLD, _SRC))
+            _rename_in_registry(_OLD, _NEW)
             db.rename_collection_cascade(old=_OLD, new=_NEW)
         finally:
             db.close()
@@ -143,6 +165,7 @@ class TestCompleteAspectCascadeAtomicity:
         db_path = tmp_path / "memory.db"
         db = _make_db(db_path)
         try:
+            _register(_OLD)
 
             mid_call = threading.Event()
             may_proceed = threading.Event()
@@ -185,6 +208,7 @@ class TestCompleteAspectCascadeAtomicity:
             )
 
             # complete_aspect ran fully; now run the (previously blocked) cascade.
+            _rename_in_registry(_OLD, _NEW)
             db.rename_collection_cascade(old=_OLD, new=_NEW)
         finally:
             db.close()
