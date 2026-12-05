@@ -334,16 +334,15 @@ def retired_no_successor_message(name: str) -> str:
 
 
 def retired_no_successor_error_from_body(status: int | None, body: Any) -> RetiredNoSuccessorError | None:
-    """The typed error for the engine's 409 ``collection_superseded`` body that names a retired collection and no
-    successor, else None.
+    """The typed error for the engine's 409 body that names a retired collection and no successor, else None.
 
-    Keyed on the status, ``reason == "collection_superseded"``, a non-empty ``collection``, and NO ``superseded_by`` and
-    NO ``successor_collection_id`` (absent, null or empty): a body that names a successor is
-    :func:`superseded_write_error_from_body`'s, and every other 409 is left to its own handler.
+    Keyed on the status, ``reason`` being ``retired_no_successor`` or ``collection_superseded``, a non-empty
+    ``collection``, and NO ``superseded_by`` and NO ``successor_collection_id`` (absent, null or empty): a body that
+    names a successor is :func:`superseded_write_error_from_body`'s, and every other 409 is left to its own handler.
 
-    THE SEAM for the engine's RETIRED_NO_SUCCESSOR reason marker. Today the no-successor case is recognised by the absence
-    of a successor in a ``collection_superseded`` body. When the engine names it with an explicit reason, this is the one
-    place that reads it (every transport calls this function); the marker is deliberately NOT parsed yet."""
+    The one place that reads the engine's RETIRED_NO_SUCCESSOR reason marker (every transport calls this function). An
+    engine that predates the marker sends ``collection_superseded`` with no successor fields; that body is read the same
+    way."""
     from nexus.db.engine_reasons import COLLECTION_SUPERSEDED_REASON, RETIRED_NO_SUCCESSOR_REASON, error_reason  # noqa: PLC0415 — deferred: this module stays import-free for the CLI boundary
 
     # The engine's explicit reason (RETIRED_NO_SUCCESSOR_REASON) and the earlier body, which kept collection_superseded with no successor fields.
