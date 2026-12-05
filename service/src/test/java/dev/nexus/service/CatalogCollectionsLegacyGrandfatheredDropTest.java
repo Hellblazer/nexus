@@ -133,7 +133,7 @@ class CatalogCollectionsLegacyGrandfatheredDropTest {
                     assertThat(ctx.fetchExists(DSL.selectOne().from(DSL.table(DSL.name("pg_catalog", "pg_policy")))
                         .where(DSL.field(DSL.name("polname"), String.class).eq("catalog_collections_owner_read"))))
                         .as("premise: the walk to the drop installed the owner-read policy for the migrating role").isTrue();
-                    ctx.execute("DROP POLICY catalog_collections_owner_read ON nexus.catalog_collections");
+                    PgContainerHelper.dropPolicy(su, CATALOG_COLLECTIONS, "catalog_collections_owner_read");
                 }
 
                 assertThatCode(() -> SchemaMigrator.migrate(adminDs)).doesNotThrowAnyException();
@@ -142,8 +142,8 @@ class CatalogCollectionsLegacyGrandfatheredDropTest {
                     assertThat(PgCatalogProbes.columnExists(ctx, "nexus", "catalog_collections", COLUMN))
                         .as("the registry is empty and the policy is gone: the migrating role cannot tell, so the drop is skipped").isTrue();
                     assertThat(changesetRecorded(su, DROP_CHANGESET)).as("a CONTINUE skip records nothing").isFalse();
-                    ctx.execute("CREATE POLICY catalog_collections_owner_read ON nexus.catalog_collections "
-                        + "FOR SELECT TO " + ADMIN_ROLE + " USING (true)");
+                    PgContainerHelper.createPolicyUsingTrue(su, CATALOG_COLLECTIONS, "catalog_collections_owner_read",
+                        PgContainerHelper.PolicyKind.PERMISSIVE, "SELECT", ADMIN_ROLE);
                 }
 
                 // The policy is back: the next boot sees the empty registry and drops.
