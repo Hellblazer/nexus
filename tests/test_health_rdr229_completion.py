@@ -362,7 +362,10 @@ def test_a_floor_that_names_data_move_libraries_says_a_lock_timeout_install_need
     row = _by_label(_check(_floor_status(False, "gate3_latch", "data_move_libraries")))[BOOT_FLOOR_LABEL]
     assert row.warn and not row.ok
     assert any("lock timeout" in f and "restart the engine" in f for f in row.fix_suggestions)
-    assert any("separate admin role" in f and "NX_DB_ADMIN_USER" in f for f in row.fix_suggestions)
+    assert any("separate admin role" in f and all(n in f for n in ("NX_DB_ADMIN_URL", "NX_DB_ADMIN_USER", "NX_DB_ADMIN_PASS")) and "NX_DB_ADMIN_PASSWORD" not in f
+               for f in row.fix_suggestions), "the three variables the engine reads"
+    assert "hold rows" not in row.detail, "the evidence is blocks in the storage, which a store emptied by deletes also has"
+    assert any("vacuum" in f for f in row.fix_suggestions), "a store emptied by deletes holds until vacuum truncates it, and the text says so"
 
 
 def test_a_floor_that_waits_for_something_else_is_information_and_a_held_floor_has_no_row():
