@@ -21,7 +21,12 @@ import java.util.Optional;
  *     Until then a rename is refused naming {@code name_key_drop_move}.</li>
  * <li>Only then does a rename run the one-row path.</li>
  * </ol>
- * So {@link #reach}: boot; wait for the stamp moves; restart; wait for gate 3 to latch and readiness {@link Missing#NONE}; hand the engine back.
+ * <p><b>Which store this models.</b> The sequence above is the one a walk takes when the stamp moves are still open after boot 1's walk. Since
+ * RDR-229 P4.0 option C (vectors-087) a FRESH install's walk completes them itself, applies the P3.5b changesets in boot 1 and latches gate 3 there,
+ * with no restart ({@code Rdr229FreshInstallRenameRestartTest}). The test containers start with that step off ({@code PgContainerRecipe}), so an
+ * engine built here keeps the sequence above, as it does over a store that has rows, unless a test calls {@link Rdr229RenameEngine#completeOnEmpty}.
+ *
+ * <p>So {@link #reach}: boot; wait for the stamp moves; restart; wait for gate 3 to latch and readiness {@link Missing#NONE}; hand the engine back.
  * The wire view of the readiness is {@code GET /v1/status} {@code rdr229_completion.rename_missing}. Gate 3's PCI-coverage clause stays simulated
  * at its input ({@link Rdr229RenameEngine}): the harness has no vector repository, and a store with nothing to index satisfies it in production too.
  *
