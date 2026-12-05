@@ -25,9 +25,13 @@ import java.util.Set;
  * <p><b>Boot 1 now.</b> Every P3.5b changeset is in {@code databasechangelog} when the walk returns, with no worker running; no
  * {@code rdr229-restart} {@code boot_work} entry is published; gate 3 latches in the same process once the id-unique-index pass has built its indexes,
  * the engine registers the name-key drop move and the worker completes it; and a rename is the one-row path (same collection id,
- * {@code ids_stable} true). A store with rows keeps today's path ({@link Rdr229CompleteOnEmptyTest}, {@link Rdr229P35HalfStampedStoreTest}).
+ * {@code ids_stable} true). The scope is the stamp moves only: the re-own move stays open in boot 1 and so does the tuple unique index that waits
+ * for it; the worker completes the move and the next boot's walk builds the index. A store with rows keeps today's path ({@link Rdr229CompleteOnEmptyTest}, {@link Rdr229P35HalfStampedStoreTest}).
  */
 class Rdr229FreshInstallRenameRestartTest {
+
+    private static final String REOWN = "rdr229-reown-repo-stems-from-curator";
+    private static final String TUPLE_INDEX = "catalog_collections_live_tuple_uq";
 
     private static String coll(String owner, int version) {
         return "knowledge__" + owner + "__minilm-l6-v2-384__v" + version;
@@ -35,7 +39,7 @@ class Rdr229FreshInstallRenameRestartTest {
 
     @Test
     void aFreshInstall_appliesEveryP35bChangesetInBoot1_latchesGate3WithoutARestart_andRenamesOneRow() throws Exception {
-        try (var engine = new Rdr229RenameEngine().completeOnEmpty(true)) {
+        try (var engine = new Rdr229RenameEngine().completeOnEmpty(true).workerAtBoot(false)) {
             engine.boot();
             Set<String> ids = Rdr229RenameEngine.p35bIds();
             assertThat(ids).as("non-vacuity: the P3.5b changeset list is not empty").isNotEmpty();
@@ -45,6 +49,15 @@ class Rdr229FreshInstallRenameRestartTest {
                 .containsAll(ids);
             assertThat(engine.appliedChangesets()).as("and the vectors-084 changesets gate 3 waits for")
                 .contains("vectors-084-1", "vectors-084-2", "vectors-084-3");
+
+            // the scope is the stamp moves: the re-own move is not one, so the walk leaves it open (no worker has run yet, so this is the walk's doing)
+            // and collections-001-2 waits for it, so the tuple unique index is not built in boot 1
+            assertThat(engine.<Boolean>su(ctx -> ctx.fetchExists(DSL.table(DSL.name("nexus", "data_moves")),
+                DSL.field(DSL.name("label"), String.class).eq(REOWN).and(DSL.field(DSL.name("completed_at")).isNull()))))
+                .as("boot 1: the re-own move is registered and still open (not a stamp move)").isTrue();
+            assertThat(engine.<Boolean>su(ctx -> PgCatalogProbes.indexExists(ctx, "nexus", TUPLE_INDEX)))
+                .as("boot 1: the tuple unique index is not built: the re-own move is outside the complete-on-empty scope").isFalse();
+            engine.startWorker();
 
             // no restart is asked for, now or later
             assertThat(engine.restartEntryPresent()).as("boot 1: boot_work does not ask for a restart").isFalse();
@@ -74,6 +87,17 @@ class Rdr229FreshInstallRenameRestartTest {
             assertThat(engine.body(one).path("ids_stable").asBoolean(false)).as("boot 1: the id survived").isTrue();
             assertThat(engine.<Long>su(ctx -> Rdr229RenameChecks.registryId(ctx, tenant, coll("r9a", 2))))
                 .as("boot 1: the same id under the new label (one-row rename)").isEqualTo(id);
+
+            // the worker completes the re-own move, and the next boot's walk builds the index that waited for it
+            assertThat(Rdr229RenameEngine.await(Rdr229RenameRestartPrecondition.LATCH_WAIT, () -> engine.<Boolean>su(ctx -> ctx.fetchExists(
+                DSL.table(DSL.name("nexus", "data_moves")),
+                DSL.field(DSL.name("label"), String.class).eq(REOWN).and(DSL.field(DSL.name("completed_at")).isNotNull())))))
+                .as("the worker completes the re-own move").isTrue();
+            assertThat(engine.<Boolean>su(ctx -> PgCatalogProbes.indexExists(ctx, "nexus", TUPLE_INDEX)))
+                .as("still absent before the restart: only a walk builds it").isFalse();
+            engine.workerAtBoot(true).restart();
+            assertThat(engine.<Boolean>su(ctx -> PgCatalogProbes.indexExists(ctx, "nexus", TUPLE_INDEX)))
+                .as("after the restart: the tuple unique index is present (boot 2 builds it)").isTrue();
         }
     }
 
