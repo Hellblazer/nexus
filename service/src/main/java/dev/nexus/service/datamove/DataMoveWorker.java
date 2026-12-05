@@ -513,22 +513,6 @@ public final class DataMoveWorker implements AutoCloseable {
     /** What {@link #finishedOnEmpty} found: the move was finished here; the probe saw rows in the table; or the move is not eligible and nothing was seen. */
     private enum EmptyFinish { FINISHED, SAW_ROWS, NOT_ELIGIBLE }
 
-    /**
-     * RDR-229 P4.0 (nexus-p2m1x.34, Sam 2026-12-05, ask {@code rdr229-p40-noworker}): with no worker libraries, finishes a move on
-     * {@link #EMPTY_STORE_FINISHABLE} whose driving table is EMPTY, through the verifying finisher and no run (a run over no row makes no chunk).
-     * The same switch and the same read guard as the walk's complete-on-empty step ({@code vectors-087}): {@code nexus.complete_move_on_empty}
-     * off leaves every move to the libraries, and {@code nexus.data_move_reads_every_row} says whether this session's emptiness read sees every
-     * tenant's rows (row-level security can narrow it, and a narrowed read of a full table says empty); where it is narrowed the emptiness is proved from
-     * the table's storage instead ({@link StorageProof}, the one-role posture). The move's own verification and
-     * {@code on_complete} run as they do after a run, so a swap's DDL and the drop move's key drops are the reviewed finisher's, never text this
-     * method runs.
-     *
-     * @return FINISHED when the move was finished here (completed, or left to its own retry by the finisher); SAW_ROWS when the probe read the table
-     *         whole and found a row, or, where the read is narrowed, the table's heap has blocks ({@link StorageProof}), which may be space an
-     *         earlier delete left: the move needs the libraries;
-     *         NOT_ELIGIBLE for everything else (the pass goes on to the preflight, which blocks
-     *         the move with the library install's reason)
-     */
     private static String currentSetting(DSLContext ctx, String name) {
         return ctx.select(DSL.function("current_setting", SQLDataType.VARCHAR, DSL.val(name))).fetchOne(0, String.class);
     }
@@ -547,6 +531,22 @@ public final class DataMoveWorker implements AutoCloseable {
     private static final String EMPTY_PROBE_LOCK_TIMEOUT = "5s";
     private static final String EMPTY_PROBE_STATEMENT_TIMEOUT = "60s";
 
+    /**
+     * RDR-229 P4.0 (nexus-p2m1x.34, Sam 2026-12-05, ask {@code rdr229-p40-noworker}): with no worker libraries, finishes a move on
+     * {@link #EMPTY_STORE_FINISHABLE} whose driving table is EMPTY, through the verifying finisher and no run (a run over no row makes no chunk).
+     * The same switch and the same read guard as the walk's complete-on-empty step ({@code vectors-087}): {@code nexus.complete_move_on_empty}
+     * off leaves every move to the libraries, and {@code nexus.data_move_reads_every_row} says whether this session's emptiness read sees every
+     * tenant's rows (row-level security can narrow it, and a narrowed read of a full table says empty); where it is narrowed the emptiness is proved from
+     * the table's storage instead ({@link StorageProof}, the one-role posture). The move's own verification and
+     * {@code on_complete} run as they do after a run, so a swap's DDL and the drop move's key drops are the reviewed finisher's, never text this
+     * method runs.
+     *
+     * @return FINISHED when the move was finished here (completed, or left to its own retry by the finisher); SAW_ROWS when the probe read the table
+     *         whole and found a row, or, where the read is narrowed, the table's heap has blocks ({@link StorageProof}), which may be space an
+     *         earlier delete left: the move needs the libraries;
+     *         NOT_ELIGIBLE for everything else (the pass goes on to the preflight, which blocks
+     *         the move with the library install's reason)
+     */
     private EmptyFinish finishedOnEmpty(DataMove move, AdminDdlSession session) {
         if (!finishableOnEmpty(move.label())) {
             return EmptyFinish.NOT_ELIGIBLE;
