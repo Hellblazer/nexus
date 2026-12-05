@@ -21,7 +21,9 @@
     child whose chunk exists. On those three tables the lookup is: the stored name of the chunk of (tenant, id, chash, embedding_model) when there is one,
     else the registry's label (a chunk written later in the same transaction or statement; the chunk key is checked at the end). A child written by id alone
     for an existing chunk is filled by vectors-079 first; this trigger fills what 079 did not (a chunk it could not see) and re-decides an UPDATE that moved
-    the id, which 079's early return leaves alone.
+    the id, which 079's early return leaves alone. The chunk row it reads is taken FOR KEY SHARE (A1 round 2, review S2): the lock is held to the end of the
+    child write's transaction, so a concurrent UPDATE of the chunk's key columns or DELETE of the chunk waits for the child instead of slipping between the read
+    of the stored name and the write of the row that carries it (A3b's rename race). The writer already holds UPDATE on nexus.chunks, which a row lock needs.
 
     WHAT IT DOES NOT TOUCH. A writer that supplies both name and id is unchanged, as is every stamp (the stamp sets the id from the name; the lookup
     returns the same name). The vectors-079 triggers on the three chunk-family children (trg_<table>_name_from_chunk) sort before these (name from
@@ -130,7 +132,7 @@ DROP FUNCTION IF EXISTS nexus.taxonomy_centroids_name_from_id();
     </changeSet>
 
     <changeSet id="vectors-090-3" author="nexus-p2m1x.35">
-        <comment>nexus.catalog_document_chunks (RDR-229 P4.1 step 0, A3a): the W-B trigger trg_catalog_document_chunks_name_from_id and its function nexus.catalog_document_chunks_name_from_id(). A BEFORE INSERT OR UPDATE row trigger sets collection from the registry by id when the id is set and the name is NULL or '' or an UPDATE moved the id and left the name, so a writer can write the id only. SECURITY INVOKER, EXECUTE revoked from PUBLIC. DATA EFFECT: none. A function and a trigger definition; no row of any table is read or written. Dropped with the name column in P4.1. The rollback drops the trigger and the function.</comment>
+        <comment>nexus.catalog_document_chunks (RDR-229 P4.1 step 0, A3a): the W-B trigger trg_catalog_document_chunks_name_from_id and its function nexus.catalog_document_chunks_name_from_id(). A BEFORE INSERT OR UPDATE row trigger sets collection from the registry by id when the id is set and the name is NULL or '' or an UPDATE moved the id and left the name, so a writer can write the id only. On this chunk child the name is the stored name of the chunk of (tenant, id, chash, embedding_model) when one exists (the chunk's key is by name and a one-row rename leaves the chunk under its old label, as vectors-079 decides), and the registry's label only where no chunk is found; the chunk row is read FOR KEY SHARE, so it is held until the child write ends and a concurrent update or delete of its key waits. SECURITY INVOKER, EXECUTE revoked from PUBLIC. DATA EFFECT: none. A function and a trigger definition; no row of any table is read or written. Dropped with the name column in P4.1. The rollback drops the trigger and the function.</comment>
         <sql splitStatements="false" stripComments="false"><![CDATA[
 SET LOCAL lock_timeout = '5s';
 
@@ -145,12 +147,14 @@ BEGIN
        AND (NEW.collection IS NULL OR NEW.collection = ''
             OR (TG_OP = 'UPDATE' AND NEW.collection_id IS DISTINCT FROM OLD.collection_id AND NEW.collection IS NOT DISTINCT FROM OLD.collection)) THEN
         -- the chunk of the row's collection and chash wins, as vectors-079's trigger decides (a one-row rename leaves the chunk under its
-        -- old label and the chunk key is by name); the registry's label is the answer only where no chunk is found
+        -- old label and the chunk key is by name); the registry's label is the answer only where no chunk is found. FOR KEY SHARE holds the
+        -- chunk row until this child write ends, so a concurrent rename or delete of the chunk key cannot slip between the read and the write
         SELECT ch.collection INTO v_name_0
           FROM nexus.chunks ch
          WHERE ch.tenant_id = NEW.tenant_id AND ch.collection_id = NEW.collection_id
            AND ch.chash = NEW.chash AND ch.embedding_model = NEW.embedding_model
-         LIMIT 1;
+         LIMIT 1
+           FOR KEY SHARE OF ch;
         IF NOT FOUND THEN
             SELECT r.name INTO v_name_0
               FROM nexus.catalog_collections r
@@ -179,7 +183,7 @@ DROP FUNCTION IF EXISTS nexus.catalog_document_chunks_name_from_id();
     </changeSet>
 
     <changeSet id="vectors-090-4" author="nexus-p2m1x.35">
-        <comment>nexus.chunk_orphaned_at (RDR-229 P4.1 step 0, A3a): the W-B trigger trg_chunk_orphaned_at_name_from_id and its function nexus.chunk_orphaned_at_name_from_id(). A BEFORE INSERT OR UPDATE row trigger sets collection from the registry by id when the id is set and the name is NULL or '' or an UPDATE moved the id and left the name, so a writer can write the id only. SECURITY INVOKER, EXECUTE revoked from PUBLIC. DATA EFFECT: none. A function and a trigger definition; no row of any table is read or written. Dropped with the name column in P4.1. The rollback drops the trigger and the function.</comment>
+        <comment>nexus.chunk_orphaned_at (RDR-229 P4.1 step 0, A3a): the W-B trigger trg_chunk_orphaned_at_name_from_id and its function nexus.chunk_orphaned_at_name_from_id(). A BEFORE INSERT OR UPDATE row trigger sets collection from the registry by id when the id is set and the name is NULL or '' or an UPDATE moved the id and left the name, so a writer can write the id only. On this chunk child the name is the stored name of the chunk of (tenant, id, chash, embedding_model) when one exists (the chunk's key is by name and a one-row rename leaves the chunk under its old label, as vectors-079 decides), and the registry's label only where no chunk is found; the chunk row is read FOR KEY SHARE, so it is held until the child write ends and a concurrent update or delete of its key waits. SECURITY INVOKER, EXECUTE revoked from PUBLIC. DATA EFFECT: none. A function and a trigger definition; no row of any table is read or written. Dropped with the name column in P4.1. The rollback drops the trigger and the function.</comment>
         <sql splitStatements="false" stripComments="false"><![CDATA[
 SET LOCAL lock_timeout = '5s';
 
@@ -194,12 +198,14 @@ BEGIN
        AND (NEW.collection IS NULL OR NEW.collection = ''
             OR (TG_OP = 'UPDATE' AND NEW.collection_id IS DISTINCT FROM OLD.collection_id AND NEW.collection IS NOT DISTINCT FROM OLD.collection)) THEN
         -- the chunk of the row's collection and chash wins, as vectors-079's trigger decides (a one-row rename leaves the chunk under its
-        -- old label and the chunk key is by name); the registry's label is the answer only where no chunk is found
+        -- old label and the chunk key is by name); the registry's label is the answer only where no chunk is found. FOR KEY SHARE holds the
+        -- chunk row until this child write ends, so a concurrent rename or delete of the chunk key cannot slip between the read and the write
         SELECT ch.collection INTO v_name_0
           FROM nexus.chunks ch
          WHERE ch.tenant_id = NEW.tenant_id AND ch.collection_id = NEW.collection_id
            AND ch.chash = NEW.chash AND ch.embedding_model = NEW.embedding_model
-         LIMIT 1;
+         LIMIT 1
+           FOR KEY SHARE OF ch;
         IF NOT FOUND THEN
             SELECT r.name INTO v_name_0
               FROM nexus.catalog_collections r
@@ -228,7 +234,7 @@ DROP FUNCTION IF EXISTS nexus.chunk_orphaned_at_name_from_id();
     </changeSet>
 
     <changeSet id="vectors-090-5" author="nexus-p2m1x.35">
-        <comment>nexus.topic_assignments (RDR-229 P4.1 step 0, A3a): the W-B trigger trg_topic_assignments_name_from_id and its function nexus.topic_assignments_name_from_id(). A BEFORE INSERT OR UPDATE row trigger sets source_collection from the registry by id when the id is set and the name is NULL or '' or an UPDATE moved the id and left the name, so a writer can write the id only. SECURITY INVOKER, EXECUTE revoked from PUBLIC. DATA EFFECT: none. A function and a trigger definition; no row of any table is read or written. Dropped with the name column in P4.1. The rollback drops the trigger and the function.</comment>
+        <comment>nexus.topic_assignments (RDR-229 P4.1 step 0, A3a): the W-B trigger trg_topic_assignments_name_from_id and its function nexus.topic_assignments_name_from_id(). A BEFORE INSERT OR UPDATE row trigger sets source_collection from the registry by id when the id is set and the name is NULL or '' or an UPDATE moved the id and left the name, so a writer can write the id only. On this chunk child the name is the stored name of the chunk of (tenant, id, doc_id, embedding_model) when one exists (the chunk's key is by name and a one-row rename leaves the chunk under its old label, as vectors-079 decides), and the registry's label only where no chunk is found; the chunk row is read FOR KEY SHARE, so it is held until the child write ends and a concurrent update or delete of its key waits. SECURITY INVOKER, EXECUTE revoked from PUBLIC. DATA EFFECT: none. A function and a trigger definition; no row of any table is read or written. Dropped with the name column in P4.1. The rollback drops the trigger and the function.</comment>
         <sql splitStatements="false" stripComments="false"><![CDATA[
 SET LOCAL lock_timeout = '5s';
 
@@ -243,12 +249,14 @@ BEGIN
        AND (NEW.source_collection IS NULL OR NEW.source_collection = ''
             OR (TG_OP = 'UPDATE' AND NEW.source_collection_id IS DISTINCT FROM OLD.source_collection_id AND NEW.source_collection IS NOT DISTINCT FROM OLD.source_collection)) THEN
         -- the chunk of the row's collection and chash wins, as vectors-079's trigger decides (a one-row rename leaves the chunk under its
-        -- old label and the chunk key is by name); the registry's label is the answer only where no chunk is found
+        -- old label and the chunk key is by name); the registry's label is the answer only where no chunk is found. FOR KEY SHARE holds the
+        -- chunk row until this child write ends, so a concurrent rename or delete of the chunk key cannot slip between the read and the write
         SELECT ch.collection INTO v_name_0
           FROM nexus.chunks ch
          WHERE ch.tenant_id = NEW.tenant_id AND ch.collection_id = NEW.source_collection_id
            AND ch.chash = NEW.doc_id AND ch.embedding_model = NEW.embedding_model
-         LIMIT 1;
+         LIMIT 1
+           FOR KEY SHARE OF ch;
         IF NOT FOUND THEN
             SELECT r.name INTO v_name_0
               FROM nexus.catalog_collections r
