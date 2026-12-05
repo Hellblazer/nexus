@@ -854,9 +854,10 @@ These name reads stay, as named residuals (P2.5, nexus-p2m1x.10):
   conformant name for the ETL import fallback and for the re-embed
   target's minted name (Sam's D1, T2
   `nexus/sam-ruling-rdr229-p12-row-decisions-2026-11-20`). It is a
-  migration source and stays at P4.3, for the two callers it has: the re-embed route sends no version
-  field (any other body field is a 400) and every client mints the target as `...__v1`, and an export
-  from another install or an older era carries no `model_version`; `NameModelReadCensusTest` pins them.
+  migration source with two callers. The import caller reads an export that carries no `model_version`
+  and goes with the ETL import route (RDR-187 .11). The re-embed caller reads the `v1` of the target
+  name every client mints, because the route has no version field (any other body field is a 400).
+  Whether that read stays is open (ask `rdr229-p43-engine-reads`); the alternative is a request field.
 - *The chunk-key allow-list bypass set.* `ChunkKeyPlan.BYPASS_PREFIXES`
   and its readers (`ChunkConstraintAdmin`'s `chunks_allow_list` CHECK,
   `ChunkKeyAllowlistCheck`, `ChunkKeySweep`) still exempt a `quarantine-`
@@ -4244,18 +4245,26 @@ its acceptance is that test green plus the census pin it lowers.
   census gates fall to the migration-source and diagnostic floor plus the mint class, pinned
   at 129 (Sam, 2026-11-27 and 2026-12-04, ask `rdr229-p43-mint`, option 1), and the census
   alarm line is 203, the pin of 198 plus 5. P4.3 closes on the non-mint cleanup plus its
-  engine items, which find the engine census at its floor: `COLLECTION_LITERAL_TOTAL_CEILING`
+  engine items, which find the engine census at its floor. `COLLECTION_LITERAL_TOTAL_CEILING`
   stays 4 (`CollectionRegistration`'s version regex 1, `NoteUri`'s three file-routed prefixes
-  of the fifth class), the `quarantine-` literal pin is 0 and its read pin stays 36 (each read
-  has no row to read), and the SQL live-body name-parsing pin is already 0. The engine's two
-  reads of a name, `versionOfConformantName` and `modelOfConformantName`, are kept as
-  migration-source: `ReembedHandler.register` has no other source for the version of a new
-  re-embed target, and `TargetSelection.foreignOrigin` has none for the model of a source whose
-  row cutover deleted (`reembed_jobs` holds no source model); retiring the second refuses a move
-  that is accepted today, which is Sam's to rule. The routing class has been zero since P2.9, as P1.1's widened census
-  measures it. The `taxonomy__` install census (item 4's paragraph on the routing helper) was not run at P4.3, so the
-  taxonomy handling stays migration-source, `ChunkKeyPlan.TAXONOMY_PREFIX` in the bypass set included, until a census
-  shows that no install holds a `taxonomy__` collection.
+  of the fifth class). The `quarantine-` literal pin is 0 and its read pin stays 36: each read
+  is a name where none exists or none can answer (the row-less fallback, the engine's own
+  sibling name, a registration-side guard, an operator setting, the CHECK's bypass set). The
+  SQL live-body name-parsing pin is already 0. The routing class has been zero since P2.9, as
+  P1.1's widened census measures it.
+
+  The engine's two reads of a name, `versionOfConformantName` and `modelOfConformantName`, have
+  no source today other than the name. Whether they stay is open (ask `rdr229-p43-engine-reads`).
+  `ReembedHandler.register` reads the version of a new re-embed target off a name the client
+  mints, and the alternative is a request field. `TargetSelection.foreignOrigin` reads the model
+  of a source whose row cutover deleted, because `reembed_jobs` holds no source model; the
+  alternatives are to accept that a gone source row then refuses a move that is accepted today
+  (a client-visible tightening), or a source-model column on `reembed_jobs` that a one-shot
+  backfill could fill from the rows and names.
+
+  The `taxonomy__` install census (the P2.9 paragraph on the routing helper) was not run at
+  P4.3, so the taxonomy handling stays migration-source, `ChunkKeyPlan.TAXONOMY_PREFIX` in the
+  bypass set included, until a census shows that no install holds a `taxonomy__` collection.
 - P4.4 At minor release N+1 after P3.9 (Open Item O1): old bundles refused with the
   re-export message naming the last version that imports them;
   `legacy_names` loses its bundle callers.

@@ -28,13 +28,12 @@ class NameModelReadCensusTest {
 
     /**
      * Per-file declared count of calls to {@code CollectionRegistration.modelOfConformantName}, the engine's one
-     * read of a model out of a collection name (nexus-p2m1x.28). A migration-source site, KEPT at RDR-229 P4.3
-     * (nexus-p2m1x.37): when a re-embed job's source row is gone (a default cutover deletes it), only the source's
-     * NAME survives in the job log, because {@code reembed_jobs} holds no source model, and
-     * {@code TargetSelection.foreignOrigin} reads the model token from it to tell a sibling on another model from a
-     * twin. Retiring it turns that case into "model unknown, refuse", which refuses a move that is accepted today
-     * (a client-visible change), so it needs Sam's ruling or a new {@code reembed_jobs} column that cannot be
-     * backfilled for existing jobs. It reuses the version regex, so the literal census in CollectionParseGateTest
+     * read of a model out of a collection name (nexus-p2m1x.28). A migration-source site: when a re-embed job's source
+     * row is gone (a default cutover deletes it), only the source's NAME survives in the job log, because
+     * {@code reembed_jobs} holds no source model, and {@code TargetSelection.foreignOrigin} reads the model token from
+     * it to tell a sibling on another model from a twin. Without the read that case becomes "model unknown, refuse",
+     * a client-visible tightening; whether the read stays at RDR-229 P4.3 is open (ask
+     * {@code rdr229-p43-engine-reads}). It reuses the version regex, so the literal census in CollectionParseGateTest
      * does not count it; this pin does, in both directions.
      */
     private static final Map<String, Integer> NAME_MODEL_READ_CALLS = Map.of(
