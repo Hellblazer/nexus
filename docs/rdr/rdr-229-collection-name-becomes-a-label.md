@@ -4112,17 +4112,65 @@ its acceptance is that test green plus the census pin it lowers.
   error, with the switch off or on a read row security narrowed. The clients
   raise at the first answer instead of waiting out their minute, and the message
   says to refresh the bundle with `nx upgrade`. The one-role (BYO) install, where
-  the migrating role is `nexus_svc` and row security shows it no row, holds the
-  floor today: its emptiness read is narrowed, so the worker finishes nothing and,
-  having seen no row, names no library cause (the floor shows `gate3_latch` and
-  `name_key_drop_move`; `Rdr229NoWorkerFloorTest`
-  `aFreshOneRoleInstallWithNoWorkerLibraries_holdsTheFloor_andNamesNoLibraryCause`).
-  Sam ruled (ask `rdr229-p40-one-role`, option 2, 2026-12-05, T2
-  `nexus/sam-ruling-rdr229-p43-orphans-p40-one-role-2026-12-05`) that an empty
-  one-role install lifts the floor in boot 1 through an owner-read route for the
-  empty-store check; a populated one-role store still holds. That route is
-  designed and built after this round, and until it lands the one-role pin above
-  stands. The paired
+  the migrating role is `nexus_svc` and row security shows it no row, lifts the floor
+  in boot 1 on an empty store too (Sam, ask `rdr229-p40-one-role`, option 2,
+  2026-12-05, T2 `nexus/sam-ruling-rdr229-p43-orphans-p40-one-role-2026-12-05`;
+  `Rdr229NoWorkerFloorTest`
+  `aFreshOneRoleInstallWithNoWorkerLibraries_liftsTheFloorInBoot1_andServesACollectionRoute`),
+  and a populated one holds and names `data_move_libraries` (its message says to
+  give the engine a separate admin role, `NX_DB_ADMIN_USER` and
+  `NX_DB_ADMIN_PASSWORD`). The mechanism differs from the ruling's wording ("a
+  policy or a SECURITY DEFINER function"), and the reason is the posture. FORCE row
+  security binds the table owner, so a SECURITY DEFINER function owned by
+  `nexus_svc` runs as `nexus_svc` and is filtered exactly as its caller is; only a
+  superuser, a BYPASSRLS role or a policy that admits the role is not filtered. On a
+  BYO database the engine controls no superuser and cannot grant BYPASSRLS (that
+  needs one), and it cannot create the other role a definer function would need
+  (the library roles come from the cloud bootstrap, outside the engine). A policy is
+  left: a blanket owner-read policy for `nexus_svc` would end tenant isolation,
+  because `nexus_svc` is also the role that serves tenants (`vectors-065` skips it
+  in this posture for that reason), and a policy gated on a setting adds a policy
+  and a copy per partition to every allow-listed table, with a migration to clean
+  up, for a gate any session of that role can set. So the empty-store check does
+  not read rows: `StorageProof` asks whether the heap has a block
+  (`pg_relation_size(rel, 'main') = 0`, summed over the table's partition tree
+  through `pg_inherits`). A tuple, live, dead or in flight, occupies a block, so zero
+  blocks proves no row ever sat there since the table was created or truncated; a
+  table whose rows were deleted and not yet vacuumed still reads as having blocks,
+  which holds the floor, the safe side. It needs no privilege, ignores row security
+  because it reads a size and no row, and creates nothing: no function, policy,
+  changeset or rule 4 entry. It runs in two places, and a fresh one-role install
+  needs both to lift in boot 1: in the worker (`StorageProof`, which returns one
+  boolean and takes the table from the registry row of an allow-listed label; no
+  route and no tenant session reaches it), and inside the walk's
+  `nexus.data_move_complete_on_empty` (`vectors-087`, not on develop, so edited in
+  place: the same size test over the table and its `pg_inherits` tree, in place of
+  the `EXISTS` read, where `nexus.data_move_reads_every_row` is false). The walk's
+  step is what completes the stamp moves before the P3.5b changesets are
+  evaluated, and with it narrowed to nothing on one role those changesets waited
+  for the restart the engine asks for; the worker alone finishes the allow-list
+  moves but cannot apply a changeset of the walk. Both are tried only where the
+  read guard is false, so a two-role install keeps its exact read. That meets the ruling's goal,
+  an empty one-role install that lifts the floor in boot 1 and a populated one that
+  holds, with the tenant isolation of the posture untouched. (`pg_partition_tree` is
+  not used: on a plain table it returns no row, measured on the test image, so a
+  sum over it reads zero for a plain table that holds rows.) Why a row landing
+  between the proof and the finish is not caught, and why that is safe: on one role
+  the finisher's own verification and its re-check run under the same narrowed row
+  security, so they cannot see it; but the floor is closed, and the floor refuses
+  every route that writes a table the allow-listed moves drive (the refused
+  prefixes of `BootFloorFilter`: `/v1/vectors`, `/v1/catalog`, `/v1/taxonomy`,
+  `/v1/aspects`, `/v1/chash`, `/v1/remap`, `/v1/pipeline`, `/v1/tenant` and the
+  telemetry routes that write collection rows), bound before the listener starts
+  (`MainBootFloorWiringTest`). The writers that are not routes act on rows or jobs
+  that already exist or that a refused route created: the chunk reaper reaps
+  existing chunks, the re-embed runner runs jobs a refused `/v1/vectors/reembed`
+  route creates, the aspect queue drain drains rows a refused route queued, the
+  canary query ring records searches a refused search route answered, the index
+  passes build indexes and write no row, and the data-move worker with no
+  libraries finishes moves and runs none. None can write a first row to a table
+  whose heap has no block, so the proof stays true until the floor lifts, and the
+  floor lifts only after the finishes it waits for. The paired
   Phase 4 release requires `pg_background`: an install that holds rows is not
   served by it until its bundle has the extension. P3.7's
   engine asks for that restart with the `rdr229-restart` notice
