@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Fixture for DataMoveChangesetGateTest, scenario rule4-red. The statements are read as text; none runs. A changeset that calls a schema-qualified
+     function as a statement can hide any work in the function body, which the gate does not read: only nexus.data_move_complete_on_empty is allowed. -->
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog">
+
+    <changeSet id="r4-select-function" author="fixture">
+        <comment>r4-select-function</comment>
+        <sql splitStatements="false" stripComments="false">
+SELECT nexus.manifest_backfill();
+        </sql>
+        <rollback>SELECT 1;</rollback>
+    </changeSet>
+
+    <changeSet id="r4-call-procedure" author="fixture">
+        <comment>r4-call-procedure</comment>
+        <sql splitStatements="false" stripComments="false">
+CALL nexus.rewrite_everything(1);
+        </sql>
+        <rollback>SELECT 1;</rollback>
+    </changeSet>
+
+    <changeSet id="r4-same-name-other-schema" author="fixture">
+        <comment>r4-same-name-other-schema</comment>
+        <sql splitStatements="false" stripComments="false">
+SELECT public.data_move_complete_on_empty('rdr229-stamp-topics');
+        </sql>
+        <rollback>SELECT 1;</rollback>
+    </changeSet>
+
+    <changeSet id="r4-sibling-function" author="fixture">
+        <comment>r4-sibling-function</comment>
+        <sql splitStatements="false" stripComments="false">
+SELECT nexus.data_move_complete_on_empty_enabled('on');
+        </sql>
+        <rollback>SELECT 1;</rollback>
+    </changeSet>
+
+    <changeSet id="r4-allowed-then-another" author="fixture">
+        <comment>r4-allowed-then-another</comment>
+        <sql splitStatements="false" stripComments="false">
+SELECT nexus.data_move_complete_on_empty(m.label) FROM nexus.data_moves m WHERE m.label LIKE 'rdr229-stamp-%';
+SELECT nexus.other_wrapper(m.label) FROM nexus.data_moves m;
+        </sql>
+        <rollback>SELECT 1;</rollback>
+    </changeSet>
+
+    <changeSet id="r4-perform-in-a-statement" author="fixture">
+        <comment>r4-perform-in-a-statement</comment>
+        <sql splitStatements="false" stripComments="false">
+PERFORM nexus.hidden_dml();
+        </sql>
+        <rollback>SELECT 1;</rollback>
+    </changeSet>
+
+</databaseChangeLog>

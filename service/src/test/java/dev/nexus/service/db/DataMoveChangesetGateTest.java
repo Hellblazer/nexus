@@ -241,6 +241,16 @@ class DataMoveChangesetGateTest {
         scenario("registering-unreadable");
     }
 
+    @Test
+    void rule4_aSchemaQualifiedFunctionCalledAsAStatement_isRed_exceptTheCompleteOnEmptyStep() throws Exception {
+        scenario("rule4-red");
+    }
+
+    @Test
+    void rule4_theCompleteOnEmptyStepAndBareOrCatalogBuiltins_areGreen() throws Exception {
+        scenario("rule4-green");
+    }
+
     // ---- the frozen list ---------------------------------------------------------------------------------------------
 
     @Test
