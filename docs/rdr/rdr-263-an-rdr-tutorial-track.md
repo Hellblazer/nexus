@@ -141,8 +141,9 @@ they are not classified here (inferred, not read).
 4. Progress note (`:31`, `:49`, `:72`): under `rdr` the note's project is `rdr-tutorial`
    and it adds the `rdr:` line. The other line shapes are unchanged.
 5. Cleanup guards (`:85`, `:88`): under `rdr`, the `dir` guard's prefix is `rdr-tutorial-`
-   in place of `tutorial-sandbox-`, and the `memory` guard accepts project `<sandbox>_rdr`
-   (exact titles from `created:` lines, for a `sandbox_dir:` that passed the `dir` guard).
+   in place of `tutorial-sandbox-`, and the `memory` guard accepts projects `<sandbox>_rdr`
+   and `<sandbox>` (exact titles from `created:` lines, for a `sandbox_dir:` that passed
+   the `dir` guard; `<sandbox>` is the final component of that directory).
    The track's titles carry no session id, so the guard's UUID test does not apply to them;
    the project name, which comes from the validated sandbox directory, bounds them.
 6. Rules (`:92`), Agent Invocation (`:108-110`) and Agent-Specific PRODUCE (`:112-116`):
@@ -467,7 +468,8 @@ says go.
    - **1b, check the names, then create the RDR.** Do: the first action, before any
      write, is the guard. The preamble's `Repo:` line (`nx rdr preamble rdr-create`) and
      a dry build of the research record (the `research_add` procedure, no write) must
-     name the same project, `<sandbox>_rdr`, and that project must be empty. If the two
+     name the same project, `<sandbox>_rdr`, and that project and the project `<sandbox>`
+     must both be empty. If the two
      names differ, the session did not start in the practice repository: the lesson
      stops with nothing written and prints the restart instruction again. If the
      project holds records, the lesson stops with nothing written and sends the learner
@@ -505,7 +507,11 @@ says go.
    with a `created:` line (gate skill `:260`, `:271`): on the free path the lesson writes
    both records and writes each `created:` line first, and on the paid path the skill
    writes them and the lesson writes the `created:` lines as soon as the skill returns,
-   before it reports the result. Lesson 5 needs that record: the verdict tool builds
+   before it reports the result. On the paid path the lesson also lists project
+   `<sandbox>` (`memory_get` with an empty title) and writes a `created: memory
+   <sandbox>/<title>` line for each title there, because the critic may write its own
+   gate record under that project (`rdr-gate-checklist/SKILL.md:260`) [263-research-34].
+   Lesson 5 needs that record: the verdict tool builds
    its `prior:` chain from the existing gate record (`rdr.py:4335-4339`)
    [263-research-28]. Check: the
    verdict prints BLOCKED with `critical_count` of at least 1. On the free path the
@@ -535,7 +541,10 @@ says go.
    the consensus rule: three independent critic dispatches on the same range, and a
    defect counts only when two of the three raise it. The learner may opt in to run the
    three dispatches (the fix check that `/conexus:rdr-fix 001` runs as its step 5), each
-   under its own yes, and to a real re-gate (`/conexus:rdr-gate 001`); lessons 6 and 7
+   under its own yes, and to a real re-gate (`/conexus:rdr-gate 001`), after whose critic
+   run the lesson repeats lesson 3's listing and `created:` lines for project `<sandbox>`
+   (the three fix-check dispatches write no T2 row, `rdr-fix-checklist/SKILL.md:69`)
+   [263-research-34]; lessons 6 and 7
    run on the fixture copy in either case, never on 001. Check: the preamble's
    `Fix check missing` line and the refusal appear, and the output says whether the
    fix check was run or only taught.
@@ -568,8 +577,8 @@ says go.
    runs the track's cleanup, T2 deletes first and the temporary directory last. Check,
    run with absolute paths, since the session's own directory is gone once cleanup
    ends: the file's `status:` read `abandoned` before cleanup; `nx memory list --project
-   <sandbox>_rdr` returns nothing after it; the sandbox path no longer exists; and every
-   `created:` line is gone. The lesson tells the learner that the session's directory
+   <sandbox>_rdr` and `nx memory list --project <sandbox>` each return nothing after it;
+   the sandbox path no longer exists; and every `created:` line is gone. The lesson tells the learner that the session's directory
    no longer exists and to start a new session before running anything that reads the
    current directory.
 
@@ -607,8 +616,13 @@ checks them first:
   this prefix). No other path is deleted. The directory is
   removed last, after every T2 delete, because the session's own directory is the
   sandbox from lesson 1b on [263-research-24].
-- T2: project `<sandbox>_rdr` only (the skill's `memory` guard, `SKILL.md:85`, with this
-  project). The track writes titles `001`, `001-research-<seq>`,
+- T2: projects `<sandbox>_rdr` and `<sandbox>` only (the skill's `memory` guard,
+  `SKILL.md:85`, with these projects). The track's own titles go in `<sandbox>_rdr`. A
+  paid critic run (lesson 3 paid, lesson 5 opt-in) may write its gate record under
+  `<sandbox>`, the repository's own name, with a title of its choosing
+  (`rdr-gate-checklist/SKILL.md:260`, `src/nexus/procedures/gate_record.lua:5-8`); the
+  lesson lists that project after each such run and ledgers every title
+  [263-research-34]. The track writes titles `001`, `001-research-<seq>`,
   `001-gate-latest`, `001-gate-critique-<date>-r<N>` and `001-fix-check-<sha>`
   (`conexus/skills/rdr-gate-checklist/SKILL.md:93`, `:260-261`), and the three fixture
   titles `002`, `002-gate-latest` and `002-gate-critique-<date>-r1`. Each delete names its exact title from a `created:` line. No
@@ -846,7 +860,8 @@ of its own (Decision 9).
   the result. Mitigation is structural: the check is a command, so its output is on
   screen whether or not prose follows.
 - **Diagnosis**: the progress note's `created:` lines list every write. A learner or
-  maintainer lists `<sandbox>_rdr` and `nx collection list` to find what is left.
+  maintainer lists `<sandbox>_rdr`, `<sandbox>` and `nx collection list` to find what is
+  left.
 
 ## Implementation Plan
 
@@ -869,7 +884,7 @@ of its own (Decision 9).
 A clean-account run of all seven lessons, in a fresh temporary repository. Lesson 1a
 runs in the learner's own session; the session is then restarted in the practice
 repository, and lessons 1b to 7 run there. Lessons 6 and 7 run on the fixture copy. The
-run ends with cleanup and an empty `<sandbox>_rdr` project. It is recorded in T2 with
+run ends with cleanup and empty `<sandbox>_rdr` and `<sandbox>` projects. It is recorded in T2 with
 each check's command output. It runs on the local-default storage mode, so no key or
 paid service is involved, and it runs once on the free path and once with one paid
 critic run under a yes. The paid run records the critic's Critical count and whether the
@@ -945,7 +960,7 @@ and the website link go in the same release.
 
 | Resource | List | Info | Delete | Verify | Backup |
 | --- | --- | --- | --- | --- | --- |
-| T2 records in `<sandbox>_rdr` | In scope: `memory_get` with empty title (`conexus/skills/rdr-gate-checklist/SKILL.md:336`) | `nx rdr preamble rdr-gate` | Exact titles from `created:` lines | Empty after cleanup | N/A: practice records |
+| T2 records in `<sandbox>_rdr` and `<sandbox>` (the second holds only what a paid critic run wrote) | In scope: `memory_get` with empty title (`conexus/skills/rdr-gate-checklist/SKILL.md:336`) | `nx rdr preamble rdr-gate` | Exact titles from `created:` lines | Both empty after cleanup | N/A: practice records |
 | T2 progress note in `rdr-tutorial` | In scope | `memory_get` | `/conexus:tutorial rdr reset` only, by exact title | Absent after reset | N/A |
 | Temporary repository and its worktree | In scope: `ls` under the sandbox prefix | `git -C` status | Guarded removal, `dir` and `worktree` lines, after the T2 deletes | Path absent, checked by its absolute path | N/A |
 | Beads | Not created | N/A | N/A | N/A | N/A |
@@ -1009,8 +1024,14 @@ is declined and shown, and the Abandoned close flow runs no bead command
 - **Scenario**: Cleanup order. **Verify**: the T2 deletes run before the directory is
   removed; the Check uses absolute paths; the lesson tells the learner that the
   session's directory is gone.
+- **Scenario**: Lesson 3 or lesson 5 with a paid critic run. **Verify**: after the run
+  the lesson lists project `<sandbox>` and writes a `created: memory <sandbox>/<title>`
+  line for every title there before it reports the result; cleanup deletes those titles;
+  `nx memory list --project <sandbox>` returns nothing afterwards. On the free path the
+  project is empty throughout.
 - **Scenario**: Cleanup with a `created:` line naming a project other than
-  `<sandbox>_rdr`. **Verify**: the line is reported and kept; nothing is deleted.
+  `<sandbox>_rdr` or `<sandbox>`. **Verify**: the line is reported and kept; nothing is
+  deleted.
 - **Scenario**: Cleanup with a `dir` line outside the temporary location. **Verify**:
   refused.
 - **Scenario**: The two tracks' guards. **Verify**: under `/conexus:tutorial rdr`, a `dir`
@@ -1028,8 +1049,8 @@ is declined and shown, and the Abandoned close flow runs no bead command
 
 1. **Scenario**: the clean-account run of lessons 1 to 7 on the free path.
    **Expected**: every check's command output is shown; cleanup, checked by absolute
-   paths, leaves no records in `<sandbox>_rdr` and no file in the temporary location
-   with the prefix.
+   paths, leaves no records in `<sandbox>_rdr` or `<sandbox>` and no file in the
+   temporary location with the prefix.
 2. **Scenario**: the same run with one paid critic run under a yes.
    **Expected**: one critic run in the transcript, the verdict is computed from its
    critique, the note's `yes:` line records the yes, and the critic's Critical count is
