@@ -170,8 +170,11 @@ class Rdr229P41IdNotNullChecksTest {
             assertThat(a).as("%s is in the changelog", v[0]).isGreaterThanOrEqualTo(0);
             String seg = xml.substring(a, xml.indexOf("</changeSet>", a));
             String pre = seg.substring(seg.indexOf("<preConditions"), seg.indexOf("</preConditions>"));
+            // the retired queue's arm is dynamic (a plain SELECT of an absent table fails to parse); every other table's is a NOT EXISTS
             assertThat(pre).as("%s: the no-violator arm", v[0])
-                .contains("NOT EXISTS (SELECT 1 FROM nexus." + v[1] + " WHERE " + v[2] + " IS NULL)");
+                .contains(v[0].equals(QUEUE_VALIDATE)
+                    ? "FROM nexus." + v[1] + " WHERE " + v[2] + " IS NULL'"
+                    : "NOT EXISTS (SELECT 1 FROM nexus." + v[1] + " WHERE " + v[2] + " IS NULL)");
             assertThat(pre).as("%s: the cause is named", v[0]).contains("onFailMessage=\"vectors-088 id NOT NULL validation skipped").contains("NULL id");
         }
     }
@@ -306,6 +309,10 @@ class Rdr229P41IdNotNullChecksTest {
                         .column("tenant_id", org.jooq.impl.SQLDataType.CLOB.nullable(false))
                         .column("collection", org.jooq.impl.SQLDataType.CLOB.nullable(false))
                         .column("collection_id", org.jooq.impl.SQLDataType.BIGINT).execute();
+                    // a row with an empty name and no id, written before the CHECK exists (the legacy shape the arm of -20 is for)
+                    ctx.insertInto(DSL.table(DSL.name("nexus", "aspect_extraction_queue")))
+                        .columns(DSL.field(DSL.name("tenant_id"), String.class), DSL.field(DSL.name("collection"), String.class))
+                        .values("p41q", "").execute();
                 }
                 assertThatCode(() -> SchemaMigrator.migrate(adminDs)).doesNotThrowAnyException();
                 try (Connection su = pg.createConnection("")) {
@@ -321,6 +328,10 @@ class Rdr229P41IdNotNullChecksTest {
                     copy.setDrivingTable("aspect_extraction_queue");
                     copy.setCompletedAt(OffsetDateTime.now());
                     ctx.insertInto(DATA_MOVES).set(copy).execute();
+                    assertThatCode(() -> SchemaMigrator.migrate(adminDs)).doesNotThrowAnyException();
+                    assertThat(PgCatalogProbes.constraintValidated(ctx, QUEUE_CHECK)).as("a ('' , NULL) row: skipped by the arm").isFalse();
+                    assertThat(recorded(ctx, QUEUE_VALIDATE)).as("unrecorded, retried at every boot").isFalse();
+                    ctx.deleteFrom(DSL.table(DSL.name("nexus", "aspect_extraction_queue"))).execute();
                     assertThatCode(() -> SchemaMigrator.migrate(adminDs)).doesNotThrowAnyException();
                     assertThat(PgCatalogProbes.constraintValidated(ctx, QUEUE_CHECK)).isTrue();
                     assertThat(recorded(ctx, QUEUE_VALIDATE)).isTrue();
