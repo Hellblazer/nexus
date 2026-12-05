@@ -36,8 +36,7 @@ class MainBootFloorWiringTest {
         assertThat(ref).isPositive().isLessThan(bind);
         assertThat(main.substring(bind, main.indexOf(";", bind))).as("the floor reads the check through completionRef, closed while it is unset")
             .contains("BootFloor.over(completionRef::get)");
-        assertThat(main.substring(main.lastIndexOf("if (", bind), bind)).as("on unless NX_BOOT_FLOOR says off")
-            .contains("BootFloor.enabled(System::getenv)");
+        assertThat(main.substring(main.lastIndexOf(";", bind - 1) + 1, bind).strip()).as("bound unconditionally: no environment switch turns the floor off").isEmpty();
         assertThat(main).as("completionRef is set where the check is built, after the listener").contains("completionRef.set(completionCheck);");
     }
 

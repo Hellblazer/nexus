@@ -323,6 +323,14 @@ public final class CompletionBootWork implements AutoCloseable {
         requestRead();
     }
 
+    /**
+     * The id-unique-index pass built or dropped an index (gate 3 requires them): read again, as {@link #onMoveCompleted}, so the latch is written and
+     * the boot floor re-evaluated at once and not at the next 60 s poll (RDR-229 P4.0).
+     */
+    public void onIdIndexPassBuilt() {
+        requestRead();
+    }
+
     private void requestRead() {
         readOwed.set(true);
         Executor e = eventExecutor;

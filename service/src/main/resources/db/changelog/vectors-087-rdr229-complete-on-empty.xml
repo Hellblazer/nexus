@@ -287,7 +287,7 @@ SELECT nexus.data_move_complete_on_empty(m.label)
   FROM nexus.data_moves m
  WHERE m.completed_at IS NULL
    AND m.failed_at IS NULL
-   -- SCOPE: the stamp moves only. The one predicate that decides which moves this step is offered, open scope question nexus-p2m1x.34
+   -- SCOPE: the stamp moves only. The one predicate that decides which moves this step is offered (the scope Sam ruled on 2026-12-04, recorded in RDR-246)
    AND m.label LIKE 'rdr229-stamp-%'
  ORDER BY m.registered_at, m.label;
         </sql>

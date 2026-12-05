@@ -118,7 +118,12 @@ public final class LeafIndexPass implements AutoCloseable {
     static final String DDL_LOCK_TIMEOUT = "700ms";
     static final String DDL_STATEMENT_TIMEOUT = "30s";
     static final Duration BUILD_STATEMENT_TIMEOUT = Duration.ofHours(6);
-    static final Duration INITIAL_DELAY = Duration.ofSeconds(30);
+    /**
+     * The first tick runs at once, as a background task, and a tick that finds gate 1 closed (a memory read, no connection) looks again after
+     * {@link #GATE_POLL}: on a fresh install gate 1 holds as soon as the walk has completed the stamp moves, and the pass is the first link of the chain
+     * to the boot floor (RDR-229 P4.0). A tick that ran waits {@link #PERIOD}.
+     */
+    static final Duration GATE_POLL = Duration.ofSeconds(1);
     static final Duration PERIOD = Duration.ofSeconds(60);
     /** After a failed build a leaf is left alone for 5 minutes, then twice that after each further failure, up to an hour. */
     static final Duration BACKOFF_BASE = Duration.ofMinutes(5);
@@ -226,7 +231,7 @@ public final class LeafIndexPass implements AutoCloseable {
         return relation + "_cid_uq";
     }
 
-    /** Starts the schedule: a tick every {@link #PERIOD}, the first after {@link #INITIAL_DELAY}. Never throws into the executor. */
+    /** Starts the schedule: the first tick at once, the next {@link #GATE_POLL} later while gate 1 is closed and {@link #PERIOD} later otherwise. Never throws into the executor. */
     public synchronized void start() {
         if (scheduler != null) {
             return;
@@ -236,15 +241,38 @@ public final class LeafIndexPass implements AutoCloseable {
             t.setDaemon(true);
             return t;
         });
-        scheduler.scheduleWithFixedDelay(() -> {
-            try {
-                runOnce();
-            } catch (VirtualMachineError e) {
-                throw e;
-            } catch (Throwable e) {
-                log.warn("event=leaf_index_pass_failed cause=\"{}\"", e.toString());
+        scheduler.schedule(this::tick, 0, TimeUnit.MILLISECONDS);
+    }
+
+    private void tick() {
+        Duration next = PERIOD;
+        try {
+            Result r = runOnce();
+            if (!r.gateHeld() && !gate1Holds()) {
+                next = GATE_POLL;
             }
-        }, INITIAL_DELAY.toSeconds(), PERIOD.toSeconds(), TimeUnit.SECONDS);
+        } catch (VirtualMachineError e) {
+            throw e;
+        } catch (Throwable e) {
+            log.warn("event=leaf_index_pass_failed cause=\"{}\"", e.toString());
+        }
+        synchronized (this) {
+            if (scheduler != null) {
+                try {
+                    scheduler.schedule(this::tick, next.toMillis(), TimeUnit.MILLISECONDS);
+                } catch (java.util.concurrent.RejectedExecutionException closed) {
+                    // close() shut the scheduler down between the check and the call
+                }
+            }
+        }
+    }
+
+    private boolean gate1Holds() {
+        try {
+            return gate1.holds();
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     /** Stops the schedule. A build in flight is not ended (it keeps running in the database, as the PCI builder's does). */

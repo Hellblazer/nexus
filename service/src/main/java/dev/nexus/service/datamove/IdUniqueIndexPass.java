@@ -87,7 +87,12 @@ public final class IdUniqueIndexPass implements AutoCloseable {
         + "or the other index are the operator's to repair";
     static final String ON_STOP = "a build in flight keeps running in the database and finishes there; one that is ended is dropped and built again "
         + "by the next engine";
-    static final Duration INITIAL_DELAY = Duration.ofSeconds(30);
+    /**
+     * The first tick runs at once, as a background task (never in the boot path or {@code service.start()}): the pass reads its gate from memory and
+     * opens no connection until gate 2 holds, so an early tick costs nothing, and on a fresh install it is what lets gate 3 latch within seconds
+     * (RDR-229 P4.0). A tick that finds the gate closed looks again after {@link #GATE_POLL}; a tick that ran waits {@link #PERIOD}.
+     */
+    static final Duration GATE_POLL = Duration.ofSeconds(1);
     static final Duration PERIOD = Duration.ofSeconds(60);
     static final Duration BUILD_STATEMENT_TIMEOUT = Duration.ofHours(6);
     static final int DUPLICATES_LOGGED = 5;
@@ -207,6 +212,8 @@ public final class IdUniqueIndexPass implements AutoCloseable {
     /** When the last pass found every index in place; the pass looks again after {@link #RECHECK}. Null when not finished. */
     private Instant finishedAt;
     private ScheduledExecutorService scheduler;
+    /** Called after a tick that built or dropped an index, so the completion check reads again at once (gate 3 waits for these indexes). */
+    private volatile Runnable onBuilt = () -> { };
 
     /** One index's failed builds: how many in a row and when the next may start. */
     private static final class Backoff {
@@ -218,6 +225,14 @@ public final class IdUniqueIndexPass implements AutoCloseable {
         this.admin = Objects.requireNonNull(admin, "admin");
         this.registry = Objects.requireNonNull(registry, "registry");
         this.gate2 = Objects.requireNonNull(gate2, "gate2");
+    }
+
+    /**
+     * Calls {@code listener} (on this pass's thread, never throwing into it) after a tick that built or dropped an index: gate 3 requires these indexes,
+     * and without the call the completion check would read them at its next event or 60 s poll.
+     */
+    public void onBuilt(Runnable listener) {
+        this.onBuilt = Objects.requireNonNull(listener);
     }
 
     /** Test seam: sees each statement just before it is sent. */
@@ -381,15 +396,50 @@ public final class IdUniqueIndexPass implements AutoCloseable {
             t.setDaemon(true);
             return t;
         });
-        scheduler.scheduleWithFixedDelay(() -> {
-            try {
-                runOnce();
-            } catch (VirtualMachineError e) {
-                throw e;
-            } catch (Throwable e) {
-                log.warn("event=id_unique_index_pass_failed cause=\"{}\"", e.toString());
+        scheduler.schedule(this::tick, 0, TimeUnit.MILLISECONDS);
+    }
+
+    /** One scheduled tick, then the next: soon while gate 2 is closed (a memory read), after {@link #PERIOD} otherwise. Never throws into the executor. */
+    private void tick() {
+        Duration next = PERIOD;
+        try {
+            Result r = runOnce();
+            if (r.built() > 0 || r.dropped() > 0) {
+                notifyBuilt();
             }
-        }, INITIAL_DELAY.toSeconds(), PERIOD.toSeconds(), TimeUnit.SECONDS);
+            if (!r.ran() && !gate2Holds()) {
+                next = GATE_POLL;
+            }
+        } catch (VirtualMachineError e) {
+            throw e;
+        } catch (Throwable e) {
+            log.warn("event=id_unique_index_pass_failed cause=\"{}\"", e.toString());
+        }
+        synchronized (this) {
+            if (scheduler != null) {
+                try {
+                    scheduler.schedule(this::tick, next.toMillis(), TimeUnit.MILLISECONDS);
+                } catch (java.util.concurrent.RejectedExecutionException closed) {
+                    // close() shut the scheduler down between the check and the call
+                }
+            }
+        }
+    }
+
+    private boolean gate2Holds() {
+        try {
+            return gate2.holds();
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private void notifyBuilt() {
+        try {
+            onBuilt.run();
+        } catch (RuntimeException e) {
+            log.warn("event=id_unique_index_pass_listener_failed cause=\"{}\"", oneLine(e));
+        }
     }
 
     @Override
