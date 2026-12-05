@@ -16,7 +16,7 @@ the ``out``, and a rename can land between the two. These tests drive that.
   deterministic journey over the default producer (``NX_ASPECT_QUEUE`` unset): the
   Gap-3 twin (a completed claim, then the rename), the rewrite of an available, a
   claimed and a dead task, the producer's replace under the new name, the refusal of
-  the retired name, and the window itself (rename between the check and the send),
+  the released name, and the window itself (rename between the check and the send),
   forced through the one seam between them.
 * ``test_concurrent_enqueues_across_a_rename_lose_nothing_and_duplicate_nothing`` is
   the threaded race. Its interleaving is not fixed, so it asserts only what holds in
@@ -37,10 +37,10 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 import nexus.corpus as corpus
-from nexus.collection_errors import SupersededCollectionWriteError
 from nexus.db.t2.http_aspect_queue import (
     ASPECT_QUEUE_ENV,
     ASPECTS_KEYS,
@@ -66,6 +66,17 @@ def _fresh_state(monkeypatch: pytest.MonkeyPatch):
     yield
     corpus._REGISTERED_COLLECTIONS.clear()
     corpus._REGISTERED_COLLECTIONS_SCOPED.clear()
+
+
+def _is_released_label_refusal(exc: BaseException) -> bool:
+    """RDR-229 P3.7 / P4.0: a fresh store has latched gate 3, so a rename is the one-row rename and leaves no retired row behind: the
+    old label is free, and a producer that still holds it and registers it again is refused by the engine because the renamed
+    collection already holds the tuple (409, "both live for the tuple"). That refusal is the retired-name refusal of this regime."""
+    return (
+        isinstance(exc, httpx.HTTPStatusError)
+        and exc.response.status_code == 409
+        and "both live for the tuple" in str(exc)
+    )
 
 
 def _names(label: str) -> tuple[str, str]:
@@ -185,14 +196,15 @@ def test_rename_rewrites_queued_tasks_and_the_producer_follows_the_new_name(
         )
         assert {b["content_hash"] for b in after.values()} == {"h2"}, "step 3: the new body"
 
-        # 4. The retired name is refused before any send.
+        # 4. The released name is refused before any send (the engine will not register it beside the renamed collection).
         _forget_registrations()
         sent: list[tuple] = []
         monkeypatch.setattr(HttpAspectQueue, "_out_task", lambda self, *a: sent.append(a) or "created")
-        with pytest.raises(SupersededCollectionWriteError) as refused:
+        with pytest.raises(httpx.HTTPStatusError) as refused:
             queue.enqueue(old, "/p/late.md", content_hash="h", doc_id=_tumbler())
-        assert refused.value.successor == new
-        assert sent == [], "step 4: a retired name sends nothing"
+        assert _is_released_label_refusal(refused.value), refused.value
+        assert new in str(refused.value), "step 4: the refusal names the collection that holds the tuple"
+        assert sent == [], "step 4: a refused name sends nothing"
         monkeypatch.setattr(HttpAspectQueue, "_out_task", real)
 
         # 5. The window: the producer has passed its registered-and-not-retired check, the
@@ -238,7 +250,7 @@ def test_concurrent_enqueues_across_a_rename_lose_nothing_and_duplicate_nothing(
     """Eight producers enqueue 160 documents under the old name while the main thread renames
     the collection once at least eight are queued. The interleaving varies; these hold in all
     of them: every accepted document has exactly one task, no task names a third collection,
-    the only error a producer sees is the retired-name refusal, and a pass of re-enqueues
+    the only error a producer sees is the released-label refusal, and a pass of re-enqueues
     under the new name leaves every document with one task naming it."""
     old, new = _names("c")
     _register(old)
@@ -259,12 +271,12 @@ def test_concurrent_enqueues_across_a_rename_lose_nothing_and_duplicate_nothing(
                     accepted.append(doc)
                     if len(accepted) >= 8:
                         queued_enough.set()
-            except SupersededCollectionWriteError:
+            except BaseException as exc:  # noqa: BLE001 — the refusal is counted, anything else asserted empty below
                 with lock:
-                    refused.append(doc)
-            except BaseException as exc:  # noqa: BLE001 — asserted empty below
-                with lock:
-                    unexpected.append(exc)
+                    if _is_released_label_refusal(exc):
+                        refused.append(doc)
+                    else:
+                        unexpected.append(exc)
 
     threads = [threading.Thread(target=produce, args=(docs[i::8],), name=f"producer-{i}") for i in range(8)]
     try:
@@ -276,7 +288,7 @@ def test_concurrent_enqueues_across_a_rename_lose_nothing_and_duplicate_nothing(
             t.join(timeout=120)
         assert not any(t.is_alive() for t in threads), "a producer is still running"
 
-        assert unexpected == [], f"a producer saw an error other than the retired-name refusal: {unexpected}"
+        assert unexpected == [], f"a producer saw an error other than the released-label refusal: {unexpected}"
         assert sorted(accepted + refused) == sorted(docs), "every document was either accepted or refused"
         assert counts.get("aspects_tasks", 0) >= 8, f"the rename rewrote what had been queued: {counts}"
         held = _tasks(store)

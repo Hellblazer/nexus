@@ -184,8 +184,11 @@ def collection_id_for(tenant_expr: str, collection: str) -> str:
     )
 
 
-#: A seed's psql failure that is the twin-key race (see seed_chunks_direct), retried once like the engine's TwinKeyUpsert.
-_ID_TWIN_RACE: re.Pattern[str] = re.compile(r'duplicate key value violates unique constraint "\w+_cid_uq"')
+#: A seed's psql failure that is the twin-key race (see seed_chunks_direct), retried once like the engine's TwinKeyUpsert. Either key can be the
+#: loser: before gate 3 latches the name key arbitrates and the id twin (``_cid_uq``) trips; once it has latched (a fresh install latches in
+#: its first process, RDR-229 P4.0) the id key arbitrates and the name key (``_pkey``) trips. A violation that is not a race persists on the
+#: retry and raises.
+_ID_TWIN_RACE: re.Pattern[str] = re.compile(r'duplicate key value violates unique constraint "\w+_(?:cid_uq|pkey)"')
 
 
 #: The metadata keys only the engine's quarantine functions write; the plain seed function refuses a chunk that carries one.

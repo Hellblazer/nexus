@@ -38,6 +38,9 @@ class TestNoAutomaticTrigger:
         "tests/test_retire_keys.py",
         "tests/test_retire_keys_no_trigger.py",
         "service/src/main/java/dev/nexus/service/http/ChunkKeysSweepJobs.java",
+        # RDR-229 P4.0 (nexus-p2m1x.34): the engine's boot floor lists /v1/admin/chunk-keys among the route families it refuses with 503 while
+        # it is closed; it serves nothing there and triggers nothing
+        "service/src/main/java/dev/nexus/service/http/BootFloorFilter.java",
         "service/src/test/java/dev/nexus/service/ChunkKeySweepAsyncIntegrationTest.java",
         "service/src/test/java/dev/nexus/service/http/ChunkKeysSweepJobsTest.java",
         # reads the engine's null_span_rows through the dry run (nothing is written) to compare it with the span-fill rung's summary
