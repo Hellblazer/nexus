@@ -42,7 +42,9 @@
     CAVEAT 2, row-level security. An emptiness read must see every tenant's rows: under FORCE row-level security a role that RLS narrows reads zero rows
     of a full table and would call it empty. nexus.data_move_reads_every_row(table) is the guard (the SQL form of AdminDdlSession.requireUnrestrictedView and
     MovePreflight.rowSecurity): the session is a superuser or BYPASSRLS; or the table has no row security; or the session owns the table and it is not
-    FORCE; or a PERMISSIVE policy FOR SELECT/ALL with the qual true applies to it and no RESTRICTIVE one with another qual does. Otherwise the step refuses. The
+    FORCE; or a PERMISSIVE policy FOR SELECT/ALL with the qual true applies to it and no RESTRICTIVE one with another qual does. Otherwise (the one-role posture, where the migrating role is nexus_svc and no owner-read policy exists) the step
+    does not read: it completes the move only when the heap of the table and of every partition under it has no block (pg_relation_size(rel, 'main') = 0), and
+    refuses when any has one (RDR-229 P4.0, ask rdr229-p40-one-role). The
     migrating role passes by the owner-read policies of vectors-070 (and vectors-065, catalog-050), which is why this file is included after them.
     Rdr229CompleteOnEmptyTest reads a full store as the migrating role and as a NOBYPASSRLS role; Rdr229CompleteOnEmptyGuardTest compares the guard with what a
     role really counts over twelve table shapes.
@@ -241,15 +243,21 @@ BEGIN
             RAISE NOTICE 'data move %: not completed in the walk (the table %.% does not exist)', p_label, m.driving_schema, m.driving_table;
             RETURN false;
         END IF;
-        -- caveat 2: an emptiness read that row-level security could narrow proves nothing
+        -- caveat 2: an emptiness read that row-level security could narrow proves nothing. Where it is narrowed (the one-role posture, ask rdr229-p40-one-role)
+        -- emptiness is proved from storage, which no policy narrows: a heap with no block, over the table and every partition under it, has held no tuple
+        -- since it was created or truncated (a tuple, live, dead or in flight, occupies a block), and a heap with a block is read as holding rows
         IF NOT nexus.data_move_reads_every_row(v_rel) THEN
-            RAISE NOTICE 'data move %: not completed in the walk (this session does not read every row of %)', p_label, v_rel;
-            RETURN false;
-        END IF;
-        EXECUTE format('SELECT EXISTS (SELECT 1 FROM %s)', v_rel) INTO v_rows;
-        IF v_rows THEN
-            RAISE NOTICE 'data move %: not completed in the walk (% holds rows, the worker stamps them)', p_label, v_rel;
-            RETURN false;
+            IF EXISTS (WITH RECURSIVE tree(oid) AS (SELECT v_rel::oid UNION ALL SELECT i.inhrelid FROM pg_catalog.pg_inherits i JOIN tree t ON i.inhparent = t.oid)
+                       SELECT 1 FROM tree WHERE pg_catalog.pg_relation_size(tree.oid, 'main') > 0) THEN
+                RAISE NOTICE 'data move %: not completed in the walk (this session does not read every row of %, and its storage holds blocks)', p_label, v_rel;
+                RETURN false;
+            END IF;
+        ELSE
+            EXECUTE format('SELECT EXISTS (SELECT 1 FROM %s)', v_rel) INTO v_rows;
+            IF v_rows THEN
+                RAISE NOTICE 'data move %: not completed in the walk (% holds rows, the worker stamps them)', p_label, v_rel;
+                RETURN false;
+            END IF;
         END IF;
         FOREACH v_name IN ARRAY v_names LOOP
             IF EXISTS (SELECT 1 FROM pg_catalog.pg_constraint c WHERE c.conrelid = v_rel AND c.conname = v_name) THEN

@@ -1080,9 +1080,15 @@ the changeset that waits on it (`collections-001-2`) still applies at the second
 boot of a fresh install that has the libraries, and not at all until they exist
 on one that has none; the floor does not wait for it. A one-role install (the
 migrating role is `nexus_svc`) reads no row of a FORCE row-secured table, so the
-guard refuses there and its floor holds, naming no library cause (the worker saw no row); Sam ruled
-(ask `rdr229-p40-one-role`, option 2, 2026-12-05) that an empty one-role install
-lifts, through an owner-read route for the check, built after this change.
+read guard refuses there; the worker then proves emptiness from storage
+(`StorageProof`: the heap has no block, summed over the partition tree) and an
+empty one-role install lifts the floor in boot 1, while a populated one holds and
+names `data_move_libraries` (Sam, ask `rdr229-p40-one-role`, option 2,
+2026-12-05). A SECURITY DEFINER function owned by `nexus_svc` is filtered by
+FORCE row security as its caller is, and a policy for `nexus_svc` would end the
+tenant isolation that role serves, so the proof reads a size and no row and
+creates nothing (the worker runs it, and so does `nexus.data_move_complete_on_empty`
+in the walk, where the read guard is false); RDR-229 P4.0 gives the argument and the writers audit.
 
 **Writers during a move.** The engine keeps writing while a move runs, so a
 new row can fall into a chunk already done. Three rules cover it. Writers
