@@ -6,9 +6,10 @@
 
 Owner: client, the keeper of ``tests/test_collection_name_parse_census.py``. Incident answered: the census was an exact
 pin, so every new site and every removed one was a red develop run (13 red runs in the 2026-09-23..11-23 window, each one
-site up or one stale entry; T2 ``nexus/rdr258-phase0-first-report-2026-12-03`` section 4). Alarm line: 217 classed parse
-sites, Sam 2026-12-04 (today's 212 plus its largest rise since the scan was redefined; T2
-``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``). The check fails only above it. Every change below it, up or
+site up or one stale entry; T2 ``nexus/rdr258-phase0-first-report-2026-12-03`` section 4). Alarm line: 203 classed parse
+sites, Sam 2026-12-04 (the pin of 198 plus a margin of 5; it was 217, 212 plus its largest rise since the scan was redefined, until P4.3's
+non-mint cleanup took 14 fnmatch sites out and Sam ruled the mint class stays at 129, T2 ``nexus/sam-ruling-rdr229-p40-fresh-and-p43-mint-2026-12-04``;
+T2 ``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04`` has the first ruling). The check fails only above it. Every change below it, up or
 down against ``PARSE_SITE_PIN`` (kept exact as the reported baseline), is a report item, not a failure: the total, the
 class and shape breakdowns, the per-file counts, the ledger's own sum against the pin (a commit that removes a site and its
 ledger entry leaves the pins as they were), an unlabelled site, a stale entry and an anchor that no longer resolves.
@@ -22,7 +23,7 @@ from the ``test-lint`` job log.
 NON-VACUITY, not an alarm line: :func:`check_resolved` fails a scan that examined nothing (no ledger entry resolved) or lost
 more than half the ledger's entries. A stale anchor or two is a report item; a scan that lost its ledger is broken.
 
-    collection_name_parse_census value=212 baseline=212 vs_baseline=+0 delta=n/a trend(10)=n/a (no earlier run recorded) alarm_line=217 verdict: ok
+    collection_name_parse_census value=198 baseline=198 vs_baseline=+0 delta=n/a trend(10)=n/a (no earlier run recorded) alarm_line=203 verdict: ok
 
 The counting-agnostic half (the verdict, the line, the summary and the history) is ``tests/_count_report.py``, shared with
 the host-harness scratch-scope lint. STANDARD LIBRARY ONLY, apart from the two ``tests._`` modules.
@@ -40,8 +41,8 @@ from tests._count_report import LABEL_ENV  # noqa: F401
 
 NAME = "collection_name_parse_census"
 KEY = "sites"
-#: Sam's line (2026-12-04). The census fails only above it.
-ALARM_LINE = 217
+#: Sam's line (2026-12-04: 198 plus 5, after P4.3's non-mint cleanup). The census fails only above it.
+ALARM_LINE = 203
 #: The history file (off by default); the job summary and the run's label are the shared ones.
 HISTORY_ENV = "NX_PARSE_CENSUS_HISTORY"
 #: A scan that lost more than this share of the ledger's entries is broken, not drifting.

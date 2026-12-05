@@ -719,7 +719,7 @@ def test_ledger_entries_are_well_formed() -> None:
 
 def test_the_parse_site_count_is_within_its_alarm_line() -> None:
     """THE GUARD, in report mode (RDR-258 Phase 0 step 5, nexus-2jomg.1; Sam 2026-12-04). Fails only when the live count
-    of classed sites is above ``_report.ALARM_LINE`` (217), naming the check and the line. Up to it, every run prints one
+    of classed sites is above ``_report.ALARM_LINE`` (203), naming the check and the line. Up to it, every run prints one
     report line, and every change against ``PARSE_SITE_PIN``, ``CLASS_PIN``, ``SHAPE_PIN`` and the per-file ledger counts
     (an unlabelled site, a stale entry, an anchor that no longer resolves) is listed in it and passes. Phase 3's point
     stands: nothing re-derives from the name a fact the row carries, so a site with no class should be routed through
