@@ -192,9 +192,16 @@ class Rdr229P35cUpsertConflictKeyTest extends AtomicWriteTestBase {
                 DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
                 PgContainerHelper.insertChunks(ctx, TENANT, a, List.of(key), List.of(text), List.of(new float[384]),
                     List.of(Map.of()));
-                int n = ctx.update(CHUNKS).set(CHUNKS.COLLECTION_ID, registryId(b))
-                    .where(CHUNKS.TENANT_ID.eq(TENANT)).and(CHUNKS.COLLECTION.eq(a))
-                    .and(CHUNKS.CHASH.eq(HexFormat.of().parseHex(key))).execute();
+                // the W-B trigger (vectors-090) moves the name with the id; the state under test is name A on B's id
+                PgContainerHelper.disableTrigger(su, "chunks", "trg_chunks_name_from_id");
+                int n;
+                try {
+                    n = ctx.update(CHUNKS).set(CHUNKS.COLLECTION_ID, registryId(b))
+                        .where(CHUNKS.TENANT_ID.eq(TENANT)).and(CHUNKS.COLLECTION.eq(a))
+                        .and(CHUNKS.CHASH.eq(HexFormat.of().parseHex(key))).execute();
+                } finally {
+                    PgContainerHelper.enableTrigger(su, "chunks", "trg_chunks_name_from_id");
+                }
                 assertThat(n).as("fixture: the stored chunk carries the other collection's id").isEqualTo(1);
             }
         }
@@ -271,10 +278,18 @@ class Rdr229P35cUpsertConflictKeyTest extends AtomicWriteTestBase {
         void seedNamedAWithIdOfB(String a, String b, String key, String text) throws Exception {
             write(Gate3.never(), a, key, text);
             try (Connection su = pg.createConnection("")) {
-                int n = DSL.using(su, SQLDialect.POSTGRES).update(TAXONOMY_CENTROIDS)
-                    .set(TAXONOMY_CENTROIDS.COLLECTION_ID, registryId(b))
-                    .where(TAXONOMY_CENTROIDS.TENANT_ID.eq(TENANT)).and(TAXONOMY_CENTROIDS.COLLECTION.eq(a))
-                    .and(TAXONOMY_CENTROIDS.TOPIC_ID.eq(Long.parseLong(key))).execute();
+                su.setAutoCommit(true);
+                // the W-B trigger (vectors-090) moves the name with the id; the state under test is name A on B's id
+                PgContainerHelper.disableTrigger(su, "taxonomy_centroids", "trg_taxonomy_centroids_name_from_id");
+                int n;
+                try {
+                    n = DSL.using(su, SQLDialect.POSTGRES).update(TAXONOMY_CENTROIDS)
+                        .set(TAXONOMY_CENTROIDS.COLLECTION_ID, registryId(b))
+                        .where(TAXONOMY_CENTROIDS.TENANT_ID.eq(TENANT)).and(TAXONOMY_CENTROIDS.COLLECTION.eq(a))
+                        .and(TAXONOMY_CENTROIDS.TOPIC_ID.eq(Long.parseLong(key))).execute();
+                } finally {
+                    PgContainerHelper.enableTrigger(su, "taxonomy_centroids", "trg_taxonomy_centroids_name_from_id");
+                }
                 assertThat(n).as("fixture: the stored centroid carries the other collection's id").isEqualTo(1);
             }
         }
