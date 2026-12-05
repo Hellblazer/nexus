@@ -82,8 +82,9 @@ def _rename_refused_missing(exc: Exception) -> str | None:
 def _engine_restart_refusal(exc: Exception) -> str | None:
     """What to say when *exc* is the engine's 409 ``rename_refused`` with ``missing: restart``, else ``None``.
 
-    The engine has a listed changeset that failed to apply on its own (on a fresh or half-stamped install the restart's
-    walk normally applies them; one skipped under lock contention, vectors-078-4, is this case) and refuses every rename until it restarts and applies it.
+    The engine has a listed changeset that failed to apply on its own (the walk that latches gate 3 normally applies them: a
+    fresh install's first walk, vectors-087-2 having completed its stamp moves over empty tables, or a half-stamped install's
+    walk after its restart; one skipped under lock contention, vectors-078-4, is this case) and refuses every rename until it restarts and applies it.
     Retrying does not help and nothing on the client is wrong, so the usual "fix the error and retry" would send the
     person looking for a fault. The restart is the operator's to order. The normal wait after an upgrade is
     :func:`_engine_drop_move_refusal`'s; any other ``missing`` value keeps the generic refusal text with the engine's
@@ -100,8 +101,9 @@ def _engine_restart_refusal(exc: Exception) -> str | None:
 def _engine_drop_move_refusal(exc: Exception) -> str | None:
     """What to say when *exc* is the engine's 409 ``rename_refused`` with ``missing: name_key_drop_move``, else ``None``.
 
-    This is the normal wait from the latch of gate 3 (RDR-229 P3.7), which comes at the restart that applies the changesets
-    and not before it (until the latch a rename is the name path and is not refused). The engine runs one background move,
+    This is the normal wait from the latch of gate 3 (RDR-229 P3.7), which comes in the walk that applies the changesets: a
+    fresh install's first boot (vectors-087-2 completes its stamp moves over empty tables in the walk), a half-stamped install's
+    boot after its restart (until the latch a rename is the name path and is not refused). The engine runs one background move,
     the name-key drop move, and the refusal lasts as long as it does: about 10 s on an empty store, longer while the move
     waits behind a running index build (the engine warns past six hours). Nothing is wrong and no restart is needed, so the
     generic "fix the error and retry" would send the person looking for a fault. A stalled move gives the same 409, so the
