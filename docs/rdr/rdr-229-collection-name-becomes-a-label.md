@@ -4087,21 +4087,51 @@ its acceptance is that test green plus the census pin it lowers.
   drop move completes and the floor lifts in boot 1 (`Rdr229FreshInstallRenameRestartTest`:
   the floor held, the drop move completed and a collection route served in the
   same process). The tuple unique index still lands at boot 2, because the re-own
-  move it waits for is outside that scope. The floor needs no worker library on an
+  move it waits for is outside that scope; with no worker library it does not land
+  until the libraries exist, because the worker finishes no move outside its list
+  below, and the floor does not wait for it. The floor needs no worker library on an
   empty store (Sam, ask `rdr229-p40-noworker`, option 1, 2026-12-05, T2
   `nexus/sam-ruling-rdr229-p40-p43-p41-asks-2026-12-05`): where the install has no
   `pg_background` (a bundle older than 0.1.190, the Java test
-  image, the Python substrates) the worker still finishes every move whose driving
-  table is empty, through its verifying finisher and no run
+  image, the Python substrates) the worker finishes a move over an empty driving
+  table, through its verifying finisher and no run
   (`DataMoveWorker#finishedOnEmpty`, under the same `nexus.complete_move_on_empty`
-  switch and `nexus.data_move_reads_every_row` guard as `vectors-087`), because a
-  run over no row makes no chunk. That reaches the FK-twin validations, the swaps,
+  switch and `nexus.data_move_reads_every_row` guard as `vectors-087`), but only
+  for a closed allow-list, `DataMoveWorker.EMPTY_STORE_FINISHABLE`: the moves gate
+  3 waits on (the registry stamp moves, the FK-twin and child validations, the two
+  swaps, the quarantine-origin backfill: `CompletionCheck.ReadSet.boot()`) and the
+  name-key drop move, the chunks foreign-key adoption move the chunks swap waits on and
+  that key's per-leaf validation moves (by label prefix), nothing else (`DataMoveWorkerNoLibrariesIntegrationTest`
+  pins the members). Why that list is safe without a per-move proof: a run over a
+  table with no row makes no chunk, so the run the libraries path would make is a
+  zero-row run, and what follows a run, the move's verification and its
+  `on_complete`, is the same reviewed finisher either way; the worker path is the
+  libraries path with the run left out. Beyond the list a move has no such
+  argument, and `vectors-087`'s widening rule (a proof, per move, that a later
+  write cannot leave rows the move would have finished) still applies, so the
+  worker leaves it to its libraries. That reaches the FK-twin validations, the swaps,
   the quarantine backfill and the name-key drop move, so gate 3 latches and the
   floor lifts in boot 1 (`Rdr229NoWorkerFloorTest`). On a store with rows and no
-  `pg_background` the floor holds: the 503, `/v1/status` `boot_floor.missing` and
-  `nx doctor` name `pg_background` (`data_move_libraries` for another install
-  failure), the clients raise at the first answer instead of waiting out their
-  minute, and the message says to refresh the bundle with `nx upgrade`. The paired
+  `pg_background` the floor holds, and the 503, `/v1/status` `boot_floor.missing`
+  and `nx doctor` name the cause, only when an allow-listed move is blocked over a
+  table the probe read whole and found rows in: `pg_background` when the install
+  reports exactly that, `data_move_libraries` for another install failure (a
+  missing role, a failed install, a lock timeout on the install, for which the
+  message says to restart the engine). The floor never names the cause on a probe
+  error, with the switch off or on a read row security narrowed. The clients
+  raise at the first answer instead of waiting out their minute, and the message
+  says to refresh the bundle with `nx upgrade`. The one-role (BYO) install, where
+  the migrating role is `nexus_svc` and row security shows it no row, holds the
+  floor today: its emptiness read is narrowed, so the worker finishes nothing and,
+  having seen no row, names no library cause (the floor shows `gate3_latch` and
+  `name_key_drop_move`; `Rdr229NoWorkerFloorTest`
+  `aFreshOneRoleInstallWithNoWorkerLibraries_holdsTheFloor_andNamesNoLibraryCause`).
+  Sam ruled (ask `rdr229-p40-one-role`, option 2, 2026-12-05, T2
+  `nexus/sam-ruling-rdr229-p43-orphans-p40-one-role-2026-12-05`) that an empty
+  one-role install lifts the floor in boot 1 through an owner-read route for the
+  empty-store check; a populated one-role store still holds. That route is
+  designed and built after this round, and until it lands the one-role pin above
+  stands. The paired
   Phase 4 release requires `pg_background`: an install that holds rows is not
   served by it until its bundle has the extension. P3.7's
   engine asks for that restart with the `rdr229-restart` notice
