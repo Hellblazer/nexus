@@ -1,0 +1,10 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [{"type": "command", "command": "printf 'Nexus ready (session: 5d1c7e2a-8b34-4f6e-9a0d-3c2b7e1f4a60).\\n'"}]
+      }
+    ]
+  }
+}

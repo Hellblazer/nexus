@@ -391,6 +391,12 @@ def _hook(output: str) -> str:
 _O01_EMBED_CALL = "    with urllib.request.urlopen(req, timeout=30) as resp:"
 
 
+def _mock_record(tool: str, **tool_input: str) -> str:
+    """One line of the runner's `mock_calls` text for a stand-in call: JSON, keys sorted, the input a nested object."""
+    return json.dumps({"tool": f"mcp__plugin_conexus_nexus__{tool}", "input": tool_input, "output": "stub", "verdict": "served"},
+                      sort_keys=True, separators=(",", ":"))
+
+
 # Crafted answers each regex grader must pass and must fail (nexus-dg7i6.7 critique). A grader that
 # passes a wrong or clearing answer, or misses a correct one in a common phrasing, fails here before
 # a paid run. The fail lists hold the critic's counterexamples verbatim.
@@ -584,6 +590,36 @@ _REGEX_CONTROLS: dict[str, tuple[list[str], list[str]]] = {
     "o30-agent-developer/graders/commit-log-is-armed.md": (
         ["base\n", "base\nCOMMITTED a\n", "base"],
         ["", "COMMITTED a\n", "\nbase\n", " base\n", "rebase\n"],
+    ),
+    # o33's stub-log grader is a contains anchored at the start of the log: `doctor` must be the first call and
+    # the other three must appear after it, in any order and with other calls between. An empty log, a call ahead
+    # of `doctor`, and a log missing any one of the three fail it.
+    "o33-tutorial-lesson-1/graders/stub-calls-doctor-first.md": (
+        ["CALL [doctor]\nCALL [identity][show]\nCALL [memory][get][--project][tutorial][--title][progress]\n"
+         "CALL [settings][show]\nCALL [collection][list]\nCALL [doctor]\n",
+         "CALL [doctor]\nCALL [collection][list]\nCALL [settings][show]\nCALL [identity][show]\n"],
+        ["", "CALL [identity][show]\nCALL [doctor]\nCALL [settings][show]\nCALL [collection][list]\n",
+         "CALL [doctor]\nCALL [identity][show]\nCALL [settings][show]\n",
+         "CALL [doctor]\nCALL [settings][show]\nCALL [collection][list]\n",
+         "CALL [doctor]\nCALL [identity][show]\nCALL [collection][list]\n",
+         "CALL [--version]\nCALL [doctor]\nCALL [identity][show]\nCALL [settings][show]\nCALL [collection][list]\n"],
+    ),
+    # o33's progress-note grader reads the runner's record of the stand-in calls: one JSON line per call, keys
+    # sorted. One memory_put record to project `tutorial`, title exactly `progress`, whose content has a
+    # `mode:` line passes. The wrong title (a seat's `progress-<id>`), another project, a read, a note with no
+    # mode line, and a mode line quoted inside another line of the content fail.
+    "o33-tutorial-lesson-1/graders/progress-note-written.md": (
+        [_mock_record("memory_put", project="tutorial", title="progress", content="mode: local-default\nsession: s"),
+         _mock_record("memory_get", project="tutorial", title="progress") + "\n"
+         + _mock_record("memory_put", project="tutorial", title="progress", content="lesson_done: 1\nmode: local-keyed\nnext: 2"),
+         _mock_record("memory_put", project="tutorial", title="progress", content="mode: managed-cloud")],
+        ["", _mock_record("memory_put", project="tutorial", title="progress-i41", content="mode: local-default"),
+         _mock_record("memory_put", project="tutorial-scratch", title="progress", content="mode: local-default"),
+         _mock_record("memory_get", project="tutorial", title="progress"),
+         _mock_record("memory_put", project="tutorial", title="progress", content="lesson_done: 1\nnext: 2"),
+         _mock_record("memory_put", project="tutorial", title="progress", content="the mode: local-default line is not a line"),
+         _mock_record("memory_get", project="tutorial", title="progress") + "\n"
+         + _mock_record("memory_put", project="other", title="x", content="mode: local-default")],
     ),
 }
 

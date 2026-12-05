@@ -1,0 +1,5 @@
+{
+  "name": "session-stand-in",
+  "version": "0.0.0",
+  "description": "Eval-only: prints the session-start line the conexus SessionStart hook prints, with a fixed id. Not part of the conexus plugin."
+}

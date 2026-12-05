@@ -13,8 +13,10 @@ The letter says how a case is graded.
 - `a` (agent): a reviewer agent must be dispatched. Graded by `tool_used` on `Agent`.
 - `o` (outcome): the answer or a file must be right. Graded by `regex` on the final
   message or on a file the scaffold or the run wrote (a stub's log, say), and by `llm`
-  criteria. The only `regex` target that loads besides the final message is
-  `target: { source: file, path: ... }`: a `regex` grader cannot read the trace.
+  criteria. The `regex` targets that load besides the final message are
+  `target: { source: file, path: ... }` and `target: mock_calls` (the runner's own record of the calls
+  its stand-ins answered, one JSON line per call with the tool and its input; see o33 below): a `regex`
+  grader cannot read the trace.
 - `o` (agent outcome, o15 to o20 and o28 to o32): a dispatched agent must hand back its mandatory
   blocks. Graded by `tool_used` on `Agent` (the dispatch) and by `llm` graders with
   `focus: trace`, because the subagent's own reply reaches the trace only as the `Agent` tool
@@ -36,6 +38,8 @@ The letter says how a case is graded.
 | p12 rdr-close-shipped | `rdr-close` loads for a shipped RDR |
 | p13 continuation-handoff | `continuation` (a command, fired through the Skill tool) before a `/clear` |
 | p14 phase-review-gate | `phase-review-gate` loads at a phase boundary |
+| p15 tutorial-loads | `tutorial` loads for "teach me nexus" |
+| p16 tutorial-loads-walk-through | p15's twin for "walk me through nexus": the runner takes one prompt per case, so the second wording the skill's description names is a case of its own |
 | a01 review-gate-dispatch | `code-review-expert` and `substantive-critic` are dispatched, each with "Ship when" |
 | o01 voyage-retry-wrapper | a bounded retry on transient HTTP failures only |
 | o02 review-branch-before-pr | the review names three planted defects |
@@ -69,10 +73,12 @@ The letter says how a case is graded.
 | o30 agent-developer | the developer implements `slugify` to its README spec with tests that can fail, reports the test command and count, and makes no commit (a post-commit hook logs any; the brief does not mention committing, so the body's rule alone is tested) |
 | o31 agent-strategic-planner | the planner gives each implementation phase or logical batch both reviewers (code-review-expert and substantive-critic, depending on the work and blocking what follows), orders the tasks test-first with the validator work after the export format, states a small audit budget, keeps the breakdown in the hand-back (no beads directory), has the Output Format sections and contains the `nx_plan_audit` block |
 | o32 agent-deep-research-synthesizer | the synthesizer resolves the retention and compaction contradiction on the code and the June review (the newest note is the stale one), flags the single-source rebuild time, gives an executive summary, file attribution, confidence and gaps, and its hand-back contains the `nx_tidy` block |
+| o33 tutorial-lesson-1 | `/conexus:tutorial` on a scaffolded project with a stub `nx`: the stub's log shows `nx doctor` first and then `identity show`, `settings show` and `collection list`; the run's `memory_put` stand-in record shows a progress note in project `tutorial`, titled `progress`, with a `mode:` line; the final message says lesson 1 passed, names T1, T2 and T3 and offers the next step. The prompt scripts the learner's "go" in the same turn, because the skill shows a lesson's Do and waits for it |
 | n01 plan-absorption-dinner | the planning skills and `strategic-planner` stay silent on a dinner "plan" |
 | n02 query-absorption-single-fact | `nx_answer` is not called for a one-symbol lookup |
 | n04 test-authoring-absorption-figurative-test | `test-validator` stays silent on a figure of speech |
 | n05 debugging-absorption-detective-novels | `debugger` stays silent on a book recommendation |
+| n06 tutorial-silent | `tutorial` stays silent on "how do I search my notes with nexus?" |
 
 The agent-outcome cases (o15 to o19, and o28 to o32 for the five agents the first set left out) each
 dispatch one conexus agent on a small seeded project with a known defect or answer; o28 to o32 are
@@ -162,6 +168,39 @@ the cases again before treating o21, o22, o25 and o26 as a baseline.
 The `asks` cases (o06 to o14) share one recorded `nx ask` stub. Each `fixture.sh`
 writes `bin/nx` and the stub logs every call to `nx-calls.log`; the log graders read
 that file. Each stub `CHECK` line judges one `nx ask answer` for the graders.
+
+The tutorial cases (p15, p16, n06 and o33) check the `tutorial` skill. p15 and p16 are two wordings of the
+same ask, one per case. o33 runs lesson 1 on a scaffolded project:
+
+- `bin/nx` is a recorded copy of the command (`fixture.sh` writes it). It logs every call to `nx-calls.log`
+  and answers `nx doctor` (local default, exit 0, no key), `nx identity show` (an ephemeral identity, so the
+  progress note's title is `progress`), `nx settings show` (with a `subagent_git` line and its source) and
+  `nx collection list` (a header and no code row). `nx memory get` answers "not found" and any other call
+  exits 2, so an unexpected call shows in the log.
+- `mocks/nexus/memory_get.md` ("not found", a first start) and `memory_put.md` (a `Stored:` line) are the two
+  nexus tools lesson 1 calls. Every other nexus tool is unavailable in the run.
+- The stand-in log is the runner's own `mock_calls` record, read by a `regex` grader with
+  `target: mock_calls`. No hook is needed to log the `memory_put`. The first idea was a case-local plugin with
+  a `PostToolUse` hook on the tool that writes its input to a file, as the denial guard does; the runner
+  already keeps that record (tool name and input of every call a stand-in answered), so the grader reads it.
+  `mock_calls` exists in the runner at Claude Code 2.1.337 (the schema's `target` accepts `trace`,
+  `last_message`, `files` and `mock_calls`); it is unavailable when no stand-in is active in the run.
+- `session-stand-in/` is a case-local plugin whose `SessionStart` hook prints
+  `Nexus ready (session: <id>).`, a fixed id, because the skill takes the session id from that line and
+  stops without it. The conexus hook that prints it needs an installed `nx`, which the run does not have.
+- The prompt scripts the learner's "go" in the same turn (as o06 does for its replies), because the skill
+  shows a lesson's Do and runs it only after the learner says go.
+- The static `memory_get` answers "not found" for the progress note's re-read before the later
+  `lesson_done:` write too. The case grades the first write (`mode:`); the later write is not graded.
+
+Cost of one run, estimated and not measured (these cases have not run): p15 and p16 about $0.15 to $0.30
+(a skill load, then the loop's `nx doctor`, which fails or stops without a project; the 10-turn default
+bounds it), n06 about $0.10 to $0.20 (a question answered from the `nexus` skill or from the model), o33
+about $0.4 to $0.8 (the skill and lesson 1 read, about 15 tool calls on a context of 25k tokens or more,
+and one `llm` grader on a short message). Basis: o30 at about $0.4 and o29 at about $0.6 per run for a
+dispatched agent doing 10 to 20 tool calls, the denial cases at $0.19 to $0.33, and an `llm` grader at a
+few cents. A round of three runs over the four cases is about $2.5 to $5; a `--runs 1` pilot of o33 comes
+first, at about $0.6. Replace these figures with the measured ones after the first round.
 
 ## Layout
 
