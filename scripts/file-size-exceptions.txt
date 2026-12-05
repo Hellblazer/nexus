@@ -128,7 +128,7 @@ tests/daemon/test_service_registry.py 1170
 tests/daemon/test_storage_service_daemon.py 5622
 tests/db/_service_fixture.py 1086
 tests/db/test_data_token.py 1329
-tests/db/test_http_catalog_integration.py 2175
+tests/db/test_http_catalog_integration.py 1958
 tests/db/test_http_memory_store.py 1089
 tests/db/test_http_scratch_store.py 1376
 tests/db/test_http_store_selfheal.py 1242
