@@ -4118,11 +4118,17 @@ def aspects_backfill_uri_cmd(collection: str, apply: bool, as_json: bool) -> Non
             })
             if not apply:
                 continue
+            # RDR-229 P4.0: write by the collection's registry id, read once for the collection (as the extraction verb does), so a rename
+            # during the apply lands the repairs in the renamed collection; no id, by label.
+            from nexus.aspect_worker_tuples import registry_collection_id  # noqa: PLC0415 — deferred: heavy module
+
+            _cid = registry_collection_id(coll)
+            by_id = {} if _cid is None else {"collection_id": _cid}
             for repaired, _new_uri in plan.updates:
                 # upsert returns False when the engine's confidence gate drops
                 # the write. The planner already refuses those, so a False here
                 # is a surprise worth reporting rather than counting as done.
-                if db.document_aspects.upsert(repaired):
+                if db.document_aspects.upsert(repaired, **by_id):
                     applied += 1
                 else:
                     rejected.append((coll, repaired.source_path))
