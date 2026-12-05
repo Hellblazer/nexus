@@ -456,9 +456,9 @@ def test_task_shapes_and_a_retired_collection_on_the_engine(
       extractor reads it through the catalog manifest.
     - Stale value: a leftover ``NX_ASPECT_QUEUE=table`` is ignored; the worker
       still drains the tuple tasks (gate S1 rollback).
-    - S10: a 409 (the collection was renamed after the claim) releases with no attempt
-      counted and the next claim carries the new name; a task that keeps answering 409
-      (a retired name nothing rewrote) is nacked dead on the second.
+    - S10: a collection renamed after the claim takes the write under its new label, with no
+      attempt counted and nothing queued; a task that keeps answering 409 (a retired name
+      nothing rewrote) is released once and nacked dead on the second.
     """
     # ── S14: an MCP note is a task with no text ─────────────────────────────────
     from nexus.catalog.factory import make_catalog_reader
@@ -505,7 +505,7 @@ def test_task_shapes_and_a_retired_collection_on_the_engine(
     _a_stale_table_value_still_drains_tuple_tasks(db, monkeypatch)
 
     # ── S10: superseded ─────────────────────────────────────────────────────────
-    _409_releases_and_the_next_claim_carries_the_new_name(db, monkeypatch)
+    _a_rename_after_the_claim_lands_the_write_in_the_renamed_collection(db, monkeypatch)
     _a_task_that_keeps_answering_409_is_nacked_dead_on_the_second(db, monkeypatch)
 
 
@@ -561,9 +561,13 @@ def _a_stale_table_value_still_drains_tuple_tasks(
         w.stop(timeout=10)
 
 
-def _409_releases_and_the_next_claim_carries_the_new_name(
+def _a_rename_after_the_claim_lands_the_write_in_the_renamed_collection(
     db: Any, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """First arm of scenario 10, as RDR-229 P4.0 meets it: a fresh store has latched gate 3, so a rename is the one-row rename and
+    leaves no retired row behind (nothing answers 409 ``collection_superseded`` for the old label). The claim names the collection
+    by the id it resolved at claim time, so the write lands in the collection under its new label, with nothing released, nothing
+    counted and nothing left queued. That is a stronger property than the release it replaces."""
     owner = uuid.uuid4().hex[:8]
     old = f"knowledge__nx235s-{owner}__bge-base-en-v15-768__v1"
     new = f"knowledge__nx235s-{owner}__bge-base-en-v15-768__v2"
@@ -589,14 +593,12 @@ def _409_releases_and_the_next_claim_carries_the_new_name(
 
     side.process(claims)
 
-    rows = _tasks(db)
-    assert len(rows) == 1 and rows[0].attempts == 0, "S10: released: no attempt counted"
-    assert db.document_aspects.get_by_doc_id(doc) is None, "S10: the 409 wrote nothing"
-    again, _ = side.claim_batch(park=False)
-    assert [c.row.collection for c in again] == [new], "S10: the next claim carries the new name"
-    side.process(again)
-    assert db.document_aspects.get_by_doc_id(doc) is not None
-    assert _tasks(db) == []
+    assert renamed.is_set(), "S10: the rename ran between the claim and the write"
+    assert _tasks(db) == [], "S10: the task is consumed: not released, not retried, not left dead"
+    landed = db.document_aspects.get_by_doc_id(doc)
+    assert landed is not None, "S10: the write landed"
+    assert landed.collection == new, "S10: in the collection under its new label"
+    assert db.document_aspects.get(old, landed.source_path) is None, "S10: nothing under the old label"
 
 
 def _a_task_that_keeps_answering_409_is_nacked_dead_on_the_second(
