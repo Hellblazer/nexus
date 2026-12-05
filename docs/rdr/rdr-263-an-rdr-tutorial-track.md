@@ -211,12 +211,12 @@ All readings were done in the nexus worktree at `3c512d691d`
 
 Research records. Each finding below is recorded in T2 project `nexus_rdr` as
 `263-research-<seq>`, and the bracketed title after each finding names its record
-(`263-research-1` to `263-research-28`, written 2026-12-05 and read back; the census of
+(`263-research-1` to `263-research-35`, written 2026-12-05 and read back; the census of
 records 1 to 25 is `263-research-26`). The
 `research_add` builder had returned project `ah_rdr`, because the session started in
 `git/ah`, and the skill says to stop when the project is wrong (`conexus/skills/rdr-research/SKILL.md:44-45`).
 The records were written by hand with the builder's field shape, on Sam's go of
-2026-12-05; records 13-28 say so in a `filed:` line.
+2026-12-05; records 13-35 say so in a `filed:` line.
 
 #### Dependency Source Verification
 
@@ -877,7 +877,7 @@ of its own (Decision 9).
 - [ ] A6 checked by the paid run of the Minimum Viable Validation: the critic raised at
   least one Critical on the shipped toy draft (263-research-31).
 - [x] Sam's design answers recorded (see Decisions).
-- [x] The T2 research records `263-research-1` to `263-research-28` written and read
+- [x] The T2 research records `263-research-1` to `263-research-35` written and read
   back (see Research Findings).
 
 ### Minimum Viable Validation
@@ -1081,7 +1081,8 @@ commit that carries this text: lesson 1 is split in two around a session restart
 6 and 7 run on a labelled fixture copy because accept refuses the learner's own
 re-gated record, and lesson 7 runs the Abandoned close flow. Significants 3 to 6 are fixed
 in the same commit. Significant 1 (how the track reuses RDR-262) and Significant 2 (the
-planted defect) are not fixed and stay in the critique record. One tension remains by
+planted defect) are fixed in the second fix round, on Sam's rulings of 2026-12-05 about
+11:05 PST (Decisions 9 and 10; 263-research-30 and -31). One tension remains by
 design: the RDR skills write into the repository the session started in, so the learner
 restarts the session in the practice repository between lessons 1a and 1b, and lesson 1b
 checks it.
@@ -1089,10 +1090,11 @@ checks it.
 ### Assumption Verification
 
 A2 and A4 are verified and A1 is verified in part (see Critical Assumptions). A3 is
-documented only on RDR-262's lessons, and A5 is assumed until a live run. No step of the
-Implementation Plan checks A5, and A3 is an unchecked Prerequisite. The Minimum Viable
+documented only on RDR-262's lessons, and A5 and A6 are assumed until a live run. No step of
+the Implementation Plan checks A5, and A3 is an unchecked Prerequisite. The Minimum Viable
 Validation's paid run is one critic run, at lesson 3, so it does not reach a real
-re-gate and does not test A5 [263-research-26].
+re-gate and does not test A5 [263-research-26]. It does test A6: it records the critic's
+Critical count on the toy draft [263-research-31].
 
 #### API Verification
 
@@ -1155,10 +1157,12 @@ Expectations section, which says only that cost is the number that matters.
 - `src/nexus/procedures/research_add.lua` (`:52-70`).
 - `conexus/evals/README.md` (`:100-102`, `:172-196`).
 - T2 `nexus/rdr262-hand-run-2026-12-04` (rounds 1 to 6).
-- T2 `nexus/sam-ruling-rdr263-design-2026-12-05` (Sam's four answers, 2026-12-05).
+- T2 `nexus/sam-ruling-rdr263-design-2026-12-05` (Sam's three rulings of 2026-12-05 at about
+  11:05 PST, Decisions 8 to 10; the record no longer holds the four answers of Decisions 1
+  to 4).
 - T2 `nexus/sam-ruling-rdr263-gate-r1-fixes-2026-12-05` (Sam's rulings after gate round 1).
 - T2 `nexus_rdr/263-gate-critique-2026-12-05-r1` (gate round 1).
-- T2 `nexus_rdr/263-research-1` to `-28`. Records 1-12, 13-17 and 18-28 were written by hand
+- T2 `nexus_rdr/263-research-1` to `-35`. Records 1-12, 13-17 and 18-35 were written by hand
   with `memory_put`, on Sam's go of 2026-12-05, because the `research_add` helper took the
   project (`ah_rdr`) from the session's start directory, not this repository.
 - Not read: RDR-001 and RDR-024 (see Relationship to Prior RDRs).
@@ -1217,3 +1221,5 @@ others):
 - 2026-12-05: research verify pass (Sam, `/conexus:rdr-research verify 263`): A2 and A4 verified by spike, A1 verified in part, A3 documented, A5 assumed; 263-research-7, -8 and -10 verified; records 13-17 added. No gate round yet.
 - 2026-12-05: gate round 1 BLOCKED; fixed Criticals 1-3 (author's rulings T2 nexus/sam-ruling-rdr263-gate-r1-fixes-2026-12-05) and Significants 3-6; research 263-research-18 to -27 (fixture amended to a round-1 PASSED gate, no fixture fix check).
 - 2026-12-05: fix check 263-fix-check-227b16ac93ef FAILED (1 BLOCKS-PLANNING); fixed the lesson pick rule, lesson 3's gate-record write, the T3 decline and lesson 5's fix_check: wording; research 263-research-28.
+- 2026-12-05: second fix check 263-fix-check-af355391fd94 PASSED (0 counted BLOCKS-PLANNING, 3 counted DISCOVER rows). Sam's three design rulings (T2 `nexus/sam-ruling-rdr263-design-2026-12-05`, about 11:05 PST) folded in: lesson 6 shows the planning handoff and runs no `bd` (Decision 8, 263-research-29, which also corrects 263-research-3 on accept's mandatory rule); the track is `/conexus:tutorial rdr`, a track argument on the RDR-262 skill, with the skill changes listed under Relationship and the lessons calling the `/conexus:rdr-*` commands except the gate's free path (Decision 9, 263-research-30, closes gate r1 Significant 1); the planted defect is a contradiction between two draft sections and the paid lesson-3 check is one Critical, with A6 listed (Decision 10, 263-research-31, closes gate r1 Significant 2).
+- 2026-12-05: closed the three counted DISCOVER rows: the within-run skip half of the pick rule (263-research-32), lesson 1b's `reset` route to a new sandbox name (263-research-33), the paid critic's T2 rows under project `<sandbox>` in the bound, the ledger and the cleanup Checks (263-research-34); fixed the Gap 2 wording and the Day 2 temporary-repository row (263-research-35).
