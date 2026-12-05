@@ -385,3 +385,74 @@ def test_the_current_client_decides_the_same_four_things_the_same_way_on_both_ro
         assert is_superseded(row) is _released_is_superseded(row)
         assert _is_live(row) is _released_delete_is_live(row)
         assert bool(_superseded_successor(row)) is bool(_released_superseded_successor(row))
+
+
+# ---- the one released-client difference: re-embed --all, --skip and the skipped-re-entry line (ledger L3) ---------------------
+
+
+def _released_is_superseded_row(row):
+    return bool(row.get("superseded_by"))
+
+
+def _released_pick_row(rows_by_name, name, *, superseded_by=None):
+    """``reembed_job.pick_row`` as ``v8.6.0`` ships it (src/nexus/reembed_job.py:194-211), copied, not imported."""
+    found = rows_by_name.get(name)
+    if found is None:
+        return None
+    candidates_ = [found] if isinstance(found, dict) else list(found)
+    if superseded_by is not None:
+        for r in candidates_:
+            if r.get("superseded_by") == superseded_by:
+                return r
+    for r in candidates_:
+        if not _released_is_superseded_row(r):
+            return r
+    return candidates_[0] if candidates_ else None
+
+
+def _released_reentry_candidates(jobs, rows_by_name, live_docs, all_docs):
+    """``reembed_job.reentry_candidates`` as ``v8.6.0`` ships it (src/nexus/reembed_job.py:252-283), copied, not imported: the source
+    row must be superseded BY THE JOB'S TARGET, by text equality."""
+    jobs = list(jobs)
+    locked = {j["source_collection"] for j in jobs if j.get("state") in ("planned", "running", "paused", "cutover", "failed")}
+    newest: dict[str, dict] = {}
+    for job in jobs:
+        newest.setdefault(str(job.get("source_collection")), job)
+    out = []
+    for source, job in newest.items():
+        if job.get("state") != "done" or job.get("disposition") != "kept_tombstoned" or source in locked:
+            continue
+        row = _released_pick_row(rows_by_name, source, superseded_by=job.get("target_collection"))
+        if row is None or row.get("superseded_by") != job.get("target_collection"):
+            continue
+        if live_docs(source) > 0:
+            out.append((job, row, "running"))
+        elif all_docs(source) == 0:
+            out.append((job, row, "cutover"))
+    return out
+
+
+def test_a_released_reentry_listing_loses_a_kept_source_whose_target_was_deleted_when_the_engine_sends_the_marker():
+    """THE released-client difference of L3, pinned. A kept source whose target was deleted: the engine used to send the dead target's
+    label as ``superseded_by``; now it sends the marker. v8.6.0's ``re-embed --all`` matches the row's text with the job's target, so under
+    the marker it no longer lists the source: its ``--skip SRC`` is refused ("not one of --all's candidates", the candidate set is built
+    from the re-entries) and its "not re-entered ... nx collection delete SRC" remedy line is not printed. The current client matches the
+    marker when the job's target has no live row, so it still lists the source, and still skips it as not re-enterable."""
+    from nexus.reembed_job import candidates  # noqa: PLC0415
+
+    src, tgt = "docs__src__bge-base-en-v15-768__v1", "docs__tgt__bge-base-en-v15-768__v1"
+    job = {"job_id": "j1", "state": "done", "disposition": "kept_tombstoned", "source_collection": src, "target_collection": tgt}
+    by_label = {"superseded_by": tgt, "superseded_by_id": 4}
+    by_marker = {"superseded_by": NO_SUCC, "superseded_by_id": 4}
+    base = {"name": src, "collection_id": 4, "lifecycle_state": "live"}
+    nothing = lambda s: 0  # noqa: E731 — the source holds no document: a cutover re-entry
+
+    for text_row, listed in ((by_label, True), (by_marker, False)):
+        row = {**base, **text_row}
+        released = _released_reentry_candidates([job], {src: row}, nothing, nothing)
+        assert (len(released) == 1) is listed, (text_row, released)
+    # the current client lists the source under BOTH texts, and says the re-entry cannot run (the target is not registered)
+    for text_row in (by_label, by_marker):
+        found = candidates([{**base, **text_row}], {}, [job], nothing, nothing)
+        assert [e.job["job_id"] for e, _why in found.skipped_reentries] == ["j1"], text_row
+        assert "not registered" in found.skipped_reentries[0][1]
