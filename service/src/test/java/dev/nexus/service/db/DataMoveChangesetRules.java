@@ -57,6 +57,12 @@ final class DataMoveChangesetRules {
      * here. The one entry is {@code nexus.data_move_complete_on_empty} (RDR-229 P4.0 option C, nexus-p2m1x.34, vectors-087-2): a function that validates a
      * move's own empty table's CHECKs from the names an allow-list read and completes the move, with every error caught. It is the RDR-246 rule 2 carve-out
      * for boot-time VALIDATE on a table the rules list; no other function is allowed that way. Functions of {@code pg_catalog} are the server's own.
+     *
+     * <p><b>What rule 4 sees:</b> a statement whose text begins with {@code SELECT}, {@code PERFORM} or {@code CALL} followed by a schema-qualified function
+     * name and {@code (}. <b>What it does not see:</b> a function called inside a {@code DO} body or another function's body, in a {@code FROM} or
+     * {@code JOIN} ({@code SELECT * FROM nexus.f()}), in a CTE or a subselect, or without a schema qualifier. Those shapes are left to review: extending the
+     * pattern to every {@code schema.f(} in a statement would also flag every {@code CREATE FUNCTION} body and column default the tree ships, so the gate stays
+     * a refusal of the one shape the carve-out is about (a top-level call that hides data work).
      */
     static final Set<String> ALLOWED_FUNCTION_STATEMENTS = Set.of("nexus.data_move_complete_on_empty");
 
