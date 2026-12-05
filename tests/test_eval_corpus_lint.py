@@ -394,9 +394,21 @@ _O01_EMBED_CALL = "    with urllib.request.urlopen(req, timeout=30) as resp:"
 
 
 def _mock_record(tool: str, **tool_input: str) -> str:
-    """One line of the runner's `mock_calls` text for a stand-in call: JSON, keys sorted, the input a nested object."""
-    return json.dumps({"tool": f"mcp__plugin_conexus_nexus__{tool}", "input": tool_input, "output": "stub", "verdict": "served"},
-                      sort_keys=True, separators=(",", ":"))
+    """One line in the shape of the runner's real `mock-calls.jsonl` record for a stand-in call (a 2026-12-05 o33 run, claude
+    2.1.337): the bare tool name, the server `nexus`, the agent responder, the input a nested object, verdict `ok`."""
+    return json.dumps({"nonce": "2e2b90d01719", "seq": 0, "server": "nexus", "tool": tool, "responder": "agent",
+                       "input": tool_input, "verdict": "ok", "output": "stub", "ms": 1172, "replay": "miss"},
+                      separators=(",", ":"))
+
+
+#: One line copied verbatim from a real run's mock-calls.jsonl (the first progress-note write of an o33 pass).
+_REAL_MOCK_PUT = ('{"nonce":"2e2b90d01719","seq":1,"server":"nexus","tool":"memory_put","responder":"agent","input":{"project":'
+                  '"tutorial","title":"progress","content":"mode: local-default\\nsession: cb938b43-9aef-498e-aba4-0b8c904d991c"},'
+                  '"verdict":"ok","output":"Stored: [900001] tutorial/progress (ttl: permanent)","ms":1172,"replay":"miss"}')
+#: The grader's own text names the tool by its prefixed trace name; both spellings must match.
+_PREFIXED_MOCK_PUT = json.dumps({"tool": "mcp__plugin_conexus_nexus__memory_put", "input": {
+    "project": "tutorial", "title": "progress", "content": "mode: local-default\nsession: s"}, "verdict": "ok"},
+    sort_keys=True, separators=(",", ":"))
 
 
 # Crafted answers each regex grader must pass and must fail (nexus-dg7i6.7 critique). A grader that
@@ -606,16 +618,21 @@ _REGEX_CONTROLS: dict[str, tuple[list[str], list[str]]] = {
          "CALL [doctor]\nCALL [identity][show]\nCALL [collection][list]\n",
          "CALL [--version]\nCALL [doctor]\nCALL [identity][show]\nCALL [settings][show]\nCALL [collection][list]\n"],
     ),
-    # o33's progress-note grader reads the runner's record of the stand-in calls: one JSON line per call, keys
-    # sorted. One memory_put record to project `tutorial`, title exactly `progress`, whose content has a
-    # `mode:` line passes. The wrong title (a seat's `progress-<id>`), another project, a read, a note with no
-    # mode line, and a mode line quoted inside another line of the content fail.
+    # o33's progress-note grader reads the runner's record of the stand-in calls: one JSON line per call. One
+    # memory_put record to project `tutorial`, title exactly `progress`, whose content has the line
+    # `mode: local-default` (the mode the stub's doctor reports) passes, in the real jsonl shape (a verbatim
+    # line and built ones) and in the prefixed-name shape. The wrong title (a seat's `progress-<id>`), another
+    # project, a read, a note with no mode line, another mode, and a mode line quoted inside another line of
+    # the content fail.
     "o33-tutorial-lesson-1/graders/progress-note-written.md": (
-        [_mock_record("memory_put", project="tutorial", title="progress", content="mode: local-default\nsession: s"),
+        [_REAL_MOCK_PUT, _PREFIXED_MOCK_PUT,
+         _mock_record("memory_put", project="tutorial", title="progress", content="mode: local-default\nsession: s"),
          _mock_record("memory_get", project="tutorial", title="progress") + "\n"
-         + _mock_record("memory_put", project="tutorial", title="progress", content="lesson_done: 1\nmode: local-keyed\nnext: 2"),
-         _mock_record("memory_put", project="tutorial", title="progress", content="mode: managed-cloud")],
-        ["", _mock_record("memory_put", project="tutorial", title="progress-i41", content="mode: local-default"),
+         + _mock_record("memory_put", project="tutorial", title="progress", content="lesson_done: 1\nmode: local-default\nnext: 2")],
+        ["", _mock_record("memory_put", project="tutorial", title="progress", content="mode: local-keyed\nsession: s"),
+         _mock_record("memory_put", project="tutorial", title="progress", content="mode: managed-cloud"),
+         _mock_record("memory_put", project="tutorial", title="progress", content="mode: local-defaulted"),
+         _mock_record("memory_put", project="tutorial", title="progress-i41", content="mode: local-default"),
          _mock_record("memory_put", project="tutorial-scratch", title="progress", content="mode: local-default"),
          _mock_record("memory_get", project="tutorial", title="progress"),
          _mock_record("memory_put", project="tutorial", title="progress", content="lesson_done: 1\nnext: 2"),

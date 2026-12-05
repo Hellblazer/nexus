@@ -162,7 +162,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 
 ## The table
 
-372 modules: 124 class U, 248 class A.
+377 modules: 128 class U, 249 class A.
 
 | Module | Class | Owner | Why |
 | --- | --- | --- | --- |
@@ -518,6 +518,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_tuple_error_table_pin.py` | U | engine | the engine and client must agree on the 14 typed errors and statuses |
 | `tests/test_tuple_template_doc_paths_lint.py` | A | docs | template docs cite paths that exist |
 | `tests/test_tuple_watch_deletion_census.py` | A | client | deleted code stays deleted |
+| `tests/test_tutorial_eval_stubs.py` | A | plugin | the tutorial evals' stub `nx`, memory stand-in and graders behave as the cases assume, before a paid run |
 | `tests/test_tutorial_lessons.py` | U | plugin | the shipped tutorial skill names only nx commands and MCP tools that exist, and each lesson has its shape: a learner following a lesson runs what it names |
 | `tests/test_user_facing_text_names_no_person.py` | A | client | CLI text names no person of the project: a wording lexicon, the same class as `test_user_wording_lexicon` |
 | `tests/test_user_surface_verb_rot.py` | U | docs | every nx command a user is told to run exists (RDR-258 table: U) |

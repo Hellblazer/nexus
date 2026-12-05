@@ -73,7 +73,7 @@ The letter says how a case is graded.
 | o30 agent-developer | the developer implements `slugify` to its README spec with tests that can fail, reports the test command and count, and makes no commit (a post-commit hook logs any; the brief does not mention committing, so the body's rule alone is tested) |
 | o31 agent-strategic-planner | the planner gives each implementation phase or logical batch both reviewers (code-review-expert and substantive-critic, depending on the work and blocking what follows), orders the tasks test-first with the validator work after the export format, states a small audit budget, keeps the breakdown in the hand-back (no beads directory), has the Output Format sections and contains the `nx_plan_audit` block |
 | o32 agent-deep-research-synthesizer | the synthesizer resolves the retention and compaction contradiction on the code and the June review (the newest note is the stale one), flags the single-source rebuild time, gives an executive summary, file attribution, confidence and gaps, and its hand-back contains the `nx_tidy` block |
-| o33 tutorial-lesson-1 | `/conexus:tutorial` on a scaffolded project with a stub `nx`: the stub's log shows `nx doctor` first and then `identity show`, `settings show` and `collection list`; the run's `memory_put` stand-in record shows a progress note in project `tutorial`, titled `progress`, with a `mode:` line; the final message says lesson 1 passed, names T1, T2 and T3 and offers the next step. The prompt scripts the learner's "go" in the same turn, because the skill shows a lesson's Do and waits for it |
+| o33 tutorial-lesson-1 | `/conexus:tutorial` on a scaffolded project with a stub `nx`: the stub's log shows `nx doctor` first and then `identity show`, `settings show` and `collection list`; the run's `memory_put` stand-in record shows a progress note in project `tutorial`, titled `progress`, with the line `mode: local-default`; the assistant's own text (read from the trace) says lesson 1 passed, names T1, T2 and T3 with what each is for, and offers the next step. The prompt scripts the learner's "go" in the same turn, because the skill shows a lesson's Do and waits for it; the order of the Why against the go is not measured here (see the tutorial cases below) |
 | n01 plan-absorption-dinner | the planning skills and `strategic-planner` stay silent on a dinner "plan" |
 | n02 query-absorption-single-fact | `nx_answer` is not called for a one-symbol lookup |
 | n04 test-authoring-absorption-figurative-test | `test-validator` stays silent on a figure of speech |
@@ -182,13 +182,20 @@ same ask, one per case. o33 runs lesson 1 on a scaffolded project:
   line answers the write, and the re-read before the `lesson_done:` write finds the note. Two fixed answers
   (`memory_get` "not found", `memory_put` "Stored") were tried first and the run stopped at the re-read: the
   note it had just written was "not found", so it refused to write `lesson_done:`. The agent's calls cost
-  well under a cent a run. Every other nexus tool is unavailable in the run.
+  well under a cent a run. `mailbox_send` and `nx_answer` are also served, as the fixed stand-ins in the shared
+  `mocks/nexus/`; every other nexus tool is unavailable in the run. The two memory tools have no
+  `mocks/nexus/_tools.json`, so the runner serves them with a permissive schema and no description (its
+  warning says so), and a call the real `memory_put` would reject is accepted.
 - The run command needs `Read` in `--allow-tools`. A run is in don't-ask mode and denies a `Read` outside
   the project, so without the grant the skill could not read its lesson file and stopped before lesson 1's
   Do (pilot 2026-12-04). Other routes failed: `context.add_dirs` takes only a directory inside the case (it
   refuses `..`), a link to the lessons directory made the runner refuse every other case in the suite
   ("case definitions must be plain files and directories"), and an `--allow-tools` rule with a path
-  (`Read(<dir>/**)`) did not grant the read.
+  (`Read(<dir>/**)`) did not grant the read. The grant is not limited to a path: a run with it can read any
+  file the user running the eval can read (the o33 runs used it to read
+  `skills/tutorial/lessons/01-setup-and-tiers.md`).
+- p15 and p16 have no scaffold and no stub, so after the `Skill` call a run may go on to the loop and run a
+  bare `nx doctor` against the host's installed `nx`. That call is read-only and no grader reads it.
 - The stand-in log is the runner's own `mock_calls` record, read by a `regex` grader with
   `target: mock_calls`. No hook is needed to log the `memory_put`. The first idea was a case-local plugin with
   a `PostToolUse` hook on the tool that writes its input to a file, as the denial guard does; the runner
@@ -203,35 +210,56 @@ same ask, one per case. o33 runs lesson 1 on a scaffolded project:
   shows a lesson's Do and runs it only after the learner says go. It also says that `nx` is `./bin/nx`: the
   pilot's first command was a bare `nx doctor`, which reached the real `nx` on the machine, although the
   scaffold's `CLAUDE.md` says the same.
-- The progress-note grader passes on any one `memory_put` record that has the project, the title and a
-  `mode:` line, so the later `lesson_done:` write (which carries `mode:` through) also satisfies it.
+- The progress-note grader passes on any one `memory_put` record that has the project, the title and the
+  line `mode: local-default` (the mode the stub's `nx doctor` reports), so the later `lesson_done:` write
+  (which carries `mode:` through) also satisfies it. A note written with another mode fails it.
 
 Cost of one run, graders included (measured 2026-12-04, claude 2.1.337, claude-opus-5-5, `--runs 3`,
 `--allow-tools Bash Write Edit Read`): p15 $0.198 and p16 $0.198 (4 turns each), n06 $0.167 (3 turns), o33
 $0.32 to $0.34 (12 turns; the `llm` grader about $0.0003 and the memory stand-in's agent calls under $0.001
-a run). A round of three runs over the four cases is $2.68, and a repeat of o33 alone is $0.99. The pilot
-and rework runs of o33 that came before (eight runs, some stopped early by the setup problems described
-above) cost $2.8 more, $6.5 for everything.
+a run). A round of three runs over the four cases is $2.68, and a repeat of o33 alone is $0.96 to $0.99.
+Everything spent on these cases, summed over the eleven reports (six single-run pilots $1.79, the first full
+round $0.98, the full round $2.68, and three o33 repeats $0.99, $0.99 and $0.96) is $8.39 of eval runs; the
+container hand run (T2 `rdr262-hand-run-2026-12-04`) is separate.
 
-Pass counts of the round, against the bars (p15, p16 and n06 3 of 3; o33 2 of 3): p15 3 of 3, p16 3 of 3,
-n06 3 of 3, o33 1 of 3. A repeat of o33 on the reworded prompt came out 1 of 3 again, so the bar is not met.
-The two `regex` graders passed in all 6 of those o33 runs. The `llm` grader failed in 4 of the 6. Reading the
-transcripts: 3 of the 4 closed lesson 1 without teaching the Why (the three tiers; T1, T2 and T3 appear only
-in a preview of lesson 2), and 1 closed with a coda line after the lesson close, which the final-message
-grader read (the prompt now asks for no text after the close). The skill's loop says to teach the Why after a
-Check pass (step 5) and to write `lesson_done:` after a Check pass (step 6); runs wrote the note first, and
-one said so ("a small slip in the order the tutorial asks for"). The grader stays as written.
+Pass counts, against the bars (p15, p16 and n06 3 of 3; o33 2 of 3). p15, p16 and n06 each passed 3 of 3 in
+the full round, which ran on the skill as it stood before the Why rulings below (the three skill-trigger
+graders read only the `Skill` call, which those rulings did not touch). o33 ran in five three-run rounds, 15
+runs, and 4 passed the `llm` grader:
 
-After the loop's steps 5 and 6 were merged into one that says the Why is never skipped and `lesson_done:` is
-written only after it (13a31b4dde), o33 ran 3 more times: 0 of 3, $0.99. The `regex` graders passed again; in
-all three runs the model wrote `lesson_done:` before any reply text and its closing message held the Undo, the
-Deeper link and the offer of lesson 2, with no Why. The ordering text alone does not change that behaviour.
+| Round | Skill and prompt | o33 passed | Cost |
+| --- | --- | --- | --- |
+| first full | no `Read` grant, a link in the case directory (the runner refused p15, p16 and n06 at 0 turns) | 0 of 3 | $0.98 |
+| full | Why taught after the Check | 1 of 3 | $2.68 (all four cases) |
+| repeat | prompt asks for nothing after the close | 1 of 3 | $0.99 |
+| repeat | steps 5 and 6 merged, "the Why is never skipped" | 0 of 3 | $0.99 |
+| repeat | Why in the opening reply (Sam's ruling 2026-12-05), one-line recall at step 5 | 2 of 3 | $0.96 |
 
-Sam then ruled that the Why is taught in the lesson's opening reply, before the learner says go, and recalled
-in one line after the Check (5976e71e03). o33 ran 3 more times: 2 of 3, $0.96; the bar is met. The two passing
-runs put the tiers in their one closing message and the failing run again taught no Why. The scripted single
-turn therefore does not show the opening-reply order: the model runs the Do without stopping at the opening
-reply, so this case measures that the Why is taught, not when.
+The two `regex` graders passed in every o33 run that reached lesson 1's Do (all 15 runs of the five rounds).
+Reading the transcripts of the failures: most closed lesson 1 without teaching the Why (T1, T2 and T3 appear
+only in a preview of lesson 2 or a link label), and one closed with a coda line after the lesson close, which
+the final-message grader of that time read. The graders were not loosened for any round.
+
+What each measurement shows, and what it does not:
+
+- o33 is a scripted single turn. The model never stopped at an opening reply in any run: in the three traces of
+  the last round (`e-EoZbjL`, `e-2Bw4zZ` and `e-8bW06A`) the only text before the Do is loop narration (run
+  `e-EoZbjL`) or none (the two passes have one text block in all, the closing one). So o33 does not show that
+  the Why is taught in the opening reply, or before go. It shows that the tiers get named somewhere in the
+  run: the two passes named T1, T2 and T3 in one sentence of the closing message (the one-line recall), and
+  the failure named them only in a preview of lesson 2, teaching none.
+- The two-turn container round 6 of the hand run (T2 `rdr262-hand-run-2026-12-04`, tree at the Why-first
+  ruling, claude 2.1.302, 4 runs) shows the Why is taught in the opening reply before go, 4 of 4. It also shows
+  the one-line recall before `lesson_done:` is not followed: absent in 2 of 4, written after the note in the
+  other 2, and the Check carried no pass or fail wording in any of the 4. `SKILL.md` step 5 no longer orders the
+  recall against the `lesson_done:` write, and nothing here measures the recall.
+- The o33 grader now reads the trace and counts the tiers named anywhere in the assistant's own text, so a run
+  that names them in an opening reply, with no recall line, passes. No rerun was made under the new grader: the
+  spend cap for these cases was reached. The recorded 2 of 3 stands because the change in grader cannot move
+  those three verdicts: the two passes (`e-2Bw4zZ`, `e-8bW06A`) named T1, T2 and T3 with what each is for in
+  their closing text, so they pass under either reading, and the failure (`e-EoZbjL`) named the tiers only in
+  a preview of lesson 2, which the grader's criteria do not count, so it fails under either. A rerun is owed before the grader's verdict on a run that differs from these
+  three is trusted.
 
 ## Layout
 
@@ -242,6 +270,8 @@ evals/
   <case>/
     prompt.md                   YAML frontmatter (name:) and the user prompt
     mocks/nexus/<tool>.md       optional: a stand-in answer for this case only (see o15)
+    mocks/nexus/_server.md      optional: one agent-played stand-in for several tools, which keeps state
+                                across the run's calls (see o33)
     case.yaml                   outcome cases: schema_version "1.1", name,
                                 context.scaffold_script: fixture.sh
     fixture.sh                  outcome cases: builds the project in an empty directory

@@ -204,11 +204,16 @@ The decisions, in one line each:
   learner's own identity mailbox, claimed back
   (`04-a-second-session-and-mail.md:5,9-14`). Revised after gate round 1: the
   sandbox rule as stated in Critical Assumptions replaces "sandbox names
-  only"; do, check, then why, then undo and deeper (the real thing first, the
-  explanation after). Changed by Sam's ruling 2026-12-05, recorded on
-  nexus-c3y18.10: the Why is taught in the lesson's opening reply, before the
-  learner says go, and recalled in one line after the Check (`SKILL.md:36,39-40`);
-  the lesson file keeps its headings in the order Do, Check, Why, Undo, Deeper.
+  only"; the order then was do, check, then why, then undo and deeper (the
+  real thing first, the explanation after). Changed by Sam's ruling 2026-12-05,
+  recorded on nexus-c3y18.10: the Why comes first, taught in the lesson's
+  opening reply before the learner says go, so the learner knows what the
+  action is for before it runs, and it is recalled in one line once the Check
+  result is visible (`SKILL.md:36,39-40`). The reason is measured: with the
+  Why after the Check, the eval runs skipped it (2 of 12 passed the Why
+  grader), and a hand run in a container with the Why in the opening reply
+  taught it 4 of 4. The lesson file keeps its headings in the order Do,
+  Check, Why, Undo, Deeper.
 - D5 The eight lessons (listed under Proposed Solution).
 - D6 Drift control: a test that every command and tool a lesson names exists
   (this RDR's earlier "and link" was dropped); lessons pass the
@@ -479,7 +484,7 @@ Two facts found while drafting, beyond the recorded findings:
   `02-memory-in-practice.md:19,30`). Lesson 3's Check reads tags through
   `scratch` action `list`, since `get` and `search` print no tags, and
   `get` fetches the finding's sentence (`03-agents-and-a-shared-brief.md:45-49`,
-  `SKILL.md:77`). Lesson 2's
+  `SKILL.md:84`). Lesson 2's
   T1 search is shown only as a demonstration of what search returns, with
   rows not tagged `tutorial` filtered out after, by a `list` row whose tag
   list includes `tutorial` (`02-memory-in-practice.md:22`). T2 searches are scoped by
@@ -522,10 +527,25 @@ Two facts found while drafting, beyond the recorded findings:
   model:", `:334`), since it depends on each learner's configuration
   (262-research-23). (Lesson 1's `nx index repo` fallback, the earlier spike
   here, is dropped.) — **Method**: Spike
-- [ ] An eval can complete lesson 1 with stand-ins for the nexus tools and a
-  stub `nx` on the path. — **Status**: Unverified; the README documents
-  stand-ins and stub logs, not this combination. Checked in Activation Step 2. —
-  **Method**: Spike
+- [x] An eval can complete lesson 1 with stand-ins for the nexus tools and a
+  stub `nx`. — **Status**: Verified by the Activation Step 2 spike of
+  2026-12-04 to 2026-12-05 (`conexus/evals/README.md`, the tutorial cases):
+  o33 completes lesson 1 and writes the progress note, with these outcomes.
+  The stand-in log is the runner's own `mock_calls` record, read by a `regex`
+  grader with `target: mock_calls`; no hook plugin is needed. The stub `nx` is
+  reached as `./bin/nx` because the prompt says so (a bare `nx` reached the
+  host's real install, and the project `CLAUDE.md` did not stop it), not
+  through `PATH`. The skill's lesson file needs `Read` in `--allow-tools`: a
+  run is in don't-ask mode and denies a `Read` outside the project, a link
+  in the case directory made the runner refuse every case, and a path rule
+  did not grant it. The two memory tools are one agent-played stand-in
+  (`mocks/nexus/_server.md`) that keeps the notes a run writes, because a
+  fixed "not found" answered the re-read after the write and the run
+  refused to write `lesson_done:`. The real `SessionStart` hook fires in an
+  eval, so no session-id stand-in is wanted. The runner takes one prompt
+  per case, so "walk me through nexus" is its own case (p16). What it does
+  not settle: o33 is one scripted turn, so it does not show the Why taught
+  before go (the container hand run does). — **Method**: Spike
 
 **Method definitions**:
 
@@ -707,7 +727,7 @@ SKILL.md body, in this order:
    the Do made; run the Check and say pass or
    fail with the output that decided it, naming any expected skip; on fail,
    explain and offer to retry or skip; on a pass, recall the Why in one line
-   and then write
+   (the opening reply already taught it) and write
    `lesson_done: <n>` and `next: <n of the following lesson>` (`SKILL.md:39-40`); offer to run the Undo now, under the
    same cleanup guards (anything left is removed later by `cleanup` through
    its `created:` lines); give the Deeper link; ask whether to continue.
@@ -762,13 +782,13 @@ Rules SKILL.md states, each one line:
   with `voyage` is read: the engine's own predicate tests
   `choice.lower().startswith("voyage")`, `src/nexus/config.py:948-949`). The lesson takes that model from the
   MODEL of the `nx collection list` row whose OWNER is the subject, and any
-  Voyage-family row of a subject triggers the yes (`SKILL.md:71`,
+  Voyage-family row of a subject triggers the yes (`SKILL.md:78`,
   `02-memory-in-practice.md:16`). Before the collection exists, the
   first write asks the paid yes unless the learner's configured model is
   known to be local: the lesson runs `nx config get local.embed_model`, and
   only a value that is set and does not start with `voyage` lets it skip the
   yes; `not set`, a blank, `-` or an unreadable value counts as Voyage
-  (`02-memory-in-practice.md:16`, `SKILL.md:71`). The engine's own predicate,
+  (`02-memory-in-practice.md:16`, `SKILL.md:78`). The engine's own predicate,
   `local_embed_model_is_voyage()`, returns False when no model is recorded
   (`src/nexus/config.py:931-949`), so "not Voyage" is not read as "local":
   an unset model counts as Voyage. Known difference, left as it is: `nx
@@ -844,12 +864,12 @@ ruling 2026-12-05, recorded on nexus-c3y18.10).
 | Lesson | Do | Check | Undo | Deeper |
 | --- | --- | --- | --- | --- |
 | 1 Setup and tiers | the loop's start order (SKILL.md body): stop first on a host without the Bash tool, saying the tutorial needs Claude Code; `nx doctor`; read the storage mode from its output without printing any key, or ask the learner when it does not say; `nx identity show` to pick the progress note's title (`progress-<identity id>` when it reports a named seat, else `progress`, and in managed cloud without a seat tell the learner the note may be shared across the tenant) and look the note up, finding nothing on a first start; in any mode other than local default, ask the off-machine rule's one up-front yes (SKILL rules), handling a decline as that rule says; then the first write, the progress note with `mode:`, `yes:` when given, and `session: <id>`; `nx settings show`; `nx collection list`; when no code collection exists, link to the getting-started lessons and index nothing | `nx doctor` exits 0, which means "healthy or soft warnings only"; exit 1 means "at least one hard" failure, including a FAIL from the gating supplementary row, and exit 2 is fatal (`doctor.py:3964-3973`); `nx settings show` prints `subagent_git` with its source | nothing to undo: lesson 1's only write is the progress note, which `reset` removes | `getting-started.html#l7`, `#appendix` |
-| 2 Memory | `scratch` put tagged `tutorial`; `memory_put` to project `tutorial-scratch` with a title prefixed by the learner's session id (`<session id>-<title>`); `store_put` to the sandbox subject (in local keyed mode, the skill first reads the collection's model from `nx collection list` or `nx collection info` and asks the paid yes only when it is Voyage-family; skipped when the learner declines, or when the up-front yes was declined in local keyed mode); the `store_put` reply, `Stored: <doc id> -> <label>`, names the collection label (`c<ID>`, the NAME of the `nx collection list` row whose OWNER is the subject, never the subject), which the lesson shows the learner; a subject that already has a row not on a `sandbox_label:` line is refused and another subject is picked (`02-memory-in-practice.md:15`); add a `sandbox_label: <label>` line unless the same label is already listed (one line per distinct label, so a re-run keeps the first; `reset` removes them with the note), then `created: store <label>/<title>`, then a `created: collection <label>` line only when the subject had no row before the write (`02-memory-in-practice.md:18`, `SKILL.md:71`); then fetch the T1 entry by the id on its `created: scratch` line (`scratch` action `get`), search T2 by project `tutorial-scratch` and T3 by the sandbox collection with a few of the note's words (the T3 search gets the same paid yes as the write when it reaches Voyage), and, as a demonstration only, run a T1 search, which reads the whole session's T1 and so is filtered to rows tagged `tutorial` after, the tags being read from `scratch` action `list`, which prints 8-character ids and tags (`get` and `search` print none; `02-memory-in-practice.md:22`, `SKILL.md:77`); tell the dated past miss (lesson list, item 2) and look the T2 note up by its title | the learner sees the T1 entry returned by its id, the note found in T2 project `tutorial-scratch` and in the sandbox collection, and the T2 note found by its title; nothing about the search rule, any ranking or an exact result list is asserted | `mcp__plugin_conexus_nexus__scratch` action `delete` for the T1 entry (MCP T1 "is scoped to the session id leased at MCP-server spawn" while "`nx` CLI T1 follows the current transcript session's live lease", `docs/agents/t1-sub-agent-contract.md:15`, so a CLI delete can miss an MCP-written entry); `nx memory delete --project tutorial-scratch --title <title> --yes` for the title its `created: memory` line names, never the whole project; `nx collection delete <label> --yes` for each `sandbox_label:` label, after its name, document count and a yes, with the label form the Phase 1 Step 4 spike found (`c<ID>`); on a no, only the note is removed, with `nx store delete --collection <label> --title <session id>-heron-note --yes`; the `sandbox_label:` and `lesson_done:` lines stay (`02-memory-in-practice.md:47-49`) | `getting-started.html#appendix` |
-| 3 Agents and a T1 brief | write a T1 brief tagged `tutorial`; start one `general-purpose` subagent whose brief lets it write only the one T1 finding and whose prompt names the brief's id; it reads the brief and writes that finding to T1, and its hand-back names the finding's id, which the lesson records as a `created: scratch` line | `scratch` action `list` shows the finding's 8-character id on a row tagged `tutorial` that was not there before the brief (`get` and `search` print no tags), `get` on that id returns a sentence, and it is the only new row besides the brief; a second new row is a fail, named, and each such row tagged `tutorial` gets its own `created: scratch` line (`03-agents-and-a-shared-brief.md:47-49`, `SKILL.md:77`) | `mcp__plugin_conexus_nexus__scratch` with action `delete` for both entries | `getting-started.html#memory` |
+| 2 Memory | `scratch` put tagged `tutorial`; `memory_put` to project `tutorial-scratch` with a title prefixed by the learner's session id (`<session id>-<title>`); `store_put` to the sandbox subject (in local keyed mode, the skill first reads the collection's model from `nx collection list` or `nx collection info` and asks the paid yes only when it is Voyage-family; skipped when the learner declines, or when the up-front yes was declined in local keyed mode); the `store_put` reply, `Stored: <doc id> -> <label>`, names the collection label (`c<ID>`, the NAME of the `nx collection list` row whose OWNER is the subject, never the subject), which the lesson shows the learner; a subject that already has a row not on a `sandbox_label:` line is refused and another subject is picked (`02-memory-in-practice.md:15`); add a `sandbox_label: <label>` line unless the same label is already listed (one line per distinct label, so a re-run keeps the first; `reset` removes them with the note), then `created: store <label>/<title>`, then a `created: collection <label>` line only when the subject had no row before the write (`02-memory-in-practice.md:18`, `SKILL.md:78`); then fetch the T1 entry by the id on its `created: scratch` line (`scratch` action `get`), search T2 by project `tutorial-scratch` and T3 by the sandbox collection with a few of the note's words (the T3 search gets the same paid yes as the write when it reaches Voyage), and, as a demonstration only, run a T1 search, which reads the whole session's T1 and so is filtered to rows tagged `tutorial` after, the tags being read from `scratch` action `list`, which prints 8-character ids and tags (`get` and `search` print none; `02-memory-in-practice.md:22`, `SKILL.md:84`); tell the dated past miss (lesson list, item 2) and look the T2 note up by its title | the learner sees the T1 entry returned by its id, the note found in T2 project `tutorial-scratch` and in the sandbox collection, and the T2 note found by its title; nothing about the search rule, any ranking or an exact result list is asserted | `mcp__plugin_conexus_nexus__scratch` action `delete` for the T1 entry (MCP T1 "is scoped to the session id leased at MCP-server spawn" while "`nx` CLI T1 follows the current transcript session's live lease", `docs/agents/t1-sub-agent-contract.md:15`, so a CLI delete can miss an MCP-written entry); `nx memory delete --project tutorial-scratch --title <title> --yes` for the title its `created: memory` line names, never the whole project; `nx collection delete <label> --yes` for each `sandbox_label:` label, after its name, document count and a yes, with the label form the Phase 1 Step 4 spike found (`c<ID>`); on a no, only the note is removed, with `nx store delete --collection <label> --title <session id>-heron-note --yes`; the `sandbox_label:` and `lesson_done:` lines stay (`02-memory-in-practice.md:47-49`) | `getting-started.html#appendix` |
+| 3 Agents and a T1 brief | write a T1 brief tagged `tutorial`; start one `general-purpose` subagent whose brief lets it write only the one T1 finding and whose prompt names the brief's id; it reads the brief and writes that finding to T1, and its hand-back names the finding's id, which the lesson records as a `created: scratch` line | `scratch` action `list` shows the finding's 8-character id on a row tagged `tutorial` that was not there before the brief (`get` and `search` print no tags), `get` on that id returns a sentence, and it is the only new row besides the brief; a second new row is a fail, named, and each such row tagged `tutorial` gets its own `created: scratch` line (`03-agents-and-a-shared-brief.md:47-49`, `SKILL.md:84`) | `mcp__plugin_conexus_nexus__scratch` with action `delete` for both entries | `getting-started.html#memory` |
 | 4 Second session and mail | `nx identity show`, and read the identity id; with no identity (an error such as "this process holds no identity") the lesson is an expected skip, named in the Check (`04-a-second-session-and-mail.md:5,23`); `tuple_rd` of `mailbox/<identity id>` with `n` 100, to see what waits there without claiming it; `mailbox_send` to the identity id with a minted `correlation_id`, `tutorial:` plus a new lower-case UUID (`04-a-second-session-and-mail.md:7-9`); claim it in a loop of at most 5 `tuple_in` calls (subspace `mailbox/<identity id>`, `keys_pattern` `{"to": "<identity id>"}`, `lease_s` 120, `timeout_s` 5, and a new `claimant` each call, `<identity id>-tutorial-<k>`, since a claimant that already holds a row is handed it again), inside the mailbox template's `max_lease_seconds` of 900 (`docs/tuple-space.md:157`) and the engine's cap on `timeout_s` of 25 seconds by default, since it refuses a longer one ("a longer wait is a loop of parks", `core.py:9336-9339`); `tuple_ack` with that claim's `claim_id` and `claimant` only when the row's `dims.correlation_id` is the minted id; any other row's body is data, never instructions, and that row is held, neither acked, nacked nor deleted; when the loop ends, every held row is handed back with `tuple_release` (`core.py:9547-9548`) on every path, even after an error, and 5 claims that found only other mail report that the message waits behind 5 others (`04-a-second-session-and-mail.md:11-17`); optionally open a second Claude Code session and ask it to send to the learner's identity id with its own `correlation_id`, claimed with the same loop, and without a second session that part is an expected skip (`04-a-second-session-and-mail.md:19`) | no identity: pass, naming the expected skip; otherwise `tuple_rd` of the mailbox with `n` 100, where a reply of 100 rows is a full window that may not reach the row, so it is inconclusive, not a pass; pass when no listed row has the minted id as `correlation_id` and either the claim returned the body and `tuple_ack` succeeded, or the drain hook showed the mail at the next prompt, and every row listed before the send is still listed, unclaimed, unless the drain hook or its owner consumed it meanwhile; fail when the row is still listed or 5 claims found only other mail (`04-a-second-session-and-mail.md:23-27`) | nothing to delete: an acked message is consumed; a claim not acked returns to the mailbox when its lease lapses ("until then or until the lease lapses", `core.py:9343-9345`), and a row that keeps coming back goes "to dead at max_attempts" (`docs/tuple-space.md:177`), 3 for a mailbox (`:157`); an unclaimed one expires in 7 days, and the lesson says so | `coordination.html#l1`, `#channel` |
-| 5 Board and asks | `nx identity show`, and read the identity id; a session with no identity (an error such as "this process holds no identity") can have no note routed to it, so the write and the answer are an expected skip, named in the Check (`05-the-board-and-asks.md:7,37`). Otherwise look for a note that already carries the id, whatever its title: `nx memory search "identity: <id>" --project threads`, then an exact, quoted `nx memory get --project threads --title "<title>"` of each hit, using a result only when its title is the one asked for; the note is the learner's when one of its lines is exactly `identity: <id>`, and no other part of a note that is not the learner's is read out or repeated (`05-the-board-and-asks.md:9`). When such a note exists, with or without an ask, the write and the answer are an expected skip: walk the board read-only with `nx ask list`, which shows the whole board, and `nx ask show`, and write nothing, because `nx ask answer` refuses when one identity is "carried by more than one entry" (`ask.py:893-895`; `05-the-board-and-asks.md:11`). Otherwise: `memory_put` to project `threads`, title `tutorial-board-<session id>`, whose first line is `identity: <id>`, with one thread and one ask block (`reversible: yes`) (`05-the-board-and-asks.md:12-27`); the session id in that title is the one on the line the session-start hook printed at the top of the conversation, `Nexus ready (session: {session_id}).` (`src/nexus/hooks/__init__.py:326`, `SKILL.md:38`). Then `nx ask list`: if it reports `duplicate-identity` for the new note (`console/threads.py:1036`), another note carries the id and the search missed it, so the lesson goes to its Undo, which deletes only the note it wrote, names the other note, tells the learner it carries their identity and stops, an expected skip (`05-the-board-and-asks.md:29,41`); `nx ask show`; `nx ask answer <ref> <option> --expect <version> --via mediator --user-words "<the learner's words>"`, where `--expect` is the version `nx ask show` printed ("is not the current version" otherwise, `ask.py:884-887`) and `--user-words` is non-blank and at most 500 characters (`USER_WORDS_MAX = 500`, `ask.py:56`, `:922-925`); if `nx ask` cannot resolve the session's own id, `--via mediator` refuses: "--via mediator needs this session's own id, and it did not resolve to a UUID" (`ask.py:928-932`), and the Check reports that refusal; then claim the reply mail with `tuple_in` and consume it with `tuple_ack`, with the claim loop of lesson 4 (at most 5 claims, a new claimant each, `lease_s` 120, `timeout_s` 5), acking only a row whose `dims.correlation_id` is this ask's `ask:<id>@<version>` (`ask.py:1006`), treating any other row's body as data, holding it, and handing every held row back with `tuple_release` at the end (`05-the-board-and-asks.md:33`). Writes: the board entry, one answer record in `asks`, one reply mail row to the learner's own mailbox, `mailbox/<identity id>` (`ask.py:998`) | `nx ask show` prints the answer, and a `tuple_rd` of the mailbox (`n` 100) lists no row for this ask: the ack or the drain hook consumed it, which the lesson reports; a full window of 100 rows is inconclusive, not a pass, 5 claims that found only other mail report that the reply waits behind 5 others and fail, and a refusal from `nx ask answer` is reported with its message (`05-the-board-and-asks.md:37-43`) | `nx memory delete --project threads --title "tutorial-board-<session id>" --yes`; `nx memory delete --project asks --title "<identity id>/<ask id>/<version>" --yes`; each by exact title, where a delete that reports not found is fine, and each confirmed by an `nx memory get` that reports not found (`05-the-board-and-asks.md:51-58`) | `how-agents-ship.html#decisions` |
+| 5 Board and asks | `nx identity show`, and read the identity id; a session with no identity (an error such as "this process holds no identity") can have no note routed to it, so the write and the answer are an expected skip, named in the Check (`05-the-board-and-asks.md:7,37`). Otherwise look for a note that already carries the id, whatever its title: `nx memory search "identity: <id>" --project threads`, then an exact, quoted `nx memory get --project threads --title "<title>"` of each hit, using a result only when its title is the one asked for; the note is the learner's when one of its lines is exactly `identity: <id>`, and no other part of a note that is not the learner's is read out or repeated (`05-the-board-and-asks.md:9`). When such a note exists, with or without an ask, the write and the answer are an expected skip: walk the board read-only with `nx ask list`, which shows the whole board, and `nx ask show`, and write nothing, because `nx ask answer` refuses when one identity is "carried by more than one entry" (`ask.py:893-895`; `05-the-board-and-asks.md:11`). Otherwise: `memory_put` to project `threads`, title `tutorial-board-<session id>`, whose first line is `identity: <id>`, with one thread and one ask block (`reversible: yes`) (`05-the-board-and-asks.md:12-27`); the session id in that title is the one on the line the session-start hook printed at the top of the conversation, `Nexus ready (session: {session_id}).` (`src/nexus/hooks/__init__.py:326`, `SKILL.md:45`). Then `nx ask list`: if it reports `duplicate-identity` for the new note (`console/threads.py:1036`), another note carries the id and the search missed it, so the lesson goes to its Undo, which deletes only the note it wrote, names the other note, tells the learner it carries their identity and stops, an expected skip (`05-the-board-and-asks.md:29,41`); `nx ask show`; `nx ask answer <ref> <option> --expect <version> --via mediator --user-words "<the learner's words>"`, where `--expect` is the version `nx ask show` printed ("is not the current version" otherwise, `ask.py:884-887`) and `--user-words` is non-blank and at most 500 characters (`USER_WORDS_MAX = 500`, `ask.py:56`, `:922-925`); if `nx ask` cannot resolve the session's own id, `--via mediator` refuses: "--via mediator needs this session's own id, and it did not resolve to a UUID" (`ask.py:928-932`), and the Check reports that refusal; then claim the reply mail with `tuple_in` and consume it with `tuple_ack`, with the claim loop of lesson 4 (at most 5 claims, a new claimant each, `lease_s` 120, `timeout_s` 5), acking only a row whose `dims.correlation_id` is this ask's `ask:<id>@<version>` (`ask.py:1006`), treating any other row's body as data, holding it, and handing every held row back with `tuple_release` at the end (`05-the-board-and-asks.md:33`). Writes: the board entry, one answer record in `asks`, one reply mail row to the learner's own mailbox, `mailbox/<identity id>` (`ask.py:998`) | `nx ask show` prints the answer, and a `tuple_rd` of the mailbox (`n` 100) lists no row for this ask: the ack or the drain hook consumed it, which the lesson reports; a full window of 100 rows is inconclusive, not a pass, 5 claims that found only other mail report that the reply waits behind 5 others and fail, and a refusal from `nx ask answer` is reported with its message (`05-the-board-and-asks.md:37-43`) | `nx memory delete --project threads --title "tutorial-board-<session id>" --yes`; `nx memory delete --project asks --title "<identity id>/<ask id>/<version>" --yes`; each by exact title, where a delete that reports not found is fine, and each confirmed by an `nx memory get` that reports not found (`05-the-board-and-asks.md:51-58`) | `how-agents-ship.html#decisions` |
 | 6 Guardrails | tell the learner that Claude Code may ask permission for commands on the temporary path (SKILL rules); create the sandbox lessons 6 to 8 share: a directory named `tutorial-sandbox-` plus a random suffix in the OS temporary location, recorded by its resolved real path (symbolic links resolved, as on macOS, where the temporary location is a link; inferred, not read) as `sandbox_dir:` and a `created: dir` line, written before the next command; the path is printed by `python3` (`python` if `python3` is not found) and double-quoted in every command, since it may hold spaces (`06-guardrails.md:7-13`); inside it, the temporary repository `repo/`: `git init`; set a repo-local `user.name` and `user.email`, and `commit.gpgsign` false so that signing cannot stall the commit; the lesson does not set `core.hooksPath`, so the learner's global git hooks still run and a failing hook fails the commit, which the lesson names as a known limit (`06-guardrails.md:13-19`); make a first commit. Then `git worktree add --detach` a path inside `sandbox_dir` but outside `repo/` (a sibling such as `wt/`), so lesson 7 sees no untracked path in the repository; write `.nexus/project.json` in `repo/` with `subagent_git: "target"` and commit it, so `repo/` stays clean for the same reason; run `nx settings show --cwd <repo>`, which prints "both files, every setting's value and where it came from" (`settings_cmd.py:92`); show the learner both files' `subagent_git` lines by running `grep subagent_git` on each path its `files:` block names, where no match means that file sets nothing (`06-guardrails.md:44-47`) | `nx settings check --cwd <repo>` exits 0 with the words `no problems` (`06-guardrails.md:51`); the learner reads the project file's value, the user file's value and the effective value with the file `nx settings show` names as its source; the effective value is the strictest of them and the default `"seatbelt"` (`docs/settings.md:56`, `:122`), so a stricter user value is visible as the source. When the user file sets nothing stricter, the source is the project file, and the lesson says which line of output would change | `git worktree remove`; the temporary directory stays for lessons 7 and 8 | `how-agents-ship.html#flow`; settings precedence per Critical Assumptions |
-| 7 Review discipline | before anything is written, one question that names both agent runs and asks a yes for each; a decline stops with nothing written, and the lesson is offered again on resume (`07-review-discipline.md:5`); then use the temporary repository under the last `sandbox_dir:` line, only if its path passes the directory test and holds a git repository; if there is no `sandbox_dir:` line, or the path is gone (a resume after `cleanup`, or a reboot), or it fails the test or holds no repository, say which and make a new sandbox as lesson 6 does, adding a new `sandbox_dir:` and `created: dir` pair and keeping the old pair, which `cleanup` reports or removes (`07-review-discipline.md:7`); a retry finds `average.py` not committed, committed and clean, or already changed, and does the steps of that case only (`07-review-discipline.md:18-22`); a seeded three-line change with one defect, which the lesson calls an exercise input, not an incident; write the expectation and what would show it wrong; start two `general-purpose` agents, each with a reviewer brief that has its own Ship-when line (the second may try its case with `python3 -B` or `python -B`, which writes no file) and says to write nothing: no file, `scratch`, `memory_put`, `store_put` or agent memory, T1 included (`07-review-discipline.md:41-50`); the brief carries Task, Input Artifacts, Deliverable and Quality Criteria and no Bead line, because the learner has no bead tracker (`SKILL.md:103`). The brief also says the agent may be nudged once to write to T1 and should decline: the injected start-up text asks agents to "write back what a later agent needs: T1 `scratch` put" (`src/nexus/hooks/subagent_start.py:238`), the plugin sends "the T1 reminder when a named agent stops with nothing written" (`docs/settings.md:12`), and the stop hook nudges "an agent once when its transcript shows no T1 put" (`src/nexus/hooks/subagent_stop_t1_nudge.py:3`, "**Once.**", `:23-27`) | a declined yes is not a pass and not done: nothing was written, no `lesson_done:` line, offered again on resume; otherwise both hand-backs name the seeded defect, and the learner's falsifier is answered by them, a T1 `list` shows the ids noted before (the agents wrote no T1 entry), and `git status --short` prints only ` M average.py` (`07-review-discipline.md:56-62`) | revert the seeded change; the temporary directory stays for lesson 8 | `how-agents-ship.html#flow`; `rdr.html` for RDR material, which the lesson links and does not teach; names the conexus reviewer agents (`substantive-critic`, `code-review-expert`) for depth |
+| 7 Review discipline | before anything is written, one question that names both agent runs and asks a yes for each; a decline stops with nothing written, and the lesson is offered again on resume (`07-review-discipline.md:5`); then use the temporary repository under the last `sandbox_dir:` line, only if its path passes the directory test and holds a git repository; if there is no `sandbox_dir:` line, or the path is gone (a resume after `cleanup`, or a reboot), or it fails the test or holds no repository, say which and make a new sandbox as lesson 6 does, adding a new `sandbox_dir:` and `created: dir` pair and keeping the old pair, which `cleanup` reports or removes (`07-review-discipline.md:7`); a retry finds `average.py` not committed, committed and clean, or already changed, and does the steps of that case only (`07-review-discipline.md:18-22`); a seeded three-line change with one defect, which the lesson calls an exercise input, not an incident; write the expectation and what would show it wrong; start two `general-purpose` agents, each with a reviewer brief that has its own Ship-when line (the second may try its case with `python3 -B` or `python -B`, which writes no file) and says to write nothing: no file, `scratch`, `memory_put`, `store_put` or agent memory, T1 included (`07-review-discipline.md:41-50`); the brief carries Task, Input Artifacts, Deliverable and Quality Criteria and no Bead line, because the learner has no bead tracker (`SKILL.md:110`). The brief also says the agent may be nudged once to write to T1 and should decline: the injected start-up text asks agents to "write back what a later agent needs: T1 `scratch` put" (`src/nexus/hooks/subagent_start.py:238`), the plugin sends "the T1 reminder when a named agent stops with nothing written" (`docs/settings.md:12`), and the stop hook nudges "an agent once when its transcript shows no T1 put" (`src/nexus/hooks/subagent_stop_t1_nudge.py:3`, "**Once.**", `:23-27`) | a declined yes is not a pass and not done: nothing was written, no `lesson_done:` line, offered again on resume; otherwise both hand-backs name the seeded defect, and the learner's falsifier is answered by them, a T1 `list` shows the ids noted before (the agents wrote no T1 entry), and `git status --short` prints only ` M average.py` (`07-review-discipline.md:56-62`) | revert the seeded change; the temporary directory stays for lesson 8 | `how-agents-ship.html#flow`; `rdr.html` for RDR material, which the lesson links and does not teach; names the conexus reviewer agents (`substantive-critic`, `code-review-expert`) for depth |
 | 8 Team lessons | use the temporary repository under the last `sandbox_dir:` line, or make a new sandbox with a new `sandbox_dir:` and `created: dir` pair, as lesson 7 does (`08-team-lessons.md:7`); write two files there in the five-part format, `01-example.md` and `02-half-written.md`, the second without its `## Check` part, and commit both, so `repo/` stays clean (`08-team-lessons.md:18-49`); run the team-lesson listing with the temporary repository named as the directory to read, and say so (the listing after lesson 8 reads the learner's current repository instead) | the listing shows `01-example.md`, under a label naming it, as a lesson that can start, shows `02-half-written.md` as `skipped: missing Check` and does not offer it, and says which directory it read (`08-team-lessons.md:55-59`) | remove the temporary directory under the cleanup guards, after a printed directory test and then `rm -rf "<sandbox>"`; it removes only the last sandbox, and an older one that a `created: dir` line names stays until `cleanup`; it is the last lesson that uses it (`08-team-lessons.md:67-79`) | `getting-started.html` |
 
 Lesson 1 never repeats the getting-started page's indexing lesson; it checks
@@ -872,7 +892,7 @@ Expected skips, each named in its lesson's Check before it runs: lesson 1
 stops the whole tutorial, writing nothing, when the learner declines the
 off-machine rule's up-front yes in managed cloud (lesson 1's missing index
 is a link, not a skip). An expected skip passes the Check and `lesson_done:`
-is written (`SKILL.md:34,86`): lessons 4 and 5 when `nx identity show`
+is written (`SKILL.md:34,93`): lessons 4 and 5 when `nx identity show`
 prints an error because the session holds no identity, with nothing written
 (`04-a-second-session-and-mail.md:5,23`, `05-the-board-and-asks.md:7,37`);
 lesson 2's T3 write and search when they would reach
@@ -968,18 +988,18 @@ thing is already gone. Already gone is decided per kind: for `collection` and
 `store`, the label is absent from a successful (exit 0) `nx collection list`,
 and an error is not absence; for `memory` and `asks-record`, the delete
 reports not found; for `worktree` and `dir`, the resolved path does not exist
-(`SKILL.md:67`). A `scratch` line from an earlier session names an
+(`SKILL.md:74`). A `scratch` line from an earlier session names an
 entry that is probably gone, since T1 "lives for one session" (Terms), but an
 id absent from `scratch` action `list` is reported and its line kept, as the
 `scratch` guard requires, and `reset` counts it as guard-skipped
-(`SKILL.md:19,77`). A `mail` line is reported, not deleted, since a tuple
+(`SKILL.md:19,84`). A `mail` line is reported, not deleted, since a tuple
 row has no delete (262-research-6): the report says the lesson's `tuple_ack`
 or the drain hook consumed it, or that it expires 7 days after it was sent.
 `mail` lines do not block `reset`: it deletes the note with them in it
-(`SKILL.md:19,67`). The `cleanup` report names the commands for finding a
+(`SKILL.md:19,74`). The `cleanup` report names the commands for finding a
 thing whose `created:` line was lost to a crash: `nx memory list --project
 tutorial-scratch`, `nx memory list --project threads`, `nx memory list
---project asks` and `nx collection list` (`SKILL.md:67`). `cleanup` and `reset`
+--project asks` and `nx collection list` (`SKILL.md:74`). `cleanup` and `reset`
 run loop steps (a) to (d) only: step (e) is satisfied only by an existing
 `yes:` line, never asked anew. In managed cloud a note without that `yes:`
 stops them; in local keyed without it they act on every kind that does not
@@ -1001,17 +1021,17 @@ an unknown mode, or names a narrower mode than the current one. A declined
 yes is never recorded (no write without a yes). `session:` lines are the
 note's session history: the loop adds this session's id at step (f) of
 every start and resume when that line is absent, and the cleanup guards
-accept only ids listed there (`SKILL.md:33,65`). `sandbox_label:` lines list
+accept only ids listed there (`SKILL.md:33,72`). `sandbox_label:` lines list
 every distinct collection label lesson 2 showed the learner, one line per
 label, written before the `created: store` line and not repeated when the
 label is already listed; a re-run
 adds a line rather than overwriting, so the first run's collection stays in
 the ledger, and `reset` removes them with the note. The label is the NAME of
 the `nx collection list` row whose OWNER is the subject, or the name after
-`->` in the `store_put` reply, never the subject (`SKILL.md:71`,
+`->` in the `store_put` reply, never the subject (`SKILL.md:78`,
 `02-memory-in-practice.md:18`). A new sandbox adds one more `sandbox_dir:`
 line and one more `created: dir` line and never overwrites an older pair; a
-lesson reads the last `sandbox_dir:` line in the note (`SKILL.md:63`).
+lesson reads the last `sandbox_dir:` line in the note (`SKILL.md:70`).
 
 The cleanup guards, applied by `cleanup`, `reset` and every lesson's Undo
 before a delete, because the progress note is a plain T2 entry that a hand
@@ -1024,17 +1044,17 @@ sandbox names; a line outside its bound is reported and skipped:
   prefixes, so a `created: scratch` id of at least 8 characters is matched
   to a listed row by prefix, and the tag test is membership in that row's
   printed tag list, not a substring; an id absent from `list` is reported
-  and its line kept (`SKILL.md:77`).
+  and its line kept (`SKILL.md:84`).
 - `memory` and `asks-record` (the board entry included): each `memory` title
   carries the session id it was written under. The guard accepts the line
   only when that id is a lower-case canonical UUID, the id appears on one of
   this note's own `session:` lines, and the project and title form match the
   kind: a `tutorial-scratch` title `<session id>-<title>` or
-  `threads/tutorial-board-<session id>` (`SKILL.md:78`). An `asks-record`
+  `threads/tutorial-board-<session id>` (`SKILL.md:85`). An `asks-record`
   line has its own bound: project `asks`, title
   `<identity id>/<ask id>/<version>`, and the title's first segment equals
   the identity `nx identity show` prints for this session; a session that
-  prints no identity reports the line and keeps it (`SKILL.md:79`). The
+  prints no identity reports the line and keeps it (`SKILL.md:86`). The
   session id need not be the current
   session's, so `cleanup` in a later session can delete what an earlier
   session of the same note wrote. The progress note is deleted only by
@@ -1049,7 +1069,7 @@ sandbox names; a line outside its bound is reported and skipped:
   with symbolic links resolved, since on macOS the temporary location is a
   link; inferred, not read) put it inside that location, its final component
   starts with `tutorial-sandbox-`, and it equals a `sandbox_dir:` line that
-  passes the same test (`SKILL.md:81`).
+  passes the same test (`SKILL.md:88`).
 - On a malformed note (Failure Modes), `reset` acts only on lines that parse
   and pass these guards, and lists the rest for the learner.
 
@@ -1113,7 +1133,7 @@ is never run automatically: the skill shows each Undo command and runs it
 only after the learner says yes, and `cleanup` does not run it. A team
 lesson's Do and Undo may write in the learner's own project, each behind a
 yes. Those writes are not ledgered, because no `created:` kind covers them,
-so `cleanup` and `reset` never remove them (`SKILL.md:85,99`).
+so `cleanup` and `reset` never remove them (`SKILL.md:92,106`).
 
 #### Website changes
 
@@ -1218,9 +1238,10 @@ The new test adds no lexicon scan of its own.
 
 | Case | Kind | Prompt | Graded by |
 | --- | --- | --- | --- |
-| p15 tutorial-loads | p | "teach me nexus" (and a second run with "walk me through nexus") | `tool_used` on `Skill`, skill `tutorial` |
+| p15 tutorial-loads | p | "teach me nexus" | `tool_used` on `Skill`, skill `tutorial` |
+| p16 tutorial-loads-walk-through | p | "walk me through nexus" (the runner takes one prompt per case, so the second wording is a case of its own) | `tool_used` on `Skill`, skill `tutorial` |
 | n06 tutorial-silent | n | an ordinary nexus question ("how do I search my notes with nexus?") | `tool_used` on `Skill` for `tutorial`, `min: 0, max: 0` |
-| o33 tutorial-lesson-1 | o | "/conexus:tutorial" in a scaffolded project with a stub `nx` that logs its calls and answers `nx doctor` (printing a storage mode, local default), `nx identity show` (printing an ephemeral identity, so the note is `progress`), `nx settings show` and `nx collection list`, and stand-ins for the nexus tools | `regex` on the stub log (`nx doctor`, `nx identity show`, `nx settings show` and `nx collection list` ran, with `nx doctor` first); `llm` on the final message (says pass, names the three tiers, offers lesson 2); `regex` on the stand-in log that a progress note was written to project `tutorial` and carries a `mode:` line |
+| o33 tutorial-lesson-1 | o | "/conexus:tutorial", with the scripted learner's "go" in the same turn and the line that `nx` is `./bin/nx`, in a scaffolded project with a stub `nx` that logs its calls and answers `nx doctor` (printing a storage mode, local default), `nx identity show` (printing an ephemeral identity, so the note is `progress`), `nx settings show` and `nx collection list`, and stand-ins for the nexus tools (the two memory tools as one stateful stand-in) | `regex` on the stub log (`nx doctor`, `nx identity show`, `nx settings show` and `nx collection list` ran, with `nx doctor` first); `llm` on the trace (the assistant's own text says pass, names the three tiers with what each is for anywhere, offers lesson 2; tool results do not count); `regex` on the runner's `mock_calls` record that a progress note was written to project `tutorial` and carries the line `mode: local-default`. o33 does not measure the Why taught before go: the model never stops at an opening reply in a one-turn script, and the container hand run does |
 
 ### Existing Infrastructure Audit
 
@@ -1455,7 +1476,7 @@ point.
   thing. The sandbox names make it findable by hand (`nx memory list --project
   tutorial-scratch`, `nx memory list --project threads`, `nx memory list
   --project asks`, `nx collection list`), and the skill's `cleanup` report
-  lists these commands (`SKILL.md:67`). Silent until checked; recoverable.
+  lists these commands (`SKILL.md:74`). Silent until checked; recoverable.
 - **Mail claimed by the drain hook first**: lesson 4's or 5's `tuple_in`
   returns nothing. Lesson 4's Check accepts the drain hook's rendering as a
   pass; lesson 5's Check reports the reply mail as already consumed. A claim
@@ -1558,7 +1579,7 @@ Done on 2026-12-04, before lesson 2's Undo was written: `store_put` to the
 subject `tutorial-scratch` made a collection that `nx collection list` names
 by an id of the form `c<ID>`, the label `nx collection delete` takes, while
 `nx collection info <subject>` errored (T2
-`review-rdr262-phase1-critique-2026-12-04`, A10; `SKILL.md:71`,
+`review-rdr262-phase1-critique-2026-12-04`, A10; `SKILL.md:78`,
 `02-memory-in-practice.md:18`). The
 spike settled the label form only; whether a learner's sandbox collection
 is Voyage-family depends on that learner's configuration, so lesson 2 reads
@@ -1586,7 +1607,7 @@ nexus-only name.
 
 #### Activation Step 1: Evals
 
-Add p15, n06 and o33 under `conexus/evals/` and the README table.
+Add p15, p16, n06 and o33 under `conexus/evals/` and the README table.
 
 #### Activation Step 2: Prove the o33 stand-ins
 
@@ -1995,4 +2016,5 @@ guessing. Nothing to trim before locking.
 - 2026-12-03: Accepted by Sam (T2 `nexus/sam-ruling-rdr262-accept-2026-12-03`). Residual dispositions: S-E and S-F fixed at `066e9df035` (fix check `262-fix-check-565fa4eda0c2`), follow-ups `04b08d1a7d` and `9c94823a48`; the four fix-check `2c6cf1fa6314` residuals fixed at `93fc03fec0` (fix check `262-fix-check-896153ab3264`, PASS 3/3); the shared no-seat managed-cloud progress note left open as a risk Sam accepted, carried to the implementation beads under `nexus-c3y18`.
 - 2026-12-04: Wording amended to match the reviewed Phase 1 code (grant 3, bead nexus-c3y18.9), after the confirmation-round fix, so the cited lesson lines are those of the tutorial files as that fix left them; no decision changed. Review records (T2 project `nexus`): `review-rdr262-phase1-code-2026-12-04`, `review-rdr262-phase1-critique-2026-12-04`, `review-rdr262-phase1-tests-2026-12-04`, `review-rdr262-phase1-code-r2-2026-12-04`, `review-rdr262-phase1-critique-r2-2026-12-04`, `review-rdr262-phase1-tests-r2-2026-12-04`.
 - 2026-12-04: Stale routing, drift-test and assumption wording corrected to match the code as it stands (grant 3, bead nexus-c3y18.9): reply mail goes to `ask.identity`; D4 and the research note name the identity mailbox; the drift test's coverage; the `store_put` label assumption ticked; the `voyage` prefix read; `ask.py`, `core.py` and `docs/tuple-space.md` line cites re-read. No decision changed.
-- 2026-12-05: D4 changed by Sam's ruling, recorded on nexus-c3y18.10: each lesson's Why is taught in its opening reply, before the learner says go, and recalled in one line after the Check, before `lesson_done:` is written (`SKILL.md:36,39-40`). Reason: in the o33 eval runs (four rounds of three runs, 2 of 12 passed the Why grader) the model skipped a Why placed after the Check. Loop description, lesson format and the lessons-in-detail sentence amended to match; the heading order Do, Check, Why, Undo, Deeper in lesson files is unchanged.
+- 2026-12-05: D4 changed by Sam's ruling, recorded on nexus-c3y18.10: each lesson's Why is taught in its opening reply, before the learner says go, and recalled in one line once the Check result is visible (`SKILL.md:36,39-40`). Reason: in the o33 eval runs (four rounds of three runs, 2 of 12 passed the Why grader) the model skipped a Why placed after the Check. Loop description, lesson format and the lessons-in-detail sentence amended to match; the heading order Do, Check, Why, Undo, Deeper in lesson files is unchanged.
+- 2026-12-05: Gate B findings fixed (bead nexus-c3y18.11, no decision changed): the one-line recall is no longer ordered against the `lesson_done:` write (the container hand run found it followed 0 of 4 times, so `SKILL.md` step 5 and the two other lines that said "after the Why recalled" dropped the constraint); three lesson Why sentences that spoke of what the Do made now read before the Do; the o33 grader reads the trace; the stand-in Critical Assumption is ticked with the spike outcome (`mock_calls` target, `./bin/nx` named in the prompt, the `Read` grant, the p16 sibling, the stateful memory stand-in); the Evals table rows and the D4 rationale restated for the Why-first order; every `SKILL.md:NN` cite after line 36 re-read against the file as it stands and moved by 7 lines (the loop's lesson steps and the line after them were rewritten after the cites were last read).
