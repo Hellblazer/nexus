@@ -12,6 +12,8 @@ environment (the difference of two ``engine_env`` calls) and hands only those to
 Kept out of ``tests/test_engine_windows_stop_probe.py`` because that file runs on the Windows win-release leg with
 ``--noconftest`` and no engine jar built; this one needs the jar (``scripts/build-gate-jar.sh``) and fails loudly,
 naming the remedy, when it is absent, like tests/test_main_bootstrap_failure.py.
+It needs the jar and ``java`` whatever ``NX_TEST_T2_SUBSTRATE`` says, so a hand run under ``none`` without a
+built jar fails here too.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ import subprocess
 from pathlib import Path
 
 import engine_windows_stop_probe as probe
+from tests.db._service_fixture import jvm_error_file_arg
 
 _JAR = Path(__file__).resolve().parents[1] / "service" / "target" / "nexus-service-1.0-SNAPSHOT.jar"
 
@@ -60,7 +63,7 @@ def _resolve_in_the_engine(source: Path, env_extra: dict[str, str]) -> dict[str,
     assert java is not None, "no java on PATH"
     base = {k: os.environ[k] for k in _BASE_ENV_KEYS if k in os.environ}
     done = subprocess.run(
-        [java, "-cp", str(_JAR), str(source)],
+        [java, jvm_error_file_arg(), "-cp", str(_JAR), str(source)],
         env={**base, **env_extra}, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL,
     )
     assert done.returncode == 0, done.stderr
