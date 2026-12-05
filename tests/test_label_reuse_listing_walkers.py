@@ -53,7 +53,7 @@ def test_census_all_reads_a_shared_label_once(monkeypatch) -> None:
     monkeypatch.setattr("nexus.db.make_t3", lambda: client)
     result = CliRunner().invoke(t3, ["census-manifest-less", "--all", "--json"])
     assert result.exit_code == 0, result.output
-    payload = json.loads(result.output)
+    payload = json.loads(result.stdout)
     assert client.calls == [_LABEL, _OTHER], "one census per label, listing order"
     assert [c["collection"] for c in payload["collections"]] == [_LABEL, _OTHER]
     assert payload["collections_discovered"] == 2
