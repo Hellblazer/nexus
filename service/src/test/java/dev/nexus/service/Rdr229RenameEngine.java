@@ -266,8 +266,9 @@ final class Rdr229RenameEngine implements AutoCloseable {
         boot();
     }
 
-    /** Stops the engine, the worker and the check and leaves the database (and its container) up: the window a post-drop fixture shapes the store in. {@link #boot} starts it again. */
-    void stop() {
+    /** Stops the id-unique-index pass (waiting for a tick in flight), then the engine, the worker and the check, and leaves the database (and its container) up: the window a post-drop fixture shapes the store in. {@link #boot} starts it again. */
+    void stop() throws InterruptedException {
+        stopIdUniquePass();   // waits for a tick in flight: no CREATE INDEX CONCURRENTLY is running when DDL follows (the deadlock stopIdUniquePass documents)
         stopEngine();
     }
 
@@ -353,7 +354,7 @@ final class Rdr229RenameEngine implements AutoCloseable {
         Set<String> live = new TreeSet<>();
         for (Long id : ctx.select(DSL.field(DSL.name("collection_id"), Long.class))
                 .from(DSL.table(DSL.name("nexus", "catalog_collections")))
-                .where(DSL.field(DSL.name("superseded_by"), String.class).eq(""))
+                .where(DSL.field(DSL.name("superseded_by_id"), Long.class).isNull())   // live, as the validated CHECK equates it with superseded_by = '': works before the drop and after
                 .fetch(0, Long.class)) {
             if (id != null) {
                 live.add(String.valueOf(id));

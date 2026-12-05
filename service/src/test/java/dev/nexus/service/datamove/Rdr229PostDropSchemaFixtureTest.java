@@ -292,7 +292,8 @@ class Rdr229PostDropSchemaFixtureTest {
                 var stalePost2 = staleNames(su);
 
                 store.restartEngine();
-                assertThat(store.statusCode()).as("the engine boots over POST2 and answers /v1/status").isBetween(200, 299);
+                assertThat(store.awaitStatus2xx(java.time.Duration.ofSeconds(60))).as("the engine boots over POST2 and answers /v1/status (waited up to 60 s)")
+                    .isBetween(200, 299);
                 store.stopEngine();
 
                 Rdr229PostDropSchemaFixture.apply(Shape.POST5, su);

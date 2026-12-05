@@ -101,8 +101,12 @@ public final class Rdr229LatchedStore implements AutoCloseable {
         });
     }
 
-    /** Stops the engine, its worker and its passes; the database stays up. */
-    public void stopEngine() {
+    /**
+     * Stops the id-unique-index pass first, waiting for a tick in flight to end (so no {@code CREATE INDEX CONCURRENTLY} is running when this
+     * returns, which would deadlock a DROP COLUMN that follows), then the engine, its worker, the completion check and the other passes. The
+     * database and its container stay up.
+     */
+    public void stopEngine() throws InterruptedException {
         engine.stop();
     }
 
@@ -115,6 +119,29 @@ public final class Rdr229LatchedStore implements AutoCloseable {
     public int statusCode() throws Exception {
         HttpResponse<String> r = engine.call("GET", "/v1/status", null, null);
         return r.statusCode();
+    }
+
+    /**
+     * Polls {@code GET /v1/status} every 200 ms until it answers 2xx or {@code timeout} passes, and returns the last status seen (-1 when the
+     * engine was not reachable): a boot IT waits for the engine here before it asserts, so it does not race the listener.
+     */
+    public int awaitStatus2xx(java.time.Duration timeout) throws InterruptedException {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        int last = -1;
+        while (true) {
+            try {
+                last = statusCode();
+                if (last >= 200 && last < 300) {
+                    return last;
+                }
+            } catch (Exception e) {
+                last = -1;
+            }
+            if (System.nanoTime() >= deadline) {
+                return last;
+            }
+            Thread.sleep(200);
+        }
     }
 
     @Override
