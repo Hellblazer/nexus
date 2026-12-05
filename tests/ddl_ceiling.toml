@@ -300,7 +300,7 @@ migration_wal_bytes_per_worker = 13999204
 # Measured: chas lab-m via lab-remote, 2026-11-26, scoped substrate run of tests/test_scenario_journeys.py::test_store_put_is_searchable_and_catalogued
 # on the rebase of that branch onto develop 56c96da4a5 (gate jar rebuilt): ddl: migration=2961.
 # 2961 -> 2965 (2026-12-04, nexus-p2m1x.36, RDR-229 P4.2): catalog-054-1 adds 2 (DROP INDEX idx_catalog_collections_legacy, ALTER TABLE ... DROP COLUMN
-# legacy_grandfathered; the SET LOCAL lock_timeout is not DDL). A fresh walk runs it, because an empty registry passes its CONTINUE gate. The base,
+# legacy_grandfathered; the SET LOCAL lock_timeout is not DDL). A fresh walk runs it only where the guarded empty-registry arm passes (the migrating role sees every tenant's rows: the owner-read policy exists, or the role is a superuser or has BYPASSRLS); the 2965 below was measured before 0da8bb342b added that guard and was not re-measured after it, so it is a ceiling and a lower walk passes. The base,
 # develop f22c60035d, measured 2963, not the pinned 2961: two DDL statements landed since the pin, outside this bead. The only engine changelog changes after the
 # pin's last commit 48c74f8e1b are f7b7ff24b9 (aspects-006, nexus-8ps97, a unique index) and 863cfb147a (a grants-nexus-svc.xml edit, nexus-6np86); which of them
 # carries the two was not measured separately, so the attribution stops there. Alarm lines unchanged.
