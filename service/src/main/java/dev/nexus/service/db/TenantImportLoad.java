@@ -242,11 +242,12 @@ final class TenantImportLoad {
                 .getMessage());
         }
         var t = CATALOG_COLLECTIONS.as("t");
+        boolean targetText = RestoreIdFill.registryHasSupersededBy(ctx);
         Record held = ctx.select(aName, t.NAME, tupleOfA.get(0), tupleOfA.get(1), tupleOfA.get(2), tupleOfA.get(3))
             .from(a).join(t).on(t.TENANT_ID.eq(tenant)
                 .and(t.CONTENT_TYPE.eq(tupleOfA.get(0))).and(t.OWNER_ID.eq(tupleOfA.get(1)))
                 .and(t.EMBEDDING_MODEL.eq(tupleOfA.get(2))).and(t.MODEL_VERSION.eq(tupleOfA.get(3)))
-                .and(t.SUPERSEDED_BY.eq("")).and(t.SUPERSEDED_BY_ID.isNull())
+                .and(RestoreIdFill.registryLive(t, targetText))
                 .and(t.LIFECYCLE_STATE.ne("quarantine")).and(t.NAME.ne(aName)))
             .where(aLive).orderBy(t.COLLECTION_ID, aName).limit(1).fetchOne();
         if (held != null) {
@@ -266,7 +267,10 @@ final class TenantImportLoad {
 
     /** The staged column of {@code alias}, or, when the file lacks it, the column's default as a constant. */
     private static Field<String> stagedOrDefault(TablePlan tp, String alias, String column, String fallback) {
-        return tp.loadColumns().contains(column) ? DSL.field(DSL.name(alias, column), String.class) : DSL.val(fallback);
+        // The stage holds every column the FILE has, loaded or not: a column the target dropped (P4.1's registry superseded_by) is staged
+        // and still says which rows the file calls superseded, and reading its default instead would call every tombstone live.
+        return tp.fileColumns().stream().anyMatch(c -> c.name().equals(column))
+            ? DSL.field(DSL.name(alias, column), String.class) : DSL.val(fallback);
     }
 
     private static TableResult loadTable(DSLContext ctx, String tenant, TablePlan tp, Map<String, Stage> stages,

@@ -87,6 +87,21 @@ public final class TenantExport {
     }
 
     /**
+     * The {@code changeset_id} the chunk family's drop move will carry, in the run-time form of every engine-registered move
+     * ({@code engine:<label>:<engine version>}, as {@code NameKeyDropMove#changesetId} writes it): a retired entry names the move that
+     * removes its column, and the version is the registering engine's, so it is not known here.
+     */
+    public static final String P41_DROP_CHANGESET = "engine:rdr229-p41-drop:<version>";
+
+    /**
+     * What retires {@code catalog_collections.superseded_by} (step 5, the registry changeset) and each non-chunk table's name column
+     * (step 4, one CONTINUE changeset per table) of RDR-229 P4.1. Their ids are the changesets' own once Phases E and F write them; these
+     * stand for them until then, and a retired entry's changeset is documentation (nothing matches on it).
+     */
+    public static final String P41_REGISTRY_CHANGESET = "rdr229-p41-step5-registry";
+    public static final String P41_TABLE_CHANGESET = "rdr229-p41-step4-table";
+
+    /**
      * Tables and columns removed since the export format shipped. A migration that drops an exported table or
      * column adds its entry here in the same change, with the changeset id; {@code TenantExportRegistryParityTest}
      * fails an entry that names something still live.
@@ -98,9 +113,43 @@ public final class TenantExport {
      * <p>{@code catalog_collections.legacy_grandfathered}: {@code catalog-054-1} (RDR-229 P4.2, nexus-p2m1x.36) dropped the column,
      * which no reader consulted since P2.8 and no writer set since P3.8. A file written before it carries the column in its
      * {@code catalog_collections} section; the import skips that one column and reports it, and loads the rest of the table.
+     *
+     * <p>RDR-229 P4.1 (nexus-p2m1x.35): the 17 collection-name columns of {@code db/rdr229/p31-checks.tsv} and
+     * {@code catalog_collections.superseded_by}. Unlike the entries above they are listed BEFORE the drop, and an install the drop has
+     * not reached still has the columns: the import consults an entry only for a file column the target lacks, so a listed column the
+     * target still has loads as always, and {@code TenantExportRegistryParityTest} lets a P4.1 entry be live while its id twin is there
+     * ({@link #retiredByP41}). A file older than P3.1 carries the names and no ids; the restore stages the names, reports them as
+     * skipped, and writes every id from them ({@code RestoreIdFill}), so a backup taken before P3.1 still restores after P4.1.
      */
     public static final List<Retired> RETIRED = List.of(new Retired("frecency", null, "telemetry-019-1"),
-        new Retired("catalog_collections", "legacy_grandfathered", "catalog-054-1"));
+        new Retired("catalog_collections", "legacy_grandfathered", "catalog-054-1"),
+        // RDR-229 P4.1 (nexus-p2m1x.35): the collection-name columns. The chunk family's four go with the drop move (step 2)
+        new Retired("chunks", "collection", P41_DROP_CHANGESET),
+        new Retired("catalog_document_chunks", "collection", P41_DROP_CHANGESET),
+        new Retired("chunk_orphaned_at", "collection", P41_DROP_CHANGESET),
+        new Retired("topic_assignments", "source_collection", P41_DROP_CHANGESET),
+        // the other eleven tables' thirteen columns each go with one CONTINUE changeset (step 4)
+        new Retired("taxonomy_centroids", "collection", P41_TABLE_CHANGESET),
+        new Retired("document_aspects", "collection", P41_TABLE_CHANGESET),
+        new Retired("topics", "collection", P41_TABLE_CHANGESET),
+        new Retired("taxonomy_meta", "collection", P41_TABLE_CHANGESET),
+        new Retired("document_highlights", "collection", P41_TABLE_CHANGESET),
+        new Retired("canary_query_ring", "collection", P41_TABLE_CHANGESET),
+        new Retired("aspect_extraction_queue", "collection", P41_TABLE_CHANGESET),
+        new Retired("catalog_documents", "physical_collection", P41_TABLE_CHANGESET),
+        new Retired("chash_remap", "source_collection", P41_TABLE_CHANGESET),
+        new Retired("chash_remap", "target_collection", P41_TABLE_CHANGESET),
+        new Retired("pdf_pipeline", "collection", P41_TABLE_CHANGESET),
+        new Retired("reembed_jobs", "source_collection", P41_TABLE_CHANGESET),
+        new Retired("reembed_jobs", "target_collection", P41_TABLE_CHANGESET),
+        // and the registry's successor name goes with the registry changeset (step 5)
+        new Retired("catalog_collections", "superseded_by", P41_REGISTRY_CHANGESET));
+
+    /** True when {@code r} is a column RDR-229 P4.1 drops: it may still be live on an install the drop has not reached. */
+    public static boolean retiredByP41(Retired r) {
+        return r.column() != null && (P41_DROP_CHANGESET.equals(r.changeset()) || P41_REGISTRY_CHANGESET.equals(r.changeset())
+            || P41_TABLE_CHANGESET.equals(r.changeset()));
+    }
 
     /**
      * Columns of this table that hold a key of {@code parentSchema.parentTable}. {@code foreignKey} is true

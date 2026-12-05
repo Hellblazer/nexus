@@ -513,18 +513,17 @@ service/src/main/java/dev/nexus/service/db/RemapRepository.java	352	catalog_coll
 service/src/main/java/dev/nexus/service/db/RenameGuard.java	239	catalog_collections	name	select	jooq	-
 service/src/main/java/dev/nexus/service/db/RenameGuard.java	242	catalog_collections	name	where	jooq	-
 service/src/main/java/dev/nexus/service/db/RenameGuard.java	244	catalog_collections	name	result	jooq	-
-service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	392	?	metadata.origin_collection	accessor_def	metadata_key	the jsonb column is not bound to a table in this file
-service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	393	?	metadata.origin_collection	where	bound	the jsonb column is not bound to a table in this file
-service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	397	?	metadata.origin_collection	where	bound	the jsonb column is not bound to a table in this file
-service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	426	?	metadata.origin_collection	accessor_def	metadata_key	the jsonb column is not bound to a table in this file
-service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	427	?	metadata.origin_collection	where	bound	the jsonb column is not bound to a table in this file
-service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	431	?	metadata.origin_collection	where	bound	the jsonb column is not bound to a table in this file
-service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	472	catalog_collections	name	select	alias	-
-service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	493	?	superseded_by	expr	literal	0 candidate tables in the statement
-service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	563	catalog_collections	superseded_by	where	alias	-
-service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	569	catalog_collections	name	where	alias	-
-service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	569	catalog_collections	superseded_by	where	alias	-
-service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	571	catalog_collections	superseded_by	where	alias	-
+service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	398	?	metadata.origin_collection	accessor_def	metadata_key	the jsonb column is not bound to a table in this file
+service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	399	?	metadata.origin_collection	where	bound	the jsonb column is not bound to a table in this file
+service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	403	?	metadata.origin_collection	where	bound	the jsonb column is not bound to a table in this file
+service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	432	?	metadata.origin_collection	accessor_def	metadata_key	the jsonb column is not bound to a table in this file
+service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	433	?	metadata.origin_collection	where	bound	the jsonb column is not bound to a table in this file
+service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	437	?	metadata.origin_collection	where	bound	the jsonb column is not bound to a table in this file
+service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	480	catalog_collections	name	select	alias	-
+service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	501	?	superseded_by	expr	literal	0 candidate tables in the statement
+service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	588	?	superseded_by	select	literal	0 candidate tables in the statement
+service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	593	catalog_collections	name	where	alias	-
+service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	637	catalog_collections	name	where	alias	-
 service/src/main/java/dev/nexus/service/db/TaxonomyAnalytics.java	35	topic_assignments	source_collection	expr	jooq	-
 service/src/main/java/dev/nexus/service/db/TaxonomyAnalytics.java	114	topic_assignments	source_collection	expr	jooq	-
 service/src/main/java/dev/nexus/service/db/TaxonomyAnalytics.java	119	topics	collection	select	jooq	-
@@ -587,9 +586,8 @@ service/src/main/java/dev/nexus/service/db/TelemetryRepository.java	669	hook_fai
 service/src/main/java/dev/nexus/service/db/TelemetryRepository.java	733	search_telemetry	collection	expr	jooq	-
 service/src/main/java/dev/nexus/service/db/TelemetryRepository.java	735	hook_failures	collection	expr	jooq	-
 service/src/main/java/dev/nexus/service/db/TelemetryRepository.java	2528	search_telemetry	collection	where	jooq	-
-service/src/main/java/dev/nexus/service/db/TenantImportLoad.java	245	catalog_collections	name	select	alias	-
-service/src/main/java/dev/nexus/service/db/TenantImportLoad.java	249	catalog_collections	superseded_by	join_on	alias	-
-service/src/main/java/dev/nexus/service/db/TenantImportLoad.java	250	catalog_collections	name	join_on	alias	-
+service/src/main/java/dev/nexus/service/db/TenantImportLoad.java	246	catalog_collections	name	select	alias	-
+service/src/main/java/dev/nexus/service/db/TenantImportLoad.java	251	catalog_collections	name	join_on	alias	-
 service/src/main/java/dev/nexus/service/db/TrashPurgeRegistryReads.java	37	catalog_documents	physical_collection	select	jooq	-
 service/src/main/java/dev/nexus/service/db/TrashPurgeRegistryReads.java	44	catalog_document_chunks	collection	select	jooq	-
 service/src/main/java/dev/nexus/service/db/UriSegmentCensusReads.java	91	catalog_collections	name	expr	alias	-

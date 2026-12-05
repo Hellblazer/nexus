@@ -64,15 +64,20 @@ class TenantImportFixtureTest {
     static final int PINNED_TABLE_COUNT = 26;
 
     private ImportTestEnv env;
+    /** An engine on the schema RDR-229 P4.1 leaves (P41-A6): the committed file, older than P3.1, restores onto it. */
+    private ImportTestEnv post5;
 
     @BeforeAll
     void startAll() throws Exception {
         env = ImportTestEnv.start();
+        post5 = ImportTestEnv.start();
+        Post5ShapeForBackups.apply(post5);
     }
 
     @AfterAll
     void stopAll() {
         if (env != null) env.close();
+        if (post5 != null) post5.close();
     }
 
     private static byte[] committed() throws IOException {
@@ -200,6 +205,74 @@ class TenantImportFixtureTest {
         Integer nullChunkIds = env.su(ctx -> ctx.fetchCount(DSL.table(DSL.name("nexus", "chunks")),
             DSL.field(DSL.name("tenant_id"), String.class).eq(tenant).and(DSL.field(DSL.name("collection_id")).isNull())));
         assertThat(nullChunkIds).as("chunks with a null collection_id").isZero();
+    }
+
+    // ── RDR-229 P4.1 (P41-A6): the same file onto the schema P4.1 leaves ───────────────────────────
+
+    /**
+     * The file is older than P3.1: every table of it names its collection by a column that P4.1 drops, and its registry rows carry
+     * {@code superseded_by}. The restore stages those columns, reports them as skipped (they are {@code TenantExport.RETIRED}), loads
+     * the rest, and writes each id from the file's own names through the restored registry. The file is not regenerated: the pin test
+     * above still holds its bytes. The expected ids are computed from the file, never read back from the load.
+     */
+    @Test
+    void theCommittedFileLoadsOnTheShapeP41LeavesAndEveryIdComesFromItsNamesInTheFile() throws Exception {
+        ImportTestEnv.BackupFile file = TenantBackupFiles.read(committed());
+        String tenant = "t-fixture-post5";
+        // the shape this test means to load onto: none of the dropped columns exists
+        List<String[]> dropped = Post5ShapeForBackups.droppedNameColumns();
+        post5.su(ctx -> {
+            for (String[] tc : dropped) {
+                assertThat(Post5ShapeForBackups.columnAbsent(ctx, tc[0], tc[1])).as(tc[0] + "." + tc[1] + " is dropped on the post5 shape").isTrue();
+            }
+            assertThat(Post5ShapeForBackups.columnAbsent(ctx, "catalog_collections", "superseded_by")).isTrue();
+            return null;
+        });
+
+        JsonNode end = post5.restore(post5.newTenant(tenant), file);
+
+        assertThat(end.get("status").asText()).as(end.toString()).isEqualTo("committed");
+        assertThat(end.get("report").get("skipped_tables").size()).as("a skipped table is a table the fixture no longer tests").isZero();
+        assertThat(end.get("report").get("rows_dropped").asLong()).isZero();
+        // every dropped name column the file carries is staged and reported, none loaded
+        Set<String> expectedSkipped = new TreeSet<>();
+        for (String[] tc : dropped) {
+            if (file.tableNames().contains(tc[0]) && hasColumn(file, tc[0], tc[1])) expectedSkipped.add(tc[0] + "." + tc[1]);
+        }
+        if (hasColumn(file, "catalog_collections", "superseded_by")) expectedSkipped.add("catalog_collections.superseded_by");
+        assertThat(expectedSkipped).as("non-vacuity: the file carries the name columns P4.1 drops").hasSizeGreaterThan(10);
+        Set<String> reported = new TreeSet<>();
+        end.get("report").get("skipped_columns").forEach(n -> reported.add(n.asText()));
+        assertThat(reported).as("the columns the restore skipped").containsAll(expectedSkipped);
+
+        // the ids, from the file: each row's name looked up in the restored registry
+        Map<String, Long> idOfName = post5.su(ctx -> {
+            Map<String, Long> m = new LinkedHashMap<>();
+            ctx.select(DSL.field(DSL.name("name"), String.class), DSL.field(DSL.name("collection_id"), Long.class))
+                .from(DSL.table(DSL.name("nexus", "catalog_collections")))
+                .where(DSL.field(DSL.name("tenant_id"), String.class).eq(tenant)).forEach(r -> m.put(r.value1(), r.value2()));
+            return m;
+        });
+        assertThat(idOfName).as("the restored registry").hasSize((int) file.rows("catalog_collections"));
+        int examined = 0;
+        for (String[] tc : dropped) {
+            if (!file.tableNames().contains(tc[0]) || !hasColumn(file, tc[0], tc[1])) continue;
+            Map<Long, Long> expected = Post5ShapeForBackups.expectedIdCounts(file, tc[0], tc[1], idOfName);
+            Map<Long, Long> actual = post5.su(ctx -> Post5ShapeForBackups.actualIdCounts(ctx, tenant, tc[0], tc[2]));
+            assertThat(actual).as("the ids of " + tc[0] + "." + tc[2] + ", by the file's names").isEqualTo(expected);
+            assertThat(expected.values().stream().mapToLong(Long::longValue).sum()).as("rows of " + tc[0]).isEqualTo(file.rows(tc[0]));
+            examined++;
+        }
+        assertThat(examined).as("non-vacuity: the ten name columns the fixture carries had their ids checked").isEqualTo(10);
+        // a live row of the file has no successor id
+        Long successors = post5.su(ctx -> ctx.fetchCount(DSL.table(DSL.name("nexus", "catalog_collections")),
+            DSL.field(DSL.name("tenant_id"), String.class).eq(tenant).and(DSL.field(DSL.name("superseded_by_id")).isNotNull()))).longValue();
+        assertThat(successors).as("tombstones among the fixture's live registry rows").isZero();
+    }
+
+    private static boolean hasColumn(ImportTestEnv.BackupFile file, String table, String column) {
+        for (JsonNode c : file.table(table).withArray("columns")) if (column.equals(c.get("name").asText())) return true;
+        return false;
     }
 
     // ── what a migration does to it ─────────────────────────────────────────────────────────────

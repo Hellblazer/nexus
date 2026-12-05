@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+package dev.nexus.service.db;
+
+import static dev.nexus.service.db.TenantExportRegistryParityTest.copy;
+import static dev.nexus.service.db.TenantExportRegistryParityTest.p41Twins;
+import static dev.nexus.service.db.TenantExportRegistryParityTest.primaryKeyMismatches;
+import static dev.nexus.service.db.TenantExportRegistryParityTest.replacing;
+import static dev.nexus.service.db.TenantExportRegistryParityTest.retiredButStillLive;
+import static org.assertj.core.api.Assertions.assertThat;
+
+import dev.nexus.service.datamove.BootedSchema;
+import dev.nexus.service.db.TenantExport.Column;
+import dev.nexus.service.db.TenantExport.ExportTable;
+import dev.nexus.service.db.TenantExportRegistryParityTest.LiveColumn;
+import dev.nexus.service.db.TenantExportRegistryParityTest.LiveTable;
+import org.jooq.SQLDialect;
+import org.jooq.impl.DSL;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
+import org.testcontainers.containers.PostgreSQLContainer;
+
+import java.sql.Connection;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+
+/**
+ * RDR-229 P4.1 (P41-A6, nexus-p2m1x.35): the export registry's parity with the schema P4.1 leaves, split from
+ * {@link TenantExportRegistryParityTest} (the test-file line cap). The retired list names every column P4.1 drops; a table keyed by a
+ * UNIQUE constraint rather than a primary key (chunks after the drop, Q1) is judged by it.
+ */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+class TenantExportRegistryParityP41Test {
+
+    PostgreSQLContainer<?> pg;
+    Map<String, LiveTable> live;
+
+    @BeforeAll
+    void migrateAndRead() throws Exception {
+        pg = BootedSchema.startContainer();
+        try (Connection su = pg.createConnection("")) {
+            BootedSchema.migrateAndBoot(su);
+        }
+        try (Connection su = pg.createConnection("")) {
+            live = TenantExportRegistryParityTest.readLiveRlsTables(DSL.using(su, SQLDialect.POSTGRES));
+        }
+    }
+
+    @AfterAll
+    void stop() {
+        if (pg != null) pg.stop();
+    }
+
+    private static final Set<String> CHUNK_FAMILY_NAME_COLUMNS = Set.of("chunks.collection", "catalog_document_chunks.collection",
+        "chunk_orphaned_at.collection", "topic_assignments.source_collection");
+
+    @Test
+    void theRetiredListHoldsEveryColumnP41DropsAndTheChunkFamilyOnesNameTheDropMoveForTheirChangeset() {
+        Map<String, String> p41 = p41Twins();
+        Set<String> retired = new TreeSet<>();
+        TenantExport.RETIRED.stream().filter(TenantExport::retiredByP41).forEach(r -> retired.add(r.table() + "." + r.column()));
+        assertThat(retired).as("the columns P4.1 drops: p31-checks.tsv's NAME_ID rows and superseded_by").isEqualTo(p41.keySet());
+        assertThat(p41).as("non-vacuity: 17 name columns and the registry's successor name").hasSize(18);
+        for (TenantExport.Retired r : TenantExport.RETIRED) {
+            if (!TenantExport.retiredByP41(r)) continue;
+            String key = r.table() + "." + r.column();
+            if (CHUNK_FAMILY_NAME_COLUMNS.contains(key)) {
+                assertThat(r.changeset()).as(key + " is dropped by the drop move, not by a changeset")
+                    .isEqualTo("engine:rdr229-p41-drop:<version>");
+            } else {
+                assertThat(r.changeset()).as(key + " is dropped by a changeset, not by the drop move").doesNotStartWith("engine:");
+            }
+        }
+        assertThat(TenantExport.RETIRED.stream().filter(r -> CHUNK_FAMILY_NAME_COLUMNS.contains(r.table() + "." + r.column())).count())
+            .as("the four chunk-family columns").isEqualTo(4);
+    }
+
+    @Test
+    void aColumnP41DropsMayBeLiveWhileItsIdTwinIsThereAndANonP41EntryMayNot() {
+        // before the drop: every P4.1 entry names a live column, and the check passes (the booted schema is before the drop)
+        assertThat(live.get("chunks").columns()).as("the booted schema still has the name column").containsKey("collection");
+        assertThat(retiredButStillLive(live, TenantExport.RETIRED)).isEmpty();
+        // the exemption is the P4.1 entries' alone: the same live column under any other changeset fails
+        assertThat(retiredButStillLive(live, List.of(new TenantExport.Retired("chunks", "collection", "chunks-099"))))
+            .containsExactly("chunks.collection: retired by chunks-099 and still a live column");
+        // and a P4.1 entry for a live column that has no id twin fails: the exemption needs the thing that makes the drop safe
+        Map<String, LiveTable> noTwin = new TreeMap<>(live);
+        LiveTable chunks = live.get("chunks");
+        Map<String, LiveColumn> cols = new LinkedHashMap<>(chunks.columns());
+        cols.remove("collection_id");
+        noTwin.put("chunks", new LiveTable("chunks", cols, chunks.primaryKey(), chunks.foreignKeys(), chunks.triggers(), chunks.uniqueKeys()));
+        assertThat(retiredButStillLive(noTwin, TenantExport.RETIRED.stream().filter(r -> r.table().equals("chunks")).toList()))
+            .singleElement().asString().startsWith("chunks.collection: retired by engine:rdr229-p41-drop:<version> and still a live column");
+        // after the drop the entries name nothing live, and the check passes on the shape P4.1 leaves (every dropped column removed)
+        Map<String, LiveTable> post = new TreeMap<>(live);
+        p41Twins().keySet().forEach(k -> {
+            String table = k.substring(0, k.indexOf('.')), column = k.substring(k.indexOf('.') + 1);
+            LiveTable t = post.get(table);
+            if (t == null) return;
+            Map<String, LiveColumn> remaining = new LinkedHashMap<>(t.columns());
+            remaining.remove(column);
+            post.put(table, new LiveTable(table, remaining, t.primaryKey(), t.foreignKeys(), t.triggers(), t.uniqueKeys()));
+        });
+        assertThat(post.get("chunks").columns()).doesNotContainKey("collection");
+        assertThat(retiredButStillLive(post, TenantExport.RETIRED)).isEmpty();
+    }
+
+    @Test
+    void theLiveReaderReadsTheUniqueKeysOfATableAndChunksIdKeyIsOneOfThem() {
+        assertThat(live.get("chunks").uniqueKeys()).as("chunks' id UNIQUE, the key P4.1 leaves it with")
+            .contains(List.of("tenant_id", "collection_id", "chash", "embedding_model"));
+        assertThat(live.values().stream().mapToLong(t -> t.uniqueKeys().size()).sum()).as("unique keys read").isGreaterThan(5);
+    }
+
+    @Test
+    void aTableWithNoPrimaryKeyIsKeyedByAUniqueKeyItsEntryDeclaresAndByNothingElse() {
+        // chunks after P4.1 (Q1): no primary key, the id UNIQUE is the key
+        List<String> idKey = List.of("tenant_id", "collection_id", "chash", "embedding_model");
+        LiveTable chunks = live.get("chunks");
+        Map<String, LiveTable> post = new TreeMap<>(live);
+        post.put("chunks", new LiveTable("chunks", chunks.columns(), List.of(), chunks.foreignKeys(), chunks.triggers(), List.of(idKey)));
+        List<ExportTable> declared = replacing("chunks", t -> copy(t,
+            List.of(new Column("tenant_id", "text"), new Column("collection_id", "bigint"), new Column("chash", "bytea"),
+                new Column("embedding_model", "text")),
+            t.reassignedId(), t.references(), t.triggers(), t.triggerMaintained(), t.notReferences()));
+        assertThat(primaryKeyMismatches(post, declared)).as("the declared key is the live UNIQUE").isEmpty();
+        // an entry that still declares the name key is wrong against that shape
+        assertThat(primaryKeyMismatches(post, TenantExport.TABLES)).singleElement().asString().startsWith("chunks: live has no primary key");
+        // a table with neither a primary key nor a unique key matching the entry is wrong
+        post.put("chunks", new LiveTable("chunks", chunks.columns(), List.of(), chunks.foreignKeys(), chunks.triggers(), List.of()));
+        assertThat(primaryKeyMismatches(post, declared)).singleElement().asString().startsWith("chunks: live has no primary key");
+        // the shape with a primary key is judged by it, as before
+        assertThat(primaryKeyMismatches(live, TenantExport.TABLES)).isEmpty();
+    }
+}
