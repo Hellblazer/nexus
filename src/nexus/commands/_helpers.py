@@ -106,6 +106,27 @@ def default_db_path() -> Path:
     return _config.default_db_path()
 
 
+def _board_read_refusal(exc: Any) -> str | None:
+    """The message for a 403 from a ``board-read`` service token (nexus-kp0xx), or ``None`` for any other error.
+
+    The engine's refusal body names the scope. Without this a write made with that token ended in "T2 storage service
+    error ... Check the storage service: nx doctor", which sends the reader to a service that is working."""
+    response = getattr(exc, "response", None)
+    if response is None or response.status_code != 403:
+        return None
+    try:
+        body = response.text
+    except Exception:  # noqa: BLE001 -- an unreadable body is no evidence of the scope, and the caller reports the status
+        return None
+    if "'board-read'" not in body:
+        return None
+    return (
+        "this service token has the board-read scope: it reads the threads board and the ask records and nothing else, "
+        "so it is read-only and this command was refused. A command that writes needs a token that can: "
+        "set NX_SERVICE_TOKEN to a tenant token (nx service token issue --tenant <tenant>)."
+    )
+
+
 @contextmanager
 def t2_handle() -> Iterator[Any]:
     """Open a T2 handle for the user-facing CLI memory / plan commands.
@@ -170,6 +191,8 @@ def t2_handle() -> Iterator[Any]:
 
             if (refusal := identity_refusal(exc)) is not None:
                 raise click.ClickException(refusal) from exc
+            if (read_only := _board_read_refusal(exc)) is not None:
+                raise click.ClickException(read_only) from exc
         # Narrow to transport/status failures (unreachable/erroring service).
         # Decode/redirect/protocol httpx errors are service-side bugs that
         # should keep their traceback during go-live, not be aliased to a
