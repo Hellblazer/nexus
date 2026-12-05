@@ -46,8 +46,11 @@ public final class CollectionRegistration {
     /**
      * The {@code vN} suffix of a conformant collection name, or {@code null} when the name is not conformant. The
      * ONE reader of a version out of a name: a conformant name, migration source (RDR-229 item 1) and the reembed
-     * target's minted name; retired at P4 with the name parsers. Callers: the ETL import fallback
-     * ({@link #importModelVersion}) and {@code ReembedHandler.register}.
+     * target's minted name. Kept at P4.3 (nexus-p2m1x.37), each caller for a reason that has no other source: the ETL
+     * import fallback ({@link #importModelVersion}) reads an export that carries no {@code model_version}, and
+     * {@code ReembedHandler.register} reads the {@code v1} of the target name every client mints, because
+     * {@code POST /v1/reembed/jobs} has no version field. The callers are pinned by
+     * {@code NameModelReadCensusTest.NAME_VERSION_READ_CALLS}.
      */
     public static String versionOfConformantName(String name) {
         if (name == null) {
@@ -62,13 +65,13 @@ public final class CollectionRegistration {
      * The same migration-source read as {@link #versionOfConformantName} (the one regex, so the declared parse-site
      * count is unchanged), for one caller: {@code TargetSelection.foreignOrigin}, which reads the model of a re-embed
      * job's source whose registry row is gone (a default cutover deletes it). A model never changes on a collection,
-     * so the name's token is what the row held. Retired with the name parsers at RDR-229 P4; the caller then treats
-     * a gone row's model as unknown, which refuses.
+     * so the name's token is what the row held. Kept at RDR-229 P4.3 (nexus-p2m1x.37): {@code reembed_jobs} holds no
+     * source model, so retiring the read would make a gone row's model unknown, which refuses a move that is accepted
+     * today.
      *
-     * <p><b>Census:</b> a migration-source name-read site ("a re-embed source row deleted by cutover; retires at
-     * P4"). The engine's parse census counts string literals per file, not call sites, and this reuses the version
+     * <p><b>Census:</b> a migration-source name-read site ("a re-embed source row deleted by cutover"; kept at
+     * P4.3). The engine's parse census counts string literals per file, not call sites, and this reuses the version
      * regex, so it adds no literal; {@code NameModelReadCensusTest.NAME_MODEL_READ_CALLS} pins its callers instead.
-     * P4.3: delete the call, then that pin.
      */
     public static String modelOfConformantName(String name) {
         if (name == null) {
