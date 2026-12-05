@@ -311,7 +311,12 @@ migration_wal_bytes_per_worker = 13999204
 # partition_ensure_leaf) and vectors-090 (the 15 name-from-id trigger functions and triggers). Together +53. Alarm lines unchanged.
 # Measured: qwent lab-m via lab-remote, 2026-12-05, scoped substrate run of tests/test_memory_curate.py (one worker, gate jar rebuilt in the same
 # command) on f7add8cd24 plus a test-harness-only commit: ddl: migration=3018.
-migration_ddl_per_worker = 3018
+# 3018 -> 3020 (2026-12-05, nexus-kp0xx, the board-read token scope): service-tokens-008-1 is one DROP CONSTRAINT IF EXISTS and one ADD CONSTRAINT on
+# nexus.service_tokens (chk_service_tokens_scope widened by one value), counted from the changeset: 2. DDL only, no row changed.
+# Measured: hellmini lab-mac-s and qwent lab-s via lab-remote, 2026-12-05, scoped substrate run of
+# tests/test_scenario_journeys.py::test_store_put_is_searchable_and_catalogued on 3db7bfb23c (base develop f7add8cd24; gate jar rebuilt
+# in the same command): ddl: migration=3020 on both.
+migration_ddl_per_worker = 3020
 migration_ddl_per_worker_tolerance = 0.0
 # Sam's alarm lines (2026-11-28, RDR-258 Phase 3; T2 nexus/sam-ruling-rdr258-phase3-alarm-lines-2026-11-28): the baselines
 # above are where the migration stood (2961 DDL; 13999204 WAL bytes, both measured on CI 46123695176); a run fails only above
