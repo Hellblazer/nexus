@@ -52,6 +52,8 @@ class ReembedJobsSchemaLiquibaseTest {
         // RDR-229 P3.1 (vectors-068): the registry ids beside the two names, nullable until the stamp reaches the row
         Map.entry("source_collection_id", "int8 YES"),
         Map.entry("target_collection_id", "int8 YES"),
+        // RDR-229 P4.3 (vectors-091): the source's model as its registry row said at job start; NULL until the backfill move reaches an old row
+        Map.entry("source_embedding_model", "text YES"),
         Map.entry("state", "text NO"),
         Map.entry("disposition", "text YES"),
         Map.entry("doc_cursor", "text NO"),

@@ -19,7 +19,7 @@
 
     THE TEMPLATE. A job row is PENDING when its source_embedding_model is NULL, its source name is set, and the model can be told: the registry row of
     its source (found by source_collection_id, or by name while the id is still unset) has an embedding_model, or, where that row is gone, the source's
-    name is a conformant collection name (content type, owner, model and version joined by double underscores, vectors-064's rule), whose model token is the
+    name is a conformant collection name (content type, owner, model and version joined by double underscores, the shape of CollectionRegistration.CONFORMANT_VERSION, which the SQL below repeats as a regex), whose model token is the
     value. The registry row wins over the name, as the live source row did before the column; the name is read only where no row exists, once, here, at
     migration time (Sam: "backfilled once from the catalog row or, for jobs whose source row is gone, from the name at migration time"). A row whose
     model cannot be told (no registry row and no conformant name) is not pending: it stays NULL, the move completes, and foreignOrigin reads such a
@@ -28,7 +28,10 @@
     THE STAMP'S GUARD. reembed_jobs has the NOT VALID checks vectors-068-16 added (a name set means its id set, per column), and an UPDATE of a row is
     judged by them even while they are NOT VALID. A row the stamp move has not reached has a name and no id. This move therefore also fills the two id
     twins by the stamp's own rule (COALESCE over an id already set; the registry row of the same tenant and name), and does not touch a row whose name
-    set resolves to no registry row and has no id (an orphan, left whole as the stamp leaves it). A row this move wrote is not pending again, so a
+    set resolves to no registry row and has no id (an orphan, left whole as the stamp leaves it). An UNSTAMPED job (name set, id NULL) whose source row is already gone is such an orphan: the id
+    check refuses its UPDATE, so the move never fills it, whatever its name says. It stays NULL for good, reads as an unknown model and refuses a
+    sibling move into a target it filled; it never merges. (A job the stamp had already reached keeps its id after the row is deleted and is filled
+    from the name.) The same holds for a job whose target name resolves to nothing and has no target id. A row this move wrote is not pending again, so a
     re-run, a resumed run and a row a new engine writes (which fills the column at start) are not written twice.
 
     THE VERIFICATION is the pending text as SELECT 1 FROM nexus.reembed_jobs t WHERE <pending> AND (t.tenant_id = $1 OR $1 IS NULL). No on_complete: the
