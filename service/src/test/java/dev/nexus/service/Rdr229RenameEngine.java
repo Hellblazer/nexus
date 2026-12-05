@@ -78,6 +78,11 @@ final class Rdr229RenameEngine implements AutoCloseable {
     private volatile boolean workerAtBoot = true;
     /** RDR-229 P4.0 stage A: whether the engine serves behind the boot floor, as {@code Main} wires it. Off by default: the P3 tests run the dual path. */
     private volatile boolean bootFloor;
+    /**
+     * RDR-229 P4.0: run the engine's passes and the worker on the schedules production gives them ({@code Main}), not the 100-200 ms ones the chain tests
+     * use, so a test can bound how long a fresh install waits for its floor. Off by default.
+     */
+    private volatile boolean productionSchedules;
     private dev.nexus.service.datamove.MoveBootWork moveBootWork;
 
     private DmlUtilsInstaller installer;
@@ -139,6 +144,12 @@ final class Rdr229RenameEngine implements AutoCloseable {
      */
     Rdr229RenameEngine bootFloor(boolean on) {
         bootFloor = on;
+        return this;
+    }
+
+    /** Runs the data-move worker, the id-unique-index pass and the name-key drop pass on production schedules (the leaf pass always does). Call before {@link #boot}. */
+    Rdr229RenameEngine productionSchedules(boolean on) {
+        productionSchedules = on;
         return this;
     }
 
@@ -217,6 +228,10 @@ final class Rdr229RenameEngine implements AutoCloseable {
             var latest = watched.latest();
             return latest != null && latest.gate2();
         });
+        if (productionSchedules) {
+            idPass.start();   // the schedule Main gives it
+            return;
+        }
         idPassTicker = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "rename-engine-id-unique-pass");
             t.setDaemon(true);
@@ -294,7 +309,11 @@ final class Rdr229RenameEngine implements AutoCloseable {
     private void startRegistrar() {
         CompletionBootWork watched = check;
         registrar = new NameKeyDropPass(admin, watched::latest, ENGINE_VERSION);
-        registrar.start(Duration.ofMillis(100), Duration.ofMillis(100));
+        if (productionSchedules) {
+            registrar.start();
+        } else {
+            registrar.start(Duration.ofMillis(100), Duration.ofMillis(100));
+        }
     }
 
     /** Stops the engine, the worker and the check, and boots again on the same database (the engine's restart). */
@@ -309,7 +328,7 @@ final class Rdr229RenameEngine implements AutoCloseable {
             worker.close();
         }
         worker = DataMoveWorker.create(admin, installer,
-            new DataMoveWorker.Settings(Duration.ofMillis(100), Duration.ofMillis(100), 0),
+            productionSchedules ? DataMoveWorker.Settings.of(null) : new DataMoveWorker.Settings(Duration.ofMillis(100), Duration.ofMillis(100), 0),
             BackendReaper.newApplicationName("rdr229-rename-engine-" + boots), true);
         worker.onMoveCompleted(check::onMoveCompleted);
         worker.start();
