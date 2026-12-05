@@ -6091,6 +6091,25 @@ class HttpVectorClient:
         self._reembed_mv_accepted = release >= REEMBED_MODEL_VERSION_MIN_ENGINE_VERSION
         return self._reembed_mv_accepted
 
+    def _reembed_post(self, path: str, body: dict[str, Any], model_version: int | None) -> dict:
+        """POST a re-embed plan or start body, with ``model_version`` when the engine takes it.
+
+        The version floor is a prediction, so it is not the only guard: an engine that answers the field with the 400 an
+        engine that predates it sends (``unknown field model_version``) gets the same body once more without it, and the
+        refusal is remembered for the life of this client so the next call does not send it either. A 400 about the VALUE
+        (``model_version must be a positive integer``), or any other failure, is raised as it came.
+        """
+        if model_version is None or not self._reembed_accepts_model_version():
+            return _post(path, body, tenant=self._tenant)
+        try:
+            return _post(path, {**body, "model_version": int(model_version)}, tenant=self._tenant)
+        except VectorServiceError as exc:
+            if exc.code != 400 or "unknown field model_version" not in str(exc):
+                raise
+            _log.info("reembed_model_version_refused_retrying_without", path=path)
+            self._reembed_mv_accepted = False
+            return _post(path, body, tenant=self._tenant)
+
     def reembed_plan(
         self, source_collection: str, *, target_collection: str | None = None, model_version: int | None = None,
     ) -> dict:
@@ -6107,9 +6126,7 @@ class HttpVectorClient:
         body: dict[str, Any] = {"source_collection": source_collection}
         if target_collection:
             body["target_collection"] = target_collection
-        if model_version is not None and self._reembed_accepts_model_version():
-            body["model_version"] = int(model_version)
-        return _post(f"{self._REEMBED}/plan", body, tenant=self._tenant)
+        return self._reembed_post(f"{self._REEMBED}/plan", body, model_version)
 
     def reembed_start(
         self,
@@ -6137,9 +6154,7 @@ class HttpVectorClient:
             body["target_collection"] = target_collection
         if token_cap is not None:
             body["token_cap"] = int(token_cap)
-        if model_version is not None and self._reembed_accepts_model_version():
-            body["model_version"] = int(model_version)
-        return _post(f"{self._REEMBED}/jobs", body, tenant=self._tenant)
+        return self._reembed_post(f"{self._REEMBED}/jobs", body, model_version)
 
     def reembed_reenter(self, source_collection: str) -> dict:
         """POST /v1/vectors/reembed/jobs for a ``kept_tombstoned`` source: re-enter the job that kept it (201, its row).

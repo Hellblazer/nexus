@@ -15,7 +15,7 @@ import pytest
 
 from nexus import reembed_job
 from nexus.catalog.engine_writes.floors import REEMBED_MODEL_VERSION_MIN_ENGINE_VERSION
-from nexus.db.http_vector_client import HttpVectorClient
+from nexus.db.http_vector_client import HttpVectorClient, VectorServiceError
 
 BASE = "/v1/vectors/reembed"
 _FLOOR = ".".join(str(p) for p in REEMBED_MODEL_VERSION_MIN_ENGINE_VERSION)
@@ -105,6 +105,78 @@ class TestStart:
         HttpVectorClient().reembed_reenter("docs__s")
         assert wire.posts == [(f"{BASE}/jobs", {"source_collection": "docs__s"})]
         assert wire.version_reads == 0
+
+
+_UNKNOWN_FIELD = (
+    "POST /v1/vectors/reembed/jobs failed: HTTP 400 unknown field model_version; "
+    "allowed: [force_delete, keep_source, source_collection, target_collection, token_cap]"
+)
+
+
+def _refuse_unknown_field_once(wire: _Wire, monkeypatch: pytest.MonkeyPatch, path_suffix: str) -> None:
+    """The engine answers the field with the 400 an engine that predates it sends, then accepts the same body without it."""
+
+    def fake_post(path: str, body: dict, *, tenant: str = "default", timeout: float = 120) -> Any:
+        wire.posts.append((path, body))
+        if "model_version" in body:
+            raise VectorServiceError(_UNKNOWN_FIELD, code=400)
+        return {"ok": True}
+
+    monkeypatch.setattr("nexus.db.http_vector_client._post", fake_post)
+
+
+class TestEngineThatRefusesTheFieldDespiteTheProbe:
+    """The floor is a prediction (provisional until the engine tag is cut), so a 400 naming the field is also an answer."""
+
+    @pytest.mark.parametrize("call", ["start", "plan"])
+    def test_a_400_naming_the_field_is_retried_once_without_it(self, wire, monkeypatch, call):
+        _refuse_unknown_field_once(wire, monkeypatch, call)
+        client = HttpVectorClient()
+        result = getattr(client, f"reembed_{call}")("docs__s", target_collection="docs__t", model_version=1)
+        assert result == {"ok": True}
+        assert len(wire.posts) == 2
+        assert "model_version" in wire.posts[0][1] and "model_version" not in wire.posts[1][1]
+        assert {k: v for k, v in wire.posts[0][1].items() if k != "model_version"} == wire.posts[1][1]
+
+    def test_the_refusal_is_remembered_so_the_next_call_does_not_send_the_field(self, wire, monkeypatch):
+        _refuse_unknown_field_once(wire, monkeypatch, "start")
+        client = HttpVectorClient()
+        client.reembed_start("docs__s", model_version=1)
+        wire.posts.clear()
+        client.reembed_plan("docs__s", model_version=1)
+        assert len(wire.posts) == 1 and "model_version" not in wire.posts[0][1]
+
+    def test_a_400_about_the_value_is_not_retried(self, wire, monkeypatch):
+        def fake_post(path: str, body: dict, *, tenant: str = "default", timeout: float = 120) -> Any:
+            wire.posts.append((path, body))
+            raise VectorServiceError("HTTP 400 model_version must be a positive integer no greater than 2147483647", code=400)
+
+        monkeypatch.setattr("nexus.db.http_vector_client._post", fake_post)
+        with pytest.raises(VectorServiceError, match="positive integer"):
+            HttpVectorClient().reembed_start("docs__s", model_version=1)
+        assert len(wire.posts) == 1
+
+    def test_another_400_is_not_retried(self, wire, monkeypatch):
+        def fake_post(path: str, body: dict, *, tenant: str = "default", timeout: float = 120) -> Any:
+            wire.posts.append((path, body))
+            raise VectorServiceError("HTTP 400 unknown field token_cap_x", code=400)
+
+        monkeypatch.setattr("nexus.db.http_vector_client._post", fake_post)
+        with pytest.raises(VectorServiceError):
+            HttpVectorClient().reembed_start("docs__s", model_version=1)
+        assert len(wire.posts) == 1
+
+    def test_a_400_when_no_field_was_sent_is_not_retried(self, wire, monkeypatch):
+        wire.version = {"release_version": _BELOW}
+
+        def fake_post(path: str, body: dict, *, tenant: str = "default", timeout: float = 120) -> Any:
+            wire.posts.append((path, body))
+            raise VectorServiceError(_UNKNOWN_FIELD, code=400)
+
+        monkeypatch.setattr("nexus.db.http_vector_client._post", fake_post)
+        with pytest.raises(VectorServiceError):
+            HttpVectorClient().reembed_start("docs__s", model_version=1)
+        assert len(wire.posts) == 1
 
 
 class TestPlan:
