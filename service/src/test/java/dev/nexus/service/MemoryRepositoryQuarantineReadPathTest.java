@@ -173,6 +173,9 @@ class MemoryRepositoryQuarantineReadPathTest {
                 calls(new Object[] {T, QP})),
             Map.entry("findByTitle[class java.lang.String, class java.lang.String, class java.lang.String]",
                 calls(new Object[] {T, QP, QT})),
+            // nexus-kp0xx: the board-read /get passes trackAccess false; both branches share one WHERE, both walked.
+            Map.entry("findByTitle[class java.lang.String, class java.lang.String, class java.lang.String, boolean]",
+                calls(new Object[] {T, QP, QT, true}, new Object[] {T, QP, QT, false})),
             Map.entry("findById[class java.lang.String, long]",
                 calls(new Object[] {T, qid})),
             Map.entry("resolveTitle[class java.lang.String, class java.lang.String, class java.lang.String]",
