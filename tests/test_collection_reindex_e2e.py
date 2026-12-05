@@ -204,3 +204,66 @@ def test_collection_reindex_leaves_the_origins_quarantine_rows_and_delete_takes_
         "nx collection reindex must leave the origin's quarantine rows (keep_quarantine=True); "
         f"the sibling {sibling!r} now holds {sorted(_quarantined_ids(db, sibling))}"
     )
+
+
+_KEPT_ROWS_REASON = (
+    "kept quarantine rows keep the old origin_collection_id after reindex "
+    "(pre-existing on latched installs; fix tracked on nexus-p2m1x.34)"
+)
+
+
+def _reindexed_with_kept_rows(t2_service_env, tmp_path: Path, corpus: str):
+    """An origin whose orphans sit in its quarantine sibling, reindexed (keep_quarantine=True). Returns
+    (runner, db, collection, sibling, orphans); the kept rows are asserted to be there."""
+    import nexus.db.http_vector_client as hvc
+
+    runner = CliRunner()
+    db = hvc.HttpVectorClient(tenant=t2_service_env)
+    collection, sibling, orphans = _index_and_quarantine_orphans(runner, db, tmp_path, corpus)
+    reindex = runner.invoke(main, ["collection", "reindex", collection])
+    assert reindex.exit_code == 0, (reindex.exception, reindex.output)
+    assert _quarantined_ids(db, sibling) == set(orphans), "setup: the reindex kept the origin's quarantine rows"
+    return runner, db, collection, sibling, orphans
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=_KEPT_ROWS_REASON)
+def test_a_delete_of_the_reindexed_name_takes_the_rows_the_reindex_kept(t2_service_env, tmp_path: Path) -> None:
+    """The reindexed name is a new collection (a new id) and the rows ``keep_quarantine`` kept still name the old id as their
+    origin, so a delete of the name does not find them. After the fix the delete takes them, as it does for an origin that was
+    never reindexed (the control in the test above); strict, so the fix flips this test."""
+    runner, db, collection, sibling, _orphans = _reindexed_with_kept_rows(t2_service_env, tmp_path, "rfq87bkeptdel")
+    delete = runner.invoke(main, ["collection", "delete", collection, "--yes"])
+    assert delete.exit_code == 0, (delete.exception, delete.output)
+    assert _quarantined_ids(db, sibling) == set(), (
+        f"a delete of the reindexed name left the rows the reindex kept in {sibling!r}: {sorted(_quarantined_ids(db, sibling))}"
+    )
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=_KEPT_ROWS_REASON)
+def test_a_restore_into_the_reindexed_collection_finds_the_rows_the_reindex_kept(t2_service_env, tmp_path: Path) -> None:
+    """After a reindex, the new incarnation re-references one of the kept chashes (the chunk is written again and a manifest row
+    names it). The engine's re-reference restore must find the kept row and take it out of the sibling; today it reads the row's
+    old origin id and leaves it. Strict, so the fix flips this test."""
+    from nexus.catalog.chunk_quarantine import restore_rereferenced_serverside
+    from tests._catalog_fixture_ops import ActiveCatalog
+    from tests._chunk_seed import seed_chunks_direct
+
+    _runner, db, collection, sibling, orphans = _reindexed_with_kept_rows(t2_service_env, tmp_path, "rfq87bkeptrest")
+    healed = orphans[0]
+    seed_chunks_direct(
+        collection, ids=[healed], documents=["orphan text 0, owned by no catalog document\n"],
+        metadatas=[{"chunk_text_hash": healed, "title": "orphan_0.md:1-1"}],
+    )
+    cat = ActiveCatalog()
+    owner = cat.register_owner("rfq87b-kept-restore", "curator", repo_hash="")
+    tumbler = str(cat.register(
+        owner, "healed.md", content_type="text", file_path=f"/tmp/{collection}/healed.md",
+        physical_collection=collection, chunk_count=1,
+    ))
+    cat.write_manifest(tumbler, [{"chash": healed, "position": 0}], collection=collection)
+
+    restored = restore_rereferenced_serverside(db, sibling, collection)
+    assert restored == 1 and healed not in _quarantined_ids(db, sibling), (
+        f"the restore into the reindexed collection took {restored} row(s); the sibling still holds "
+        f"{sorted(_quarantined_ids(db, sibling))}"
+    )
