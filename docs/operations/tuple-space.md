@@ -190,9 +190,12 @@ literal `aspects`) ship as YAML in engine resources
 (`service/src/main/resources/tuples/templates/`), loaded and validated at
 boot; a breach fails boot with the file and field
 named. Changing a template's shape is an engine-release event — the same
-cadence as any other engine change (see `docs/agents/engine-service-release.md`) — never a Liquibase data changeset. Removing a template that has
-live rows needs an explicit data changeset with a migration note; adding
-or widening one does not.
+cadence as any other engine change (see `docs/agents/engine-service-release.md`) — never a Liquibase data changeset. Removing a template whose rows
+lapse by retention (`directory/<name>` left this way, nexus-hczdo.2.1) needs no data
+changeset: the sweep purges a row on `expires_at` alone, and the engine rewrites no
+data at boot. Removing one whose rows would outlive their retention needs an explicit data
+changeset with a migration note (`ledger/<session_id>`, `tuples-012-1`); adding or widening
+one does not.
 
 Each template also carries a doc block: what it is for, who writes and reads it, what its fields and values mean, and a worked example. `nx tuple dictionary [NAME]` prints it next to the live census of that template's subspaces, and the `tuple_registry` MCP tool returns it with `doc=True`. That block is where a template's meaning is written down, mailbox `kind` values included; the skills still restate call shapes beside it.
 
