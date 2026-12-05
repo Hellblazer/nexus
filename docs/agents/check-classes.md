@@ -162,7 +162,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 
 ## The table
 
-377 modules: 128 class U, 249 class A.
+373 modules: 124 class U, 249 class A.
 
 | Module | Class | Owner | Why |
 | --- | --- | --- | --- |
