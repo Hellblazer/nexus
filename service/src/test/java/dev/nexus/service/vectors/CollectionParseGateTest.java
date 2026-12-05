@@ -273,18 +273,16 @@ class CollectionParseGateTest {
      * three to one corpus file.
      *
      * <p>{@code db/CollectionRegistration.java} declares 1 (RDR-229 P2.5 D1, nexus-p2m1x.10): the conformant-name
-     * pattern that reads the {@code vN} of a conformant name. It has two callers: the ETL import of a NEW row that
+     * pattern that reads the {@code vN} of a conformant name. It has two callers, each a fallback: the ETL import of a NEW row that
      * carries no {@code model_version} (a name from another install or an older era, a MIGRATION SOURCE in the RDR's
-     * classification), and {@code ReembedHandler.register}, which reads the version off the target name the client
-     * minted. It is the only place the engine reads a version out of a name. Neither caller has another source for the
-     * value today (the re-embed route sends no version field; an old export carries none), and whether the re-embed
-     * read stays at RDR-229 P4.3 is open (ask {@code rdr229-p43-engine-reads}). The total ceiling of 4 is this 1 plus
-     * {@code NoteUri}'s 3 (the fifth class); with the version read kept, that is the floor.
+     * classification), and {@code ReembedHandler.targetModelVersion}, a LEGACY FALLBACK for a client that predates the re-embed
+     * request's {@code model_version} field (RDR-229 P4.3, Sam's ruling 2026-12-05: the field is the source; the name read stays only
+     * for older clients). It is the only place the engine reads anything out of a name. The total ceiling of 4 is this 1 plus
+     * {@code NoteUri}'s 3 (the fifth class); with the version read kept as a fallback, that is the floor.
      *
-     * <p>The same regex also reads a MODEL out of a name ({@code CollectionRegistration.modelOfConformantName}),
-     * which adds no literal, so this per-file census cannot see it. Its callers are pinned separately by
-     * {@code NameModelReadCensusTest.NAME_MODEL_READ_CALLS} (nexus-p2m1x.28): the one caller is {@code TargetSelection.foreignOrigin}, a
-     * MIGRATION-SOURCE read of a re-embed source row deleted by cutover; whether it stays is open, as that pin states.
+     * <p>The sibling read of a MODEL out of a name ({@code CollectionRegistration.modelOfConformantName}) is retired at RDR-229 P4.3: the
+     * re-embed job row records its source's model ({@code reembed_jobs.source_embedding_model}), so the method is deleted and
+     * {@code NameModelReadCensusTest} pins its callers at zero.
      */
     private static final Map<String, Integer> COLLECTION_LITERAL_CENSUS = Map.of(
         "dev/nexus/service/db/CollectionRegistration.java", 1,

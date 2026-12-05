@@ -72,6 +72,12 @@ def effective_token_cap(target_model: str, flag: int | None) -> int | None:
     return flag if flag is not None else DEFAULT_TOKEN_CAP
 
 
+#: The ``model_version`` of every target sibling the client mints (``target_collection_name`` renders it as ``__v1``), and the
+#: value the plan and start calls send in ``model_version`` so the engine registers the target at it without reading it out of the name
+#: (RDR-229 P4.3, Sam 2026-12-05).
+TARGET_MODEL_VERSION: int = 1
+
+
 class TargetNameError(ValueError):
     """The source's row gives no usable owner to name its target sibling after; the message says why."""
 
@@ -107,7 +113,7 @@ def target_collection_name(
             f"its owner_id is the placeholder {owner!r} (no real owner was recorded), so a target named after it "
             "would belong to no one; give the collection an owner before re-embedding it"
         )
-    name = f"{content_type}__{owner.replace('.', '-')}__{target_model}__v1"
+    name = f"{content_type}__{owner.replace('.', '-')}__{target_model}__v{TARGET_MODEL_VERSION}"
     if not is_conformant_collection_name(name):
         raise TargetNameError(f"owner_id {owner!r} does not make a conformant collection name ({name!r})")
     return name
