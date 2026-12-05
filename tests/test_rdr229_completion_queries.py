@@ -83,11 +83,19 @@ def test_each_query_returns_exactly_the_seeded_row_and_none_of_the_others() -> N
         _psql(cleanup)
 
 
-def test_each_query_runs_on_a_registry_whose_superseded_by_column_is_gone() -> None:
-    """RDR-229 P4.1 A8 (nexus-p2m1x.35): step 5 drops ``catalog_collections.superseded_by`` and keeps ``superseded_by_id``. A hint query
-    that names the column then fails with 42703 on the install the operator most needs it on. The queries are column-aware: run on a
-    scratch copy of the registry WITHOUT the column (the post-step-5 shape, in a schema of its own, rolled back), they must run, the
-    by-name one reading no dangling tombstone (there is no text left to name a missing row), the self-id one still listing the retired row.
+import pytest  # noqa: E402 — beside the one test that parametrizes
+
+
+@pytest.mark.parametrize("with_text_column", [True, False], ids=["column-present", "column-gone"])
+def test_each_query_runs_on_both_registry_shapes(with_text_column: bool) -> None:
+    """RDR-229 P4.1 A8 (nexus-p2m1x.35): step 5 drops ``catalog_collections.superseded_by`` and keeps ``superseded_by_id``. A hint query that
+    names the column then fails with 42703 on the install the operator most needs it on. The queries are column-aware: run on a scratch copy of
+    the registry in a schema of its own, rolled back, in both shapes with the SAME seeded rows (a live row, a self-id tombstone and a tombstone
+    whose text names a row that does not exist).
+
+    With the column the dangling query must list the dangling row (the control: its assertion can fail, so the empty answer below is a finding
+    about the shape and not about the seed). Without the column no text names a missing row, so it lists nothing, and the self-id query still
+    lists the retired row, which it finds by the id columns alone.
     """
     assert DANGLING_QUERY.count("nexus.catalog_collections") == 2 and SELF_ID_QUERY.count("nexus.catalog_collections") == 1
     tag = uuid.uuid4().hex[:8]
@@ -97,18 +105,27 @@ def test_each_query_runs_on_a_registry_whose_superseded_by_column_is_gone() -> N
     def on_scratch(query: str) -> str:
         return query.rstrip().rstrip(";").replace("nexus.catalog_collections", f"{scratch}.catalog_collections")
 
-    rows = [(1, "live", "NULL"), (2, "selfid", "2"), (3, "pointing", "1")]
-    seed = "\n".join(
-        f"INSERT INTO {scratch}.catalog_collections VALUES ({_lit(tenant)}, 'knowledge', {_lit(f'k{tag}{n}')}, {cid}, {sid});"
-        for (cid, n, sid) in rows
-    )
+    cols = "tenant_id text, content_type text, name text, collection_id bigint, superseded_by_id bigint"
+    if with_text_column:
+        cols += ", superseded_by text NOT NULL DEFAULT ''"
+    # (id, role, successor id, stored text): the stored text is a label, never the wire's marker; the self-id row names a row that exists
+    rows = [(1, "live", "NULL", ""), (2, "selfid", "2", f"k{tag}live"), (3, "dangling", "1", f"ghost{tag}")]
+
+    def seed_row(cid: int, role: str, sid: str, text: str) -> str:
+        names = "tenant_id, content_type, name, collection_id, superseded_by_id" + (", superseded_by" if with_text_column else "")
+        vals = f"{_lit(tenant)}, 'knowledge', {_lit(f'k{tag}{role}')}, {cid}, {sid}" + (f", {_lit(text)}" if with_text_column else "")
+        return f"INSERT INTO {scratch}.catalog_collections ({names}) VALUES ({vals});"
+
     sql = "\n".join([
         f"CREATE SCHEMA {scratch};",
-        f"CREATE TABLE {scratch}.catalog_collections (tenant_id text, content_type text, name text, collection_id bigint, superseded_by_id bigint);",
-        seed,
+        f"CREATE TABLE {scratch}.catalog_collections ({cols});",
+        *(seed_row(*r) for r in rows),
         f"SELECT 'dangling', * FROM ({on_scratch(DANGLING_QUERY)}) q;",
         f"SELECT 'selfid', * FROM ({on_scratch(SELF_ID_QUERY)}) q;",
         "ROLLBACK;",
     ])
     got = [line for line in _psql(sql) if line and line[0] in ("dangling", "selfid")]
-    assert got == [["selfid", tenant, "knowledge", f"k{tag}selfid"]], got
+    expected = [["selfid", tenant, "knowledge", f"k{tag}selfid"]]
+    if with_text_column:
+        expected.insert(0, ["dangling", tenant, "knowledge", f"k{tag}dangling"])
+    assert got == expected, got
