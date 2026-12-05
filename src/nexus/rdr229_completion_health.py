@@ -180,6 +180,11 @@ def _rename_row(field: dict[str, Any]) -> HealthResult | None:
 _FLOOR_NEEDS_LIBRARY = ("pg_background", "data_move_libraries")
 
 
+#: The evidence behind the two library causes is blocks in a table's storage, which a store emptied by deletes also has until a vacuum returns them.
+_VACUUM_NOTE = ("a store whose rows were all deleted holds the floor until the database vacuums its tables and returns the space; "
+                "if that is yours, run VACUUM on them and the floor lifts")
+
+
 def _boot_floor_row(status: dict[str, Any]) -> HealthResult | None:
     """The engine's boot floor (RDR-229 P4.0, the top-level ``boot_floor`` of ``/v1/status``): nothing when it holds or the engine
     says nothing; a warning when it names a worker library no wait supplies (a store with rows and no pg_background); information
@@ -192,19 +197,21 @@ def _boot_floor_row(status: dict[str, Any]) -> HealthResult | None:
     if "pg_background" in missing:
         return HealthResult(
             label=BOOT_FLOOR_LABEL, ok=False, warn=True,
-            detail=("collection operations are refused (503 boot_floor): the engine's data moves over tables that hold rows need pg_background, "
+            detail=("collection operations are refused (503 boot_floor): the engine's data moves over tables whose storage is not empty need pg_background, "
                     "and this install's PostgreSQL bundle does not have it. Waiting does not lift it."),
             fix_suggestions=["nx upgrade replaces the bundle with one that has pg_background (it restarts PostgreSQL and the storage service; "
-                             "`nx upgrade --dry-run` lists it)"],
+                             "`nx upgrade --dry-run` lists it)",
+                             _VACUUM_NOTE],
         )
     if "data_move_libraries" in missing:
         return HealthResult(
             label=BOOT_FLOOR_LABEL, ok=False, warn=True,
             detail=("collection operations are refused (503 boot_floor): the engine could not install its data-move libraries, and its moves over "
-                    "tables that hold rows need them. Waiting does not lift it."),
+                    "tables whose storage is not empty need them. Waiting does not lift it."),
             fix_suggestions=["The 'RDR-246 data moves' row shows why the install was skipped or failed",
                              "if it failed on a lock timeout, restart the engine: the install runs again at boot",
-                             "on a one-role install, give the engine a separate admin role (NX_DB_ADMIN_USER and NX_DB_ADMIN_PASSWORD)"],
+                             "on a one-role install, give the engine a separate admin role (NX_DB_ADMIN_URL, NX_DB_ADMIN_USER and NX_DB_ADMIN_PASS, all three or none)",
+                             _VACUUM_NOTE],
         )
     return HealthResult(
         label=BOOT_FLOOR_LABEL, ok=True,

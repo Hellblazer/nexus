@@ -38,10 +38,11 @@ _BOOT_FLOOR_DEFAULT_STEP_S = 5.0   # the engine's own Retry-After (BootFloor.RET
 _BOOT_FLOOR_MAX_STEP_S = 30.0
 
 
-#: What the engine's ``missing`` names when no wait lifts the floor: an allow-listed move over a table the engine read whole and found rows
-#: in needs the data-move worker's pg_background library (or another worker library) and the install has none. The engine names it only
-#: after its worker has met such a move and its probe saw the rows; it never names it on a probe error, with the empty-store switch off or
-#: on a read that row security narrowed, so a floor that is closed for a transient reason never carries these.
+#: What the engine's ``missing`` names when no wait lifts the floor: an allow-listed move over a table that is not empty needs the data-move
+#: worker's pg_background library (or another worker library) and the install has none. The engine names it only after its worker has met such
+#: a move and either read a row of the table, or, where row security narrowed its read (one database role), found blocks in the table's storage;
+#: it never names it on a probe error, with the empty-store switch off or for a move off its allow-list, so a floor that is closed for a
+#: transient reason never carries these.
 BOOT_FLOOR_PERMANENT_MISSING = frozenset({"pg_background", "data_move_libraries"})
 
 

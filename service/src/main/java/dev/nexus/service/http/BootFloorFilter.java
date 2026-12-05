@@ -36,6 +36,7 @@ public final class BootFloorFilter extends Filter {
     static final List<String> REFUSED_PREFIXES = List.of(
         "/v1/vectors", "/v1/catalog", "/v1/taxonomy", "/v1/aspects", "/v1/chash", "/v1/remap", "/v1/pipeline",
         "/v1/telemetry/relevance", "/v1/telemetry/search", "/v1/telemetry/rename_collection", "/v1/telemetry/hook_failures",
+        "/v1/telemetry/import", "/v1/telemetry/import_batch",
         "/v1/admin/chunk-keys", "/v1/tenant");
 
     /** The routes under a refused prefix that name no collection and are read while the floor waits. */
