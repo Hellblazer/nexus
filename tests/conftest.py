@@ -4831,6 +4831,14 @@ _MODE_LINT_EXCLUDE_NODEIDS: frozenset[str] = frozenset({
     # so swapping the literal would make the test assert the opposite thing.
     "tests/test_hf29s_cross_family_ranking.py::test_bge_factor_is_the_measured_ratio_within_1e_6",
     "tests/test_hf29s_cross_family_ranking.py::test_a_listed_model_does_not_log_as_unlisted",
+    # Reason class "docstring-or-comment" (nexus-p2m1x.37, 2026-12-05): the only voyage token in this test's source is
+    # in its docstring, which records why it must NOT declare cloud_mode (cloud_mode plus the file's autouse
+    # NX_STORAGE_BACKEND_VECTORS=local is the retired non-service-embedding combination); it runs in default local mode.
+    "tests/test_indexer_e2e.py::test_smart_index_rdr_routing",
+    # Reason class "string-literal-as-name" (nexus-p2m1x.37, 2026-12-05): the voyage token is only a segment of the
+    # collection name this test registers and reads back; the catalog round trip runs against the local ONNX engine
+    # whatever the client posture, so cloud_mode would declare a posture the test does not exercise.
+    "tests/db/test_http_catalog_integration.py::TestRegisterAndResolve::test_register_all_fields_round_trip",
 })
 
 
