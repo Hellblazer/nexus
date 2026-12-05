@@ -416,6 +416,34 @@ class CollectionLabelRuleRouteTest {
     }
 
     @Test
+    void importRefusesTheNoSuccessorWordAsNotReserved_andSkipsALegacyRowThatHoldsIt() throws Exception {
+        // nexus-qkj8a: the wire's retired_no_successor marker may not become a collection's label by import either (the
+        // user-label rule's not_reserved clause); a near name is an ordinary label. One test, in this order, because
+        // the legacy row of the last step holds the name for the rest of the class.
+        var resp = post("/v1/catalog/import/collection", Map.of("rows", List.of(
+            importRow("import before marker"), importRow("retired_no_successor"), importRow("retired_no_successor2"))));
+        assertThat(refusedRules(resp)).containsExactly(Map.entry("retired_no_successor", "not_reserved"));
+        assertThat(resp.body()).contains("\"imported\":2");
+        assertThat(isRegistered("retired_no_successor")).isFalse();
+        assertThat(isRegistered("import before marker")).isTrue();
+        assertThat(isRegistered("retired_no_successor2")).isTrue();
+
+        // one row at the repository is the call refused
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> repo.importCollection(TENANT, importRow("retired_no_successor")))
+            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("reserved");
+        assertThat(isRegistered("retired_no_successor")).isFalse();
+
+        // a legacy collection the engine already holds under the word keeps it: an import judges a NEW row's label only
+        try (Connection su = pg.createConnection("")) {
+            PgContainerHelper.insertCollection(DSL.using(su, SQLDialect.POSTGRES), TENANT, "retired_no_successor");
+        }
+        var again = post("/v1/catalog/import/collection", Map.of("rows", List.of(importRow("retired_no_successor"))));
+        assertThat(refusedRules(again)).isEmpty();
+        assertThat(again.body()).contains("\"imported\":1");
+        repo.importCollection(TENANT, importRow("retired_no_successor"));
+    }
+
+    @Test
     void importOfASingleRowAtTheRepositoryRefusesTheShapeToo() {
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> repo.importCollection(TENANT, importRow("single/bad")))
             .isInstanceOf(IllegalArgumentException.class);
