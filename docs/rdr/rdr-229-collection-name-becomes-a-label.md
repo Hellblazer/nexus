@@ -4289,7 +4289,9 @@ its acceptance is that test green plus the census pin it lowers.
   bypass set included, until a census shows that no install holds a `taxonomy__` collection.
 - P4.4 At minor release N+1 after P3.9 (Open Item O1): old bundles refused with the
   re-export message naming the last version that imports them;
-  `legacy_names` loses its bundle callers.
+  `legacy_names` loses its bundle callers; and `ReembedHandler.targetModelVersion`'s
+  name fallback (the version read for re-embed clients that predate the `model_version`
+  field) is deleted with them (RDR-229 P4.3 review r2, nexus-p2m1x.37).
 - P4.G Phase-review gate across all four phases before close.
 
 ### Phase dependencies
