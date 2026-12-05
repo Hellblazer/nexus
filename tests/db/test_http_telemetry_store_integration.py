@@ -956,18 +956,34 @@ class TestCrossTenantRlsNegative:
 
 
 class TestRenameCollection:
-    def test_rename_updates_search_telemetry(self, tel_store, java_service):
-        # RDR-229 P3.7 / P4.0: the service is fresh and has latched gate 3, so the registry renames the label first (the collection
-        # has to be registered, under a conformant name) and the telemetry rows follow the collection id; the store's own rename
-        # after it re-homes nothing (409 when the registry has not moved). The registry's per-table counts show the row moved.
+    def test_a_rename_leaves_the_search_telemetry_row_stored_under_the_label_it_was_written_under(
+        self, tel_store, java_service, pg_service,
+    ):
+        """RDR-229 (docs/rdr/rdr-229-collection-name-becomes-a-label.md, the paragraph on the history tables, ~line 2177): the
+        history tables keep their name column as a record of the label at the time of the event, and a rename stops rewriting
+        them, so the old row keeps the old label, which is what a log should say. Reads follow the collection's id, so the row
+        is found under the new label and the old label, which no collection holds, finds nothing.
+
+        The service is fresh and has latched gate 3 (P4.0), so the registry renames first (the collection has to be registered,
+        under a conformant name) and the store's own rename after it re-homes nothing (409 when the registry has not moved).
+        The STORED label is read from the table: no reader shows it, a read answers the live label."""
         old = "knowledge__old-coll-int__bge-base-en-v15-768__v1"
         new = "knowledge__old-coll-int__bge-base-en-v15-768__v2"
         base_url, token = java_service
+        pgport, _tmpdir, dbname, pg_user = pg_service
         register_collections(base_url, token, old)
         tel_store.log_search_batch([
             ("2025-01-15T10:00:00Z", "hash-rename", old, 10, 8, 0.2, 0.3),
         ])
+        assert tel_store.query_collection_stats(old, days=365 * 5).get("row_count") == 1
+
         rename_in_registry(base_url, token, old, new)
-        result = tel_store.rename_collection(old=old, new=new)
-        assert isinstance(result.get("search_telemetry"), int)
-        assert result["search_telemetry"] == 0
+        assert tel_store.rename_collection(old=old, new=new).get("search_telemetry") == 0
+
+        stored = _psql_query(
+            pgport, dbname, pg_user,
+            "SELECT collection, (collection_id IS NOT NULL) FROM nexus.search_telemetry WHERE query_hash = 'hash-rename'",
+        )
+        assert stored == [[old, "t"]], f"the row is lost, or was rewritten to another label: {stored}"
+        assert tel_store.query_collection_stats(new, days=365 * 5).get("row_count") == 1, "the row did not follow the collection id"
+        assert tel_store.query_collection_stats(old, days=365 * 5).get("row_count") == 0, "a label no collection holds finds a row"
