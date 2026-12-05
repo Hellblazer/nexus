@@ -1166,7 +1166,7 @@ def _run_name_vs_embed_dim() -> dict:
 
     try:
         t3_db = make_t3()
-        cols = [c["name"] for c in _bypass_free_listing(t3_db)]
+        cols = list(dict.fromkeys(c["name"] for c in _bypass_free_listing(t3_db)))  # one per label: a probe reads by label, live first
         retired_skipped = RetiredSkips("catalog_doctor_name_vs_embed_dim")
     except Exception as exc:  # noqa: BLE001 — best-effort fallback path; failure is non-fatal here
         return {

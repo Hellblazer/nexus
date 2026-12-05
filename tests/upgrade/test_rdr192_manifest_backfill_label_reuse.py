@@ -50,6 +50,8 @@ class _Row:
 class _Engine:
     """The registry, the stats listing and the by-label census, as the engine answers them."""
 
+    registry_client: "_Registry"
+
     def __init__(self, registry: list[_Row]) -> None:
         self.registry = registry
         self.censused: list[str] = []
@@ -86,8 +88,31 @@ def _fresh_cache():
     mcp_infra.invalidate_collections_cache()
 
 
-def _install(monkeypatch, registry: list[_Row]) -> _Engine:
+class _Registry:
+    """The catalog's registry listing (``cat.list_collections()``): every registered row, an empty live one included."""
+
+    def __init__(self, engine: _Engine, *, fail: Exception | None = None) -> None:
+        self._engine = engine
+        self._fail = fail
+        self.reads = 0
+
+    def list_collections(self, lifecycle_state: str | None = None, content_type: str | None = None) -> list[dict]:
+        self.reads += 1
+        if self._fail is not None:
+            raise self._fail
+        return [
+            {"name": r.name, "collection_id": r.cid, "lifecycle_state": "live",
+             **({"superseded_by": _NO_SUCC, "superseded_by_id": r.cid} if r.tombstone else {})}
+            for r in self._engine.registry
+        ]
+
+
+def _install(monkeypatch, registry: list[_Row], *, registry_fails: Exception | None = None) -> _Engine:
+    from nexus.catalog import factory  # noqa: PLC0415 — deferred, as the module's other in-test imports
+
     engine = _Engine(registry)
+    engine.registry_client = _Registry(engine, fail=registry_fails)
+    monkeypatch.setattr(factory, "make_catalog_reader", lambda *a, **kw: engine.registry_client)
     monkeypatch.setattr("nexus.db.http_vector_client._get", lambda path, *, tenant="default": engine.stats())
     client = HttpVectorClient()
     monkeypatch.setattr(client, "manifest_less_census", engine.census)
@@ -113,6 +138,7 @@ def test_an_empty_live_namesake_beside_a_tombstone_holding_chunks_does_not_stall
     assert reading.collections == ()
     assert reading.tombstone_unmeasured == 1
     assert tally.stalled_at is None
+    assert engine.registry_client.reads == 1, "the registry shows the live namesake the stats listing omits"
     assert "tombstone_unmeasured=1" in reading.summary()
 
 
@@ -122,6 +148,46 @@ def test_the_unmeasured_tombstone_is_not_written_to_the_progress_note(monkeypatc
     memo = InMemoryMemo()
     _default_census(CensusProgress(memo), "9.9.9")
     assert memo.note is None or _LABEL not in memo.note.get("entries", {})
+
+
+def test_a_tombstone_only_label_with_an_empty_scope_over_stored_chunks_still_raises(monkeypatch) -> None:
+    """No live row is registered, so the engine resolved the label to this very tombstone and read it as empty: the census read
+    another tenant or collection, or its chunks vanished. The shadow exemption must not swallow that."""
+    engine = _install(monkeypatch, [_Row(10, 7, tombstone=True)])
+    monkeypatch.setattr(engine, "census", lambda collection, limit=100, offset=0: {"totals": dict(_BUCKETS), "scope_chunk_total": 0})
+    client = HttpVectorClient()
+    monkeypatch.setattr(client, "manifest_less_census", engine.census)
+    monkeypatch.setattr(nexus_db, "make_t3", lambda **kw: client)
+    tally = rung.CensusTally()
+    with pytest.raises(CensusUnavailable, match="scope for knowledge__reused is empty while the listing shows 7"):
+        _default_census(tally=tally)
+    assert engine.registry_client.reads == 1, "the registry is asked once, for the one case that needs it"
+    assert tally.stalled_at == _LABEL
+
+
+def test_the_registry_is_not_read_when_no_tombstone_is_shadowed(monkeypatch) -> None:
+    engine = _install(monkeypatch, [_Row(10, 3, tombstone=True), _Row(20, 5), _Row(1, 1, name="docs__b")])
+    _default_census()
+    assert engine.registry_client.reads == 0
+
+
+def test_an_unreachable_registry_during_the_shadow_check_is_census_unavailable(monkeypatch) -> None:
+    """The check cannot tell the two cases apart, so it fails closed and defers like any other unreachable engine call."""
+    engine = _install(monkeypatch, [_Row(10, 7, tombstone=True), _Row(20, 0)], registry_fails=ConnectionError("registry down"))
+    tally = rung.CensusTally()
+    with pytest.raises(CensusUnavailable, match="registry down"):
+        _default_census(tally=tally)
+    assert engine.registry_client.reads == 1
+    assert tally.stalled_at == _LABEL
+
+
+def test_no_catalog_during_the_shadow_check_is_census_unavailable(monkeypatch) -> None:
+    from nexus.catalog import factory  # noqa: PLC0415 — deferred, as the module's other in-test imports
+
+    _install(monkeypatch, [_Row(10, 7, tombstone=True), _Row(20, 0)])
+    monkeypatch.setattr(factory, "make_catalog_reader", lambda *a, **kw: None)
+    with pytest.raises(CensusUnavailable, match="no catalog"):
+        _default_census()
 
 
 class _RawListing:

@@ -94,3 +94,41 @@ def test_visible_outside_manifest_check_reads_a_shared_label_once(monkeypatch) -
     assert [c[0] for c in t3_fake.census_calls] == [KNOWLEDGE], "one census per label"
     assert report["collections_total"] == 1
     assert report["total"] == 2 and report["checked"] == 2, "the label's superseded chunks counted once, not once per row"
+
+
+def test_collection_health_enumerates_a_shared_label_once(monkeypatch) -> None:
+    """``nx collection health`` built one row per listing entry, every figure of it read by label: a shared label showed twice."""
+    from nexus.collection_health import _default_enumerate_collections  # noqa: PLC0415 — deferred, as the module's own import
+
+    client = _CensusClient([*_shared_rows(), {"name": _OTHER, "stored_count": 1, "lifecycle_state": "live"}])
+    monkeypatch.setattr("nexus.db.make_t3", lambda: client)
+    assert _default_enumerate_collections() == [_LABEL, _OTHER]
+
+
+def test_name_vs_embed_dim_probes_a_shared_label_once(monkeypatch) -> None:
+    """Each probe is by label, so a second probe of a shared label doubled ``checked`` and repeated any mismatch."""
+    from nexus.commands.catalog_cmds.doctor import _run_name_vs_embed_dim  # noqa: PLC0415 — deferred, as the module's own import
+
+    class _Col:
+        def get(self, **kw):
+            return {"ids": ["a"]}
+
+    class _T3:
+        def __init__(self) -> None:
+            self.opened: list[str] = []
+
+        def list_collections(self):
+            return _shared_rows()
+
+        def get_or_create_collection(self, name):
+            self.opened.append(name)
+            return _Col()
+
+        def get_embeddings(self, name, ids):
+            return [[0.0] * 3]  # not 768: a mismatch, so a doubled probe shows twice
+
+    fake = _T3()
+    monkeypatch.setattr("nexus.db.make_t3", lambda: fake)
+    report = _run_name_vs_embed_dim()
+    assert fake.opened == [_LABEL]
+    assert report["checked"] == 1 and len(report["mismatches"]) == 1

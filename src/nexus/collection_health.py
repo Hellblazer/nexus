@@ -72,7 +72,8 @@ class CollectionHealthRow:
 def _default_enumerate_collections() -> list[str]:
     from nexus.db import make_t3  # noqa: PLC0415 — function-local import defers heavy db/T3 init until called
 
-    return [c["name"] for c in make_t3().list_collections()]
+    # one row per label: a tombstone that shares a live row's label reads as the same collection (every figure is by label)
+    return list(dict.fromkeys(c["name"] for c in make_t3().list_collections()))
 
 
 def _open_catalog():
