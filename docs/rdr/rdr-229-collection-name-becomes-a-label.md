@@ -4090,7 +4090,7 @@ its acceptance is that test green plus the census pin it lowers.
   move it waits for is outside that scope. The floor needs no worker library on an
   empty store (Sam, ask `rdr229-p40-noworker`, option 1, 2026-12-05, T2
   `nexus/sam-ruling-rdr229-p40-p43-p41-asks-2026-12-05`): where the install has no
-  `pg_background` (a bundle older than 0.1.190, a one-role database, the Java test
+  `pg_background` (a bundle older than 0.1.190, the Java test
   image, the Python substrates) the worker still finishes every move whose driving
   table is empty, through its verifying finisher and no run
   (`DataMoveWorker#finishedOnEmpty`, under the same `nexus.complete_move_on_empty`

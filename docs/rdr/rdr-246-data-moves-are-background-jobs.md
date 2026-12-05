@@ -1052,7 +1052,7 @@ VALID id-or-name CHECK refuses a name-only insert after completion,
 **A move finished by the worker without its libraries (RDR-229 P4.0; Sam,
 2026-12-05, ask `rdr229-p40-noworker`, option 1, T2
 `nexus/sam-ruling-rdr229-p40-p43-p41-asks-2026-12-05`).** Where the library
-install is not applied (no `pg_background`, a one-role database, a failed
+install is not applied (no `pg_background`, a failed
 install), the worker used to block every open move at its preflight. Now, before
 the preflight, it finishes a move whose driving table is empty
 (`DataMoveWorker#finishedOnEmpty`): the same switch
