@@ -17,27 +17,20 @@ import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
- * The callers of {@code CollectionRegistration.modelOfConformantName}, pinned (nexus-p2m1x.28). The engine's
- * collection-name parse census ({@link CollectionParseGateTest}) counts string literals per file, not call sites, and
- * this read reuses the one version regex, so it adds no literal and that census cannot see it. It lives in its own
- * class because {@code CollectionParseGateTest} is at the test file size cap.
+ * The callers of {@code CollectionRegistration.modelOfConformantName}, pinned at ZERO (nexus-p2m1x.28, RDR-229 P4.3 nexus-p2m1x.37). The
+ * method read the model token out of a re-embed job's source name, for a source row a default cutover had deleted. Sam ruled on 2026-12-05
+ * (ask {@code rdr229-p43-engine-reads}, choice 2) that the read be retired properly: {@code reembed_jobs.source_embedding_model} records the
+ * model when the job starts, a data move backfills older rows, and {@code TargetSelection.foreignOrigin} reads the column. The method is deleted,
+ * so a new caller cannot compile; this class keeps the pin so a reintroduction under the same name (or a statically imported copy) is a finding,
+ * not a quiet return. The engine's collection-name parse census ({@link CollectionParseGateTest}) counts string literals per file, not call sites,
+ * so it could not see such a read. This class lives apart from it because {@code CollectionParseGateTest} is at the test file size cap.
  */
 class NameModelReadCensusTest {
 
     private static final Pattern IMPORT_LINE = Pattern.compile("(?m)^\\s*import\\s[^;]*;");
 
-    /**
-     * Per-file declared count of calls to {@code CollectionRegistration.modelOfConformantName}, the engine's one
-     * read of a model out of a collection name (nexus-p2m1x.28). A migration-source site: when a re-embed job's source
-     * row is gone (a default cutover deletes it), only the source's NAME survives in the job log, because
-     * {@code reembed_jobs} holds no source model, and {@code TargetSelection.foreignOrigin} reads the model token from
-     * it to tell a sibling on another model from a twin. Without the read that case becomes "model unknown, refuse",
-     * a client-visible tightening; whether the read stays at RDR-229 P4.3 is open (ask
-     * {@code rdr229-p43-engine-reads}). It reuses the version regex, so the literal census in CollectionParseGateTest
-     * does not count it; this pin does, in both directions.
-     */
-    private static final Map<String, Integer> NAME_MODEL_READ_CALLS = Map.of(
-        "dev/nexus/service/reembed/TargetSelection.java", 1);
+    /** Per-file declared count of uses of {@code modelOfConformantName}: none, the read is retired (RDR-229 P4.3). */
+    private static final Map<String, Integer> NAME_MODEL_READ_CALLS = Map.of();
 
     /** Every use of the read's name: a qualified call, a bare call under a static import, a method reference. */
     private static final Pattern NAME_MODEL_READ = Pattern.compile("\\bmodelOfConformantName\\b");
@@ -79,13 +72,12 @@ class NameModelReadCensusTest {
         return actual;
     }
 
-    /** The model-out-of-a-name read has exactly its declared callers (see {@link #NAME_MODEL_READ_CALLS}). */
+    /** Nothing in the engine reads a model out of a collection name (see {@link #NAME_MODEL_READ_CALLS}). */
     @Test
-    void nameModelReads_areExactlyTheDeclaredMigrationSourceCallers() throws IOException {
-        assertThat(NAME_MODEL_READ_CALLS).as("non-vacuity: a declared caller exists to find").isNotEmpty();
+    void nameModelReads_areRetired_noCallerRemains() throws IOException {
         assertThat(callersOf(NameModelReadCensusTest::countNameModelReads))
-            .as("callers of modelOfConformantName: a new one is a new name-read site and needs a declared reason; "
-                + "a removed one lowers this pin (nexus-p2m1x.28, kept at RDR-229 P4.3)")
+            .as("callers of modelOfConformantName: the read was retired at RDR-229 P4.3 (a job row records its source's model); "
+                + "a new one is a new name-read site, and the column is the source of that model")
             .isEqualTo(NAME_MODEL_READ_CALLS);
     }
 

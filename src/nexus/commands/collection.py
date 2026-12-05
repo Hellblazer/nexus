@@ -2390,6 +2390,7 @@ def _plan_source(
     """Plan one source: the profile's model, can the engine serve it, the engine's plan, the cap."""
     from nexus.reembed_job import (  # noqa: PLC0415 — deferred to avoid import cycle / CLI startup cost
         effective_token_cap,
+        TARGET_MODEL_VERSION,
         TargetNameError,
         missing_piece,
         target_collection_name,
@@ -2414,7 +2415,9 @@ def _plan_source(
         planned.refusal = f"{name}: {exc}"
         return planned
     try:
-        planned.plan = db.reembed_plan(name, target_collection=target_name)  # type: ignore[attr-defined]
+        planned.plan = db.reembed_plan(  # type: ignore[attr-defined]
+            name, target_collection=target_name, model_version=TARGET_MODEL_VERSION,
+        )
     except Exception as exc:  # noqa: BLE001 — boundary: the engine's refusal is this source's reason
         planned.refusal = f"{name}: {_reembed_job_error(exc).message}"
         return planned
@@ -2455,6 +2458,8 @@ def _reembed_jobs(
     before any write". A re-entry is not planned: the engine's job keeps its own target, cap and flags, so
     ``--keep-source``, ``--force-delete`` and ``--token-cap`` do not reach it (the run says so).
     """
+    from nexus.reembed_job import TARGET_MODEL_VERSION  # noqa: PLC0415 — deferred to avoid import cycle / CLI startup cost
+
     served = db.served_embedding_models()  # type: ignore[attr-defined]
     planned = [_plan_source(db, row, profile, served, token_cap) for row in sources]
     for p in planned:
@@ -2532,6 +2537,7 @@ def _reembed_jobs(
                 token_cap=p.cap,
                 keep_source=keep_source,
                 force_delete=force_delete,
+                model_version=TARGET_MODEL_VERSION,
             )
         except Exception as exc:  # noqa: BLE001 — boundary: one source's refusal must not stop the others
             failures += 1

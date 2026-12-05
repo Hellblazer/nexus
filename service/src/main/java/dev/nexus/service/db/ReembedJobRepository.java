@@ -79,14 +79,19 @@ public final class ReembedJobRepository {
      */
     static final String SOURCE_ID_LOCK_INDEX = "idx_reembed_jobs_source_id_lock";
 
-    /** One job row. {@code tokenCap} null means no cap; {@code disposition} and {@code cutoverStep} may be null. */
+    /**
+     * One job row. {@code tokenCap} null means no cap; {@code disposition} and {@code cutoverStep} may be null.
+     * {@code sourceEmbeddingModel} is the embedding model of the source the job moves out of, as the registry row said when the
+     * job started (RDR-229 P4.3); null on a row that predates the column and that its backfill could not fill.
+     */
     public record Job(UUID jobId, String sourceCollection, String targetCollection, String state,
                       String disposition, String docCursor, int passNumber, String cutoverStep,
                       long documentsMoved, long documentsSkipped, long chunksEmbedded, long chunksReused,
                       long tokensBilled, Long tokenCap, boolean keepSource, boolean forceDelete,
                       OffsetDateTime startedAt, OffsetDateTime updatedAt, OffsetDateTime finishedAt,
                       String failureReason, String lastError,
-                      Long sourceCollectionId, Long targetCollectionId, boolean sourceGone, boolean targetGone) {
+                      Long sourceCollectionId, Long targetCollectionId, boolean sourceGone, boolean targetGone,
+                      String sourceEmbeddingModel) {
 
         /** The job as it was before the collection ids and gone flags were reported (the 21 original components). */
         public Job(UUID jobId, String sourceCollection, String targetCollection, String state,
@@ -97,7 +102,7 @@ public final class ReembedJobRepository {
                    String failureReason, String lastError) {
             this(jobId, sourceCollection, targetCollection, state, disposition, docCursor, passNumber, cutoverStep,
                 documentsMoved, documentsSkipped, chunksEmbedded, chunksReused, tokensBilled, tokenCap, keepSource,
-                forceDelete, startedAt, updatedAt, finishedAt, failureReason, lastError, null, null, false, false);
+                forceDelete, startedAt, updatedAt, finishedAt, failureReason, lastError, null, null, false, false, null);
         }
 
         /** The job with its stored names, as before gate 3. */
@@ -112,7 +117,7 @@ public final class ReembedJobRepository {
                 r.getDocumentsMoved(), r.getDocumentsSkipped(), r.getChunksEmbedded(), r.getChunksReused(),
                 r.getTokensBilled(), r.getTokenCap(), r.getKeepSource(), r.getForceDelete(),
                 r.getStartedAt(), r.getUpdatedAt(), r.getFinishedAt(), r.getFailureReason(), r.getLastError(),
-                r.getSourceCollectionId(), r.getTargetCollectionId(), sourceGone, targetGone);
+                r.getSourceCollectionId(), r.getTargetCollectionId(), sourceGone, targetGone, r.getSourceEmbeddingModel());
         }
     }
 
@@ -388,6 +393,8 @@ public final class ReembedJobRepository {
                 // RDR-229 P3.1: both ends' registry ids, from the locked rows
                 .set(REEMBED_JOBS.SOURCE_COLLECTION_ID, sourceRow.collectionId())
                 .set(REEMBED_JOBS.TARGET_COLLECTION_ID, targetRow.collectionId())
+                // RDR-229 P4.3: the source's model, as the locked row says now; foreignOrigin reads it back, never the source's name
+                .set(REEMBED_JOBS.SOURCE_EMBEDDING_MODEL, sourceRow.embeddingModel())
                 .set(REEMBED_JOBS.STATE, PLANNED)
                 .set(REEMBED_JOBS.TOKEN_CAP, tokenCap)
                 .set(REEMBED_JOBS.KEEP_SOURCE, keepSource)

@@ -2612,6 +2612,15 @@
     <include file="db/changelog/service-tokens-008-board-read-scope.xml"/>
 
     <!--
+        Bead nexus-p2m1x.37 (RDR-229 P4.3; Sam's ruling 2026-12-05, ask rdr229-p43-engine-reads): vectors-091-1 adds nexus.reembed_jobs.source_embedding_model
+        (nullable TEXT, the job's source model, filled by the engine at job start), and vectors-091-2 REGISTERS the data move rdr229-reembed-source-model
+        that backfills it on older rows, from the source's registry row or, where that row is gone, from its conformant name once, at migration time.
+        DATA EFFECT: none at boot (a nullable column, one INSERT into nexus.data_moves). After vectors-068 and vectors-070 (the columns and the owner-read policy
+        the move needs) and after vectors-090, before the grants-nexus-svc.xml runAlways block. See the included file's header.
+    -->
+    <include file="db/changelog/vectors-091-reembed-source-model.xml"/>
+
+    <!--
         Consolidated nexus_svc DML grants (bead nexus-net63) — runAlways="true".
         Must be LAST so all schema objects exist before grants are issued.
         Replaces the per-store IF-EXISTS-skip DO-blocks that silently skipped when

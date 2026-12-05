@@ -45,12 +45,13 @@ public final class CollectionRegistration {
 
     /**
      * The {@code vN} suffix of a conformant collection name, or {@code null} when the name is not conformant. The
-     * ONE reader of a version out of a name: a conformant name, migration source (RDR-229 item 1) and the reembed
-     * target's minted name. Two callers, neither with another source for the value today. The ETL import fallback
-     * ({@link #importModelVersion}) reads an export that carries no {@code model_version}, and retires with the import
-     * route (RDR-187 .11). {@code ReembedHandler.register} reads the {@code v1} of the target name every client mints,
-     * because {@code POST /v1/reembed/jobs} has no version field; a request field is the alternative. Whether that
-     * read stays at RDR-229 P4.3 is open (ask {@code rdr229-p43-engine-reads}).
+     * ONE reader of a version out of a name, kept as a migration-source / legacy-fallback read (RDR-229 item 1, P4.3):
+     * the ETL import fallback ({@link #importModelVersion}) reads an export that carries no {@code model_version}, and
+     * retires with the import route (RDR-187 .11); and {@code ReembedHandler.targetModelVersion} reads the {@code v1} of
+     * the target name only for a client that predates the re-embed request's {@code model_version} field (Sam's ruling
+     * 2026-12-05, ask {@code rdr229-p43-engine-reads}: the field is the source, the name read the fallback for older
+     * clients). The sibling read of the MODEL token out of a name ({@code modelOfConformantName}) is retired: a re-embed
+     * job records its source's model in {@code reembed_jobs.source_embedding_model}.
      */
     public static String versionOfConformantName(String name) {
         if (name == null) {
@@ -58,26 +59,6 @@ public final class CollectionRegistration {
         }
         Matcher m = CONFORMANT_VERSION.matcher(name);
         return m.matches() ? m.group(2) : null;
-    }
-
-    /**
-     * The embedding-model token of a conformant collection name, or {@code null} when the name is not conformant.
-     * The same migration-source read as {@link #versionOfConformantName} (the one regex, so the declared parse-site
-     * count is unchanged), for one caller: {@code TargetSelection.foreignOrigin}, which reads the model of a re-embed
-     * job's source whose registry row is gone (a default cutover deletes it). It assumes the name's token is what the
-     * row held, because a model never changes on a collection; nothing enforces that. {@code reembed_jobs} holds no
-     * source model, so without this read a gone row's model is unknown, which refuses a move that is accepted today.
-     * Whether the read stays at RDR-229 P4.3 is open (ask {@code rdr229-p43-engine-reads}).
-     *
-     * <p><b>Census:</b> a migration-source name-read site ("a re-embed source row deleted by cutover"). The engine's parse census counts string literals per file, not call sites, and this reuses the version
-     * regex, so it adds no literal; {@code NameModelReadCensusTest.NAME_MODEL_READ_CALLS} pins its callers instead.
-     */
-    public static String modelOfConformantName(String name) {
-        if (name == null) {
-            return null;
-        }
-        Matcher m = CONFORMANT_VERSION.matcher(name);
-        return m.matches() ? m.group(1) : null;
     }
 
     /** The row's {@code lifecycle_state}, or {@code null} when absent or blank; a value outside the vocabulary is refused. */

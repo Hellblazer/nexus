@@ -42,7 +42,7 @@ def test_lock_states_match_the_engines():
 
 def test_the_java_field_sets_are_read_non_vacuously():
     assert _java_string_set(_HANDLER, "START_FIELDS") >= {"source_collection", "token_cap"}
-    assert _java_string_set(_HANDLER, "PLAN_FIELDS") == {"source_collection", "target_collection"}
+    assert _java_string_set(_HANDLER, "PLAN_FIELDS") == {"source_collection", "target_collection", "model_version"}
     assert _java_string_set(_HANDLER, "RESUME_FIELDS") == {"token_cap"}
     assert re.search(r"NO_FIELDS\s*=\s*Set\.of\(\)", _HANDLER)
 
@@ -55,14 +55,21 @@ def bodies(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict[str, Any]]:
         sent[path.rsplit("/", 1)[-1]] = body
         return {}
 
+    def fake_get(path: str, *, tenant: str = "default", timeout: float = 30) -> Any:
+        # an engine at the model_version floor (RDR-229 P4.3): the client sends the field only to one
+        from nexus.catalog.engine_writes.floors import REEMBED_MODEL_VERSION_MIN_ENGINE_VERSION
+
+        return {"release_version": ".".join(str(p) for p in REEMBED_MODEL_VERSION_MIN_ENGINE_VERSION)}
+
     monkeypatch.setattr("nexus.db.http_vector_client._post", fake_post)
+    monkeypatch.setattr("nexus.db.http_vector_client._get", fake_get)
     return sent
 
 
 def test_the_clients_request_bodies_use_exactly_the_engines_fields(bodies):
     client = HttpVectorClient()
-    client.reembed_plan("s", target_collection="t")
-    client.reembed_start("s", target_collection="t", token_cap=5, keep_source=True, force_delete=True)
+    client.reembed_plan("s", target_collection="t", model_version=1)
+    client.reembed_start("s", target_collection="t", token_cap=5, keep_source=True, force_delete=True, model_version=1)
     client.reembed_resume("11111111-2222-3333-4444-555555555555", token_cap=9)
     client.reembed_pause("11111111-2222-3333-4444-555555555555")
     client.reembed_abort("11111111-2222-3333-4444-555555555555")
