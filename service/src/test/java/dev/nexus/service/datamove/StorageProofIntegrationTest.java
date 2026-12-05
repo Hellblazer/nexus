@@ -77,9 +77,9 @@ class StorageProofIntegrationTest extends DataMoveIntegrationBase {
 
     @Test
     void aViewIsUnknown_neverEmpty() {
+        freshScratch();
         ctx().dropViewIfExists(table("dm_test", "sp_view")).execute();
         ctx().createView(DSL.name("dm_test", "sp_view")).as(DSL.select(DSL.field(DSL.name("id"), Long.class)).from(table("dm_test", SCRATCH))).execute();
-        freshScratch();
         assertThat(StorageProof.of(ctx(), "dm_test", "sp_view")).as("a view has no heap of its own").isEqualTo(StorageProof.Proof.UNKNOWN);
         ctx().dropView(table("dm_test", "sp_view")).execute();
     }

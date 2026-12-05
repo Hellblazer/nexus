@@ -177,7 +177,9 @@ class DataMoveWorkerNoLibrariesIntegrationTest extends DataMoveIntegrationBase {
         register(LISTED, "four_key_plain", 50, 0);
         try (var holder = pg.createConnection("")) {
             holder.setAutoCommit(false);
-            PgContainerHelper.lockTable(holder, table("dm_test", "four_key_plain"), PgContainerHelper.LockMode.ACCESS_EXCLUSIVE);
+            try (var st = holder.createStatement()) {
+                st.execute("LOCK TABLE dm_test.four_key_plain IN ACCESS EXCLUSIVE MODE");
+            }
             worker.runCycle();
             holder.rollback();
         }
