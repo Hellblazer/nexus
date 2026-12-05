@@ -55,6 +55,10 @@ final class StorageProof {
      * @return {@link Proof#EMPTY} when the root exists and no relation of its tree has a block; {@link Proof#HAS_PAGES} when one has; {@link Proof#UNKNOWN}
      *         when the root is not there, or its tree is deeper than the proof reads
      */
+    static Proof of(DSLContext ctx, String schema, String table, int maxDepth) {
+        return of(ctx, schema, table);   // STUB: the fix honours maxDepth
+    }
+
     static Proof of(DSLContext ctx, String schema, String table) {
         var root = CLASS.as("root");
         var rn = NAMESPACE.as("rn");

@@ -283,7 +283,9 @@ def test_the_message_for_data_move_libraries_covers_a_lock_timeout_install_with_
     text = " ".join(str(err).split())
     assert err.needs_bundle is False
     assert "lock timeout" in text and "restart the engine" in text and "nx doctor" in text
-    assert "separate admin role" in text and "NX_DB_ADMIN_USER" in text, "a one-role install is told what to give the engine"
+    assert "separate admin role" in text, "a one-role install is told what to give the engine"
+    assert all(name in text for name in ("NX_DB_ADMIN_URL", "NX_DB_ADMIN_USER", "NX_DB_ADMIN_PASS")), "all three variables the engine reads, as it reads them"
+    assert "NX_DB_ADMIN_PASSWORD" not in text, "the engine has no such variable"
     assert "again in a minute" not in text, "waiting does not lift it"
     assert named_commands(text) and missing_commands(text) == [], "the command it names exists"
 

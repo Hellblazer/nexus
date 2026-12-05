@@ -20,6 +20,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -92,6 +93,58 @@ class BootFloorFilterTest {
             assertThat(call("POST", path).statusCode()).as(path).isEqualTo(503);
         }
         assertThat(reached).isEmpty();
+    }
+
+    /** The telemetry import routes write relevance_log and search_telemetry, both stamp-move driving tables (RDR-229 P4.0 fix round r2). */
+    @Test
+    void aClosedFloorRefusesTheTelemetryImportRoutes_whichWriteStampMoveTables() throws Exception {
+        floor.set(closed("gate3_latch"));
+        for (String path : List.of("/v1/telemetry/import", "/v1/telemetry/import_batch")) {
+            assertThat(call("POST", path).statusCode()).as("%s while the floor is closed", path).isEqualTo(503);
+        }
+        assertThat(reached).as("no handler ran").isEmpty();
+        floor.set(() -> BootFloor.State.HELD);
+        assertThat(call("POST", "/v1/telemetry/import").statusCode()).as("served once the floor holds").isEqualTo(200);
+    }
+
+    /**
+     * The table of stamp-move driving tables ({@code p31-checks.tsv}) against the refused prefixes. The route table cannot be turned into this by
+     * code: a handler reaches its tables through repositories, so no list of route to table exists to read. What can be held is the audited map below
+     * (the route family of the repository that writes each table, and the exact telemetry routes, read from the handlers), checked two ways: every table of the tsv has an entry, so a table added to the
+     * tsv without its writer audited fails here, and every route named is behind the floor.
+     */
+    @Test
+    void everyStampMoveDrivingTableHasAnAuditedWriterRoute_behindTheFloor() throws Exception {
+        Map<String, List<String>> writers = Map.ofEntries(
+            Map.entry("catalog_collections", List.of("/v1/catalog")),
+            Map.entry("catalog_documents", List.of("/v1/catalog")),
+            Map.entry("catalog_document_chunks", List.of("/v1/catalog")),
+            Map.entry("chunks", List.of("/v1/vectors")),
+            Map.entry("chunk_orphaned_at", List.of("/v1/vectors")),
+            Map.entry("taxonomy_centroids", List.of("/v1/taxonomy")),
+            Map.entry("taxonomy_meta", List.of("/v1/taxonomy")),
+            Map.entry("topics", List.of("/v1/taxonomy")),
+            Map.entry("topic_assignments", List.of("/v1/taxonomy")),
+            Map.entry("document_aspects", List.of("/v1/aspects")),
+            Map.entry("document_highlights", List.of("/v1/aspects")),
+            Map.entry("aspect_extraction_queue", List.of("/v1/aspects")),
+            Map.entry("chash_remap", List.of("/v1/remap")),
+            Map.entry("pdf_pipeline", List.of("/v1/pipeline")),
+            Map.entry("reembed_jobs", List.of("/v1/vectors/reembed")),
+            Map.entry("gc_audit", List.of("/v1/vectors")),
+            Map.entry("canary_query_ring", List.of("/v1/vectors")),
+            Map.entry("hook_failures", List.of("/v1/telemetry/hook_failures/record")),
+            Map.entry("relevance_log", List.of("/v1/telemetry/relevance/log", "/v1/telemetry/import", "/v1/telemetry/import_batch")),
+            Map.entry("search_telemetry", List.of("/v1/telemetry/search/batch", "/v1/telemetry/import", "/v1/telemetry/import_batch")));
+        List<String> tables;
+        try (var in = BootFloorFilterTest.class.getClassLoader().getResourceAsStream("db/rdr229/p31-checks.tsv")) {
+            tables = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).lines()
+                .filter(l -> !l.isBlank() && !l.startsWith("#")).map(l -> l.split("\t")[0]).filter(t -> !t.equals("table")).distinct().toList();
+        }
+        assertThat(tables).as("non-vacuity: the tsv names its tables").hasSizeGreaterThan(15);
+        assertThat(writers.keySet()).as("every stamp-move driving table has an audited writer route").containsAll(tables);
+        writers.forEach((table, routes) -> routes.forEach(route ->
+            assertThat(BootFloorFilter.scoped(route)).as("%s writes %s and must be behind the floor", route, table).isTrue()));
     }
 
     @Test
