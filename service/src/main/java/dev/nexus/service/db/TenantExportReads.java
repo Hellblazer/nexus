@@ -231,9 +231,48 @@ public final class TenantExportReads {
 
     private Page pageKeyed(String snapshotId, String tenant, ExportTable declared,
                       java.util.function.Function<ExportTable, List<Object>> afterFor, int targetBytes, int maxRows) {
+        List<String> snapshotColumns = new ArrayList<>();   // the table's columns as the session's snapshot has them, once this read has read them
+        try {
+            return pageIn(snapshotId, tenant, declared, afterFor, targetBytes, maxRows, snapshotColumns);
+        } catch (RuntimeException e) {
+            // 42703 undefined_column is a closed session ONLY when the table's shape really changed under it (RDR-229 P4.1's drop move commits
+            // while a session is open); any other 42703 is a bug in a statement and stays what it was, a 500
+            if (!(e instanceof SnapshotGoneException) && hasSqlState(e, UNDEFINED_COLUMN) && columnsLostSinceTheSnapshot(declared, snapshotColumns)) {
+                throw SnapshotGoneException.schemaChanged(e);
+            }
+            throw e;
+        }
+    }
+
+    private static boolean hasSqlState(Throwable e, String state) {
+        for (Throwable c = e; c != null; c = c.getCause()) {
+            if (c instanceof SQLException s && state.equals(s.getSQLState())) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Whether the table's live columns, read now on a fresh connection (outside every snapshot: a transaction that imported the session's
+     * snapshot sees the old catalog), lack one the snapshot's read had. An empty {@code snapshotColumns} (the read never got that far) or a failed
+     * catalog read is no evidence of a change.
+     */
+    private boolean columnsLostSinceTheSnapshot(ExportTable table, List<String> snapshotColumns) {
+        if (snapshotColumns.isEmpty()) return false;
+        try (Connection fresh = dataSource.getConnection()) {
+            List<String> now = liveColumns(DSL.using(fresh, SQLDialect.POSTGRES), table).stream().map(c -> c.column().name()).toList();
+            return !now.containsAll(snapshotColumns);
+        } catch (SQLException | org.jooq.exception.DataAccessException e) {
+            return false;
+        }
+    }
+
+    private Page pageIn(String snapshotId, String tenant, ExportTable declared,
+                      java.util.function.Function<ExportTable, List<Object>> afterFor, int targetBytes, int maxRows,
+                      List<String> snapshotColumns) {
         return inSnapshot(snapshotId, tenant, txn -> {
             DSLContext ctx = txn.ctx;
             List<LiveColumn> columns = liveColumns(ctx, declared);
+            columns.forEach(c -> snapshotColumns.add(c.column().name()));
             ExportTable table = TenantExport.keyedFor(declared, columns.stream().map(c -> c.column().name()).toList());
             List<Object> after = afterFor.apply(table);
             pinOrderedScan(ctx, table);
@@ -417,7 +456,6 @@ public final class TenantExportReads {
             if (c instanceof SQLException s) {
                 if (QUERY_CANCELED.equals(s.getSQLState())) return new PageOverBudgetException(e);
                 if (LOCK_NOT_AVAILABLE.equals(s.getSQLState())) return new PageBusyException(e);
-                if (UNDEFINED_COLUMN.equals(s.getSQLState())) return SnapshotGoneException.schemaChanged(e);
             }
         }
         return null;
