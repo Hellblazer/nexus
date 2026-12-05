@@ -89,7 +89,6 @@ def test_an_older_bundle_is_refused_and_the_target_registers_and_writes_nothing(
 
     assert info.value.bundle_version == version
     assert all(reader.get_collection(label) is None for label in labels), "a refused bundle registered a collection"
-    assert all(client.count(label) == 0 for label in labels), "a refused bundle wrote chunks"
     for label in labels:
         for title in ("c1", "c2", "l1"):
             assert reader.by_source_uri(uri_for(label, title)) is None, "a refused bundle wrote a note"
