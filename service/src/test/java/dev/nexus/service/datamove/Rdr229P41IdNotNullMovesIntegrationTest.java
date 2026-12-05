@@ -4,6 +4,7 @@ package dev.nexus.service.datamove;
 
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENT_CHUNKS;
 import static dev.nexus.service.jooq.nexus.Tables.CHUNK_ORPHANED_AT;
+import static dev.nexus.service.jooq.nexus.Tables.TOPIC_ASSIGNMENTS;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.nexus.service.PgCatalogProbes;
@@ -47,7 +48,11 @@ class Rdr229P41IdNotNullMovesIntegrationTest extends DataMoveIntegrationBase {
             "chunk_orphaned_at_collection_id_not_null", "vectors-088-11"),
         new Target("catalog_document_chunks", "rdr229-p41-idnn-catalog_document_chunks", "vectors-088-2", "vectors-068-5",
             "db/changelog/vectors-068-collection-id-expand.xml", "catalog_document_chunks_collection_id_check",
-            "catalog_document_chunks_collection_id_not_null", "vectors-088-12"));
+            "catalog_document_chunks_collection_id_not_null", "vectors-088-12"),
+        // A1 round 2: topic_assignments is chunk family too (a foreign key into nexus.chunks), so its CHECK is a move as well
+        new Target("topic_assignments", "rdr229-p41-idnn-topic_assignments", "vectors-088-22", "vectors-068-7",
+            "db/changelog/vectors-068-collection-id-expand.xml", "topic_assignments_source_collection_id_check",
+            "topic_assignments_source_collection_id_not_null", "vectors-088-23"));
 
     /** What the migration registered, read before the first scenario empties the registry. */
     private static final Map<String, Record> shipped = new LinkedHashMap<>();
@@ -142,6 +147,28 @@ class Rdr229P41IdNotNullMovesIntegrationTest extends DataMoveIntegrationBase {
         }
     }
 
+    /**
+     * A1 round 2: a row that cannot be stamped holds the CHECK NOT VALID (above), and once it is removed the CHECK validates: the move, registered
+     * again, completes and its on_complete validates it. The planted row is the only thing that was in the way.
+     */
+    @Test
+    void theCheckValidatesOnceTheUnstampableRowIsRemoved() throws Exception {
+        for (Target t : TARGETS) {
+            registerOnly(t);
+            unstampedRowWithoutRegistryRow(t);
+            var seen = new CopyOnWriteArrayList<FailureHandler.Failure>();
+            workUntilIdle(finishingWorker(seen));
+            assertThat(PgCatalogProbes.constraintValidated(ctx(), t.check())).as("premise: %s NOT VALID while the row is there", t.check()).isFalse();
+
+            ctx().deleteFrom(table("nexus", t.table())).where(TENANT_ID.eq(TENANT)).execute();
+            registerOnly(t);
+            workUntilIdle(finishingWorker(seen));
+
+            assertThat(seen).as("%s: no failure", t.table()).isEmpty();
+            assertThat(PgCatalogProbes.constraintValidated(ctx(), t.check())).as("%s validated once the row is gone", t.check()).isTrue();
+        }
+    }
+
     // ── no index builder is ended (the A1 fix round, review S5) ───────────────────────────────────────────────
 
     /**
@@ -185,6 +212,22 @@ class Rdr229P41IdNotNullMovesIntegrationTest extends DataMoveIntegrationBase {
         }
     }
 
+    /**
+     * The exemption names the three moves one by one: a move registered later under the same label prefix is a chunk-family move like any other and
+     * its completion ends the in-flight builders (the A1 round 2 low item: a prefix match would have exempted it unread).
+     */
+    @Test
+    void aLabelUnderThePrefixThatIsNotOneOfTheThreeIsNotExempt() {
+        registerOnly(TARGETS.get(0));
+        DataMove m = DataMoveRegistry.reload(ctx(), TARGETS.get(0).label()).orElseThrow();
+        assertThat(ChunkFamily.endsIndexBuilds(m)).as("premise: the named move is exempt").isFalse();
+        DataMove sibling = new DataMove("rdr229-p41-idnn-someone_elses_table", m.template(), m.drivingSchema(), m.drivingTable(), m.chunkSize(),
+            m.sleepMs(), m.statementTimeoutMs(), m.verification(), m.onComplete(), m.registeredAt(), m.pausedAt(), m.pausedBy(),
+            m.transientRetries(), m.lastTransientAt(), m.lastTransient(), m.verifyStatementTimeoutMs());
+        assertThat(ChunkFamily.endsIndexBuilds(sibling)).as("same prefix, same driving table, no decision: it ends builders").isTrue();
+        assertThat(ChunkFamily.ID_NOT_NULL_LABELS).containsExactlyInAnyOrderElementsOf(TARGETS.stream().map(Target::label).toList());
+    }
+
     // ── the fixture ──────────────────────────────────────────────────────────────────────────────────────
 
     /** Puts {@code t}'s CHECK back NOT VALID (a validated one, or the NAME_ID one, would refuse the planted row). */
@@ -213,7 +256,11 @@ class Rdr229P41IdNotNullMovesIntegrationTest extends DataMoveIntegrationBase {
         takeChecksOff(t);
         ctx().set(DSL.name("session_replication_role"), DSL.inline("replica")).execute();
         try {
-            if (t.table().equals("chunk_orphaned_at")) {
+            if (t.table().equals("topic_assignments")) {
+                ctx().insertInto(TOPIC_ASSIGNMENTS).set(TOPIC_ASSIGNMENTS.TENANT_ID, TENANT).set(TOPIC_ASSIGNMENTS.DOC_ID, CHASH)
+                    .set(TOPIC_ASSIGNMENTS.TOPIC_ID, 1L).set(TOPIC_ASSIGNMENTS.ASSIGNED_BY, "centroid")
+                    .set(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION, name).set(TOPIC_ASSIGNMENTS.EMBEDDING_MODEL, "minilm-l6-v2-384").execute();
+            } else if (t.table().equals("chunk_orphaned_at")) {
                 ctx().insertInto(CHUNK_ORPHANED_AT).set(CHUNK_ORPHANED_AT.TENANT_ID, TENANT).set(CHUNK_ORPHANED_AT.COLLECTION, name)
                     .set(CHUNK_ORPHANED_AT.CHASH, CHASH).set(CHUNK_ORPHANED_AT.EMBEDDING_MODEL, "minilm-l6-v2-384")
                     .set(CHUNK_ORPHANED_AT.ORPHANED_AT, OffsetDateTime.now()).execute();
@@ -230,7 +277,8 @@ class Rdr229P41IdNotNullMovesIntegrationTest extends DataMoveIntegrationBase {
     }
 
     private int unstamped(Target t) {
-        return ctx().fetchCount(table("nexus", t.table()), TENANT_ID.eq(TENANT).and(DSL.field(DSL.name("collection_id")).isNull()));
+        String idColumn = t.table().equals("topic_assignments") ? "source_collection_id" : "collection_id";
+        return ctx().fetchCount(table("nexus", t.table()), TENANT_ID.eq(TENANT).and(DSL.field(DSL.name(idColumn)).isNull()));
     }
 
     private DataMoveWorker finishingWorker(List<FailureHandler.Failure> seen) {

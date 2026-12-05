@@ -27,8 +27,8 @@ Usage: rdr229_p31_downstep.py [--root DIR] (--print | --print-readd | --write | 
   --write        rewrite service/src/main/resources/db/rdr229/p31-downstep.sql, docs/runbooks/rdr-229-p31-readd.sql and
                  its classpath copy service/src/main/resources/db/rdr229/p31-readd.sql (the engine test runs the copy: a
                  changelog reference must stay under the hashed db/ tree)
-  --check        exit 1 when any committed SQL file, or the down-step, the re-add, the verification query, the pause and
-                 the unpause embedded in the runbook, differ from a fresh run (a drift check)
+  --check        exit 1 when any committed SQL file, or the down-step, the re-add, the verification query, the pause, the
+                 unpause and the vectors-088 re-validate query embedded in the runbook, differ from a fresh run (a drift check)
 """
 from __future__ import annotations
 
@@ -57,6 +57,8 @@ PAUSE_BEGIN = "<!-- p31-pause:begin -->"
 PAUSE_END = "<!-- p31-pause:end -->"
 UNPAUSE_BEGIN = "<!-- p31-unpause:begin -->"
 UNPAUSE_END = "<!-- p31-unpause:end -->"
+REVALIDATE_BEGIN = "<!-- p41-revalidate:begin -->"
+REVALIDATE_END = "<!-- p41-revalidate:end -->"
 
 # What paused_by says, so the unpause releases only the rows this procedure paused and never an operator's own hold.
 PAUSED_BY = "rdr229 down-step"
@@ -210,6 +212,23 @@ def generate_verification(list_text: str, p41_text: str | None = None) -> str:
     )
 
 
+def generate_revalidate(p41_text: str | None = None) -> str:
+    """Lists the VALIDATE statements still owed on the vectors-088 id NOT NULL CHECKs (the p41-idnn-checks.tsv list alone), for the operator
+    to run after a down-step and re-add once the stamp moves have run again: the re-add brings those CHECKs back NOT VALID and nothing
+    validates them a second time."""
+    p41 = default_p41_text() if p41_text is None else p41_text
+    names = ", ".join(f"'{row[3]}'" for row in parse_rows(p41))
+    return (
+        "SELECT format('ALTER TABLE nexus.%I VALIDATE CONSTRAINT %I;', c.relname, k.conname) AS statement\n"
+        "  FROM pg_catalog.pg_constraint k\n"
+        "  JOIN pg_catalog.pg_class c ON c.oid = k.conrelid\n"
+        "  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace\n"
+        " WHERE n.nspname = 'nexus' AND NOT k.convalidated\n"
+        f"   AND k.conname IN ({names})\n"
+        " ORDER BY c.relname;\n"
+    )
+
+
 def generate_pause() -> str:
     """Holds every open rdr229 move (label LIKE 'rdr229-%'): the stamp, validation (rdr229-fkvalidate-) and swap (rdr229-swap-) moves, whose
     on_complete would fail once the CHECKs are gone, and every other one the previous engine's move worker would otherwise run, among them
@@ -236,7 +255,7 @@ def _embedded(text: str, begin: str, end: str) -> str | None:
 
 
 def runbook_problems(runbook_text: str, list_text: str, p41_text: str | None = None) -> list[str]:
-    """What is wrong with the runbook's five embedded blocks against a fresh run; empty when it matches."""
+    """What is wrong with the runbook's six embedded blocks against a fresh run; empty when it matches."""
     problems = []
     for label, begin, end, expected in (
         ("down-step", DOWN_BEGIN, DOWN_END, generate_down_step(list_text, p41_text)),
@@ -244,6 +263,7 @@ def runbook_problems(runbook_text: str, list_text: str, p41_text: str | None = N
         ("verification query", VERIFY_BEGIN, VERIFY_END, generate_verification(list_text, p41_text)),
         ("pause", PAUSE_BEGIN, PAUSE_END, generate_pause()),
         ("unpause", UNPAUSE_BEGIN, UNPAUSE_END, generate_unpause()),
+        ("vectors-088 re-validate", REVALIDATE_BEGIN, REVALIDATE_END, generate_revalidate(p41_text)),
     ):
         found = _embedded(runbook_text, begin, end)
         if found is None:

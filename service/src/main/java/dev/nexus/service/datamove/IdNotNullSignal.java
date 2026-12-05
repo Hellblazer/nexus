@@ -22,7 +22,7 @@ import java.util.List;
 
 /**
  * RDR-229 P4.1 step 0, A1 fix round (nexus-p2m1x.35): the boot-time signal for the id NOT NULL CHECKs of vectors-088
- * ({@code db/rdr229/p41-idnn-checks.tsv}, ten rows). One WARN, once per boot, lists each of them that is still NOT VALID, read
+ * ({@code db/rdr229/p41-idnn-checks.tsv}, eleven rows). One WARN, once per boot, lists each of them that is still NOT VALID, read
  * from {@code pg_constraint.convalidated}: a catalog read, no table scan.
  *
  * <p><b>Why.</b> A row with an empty name and no id satisfies the P3.1 NAME_ID CHECK and violates this one. A NOT VALID CHECK still
@@ -53,7 +53,7 @@ public final class IdNotNullSignal {
         }
     }
 
-    /** The ten CHECKs, in file order. */
+    /** The eleven CHECKs, in file order. */
     public static List<Check> checks() {
         List<Check> rows = new ArrayList<>();
         try (InputStream in = IdNotNullSignal.class.getClassLoader().getResourceAsStream(RESOURCE)) {

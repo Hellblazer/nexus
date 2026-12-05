@@ -165,9 +165,9 @@ class Rdr229P31DownStepIntegrationTest {
     @Test
     void theP41IdNotNullChecksAreDroppedByTheDownStepToo_andAnOldEnginesWritesPassOnEveryOne() throws Exception {
         List<Row> rows = p41Checks();
-        assertThat(rows).as("non-vacuity: the ten tables vectors-088-1 to -10 guard").hasSize(10);
+        assertThat(rows).as("non-vacuity: the eleven tables vectors-088-1 to -10 and -22 guard").hasSize(11);
         long present = rows.stream().filter(r -> constraintRows(r.constraint()) > 0).count();
-        assertThat(present).as("non-vacuity: every listed CHECK of a table that exists is there before: 9 (the queue is absent)").isEqualTo(9);
+        assertThat(present).as("non-vacuity: every listed CHECK of a table that exists is there before: 10 (the queue is absent)").isEqualTo(10);
 
         PgContainerHelper.insertCollection(ctx, TENANT, COLLECTION);
         var topics = DSL.table(DSL.name("nexus", "topics"));

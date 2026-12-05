@@ -66,7 +66,7 @@ def test_the_generated_down_step_drops_every_listed_constraint_once_and_only_tho
     sql = mod.generate_down_step(LIST.read_text(encoding="utf-8"))
     drops = re.findall(r"^ALTER TABLE IF EXISTS nexus\.(\w+) DROP CONSTRAINT IF EXISTS (\w+);$", sql, re.M)
     assert [name for _, name in drops] == _constraints() + _p41_constraints()
-    assert len(re.findall(r"DROP CONSTRAINT", sql)) == 30
+    assert len(re.findall(r"DROP CONSTRAINT", sql)) == 31
     # The statements the operator relies on: a bounded lock wait and a safe re-run (IF EXISTS on table and constraint).
     assert "SET LOCAL lock_timeout = '5s';" in sql
     for forbidden in ("DROP COLUMN", "DROP TABLE", "DELETE", "UPDATE ", "TRUNCATE", "data_moves"):
@@ -217,7 +217,7 @@ def test_the_readd_recreates_every_listed_constraint_with_the_expression_the_cha
     # RDR-229 P4.1 step 0, A1: the vectors-088 CHECKs, against vectors-088's own text (the queue's is in a DO block, one line)
     text = CHANGELOG_088.read_text(encoding="utf-8")
     p41 = {n: " ".join(e.split()) for n, e in re.findall(r"ADD CONSTRAINT (\w+)\s+CHECK \((.+?)\) NOT VALID;", text, re.S)}
-    assert len(p41) == 10, "non-vacuity: vectors-088 adds ten CHECKs"
+    assert len(p41) == 11, "non-vacuity: vectors-088 adds eleven CHECKs"
     for name in _p41_constraints():
         assert readd[name] == p41[name], f"{name}: the re-add differs from vectors-088's expression"
 
@@ -256,9 +256,9 @@ def test_the_readd_holds_back_the_superseded_by_check_exactly_where_068_19_does_
     where = condition.split(" WHERE ", 1)[1]
     assert where in flat, "the re-add's guard is the precondition of vectors-068-19, word for word"
     assert "RAISE NOTICE" in flat and "skipped" in flat and "repair-catalog-collection-model-version" in flat
-    # the other nineteen P3.1 CHECKs and the ten vectors-088 ones are not held back by it
+    # the other nineteen P3.1 CHECKs and the eleven vectors-088 ones are not held back by it
     others = [b for b in sql.split("DO $q$") if "ADD CONSTRAINT" in b and "catalog_collections_superseded_by_id_check" not in b]
-    assert len(others) == 29 and not any("RAISE NOTICE" in b for b in others), "only the superseded_by CHECK has the precondition"
+    assert len(others) == 30 and not any("RAISE NOTICE" in b for b in others), "only the superseded_by CHECK has the precondition"
 
 
 def test_the_readd_follows_the_list_not_a_copy_of_it():
@@ -376,11 +376,11 @@ def test_the_runbook_says_a_completed_stamp_needs_its_restamp_after_the_pause_is
 
 def test_a_pre_p31_engine_writes_no_id_so_the_p41_id_not_null_checks_are_on_the_down_step_and_the_readd():
     """A pre-P3.1 engine writes the name and no id, which `CHECK (<id> IS NOT NULL)` refuses (23514) as the P3.1 CHECKs do; the down-step
-    must therefore drop the ten vectors-088 CHECKs and the re-add must put them back NOT VALID. The list is a second file, not rows of
+    must therefore drop the eleven vectors-088 CHECKs and the re-add must put them back NOT VALID. The list is a second file, not rows of
     p31-checks.tsv: the completion check and the censuses pin that one."""
     mod = _load()
     names = _p41_constraints()
-    assert len(names) == 10 and len(set(names)) == 10, "non-vacuity: the ten tables vectors-088-1 to -10 guard"
+    assert len(names) == 11 and len(set(names)) == 11, "non-vacuity: the eleven tables vectors-088-1 to -10 and -22 guard"
     assert not set(names) & set(_constraints()), "a constraint is on one list only"
     down = mod.generate_down_step(LIST.read_text(encoding="utf-8"), P41_LIST.read_text(encoding="utf-8"))
     readd = mod.generate_readd(LIST.read_text(encoding="utf-8"), P41_LIST.read_text(encoding="utf-8"))
@@ -415,3 +415,21 @@ def test_the_check_command_reads_the_p41_list_and_the_runbook_embeds_its_constra
                        encoding="utf-8")
     bad = subprocess.run([sys.executable, str(SCRIPT), "--root", str(tmp_path), "--check"], capture_output=True, text=True)
     assert bad.returncode == 1 and "p31-downstep.sql" in bad.stdout, bad.stdout + bad.stderr
+
+
+def test_the_runbook_revalidate_query_is_generated_from_the_p41_list_and_drift_is_reported():
+    """A1 round 2: the hand-written IN-list of the re-validate query is replaced by a generated block, so a row added to p41-idnn-checks.tsv
+    cannot be missing from it."""
+    mod = _load()
+    text = RUNBOOK.read_text(encoding="utf-8")
+    p41 = P41_LIST.read_text(encoding="utf-8")
+    block = mod._embedded(text, mod.REVALIDATE_BEGIN, mod.REVALIDATE_END)
+    assert block == mod.generate_revalidate(p41)
+    for name in _p41_constraints():
+        assert f"'{name}'" in block
+    assert not set(_constraints()) & set(re.findall(r"'(\w+)'", block)), "only the vectors-088 CHECKs are listed, not the P3.1 ones"
+    stale_block = block.replace("'topic_assignments_source_collection_id_not_null', ", "", 1)
+    assert stale_block != block, "non-vacuity: the name was in the block"
+    stale = text.replace(block, stale_block, 1)
+    problems = mod.runbook_problems(stale, LIST.read_text(encoding="utf-8"), p41)
+    assert any("re-validate" in p for p in problems), problems

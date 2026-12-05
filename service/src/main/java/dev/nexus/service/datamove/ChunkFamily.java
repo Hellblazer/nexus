@@ -60,17 +60,21 @@ final class ChunkFamily {
         return NameKeyDropMove.LABEL.equals(move.label());
     }
 
-    /** The label prefix of RDR-229 P4.1's id NOT NULL validation moves ({@code rdr229-p41-idnn-<table>}, vectors-088-11 and -12). */
-    static final String ID_NOT_NULL_LABEL_PREFIX = "rdr229-p41-idnn-";
+    /**
+     * The labels of RDR-229 P4.1's id NOT NULL validation moves (vectors-088-11, -12 and -23), named one by one: a prefix would exempt a move
+     * registered under it later without a decision that its completion conflicts with no build.
+     */
+    static final java.util.Set<String> ID_NOT_NULL_LABELS = java.util.Set.of(
+        "rdr229-p41-idnn-chunk_orphaned_at", "rdr229-p41-idnn-catalog_document_chunks", "rdr229-p41-idnn-topic_assignments");
 
     /**
-     * True for the P4.1 id NOT NULL moves: chunk-family by their driving table ({@code catalog_document_chunks}, {@code chunk_orphaned_at}), but
-     * their completion is the validation of a CHECK of that one table, which takes SHARE UPDATE EXCLUSIVE on it and conflicts with no
-     * lock a {@code CREATE INDEX CONCURRENTLY} holds on a chunk leaf, so there is nothing to end and nothing to wait for (A1 fix round, review S5;
-     * Sam 2026-11-23: do not end a build that is not in the way).
+     * True for the P4.1 id NOT NULL moves: chunk-family by their driving table ({@code catalog_document_chunks}, {@code chunk_orphaned_at},
+     * {@code topic_assignments}), but their completion is the validation of a CHECK of that one table, which takes SHARE UPDATE EXCLUSIVE on it
+     * and conflicts with no lock a {@code CREATE INDEX CONCURRENTLY} holds on a chunk leaf, so there is nothing to end and nothing to wait for
+     * (A1 fix round, review S5; Sam 2026-11-23: do not end a build that is not in the way).
      */
     static boolean validatesWithoutConflict(DataMove move) {
-        return move.label().startsWith(ID_NOT_NULL_LABEL_PREFIX);
+        return ID_NOT_NULL_LABELS.contains(move.label());
     }
 
     /**

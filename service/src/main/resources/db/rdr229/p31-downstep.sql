@@ -38,6 +38,7 @@ ALTER TABLE IF EXISTS nexus.reembed_jobs DROP CONSTRAINT IF EXISTS reembed_jobs_
 ALTER TABLE IF EXISTS nexus.reembed_jobs DROP CONSTRAINT IF EXISTS reembed_jobs_target_collection_id_check;
 ALTER TABLE IF EXISTS nexus.chunk_orphaned_at DROP CONSTRAINT IF EXISTS chunk_orphaned_at_collection_id_not_null;
 ALTER TABLE IF EXISTS nexus.catalog_document_chunks DROP CONSTRAINT IF EXISTS catalog_document_chunks_collection_id_not_null;
+ALTER TABLE IF EXISTS nexus.topic_assignments DROP CONSTRAINT IF EXISTS topic_assignments_source_collection_id_not_null;
 ALTER TABLE IF EXISTS nexus.document_aspects DROP CONSTRAINT IF EXISTS document_aspects_collection_id_not_null;
 ALTER TABLE IF EXISTS nexus.topics DROP CONSTRAINT IF EXISTS topics_collection_id_not_null;
 ALTER TABLE IF EXISTS nexus.taxonomy_meta DROP CONSTRAINT IF EXISTS taxonomy_meta_collection_id_not_null;

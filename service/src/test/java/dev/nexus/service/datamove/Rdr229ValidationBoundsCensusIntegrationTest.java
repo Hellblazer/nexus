@@ -180,7 +180,7 @@ class Rdr229ValidationBoundsCensusIntegrationTest extends DataMoveIntegrationBas
         assertThat(validating.stream().filter(l -> l.startsWith("rdr229-stamp-")).count()).as("the stamp moves (15: the queue's table is absent)").isEqualTo(15L);
         assertThat(validating.stream().filter(l -> l.startsWith("rdr229-fkvalidate-")).count()).as("the P3.3a twin validation moves (6: same)").isEqualTo(6L);
         assertThat(validating.stream().filter(l -> l.startsWith("rdr229-p41-idnn-")).count())
-            .as("the P4.1 id NOT NULL validation moves (2, vectors-088-11 and -12: the chunk family's two CHECKs, validated by a registered move, never at boot)").isEqualTo(2L);
+            .as("the P4.1 id NOT NULL validation moves (3, vectors-088-11, -12 and -23: the chunk family's three CHECKs, validated by a registered move, never at boot)").isEqualTo(3L);
     }
 
     /**

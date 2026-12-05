@@ -217,6 +217,15 @@ END
 $q$;
 DO $q$
 BEGIN
+    IF to_regclass('nexus.topic_assignments') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = to_regclass('nexus.topic_assignments') AND attname = 'source_collection_id' AND NOT attisdropped)
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = to_regclass('nexus.topic_assignments') AND conname = 'topic_assignments_source_collection_id_not_null') THEN
+        ALTER TABLE nexus.topic_assignments ADD CONSTRAINT topic_assignments_source_collection_id_not_null CHECK (source_collection_id IS NOT NULL) NOT VALID;
+    END IF;
+END
+$q$;
+DO $q$
+BEGIN
     IF to_regclass('nexus.document_aspects') IS NOT NULL
        AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = to_regclass('nexus.document_aspects') AND attname = 'collection_id' AND NOT attisdropped)
        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = to_regclass('nexus.document_aspects') AND conname = 'document_aspects_collection_id_not_null') THEN

@@ -37,14 +37,15 @@ public final class P31CheckReplay {
     /**
      * The vectors-088 changeset whose {@code <id> IS NOT NULL} CHECK refuses the same unstamped row as a vectors-068 changeset's name/id CHECK
      * (chunk_orphaned_at -6, the manifest -5, document_aspects -8, topics -9, taxonomy_meta -10, canary_query_ring -12, chash_remap -14,
-     * pdf_pipeline -15, reembed_jobs -16). {@link #lift} and {@link #restore} carry it along, so a fixture that writes a NULL id lifts both with the
-     * one call it has always made. Tables with a nullable name (document_highlights, catalog_documents, topic_assignments) and chunks and
+     * pdf_pipeline -15, reembed_jobs -16, topic_assignments -7 with vectors-088-22). {@link #lift} and {@link #restore} carry it along, so a fixture that writes a NULL id lifts both with the
+     * one call it has always made. Tables with a nullable name (document_highlights, catalog_documents) and chunks and
      * taxonomy_centroids (vectors-068 carries theirs) have none.
      */
     private static final java.util.Map<String, String> P41_COMPANION = java.util.Map.of(
         "vectors-068-6", "vectors-088-1", "vectors-068-5", "vectors-088-2", "vectors-068-8", "vectors-088-3",
         "vectors-068-9", "vectors-088-4", "vectors-068-10", "vectors-088-5", "vectors-068-12", "vectors-088-6",
-        "vectors-068-14", "vectors-088-7", "vectors-068-15", "vectors-088-8", "vectors-068-16", "vectors-088-9");
+        "vectors-068-14", "vectors-088-7", "vectors-068-15", "vectors-088-8", "vectors-068-16", "vectors-088-9",
+        "vectors-068-7", "vectors-088-22");
 
     private P31CheckReplay() {}
 

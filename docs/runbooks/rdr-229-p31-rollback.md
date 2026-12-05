@@ -29,7 +29,7 @@ The constraints come from TWO lists, and the down-step drops and re-adds both:
 
 - `service/src/main/resources/db/rdr229/p31-checks.tsv`: the 20 constraints of the P3.1 expand (vectors-068), the ones the stamp moves
   validate and the completion check reads.
-- `service/src/main/resources/db/rdr229/p41-idnn-checks.tsv`: the 10 `<id> IS NOT NULL` CHECKs vectors-088 adds for RDR-229 P4.1 (name
+- `service/src/main/resources/db/rdr229/p41-idnn-checks.tsv`: the 11 `<id> IS NOT NULL` CHECKs vectors-088 adds for RDR-229 P4.1 (name
   `<table>_<id column>_not_null`). A previous engine writes a name and no id, so each refuses its INSERTs exactly as the P3.1 CHECKs do
   (`23514`), and each goes with the others. They are NOT in `p31-checks.tsv` and the completion check does not read them.
 
@@ -135,6 +135,7 @@ ALTER TABLE IF EXISTS nexus.reembed_jobs DROP CONSTRAINT IF EXISTS reembed_jobs_
 ALTER TABLE IF EXISTS nexus.reembed_jobs DROP CONSTRAINT IF EXISTS reembed_jobs_target_collection_id_check;
 ALTER TABLE IF EXISTS nexus.chunk_orphaned_at DROP CONSTRAINT IF EXISTS chunk_orphaned_at_collection_id_not_null;
 ALTER TABLE IF EXISTS nexus.catalog_document_chunks DROP CONSTRAINT IF EXISTS catalog_document_chunks_collection_id_not_null;
+ALTER TABLE IF EXISTS nexus.topic_assignments DROP CONSTRAINT IF EXISTS topic_assignments_source_collection_id_not_null;
 ALTER TABLE IF EXISTS nexus.document_aspects DROP CONSTRAINT IF EXISTS document_aspects_collection_id_not_null;
 ALTER TABLE IF EXISTS nexus.topics DROP CONSTRAINT IF EXISTS topics_collection_id_not_null;
 ALTER TABLE IF EXISTS nexus.taxonomy_meta DROP CONSTRAINT IF EXISTS taxonomy_meta_collection_id_not_null;
@@ -157,7 +158,7 @@ is absent is a no-op, not a 42704.
 <!-- p31-verify:begin -->
 ```sql
 SELECT conrelid::regclass AS relation, conname FROM pg_catalog.pg_constraint
- WHERE conname IN ('catalog_collections_superseded_by_id_check', 'chunks_collection_id_check', 'chunks_collection_id_not_null', 'taxonomy_centroids_collection_id_check', 'taxonomy_centroids_collection_id_not_null', 'catalog_document_chunks_collection_id_check', 'chunk_orphaned_at_collection_id_check', 'topic_assignments_source_collection_id_check', 'document_aspects_collection_id_check', 'topics_collection_id_check', 'taxonomy_meta_collection_id_check', 'document_highlights_collection_id_check', 'canary_query_ring_collection_id_check', 'aspect_extraction_queue_collection_id_check', 'catalog_documents_physical_collection_id_check', 'chash_remap_source_collection_id_check', 'chash_remap_target_collection_id_check', 'pdf_pipeline_collection_id_check', 'reembed_jobs_source_collection_id_check', 'reembed_jobs_target_collection_id_check', 'chunk_orphaned_at_collection_id_not_null', 'catalog_document_chunks_collection_id_not_null', 'document_aspects_collection_id_not_null', 'topics_collection_id_not_null', 'taxonomy_meta_collection_id_not_null', 'canary_query_ring_collection_id_not_null', 'chash_remap_source_collection_id_not_null', 'pdf_pipeline_collection_id_not_null', 'reembed_jobs_source_collection_id_not_null', 'aspect_extraction_queue_collection_id_not_null')
+ WHERE conname IN ('catalog_collections_superseded_by_id_check', 'chunks_collection_id_check', 'chunks_collection_id_not_null', 'taxonomy_centroids_collection_id_check', 'taxonomy_centroids_collection_id_not_null', 'catalog_document_chunks_collection_id_check', 'chunk_orphaned_at_collection_id_check', 'topic_assignments_source_collection_id_check', 'document_aspects_collection_id_check', 'topics_collection_id_check', 'taxonomy_meta_collection_id_check', 'document_highlights_collection_id_check', 'canary_query_ring_collection_id_check', 'aspect_extraction_queue_collection_id_check', 'catalog_documents_physical_collection_id_check', 'chash_remap_source_collection_id_check', 'chash_remap_target_collection_id_check', 'pdf_pipeline_collection_id_check', 'reembed_jobs_source_collection_id_check', 'reembed_jobs_target_collection_id_check', 'chunk_orphaned_at_collection_id_not_null', 'catalog_document_chunks_collection_id_not_null', 'topic_assignments_source_collection_id_not_null', 'document_aspects_collection_id_not_null', 'topics_collection_id_not_null', 'taxonomy_meta_collection_id_not_null', 'canary_query_ring_collection_id_not_null', 'chash_remap_source_collection_id_not_null', 'pdf_pipeline_collection_id_not_null', 'reembed_jobs_source_collection_id_not_null', 'aspect_extraction_queue_collection_id_not_null')
  ORDER BY conname, relation::text;
 ```
 <!-- p31-verify:end -->
@@ -402,6 +403,15 @@ END
 $q$;
 DO $q$
 BEGIN
+    IF to_regclass('nexus.topic_assignments') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = to_regclass('nexus.topic_assignments') AND attname = 'source_collection_id' AND NOT attisdropped)
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = to_regclass('nexus.topic_assignments') AND conname = 'topic_assignments_source_collection_id_not_null') THEN
+        ALTER TABLE nexus.topic_assignments ADD CONSTRAINT topic_assignments_source_collection_id_not_null CHECK (source_collection_id IS NOT NULL) NOT VALID;
+    END IF;
+END
+$q$;
+DO $q$
+BEGIN
     IF to_regclass('nexus.document_aspects') IS NOT NULL
        AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = to_regclass('nexus.document_aspects') AND attname = 'collection_id' AND NOT attisdropped)
        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = to_regclass('nexus.document_aspects') AND conname = 'document_aspects_collection_id_not_null') THEN
@@ -478,30 +488,28 @@ $q$;
    Then run the verification query of step 4 again: it must return one row per listed constraint (more where `chunks` and
    `taxonomy_centroids` have leaves; the retired queue's only where that table is kept).
 
-   **Re-validate the vectors-088 CHECKs after the stamp moves have run again (nothing does it for you).** The re-add brings the ten
+   **Re-validate the vectors-088 CHECKs after the stamp moves have run again (nothing does it for you).** The re-add brings the eleven
    `p41-idnn-checks.tsv` CHECKs back `NOT VALID`. Their validations ran once and are recorded (the `vectors-088-13` to `-21` changesets) or
    completed (the `rdr229-p41-idnn-*` moves), so they do not run again, and `NOT VALID` is what RDR-229 P4.1's drop gate refuses.
    After step 8, once the stamp moves of the tables have completed (`SELECT label FROM nexus.data_moves WHERE label LIKE 'rdr229-stamp-%'
    AND completed_at IS NULL` returns no row for a table), list what is still not validated, as `nexus_admin`:
 
-   ```sql
-   SELECT format('ALTER TABLE nexus.%I VALIDATE CONSTRAINT %I;', c.relname, k.conname) AS statement
-     FROM pg_catalog.pg_constraint k
-     JOIN pg_catalog.pg_class c ON c.oid = k.conrelid
-     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname = 'nexus' AND NOT k.convalidated
-      AND k.conname IN ('chunk_orphaned_at_collection_id_not_null', 'catalog_document_chunks_collection_id_not_null',
-                        'document_aspects_collection_id_not_null', 'topics_collection_id_not_null', 'taxonomy_meta_collection_id_not_null',
-                        'canary_query_ring_collection_id_not_null', 'chash_remap_source_collection_id_not_null',
-                        'pdf_pipeline_collection_id_not_null', 'reembed_jobs_source_collection_id_not_null',
-                        'aspect_extraction_queue_collection_id_not_null')
-    ORDER BY c.relname;
-   ```
+   <!-- p41-revalidate:begin -->
+```sql
+SELECT format('ALTER TABLE nexus.%I VALIDATE CONSTRAINT %I;', c.relname, k.conname) AS statement
+  FROM pg_catalog.pg_constraint k
+  JOIN pg_catalog.pg_class c ON c.oid = k.conrelid
+  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+ WHERE n.nspname = 'nexus' AND NOT k.convalidated
+   AND k.conname IN ('chunk_orphaned_at_collection_id_not_null', 'catalog_document_chunks_collection_id_not_null', 'topic_assignments_source_collection_id_not_null', 'document_aspects_collection_id_not_null', 'topics_collection_id_not_null', 'taxonomy_meta_collection_id_not_null', 'canary_query_ring_collection_id_not_null', 'chash_remap_source_collection_id_not_null', 'pdf_pipeline_collection_id_not_null', 'reembed_jobs_source_collection_id_not_null', 'aspect_extraction_queue_collection_id_not_null')
+ ORDER BY c.relname;
+```
+<!-- p41-revalidate:end -->
 
    Run each `statement` it returns (a `VALIDATE CONSTRAINT` takes `SHARE UPDATE EXCLUSIVE` and blocks no writer; a large table scans once). A
    statement that fails with `23514` means a row of that table still has a `NULL` id: a row the stamp has not reached, or one with an
    empty name and no id (the P3.1 CHECK allows it, this one does not; such a row cannot be updated while the CHECK is `NOT VALID`). The
-   engine logs `event=rdr229_id_not_null_check_not_valid`, once per boot, while any of the ten is `NOT VALID`; the query above returns
+   engine logs `event=rdr229_id_not_null_check_not_valid`, once per boot, while any of the eleven is `NOT VALID`; the query above returns
    nothing when none is. The same query is what the P4.1 gate reads (`convalidated`).
 8. **After the re-add, release the pause.** The stamp moves then run under that engine. This releases only the rows step 2 paused:
 

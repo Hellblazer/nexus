@@ -6,20 +6,20 @@
     its twin. Until now the NAME_ID CHECK ((NULLIF(name, '') IS NULL) = (id IS NULL), p31-checks.tsv) is what forces an id wherever a name is set; it goes
     with the name column. chunks and taxonomy_centroids already carry an id-only CHECK (<table>_collection_id_not_null, vectors-068). This file adds the
     same CHECK (<id> IS NOT NULL) to every other table whose name column was NOT NULL: chunk_orphaned_at, catalog_document_chunks, document_aspects, topics,
-    taxonomy_meta, canary_query_ring, chash_remap.source_collection, pdf_pipeline, reembed_jobs.source_collection and the retired aspect queue (where it
-    is kept). document_highlights and topic_assignments had a nullable name and get none. THE CHECK IS THE GUARD: nothing here runs SET NOT NULL.
+    taxonomy_meta, canary_query_ring, chash_remap.source_collection, pdf_pipeline, reembed_jobs.source_collection, topic_assignments.source_collection and the
+    retired aspect queue (where it is kept). document_highlights had a nullable name and gets none (topic_assignments.source_collection is NOT NULL since taxonomy-010 and gets one, A1 round 2: -22 and -23). THE CHECK IS THE GUARD: nothing here runs SET NOT NULL.
     The CHECK names are <table>_<id column>_not_null. They are NOT in p31-checks.tsv: that list is the P3.1 expand's, pinned by the completion check,
     the stamp labels, the down-step and the readd; the down-step leaves these CHECKs in place, as it leaves the 072 twins.
 
-    THE ADDS (vectors-088-1 to -10). One changeset per table, ADD CONSTRAINT ... NOT VALID under SET LOCAL lock_timeout = '5s': enforced on every new or
+    THE ADDS (vectors-088-1 to -10, and -22 for topic_assignments). One changeset per table, ADD CONSTRAINT ... NOT VALID under SET LOCAL lock_timeout = '5s': enforced on every new or
     updated row at once, scanning nothing, so an upgrade boot rewrites no row of a table that grows (RDR-246 rule 2). The queue's (-10) is guarded the way
     vectors-068-18 is (a DO guard for the absent table; a CONTINUE precondition while another role owns a kept table).
 
     THE VALIDATIONS. A CHECK is validated once its table's stamp label (rdr229-stamp-<table>, vectors-070) has completed: the stamp is what fills the ids.
-      - Chunk family (chunk_orphaned_at, catalog_document_chunks): a registered data move each (-11, -12), rdr229-p41-idnn-<table>, modelled on
+      - Chunk family (chunk_orphaned_at, catalog_document_chunks, topic_assignments): a registered data move each (-11, -12, -23), rdr229-p41-idnn-<table>, modelled on
         vectors-072-11..17: the stamp move's template and verification word for word (a re-stamp of the rows whose id is still NULL), and an on_complete
         that validates the CHECK when no row of the table has a NULL id. The CONTINUE-chunks lint refuses a chunk-family table in a CONTINUE changeset
-        (a boot-time VALIDATE there could queue behind an index build), so these two cannot be changesets. A row with an empty name and no id
+        (a boot-time VALIDATE there could queue behind an index build), so these three cannot be changesets. A row with an empty name and no id
         satisfies the NAME_ID CHECK and violates this one; it keeps the CHECK NOT VALID (the move still completes) and shows in the P4.1 drop gate's census.
       - Every other table (-13 to -19, the queue's -20): a CONTINUE changeset (failOnError="false", precondition onFail/onError="CONTINUE") that waits for
         the stamp label's completed_at and the CHECK, then runs VALIDATE CONSTRAINT under lock_timeout 5 s. CONTINUE skips the changeset WITHOUT recording
@@ -29,19 +29,19 @@
         catalog_collections has completed and no row violates it.
     A ROW WITH AN EMPTY NAME AND NO ID (the A1 fix round, critique C1). The P3.1 NAME_ID CHECK allows ('' , NULL); this CHECK forbids it, and a NOT VALID CHECK
     still applies to every new version of a row, so such a row cannot be updated and its table's CHECK never validates. No writer on develop writes one to
-    any of the ten tables (the per-table findings are in the fix-round hand-back): every writer takes the name and the id from a registry row it locked
+    any of the eleven tables (the per-table findings are in the fix-round hand-back): every writer takes the name and the id from a registry row it locked
     (requireForWrite) or refuses a blank name first, and the four tables that keep a name foreign key to the registry (document_aspects, topics, taxonomy_meta,
     the retired queue) refuse '' because no registry row has that name. Such a row is therefore LEGACY RESIDUE, and nothing here deletes or invents a collection
     for it. What is done is that it is SEEN: (1) -13 to -20 carry a no-violator arm and an onFailMessage that names the cause, (2) the moves -11/-12 complete without
-    validating, (3) Rdr229IdNotNullSignal logs one WARN at boot listing every one of the ten CHECKs still NOT VALID (pg_constraint.convalidated, no table scan).
+    validating, (3) IdNotNullSignal logs one WARN at boot listing every one of the eleven CHECKs still NOT VALID (pg_constraint.convalidated, no table scan).
     THE CONTINUE VALIDATORS (-13 to -21) RETRY AT EVERY BOOT: a skipped CONTINUE changeset is not recorded, so a table that keeps a NULL id is re-checked (cheaply: the
     arm's EXISTS stops at the first violator) at each start until the residue is cleared, and the WARN repeats with it.
 
     The empty-registry arm of catalog-054-1 is deliberately NOT used here: the id guard is the P4.1 gate's input, and a table the stamp has not reached is not
     "validated".
 
-    THE REGISTERED MOVES (-11, -12) ONLY REGISTER: each is one INSERT into nexus.data_moves; no row of a user-data table is read or written at boot. Sizing is
-    the stamp moves' (chunk_size 1000, sleep_ms 4000, statement_timeout_ms 60000). The two labels join no completion-check set: P4.1's drop gate (Phase B)
+    THE REGISTERED MOVES (-11, -12, -23) ONLY REGISTER: each is one INSERT into nexus.data_moves; no row of a user-data table is read or written at boot. Sizing is
+    the stamp moves' (chunk_size 1000, sleep_ms 4000, statement_timeout_ms 2147483647, as vectors-081-1 made the stamp moves'). The three labels join no completion-check set: P4.1's drop gate (Phase B)
     reads their CHECKs' validity directly.
 
     DATA EFFECT notes are on each changeset. Numbering: vectors-088 is reserved for this task (K6) and is renumbered at merge if .34's branches take it.
@@ -415,6 +415,36 @@ $v$;
         </sql>
         <rollback>
             <sql>SELECT 1</sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-088-22" author="nexus-p2m1x.35">
+        <comment>nexus.topic_assignments: topic_assignments_source_collection_id_not_null CHECK (source_collection_id IS NOT NULL), NOT VALID (RDR-229 P4.1 step 0, A1 round 2): enforced on every new or updated row from this changeset on, validated by the move registered in vectors-088-23. topic_assignments.source_collection is NOT NULL since taxonomy-010 (only that changeset's rollback drops it), so the table has a name column to guard like the other tables; after P4.1 drops the name, a NULL source_collection_id would escape topic_assignments_chunk_id_fk (MATCH SIMPLE). SET LOCAL lock_timeout 5 s; ADD CONSTRAINT ... NOT VALID scans nothing (RDR-246 rule 2). DATA EFFECT: none; no row is read or written, and a row without an id written from now on is refused. A row that already has no id is left as it is.</comment>
+        <sql splitStatements="true" stripComments="false">
+SET LOCAL lock_timeout = '5s';
+ALTER TABLE nexus.topic_assignments ADD CONSTRAINT topic_assignments_source_collection_id_not_null CHECK (source_collection_id IS NOT NULL) NOT VALID;
+        </sql>
+        <rollback>
+            <sql splitStatements="true" stripComments="false">
+ALTER TABLE nexus.topic_assignments DROP CONSTRAINT IF EXISTS topic_assignments_source_collection_id_not_null;
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-088-23" author="nexus-p2m1x.35">
+        <comment>Register the data move rdr229-p41-idnn-topic_assignments over nexus.topic_assignments (RDR-229 P4.1 step 0, A1 round 2): one INSERT into nexus.data_moves, no row of topic_assignments read or written at boot. topic_assignments is chunk family (a foreign key into nexus.chunks), and the CONTINUE-chunks lint refuses a chunk-family table in a CONTINUE changeset, so the validation of topic_assignments_source_collection_id_not_null is this move's on_complete, as for -11 and -12. chunk_size 1000, sleep_ms 4000, statement_timeout_ms 2147483647 (DataMove.NO_STATEMENT_BOUND_MS). Template and verification are the stamp move rdr229-stamp-topic_assignments's, word for word: a re-stamp of the rows whose id is still NULL. Its on_complete is the no-violator arm: it validates only if pg_constraint has the CHECK and no row of topic_assignments has a NULL id; a row that no registry row names keeps the CHECK NOT VALID, the move still completes, and the boot WARN (IdNotNullSignal) names the CHECK. The move ends no index builder (ChunkFamily.validatesWithoutConflict): the VALIDATE conflicts with none. DATA EFFECT: one row added to the global registry nexus.data_moves; no existing row of any table changes at boot. The rollback unregisters the move and does not undo a stamp or a validation that ran.</comment>
+        <sql splitStatements="false" stripComments="false"><![CDATA[
+INSERT INTO nexus.data_moves (label, template, driving_schema, driving_table, chunk_size, sleep_ms,
+                              statement_timeout_ms, verification, on_complete, changeset_id)
+VALUES ('rdr229-p41-idnn-topic_assignments',
+        'UPDATE <driving_table> SET source_collection_id = COALESCE(t.source_collection_id, (SELECT cc.collection_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = t.tenant_id AND cc.name = t.source_collection)) WHERE NULLIF(t.source_collection, '''') IS NOT NULL AND t.source_collection_id IS NULL AND EXISTS (SELECT 1 FROM nexus.catalog_collections cc WHERE cc.tenant_id = t.tenant_id AND cc.name = t.source_collection) AND <chunking_clause>',
+        'nexus', 'topic_assignments', 1000, 4000, 2147483647,
+        'SELECT 1 FROM nexus.topic_assignments t WHERE NULLIF(t.source_collection, '''') IS NOT NULL AND t.source_collection_id IS NULL AND EXISTS (SELECT 1 FROM nexus.catalog_collections cc WHERE cc.tenant_id = t.tenant_id AND cc.name = t.source_collection) AND (t.tenant_id = $1 OR $1 IS NULL)',
+        'DO $v$ BEGIN IF EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = ''nexus.topic_assignments''::pg_catalog.regclass AND conname = ''topic_assignments_source_collection_id_not_null'') THEN IF NOT EXISTS (SELECT 1 FROM nexus.topic_assignments t WHERE t.source_collection_id IS NULL) THEN ALTER TABLE nexus.topic_assignments VALIDATE CONSTRAINT topic_assignments_source_collection_id_not_null; END IF; END IF; END $v$',
+        'vectors-088-23');
+        ]]></sql>
+        <rollback>
+            <sql>DELETE FROM nexus.data_moves WHERE label = 'rdr229-p41-idnn-topic_assignments'</sql>
         </rollback>
     </changeSet>
 

@@ -36,8 +36,8 @@ import java.util.List;
  * id twin can be escaped by a NULL id (design [53192] section 2, "NULL ids"). The CHECK is the guard; nothing runs SET NOT NULL.
  *
  * <p>Two shapes of validation. The seven tables outside the chunk family are validated by a CONTINUE changeset ({@code vectors-088-13} to
- * {@code -19}, the retired queue's {@code -20}) that waits for the stamp label and is skipped, unrecorded, while a row violates. The two
- * chunk-family tables ({@code chunk_orphaned_at}, {@code catalog_document_chunks}) are validated by a registered data move's
+ * {@code -19}, the retired queue's {@code -20}) that waits for the stamp label and is skipped, unrecorded, while a row violates. The
+ * chunk-family tables ({@code chunk_orphaned_at}, {@code catalog_document_chunks}, and from A1 round 2 {@code topic_assignments}) are validated by a registered data move's
  * {@code on_complete} ({@code Rdr229P41IdNotNullMovesIntegrationTest}), because the CONTINUE-chunks lint refuses a chunk-family name in a
  * CONTINUE changeset. The registry's {@code catalog_collections_superseded_by_id_check} is validated by a CONTINUE changeset
  * ({@code vectors-088-21}) that also waits for the stamp label.
@@ -58,7 +58,8 @@ class Rdr229P41IdNotNullChecksTest {
 
     static final List<Check> CHUNK_FAMILY = List.of(
         Check.of("chunk_orphaned_at", "collection_id", "vectors-088-1", null),
-        Check.of("catalog_document_chunks", "collection_id", "vectors-088-2", null));
+        Check.of("catalog_document_chunks", "collection_id", "vectors-088-2", null),
+        Check.of("topic_assignments", "source_collection_id", "vectors-088-22", null));
 
     static final List<Check> CONTINUE_VALIDATED = List.of(
         Check.of("document_aspects", "collection_id", "vectors-088-3", "vectors-088-13"),
@@ -94,6 +95,7 @@ class Rdr229P41IdNotNullChecksTest {
             assertThat(PgCatalogProbes.tableExists(ctx, "nexus", "aspect_extraction_queue"))
                 .as("premise: the retired queue is absent on a fresh install").isFalse();
             assertThat(recorded(ctx, QUEUE_ADD)).as("the guarded queue changeset still ran, as a no-op").isTrue();
+            assertThat(recorded(ctx, QUEUE_VALIDATE)).as("the queue's validation (-20) passes its precondition on an absent table and is recorded as a no-op").isTrue();
             assertThat(PgCatalogProbes.constraintExists(ctx, QUEUE_CHECK)).isFalse();
         }
     }
@@ -228,8 +230,8 @@ class Rdr229P41IdNotNullChecksTest {
     void theBootSignalListsOnlyChecksThatExistAndAreNotValid_andIsSilentWhenEveryOneIsValid() throws Exception {
         try (Fixture f = Fixture.fresh()) {
             DSLContext ctx = f.superuser();
-            assertThat(IdNotNullSignal.checks()).as("the list is the ten").hasSize(10);
-            // a fresh install: the nine tables carry the CHECK NOT VALID; the retired queue is absent on a fresh install
+            assertThat(IdNotNullSignal.checks()).as("the list is the eleven").hasSize(11);
+            // a fresh install: the ten tables carry the CHECK NOT VALID; the retired queue is absent on a fresh install
             List<IdNotNullSignal.Check> fresh = IdNotNullSignal.notValid(ctx);
             assertThat(fresh.stream().map(IdNotNullSignal.Check::constraint))
                 .containsExactlyInAnyOrderElementsOf(concat(CHUNK_FAMILY, CONTINUE_VALIDATED).stream().map(Check::constraint).toList());
