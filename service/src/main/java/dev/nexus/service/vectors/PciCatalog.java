@@ -269,8 +269,9 @@ public final class PciCatalog {
      * The HNSW build parameters of an index the engine rebuilt at other than the defaults (nexus-enew7), kept in the anchor:
      * {@code "build":{"m":32,"ef_construction":200}}. An anchor with no such field describes an index at
      * {@link PciBuilderSession#BUILD_M} and {@link PciBuilderSession#BUILD_EF_CONSTRUCTION}. pgvector keeps the numbers as the
-     * index's reloptions, which a {@code REINDEX} carries, so they are read from there each time an anchor is written and this
-     * field only records what the index has.
+     * index's reloptions, which a {@code REINDEX} carries, so the engine writes the field only when its own remedy rebuilt the
+     * index, and carries it across the REINDEXes that follow. An index built or adopted at other parameters by someone else
+     * has no such field: the engine does not read reloptions into the anchor, so the default mode records nothing new.
      */
     public record BuildParams(int m, int efConstruction) {
         public BuildParams {
@@ -280,31 +281,14 @@ public final class PciCatalog {
             }
         }
 
-        /** The parameters of {@code reloptions} ({@code pg_class.reloptions}, e.g. {@code m=32}), or {@code null} for the defaults. */
-        static BuildParams ofReloptions(List<String> reloptions) {
-            int m = PciBuilderSession.BUILD_M;
-            int ef = PciBuilderSession.BUILD_EF_CONSTRUCTION;
-            if (reloptions != null) {
-                for (String o : reloptions) {
-                    try {
-                        if (o.startsWith("m=")) {
-                            m = Integer.parseInt(o.substring(2));
-                        } else if (o.startsWith("ef_construction=")) {
-                            ef = Integer.parseInt(o.substring("ef_construction=".length()));
-                        }
-                    } catch (NumberFormatException e) {
-                        return null;
-                    }
-                }
-            }
-            if (m == PciBuilderSession.BUILD_M && ef == PciBuilderSession.BUILD_EF_CONSTRUCTION) {
-                return null;
-            }
-            try {
-                return new BuildParams(m, ef);
-            } catch (IllegalArgumentException e) {
-                return null;
-            }
+        /** Whether this graph is no stronger than {@code other}'s on either number. */
+        public boolean atOrBelow(BuildParams other) {
+            return m <= other.m && efConstruction <= other.efConstruction;
+        }
+
+        /** The stronger of the two on each number: never weaker than either ({@code ef_construction >= 2 * m} still holds). */
+        public BuildParams max(BuildParams other) {
+            return new BuildParams(Math.max(m, other.m), Math.max(efConstruction, other.efConstruction));
         }
 
         /** Whether this graph is at least as strong as {@code other}'s on both numbers. */

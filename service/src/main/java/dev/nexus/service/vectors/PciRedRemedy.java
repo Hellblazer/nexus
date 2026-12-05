@@ -30,6 +30,17 @@ final class PciRedRemedy {
     }
 
     /**
+     * Whether a failed rebuild says nothing about the index: the statement lost to a lock or a deadlock, or the pass ended. Such a
+     * failure is tried again at the next red-canary REINDEX; any other holds the index as {@code red_unfixed}.
+     */
+    static boolean retryable(PciBuilderSession.DdlOutcome outcome) {
+        return switch (outcome) {
+            case BUSY, CONNECTION_LOST, INACTIVE, SKIPPED_MIGRATION -> true;
+            default -> false;
+        };
+    }
+
+    /**
      * @param choice the remedy in force
      * @param anchor the index's anchor after the REINDEX that was re-measured red (its fresh one), or null when the engine
      *               holds none (the fresh anchor is owed): nothing is then judged
@@ -41,10 +52,13 @@ final class PciRedRemedy {
                 if (anchor == null) {
                     yield Decision.unfixable("no_anchor");
                 }
+                // Never weaker than what the index already has on either number: a rebuild at the target's m with a lower
+                // ef_construction (or the reverse) would make part of the graph worse.
                 PciCatalog.BuildParams has = anchor.buildParams();
-                yield has != null && has.atLeast(choice.rebuildAt())
+                PciCatalog.BuildParams target = has == null ? choice.rebuildAt() : has.max(choice.rebuildAt());
+                yield target.equals(has)
                     ? Decision.unfixable("rebuild_exhausted m=" + has.m() + " ef_construction=" + has.efConstruction())
-                    : new Decision(Decision.Kind.REBUILD, choice.rebuildAt(), 0, null);
+                    : new Decision(Decision.Kind.REBUILD, target, 0, null);
             }
             case EXACT_ROUTE -> {
                 if (anchor == null) {

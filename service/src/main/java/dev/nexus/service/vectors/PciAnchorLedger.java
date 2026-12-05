@@ -63,12 +63,7 @@ final class PciAnchorLedger implements PciReindexPhase.RemedyMarks {
      * @param relfilenode     the index's when read: the write is refused if it has changed
      */
     record Write(Index index, Kind kind, String reason, long rows, long bytes, PciCatalog.Anchor anchor,
-                 Long oldRelfilenode, Long relfilenode, PciCatalog.BuildParams buildParams) {
-        Write(Index index, Kind kind, String reason, long rows, long bytes, PciCatalog.Anchor anchor,
-              Long oldRelfilenode, Long relfilenode) {
-            this(index, kind, reason, rows, bytes, anchor, oldRelfilenode, relfilenode, null);
-        }
-    }
+                 Long oldRelfilenode, Long relfilenode) { }
 
     /** What the counting transaction read; applied only once the transaction has committed. */
     record Reads(PciAnchorReads.LeafStats stats, Map<String, IndexReading> readings, List<Write> writes) {
@@ -131,7 +126,7 @@ final class PciAnchorLedger implements PciReindexPhase.RemedyMarks {
             if (anchor.isEmpty()) {
                 long rows = rowsOf(tx, dim, leaf, index);
                 writes.add(new Write(index, Kind.ADOPT, facts.comment() == null ? "missing" : "unparsable", rows,
-                    facts.bytes(), null, null, null, facts.buildParams()));
+                    facts.bytes(), null, null, null));
                 continue;
             }
             PciCatalog.Anchor a = anchor.get();
@@ -140,8 +135,8 @@ final class PciAnchorLedger implements PciReindexPhase.RemedyMarks {
                 // Rebuilt by someone else (a hand REINDEX CONCURRENTLY keeps the comment): anchored as built now. It is
                 // no reading this pass: the next one reads the new anchor.
                 long rows = rowsOf(tx, dim, leaf, index);
-                writes.add(new Write(index, Kind.REBUILT, "rebuilt", rows, facts.bytes(), null, a.relfilenode(),
-                    facts.relfilenode(), facts.buildParams()));
+                writes.add(new Write(index, Kind.REBUILT, "rebuilt", rows, facts.bytes(), a, a.relfilenode(),
+                    facts.relfilenode()));
                 continue;
             }
             if (!mine && a.relfilenode() == null && facts.relfilenode() != null && a.writable()) {
@@ -262,6 +257,44 @@ final class PciAnchorLedger implements PciReindexPhase.RemedyMarks {
         return true;
     }
 
+    /**
+     * The remedy's own marks a REINDEX does not change (nexus-enew7): the build parameters its rebuild recorded. A REINDEX keeps the
+     * index's reloptions, so {@code fresh}, the anchor the REINDEX is about to write, carries them from {@code previous}, the
+     * anchor the engine held before it (null: nothing to carry). Nothing is read from the index's reloptions, so an index
+     * someone else built or adopted at other parameters is recorded as it always was.
+     */
+    PciCatalog.Anchor carry(PciCatalog.Anchor previous, PciCatalog.Anchor fresh) {
+        return previous == null ? fresh : fresh.withBuildParams(previous.buildParams());
+    }
+
+    /**
+     * After a REINDEX's fresh anchor is written: the {@code exact_route} the old anchor had is written again for the new storage
+     * while the collection still has at most the route's {@code max_rows} rows; past that the route ends with the REINDEX.
+     * A route is one more field of the anchor, and a REINDEX rewrites the anchor without it unless it is carried here.
+     */
+    void carryRoute(PciBuilderSession.Pass pass, Leaf leaf, Index index, PciCatalog.Anchor previous, long rows) {
+        PciCatalog.ExactRoute route = previous == null ? null : previous.exactRoute();
+        if (route == null) {
+            return;
+        }
+        if (rows > route.maxRows()) {
+            log.info("event=pci_exact_route_ended index={} leaf={} rows={} max_rows={} detail=\"the collection is past the "
+                + "route's bound\"", index.name(), PciReconciler.leafId(leaf), rows, route.maxRows());
+            return;
+        }
+        route(pass, leaf, index, route.at(), route.maxRows());
+    }
+
+    /**
+     * The remedy rebuilt the index at {@code params}: the engine's anchor for it says so before the fresh anchor is written (or
+     * retried, when it is owed), so the {@link #carry} reads it. Nothing happens when the engine holds no anchor for it.
+     */
+    @Override
+    public void noteBuild(Leaf leaf, String indexName, PciCatalog.BuildParams params) {
+        readings.computeIfPresent(new Key(PciReconciler.leafId(leaf), indexName),
+            (k, r) -> reading(r, r.anchor().withBuildParams(params)));
+    }
+
     /** Sets what runs after a remedy's anchor write. */
     void afterWrite(Runnable refresh) {
         this.afterWrite = java.util.Objects.requireNonNull(refresh, "refresh");
@@ -309,10 +342,8 @@ final class PciAnchorLedger implements PciReindexPhase.RemedyMarks {
         String id = PciReconciler.leafId(leaf);
         PciCatalog.Anchor anchor = switch (w.kind()) {
             case STAMP -> w.anchor();
-            case REBUILT -> new PciCatalog.Anchor(clock.instant(), w.rows(), w.bytes(), PciCatalog.ORIGIN_BUILT)
-                .withBuildParams(w.buildParams());
-            case ADOPT -> new PciCatalog.Anchor(clock.instant(), w.rows(), w.bytes(), PciCatalog.ORIGIN_ADOPTED)
-                .withBuildParams(w.buildParams());
+            case REBUILT -> carry(w.anchor(), new PciCatalog.Anchor(clock.instant(), w.rows(), w.bytes(), PciCatalog.ORIGIN_BUILT));
+            case ADOPT -> new PciCatalog.Anchor(clock.instant(), w.rows(), w.bytes(), PciCatalog.ORIGIN_ADOPTED);
         };
         if (w.kind() == Kind.REBUILT) {
             log.info("event=pci_anchor_rebuilt_detected index={} leaf={} old_relfilenode={} new_relfilenode={} rows={} "
@@ -331,8 +362,11 @@ final class PciAnchorLedger implements PciReindexPhase.RemedyMarks {
                 log.info("event=pci_anchor_relfilenode_stamped index={} leaf={} relfilenode={}", index.name(), id,
                     written.anchor().relfilenode());
             }
-            case REBUILT -> readings.put(new Key(id, index.name()),
-                new IndexReading(written.anchor(), w.bytes(), w.rows(), 0, written.anchor().builtAt()));
+            case REBUILT -> {
+                readings.put(new Key(id, index.name()),
+                    new IndexReading(written.anchor(), w.bytes(), w.rows(), 0, written.anchor().builtAt()));
+                carryRoute(pass, leaf, index, w.anchor(), w.rows());
+            }
             case ADOPT -> {
                 readings.put(new Key(id, index.name()),
                     new IndexReading(written.anchor(), w.bytes(), w.rows(), 0, written.anchor().builtAt()));

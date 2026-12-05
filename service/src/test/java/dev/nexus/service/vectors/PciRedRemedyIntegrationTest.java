@@ -91,6 +91,7 @@ class PciRedRemedyIntegrationTest extends PciIdIndexSupport {
             ((ch.qos.logback.classic.Logger) LoggerFactory.getLogger(c)).detachAppender(appender);
         }
         PgSession.resetEfSearchFloorForTests();
+        PgSession.resetSearchExactMaxRowsForTests();   // a pinned router bound leaks into later classes under reuseForks
         PciRedRemedyPolicy.resetForTests();
     }
 
@@ -274,6 +275,35 @@ class PciRedRemedyIntegrationTest extends PciIdIndexSupport {
             reconciler.reconcileOnce();
         }
 
+        PciCatalog.Leaf pciLeaf() {
+            return catalog.read().leaves().stream().filter(l -> M384.equals(l.model()) && tenant.equals(l.tenant())).findFirst()
+                .orElseThrow();
+        }
+
+        PciCatalog.Index pciIndex() {
+            return new PciCatalog.Index(index, true, collection);
+        }
+
+        PciBuilderSession.Pass openPass() {
+            return new PciBuilderSession(pg.getJdbcUrl(), ADMIN_ROLE, ADMIN_PASS, NONCE, ON).open();
+        }
+
+        /** The engine's own REINDEX of the index, outside the reconciler: its next pass finds the index rebuilt. */
+        PciBuilderSession.DdlOutcome handReindex() {
+            try (var pass = openPass()) {
+                return pass.reindex(pciLeaf(), pciIndex());
+            }
+        }
+
+        /** One more row in the collection, so it has {@code ROWS + 1}. */
+        void addRow() throws Exception {
+            asSuperuser(su -> su.insertInto(CHUNKS, CHUNKS.TENANT_ID, CHUNKS.COLLECTION, CHUNKS.CHASH, CHUNKS.EMBEDDING_MODEL,
+                CHUNKS.CHUNK_TEXT, CHUNKS.EMBEDDING_384, CHUNKS.METADATA)
+                .values(tenant, collection, Chash.fromHex(Chash.ofText(tenant + "/" + collection + "/extra").toHex()).toBytes(),
+                    M384, "extra row", Vector.of(docs.get(0)), JSONB.jsonb("{}")).execute());
+            stamp(tenant, collection);
+        }
+
         PciCanary.Result latest() {
             return reconciler.canaryResults().get(index);
         }
@@ -333,8 +363,7 @@ class PciRedRemedyIntegrationTest extends PciIdIndexSupport {
         var anchor = fx.anchor();
         assertThat(anchor.redUnfixed()).as("recorded red_unfixed, as in step 1").isNotNull();
         assertThat(anchor.redUnfixed().reason()).as("no remedy ran: no reason").isNull();
-        assertThat(anchor.buildParams()).as("adopted weak index: build params are read from reloptions").isEqualTo(
-            new PciCatalog.BuildParams(WEAK_M, WEAK_EF_CONSTRUCTION));
+        assertThat(anchor.buildParams()).as("default mode: an adopted index at other options is recorded as it always was").isNull();
         assertThat(anchor.exactRoute()).isNull();
         assertThat(logged("pci_red_remedied")).isZero();
     }
@@ -366,12 +395,19 @@ class PciRedRemedyIntegrationTest extends PciIdIndexSupport {
         assertThat(fx.anchor().buildParams()).isEqualTo(STRONG);
     }
 
-    /** Remedy A that cannot help (the target is barely above the weak build) records the index as unfixable, with the reason. */
+    /**
+     * Remedy A that cannot help: the rebuild runs at options that still read red (the seam below stands for a policy target that does
+     * not cure; the policy itself refuses a target at or below the defaults) and the index is recorded unfixable, with the reason.
+     */
     @Test
     void remedyRebuild_thatLeavesItRed_recordsTheIndexUnfixable_withAReason_andDoesNotRebuildAgain() throws Exception {
         var fx = new Fixture("exhausted");
-        var barely = new PciCatalog.BuildParams(WEAK_M + 1, 2 * (WEAK_M + 1));
-        PciRedRemedyPolicy.overrideForTests(new Choice(Remedy.REBUILD, barely, 1));
+        PciRedRemedyPolicy.overrideForTests(new Choice(Remedy.REBUILD, STRONG, 1));
+        int[] calls = {0};
+        fx.reconciler.remedyRebuilderForTests((pass, leaf, index, params) -> {
+            calls[0]++;
+            return pass.rebuildAt(leaf, index, new PciCatalog.BuildParams(WEAK_M + 1, 2 * (WEAK_M + 1)));
+        });
         fx.buildIndex(WEAK_M, WEAK_EF_CONSTRUCTION);
 
         fx.reindexOnRed();
@@ -380,25 +416,142 @@ class PciRedRemedyIntegrationTest extends PciIdIndexSupport {
         assertThat(after.state()).as(PciCanary.line(after)).isEqualTo(State.RED);
         var anchor = fx.anchor();
         assertThat(anchor.redUnfixed()).isNotNull();
-        assertThat(anchor.redUnfixed().reason()).startsWith("rebuild_exhausted").contains("m=" + barely.m());
-        assertThat(anchor.buildParams()).isEqualTo(barely);
-        assertThat(fx.reloptions()).contains("m=" + barely.m());
-        long rebuilds = logged("event=pci_red_remedied") + logged("pci_red_after_reindex");
-        assertThat(rebuilds).isEqualTo(1);
+        assertThat(anchor.redUnfixed().reason()).isEqualTo("rebuild_exhausted m=16 ef_construction=100");
+        assertThat(fx.reloptions()).contains("m=" + (WEAK_M + 1));
+        assertThat(calls[0]).isEqualTo(1);
 
         // the hold of step 1 keeps it from being rebuilt every day: the same index, the same red queries
         fx.clock.advance(Duration.ofHours(25));
         fx.reconciler.reconcileOnce();
         fx.clock.advance(Duration.ofHours(25));
         fx.reconciler.reconcileOnce();
-        assertThat(logged("pci_red_after_reindex")).as("no second REINDEX while the hold stands").isEqualTo(1);
+        assertThat(calls[0]).as("no second rebuild while the hold stands").isEqualTo(1);
+    }
+
+    /** A rebuild that lost to a lock or a deadlock is not held: the normal 24 hour REINDEX floor decides when it is tried again. */
+    @Test
+    void aTransientRebuildFailure_isNotHeld_andTheRemedyIsTriedAgainAtTheNextRedReindex() throws Exception {
+        var fx = new Fixture("busy");
+        PciRedRemedyPolicy.overrideForTests(new Choice(Remedy.REBUILD, STRONG, 1));
+        int[] calls = {0};
+        fx.reconciler.remedyRebuilderForTests((pass, leaf, index, params) ->
+            calls[0]++ == 0 ? PciBuilderSession.DdlOutcome.BUSY : pass.rebuildAt(leaf, index, params));
+        fx.buildIndex(WEAK_M, WEAK_EF_CONSTRUCTION);
+
+        fx.reindexOnRed();
+
+        assertThat(fx.anchor().redUnfixed()).as("no hold").isNull();
+        assertThat(logged("pci_red_remedy_retry")).isEqualTo(1);
+        assertThat(logged("pci_red_after_reindex")).isZero();
+        assertThat(fx.reloptions()).as("the index stands as the REINDEX left it").contains("m=" + WEAK_M);
+
+        fx.clock.advance(Duration.ofHours(1));
+        fx.reconciler.reconcileOnce();
+        assertThat(calls[0]).as("the 24 hour floor still applies").isEqualTo(1);
+
+        fx.clock.advance(Duration.ofHours(25));
+        fx.reconciler.reconcileOnce();
+        fx.reconciler.reconcileOnce();
+        assertThat(calls[0]).isEqualTo(2);
+        assertThat(fx.latest().state()).isEqualTo(State.GREEN);
+        assertThat(fx.anchor().buildParams()).isEqualTo(STRONG);
+    }
+
+    /** A rebuild that failed for a reason of its own (not a lock, not an ended pass) is held, with the reason. */
+    @Test
+    void aDeterministicRebuildFailure_isHeld_withTheReasonRebuildFailed() throws Exception {
+        var fx = new Fixture("failed");
+        PciRedRemedyPolicy.overrideForTests(new Choice(Remedy.REBUILD, STRONG, 1));
+        int[] calls = {0};
+        fx.reconciler.remedyRebuilderForTests((pass, leaf, index, params) -> {
+            calls[0]++;
+            return PciBuilderSession.DdlOutcome.FAILED;
+        });
+        fx.buildIndex(WEAK_M, WEAK_EF_CONSTRUCTION);
+
+        fx.reindexOnRed();
+
+        assertThat(fx.anchor().redUnfixed()).isNotNull();
+        assertThat(fx.anchor().redUnfixed().reason()).isEqualTo("rebuild_failed");
+        fx.clock.advance(Duration.ofHours(25));
+        fx.reconciler.reconcileOnce();
+        fx.reconciler.reconcileOnce();
+        assertThat(calls[0]).isEqualTo(1);
+    }
+
+    /**
+     * The remedy's ALTER INDEX takes the index's AccessExclusiveLock (pgvector registers m and ef_construction with that lock mode), so
+     * it has its own short lock timeout: behind a holder of that lock it ends BUSY in a few seconds and leaves the options alone, and
+     * does not wait for the holder as the build's own zero timeout would.
+     */
+    @Test
+    void theAlterBehindALockedIndex_endsBusyWithinItsOwnTimeout_andLeavesTheOptions() throws Exception {
+        var fx = new Fixture("lock");
+        fx.buildIndex(WEAK_M, WEAK_EF_CONSTRUCTION);
+        try (Connection holder = pg.createConnection("")) {
+            holder.setAutoCommit(false);
+            // a rename takes the index's AccessExclusiveLock and holds it until the rollback
+            var held = DSL.using(holder);
+            // jOOQ renders ALTER INDEX without the schema, so the index is found through the connection's search_path
+            held.select(DSL.function("set_config", org.jooq.impl.SQLDataType.VARCHAR, DSL.val("search_path"), DSL.val("nexus"),
+                DSL.val(false))).fetch();
+            held.alterIndex(DSL.name("nexus", fx.index)).renameTo(DSL.name(fx.index + "_held")).execute();
+            long t0 = System.nanoTime();
+            PciBuilderSession.DdlOutcome outcome;
+            try (var pass = fx.openPass()) {
+                outcome = pass.rebuildAt(fx.pciLeaf(), fx.pciIndex(), STRONG);
+            }
+            double secs = (System.nanoTime() - t0) / 1e9;
+            holder.rollback();
+            assertThat(outcome).isEqualTo(PciBuilderSession.DdlOutcome.BUSY);
+            assertThat(secs).as("ALTER_LOCK_TIMEOUT, not the build's no-timeout wait").isBetween(1.5, 30.0);
+        }
+        assertThat(fx.reloptions()).contains("m=" + WEAK_M);
+    }
+
+    /** A held red_unfixed that predates the remedy reaches it once: under REBUILD ... */
+    @Test
+    void aHeldRedUnfixed_underRebuild_reachesTheRemedy() throws Exception {
+        var fx = new Fixture("holdrb");
+        fx.buildIndex(WEAK_M, WEAK_EF_CONSTRUCTION);
+        fx.reindexOnRed();   // the default mode: red_unfixed with no reason
+        assertThat(fx.anchor().redUnfixed()).isNotNull();
+        assertThat(fx.anchor().redUnfixed().reason()).isNull();
+
+        PciRedRemedyPolicy.overrideForTests(new Choice(Remedy.REBUILD, STRONG, 1));
+        fx.clock.advance(Duration.ofHours(25));
+        fx.reconciler.reconcileOnce();
+        fx.reconciler.reconcileOnce();
+
+        assertThat(fx.latest().state()).isEqualTo(State.GREEN);
+        assertThat(fx.anchor().buildParams()).isEqualTo(STRONG);
+        assertThat(fx.anchor().redUnfixed()).isNull();
+        assertThat(logged("pci_red_remedied remedy=rebuild")).isEqualTo(1);
+    }
+
+    /** ... and under EXACT_ROUTE. */
+    @Test
+    void aHeldRedUnfixed_underExactRoute_reachesTheRemedy() throws Exception {
+        var fx = new Fixture("holdroute");
+        fx.buildIndex(WEAK_M, WEAK_EF_CONSTRUCTION);
+        fx.reindexOnRed();
+        assertThat(fx.anchor().redUnfixed()).isNotNull();
+
+        PciRedRemedyPolicy.overrideForTests(new Choice(Remedy.EXACT_ROUTE, STRONG, ROWS));
+        fx.clock.advance(Duration.ofHours(25));
+        fx.reconciler.reconcileOnce();
+        fx.reconciler.reconcileOnce();
+
+        assertThat(fx.anchor().exactRoute()).isNotNull();
+        assertThat(fx.anchor().redUnfixed()).isNull();
+        assertThat(fx.servedRecall(40)).isEqualTo(1.0);
     }
 
     /** Remedy B: a collection no larger than the bound is searched exactly, whatever the global bound; serving recall is exact. */
     @Test
     void remedyExactRoute_routesTheCollectionExact_recordsTheRoute_andServingRecallIsExact() throws Exception {
         var fx = new Fixture("route");
-        PciRedRemedyPolicy.overrideForTests(new Choice(Remedy.EXACT_ROUTE, new PciCatalog.BuildParams(16, 64), ROWS));
+        PciRedRemedyPolicy.overrideForTests(new Choice(Remedy.EXACT_ROUTE, STRONG, ROWS));
         fx.buildIndex(WEAK_M, WEAK_EF_CONSTRUCTION);
         double hnswRecall = fx.servedRecall(40);
         assertThat(hnswRecall).as("the graph, before the route").isLessThan(0.99);
@@ -423,7 +576,7 @@ class PciRedRemedyIntegrationTest extends PciIdIndexSupport {
     @Test
     void remedyExactRoute_overTheBound_recordsTheIndexUnfixable_andServesThroughTheGraph() throws Exception {
         var fx = new Fixture("toolarge");
-        PciRedRemedyPolicy.overrideForTests(new Choice(Remedy.EXACT_ROUTE, new PciCatalog.BuildParams(16, 64), ROWS - 1));
+        PciRedRemedyPolicy.overrideForTests(new Choice(Remedy.EXACT_ROUTE, STRONG, ROWS - 1));
         fx.buildIndex(WEAK_M, WEAK_EF_CONSTRUCTION);
 
         fx.reindexOnRed();
@@ -435,16 +588,54 @@ class PciRedRemedyIntegrationTest extends PciIdIndexSupport {
         assertThat(fx.servedRecall(40)).as("still the graph").isLessThan(0.99);
     }
 
-    /** A route belongs to the index it was recorded for: once the index is rebuilt (another relfilenode) the router reads none. */
+    /** An ordinary REINDEX writes a fresh anchor; the route is carried to it while the collection is within the route's bound. */
     @Test
-    void aRoute_endsWhenTheIndexIsRebuilt() throws Exception {
-        var fx = new Fixture("routeends");
-        PciRedRemedyPolicy.overrideForTests(new Choice(Remedy.EXACT_ROUTE, new PciCatalog.BuildParams(16, 64), ROWS));
+    void aRoute_survivesAnOrdinaryReindex_whileTheCollectionIsWithinItsBound() throws Exception {
+        var fx = new Fixture("routekeeps");
+        PciRedRemedyPolicy.overrideForTests(new Choice(Remedy.EXACT_ROUTE, STRONG, ROWS));
         fx.buildIndex(WEAK_M, WEAK_EF_CONSTRUCTION);
         fx.reindexOnRed();
-        assertThat(PciExactRoute.maxRows(java.util.Optional.of(fx.anchor()))).isEqualTo(ROWS);
+        var routed = fx.anchor();
+        assertThat(routed.exactRoute()).isNotNull();
 
-        // a rebuild gives the index another relfilenode; the stored route names the old one
+        assertThat(fx.handReindex()).isEqualTo(PciBuilderSession.DdlOutcome.DONE);
+        fx.reconciler.reconcileOnce();
+
+        var after = fx.anchor();
+        assertThat(after.relfilenode()).as("the index was rebuilt").isNotEqualTo(routed.relfilenode());
+        assertThat(after.exactRoute()).isNotNull();
+        assertThat(after.exactRoute().relfilenode()).as("the route names the new storage").isEqualTo(after.relfilenode());
+        assertThat(PciExactRoute.maxRows(java.util.Optional.of(after))).isEqualTo(ROWS);
+        assertThat(fx.servedRecall(40)).as("still served through the route").isEqualTo(1.0);
+    }
+
+    /** ... and ends with the REINDEX when the collection has grown past the bound. */
+    @Test
+    void aRoute_endsWithAReindex_whenTheCollectionIsPastItsBound() throws Exception {
+        var fx = new Fixture("routeends");
+        PciRedRemedyPolicy.overrideForTests(new Choice(Remedy.EXACT_ROUTE, STRONG, ROWS));
+        fx.buildIndex(WEAK_M, WEAK_EF_CONSTRUCTION);
+        fx.reindexOnRed();
+        assertThat(fx.anchor().exactRoute()).isNotNull();
+
+        fx.addRow();   // ROWS + 1: past the route's bound
+        assertThat(fx.handReindex()).isEqualTo(PciBuilderSession.DdlOutcome.DONE);
+        fx.reconciler.reconcileOnce();
+
+        var after = fx.anchor();
+        assertThat(after.exactRoute()).isNull();
+        assertThat(PciExactRoute.maxRows(java.util.Optional.of(after))).isZero();
+        assertThat(logged("pci_exact_route_ended")).isEqualTo(1);
+        assertThat(fx.servedRecall(40)).as("back on the graph").isLessThan(0.99);
+    }
+
+    /** A route belongs to the index storage it names: the router reads none for an anchor whose relfilenode differs. */
+    @Test
+    void aRoute_isReadOnlyWhileTheAnchorNamesTheSameStorage() throws Exception {
+        var fx = new Fixture("routestale");
+        PciRedRemedyPolicy.overrideForTests(new Choice(Remedy.EXACT_ROUTE, STRONG, ROWS));
+        fx.buildIndex(WEAK_M, WEAK_EF_CONSTRUCTION);
+        fx.reindexOnRed();
         var stale = fx.anchor();
         assertThat(stale.relfilenode()).isEqualTo(stale.exactRoute().relfilenode());
         assertThat(PciExactRoute.maxRows(java.util.Optional.of(stale.withRelfilenode(stale.relfilenode() + 1)))).isZero();
