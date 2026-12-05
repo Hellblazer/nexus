@@ -79,6 +79,14 @@ public final class CollectionLabel {
         new NamedClause("no_edge_whitespace", CollectionLabel::noEdgeWhitespace));
 
     /**
+     * The clause an IMPORTED new row meets beyond the shape clauses (nexus-qkj8a): {@code not_reserved}. Not {@code not_minted}: an
+     * import carries another install's labels, engine-minted ones included, and the minter never draws a label that is taken
+     * ({@code CollectionMint}). The word is refused because a collection that held it would read on the wire as the no-successor
+     * marker ({@link #requireNotReserved}); a row the engine already holds under it is skipped, never judged.
+     */
+    private static final NamedClause IMPORT_NOT_RESERVED = new NamedClause("not_reserved", CollectionLabel::requireNotReserved);
+
+    /**
      * The rule names of {@code SHAPE_CLAUSES}, in the order they are checked. The client checks the same order, and
      * the case table both halves' tests read ({@code label-rule-cases.json}) pins it (nexus-pqirj).
      */
@@ -145,6 +153,18 @@ public final class CollectionLabel {
         for (NamedClause named : SHAPE_CLAUSES) {
             named.clause().check(label);
         }
+    }
+
+    /** The label rule of an imported new row, one row being the call: {@link #validateShape} and {@link #requireNotReserved}. */
+    public static void validateImport(String label) {
+        validateShape(label);
+        IMPORT_NOT_RESERVED.clause().check(label);
+    }
+
+    /** {@link #validateImport} as a value: the first clause {@code label} breaks, or empty. */
+    public static java.util.Optional<Breach> importBreach(String label) {
+        var shape = shapeBreach(label);
+        return shape.isPresent() ? shape : firstBreach(java.util.List.of(IMPORT_NOT_RESERVED), label);
     }
 
     /**

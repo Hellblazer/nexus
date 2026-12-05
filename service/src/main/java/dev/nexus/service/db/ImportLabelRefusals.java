@@ -12,7 +12,8 @@ import java.util.function.Function;
  * The rows of one collection-import batch whose label the P3.6 rule refuses (RDR-229 item 10: a label problem on
  * import "refuses that collection; the rest of the bundle imports"). One instance per attempt of one batch. A row is
  * refused by its label, so a name repeated in the batch is one refusal; the engine's own minted-form clause is not
- * applied on import ({@link CollectionLabel#shapeBreach}), because an import carries another install's labels.
+ * applied on import ({@link CollectionLabel#importBreach}), because an import carries another install's labels; the no-successor word
+ * is refused ({@code not_reserved}).
  */
 public final class ImportLabelRefusals {
 
@@ -34,9 +35,12 @@ public final class ImportLabelRefusals {
         return keep(rows, name, CollectionLabel::storableBreach);
     }
 
-    /** The rows whose label meets the rule's shape ({@link CollectionLabel#shapeBreach}); the others are refused. */
+    /**
+     * The rows whose label meets the rule an import applies ({@link CollectionLabel#importBreach}: the shape clauses and
+     * {@code not_reserved}, which refuses the wire's no-successor marker, nexus-qkj8a); the others are refused.
+     */
     List<Map<String, Object>> keepShaped(List<Map<String, Object>> rows, Function<Map<String, Object>, String> name) {
-        return keep(rows, name, CollectionLabel::shapeBreach);
+        return keep(rows, name, CollectionLabel::importBreach);
     }
 
     /**

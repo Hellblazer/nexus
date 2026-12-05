@@ -156,6 +156,17 @@ class CollectionLabelTest {
         }
     }
 
+    /** nexus-qkj8a: an imported new row meets the shape clauses and not_reserved, and never not_minted. */
+    @Test
+    void anImportedLabelMeetsTheShapeAndTheReservedWordButNotTheMintedForm() {
+        assertThat(CollectionLabel.importBreach(CollectionIdReads.NO_SUCCESSOR_LABEL)).map(CollectionLabel.Breach::rule).contains("not_reserved");
+        assertThat(CollectionLabel.importBreach("a/b")).map(CollectionLabel.Breach::rule).contains("no_slash");
+        assertThat(CollectionLabel.importBreach("c4242")).isEmpty();
+        assertThat(CollectionLabel.importBreach(CollectionIdReads.NO_SUCCESSOR_LABEL + "2")).isEmpty();
+        assertThatThrownBy(() -> CollectionLabel.validateImport(CollectionIdReads.NO_SUCCESSOR_LABEL)).hasMessageContaining("reserved");
+        CollectionLabel.validateImport("c4242");
+    }
+
     @Test
     void aNullLabelIsRefused() {
         assertThatThrownBy(() -> CollectionLabel.validateUserLabel(null)).isInstanceOf(IllegalArgumentException.class);

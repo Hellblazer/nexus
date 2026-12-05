@@ -14074,7 +14074,7 @@ public final class CatalogRepository {
         CollectionRegistration.requireStatesAgreeWithNames(List.of(coll));
         // RDR-229 P3.6: a new row's shape. One row is one collection, so refusing the call IS refusing that collection
         // (item 10); the batch report names a refused row instead because it has others to carry on with.
-        CollectionLabel.validateShape(s(coll, "name"));
+        CollectionLabel.validateImport(s(coll, "name"));   // the shape and not_reserved (nexus-qkj8a), never the minted form
         LabelReserved.requireFree(ctx, tenant, s(coll, "name"));   // linda 2026-11-23, folio's review SB2: 409 label_reserved
         CollectionMint.refuseLiveTupleConflicts(ctx, tenant, List.of(coll), gate3);
         var insert = ctx.insertInto(CATALOG_COLLECTIONS,
