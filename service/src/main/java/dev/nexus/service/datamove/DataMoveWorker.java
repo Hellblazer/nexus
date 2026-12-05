@@ -474,6 +474,17 @@ public final class DataMoveWorker implements AutoCloseable {
                 MoveEvents.started(move.label());   // a pass that begins on a move that was not working: one transition
             }
             states.working(move);   // a retry that runs for hours is working; the state keeps the time it was first blocked
+            if (!installer.status().applied()) {
+                // RDR-229 P4.0 (nexus-p2m1x.34): no worker libraries. A move over an empty table has no run to make, so it finishes without them; a move
+                // over a table with rows cannot, and the floor names the cause (libraryCause).
+                if (finishedOnEmpty(move, session)) {
+                    libraryBlocked.remove(move.label());
+                    return;
+                }
+                libraryBlocked.add(move.label());
+            } else {
+                libraryBlocked.remove(move.label());
+            }
             Optional<MovePreflight.Miss> blocked = MovePreflight.check(session, move, installer);
             if (blocked.isPresent()) {
                 fail(move, ctx, FailureHandler.Stage.PREFLIGHT, null, schema, table, null, 0, blocked.get().raised(),
@@ -490,6 +501,62 @@ public final class DataMoveWorker implements AutoCloseable {
         } finally {
             closeQuietly(session);   // a close that fails after the pass reported is not a second failure of the pass
         }
+    }
+
+    /**
+     * RDR-229 P4.0 (nexus-p2m1x.34, Sam 2026-12-05, ask {@code rdr229-p40-noworker}): with no worker libraries, finishes a move whose driving table is
+     * EMPTY, through the verifying finisher and no run (a run over no row makes no chunk). The same switch and the same read guard as the walk's
+     * complete-on-empty step ({@code vectors-087}): {@code nexus.complete_move_on_empty} off leaves every move to the libraries, and
+     * {@code nexus.data_move_reads_every_row} says whether this session's emptiness read sees every tenant's rows (row-level security can narrow it,
+     * and a narrowed read of a full table says empty). The move's own verification and {@code on_complete} run as they do after a run, so a
+     * swap's DDL and the drop move's key drops are the reviewed finisher's, never text this method runs.
+     *
+     * @return true when the move was finished here (completed, or left to its own retry by the finisher); false when it is not eligible and the
+     *         pass goes on to the preflight, which blocks it with the library install's reason
+     */
+    private boolean finishedOnEmpty(DataMove move, AdminDdlSession session) {
+        DSLContext ctx = session.ctx();
+        try {
+            Boolean enabled = ctx.select(DSL.function(DSL.name("nexus", "data_move_complete_on_empty_enabled"), SQLDataType.BOOLEAN,
+                    DSL.function("current_setting", SQLDataType.VARCHAR, DSL.val("nexus.complete_move_on_empty"), DSL.inline(true))))
+                .fetchOne(0, Boolean.class);
+            if (!Boolean.TRUE.equals(enabled) || !MovePreflight.tableExists(ctx, move)) {
+                return false;
+            }
+            var rel = DSL.function("to_regclass", SQLDataType.OTHER,
+                DSL.val(DSL.name(move.drivingSchema(), move.drivingTable()).toString()));
+            Boolean sees = ctx.select(DSL.function(DSL.name("nexus", "data_move_reads_every_row"), SQLDataType.BOOLEAN, rel))
+                .fetchOne(0, Boolean.class);
+            if (!Boolean.TRUE.equals(sees) || ctx.fetchExists(DSL.table(DSL.name(move.drivingSchema(), move.drivingTable())))) {
+                return false;
+            }
+        } catch (DataAccessException e) {
+            log.debug("event=data_move_empty_check_failed label={} cause=\"{}\"", move.label(), FailureHandler.oneLine(e.toString()));
+            return false;   // the preflight reports the library install's reason; an unreadable emptiness is never "empty"
+        }
+        log.info("event=data_move_finish_on_empty label={} table={}.{}", move.label(), move.drivingSchema(), move.drivingTable());
+        finish(move, List.of(), ctx);
+        return true;
+    }
+
+    /** Labels whose last pass found no worker libraries and a driving table with rows: they wait for a bundle that has pg_background. */
+    private final Set<String> libraryBlocked = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** The floor's name for a missing worker library ({@link BootFloor#PG_BACKGROUND}, or {@link BootFloor#DATA_MOVE_LIBRARIES}). */
+    static String causeOf(String installReason) {
+        return "pg_background is not installed".equals(installReason) ? BootFloor.PG_BACKGROUND : BootFloor.DATA_MOVE_LIBRARIES;
+    }
+
+    /**
+     * Why moves are waiting on the worker libraries, for the boot floor (RDR-229 P4.0): present only while a move over a table with rows is blocked by
+     * the library install. Empty on a fresh install, whose moves finish without the libraries, so the floor does not name a cause for the seconds it
+     * takes them.
+     */
+    public Optional<String> libraryCause() {
+        if (libraryBlocked.isEmpty()) {
+            return Optional.empty();
+        }
+        return installer.status().blockedReason().map(DataMoveWorker::causeOf);
     }
 
     private void closeQuietly(AdminDdlSession session) {
@@ -513,6 +580,7 @@ public final class DataMoveWorker implements AutoCloseable {
 
     /** The move is no longer open: what the states and the failure handler keep for it goes. */
     private void forgetMove(String label) {
+        libraryBlocked.remove(label);
         states.forget(label);
         failures.forget(label);
         finisher.forget(label);
