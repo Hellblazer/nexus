@@ -472,7 +472,7 @@ ALLOWLIST: tuple[tuple[str, str, str], ...] = (
             "owner-read policies vectors-070 already creates. The walk reads and writes no row of either table "
             "(DataMoveChangesetGateTest, the upgrade-boot write gate nexus-f3yqd.1), so no tenant can be invisible to it.",
         )
-        for n in (11, 12)
+        for n in (11, 12, 23)
     ),
 )
 
