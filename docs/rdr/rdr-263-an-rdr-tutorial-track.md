@@ -341,6 +341,16 @@ The records were written by hand with the builder's field shape, on Sam's go of
   zero Criticals is a property of the critic's output, unproven until a live run.
   **Method**: Source Search (`src/nexus/tables/review-rounds.toml:70-86`,
   `commands/rdr.py:4264-4289`). No paid run was made. [263-research-17]
+- [ ] A6: On the paid path, one real critic run on the shipped toy draft raises at least
+  one Critical, so lesson 3's paid-path Check (`critical_count` of at least 1) can pass.
+  **Status**: Assumed. The mechanism is verified: round 1 blocks on any Critical
+  (`src/nexus/tables/review-rounds.toml:70-74`). Whether the critic raises one for an
+  internal contradiction between two sections is a property of its output, unproven until
+  a live run. The gate's own round-1 critique of this RDR raised Criticals under
+  "Contradiction Check" [263-research-31], which is evidence and not proof. The Check does
+  not require the critic to name the planted contradiction. **Method**: Source Search
+  (`review-rounds.toml:70-74`). No paid run was made. The Minimum Viable Validation's paid
+  run checks it. [263-research-31]
 
 **Method definitions**:
 
@@ -397,11 +407,22 @@ The lesson set does not repeat RDR-262's lessons.
 and is created in the OS temporary directory with `git init`. It holds one small
 program, `greet`, and one vendored helper, `vendor/split_lines`. The decision is
 whether `greet` reads its greeting from a file or from an environment variable.
-The draft RDR the learner writes for that decision includes one planted claim that
-the helper keeps trailing empty lines. The helper drops them. A learner who runs the
-helper finds the claim refuted, which gives a real Critical for the gate to raise. The
-draft also has one assumption that users keep a file, with no evidence beyond the
-docs. Layer 2 flags that assumption as high risk, which the learner can see for free.
+The draft RDR for that decision is a fixture the track ships, not text the learner
+writes, and lesson 1b writes it into the learner's RDR file. It carries one planted
+defect, an internal contradiction between two of its sections: its Technical Design says
+`greet` cuts a greeting at 40 characters, its Implementation Plan says 80, and `greet`'s
+own source says 40. That is a fact lesson 2's spike never touches. The spike runs
+`vendor/split_lines`, and its other record is an assumption about users, so nothing before
+the gate reads `greet`'s limit [263-research-31]. The contradiction is a real Contradiction
+Check failure for the gate to raise as a Critical. The draft also has one assumption that
+users keep a file, with no evidence beyond the docs. Layer 2 flags that assumption as high
+risk, which the learner can see for free.
+
+The draft ships beside its fixture critique, which names both sections in its `Sites:`
+line and quotes each site's text beside its line number. The line numbers fit only a fixed
+draft, and lesson 2 appends two entries to Key Discoveries, so the drift test builds the
+file as it stands at lesson 3 (the shipped draft plus two such entries) and checks that
+each `Sites:` line holds the text the critique quotes [263-research-31].
 
 **The fixture copy.** Lessons 6 and 7 run on a copy of the toy RDR that the track ships,
 not on the learner's own RDR 001. It is RDR 002 in the practice repository, and its title
@@ -414,7 +435,8 @@ demands a fix check only of a record that has a `prior:` chain (accept skill `:5
 `rdr.py:1040-1044`) [263-research-27], so lesson 6 runs a real accept, and no
 fix-check record exists for the copy. No critic ran for the critique, and the lesson
 says so in its output every time. The lesson never offers the copy as evidence about the
-learner's own RDR.
+learner's own RDR. The copy is the shipped draft with the planted contradiction already
+resolved, so that a critique with no Critical fits its text.
 
 **The seven lessons.** Each lesson file has the five sections of RDR-262's lesson
 format (`docs/rdr/rdr-262-a-tutorial-that-teaches-nexus-by-doing.md:820-837`): Do,
@@ -452,7 +474,8 @@ says go.
      name. Then run `/conexus:rdr-create`, whose steps (`conexus/skills/rdr-create/SKILL.md:64-121`)
      take `Next ID: RDR-001` from the preamble and confirm in T2 that `001` is free,
      write the draft RDR from the template, write the T2 record `001` and regenerate the
-     README index; the lesson then commits the draft with the bootstrap files, so that the gate
+     README index; the lesson then replaces the file's body below its frontmatter with the
+     shipped draft (the file tool) and commits it with the bootstrap files, so that the gate
      record's `blob:` can be filled (the gate leaves `blob:` unfilled for an
      uncommitted file). Check: the two names and the empty-project result are command
      output on screen before the first write, and a read-back of `001` names the
@@ -460,8 +483,9 @@ says go.
      mismatch found in Key Discoveries. After the Check, 1b writes `lesson_done: 1b` and
      `next: 2`.
 2. **Research with a record.** Do, through `/conexus:rdr-research add 001`: a spike that
-   runs the helper, recorded as a verified finding through `research_add`, read back,
-   then `memory_put`; and one assumed finding about users. Check: `nx rdr preamble rdr-research -- 001` shows both
+   runs `vendor/split_lines` on a file with trailing empty lines, recorded as a verified
+   finding through `research_add`, read back, then `memory_put`; and one assumed finding
+   about users. The spike does not read `greet`'s greeting limit. Check: `nx rdr preamble rdr-research -- 001` shows both
    records and counts them by class.
 3. **Gate, round 1.** Do: commit the draft by path, because lesson 2 appended its
    research to it and the gate record's `blob:` stays unfilled for an uncommitted file
@@ -479,11 +503,17 @@ says go.
    before it reports the result. Lesson 5 needs that record: the verdict tool builds
    its `prior:` chain from the existing gate record (`rdr.py:4335-4339`)
    [263-research-28]. Check: the
-   verdict prints BLOCKED with `critical_count` of at least 1 and a `Sites:` line that
-   names the planted claim. The lesson says which path ran, in the output, every time.
+   verdict prints BLOCKED with `critical_count` of at least 1. On the free path the
+   fixture critique's `Sites:` line also names the two sections that disagree about
+   `greet`'s limit, and the Check says so. On the paid path the Check is `critical_count`
+   of at least 1 and nothing more, because the real critic may raise a different Critical
+   or miss the contradiction (A6). The lesson says which path ran, in the output, every
+   time.
 4. **Fix before editing.** Do, through `/conexus:rdr-fix 001`, which prints the findings
-   with their sites: write the research entry that quotes the helper before the
-   edit, then edit only the sites the finding names, then commit by path. Check: the
+   with their sites: write the research entry before the edit, quoting `greet`'s own limit
+   and the two draft lines that disagree with it and with each other (`grep -n` output),
+   then edit only the sites the finding names, then commit by path. On the paid path the
+   lesson works from the Critical the critic raised, which may not be this one. Check: the
    diff touches only the named sites (`git diff --stat`), and the entry's quote
    precedes the commit in the record.
 5. **Fix check and re-gate (the refusal is shown; the fix check runs only on opt-in).**
@@ -788,6 +818,12 @@ of its own (Decision 9).
   create (A5), and the learner is left in a second fix round.
   **Mitigation**: The draft is written to have one planted defect. If the spike shows a
   second, the lesson carries a second fix round as an explicit step, not an accident.
+- **Risk**: The paid critic raises no Critical on the toy draft (A6), so lesson 3's
+  paid-path Check fails.
+  **Mitigation**: The loop's fail path applies: "On fail, explain and offer to retry or
+  skip" (`conexus/skills/tutorial/SKILL.md:40`). On a retry the learner can decline the
+  paid yes and take the free path, whose fixture critique carries a Critical. The paid run
+  of the Minimum Viable Validation measures how often this happens.
 - **Risk**: A Bash heredoc in a lesson is refused by the auto-mode classifier
   (RDR-262 hand runs, rounds 3 and 5).
   **Mitigation**: Lesson commands use the file tools and short commands, not heredocs.
@@ -813,6 +849,8 @@ of its own (Decision 9).
   which lesson 1a runs. A cold verdict was not run.
 - [ ] A3 verified for the track's own checks. Documented only, on RDR-262's lessons
   (263-research-15).
+- [ ] A6 checked by the paid run of the Minimum Viable Validation: the critic raised at
+  least one Critical on the shipped toy draft (263-research-31).
 - [x] Sam's design answers recorded (see Decisions).
 - [x] The T2 research records `263-research-1` to `263-research-28` written and read
   back (see Research Findings).
@@ -825,7 +863,8 @@ repository, and lessons 1b to 7 run there. Lessons 6 and 7 run on the fixture co
 run ends with cleanup and an empty `<sandbox>_rdr` project. It is recorded in T2 with
 each check's command output. It runs on the local-default storage mode, so no key or
 paid service is involved, and it runs once on the free path and once with one paid
-critic run under a yes.
+critic run under a yes. The paid run records the critic's Critical count and whether the
+critic named the planted contradiction (A6).
 
 ### Phase 1: Code Implementation
 
@@ -841,8 +880,9 @@ moves by the 16 bytes of the description clause.
 #### Step 2: Fixture
 
 Create the toy decision's fixture under `conexus/skills/tutorial/rdr/fixtures/`: the
-`greet` program, the `vendor/split_lines` helper with its quirk, the draft RDR, and the
-fixture critique labelled as a fixture; the round-2 fixture critique for lesson 5; and
+`greet` program, the `vendor/split_lines` helper, the draft RDR whose Technical Design
+and Implementation Plan state `greet`'s limit differently, and the fixture critique,
+labelled as a fixture, that names both sections in `Sites:`; the round-2 fixture critique for lesson 5; and
 the fixture copy for lesson 6, with its labelled round-1 critique and a plan section of
 one step-like subheading (accept's threshold is two).
 Plugin text: no nexus-only ids, no person
@@ -923,9 +963,12 @@ is declined and shown, and the Abandoned close flow runs no bead command
   line.
 - **Scenario**: Lesson 3 with the paid yes declined. **Verify**: no critic dispatch
   (zero agent runs in the transcript); the verdict prints from the fixture; the output
-  labels the fixture.
+  labels the fixture; the fixture critique's `Sites:` line names the two sections that
+  disagree about `greet`'s limit.
 - **Scenario**: Lesson 3 with the paid yes given. **Verify**: exactly one critic run;
-  the verdict is BLOCKED with `critical_count` of at least 1 and the planted site.
+  the verdict is BLOCKED with `critical_count` of at least 1, and the Check requires no
+  more than that. The run records the critic's Critical count and whether it named the
+  contradiction, which is the check of A6.
 - **Scenario**: Lesson 4 edits a site the finding does not name. **Verify**: the lesson's
   check fails on the diff.
 - **Scenario**: Lesson 5 on a first pass (not opted in). **Verify**: no dispatch; the
@@ -973,7 +1016,8 @@ is declined and shown, and the Abandoned close flow runs no bead command
    with the prefix.
 2. **Scenario**: the same run with one paid critic run under a yes.
    **Expected**: one critic run in the transcript, the verdict is computed from its
-   critique, and the note's `yes:` line records the yes.
+   critique, the note's `yes:` line records the yes, and the critic's Critical count is
+   recorded (A6).
 3. **Scenario**: the drift test and the three evals.
    **Expected**: all pass, with the non-vacuity floors met.
 
@@ -1122,6 +1166,11 @@ others):
    not in a new RDR. Lessons call the real `/conexus:rdr-*` commands. The exception is the
    gate: the free path runs the preamble (Layers 1 and 2) and reads the shipped fixture
    critique, and only the paid path runs `/conexus:rdr-gate` [263-research-30].
+10. Planted defect: an internal contradiction between two sections of the toy draft (a
+    limit stated one way in the Technical Design and another in the Implementation Plan),
+    on a fact lesson 2's spike never touches. The draft ships as a fixture alongside its
+    critique. A paid lesson-3 run passes on "at least one Critical", not on the critic
+    naming the specific defect [263-research-31].
 
 ## Revision History
 
