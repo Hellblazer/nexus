@@ -37,9 +37,8 @@ Then pick the next lesson from `lesson_done:` lines only; `next:` is a record fo
 2. Right after the Do runs, before any result is reported, write a `created:` line for each thing it made.
 3. Run the Check.
 4. Make the Check result visible: the learner must be able to see whether it passed, either in a command's output or in your reply, with the output that decided it and any expected skip it names. Do this before the `lesson_done:` write and before the Why.
-5. On fail, explain and offer to retry or skip. On pass, teach the Why now that the learner has seen it happen.
-6. After a Check pass, write `lesson_done: <n>` and `next: <n of the following lesson>`. A `lesson_done:` written before step 4 is wrong.
-7. Offer the Undo, under the cleanup guards. Give the Deeper link. Ask whether to continue.
+5. On fail, explain and offer to retry or skip. On pass, teach the Why in your reply now that the learner has seen it happen; the Why is never skipped. Then, and only then, write `lesson_done: <n>` and `next: <n of the following lesson>`. A `lesson_done:` written before step 4 or before the Why has been shown is wrong.
+6. Offer the Undo, under the cleanup guards. Give the Deeper link. Ask whether to continue.
 
 ### Session id
 
