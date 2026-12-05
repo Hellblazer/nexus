@@ -19,9 +19,9 @@ import urllib.error
 
 import nexus.db.http_vector_client as hv
 from nexus.cli import main
-from nexus.collection_errors import EngineBootFloorError, boot_floor_error_from_body
+from nexus.collection_errors import EngineBootFloorError, boot_floor_error_from_body, boot_floor_error_from_exception
 from nexus.db import gateway_hold
-from nexus.db.gateway_backoff import _GATEWAY_RETRY_SLEEPS, BOOT_FLOOR_WAIT_S, boot_floor_schedule
+from nexus.db.gateway_backoff import _GATEWAY_RETRY_SLEEPS, BOOT_FLOOR_WAIT_S, boot_floor_is_permanent, boot_floor_schedule
 from nexus.db.t2 import _refreshable_client as mod
 from nexus.db.engine_reasons import BOOT_FLOOR_REASON
 from nexus.db.http_vector_client import VectorServiceError
@@ -217,3 +217,78 @@ def test_the_t3_client_gives_up_after_about_a_minute(monkeypatch, tmp_path) -> N
     assert 55.0 <= sum(sleeps) <= 65.0, sum(sleeps)
     assert getattr(caught.value, "code", None) == 503
     assert caught.value.read() == _FLOOR_BODY, "the raised error still carries the engine's body, which names what the floor waits for"
+
+
+# ── RDR-229 P4.0 (nexus-p2m1x.34): a floor that no wait lifts fails fast and says how to fix it ──────────────────────
+#
+# On a store with rows and no pg_background the engine's moves cannot run (Sam 2026-12-05, ask rdr229-p40-noworker): its 503
+# names the cause in ``missing``. Waiting out the minute is no use, so both clients raise at the first answer, and the message
+# says to refresh the bundle with ``nx upgrade``.
+
+_PG_BG_BODY = (b'{"error":"the engine is serving migration-only","reason":"boot_floor",'
+               b'"missing":["gate3_latch","name_key_drop_move","pg_background"]}')
+
+
+def test_the_message_for_a_missing_pg_background_says_to_refresh_the_bundle_not_to_wait() -> None:
+    err = EngineBootFloorError(("gate3_latch", "pg_background"))
+    text = " ".join(str(err).split())
+    assert err.needs_bundle is True
+    assert "pg_background" in text and "nx upgrade" in text
+    assert "again in a minute" not in text, "waiting does not lift it"
+    assert named_commands(text) and missing_commands(text) == [], "the command it names exists"
+    assert EngineBootFloorError(("gate3_latch",)).needs_bundle is False
+
+
+def test_the_body_is_permanent_only_when_it_names_a_worker_library() -> None:
+    assert boot_floor_is_permanent(_PG_BG_BODY) is True
+    assert boot_floor_is_permanent(b'{"reason":"boot_floor","missing":["data_move_libraries"]}') is True
+    assert boot_floor_is_permanent(_FLOOR_BODY) is False
+    assert boot_floor_is_permanent(b"") is False and boot_floor_is_permanent(None) is False
+    assert boot_floor_is_permanent(b"<html>503</html>") is False
+
+
+def test_the_t2_client_raises_at_the_first_answer_when_the_floor_names_pg_background(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path))
+    sleeps: list[float] = []
+    module_time(monkeypatch, mod).sleep = sleeps.append
+    store = mod.RefreshableHttpStoreMixin(base_url="http://127.0.0.1:9", _token="t")
+    request = httpx.Request("GET", "http://127.0.0.1:9/v1/catalog/collections/list")
+    calls, fake_once = _floor_503_then_ok(10_000, lambda: httpx.HTTPStatusError(
+        "503", request=request,
+        response=httpx.Response(503, headers={"Retry-After": "5"}, content=_PG_BG_BODY, request=request)))
+    monkeypatch.setattr(store, "_request_once", fake_once)
+    with pytest.raises(httpx.HTTPStatusError) as caught:
+        store._once_with_gateway_retry("GET", "/v1/catalog/collections/list")
+    assert len(calls) == 1 and sleeps == [], "one request, no wait"
+    err = boot_floor_error_from_exception(caught.value)
+    assert err is not None and err.needs_bundle
+
+
+def test_the_t3_client_raises_at_the_first_answer_when_the_floor_names_pg_background(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path))
+    sleeps: list[float] = []
+    module_time(monkeypatch, hv).sleep = sleeps.append
+    calls, fake_once = _floor_503_then_ok(10_000, lambda: urllib.error.HTTPError(
+        url="http://svc/v1/vectors/x", code=503, msg="err", hdrs={"Retry-After": "5"}, fp=io.BytesIO(_PG_BG_BODY)))
+    monkeypatch.setattr(hv, "_request_once", fake_once)
+    with pytest.raises(Exception) as caught:
+        hv._request("GET", "/v1/vectors/store-get", tenant="default", timeout=5, body=None)
+    assert len(calls) == 1 and sleeps == [], "one request, no wait"
+    assert getattr(caught.value, "code", None) == 503
+    assert caught.value.read() == _PG_BG_BODY, "the raised error still carries the body that names the cause"
+
+
+def test_the_cli_boundary_renders_a_missing_pg_background_with_the_upgrade_command() -> None:
+    @click.command("zz-pgbg")
+    def zz_pgbg() -> None:
+        raise VectorServiceError("HTTP 503", code=503, reason="boot_floor",
+                                 engine_body=_body("gate3_latch", "pg_background"))
+
+    main.add_command(zz_pgbg)
+    try:
+        result = CliRunner().invoke(main, ["zz-pgbg"])
+    finally:
+        main.commands.pop("zz-pgbg", None)
+    assert result.exit_code == 1, result.output
+    out = " ".join(result.output.split())
+    assert "nx upgrade" in out and "Traceback" not in out
