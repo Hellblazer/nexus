@@ -7,6 +7,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.fasterxml.jackson.databind.JsonNode;
 import dev.nexus.service.datamove.Rdr229PostDropSchemaFixture.Shape;
 import dev.nexus.service.db.CollectionIds;
+import dev.nexus.service.db.TenantExport;
+import dev.nexus.service.db.TenantExportKeys;
+import dev.nexus.service.db.TenantExportReads;
+import dev.nexus.service.db.TenantExportSessions;
 import org.jooq.DSLContext;
 import org.jooq.Field;
 import org.jooq.impl.DSL;
@@ -16,6 +20,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 
 import java.security.MessageDigest;
+import java.time.Clock;
+import java.time.Duration;
+import java.util.Comparator;
+import java.util.HexFormat;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -70,6 +78,110 @@ class Rdr229P41ExportTest {
         assertThat(post2.count("chunks", dst)).isEqualTo(counts[0]);
         assertThat(post2.count("catalog_document_chunks", dst)).isEqualTo(counts[1]);
         assertThat(post2.count("chunk_orphaned_at", dst)).isEqualTo(counts[2]);
+    }
+
+    /**
+     * The chunk family's export over SEVERAL pages on the real post-step-2 store: the header's key, the rows' order, and the cursor. The key on a
+     * post-drop store is the collection id (a bigint), not the name, so the cursor is parsed and bound as a bigint and the ordered scan runs on
+     * the id key. Two collections of one tenant, so the id (not only the hash) decides the order; pages of a few rows.
+     */
+    @Test
+    void aMultiPageExportKeepsTheIdKeyInTheHeaderAndItsCursorRoundTrips() throws Exception {
+        String t = "t-p41-exp-pages";
+        post2.newTenant(t);
+        String c1 = TenantExportBatteryTest.Seed.collection(t, 768);
+        String c2 = TenantExportBatteryTest.Seed.collection(t, 768, "b");
+        List<List<String>> chunkKeys = new ArrayList<>();
+        List<List<String>> orphanKeys = new ArrayList<>();
+        post2.su(ctx -> {
+            seedCollection(ctx, t, c1, 7, 3, chunkKeys, orphanKeys);
+            seedCollection(ctx, t, c2, 6, 2, chunkKeys, orphanKeys);
+            return null;
+        });
+        // key order: collection id, then chash (the hex of the unsigned bytes sorts as bytea does)
+        Comparator<List<String>> order = Comparator.<List<String>>comparingLong(k -> Long.parseLong(k.get(1))).thenComparing(k -> k.get(2));
+        chunkKeys.sort(order);
+        orphanKeys.sort(order);
+        assertThat(chunkKeys).as("non-vacuity: 13 chunks over two collection ids").hasSize(13);
+        assertThat(chunkKeys.stream().map(k -> k.get(1)).distinct().count()).isEqualTo(2);
+        assertThat(orphanKeys).hasSize(5);
+
+        var config = TenantExportSessions.Config.defaults().withLockTimeoutMs(300).withSweepInterval(Duration.ofHours(1));
+        try (var sessions = new TenantExportSessions(post2.ds, config, Clock.systemUTC())) {
+            var opened = sessions.open(t);
+            var header = opened.header().tables();
+            assertThat(header.stream().filter(h -> h.name().equals("chunks")).findFirst().orElseThrow().primaryKey())
+                .as("the header's key for chunks").containsExactly("tenant_id", "collection_id", "chash", "embedding_model");
+            assertThat(header.stream().filter(h -> h.name().equals("chunk_orphaned_at")).findFirst().orElseThrow().primaryKey())
+                .as("the header's key for chunk_orphaned_at").containsExactly("tenant_id", "collection_id", "chash");
+            String snapshot = opened.session().snapshotId();
+            assertThat(pagedKeys(sessions, snapshot, t, header, "chunks", 4, 4)).as("every chunk, in key order, across pages").isEqualTo(chunkKeys);
+            assertThat(pagedKeys(sessions, snapshot, t, header, "chunk_orphaned_at", 2, 3)).as("every orphan row, in key order").isEqualTo(orphanKeys);
+        }
+    }
+
+    /**
+     * Walks {@code table} in pages of {@code maxRows} through the cursor TEXT (the route's path) and returns every row's key, read from the
+     * page's own bytes as [tenant_id, collection_id, hex chash, model] (the model only for chunks). Each page's cursor must be its last row's key,
+     * and the next page starts after it.
+     */
+    private static List<List<String>> pagedKeys(TenantExportSessions sessions, String snapshot, String tenant,
+                                                List<TenantExportReads.TableHeader> header, String table, int maxRows, int expectedPages) {
+        var declared = TenantExport.exportable(table).orElseThrow();
+        var live = header.stream().filter(h -> h.name().equals(table)).findFirst().orElseThrow();
+        List<String> names = live.columns().stream().map(TenantExport.Column::name).toList();
+        int tenantAt = names.indexOf("tenant_id"), idAt = names.indexOf("collection_id"), chashAt = names.indexOf("chash"),
+            modelAt = names.indexOf("embedding_model");
+        assertThat(idAt).as("%s exports collection_id", table).isNotNegative();
+        List<TenantExport.Column> keyColumns = live.primaryKey().stream()
+            .map(n -> new TenantExport.Column(n, n.equals("collection_id") ? "bigint" : n.equals("chash") ? "bytea" : "text")).toList();
+        List<List<String>> keys = new ArrayList<>();
+        String cursor = null;
+        int pages = 0;
+        while (true) {
+            TenantExportReads.Page page = sessions.reads().pageAfterText(snapshot, tenant, declared, cursor, 1 << 20, maxRows);
+            pages++;
+            var rows = BinaryCopyTestSupport.parse(page.body()).rows();
+            assertThat(rows).hasSize(page.rows());
+            List<String> last = null;
+            for (var r : rows) {
+                var f = r.fields();
+                last = new ArrayList<>(List.of(new String(f.get(tenantAt), java.nio.charset.StandardCharsets.UTF_8),
+                    Long.toString(java.nio.ByteBuffer.wrap(f.get(idAt)).getLong()), HexFormat.of().formatHex(f.get(chashAt))));
+                if (table.equals("chunks")) {
+                    last.add(new String(f.get(modelAt), java.nio.charset.StandardCharsets.UTF_8));
+                }
+                keys.add(last);
+            }
+            if (last != null) {
+                assertThat(TenantExportKeys.decode(page.lastKey(), keyColumns)).as("page %d's cursor is its last row's key", pages).isEqualTo(last);
+                cursor = page.lastKey();
+            }
+            if (page.done()) break;
+            assertThat(page.rows()).as("a page that is not the last holds rows").isPositive();
+            assertThat(pages).isLessThan(20);
+        }
+        assertThat(pages).as("%s pages of at most %d rows", table, maxRows).isEqualTo(expectedPages);
+        return keys;
+    }
+
+    /** {@code n} chunks of {@code coll}, the last {@code orphans} of them with an orphan row; the keys are recorded as [tenant, id, hex chash, model]. */
+    private static void seedCollection(DSLContext ctx, String t, String coll, int n, int orphans, List<List<String>> chunkKeys,
+                                       List<List<String>> orphanKeys) {
+        PgContainerHelper.insertCollection(ctx, t, coll, BGE);
+        long collId = CollectionIds.require(ctx, t, coll);
+        for (int i = 0; i < n; i++) {
+            byte[] chash = sha256(coll + "/chunk" + i);
+            insert(ctx, "chunks", List.of(col("tenant_id"), col("collection_id"), col("chash"), col("embedding_model"), col("chunk_text"),
+                    VectorSeeds.chunkEmbedding(768)),
+                t, collId, chash, BGE, "chunk " + i, DSL.val(TenantExportBatteryTest.Seed.vector(768, i), VectorSeeds.chunkEmbedding(768)));
+            chunkKeys.add(List.of(t, Long.toString(collId), HexFormat.of().formatHex(chash), BGE));
+            if (i >= n - orphans) {
+                insert(ctx, "chunk_orphaned_at", List.of(col("tenant_id"), col("collection_id"), col("chash"), col("orphaned_at"), col("embedding_model")),
+                    t, collId, chash, DSL.currentOffsetDateTime(), BGE);
+                orphanKeys.add(List.of(t, Long.toString(collId), HexFormat.of().formatHex(chash)));
+            }
+        }
     }
 
     private static List<String> columns(ImportTestEnv.BackupFile file, String table) {
