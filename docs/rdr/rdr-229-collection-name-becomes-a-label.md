@@ -4182,7 +4182,7 @@ its acceptance is that test green plus the census pin it lowers.
   between the proof and the finish is not caught, and why that is safe: on one role
   the finisher's own verification and its re-check run under the same narrowed row
   security, so they cannot see it; but the floor is closed, and the floor refuses
-  every route that writes a table the allow-listed moves drive (the refused
+  every route that writes a collection-named row of a table the allow-listed moves drive (the refused
   prefixes of `BootFloorFilter`: `/v1/vectors`, `/v1/catalog`, `/v1/taxonomy`,
   `/v1/aspects`, `/v1/chash`, `/v1/remap`, `/v1/pipeline`, `/v1/tenant` and the
   telemetry routes that write collection rows: `relevance`, `search`,
@@ -4192,7 +4192,17 @@ its acceptance is that test green plus the census pin it lowers.
   in code to derive this from (a handler reaches its tables through repositories), so
   `BootFloorFilterTest.everyStampMoveDrivingTableHasAnAuditedWriterRoute_behindTheFloor`
   holds the audited map: every table of `p31-checks.tsv` has an entry, and every
-  route named is behind the floor. The writers that are not routes act on rows or jobs
+  route named is behind the floor. That map is a pin of this audit, not a proof of
+  it: a new writer route that nobody lists would pass the test. Per class of table,
+  why a write the floor lets through is safe: on a CHECK-bound table (the id-or-name
+  CHECKs of `p31-checks.tsv`, NOT VALID but binding every new row) a row with a
+  name and no id is refused by the CHECK, so no unstamped row can land. On the
+  history tables (`gc_audit`, `relevance_log`, `search_telemetry`, `hook_failures`)
+  a row that names a collection is written only by the refused routes above, and the
+  two unrefused routes that write one, `/v1/group` (`GroupRepository`) and
+  `/v1/identity` (`IdentityRetention`), both through
+  `CatalogRepository.insertGcAuditRow`, write collection `""`, so the id of the row
+  they add stays NULL and the move has nothing to stamp. The writers that are not routes act on rows or jobs
   that already exist or that a refused route created: the chunk reaper reaps
   existing chunks, the re-embed runner runs jobs a refused `/v1/vectors/reembed`
   route creates, the aspect queue drain drains rows a refused route queued, the
