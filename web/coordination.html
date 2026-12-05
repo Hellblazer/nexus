@@ -171,7 +171,7 @@ figure.fig circle.ev{fill:currentColor;stroke:none}
 <div class="gloss-wrap"><details class="gloss"><summary>Terms used on this page</summary><table class="terms">
 <tr><th>Term</th><th>Meaning</th></tr>
 <tr><td>tuple</td><td>One record in the tuple space. A message is one tuple.</td></tr>
-<tr><td>identity</td><td>The id of the seat a session is bound to, the letter <code>i</code> and digits, such as <code>i12</code>. It is the session's mailbox address, and it stays the same across <code>/clear</code> and restart.</td></tr>
+<tr><td>identity</td><td>The id of the identity a session is bound to (a seat's identity outlives its sessions), the letter <code>i</code> and digits, such as <code>i12</code>. It is the session's mailbox address, and it stays the same across <code>/clear</code> and restart.</td></tr>
 <tr><td>seat name</td><td>The name a seat holds, such as <code>marginalia</code>. Peers send to it, and the engine resolves it to the seat's identity.</td></tr>
 <tr><td>mailbox</td><td>The part of the tuple space that holds the messages for one address. A message has a sender, a kind, a correlation id, and a short body.</td></tr>
 <tr><td>claim</td><td>Taking a message so that no other reader gets it. The reader then acks it when done, or the claim ends and the message waits again.</td></tr>
