@@ -276,13 +276,14 @@ class CollectionParseGateTest {
      * pattern that reads the {@code vN} of a conformant name. It has two callers: the ETL import of a NEW row that
      * carries no {@code model_version} (a name from another install or an older era, a MIGRATION SOURCE in the RDR's
      * classification), and {@code ReembedHandler.register}, which reads the version off the target name the client
-     * minted. It is the only place the engine reads a version out of a name, and it is retired at P4 with the name
-     * parsers.
+     * minted. It is the only place the engine reads a version out of a name, and it is KEPT at P4.3 (nexus-p2m1x.37):
+     * neither caller has another source for the value (the re-embed route sends no version field; an old export
+     * carries none). The total ceiling of 4 is this 1 plus {@code NoteUri}'s 3 (the fifth class), the floor.
      *
      * <p>The same regex also reads a MODEL out of a name ({@code CollectionRegistration.modelOfConformantName}),
      * which adds no literal, so this per-file census cannot see it. Its callers are pinned separately by
      * {@code NameModelReadCensusTest.NAME_MODEL_READ_CALLS} (nexus-p2m1x.28): the one caller is {@code TargetSelection.foreignOrigin}, a
-     * MIGRATION-SOURCE read of a re-embed source row deleted by cutover; it retires at P4, with the name parsers.
+     * MIGRATION-SOURCE read of a re-embed source row deleted by cutover; kept at P4.3, for the reason that pin states.
      */
     private static final Map<String, Integer> COLLECTION_LITERAL_CENSUS = Map.of(
         "dev/nexus/service/db/CollectionRegistration.java", 1,
@@ -384,6 +385,15 @@ class CollectionParseGateTest {
      * {@code quarantine_collection} without the prefix on {@code POST /v1/vectors/gc/quarantine-orphans} (the SQL
      * mover registers whatever it is given as a quarantine collection). The same registration-side name-guard class as
      * the client route's refusal; nothing else was lowered to hide it.
+     *
+     * <p>RDR-229 P4.3 (nexus-p2m1x.37), 36 stays, at its floor: the literal pin is 0, and each read left reads no row
+     * because none exists or none can answer. The engine's own sibling name (ChunkReaper, PgVectorRepository,
+     * QuarantineOrigin). The row-less fallback of {@code isQuarantine}, and the {@code requireNotQuarantine} calls that
+     * reach it (rename, rehome and store-delete, the target of which has no row yet). A registration-side name guard or
+     * the import fallback for an export that predates {@code lifecycle_state} (CollectionRegistration, ReembedHandler,
+     * {@code requireMoverSibling}), and ChunkReaper's check of an operator setting. The allow-list CHECK's bypass set
+     * (ChunkKeyPlan, ChunkConstraintAdmin, ChunkKeyAllowlistCheck, ChunkKeySweep), a name rule on chunk rows that a CHECK
+     * constraint cannot read a row for, a permanent residual (the RDR author's ruling, 2026-11-20).
      */
     private static final Map<String, Integer> QUARANTINE_READ_CENSUS = Map.ofEntries(
         Map.entry("dev/nexus/service/ChunkReaper.java", 3),
