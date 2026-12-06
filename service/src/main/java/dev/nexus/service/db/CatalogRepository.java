@@ -13826,7 +13826,7 @@ public final class CatalogRepository {
                         ? List.<Field<?>>of(CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.CONTENT_TYPE,
                             CATALOG_COLLECTIONS.OWNER_ID, CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
                             CATALOG_COLLECTIONS.DISPLAY_NAME, CATALOG_COLLECTIONS.SUPERSEDED_AT, CATALOG_COLLECTIONS.CREATED_AT,
-                            CATALOG_COLLECTIONS.LIFECYCLE_STATE)
+                            CATALOG_COLLECTIONS.LIFECYCLE_STATE, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID)
                         : List.<Field<?>>of(CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.CONTENT_TYPE,
                             CATALOG_COLLECTIONS.OWNER_ID, CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
                             CATALOG_COLLECTIONS.DISPLAY_NAME, CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_AT,
@@ -13924,16 +13924,6 @@ public final class CatalogRepository {
                 }
             }
         }
-        // a tombstone cannot be inserted beside a live row of its label (it goes in live first and meets the live-label index, which would drop it): it is refused by name,
-        // never counted as imported and lost (restore-ids, A5 review I2). The pair in one file is handled by inserting the tombstone first.
-        for (var r : rows) {
-            if (!isTombstoneRow(r)) continue;
-            String label = s(r, "name");
-            if (out.contains(label + "\u0000l") && !out.contains(label + "\u0000t")) {
-                refusals.refuseState(label, true, ImportLabelRefusals.TOMBSTONE_BESIDE_LIVE_RULE,
-                    "the registry holds a live row of this label, and a tombstone of it cannot be added beside it without an id");
-            }
-        }
         return out;
     }
 
@@ -13970,8 +13960,15 @@ public final class CatalogRepository {
         // RDR-204 nexus-ft04v.4/.5: lifecycle_state carries a NOT NULL + enum CHECK (hygiene-002) that a fresh INSERT here 23502'd on
         // before this fix -- same quarantine-prefix rule as upsertCollection's own new-row branch.
         vals.add(CollectionRegistration.lifecycleStateForImport(coll));
+        // RDR-229 P4.1 step 5 (restore-ids, A5): a tombstone is inserted ALREADY a tombstone (superseded_by_id preset), so it never sits live and never meets the live-label or
+        // live-tuple index beside a live row of its label; the import stamps it by the id the INSERT returned, in the same transaction. The registry has no CHECK or foreign key
+        // on the column once step 5 has dropped superseded_by (the chosen preset 0 is any non-null id: the stamp replaces it before the statement returns).
+        if (idOnly) vals.add(isTombstoneRow(coll) ? (Object) TOMBSTONE_PRESET_ID : null);
         return vals;
     }
+
+    /** The placeholder successor id of a tombstone row at INSERT; {@link CollectionTombstones#stampTombstoneById} replaces it. */
+    private static final long TOMBSTONE_PRESET_ID = 0L;
 
     private void doImportCollection(DSLContext ctx, String tenant, Map<String, Object> coll) {
         lockCollectionImport(ctx, tenant);
@@ -14021,19 +14018,26 @@ public final class CatalogRepository {
                 ? List.<Field<?>>of(CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.CONTENT_TYPE,
                     CATALOG_COLLECTIONS.OWNER_ID, CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
                     CATALOG_COLLECTIONS.DISPLAY_NAME, CATALOG_COLLECTIONS.SUPERSEDED_AT, CATALOG_COLLECTIONS.CREATED_AT,
-                    CATALOG_COLLECTIONS.LIFECYCLE_STATE)
+                    CATALOG_COLLECTIONS.LIFECYCLE_STATE, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID)
                 : List.<Field<?>>of(CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.CONTENT_TYPE,
                     CATALOG_COLLECTIONS.OWNER_ID, CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
                     CATALOG_COLLECTIONS.DISPLAY_NAME, CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_AT,
                     CATALOG_COLLECTIONS.CREATED_AT, CATALOG_COLLECTIONS.LIFECYCLE_STATE))
            .values(importInsertValues(tenant, coll, idOnly));
-        var landed = insert.onConflict(CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME)
+        var landedRows = insert.onConflict(CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME)
               .where(CollectionIdReads.liveLabelConflict())  // RDR-229 G15 (see upsertCollection)
               .doNothing()
-              .returning(CATALOG_COLLECTIONS.NAME)
-              .fetch(CATALOG_COLLECTIONS.NAME);
+              .returning(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.COLLECTION_ID)
+              .fetch();
+        List<String> landed = landedRows.map(r -> r.get(CATALOG_COLLECTIONS.NAME));
         if (!landed.isEmpty()) {
-            CollectionTombstones.stampTombstone(ctx, tenant, s(coll, "name"), nne(s(coll, "superseded_by")));
+            if (idOnly) {   // the row written is found by its id: a label can be shared, and a live row of it may sit beside this tombstone
+                if (isTombstoneRow(coll)) {
+                    CollectionTombstones.stampTombstoneById(ctx, tenant, landedRows.get(0).get(CATALOG_COLLECTIONS.COLLECTION_ID), nne(s(coll, "superseded_by")));
+                }
+            } else {
+                CollectionTombstones.stampTombstone(ctx, tenant, s(coll, "name"), nne(s(coll, "superseded_by")));
+            }
             CollectionTombstones.repointTombstonesNaming(ctx, tenant, landed);
         }
         // Logged once the row is stored, as the batch path does: importModelVersion above can still refuse.

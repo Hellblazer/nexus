@@ -109,9 +109,6 @@ public final class ImportLabelRefusals {
         refuseState(label, tombstone, DUPLICATE_RULE, reason);
     }
 
-    /** The rule of a tombstone the registry cannot take beside a live row of its label (see {@link CatalogRepository}'s collection import). */
-    public static final String TOMBSTONE_BESIDE_LIVE_RULE = "tombstone_beside_live";
-
     void refuseState(String label, boolean tombstone, String rule, String reason) {
         byState.put(label + "\u0000" + (tombstone ? "t" : "l"), new Refusal(printable(label == null ? "" : label), rule,
             printable((tombstone ? "tombstones: " : "live rows: ") + reason)));
