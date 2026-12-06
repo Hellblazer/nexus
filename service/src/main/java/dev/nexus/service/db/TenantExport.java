@@ -303,6 +303,21 @@ public final class TenantExport {
         }
     }
 
+    /** The registry's key after P4.1 step 5 (RDR-229, the registry changeset's last statement): the id beside the tenant, no name. */
+    public static final List<Column> REGISTRY_ID_KEY = List.of(new Column("tenant_id", "text"), new Column("collection_id", "bigint"));
+
+    /**
+     * True for the registry entry on a store step 5 has run on. {@code superseded_by} is the mark: the changeset that drops it ({@link #P41_REGISTRY_CHANGESET})
+     * ends with the primary key swap to {@code (tenant_id, collection_id)}, so a store without {@code superseded_by} is keyed on the id. The name column stays (it is the label), so
+     * the key cannot be read off {@link #keyedFor}'s name-gone rule. The key is the export's only: the import keeps the declared name key, because a file
+     * written before step 5 has no {@code collection_id} to key on and the load computes the id itself ({@link Entry#importComputed}).
+     */
+    static boolean registryOnIdKey(ExportTable t, Collection<String> liveColumns) {
+        return "catalog_collections".equals(t.name()) && liveColumns.contains("collection_id")
+            && RETIRED.stream().anyMatch(r -> "catalog_collections".equals(r.table()) && P41_REGISTRY_CHANGESET.equals(r.changeset())
+                && r.column() != null && !liveColumns.contains(r.column()));
+    }
+
     /**
      * The entry as it keys on a store whose live columns are {@code liveColumns} (RDR-229 P4.1). The chunk family's declared key names the
      * collection by name; the drop move removes that column, and the key is then the collection id beside it ({@code chunks}:
@@ -311,6 +326,10 @@ public final class TenantExport {
      * other key is returned as declared. The export's header, pages and cursors read the key through this; the import does not (it stages by the file's columns and fills the id twins itself, {@link RestoreIdFill}).
      */
     public static ExportTable keyedFor(ExportTable t, Collection<String> liveColumns) {
+        if (registryOnIdKey(t, liveColumns)) {
+            return new ExportTable(t.schema(), t.table(), t.exportClass(), t.reason(), REGISTRY_ID_KEY, t.reassignedId(), t.references(),
+                t.triggers(), t.loadsAfter(), t.triggerMaintained(), t.notReferences(), t.seededKeys());
+        }
         List<Column> key = new ArrayList<>();
         boolean swapped = false;
         for (Column c : t.primaryKey()) {

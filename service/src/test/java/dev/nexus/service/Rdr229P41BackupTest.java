@@ -28,10 +28,11 @@ import java.util.function.UnaryOperator;
  * repoint a tombstone from the file's own {@code superseded_by} text (the target has no such column to read), and restore a file
  * written after P4.1, which carries ids only, with a tombstone that shares its label with a live row.
  *
- * <p>The post5 and post2 shapes are Phase 0's {@code Rdr229PostDropSchemaFixture} ({@link ImportTestEnv#startPostDrop}). An export
- * cannot be taken from it yet: the registry's declared keys (and the keys of the tables that lose their name key) still name the dropped columns until
- * Phases C, E and F flip them (T2 nexus/rdr229-p41-plan-2026-12-05, K3), so the post-P4.1 file here is made from a real export of today's engine by
- * removing the columns P4.1 drops, which is what such an engine writes.
+ * <p>The post5 and post2 shapes are Phase 0's {@code Rdr229PostDropSchemaFixture} ({@link ImportTestEnv#startPostDrop}). An export can now be taken from
+ * them (restore-ids, nexus-p2m1x.35: {@code TenantExport#keyedFor} keys the chunk family and the registry on the id, and
+ * {@code Rdr229P41Step4RestoreIdsTest} and {@code Rdr229P41Step4SharedLabelRestoreTest} round-trip such files), but the post-P4.1 file here is still made from a real
+ * export of the pre-drop engine by removing the columns P4.1 drops, which is what such an engine writes; that keeps these tests on the file's shape rather than on
+ * the export route.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class Rdr229P41BackupTest {

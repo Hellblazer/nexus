@@ -367,8 +367,11 @@ class Rdr229P41Step4FullWalkIntegrationTest {
         assertThat(found.get("reassignedId")).isEmpty();
         assertThat(found.get("softReference")).isEmpty();
         // What this step does NOT settle, pinned so the next phase sees it: five entries still DECLARE the name foreign key and seven the name columns
-        // (fk("tenant_id,collection", "catalog_collections", "tenant_id,name"), the pk text and importComputed lists), which the restore reads to remap a collection by
-        // name. They name columns this step drops; the entries change with the restore's own move to ids, not with the changesets (P4.1 phases G and H).
+        // (fk("tenant_id,collection", "catalog_collections", "tenant_id,name"), the pk text and importComputed lists). They name columns this step drops. The
+        // restore does not read them (nexus-p2m1x.35 restore-ids, Rdr229P41Step4RestoreIdsTest): the import consults an entry's references only for the
+        // columns the TARGET has (TenantImportPlan#identityColumns against the live columns) and at the parent table (the registry, which has no reassigned
+        // id), and maps every collection id through CollectionIdMap, so a file with no name column loads into this store with the entries as declared. The
+        // entries keep the names until the head store no longer has them: the pre-step-4 store still does, and the parity test on it requires them.
         Set<String> gone = new TreeSet<>(found.get("goneColumns"));
         report("parity goneColumns after step 4", gone, Set.of("canary_query_ring.collection", "chash_remap.source_collection", "document_aspects.collection",
             "document_highlights.collection", "taxonomy_centroids.collection", "taxonomy_meta.collection", "topics.collection"));
