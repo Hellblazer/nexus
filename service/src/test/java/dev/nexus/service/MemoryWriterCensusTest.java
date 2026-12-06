@@ -43,15 +43,21 @@ class MemoryWriterCensusTest {
 
     private enum Kind { POSTS, BY_DESIGN }
 
-    private record Entry(Kind kind, String reason) {
+    /** {@code handsOver}: the method of the class that hands the changed rows to {@code MemoryNotices} (a POSTS writer's own, unless named). */
+    private record Entry(Kind kind, String reason, String handsOver) {
     }
 
     private static Entry posts() {
-        return new Entry(Kind.POSTS, "");
+        return new Entry(Kind.POSTS, "", null);
+    }
+
+    /** A writer whose notices are handed over by another method of its class: the writer only changes the row. */
+    private static Entry postsVia(String method) {
+        return new Entry(Kind.POSTS, "", method);
     }
 
     private static Entry none(String reason) {
-        return new Entry(Kind.BY_DESIGN, reason);
+        return new Entry(Kind.BY_DESIGN, reason, null);
     }
 
     /** The census, by {@code Class.method}. */
@@ -70,7 +76,7 @@ class MemoryWriterCensusTest {
         Map.entry("MemoryRepository.doUpsert", posts()),
         Map.entry("MemoryImports.importBatch", posts()),
         Map.entry("MemoryImports.doImport", posts()),
-        Map.entry("IdentityBoard.setTitle", posts()),
+        Map.entry("IdentityBoard.setTitle", postsVia("postRetitle")),
         Map.entry("IdentityBoard.deleteEntries", posts()),
         Map.entry("IdentityFenceReads.stampMemory", none("the identity stamp: identity is not a field /get returns")),
         Map.entry("TenantImportLoad.run", none("the tenant import fills an empty tenant; a reader reconciles when it starts"))));
@@ -158,6 +164,37 @@ class MemoryWriterCensusTest {
         assertThat(missing).as("a census writer the scan did not find: the scan or the census is stale").isEmpty();
     }
 
+    /** What a method that hands rows to the poster contains: the shared collector, a change, or the post call. */
+    private static final Pattern HANDS_OVER = Pattern.compile("\\bnoted\\(|\\bchanges\\.add\\(|\\bnotices\\.post\\(|new MemoryNotices\\.Change\\(");
+
+    /** The text of every method named {@code name} in {@code src} (an overload each), from its declaration to its closing brace. */
+    private static List<String> methodBodies(String src, String name) {
+        List<String> out = new ArrayList<>();
+        Matcher m = METHOD.matcher(src);
+        while (m.find()) {
+            if (!m.group(1).equals(name)) {
+                continue;
+            }
+            int open = src.indexOf('{', m.end());
+            int semi = src.indexOf(';', m.end());
+            if (open < 0 || (semi >= 0 && semi < open)) {
+                continue;   // a declaration with no body
+            }
+            int depth = 0;
+            int i = open;
+            for (; i < src.length(); i++) {
+                char c = src.charAt(i);
+                if (c == '{') {
+                    depth++;
+                } else if (c == '}' && --depth == 0) {
+                    break;
+                }
+            }
+            out.add(src.substring(m.start(), i + 1));
+        }
+        return out;
+    }
+
     @Test
     void everyWriterThatPostsHandsItsChangedRowsToMemoryNotices() throws IOException {
         int checked = 0;
@@ -166,13 +203,16 @@ class MemoryWriterCensusTest {
                 continue;
             }
             String cls = e.getKey().substring(0, e.getKey().indexOf('.'));
+            String method = e.getValue().handsOver() != null ? e.getValue().handsOver() : e.getKey().substring(cls.length() + 1);
             Path f;
             try (Stream<Path> files = Files.walk(Path.of("src", "main", "java"))) {
                 f = files.filter(p -> p.getFileName().toString().equals(cls + ".java")).findFirst().orElseThrow();
             }
-            String src = Files.readString(f);
-            assertThat(src).as(e.getKey() + ": its class posts through MemoryNotices").contains("MemoryNotices");
-            assertThat(src).as(e.getKey() + ": it names the changed rows as notice changes").containsAnyOf("MemoryNotices.Change", "noted(", "Change(");
+            String src = COMMENTS.matcher(Files.readString(f)).replaceAll(" ");
+            List<String> bodies = methodBodies(src, method);
+            assertThat(bodies).as(e.getKey() + ": the method that hands its rows over, " + cls + "." + method + ", was found").isNotEmpty();
+            assertThat(bodies).as(e.getKey() + ": " + cls + "." + method + " hands its changed rows to MemoryNotices (noted(, changes.add( or notices.post()")
+                .anyMatch(b -> HANDS_OVER.matcher(b).find());
             checked++;
         }
         assertThat(checked).as("non-vacuity: the posting writers examined").isGreaterThanOrEqualTo(9);
