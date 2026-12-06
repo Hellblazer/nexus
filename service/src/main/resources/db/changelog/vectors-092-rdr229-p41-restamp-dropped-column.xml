@@ -267,4 +267,62 @@ REVOKE ALL ON FUNCTION nexus.rdr229_restamp(text) FROM PUBLIC;
         </rollback>
     </changeSet>
 
+    <changeSet id="vectors-092-2" author="nexus-p2m1x.35">
+        <comment>nexus-p2m1x.35 (RDR-229 P4.1 step 0, E review C2): nexus.catalog_documents_name_from_id() (vectors-090-11) also clears the name when an UPDATE moves the id to NULL and leaves the name. An upsert that moves a collected document to no collection (the DO UPDATE arm sets physical_collection_id from EXCLUDED, NULL) wrote '' to the name before the writers named the id alone; now the trigger does, so catalog_documents_physical_collection_id_check does not refuse the row (23514) while the column exists. A row whose old id was NULL is untouched. CREATE OR REPLACE of the function only; the trigger is vectors-090-11's. Dropped with the name column (step 4). DATA EFFECT: none. Before vectors-094. The rollback restores vectors-090-11's body, and refuses once the drop move is registered.</comment>
+        <sql splitStatements="false" stripComments="false"><![CDATA[
+SET LOCAL lock_timeout = '5s';
+
+CREATE OR REPLACE FUNCTION nexus.catalog_documents_name_from_id()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+DECLARE
+    v_name_0 text;
+BEGIN
+    IF NEW.physical_collection_id IS NOT NULL
+       AND (NEW.physical_collection IS NULL OR NEW.physical_collection = ''
+            OR (TG_OP = 'UPDATE' AND NEW.physical_collection_id IS DISTINCT FROM OLD.physical_collection_id AND NEW.physical_collection IS NOT DISTINCT FROM OLD.physical_collection)) THEN
+        SELECT r.name INTO v_name_0
+          FROM nexus.catalog_collections r
+         WHERE r.tenant_id = NEW.tenant_id AND r.collection_id = NEW.physical_collection_id;
+        IF FOUND THEN
+            NEW.physical_collection := v_name_0;
+        END IF;
+    ELSIF TG_OP = 'UPDATE' AND NEW.physical_collection_id IS NULL AND OLD.physical_collection_id IS NOT NULL
+          AND NEW.physical_collection IS NOT DISTINCT FROM OLD.physical_collection THEN
+        NEW.physical_collection := '';
+    END IF;
+    RETURN NEW;
+END;
+$function$;
+]]></sql>
+        <rollback>
+            <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so this trigger function is the one the drop move leaves in place until step 4 drops it with its name column, and once it completes the column it names is gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
+            <sql splitStatements="false" stripComments="false"><![CDATA[
+CREATE OR REPLACE FUNCTION nexus.catalog_documents_name_from_id()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+DECLARE
+    v_name_0 text;
+BEGIN
+    IF NEW.physical_collection_id IS NOT NULL
+       AND (NEW.physical_collection IS NULL OR NEW.physical_collection = ''
+            OR (TG_OP = 'UPDATE' AND NEW.physical_collection_id IS DISTINCT FROM OLD.physical_collection_id AND NEW.physical_collection IS NOT DISTINCT FROM OLD.physical_collection)) THEN
+        SELECT r.name INTO v_name_0
+          FROM nexus.catalog_collections r
+         WHERE r.tenant_id = NEW.tenant_id AND r.collection_id = NEW.physical_collection_id;
+        IF FOUND THEN
+            NEW.physical_collection := v_name_0;
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$function$;
+]]></sql>
+        </rollback>
+    </changeSet>
+
 </databaseChangeLog>
