@@ -129,7 +129,7 @@ class Rdr229P31ChunkWriterDualWriteTest extends ChunkKeysTestBase {
     }
 
     @Test
-    void updateMetadataStampsAnUnstampedChunk() throws Exception {
+    void updateMetadataLeavesAnUnstampedChunkAlone() throws Exception {
         String c = newCollection("um");
         String text = "update metadata " + seq.incrementAndGet();
         String hex = owned(c, text);
@@ -138,8 +138,10 @@ class Rdr229P31ChunkWriterDualWriteTest extends ChunkKeysTestBase {
 
         int n = vectors.updateMetadata(T, c, List.of(hex), List.of(Map.of("frecency_score", 0.5)));
 
-        assertThat(n).as("the one chunk row was updated").isEqualTo(1);
-        assertThat(chunkId(c, hex)).isEqualTo(registryId(c));
+        // RDR-229 P4.0 stage B (nexus-p2m1x.34): the writer keys the chunk by the collection's id, and the boot floor holds the engine until the stamp
+        // has reached every row, so an unstamped chunk is not a state the writer meets; one that is there is left as it is, not found by a name.
+        assertThat(n).as("an unstamped chunk is not found by the id the writer keys by").isZero();
+        assertThat(chunkId(c, hex)).as("and is not stamped by the writer").isNull();
     }
 
     @Test
@@ -159,7 +161,7 @@ class Rdr229P31ChunkWriterDualWriteTest extends ChunkKeysTestBase {
     // ---- ChunkKeySweep -----------------------------------------------------------------------------------------
 
     @Test
-    void theChunkKeySweepRewritesAnUnstampedRowAndStampsItsId() throws Exception {
+    void theChunkKeySweepLeavesAnUnstampedRowAlone() throws Exception {
         String c = conformant("p31sweep" + seq.incrementAndGet());
         Map<String, Object> retired = keyed(T, c, "legacy-1", "title", "a retired key", "tags", "a,b");
         List<String> hex = seed(T, c, Map.of("legacy-1", retired));
@@ -170,8 +172,10 @@ class Rdr229P31ChunkWriterDualWriteTest extends ChunkKeysTestBase {
         HttpResponse<String> r = sweep(token, plan("dry_run", false, "accept", accept("generated_nulls", 1)));
 
         assertThat(r.statusCode()).as(r.body()).isEqualTo(200);
-        assertThat(json(r).path("rows_swept").asLong()).as("the one retired-key row was rewritten").isEqualTo(1);
-        assertThat(metadataOf(T, c, hex.get(0))).as("the retired keys are gone").doesNotContainKeys("title", "tags");
-        assertThat(chunkId(c, hex.get(0))).as("the sweep's UPDATE sets the id").isEqualTo(registryId(c));
+        // RDR-229 P4.0 stage B (nexus-p2m1x.34): the sweep keys its rows by the collection's id; the boot floor holds the engine until the stamp
+        // has reached every row, so an unstamped row is not a state it meets, and one that is there is left as it is.
+        // (the sweep covers the whole tenant, so rows_swept also counts other tests' rows: the assertions are on this test's row)
+        assertThat(metadataOf(T, c, hex.get(0))).as("the retired keys stay on the row it did not reach: it is found by no id").containsKeys("title", "tags");
+        assertThat(chunkId(c, hex.get(0))).as("and the sweep does not stamp it").isNull();
     }
 }

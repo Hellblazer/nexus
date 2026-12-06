@@ -89,7 +89,6 @@ class ManifestWriteRetryGateTest {
         "CatalogRepository#deleteCollectionTxn",
         "CatalogRepository#rehomeCollection",
         "CatalogRepository#purgeTrash",
-        "ChashRepository#renameCollection",
         // nexus-f3yqd (R2): the manifest fill job's batch attempt (normal, and skip mode), one UPDATE of labels and spans, retried like the other writers
         "ManifestFill#once"));
 

@@ -163,40 +163,6 @@ class Rdr229A3bWritesTest {
         assertThat(back.sourceCollectionId()).isEqualTo(idOf(post, R));
     }
 
-    // -- chunks and catalog_document_chunks: ChashRepository.renameCollection's name-path body -----------------------------
-
-    /**
-     * The name-path re-home sets the target's id on chunks and manifest rows and names neither column (both gone at POST2). The method goes on
-     * to {@code CatalogIdStamps.repairCascadedIds}, which still filters {@code topic_assignments.source_collection}, a stage B read of another
-     * package: until that is id-only the transaction ends there with 42703 and rolls back. The two statements under test run before it, so the
-     * failure must name that column and neither of theirs; when the read is fixed this expectation fails and the full effect is asserted instead.
-     */
-    @Test
-    @Order(1)
-    void renameCollectionRehomesChunksAndManifestRowsByIdOnTheSchemaWithoutTheirNameColumns() {
-        long x = idOf(post2, X);
-        long y = idOf(post2, Y);
-        try {
-            int moved = new ChashRepository(post2.scope(), Gate3.never()).renameCollection(TENANT, X, Y);
-            assertThat(moved).isEqualTo(2);
-            assertThat(chunksOf(post2, x)).isZero();
-            assertThat(chunksOf(post2, y)).isEqualTo(2);
-            assertThat(manifestRowsOf(post2, y)).as("the manifest rows follow").isEqualTo(2);
-        } catch (org.jooq.exception.DataAccessException e) {
-            assertThat(e.getMessage()).as("only CatalogIdStamps' own read may fail").contains("topic_assignments.source_collection does not exist")
-                .doesNotContain("chunks.collection does not exist").doesNotContain("catalog_document_chunks.collection does not exist");
-        }
-    }
-
-    private static int chunksOf(PostDropStore store, long id) {
-        return su(store, ctx -> ctx.fetchCount(CHUNKS, CHUNKS.TENANT_ID.eq(TENANT), CHUNKS.COLLECTION_ID.eq(id)));
-    }
-
-    private static int manifestRowsOf(PostDropStore store, long id) {
-        return su(store, ctx -> ctx.fetchCount(CATALOG_DOCUMENT_CHUNKS, CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(TENANT),
-            CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID.eq(id)));
-    }
-
     // -- CatalogRepository.refuseUnderReembedJob: the guard every collection rename takes first -----------------------------
 
     private static void refuse(PostDropStore store, String from, String to) {
@@ -286,18 +252,4 @@ class Rdr229A3bWritesTest {
         });
     }
 
-    @Test
-    @Order(2)
-    void beforeTheDropARenamedCollectionsChunksAndManifestRowsHoldTheNewLabel() {
-        int moved = new ChashRepository(pre.scope(), Gate3.never()).renameCollection(TENANT, X, Y);
-        assertThat(moved).isEqualTo(2);
-        long y = idOf(pre, Y);
-        List<String> chunkNames = su(pre, ctx -> ctx.selectDistinct(CHUNKS.COLLECTION).from(CHUNKS)
-            .where(CHUNKS.TENANT_ID.eq(TENANT)).and(CHUNKS.COLLECTION_ID.eq(y)).fetch(CHUNKS.COLLECTION));
-        List<String> manifestNames = su(pre, ctx -> ctx.selectDistinct(CATALOG_DOCUMENT_CHUNKS.COLLECTION).from(CATALOG_DOCUMENT_CHUNKS)
-            .where(CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(TENANT)).and(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID.eq(y))
-            .fetch(CATALOG_DOCUMENT_CHUNKS.COLLECTION));
-        assertThat(chunkNames).containsExactly(Y);
-        assertThat(manifestNames).containsExactly(Y);
-    }
 }

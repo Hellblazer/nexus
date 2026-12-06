@@ -72,8 +72,6 @@ class ChunksWriterLastWrittenAtScanTest {
         Map.entry("PgVectorRepository#updateMetadataOneRow", new Decision(Kind.EXEMPT, 1,
             "update-metadata route (frecency, enrichment stamps): annotates, re-writes no content;"
                 + " refreshing would let a periodic stamp keep an unowned chunk alive forever")),
-        Map.entry("ChashRepository#renameCollection", new Decision(Kind.EXEMPT, 1,
-            "collection re-home is maintenance: refreshing would keep an unowned chunk alive by moving it")),
         Map.entry("QuarantineOrigin#siblingsHolding", new Decision(Kind.EXEMPT, 1,   // the retag in retagRowsOf, which the scan attributes to the sibling lookup its loop calls
             "quarantine retag (nexus-wbfpw.68) merges only the origin_collection tag when an origin is renamed:"
                 + " maintenance, not a client re-write, and refreshing would extend a quarantined chunk's life")),

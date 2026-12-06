@@ -187,7 +187,8 @@ class PciReconcilerPostDropBootTest {
             var found = ctx.select(DSL.field(DSL.name("schemaname"), String.class)).from(indexes)
                 .where(DSL.field(DSL.name("indexname"), String.class).eq(name)).fetch(DSL.field(DSL.name("schemaname"), String.class));
             assertThat(found).as("POST2's test built the live collection's id index (non-vacuity of this setup)").hasSize(1);
-            ctx.dropIndex(DSL.name(found.get(0), name)).execute();
+            ctx.setSchema(found.get(0)).execute();   // jOOQ's dropIndex(Name) renders the bare name: the session's search_path must reach the index's schema
+            ctx.dropIndex(DSL.name(name)).execute();
         }
     }
 

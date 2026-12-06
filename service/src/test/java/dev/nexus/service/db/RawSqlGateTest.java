@@ -3152,6 +3152,9 @@ class RawSqlGateTest {
      * on {@link #VALIDATED_PARAMETER_CHANGELOGS} behind a validating helper.
      */
     private static final Map<String, String> EXEMPT_PARAMETERISED_CHANGELOGS = Map.ofEntries(
+        Map.entry("p40b-rename-name-kept", "Rdr229ByIdRoutingRunsNoNameKeptFunctionIntegrationTest runs it with the fixed list of the "
+            + "name-kept SQL function names (nexus-p2m1x.34); the one parameter is a comma-separated list of test literals, passed to "
+            + "string_to_array and a %I-quoted rename, never concatenated into a statement"),
         Map.entry("role", "bootstrapServiceRole runs it through new Liquibase with the fixed service role and password; "
             + "named by ChangelogBulkGrantConformanceTest's sanctioned-changelog set"),
         Map.entry("admin-role", "bootstrapAdminRole runs it through new Liquibase with fixed literals; named by "
