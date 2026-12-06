@@ -603,3 +603,189 @@ def test_the_critiques_give_blocked_passed_passed_through_the_real_verdict_comma
     out3 = verdict({c2: _fx("critique-002-r1.md")}, "002", c2)
     assert "Gate round 1" in out3 and "**Outcome: PASSED**" in out3, out3
     assert "fix_check: none (first gate)" in out3 and "prior:" not in out3, out3
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Step 3: the eight lesson files under rdr/
+# ---------------------------------------------------------------------------------------------------------------------
+
+from tests.test_tutorial_lessons import HEADINGS, split_fences  # noqa: E402  (the shape helper's fence reader)
+
+_RDR_DIR = _TUTORIAL / "rdr"
+_ID_TITLE = re.compile(r"^# Lesson (\d+[ab]?): \S", re.MULTILINE)
+
+
+def _lesson_names() -> dict[str, str]:
+    """Id -> file name, as TRACK.md lists them."""
+    m = re.search(r"^## Lesson ids\n(.*?)(?=^## |\Z)", _track(), re.M | re.S)
+    assert m, "TRACK.md has no '## Lesson ids' section"
+    return dict(re.findall(r"^- `(\w+)`: `([^`]+\.md)`\s*$", m.group(1), re.M))
+
+
+def _lesson(lesson_id: str) -> str:
+    path = _RDR_DIR / _lesson_names()[lesson_id]
+    assert path.is_file(), f"{path} does not exist"
+    return path.read_text(encoding="utf-8")
+
+
+def _rdr_shape_problem(text: str, lesson_id: str) -> str | None:
+    """None when the lesson has ``# Lesson <id>: <title>`` and the five headings in order, each with a body.
+
+    The RDR-262 helper's title pattern reads digits only, so it cannot name 1a or 1b; this one takes the id as written."""
+    body = split_fences(text)[1]
+    title = _ID_TITLE.search(body)
+    if not title:
+        return "missing title"
+    if title.group(1) != lesson_id:
+        return f"title says lesson {title.group(1)}, file is lesson {lesson_id}"
+    found = re.findall(r"^## (\S+)\s*$", body, re.MULTILINE)
+    for h in HEADINGS:
+        if h not in found:
+            return f"missing {h}"
+    order = [h for h in found if h in HEADINGS]
+    if order != list(HEADINGS):
+        return f"out of order: {' '.join(order)}"
+    for h in HEADINGS:
+        section = re.search(rf"^## {h}\s*$(.*?)(?=^#{{1,2}} |\Z)", body, re.MULTILINE | re.DOTALL)
+        if section is None or not section.group(1).strip():
+            return f"empty {h}"
+    return None
+
+
+def test_the_eight_lesson_files_exist_and_are_the_only_lessons_on_disk() -> None:
+    names = _lesson_names()
+    assert list(names) == _IDS
+    on_disk = sorted(p.name for p in _RDR_DIR.glob("*.md") if p.name != "TRACK.md")
+    assert on_disk == sorted(names.values()), on_disk
+
+
+@pytest.mark.parametrize("lesson_id", _IDS)
+def test_each_rdr_lesson_has_its_title_and_five_headed_parts(lesson_id: str) -> None:
+    assert _rdr_shape_problem(_lesson(lesson_id), lesson_id) is None, _rdr_shape_problem(_lesson(lesson_id), lesson_id)
+
+
+def test_the_shape_check_fails_a_lesson_that_lacks_a_part() -> None:
+    good = "# Lesson 1a: x\n\n## Do\na\n\n## Check\nb\n\n## Why\nc\n\n## Undo\nd\n\n## Deeper\ne\n"
+    assert _rdr_shape_problem(good, "1a") is None
+    assert _rdr_shape_problem(good.replace("## Undo\nd\n\n", ""), "1a") == "missing Undo"
+    assert _rdr_shape_problem(good.replace("## Why\nc", "## Why\n"), "1a") == "empty Why"
+    assert _rdr_shape_problem(good, "1b") == "title says lesson 1a, file is lesson 1b"
+
+
+def test_the_ids_read_from_the_file_names_are_the_track_order() -> None:
+    names = sorted(p.name for p in _RDR_DIR.glob("0*.md"))
+    read = [re.match(r"0(\d[ab]?)-", n).group(1) for n in names]  # 01a -> 1a, 02 -> 2
+    assert read == _IDS, read
+
+
+def test_lesson_2_never_names_the_greet_program_but_lesson_1a_names_both_files() -> None:
+    # the word, not the substring: the verbatim Key Discoveries entries say "greeting file"
+    assert not re.search(r"\bgreet\b", _lesson("2"))
+    assert "greeting file" in _lesson("2")  # non-vacuity: the pattern would let the entries through
+    one_a = _lesson("1a")
+    assert re.search(r"\bgreet\b", one_a) and "vendor/split_lines" in one_a
+
+
+def test_no_lesson_holds_a_heredoc_a_plugin_root_variable_or_a_bare_id() -> None:
+    for lesson_id in _IDS:
+        text = _lesson(lesson_id)
+        assert "<<" not in text, lesson_id
+        assert "${CLAUDE_PLUGIN_ROOT}" not in text, lesson_id
+        assert not re.search(r"\bRDR-\d", text), lesson_id  # written "RDR 001"
+        assert "nx identity" not in text and "mailbox/" not in text, lesson_id  # no lesson depends on an identity
+        assert not re.search(r"\bbd (?:create|list|update|ready|show|close)\b", text), lesson_id
+
+
+def test_lesson_2_carries_the_two_key_discoveries_entries_verbatim() -> None:
+    entries = _fx("lesson2-key-discoveries.md").rstrip("\n")
+    assert len(entries.splitlines()) == 4
+    assert entries in _lesson("2")
+
+
+def test_the_lesson_texts_state_the_line_numbers_the_critique_sites_hold() -> None:
+    """Lesson 1b leaves the two sites at lines 68 and 111; lesson 2's four appended lines move them to 72 and 115."""
+    base = _frontmatter_of(_TEMPLATE.read_text(encoding="utf-8")) + [""] + _fx("draft-001.md").splitlines()
+    after = _lesson_3_file()
+    key = "cuts every greeting at"
+    before_lines = [i + 1 for i, ln in enumerate(base) if key in ln]
+    after_lines = [i + 1 for i, ln in enumerate(after) if key in ln]
+    assert before_lines == [68, 111] and after_lines == [72, 115]
+    one_b, two = _lesson("1b"), _lesson("2")
+    assert "68:" in one_b and "111:" in one_b
+    assert "72:" in two and "115:" in two
+    assert "sed -n '12,14p'" in one_b  # the closing --- on line 12, one blank line, the draft's title on line 14
+    assert "001-where-greet-reads-its-greeting-from.md" in one_b
+
+
+def test_lesson_1a_states_the_restart_and_writes_its_note_lines_in_order() -> None:
+    text = _lesson("1a")
+    assert text.index("sandbox_dir:") < text.index("git init") < text.index("lesson_done: 1a")
+    assert "next: 1b" in text and "commit.gpgsign" in text and "/conexus:tutorial rdr" in text
+    assert "rdr-tutorial-" in text
+
+
+def test_lesson_1b_checks_the_two_names_and_the_empty_projects_before_it_writes() -> None:
+    text = _lesson("1b")
+    assert text.index("research_add") < text.index("/conexus:rdr-create")
+    assert "No entries found." in text  # as `nx memory list` prints an empty project
+    assert 'nx memory list --project "<sandbox>_rdr"' in text and 'nx memory list --project "<sandbox>"' in text
+    assert text.index('nx memory list --project "<sandbox>"') < text.index("/conexus:rdr-create")
+    assert "/conexus:tutorial rdr reset" in text
+
+
+def test_lesson_3_has_the_two_paths_the_retry_and_the_plan_grammar_why() -> None:
+    text = _lesson("3")
+    assert "fixture" in text and "nx rdr preamble rdr-gate -- 001" in text and "nx rdr preamble rdr-verdict" in text
+    assert "/conexus:rdr-gate 001" in text
+    assert "T1 notes" in text and "outside the two sandbox projects" in text
+    retry = text[text.index("retry") :]
+    assert "001-gate-latest" in retry and "001-gate-critique-" in retry and "no gate record" in retry.lower()
+    assert "205" in _section(text, "Why")
+
+
+def test_lesson_4_runs_rdr_fix_steps_one_to_four_and_stops_before_step_5() -> None:
+    text = _lesson("4")
+    assert "/conexus:rdr-fix 001" in text and "step 5" in text and "lesson 5" in text
+    assert "80" in text and "40" in text
+    assert "no agent" in text.lower()
+
+
+def test_lesson_5_asks_first_and_states_the_all_or_nothing_yes_and_both_paths() -> None:
+    text = _lesson("5")
+    assert text.index("opt-in") < text.index("round-2")
+    assert "four" in text and "any no" in text.lower() and "no partial" in text.lower()
+    assert "field for field" in text and "fix_check:" in text
+    assert "gate-not-passed" in text and "Fix check missing" in text
+    assert "two of the three" in text
+    assert "A5" in text and "BLOCKED" in text
+    assert "001-fix-check-" in text
+
+
+def test_lesson_6_declines_the_planning_handoff_prints_the_chain_and_runs_no_bd() -> None:
+    text = _lesson("6")
+    assert "sed -n '62,78p'" in text and "not run" in text
+    assert "no `bd` command" in text
+    assert "reviewed-by" in text or "fixture" in text
+
+
+def test_the_accept_skill_still_has_its_handoff_on_the_lines_lesson_6_prints() -> None:
+    skill = (_TUTORIAL.parent / "rdr-accept-checklist" / "SKILL.md").read_text(encoding="utf-8").splitlines()
+    assert skill[61].startswith("7. **Planning handoff**"), skill[61][:40]
+    assert "Important" in skill[77] and "strategic-planner dispatch is sequential" in skill[77]
+
+
+def test_lesson_7_names_the_real_file_runs_the_close_check_and_stops_on_a_body_change() -> None:
+    text = _lesson("7")
+    assert "docs/rdr/002-where-greet-reads-its-greeting-from.md" in text
+    for word in ("FILE:", "FRONTMATTER ONLY", "BODY CHANGED", "STOP"):
+        assert word in text, word
+    assert "nx index rdr" in text and "never run `nx index rdr`" in text
+    assert text.index("nx rdr set-status 002 abandoned") < text.index("FRONTMATTER ONLY")  # the flip comes before the check
+    assert "no `bd` command" in text
+    assert "no longer exists" in text
+
+
+def test_every_lesson_file_is_in_the_pending_release_ledger() -> None:
+    ledger = _PENDING.read_text(encoding="utf-8")
+    for lesson_id in _IDS:
+        assert f"- `conexus/skills/tutorial/rdr/{_lesson_names()[lesson_id]}`" in ledger, lesson_id

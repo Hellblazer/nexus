@@ -68,6 +68,14 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `conexus/skills/tutorial/rdr/fixtures/critique-001-r2.md`: the labelled round-2 fixture critique, with no Critical (RDR-263 Phase 1)
 - `conexus/skills/tutorial/rdr/fixtures/fixture-002.md`: the fixture copy of the toy RDR for lessons 6 and 7, with `reviewed-by: self` (RDR-263 Phase 1)
 - `conexus/skills/tutorial/rdr/fixtures/critique-002-r1.md`: the labelled round-1 fixture critique of the fixture copy, with no Critical (RDR-263 Phase 1)
+- `conexus/skills/tutorial/rdr/01a-bootstrap.md`: lesson 1a of the `rdr` track: the practice repository, the by-hand bootstrap, and the restart (RDR-263 Phase 1)
+- `conexus/skills/tutorial/rdr/01b-the-practice-repository.md`: lesson 1b: the two-name and empty-project guard, then RDR 001 from the shipped draft (RDR-263 Phase 1)
+- `conexus/skills/tutorial/rdr/02-research.md`: lesson 2: a spike and an assumed finding, recorded with `rdr-research` (RDR-263 Phase 1)
+- `conexus/skills/tutorial/rdr/03-the-gate.md`: lesson 3: the gate's free layers, the fixture critique or one paid critic run, and the verdict (RDR-263 Phase 1)
+- `conexus/skills/tutorial/rdr/04-fix-the-findings.md`: lesson 4: the pre-edit research entry, the one-site fix and its commit (RDR-263 Phase 1)
+- `conexus/skills/tutorial/rdr/05-fix-check-and-regate.md`: lesson 5: the fix check and the round-2 re-gate, free or on four named yeses (RDR-263 Phase 1)
+- `conexus/skills/tutorial/rdr/06-accept.md`: lesson 6: accept on the fixture copy, with the planning handoff declined and its chain printed (RDR-263 Phase 1)
+- `conexus/skills/tutorial/rdr/07-close-and-cleanup.md`: lesson 7: the Abandoned close with its diff check, then cleanup (RDR-263 Phase 1)
 
 ## Deferred to the next client release
 - `conexus/skills/mailbox/SKILL.md`: the template line says `session` is retired with `instance` (client stopped sending it in v8.6.0, the engine refuses it); deferred because the bead straddles `service/`: it ships with the engine half at the next paired release (RDR-253 Phase 2 step 7, nexus-hczdo.2.1)

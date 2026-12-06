@@ -93,6 +93,14 @@ conexus/skills/tutorial/lessons/05-the-board-and-asks.md 5391
 conexus/skills/tutorial/lessons/06-guardrails.md 4145
 conexus/skills/tutorial/lessons/07-review-discipline.md 4808
 conexus/skills/tutorial/lessons/08-team-lessons.md 4075
+conexus/skills/tutorial/rdr/01a-bootstrap.md 4169
+conexus/skills/tutorial/rdr/01b-the-practice-repository.md 4165
+conexus/skills/tutorial/rdr/02-research.md 3533
+conexus/skills/tutorial/rdr/03-the-gate.md 5379
+conexus/skills/tutorial/rdr/04-fix-the-findings.md 3695
+conexus/skills/tutorial/rdr/05-fix-check-and-regate.md 6210
+conexus/skills/tutorial/rdr/06-accept.md 4832
+conexus/skills/tutorial/rdr/07-close-and-cleanup.md 3693
 conexus/skills/tutorial/rdr/TRACK.md 6636
 conexus/skills/tutorial/rdr/fixtures/critique-001-r1.md 1874
 conexus/skills/tutorial/rdr/fixtures/critique-001-r2.md 1083

@@ -1,0 +1,49 @@
+# Lesson 1b: Check the names, then create RDR 001
+
+## Do
+
+This lesson runs in the practice repository: your session started there. Its first action is a guard, before anything is written. Where this lesson says `<rdr dir>`, it means the directory you read this lesson file from; the fixtures are in its `fixtures` folder. `<sandbox>` is the last `sandbox_dir:` line of the note.
+
+1. Check the two names. Run `nx rdr preamble rdr-create` and read its `Repo:` line. Then build, without writing, a research record for it: call `mcp__plugin_conexus_nexus__procedure_run` with name `research_add` and args `{"rdr": 1, "classification": "assumed", "method": "docs_only", "finding": "name check, nothing is written"}`, and read `project` in the reply. Show both. Both must name `<sandbox>_rdr`. If they differ, or name another project, stop with nothing written: the session did not start in the practice repository. Print the restart instruction of lesson 1a again, and write no `lesson_done:` line.
+2. Check that both projects are empty:
+
+   ```text
+   nx memory list --project "<sandbox>_rdr"
+   nx memory list --project "<sandbox>"
+   ```
+
+   Each must print `No entries found.` If one lists records, stop with nothing written, and write no `lesson_done:` line. Say: run `/conexus:tutorial rdr reset` from a session started outside the practice repository (it removes this directory, which is this session's own), then `/conexus:tutorial rdr`. The tutorial starts again at lesson 1a and makes a sandbox with a new name.
+3. Run `/conexus:rdr-create` with the title `Where greet reads its greeting from`, type Feature, priority Medium and no related issues. Give the file the name `docs/rdr/001-where-greet-reads-its-greeting-from.md`. The preamble may print another default file-name style; use this name, because the later lessons name this path. Write `created: memory <sandbox>_rdr/001` and `rdr: 001` as the skill writes the T2 record `001`.
+4. Replace the body of that file with the shipped draft. Read the file, then write it back with its first 12 lines unchanged (the frontmatter, up to and including the closing `---`), one blank line, and then the whole text of `<rdr dir>/fixtures/draft-001.md`, from its title line on. Add no frontmatter line and no second blank line: the later lessons quote line numbers that depend on the draft starting at line 14.
+5. Commit the bootstrap files, the draft and the two programs, by path:
+
+   ```text
+   git -C "<sandbox>" add docs/rdr greet vendor/split_lines
+   git -C "<sandbox>" commit -m "RDR 001: the practice repository and the draft"
+   ```
+
+## Check
+
+Run:
+
+```text
+sed -n '12,14p' "<sandbox>/docs/rdr/001-where-greet-reads-its-greeting-from.md"
+grep -n "cuts every greeting at" "<sandbox>/docs/rdr/001-where-greet-reads-its-greeting-from.md"
+ls "<sandbox>/docs/rdr"
+git -C "<sandbox>" status --short
+nx memory get --project "<sandbox>_rdr" --title 001
+```
+
+Pass is all of these: `sed` prints `---`, an empty line, and `# RDR 001: Where greet reads its greeting from`; `grep` prints two lines, starting `68:` and `111:`; `ls` lists `001-where-greet-reads-its-greeting-from.md`; `git status` prints nothing; the record's title is exactly `001` and its `file_path:` line names that file. The two names and the two empty projects were shown on screen before the first write. Then write `lesson_done: 1b` and `next: 2`.
+
+## Why
+
+The skills take the repository's name from where the session started, and that name is a T2 project. The preamble and the record builder can disagree about it, and a write under the wrong name lands in a project that is not yours. So the lesson reads both names before it writes. The draft is a prepared one with a flaw planted in it; you meet the flaw at the gate, so do not hunt for it now. It is committed so that the gate can tie its record to the exact text it judged.
+
+## Undo
+
+Nothing to run by hand: `/conexus:tutorial rdr cleanup` removes the T2 titles from the note's `created:` lines, then the directory.
+
+## Deeper
+
+[Working with RDRs](https://hellblazer.github.io/nexus/rdr.html) shows the file and the T2 record side by side, and says why the lifecycle commands change both.
