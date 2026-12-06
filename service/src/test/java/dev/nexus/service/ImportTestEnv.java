@@ -128,7 +128,25 @@ final class ImportTestEnv implements AutoCloseable {
         return serve(pg, null, false);
     }
 
+    /**
+     * An engine with the tuple engine on (the shipped templates), as the product boots it, so a memory write in a
+     * {@code threads} or {@code asks} project posts its RDR-264 notice. A test that asserts a path posts NO notice runs here:
+     * on the plain engine nothing could post one, and the assertion would hold for any code.
+     */
+    static ImportTestEnv startWithTupleEngine() throws Exception {
+        PostgreSQLContainer<?> pg = PgContainerHelper.start();
+        try (Connection su = pg.createConnection("")) {
+            PgContainerHelper.applyProductSchema(su);
+        }
+        return serve(pg, null, false, true);
+    }
+
     private static ImportTestEnv serve(PostgreSQLContainer<?> pg, dev.nexus.service.vectors.EmbedderRouter router, boolean oneRow) throws Exception {
+        return serve(pg, router, oneRow, false);
+    }
+
+    private static ImportTestEnv serve(PostgreSQLContainer<?> pg, dev.nexus.service.vectors.EmbedderRouter router, boolean oneRow,
+                                       boolean tupleEngine) throws Exception {
         try (Connection su = pg.createConnection("")) {
             su.setAutoCommit(true);
             DSLContext dsl = DSL.using(su, SQLDialect.POSTGRES);
@@ -142,7 +160,9 @@ final class ImportTestEnv implements AutoCloseable {
         cfg.setMaximumPoolSize(14);
         cfg.setAutoCommit(true);
         HikariDataSource ds = new HikariDataSource(cfg);
-        NexusService service = oneRow ? oneRowService(ds)
+        NexusService service = tupleEngine ? new NexusService(0, ROOT, ds, null, null, null, null,
+                dev.nexus.service.tuples.TemplateRegistry.loadAtBoot(null, null, NexusService.SWEEP_INTERVAL_HOURS * 3600L))
+            : oneRow ? oneRowService(ds)
             : router == null ? new NexusService(0, ROOT, ds) : new NexusService(0, ROOT, ds, router);
         service.importWiring().declareSingletonLockHeld(true);
         service.start();
