@@ -531,7 +531,13 @@ transaction, the engine stops posting further notices to that subspace in that
 transaction, logs `event=memory_notice_cap tenant= project= subspace=` once, and
 posts one notice with `op: "reconcile"` for the project. A reconcile notice is
 exempt from `max_live_rows`, and at most one is posted per transaction per
-subspace. A reader that sees `op: "reconcile"` re-lists the project.
+subspace. A new reconcile notice replaces the live one for the same project and
+subspace (the old row is removed in the same transaction), so at most one
+reconcile row per project and subspace is live, and a reader whose cursor has
+passed the old one still sees the new one, with a later `created_at` and a new
+id. How the replace is done (the tuple repository's replace path, or a delete
+then insert) is left to Phase 1 (inferred, not read). A reader that sees
+`op: "reconcile"` re-lists the project.
 
 What this gives: a rolled-back write leaves no notice, because the notice rolls
 back with it. A committed write has a notice unless step 3 fired, and step 3
@@ -848,8 +854,8 @@ fallback and until this ships.
   it again.
   **Mitigation**: access tracking is on the no-notice list and a test asserts a
   `/get` posts nothing.
-- **Risk**: a reconcile notice is exempt from `max_live_rows` and is posted for each write past the cap. Each lives 600 s, so a writer past the cap adds live rows at its write rate, and the cap no longer bounds a project's live rows (264-research-26; inferred, not read).
-  **Mitigation**: none in this revision. Open point for the RDR author: post no reconcile notice while an unexpired one for the same project and subspace is live. That keeps live rows at the cap plus one. It changes the decision, so it is not made here.
+- **Risk**: a reconcile notice is exempt from `max_live_rows` and is posted for each write past the cap, so without a bound a writer past the cap would add live rows at its write rate (264-research-26; inferred, not read).
+  **Mitigation**: a new reconcile notice replaces the live one for the same project and subspace (The cap path), so live rows stay at the cap plus one per subspace. Skipping the post while one is live was rejected: a reader that had already re-listed would miss the later write.
 - **Risk**: a `board-read` bearer that needs more than two parked calls gets 429 on the third (Admission).
   **Mitigation**: one `/wait` covers both subspaces. A reader that needs more calls waits for one to end.
 
@@ -1034,7 +1040,7 @@ None.
   and the row's timestamp before removal; the two notices have different
   tuple ids.
 - **Scenario**: a batch that crosses the cap, with `max_live_rows` lowered in the test: **Verify**: the notices before the first refusal are posted, none after it in that transaction, one `memory_notice_cap` line, and exactly one `op: reconcile` notice for the project with a null title, posted although the subspace is at the cap.
-- **Scenario**: a later write, in its own transaction, still at the cap: **Verify**: it posts one reconcile notice of its own (at most one per transaction per subspace).
+- **Scenario**: a later write, in its own transaction, still at the cap: **Verify**: it posts one reconcile notice of its own (at most one per transaction per subspace), the earlier reconcile row is gone, exactly one reconcile row is live for the project and subspace, and a reader whose cursor passed the earlier one reads the new one.
 - **Scenario**: a `board-read` bearer parks three calls, and a tenant token parks three: **Verify**: the third `board-read` call gets 429 naming the limit; the tenant's third call is unaffected under the cap of four.
 - **Scenario**: each notice of a write, against the write's last statement: **Verify**: each notice's `created_at` is not earlier than the `clock_timestamp()` read after the write's last non-notice statement in the same transaction.
 - **Scenario**: two notices from one write: **Verify**: they are compared as a set; their order is asserted only against notices of a second write.
