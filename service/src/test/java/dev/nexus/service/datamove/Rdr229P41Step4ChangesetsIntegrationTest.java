@@ -414,9 +414,9 @@ class Rdr229P41Step4ChangesetsIntegrationTest {
         for (String table : List.of("taxonomy_meta", "taxonomy_centroids", "canary_query_ring", "chash_remap")) {
             var declared = dev.nexus.service.db.TenantExport.entry(table).orElseThrow();
             assertThat(declared.primaryKey()).as("non-vacuity: %s declares a key naming the collection by name", table)
-                .extracting(dev.nexus.service.db.TenantExport.Column::name).contains("collection");
+                .extracting(dev.nexus.service.db.TenantExport.Column::name).containsAnyOf("collection", "source_collection");
             List<String> live = PgCatalogProbes.columnNames(ctx, "nexus", table);
-            assertThat(live).as("non-vacuity: %s no longer has the name column the declared key names", table).doesNotContain("collection");
+            assertThat(live).as("non-vacuity: %s no longer has the name column the declared key names", table).doesNotContain("collection", "source_collection");
             List<String> keyed = dev.nexus.service.db.TenantExport.keyedFor(declared, live).primaryKey().stream()
                 .map(dev.nexus.service.db.TenantExport.Column::name).toList();
             String def = primaryKeyDefinition(table);
