@@ -35,9 +35,24 @@ import java.time.OffsetDateTime;
 public final class Rdr229LatchedStore implements AutoCloseable {
 
     private final Rdr229RenameEngine engine;
+    private final java.util.Map<String, String> tokens = new java.util.concurrent.ConcurrentHashMap<>();
 
     private Rdr229LatchedStore(Rdr229RenameEngine engine) {
         this.engine = engine;
+    }
+
+    /** The harness engine, for a test in this package that calls routes ({@code call}) or reads {@code boot_work}. */
+    Rdr229RenameEngine engine() {
+        return engine;
+    }
+
+    /** The bearer token {@link #seedWorld} minted for {@code tenant}; it stays valid across {@link #restartEngine}. */
+    public String tokenOf(String tenant) {
+        String t = tokens.get(tenant);
+        if (t == null) {
+            throw new IllegalStateException("no token for tenant " + tenant + ": seedWorld mints it");
+        }
+        return t;
     }
 
     /** The seeded rows' names and ids. */
@@ -45,7 +60,20 @@ public final class Rdr229LatchedStore implements AutoCloseable {
 
     /** Boots the harness engine to P4.1's starting state: gate 3 latched, the name-key drop move complete. Fails (never returns a half state) when it does not get there. */
     public static Rdr229LatchedStore reach() throws Exception {
-        var engine = new Rdr229RenameEngine();
+        return reach(new Rdr229RenameEngine());
+    }
+
+    /**
+     * {@link #reach()} for the RDR-229 P4.0 stage B gate ITs (nexus-p2m1x.34): the boot floor wired as {@code Main} wires it (collection-scoped
+     * routes answer 503 {@code boot_floor} until it holds, and {@code GET /v1/status} reports {@code boot_floor} and {@code rdr229_completion}), and
+     * a vector repository behind {@code /v1/vectors} (a fake 384-wide embedder over the latched gate 3), so the vector routes serve instead of
+     * answering 503 "not configured".
+     */
+    public static Rdr229LatchedStore reachServing() throws Exception {
+        return reach(new Rdr229RenameEngine().bootFloor(true).vectorServing(true));
+    }
+
+    private static Rdr229LatchedStore reach(Rdr229RenameEngine engine) throws Exception {
         try {
             Rdr229RenameRestartPrecondition.reach(engine).reached().require();
             if (!engine.moveCompleted(Rdr229RenameEngine.DROP_LABEL)) {
@@ -75,7 +103,7 @@ public final class Rdr229LatchedStore implements AutoCloseable {
      * {@code chunk_orphaned_at} row on one of the live collection's chunks that no manifest row names.
      */
     public World seedWorld(String tenant, String live, String tombstone) throws Exception {
-        engine.newTenant(tenant);
+        tokens.put(tenant, engine.newTenant(tenant));
         return engine.su(ctx -> {
             // the tombstone first: the live-tuple UNIQUE admits one live row per tuple, so it is retired (superseded_by set) before the live row exists,
             // and names its successor's id once that exists
@@ -154,6 +182,11 @@ public final class Rdr229LatchedStore implements AutoCloseable {
      */
     public void useGate3Source(dev.nexus.service.datamove.CompletionCheck.Gate3Source source) {
         engine.gate3Source(source);
+    }
+
+    /** {@code GET /v1/status} (unauthenticated), parsed: {@code boot_floor}, {@code rdr229_completion}, {@code boot_work} and the rest. */
+    public com.fasterxml.jackson.databind.JsonNode status() throws Exception {
+        return engine.status();
     }
 
     /** {@code GET /v1/status} (unauthenticated): the HTTP status the engine answers now. */
