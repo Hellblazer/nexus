@@ -326,7 +326,7 @@ the repository's.
 
 ### Approach
 
-Every named Claude session posts its own current state to one subspace,
+Every named Claude session whose `session_state_post` setting is on (Opt-in) posts its own current state to one subspace,
 `session/state`. The subspace holds one live row per session, written with a
 replace. The engine's replace rewrites the row in place. For this template a
 replace of a live row also restarts the row's clock, so the row moves past a
@@ -340,6 +340,10 @@ is a write that rewrites the row a caller's key and nonce name, instead of
 adding a new row. A *live row* is one that has not been consumed or expired.
 
 ### Technical Design
+
+#### Opt-in
+
+The hook posts only when a setting turns it on: `session_state_post: true` in the project's tracked `.nexus/project.json`, or in the user's `conexus.json` (the audience manifest reads both, 265-research-46). The default is off, and with the key off the hook spawns nothing. The name is flat, like every other key in `.nexus/project.json`; a dotted name such as `session_state.post` would be the first dotted key. Sam's laptop sets the key in its own `conexus.json`; this RDR does not set it.
 
 #### The template
 
@@ -361,7 +365,7 @@ doc:                    summary, writers (the session hook), readers (board-read
 
 `replace_restarts_clock` is a new template field, parsed by `TemplateRegistry`
 (Phase 1 Step 1). When it is set, a live replace sets the row's `created_at` to
-now and its `expires_at` to now plus `retention_seconds`. Templates without it
+now and its `expires_at` to now plus the write's ttlInterval (the caller's ttl, or the retention default when none is given), as the dead arm does (`TupleRepository.java:1072`, 265-research-40). Templates without it
 keep today's behaviour, where a live replace leaves both alone. The queue
 templates need that: the aspect queue re-enqueues by replace
 (`aspects.yaml:68`), and the announce-path claim orders by `created_at`
@@ -370,8 +374,10 @@ task to the back of the order (265-research-28; the effect on the queue is
 inferred). The available-row branch of the `outReplace` javadoc already keeps
 `available_at` and `attempts` for the queue's backoff (`TupleRepository.java:883`).
 
+`replace_restarts_clock` is accepted only on a template with `id_from: keys+nonce`, `lock` false and `take` disabled, and the parser refuses it at load otherwise. The top-level key set is closed, so the key is added to it (`TemplateSchemaParser.java:25-26`, 265-research-38). The flag acts on the live, unclaimed arm only (`writeReplace`, `TupleRepository.java:1080-1089`, 265-research-40). Its branch lives in a new small class that `writeReplace` calls, because `TupleRepository.java` is already over its size cap (265-research-49).
+
 `max_live_rows` is 300, the default read cap (`TupleRepository.java:96`), so one
-`rd` reads every live row. If an operator lowers `NX_TUPLE_READ_MAX` below 300, the panel misses rows: an ascending read carries no limit key, so the reader cannot tell a clamp from an exhausted subspace (265-research-41).
+`rd` reads every live row, because the reader passes `n: 300` on `rd` and on each `wait` spec (`rd` and `wait` default `n` to 1: `TupleHandler.java:362` and `:419`, 265-research-41). If an operator lowers `NX_TUPLE_READ_MAX` below 300, the panel misses rows: an ascending read carries no limit key, so the reader cannot tell a clamp from an exhausted subspace (265-research-41).
 
 The body is the labrun shape, one JSON object:
 
@@ -393,16 +399,11 @@ it is looked up before any parameterised template (265-research-14).
 
 #### The write
 
-The hook posts only when the state differs from the last value a post
-confirmed. That value is a second tmux pane option, `@cc_posted`, which the
-post helper sets after the engine answers 2xx. The script's own comparison is
-not enough: it advances on every write, so a post that failed would never be
-retried while the session stayed in that state. From Phase 2 the comparison
-also covers `seen`.
+The hook posts only on a change, at four sites, and each site posts after its own write: the bg branch (after line 134), the agentdone branch (after line 169), the final block (after the seen lines 217-223, so the post carries `seen`), and the SessionEnd clear branch (after line 233, which posts `state: clear`). The script's guards already limit the posts to changes: the bg branch writes only when the state is not working (line 133), the agentdone branch only from held (line 168), and the final block's since and seen work sits inside the change test (line 215). The post helper sets no pane option and keeps no posted marker. A failed post is retried by the helper (see the helper paragraph), and a later hook event does not repost it, because no event reads a marker. From Phase 2 the seen post covers a focus change with no state change.
 
 The script writes `@cc_state` at three sites (265-research-34): the bg branch
 (line 134), the agentdone branch (line 169) and the final block (line 212). The
-post is made from each, after its write. A `hold` or `need` run mid-turn sets
+posts are made at the sites above, after the writes; the clear branch adds a fourth. A `hold` or `need` run mid-turn sets
 only `@cc_bg`, so the row shows `working` until the turn's Stop, as the tmux
 dot does. A session on the no-tmux path (lines 63-87) posts nothing
 and is absent from the panel, because it has no pane option to compare.
@@ -420,8 +421,10 @@ stdout and stderr on `/dev/null`, so the helper inherits no pipe the harness
 reads:
 
 ```text
-perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' python3 <helper> <args> </dev/null >/dev/null 2>&1
+perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' <python> <helper> <args> </dev/null >/dev/null 2>&1 &
 ```
+
+`<python>` is the interpreter the helper runs under. The shell hook cannot compute it: `_interpreter.resolve()` is Python code, and plain `python3` is not in its list (`_interpreter.py:185-190`). So the detach launches the helper under the bootstrap token `python3`, and the helper's first statement is `_interpreter.reexec_if_needed()`, as `mailbox_drain.py` does (lines 109-115; 265-research-39). Open Question 6 records that this is a bare `python3` where none was wanted.
 
 Perl ships with macOS. The spike showed that a child started with `nohup ... &`
 dies when the hook's process group is killed, and a child that calls
@@ -430,14 +433,9 @@ dies when the hook's process group is killed, and a child that calls
 post nothing. Python's `os.setsid` is the named fallback. The hook never uses
 `nohup ... &`.
 
-The helper is a stdlib-only Python script that imports no sibling helper;
-`mailbox_drain.py` imports five (265-research-32). It carries the session's
-data token from the config directory's lease, as `mailbox_drain.py` does
-(265-research-10), and sets a 5 s socket timeout. It retries a failed post at
-most three times, so the last attempt starts within about 30 s. Any failure is
-silent and exits 0, as the script's header requires. The hook's own path has no
-network call. A later hook event reposts a state whose post failed, because
-`@cc_posted` did not advance.
+The helper is `conexus/hooks/scripts/session_state_post.py`, beside `mailbox_drain.py`. It is stdlib only and imports no sibling helper (`mailbox_drain.py` imports five, 265-research-32). The state script reaches it at `../conexus/hooks/scripts/session_state_post.py`, relative to its own file (`scripts/claude-tmux-state`); this assumes the script runs from the repository checkout (inferred, not read). The helper copies two legs of `_endpoint_resolve.py`: the base-URL precedence (lines 20-37, 265-research-45) and the data-token lease, `data_token_lease.`, as `mailbox_drain.py` uses it (265-research-10). A static `service_token` from config is the last resort, as the module's docstring describes (lines 35-38). Each attempt has a 5 s socket timeout. The helper makes three attempts, at 0 s, about 5 s and about 20 s. It retries a connection error, a timeout, a 5xx or a 429. A 429 whose error code is `MaxLiveRowsExceeded` is a cap refusal and is not retried (265-research-42; the body's shape is inferred, not read). Any other 4xx is not retried. A post that is not accepted is written once to the helper's log, and the helper exits 0, as the script's header requires. The hook's own path has no network call.
+
+The helper stamps `seq` once, at its start, as epoch milliseconds (`time.time_ns() // 1_000_000`), and every retry reuses that value. Helpers start in hook-event order, so `seq` follows the order of changes (inferred, not read). The stamp comes after the interpreter re-exec, which costs about 20 to 60 ms (265-research-50), so two changes spawned close together can carry `seq` out of firing order. The reader keeps the highest `seq` per session (Phase 3).
 
 The session's name comes from the registry file for the Claude pid, which the
 hook finds from its parent process (265-research-11). The hook does no
@@ -451,7 +449,7 @@ name, because the panel joins on it.
 #### Retention is 48 hours from the last change
 
 With `replace_restarts_clock: true`, a replace of a live row sets `created_at`
-to now and `expires_at` to now plus `retention_seconds`, so the 48 hours run
+to now and `expires_at` to now plus the write's ttlInterval (the retention default, 172800 s, unless a caller passes a ttl), so the 48 hours run
 from the last post. A row that stops changing expires 48 hours after its last
 post. Without the flag, a live replace leaves both timestamps alone, and the
 48 hours run from the first post (265-research-24).
@@ -468,7 +466,7 @@ age. A row past retention is gone.
 
 #### Clear is a value, not a delete
 
-A `SessionEnd` posts `state: clear`. This covers the normal exit. The reader
+A `SessionEnd` posts `state: clear` from the clear branch (after line 233, 265-research-35). This covers the normal exit. The reader
 drops a `clear` row. No row is deleted, because the template's `take` is
 disabled and the design read no delete route for such a template (inferred,
 not read). The `clear` row expires with the rest.
@@ -517,7 +515,7 @@ This RDR amends RDR-264's Step 5 and lands after it. RDR-264's `/wait` rule is
 that every spec names one of its two notice subspaces. This RDR extends it so
 every spec names an admitted subspace. The panel uses one multi-spec `wait`
 over the notice subspaces and `session/state`, within RDR-264's cap of two
-parked calls per `board-read` bearer. Phase 1 Step 3 adds the entry.
+parked calls per `board-read` bearer. Phase 1 Step 3 adds the subspace.
 
 #### Writes from the hook are not refused
 
@@ -627,7 +625,7 @@ commit (265-research-25), so the panel sees a change when it happens.
   here.
 - **Two RDRs overwrite one admission rule.** RDR-264 and this RDR both edit
   `BoardReadGuard` and the `AuthFilter` check. Mitigation: this RDR amends the
-  RDR-264 Step 5 table and lands after it (Read admission).
+  RDR-264 Step 5 rule and lands after it (Read admission).
 - **A dead session lingers up to 48 hours.** Mitigation: the reader fades a
   row past 12 hours and shows its age. A dead-pane clear is Phase 2.
 - **A wait longer than 48 hours drops off with no marker.** A row that expires
@@ -636,6 +634,7 @@ commit (265-research-25), so the panel sees a change when it happens.
   48-hour window covers an overnight wait. A wait longer than 48 hours with no change is outside the window (inferred, not read).
 - **`seen` is missing for a focus change with no state change until Phase 2 Step 6.** Mitigation: the final block posts `seen` from the hook's first release; Step 6 adds the focus-hook post. Sam
   gave the go (265-research-23).
+- **An outage longer than about 25 s leaves a waiting row stale.** The three attempts run from 0 s to about 25 s: the last starts about 20 s in and can run its 5 s timeout. An outage that covers them all, and begins while the session waits, leaves that row stale until the session's next change. Mitigation: none in this RDR.
 - **Posts land out of order.** The engine keeps the last write, so a stale post
   can land after a newer one. Mitigation: each post carries `seq`, and the
   reader drops a row whose `seq` is lower than the highest it holds for that
@@ -646,8 +645,7 @@ commit (265-research-25), so the panel sees a change when it happens.
 
 - **Engine unreachable**: the detached post fails silently. The pane keeps its
   tmux state, and the panel shows the last row, then ages it out.
-- **Post fails**: `@cc_posted` keeps its old value; the helper retries at most
-  three times, and the next hook event reposts.
+- **Post fails**: the helper makes its three attempts and logs the refusal once. The next change of that session posts again; a later event that does not change the state does not repost. A row whose post never lands stays stale until that session's next change.
 - **Cap reached**: a post is refused and logged. The next change repairs the row.
 - **Token absent**: the post is skipped silently, as the mailbox hook does.
 - **Hook killed mid-post**: the row keeps its last value. The next change
@@ -658,7 +656,7 @@ commit (265-research-25), so the panel sees a change when it happens.
 ### Prerequisites
 
 - nexus-kp0xx on develop (done, engine commit `1de72d4a2d`).
-- RDR-264 Step 5 lands first. This RDR's Step 3 amends its admission table and
+- RDR-264 Step 5 lands first. This RDR's Step 3 amends its Step 5 rule and
   lands after it.
 
 ### Minimum Viable Validation
@@ -683,7 +681,7 @@ boot check passes (the claim
 log is 180 days by default, which exceeds 48 hours). The template's name goes
 on `TemplateRegistry.RESOURCE_TEMPLATE_PATHS`, which `TemplateDocLintTest`
 checks against the templates directory (265-research-33). RDR-264's notice
-template is on the same list.
+template is on the same list. Step 1 also adds `replace_restarts_clock` to the top-level key set of `TemplateSchemaParser` (lines 25-26, 265-research-38), and the parser refuses the key at load on a template that is not `id_from: keys+nonce`, is `lock: true`, or has `take` enabled. The template's `doc` block gets an `example`, which `TemplateDocLintTest` requires (265-research-48). Step 1 moves the count pins `TemplateRegistryTest.java:100`, `:114` and `:326` from six to seven (265-research-37). RDR-264 Step 1 moves the same pins (its line 1008), so whichever RDR lands second moves them again. `TupleRepository.java` is over its size cap (265-research-49), so Step 1 moves out of it at least as many lines as the flag's new class adds; `scripts/file_size_ratchet.py` checks the move.
 
 Step 2: Replace semantics. Test first, against real Postgres. Two posts for one
 session leave one live row. A live replace on a template with
@@ -704,18 +702,14 @@ Step 3: Read admission, amending RDR-264 Step 5. Test first, on
 `rd` and `wait` over `session/state` with no key pattern, and over each notice
 subspace with its project pattern. A `wait` mixing a notice subspace,
 `session/state` and `board/x` is refused with 403 naming `board-read`. A spec
-with `announce`, a write, `/rdp`, `/out` or `/in`, and a subspace outside the
-table, are refused. A third parked call by one bearer gets 429
-`BoardReadParkCap` (RDR-264). The `session/state` entry is added to RDR-264's
-table in one place.
+with `announce`, a write, `/rdp`, `/out` or `/in`, and a subspace outside the admitted set, are refused. A third parked call by one bearer gets 429
+`BoardReadParkCap` (RDR-264). The `session/state` subspace is added to the Step 5 rule of RDR-264 in one place.
 
 ### Phase 2: Hook, tests first
 
-Step 4: The state script posts on change only, from each of its three write
-sites. Test first, with a real local listener on port 0 and a fake helper
+Step 4: The state script posts on change only, from each of its four post sites (bg, agentdone, final block, clear). The hook spawns nothing when the key is off. Test first, with a real local listener on port 0 and a fake helper
 executable (Test Plan): no post when the state is unchanged; one post when it
-changes, from each site; a failed post leaves `@cc_posted` unchanged, and the
-next hook event reposts; a no-tmux run posts nothing; an unnamed session posts
+changes, from each of the four sites (the final block's post carries `seen`); a post the helper cannot land is retried by the helper and not reposted by a later event; a 4xx is not retried; a no-tmux run posts nothing; an unnamed session posts
 nothing; the hook exits 0 with no token. The test runs the hook with stdout and
 stderr as pipes, and the return time is recorded on the RDR (Performance
 Expectations).
@@ -723,8 +717,7 @@ Expectations).
 Step 5: The post helper. Test first: it is started with the perl setsid form
 (or `os.setsid` as the fallback) and stdio on `/dev/null`. It sends the Step 2
 body with the nonce fixed to `state` and `mode: "replace"`, over
-`POST /v1/tuples/out` with a 5 s socket timeout. It retries at most three times
-and sets `@cc_posted` only on a 2xx. A test against the real engine asserts that
+`POST /v1/tuples/out` with a 5 s socket timeout. It makes the attempts and retries described under the helper in Technical Design. A test against the real engine asserts that
 the row lands.
 
 Step 6: The seen post (Sam's go given, 265-research-23). Test first: the
@@ -764,13 +757,13 @@ no sibling helper (265-research-32).
 - Shell test of the state script with a real listener on port 0. The test
   asserts at least one post in the change case, so an unwired post cannot pass
   as no post.
-- Detach test, deterministic: a fake executable, named by an environment
-  variable the hook reads only in tests, records its session id and where fds
+- Detach test, deterministic: the test copies the hook to `<tmp>/scripts/claude-tmux-state` and places a fake helper at `<tmp>/conexus/hooks/scripts/session_state_post.py`, so no environment variable names the executable; the fake records its session id and where fds
   0 to 2 point, then blocks until the test releases it. The test asserts that
   the session id differs from the hook's and that fds 0 to 2 are `/dev/null`.
   The hook must exit while the fake is blocked. A hook that waited would never
   exit, and the test's timeout fails it. The group-kill result stays the
   spike's (265-research-15); no wall-clock or `nohup` control test is added.
+- Opt-in: with `session_state_post` unset or false, the hook spawns nothing (the fake records no call); with it true, one spawn per change.
 - Admission tests on both `AuthFilter` and `TupleHandler` (Phase 1 Step 3).
 - A non-vacuity check: the Phase 2 test fails if the script posts on an
   unchanged state.
@@ -819,7 +812,7 @@ were read (265-research-24 to -34).
 ### Scope Verification
 
 One consumer (the midnite panel), one template, one template field, one
-admission entry in RDR-264's table, one hook and one helper.
+admission subspace in RDR-264's Step 5 rule, one setting key, one hook and one helper.
 The `seen` post and the dead-pane clear are Phase 2, outside Phase 1. The
 faded-row display is in the reader (Phase 3), outside this nexus RDR.
 
@@ -832,8 +825,8 @@ faded-row display is in the reader (Phase 3), outside this nexus RDR.
   `since` in its own code, after its own filter. Bounds: `max_live_rows` 300
   per tenant, the default read cap (265-research-26); the reader reads every
   live row in one `rd`; the detached post has no shared pool. State: the tmux
-  pane options `@cc_state` and `@cc_posted` are written by the script and the
-  helper, and the script's own comparison reads them; no cache in the engine,
+  pane option `@cc_state` is written by the script; the helper writes no pane option, and the
+  script's own comparison reads it; no cache in the engine,
   and a live replace on a flagged template sets the row's clock itself.
 - **Recorded beside the design.** The tenant token is the security boundary.
   No row is trusted beyond the tenant (see "Writes from the hook are not
@@ -842,7 +835,7 @@ faded-row display is in the reader (Phase 3), outside this nexus RDR.
 ### Proportionality
 
 One literal template, one template field that a live replace reads, one
-admission entry, one hook change and one helper. The field is the one new tuple
+admission subspace, one setting key, one hook change and one helper. The field is the one new tuple
 rule, and it applies to one template. The design adds no notices and no new
 table.
 
@@ -873,6 +866,7 @@ table.
 5. **Closed (labrun_79e, 2026-12-06).** Identity is optional in the body. The
    hook does no lookup on a change, and the reader joins on the session name
    (265-research-20, 265-research-21).
+6. **Open.** The detach launches the helper under a bare `python3` (the bootstrap token), and the helper re-execs itself under `_interpreter.resolve()` (Technical Design). The shell cannot run `resolve()`, and the only other form computes a path with a second Python run in the hook. The author chooses the form before Phase 2 Step 4.
 
 ## Revision History
 
