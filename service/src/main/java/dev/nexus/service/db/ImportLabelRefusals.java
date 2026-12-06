@@ -94,6 +94,18 @@ public final class ImportLabelRefusals {
         return out.toString();
     }
 
+    /** The rule of {@link #refuseDuplicate}. */
+    public static final String DUPLICATE_RULE = "duplicate_label_state";
+
+    /**
+     * Refuses {@code label} because two rows of one label and one state (both live, or both tombstones) cannot be told apart on the label-only wire: after
+     * P4.1 step 5 a tombstone and a live row may share a label, but two of one state may not be told apart (RDR-229 P4.1, restore-ids, A5). Every row sent under the label is
+     * refused; the rest of the batch goes on.
+     */
+    void refuseDuplicate(String label, String reason) {
+        byName.put(label, new Refusal(printable(label == null ? "" : label), DUPLICATE_RULE, printable(reason)));
+    }
+
     /** Whether a row sent under {@code label} was refused. */
     boolean refuses(String label) {
         return byName.containsKey(label);
