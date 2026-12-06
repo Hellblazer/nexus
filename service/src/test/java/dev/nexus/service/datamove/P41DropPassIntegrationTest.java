@@ -52,8 +52,7 @@ import java.util.concurrent.TimeoutException;
  *
  * <p><b>The store.</b> P4.1's real starting state, built once: {@link Rdr229PostDropSchemaFixture#bootPreDropStore} (the real walk, the second boot's
  * form A changesets, every stamp move complete, the id unique indexes built), then gate 3 latched through the engine's own
- * {@link CompletionCheck#insertLatch} and {@code rdr229-name-key-drop} registered and completed by the production worker, then the one twin Phase B
- * requires that bob's A1 builds ({@code idx_ta_tenant_by_source_id}) if it is not already there. Each test works on its own {@code CREATE DATABASE ...
+ * {@link CompletionCheck#insertLatch} and {@code rdr229-name-key-drop} registered and completed by the production worker. Each test works on its own {@code CREATE DATABASE ...
  * TEMPLATE} copy, so a plant (a dropped index, a deleted row, a dropped trigger) needs no repair and no test sees another's.
  *
  * <p><b>Each refusal is one planted failure on a store that is otherwise the all-clear store</b>; the test asserts the outcome is
@@ -62,11 +61,10 @@ import java.util.concurrent.TimeoutException;
  * refusal cannot be a store that was never healthy. Where a plant can be undone with a typed statement the test undoes it and expects the same pass to
  * register, so the plant alone is what held it back.
  *
- * <p><b>Two things this tree may lack.</b> {@code NonUniqueTwinCensus} is bob's class (A1, branch {@code feature/nexus-p2m1x.35-a1-twin}); this tree carries a
- * verbatim copy in its own commit, to be dropped when A1 lands. A1 also adds the id twins ({@code idx_catalog_documents_collection_id_live} and its sensitive
- * twin, {@code idx_ta_tenant_by_source_id}) to {@link IdUniqueIndexPass#SPECS}; until it does, the baseline here builds them itself, by the same names, columns
- * and predicates ({@code createIndexIfNotExists}, so a tree with A1 builds them first and this is a no-op). {@code NamePathRetired.PRESENT} (stage B,
- * nexus-p2m1x.34) is not in this tree either: {@link P41DropPass.Builds} carries it as a boolean the production wiring fills from the constant.
+ * <p><b>What this tree carries.</b> A1 is in it: {@code NonUniqueTwinCensus} and the id twins in {@link IdUniqueIndexPass#SPECS}
+ * ({@code idx_ta_tenant_by_source_id}, the three {@code catalog_documents} twins, {@code idx_catalog_chunks_collection_id}), which the pass has built before this store is
+ * used. {@code NamePathRetired.PRESENT} (stage B,
+ * nexus-p2m1x.34) is not in this tree: {@link P41DropPass.Builds} carries it as a boolean the production wiring fills from the constant.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class P41DropPassIntegrationTest {
@@ -165,22 +163,7 @@ class P41DropPassIntegrationTest {
             PgContainerHelper.setCompleteOnEmpty(su, true);
             completeNameKeyDrop(ctx, admin);
             PgContainerHelper.setCompleteOnEmpty(su, false);
-            // idx_ta_tenant_by_source_id is bob's A1 twin, built by IdUniqueIndexPass once A1 is in the tree; here it is made when the pass did not
-            ctx.createIndexIfNotExists(DSL.name(TA_TWIN))
-                .on(DSL.table(DSL.name("nexus", "topic_assignments")), DSL.field(DSL.name("tenant_id")), DSL.field(DSL.name("assigned_by")),
-                    DSL.field(DSL.name("source_collection_id")))
-                .execute();
-            // and likewise the two catalog_documents id twins A1 adds to IdUniqueIndexPass.SPECS (same names, columns and predicates), so the census finds every name index twinned
-            var documents = DSL.table(DSL.name("nexus", "catalog_documents"));
-            ctx.createIndexIfNotExists(DSL.name("idx_catalog_documents_collection_id_live"))
-                .on(documents, DSL.field(DSL.name("tenant_id")), DSL.field(DSL.name("physical_collection_id")))
-                .where(DSL.field(DSL.name("deleted_at")).isNull()).execute();
-            ctx.createIndexIfNotExists(DSL.name("idx_catalog_documents_collection_id_sensitive_live"))
-                .on(documents, DSL.field(DSL.name("tenant_id")), DSL.field(DSL.name("physical_collection_id")))
-                .where(DSL.field(DSL.name("sensitive"), Boolean.class).isTrue().and(DSL.field(DSL.name("deleted_at")).isNull())).execute();
-            // and the full, no-predicate twin of idx_catalog_documents_collection (tenant_id, physical_collection), for the readers that do not name deleted_at
-            ctx.createIndexIfNotExists(DSL.name("idx_catalog_documents_collection_id"))
-                .on(documents, DSL.field(DSL.name("tenant_id")), DSL.field(DSL.name("physical_collection_id"))).execute();
+            assertThat(PgCatalogProbes.indexIsValid(ctx, TA_TWIN)).as("non-vacuity: the pass built the A1 twin").isTrue();
         }
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.createDatabase(su, CONTROL_DB);
