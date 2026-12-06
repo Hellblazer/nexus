@@ -106,6 +106,7 @@ class P225WritePathIntegrationTest {
         pg = PgContainerHelper.start();
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.applyProductSchema(su);
+            TaxonomyIdArbiterFixture.ensure(su);   // RDR-229 P4.1 A3b: the centroid writer arbitrates on the id key
         }
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.bootstrapServiceRole(su, SVC_ROLE, SVC_PASS);

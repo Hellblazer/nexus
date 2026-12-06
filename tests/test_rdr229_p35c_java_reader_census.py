@@ -32,7 +32,7 @@ _OPS = {"where", "join_on", "join_using", "select", "group_by", "order_by", "hav
 _LABEL_KEYS = ("origin_collection",)   # the jsonb keys that carry a collection label (the script's LABEL_KEYS, with its writer proof)
 _HEADER = ["file", "line", "table", "name_column", "op", "via", "note"]
 # Floors a working scan clears by a wide margin (the run that wrote the file found 617 rows in 49 of 388 files, 22 tables).
-_MIN_ROWS, _MIN_FILES, _MIN_TABLES = 400, 30, 15
+_MIN_ROWS, _MIN_FILES, _MIN_TABLES = 300, 30, 15
 
 
 def _rows() -> list[list[str]]:
@@ -60,20 +60,25 @@ def test_the_census_is_not_vacuous():
     tables = {r[2] for r in rows if r[2] != "?"}
     assert len(tables) >= _MIN_TABLES, sorted(tables)
     # the clauses the RDR's item 6 names must each be seen at least once
-    assert {"where", "join_on", "select", "group_by", "order_by", "on_conflict"} <= {r[4] for r in rows}
+    # group_by is not required: stage B (nexus-p2m1x.34) moved the last name-column group-by readers (ManifestFill, ChunkKeySweep, the manifest
+    # and catalog document reads) to the id column, so no name-column group_by occurrence is left to see
+    assert {"where", "join_on", "select", "order_by", "on_conflict"} <= {r[4] for r in rows}
     # the files the stamp's readers live in
     files = {r[0] for r in rows}
-    for f in ("db/CatalogRepository.java", "db/TaxonomyRepository.java", "vectors/PgVectorRepository.java",
-              "vectors/TaxonomyCentroidRepository.java"):
+    for f in ("db/CatalogRepository.java", "vectors/PgVectorRepository.java"):
         assert _JAVA + f in files, f
+    # RDR-229 P4.1 A3b: the taxonomy writers name the id alone, so TaxonomyRepository holds no name-column occurrence at all and
+    # TaxonomyCentroidRepository only the registry's own name (its label lookup); a name column back in either is a regression
+    assert _JAVA + "db/TaxonomyRepository.java" not in files
+    assert {r[3] for r in _rows() if r[0] == _JAVA + "vectors/TaxonomyCentroidRepository.java"} <= {"name"}
 
 
 def test_the_two_upserts_are_on_conflict_rows():
     on_conflict = {(r[0], r[2], r[3]) for r in _rows() if r[4] == "on_conflict"}
-    # RDR item 6, P3.5c: PgVectorRepository's chunk upsert and TaxonomyCentroidRepository's centroid upsert take the id key as
-    # their conflict target from gate 3; today each names the name key (ch.collection() / ct.collection()).
+    # RDR item 6, P3.5c: PgVectorRepository's chunk upsert takes the id key as its conflict target from gate 3; today it names the
+    # name key (ch.collection()). The centroid upsert named it too until P4.1 A3b, which made it id-only: no centroid on_conflict row.
     assert (_JAVA + "vectors/PgVectorRepository.java", "chunks", "collection") in on_conflict
-    assert (_JAVA + "vectors/TaxonomyCentroidRepository.java", "taxonomy_centroids", "collection") in on_conflict
+    assert (_JAVA + "vectors/TaxonomyCentroidRepository.java", "taxonomy_centroids", "collection") not in on_conflict
 
 
 def test_every_unresolved_occurrence_is_a_row_and_a_printed_line():

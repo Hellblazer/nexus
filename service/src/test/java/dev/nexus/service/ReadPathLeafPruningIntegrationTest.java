@@ -205,6 +205,9 @@ class ReadPathLeafPruningIntegrationTest {
                 PgContainerHelper.installTestObjects(c);
             }
         }
+        try (Connection su = pg.createConnection("")) {
+            TaxonomyIdArbiterFixture.ensure(su);   // RDR-229 P4.1 A3b: the centroid writer arbitrates on the id key
+        }
         seedDs = svcPool("rp-seed");
         seedScope = new TenantScope(seedDs);
         seed();

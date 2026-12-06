@@ -80,6 +80,14 @@ import java.util.stream.Stream;
  */
 class Rdr229P35cUpsertConflictKeyTest extends AtomicWriteTestBase {
 
+    /** RDR-229 P4.1 A3b: the taxonomy writers arbitrate on the id keys, whose unique indexes production builds after boot (idempotent, so per test: the base class's container starts in its own BeforeAll). */
+    @org.junit.jupiter.api.BeforeEach
+    void taxonomyIdArbiters() throws Exception {
+        try (Connection su = pg.createConnection("")) {
+            TaxonomyIdArbiterFixture.ensure(su);
+        }
+    }
+
     private static final String MODEL = "minilm-l6-v2-384";
     private static final String CHUNK_ID_KEY = "p35c_chunks_id_key";
     private static final String CENTROID_ID_KEY = "p35c_centroids_id_key";
@@ -158,6 +166,11 @@ class Rdr229P35cUpsertConflictKeyTest extends AtomicWriteTestBase {
 
         /** True when a write the id unique refuses throws it; false when the path counts it as a failed row and returns. */
         abstract boolean refusalThrows();
+
+        /** True for a writer with no name-key arm (RDR-229 P4.1 A3b): the pre-latch name-key guards do not apply to it. */
+        boolean idKeyOnly() {
+            return false;
+        }
     }
 
     private class Chunks extends Upsert {
@@ -250,6 +263,12 @@ class Rdr229P35cUpsertConflictKeyTest extends AtomicWriteTestBase {
             return true;
         }
 
+        /** RDR-229 P4.1 A3b: the centroid writer names the id alone, so it has no name-key arm whatever the gate says. */
+        @Override
+        boolean idKeyOnly() {
+            return true;
+        }
+
         @Override
         String newKey() {
             return Long.toString(7_000L + seq.incrementAndGet());
@@ -309,7 +328,7 @@ class Rdr229P35cUpsertConflictKeyTest extends AtomicWriteTestBase {
             Arguments.of(Named.of("manifest chunks (CatalogRepository:6753)", new ManifestChunks())));
     }
 
-    // ---- guards: before gate 3 the key is the name -------------------------------------------------------------
+    // ---- guards: before gate 3 the key is the name (chunks and manifest rows; the centroid writer is id-only since P4.1 A3b) -------------------------------------------------------------
 
     /** GUARD: with {@link Gate3#never()} a write under the SAME name updates the row in place (the name key). */
     @ParameterizedTest
@@ -330,7 +349,9 @@ class Rdr229P35cUpsertConflictKeyTest extends AtomicWriteTestBase {
      * GUARD: before the latch the arbiter is the name key, so a write under a DIFFERENT name for the same collection id finds no
      * row to update and tries to insert a second row for the id; P3.3c's id unique index refuses that (23505). A write that returns
      * the refusal as a failed row (the manifest path) leaves the stored row as it was. Never two rows for one id, never the
-     * replacement taking the stored row: that is the id-key arm, and it waits for the latch.
+     * replacement taking the stored row: that is the id-key arm, and it waits for the latch. This holds for the chunk and manifest
+     * writers only: the centroid writer names the id alone since RDR-229 P4.1 A3b ({@link Upsert#idKeyOnly()}), has no name arm to
+     * miss, and updates the row of the id in place whatever the gate says.
      */
     @ParameterizedTest
     @MethodSource("upserts")
@@ -342,7 +363,11 @@ class Rdr229P35cUpsertConflictKeyTest extends AtomicWriteTestBase {
         try {
             Throwable thrown = org.assertj.core.api.Assertions.catchThrowable(() -> u.write(Gate3.never(), b, key, "replacement"));
 
-            if (u.refusalThrows()) {
+            if (u.idKeyOnly()) {
+                assertThat(thrown).as("an id-only writer has no name arm to miss: it updates the row of the id").isNull();
+                assertThat(u.rowsOfId(registryId(b), key)).as("one row for the id, updated in place").hasSize(1)
+                    .allSatisfy(e -> assertThat(e.getValue()).isEqualTo("replacement"));
+            } else if (u.refusalThrows()) {
                 assertThat(thrown).as("the id unique refuses the second row for the id").isNotNull();
                 Throwable root = thrown;
                 while (root.getCause() != null) root = root.getCause();
@@ -351,9 +376,11 @@ class Rdr229P35cUpsertConflictKeyTest extends AtomicWriteTestBase {
             } else {
                 assertThat(thrown).as("the path reports the refused row as a failure and returns").isNull();
             }
-            assertThat(u.rowsOfId(registryId(b), key))
-                .as("one row for the id, and it is the seed: the name arbiter did not take it, the id unique refused the insert")
-                .containsExactly(Map.entry(a, "seed"));
+            if (!u.idKeyOnly()) {
+                assertThat(u.rowsOfId(registryId(b), key))
+                    .as("one row for the id, and it is the seed: the name arbiter did not take it, the id unique refused the insert")
+                    .containsExactly(Map.entry(a, "seed"));
+            }
         } finally {
             u.delete(key);
         }

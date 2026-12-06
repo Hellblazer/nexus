@@ -30,32 +30,28 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Consumer;
 
 /**
  * RDR-229 P3.1 stage 2b, taxonomy family (nexus-p2m1x.17): every production writer of {@code topics},
  * {@code topic_assignments}, {@code taxonomy_meta} and {@code taxonomy_centroids} in {@link TaxonomyRepository} and
  * {@link TaxonomyCentroidRepository} sets the registry id beside the name.
  *
- * <p>Each of the four tables carries a NOT VALID CHECK (the name and its id are both set or both unset; the centroids
- * also {@code collection_id IS NOT NULL}), evaluated on every row version a write produces. So an INSERT must name the
- * id, and an UPDATE that names no collection column ({@code updateTopicLabel}, a doc-count recount, the conflict arm
- * of an import) must set it too, or a row the stamp has not reached is refused with 23514. The unstamped state is built
- * the way an upgraded install has it: the table's CHECKs are rolled back with the changeset's own {@code <rollback>},
- * the ids set NULL, and the changeset's forward text adds them again NOT VALID.
+ * <p>Each of the four tables carries a CHECK (the name and its id are both set or both unset; the centroids also
+ * {@code collection_id IS NOT NULL}), evaluated on every row version a write produces. RDR-229 P4.1 A3b
+ * (nexus-p2m1x.35) made the writers write the id alone, so a row the stamp has not reached is no longer repaired by a
+ * write (the engine serves these routes only past the boot floor, which holds every stamp complete); the name column
+ * is the W-B trigger's ({@link Rdr229P41TaxonomyWritersNameFillTest}).
  *
  * <p>The ids are read back with typed jOOQ over a superuser connection.
  *
  * <p>Not here: the doc-count recount the assignment triggers run on {@code topics} (SQL functions, the SQL family's
- * census rows); no case below leaves an unstamped topic for a trigger to recount.
+ * census rows).
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class Rdr229P31TaxonomyDualWriteTest {
 
     private static final String SVC_ROLE = "svc_p31_taxonomy";
     private static final String SVC_PASS = "svc_p31_taxonomy_pass";
-    private static final String CHANGELOG = "db/changelog/vectors-068-collection-id-expand.xml";
-    private static final String CHANGELOG_P41 = "db/changelog/vectors-088-rdr229-p41-id-not-null.xml";
     private static final String TENANT = "p31-taxonomy";
     private static final String TS = "2026-01-01T00:00:00Z";
 
@@ -71,6 +67,7 @@ class Rdr229P31TaxonomyDualWriteTest {
         pg = PgContainerHelper.start();
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.applyProductSchema(su);
+            TaxonomyIdArbiterFixture.ensure(su);
         }
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.bootstrapServiceRole(su, SVC_ROLE, SVC_PASS);
@@ -162,34 +159,6 @@ class Rdr229P31TaxonomyDualWriteTest {
         }
     }
 
-    /** Rolls the changeset's CHECKs back, runs {@code nullIt} as the superuser, and adds the CHECKs again NOT VALID. */
-    private void unstamp(String changeset, String idNotNullChangeset, Consumer<DSLContext> nullIt) throws Exception {
-        try (Connection su = pg.createConnection("")) {
-            su.setAutoCommit(true);
-            PgContainerHelper.replayChangesetRollback(su, CHANGELOG, changeset);
-            // vectors-088's CHECK (<id> IS NOT NULL) refuses the NULL id too (RDR-229 P4.1 step 0, A1): off for the write, back NOT VALID after
-            if (idNotNullChangeset != null) PgContainerHelper.replayChangesetRollback(su, CHANGELOG_P41, idNotNullChangeset);
-            nullIt.accept(DSL.using(su, SQLDialect.POSTGRES));
-            PgContainerHelper.replayChangeset(su, CHANGELOG, changeset);
-            if (idNotNullChangeset != null) PgContainerHelper.replayChangeset(su, CHANGELOG_P41, idNotNullChangeset);
-        }
-    }
-
-    private void unstampTopics(String collection) throws Exception {
-        unstamp("vectors-068-9", "vectors-088-4", d -> d.update(TOPICS).setNull(TOPICS.COLLECTION_ID)
-            .where(TOPICS.TENANT_ID.eq(TENANT)).and(TOPICS.COLLECTION.eq(collection)).execute());
-    }
-
-    private void unstampAssignments(String collection) throws Exception {
-        unstamp("vectors-068-7", "vectors-088-22", d -> d.update(TOPIC_ASSIGNMENTS).setNull(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID)
-            .where(TOPIC_ASSIGNMENTS.TENANT_ID.eq(TENANT)).and(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION.eq(collection)).execute());
-    }
-
-    private void unstampMeta(String collection) throws Exception {
-        unstamp("vectors-068-10", "vectors-088-5", d -> d.update(TAXONOMY_META).setNull(TAXONOMY_META.COLLECTION_ID)
-            .where(TAXONOMY_META.TENANT_ID.eq(TENANT)).and(TAXONOMY_META.COLLECTION.eq(collection)).execute());
-    }
-
     private long topic(String collection) {
         return repo.insertTopic(TENANT, "t" + seq.incrementAndGet(), null, collection, 0, null, null);
     }
@@ -204,13 +173,11 @@ class Rdr229P31TaxonomyDualWriteTest {
     }
 
     @Test
-    void theLabelAndReviewUpdatesSetTheIdOfAnUnstampedTopic_theyNameNoCollectionColumn() throws Exception {
+    void theLabelAndReviewUpdatesKeepTheTopicsId_theyNameNoCollectionColumn() throws Exception {
         String c = collection("up");
         long a = topic(c);
         long b = topic(c);
         long d = topic(c);
-        unstampTopics(c);
-        assertThat(topicCid(a)).as("fixture: unstamped").isNull();
 
         repo.updateTopicLabel(TENANT, a, "relabelled-" + seq.incrementAndGet());
         repo.renameTopic(TENANT, b, "renamed-" + seq.incrementAndGet());
@@ -264,15 +231,13 @@ class Rdr229P31TaxonomyDualWriteTest {
         String b = collection("pb", "pc-doc");
         long t = topic(a);
         repo.assignTopic(TENANT, hex("pc-doc"), t, "projection", 0.2, a, null);
-        unstampAssignments(a);
-        assertThat(assignCid("pc-doc", t)).as("fixture: unstamped").isNull();
+        assertThat(assignCid("pc-doc", t)).isEqualTo(registryId(a));
 
         // a higher similarity from another source wins the row: name, model and id move together
         repo.assignTopic(TENANT, hex("pc-doc"), t, "projection", 0.9, b, null);
         assertThat(assignCid("pc-doc", t)).isEqualTo(registryId(b));
 
-        // a lower similarity loses: the row keeps its source, and an unstamped row is stamped by the losing write too
-        unstampAssignments(b);
+        // a lower similarity loses: the row keeps its source
         repo.assignTopic(TENANT, hex("pc-doc"), t, "projection", 0.1, a, null);
         assertThat(assignCid("pc-doc", t)).as("the winner is still b").isEqualTo(registryId(b));
     }
@@ -299,14 +264,13 @@ class Rdr229P31TaxonomyDualWriteTest {
         long target = topic(c);
         repo.assignTopic(TENANT, hex("mg-1"), source, "hdbscan", null, c, null);
         repo.assignTopic(TENANT, hex("mg-2"), source, "hdbscan", null, c, null);
-        // an unstamped row of the target that the move conflicts with
+        // a row of the target that the move conflicts with
         repo.assignTopic(TENANT, hex("mg-2"), target, "hdbscan", null, c, null);
-        unstampAssignments(c);
 
         assertThat(repo.mergeTopics(TENANT, source, target)).contains(c);
 
         assertThat(assignCid("mg-1", target)).as("moved row").isEqualTo(registryId(c));
-        assertThat(assignCid("mg-2", target)).as("conflict arm, unstamped target row").isEqualTo(registryId(c));
+        assertThat(assignCid("mg-2", target)).as("conflict arm").isEqualTo(registryId(c));
     }
 
     // ---- taxonomy_meta -----------------------------------------------------------------------------------------
@@ -316,8 +280,6 @@ class Rdr229P31TaxonomyDualWriteTest {
         String c = collection("dm");
         repo.recordDiscoverCount(TENANT, c, 5, TS);
         assertThat(metaCid(c)).isEqualTo(registryId(c));
-        unstampMeta(c);
-        assertThat(metaCid(c)).as("fixture: unstamped").isNull();
 
         repo.recordDiscoverCount(TENANT, c, 9, TS);
 
@@ -353,7 +315,6 @@ class Rdr229P31TaxonomyDualWriteTest {
     void persistRebuildTopicsStampsTopicsAssignmentsAndTheManualTransfers() throws Exception {
         String c = collection("pr", "pr-1", "pr-2");
         List<Long> ids = repo.persistDiscoveredTopics(TENANT, c, List.of(spec("pr-old", "pr-1")));
-        unstampAssignments(c);
 
         List<Long> rebuilt = repo.persistRebuildTopics(TENANT, c, List.of(spec("pr-a", "pr-1"), spec("pr-b")),
             Map.of(hex("pr-2"), 1));
@@ -388,11 +349,10 @@ class Rdr229P31TaxonomyDualWriteTest {
         long id = 700_000L + seq.incrementAndGet();
         repo.importTopic(TENANT, id, "imp-" + id, null, c, null, 0, TS, "pending", null);
         assertThat(topicCid(id)).isEqualTo(registryId(c));
-        unstampTopics(c);
 
         repo.importTopic(TENANT, id, "imp-" + id, null, c, null, 0, TS, "accepted", null);
 
-        assertThat(topicCid(id)).as("the DO UPDATE arm of an unstamped row").isEqualTo(registryId(c));
+        assertThat(topicCid(id)).as("the DO UPDATE arm").isEqualTo(registryId(c));
     }
 
     @Test
@@ -409,7 +369,6 @@ class Rdr229P31TaxonomyDualWriteTest {
 
         repo.importTaxonomyMeta(TENANT, c, 4, TS);
         assertThat(metaCid(c)).isEqualTo(registryId(c));
-        unstampMeta(c);
         repo.importTaxonomyMeta(TENANT, c, 8, TS);
         assertThat(metaCid(c)).isEqualTo(registryId(c));
     }
@@ -447,10 +406,6 @@ class Rdr229P31TaxonomyDualWriteTest {
         long t = topic(c);
         centroids.upsertCentroids(TENANT, List.of(new CentroidRecord(c, t, new float[768], "label-1", 1)));
         assertThat(centroidCid(c, t)).isNotNull().isEqualTo(registryId(c));
-        unstamp("vectors-068-4", null, d -> d.update(TAXONOMY_CENTROIDS).setNull(TAXONOMY_CENTROIDS.COLLECTION_ID)
-            .where(TAXONOMY_CENTROIDS.TENANT_ID.eq(TENANT)).and(TAXONOMY_CENTROIDS.COLLECTION.eq(c)).execute());
-        assertThat(centroidCid(c, t)).as("fixture: unstamped").isNull();
-
         centroids.upsertCentroids(TENANT, List.of(new CentroidRecord(c, t, new float[768], "label-2", 2)));
 
         assertThat(centroidCid(c, t)).as("the DO UPDATE arm").isEqualTo(registryId(c));
