@@ -117,9 +117,8 @@ class Rdr229P41Step4ChangelogPinsTest {
                     assertThat(check).as("%s waits on no other table's stamp", table).doesNotContain("'rdr229-stamp-" + other + "'");
                 }
             }
-            if (!table.equals("aspect_extraction_queue")) {
-                assertThat(check).as("%s: the drop move is complete", table).contains("'rdr229-p41-drop'");
-            }
+            assertThat(check).as("%s: the drop move is complete (the queue's too: its kept-table arm waits like the others)", table)
+                .contains("'rdr229-p41-drop'");
             for (String index : indexes.get(table)) {
                 assertThat(check).as("%s: %s is valid and ready", table, index).contains("to_regclass('nexus." + index + "')")
                     .contains("indisvalid").contains("indisready");
@@ -133,22 +132,43 @@ class Rdr229P41Step4ChangelogPinsTest {
     @Test
     void theIdChecksAreTheOnesTheTsvsNameAndMustBeValidated() throws Exception {
         Map<String, Cs> all = read();
-        Map<String, String> checks = new LinkedHashMap<>();
+        Map<String, String> notNull = new LinkedHashMap<>();
         for (String line : Files.readAllLines(Path.of("src", "main", "resources", "db", "rdr229", "p41-idnn-checks.tsv"))) {
             String[] f = line.split("\t");
-            if (!line.startsWith("#") && f.length == 5 && !f[0].equals("table") && TABLES.containsKey(f[0])) checks.put(f[0], f[3]);
+            if (!line.startsWith("#") && f.length == 5 && !f[0].equals("table") && TABLES.containsKey(f[0])) notNull.put(f[0], f[3]);
         }
         for (String line : Files.readAllLines(Path.of("src", "main", "resources", "db", "rdr229", "p31-checks.tsv"))) {
             String[] f = line.split("\t");
-            if (!line.startsWith("#") && f.length == 5 && f[0].equals("taxonomy_centroids") && f[4].equals("NOT_NULL")) checks.put(f[0], f[3]);
+            if (!line.startsWith("#") && f.length == 5 && f[0].equals("taxonomy_centroids") && f[4].equals("NOT_NULL")) notNull.put(f[0], f[3]);
         }
-        assertThat(checks.keySet()).as("non-vacuity: nine tables carry an id CHECK (the other two names are nullable)").hasSize(9)
+        assertThat(notNull.keySet()).as("non-vacuity: nine tables carry a NOT NULL id CHECK (the other two names are nullable)").hasSize(9)
             .doesNotContain("document_highlights", "catalog_documents");
+        // the NAME_ID checks (the name is empty exactly where the id is NULL) of the tables whose NOT NULL check does not cover the name column the
+        // changeset drops: the two nullable-name tables, and the target column of the two tables whose NOT NULL check is on the source side
+        Map<String, List<String>> nameId = new LinkedHashMap<>();
+        for (String line : Files.readAllLines(Path.of("src", "main", "resources", "db", "rdr229", "p31-checks.tsv"))) {
+            String[] f = line.split("\t");
+            if (line.startsWith("#") || f.length != 5 || !f[4].equals("NAME_ID") || !TABLES.containsKey(f[0])) continue;
+            boolean nullableName = !notNull.containsKey(f[0]);
+            boolean targetSide = f[1].equals("target_collection");
+            if (nullableName || targetSide) nameId.computeIfAbsent(f[0], k -> new ArrayList<>()).add(f[3]);
+        }
+        assertThat(nameId).as("non-vacuity: exactly these four tables carry a NAME_ID arm").containsOnlyKeys(
+            "document_highlights", "catalog_documents", "chash_remap", "reembed_jobs");
+        assertThat(nameId.get("chash_remap")).containsExactly("chash_remap_target_collection_id_check");
+        assertThat(nameId.get("reembed_jobs")).containsExactly("reembed_jobs_target_collection_id_check");
         for (String table : TABLES.keySet()) {
             String check = all.get(PREFIX + table).checkText();
-            if (checks.containsKey(table)) {
-                assertThat(check).as("%s: its id CHECK is validated", table).contains("'" + checks.get(table) + "'").contains("convalidated");
-            } else {
+            if (notNull.containsKey(table)) {
+                assertThat(check).as("%s: its NOT NULL id CHECK is validated", table).contains("'" + notNull.get(table) + "'").contains("convalidated");
+            }
+            if (nameId.containsKey(table)) {
+                for (String name : nameId.get(table)) {
+                    assertThat(check).as("%s: its NAME_ID CHECK %s is validated", table, name)
+                        .containsPattern("conname = '" + name + "' AND convalidated");
+                }
+            }
+            if (!notNull.containsKey(table) && !nameId.containsKey(table)) {
                 assertThat(check).as("%s has no id CHECK to wait for", table).doesNotContain("convalidated");
             }
         }
@@ -159,6 +179,9 @@ class Rdr229P41Step4ChangelogPinsTest {
         Cs q = read().get(PREFIX + "aspect_extraction_queue");
         assertThat(q.checkText()).contains("to_regclass('nexus.aspect_extraction_queue') IS NULL").contains("'collection_id'");
         assertThat(q.checkText()).as("an owner the migrating role does not hold is a retry, as vectors-090-15").contains("pg_has_role(current_user");
+        assertThat(q.checkText()).as("a kept queue waits for its own stamp and the drop move").contains("'rdr229-stamp-aspect_extraction_queue'")
+            .contains("'rdr229-p41-drop'");
+        assertThat(q.checkText()).as("a table without the name column is the other absent arm").contains("WHEN NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a WHERE a.attrelid = to_regclass('nexus.aspect_extraction_queue') AND a.attname = 'collection'");
         assertThat(sqlOf(q)).as("the body is guarded for the absent table").contains("DO $").contains("to_regclass('nexus.aspect_extraction_queue') IS NOT NULL");
     }
 
@@ -181,6 +204,21 @@ class Rdr229P41Step4ChangelogPinsTest {
             }
             assertThat(body).as("%s: the drop is RESTRICT, never CASCADE (a view over the column refuses it)", table).doesNotContainIgnoringCase("CASCADE");
         }
+    }
+
+    @Test
+    void theProseSaysWhatRestrictRefusesAndWhatItDoesNot() throws Exception {
+        String file = Files.readString(FILE);
+        for (Cs c : read().values()) {
+            assertThat(c.comment()).as("%s: RESTRICT refuses views, column triggers, foreign keys and policies; it does not refuse a function body (late-bound)", c.id())
+                .contains("views, column triggers, foreign keys and policies").doesNotContain("view or function");
+            assertThat(c.comment()).as("%s: the function readers are covered elsewhere, and the comment says where", c.id())
+                .contains("P3.7 rename").contains("Phase H").contains("pg_proc");
+            assertThat(c.comment()).as("%s: lock_timeout bounds the lock wait, not a build", c.id()).doesNotContain("bounded by the 5 s lock_timeout");
+        }
+        assertThat(file).as("the header says the same").doesNotContain("view or function").doesNotContain("a view or a function");
+        assertThat(file).as("the header gives the real reason the queue is recorded at the first boot")
+            .contains("every-id-applied").doesNotContain("would ask for a restart at every boot");
     }
 
     @Test
