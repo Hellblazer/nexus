@@ -186,7 +186,7 @@ ORDER BY created_at;
 The seven templates (`mailbox/<address>`,
 since RDR-211 `board/<topic>`, `queue/<name>`,
 `lock/<resource>`, since RDR-220 `board/ci/<topic>`, since RDR-235 the
-literal `aspects`, and since bead nexus-mm7xj the engine-only `notice/memory/<project>`) ship as YAML in engine resources
+literal `aspects`, since bead nexus-mm7xj the engine-only `notice/memory/<project>`, and since RDR-265 the literal `session/state`) ship as YAML in engine resources
 (`service/src/main/resources/tuples/templates/`), loaded and validated at
 boot; a breach fails boot with the file and field
 named. Changing a template's shape is an engine-release event — the same
