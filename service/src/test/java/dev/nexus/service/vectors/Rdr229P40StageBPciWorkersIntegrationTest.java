@@ -140,6 +140,9 @@ class Rdr229P40StageBPciWorkersIntegrationTest {
         }
         try (Connection su = pg.createConnection("")) {
             if (shapeOrNull != null) {
+                if (dev.nexus.service.PgCatalogProbes.columnExists(org.jooq.impl.DSL.using(su, org.jooq.SQLDialect.POSTGRES), "nexus", "chunks", "collection")) {
+                    dev.nexus.service.datamove.P41RealDrop.apply(su);   // the drop move's real on_complete first (the chunk family's names, the redefined function bodies); the fixture's shape goes on top of it, as ImportTestEnv.startPostDrop does
+                }
                 Rdr229PostDropSchemaFixture.applyShapeOnly(shapeOrNull, su);
             }
             analyze(su);

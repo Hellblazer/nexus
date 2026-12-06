@@ -75,10 +75,11 @@ class P41DropMoveBootIntegrationTest {
                 var result = CompletionCheck.evaluate(ctx);
                 assertThat(result.labels().stream().filter(l -> l.label().equals(Rdr229SwapMove.validationLabel("catalog_document_chunks"))).findFirst()
                     .orElseThrow().status()).as("the manifest key reads complete under its new name").isEqualTo(CompletionCheck.Status.COMPLETE);
+                // The four stamp labels read INCOMPLETE here until stage B's column-aware read (nexus-p2m1x.34): their P3.1 CHECKs name the column the
+                // drop took with it. With stage B in the tree the check skips a CHECK whose name column is gone, so every label reads satisfied.
+                assertThat(result.labels()).as("non-vacuity: the check read its labels").isNotEmpty();
                 assertThat(result.labels().stream().filter(l -> !l.satisfied()).map(CompletionCheck.LabelState::label).toList())
-                    .as("the labels the check reads incomplete over the real drop (stage B's)")
-                    .containsExactlyInAnyOrder("rdr229-stamp-chunks", "rdr229-stamp-catalog_document_chunks", "rdr229-stamp-chunk_orphaned_at",
-                        "rdr229-stamp-topic_assignments");
+                    .as("no label reads incomplete over the real drop (stage B's column-aware read)").isEmpty();
                 assertThat(result.gate3Latched()).as("the latch row written before the drop is still what gate 3 reads").isTrue();
                 assertThat(world.liveId()).isPositive();
             }

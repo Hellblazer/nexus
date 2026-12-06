@@ -50,6 +50,8 @@ import java.util.TreeSet;
  * its POST5 row) and the POST5 md5s of {@code catalog_documents_owner_to_collection}, {@code catalog_reconcile_commit}, {@code document_restore} and
  * {@code document_trash} all change when Phase C's redefinitions land. The rows stay in the pin; only their md5 changes. Whichever of stage B and
  * Phase C lands second regenerates those rows (procedure below) and names the changeset in its commit.
+ * The combine of stage B and P4.1 B+C+D (nexus-p2m1x.34, .35) regenerated {@code rdr229_restamp} at POST2 and POST5 (to {@code 6eb86e8e06673d0b0f272374308a4fa3}): changeset
+ * vectors-092-rdr229-p41-restamp-dropped-column redefines it (a plain changeset, so it shows under {@code applyShapeOnly}).
  *
  * <p><b>The pin files</b> ({@code rdr229/p40b-stale-bodies-post2.tsv}, {@code -post5.tsv}): {@code identity<TAB>columns<TAB>md5 of the source}, sorted by
  * identity. A change to the set or to a row fails with the three differences named (appeared, gone, changed). To regenerate after a body is

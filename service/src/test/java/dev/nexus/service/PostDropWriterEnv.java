@@ -40,6 +40,11 @@ public final class PostDropWriterEnv implements AutoCloseable {
         return new PostDropWriterEnv(ImportTestEnv.startPostDrop(Rdr229PostDropSchemaFixture.Shape.POST5));
     }
 
+    /** POST2 as the drop move's real on_complete leaves it: the chunk family has lost its name columns, the registry's {@code superseded_by} and the other eleven remain. */
+    public static PostDropWriterEnv startPost2() throws Exception {
+        return new PostDropWriterEnv(ImportTestEnv.startPostDrop(Rdr229PostDropSchemaFixture.Shape.POST2));
+    }
+
     /** {@link #start}: kept for the tests that named it for the store with no stand-in column. */
     public static PostDropWriterEnv startBare() throws Exception {
         return start();

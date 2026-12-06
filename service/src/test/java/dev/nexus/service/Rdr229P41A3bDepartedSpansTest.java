@@ -102,8 +102,8 @@ class Rdr229P41A3bDepartedSpansTest {
         seed(pg, scope);
         if (shape != null) {
             try (Connection su = pg.createConnection("")) {
+                dev.nexus.service.datamove.P41RealDrop.apply(su);   // the real drop move first (the chunk family's names, the redefined trigger bodies), then the fixture's shape on top, as ImportTestEnv.startPostDrop
                 Rdr229PostDropSchemaFixture.applyShapeOnly(shape, su);
-                ImportTestEnv.dropStaleTriggers(su);
             }
         }
         return new Store(pg, ds, scope, new CatalogRepository(scope, LATCHED, RenameGuard.open()));

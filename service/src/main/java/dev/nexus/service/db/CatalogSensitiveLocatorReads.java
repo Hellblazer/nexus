@@ -55,16 +55,7 @@ public final class CatalogSensitiveLocatorReads {
     }
 
     /**
-     * The one statement: {@code fetchLimit} rows of (tumbler, source_uri, file_path, alias_of, physical_collection, sensitive,
-     * total), the caller passing {@code limit + 1}. Public so a plan-shape test can explain the exact statement.
-     */
-    public static Select<Record7<String, String, String, String, String, Boolean, Integer>> listQuery(
-            DSLContext ctx, String tenant, int fetchLimit) {
-        return listQuery(ctx, tenant, fetchLimit, CollectionKey.of(dev.nexus.service.datamove.Gate3.never()));
-    }
-
-    /**
-     * {@link #listQuery(DSLContext, String, int)} reading the collection by the key the install can run (RDR-229 P4.0 stage B, nexus-p2m1x.34): from
+     * The statement, reading the collection by the key the install can run (RDR-229 P4.0 stage B, nexus-p2m1x.34): from
      * gate 3 the registry's current label of the document's {@code physical_collection_id}, and no name column, which P4.1 drops.
      */
     public static Select<Record7<String, String, String, String, String, Boolean, Integer>> listQuery(

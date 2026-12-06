@@ -109,15 +109,12 @@ class CompletionCheckP41ManifestKeyTest {
             complete(ctx);
 
             CompletionCheck.Result after = CompletionCheck.evaluate(ctx);
-            // The four stamp labels read INCOMPLETE on any post-step-2 store: their P3.1 CHECKs name the column step 2 drops, so DROP COLUMN takes
-            // the CHECK with it and CompletionCheck reads "CHECK ... is missing" for a table that exists. That read is outside the manifest key
-            // (linda's condition 2 limits this change to the key's mapping) and is stage B's (T1 p41-phase-c); this pins the set so a fifth
-            // unsatisfied label, or the manifest key among them, fails here.
+            // The four stamp labels read INCOMPLETE on a post-step-2 store before stage B (nexus-p2m1x.34): their P3.1 CHECKs name the column step 2
+            // drops, so DROP COLUMN takes the CHECK with it and the old read said "CHECK ... is missing" for a table that exists. Stage B's column-aware
+            // read skips a CHECK whose name column is gone, so on the combined tree every label reads satisfied; a label that reads unsatisfied fails here.
+            assertThat(after.labels()).as("non-vacuity: the check read its labels").isNotEmpty();
             assertThat(after.labels().stream().filter(l -> !l.satisfied()).map(CompletionCheck.LabelState::label).toList())
-                .containsExactlyInAnyOrder("rdr229-stamp-chunks", "rdr229-stamp-catalog_document_chunks", "rdr229-stamp-chunk_orphaned_at",
-                    "rdr229-stamp-topic_assignments");
-            assertThat(after.labels().stream().filter(l -> !l.satisfied()).map(CompletionCheck.LabelState::why).toList())
-                .allSatisfy(why -> assertThat(why).startsWith("CHECK ").endsWith(" is missing"));
+                .as("no label reads unsatisfied on the post-drop fixture (the manifest key under its new name included)").isEmpty();
             assertThat(after.labels().stream().filter(l -> l.label().equals(Rdr229SwapMove.validationLabel(TABLE))).findFirst().orElseThrow().status())
                 .isEqualTo(CompletionCheck.Status.COMPLETE);
         } finally {

@@ -40,7 +40,7 @@ plain_search_768(p_query nexus.vector, p_collections text[], p_where jsonb, p_wh
 purge_trash(older_than interval)	collection	4828043e29aae45d719fe4dd1ce3072b
 quarantine_reattach_plan(p_tenant_id text, p_origin_collection text, p_quarantine_collection text, p_chashes text[], p_from_quarantine boolean)	collection	22875b1066e63162b3aa4011bb6103e2
 quarantine_restore_chunks(p_tenant_id text, p_origin_collection text, p_quarantine_collection text, p_chashes text[], p_actor text, p_source_audit_id bigint, p_dry_run boolean, p_reattach boolean)	collection	e3c1decd93a6ee1c44aa77a5ba37d354
-rdr229_restamp(p_table text)	collection,source_collection	bd9067027af1e8e176aee57c15f08173
+rdr229_restamp(p_table text)	collection,source_collection	6eb86e8e06673d0b0f272374308a4fa3
 reaper_expire_client_quarantine(p_tenant_id text, p_quarantine_collection text, p_origin_collection text, p_cutoff text, p_row_limit integer)	collection	4958c2863647bba7ed38dbfc6f1adbbb
 reaper_expire_quarantine(p_tenant_id text, p_quarantine_collection text, p_origin_collection text, p_cutoff text, p_row_limit integer)	collection	1b38bf5df4c0fcded5de36b85dbc774d
 reaper_quarantine_chunks(p_tenant_id text, p_collection text, p_quarantine_collection text, p_quarantined_at text, p_row_limit integer, p_grace interval, p_floor_fraction double precision, p_floor_min_chunks integer, p_dry_run boolean)	collection	eee942bb3f4d4cb92f3f6049eeedad97

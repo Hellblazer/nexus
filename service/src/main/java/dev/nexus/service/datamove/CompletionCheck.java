@@ -1183,6 +1183,7 @@ public final class CompletionCheck {
             // the constraint of its own table only
             if (r.value2().equals(tableOfTwin.get(twin))) {
                 out.putIfAbsent(twin, r.value3());
+                out.putIfAbsent(r.value1(), r.value3());   // and under the name it was found by: the drop move's own read (p41ManifestKey) asks for the new name
             }
         }
         return out;

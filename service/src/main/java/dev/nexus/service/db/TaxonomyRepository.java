@@ -1999,20 +1999,18 @@ public final class TaxonomyRepository {
 
     /** Return projection count by source_collection. */
     public List<Map<String, Object>> getProjectionCountsByCollection(String tenant) {
-        // ck() is read once, inside the tenant scope: the key and the label agree.
-        return tenantScope.withTenant(tenant, ctx -> projectionCountsQuery(ctx, tenant, ck()).fetch().map(r -> Map.of(
+        return tenantScope.withTenant(tenant, ctx -> projectionCountsQuery(ctx, tenant).fetch().map(r -> Map.of(
             "source_collection", r.get("source_collection", String.class),
             "count",             r.get("cnt", Integer.class))));
     }
 
-    /** The statement above under key {@code k}, its own method so a plan test explains the product's statement; the id key reads idx_ta_tenant_by_source_id's columns. */
-    public static ResultQuery<?> projectionCountsQuery(DSLContext ctx, String tenant, CollectionKey k) {
-        var sc = TOPIC_ASSIGNMENTS.SOURCE_COLLECTION;
+    /** The statement above, its own method so a plan test explains the product's statement; it reads idx_ta_tenant_by_source_id's columns and names no name column. */
+    public static ResultQuery<?> projectionCountsQuery(DSLContext ctx, String tenant) {
         var scId = TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID;
-        return ctx.select(k.label(tenant, sc, scId).as("source_collection"), count().as("cnt"))
+        return ctx.select(TaxonomyIdKey.label(tenant, scId).as("source_collection"), count().as("cnt"))
            .from(TOPIC_ASSIGNMENTS)
-           .where(TOPIC_ASSIGNMENTS.ASSIGNED_BY.eq("projection").and(k.present(sc, scId)))
-           .groupBy(k.key(sc, scId));
+           .where(TOPIC_ASSIGNMENTS.ASSIGNED_BY.eq("projection").and(scId.isNotNull()))
+           .groupBy(scId);
     }
 
     // ══════════════════════════════════════════════════════════════════════════

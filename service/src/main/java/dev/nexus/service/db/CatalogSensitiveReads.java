@@ -67,16 +67,7 @@ public final class CatalogSensitiveReads {
     }
 
     /**
-     * The one statement: {@code fetchLimit} rows of (tumbler, physical collection, total), the caller passing
-     * {@code limit + 1} (the extra row being how it knows more exist); the total is the same on every row. Public so a
-     * plan-shape test can explain the exact statement the route runs.
-     */
-    public static Select<Record3<String, String, Integer>> listQuery(DSLContext ctx, String tenant, int fetchLimit) {
-        return listQuery(ctx, tenant, fetchLimit, CollectionKey.of(dev.nexus.service.datamove.Gate3.never()));
-    }
-
-    /**
-     * {@link #listQuery(DSLContext, String, int)} reading the collection by the key the install can run (RDR-229 P4.0 stage B, nexus-p2m1x.34): from
+     * The statement, reading the collection by the key the install can run (RDR-229 P4.0 stage B, nexus-p2m1x.34): from
      * gate 3 the registry's current label of the document's {@code physical_collection_id}, and no name column, which P4.1 drops.
      */
     public static Select<Record3<String, String, Integer>> listQuery(DSLContext ctx, String tenant, int fetchLimit, CollectionKey key) {

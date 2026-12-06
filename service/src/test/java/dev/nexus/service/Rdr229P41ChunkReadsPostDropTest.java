@@ -43,7 +43,7 @@ import org.testcontainers.containers.PostgreSQLContainer;
  * read through the repositories. A read that still names a dropped column fails 42703, the red these tests start from.
  *
  * <p>Read paths only: the write routes and the manifest statement triggers still name the columns until P4.1 Phase C and A3b (the fixture's
- * class comment), so the surviving triggers of the manifest are dropped as {@link ImportTestEnv#dropStaleTriggers} does and the manifest legs
+ * class comment), so the store takes the drop move's real {@code on_complete} ({@code P41RealDrop}) before the shape, and the manifest legs
  * here are the diff's reads and its DELETE.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -92,8 +92,8 @@ class Rdr229P41ChunkReadsPostDropTest {
             DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
             PgContainerHelper.ensureTenantPartitions(ctx, TENANT);
             Rdr229RenameSeeds.full(ctx, TENANT, COLL);
+            dev.nexus.service.datamove.P41RealDrop.apply(su);   // the real drop move first (the chunk family's names, the redefined trigger bodies), then the fixture's shape on top, as ImportTestEnv.startPostDrop
             Rdr229PostDropSchemaFixture.applyShapeOnly(shape, su);
-            ImportTestEnv.dropStaleTriggers(su);
         }
         var cfg = new HikariConfig();
         cfg.setJdbcUrl(pg.getJdbcUrl());

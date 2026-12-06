@@ -76,6 +76,8 @@ class Rdr229ByIdRoutingRunsNoNameKeptFunctionIntegrationTest {
     private static final String TOMB = "knowledge__p41route__minilm-l6-v2-384__v1";
     private static final String DISPOSITIONS = "rdr229/p35b-reader-dispositions.tsv";
     private static final int NAME_KEPT_FUNCTIONS = 41;
+    /** The chash {@link CollectionRouteCensus}'s chunk routes write and read ({@code HEX} there). */
+    private static final String CENSUS_CHASH = "0000000000000000000000000000000000000000000000000000000000000001";
     private static final Duration FLOOR_WAIT = Duration.ofSeconds(180);
 
     Rdr229LatchedStore store;
@@ -105,6 +107,9 @@ class Rdr229ByIdRoutingRunsNoNameKeptFunctionIntegrationTest {
         // the store, shaped and booted: the engine stopped, the counter on for the sessions the restarted engine opens, step 2's schema applied
         store.stopEngine();
         try (Connection su = store.superuser()) {
+            if (dev.nexus.service.PgCatalogProbes.columnExists(org.jooq.impl.DSL.using(su, org.jooq.SQLDialect.POSTGRES), "nexus", "chunks", "collection")) {
+                dev.nexus.service.datamove.P41RealDrop.apply(su);   // the drop move's real on_complete first (the chunk family's names, the redefined function bodies); the fixture's shape goes on top of it, as ImportTestEnv.startPostDrop does
+            }
             PgContainerHelper.runSuperuserTestChangelog(su, "db/changelog-test/db.changelog-test-p40b-track-functions.xml",
                 "databasechangelog_test_p40b_track", Map.of());
             Rdr229PostDropSchemaFixture.apply(Shape.POST2, su);
@@ -141,6 +146,12 @@ class Rdr229ByIdRoutingRunsNoNameKeptFunctionIntegrationTest {
         // pass two: the 41 renamed away; a route that reaches one fails, so every status is the first pass's
         store.stopEngine();
         try (Connection su = store.superuser()) {
+            // Pass one's writes now succeed (the drop's Phase C redefined the manifest triggers), so the census's chunk write left its chunk in the
+            // tenant, and /resolve_chash answers tenant-wide: remove it, so both passes see the same tenant (before Phase C the write failed 42703 in both).
+            int scrubbed = DSL.using(su, org.jooq.SQLDialect.POSTGRES).deleteFrom(dev.nexus.service.jooq.nexus.Tables.CHUNKS)
+                .where(dev.nexus.service.jooq.nexus.Tables.CHUNKS.TENANT_ID.eq(TENANT))
+                .and(dev.nexus.service.jooq.nexus.Tables.CHUNKS.CHASH.eq(java.util.HexFormat.of().parseHex(CENSUS_CHASH))).execute();
+            System.err.println("p41_routing scrubbed_census_chunks=" + scrubbed);
             PgContainerHelper.runSuperuserTestChangelog(su, "db/changelog-test/db.changelog-test-p40b-rename-name-kept.xml",
                 "databasechangelog_test_p40b_rename", Map.of("names", String.join(",", names)));
             assertThat(languagesOf(DSL.using(su, org.jooq.SQLDialect.POSTGRES), names)).as("none of the 41 is left under its name").isEmpty();

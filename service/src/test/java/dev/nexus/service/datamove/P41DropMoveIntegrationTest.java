@@ -699,14 +699,13 @@ class P41DropMoveIntegrationTest {
     }
 
     /**
-     * The registry delete on the store the move leaves. STRICT EXPECTED FAILURE: {@code CatalogRepository#deleteCollectionTxn} still reads
-     * {@code chunks.collection} (its step 1), which the move dropped, so the delete fails with 42703. The Java half is P4.0 stage B (G0 of the
-     * plan: every read of the 17 name columns id-only), which is not in this base; Phase C is not mergeable ahead of it. The test pins the failure
-     * and goes red when stage B lands, the cue to replace it with the end-to-end assertions below it.
+     * The registry delete on the store the move leaves. This was the strict expected failure of the base without P4.0 stage B (nexus-p2m1x.34):
+     * {@code CatalogRepository#deleteCollectionTxn} read {@code chunks.collection}, which the move dropped, and failed with 42703. With stage B's
+     * id-only reads in the tree it runs to the end: the collection's registry row, its chunks and its orphan rows go.
      */
     @Test
     @Order(21)
-    void deleteCollectionOnTheStoreTheMoveLeavesFailsOnTheDroppedColumnUntilStageBLands_strictExpectedFailure() throws Exception {
+    void deleteCollectionOnTheStoreTheMoveLeavesRunsToTheEnd() throws Exception {
         requireDropped();
         String t = "p41-del";
         String c = docs("del");
@@ -727,20 +726,11 @@ class P41DropMoveIntegrationTest {
         cfg.setAutoCommit(true);
         try (var svc = new com.zaxxer.hikari.HikariDataSource(cfg)) {
             var repo = new CatalogRepository(new dev.nexus.service.db.TenantScope(svc));
-            assertThatThrownBy(() -> repo.deleteCollection(t, c)).as("stage B (P4.0, .34) is not in this base: when it is, this delete works")
-                .satisfies(e -> {
-                    // 42703 undefined_column (the SQLState, not the message text), for the dropped chunks.collection
-                    org.postgresql.util.PSQLException psql = null;
-                    for (Throwable x = e; x != null && psql == null; x = x.getCause()) {
-                        if (x instanceof org.postgresql.util.PSQLException p) psql = p;
-                    }
-                    assertThat((Object) psql).as("a database error is the cause").isNotNull();
-                    assertThat(psql.getSQLState()).as("undefined_column").isEqualTo("42703");
-                    assertThat(psql.getMessage()).as("the column the server names").contains("chunks.collection");
-                });
+            assertThat(repo.deleteCollection(t, c)).as("the delete's counts, not a 42703 on chunks.collection").isNotNull();
         }
-        assertThat(ctx.fetchCount(CHUNKS, CHUNKS.TENANT_ID.eq(t))).as("the refused delete rolled back: nothing was removed").isEqualTo(2);
-        assertThat(ctx.fetchCount(CATALOG_COLLECTIONS, CATALOG_COLLECTIONS.TENANT_ID.eq(t), CATALOG_COLLECTIONS.COLLECTION_ID.eq(cid))).isEqualTo(1);
+        assertThat(ctx.fetchCount(CATALOG_COLLECTIONS, CATALOG_COLLECTIONS.TENANT_ID.eq(t), CATALOG_COLLECTIONS.COLLECTION_ID.eq(cid)))
+            .as("the registry row is gone").isZero();
+        assertThat(ctx.fetchCount(CHUNKS, CHUNKS.TENANT_ID.eq(t), CHUNKS.COLLECTION_ID.eq(cid))).as("the collection's chunks are gone").isZero();
     }
 
     /**

@@ -6,7 +6,6 @@ import dev.nexus.service.BootWorkRegistry;
 import dev.nexus.service.PgContainerHelper;
 import dev.nexus.service.datamove.IdUniqueIndexPass;
 import dev.nexus.service.db.AdminConnection;
-import dev.nexus.service.db.CollectionKey;
 import dev.nexus.service.db.TaxonomyRepository;
 import dev.nexus.service.db.TenantScope;
 import org.jooq.impl.DSL;
@@ -84,7 +83,7 @@ class TopicProjectionCountsPlanIntegrationTest extends PciIdIndexSupport {
     private String plan(String tenant) {
         return new TenantScope(svcDs).withTenant(tenant, ctx -> {
             dev.nexus.service.db.PgSession.disableJit(ctx);
-            return PgContainerHelper.explainPlan(ctx, TaxonomyRepository.projectionCountsQuery(ctx, tenant, CollectionKey.of(() -> true)));
+            return PgContainerHelper.explainPlan(ctx, TaxonomyRepository.projectionCountsQuery(ctx, tenant));
         });
     }
 
@@ -148,7 +147,7 @@ class TopicProjectionCountsPlanIntegrationTest extends PciIdIndexSupport {
 
     /**
      * The endpoint's reader is the statement this test explains (F1, nexus-p2m1x.35 review). A static method cannot be intercepted, and a behavioural pin would need the
-     * whole endpoint, so this is a source-level pin on the one call: {@code getProjectionCountsByCollection} must read through {@code projectionCountsQuery} with {@code ck()}.
+     * whole endpoint, so this is a source-level pin on the one call: {@code getProjectionCountsByCollection} must read through {@code projectionCountsQuery} and no collection key (the statement is id-only).
      */
     @Test
     void theProjectionCountsReader_goesThroughTheStatementThisPlanExplains() throws Exception {
@@ -158,6 +157,6 @@ class TopicProjectionCountsPlanIntegrationTest extends PciIdIndexSupport {
         int end = src.indexOf("\n    }\n", at);
         assertThat(end).as("the reader's body closes").isGreaterThan(at);
         assertThat(src.substring(at, end)).as("the reader calls the statement the plan explains, with the id key")
-            .contains("projectionCountsQuery(ctx, tenant, ck())");
+            .contains("projectionCountsQuery(ctx, tenant)");
     }
 }

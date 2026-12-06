@@ -38,9 +38,8 @@ import org.testcontainers.containers.PostgreSQLContainer;
  * trigger fills it), POST2 and POST5 of {@link Rdr229PostDropSchemaFixture}; each writes a new chunk, then writes it again under other text so
  * the conflict arm runs, and asserts the row, not a bare success.
  *
- * <p>The method is private and is called by reflection: the public route also writes the manifest rows, whose statement triggers are group 1 (SQL
- * function bodies awaiting RDR-229 P4.1 Phase C) and fail with 42703 on every manifest insert of POST2 and POST5, so a test through the route
- * could not see this upsert's own result there.
+ * <p>The method is private and is called by reflection, so the result is the upsert's own: the public route also writes the manifest rows, whose
+ * insert has its own test ({@code Rdr229P41A3bCatalogRepoWritersTest}). The store takes the drop move's real {@code on_complete} before the shape.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class Rdr229P41CatalogChunkUpsertPostDropTest {
@@ -82,8 +81,8 @@ class Rdr229P41CatalogChunkUpsertPostDropTest {
             PgContainerHelper.ensureTenantPartitions(ctx, TENANT);
             PgContainerHelper.insertCollection(ctx, TENANT, COLL);
             if (shape != null) {
+                dev.nexus.service.datamove.P41RealDrop.apply(su);   // the real drop move first (the chunk family's names, the redefined trigger bodies), then the fixture's shape on top, as ImportTestEnv.startPostDrop
                 Rdr229PostDropSchemaFixture.applyShapeOnly(shape, su);
-                ImportTestEnv.dropStaleTriggers(su);
             }
         }
         var cfg = new HikariConfig();

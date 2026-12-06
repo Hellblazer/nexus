@@ -194,14 +194,23 @@ final class ManifestReplace {
                 }
             }
             if (!keys.isEmpty()) {
-                // The order is the manifest triggers' (stamp_chunks_on_manifest_delete and _update lock the chunk rows ORDER BY tenant_id,
-                // collection, chash, the collection's name): the registry's label of the id, then the id (two ids that share a label), then
-                // chash. Id order alone could lock two collections' rows the other way round from a trigger of a concurrent statement,
-                // and the two would deadlock. The label is the stored name until a rename leaves one stale (a rename holds the guard).
+                // The order is the manifest triggers': stamp_chunks_on_manifest_delete and _update lock the chunk rows ORDER BY tenant_id, then
+                // the chunk's collection NAME (vectors-077) until the drop move's on_complete redefines them, then its collection_id (P4.1 step 2).
+                // Before the drop: the registry's label of the id, then the id (two ids that share a label), then chash. After it: the id, then chash,
+                // because a pre-lock in label order against a trigger in id order, in a concurrent statement, deadlocks (40P01) when the two orders
+                // disagree (a renamed collection). The state is read here, with the chunk table not yet locked by this statement: the drop's DROP COLUMN
+                // takes ACCESS EXCLUSIVE on chunks, so once this transaction holds a chunk row the state cannot change under it.
+                final boolean idOrder = !dev.nexus.service.datamove.CompletionCheck.columnExists(ctx, "chunks", "collection");
+                List<org.jooq.OrderField<?>> order = new ArrayList<>();
+                order.add(CHUNKS.TENANT_ID);
+                if (!idOrder) {
+                    order.add(CollectionSelector.labelOf(CHUNKS.TENANT_ID, CHUNKS.COLLECTION_ID));
+                }
+                order.add(CHUNKS.COLLECTION_ID);
+                order.add(CHUNKS.CHASH);
                 ctx.selectOne().from(CHUNKS)
                     .where(DSL.row(CHUNKS.TENANT_ID, CHUNKS.COLLECTION_ID, CHUNKS.CHASH).in(keys))
-                    .orderBy(CHUNKS.TENANT_ID, CollectionSelector.labelOf(CHUNKS.TENANT_ID, CHUNKS.COLLECTION_ID), CHUNKS.COLLECTION_ID,
-                        CHUNKS.CHASH)
+                    .orderBy(order)
                     .forNoKeyUpdate()
                     .fetch();
             }
