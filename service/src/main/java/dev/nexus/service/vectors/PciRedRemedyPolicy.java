@@ -13,8 +13,9 @@ import dev.nexus.service.db.PgSession;
  * {@code canary-remedy-pick} ("bob runs a read-only check; I set the switch from what it shows"), from a read-only production
  * read (T2 {@code conexus/canary-1-87-pci-read-2026-12-06}). Sam did not choose REBUILD; the read measured the canary only at the
  * current (16,64), never under a remedy's settings. The read: the leaf of {@code code__1-87}, about 110,847 rows, sat at (16,64) with
- * ring recall 0.954 at ef 600 and 0.966 at ef 1000, where the ring holds served search vectors; recall over the document vectors
- * was 1.0; and exact routing cost 565 ms p50 against 14 to 19 ms for the graph, so {@link Remedy#EXACT_ROUTE} was not chosen.
+ * ring recall 0.954 at ef 600 and 0.966 at ef 1000 on 10 of the ring's 32 queries (7 red at both, minimum 0.825 and 0.875), where the
+ * ring holds served search vectors; recall over the document vectors was 1.0; and exact routing cost 565 ms p50 warm (14.3 s for the cold
+ * first query), so {@link Remedy#EXACT_ROUTE} was not chosen. No canary ran at any remedy's settings, because a rebuild is a write.
  * Setting {@link #REMEDY} is the whole change; {@link Remedy#NONE} is the earlier behaviour (the anchor records
  * {@code red_unfixed} and the engine stops rebuilding the index) and stays selectable through
  * {@link #overrideForTests}.
@@ -22,7 +23,8 @@ import dev.nexus.service.db.PgSession;
  * <ul>
  *   <li>{@link Remedy#REBUILD}: rebuild once at {@link #REBUILD_M} and {@link #REBUILD_EF_CONSTRUCTION}
  *       ({@link PciBuilderSession.Pass#rebuildAt}), record the parameters in the anchor, and re-measure. Green ends it; red
- *       again records {@code red_unfixed} with the reason {@code rebuild_exhausted}.
+ *       again is held as {@code red_unfixed} with the reason {@code rebuild_exhausted}, visible today only in the engine log
+ *       ({@code pci_red_after_reindex} WARN) and in the anchor. Whether the rebuild cures the ring is unmeasured.
  *   <li>{@link Remedy#EXACT_ROUTE}: record an {@code exact_route} in the anchor ({@link PciExactRoute}), so the search router
  *       sends a statement over this collection exact up to {@link #EXACT_ROUTE_MAX_ROWS} rows. A collection over that bound
  *       records {@code red_unfixed} with the reason {@code too_large_for_exact}.
