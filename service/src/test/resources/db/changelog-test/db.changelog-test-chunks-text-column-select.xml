@@ -7,8 +7,11 @@
     StoreGetIncludeColumnPrivilegeTest revokes the table-level SELECT through jOOQ first, so this column-level
     grant leaves a read that names chunk_text failing with "permission denied",
     while a read that never names it carries on. That is the behavioural proof that a metadata-only store-get
-    does not read the chunk text in the statement it runs. The column list is every column of nexus.chunks at
-    this schema; a column added later is simply not granted, which only matters to a read that names it.
+    does not read the chunk text in the statement it runs. The column list is read from pg_attribute when the
+    changeset runs: every live column of nexus.chunks but chunk_text. It was a fixed list once, and a column added
+    later went ungranted: when RDR-229 P4.0 stage B made store-get select by chunks.collection_id (added by
+    vectors-068), the metadata-only reads failed "permission denied" on that column, not on chunk_text, and the
+    test read as a chunk_text leak. A list read at run time also survives P4.1's drop of chunks.collection.
     Run by that test directly; runAlways, bookkeeping in its own table. ${role} is a fixed test literal, never
     input.
 -->
@@ -19,10 +22,15 @@
         http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
 
     <changeSet id="chunks-text-column-select" author="nexus-f3yqd" runAlways="true">
-        <sql>
-            GRANT SELECT (tenant_id, collection, chash, embedding_384, embedding_768, embedding_1024, chunk_tsv,
-                          metadata, created_at, retention, last_written_at, embedding_model)
-                ON nexus.chunks TO ${role}
+        <sql splitStatements="false" stripComments="false">
+            DO $g$
+            DECLARE cols text;
+            BEGIN
+                SELECT string_agg(quote_ident(attname), ', ' ORDER BY attnum) INTO cols
+                  FROM pg_attribute
+                 WHERE attrelid = 'nexus.chunks'::regclass AND attnum > 0 AND NOT attisdropped AND attname &lt;&gt; 'chunk_text';
+                EXECUTE format('GRANT SELECT (%s) ON nexus.chunks TO %I', cols, '${role}');
+            END $g$;
         </sql>
     </changeSet>
 </databaseChangeLog>
