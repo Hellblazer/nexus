@@ -8,7 +8,6 @@ import dev.nexus.service.db.PgSession.PciSettings;
 import dev.nexus.service.vectors.PciCatalog.Leaf;
 import dev.nexus.service.vectors.PciReconcilePlanner.RegistryRow;
 import org.jooq.DSLContext;
-import org.jooq.Field;
 import org.jooq.exception.DataAccessException;
 import org.jooq.impl.DSL;
 import org.slf4j.Logger;
@@ -190,15 +189,22 @@ final class PciIdBuilds {
      * not filtered by row-level security, and another tenant's live row of the same name would mask this leaf's NOT_IN_REGISTRY drop.
      */
     static List<RegistryRow> registry(DSLContext tx, String tenant, String model) {
-        // RDR-229 P4.0 stage B (nexus-p2m1x.34): by superseded_by_id once superseded_by is gone or its CHECK is VALID behind the latch (see
-        // PciGate3Coverage#registry); the planner reads the value only as empty or not, so the id's text stands for the name's.
-        boolean idOnly = CompletionCheck.registryIdOnly(tx);
-        Field<Object> superseded = DSL.field(DSL.name(idOnly ? "superseded_by_id" : "superseded_by"));
-        return tx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.LIFECYCLE_STATE, superseded, CATALOG_COLLECTIONS.COLLECTION_ID)
+        // RDR-229 P4.0 stage B (nexus-p2m1x.34): two arms (see PciGate3Coverage#registry). The planner reads the value only as empty or not, so the
+        // id's text stands for the name's. The superseded_by arm runs only before the latch or while the column exists.
+        if (CompletionCheck.registryIdOnly(tx)) {
+            return tx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.LIFECYCLE_STATE, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID,
+                    CATALOG_COLLECTIONS.COLLECTION_ID)
+                .from(CATALOG_COLLECTIONS)
+                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))
+                .and(CATALOG_COLLECTIONS.EMBEDDING_MODEL.eq(model))
+                .fetch(r -> new RegistryRow(r.value1(), r.value2(), r.value3() == null ? null : r.value3().toString(), r.value4()));
+        }
+        return tx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.LIFECYCLE_STATE,
+                CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.COLLECTION_ID)
             .from(CATALOG_COLLECTIONS)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))
             .and(CATALOG_COLLECTIONS.EMBEDDING_MODEL.eq(model))
-            .fetch(r -> new RegistryRow(r.value1(), r.value2(), r.value3() == null ? null : r.value3().toString(), r.value4()));
+            .fetch(r -> new RegistryRow(r.value1(), r.value2(), r.value3(), r.value4()));
     }
 
     /**
@@ -235,6 +241,28 @@ final class PciIdBuilds {
     }
 
     /**
+     * The id of the registry row a label names, as a read of the label resolves it: the row that holds the label now (live, not superseded),
+     * else the newest tombstone (the highest id); null when no row bears the label or the row read has no id. The rows are the leaf's
+     * (tenant, model) registry already in hand, so a count by id needs no second read of the registry.
+     */
+    static Long idOfLabel(Collection<RegistryRow> registry, String label) {
+        Long live = null;
+        Long newest = null;
+        for (RegistryRow row : registry) {
+            if (!row.name().equals(label) || row.collectionId() == null) {
+                continue;
+            }
+            if (row.live() && !row.superseded()) {
+                live = row.collectionId();
+            }
+            if (newest == null || row.collectionId() > newest) {
+                newest = row.collectionId();
+            }
+        }
+        return live != null ? live : newest;
+    }
+
+    /**
      * The leaf's plan with the id half ({@link PciReconcilePlanner#planWithIds}): the null-id read is {@link #nullIdCollections} and the recount of
      * the ids' candidates is {@link PciLeafCounting#count} capped at {@code rankCap}, both in the counting transaction {@code tx}.
      */
@@ -263,7 +291,7 @@ final class PciIdBuilds {
             public Map<String, Integer> recount(Collection<String> collections) {
                 Map<String, Integer> out = new HashMap<>();
                 collections.forEach(c ->
-                    out.put(c, PciLeafCounting.count(tx, dimension, c, leaf.model(), leaf.tenant(), rankCap, readGate)));
+                    out.put(c, PciLeafCounting.count(tx, dimension, c, idOfLabel(registry, c), leaf.model(), leaf.tenant(), rankCap, readGate)));
                 return out;
             }
         }, gate3);

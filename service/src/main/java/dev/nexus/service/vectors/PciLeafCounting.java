@@ -76,4 +76,30 @@ final class PciLeafCounting {
             .fetchOne(0, Integer.class);
         return n == null ? 0 : n;
     }
+
+    /**
+     * {@link #count(DSLContext, int, String, String, String, int, Gate3)} for a caller that holds the registry row: once {@code gate3} holds, the rows
+     * are read by {@code collectionId} itself, with no label to resolve (RDR-229 P4.0 stage B, nexus-p2m1x.34: the label's resolution reads the
+     * registry's {@code superseded_by}, which P4.1 drops). A null id is no collection and counts zero, never a fall back to the name. Before the
+     * gate holds, the name path of the form above.
+     */
+    static int count(DSLContext tx, int dim, String collection, Long collectionId, String model, String tenant, int cap, Gate3 gate3) {
+        if (!gate3.holds()) {
+            return count(tx, dim, collection, model, tenant, cap, Gate3.never());
+        }
+        if (collectionId == null) {
+            return 0;
+        }
+        DimTables.ChunkTable ch = DimTables.CHUNKS.get(dim);
+        Integer n = tx.selectCount()
+            .from(tx.selectOne()
+                .from(ch.table())
+                .where(ch.embeddingModel().eq(model))
+                .and(ch.tenantId().eq(tenant))
+                .and(ch.collectionId().eq(collectionId))
+                .limit(cap + 1)
+                .asTable("probe"))
+            .fetchOne(0, Integer.class);
+        return n == null ? 0 : n;
+    }
 }

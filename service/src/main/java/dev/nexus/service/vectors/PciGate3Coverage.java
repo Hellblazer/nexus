@@ -9,7 +9,6 @@ import dev.nexus.service.vectors.PciCatalog.Index;
 import dev.nexus.service.vectors.PciCatalog.Leaf;
 import dev.nexus.service.db.PgSession;
 import org.jooq.DSLContext;
-import org.jooq.Field;
 import org.jooq.impl.DSL;
 import org.jooq.impl.SQLDataType;
 import org.slf4j.Logger;
@@ -193,26 +192,37 @@ final class PciGate3Coverage implements CompletionCheck.Gate3Source {
         return Optional.of(new CompletionCheck.IdIndexCoverage(required, covered, invalid, false, false, anyInvalid));
     }
 
+    private static void put(Map<String, Reg> out, String name, Long id, String state, boolean superseded) {
+        if (id != null) {
+            out.put(name, new Reg(name, id, "live".equals(state), superseded));
+        }
+    }
+
     /** The registry rows of (tenant, model) by name, read with the tenant bound on the check's session and cleared after. */
     private static Map<String, Reg> registry(DSLContext ctx, String model, String tenant) {
         bindTenant(ctx, tenant);
         try {
             Map<String, Reg> out = new HashMap<>();
-            // RDR-229 P4.0 stage B (nexus-p2m1x.34): a tombstone is read as one by superseded_by_id once superseded_by is gone (P4.1 step 5 drops
-            // it) or its CHECK is VALID behind the latch (the two then agree); before that, by superseded_by as before. Untyped fields: the
-            // generated column of the dropped name would raise 42703 on a store past the drop.
-            Field<Object> superseded = DSL.field(DSL.name(CompletionCheck.registryIdOnly(ctx) ? "superseded_by_id" : "superseded_by"));
-            ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.COLLECTION_ID, CATALOG_COLLECTIONS.LIFECYCLE_STATE, superseded)
-                .from(CATALOG_COLLECTIONS)
-                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))   // required: the admin role may read every tenant's rows
-                .and(CATALOG_COLLECTIONS.EMBEDDING_MODEL.eq(model))
-                .fetch()
-                .forEach(r -> {
-                    if (r.value2() != null) {
-                        out.put(r.value1(), new Reg(r.value1(), r.value2(), "live".equals(r.value3()),
-                            r.value4() != null && !r.value4().toString().isEmpty()));
-                    }
-                });
+            // RDR-229 P4.0 stage B (nexus-p2m1x.34): two arms. A tombstone is read as one by superseded_by_id once superseded_by is gone (P4.1 step 5
+            // drops it) or its CHECK is VALID behind the latch (the two then agree); before that, by superseded_by as before. The superseded_by arm
+            // runs only before the latch or while the column exists, so a store past the drop never names it.
+            if (CompletionCheck.registryIdOnly(ctx)) {
+                ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.COLLECTION_ID, CATALOG_COLLECTIONS.LIFECYCLE_STATE,
+                        CATALOG_COLLECTIONS.SUPERSEDED_BY_ID)
+                    .from(CATALOG_COLLECTIONS)
+                    .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))   // required: the admin role may read every tenant's rows
+                    .and(CATALOG_COLLECTIONS.EMBEDDING_MODEL.eq(model))
+                    .fetch()
+                    .forEach(r -> put(out, r.value1(), r.value2(), r.value3(), r.value4() != null));
+            } else {
+                ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.COLLECTION_ID, CATALOG_COLLECTIONS.LIFECYCLE_STATE,
+                        CATALOG_COLLECTIONS.SUPERSEDED_BY)
+                    .from(CATALOG_COLLECTIONS)
+                    .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))   // required: the admin role may read every tenant's rows
+                    .and(CATALOG_COLLECTIONS.EMBEDDING_MODEL.eq(model))
+                    .fetch()
+                    .forEach(r -> put(out, r.value1(), r.value2(), r.value3(), r.value4() != null && !r.value4().isEmpty()));
+            }
             return out;
         } finally {
             bindTenant(ctx, "");
@@ -281,10 +291,9 @@ final class PciGate3Coverage implements CompletionCheck.Gate3Source {
                     if (!clock.instant().isBefore(until)) {
                         throw new IllegalStateException("the near-latch scan ran out of its budget of " + SCAN_BUDGET + ": unknown");
                     }
-                    // the probe by the collection's id from the latch (the selection resolves the label live-first), by name before it
-                    Integer n = PgVectorRepository.probeSelectedRowsQuery(tx, dim, CollectionSelector.of(readGate, tx, leaf.tenant(), r.name()),
-                            leaf.model(), leaf.tenant(), b).fetchOne(0, Integer.class);
-                    if (n != null && n >= b) {
+                    // the probe by the registry row's own id from the latch (no label to resolve: the row is in hand), by name before it
+                    int n = PciLeafCounting.count(tx, dim, r.name(), r.id(), leaf.model(), leaf.tenant(), b, readGate);
+                    if (n >= b) {
                         qualifying.add(r);
                         counted.put(r.name(), n);
                     }
@@ -297,7 +306,7 @@ final class PciGate3Coverage implements CompletionCheck.Gate3Source {
                         if (!clock.instant().isBefore(until)) {
                             throw new IllegalStateException("the near-latch scan ran out of its budget of " + SCAN_BUDGET + ": unknown");
                         }
-                        counted.put(r.name(), PciLeafCounting.count(tx, dim, r.name(), leaf.model(), leaf.tenant(), rankCap, readGate));
+                        counted.put(r.name(), PciLeafCounting.count(tx, dim, r.name(), r.id(), leaf.model(), leaf.tenant(), rankCap, readGate));
                     }
                     qualifying.sort(java.util.Comparator.<Reg>comparingInt(r -> counted.get(r.name())).reversed()
                         .thenComparing(Reg::name));

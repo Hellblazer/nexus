@@ -634,9 +634,13 @@ service/src/main/java/dev/nexus/service/vectors/ManifestLabelStage.java	1198	cat
 service/src/main/java/dev/nexus/service/vectors/PciAnchorReads.java	154	chunks	collection	where	helper	-
 service/src/main/java/dev/nexus/service/vectors/PciAnchorReads.java	170	chunks	collection	where	helper	-
 service/src/main/java/dev/nexus/service/vectors/PciBuilderSession.java	118	?	collection	where	sql	0 candidate tables in the SQL text
-service/src/main/java/dev/nexus/service/vectors/PciGate3Coverage.java	205	catalog_collections	name	select	jooq	-
-service/src/main/java/dev/nexus/service/vectors/PciIdBuilds.java	170	chunks	collection	where	jooq	-
-service/src/main/java/dev/nexus/service/vectors/PciIdBuilds.java	197	catalog_collections	name	select	jooq	-
+service/src/main/java/dev/nexus/service/vectors/PciGate3Coverage.java	210	catalog_collections	name	select	jooq	-
+service/src/main/java/dev/nexus/service/vectors/PciGate3Coverage.java	218	catalog_collections	name	select	jooq	-
+service/src/main/java/dev/nexus/service/vectors/PciGate3Coverage.java	219	catalog_collections	superseded_by	select	jooq	-
+service/src/main/java/dev/nexus/service/vectors/PciIdBuilds.java	169	chunks	collection	where	jooq	-
+service/src/main/java/dev/nexus/service/vectors/PciIdBuilds.java	195	catalog_collections	name	select	jooq	-
+service/src/main/java/dev/nexus/service/vectors/PciIdBuilds.java	202	catalog_collections	name	select	jooq	-
+service/src/main/java/dev/nexus/service/vectors/PciIdBuilds.java	203	catalog_collections	superseded_by	select	jooq	-
 service/src/main/java/dev/nexus/service/vectors/PciLeafCounting.java	73	chunks	collection	where	helper	-
 service/src/main/java/dev/nexus/service/vectors/PciQueryRingReader.java	65	canary_query_ring	collection	where	jooq	-
 service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	877	catalog_document_chunks	collection	where	jooq	-
