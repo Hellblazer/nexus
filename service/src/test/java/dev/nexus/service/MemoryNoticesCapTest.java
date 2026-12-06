@@ -9,6 +9,8 @@ import dev.nexus.service.db.MemoryNotices.Change;
 import dev.nexus.service.db.MemoryNotices.Op;
 import dev.nexus.service.tuples.NoticeCapRegistry;
 import dev.nexus.service.tuples.TemplateRegistry;
+import org.jooq.DSLContext;
+import org.jooq.impl.DSL;
 import org.junit.jupiter.api.Test;
 
 import java.time.OffsetDateTime;
@@ -34,7 +36,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * the cap at once leave one; a lock the reconcile cannot take in two seconds fails the reconcile and never the write; and
  * {@code lock_timeout} is what it was before the post. Phase 1 review (bead nexus-mm7xj.7): the 2 s bound covers the main
  * notice inserts too (an expiry is {@code memory_notice_failed} and the write commits) and stays through the reconcile
- * insert, and two stopped projects take their reconcile locks in one order, whichever order the changes came in.
+ * insert, and two stopped projects take their reconcile locks in one order, whichever order the changes came in. A caller
+ * that set its own {@code lock_timeout} (7 s, above the 2 s the post runs at) gets 7 s back whichever way the post ends:
+ * a notice that went in, a reconcile that went in, a failed notice insert and a failed reconcile.
  */
 class MemoryNoticesCapTest extends MemoryNoticeHarness {
 
@@ -295,5 +299,69 @@ class MemoryNoticesCapTest extends MemoryNoticeHarness {
 
         assertThat(probe.attempts.stream().filter(c -> c.op() == Op.RECONCILE).map(Change::project).toList())
             .as("sorted by project, so two writers lock in one order").containsExactly("asks", "threads");
+    }
+
+    /** The caller's own {@code lock_timeout} (7 s), set before the post, and what is left of it after the post returns. */
+    private String lockTimeoutAfterPostUnderACallersSevenSeconds(String t, Set<String> expectedPosted) {
+        return scope.withTenant(t, ctx -> {
+            ctx.execute("SET LOCAL lock_timeout = '7s'");
+            assertThat(lockTimeout(ctx)).as("the caller's own setting, before the post").isEqualTo("7s");
+            Set<String> posted = notices.post(ctx, t, List.of(
+                new Change("threads", title("own"), Op.UPSERT, OffsetDateTime.now(ZoneOffset.UTC))));
+            assertThat(posted).isEqualTo(expectedPosted);
+            return lockTimeout(ctx);
+        });
+    }
+
+    @Test
+    void aCallersOwnLockTimeoutIsBackAfterAPostThatPostedItsNotice() {
+        String t = tenant();
+
+        String after = lockTimeoutAfterPostUnderACallersSevenSeconds(t, Set.of("notice/memory/threads"));
+
+        assertThat(after).as("7 s, not the 2 s the post ran at and not the server default").isEqualTo("7s");
+        assertThat(logLines("memory_notice_failed")).isEmpty();
+    }
+
+    @Test
+    void aCallersOwnLockTimeoutIsBackAfterAPostThatReachedTheCapAndPostedAReconcile() {
+        String t = tenant();
+        fillToCap(t);
+
+        String after = lockTimeoutAfterPostUnderACallersSevenSeconds(t, Set.of("notice/memory/threads"));
+
+        assertThat(after).isEqualTo("7s");
+        assertThat(logLines("memory_notice_cap")).as("the post did reach the cap").hasSize(1);
+        assertThat(reconciles(t, "threads")).as("and posted the reconcile").hasSize(1);
+    }
+
+    @Test
+    void aCallersOwnLockTimeoutIsBackAfterAPostWhoseNoticeInsertFailed() {
+        String t = tenant();
+        probe.before = (ctx, change) -> ctx.select(DSL.val(1).div(DSL.val(0))).fetch();   // a database error inside the savepoint
+
+        String after = lockTimeoutAfterPostUnderACallersSevenSeconds(t, Set.of());
+
+        assertThat(after).isEqualTo("7s");
+        assertThat(logLines("memory_notice_failed")).as("the notice failed, the post returned").hasSize(1);
+    }
+
+    @Test
+    void aCallersOwnLockTimeoutIsBackAfterAPostWhoseReconcileInsertFailed() {
+        String t = tenant();
+        fillToCap(t);
+        probe.before = (ctx, change) -> {
+            if (change.op() == Op.RECONCILE) {
+                ctx.select(DSL.val(1).div(DSL.val(0))).fetch();
+            }
+        };
+
+        String after = lockTimeoutAfterPostUnderACallersSevenSeconds(t, Set.of());
+
+        assertThat(after).as("the failed reconcile rolled back its own savepoint, not the setting").isEqualTo("7s");
+        assertThat(logLines("memory_notice_cap")).hasSize(1);
+        var failed = logLines("memory_notice_failed");
+        assertThat(failed).hasSize(1);
+        assertThat(failed.get(0)).contains("op=reconcile");
     }
 }
