@@ -148,7 +148,7 @@ class Rdr229PostDropSchemaFixtureTest {
             Rdr229PostDropSchemaFixture.bootPreDropStore(su);
             Rdr229PostDropSchemaFixture.applyShapeOnly(Shape.POST2, su);
             assertShape(su, Shape.POST2);
-            var stalePost2 = staleNames(su);
+            var stalePost2 = survivingStep4(staleNames(su));
             Rdr229PostDropSchemaFixture.applyShapeOnly(Shape.POST5, su);
             assertShape(su, Shape.POST5);
             assertThat(staleNames(su)).as("more columns dropped, no fewer stale bodies").containsAll(stalePost2);
@@ -289,7 +289,7 @@ class Rdr229PostDropSchemaFixtureTest {
                     .as("a manifest write on the fixture (the stale stamp_chunks_on_manifest_delete body, Phase C's)")
                     .isInstanceOfSatisfying(DataAccessException.class, e -> assertThat(e.sqlState()).isEqualTo("42703"));
                 assertThat(rowCounts(su, world.tenant())).as("the failed statement changed nothing").isEqualTo(before);
-                var stalePost2 = staleNames(su);
+                var stalePost2 = survivingStep4(staleNames(su));
 
                 store.restartEngine();
                 assertThat(store.awaitStatus2xx(java.time.Duration.ofSeconds(60))).as("the engine boots over POST2 and answers /v1/status (waited up to 60 s)")
@@ -409,10 +409,20 @@ class Rdr229PostDropSchemaFixtureTest {
             assertThat(liveTuple).as("POST2 keeps the registry's own predicate").contains("superseded_by = ");
         }
 
-        // the name-fill triggers and their functions are gone with the columns (step 2 item 6)
-        assertThat(nameFillTriggers(ctx)).as("name-fill triggers").isEmpty();
-        for (String pattern : Rdr229PostDropSchemaFixture.NAME_FILL_FUNCTION_PATTERNS) {
-            assertThat(PgCatalogProbes.routineNamesLike(ctx, "nexus", pattern)).as("name-fill functions " + pattern).isEmpty();
+        // the name-fill triggers go with their table's name column: step 2 (item 6) drops the chunk family's (vectors-079's three and the four W-B
+        // triggers), step 4 the other eleven tables' W-B triggers, so POST2 still has those eleven (a restore into it fires them) and POST5 has none
+        List<String> eleven = List.of("aspect_extraction_queue", "canary_query_ring", "catalog_documents", "chash_remap", "document_aspects",
+            "document_highlights", "pdf_pipeline", "reembed_jobs", "taxonomy_centroids", "taxonomy_meta", "topics").stream()
+            .map(t -> t + "_name_from_id").toList();
+        if (shape == Shape.POST2) {
+            assertThat(nameFillTriggerFunctions(ctx)).as("POST2: the eleven tables' W-B triggers survive step 2, the chunk family's are gone")
+                .containsExactlyInAnyOrderElementsOf(eleven.stream().filter(f -> PgCatalogProbes.tableExists(ctx, "nexus", f.substring(0, f.length() - "_name_from_id".length()))).toList())
+                .hasSizeGreaterThanOrEqualTo(10);
+        } else {
+            assertThat(nameFillTriggerFunctions(ctx)).as("POST5: step 4 dropped the eleven tables' W-B triggers too").isEmpty();
+            for (String pattern : Rdr229PostDropSchemaFixture.NAME_FILL_FUNCTION_PATTERNS) {
+                assertThat(PgCatalogProbes.routineNamesLike(ctx, "nexus", pattern)).as("name-fill functions " + pattern).isEmpty();
+            }
         }
 
         // the two views still answer with their label column and the appended id, and keep security_invoker (a CREATE OR REPLACE without it resets
@@ -483,6 +493,11 @@ class Rdr229PostDropSchemaFixtureTest {
     }
 
     /** The identities of {@link Rdr229PostDropSchemaFixture#staleBodies}, in order. */
+    /** The stale names less the W-B name-from-id functions: at POST2 the eleven tables' triggers survive and step 4 drops them with their function, so those leave the list. */
+    private static List<String> survivingStep4(List<String> names) {
+        return names.stream().filter(n -> !n.contains("_name_from_id(")).toList();
+    }
+
     private static List<String> staleNames(Connection su) {
         return Rdr229PostDropSchemaFixture.staleBodies(ctx(su)).stream().map(Rdr229PostDropSchemaFixture.StaleBody::function).toList();
     }
@@ -537,15 +552,16 @@ class Rdr229PostDropSchemaFixtureTest {
             .fetch(relname);
     }
 
-    /** Triggers of schema nexus whose function is a name-fill ({@code *_name_from_chunk} or {@code *_name_from_id}). */
-    private static List<String> nameFillTriggers(DSLContext ctx) {
+    /** The functions of the name-fill triggers of schema nexus ({@code *_name_from_chunk} or {@code *_name_from_id}), one per original trigger (a partition's clone is not counted). */
+    private static List<String> nameFillTriggerFunctions(DSLContext ctx) {
         var trigger = DSL.table(DSL.name("pg_catalog", "pg_trigger")).as("t");
         var proc = DSL.table(DSL.name("pg_catalog", "pg_proc")).as("p");
-        var tgname = DSL.field(DSL.name("t", "tgname"), String.class);
-        return ctx.select(tgname).from(trigger)
+        var proname = DSL.field(DSL.name("p", "proname"), String.class);
+        return ctx.selectDistinct(proname).from(trigger)
             .join(proc).on(DSL.field(DSL.name("p", "oid")).eq(DSL.field(DSL.name("t", "tgfoid"))))
-            .where(DSL.field(DSL.name("p", "proname"), String.class).like("%\\_name\\_from\\_chunk", '\\').or(DSL.field(DSL.name("p", "proname"), String.class).like("%\\_name\\_from\\_id", '\\')))
+            .where(proname.like("%\\_name\\_from\\_chunk", '\\').or(proname.like("%\\_name\\_from\\_id", '\\')))
             .and(DSL.field(DSL.name("t", "tgisinternal"), Boolean.class).isFalse())
-            .fetch(tgname);
+            .and(DSL.field(DSL.name("t", "tgparentid"), Long.class).eq(0L))
+            .fetch(proname);
     }
 }

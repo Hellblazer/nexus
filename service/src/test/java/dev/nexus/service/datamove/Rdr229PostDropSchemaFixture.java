@@ -80,7 +80,7 @@ import java.util.stream.Collectors;
  * its body, so a green sweep there proves nothing. A stage B IT on this fixture is limited to read routes and read workers; the SQL half
  * (write routes, gc, reaper) is a Phase C IT. Also absent: the 38 name-kept functions and the {@code hybrid_search} and
  * {@code taxonomy_ann_query} text overloads (step 5 item 6; a caller of them is green here and 42883 on a real post-drop store), the
- * W-B name-fill triggers (A3a: dropped with the others, see {@link #NAME_FILL_FUNCTION_PATTERNS}, so a test on the fixture does not exercise them), the {@code catalog_documents}
+ * W-B name-fill triggers (A3a) on the eleven tables that keep their name column at POST2 (they stay at POST2, as in a real step 2, and drop in step 4), the {@code catalog_documents}
  * id indexes and the id NOT NULL CHECKs (A1; NULL ids are accepted here), the promoted-key awareness of {@code partition_ensure_leaf} and
  * the leaf pass (A2: the post5 centroid primary key is a constraint the pre-A2 leaf code does not read, so a post5 leg that creates a tenant
  * leaf or runs the leaf pass runs pre-A2 behaviour), the {@code rdr229-p41-drop} data move row, and a partial step-4 state (one CONTINUE
@@ -524,7 +524,7 @@ public final class Rdr229PostDropSchemaFixture {
             PgContainerHelper.runSuperuserTestChangelog(conn, POST2_CHANGELOG, "databasechangelog_test_rdr229_post2", Map.of());
 
             // item 6: the name-fill triggers, then their functions (left behind they would name dropped columns)
-            dropNameFillTriggers();
+            dropNameFillTriggers(CHUNK_FAMILY);
 
             // the keys that were the name key: remembered before the column takes them
             Set<String> hadNamePrimaryKey = tablesWhoseNameKeyIsThePrimaryKey(CHUNK_FAMILY);
@@ -542,12 +542,11 @@ public final class Rdr229PostDropSchemaFixture {
         }
 
         /**
-         * Every name-fill trigger of schema nexus (function name matching {@link #NAME_FILL_FUNCTION_PATTERNS}), then its function. Idempotent.
-         * Step 2 drops the W-B triggers of the eleven tables too, which a real step 2 leaves until step 4: this fixture's subject is a restore
-         * onto the shape, and a W-B body naming a dropped column is not in play on a table that keeps its column, so the early drop only
-         * loses a trigger the shape's tests do not read.
+         * Every name-fill trigger of schema nexus (function name matching {@link #NAME_FILL_FUNCTION_PATTERNS}) on one of {@code tables},
+         * then its function. Idempotent. Step 2 passes the chunk family (a real step 2 drops those four tables' W-B triggers and leaves the
+         * other eleven's, which step 4 drops with their columns); step 4 passes the eleven.
          */
-        void dropNameFillTriggers() throws Exception {
+        void dropNameFillTriggers(Set<String> tables) throws Exception {
             Set<String> functions = new LinkedHashSet<>();
             Field<String> proname = DSL.field(DSL.name("p", "proname"), String.class);
             Field<String> tgname = DSL.field(DSL.name("t", "tgname"), String.class);
@@ -563,6 +562,7 @@ public final class Rdr229PostDropSchemaFixture {
                 // a trigger on a partitioned table is cloned onto each partition (tgparentid names the parent's); dropping the parent's drops the clones
                 .and(DSL.field(DSL.name("t", "tgparentid"), Long.class).eq(0L))
                 .and(named)
+                .and(CON_REL_NAME.in(tables))
                 .orderBy(CON_REL_NAME, tgname)
                 .fetch();
             for (var t : triggers) {
@@ -578,7 +578,7 @@ public final class Rdr229PostDropSchemaFixture {
         void step4ElevenTables() throws Exception {
             List<String> eleven = columnsOf.keySet().stream().filter(t -> !CHUNK_FAMILY.contains(t) && !t.equals(REGISTRY)).toList();
             Set<String> hadNamePrimaryKey = tablesWhoseNameKeyIsThePrimaryKey(new LinkedHashSet<>(eleven));
-            dropNameFillTriggers();   // a name-fill trigger on one of the eleven would 42703 every insert
+            dropNameFillTriggers(new LinkedHashSet<>(eleven));   // a name-fill trigger on one of the eleven would 42703 every insert once its column is gone
             for (String table : eleven) {
                 dropColumns(table);
             }
