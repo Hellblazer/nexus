@@ -252,7 +252,8 @@ final class PciIdBuilds {
             if (!row.name().equals(label) || row.collectionId() == null) {
                 continue;
             }
-            if (row.live() && !row.superseded()) {
+            // the holder is the row the registry's order picks: not superseded, whatever its lifecycle_state (RDR-229 P4.1 A5, review M6)
+            if (!row.superseded()) {
                 live = row.collectionId();
             }
             if (newest == null || row.collectionId() > newest) {

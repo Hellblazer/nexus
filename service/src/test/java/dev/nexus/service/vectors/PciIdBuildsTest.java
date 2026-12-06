@@ -9,6 +9,20 @@ import static org.assertj.core.api.Assertions.assertThat;
 /** RDR-229 P3.4 (linda, 2026-11-22): the name family retires only when gate 3 has latched AND the id readers are present. */
 class PciIdBuildsTest {
 
+    /**
+     * RDR-229 P4.1 A5 (review M6): the row a label resolves to is the one the registry's order picks, the live holder = not superseded, whatever its
+     * lifecycle_state. A dormant holder is the label's holder; the retired row that kept state "live" and has the higher id is not.
+     */
+    @Test
+    void aLabelResolvesToItsNotSupersededHolderEvenWhenDormant_notToTheHigherIdTombstone() {
+        var dormantHolder = new PciReconcilePlanner.RegistryRow("knowledge__shared", "dormant", "", 5L);
+        var tombstone = new PciReconcilePlanner.RegistryRow("knowledge__shared", "live", "retired-9", 9L);
+
+        assertThat(PciIdBuilds.idOfLabel(java.util.List.of(dormantHolder, tombstone), "knowledge__shared")).isEqualTo(5L);
+        assertThat(PciIdBuilds.idOfLabel(java.util.List.of(tombstone, dormantHolder), "knowledge__shared")).isEqualTo(5L);
+        assertThat(PciIdBuilds.idOfLabel(java.util.List.of(tombstone), "knowledge__shared")).as("no holder: the newest tombstone").isEqualTo(9L);
+    }
+
     @Test
     void theRetireNeedsTheLatchedGate3AndThePresentReaders_andAnInjectedSupplierControlsBoth() {
         var b = new PciIdBuilds();
