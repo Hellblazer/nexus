@@ -212,7 +212,7 @@ class IdentityScratchFenceTest extends IdentityFenceHarness {
         Seat kept = bindSeat("scratch-kept", 552);
         putOk(kept.token(), scopeOf(kept), "belongs to a live identity");
         assertThat(contents(null, scopeOf(gone))).as("the orphan is there before the pass").hasSize(1);
-        new dev.nexus.service.db.IdentityRepository(scope, java.time.Clock.systemUTC()).runRetention(TENANT, null);
+        new dev.nexus.service.db.IdentityRepository(scope, java.time.Clock.systemUTC(), dev.nexus.service.db.MemoryNotices.none()).runRetention(TENANT, null);
         assertThat(contents(null, scopeOf(gone))).as("and gone after it").isEmpty();
         assertThat(contents(null, scopeOf(kept))).as("a live identity's scope stays").hasSize(1);
         int left = scope.withTenant(TENANT, dev.nexus.service.db.TenantScope.T1_TENANT_GUC,
@@ -236,7 +236,7 @@ class IdentityScratchFenceTest extends IdentityFenceHarness {
             dev.nexus.service.db.TenantScope.T1_TENANT_GUC,
             ctx -> ctx.fetchCount(SCRATCH, SCRATCH.SESSION_ID.like("identity:i8%")));
         assertThat(left.get()).isEqualTo(orphans);
-        new dev.nexus.service.db.IdentityRepository(scope, java.time.Clock.systemUTC()).runRetention(TENANT, null);
+        new dev.nexus.service.db.IdentityRepository(scope, java.time.Clock.systemUTC(), dev.nexus.service.db.MemoryNotices.none()).runRetention(TENANT, null);
         assertThat(left.get()).as("every orphan, the one past the first page included").isZero();
     }
 
