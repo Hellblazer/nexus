@@ -15,7 +15,7 @@ import java.util.List;
 
 /**
  * RDR-264 Step 4 (fix-check: the ExecuteListener seam): numbers each statement of a write transaction and, at the end of
- * each statement that touches {@code nexus.memory}, reads {@code clock_timestamp()} on the same connection. A notice's
+ * each statement that touches {@code nexus.memory} or the {@code nexus.gc_audit} row of an identity purge, reads {@code clock_timestamp()} on the same connection. A notice's
  * {@code created_at} must not be earlier than the last of those instants, and no memory statement may follow the first
  * tuple statement. The statements {@code stampAndRun} sends itself ({@code set_config}) touch neither table and are not
  * counted. Only the thread that built the listener reports, so a sweep in another thread cannot add to it.
@@ -42,7 +42,7 @@ final class NoticeStampOrderListener extends DefaultExecuteListener {
             if (firstTupleStatement < 0) {
                 firstTupleStatement = n;
             }
-        } else if (s.contains("\"nexus\".\"memory\"")) {
+        } else if (s.contains("\"nexus\".\"memory\"") || s.contains("\"nexus\".\"gc_audit\"")) {
             lastMemoryStatement = n;
             try (Statement st = ctx.connection().createStatement(); ResultSet rs = st.executeQuery("select clock_timestamp()")) {
                 rs.next();
@@ -63,7 +63,7 @@ final class NoticeStampOrderListener extends DefaultExecuteListener {
     }
 
     int memoryStatements() {
-        return (int) sql.stream().filter(s -> s.contains("\"nexus\".\"memory\"")).count();
+        return (int) sql.stream().filter(s -> s.contains("\"nexus\".\"memory\"") || s.contains("\"nexus\".\"gc_audit\"")).count();
     }
 
     /** True when every memory statement ran before the first tuple statement. */

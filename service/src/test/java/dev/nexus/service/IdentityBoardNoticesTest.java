@@ -145,6 +145,32 @@ class IdentityBoardNoticesTest {
     }
 
     @Test
+    void aPurgeStampsItsNoticesAfterItsAuditInsertAndItsEntryDeletes() {
+        String t = IdentityTestEnv.freshTenant();
+        env.clock.set(T0);
+        String id = env.createSeat(t, "ordered");
+        env.bind(t, id, "start", 0, ev("s5", 7, 70));
+        env.bind(t, id, "end", 1, Map.of());
+        env.putThreadsEntry(t, "entry of " + id, id);
+        NoticeStampOrderListener listener = new NoticeStampOrderListener();
+        dev.nexus.service.db.ExecuteListenerSeam.set(() -> listener);
+        try {
+            env.repo.purge(t, id, "operator");   // on this thread, so the listener sees it
+        } finally {
+            dev.nexus.service.db.ExecuteListenerSeam.set(null);
+        }
+
+        assertThat(listener.sawBoth()).as(listener.statements().toString()).isTrue();
+        assertThat(listener.memoryBeforeTuples()).as("the entry delete and the audit insert come before the first tuple statement: "
+            + listener.statements()).isTrue();
+        assertThat(listener.statements().stream().anyMatch(s -> s.contains("\"nexus\".\"gc_audit\""))).as("the audit insert was seen").isTrue();
+        var n = env.notices(t, "threads");
+        assertThat(n).hasSize(1);
+        assertThat(java.time.OffsetDateTime.parse(n.get(0)[3])).as("stamped no earlier than the audit insert")
+            .isAfterOrEqualTo(listener.lastMemoryEnd());
+    }
+
+    @Test
     void aPurgeOfAnIdentityWithNoEntriesPostsNothingAndSignalsNothing() {
         String t = IdentityTestEnv.freshTenant();
         env.clock.set(T0);

@@ -6,8 +6,11 @@ import org.jooq.Condition;
 import org.jooq.DSLContext;
 import org.jooq.exception.DataAccessException;
 
+import java.time.OffsetDateTime;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static dev.nexus.service.jooq.nexus.Tables.MEMORY;
 import static dev.nexus.service.jooq.nexus.Tables.TUPLES;
@@ -40,17 +43,28 @@ final class IdentityBoard {
         return MEMORY.TENANT_ID.eq(tenant).and(MEMORY.PROJECT.eq(PROJECT)).and(MEMORY.CONTENT.likeRegex(line));
     }
 
-    /**
-     * The row id of the identity's board entry: the newest that carries its line. A quarantined entry is hidden from
-     * every read path: it is not "the board entry", so it is not retitled.
-     */
-    private static Long entryOf(DSLContext ctx, String tenant, String id) {
-        return ctx.select(MEMORY.ID).from(MEMORY).where(carriesLine(tenant, id).and(MEMORY.QUARANTINED_AT.isNull()))
-            .orderBy(MEMORY.TIMESTAMP.desc(), MEMORY.ID.desc()).limit(1).fetchOne(MEMORY.ID);
+    /** The identity's board entry: its row id and the title it holds now (the old title of a retitle). */
+    private record Entry(long id, String title) {
     }
 
-    /** What {@link #retitleKeepingTaken} did: how many entries it retitled, and whether another entry held the title. */
-    record Retitled(int count, boolean titleTaken) {
+    /**
+     * The identity's board entry: the newest that carries its line. A quarantined entry is hidden from every read
+     * path: it is not "the board entry", so it is not retitled.
+     */
+    private static Entry entryOf(DSLContext ctx, String tenant, String id) {
+        return ctx.select(MEMORY.ID, MEMORY.TITLE).from(MEMORY).where(carriesLine(tenant, id).and(MEMORY.QUARANTINED_AT.isNull()))
+            .orderBy(MEMORY.TIMESTAMP.desc(), MEMORY.ID.desc()).limit(1).fetchOne(r -> new Entry(r.value1(), r.value2()));
+    }
+
+    /**
+     * What {@link #retitleKeepingTaken} did: how many entries it retitled, whether another entry held the title, and the
+     * notice subspaces it posted to (RDR-264), which its caller signals after its transaction commits.
+     */
+    record Retitled(int count, boolean titleTaken, Set<String> subspaces) {
+    }
+
+    /** What {@link #retitle} did: how many entries it retitled and the notice subspaces it posted to (RDR-264). */
+    record TitleChange(int count, Set<String> subspaces) {
     }
 
     /**
@@ -62,40 +76,53 @@ final class IdentityBoard {
      * between the two, and a unique violation inside the caller's transaction would abort all of it, the promote
      * included. With the savepoint that case rolls back to it and answers {@code titleTaken} too.
      */
-    static Retitled retitleKeepingTaken(DSLContext ctx, String tenant, String id, String title) {
-        return retitleKeepingTaken(ctx, tenant, id, title, () -> { });
+    static Retitled retitleKeepingTaken(DSLContext ctx, String tenant, String id, String title, MemoryNotices notices) {
+        return retitleKeepingTaken(ctx, tenant, id, title, notices, () -> { });
     }
 
     /** As above; {@code betweenCheckAndUpdate} runs after the title check and before the update (a test forces the race). */
-    static Retitled retitleKeepingTaken(DSLContext ctx, String tenant, String id, String title, Runnable betweenCheckAndUpdate) {
-        Long entry = entryOf(ctx, tenant, id);
+    static Retitled retitleKeepingTaken(DSLContext ctx, String tenant, String id, String title, MemoryNotices notices,
+                                        Runnable betweenCheckAndUpdate) {
+        Entry entry = entryOf(ctx, tenant, id);
         if (entry == null) {
-            return new Retitled(0, false);
+            return new Retitled(0, false, Set.of());
         }
         boolean taken = ctx.fetchExists(ctx.selectOne().from(MEMORY).where(MEMORY.TENANT_ID.eq(tenant))
-            .and(MEMORY.PROJECT.eq(PROJECT)).and(MEMORY.TITLE.eq(title)).and(MEMORY.ID.ne(entry)));
+            .and(MEMORY.PROJECT.eq(PROJECT)).and(MEMORY.TITLE.eq(title)).and(MEMORY.ID.ne(entry.id())));
         if (taken) {
-            return new Retitled(0, true);
+            return new Retitled(0, true, Set.of());
         }
         betweenCheckAndUpdate.run();
         java.sql.Savepoint[] before = new java.sql.Savepoint[1];
         ctx.connection(conn -> before[0] = conn.setSavepoint());
         try {
-            int changed = setTitle(ctx, tenant, entry, title);
+            OffsetDateTime stored = setTitle(ctx, tenant, entry.id(), title);
             ctx.connection(conn -> conn.releaseSavepoint(before[0]));
-            return new Retitled(changed, false);
+            return new Retitled(stored == null ? 0 : 1, false, postRetitle(ctx, tenant, entry, title, stored, notices));
         } catch (DataAccessException e) {
             if (!"23505".equals(e.sqlState())) {
                 throw e;
             }
             ctx.connection(conn -> conn.rollback(before[0]));
-            return new Retitled(0, true);
+            return new Retitled(0, true, Set.of());
         }
     }
 
-    private static int setTitle(DSLContext ctx, String tenant, long entry, String title) {
+    /** The row's {@code timestamp} after the retitle (it does not change), or null when no row was updated. */
+    private static OffsetDateTime setTitle(DSLContext ctx, String tenant, long entry, String title) {
         return ctx.update(MEMORY).set(MEMORY.TITLE, title)
-            .where(MEMORY.ID.eq(entry)).and(MEMORY.TENANT_ID.eq(tenant)).execute();
+            .where(MEMORY.ID.eq(entry)).and(MEMORY.TENANT_ID.eq(tenant)).returning(MEMORY.TIMESTAMP).fetchOne(MEMORY.TIMESTAMP);
+    }
+
+    /** A retitle is a delete of the old title and an upsert of the new one, both with the entry's unchanged timestamp. */
+    private static Set<String> postRetitle(DSLContext ctx, String tenant, Entry entry, String title, OffsetDateTime stored,
+                                           MemoryNotices notices) {
+        if (stored == null || entry.title().equals(title)) {
+            return Set.of();
+        }
+        return notices.post(ctx, tenant, List.of(
+            new MemoryNotices.Change(PROJECT, entry.title(), MemoryNotices.Op.DELETE, stored),
+            new MemoryNotices.Change(PROJECT, title, MemoryNotices.Op.UPSERT, stored)));
     }
 
     /**
@@ -103,13 +130,14 @@ final class IdentityBoard {
      * changed. A title already held by another entry is refused with {@code board_title_taken}, which the caller's
      * transaction turns into a rollback.
      */
-    static int retitle(DSLContext ctx, String tenant, String id, String title) {
-        Long entry = entryOf(ctx, tenant, id);
+    static TitleChange retitle(DSLContext ctx, String tenant, String id, String title, MemoryNotices notices) {
+        Entry entry = entryOf(ctx, tenant, id);
         if (entry == null) {
-            return 0;
+            return new TitleChange(0, Set.of());
         }
         try {
-            return setTitle(ctx, tenant, entry, title);
+            OffsetDateTime stored = setTitle(ctx, tenant, entry.id(), title);
+            return new TitleChange(stored == null ? 0 : 1, postRetitle(ctx, tenant, entry, title, stored, notices));
         } catch (DataAccessException e) {
             if ("23505".equals(e.sqlState())) {
                 throw new IdentityException(409, "board_title_taken",
@@ -120,13 +148,15 @@ final class IdentityBoard {
     }
 
     /**
-     * Deletes every board entry that carries the identity's line, quarantined ones included. This is an explicit
+     * Deletes every board entry that carries the identity's line, quarantined ones included, and answers what it deleted as
+     * delete changes (RDR-264: it posts nothing itself; the caller posts them after its own audit insert). This is an explicit
      * removal, the same as {@code MemoryRepository#delete} (which is a hard delete and does not look at quarantine):
      * the quarantine path exists for a TTL that ran out, a row {@code expire} hides until it is summarized or
      * deleted, and an identity that is being tombstoned or purged must not leave a hidden copy of its entry behind.
      */
-    static int deleteEntries(DSLContext ctx, String tenant, String id) {
-        return ctx.deleteFrom(MEMORY).where(carriesLine(tenant, id)).execute();
+    static List<MemoryNotices.Change> deleteEntries(DSLContext ctx, String tenant, String id) {
+        return ctx.deleteFrom(MEMORY).where(carriesLine(tenant, id)).returning(MEMORY.PROJECT, MEMORY.TITLE, MEMORY.TIMESTAMP)
+            .fetch(r -> new MemoryNotices.Change(r.getProject(), r.getTitle(), MemoryNotices.Op.DELETE, r.getTimestamp()));
     }
 
     /** Deletes the identity's mailbox rows; returns the count under {@code mailbox}. */

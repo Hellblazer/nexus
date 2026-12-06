@@ -65,7 +65,7 @@ class IdentityAliasReadAndRetitleRaceTest {
         env.putThreadsEntry(t, "ephemeral (i77)", "i77");
 
         env.scope.withTenant(t, ctx -> {
-            IdentityBoard.Retitled r = IdentityBoard.retitleKeepingTaken(ctx, t, "i77", "taken-late",
+            IdentityBoard.Retitled r = IdentityBoard.retitleKeepingTaken(ctx, t, "i77", "taken-late", dev.nexus.service.db.MemoryNotices.none(),
                 () -> env.putThreadsEntry(t, "taken-late", null));   // another session commits the title just now
             assertThat(r.titleTaken()).isTrue();
             assertThat(r.count()).isZero();

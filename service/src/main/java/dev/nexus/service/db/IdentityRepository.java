@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
 import static dev.nexus.service.jooq.nexus.Tables.IDENTITY_ALIASES;
@@ -77,28 +78,26 @@ public final class IdentityRepository {
     private final TenantScope scope;
     private final Clock clock;
     private final IdentityRetention retention;
+    /** RDR-264: posts the notices of the board entries a retitle changes; its callers signal after commit. */
+    private final MemoryNotices notices;
     private final IdentityMemberships memberships;
     private final IdentityWork work;
 
-    public IdentityRepository(TenantScope scope, Clock clock) {
-        this(scope, clock, IdentityRetention.PRUNE_BATCH, IdentityRetention.PRUNE_MAX_BATCHES);
+    public IdentityRepository(TenantScope scope, Clock clock, MemoryNotices notices) {
+        this(scope, clock, IdentityRetention.PRUNE_BATCH, IdentityRetention.PRUNE_MAX_BATCHES, notices);
     }
 
     /**
      * As above, with the retention prune's batch size and the most batches a pass runs for each prune (production:
      * 5000 and 20), so a test can show a backlog larger than one batch progresses over passes.
      */
-    public IdentityRepository(TenantScope scope, Clock clock, int pruneBatch, int pruneMaxBatches) {
+    public IdentityRepository(TenantScope scope, Clock clock, int pruneBatch, int pruneMaxBatches, MemoryNotices notices) {
         this.scope = scope;
         this.clock = clock;
-        this.retention = new IdentityRetention(scope, clock, pruneBatch, pruneMaxBatches);
+        this.notices = notices;
+        this.retention = new IdentityRetention(scope, clock, pruneBatch, pruneMaxBatches, notices);
         this.memberships = new IdentityMemberships(scope, clock);
         this.work = new IdentityWork(scope, clock);
-    }
-
-    /** RDR-264 Step 4 (red stub): the same repository with the notice poster. */
-    public IdentityRepository(TenantScope scope, Clock clock, int pruneBatch, int pruneMaxBatches, MemoryNotices notices) {
-        this(scope, clock, pruneBatch, pruneMaxBatches);
     }
 
     private OffsetDateTime now() {
@@ -290,7 +289,8 @@ public final class IdentityRepository {
     public Map<String, Object> promote(String tenant, String id, String name) {
         requireId(id);
         requireAliasName(name);
-        return scope.withTenant(tenant, ctx -> {
+        AtomicReference<Set<String>> wake = new AtomicReference<>(Set.of());
+        Map<String, Object> promoted = scope.withTenant(tenant, ctx -> {
             IdentityRecordsRecord rec = IdentityRows.lock(ctx, tenant, id);
             if (!"ephemeral".equals(rec.getKind())) {
                 throw new IdentityException(409, "not_ephemeral", id + " is a " + rec.getKind() + ", not an ephemeral identity");
@@ -299,7 +299,8 @@ public final class IdentityRepository {
             insertAlias(ctx, tenant, id, name, now);
             rec.setKind("seat");
             rec.update();
-            IdentityBoard.Retitled board = IdentityBoard.retitleKeepingTaken(ctx, tenant, id, name);
+            IdentityBoard.Retitled board = IdentityBoard.retitleKeepingTaken(ctx, tenant, id, name, notices);
+            wake.set(board.subspaces());
             Map<String, Object> out = new LinkedHashMap<>(IdentityRows.view(rec, name));
             out.put("board_entries_retitled", board.count());
             if (board.titleTaken()) {
@@ -307,6 +308,8 @@ public final class IdentityRepository {
             }
             return out;
         });
+        notices.signal(tenant, wake.get());
+        return promoted;
     }
 
     // ── bind ────────────────────────────────────────────────────────────────
@@ -670,7 +673,8 @@ public final class IdentityRepository {
         if (from == null || from.isBlank()) {
             throw new IdentityException(400, "bad_name", "the old name is required");
         }
-        return scope.withTenant(tenant, ctx -> {
+        AtomicReference<Set<String>> wake = new AtomicReference<>(Set.of());
+        Map<String, Object> renamed = scope.withTenant(tenant, ctx -> {
             String id = ID.matcher(from).matches() ? from
                 : ctx.select(IDENTITY_ALIASES.IDENTITY_ID).from(IDENTITY_ALIASES)
                     .where(IDENTITY_ALIASES.TENANT_ID.eq(tenant)).and(IDENTITY_ALIASES.NAME.eq(from))
@@ -703,12 +707,15 @@ public final class IdentityRepository {
             IdentityRows.lapseIfDue(ctx, rec, now);
             IdentityRows.appendBinding(ctx, rec, "rename", now, withHolderOrNone(rec), oldName + " -> " + to);
             rec.update();
-            int retitled = IdentityBoard.retitle(ctx, tenant, id, to);
+            IdentityBoard.TitleChange retitled = IdentityBoard.retitle(ctx, tenant, id, to, notices);
+            wake.set(retitled.subspaces());
             Map<String, Object> out = new LinkedHashMap<>(IdentityRows.view(rec, to));
             out.put("renamed_from", oldName);
-            out.put("board_entries_retitled", retitled);
+            out.put("board_entries_retitled", retitled.count());
             return out;
         });
+        notices.signal(tenant, wake.get());
+        return renamed;
     }
 
     private static java.time.LocalDate utcDate(OffsetDateTime t) {
