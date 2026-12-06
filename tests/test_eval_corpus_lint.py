@@ -29,10 +29,11 @@ That is the control today, and it is a person remembering, not a gate.
 REPORT MODE (RDR-258 Phase 0 step 5, nexus-2jomg.1). The population test pinned the number of prompt files and grader files exactly (0
 moves in the 2026-09-23..11-23 window; T2 ``nexus/rdr258-phase0-first-report-2026-12-03`` section 4, item 20), so each case or grader
 added on purpose was a failing run until two numbers moved. Each count now fails only above its line (T2
-``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``, line 20): prompts above ``PROMPTS_ALARM_LINE`` (49) and graders above
-``GRADERS_ALARM_LINE`` (181), each today's value plus 2 (raised from 45 and 175 for the four tutorial cases, Sam's ruling on
-nexus-c3y18.10, 2026-12-04). Below its line each run prints one report line against ``PROMPTS_BASELINE``
-(47) or ``GRADERS_BASELINE`` (179); a fall, a lost file, is a report item. The frontmatter, bound and scaffold tests are not counts and
+``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``, line 20): prompts above ``PROMPTS_ALARM_LINE`` (52) and graders above
+``GRADERS_ALARM_LINE`` (186), each today's value plus 2 (raised from 45 and 175 for the four tutorial cases, Sam's ruling on
+nexus-c3y18.10, 2026-12-04, and from 49 and 181 for the three rdr-track cases p17, n07 and o34, his ruling of 2026-12-06, T2
+``nexus/sam-ruling-eval-corpus-lines-52-186-2026-12-06``). Below its line each run prints one report line against ``PROMPTS_BASELINE``
+(50) or ``GRADERS_BASELINE`` (184); a fall, a lost file, is a report item. The frontmatter, bound and scaffold tests are not counts and
 keep failing.
 """
 from __future__ import annotations
@@ -59,12 +60,12 @@ GRADERS_NAME = "eval_corpus_lint_graders"
 PROMPTS_HISTORY_ENV = "NX_EVAL_CORPUS_PROMPTS_HISTORY"
 GRADERS_HISTORY_ENV = "NX_EVAL_CORPUS_GRADERS_HISTORY"
 #: What a run reports against: lower or raise them with the corpus, in the commit that adds or removes a case or a grader.
-PROMPTS_BASELINE = 47
-GRADERS_BASELINE = 179
-#: Sam's lines (2026-12-04, raised for the tutorial cases p15, p16, n06 and o33 by his ruling of the same day, nexus-c3y18.10):
-#: each count fails only above its own.
-PROMPTS_ALARM_LINE = 49
-GRADERS_ALARM_LINE = 181
+PROMPTS_BASELINE = 50
+GRADERS_BASELINE = 184
+#: Sam's lines (2026-12-04, raised for the tutorial cases p15, p16, n06 and o33 by his ruling of the same day, nexus-c3y18.10,
+#: and on 2026-12-06 for the rdr-track cases p17, n07 and o34, nexus-c3y18.15.2): each count fails only above its own.
+PROMPTS_ALARM_LINE = 52
+GRADERS_ALARM_LINE = 186
 
 
 def _frontmatter_files() -> list[Path]:
