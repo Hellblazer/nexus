@@ -65,6 +65,10 @@ class PciRedRemedyPlannerMeasurementTest extends PciIdIndexSupport {
         return c;
     }
 
+    /** The container is discarded; dropping a 110,000 row tenant's partitions waited out five lock retries after a clean run. */
+    @Override
+    void removeTenants() { }
+
     @Test
     void measure() throws Exception {
         for (String d : DIMS.split(",")) {
