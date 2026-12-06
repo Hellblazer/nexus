@@ -158,9 +158,9 @@ tag and the live-only session set matches tmux (labrun design, T2).
 ### Investigation
 
 Each finding is a T2 research entry in project `nexus_rdr`, titles
-`265-research-1` to `265-research-64`. Numbers below match those titles.
+`265-research-1` to `265-research-65`. Numbers below match those titles.
 Entries 15 to 21 are the spike and the consumer review (items 15 to 21);
-entries 22 to 64 are items 22 to 64 below.
+entries 22 to 65 are items 22 to 65 below.
 
 1. States and their hook events (verified, source search). See Background.
 2. The script posts nothing to the engine (verified). Its writes are tmux
@@ -293,6 +293,7 @@ entries 22 to 64 are items 22 to 64 below.
 62. The registry directory moves with `CLAUDE_CONFIG_DIR`, which neither the state script nor `mailbox_drain.py` reads (265-research-62).
 63. The OpenSSL-env test covers only the scripts `hooks.json` launches, so the helper carries its own first-statement drop (inferred from the comment in `mailbox_drain.py`; 265-research-63).
 64. `TemplateRegistryTest` has three count pins at six (`:100`, `:114`, `:326`), and RDR-264 names two of them (265-research-64).
+65. A registry file can name a reused pid. `holder.py`'s live check also compares `startedAt`, and the helper's name lookup does not (inferred for the stale-file case; 265-research-65).
 
 ### Key Discoveries
 
@@ -465,7 +466,7 @@ The helper that runs is the copy in the checkout the link names, so a change to 
 
 It resolves the endpoint and the credential as `mailbox_drain.py`'s `_resolve_endpoint` does (lines 1277-1317, 265-research-53): `resolve_base_url` for the base URL, `read_data_token_lease` for the lease, `require_secure_transport` before a lease token is sent, and `select_service_token` when there is no lease. No credential means exit 0 with no request. Each request opens through `bearer_opener`, so the proxy and CA rule holds (265-research-54). The origin binding and the owner-only lease check of nexus-ec37o are therefore the shared module's, not a copy.
 
-The shell passes the Claude pid. On a hook path it walks up from `$PPID`, as `osc()` walks ancestors (lines 45-54). On the seen path it walks the children of the pane's `pane_pid` (265-research-59). The first pid with a registry file `<CLAUDE_CONFIG_DIR or ~/.claude>/sessions/<pid>.json` is the session. The helper reads its `name` (265-research-62) and converts `since` from epoch seconds to a UTC instant. No registry file means no spawn.
+The shell passes the Claude pid. On a hook path it walks up from `$PPID`, as `osc()` walks ancestors (lines 45-54); that the chain reaches the Claude process is inferred, not read. On the seen path it walks the children of the pane's `pane_pid` (265-research-59). The first pid with a registry file `<CLAUDE_CONFIG_DIR or ~/.claude>/sessions/<pid>.json` is the session. The helper reads its `name` (265-research-62) and converts `since` from epoch seconds to a UTC instant. No registry file means no spawn. A registry file left by a reused pid would name a stale session: `holder.py` (line 12) compares `startedAt` and the helper does not, and whether files are removed at exit is not read (265-research-65). This is a stated limit of the design.
 
 Each attempt is bounded by 8 s as a whole call. The request runs on a worker thread that the helper joins with that deadline, as `mailbox_drain.py` does (lines 561-580, 265-research-54). Each socket operation also has a 5 s timeout. The helper makes three attempts, the first at 0 s and the later ones after delays of 5 s and 15 s (`_RETRY_DELAYS_S`, a module constant the tests override). It retries a connection error, a timeout, a 5xx and a 429, except a 429 whose JSON body has `error` equal to `MaxLiveRowsExceeded`, the cap, which is not retried (265-research-57). Any other 4xx is not retried. When the last attempt fails the helper writes one line to its log and exits 0. The hook's own path makes no network call.
 
