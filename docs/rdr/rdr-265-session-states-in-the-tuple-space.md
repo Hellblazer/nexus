@@ -890,3 +890,5 @@ table.
 
 - 2026-12-06: Draft created from labrun's design (T2) and source reads of the state script, the tuple templates, the repository write paths, the board-read guard and the drain hook.
 - 2026-12-06: Revised after labrun_79e's review and the detach spike (265-research-15). Retention 48 h from the last post; faded and dropped rows; identity optional; seen moved to Phase 2; the detached post uses the perl setsid form with a 5 s bound; the cap is per tenant.
+- 2026-12-06: Gate round 1 — BLOCKED (2 Critical, 5 Significant, 2 ship-blocker(s)); blob `39f4254e5e24`; critique `nexus_rdr/265-gate-critique-2026-12-06-r1`.
+- 2026-12-06: Gate round 2 — PASSED (0 Critical, 3 Significant, 0 ship-blocker(s)); blob `363b501f752a`; critique `nexus_rdr/265-gate-critique-2026-12-06-r2`.
