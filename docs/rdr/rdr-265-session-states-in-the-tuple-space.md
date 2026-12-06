@@ -58,7 +58,7 @@ a post that waits would hold the prompt. The one hook that already calls the
 engine, `conexus/hooks/scripts/mailbox_drain.py`, caps each HTTP call at 2 s
 and its whole prompt at 6 s, against a 10 s harness kill (265-research-10). A
 state post gets its own bound: the post runs detached, the hook returns at
-once, and the detached helper's socket is capped at 5 s. A failed post must cost the
+once, and each socket operation of the detached helper is capped at 5 s, and each of its attempts at 8 s. A failed post must cost the
 session nothing.
 
 #### Gap 3: The board's log is the wrong shape for a current state
@@ -360,7 +360,7 @@ adding a new row. A *live row* is one that has not been consumed or expired.
 
 #### Opt-in
 
-The hook posts only when a setting turns it on: `session_state_post: true` in the project's tracked `.nexus/project.json`, or in the user's `conexus.json` (the audience manifest reads both, 265-research-46). The default is off, and with the key off the hook spawns nothing. The name is flat, like every other key in `.nexus/project.json`; a dotted name such as `session_state.post` would be the first dotted key. Sam's laptop sets the key in its own `conexus.json`; this RDR does not set it.
+The hook posts only when the user turns it on: `session_state_post: true` in the user's `conexus.json`. A project's tracked `.nexus/project.json` cannot set it. The key sends data, so it is user-only, as `telemetry` is (`SETTINGS` in both copies of `_audience.py`, 265-research-56). The default is off. The shell does not read the setting. The state script spawns the helper on each change, and the helper decides: a reader `session_state_post_enabled()`, placed beside `telemetry_enabled()` in both copies, returns False unless the user's file sets the key, and the helper exits 0 before any request when the setting is off. So with the key off, each state change costs one detached spawn and the helper's startup, up to about 58 ms when it re-execs (265-research-55). The name is flat, like every other key in `.nexus/project.json`; a dotted name such as `session_state.post` would be the first dotted key. The key is added to the header list of `tests/plugin-audience.yaml` (265-research-56). Sam's laptop does not set the key in this RDR.
 
 #### The template
 
@@ -415,7 +415,7 @@ it is looked up before any parameterised template (265-research-14).
 
 #### The write
 
-The hook posts only on a change, at four sites, and each site posts after its own write: the bg branch (after line 134), the agentdone branch (after line 169), the final block (after the seen lines 217-223, so the post carries `seen`), and the SessionEnd clear branch (after line 233, which posts `state: clear`). The script's guards already limit the posts to changes: the bg branch writes only when the state is not working (line 133), the agentdone branch only from held (line 168), and the final block's since and seen work sits inside the change test (line 215). The post helper sets no pane option and keeps no posted marker. A failed post is retried by the helper (see the helper paragraph), and a later hook event does not repost it, because no event reads a marker. From Phase 2 the seen post covers a focus change with no state change.
+The hook posts only on a change, at four sites. Each site posts after its block has set `since` and `seen`, so the post carries both as they now stand: the bg branch after line 136 (state `working`, since now, seen unset), the agentdone branch after line 171 (state `waiting`, seen unset), the final block after line 224 (inside the change block, after the focused-pane test that sets `seen`, before the block's closing `fi` at line 225), and the clear branch after line 238 (state `clear`, seen unset). The guards already limit the posts to changes: the bg branch runs only when the state is not `working` (line 133), the agentdone branch only from `held` (line 168), and the final block only inside the change test (line 215). Each post passes its state, `since` and `seen` to the helper. The post sets no pane option and keeps no posted marker. A post the helper cannot land is retried by the helper (see the helper paragraph), and a later event does not repost it, because no event reads a marker. The focus hook is the one post with no state change behind it (see "seen is Phase 2").
 
 The script writes `@cc_state` at three sites (265-research-34): the bg branch
 (line 134), the agentdone branch (line 169) and the final block (line 212). The
@@ -437,10 +437,10 @@ stdout and stderr on `/dev/null`, so the helper inherits no pipe the harness
 reads:
 
 ```text
-perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' <python> <helper> <args> </dev/null >/dev/null 2>&1 &
+perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' python3 <helper> <state> <since> <seen> <claude-pid> </dev/null >/dev/null 2>&1 &
 ```
 
-`<python>` is the interpreter the helper runs under. The shell hook cannot compute it: `_interpreter.resolve()` is Python code, and plain `python3` is not in its list (`_interpreter.py:185-190`). So the detach launches the helper under the bootstrap token `python3`, and the helper's first statement is `_interpreter.reexec_if_needed()`, as `mailbox_drain.py` does (lines 109-115; 265-research-39). Open Question 6 records that this is a bare `python3` where none was wanted.
+The detach runs the helper under the bootstrap token `python3`. The shell hook cannot compute the generation python, because `_interpreter.resolve()` is Python code, and plain `python3` is not in its list (`_interpreter.py:185-190`). The helper's re-exec runs after its OpenSSL drop and its `sys.path` insert, as `mailbox_drain.py` does (lines 108-115; 265-research-39). Open Question 6 records that this is a bare `python3` where none was wanted.
 
 Perl ships with macOS. The spike showed that a child started with `nohup ... &`
 dies when the hook's process group is killed, and a child that calls
@@ -449,12 +449,29 @@ dies when the hook's process group is killed, and a child that calls
 post nothing. Python's `os.setsid` is the named fallback. The hook never uses
 `nohup ... &`.
 
-The helper is `conexus/hooks/scripts/session_state_post.py`, beside `mailbox_drain.py`. It is stdlib only and imports no sibling helper (`mailbox_drain.py` imports five, 265-research-32). The state script reaches it at `../conexus/hooks/scripts/session_state_post.py`, relative to its own file (`scripts/claude-tmux-state`); this assumes the script runs from the repository checkout (inferred, not read). The helper copies two legs of `_endpoint_resolve.py`: the base-URL precedence (lines 20-37, 265-research-45) and the data-token lease, `data_token_lease.`, as `mailbox_drain.py` uses it (265-research-10). A static `service_token` from config is the last resort, as the module's docstring describes (lines 35-38). Each attempt has a 5 s socket timeout. The helper makes three attempts, at 0 s, about 5 s and about 20 s. It retries a connection error, a timeout, a 5xx or a 429. A 429 whose error code is `MaxLiveRowsExceeded` is a cap refusal and is not retried (265-research-42; the body's shape is inferred, not read). Any other 4xx is not retried. A post that is not accepted is written once to the helper's log, and the helper exits 0, as the script's header requires. The hook's own path has no network call.
+The helper is `conexus/hooks/scripts/session_state_post.py`, beside `mailbox_drain.py`. The state script finds it through the script's real path, because the installed hook is a symlink into the checkout (265-research-51). The script resolves its own path with a loop over plain `readlink`, which needs no `readlink -f` (265-research-52):
+
+```text
+self=$0
+while [ -L "$self" ]; do
+    t=$(readlink "$self")
+    case $t in /*) self=$t ;; *) self=$(dirname "$self")/$t ;; esac
+done
+dir=$(cd "$(dirname "$self")" && pwd -P)
+helper=$dir/../conexus/hooks/scripts/session_state_post.py
+```
+
+The helper that runs is the copy in the checkout the link names, so a change to the helper reaches a session only after that checkout is updated (265-research-51). The helper is stdlib only. It imports `_interpreter` and `_endpoint_resolve`, both stdlib-only, and `_audience` for the opt-in (265-research-53, 265-research-54, 265-research-56). Its first statements drop `SSLKEYLOGFILE` and `OPENSSL_CONF` as `mailbox_drain.py` does (lines 82-87, 265-research-63), then insert its own directory on `sys.path`, then call `_interpreter.reexec_if_needed()` (lines 108-115, 265-research-53). After the re-exec it reads the opt-in and exits 0 when the setting is off.
+
+It resolves the endpoint and the credential as `mailbox_drain.py`'s `_resolve_endpoint` does (lines 1277-1317, 265-research-53): `resolve_base_url` for the base URL, `read_data_token_lease` for the lease, `require_secure_transport` before a lease token is sent, and `select_service_token` when there is no lease. No credential means exit 0 with no request. Each request opens through `bearer_opener`, so the proxy and CA rule holds (265-research-54). The origin binding and the owner-only lease check of nexus-ec37o are therefore the shared module's, not a copy.
+
+The shell passes the Claude pid. On a hook path it walks up from `$PPID`, as `osc()` walks ancestors (lines 45-54). On the seen path it walks the children of the pane's `pane_pid` (265-research-59). The first pid with a registry file `<CLAUDE_CONFIG_DIR or ~/.claude>/sessions/<pid>.json` is the session. The helper reads its `name` (265-research-62) and converts `since` from epoch seconds to a UTC instant. No registry file means no spawn.
+
+Each attempt is bounded by 8 s as a whole call. The request runs on a worker thread that the helper joins with that deadline, as `mailbox_drain.py` does (lines 561-580, 265-research-54). Each socket operation also has a 5 s timeout. The helper makes three attempts, the first at 0 s and the later ones after delays of 5 s and 15 s (`_RETRY_DELAYS_S`, a module constant the tests override). It retries a connection error, a timeout, a 5xx and a 429, except a 429 whose JSON body has `error` equal to `MaxLiveRowsExceeded`, the cap, which is not retried (265-research-57). Any other 4xx is not retried. When the last attempt fails the helper writes one line to its log and exits 0. The hook's own path makes no network call.
 
 The helper stamps `seq` once, at its start, as epoch milliseconds (`time.time_ns() // 1_000_000`), and every retry reuses that value. Helpers start in hook-event order, so `seq` follows the order of changes (inferred, not read). The stamp comes after the interpreter re-exec, which costs about 35 ms, and a bare-`python3` start is at most about 58 ms (265-research-55; not measured for the helper), so two changes spawned close together can carry `seq` out of firing order. The reader keeps the highest `seq` per session (Phase 3); on equal `seq` it keeps the row it reads now, which is the engine's last write for that session.
 
-The session's name comes from the registry file for the Claude pid, which the
-hook finds from its parent process (265-research-11). The hook does no
+The session's name comes from the registry file for the Claude pid, which the shell finds as the helper paragraph describes (265-research-11, 265-research-59). The hook does no
 identity lookup on a change. The identity is optional in the body (see "The
 template" above). An unnamed session (a null `name`, `holder.py:167`) posts
 nothing, and a blank key is refused (265-research-31). Two live sessions with
@@ -482,7 +499,7 @@ age. A row past retention is gone.
 
 #### Clear is a value, not a delete
 
-A `SessionEnd` posts `state: clear` from the clear branch (after line 233, 265-research-35). This covers the normal exit. The reader
+A `SessionEnd` posts `state: clear` from the clear branch, after line 238 and before the ancestor report at line 239 (265-research-35). The post carries `since` set to the clear time and `seen` false. It needs the session's name. Whether the registry file still exists when `SessionEnd` fires is not read (265-research-59); when no name is found the post is skipped. This covers the normal exit. The reader
 drops a `clear` row. No row is deleted, because the template's `take` is
 disabled and the design read no delete route for such a template (inferred,
 not read). The `clear` row expires with the rest.
@@ -499,14 +516,9 @@ Claude.
 
 #### seen is Phase 2
 
-From the hook's first release (Phase 2 Step 4), the post carries `seen` as the final block already knows it: true only when a
-turn ends in the focused pane (`claude-tmux-state` lines 220-223). The panel
-shows the seen split for those turns and waiting for the rest. Phase 2 adds
-the seen post, which covers a focus change with no state change (Gap 5). `~/.tmux.conf` already sets
-`@cc_seen` in a `pane-focus-in` hook (line 110, 265-research-17). That hook
-does not call `claude-tmux-state` today; it sets `@cc_seen` itself (265-research-36). Phase 2 Step 6 adds that call, which re-posts the row with
-`seen` set, so the panel's amber dots match tmux's marker. `~/.tmux.conf` is
-Sam's configuration; he gave the go on 2026-12-06 (265-research-23).
+From the hook's first release (Phase 2 Step 4), the post carries `seen` as the final block already knows it: true only when a turn ends in the focused pane (`claude-tmux-state` lines 220-223). The panel shows the seen split for those turns and waiting for the rest. Phase 2 adds the seen post, which covers a focus change with no state change (Gap 5).
+
+The focus hook does not call the state script today. Line 110 of `~/.tmux.conf` sets `@cc_seen` itself, guarded only by the waiting state (265-research-58). Phase 2 Step 6 changes that line to call the script's `seen` arm with the pane id (`#{pane_id}`), and the arm does the flip. It reads `@cc_seen` and returns at once when the value is already 1, so a second focus posts nothing. Otherwise it sets `@cc_seen` to 1 and posts the row with `seen` true, carrying the pane's `@cc_state` and `@cc_since`. The arm is dispatched before the no-tmux check at line 63, which reads `TMUX_PANE`, because the focus call passes the pane id as an argument. It finds the session as the helper paragraph describes, from `pane_pid` (265-research-59). A pane that is not waiting, or a session with no name, posts nothing. `~/.tmux.conf` is Sam's configuration; he gave the go on 2026-12-06 (265-research-23).
 
 #### The cap path
 
@@ -630,7 +642,7 @@ commit (265-research-25), so the panel sees a change when it happens.
   is an estimate, not a measurement.
 - The `board-read` admission rule gains one subspace. It is one more place
   a wrong rule can admit too much, so the admission tests cover it.
-- A post costs the hook one detached process spawn per change. Phase 2 Step 4
+- A post costs the hook one detached process spawn per change, and with the opt-in off the helper ends at once after that spawn (265-research-55). Phase 2 Step 4
   measures the hook's return time.
 
 ### Risks and Mitigations
@@ -650,20 +662,20 @@ commit (265-research-25), so the panel sees a change when it happens.
   48-hour window covers an overnight wait. A wait longer than 48 hours with no change is outside the window (inferred, not read).
 - **`seen` is missing for a focus change with no state change until Phase 2 Step 6.** Mitigation: the final block posts `seen` from the hook's first release; Step 6 adds the focus-hook post. Sam
   gave the go (265-research-23).
-- **An outage longer than about 25 s leaves a waiting row stale.** The three attempts run from 0 s to about 25 s: the last starts about 20 s in and can run its 5 s timeout. An outage that covers them all, and begins while the session waits, leaves that row stale until the session's next change. Mitigation: none in this RDR.
+- **An outage longer than about 28 s leaves a waiting row stale.** When each attempt fails at once, the attempts start at 0 s, 5 s and 20 s, and the last ends by 28 s. When each runs to its 8 s deadline, the last ends by about 44 s. An outage that covers all three, and begins while the session waits, leaves that row stale until the session's next change. Mitigation: none in this RDR.
 - **Posts land out of order.** The engine keeps the last write, so a stale post
   can land after a newer one. Mitigation: each post carries `seq`, and the
   reader drops a row whose `seq` is lower than the highest it holds for that
-  session. Residual: a reader that starts after such a reorder can show the
-  stale row until the session's next change.
+  session. Residual: a running reader keeps the higher `seq` row it already holds, so when a lower-`seq` post is the last write, it shows a row the engine no longer holds until the session's next change. A reader that starts after the reorder sees only the engine's row, which is the lower one, until that change.
 
 ### Failure Modes
 
 - **Engine unreachable**: the detached post fails silently. The pane keeps its
   tmux state, and the panel shows the last row, then ages it out.
-- **Post fails**: the helper makes its three attempts and logs the refusal once. The next change of that session posts again; a later event that does not change the state does not repost. A row whose post never lands stays stale until that session's next change.
+- **Post fails**: the helper makes its three attempts and logs the failure once. The next change of that session posts again; a later event that does not change the state does not repost. A row whose post never lands stays stale until that session's next change.
 - **Cap reached**: a post is refused and logged. The next change repairs the row.
 - **Token absent**: the post is skipped silently, as the mailbox hook does.
+- **Opt-in off**: the helper exits 0 after its re-exec, before any request (Technical Design, Opt-in).
 - **Hook killed mid-post**: the row keeps its last value. The next change
   rewrites it.
 
@@ -697,16 +709,13 @@ boot check passes (the claim
 log is 180 days by default, which exceeds 48 hours). The template's name goes
 on `TemplateRegistry.RESOURCE_TEMPLATE_PATHS`, which `TemplateDocLintTest`
 checks against the templates directory (265-research-33). RDR-264's notice
-template is on the same list. Step 1 also adds `replace_restarts_clock` to the top-level key set of `TemplateSchemaParser` (lines 25-26, 265-research-38), and the parser refuses the key at load on a template that is not `id_from: keys+nonce`, is `lock: true`, or has `take` enabled. The template's `doc` block gets an `example`, which `TemplateDocLintTest` requires (265-research-48). Step 1 moves the count pins `TemplateRegistryTest.java:100`, `:114` and `:326` from six to seven when RDR-264 has not landed, or from seven to eight after it (265-research-37, 265-research-60). RDR-264 Step 2 moves the same pins, `:100` and `:326` only (its line 1008; `:114` is added by 265-research-64), so whichever RDR lands second moves them again. `TupleRepository.java` is over its size cap (265-research-49), so Step 1 moves out of it at least as many lines as the flag's new class adds; `scripts/file_size_ratchet.py` checks the move.
+template is on the same list. Step 1 also adds `replace_restarts_clock` to the top-level key set of `TemplateSchemaParser` (lines 25-26, 265-research-38), and the parser refuses the key at load on a template that is not `id_from: keys+nonce`, is `lock: true`, or has `take` enabled. The template's `doc` block gets an `example`, which `TemplateDocLintTest` requires (265-research-48). Step 1 moves the count pins `TemplateRegistryTest.java:100`, `:114` and `:326` from six to seven when RDR-264 has not landed, or from seven to eight after it (265-research-37, 265-research-60). RDR-264 Step 2 moves the same pins, `:100` and `:326` only (its line 1008; `:114` is added by 265-research-64), so whichever RDR lands second moves them again. `TupleRepository.java` is over its size cap (265-research-49), so Step 1 moves out of it at least as many lines as the flag's new class adds; `scripts/file_size_ratchet.py` checks the move. The check runs in report mode: it reports the change with its delta and fails only above Sam's alarm line (318,000 lines of total excess, AGENTS.md). The new field appears in the `registry()` output that clients read and in its template digest (`docs/tuple-space.md` lines 88-101), so Step 1 also updates `docs/tuple-space.md`: line 9, which names three consumers and says a fourth needs its own RDR (this RDR is that RDR), and the template count and table at lines 153 and 155 (265-research-61). The commit also gets a `## Unshipped` line in `docs/wire-contract-pending.md` (line 67), since it changes a shape clients read; whether the lint classes it as both-halves is not read.
 
 Step 2: Replace semantics. Test first, against real Postgres. Two posts for one
 session leave one live row. A live replace on a template with
 `replace_restarts_clock` sets `created_at` and `expires_at`: a `wait` parked
 with `since` at the cursor from before the replace wakes and returns the row
-(the signal at `TupleRepository.java:916`, 265-research-25). A replace 40 h
-after the first post leaves the row live until 88 h after the first post (48 h past the replace). The test
-sets the first post's `created_at` and `expires_at` back by an SQL UPDATE, by 40 h, before the replace (no sleep); it asserts the row is live at 87 h and expired at 89 h. The 47 h probe does
-not separate the two cases, since the first post expires at 48 h either way.
+(the signal at `TupleRepository.java:916`, 265-research-25). A replace 40 h after the first post, on a template with the flag, sets `created_at` to the replace time and `expires_at` to that time plus 172800 s. The test moves the first post's `created_at` and `expires_at` back by 40 h with an SQL UPDATE before the replace (no sleep), then asserts that `created_at` moved to the replace time and that `expires_at` equals the replace's `created_at` plus 172800 s. No hour probe is used.
 A template without the flag keeps `created_at` and `expires_at` on a live
 replace. A plain `out` with a changed body under the same nonce is refused.
 The 301st live session of one tenant is refused, the 300 before it are not,
@@ -723,28 +732,17 @@ with `announce`, a write, `/rdp`, `/out` or `/in`, and a subspace outside the ad
 
 ### Phase 2: Hook, tests first
 
-Step 4: The state script posts on change only, from each of its four post sites (bg, agentdone, final block, clear). The hook spawns nothing when the key is off. Test first, with a real local listener on port 0 and a fake helper
-executable (Test Plan): no post when the state is unchanged; one post when it
-changes, from each of the four sites (the final block's post carries `seen`); a post the helper cannot land is retried by the helper and not reposted by a later event; a 4xx is not retried; a no-tmux run posts nothing; an unnamed session posts
-nothing; the hook exits 0 with no token. The test runs the hook with stdout and
-stderr as pipes, and the return time is recorded on the RDR (Performance
-Expectations).
+Step 4: The state script posts on change only, from each of its four post sites (bg, agentdone, final block, clear). The hook spawns the helper on each change whether or not the opt-in is on; the helper decides (Technical Design, Opt-in). Test first, with a fake helper executable (Test Plan): no spawn when the state is unchanged; one spawn per change from each of the four sites, and the final block's spawn carries `seen`; no spawn on the no-tmux path; no spawn for a session with no registry file. The test runs the hook with stdout and stderr as pipes, and the return time is recorded on the RDR (Performance Expectations).
 
-Step 5: The post helper. Test first: it is started with the perl setsid form
-(or `os.setsid` as the fallback) and stdio on `/dev/null`. It sends the Step 2
-body with the nonce fixed to `state` and `mode: "replace"`, over
-`POST /v1/tuples/out` with a 5 s socket timeout. It makes the attempts and retries described under the helper in Technical Design. A test against the real engine asserts that
-the row lands.
+Step 5: The post helper. Test first. The helper's own tests run against a local listener on port 0, with `_RETRY_DELAYS_S` set to zero and an attempt deadline (`_ATTEMPT_DEADLINE_S`) that the test shortens, so no wall-clock wait is needed. They cover: a 429 whose body is not the cap is retried; a 429 with `MaxLiveRowsExceeded` is not retried; another 4xx is not retried; a 5xx and a connection error are retried; an attempt that does not answer by its deadline is retried; no token exits 0 with no request; the opt-in off exits 0 with no request. The helper is started with the perl setsid form (or `os.setsid` as the fallback) with stdio on `/dev/null`. A test against the real engine asserts that the row lands, posted over `POST /v1/tuples/out` with `mode: "replace"`, the nonce `state`, and the body in Technical Design, The template.
 
-Step 6: The seen post (Sam's go given, 265-research-23). Test first: the
-focus hook's seen event re-posts the row with `seen` true, and a second focus
-event posts nothing new.
+Step 6: The seen post (Sam's go given, 265-research-23). Test first, against a real tmux server on a private socket (`tmux -L`). A focus of a waiting, unseen pane sets `@cc_seen` and posts `seen` true once; a second focus of that pane posts nothing; a focus of a pane that is not waiting posts nothing; a focus with no registry name posts nothing.
 
 ### Phase 3: Reader (labrun)
 
 The panel reads `rd` once for the whole subspace (up to 300 rows), then
 `wait` for changes, and does a full `rd` every 60 s as a floor: a row whose `created_at` commits after the cursor has passed it is never returned by a wait from that cursor (265-research-44). RDR-264 takes a different floor for notices, a re-read of the last 60 s after each wake and an hourly reconcile (264 lines 97-101). This RDR has no reconcile notice, so its full read every 60 s is its only recovery for a missed wake (265-research-60). It drops `clear` rows, fades rows older than 12 hours, and
-drops rows past retention. This phase is in labrun's repository, not nexus's.
+drops rows past retention. Phase 3 keeps the row with the highest `seq` per session and drops a row whose `seq` is lower (Risks and Mitigations gives the residual). This phase is in labrun's repository, not nexus's.
 
 ### Phase 4: Activation
 
@@ -763,8 +761,7 @@ census (inferred, not read).
 
 ### New Dependencies
 
-None beyond the standard library. The post helper is stdlib Python and imports
-no sibling helper (265-research-32).
+None beyond the standard library. The post helper is stdlib Python. It imports `_interpreter` and `_endpoint_resolve`, both stdlib-only, and `_audience` (265-research-53, 265-research-54, 265-research-56).
 
 ## Test Plan
 
@@ -779,7 +776,8 @@ no sibling helper (265-research-32).
   The hook must exit while the fake is blocked. A hook that waited would never
   exit, and the test's timeout fails it. The group-kill result stays the
   spike's (265-research-15); no wall-clock or `nohup` control test is added.
-- Opt-in: with `session_state_post` unset or false, the hook spawns nothing (the fake records no call); with it true, one spawn per change.
+- Symlinked install: a second run calls the hook through a symlink, `<tmp>/bin/claude-tmux-state -> <tmp>/scripts/claude-tmux-state`, and the fake helper must still run, which tests the real-path loop (Technical Design).
+- Opt-in: with `session_state_post` unset, the real helper makes no request for a change (Step 5); with it true in the user's `conexus.json`, it makes one request per change. A project file that sets the key has no effect.
 - Admission tests on both `AuthFilter` and `TupleHandler` (Phase 1 Step 3).
 - A non-vacuity check: the Phase 2 test fails if the script posts on an
   unchanged state.
@@ -797,8 +795,7 @@ time.
 Expected, not measured: a hook returns in under 50 ms when the post is
 detached. Phase 2 Step 4 records the measured return time on this RDR. The
 test asserts that the hook exits while the fake helper is blocked, not a
-wall-clock bound. The detached post's 5 s bound is the helper's socket timeout
-(Step 5).
+wall-clock bound. The detached post's bounds are the helper's 5 s socket timeout and its 8 s attempt deadline (Step 5).
 
 ## Finalization Gate
 
@@ -886,7 +883,7 @@ table.
 5. **Closed (labrun_79e, 2026-12-06).** Identity is optional in the body. The
    hook does no lookup on a change, and the reader joins on the session name
    (265-research-20, 265-research-21).
-6. **Closed (author, 2026-12-06).** The detach launches the helper under a bare `python3` (the bootstrap token), and the helper's first statement re-execs itself under `_interpreter.resolve()` (Technical Design), the pattern `mailbox_drain.py` uses (265-research-39). The other form, computing the interpreter path with a second Python run in the hook, costs a process on every state change and is declined.
+6. **Closed (author, 2026-12-06).** The detach launches the helper under a bare `python3` (the bootstrap token), and the helper re-execs itself, after its OpenSSL drop and `sys.path` insert, under `_interpreter.resolve()` (Technical Design), the pattern `mailbox_drain.py` uses (265-research-39). The other form, computing the interpreter path with a second Python run in the hook, costs a process on every state change and is declined.
 
 ## Revision History
 
