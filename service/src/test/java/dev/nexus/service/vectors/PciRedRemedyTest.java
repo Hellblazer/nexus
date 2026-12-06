@@ -241,6 +241,67 @@ class PciRedRemedyTest {
         assertThat(PciReindexPolicy.redUnfixedHolds(held, List.of(QID), 110_000)).isTrue();
     }
 
+    private static final String ROLLED_BACK = PciRedRemedy.ROLLED_BACK + " m=32 ef_construction=200";
+
+    /**
+     * A hold recorded by a rollback says the planner does not use the remedy's index at this size. A new red query does not change
+     * that, so it does not lift the hold; the collection's growth (10%) does, as does a rebuild. Every other reason keeps the rule
+     * that a red query the field does not list lifts it.
+     */
+    @Test
+    void aRolledBackHold_liftsOnGrowth_notOnANewRedQuery() {
+        PciRedRemedyPolicy.overrideForTests(Choice.of(Remedy.REBUILD));
+        var rolledBack = BUILT.withRedUnfixed(new PciCatalog.RedUnfixed(AT, 4242L, 110_000, List.of(QID), ROLLED_BACK));
+        String other = "fedcba9876543210";
+
+        assertThat(PciReindexPolicy.redUnfixedHolds(rolledBack, List.of(QID, other), 110_000))
+            .as("a new red query on the same graph and size").isTrue();
+        assertThat(PciReindexPolicy.redUnfixedHolds(rolledBack, List.of(other), 120_999)).as("growth below 10%").isTrue();
+        assertThat(PciReindexPolicy.redUnfixedHolds(rolledBack, List.of(QID, other), 121_000)).as("growth of 10%").isFalse();
+        assertThat(PciReindexPolicy.redUnfixedHolds(rolledBack.withRelfilenode(7L), List.of(QID), 110_000)).as("rebuilt since").isFalse();
+        assertThat(PciReindexPolicy.redUnfixedHolds(rolledBack, List.of(), 110_000)).as("no red query is known").isFalse();
+
+        var exhausted = BUILT.withRedUnfixed(new PciCatalog.RedUnfixed(AT, 4242L, 110_000, List.of(QID),
+            "rebuild_exhausted m=32 ef_construction=200"));
+        assertThat(PciReindexPolicy.redUnfixedHolds(exhausted, List.of(QID, other), 110_000))
+            .as("any other reason: a new red query is a new cause").isFalse();
+    }
+
+    private static PciReindexPolicy.Candidate unused(PciCatalog.Anchor anchor, java.time.Instant lastRed, String reason) {
+        return new PciReindexPolicy.Candidate("pci_x", "c", 1024, anchor, 900_000_000L, 110_000, 0, java.util.OptionalLong.empty(),
+            false, PciCanary.State.UNMEASURED, 10, lastRed, false, OptionalDouble.empty(), null, reason);
+    }
+
+    /**
+     * An index the remedy rebuilt at its numbers that the canary reads unused is a rollback that did not land: it fires a day after
+     * the anchor, and only for that reason, that policy and those numbers.
+     */
+    @Test
+    void aRebuiltIndexTheCanaryReadsUnused_owesItsRollback_aDayOnAndNotOtherwise() {
+        PciRedRemedyPolicy.overrideForTests(Choice.of(Remedy.REBUILD));
+        var rebuilt = BUILT.withBuildParams(new PciCatalog.BuildParams(32, 200));
+        var due = AT.plus(java.time.Duration.ofHours(25));
+
+        assertThat(PciReindexPolicy.trigger(unused(rebuilt, null, PciCanary.INDEX_NOT_USED), due))
+            .contains(PciReconcilePlanner.Trigger.REBUILD_ROLLBACK);
+        assertThat(PciReindexPolicy.trigger(unused(rebuilt, null, PciCanary.INDEX_NOT_USED), AT.plus(java.time.Duration.ofHours(23))))
+            .as("the anchor is under a day old").isEmpty();
+        assertThat(PciReindexPolicy.trigger(unused(rebuilt, due.minus(java.time.Duration.ofHours(1)), PciCanary.INDEX_NOT_USED), due))
+            .as("the engine tried within the day").isEmpty();
+        assertThat(PciReindexPolicy.trigger(unused(rebuilt, null, PciCanary.ERROR), due)).as("unmeasured for another reason").isEmpty();
+        assertThat(PciReindexPolicy.trigger(unused(rebuilt, null, null), due)).as("no reason").isEmpty();
+        assertThat(PciReindexPolicy.trigger(unused(BUILT, null, PciCanary.INDEX_NOT_USED), due))
+            .as("never rebuilt by the remedy: a default build is not this rule's").isEmpty();
+        assertThat(PciReindexPolicy.trigger(unused(BUILT.withBuildParams(new PciCatalog.BuildParams(16, 100)), null,
+            PciCanary.INDEX_NOT_USED), due)).as("another build is not the policy's numbers").isEmpty();
+        assertThat(PciReindexPolicy.trigger(unused(rebuilt.withExactRoute(new PciCatalog.ExactRoute(AT, 4242L, 1L, 10)), null,
+            PciCanary.INDEX_NOT_USED), due)).as("a routed index is unmeasured for the route").isEmpty();
+        assertThat(PciReindexPolicy.trigger(unused(rebuilt, null, PciCanary.INDEX_NOT_USED), due.plus(java.time.Duration.ofDays(30))))
+            .as("a hold changes nothing").contains(PciReconcilePlanner.Trigger.REBUILD_ROLLBACK);
+        PciRedRemedyPolicy.overrideForTests(Choice.of(Remedy.NONE));
+        assertThat(PciReindexPolicy.trigger(unused(rebuilt, null, PciCanary.INDEX_NOT_USED), due)).as("no remedy in force").isEmpty();
+    }
+
     // -- the router ----------------------------------------------------------------------------------------------
 
     @Test

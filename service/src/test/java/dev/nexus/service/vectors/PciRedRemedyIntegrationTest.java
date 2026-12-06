@@ -143,6 +143,7 @@ class PciRedRemedyIntegrationTest extends PciIdIndexSupport {
         final String leaf;
         final List<float[]> docs;
         final String[] hex = new String[ROWS];
+        final PciRedFixtureData data;
         final List<float[]> ring;
         final MovingClock clock = new MovingClock();
         final QueryEmbedder embedder = new QueryEmbedder();
@@ -156,9 +157,9 @@ class PciRedRemedyIntegrationTest extends PciIdIndexSupport {
             this.collection = name(tag);
             this.index = PciCatalog.indexName(M384, tenant, collection);
             this.leaf = PciCatalogIntegrationTest.leafName(M384, tenant);
-            var data = new PciRedFixtureData(DIM, 99);
+            this.data = new PciRedFixtureData(DIM, 99);
             this.docs = data.documents(ROWS, 1, 0.5, 0.05);
-            this.ring = data.offManifoldQueries(PciCanaryPolicy.MAX_QUERIES, 5, OFF_SHARE);
+            this.ring = new ArrayList<>(data.offManifoldQueries(PciCanaryPolicy.MAX_QUERIES, 5, OFF_SHARE));
             for (int i = 0; i < ring.size(); i++) {
                 embedder.byText.put("q" + i, ring.get(i));
             }
@@ -310,6 +311,33 @@ class PciRedRemedyIntegrationTest extends PciIdIndexSupport {
         PciCanary.Result latest() {
             return reconciler.canaryResults().get(index);
         }
+
+        /** The canary's ring moves on: other served searches, other off-manifold queries (the red set can then differ). */
+        void swapRing(long seed) {
+            var fresh = data.offManifoldQueries(ring.size(), seed, OFF_SHARE);
+            for (int i = 0; i < fresh.size(); i++) {
+                ring.set(i, fresh.get(i));
+                embedder.byText.put("q" + i, fresh.get(i));
+            }
+        }
+
+        /** The red-canary REINDEX's passes: a day on, two passes (the canary's daily run, then the trigger reads it). */
+        void dayOn() {
+            clock.advance(Duration.ofHours(25));
+            reconciler.reconcileOnce();
+            reconciler.reconcileOnce();
+        }
+
+        /** The remedy's rebuild, scripted: {@code failAt} are the zero-based call numbers that end {@code outcome}, any other runs for real. */
+        List<PciCatalog.BuildParams> scriptRebuilds(PciBuilderSession.DdlOutcome outcome, Set<Integer> failAt) {
+            var seen = new ArrayList<PciCatalog.BuildParams>();
+            reconciler.remedyRebuilderForTests((pass, leaf, idx, params) -> {
+                int n = seen.size();
+                seen.add(params);
+                return failAt.contains(n) ? outcome : pass.rebuildAt(leaf, idx, params);
+            });
+            return seen;
+        }
     }
 
     // -- catalog reads, in the jOOQ DSL (the raw-SQL ratchet counts a string statement in a test) ------------------
@@ -452,23 +480,158 @@ class PciRedRemedyIntegrationTest extends PciIdIndexSupport {
         assertThat(fx.anchor().redUnfixed().reason()).isEqualTo("rebuild_unused_rolled_back m=32 ef_construction=200");
     }
 
-    /** A rollback that loses to a lock leaves the index at the numbers the planner skips; the hold says so, and it is not retried blindly. */
+    /**
+     * A rollback that loses to a lock leaves the index at the numbers the planner skips, and the hold says so. Nothing else would put it
+     * back (its canary reads unmeasured, never red), so a day on the engine retries the rollback with no REINDEX first, at the build's
+     * own numbers, and the index is green again and counted once more.
+     */
     @Test
-    void aRollbackThatCannotRun_leavesTheIndexRebuilt_andHoldsItWithTheOutcomeInTheReason() throws Exception {
+    void aRollbackThatCannotRun_leavesTheIndexRebuilt_holdsItWithTheOutcome_andIsRetriedADayLater() throws Exception {
         var fx = new Fixture("rollbackbusy");
-        int[] calls = {0};
-        fx.reconciler.remedyRebuilderForTests((pass, leaf, index, params) ->
-            calls[0]++ == 0 ? pass.rebuildAt(leaf, index, params) : PciBuilderSession.DdlOutcome.BUSY);
+        var seen = fx.scriptRebuilds(PciBuilderSession.DdlOutcome.BUSY, Set.of(1));
         fx.buildIndex(WEAK_M, WEAK_EF_CONSTRUCTION);
 
         fx.reindexOnRed();
 
-        assertThat(calls[0]).as("the rebuild and one rollback attempt").isEqualTo(2);
+        assertThat(seen).as("the rebuild and one rollback attempt").hasSize(2);
         assertThat(optionSet(fx.reloptions())).containsExactlyInAnyOrder("m=32", "ef_construction=200");
         assertThat(logged("event=pci_red_remedy_rollback_failed index=" + fx.index)).isEqualTo(1);
         assertThat(fx.anchor().redUnfixed()).isNotNull();
         assertThat(fx.anchor().redUnfixed().reason()).isEqualTo("rebuild_unused_rollback_busy");
+        assertThat(fx.anchor().buildParams()).as("the anchor says what the index is").isEqualTo(new PciCatalog.BuildParams(32, 200));
         assertThat(fx.reconciler.reindexes()).as("the red-canary REINDEX and the rebuild").isEqualTo(2);
+        assertThat(fx.latest().reason()).as("the canary reads it unused, not red").isEqualTo("index_not_used");
+
+        fx.clock.advance(Duration.ofHours(1));
+        fx.reconciler.reconcileOnce();
+        assertThat(seen).as("the 24 hour floor holds the retry").hasSize(2);
+
+        fx.dayOn();
+
+        assertThat(logged("event=pci_red_remedy_rollback_retry index=" + fx.index)).isEqualTo(1);
+        assertThat(seen).as("one more rebuild: the rollback").hasSize(3);
+        assertThat(seen.get(2)).as("at the build's own numbers").isEqualTo(PciRedRemedy.DEFAULTS);
+        assertThat(optionSet(fx.reloptions())).containsExactlyInAnyOrder("m=16", "ef_construction=64");
+        assertThat(fx.anchor().buildParams()).as("the anchor records no build again").isNull();
+        assertThat(fx.latest().state()).as(PciCanary.line(fx.latest())).isEqualTo(State.GREEN);
+        assertThat(fx.anchor().redUnfixed()).as("a green run ends the hold").isNull();
+        assertThat(fx.reconciler.reindexes()).as("the retry's REINDEX counts").isEqualTo(3);
+
+        fx.dayOn();
+        assertThat(seen).as("it does not loop").hasSize(3);
+    }
+
+    /**
+     * A rollback that keeps failing is tried once a day, not once a pass: each attempt, landed or not, restarts the red-canary
+     * floor. Whether the failed attempt's ALTER landed before its REINDEX ended does not matter to the retry, which runs both
+     * statements again.
+     */
+    @Test
+    void aRollbackThatKeepsFailing_isRetriedOncePerDay_untilItLands() throws Exception {
+        var fx = new Fixture("rollbackagain");
+        var seen = fx.scriptRebuilds(PciBuilderSession.DdlOutcome.CONNECTION_LOST, Set.of(1, 2));
+        fx.buildIndex(WEAK_M, WEAK_EF_CONSTRUCTION);
+        fx.reindexOnRed();
+        assertThat(seen).hasSize(2);
+
+        fx.dayOn();
+        assertThat(seen).as("the first retry fails too").hasSize(3);
+        fx.clock.advance(Duration.ofHours(1));
+        fx.reconciler.reconcileOnce();
+        fx.reconciler.reconcileOnce();
+        assertThat(seen).as("not again within the day, though it failed").hasSize(3);
+        assertThat(optionSet(fx.reloptions())).containsExactlyInAnyOrder("m=32", "ef_construction=200");
+
+        fx.dayOn();
+        assertThat(seen).as("the next day it lands").hasSize(4);
+        assertThat(optionSet(fx.reloptions())).containsExactlyInAnyOrder("m=16", "ef_construction=64");
+        assertThat(fx.latest().state()).isEqualTo(State.GREEN);
+        assertThat(fx.reconciler.reindexes()).isEqualTo(3);
+    }
+
+    /**
+     * A pass that ended during the rollback writes no hold either (nothing is live to write it). The retry does not read the hold,
+     * so an index with none is retried all the same.
+     */
+    @Test
+    void aRollbackThatLeftNoHold_isRetriedAllTheSame() throws Exception {
+        var fx = new Fixture("rollbacknohold");
+        var seen = fx.scriptRebuilds(PciBuilderSession.DdlOutcome.INACTIVE, Set.of(1));
+        fx.buildIndex(WEAK_M, WEAK_EF_CONSTRUCTION);
+        fx.reindexOnRed();
+        assertThat(seen).hasSize(2);
+        try (var pass = fx.openPass()) {
+            assertThat(fx.reconciler.ledger.clearRedUnfixed(pass, fx.pciLeaf(), fx.pciIndex())).as("the hold written is removed").isTrue();
+        }
+        assertThat(fx.anchor().redUnfixed()).as("as a dead pass leaves it: none").isNull();
+        assertThat(fx.anchor().buildParams()).isEqualTo(new PciCatalog.BuildParams(32, 200));
+
+        fx.dayOn();
+
+        assertThat(seen).hasSize(3);
+        assertThat(optionSet(fx.reloptions())).containsExactlyInAnyOrder("m=16", "ef_construction=64");
+        assertThat(fx.anchor().buildParams()).isNull();
+        assertThat(fx.latest().state()).isEqualTo(State.GREEN);
+    }
+
+    /**
+     * The rollback restores what the anchor says the index had before the rebuild, not the build's own numbers: an index an earlier
+     * remedy run had put at (16,100) goes back to (16,100), and the anchor keeps recording it.
+     */
+    @Test
+    void aRollback_restoresTheAnchorsEarlierBuild_notTheDefaults() throws Exception {
+        var fx = new Fixture("rollbackprior");
+        var seen = fx.scriptRebuilds(PciBuilderSession.DdlOutcome.BUSY, Set.of());
+        fx.buildIndex(WEAK_M, WEAK_EF_CONSTRUCTION);
+        fx.reconciler.reconcileOnce();
+        fx.reconciler.reconcileOnce();
+        var adopted = fx.anchor();
+        try (var pass = fx.openPass()) {
+            assertThat(pass.write(fx.pciLeaf(), fx.pciIndex(), adopted.withBuildParams(STRONG), adopted.relfilenode()).outcome())
+                .isEqualTo(PciBuilderSession.DdlOutcome.DONE);
+        }
+        assertThat(fx.anchor().buildParams()).as("the anchor records the earlier remedy's build").isEqualTo(STRONG);
+
+        fx.clock.advance(Duration.ofHours(25));
+        fx.reconciler.reconcileOnce();
+
+        assertThat(seen).as("the rebuild at the target, then the rollback").containsExactly(new PciCatalog.BuildParams(32, 200), STRONG);
+        assertThat(logged("event=pci_red_remedy_rollback index=" + fx.index)).isEqualTo(1);
+        assertThat(optionSet(fx.reloptions())).as("not (16,64)").containsExactlyInAnyOrder("m=16", "ef_construction=100");
+        assertThat(fx.anchor().buildParams()).as("the earlier build is recorded again").isEqualTo(STRONG);
+        assertThat(fx.latest().state()).as(PciCanary.line(fx.latest())).isEqualTo(State.GREEN);
+        assertThat(fx.anchor().redUnfixed()).isNull();
+    }
+
+    /**
+     * A hold recorded by a rollback lifts on growth, not on a new red query: the planner skipping the remedy's index is a fact
+     * about the size. The red set changes here (a different ring, and the index stays red), yet the remedy does not run again.
+     */
+    @Test
+    void aRolledBackHold_doesNotLiftWhenTheRedSetChanges_soTheRemedyDoesNotRunAgain() throws Exception {
+        var fx = new Fixture("rollbacknewred");
+        int[] calls = {0};
+        fx.reconciler.remedyRebuilderForTests((pass, leaf, index, params) -> calls[0]++ == 0
+            ? pass.rebuildAt(leaf, index, params)
+            : pass.rebuildAt(leaf, index, new PciCatalog.BuildParams(WEAK_M, WEAK_EF_CONSTRUCTION)));
+        fx.buildIndex(WEAK_M, WEAK_EF_CONSTRUCTION);
+        fx.reindexOnRed();
+        var held = fx.anchor().redUnfixed();
+        assertThat(held).isNotNull();
+        assertThat(held.reason()).startsWith(PciRedRemedy.ROLLED_BACK);
+        assertThat(calls[0]).isEqualTo(2);
+
+        fx.swapRing(6);
+        fx.dayOn();
+        fx.dayOn();
+
+        var now = fx.latest();
+        assertThat(now.state()).as("still red, on the new ring: " + PciCanary.line(now)).isEqualTo(State.RED);
+        assertThat(held.queries().containsAll(PciQueryRing.queryIds(now.redQueries())))
+            .as("the red set is not one the hold lists (else this test shows nothing)").isFalse();
+        assertThat(calls[0]).as("no second rebuild: a new red query does not lift the hold").isEqualTo(2);
+        assertThat(fx.reconciler.reindexes()).isEqualTo(3);
+        assertThat(fx.anchor().redUnfixed().reason()).isEqualTo(held.reason());
     }
 
     /** Remedy A: the red index is rebuilt at stronger options, they are recorded in the anchor, and the canary goes green. */
