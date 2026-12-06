@@ -193,7 +193,11 @@ class TemplateDocLintTest {
                     segmentsChecked++;
                     boolean reservedUuidOk = t.name().equals(RESERVED_UUID_SLOT_TEMPLATE)
                             && RESERVED_UUID.matcher(exSegs[i]).matches();
-                    if (!exSegs[i].startsWith("example") && !reservedUuidOk) {
+                    // nexus-mm7xj.2: a placeholder whose key is pinned to a value set (notice/memory/<project>)
+                    // can only be filled by one of those values, so 'example' cannot start it.
+                    List<String> pinned = t.keyValues().get(nameSegs[i].substring(1, nameSegs[i].length() - 1));
+                    boolean pinnedValueOk = pinned != null && pinned.contains(exSegs[i]);
+                    if (!exSegs[i].startsWith("example") && !reservedUuidOk && !pinnedValueOk) {
                         problems.add(t.name() + ": example.subspace segment '" + exSegs[i]
                                 + "' fills a placeholder; it must start with 'example'"
                                 + (RESERVED_UUID_SLOT_TEMPLATE.equals(t.name()) ? " or be a reserved UUID" : ""));

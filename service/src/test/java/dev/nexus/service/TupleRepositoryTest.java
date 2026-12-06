@@ -1400,12 +1400,12 @@ class TupleRepositoryTest {
     @Test
     void registry_returnsDigestAndTemplates() {
         var snap = repo.registry();
-        // The bundled set is 6: aspects, board/<topic>, board/ci/<topic>, lock/<resource>, mailbox/<address>,
-        // queue/<name>. nexus-onjvw retired ledger/<session_id> and nexus-hczdo.2.1 (RDR-253 Phase 2 step 7)
+        // The bundled set is 7: aspects, board/<topic>, board/ci/<topic>, lock/<resource>, mailbox/<address>,
+        // notice/memory/<project>, queue/<name>. nexus-onjvw retired ledger/<session_id> and nexus-hczdo.2.1 (RDR-253 Phase 2 step 7)
         // retired directory/<name>. Plus three from this class's extra template directory (see startAll): probe
         // (nexus-em75s.39's multi-pinned-key fixture), probe-lease (nexus-xapt8's default_lease_seconds fixture)
         // and probe-ro (the retired ledger's shape).
-        assertThat(snap.templates()).hasSize(9);
+        assertThat(snap.templates()).hasSize(10); // 7 bundled since RDR-264 added notice/memory/<project>, plus the three probes
         assertThat(snap.digest()).isNotBlank();
     }
 
