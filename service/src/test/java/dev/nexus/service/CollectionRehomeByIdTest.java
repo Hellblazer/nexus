@@ -22,7 +22,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * RDR-229 P3.5a (nexus-p2m1x.23), linda's ruling R-B: a re-home stays keyed by id (RDR-229 section "what this replaces"). Before
- * gate 3 it is keyed by the name columns, as it always was; from gate 3 the source and target labels resolve to their registry
+ * gate 3 it was keyed by the name columns; since stage B (bcf0cc9e51) it is keyed by id on every path: the source and target labels resolve to their registry
  * rows and every reader and writer of the re-home (the chunk read, the collision predicate, the mover, the status counts) is
  * scoped by {@code collection_id}.
  *
@@ -227,8 +227,17 @@ class CollectionRehomeByIdTest {
 
     // ---- (iii) ------------------------------------------------------------------------------------------------------
 
+    /**
+     * Used to be {@code beforeGate3_aRehomeIsKeyedByTheNameColumnsAsItAlwaysWas}: before gate 3 a re-home naming a renamed source's new label
+     * answered 200 "moved 0" and left the content (the name columns key it, and none carries the new label). Stage B's cat2
+     * (bcf0cc9e51, nexus-p2m1x.34) made {@code CollectionRehomeScope} id-only on every path ("the boot floor serves no collection route before gate 3
+     * has latched", and every row's id is stamped by then: the NAME_ID checks and the not-null id of p31-checks.tsv), so the same request now selects the rows
+     * by the source's id whatever the supplier says. The old premise (name-keyed before the latch) is dead by design; what stays true before gate 3
+     * and is asserted here: the rows the re-home selects are the source's rows by id, and they leave carrying the TARGET'S name (the W-B trigger,
+     * while the name columns exist).
+     */
     @Test
-    void beforeGate3_aRehomeIsKeyedByTheNameColumnsAsItAlwaysWas() {
+    void beforeGate3_aRehomeSelectsByIdLikeFromGate3_andTheMovedRowsTakeTheTargetsName() {
         fx.gate3.set(false);
         try {
             String a = registered("iii-a");
@@ -236,16 +245,20 @@ class CollectionRehomeByIdTest {
             seedContent(a, true);
             long aId = fx.idOf(a);
             long tId = fx.idOf(t);
+            assertThat(heldById(aId)).as("setup: every row of the source carries its id").isEqualTo(new Held(1, 1, 1));
 
-            // a one-row rename leaves the content under the old name; the name-keyed re-home naming the new label finds no row
+            // a one-row rename leaves the content under the old name; the id-keyed re-home naming the new label finds it all
             String a2 = oneRowRename(a, "iii-a2");
             Resp byNew = fx.post(REHOME, body(a2, t));
             assertThat(byNew.status()).as(byNew.body()).isEqualTo(200);
-            assertThat(byNew.json().path("moved_chunks").asInt(-1))
-                .as("before gate 3 the name columns key it, and none carries a2: %s", byNew.body()).isZero();
-            assertThat(heldById(aId)).as("nothing moved").isEqualTo(new Held(1, 1, 1));
+            assertThat(byNew.json().path("moved_chunks").asInt(-1)).as(byNew.body()).isEqualTo(1);
+            assertThat(byNew.json().path("done").asBoolean()).as(byNew.body()).isTrue();
+            assertThat(heldById(aId)).as("nothing is left at the source").isEqualTo(new Held(0, 0, 0));
+            assertThat(heldById(tId)).as("the chunk, the topic and the meta row moved to the target's id").isEqualTo(new Held(1, 1, 1));
+            assertThat(chunkCount(CHUNKS.COLLECTION_ID.eq(tId).and(CHUNKS.COLLECTION.eq(t))))
+                .as("the moved chunk names the target, not the old label it carried").isEqualTo(1);
 
-            // and an unrenamed source moves by name, rows carrying the target's name and id
+            // and an unrenamed source moves the same way, the rows carrying the target's id
             String b = registered("iii-b");
             String t2 = registered("iii-t2");
             seedContent(b, false);
@@ -257,7 +270,7 @@ class CollectionRehomeByIdTest {
             assertThat(byName.json().path("done").asBoolean()).as(byName.body()).isTrue();
             assertThat(heldById(bId)).isEqualTo(new Held(0, 0, 0));
             assertThat(heldById(t2Id)).isEqualTo(new Held(1, 1, 0));
-            assertThat(heldById(tId)).as("the other target is untouched").isEqualTo(new Held(0, 0, 0));
+            assertThat(heldById(tId)).as("the other target keeps what the first re-home moved to it").isEqualTo(new Held(1, 1, 1));
         } finally {
             fx.gate3.set(true);
         }
