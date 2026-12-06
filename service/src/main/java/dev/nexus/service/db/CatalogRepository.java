@@ -295,7 +295,6 @@ public final class CatalogRepository {
     private static final Field<String>  EX_COL_EMBD   = DSL.field("EXCLUDED.embedding_model", String.class);
     private static final Field<String>  EX_COL_MVER   = DSL.field("EXCLUDED.model_version", String.class);
     private static final Field<String>  EX_COL_DNAME  = DSL.field("EXCLUDED.display_name", String.class);
-    private static final Field<String>  EX_COL_SUPBY  = DSL.field("EXCLUDED.superseded_by",  String.class);
     private static final Field<String>  EX_COL_SUPAT  = DSL.field("EXCLUDED.superseded_at",  String.class);
     private static final Field<String>  EX_COL_CRTAT  = DSL.field("EXCLUDED.created_at",     String.class);
 
@@ -2697,7 +2696,7 @@ public final class CatalogRepository {
         Condition hasManifest = DSL.exists(
             ctx.selectOne().from(CATALOG_DOCUMENT_CHUNKS)
                .where(CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(ch.tenantId())
-                      .and(CollectionIdReads.same(gate3, CATALOG_DOCUMENT_CHUNKS.COLLECTION, CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, ch.collection(), chId))
+                      .and(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID.eq(chId))
                       .and(CHK_CHASH_HEX.eq(ch.chash()))));
         Condition hasProtectingManifest = DSL.exists(
             ctx.selectOne().from(CATALOG_DOCUMENT_CHUNKS)
@@ -2705,7 +2704,7 @@ public final class CatalogRepository {
                  .on(CATALOG_DOCUMENTS.TENANT_ID.eq(CATALOG_DOCUMENT_CHUNKS.TENANT_ID)
                      .and(CATALOG_DOCUMENTS.TUMBLER.eq(CATALOG_DOCUMENT_CHUNKS.DOC_ID)))
                .where(CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(ch.tenantId())
-                      .and(CollectionIdReads.same(gate3, CATALOG_DOCUMENT_CHUNKS.COLLECTION, CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, ch.collection(), chId))
+                      .and(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID.eq(chId))
                       .and(CHK_CHASH_HEX.eq(ch.chash()))
                       .and(CATALOG_DOCUMENTS.DELETED_AT.isNull()
                            .or(CATALOG_DOCUMENTS.DELETED_AT.gt(threshold)))));
@@ -2720,7 +2719,7 @@ public final class CatalogRepository {
                    .and(ch.embedding().isNotNull())
                    .and(hasManifest).and(hasProtectingManifest.not());
         if (collection != null) {
-            where = where.and(CollectionIdReads.is(gate3, tenant, ch.collection(), chId, collection));
+            where = where.and(chId.eq(CollectionIdReads.idOfLabel(tenant, collection)));
         }
         Long count = ctx.selectCount().from(ch.table())
             .where(where)
@@ -3358,7 +3357,6 @@ public final class CatalogRepository {
      * NEVER mutates.
      */
     public Map<String, Long> manifestNullCollectionReport(String tenant) {
-        boolean byId = gate3.holds();
         return tenantScope.withTenant(tenant, ctx -> {
             var joinCondition = CATALOG_DOCUMENTS.TENANT_ID.eq(CATALOG_DOCUMENT_CHUNKS.TENANT_ID)
                 .and(CATALOG_DOCUMENTS.TUMBLER.eq(CATALOG_DOCUMENT_CHUNKS.DOC_ID));
@@ -3367,7 +3365,7 @@ public final class CatalogRepository {
                 .from(CATALOG_DOCUMENT_CHUNKS)
                 .join(CATALOG_DOCUMENTS).on(joinCondition)
                 .where(CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(tenant)
-                       .and(byId ? CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID.isNull() : CATALOG_DOCUMENT_CHUNKS.COLLECTION.isNull())
+                       .and(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID.isNull())
                        .and(CATALOG_DOCUMENTS.DELETED_AT.isNull()))
                 .fetchOne(0, Long.class);
 
@@ -3375,11 +3373,9 @@ public final class CatalogRepository {
                 .from(CATALOG_DOCUMENT_CHUNKS)
                 .join(CATALOG_DOCUMENTS).on(joinCondition)
                 .where(CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(tenant)
-                       .and(byId ? CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID.isNull() : CATALOG_DOCUMENT_CHUNKS.COLLECTION.isNull())
+                       .and(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID.isNull())
                        .and(CATALOG_DOCUMENTS.DELETED_AT.isNull())
-                       .and(byId
-                           ? CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID.isNotNull()
-                           : CATALOG_DOCUMENTS.PHYSICAL_COLLECTION.isNotNull().and(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION.ne(""))))
+                       .and(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID.isNotNull()))
                 .fetchOne(0, Long.class);
 
             Map<String, Long> out = new LinkedHashMap<>();
@@ -5378,12 +5374,10 @@ public final class CatalogRepository {
             Set<String> visited = new LinkedHashSet<>(seeds);
             List<Map<String, Object>> edges = new ArrayList<>();
             Set<String> frontier = new LinkedHashSet<>(seeds);
-            // nexus-jypmj.1.13: physical_collection of every non-seed node the walk saw (filled only when a
-            // scope predicate is present); a seed need not appear on any edge and is never judged.
-            Map<String, String> collectionOf = new java.util.HashMap<>();
-            // RDR-229 P3.5a: from gate 3 a collection set matches the document's collection id, not its stored name (a document keeps
-            // its old name after a one-row rename); the ids of the set's labels, and each node's id, are read only then.
-            final java.util.Set<Long> scopeIds = scope != null && gate3.holds() ? scope.idsOf(ctx, tenant) : null;
+            // RDR-229 P4.0 stage B: a collection set matches the document's collection id (a document keeps its old name after a
+            // one-row rename, and P4.1 drops the name column): the ids of the set's labels, and each node's id (filled only when a
+            // scope predicate is present; a seed need not appear on any edge and is never judged). null for a subtree scope.
+            final java.util.Set<Long> scopeIds = scope != null ? scope.idsOf(ctx, tenant) : null;
             Map<String, Long> collectionIdOf = new java.util.HashMap<>();
             // nexus-jypmj.18: the best role among the links from the previous BFS level into each non-seed
             // node (see linkRole / mergeRole).
@@ -5407,9 +5401,8 @@ public final class CatalogRepository {
 
                 var rows = ctx.select(CATALOG_LINKS.ID, CATALOG_LINKS.FROM_TUMBLER, CATALOG_LINKS.TO_TUMBLER, CATALOG_LINKS.LINK_TYPE,
                                        CATALOG_LINKS.FROM_SPAN, CATALOG_LINKS.TO_SPAN, CATALOG_LINKS.CREATED_BY, CATALOG_LINKS.CREATED_AT, F_LNK_META,
-                                       // nexus-jypmj.1.13: both endpoints' collections ride the join the
-                                       // walk already makes, so the scope predicate costs no extra query. From gate3 it scopes by the id (collectionIdOf).
-                                       fromDocs.PHYSICAL_COLLECTION, toDocs.PHYSICAL_COLLECTION,
+                                       // nexus-jypmj.1.13: both endpoints' collection ids ride the join the
+                                       // walk already makes, so the scope predicate costs no extra query.
                                        fromDocs.PHYSICAL_COLLECTION_ID, toDocs.PHYSICAL_COLLECTION_ID)
                               .from(CATALOG_LINKS)
                               .join(fromDocs).on(fromDocs.TUMBLER.eq(CATALOG_LINKS.FROM_TUMBLER))
@@ -5425,10 +5418,8 @@ public final class CatalogRepository {
                     String fromT = (String) lm.get("from_tumbler");
                     String toT   = (String) lm.get("to_tumbler");
                     if (scope != null) {
-                        collectionOf.putIfAbsent(fromT, r.value10());
-                        collectionOf.putIfAbsent(toT, r.value11());
-                        collectionIdOf.putIfAbsent(fromT, r.value12());
-                        collectionIdOf.putIfAbsent(toT, r.value13());
+                        collectionIdOf.putIfAbsent(fromT, r.value10());
+                        collectionIdOf.putIfAbsent(toT, r.value11());
                     }
                     if (!visited.contains(fromT)) { next.add(fromT); visited.add(fromT); depthOf.put(fromT, d + 1); }
                     if (!visited.contains(toT))   { next.add(toT);   visited.add(toT);   depthOf.put(toT, d + 1); }
@@ -5454,7 +5445,7 @@ public final class CatalogRepository {
             int droppedOutOfScope = 0;
             List<String> candidates = new ArrayList<>(visited.size());
             for (String t : visited) {
-                if (scope != null && !seedSet.contains(t) && !scope.admits(collectionOf.get(t), collectionIdOf.get(t), scopeIds, t)) {
+                if (scope != null && !seedSet.contains(t) && !scope.admits(null, collectionIdOf.get(t), scopeIds, t)) {
                     droppedOutOfScope++;
                 } else {
                     candidates.add(t);
@@ -6341,10 +6332,10 @@ public final class CatalogRepository {
                 // again takes an incoming value and keeps its stored one against an incoming NULL. Every
                 // right-hand side reads the row as it was before this statement, so the chash comparison is
                 // against the old chash though the chash is set above.
-                .set(CATALOG_DOCUMENT_CHUNKS.LINE_START, spanOnConflict(CATALOG_DOCUMENT_CHUNKS.LINE_START, gate3))
-                .set(CATALOG_DOCUMENT_CHUNKS.LINE_END, spanOnConflict(CATALOG_DOCUMENT_CHUNKS.LINE_END, gate3))
-                .set(CATALOG_DOCUMENT_CHUNKS.CHAR_START, spanOnConflict(CATALOG_DOCUMENT_CHUNKS.CHAR_START, gate3))
-                .set(CATALOG_DOCUMENT_CHUNKS.CHAR_END, spanOnConflict(CATALOG_DOCUMENT_CHUNKS.CHAR_END, gate3))
+                .set(CATALOG_DOCUMENT_CHUNKS.LINE_START, spanOnConflict(CATALOG_DOCUMENT_CHUNKS.LINE_START))
+                .set(CATALOG_DOCUMENT_CHUNKS.LINE_END, spanOnConflict(CATALOG_DOCUMENT_CHUNKS.LINE_END))
+                .set(CATALOG_DOCUMENT_CHUNKS.CHAR_START, spanOnConflict(CATALOG_DOCUMENT_CHUNKS.CHAR_START))
+                .set(CATALOG_DOCUMENT_CHUNKS.CHAR_END, spanOnConflict(CATALOG_DOCUMENT_CHUNKS.CHAR_END))
                 .execute();
             case UPSERT_IMPORT -> insert
                 .onConflict(CATALOG_DOCUMENT_CHUNKS.TENANT_ID, CATALOG_DOCUMENT_CHUNKS.DOC_ID, CATALOG_DOCUMENT_CHUNKS.POSITION)
@@ -6372,14 +6363,12 @@ public final class CatalogRepository {
      * ManifestInsertMode#UPSERT_APPEND}: the incoming value when the conflicting row holds another chunk (its
      * chash or collection differs), else the incoming value if it has one and the stored one if not.
      */
-    private static Field<Integer> spanOnConflict(TableField<?, Integer> column, Gate3 gate3) {
-        // chash and collection are both NOT NULL (baseline; catalog-025), so a plain != would not misread a NULL
-        // here; isDistinctFrom on the collection costs nothing and keeps a NULL from reading as "same chunk"
-        // should the constraint ever be relaxed.
+    private static Field<Integer> spanOnConflict(TableField<?, Integer> column) {
+        // chash is NOT NULL (baseline; catalog-025), so a plain != would not misread a NULL here; isDistinctFrom on the
+        // collection id costs nothing and keeps a NULL from reading as "same chunk". RDR-229 P4.0 stage B: the same collection
+        // is the same id, whatever either row's name column says (P4.1 drops it).
         Condition otherChunk = CATALOG_DOCUMENT_CHUNKS.CHASH.ne(DSL.excluded(CATALOG_DOCUMENT_CHUNKS.CHASH))
-            .or(gate3.holds()  // RDR-229 P3.5c: the same collection is the same id, whatever either row's name column says
-                ? CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID.isDistinctFrom(DSL.excluded(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID))
-                : CATALOG_DOCUMENT_CHUNKS.COLLECTION.isDistinctFrom(DSL.excluded(CATALOG_DOCUMENT_CHUNKS.COLLECTION)));
+            .or(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID.isDistinctFrom(DSL.excluded(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID)));
         return DSL.when(otherChunk, DSL.excluded(column))
             .otherwise(DSL.coalesce(DSL.excluded(column), column));
     }
@@ -7564,33 +7553,33 @@ public final class CatalogRepository {
         var otherDocsAtTarget = DOCUMENT_ASPECTS.as("move_other_doc_aspects");
         int pathBlocked = ctx.deleteFrom(DOCUMENT_ASPECTS)
             .where(DOCUMENT_ASPECTS.TENANT_ID.eq(tenant)
-                   .and(CollectionIdReads.is(gate3, tenant, DOCUMENT_ASPECTS.COLLECTION, DOCUMENT_ASPECTS.COLLECTION_ID, source))
+                   .and(DOCUMENT_ASPECTS.COLLECTION_ID.eq(CollectionIdReads.idOfLabel(tenant, source)))
                    .and(DOCUMENT_ASPECTS.DOC_ID.eq(docId))
                    .and(DSL.exists(ctx.selectOne().from(otherDocsAtTarget)
                        .where(otherDocsAtTarget.TENANT_ID.eq(tenant)
-                              .and(CollectionIdReads.is(gate3, tenant, otherDocsAtTarget.COLLECTION, otherDocsAtTarget.COLLECTION_ID, target))
+                              .and(otherDocsAtTarget.COLLECTION_ID.eq(CollectionIdReads.idOfLabel(tenant, target)))
                               .and(otherDocsAtTarget.SOURCE_PATH.eq(DOCUMENT_ASPECTS.SOURCE_PATH))
                               .and(otherDocsAtTarget.DOC_ID.ne(docId))))))
             .execute();
         var sourceAspects = DOCUMENT_ASPECTS.as("move_source_aspects");
         int beaten = ctx.deleteFrom(DOCUMENT_ASPECTS)
             .where(DOCUMENT_ASPECTS.TENANT_ID.eq(tenant)
-                   .and(CollectionIdReads.is(gate3, tenant, DOCUMENT_ASPECTS.COLLECTION, DOCUMENT_ASPECTS.COLLECTION_ID, target))
+                   .and(DOCUMENT_ASPECTS.COLLECTION_ID.eq(CollectionIdReads.idOfLabel(tenant, target)))
                    .and(DOCUMENT_ASPECTS.DOC_ID.eq(docId))
                    .and(DSL.exists(ctx.selectOne().from(sourceAspects)
                        .where(sourceAspects.TENANT_ID.eq(tenant)
-                              .and(CollectionIdReads.is(gate3, tenant, sourceAspects.COLLECTION, sourceAspects.COLLECTION_ID, source))
+                              .and(sourceAspects.COLLECTION_ID.eq(CollectionIdReads.idOfLabel(tenant, source)))
                               .and(sourceAspects.DOC_ID.eq(docId))
                               .and(AspectDocIdReplace.beats(sourceAspects.EXTRACTED_AT, sourceAspects.SOURCE_PATH,
                                   DOCUMENT_ASPECTS.EXTRACTED_AT, DOCUMENT_ASPECTS.SOURCE_PATH))))))
             .execute();
         counts[1] = pathBlocked + beaten + ctx.deleteFrom(DOCUMENT_ASPECTS)
             .where(DOCUMENT_ASPECTS.TENANT_ID.eq(tenant)
-                   .and(CollectionIdReads.is(gate3, tenant, DOCUMENT_ASPECTS.COLLECTION, DOCUMENT_ASPECTS.COLLECTION_ID, source))
+                   .and(DOCUMENT_ASPECTS.COLLECTION_ID.eq(CollectionIdReads.idOfLabel(tenant, source)))
                    .and(DOCUMENT_ASPECTS.DOC_ID.eq(docId))
                    .and(DSL.exists(ctx.selectOne().from(targetAspects)
                        .where(targetAspects.TENANT_ID.eq(tenant)
-                              .and(CollectionIdReads.is(gate3, tenant, targetAspects.COLLECTION, targetAspects.COLLECTION_ID, target))
+                              .and(targetAspects.COLLECTION_ID.eq(CollectionIdReads.idOfLabel(tenant, target)))
                               // one document, one row per collection (aspects-006-2's unique index): the target's row of this document
                               // stands, on any path (the path rule above already took the other documents' paths)
                               .and(targetAspects.DOC_ID.eq(docId))))))
@@ -7600,7 +7589,7 @@ public final class CatalogRepository {
             .set(DOCUMENT_ASPECTS.COLLECTION_ID, targetId)
             .set(DOCUMENT_ASPECTS.SOURCE_URI, NoteUri.moveTo(DOCUMENT_ASPECTS.SOURCE_URI, source, target))
             .where(DOCUMENT_ASPECTS.TENANT_ID.eq(tenant)
-                   .and(CollectionIdReads.is(gate3, tenant, DOCUMENT_ASPECTS.COLLECTION, DOCUMENT_ASPECTS.COLLECTION_ID, source))
+                   .and(DOCUMENT_ASPECTS.COLLECTION_ID.eq(CollectionIdReads.idOfLabel(tenant, source)))
                    .and(DOCUMENT_ASPECTS.DOC_ID.eq(docId)))
             .execute();
         counts[2] = ctx.update(DOCUMENT_HIGHLIGHTS)
@@ -7608,7 +7597,7 @@ public final class CatalogRepository {
             .set(DOCUMENT_HIGHLIGHTS.COLLECTION_ID, targetId)
             .set(DOCUMENT_HIGHLIGHTS.SOURCE_URI, NoteUri.moveTo(DOCUMENT_HIGHLIGHTS.SOURCE_URI, source, target))
             .where(DOCUMENT_HIGHLIGHTS.TENANT_ID.eq(tenant)
-                   .and(CollectionIdReads.is(gate3, tenant, DOCUMENT_HIGHLIGHTS.COLLECTION, DOCUMENT_HIGHLIGHTS.COLLECTION_ID, source))
+                   .and(DOCUMENT_HIGHLIGHTS.COLLECTION_ID.eq(CollectionIdReads.idOfLabel(tenant, source)))
                    .and(DOCUMENT_HIGHLIGHTS.DOC_ID.eq(docId)))
             .execute();
     }
@@ -7645,9 +7634,11 @@ public final class CatalogRepository {
         var moving = CATALOG_DOCUMENTS.as("moving");
         var holder = CATALOG_DOCUMENTS.as("holder");
         Field<String> rewritten = NoteUri.moveTo(moving.SOURCE_URI, source, target);
-        // the holder's label is its stored name on purpose, gate3 or not (the 409 text only; a rename is refused from gate3)
-        return ctx.select(moving.TUMBLER, holder.SOURCE_URI, holder.TUMBLER,
-                holder.PHYSICAL_COLLECTION)
+        // the holder's label (the 409 text only) is the registry's current name of its collection id; '' for no id (RDR-229 P4.0 stage B)
+        var holderReg = CATALOG_COLLECTIONS.as("muc_reg");
+        Field<String> holderLabel = DSL.coalesce(DSL.field(DSL.select(holderReg.NAME).from(holderReg)
+            .where(holderReg.TENANT_ID.eq(holder.TENANT_ID).and(holderReg.COLLECTION_ID.eq(holder.PHYSICAL_COLLECTION_ID)))), DSL.inline(""));
+        return ctx.select(moving.TUMBLER, holder.SOURCE_URI, holder.TUMBLER, holderLabel)
             .from(moving).join(holder).on(holder.TENANT_ID.eq(tenant).and(holder.SOURCE_URI.eq(rewritten)))
             .where(moving.TENANT_ID.eq(tenant))
             .and(movingRows.apply(moving))
@@ -8782,11 +8773,10 @@ public final class CatalogRepository {
             // RDR-229 P3.5a (row 14): the document's manifest rows are collection-scoped rows, so their collections' registry rows are read
             // FOR KEY SHARE, in id order, after the advisory lock and before the rows (the canonical order). Any state: a purge clears a retired
             // collection's rows too. By id for a stamped row, by label for one the stamp has not reached.
-            var held = ctx.selectDistinct(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, CATALOG_DOCUMENT_CHUNKS.COLLECTION)
+            var held = ctx.selectDistinct(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID)
                 .from(CATALOG_DOCUMENT_CHUNKS).where(CATALOG_DOCUMENT_CHUNKS.DOC_ID.eq(docId).and(liveParentDoc(ctx, tenant))).fetch();   // a tombstoned document's purge is refused below, whatever it locked
             CollectionRegistry.lockForCleanup(ctx, tenant,
-                held.stream().map(r -> r.value1()).filter(java.util.Objects::nonNull).toList(),
-                held.stream().filter(r -> r.value1() == null && r.value2() != null && !r.value2().isEmpty()).map(r -> r.value2()).toList());
+                held.stream().map(r -> r.value1()).filter(java.util.Objects::nonNull).toList(), List.of());
             var removed = DepartedWriterSpans.Gone.allOf(ctx.deleteFrom(CATALOG_DOCUMENT_CHUNKS)
                              .where(CATALOG_DOCUMENT_CHUNKS.DOC_ID.eq(docId))
                              .returningResult(DepartedWriterSpans.Gone.columns(spansGate))
@@ -8891,7 +8881,7 @@ public final class CatalogRepository {
      * returns an empty list either way, so callers gate on the count first to
      * avoid a wasted query.
      */
-    private List<String> sampleMissingChashes(DSLContext ctx, String tenant, String docId, int limit) {
+    List<String> sampleMissingChashes(DSLContext ctx, String tenant, String docId, int limit) {
         return ctx.select(CHK_CHASH_HEX)
             .from(CATALOG_DOCUMENT_CHUNKS)
             .join(CATALOG_DOCUMENTS)
@@ -8900,7 +8890,7 @@ public final class CatalogRepository {
                   .and(CATALOG_DOCUMENTS.DELETED_AT.isNull()))
             .where(CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(tenant)
                    .and(CATALOG_DOCUMENT_CHUNKS.DOC_ID.eq(docId))
-                   .and(gate3.holds() ? CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID.isNotNull() : CATALOG_DOCUMENT_CHUNKS.COLLECTION.isNotNull())
+                   .and(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID.isNotNull())
                    // RDR-191 (nexus-o8dil.48): collapsed from a 3-arm NOT EXISTS
                    // (one per chunks_<dim> table) to one, now that chunks_384/
                    // 768/1024 are the unified nexus.chunks. This is the FOURTH
@@ -8910,8 +8900,7 @@ public final class CatalogRepository {
                    // below; do not fold this into a shared chash-only helper.
                    .and(DSL.notExists(ctx.selectOne().from(CHUNKS)
                            .where(CHUNKS.TENANT_ID.eq(CATALOG_DOCUMENT_CHUNKS.TENANT_ID)
-                                  .and(CollectionIdReads.same(gate3, CHUNKS.COLLECTION, CHUNKS.COLLECTION_ID,
-                                      CATALOG_DOCUMENT_CHUNKS.COLLECTION, CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID))
+                                  .and(CHUNKS.COLLECTION_ID.eq(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID))
                                   .and(CHUNKS.CHASH.eq(CATALOG_DOCUMENT_CHUNKS.CHASH))))))
             .limit(limit)
             .fetch(CHK_CHASH_HEX);
@@ -9581,7 +9570,7 @@ public final class CatalogRepository {
                 .join(doc).on(doc.TENANT_ID.eq(row.TENANT_ID).and(doc.TUMBLER.eq(row.DOC_ID)))
                 .join(CHUNKS).on(CHUNKS.TENANT_ID.eq(row.TENANT_ID)
                     .and(CHUNKS.EMBEDDING_MODEL.eq(row.EMBEDDING_MODEL))
-                    .and(CollectionIdReads.same(gate3, CHUNKS.COLLECTION, CHUNKS.COLLECTION_ID, row.COLLECTION, row.COLLECTION_ID))
+                    .and(CHUNKS.COLLECTION_ID.eq(row.COLLECTION_ID))
                     .and(CHUNKS.CHASH.eq(row.CHASH)))
                 .where(row.TENANT_ID.eq(tenant)
                     .and(CHUNKS.TENANT_ID.eq(tenant))
@@ -9801,11 +9790,11 @@ public final class CatalogRepository {
     public Map<String, Object> resolveSpan(String tenant, String collection, String chash,
                                            boolean excludeSensitive) {
         return tenantScope.withTenant(tenant, ctx -> {
-            var r = ctx.select(CHUNKS.CHUNK_TEXT, CHUNKS.METADATA, CHUNKS.COLLECTION)
+            var r = ctx.select(CHUNKS.CHUNK_TEXT, CHUNKS.METADATA)
                        .from(CHUNKS)
                        .where(CollectionIdReads.chunksIs(gate3, tenant, collection).and(CHUNKS_CHASH_HEX.eq(chash))
                            .and(excludeSensitive
-                               ? ChunkSensitivity.servableUnderExclude(gate3, CHUNKS.TENANT_ID, CHUNKS.COLLECTION, CHUNKS.COLLECTION_ID, CHUNKS.CHASH)
+                               ? ChunkSensitivity.servableUnderExcludeById(CHUNKS.TENANT_ID, CHUNKS.COLLECTION_ID, CHUNKS.CHASH)
                                : DSL.trueCondition()))
                        .limit(1).fetchOne();
             if (r == null) return null;
@@ -9871,11 +9860,11 @@ public final class CatalogRepository {
             String pref = preferCollection != null ? preferCollection : "";
 
             Field<String> chunkColl = CollectionIdReads.chunksLabel(gate3);
-            var row = ctx.select(chunkColl, CHUNKS.CHUNK_TEXT, CHUNKS.METADATA, CHUNKS.CREATED_AT, CHUNKS.COLLECTION)
+            var row = ctx.select(chunkColl, CHUNKS.CHUNK_TEXT, CHUNKS.METADATA, CHUNKS.CREATED_AT)
                           .from(CHUNKS)
                           .where(CHUNKS_CHASH_HEX.eq(chash)
                               .and(excludeSensitive
-                                  ? ChunkSensitivity.servableUnderExclude(gate3, CHUNKS.TENANT_ID, CHUNKS.COLLECTION, CHUNKS.COLLECTION_ID, CHUNKS.CHASH)
+                                  ? ChunkSensitivity.servableUnderExcludeById(CHUNKS.TENANT_ID, CHUNKS.COLLECTION_ID, CHUNKS.CHASH)
                                   : DSL.trueCondition()))
                           // Third key `collection ASC` matches the canonical _sort_key
                           // (preferred, newest created_at, deterministic name) so a chash in two
@@ -10045,6 +10034,22 @@ public final class CatalogRepository {
         }
     }
 
+    /**
+     * The registry row an upsert of {@code name} finds: the live row of the label, else the newest tombstone, as (embedding model, owner id,
+     * model version, lifecycle state, superseded_by_id, content type); {@code null} for no row. A row is a tombstone when its
+     * {@code superseded_by_id} is set (RDR-229 P4.0 stage B: the text column {@code superseded_by} is not read).
+     */
+    static org.jooq.Record6<String, String, String, String, Long, String> existingRegistration(DSLContext ctx, String tenant, String name) {
+        return ctx.select(CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.OWNER_ID,
+                        CATALOG_COLLECTIONS.MODEL_VERSION, CATALOG_COLLECTIONS.LIFECYCLE_STATE,
+                        CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, CATALOG_COLLECTIONS.CONTENT_TYPE)
+                .from(CATALOG_COLLECTIONS)
+                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))
+                .and(CATALOG_COLLECTIONS.NAME.eq(name))
+                .orderBy(CollectionIdReads.liveFirst()).limit(1)   // the live row of the label, else the newest tombstone
+                .fetchOne();
+    }
+
     private void upsertCollectionTxn(String tenant, Map<String, Object> coll, boolean clientRoute, String[] tuple) {
         CollectionMint.refusingRace(tenantScope, tenant, () -> tenantScope.withTenant(tenant, ctx -> {
             String name           = s(coll, "name");
@@ -10081,14 +10086,7 @@ public final class CatalogRepository {
                 CollectionRegistration.requireClientState(requestedState, name);
             }
 
-            var existingRow = ctx.select(CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.OWNER_ID,
-                            CATALOG_COLLECTIONS.MODEL_VERSION, CATALOG_COLLECTIONS.LIFECYCLE_STATE,
-                            CollectionIdReads.successor(gate3), CATALOG_COLLECTIONS.CONTENT_TYPE)
-                    .from(CATALOG_COLLECTIONS)
-                    .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))
-                    .and(CATALOG_COLLECTIONS.NAME.eq(name))
-                    .orderBy(CollectionIdReads.liveFirst()).limit(1)   // the live row of the label, else the newest tombstone
-                    .fetchOne();
+            var existingRow = existingRegistration(ctx, tenant, name);
 
             String  effectiveModel;
             Integer effectiveDimension = null;
@@ -10124,7 +10122,7 @@ public final class CatalogRepository {
                 // row ends up on the tuple computed here: a live one another collection holds is refused naming both, in both
                 // index states, as it is for a new row. A no-op re-registration of a live row is not checked.
                 String postOwner = existingOwner != null && existingOwner.equals(tenant) ? nne(incomingOwner) : nne(existingOwner);
-                if (!"".equals(existingRow.value5()) || !contentType.equals(existingRow.value6()) || !postOwner.equals(nne(existingOwner))) {
+                if (existingRow.value5() != null || !contentType.equals(existingRow.value6()) || !postOwner.equals(nne(existingOwner))) {
                     CollectionMint.remember(tuple, name, contentType, postOwner, effectiveModel, nne(existingRow.value3()));
                     CollectionMint.refuseHeldTuple(ctx, tenant, name, contentType, postOwner, effectiveModel,
                         nne(existingRow.value3()), nne(existingRow.value4()), "", gate3);

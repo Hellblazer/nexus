@@ -133,6 +133,35 @@ public final class ChunkSensitivity {
     }
 
     /**
+     * {@link #notSensitive} by the chunk's collection id alone (RDR-229 P4.0 stage B, nexus-p2m1x.34): no name arm, so it names no drop-list
+     * column and survives P4.1's drop of {@code catalog_document_chunks.collection}. A chunk row whose id is NULL matches no manifest row.
+     */
+    public static Condition notSensitiveById(Field<String> tenantId, Field<Long> collectionId, Field<byte[]> chash) {
+        var m = CATALOG_DOCUMENT_CHUNKS;
+        var d = CATALOG_DOCUMENTS;
+        return DSL.notExists(DSL.selectOne().from(m)
+            .join(d).on(d.TENANT_ID.eq(m.TENANT_ID).and(d.TUMBLER.eq(m.DOC_ID)))
+            .where(m.TENANT_ID.eq(tenantId))
+            .and(m.COLLECTION_ID.eq(collectionId))
+            .and(m.CHASH.eq(chash))
+            .and(d.DELETED_AT.isNull())
+            .and(d.SENSITIVE));
+    }
+
+    /** {@link #servableUnderExclude} by the chunk's collection id alone (RDR-229 P4.0 stage B): the live-owner term and {@link #notSensitiveById}. */
+    public static Condition servableUnderExcludeById(Field<String> tenantId, Field<Long> collectionId, Field<byte[]> chash) {
+        var m = CATALOG_DOCUMENT_CHUNKS;
+        var d = CATALOG_DOCUMENTS;
+        return DSL.exists(DSL.selectOne().from(m)
+                .join(d).on(d.TENANT_ID.eq(m.TENANT_ID).and(d.TUMBLER.eq(m.DOC_ID)))
+                .where(m.TENANT_ID.eq(tenantId))
+                .and(m.COLLECTION_ID.eq(collectionId))
+                .and(m.CHASH.eq(chash))
+                .and(d.DELETED_AT.isNull()))
+            .and(notSensitiveById(tenantId, collectionId, chash));
+    }
+
+    /**
      * The chunks among {@code chashHexes} of {@code collection} that have a live sensitive owner, as lowercase hex:
      * ONE {@code nexus.chunk_sensitive_many} call, whatever the number of chashes, in the caller's tenant-scoped
      * transaction.
