@@ -311,7 +311,13 @@ class MainPciWiringTest {
     @Test
     void theDataMoveReporterStartsAfterTheWorker_closesWithIt_andANoWorkerBootSaysSo() throws Exception {
         String src = code(main());
-        int worker = src.indexOf("var dataMoveWorker = startDataMoveWorker(");
+        // RDR-229 P4.1 (nexus-p2m1x.35): the worker starts inside startDataMoves, with the drop pass, from one build declaration.
+        int started = src.indexOf("var dataMoves = startDataMoves(");
+        int worker = src.indexOf("var dataMoveWorker = dataMoves.worker();");
+        assertThat(started).as("main starts the worker and the drop pass together").isPositive();
+        assertThat(worker).as("and takes the worker from that start").isGreaterThan(started);
+        assertThat(src.indexOf("startDataMoveWorker(", src.indexOf("static DataMoves startDataMoves(")))
+            .as("startDataMoves is what starts the worker").isPositive();
         int reporter = src.indexOf("var moveBootWork = startMoveBootWork(bootWork, dataMoveWorker, adminConnection);");
         int bind = src.indexOf("service.bootWork(bootWork);");
         int block = shutdownSteps(src);
