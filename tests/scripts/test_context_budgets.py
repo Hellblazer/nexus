@@ -190,8 +190,22 @@ def test_update_exceptions_and_the_history_path_skip_the_excluded_files(repo: Pa
     _ceil(repo, _EXACT)
     assert cb.update_exceptions(repo, allow_raise=True) == []
     text = (repo / cb.CEILINGS).read_text()
-    assert "conexus/skills/tutorial/SKILL.md 700" in text
-    assert "/tutorial/rdr/" not in text and "/tutorial/lessons/" not in text
+    entries = "\n".join(ln for ln in text.splitlines() if not ln.startswith("#"))  # the header names the exclusion
+    assert "conexus/skills/tutorial/SKILL.md 700" in entries
+    assert "/tutorial/rdr/" not in entries and "/tutorial/lessons/" not in entries
     hist = tmp_path_factory.mktemp("hist") / "context.json"
     assert cb.main(["--root", str(repo), "check", "--history", str(hist), "--label", "abc"]) == 0
     assert hist.exists() and '"bytes": 5100' in hist.read_text()
+
+
+def test_every_excluded_prefix_ends_with_a_slash() -> None:
+    assert cb.EXCLUDED_PREFIXES and all(p.endswith("/") for p in cb.EXCLUDED_PREFIXES)
+
+
+def test_a_sibling_path_that_only_shares_the_prefix_text_is_still_counted(repo: Path) -> None:
+    _write(repo, "conexus/skills/tutorial/rdr-something/x.md", 300)
+    _write(repo, "conexus/skills/tutorial/lessons-extra/y.md", 200)
+    _track(repo)
+    m = cb.measure(repo)
+    assert m["conexus/skills/tutorial/rdr-something/x.md"] == 300
+    assert m["conexus/skills/tutorial/lessons-extra/y.md"] == 200

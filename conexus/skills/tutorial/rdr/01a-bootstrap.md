@@ -4,7 +4,6 @@
 
 Everything here happens in a throwaway directory, not in your project. This part runs in your own session and writes no RDR record anywhere. Claude Code may ask your permission for commands there, because it lies outside the directory you work in. Where this lesson says `<rdr dir>`, it means the directory you read this lesson file from: the fixtures are in its `fixtures` folder, and the plugin root is three folders above it.
 
-
 1. Make the practice repository's directory. It prints a real path in your operating system's temporary location, `rdr-tutorial-` and eight hex characters (use `python` if `python3` is not found):
 
    ```text
@@ -48,9 +47,10 @@ git -C "<sandbox>" rev-parse --show-toplevel
 ls "<sandbox>/docs/rdr" "<sandbox>/docs/rdr/post-mortem" "<sandbox>/vendor"
 python3 "<sandbox>/greet" Ada
 nx memory list --project "<sandbox>_rdr"
+test -s "<sandbox>/.git/t3-baseline.txt" && echo baseline-saved
 ```
 
-Pass is all four: the first prints `<sandbox>`; the second lists, under their folder names, `README.md`, `TEMPLATE.md` and `post-mortem` for `docs/rdr`, `TEMPLATE.md` for `post-mortem`, and `split_lines` for `vendor` (do not rely on the order of the groups); the third prints `Hello, Ada! Welcome to the practice repo`, a greeting cut at 40 characters; the fourth prints `No entries found.`, so nothing was written to the RDR project.
+Pass is all five: the first prints `<sandbox>`; the second lists, under their folder names, `README.md`, `TEMPLATE.md` and `post-mortem` for `docs/rdr`, `TEMPLATE.md` for `post-mortem`, and `split_lines` for `vendor` (do not rely on the order of the groups); the third prints `Hello, Ada! Welcome to the practice repo`, a greeting cut at 40 characters; the fourth prints `No entries found.`, so nothing was written to the RDR project; the fifth prints `baseline-saved`, so the T3 baseline file exists and is not empty.
 
 After the output is shown, write `lesson_done: 1a` and `next: 1b`, then print this, with the real path in it:
 
