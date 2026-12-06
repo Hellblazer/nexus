@@ -243,10 +243,19 @@ final class P41DropConditions {
 
     // ── the CHECKs ───────────────────────────────────────────────────────────────────────────────────────
 
-    private static void p31Checks(DSLContext ctx, List<Refusal> out) {
+    /** The one table whose absence is an install state and not a fault (retired). Every other missing table is a refusal. */
+    static final String RETIRED_TABLE = "aspect_extraction_queue";
+
+    static void p31Checks(DSLContext ctx, List<Refusal> out) {
         Set<String> bad = new LinkedHashSet<>();
         for (P31Checks.Row row : P31Checks.load()) {
-            if (!row.hasCheck() || !tableExists(ctx, row.table())) {
+            if (!row.hasCheck()) {
+                continue;
+            }
+            if (!tableExists(ctx, row.table())) {
+                if (!RETIRED_TABLE.equals(row.table())) {
+                    bad.add(row.table() + "." + row.constraint() + " (table absent)");
+                }
                 continue;
             }
             Boolean validated = constraintValidated(ctx, row.table(), row.constraint());
@@ -259,11 +268,14 @@ final class P41DropConditions {
         }
     }
 
-    private static void idnnChecks(DSLContext ctx, List<Refusal> out) {
+    static void idnnChecks(DSLContext ctx, List<Refusal> out) {
         Set<String> bad = new LinkedHashSet<>();
         for (IdNotNullSignal.Check check : IdNotNullSignal.checks()) {
             if (!tableExists(ctx, check.table())) {
-                continue;   // the retired queue, absent on most installs
+                if (!RETIRED_TABLE.equals(check.table())) {
+                    bad.add(check.label() + " (table absent)");
+                }
+                continue;   // the retired queue is absent on most installs; any other missing table is a refusal
             }
             Boolean validated = constraintValidated(ctx, check.table(), check.constraint());
             if (validated == null || !validated) {

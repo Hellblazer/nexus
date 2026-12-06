@@ -70,14 +70,11 @@ class StatusHandlerMoveArmTest {
     }
 
     @Test
-    void theDefaultIsTheEnvironmentsSetting_whichIsOffWhenUnset() throws Exception {
-        org.junit.jupiter.api.Assumptions.assumeTrue(System.getenv("NX_IRREVERSIBLE_MOVE_ARM_REQUIRED") == null,
-            "the setting is set in this environment; the default is its value, which the other tests do not assert");
-
-        JsonNode body = serve(new StatusHandler(null));
-
-        assertThat(body.has(KEY)).as("the engine reports it with no wiring of its own").isTrue();
-        assertThat(body.get(KEY).asBoolean()).as("default off").isFalse();
+    void theDefaultIsTheEnvironmentsSetting_offWhenUnset_onWhenSet_omittedWhenNeither() throws Exception {
+        assertThat(serve(new StatusHandler(null).environment(k -> null)).get(KEY).asBoolean()).as("unset is off, and the key is there").isFalse();
+        assertThat(serve(new StatusHandler(null).environment(k -> "on")).get(KEY).asBoolean()).as("on").isTrue();
+        assertThat(serve(new StatusHandler(null).environment(k -> "off")).get(KEY).asBoolean()).as("off").isFalse();
+        assertThat(serve(new StatusHandler(null).environment(k -> "maybe")).has(KEY)).as("a value that is neither on nor off omits the key").isFalse();
     }
 
     @Test

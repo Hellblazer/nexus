@@ -201,16 +201,27 @@ public final class StatusHandler implements HttpHandler {
         return this;
     }
 
-    /** The deploy setting read from the process environment; null when its value is neither on nor off (the engine does not start on such a value, so null is a defensive answer). */
-    private static Boolean armRequiredFromEnv() {
+    /**
+     * The deploy setting read from {@code env}; null when its value is neither on nor off. The engine does not refuse to start on such a value
+     * ({@code MoveArming.armRequired} throws, and the drop pass that reads it records the refusal), so the status route answers by leaving the key out.
+     */
+    private static Boolean armRequiredFromEnv(java.util.function.Function<String, String> env) {
         try {
-            return dev.nexus.service.datamove.MoveArming.armRequired();
+            return dev.nexus.service.datamove.MoveArming.armRequired(env);
         } catch (IllegalArgumentException e) {
             return null;
         }
     }
 
-    private volatile Supplier<Boolean> irreversibleMoveArmRequired = StatusHandler::armRequiredFromEnv;   // default: the setting itself; null supplier or value: key omitted
+    private volatile java.util.function.Function<String, String> environment = System::getenv;
+
+    /** The environment the default reading of the arm setting uses (the process environment unless a test says otherwise). */
+    public StatusHandler environment(java.util.function.Function<String, String> environment) {
+        this.environment = environment;
+        return this;
+    }
+
+    private volatile Supplier<Boolean> irreversibleMoveArmRequired = () -> armRequiredFromEnv(environment);   // default: the setting itself; null supplier or value: key omitted
 
     /**
      * RDR-229 P4.1 (nexus-p2m1x.35, plan K9), [additive]: {@code irreversible_move_arm_required} (bool): the engine's deploy setting

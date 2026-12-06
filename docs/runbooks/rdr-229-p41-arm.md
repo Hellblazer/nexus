@@ -1,7 +1,9 @@
 # RDR-229 P4.1: arming the irreversible name-column drop (operator runbook)
 
 This is the operator's half of the arming Sam ruled on 2026-12-05 (ask `rdr229-p41-arming`, option 2). The P4.1 drop move,
-`rdr229-p41-drop`, removes the collection-name columns from every table that carries one. Once it completes, the way back is a
+`rdr229-p41-drop`, removes the collection-name columns of the four chunk-family tables (`chunks`, `catalog_document_chunks`,
+`chunk_orphaned_at`, and `topic_assignments.source_collection`). The other tables that carry a name column follow in P4.1's later
+phases (E and F), so "every table" is true only once those have run. Once it completes, the way back is a
 point-in-time restore and nothing else (`docs/runbooks/rdr-229-p31-rollback.md` ends at its registration). On an install whose deploy
 sets `NX_IRREVERSIBLE_MOVE_ARM_REQUIRED`, the engine registers that move only after a row for it exists in
 `nexus.irreversible_move_arms`. Writing the row is the arm. On any other install (a local one, CI) the engine registers the move by
