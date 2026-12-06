@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 package dev.nexus.service;
 
+import org.jooq.DSLContext;
 import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
 
@@ -17,7 +18,11 @@ public final class TaxonomyIdArbiterFixture {
     private TaxonomyIdArbiterFixture() {}
 
     public static void ensure(Connection su) {
-        var ctx = DSL.using(su, SQLDialect.POSTGRES);
+        ensure(DSL.using(su, SQLDialect.POSTGRES));
+    }
+
+    /** The same, on a superuser context (CollectionRouteFixture's, which also builds them again when it latches gate 3: the names agree). */
+    public static void ensure(DSLContext ctx) {
         ctx.createUniqueIndexIfNotExists("idx_taxonomy_meta_id_uq")
             .on(DSL.table(DSL.name("nexus", "taxonomy_meta")), DSL.field(DSL.name("tenant_id")), DSL.field(DSL.name("collection_id"))).execute();
         ctx.createUniqueIndexIfNotExists("idx_fixture_centroids_id_uq")

@@ -276,7 +276,7 @@ public final class TaxonomyRepository {
     // computeIcfRows) use inline field("...GREATEST/COALESCE/CASE/EXCLUDED...", Type.class)
     // fragments that embed literal column names jOOQ codegen cannot type-check (no typed API
     // for the EXCLUDED pseudo-table or cross-row GREATEST). Referenced columns:
-    // topic_assignments.{similarity,assigned_at,assigned_by,source_collection},
+    // topic_assignments.{similarity,assigned_at,assigned_by,source_collection_id},
     // taxonomy_meta.{last_discover_doc_count,last_discover_at}. If any is renamed in a
     // Liquibase changelog, these strings compile but fail at runtime — update them at each site.
 
@@ -1753,8 +1753,11 @@ public final class TaxonomyRepository {
             ensureCollectionRegisteredAllowingSuperseded(ctx, tenant, newCol);
             // RDR-229 P4.1 A3b: the re-home is by id. Each row of the old collection (the id its label names) takes the target's id and no
             // statement names a collection name column: the W-B triggers (vectors-090) fill the name from the new id, since an UPDATE that
-            // moves the id and leaves the name is what they act on. This is the name path P4.0 stage B retires (RenameGuard refuses it
-            // before the latch; nothing past the boot floor reaches it): its body stays only until that merge deletes it.
+            // moves the id and leaves the name is what they act on. This body is dead code behind the boot floor: BootFloorFilter refuses
+            // the route until the gate-3 latch holds, and at this base RenameGuard.decide still runs the name body with no latch row.
+            // RenameGuard drops the name body at the sb-cat2 merge (its deprecated 4-arg runRename never runs it); this stays only
+            // until that merge deletes it. The id re-home skips a row whose id is NULL (the name body would have moved it), which no
+            // row past the boot floor is.
             final Long newId = CollectionIds.require(ctx, tenant, newCol);
             int topics = ctx.update(TOPICS)
                 .set(TOPICS.COLLECTION_ID, newId)

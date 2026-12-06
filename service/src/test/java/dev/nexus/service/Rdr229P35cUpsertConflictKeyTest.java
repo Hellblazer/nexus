@@ -328,7 +328,7 @@ class Rdr229P35cUpsertConflictKeyTest extends AtomicWriteTestBase {
             Arguments.of(Named.of("manifest chunks (CatalogRepository:6753)", new ManifestChunks())));
     }
 
-    // ---- guards: before gate 3 the key is the name -------------------------------------------------------------
+    // ---- guards: before gate 3 the key is the name (chunks and manifest rows; the centroid writer is id-only since P4.1 A3b) -------------------------------------------------------------
 
     /** GUARD: with {@link Gate3#never()} a write under the SAME name updates the row in place (the name key). */
     @ParameterizedTest
@@ -349,7 +349,9 @@ class Rdr229P35cUpsertConflictKeyTest extends AtomicWriteTestBase {
      * GUARD: before the latch the arbiter is the name key, so a write under a DIFFERENT name for the same collection id finds no
      * row to update and tries to insert a second row for the id; P3.3c's id unique index refuses that (23505). A write that returns
      * the refusal as a failed row (the manifest path) leaves the stored row as it was. Never two rows for one id, never the
-     * replacement taking the stored row: that is the id-key arm, and it waits for the latch.
+     * replacement taking the stored row: that is the id-key arm, and it waits for the latch. This holds for the chunk and manifest
+     * writers only: the centroid writer names the id alone since RDR-229 P4.1 A3b ({@link Upsert#idKeyOnly()}), has no name arm to
+     * miss, and updates the row of the id in place whatever the gate says.
      */
     @ParameterizedTest
     @MethodSource("upserts")
