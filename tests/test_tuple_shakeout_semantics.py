@@ -230,6 +230,22 @@ def test_tuple_out_nonce_description_names_every_keys_nonce_template_and_is_its_
     assert "(the mailbox)" not in desc
 
 
+def test_nonce_text_names_the_engine_only_notice_template_in_the_tool_and_the_cli() -> None:
+    """nexus-mm7xj.2 (RDR-264): notice/memory/<project> is keys+nonce but no client can write it.
+
+    Both texts that list the keys+nonce templates say so, and the CLI list drops the retired
+    directory template (nexus-hczdo.2.1).
+    """
+    desc = _param_description("tuple_out", "nonce")
+    assert "notice/memory/<project>" in desc
+    assert "engine-only" in desc
+    nonce_opt = next(p for p in tuple_cmd.tuple_out_cmd.params if p.name == "nonce")
+    help_text = " ".join(nonce_opt.help.split())
+    assert "notice/memory" in help_text
+    assert "engine-only" in help_text
+    assert "directory" not in help_text
+
+
 # ── F8: tuple_subscribe states what the code does ────────────────────────────
 
 
