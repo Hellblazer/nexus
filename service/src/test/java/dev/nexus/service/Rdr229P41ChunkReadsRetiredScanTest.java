@@ -33,7 +33,8 @@ class Rdr229P41ChunkReadsRetiredScanTest {
         "db/ManifestReplace.java", "db/ManifestFill.java", "db/ManifestForeignCollectionReads.java",
         "db/ManifestChunkNames.java", "db/LegacyChunkSurvey.java", "db/ManifestFillableCount.java",
         "vectors/ChunkConstraintAdmin.java", "vectors/TopicRouteArm.java", "vectors/PciQueryRingReader.java",
-        "vectors/RestoreOriginMarker.java", "vectors/ChunkOwnerLabel.java", "vectors/ChunkSensitivity.java");
+        "vectors/RestoreOriginMarker.java", "vectors/ChunkOwnerLabel.java", "vectors/ChunkSensitivity.java",
+        "db/DepartedWriterSpans.java");
 
     /** A typed name column of a drop-list table, a handle accessor of the dim tables, or a bare name-column field built by string. */
     private static final Pattern NAME_COLUMN = Pattern.compile(
