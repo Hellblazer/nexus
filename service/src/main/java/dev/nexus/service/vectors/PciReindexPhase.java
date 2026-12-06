@@ -165,6 +165,11 @@ final class PciReindexPhase {
         }
     }
 
+    /** The collection the canary's target names: a name index's own, an id index's registry label (null when the pass read none). */
+    private static String canaryCollection(Reindex r, Long id, String idLabel) {
+        return id == null ? r.collection() : idLabel;
+    }
+
     /**
      * REINDEX {@code subject}'s index for {@code r}, then its fresh anchor, then (a bulk delete) the leaf's VACUUM, then
      * the canary again.
@@ -172,8 +177,18 @@ final class PciReindexPhase {
      * @return whether the REINDEX finished
      */
     boolean reindexOne(PciBuilderSession.Pass pass, PciReindexState.Subject subject, Reindex r) {
+        return reindexOne(pass, subject, r, null);
+    }
+
+    /**
+     * As above, with {@code idLabel}: the registry's current label for an id index's collection, read by the pass's counting transaction
+     * (null for a name index, or an id the pass did not read). The REINDEX names an id index's collection {@code "#id:<id>"}
+     * ({@link PciReindexState#collectionLabel}), which is no registry label; the canary's id target resolves its label to the id as the
+     * serving path does, so it is given this one, and an id index with none is not re-measured, as {@code runCanaries} skips it.
+     */
+    boolean reindexOne(PciBuilderSession.Pass pass, PciReindexState.Subject subject, Reindex r, String idLabel) {
         if (r.trigger() == PciReconcilePlanner.Trigger.REBUILD_ROLLBACK) {
-            return retryRollback(pass, subject, r);
+            return retryRollback(pass, subject, r, idLabel);
         }
         Leaf leaf = subject.leaf();
         String name = r.name();
@@ -208,7 +223,13 @@ final class PciReindexPhase {
                 }
                 // The canary measures the family the serving statement selects by: a name index before the latch, an id index once it holds.
                 if (id == null || idCanary.getAsBoolean()) {
-                    remeasure(pass, subject, r, wasRed, id);
+                    String measured = canaryCollection(r, id, idLabel);
+                    if (measured != null) {
+                        remeasure(pass, subject, r, wasRed, id, measured);
+                    } else {
+                        log.info("event=pci_canary_skipped stage=after_reindex index={} reason=no_label detail=\"the pass read no "
+                            + "registry label for the id; the next scheduled run measures it\"", name);
+                    }
                 }
                 return true;
             }
@@ -235,10 +256,16 @@ final class PciReindexPhase {
      *
      * @return whether the rollback's REINDEX finished
      */
-    private boolean retryRollback(PciBuilderSession.Pass pass, PciReindexState.Subject subject, Reindex r) {
+    private boolean retryRollback(PciBuilderSession.Pass pass, PciReindexState.Subject subject, Reindex r, String idLabel) {
         Leaf leaf = subject.leaf();
         String name = r.name();
         Long id = subject.index().collectionId();
+        String measured = canaryCollection(r, id, idLabel);
+        if (measured == null) {
+            log.info("event=pci_red_remedy_rollback_retry_deferred index={} reason=no_label detail=\"the pass read no registry "
+                + "label for the id, so the rollback could not be re-measured; the next pass retries it\"", name);
+            return false;
+        }
         PciCatalog.BuildParams tried = PciRedRemedyPolicy.current().rebuildAt();
         log.info("event=pci_red_remedy_rollback_retry index={} leaf={} collection={} detail=\"an earlier rollback did not land; the "
             + "index is still at the remedy's numbers, which the planner does not use\"", name, PciReconciler.leafId(leaf),
@@ -246,7 +273,7 @@ final class PciReindexPhase {
         state.redAttempted(name, clock.instant());
         Rebuilt done;
         try {
-            var target = new PciCanary.Target(PciReconciler.leafId(leaf), leaf.tenant(), leaf.model(), r.collection(), name, id);
+            var target = new PciCanary.Target(PciReconciler.leafId(leaf), leaf.tenant(), leaf.model(), measured, name, id);
             done = rollback(pass, subject, r, target, null, id, tried, null);
         } catch (RuntimeException e) {
             log.warn("event=pci_red_remedy_rollback_retry_failed index={} error={}", name, PciQueryRing.sanitize(e));
@@ -306,7 +333,7 @@ final class PciReindexPhase {
      * independent of both.
      */
     private void remeasure(PciBuilderSession.Pass pass, PciReindexState.Subject subject, Reindex r, boolean wasRed,
-                           Long id) {
+                           Long id, String measured) {
         if (canary == null) {
             return;
         }
@@ -315,8 +342,7 @@ final class PciReindexPhase {
         try {
             PciCanary.Result before = canary.latest(name);
             List<float[]> sample = before != null && before.state() == PciCanary.State.RED ? before.redSample() : null;
-            var target = new PciCanary.Target(PciReconciler.leafId(leaf), leaf.tenant(), leaf.model(), r.collection(),
-                name, id);
+            var target = new PciCanary.Target(PciReconciler.leafId(leaf), leaf.tenant(), leaf.model(), measured, name, id);
             PciCanary.Result after = canary.remeasure(target, sample);
             if (wasRed && after.state() == PciCanary.State.RED) {
                 stillRed(pass, subject, r, target, sample, after, id);

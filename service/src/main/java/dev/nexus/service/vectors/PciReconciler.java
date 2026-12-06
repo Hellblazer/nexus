@@ -1256,7 +1256,10 @@ public final class PciReconciler {
                 log.warn("event=pci_reindex_skipped reason=no_subject index={}", r.name());
                 continue;
             }
-            if (phase.reindexOne(pass, subject, r)) {
+            // An id index's canary target names the registry's current label for the id, which this pass's counting transaction read.
+            Long id = subject.index().collectionId();
+            String idLabel = id == null ? null : tally.idLabels.get(PciCatalog.idKey(subject.leaf().model(), subject.leaf().tenant(), id));
+            if (phase.reindexOne(pass, subject, r, idLabel)) {
                 tally.reindexes++;
             }
         }
