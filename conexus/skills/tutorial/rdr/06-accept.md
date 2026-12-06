@@ -2,7 +2,7 @@
 
 ## Do
 
-Lessons 6 and 7 do not run on your RDR 001. They run on a copy the tutorial ships, RDR 002, because accept refuses a re-gated record that has no fix check, and the free path cannot produce one. Every record this lesson writes for 002 is a fixture: no critic ran, and none is a judgement of your draft. The copy's gate record is a round-1 PASSED record with no `prior:` chain, so accept needs no fix check for it. This lesson and lesson 7 run no `bd` command. `<sandbox>` is the last `sandbox_dir:` line of the note, `<rdr dir>` is the directory you read this lesson from, and `<root>` is the plugin root, three folders above it.
+Lessons 6 and 7 do not run on your RDR 001. They run on a copy the tutorial ships, RDR 002, because accept refuses a re-gated record that has no fix check, and the free path cannot produce one. Every record this lesson writes for 002 is a fixture: no critic ran, and none is a judgement of your draft. The copy's gate record is a round-1 PASSED record with no `prior:` chain, so accept needs no fix check for it. This lesson and lesson 7 run no `bd` command. `<sandbox>` is the last `sandbox_dir:` line of the note, `<rdr dir>` is the directory you read this lesson from, and `<root>` is the plugin root, three folders above it. Where `<sandbox>` names a T2 project or a repository name (as in `<sandbox>_rdr`), it is the final component of that path.
 
 1. With the Read and Write tools, copy `<rdr dir>/fixtures/fixture-002.md` to `<sandbox>/docs/rdr/002-where-greet-reads-its-greeting-from.md`, then commit it by path:
 

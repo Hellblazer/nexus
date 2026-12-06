@@ -2,7 +2,7 @@
 
 ## Do
 
-Research is a finding with a class and a method, written to T2 and to the RDR. Each of the two below is recorded with `/conexus:rdr-research add 001`. `<sandbox>` is the last `sandbox_dir:` line of the note.
+Research is a finding with a class and a method, written to T2 and to the RDR. Each of the two below is recorded with `/conexus:rdr-research add 001`. `<sandbox>` is the last `sandbox_dir:` line of the note. Where `<sandbox>` names a T2 project or a repository name (as in `<sandbox>_rdr`), it is the final component of that path.
 
 1. Run the spike. With the Write tool make `<sandbox>/spike-input.txt` holding the lines `one`, `two` and `three`, then two empty lines. Run the vendored helper on it and show the output:
 
