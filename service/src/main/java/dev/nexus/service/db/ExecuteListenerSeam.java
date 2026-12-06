@@ -11,7 +11,7 @@ import java.util.function.Supplier;
 /**
  * A test seam: a listener every {@link TenantScope} transaction's statements report to, so a test can see the statements of
  * a write in order (RDR-264 Step 4 checks that a notice is stamped after the write's last statement). Empty in
- * production, where {@link #apply} is one volatile read. STUB of the red commit: nothing calls {@link #apply} yet.
+ * production, where {@link #apply} is one volatile read; {@code TenantScope} calls it for every transaction it opens.
  */
 public final class ExecuteListenerSeam {
 
