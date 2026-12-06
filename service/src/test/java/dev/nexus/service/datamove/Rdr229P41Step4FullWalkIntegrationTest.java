@@ -248,6 +248,9 @@ class Rdr229P41Step4FullWalkIntegrationTest {
         assertThat(readsOf("select collection from nexus.topics where id = 1", tables, dropped)).isNotEmpty();
         assertThat(readsOf("select t.source_collection from chash_remap t", tables, dropped)).isNotEmpty();
         assertThat(readsOf("execute format('select collection from nexus.topics')", tables, dropped)).as("a dynamic statement is a read").isNotEmpty();
+        assertThat(readsOf("raise exception 'topics has no collection %', 1; select 1 from nexus.topics", tables, dropped)).as("a RAISE text naming the column is not a read").isEmpty();
+        assertThat(readsOf("execute format('select collection from nexus.topics where id = %s', 1)", tables, dropped)).as("a dynamic statement stays a read").isNotEmpty();
+        assertThat(readsOf("v := 'select collection from nexus.topics'; execute v", tables, dropped)).as("SQL text assigned to a variable stays a read").isNotEmpty();
         assertThat(readsOf("select collection_id from nexus.topics", tables, dropped)).isEmpty();
         assertThat(readsOf("select x from nexus.topics tp where tp.collection = 1", tables, dropped)).as("an alias of the table").isNotEmpty();
         assertThat(readsOf("select c.collection from nexus.chunks c, nexus.topics tp where tp.id = 1", tables, dropped)).as("another table's column, qualified").isEmpty();
@@ -349,7 +352,7 @@ class Rdr229P41Step4FullWalkIntegrationTest {
     }
 
     static List<String> readsOf(String body, Map<String, List<String>> columnsOf, Set<String> tables, Set<String> dropped) {
-        String code = body.replaceAll("(?s)/\\*.*?\\*/", " ").replaceAll("--[^\\n]*", " ").toLowerCase(java.util.Locale.ROOT);
+        String code = withoutPlainLiterals(body.replaceAll("(?s)/\\*.*?\\*/", " ").replaceAll("--[^\\n]*", " ").toLowerCase(java.util.Locale.ROOT));
         Map<String, String> out = new TreeMap<>();
         for (String statement : code.split(";")) {
             for (String table : tables) {
@@ -379,6 +382,25 @@ class Rdr229P41Step4FullWalkIntegrationTest {
         List<String> rows = new ArrayList<>();
         out.forEach((k, v) -> rows.add(k + ": " + v));
         return rows;
+    }
+
+    private static final Pattern STRING_LITERAL = Pattern.compile("'(?:[^']|'')*'");
+    private static final Pattern SQL_TEXT = Pattern.compile("^'\\s*(select|insert|update|delete|with|merge)\\b");
+    private static final Pattern EXECUTES_OR_FORMATS = Pattern.compile("(?:execute\\s+(?:format\\s*\\(\\s*)?|format\\s*\\(\\s*)$");
+
+    /**
+     * A body with its plain string literals blanked: a RAISE message that names a column is text, not a read. A literal that is SQL stays, since it runs: one that follows
+     * {@code execute}, {@code execute format(} or {@code format(}, and one that starts with a SQL verb (a statement assigned to a variable and executed later).
+     */
+    static String withoutPlainLiterals(String code) {
+        var m = STRING_LITERAL.matcher(code);
+        StringBuilder out = new StringBuilder();
+        while (m.find()) {
+            boolean sql = EXECUTES_OR_FORMATS.matcher(code.substring(0, m.start())).find() || SQL_TEXT.matcher(m.group()).find();
+            m.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(sql ? m.group() : " ' ' "));
+        }
+        m.appendTail(out);
+        return out.toString();
     }
 
     private static Pattern word(String w) {
