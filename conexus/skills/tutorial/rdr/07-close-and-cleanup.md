@@ -22,7 +22,7 @@ You close the fixture copy, RDR 002, as abandoned, and then remove everything th
    ```
 
    The first reads `status: abandoned`. Show the second's diff and name each collection whose line changed. Other work on the machine may index into T3 while the lesson runs, so chunk and stored counts moving on a collection that was already in the baseline do not fail the lesson: say so and name them. The third command prints the collections that are new since the baseline, and only a new collection can be something the track created. If it prints nothing, T3 passes, whatever the diff showed. If it prints a name, stop and fail the Check, and say which collection it is. This holds on the free and the paid path alike. After a paid path in lesson 3 or 5, a new collection may come from a real critic run: report it, and note that cleanup does not remove it.
-4. Clean up. Run the skill's `cleanup` on the note, the same walk `/conexus:tutorial rdr cleanup` runs: the T2 titles first, newest `created:` line first, each deleted by its exact title and only in `<sandbox>_rdr` or `<sandbox>`, and the directory last. The directory is this session's own, so after the last step it no longer exists. Say so: start a new session before you run anything that reads the current directory. If a command fails because the current directory is gone, run it as `cd "$HOME" && <command>`.
+4. Clean up. Run the skill's `cleanup` on the progress note, by the title it was found under, the same walk `/conexus:tutorial rdr cleanup` runs: the T2 titles first, newest `created:` line first, each deleted by its exact title and only in `<sandbox>_rdr` or `<sandbox>`, and the directory last. The directory is this session's own, so after the last step it no longer exists. Say so: start a new session before you run anything that reads the current directory. If a command fails because the current directory is gone, run it as `cd "$HOME" && <command>`.
 
 ## Check
 
@@ -36,7 +36,7 @@ nx collection list
 nx memory get --project rdr-tutorial --title "<note title>" | grep -c "^created:"
 ```
 
-`<note title>` is the title the skill's title rule gave the progress note. Pass is all of these: the first two print `No entries found.`; the third says the path does not exist; `nx collection list` shows no collection that is new since the baseline of lesson 1a (counts moving on existing ones do not matter), as step 3 showed; the last prints `0`, so every `created:` line is gone; and the `status: abandoned` line was shown before cleanup. Then write `lesson_done: 7`. No lesson is left: say so, and offer `/conexus:tutorial rdr reset`, which removes the note.
+`<note title>` is the title the progress note was found under (the skill's title rule, or the fallback of `TRACK.md`). Pass is all of these: the first two print `No entries found.`; the third says the path does not exist; `nx collection list` shows no collection that is new since the baseline of lesson 1a (counts moving on existing ones do not matter), as step 3 showed; the last prints `0`, so every `created:` line is gone; and the `status: abandoned` line was shown before cleanup. Then write `lesson_done: 7`. No lesson is left: say so, and offer `/conexus:tutorial rdr reset`, which removes the note.
 
 ## Why
 

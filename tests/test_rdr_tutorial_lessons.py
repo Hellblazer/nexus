@@ -863,17 +863,36 @@ _O34_GRADER = (
 
 
 def test_the_note_lookup_has_an_rdr_only_fallback_in_the_track_and_in_lesson_1b() -> None:
-    # nexus-c3y18.15.3: after the restart the session may hold another seat, or none, so the title rule can miss the note
+    # nexus-c3y18.15.3: after the restart the session may hold another seat, or none, so the title rule can miss the note.
+    # The fallback is scoped to the practice repository and matched by path, so a stale note of another run is never taken.
     track, one_b = _track(), _lesson("1b")
     for text in (track, one_b):
-        assert "list project `rdr-tutorial`" in text
-        assert "last `next:` line names a track lesson" in text
-        assert "which sandbox path" in text
+        assert "name starts with `rdr-tutorial-`" in text  # condition 1: the working directory is a sandbox directory
+        assert "last `sandbox_dir:` line equals that directory's real path (`pwd -P`)" in text  # condition 2: the path matches
+        assert "project `rdr-tutorial`" in text
+        assert "first start" in text  # no match: a first start, as before
+        assert "which sandbox path" not in text and "ask the learner" not in text  # the path identifies the note
     assert "read and write that note by the title it was found under" in track
     assert "the rdr track's own" in track
     assert "title rule" in one_b and "`TRACK.md`" in one_b
     # the nexus track is untouched: the skill's title rule carries no such fallback
     assert "names a track lesson" not in _SKILL.read_text(encoding="utf-8")
+    assert "pwd -P" not in _SKILL.read_text(encoding="utf-8")
+
+
+def test_no_lesson_names_the_note_by_the_title_rule_alone_after_the_fallback() -> None:
+    # a note found by the fallback has a title the rule would not give, so every site that names the note says "found under"
+    one_b, seven = _lesson("1b"), _lesson("7")
+    assert "`<note title>` is the title the progress note was found under" in seven
+    assert "the skill's title rule gave the progress note" not in seven
+    assert "by the title it was found under" in seven  # the cleanup step
+    assert "or by the fallback below" in _track()
+    for lesson_id in ["2", "3", "4", "5", "6", "7"]:
+        text = _lesson(lesson_id)
+        assert "title rule gave" not in text, lesson_id
+        for m in re.finditer(r"title rule", text):
+            assert "found under" in text[max(0, m.start() - 120) : m.end() + 120], lesson_id
+    assert "title rule" in one_b
 
 
 @pytest.mark.parametrize("lesson_id", ["1b", "2", "3", "4", "5", "6", "7"])

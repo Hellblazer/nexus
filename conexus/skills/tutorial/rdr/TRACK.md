@@ -27,7 +27,7 @@ The skill picks the next lesson from the `lesson_done:` lines only, and under `r
 - Within a run, after a skip, it is the first id after the skipped one with no `lesson_done:` line.
 - A lesson that is skipped writes no `lesson_done:` line and is offered again on resume. A no to a paid yes is not a skip (see below).
 
-The numeric rule of the nexus tutorial cannot name 1a and 1b, and would return 1a again after the restart, so it does not apply here. Lesson 1a writes the note's first lines (`sandbox_dir:` and `created: dir`), then `lesson_done: 1a` and `next: 1b` after its Check. Lesson 1b finds the note again by the skill's title rule and writes `lesson_done: 1b`.
+The numeric rule of the nexus tutorial cannot name 1a and 1b, and would return 1a again after the restart, so it does not apply here. Lesson 1a writes the note's first lines (`sandbox_dir:` and `created: dir`), then `lesson_done: 1a` and `next: 1b` after its Check. Lesson 1b finds the note again by the skill's title rule, or by the fallback below, and writes `lesson_done: 1b`.
 
 ## The progress note
 
@@ -39,7 +39,7 @@ rdr: <RDR number>
 
 One `rdr:` line for each RDR number the track wrote: `001`, and `002` for the fixture copy.
 
-After the restart, the session in the practice repository may hold a different seat, or none, so its title rule can miss the note that lesson 1a wrote. When no note is found under this session's title, list project `rdr-tutorial` and take the progress note whose last `next:` line names a track lesson id. If more than one note qualifies, ask the learner which sandbox path is theirs and take the note whose `sandbox_dir:` line matches it. From then on, read and write that note by the title it was found under. This fallback is the rdr track's own: under the nexus track the skill's title rule alone stands.
+After the restart, the session in the practice repository may hold a different seat, or none, so its title rule can miss the note that lesson 1a wrote. The fallback runs only when no note is found under this session's title and the session's working directory is a directory whose name starts with `rdr-tutorial-`. Then list project `rdr-tutorial` and take only a progress note whose last `sandbox_dir:` line equals that directory's real path (`pwd -P`). If no note matches, it is a first start, as before. From then on, read and write that note by the title it was found under. This fallback is the rdr track's own: under the nexus track the skill's title rule alone stands.
 
 ## Cost-yes lessons and skips
 
