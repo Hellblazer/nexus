@@ -4,6 +4,7 @@ package dev.nexus.service.db;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import dev.nexus.service.Gate3LatchRefusal;
 import dev.nexus.service.PgContainerHelper;
 import org.jooq.DSLContext;
 import org.jooq.SQLDialect;
@@ -166,14 +167,22 @@ class Rdr229AspOpsDualWriteTest {
         assertThat(aspectId(COLL, "b3.pdf")).isEqualTo(id1);
     }
 
+    /**
+     * RDR-229 P4.0 stage B: the name path, which re-stamped each rewritten row with the new name's id, is retired. The rename is refused before gate 3
+     * has latched, and the row keeps its own collection and id; in the one-row regime ids never move.
+     */
     @Test
-    void renameAspectCollection_restampsTheRewrittenRowsWithTheNewNamesId() throws Exception {
+    void renameAspectCollection_isRefusedBeforeGate3_andTheRowKeepsItsCollectionAndId() throws Exception {
         var repo = new AspectRepository(scope);
         String src = "docs__aspops-asp-src__bge-base-en-v15-768__v1";
         su(d -> { PgContainerHelper.insertCollection(d, T, src); return null; });
         repo.upsertAspect(T, aspect(src, "mv.pdf", "1.1.4"));
-        assertThat(repo.renameAspectCollection(T, src, COLL2)).isEqualTo(1);
-        assertThat(aspectId(COLL2, "mv.pdf")).isEqualTo(id2);
+        long srcId = su(d -> registryId(d, src));
+
+        Gate3LatchRefusal.assertRefused(() -> repo.renameAspectCollection(T, src, COLL2));
+
+        assertThat(aspectId(src, "mv.pdf")).as("the row still names the source and carries its id").isEqualTo(srcId);
+        assertThat(aspectId(COLL2, "mv.pdf")).as("nothing was filed under the target").isNull();
     }
 
     // ── document_highlights ─────────────────────────────────────────────────────
@@ -213,14 +222,19 @@ class Rdr229AspOpsDualWriteTest {
         assertThat(highlightId("1.1.4")).isEqualTo(id2);
     }
 
+    /** As the aspects rename above: refused before gate 3, and the highlight keeps the id it was written with. */
     @Test
-    void renameHighlightsCollection_restampsTheRewrittenRows() throws Exception {
+    void renameHighlightsCollection_isRefusedBeforeGate3_andTheRowKeepsItsId() throws Exception {
         var repo = new AspectRepository(scope);
         String src = "docs__aspops-hl-src__bge-base-en-v15-768__v1";
         su(d -> { PgContainerHelper.insertCollection(d, T, src); return null; });
         repo.upsertHighlight(T, highlight("1.1.1", src));
-        assertThat(repo.renameHighlightsCollection(T, src, COLL2)).isEqualTo(1);
-        assertThat(highlightId("1.1.1")).isEqualTo(id2);
+        long srcId = su(d -> registryId(d, src));
+        assertThat(highlightId("1.1.1")).as("fixture: the highlight carries the source's id").isEqualTo(srcId);
+
+        Gate3LatchRefusal.assertRefused(() -> repo.renameHighlightsCollection(T, src, COLL2));
+
+        assertThat(highlightId("1.1.1")).as("the row still carries the source's id, not the target's").isEqualTo(srcId).isNotEqualTo(id2);
     }
 
     // ── chash_remap ─────────────────────────────────────────────────────────────
@@ -303,18 +317,19 @@ class Rdr229AspOpsDualWriteTest {
         assertThat(searchId("h-batch")).isEqualTo(id1);
     }
 
+    /** As the aspects rename above: refused before gate 3, and the history row keeps the id of the collection it was logged against. */
     @Test
-    void searchTelemetry_renameCollection_restampsTheRewrittenRows() throws Exception {
+    void searchTelemetry_renameCollection_isRefusedBeforeGate3_andTheRowKeepsItsId() throws Exception {
         var repo = new TelemetryRepository(scope);
         String src = "docs__aspops-tel-src__bge-base-en-v15-768__v1";
         su(d -> { PgContainerHelper.insertCollection(d, T, src); return null; });
         repo.logSearchBatch(T, List.<Object[]>of(new Object[]{"2026-06-01T11:00:00Z", "h-rename", src, 1, 1, 0.1, 0.5}));
-        // the registry rename comes first (the old row becomes the tombstone that names its successor), as the rename path does it: the
-        // telemetry rename takes the id of the row that now bears the new name (RDR-229 P3.5c, linda 2026-11-23), not idOf(newName)
-        su(d -> d.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.SUPERSEDED_BY, COLL2).set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, id2)
-            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(T)).and(CATALOG_COLLECTIONS.NAME.eq(src)).execute());
-        repo.renameCollection(T, src, COLL2);
-        assertThat(searchId("h-rename")).isEqualTo(id2);
+        long srcId = su(d -> registryId(d, src));
+        assertThat(searchId("h-rename")).as("fixture: the row carries the source's id").isEqualTo(srcId);
+
+        Gate3LatchRefusal.assertRefused(() -> repo.renameCollection(T, src, COLL2));
+
+        assertThat(searchId("h-rename")).as("the row keeps the source's id").isEqualTo(srcId).isNotEqualTo(id2);
     }
 
     @Test

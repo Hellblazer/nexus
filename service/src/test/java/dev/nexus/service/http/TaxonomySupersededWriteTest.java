@@ -3,6 +3,7 @@
 package dev.nexus.service.http;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import dev.nexus.service.Gate3LatchRefusal;
 import dev.nexus.service.SupersedeSeeds;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.nexus.service.AtomicWriteTestBase;
@@ -34,10 +35,11 @@ import static org.assertj.core.api.Assertions.assertThat;
  * reverted to the plain check fails whether it stores the row (200) or trips an unrelated constraint
  * (a different 409 body or a 5xx).
  *
- * <p>The import verbs and the rename's re-home onto its target stay plain on purpose: an import carries a
- * tombstoned collection as exported, and a rename onto an EMPTY tombstone revives it (the B to A round trip
- * that undoes a rename). Every one of those sites has a test below that goes red if it is switched to the
- * refusing check ({@code *_isStillAccepted}, {@code renameOntoATombstone_*}), and
+ * <p>The import verbs stay plain on purpose: an import carries a tombstoned collection as exported. Every one
+ * of those sites has a test below that goes red if it is switched to the refusing check
+ * ({@code *_isStillAccepted}). The rename's re-home onto a tombstone (the B to A round trip that undid a
+ * rename) is gone with the name path (RDR-229 P4.0 stage B): the verb is refused before gate 3, and
+ * {@code renameOntoATombstone_*} pins that.
  * {@link #unassigned_readOfARetiredName_isStillServed} pins the read side.
  */
 class TaxonomySupersededWriteTest extends AtomicWriteTestBase {
@@ -247,22 +249,20 @@ class TaxonomySupersededWriteTest extends AtomicWriteTestBase {
         assertThat(r.status()).as(r.body()).isEqualTo(200);
     }
 
-    // ── rename onto a tombstone: a revive, so the target stays on the plain check ─
+    // ── rename onto a tombstone: refused before gate 3, whatever the target is ─
 
     @Test
-    void renameOntoATombstone_reviveRoundTrip_isStillAccepted_andMovesTheTopics() throws Exception {
-        // The B to A round trip that undoes a rename: A is a tombstone (retired toward B), and renaming B's
-        // rows back onto A revives it (CatalogHandlerRenameTest.post_renameBackOntoATombstonedName_revivesItInsteadOf409).
-        // The target check must therefore accept a tombstone, or the store half of the revive 409s.
+    void renameOntoATombstone_isRefusedBeforeGate3_andMovesNothing() throws Exception {
+        // The name path revived a tombstone target by re-homing the topics onto it (the B to A round trip that undoes a rename). That path is retired
+        // (RDR-229 P4.0 stage B): the verb is refused before it reads either name, so the topics stay where they are.
         Live src = liveWithTopic("tx-rn-src");
         Live tomb = new Live(fixture("tx-rn-tomb").collection(), -1);
         retire(tomb);
 
-        Map<String, Integer> moved = taxonomy.renameCollection(TENANT, src.collection(), tomb.collection());
+        Gate3LatchRefusal.assertRefused(() -> taxonomy.renameCollection(TENANT, src.collection(), tomb.collection()));
 
-        assertThat(moved.get("topics")).isEqualTo(1);
-        assertThat(topicCount(tomb.collection())).as("the topic moved onto the tombstoned name").isEqualTo(1);
-        assertThat(topicCount(src.collection())).isZero();
+        assertThat(topicCount(src.collection())).as("the topic stays under the source").isEqualTo(1);
+        assertThat(topicCount(tomb.collection())).as("nothing moved onto the tombstoned name").isZero();
     }
 
     // ── imports onto a tombstone: every kind stays on the plain check ───────────

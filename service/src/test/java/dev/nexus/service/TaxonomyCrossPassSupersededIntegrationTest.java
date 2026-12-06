@@ -4,6 +4,8 @@ package dev.nexus.service;
 
 import dev.nexus.service.db.CollectionIds;
 import dev.nexus.service.db.CatalogRepository;
+import dev.nexus.service.db.CollectionRegistry;
+import dev.nexus.service.db.RegistryLive;
 import dev.nexus.service.db.TaxonomyRepository;
 import dev.nexus.service.db.TenantScope;
 import dev.nexus.service.jooq.binding.Vector;
@@ -12,8 +14,11 @@ import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.MethodOrderer;
+import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.api.TestMethodOrder;
 import org.testcontainers.containers.PostgreSQLContainer;
 
 import java.nio.charset.StandardCharsets;
@@ -37,12 +42,16 @@ import static org.assertj.core.api.Assertions.assertThat;
  * recompute all took {@code collection <> source} and nothing else, so the tombstone's centroids stayed
  * candidates: a live collection's projection rows attached to its topics and grew their {@code doc_count}.
  *
+ * <p>A rename leaves no tombstone since RDR-229 P4.0 stage B (the label of one row changes, its id and its centroids stay), so the last test
+ * pins that a renamed collection is simply a live one: its centroids stay candidates. It latches the store, so it is ordered last.
+ *
  * <p>Each test is its own tenant, with a live source collection holding one chunk at (1, 0), a SUPERSEDED foreign
  * collection holding the exact-match centroid, and a LIVE foreign collection holding a weaker one (0.6, 0.8). The
  * non-vacuity step runs the same query BEFORE the supersede and expects the exact-match centroid, so a green
  * result after the supersede is the filter and not a fixture that never ranked the tombstone first.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class TaxonomyCrossPassSupersededIntegrationTest {
 
     private static final String SVC_ROLE = "svc_2k8wi_test";
@@ -271,26 +280,56 @@ class TaxonomyCrossPassSupersededIntegrationTest {
             .hasSize(3);
     }
 
-    // ── a rename tombstone holds no centroids: the re-homed ones stay candidates ─────────────────────
+    // ── a rename leaves no tombstone: the renamed collection is a live one, its centroids stay candidates ───
 
-    @Test
-    void renamedCollection_keepsItsRehomedCentroidsAsCrossPassCandidates() throws Exception {
+    /** Ordered last: the latch row and the dropped name keys it leaves are the store's for the rest of the class. */
+    @Test @Order(Integer.MAX_VALUE)
+    void renamedCollection_keepsItsCentroidsAsCrossPassCandidates_underTheSameId() throws Exception {
         Fixture f = fixture("rename");
         String renamed = "code__x2k8wi_rename_moved__voyage-code-3__v1";
         // The weaker live candidate would win if the filter wrongly dropped the renamed collection.
         assertThat(repo.crossPreview(f.tenant, f.source, List.of(f.chash)))
             .singleElement().satisfies(r -> assertThat(r.get("topic_id")).isEqualTo(f.retiredTopic));
+        // before the latch the name path is gone and nothing replaces it
+        Gate3LatchRefusal.assertRefused(() -> catalog.renameCollection(f.tenant, f.retired, renamed));
+        long id = registryId(f.tenant, f.retired);
 
-        catalog.renameCollection(f.tenant, f.retired, renamed);
+        try (Connection su = pg.createConnection("")) {
+            su.setAutoCommit(true);
+            LatchedRename.latch(DSL.using(su, SQLDialect.POSTGRES));
+        }
+        RegistryLive.resetForTest();
+        CollectionRegistry.evictAll();
+        var latchedCatalog = new CatalogRepository(tenantScope, () -> true, LatchedRename.guard());
+        var latchedRepo = new TaxonomyRepository(tenantScope, () -> true);
+        var latchedCentroids = new TaxonomyCentroidRepository(tenantScope, () -> true);
 
-        assertThat(centroids.getByCollection(f.tenant, renamed)).as("the centroid moved with the rename").hasSize(1);
-        assertThat(centroids.getByCollection(f.tenant, f.retired)).as("the tombstone holds none").isEmpty();
-        assertThat(repo.crossPreview(f.tenant, f.source, List.of(f.chash)))
-            .as("cross_preview still offers the renamed collection's (re-homed) centroid")
+        latchedCatalog.renameCollection(f.tenant, f.retired, renamed);
+
+        assertThat(registryId(f.tenant, renamed)).as("the registry row keeps its id under the new label").isEqualTo(id);
+        assertThat(registryIdOrNull(f.tenant, f.retired)).as("no tombstone is left under the old label").isNull();
+        assertThat(latchedCentroids.getByCollection(f.tenant, renamed)).as("the centroid is the renamed collection's, found by its new label").hasSize(1);
+        assertThat(latchedCentroids.getByCollection(f.tenant, f.retired)).as("the old label names nothing").isEmpty();
+        assertThat(latchedRepo.crossPreview(f.tenant, f.source, List.of(f.chash)))
+            .as("cross_preview still offers the renamed collection's centroid")
             .singleElement().satisfies(r -> assertThat(r.get("topic_id")).isEqualTo(f.retiredTopic));
-        Map<String, Object> out = repo.assignFromChashes(f.tenant, f.source, List.of(f.chash), true);
+        Map<String, Object> out = latchedRepo.assignFromChashes(f.tenant, f.source, List.of(f.chash), true);
         assertThat(out.get("cross_assigned")).isEqualTo(1);
-        assertThat(docCount(f.tenant, f.retiredTopic)).as("the topic followed the rename and takes the row").isEqualTo(1);
+        assertThat(docCount(f.tenant, f.retiredTopic)).as("the topic did not move and takes the row").isEqualTo(1);
+    }
+
+    private Long registryIdOrNull(String tenant, String name) throws Exception {
+        try (Connection su = pg.createConnection("")) {
+            return DSL.using(su, SQLDialect.POSTGRES).select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
+                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.NAME.eq(name))
+                .fetchOne(CATALOG_COLLECTIONS.COLLECTION_ID);
+        }
+    }
+
+    private long registryId(String tenant, String name) throws Exception {
+        Long id = registryIdOrNull(tenant, name);
+        assertThat(id).as("a registry row named %s", name).isNotNull();
+        return id;
     }
 
     private void tenantDeleteAssignments(Fixture f) throws Exception {
