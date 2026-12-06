@@ -719,7 +719,7 @@ public final class NexusService {
         var ladderRepo    = new LadderRepository(tenantScope);
         var pipelineRepo  = new PipelineRepository(tenantScope, gate3);
         this.catalogRepo  = new CatalogRepository(tenantScope, gate3, renameGuard);
-        this.identityRepo = new dev.nexus.service.db.IdentityRepository(tenantScope, java.time.Clock.systemUTC());
+        this.identityRepo = new dev.nexus.service.db.IdentityRepository(tenantScope, java.time.Clock.systemUTC(), memoryNotices);
         var identityFence = new dev.nexus.service.http.IdentityFence(new dev.nexus.service.db.IdentityFenceReads(tenantScope)); // RDR-253
 
         this.server = HttpServer.create(
