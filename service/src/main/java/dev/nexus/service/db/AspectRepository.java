@@ -918,32 +918,33 @@ public final class AspectRepository {
             // hygiene-001: register the SAME nne()-defaulted collection value
             // the INSERT below binds, or a blank collection 404s the FK.
             final String coll = ensureCollectionRegistered(ctx, tenant, nne((String) body.get("collection")));
-            ctx.insertInto(DOCUMENT_HIGHLIGHTS,
-                    DOCUMENT_HIGHLIGHTS.TENANT_ID,
-                    DOCUMENT_HIGHLIGHTS.DOC_ID,
-                    DOCUMENT_HIGHLIGHTS.SOURCE_URI,
-                    DOCUMENT_HIGHLIGHTS.HIGHLIGHTS_MD,
-                    DOCUMENT_HIGHLIGHTS.MENTIONS_MD,
-                    DOCUMENT_HIGHLIGHTS.INGESTED_AT,
-                    DOCUMENT_HIGHLIGHTS.COLLECTION_ID)
-                .values(
-                    tenant,
-                    docId,
-                    // hygiene-001 (nexus-tk070.p6a follow-on): source_uri/collection
-                    // are NOT NULL now.
-                    NoteUri.canonical(nne((String) body.get("source_uri"))),
-                    highlightsMd,
-                    mentionsMd,
-                    ingestedAtTs,
-                    CollectionIds.require(ctx, tenant, coll))   // RDR-229 P3.1; '' gives NULL
+            final Long collectionId = CollectionIds.require(ctx, tenant, coll);   // RDR-229 P3.1; '' gives NULL
+            // RDR-229 P4.1 A3b: the row is the id alone, except an unset collection while the NOT NULL name column exists (HighlightNameFallback)
+            final boolean blankName = collectionId == null && HighlightNameFallback.nameColumnExists(ctx);
+            var cols = new ArrayList<Field<?>>(List.of(
+                DOCUMENT_HIGHLIGHTS.TENANT_ID, DOCUMENT_HIGHLIGHTS.DOC_ID, DOCUMENT_HIGHLIGHTS.SOURCE_URI, DOCUMENT_HIGHLIGHTS.HIGHLIGHTS_MD,
+                DOCUMENT_HIGHLIGHTS.MENTIONS_MD, DOCUMENT_HIGHLIGHTS.INGESTED_AT, DOCUMENT_HIGHLIGHTS.COLLECTION_ID));
+            var vals = new ArrayList<Object>(java.util.Arrays.asList(
+                tenant,
+                docId,
+                // hygiene-001 (nexus-tk070.p6a follow-on): source_uri/collection
+                // are NOT NULL now.
+                NoteUri.canonical(nne((String) body.get("source_uri"))),
+                highlightsMd,
+                mentionsMd,
+                ingestedAtTs,
+                collectionId));
+            if (blankName) { cols.add(HighlightNameFallback.NAME); vals.add(""); }
+            var upsert = ctx.insertInto(DOCUMENT_HIGHLIGHTS).columns(cols).values(vals)
                 .onConflict(DOCUMENT_HIGHLIGHTS.TENANT_ID, DOCUMENT_HIGHLIGHTS.DOC_ID)
                 .doUpdate()
                 .set(DOCUMENT_HIGHLIGHTS.SOURCE_URI,    EX_HL_SOURCE_URI)
                 .set(DOCUMENT_HIGHLIGHTS.COLLECTION_ID, EX_HL_COLLECTION_ID)
                 .set(DOCUMENT_HIGHLIGHTS.HIGHLIGHTS_MD, EX_HL_HIGHLIGHTS)
                 .set(DOCUMENT_HIGHLIGHTS.MENTIONS_MD,   EX_HL_MENTIONS)
-                .set(DOCUMENT_HIGHLIGHTS.INGESTED_AT,   EX_HL_INGESTED_AT)
-                .execute();
+                .set(DOCUMENT_HIGHLIGHTS.INGESTED_AT,   EX_HL_INGESTED_AT);
+            if (blankName) upsert = upsert.set(HighlightNameFallback.NAME, excluded(HighlightNameFallback.NAME));   // a re-home into a blank collection
+            upsert.execute();
             return null;
         });
         return true;
@@ -1070,38 +1071,42 @@ public final class AspectRepository {
             for (var body : kept) unique.put((String) body.get("doc_id"), body);
             List<Map<String, Object>> deduped = List.copyOf(unique.values());
 
-            final int cols = 7;
+            // RDR-229 P4.1 A3b: the rows are the id alone, except an unset collection while the NOT NULL name column exists (HighlightNameFallback):
+            // then every row carries the name column, '' for a row with no id and NULL for one the W-B trigger fills from its id
+            final boolean blankName = collectionIds.containsValue(null) && HighlightNameFallback.nameColumnExists(ctx);
+            final int cols = blankName ? 8 : 7;
             final int chunkSize = Math.max(1, MAX_BATCH_PARAMS / cols);
+            var colList = new ArrayList<Field<?>>(List.of(
+                DOCUMENT_HIGHLIGHTS.TENANT_ID, DOCUMENT_HIGHLIGHTS.DOC_ID, DOCUMENT_HIGHLIGHTS.SOURCE_URI, DOCUMENT_HIGHLIGHTS.HIGHLIGHTS_MD,
+                DOCUMENT_HIGHLIGHTS.MENTIONS_MD, DOCUMENT_HIGHLIGHTS.INGESTED_AT, DOCUMENT_HIGHLIGHTS.COLLECTION_ID));
+            if (blankName) colList.add(HighlightNameFallback.NAME);
             for (int start = 0; start < deduped.size(); start += chunkSize) {
                 var batch = deduped.subList(start, Math.min(start + chunkSize, deduped.size()));
-                var insert = ctx.insertInto(DOCUMENT_HIGHLIGHTS,
-                        DOCUMENT_HIGHLIGHTS.TENANT_ID,
-                        DOCUMENT_HIGHLIGHTS.DOC_ID,
-                        DOCUMENT_HIGHLIGHTS.SOURCE_URI,
-                        DOCUMENT_HIGHLIGHTS.HIGHLIGHTS_MD,
-                        DOCUMENT_HIGHLIGHTS.MENTIONS_MD,
-                        DOCUMENT_HIGHLIGHTS.INGESTED_AT,
-                        DOCUMENT_HIGHLIGHTS.COLLECTION_ID);
+                var insert = ctx.insertInto(DOCUMENT_HIGHLIGHTS).columns(colList);
                 for (var body : batch) {
                     String ingestedAt = (String) body.get("ingested_at");
                     OffsetDateTime ingestedAtTs = parseTs(ingestedAt);
-                    insert = insert.values(
+                    Long rowId = collectionIds.get(nne((String) body.get("collection")));
+                    var row = new ArrayList<Object>(java.util.Arrays.asList(
                             tenant,
                             (String) body.get("doc_id"),
                             NoteUri.canonical(nne((String) body.get("source_uri"))),
                             (String) body.getOrDefault("highlights_md", ""),
                             (String) body.getOrDefault("mentions_md", ""),
                             ingestedAtTs,
-                            collectionIds.get(nne((String) body.get("collection"))));
+                            rowId));
+                    if (blankName) row.add(rowId == null ? "" : null);
+                    insert = insert.values(row);
                 }
-                insert.onConflict(DOCUMENT_HIGHLIGHTS.TENANT_ID, DOCUMENT_HIGHLIGHTS.DOC_ID)
+                var upsert = insert.onConflict(DOCUMENT_HIGHLIGHTS.TENANT_ID, DOCUMENT_HIGHLIGHTS.DOC_ID)
                       .doUpdate()
                       .set(DOCUMENT_HIGHLIGHTS.SOURCE_URI,    EX_HL_SOURCE_URI)
                       .set(DOCUMENT_HIGHLIGHTS.COLLECTION_ID, EX_HL_COLLECTION_ID)
                       .set(DOCUMENT_HIGHLIGHTS.HIGHLIGHTS_MD, EX_HL_HIGHLIGHTS)
                       .set(DOCUMENT_HIGHLIGHTS.MENTIONS_MD,   EX_HL_MENTIONS)
-                      .set(DOCUMENT_HIGHLIGHTS.INGESTED_AT,   EX_HL_INGESTED_AT)
-                      .execute();
+                      .set(DOCUMENT_HIGHLIGHTS.INGESTED_AT,   EX_HL_INGESTED_AT);
+                if (blankName) upsert = upsert.set(HighlightNameFallback.NAME, excluded(HighlightNameFallback.NAME));
+                upsert.execute();
             }
             return kept.size();
         }));
@@ -1117,30 +1122,31 @@ public final class AspectRepository {
             // hygiene-001: register the SAME nne()-defaulted collection value
             // the INSERT below binds, or a blank collection 404s the FK.
             ensureCollectionRegisteredAllowingSuperseded(ctx, tenant, nne((String) body.get("collection")));
-            return ctx.insertInto(DOCUMENT_HIGHLIGHTS,
-                    DOCUMENT_HIGHLIGHTS.TENANT_ID,
-                    DOCUMENT_HIGHLIGHTS.DOC_ID,
-                    DOCUMENT_HIGHLIGHTS.SOURCE_URI,
-                    DOCUMENT_HIGHLIGHTS.HIGHLIGHTS_MD,
-                    DOCUMENT_HIGHLIGHTS.MENTIONS_MD,
-                    DOCUMENT_HIGHLIGHTS.INGESTED_AT,
-                    DOCUMENT_HIGHLIGHTS.COLLECTION_ID)
-                .values(
-                    tenant,
-                    docId,
-                    NoteUri.canonical(nne((String) body.get("source_uri"))),
-                    (String) body.getOrDefault("highlights_md", ""),
-                    (String) body.getOrDefault("mentions_md", ""),
-                    ingestedAtTs,
-                    CollectionIds.require(ctx, tenant, nne((String) body.get("collection"))))   // RDR-229 P3.1; '' gives NULL
+            final Long collectionId = CollectionIds.require(ctx, tenant, nne((String) body.get("collection")));   // RDR-229 P3.1; '' gives NULL
+            // RDR-229 P4.1 A3b: the row is the id alone, except an unset collection while the NOT NULL name column exists (HighlightNameFallback)
+            final boolean blankName = collectionId == null && HighlightNameFallback.nameColumnExists(ctx);
+            var cols = new ArrayList<Field<?>>(List.of(
+                DOCUMENT_HIGHLIGHTS.TENANT_ID, DOCUMENT_HIGHLIGHTS.DOC_ID, DOCUMENT_HIGHLIGHTS.SOURCE_URI, DOCUMENT_HIGHLIGHTS.HIGHLIGHTS_MD,
+                DOCUMENT_HIGHLIGHTS.MENTIONS_MD, DOCUMENT_HIGHLIGHTS.INGESTED_AT, DOCUMENT_HIGHLIGHTS.COLLECTION_ID));
+            var vals = new ArrayList<Object>(java.util.Arrays.asList(
+                tenant,
+                docId,
+                NoteUri.canonical(nne((String) body.get("source_uri"))),
+                (String) body.getOrDefault("highlights_md", ""),
+                (String) body.getOrDefault("mentions_md", ""),
+                ingestedAtTs,
+                collectionId));
+            if (blankName) { cols.add(HighlightNameFallback.NAME); vals.add(""); }
+            var upsert = ctx.insertInto(DOCUMENT_HIGHLIGHTS).columns(cols).values(vals)
                 .onConflict(DOCUMENT_HIGHLIGHTS.TENANT_ID, DOCUMENT_HIGHLIGHTS.DOC_ID)
                 .doUpdate()
                 .set(DOCUMENT_HIGHLIGHTS.SOURCE_URI,    EX_HL_SOURCE_URI)
                 .set(DOCUMENT_HIGHLIGHTS.COLLECTION_ID, EX_HL_COLLECTION_ID)
                 .set(DOCUMENT_HIGHLIGHTS.HIGHLIGHTS_MD, EX_HL_HIGHLIGHTS)
                 .set(DOCUMENT_HIGHLIGHTS.MENTIONS_MD,   EX_HL_MENTIONS)
-                .set(DOCUMENT_HIGHLIGHTS.INGESTED_AT,   EX_HL_INGESTED_AT)
-                .execute();
+                .set(DOCUMENT_HIGHLIGHTS.INGESTED_AT,   EX_HL_INGESTED_AT);
+            if (blankName) upsert = upsert.set(HighlightNameFallback.NAME, excluded(HighlightNameFallback.NAME));   // a re-home into a blank collection
+            return upsert.execute();
         }
     }
 
