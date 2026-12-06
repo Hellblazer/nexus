@@ -318,6 +318,62 @@ class P41DropMoveStep2LegsIntegrationTest {
             .and(CATALOG_COLLECTIONS.NAME.eq(name)).fetchOne(CATALOG_COLLECTIONS.OWNER_ID);
     }
 
+    // ── the step-5 guard ──────────────────────────────────────────────────────────────────────────────────────
+
+    /**
+     * From step 2 until step 5 the dispositions' name-kept and no-caller functions keep bodies that read a name column step 2 dropped
+     * ({@code chunks.collection} and its three siblings): {@code DROP COLUMN RESTRICT} cannot see a function body. Calling one fails with 42703. So
+     * the set of functions in the live schema whose body names such a column must be exactly the set step 5 drops, read from the dispositions file
+     * (41 objects: 38 name-kept and the three {@code hybrid_search_<dim>}, which have no caller), plus nothing: a survivor that still names a
+     * dropped column, or a name-kept function that no longer does (and so is not dropped by a stale list), each fails here.
+     *
+     * <p>The test reads the bodies' structure as {@link P41DropMoveDefinitionTest#parse} reads them (aliases bound by the body's own FROM and
+     * JOIN). {@code rdr229_restamp} is not in the set and needs no exception: its body lists the column names only as quoted data in a VALUES list
+     * and as a dynamic identifier ({@code t.%2$I}) behind a guard that needs a NOT VALID CHECK of the table, which the move drops with the column
+     * (plan T2 nexus/rdr229-p41-plan-2026-12-05, amendment of 2026-12-05), so it never reads a dropped column.
+     */
+    @Test
+    void theFunctionsThatStillNameADroppedColumnAreExactlyThoseStep5Drops() throws Exception {
+        Set<String> expected = new TreeSet<>();
+        for (String line : resourceText(DISPOSITIONS).lines().filter(l -> !l.isBlank() && !l.startsWith("#")).toList()) {
+            String[] f = line.split("\t", -1);
+            if (f[0].equals("function") && (f[3].equals("name-kept") || f[3].equals("no-caller"))) {
+                expected.add(f[1].trim().replaceFirst("^nexus\\.", ""));
+            }
+        }
+        assertThat(expected).as("non-vacuity: 38 name-kept functions and the three hybrid_search no-caller ones").hasSize(41)
+            .contains("hybrid_search_384", "hybrid_search_768", "hybrid_search_1024");
+
+        var definitions = PgCatalogProbes.functionDefinitionsIn(ctx, "nexus");
+        TreeMap<String, Set<String>> naming = new TreeMap<>();
+        int examined = 0;
+        for (var d : definitions.values()) {
+            var parsed = P41DropMoveDefinitionTest.parse(d.definition() + ";");
+            if (parsed.isEmpty()) {
+                continue;
+            }
+            examined++;
+            for (var stmt : parsed) {
+                Set<String> aliases = P41DropMoveDefinitionTest.chunkFamilyAliases(stmt.bodyWords());
+                for (String w : stmt.bodyWords()) {
+                    String bare = w.toLowerCase(Locale.ROOT);
+                    int dot = bare.lastIndexOf('.');
+                    if (dot > 0 && aliases.contains(bare.substring(0, dot))
+                        && (bare.endsWith(".collection") || bare.endsWith(".source_collection"))) {
+                        naming.computeIfAbsent(d.identity().substring(0, d.identity().indexOf('(')), k -> new TreeSet<>()).add(w);
+                    }
+                }
+            }
+        }
+        assertThat(examined).as("non-vacuity: the live nexus functions were parsed").isGreaterThan(200);
+        Set<String> actual = new TreeSet<>(naming.keySet());
+        assertThat(actual).as("functions whose body names a dropped column, with the columns they name: %s", naming).isEqualTo(expected);
+        for (String f : expected) {
+            assertThat(definitions.keySet()).as("%s is a live function (the dispositions are held to pg_proc both ways)", f)
+                .anyMatch(k -> k.startsWith(f + "("));
+        }
+    }
+
     private static String resourceText(String name) throws IOException {
         try (InputStream in = P41DropMoveStep2LegsIntegrationTest.class.getClassLoader().getResourceAsStream(name)) {
             assertThat(in).as("resource " + name).isNotNull();
