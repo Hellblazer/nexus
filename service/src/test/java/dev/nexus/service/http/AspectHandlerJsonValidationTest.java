@@ -136,6 +136,37 @@ class AspectHandlerJsonValidationTest {
         assertThat(ex.status).as("malformed extras JSON must 400 on /import too").isEqualTo(400);
     }
 
+    // ── RDR-229 P4.1 A3b: an aspect with no collection has no id for the W-B trigger to fill the NOT NULL name from, so each writer refuses it
+    //    before it touches the (null here) DataSource: a client error, never the 23502 a 500 would be ─────────────────────────────────────
+
+    private static final String BLANK_COLLECTION_ROW =
+        "{\"collection\":\"\",\"source_path\":\"p\",\"extracted_at\":\"2026-01-01T00:00:00Z\","
+        + "\"model_version\":\"v1\",\"extractor_name\":\"ex\",\"confidence\":0.9,\"doc_id\":\"d1\"}";
+
+    @Test
+    void upsert_blankCollection_returns400() throws Exception {
+        CapturingExchange ex = post("/v1/aspects/upsert", BLANK_COLLECTION_ROW);
+        handleWithTenant(ex);
+        assertThat(ex.status).as("a blank collection must 400 on /upsert").isEqualTo(400);
+        assertThat(ex.bodyString()).contains("collection");
+    }
+
+    @Test
+    void importAspect_blankCollection_returns400() throws Exception {
+        CapturingExchange ex = post("/v1/aspects/import", BLANK_COLLECTION_ROW);
+        handleWithTenant(ex);
+        assertThat(ex.status).as("a blank collection must 400 on /import").isEqualTo(400);
+        assertThat(ex.bodyString()).contains("collection");
+    }
+
+    @Test
+    void importAspectsBatch_blankCollection_returns400() throws Exception {
+        CapturingExchange ex = post("/v1/aspects/import", "{\"rows\":[" + BLANK_COLLECTION_ROW + "]}");
+        handleWithTenant(ex);
+        assertThat(ex.status).as("a blank collection must 400 on /import's batch").isEqualTo(400);
+        assertThat(ex.bodyString()).contains("collection");
+    }
+
     // ── Helpers (mirrors AspectHandlerEnqueueErrorTest's CapturingExchange) ──────
 
     private void handleWithTenant(CapturingExchange ex) throws Exception {
