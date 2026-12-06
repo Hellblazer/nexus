@@ -56,7 +56,7 @@ class P41DropMoveRecheckPinsSpecsTest {
     @Test
     void theRecheckJudgesEachIndexValidReadyAndByItsRowsUniqueness() throws IOException {
         String sql = sql();
-        String block = sql.substring(sql.indexOf("DO $p41recheck$"), sql.indexOf("$p41recheck$;"));
+        String block = sql.substring(sql.indexOf("$p41recheck$"), sql.lastIndexOf("$p41recheck$"));   // the opening tag to the closing one
         int from = block.indexOf("AS s(tbl, idx, cols, uq, pred)");
         assertThat(from).as("non-vacuity: the rows' alias is in the recheck").isPositive();
         String judged = block.substring(from);
