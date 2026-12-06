@@ -193,14 +193,19 @@ class RegistryLiveFormTest {
         assertThat(String.valueOf(got.get("superseded_by")).replace("null", "")).isEmpty();
     }
 
+    /**
+     * A job's UPDATE never changes a stored id (chash 8ae74df363; 7e28b840c8: the runner skips a job with a NULL end until the data
+     * move rdr229-stamp-reembed_jobs stamps it), so an end that is NULL stays NULL here, under the two-column form too. The move's own
+     * fill is asserted by Rdr229AspOpsUnstampedUpdateTest; this label is held by two rows, which a by-name stamp would refuse.
+     */
     @Test @Order(4)
-    void unlatched_idOfStampsTheLiveRowsId_onAJobRowWithNoStoredId() {
+    void unlatched_aJobRowWithNoStoredId_staysUnstampedAfterAnUpdate() {
         var jobs = new ReembedJobRepository(scope, Gate3.never());
         assertThat(jobs.setLastError(TENANT, job, "planned", "stamp me")).isTrue();
         var ids = su(ctx -> ctx.select(REEMBED_JOBS.SOURCE_COLLECTION_ID, REEMBED_JOBS.TARGET_COLLECTION_ID).from(REEMBED_JOBS)
             .where(REEMBED_JOBS.TENANT_ID.eq(TENANT)).and(REEMBED_JOBS.JOB_ID.eq(job)).fetchOne());
-        assertThat(ids.value1()).as("source: the live row of the shared label").isEqualTo(liveId);
-        assertThat(ids.value2()).isEqualTo(otherId);
+        assertThat(ids.value1()).as("source: an update does not stamp it").isNull();
+        assertThat(ids.value2()).as("target: an update does not stamp it").isNull();
     }
 
     /** The reason for the two-column form: the id alone calls that tombstone live, and the newer row wins the label. */
