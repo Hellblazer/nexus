@@ -195,8 +195,6 @@ class SqlStringLiteralGateTest {
 
     /** References to a product {@code *_SQL} constant, per file, exact. */
     private static final Map<String, Integer> PRODUCT_SQL = Map.ofEntries(
-        // ChashRepository.PROBE_SQL explained through resultQuery
-        Map.entry("dev/nexus/service/ChashProbePlanShapeTest.java", 1),
         // MANIFEST_LESS_CENSUS_SQL run in its literal-value form (static statement, values inlined by jOOQ)
         Map.entry("dev/nexus/service/vectors/ManifestLessCensusIntegrationTest.java", 1),
         // MANIFEST_LESS_CENSUS_SQL explained through PgContainerHelper.explainPlanWith (a jOOQ ResultQuery, binds inlined)
@@ -204,7 +202,7 @@ class SqlStringLiteralGateTest {
         // MANIFEST_LESS_CENSUS_SQL compared byte for byte with its changelog, never executed
         Map.entry("dev/nexus/service/vectors/ManifestLessCensusSqlIdentityTest.java", 1));
 
-    private static final int PRODUCT_SQL_TOTAL = 4;
+    private static final int PRODUCT_SQL_TOTAL = 3;
 
     private static final Pattern JDBC_ENTRY_CALL =
         Pattern.compile("\\b(?:createStatement|prepareStatement|prepareCall)\\s*+\\(");
