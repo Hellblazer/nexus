@@ -88,8 +88,9 @@ The pane's `seen` flag (Sam has looked at a waiting pane) is set by a tmux
 focus hook in `~/.tmux.conf`, not by the state script. The script header says
 so (265-research-4). A post that fires only on a state change therefore does
 not carry the step from waiting-unseen to waiting-seen. That step is one of
-the panel's two amber dots. Phase 1 shows waiting without the split; Phase 2
-closes the gap through the focus hook (see "seen is Phase 2").
+the panel's two amber dots. From its first release the hook posts the seen value the final
+block knows (Phase 2 Step 4). The focus hook posts the one change with no
+state change behind it (Phase 2 Step 6, see "seen is Phase 2").
 
 ## Relationship to Prior RDRs
 
@@ -99,10 +100,10 @@ and RDR-211 (the board templates).
 
 | Prior RDR | Relationship | What it means for this one |
 | --- | --- | --- |
-| RDR-205 (closed), Linda tuple space over Postgres | Origin of the rule this RDR meets | It shipped the tuple space with named consumers only, and said a consumer not named there "needs its own RDR". This RDR is that RDR for one consumer, the midnite panel. It adds one literal template and one admission rule, and no new tuple semantics. |
+| RDR-205 (closed), Linda tuple space over Postgres | Origin of the rule this RDR meets | It shipped the tuple space with named consumers only, and said a consumer not named there "needs its own RDR". This RDR is that RDR for one consumer, the midnite panel. It adds one literal template, one admission rule, and one template-scoped rule: a replace restarts the row clock, and only this template sets that. |
 | RDR-211 (closed), board, queue and lock templates | Precedent and the rejected interim | It created `board/<topic>`, which labrun offered as the stopgap. This RDR does not use it: each post adds a row, so a busy topic reaches its cap, and the reader must dedupe (Alternative 1). |
 | RDR-220 (closed), CI status to the tuple space | Precedent | Its `board/ci/<topic>` template and its token confined to one template show the shape this RDR uses for a write path that only a narrow token may reach (265-research-9). |
-| RDR-264 (accepted 2026-12-06; on branch `docs/rdr-board-notices`, not yet on develop when this was written), board write notices | Shares the board-read widening | RDR-264 widens the `board-read` admission to `rd` and `wait` on two notice subspaces. This RDR adds a third entry to the same admission table, and amends RDR-264's Step 5 by landing after it (Read admission). RDR-264 posts notices on memory writes. This RDR posts nothing from the engine. |
+| RDR-264 (accepted 2026-12-06; on branch `docs/rdr-board-notices`, not yet on develop when this was written), board write notices | Shares the board-read widening | RDR-264 widens the `board-read` admission to `rd` and `wait` on two notice subspaces. This RDR adds `session/state` to the admission rule that RDR-264 Step 5 states for its two subspaces (RDR-264 hard-codes them and has no table, 265-research-43), and lands after it (Read admission). RDR-264 posts notices on memory writes. This RDR posts nothing from the engine. |
 | RDR-209 (closed), heat-based graduation | Constraint | Memory reads and writes carry heat. Session states are not memory, so this RDR keeps them out of the memory tier and its heat accounting (Alternative 2). |
 | nexus-kp0xx (bead, closed; on develop as engine commit `1de72d4a2d`) | Prerequisite | It adds the `board-read` scope this RDR widens. Its `BoardReadGuard` and the check in `AuthFilter` are the place the new rule goes. |
 
@@ -147,7 +148,7 @@ tag and the live-only session set matches tmux (labrun design, T2).
   name from an explicit list in `TemplateRegistry` (265-research-5).
 - A session's name is the `name` field of `<claude config>/sessions/<pid>.json`,
   which `src/nexus/identity/holder.py` reads (265-research-11). Its identity is
-  a server-side binding, not a field of that file.
+  a server-side binding, not a field of that file (inferred, not read).
 - Hooks reach the engine through a data-token lease in the config directory
   (265-research-10).
 
@@ -156,9 +157,9 @@ tag and the live-only session set matches tmux (labrun design, T2).
 ### Investigation
 
 Each finding is a T2 research entry in project `nexus_rdr`, titles
-`265-research-1` to `265-research-34`. Numbers below match those titles.
+`265-research-1` to `265-research-50`. Numbers below match those titles.
 Entries 15 to 21 are the spike and the consumer review (items 15 to 21);
-entries 22 to 34 are items 22 to 34 below.
+entries 22 to 50 are items 22 to 50 below.
 
 1. States and their hook events (verified, source search). See Background.
 2. The script posts nothing to the engine (verified). Its writes are tmux
@@ -261,6 +262,22 @@ entries 22 to 34 are items 22 to 34 below.
 34. `scripts/claude-tmux-state` writes `@cc_state` at lines 134, 169 and 212,
     and clears it at 233. The no-tmux branch (63-87) has no pane option, and
     a mid-turn `hold` or `need` sets only `@cc_bg` (verified).
+35. Four post sites and their guards: bg at 133-134, agentdone at 168-169, the final block's write at 212 with its change block at 215-225 (seen set at 223), and the clear branch at 233 (265-research-35).
+36. The focus hook does not call claude-tmux-state; it sets @cc_seen itself at ~/.tmux.conf:110 (265-research-36).
+37. Template count pins at TemplateRegistryTest.java:100, :114 and :326, and the six-entry load list at TemplateRegistry.java:96-101 (265-research-37).
+38. TemplateSchemaParser.java:25-26 is a closed set of top-level template keys (265-research-38).
+39. _interpreter.py's resolution order and the bare python3 launch that mailbox_drain.py resolves by re-exec (265-research-39).
+40. writeReplace's live arm sets body, dims and sender only; the dead arm sets the clock; the cap and the wait filter read created_at and expires_at (265-research-40).
+41. Read limit: n defaults to 1 at TupleHandler :362 and :419; the clamp is NX_TUPLE_READ_MAX; an ascending response has no limit key (265-research-41).
+42. The cap refusal is HTTP 429, the status a rate limit also uses (265-research-42).
+43. RDR-264's board-read admission is hard-coded in its Step 5; it has no table (265-research-43).
+44. A late commit against the since cursor is assumed, not read; RDR-264 takes a 60 s re-read floor for notices (265-research-44).
+45. The base-URL legs of _endpoint_resolve.py and the data-token lease prefix (265-research-45).
+46. The audience manifest's setting and registration rules; the user's setting file is conexus.json (265-research-46).
+47. AGENTS.md titles the threads entry from ListAgents; what ListAgents lists is not read (265-research-47).
+48. TemplateDocLintTest requires doc.example on every template (265-research-48).
+49. TupleRepository.java is over its size cap at 3587 lines (265-research-49).
+50. A stamp taken after the interpreter re-exec is not ordered by spawn time (265-research-50; inferred from the measured costs, not measured for the helper).
 
 ### Key Discoveries
 
@@ -315,7 +332,7 @@ replace. The engine's replace rewrites the row in place. For this template a
 replace of a live row also restarts the row's clock, so the row moves past a
 waiting reader's cursor and expires 48 hours after its last post. The
 `board-read` token reads and waits on that subspace and on the two notice
-subspaces of RDR-264, and on nothing else.
+subspaces of RDR-264, and on no other subspace. Its three memory GET routes are unchanged.
 
 Terms: a *subspace* is a named lane of the tuple space. A *template* is the
 YAML that fixes a subspace's keys, dimensions, retention and cap. A *replace*
@@ -354,8 +371,7 @@ inferred). The available-row branch of the `outReplace` javadoc already keeps
 `available_at` and `attempts` for the queue's backoff (`TupleRepository.java:883`).
 
 `max_live_rows` is 300, the default read cap (`TupleRepository.java:96`), so one
-`rd` reads every live row. If an operator lowers `NX_TUPLE_READ_MAX`, the reader
-pages a full read with its `since` cursor.
+`rd` reads every live row. If an operator lowers `NX_TUPLE_READ_MAX` below 300, the panel misses rows: an ascending read carries no limit key, so the reader cannot tell a clamp from an exhausted subspace (265-research-41).
 
 The body is the labrun shape, one JSON object:
 
@@ -369,7 +385,7 @@ joins a row to the session's threads entry on the session name, which is the
 entry's title (265-research-20). A body may carry an `identity` field if a
 writer has one, and the reader ignores it. `session` equals the key: the writer
 sets both from one name. `seq` is the epoch milliseconds at the change, taken
-when the hook sees it. Phase 1 sends `seen` as the final block already knows it
+when the hook sees it. From the hook's first release (Phase 2) `seen` is the value the final block already knows
 (see "seen is Phase 2").
 
 Illustrative; the YAML is the authority. The subspace is a literal name, so
@@ -388,7 +404,7 @@ The script writes `@cc_state` at three sites (265-research-34): the bg branch
 (line 134), the agentdone branch (line 169) and the final block (line 212). The
 post is made from each, after its write. A `hold` or `need` run mid-turn sets
 only `@cc_bg`, so the row shows `working` until the turn's Stop, as the tmux
-dot does. A session on the no-tmux path (lines 63-87) posts nothing in Phase 1
+dot does. A session on the no-tmux path (lines 63-87) posts nothing
 and is absent from the panel, because it has no pane option to compare.
 
 The post is an HTTP `POST /v1/tuples/out` with `mode: "replace"`
@@ -428,8 +444,8 @@ hook finds from its parent process (265-research-11). The hook does no
 identity lookup on a change. The identity is optional in the body (see "The
 template" above). An unnamed session (a null `name`, `holder.py:167`) posts
 nothing, and a blank key is refused (265-research-31). Two live sessions with
-one name share a row, and the higher `seq` wins. Names are chosen unique by
-convention, and ListAgents shows the names in use. The key stays the session
+one name share a row, and the higher `seq` wins. Names are unique by convention (assumed; no source read),
+and AGENTS.md titles the threads entry from ListAgents (265-research-47); what ListAgents lists is not read. The key stays the session
 name, because the panel joins on it.
 
 #### Retention is 48 hours from the last change
@@ -461,7 +477,7 @@ not read). The `clear` row expires with the rest.
 
 The hook cannot post a pane that has died, because the hook does not run. A
 session that dies without a `SessionEnd` keeps its last row until retention
-expires, up to 48 hours. In Phase 1 the reader shows that row faded past
+expires, up to 48 hours. The reader (Phase 3) shows that row faded past
 12 hours, with its age (labrun_79e). Phase 2, not required: a dead-pane clear.
 `scripts/claude-restart-sessions` (or a tmux `pane-died` hook, none exists
 today, 265-research-19) would post `clear` for a pane that no longer runs
@@ -469,12 +485,12 @@ Claude.
 
 #### seen is Phase 2
 
-Phase 1 posts `seen` as the final block already knows it: true only when a
+From the hook's first release (Phase 2 Step 4), the post carries `seen` as the final block already knows it: true only when a
 turn ends in the focused pane (`claude-tmux-state` lines 220-223). The panel
 shows the seen split for those turns and waiting for the rest. Phase 2 adds
 the seen post, which covers a focus change with no state change (Gap 5). `~/.tmux.conf` already sets
 `@cc_seen` in a `pane-focus-in` hook (line 110, 265-research-17). That hook
-calls `claude-tmux-state` with a seen event, which re-posts the row with
+does not call `claude-tmux-state` today; it sets `@cc_seen` itself (265-research-36). Phase 2 Step 6 adds that call, which re-posts the row with
 `seen` set, so the panel's amber dots match tmux's marker. `~/.tmux.conf` is
 Sam's configuration; he gave the go on 2026-12-06 (265-research-23).
 
@@ -487,7 +503,7 @@ RDR-264: each row carries the whole current state.
 
 #### Read admission
 
-The `board-read` admission table gains one entry, `session/state`, next to the
+The `board-read` admission rule of RDR-264 Step 5 gains one subspace, `session/state`, next to the
 two notice subspaces of RDR-264. Each entry is an exact subspace name (string
 equality, not template resolution). `session/state` has no key restriction
 beyond the template's, because the panel reads all sessions. The notice
@@ -520,7 +536,7 @@ does not say "the engine alone".
 | Turn-change comparison | Exists at two sites | script, `bg` branch (line 133) and final block (line 215) (265-research-3, -34) |
 | Replace on `keys+nonce` | Exists; a live row keeps `created_at` and `expires_at` | `TupleRepository.outReplace`, `writeReplace` (265-research-6, -24) |
 | Literal template resolution | Exists | `TemplateRegistry.resolveIn` (265-research-14) |
-| Board-read widening | Missing; RDR-264 Step 5 owns the table | `BoardReadGuard`, `AuthFilter`, `TupleHandler` (265-research-8, -27) |
+| Board-read widening | Missing; RDR-264 Step 5 states the rule for its two subspaces | `BoardReadGuard`, `AuthFilter`, `TupleHandler` (265-research-8, -27) |
 | Detached hook post | Missing; detach form verified on macOS | Spike (265-research-15); `perl POSIX::setsid` (265-research-18) |
 | Session name | Exists | `holder.py` registry fields (265-research-11); identity optional, not looked up |
 | `seen` post | Missing; Phase 2; Sam's go given 2026-12-06 (265-research-23) | Gap 5 (265-research-4), focus hook (265-research-17) |
@@ -534,7 +550,7 @@ counts sessions. It reuses the engine's replace. The one new rule is the clock
 restart, and it applies only to templates that set `replace_restarts_clock`,
 so no other template's order or backoff changes. The template is literal, so
 it cannot collide with the board's templates. The read admission is one more
-entry in the table RDR-264 defines.
+subspace in the rule RDR-264 Step 5 states.
 
 ## Alternatives Considered
 
@@ -576,14 +592,14 @@ derive those states. A hook is the only source with all of them.
 
 Each change is a row with its own `seq`, under a 48-hour template, and the
 reader keeps the newest row per session. This needs no clock flag and keeps the
-wake (critic option b). Declined. Every change adds a row, so the cap must cover
+wake. Declined. Every change adds a row, so the cap must cover
 every change of every session over 48 hours. That count is not measured
 (inferred), and a cap set too low refuses the newest changes, the failure
 Alternative 1 already has. The reader also dedupes on every read.
 
 ### Alternative 5: The panel polls the row
 
-The panel reads the row on a timer and needs no wake (critic option c).
+The panel reads the row on a timer and needs no wake.
 Declined. A timer sees a change only at its next read. A wait wakes on the
 commit (265-research-25), so the panel sees a change when it happens.
 
@@ -593,12 +609,12 @@ commit (265-research-25), so the panel sees a change when it happens.
 
 - The panel reads the engine, not the laptop. A laptop that sleeps posts
   nothing. Its rows fade after 12 hours and drop after 48.
-- One row per session makes the cap a session count, per tenant. 300 live
-  sessions is far above a laptop's concurrent sessions. The reader reads every
+- One row per session name makes the cap count names with a live row, per
+  tenant: a name counts while its last change is within 48 hours (265-research-40). 300 such names is far above a laptop's concurrent sessions. The reader reads every
   live row in one `rd`. One `rd` returns at most 300 rows
   (265-research-26), so the cap is 300 (Technical Design). The session count
   is an estimate, not a measurement.
-- The `board-read` admission table gains a third entry. It is one more place
+- The `board-read` admission rule gains one subspace. It is one more place
   a wrong rule can admit too much, so the admission tests cover it.
 - A post costs the hook one detached process spawn per change. Phase 2 Step 4
   measures the hook's return time.
@@ -617,10 +633,8 @@ commit (265-research-25), so the panel sees a change when it happens.
 - **A wait longer than 48 hours drops off with no marker.** A row that expires
   while its session still waits is gone, and the reader cannot tell it from an
   ended session. Mitigation: the panel shows `since` on every row, and the
-  48-hour window covers an overnight wait. That is the one case the window
-  does not cover.
-- **`seen` is missing from the panel in Phase 1.** Mitigation: Phase 1 shows
-  waiting without the seen split. Phase 2 adds the focus-hook post. Sam
+  48-hour window covers an overnight wait. A wait longer than 48 hours with no change is outside the window (inferred, not read).
+- **`seen` is missing for a focus change with no state change until Phase 2 Step 6.** Mitigation: the final block posts `seen` from the hook's first release; Step 6 adds the focus-hook post. Sam
   gave the go (265-research-23).
 - **Posts land out of order.** The engine keeps the last write, so a stale post
   can land after a newer one. Mitigation: each post carries `seq`, and the
@@ -676,8 +690,8 @@ session leave one live row. A live replace on a template with
 `replace_restarts_clock` sets `created_at` and `expires_at`: a `wait` parked
 with `since` at the cursor from before the replace wakes and returns the row
 (the signal at `TupleRepository.java:916`, 265-research-25). A replace 40 h
-after the first post leaves the row live 60 h after the first post. The test
-ages the first post's timestamps by SQL, with no sleep. The 47 h probe does
+after the first post leaves the row live until 88 h after the first post (48 h past the replace). The test
+sets the first post's `created_at` and `expires_at` back by an SQL UPDATE, by 40 h, before the replace (no sleep); it asserts the row is live at 87 h and expired at 89 h. The 47 h probe does
 not separate the two cases, since the first post expires at 48 h either way.
 A template without the flag keeps `created_at` and `expires_at` on a live
 replace. A plain `out` with a changed body under the same nonce is refused.
@@ -720,7 +734,7 @@ event posts nothing new.
 ### Phase 3: Reader (labrun)
 
 The panel reads `rd` once for the whole subspace (up to 300 rows), then
-`wait` for changes. It drops `clear` rows, fades rows older than 12 hours, and
+`wait` for changes, and does a full `rd` every 60 s as a floor: a row whose `created_at` commits after the cursor has passed it is never returned by a wait from that cursor (265-research-44; RDR-264 takes the same floor for notices, 264 lines 96-100). It drops `clear` rows, fades rows older than 12 hours, and
 drops rows past retention. This phase is in labrun's repository, not nexus's.
 
 ### Phase 4: Activation
@@ -781,7 +795,7 @@ wall-clock bound. The detached post's 5 s bound is the helper's socket timeout
 
 ### Contradiction Check
 
-Gap 5 says `seen` is missing. Phase 1 posts the seen value the final block
+Gap 5 says `seen` is missing. The hook (Phase 2 Step 4) posts the seen value the final block
 already knows, so a turn that ends in the focused pane posts `seen` true. The
 focus-hook step that Gap 5 needs is Phase 2, and the gap stays named until then.
 The retention wording in Alternative 1 and the design agree.
@@ -789,8 +803,7 @@ The retention wording in Alternative 1 and the design agree.
 ### Assumption Verification
 
 A1 is closed for macOS by the spike (265-research-15). A2 is assumed. A3 is
-refuted (265-research-24, -25), and the design changes it. A4 and A5 are
-inferred, and A6 is documented. Each open one has a test or a Phase 2
+refuted (265-research-24, -25), and the design changes it. A2 and A4 are assumed, A5 is inferred, and A6 is documented. Each open one has a test or a Phase 2
 measurement that decides it. The research entries carry the classes.
 
 ### API Verification
@@ -852,7 +865,7 @@ table.
    post, not "12 hours past since" (265-research-21). The panel accepts it.
 2. **Closed (labrun_79e, 2026-12-06).** A row older than 12 hours is faded with
    its age, and a row past retention is dropped. A `dead` pane does not appear
-   in Phase 1, because the hook cannot post it. A dead-pane clear is Phase 2.
+   in the panel, because the hook cannot post it. A dead-pane clear is Phase 2.
 3. **Closed (Sam, 2026-12-06; 265-research-23).** Sam said "yes, have the focus
    hook post seen". Phase 2 Step 6 may proceed.
 4. **Closed (Sam, 2026-12-06; 265-research-22).** Sam said "48 hours is fine".
