@@ -469,20 +469,27 @@ says go.
      and not through `/conexus:rdr-create`, which would write into the session's own
      repository: `docs/rdr` with its `post-mortem` directory, the two
      templates and the README (`conexus/skills/rdr-create/SKILL.md:48-54`)
-     [263-research-18, -30]. Lesson 1a writes no record into `<sandbox>_rdr`. Its one T2
+     [263-research-18, -30]. A lesson cannot use `${CLAUDE_PLUGIN_ROOT}`, so every lesson
+     finds its files from the directory it was read from: the fixtures sit beside it,
+     and the plugin root is three folders above it. Lesson 1a copies `greet` and
+     `vendor/split_lines` from the fixtures into the repository (they lose their run
+     permission, so they are run as `python3 <path>`), and takes the T3 baseline: it
+     saves the output of `nx collection list` to `<sandbox>/.git/t3-baseline.txt`, where
+     git does not see it and the restart keeps it, for lesson 7 to compare with. Lesson 1a writes no record into `<sandbox>_rdr`. Its one T2
      write is the progress note, which gets `sandbox_dir:` and a `created: dir` line
      first. It then prints the restart instruction with the sandbox's real path:
      start a new Claude Code session in the practice repository and run
      `/conexus:tutorial rdr`. Check: `git -C "<sandbox>" rev-parse --show-toplevel`
-     prints the sandbox path, and listing its `docs/rdr` shows the bootstrap files.
+     prints the sandbox path, listing its `docs/rdr` shows the bootstrap files, and `greet`
+     run on a name prints a greeting cut at 40 characters.
      After the Check, 1a writes `lesson_done: 1a` and `next: 1b`, so the restarted
      session's pick lands on 1b [263-research-28].
    - **1b, check the names, then create the RDR.** Do: the first action, before any
-     write, is the guard. The preamble's `Repo:` line (`nx rdr preamble rdr-create`) and
-     a dry build of the research record (the `research_add` procedure, no write) must
-     name the same project, `<sandbox>_rdr`, and that project and the project `<sandbox>`
-     must both be empty. If the two
-     names differ, the session did not start in the practice repository: the lesson
+     write, is the guard. The preamble's `Repo:` line (`nx rdr preamble rdr-create`) must
+     read `<sandbox>`, and a dry build of the research record (the `research_add`
+     procedure, no write) must name the project `<sandbox>_rdr`; that project and the
+     project `<sandbox>` must both be empty. If either
+     name differs, the session did not start in the practice repository: the lesson
      stops with nothing written and prints the restart instruction again. If the
      project holds records, the lesson stops with nothing written and sends the learner
      to `/conexus:tutorial rdr reset`, which removes this sandbox and the note, and then
@@ -490,22 +497,31 @@ says go.
      name. Only `reset` makes the pick offer 1a again, because 1a has its `lesson_done:`
      line (`SKILL.md:19`, `:34`) [263-research-33]. `reset` removes the sandbox, which is
      the session's own directory, so the stop tells the learner to run it from a session
-     started outside the sandbox. Then run `/conexus:rdr-create`, whose steps (`conexus/skills/rdr-create/SKILL.md:64-121`)
+     started outside the sandbox. Then run `/conexus:rdr-create` with fixed answers: the title `Where greet reads its
+     greeting from`, type Feature, priority Medium, no related issues, and the file name
+     `docs/rdr/001-where-greet-reads-its-greeting-from.md`, because the later lessons
+     name that path (the preamble may print another default file-name style). Its steps (`conexus/skills/rdr-create/SKILL.md:64-121`)
      take `Next ID: RDR-001` from the preamble and confirm in T2 that `001` is free,
      write the draft RDR from the template, write the T2 record `001` and regenerate the
      README index; the lesson then replaces the file's body below its frontmatter with the
      shipped draft (the file tool) and commits it with the bootstrap files, so that the gate
      record's `blob:` can be filled (the gate leaves `blob:` unfilled for an
      uncommitted file). Check: the two names and the empty-project result are command
-     output on screen before the first write, and a read-back of `001` names the
-     draft's file. The check stops the lesson if the two names differ, which is the
+     output on screen before the first write; `sed` and `grep` show the draft's first
+     lines and its two limit lines at 68 and 111; `nx memory list` shows the one row
+     `<sandbox>_rdr/001`, and a read-back of `001` names the draft's file. The check stops the lesson if the two names differ, which is the
      mismatch found in Key Discoveries. After the Check, 1b writes `lesson_done: 1b` and
      `next: 2`.
-2. **Research with a record.** Do, through `/conexus:rdr-research add 001`: a spike that
+2. **Research with a record.** Do, through steps 1 and 2 of `/conexus:rdr-research add
+   001` (build with `research_add`, read back, `memory_put`): a spike that
    runs `vendor/split_lines` on a file with trailing empty lines, recorded as a verified
-   finding through `research_add`, read back, then `memory_put`; and one assumed finding
-   about users. The spike does not read `greet`'s greeting limit. Check: `nx rdr preamble rdr-research -- 001` shows both
-   records and counts them by class.
+   finding (method `spike`); and one assumed finding about users (method `docs_only`).
+   The lesson then writes the four file lines itself, verbatim, as the skill's later
+   steps would, so the skill's append and catalog-link steps do not run. The spike does
+   not read `greet`'s greeting limit. Check: `nx rdr preamble rdr-research -- 001` lists
+   both records (it lists rows and does not count by class; the class counts first
+   appear in the gate preamble of lesson 3), and the file's two limit lines now sit at
+   72 and 115.
 3. **Gate, round 1.** Do: commit the draft by path, because lesson 2 appended its
    research to it and the gate record's `blob:` stays unfilled for an uncommitted file
    (the git settings from lesson 1a apply) [263-research-23]. Then the gate, on one of two
@@ -518,7 +534,8 @@ says go.
    and the gate record `001-gate-latest` is written as the verdict tool prints it, each
    with a `created:` line (gate skill `:260`, `:271`): on the free path the lesson writes
    both records and writes each `created:` line first, and on the paid path the skill
-   writes them and the lesson writes the `created:` lines as soon as the skill returns,
+   writes them (the lesson answers its question about proceeding with the unverified
+   assumption with yes, and declines the T3 copy) and the lesson writes the `created:` lines as soon as the skill returns,
    before it reports the result. On the paid path the lesson also lists project
    `<sandbox>` (`memory_get` with an empty title) and writes a `created: memory
    <sandbox>/<title>` line for each title there, because the critic may write its own
@@ -526,18 +543,27 @@ says go.
    Lesson 5 needs that record: the verdict tool builds
    its `prior:` chain from the existing gate record (`rdr.py:4335-4339`)
    [263-research-28]. Check: the
-   verdict prints BLOCKED with `critical_count` of at least 1. On the free path the
-   fixture critique's `Sites:` line also names the two sections that disagree about
+   verdict prints BLOCKED with `critical_count` of at least 1 and the record's `blob:`
+   holds a hex string, not a placeholder. On the free path the
+   fixture critique's `Sites:` line (shown with `grep -n "Sites"`) also names the two sections that disagree about
    `greet`'s limit, and the Check says so. On the paid path the Check is `critical_count`
    of at least 1 and nothing more, because the real critic may raise a different Critical
-   or miss the contradiction (A6). The lesson says which path ran, in the output, every
+   or miss the contradiction (A6). If the paid Check fails, the learner may retry on the
+   free path: the lesson first deletes the ledgered critique, gate record and `<sandbox>`
+   titles, and shows that the gate preamble reports `First gate.` again. The 205
+   plan-grammar check of the preamble only warns, and does not block the gate. The lesson says which path ran, in the output, every
    time.
-4. **Fix before editing.** Do, through `/conexus:rdr-fix 001`, which prints the findings
-   with their sites: write the research entry before the edit, quoting `greet`'s own limit
+4. **Fix before editing.** Do, through steps 1 to 4 of `/conexus:rdr-fix 001`, which prints
+   the findings with their sites: write the research entry before the edit (add steps 1
+   and 2 only, a T2 record that is not appended to the file), quoting `greet`'s own limit
    and the two draft lines that disagree with it and with each other (`grep -n` output),
-   then edit only the sites the finding names, then commit by path. On the paid path the
+   then edit only the site the finding names, a one-line diff (the Implementation Plan's
+   80 becomes 40, since line 72 already agrees with the program), then commit by path and
+   write the commit's hash into the entry's `commits:` field. The lesson stops before the
+   rest of step 5, whose three-run fix check is lesson 5's opt-in. On the paid path the
    lesson works from the Critical the critic raised, which may not be this one. Check: the
-   diff touches only the named sites (`git diff --stat`), and the entry's quote
+   diff touches only the named site (`git diff --stat`, and the hunk header in
+   `git show` of the commit), and the entry's quote
    precedes the commit in the record.
 5. **Fix check and re-gate (the refusal is shown; the fix check runs only on opt-in).**
    Do: run `nx rdr preamble rdr-gate -- 001` (Layers 0 to 2, free) and re-gate on the
@@ -551,22 +577,35 @@ says go.
    record, and `nx rdr set-status 001 accepted` refuses it with `gate-not-passed`,
    naming a re-gate with no `fix_check:` [263-research-19]. The lesson then explains
    the consensus rule: three independent critic dispatches on the same range, and a
-   defect counts only when two of the three raise it. The learner may opt in to run the
-   three dispatches (the fix check that `/conexus:rdr-fix 001` runs as its step 5), each
-   under its own yes, and to a real re-gate (`/conexus:rdr-gate 001`), after whose critic
+   defect counts only when two of the three raise it. The lesson asks two opt-ins first, before any round-2 record exists: to run the
+   three dispatches (the fix check that `/conexus:rdr-fix 001` runs as its step 5), and,
+   only if that is a yes, to a real re-gate (`/conexus:rdr-gate 001`), which needs the fix
+   check before it. A yes to an opt-in spends nothing yet: each of the three dispatches and
+   the re-gate run asks its own yes when its turn comes. A no at any of them stops the
+   spending; the fix-check record is never written from fewer than three runs, the lesson
+   says that runs already made were spent, and the rest takes the free path. A no is not a
+   skip, so `lesson_done:` is still written. A dispatch that fails or returns no verdict
+   line, or a FAIL consensus, stops the paid path and fails the Check; the lesson first
+   deletes the ledgered fix-check record and `<sandbox>` titles. The paid fix check
+   prints its record (`dispatches: 3`). The re-gate run, after whose critic
    run the lesson repeats lesson 3's listing and `created:` lines for project `<sandbox>`
    (the three fix-check dispatches write no T2 row, `rdr-fix-checklist/SKILL.md:69`)
    [263-research-34]; lessons 6 and 7
-   run on the fixture copy in either case, never on 001. Check: the preamble's
-   `Fix check missing` line and the refusal appear, and the output says whether the
-   fix check was run or only taught.
+   run on the fixture copy in either case, never on 001. The lesson prints the accept rule
+   (`sed -n '51p'` of the accept skill, the line that reads the record) and the
+   consensus rule. Check: the preamble's
+   `Fix check missing` line and the refusal appear (shown only if no fix check ran; if it
+   ran, the round-2 record keeps a real `fix_check:` pointer, and a record that names it is
+   not refused), and the output says whether the fix check was run or only taught. A
+   BLOCKED real round 2 is reported as the A5 case.
 6. **Accept, on the fixture copy.** Do: commit the fixture copy as RDR 002; write its
    RDR record and its labelled round-1 fixture critique; run the verdict tool on that
    critique and write the gate record as the tool prints it, a round-1 PASSED record;
    and regenerate the README index so that it has a row for 002 (rdr-create Step 5).
    Accept needs no fix check for that record [263-research-27]. Then run
    `/conexus:rdr-accept 002`: its checks pass on that record, and it flips the status
-   with `nx rdr set-status 002 accepted`. The lesson stops after accept. The fixture copy's plan has
+   with `nx rdr set-status 002 accepted`. The lesson leaves the flip staged and does not
+   commit it, and stops after accept. The fixture copy's plan has
    one step-like subheading, below accept's threshold of two (`rdr-accept-checklist/SKILL.md:65`),
    so accept asks the planning handoff question as an opt-out [263-research-29]. The lesson
    answers no and offers no yes, which keeps the opus planner, `nx_plan_audit` and
@@ -580,17 +619,22 @@ says go.
 7. **Close as abandoned, then clean up.** Do: close the fixture copy with
    `/conexus:rdr-close 002`, in the Abandoned
    flow of the rdr-close skill (`conexus/skills/rdr-close/SKILL.md:254-262`), which has
-   no critic dispatch and no bead gate [263-research-20]. The lesson takes a free-text
+   no critic dispatch and no bead gate [263-research-20]. The lesson runs steps 1 to 4 and
+   then stops: it takes a free-text
    reason, declines the offered post-mortem (so nothing is written to T3), records the
-   reason in the T2 record, and runs `nx rdr set-status 002 abandoned`. The reindex step
-   does not run, because only frontmatter changes (`:260`: "A frontmatter-only
-   `status: abandoned` flip does not warrant a reindex"). The Why says what the Implemented
-   flow would add: a critic dispatch, a bead gate and a T3 post-mortem. The lesson then
+   reason in the T2 record, and runs `nx rdr set-status 002 abandoned`. It then runs the
+   skill's own body-change check (the block of the Implemented flow's Step 4 that begins
+   `RDR_DIR=docs/rdr`, which the Abandoned flow's step 5 points to). `FRONTMATTER ONLY`
+   passes, and steps 5 to 7 are skipped: the reindex does not run, because only frontmatter changes (`:260`: "A frontmatter-only
+   `status: abandoned` flip does not warrant a reindex"). `BODY CHANGED` or `STOP` stops
+   the lesson and fails its Check, and `nx index rdr` is never run, because it writes to T3. The Why says what the Implemented
+   flow would add: a critic dispatch, a bead gate and a T3 post-mortem. Before cleanup, the lesson shows the status and
+   compares `nx collection list` with lesson 1a's baseline. The lesson then
    runs the track's cleanup, T2 deletes first and the temporary directory last. Check,
    run with absolute paths, since the session's own directory is gone once cleanup
    ends: the file's `status:` read `abandoned` before cleanup; `nx memory list --project
    <sandbox>_rdr` and `nx memory list --project <sandbox>` each return nothing after it;
-   the sandbox path no longer exists; and every `created:` line is gone. The lesson tells the learner that the session's directory
+   the sandbox path no longer exists; `nx collection list` is the baseline of lesson 1a; and every `created:` line is gone. The lesson tells the learner that the session's directory
    no longer exists and to start a new session before running anything that reads the
    current directory.
 
@@ -869,8 +913,9 @@ of its own (Decision 9).
   says the critic's judgement is the paid part.
 - **Risk**: The toy RDR's round 2 is BLOCKED by a finding the planted defect did not
   create (A5), and the learner is left in a second fix round.
-  **Mitigation**: The draft is written to have one planted defect. If the spike shows a
-  second, the lesson carries a second fix round as an explicit step, not an accident.
+  **Mitigation**: The draft is written to have one planted defect. Lesson 5 runs no
+  second fix round on 001: a BLOCKED real round 2 is reported as the A5 case, and lessons
+  6 and 7 still run on the fixture copy.
 - **Risk**: The paid critic raises no Critical on the toy draft (A6), so lesson 3's
   paid-path Check fails.
   **Mitigation**: The loop's fail path applies: "On fail, explain and offer to retry or
@@ -1255,3 +1300,4 @@ Recorded in T2 `nexus/sam-ruling-rdr263-design-r2-2026-12-05` (Sam, 2026-12-05 a
 - 2026-12-05: Gate round 1 — BLOCKED (3 Critical, 6 Significant, 3 ship-blocker(s)); blob `2c6495a33495`; critique `nexus_rdr/263-gate-critique-2026-12-05-r1`.
 - 2026-12-05: Gate round 2 — PASSED (0 Critical, 10 Significant, 0 ship-blocker(s)); blob `c9a031926d63`; critique `nexus_rdr/263-gate-critique-2026-12-05-r2`.
 - 2026-12-06: wording to reviewed code (grant 3): bead nexus-c3y18.15.8 review rounds.
+- 2026-12-06: wording to the reviewed lessons (grant 3, bead nexus-c3y18.15.10): 1a copies the programs and takes the T3 baseline, 1b's fixed answers and two-name check, lesson 2's steps 1 and 2 and verbatim lines, lesson 3's retry and acknowledged-assumption yes, lesson 4's steps 1 to 4 and `commits:`, lesson 5's consent order and failure stop, lesson 6's staged flip, lesson 7's stop rule and T3 comparison.
