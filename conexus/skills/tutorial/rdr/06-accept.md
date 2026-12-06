@@ -41,7 +41,7 @@ Lessons 6 and 7 do not run on your RDR 001. They run on a copy the tutorial ship
    sed -n '62,78p' "<root>/skills/rdr-accept-checklist/SKILL.md"
    ```
 
-   Say: this was not run. In a real repository, `/conexus:rdr-accept <id>` asks the same question and runs that chain; `/conexus:create-plan` is the stand-alone planning command.
+   Say: this was not run. In a real repository, `/conexus:rdr-accept <id>` asks the same question and runs that chain; the `strategic-planning` skill is the stand-alone planning route.
 
 ## Check
 
