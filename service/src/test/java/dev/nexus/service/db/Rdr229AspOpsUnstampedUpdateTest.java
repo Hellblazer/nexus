@@ -143,11 +143,14 @@ class Rdr229AspOpsUnstampedUpdateTest {
             .fetchOne(DOCUMENT_ASPECTS.COLLECTION_ID));
     }
 
-    /** RDR-229 P4.1 A3b: an update names no collection column, so it no longer stamps a row's id: an unstamped row is left as it was. */
+    /**
+     * RDR-229 P4.1 A3b: the update still reaches the unstamped row (one row, as before) but no longer sets its collection_id, so a row with no id
+     * keeps none. This pins the removed id SET of this one writer; it says nothing about the name column or the other writers.
+     */
     @Test
     void setSalientSentences_leavesAnUnstampedRowsIdAlone() throws Exception {
         seedUnstampedAspect("ss.pdf", "1.1.4");
-        new AspectRepository(scope).setSalientSentences(T, "1.1.4", "[\"s\"]");
+        assertThat(new AspectRepository(scope).setSalientSentences(T, "1.1.4", "[\"s\"]")).isEqualTo(1);
         assertThat(aspectId("ss.pdf")).as("the update does not stamp").isNull();
     }
 

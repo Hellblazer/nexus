@@ -26,10 +26,14 @@ import org.junit.jupiter.api.Test;
  * {@code PipelineHandler}, wired by {@code TenantDataRoutes} behind the floor, and constructed by {@code NexusService}. The aspect queue drain
  * ({@code AspectQueueDrain}) moves rows of the retired queue table into tuples and never calls them; nothing else on a schedule or boot path does.
  *
- * <p>Two scans over {@code src/main/java} with comments stripped: the class names (a file outside the set that names one of the three classes fails),
- * and the writer methods by call (the ten verbs, callable only from the handler and the repository itself). A third pins the floor: the two route
- * families are in {@code BootFloorFilter}'s refused prefixes, their contexts take the {@code authFilter} list, and that list holds the floor filter.
- * {@link #aReferenceFromAnOutsideFileIsFlagged} plants references and requires the scans to flag them.
+ * <p>Two scans over {@code src/main/java} with comments stripped: the class names (a file outside the set that names one of the three classes fails;
+ * the three files allow-listed for {@code AspectDocIdReplace}'s pure statics may name it only as {@code AspectDocIdReplace.beats} or
+ * {@code AspectDocIdReplace.dedupeStaged}, so the allowance is per member), and the writer methods by call: the {@link #ASPECT_VERBS aspect, highlight and
+ * promotion verbs} (17), callable only from {@code AspectHandler} and {@code AspectRepository}, and the {@link #PIPELINE_VERBS pipeline writers} (11),
+ * callable only from {@code PipelineHandler} and {@code PipelineRepository} ({@code PipelineRepository.create} is too common a name to scan; the class scan
+ * covers it). A third pins the floor: the two route families are in {@code BootFloorFilter}'s refused prefixes, their contexts take the {@code authFilter}
+ * list, and that list holds the floor filter. {@link #aReferenceFromAnOutsideFileIsFlagged} and the tests after it plant references and require the scans
+ * to flag them; {@link #everyScannedVerbIsDeclaredByItsRepository} requires every verb to be a real method.
  */
 class AspectWritersReachabilityTest {
 
@@ -47,37 +51,75 @@ class AspectWritersReachabilityTest {
         Map.entry("http/AspectHandler.java", "the /v1/aspects routes, behind the boot floor"),
         Map.entry("http/PipelineHandler.java", "the /v1/pipeline routes, behind the boot floor"),
         Map.entry("http/TenantDataRoutes.java", "wires the two handlers under authFilter"),
-        // AspectDocIdReplace's pure statics, not writers of the store: a comparator and a staged-table dedupe (a tenant restore, behind /v1/tenant)
+        // AspectDocIdReplace's pure statics, not writers of the store: a comparator and a staged-table dedupe (a tenant restore, behind /v1/tenant);
+        // these three may name only PURE_STATICS of it (classViolations)
         Map.entry("db/TenantImportLoad.java", "AspectDocIdReplace.dedupeStaged: deletes from the STAGING table only"),
         Map.entry("db/CollectionRehomeScope.java", "AspectDocIdReplace.beats: a comparator"),
         Map.entry("db/CatalogRepository.java", "AspectDocIdReplace.beats: a comparator"));
 
+    /** The members of {@code AspectDocIdReplace} that {@link #PURE_STATIC_USERS} may reference, and nothing else of the three classes. */
+    private static final Set<String> PURE_STATICS = Set.of("beats", "dedupeStaged");
+
+    /** The allow-listed files whose allowance is the {@link #PURE_STATICS} alone, not the class. */
+    private static final Set<String> PURE_STATIC_USERS = Set.of("db/TenantImportLoad.java", "db/CollectionRehomeScope.java", "db/CatalogRepository.java");
+
     private static final Pattern NAMES = Pattern.compile("\\b(" + String.join("|", CLASSES) + ")\\b");
+    private static final Pattern PURE_STATIC_USE = Pattern.compile("\\s*\\.\\s*(" + String.join("|", PURE_STATICS) + ")\\b");
+    private static final Pattern MEMBER = Pattern.compile("\\s*\\.\\s*(\\w+)");
 
-    /** The aspect and highlight verbs, and the pipeline repository's writers by their distinctive names. */
-    private static final Pattern WRITER_CALL = Pattern.compile("\\.\\s*(upsertAspect|importAspect|importAspectsBatch|upsertHighlight|importHighlight"
-        + "|importHighlightsBatch|setSalientSentences|setSalientSentencesByKey|renameAspectCollection|renameHighlightsCollection"
-        + "|resolveRenameCollisions)\\s*\\(");
+    /** The aspect, highlight and promotion verbs of {@code AspectRepository}, and the writing statics of {@code AspectDocIdReplace} it calls. */
+    private static final List<String> ASPECT_VERBS = List.of("upsertAspect", "importAspect", "importAspectsBatch", "deleteAspect", "upsertHighlight",
+        "importHighlight", "importHighlightsBatch", "deleteHighlight", "setSalientSentences", "setSalientSentencesByKey", "renameAspectCollection",
+        "renameHighlightsCollection", "recordPromotion", "importPromotionRow", "importPromotionBatch", "resolveRenameCollisions", "dropSiblings");
 
-    private static final Set<String> CALLERS = Set.of("db/AspectRepository.java", "http/AspectHandler.java");
+    /** The writers of {@code PipelineRepository} by their distinctive names ({@code create} is left to the class scan). */
+    private static final List<String> PIPELINE_VERBS = List.of("updateProgress", "storeExtractionMeta", "markCompleted", "markFailed", "writePages",
+        "writeChunks", "markUploaded", "resetUploaded", "clearOrphanWal", "deletePipeline", "deleteForCollection");
+
+    private static final Pattern ASPECT_CALL = Pattern.compile("\\.\\s*(" + String.join("|", ASPECT_VERBS) + ")\\s*\\(");
+
+    /** {@code MoveFailureRecords.markFailed} (the data move's failure record) shares a name with the pipeline writer and is another class's static. */
+    private static final Pattern PIPELINE_CALL = Pattern.compile("(?<!MoveFailureRecords)\\.\\s*(" + String.join("|", PIPELINE_VERBS) + ")\\s*\\(");
+
+    private static final Set<String> ASPECT_CALLERS = Set.of("db/AspectRepository.java", "http/AspectHandler.java");
+    private static final Set<String> PIPELINE_CALLERS = Set.of("db/PipelineRepository.java", "http/PipelineHandler.java");
 
     static List<String> classViolations(Map<String, String> sourcesByPath) {
         List<String> out = new ArrayList<>();
         sourcesByPath.forEach((path, text) -> {
             var m = NAMES.matcher(text);
-            if (!ALLOWED.containsKey(path) && m.find()) {
-                out.add(path + " names " + m.group(1));
+            if (!ALLOWED.containsKey(path)) {
+                if (m.find()) out.add(path + " names " + m.group(1));
+            } else if (PURE_STATIC_USERS.contains(path)) {
+                while (m.find()) {
+                    String name = m.group(1);
+                    if (name.equals("AspectDocIdReplace") && !isImport(text, m.start()) && PURE_STATIC_USE.matcher(text).region(m.end(), text.length()).lookingAt()) {
+                        continue;
+                    }
+                    var member = MEMBER.matcher(text).region(m.end(), text.length());
+                    out.add(path + " names " + name + (!isImport(text, m.start()) && member.lookingAt() ? "." + member.group(1) : ""));
+                }
             }
         });
         return out;
     }
 
+    /** Whether the name at {@code at} is on an {@code import} line (a static import hides the member from the call site). */
+    private static boolean isImport(String text, int at) {
+        int lineStart = text.lastIndexOf('\n', at - 1) + 1;
+        return text.substring(lineStart, at).stripLeading().startsWith("import ");
+    }
+
     static List<String> callViolations(Map<String, String> sourcesByPath) {
         List<String> out = new ArrayList<>();
         sourcesByPath.forEach((path, text) -> {
-            var m = WRITER_CALL.matcher(text);
-            if (!CALLERS.contains(path) && m.find()) {
-                out.add(path + " calls " + m.group(1));
+            var a = ASPECT_CALL.matcher(text);
+            if (!ASPECT_CALLERS.contains(path) && a.find()) {
+                out.add(path + " calls " + a.group(1));
+            }
+            var p = PIPELINE_CALL.matcher(text);
+            if (!PIPELINE_CALLERS.contains(path) && p.find()) {
+                out.add(path + " calls " + p.group(1));
             }
         });
         return out;
@@ -108,8 +150,9 @@ class AspectWritersReachabilityTest {
     @Test
     void onlyTheHandlerCallsTheWriterVerbs() throws IOException {
         Map<String, String> sources = mainSources();
-        assertThat(sources.get("http/AspectHandler.java")).as("non-vacuity: the handler does call them").containsPattern(WRITER_CALL);
-        assertThat(callViolations(sources)).as("a writer verb called from a file other than the handler and the repository").isEmpty();
+        assertThat(sources.get("http/AspectHandler.java")).as("non-vacuity: the aspect handler does call its verbs").containsPattern(ASPECT_CALL);
+        assertThat(sources.get("http/PipelineHandler.java")).as("non-vacuity: the pipeline handler does call its verbs").containsPattern(PIPELINE_CALL);
+        assertThat(callViolations(sources)).as("a writer verb called from a file other than its handler and its repository").isEmpty();
     }
 
     @Test
@@ -123,7 +166,26 @@ class AspectWritersReachabilityTest {
         assertThat(sources.get("NexusService.java")).as("authFilter carries the floor filter after authentication")
             .containsPattern("authFilter\\s*=\\s*List\\.of\\(new AuthFilter\\([^;]*new dev\\.nexus\\.service\\.http\\.BootFloorFilter\\(");
         assertThat(sources.get("db/AspectQueueDrain.java")).as("the drain moves queue rows into tuples and never calls the writers")
-            .doesNotContain("AspectRepository").doesNotContainPattern(WRITER_CALL);
+            .doesNotContain("AspectRepository").doesNotContainPattern(ASPECT_CALL);
+    }
+
+    /** Non-vacuity of the verb lists: each verb is declared (public or static) by the repository it is scanned for, and every handler call is one of them. */
+    @Test
+    void everyScannedVerbIsDeclaredByItsRepository() throws IOException {
+        Map<String, String> sources = mainSources();
+        assertThat(ASPECT_VERBS).as("the class doc counts them").hasSize(17);
+        assertThat(PIPELINE_VERBS).as("the class doc counts them").hasSize(11);
+        for (String verb : ASPECT_VERBS) {
+            assertThat(declares(sources.get("db/AspectRepository.java"), verb) || declares(sources.get("db/AspectDocIdReplace.java"), verb))
+                .as(verb + " is declared by AspectRepository or AspectDocIdReplace").isTrue();
+        }
+        for (String verb : PIPELINE_VERBS) {
+            assertThat(declares(sources.get("db/PipelineRepository.java"), verb)).as(verb + " is declared by PipelineRepository").isTrue();
+        }
+    }
+
+    private static boolean declares(String text, String verb) {
+        return Pattern.compile("\\b(public|static)\\b[^;=(){}]*\\b" + verb + "\\s*\\(").matcher(text).find();
     }
 
     @Test

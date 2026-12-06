@@ -244,7 +244,6 @@ class Rdr229P41A3bAspectPipelineWritesTest {
         String def = store.su(ctx -> ctx.select(DSL.function("pg_get_constraintdef", String.class, DSL.field(DSL.name("oid"), Long.class)))
             .from(DSL.table(DSL.name("pg_catalog", "pg_constraint")))
             .where(DSL.field(DSL.name("conname"), String.class).eq("document_highlights_collection_id_check")).fetchOne(0, String.class));
-        System.out.println("document_highlights_collection_id_check = " + def);
         assertThat(def).contains("NULLIF").contains("collection_id IS NULL");
     }
 

@@ -74,9 +74,8 @@ public final class AspectRepository {
     private static final Field<String>          EX_SOURCE_URI             = excluded(DOCUMENT_ASPECTS.SOURCE_URI);
     private static final Field<JSONB>           EX_SALIENT_SENTENCES      = excluded(DOCUMENT_ASPECTS.SALIENT_SENTENCES);
     private static final Field<String>          EX_DOC_ID                 = excluded(DOCUMENT_ASPECTS.DOC_ID);
-    // RDR-229 P3.1 stage 2b: the dual write. EXCLUDED's id is the incoming row's, so the conflict branch re-stamps it;
-    // OWN_ID is the id of the row's own name, for an UPDATE that does not name the collection (the NOT VALID CHECK
-    // looks at every updated row, and a row not stamped yet has a name and no id).
+    // RDR-229 P3.1 stage 2b: EXCLUDED's id is the incoming row's, so the conflict branch re-stamps it. (A3b: the name column is not written
+    // by any aspect writer, and an UPDATE that names no collection leaves the row's id as it is.)
     private static final Field<Long>            EX_COLLECTION_ID          = excluded(DOCUMENT_ASPECTS.COLLECTION_ID);
     // COALESCE(EXCLUDED.x, table.x) fields for importAspect path
     private static final Field<String>          EX_SOURCE_URI_COALESCE =
@@ -99,7 +98,6 @@ public final class AspectRepository {
         CollectionKey.fields(DOCUMENT_ASPECTS, TwinKeyUpsert.pair("document_aspects").orElseThrow().idKey());
 
     private final TenantScope tenantScope;
-    private final Gate3 gate3;
     /** RDR-229 P3.5a: the rename refusal this repository's rename consults first ({@link RenameGuard#open()} never refuses). */
     private final RenameGuard renameGuard;
 
@@ -120,7 +118,7 @@ public final class AspectRepository {
     /** The production constructor: the one gate-3 signal and the one rename guard ({@code NexusService} passes both). */
     public AspectRepository(TenantScope tenantScope, Gate3 gate3, RenameGuard renameGuard) {
         this.tenantScope = tenantScope;
-        this.gate3 = java.util.Objects.requireNonNull(gate3, "gate3");
+        java.util.Objects.requireNonNull(gate3, "gate3");   // kept in the signature for the callers; no writer or reader reads it since A3b
         this.renameGuard = java.util.Objects.requireNonNull(renameGuard, "renameGuard");
     }
 
@@ -312,6 +310,7 @@ public final class AspectRepository {
                 || modelVersion == null || extractorName == null) {
             throw new IllegalArgumentException("aspect upsert: required fields missing");
         }
+        requireCollection(collection, "aspect upsert");
         // hygiene-001 (nexus-tk070.p6a follow-on, Sam decision): document_aspects
         // .doc_id is NOT NULL now (reverses fk-001-2's nullable conversion) — an
         // aspect row with no attributable document is not representable going
@@ -686,7 +685,25 @@ public final class AspectRepository {
      * source_path); an incoming row that loses is not written and the call returns 0. Returns count imported.
      */
     public int importAspect(String tenant, Map<String, Object> body) {
+        if (confidenceOf(body) >= MIN_CONFIDENCE) requireCollection(body.get("collection"), "aspect import");
         return AspectDocIdReplace.retryOnRace("aspect.import", () -> tenantScope.withTenant(tenant, ctx -> doImportAspect(ctx, tenant, body)));
+    }
+
+    /** The row's confidence, {@code -1} when it carries none (below the gate, so the row is skipped as ever). */
+    private static double confidenceOf(Map<String, Object> body) {
+        return body.containsKey("confidence") && body.get("confidence") != null ? ((Number) body.get("confidence")).doubleValue() : -1.0;
+    }
+
+    /**
+     * RDR-229 P4.1 A3b: an aspect names its collection by id alone, and the id of {@code ''} (or none) is NULL, which leaves the W-B trigger
+     * nothing to fill the NOT NULL name column from while it exists (23502, a 500). A blank collection is refused here as a client error
+     * ({@code IllegalArgumentException}, 400 at {@code AspectHandler}), before any transaction. Highlights are not refused: a highlight with
+     * no collection is written with the name {@code ''} ({@link HighlightNameFallback}).
+     */
+    private static void requireCollection(Object collection, String what) {
+        if (!(collection instanceof String c) || c.isEmpty()) {
+            throw new IllegalArgumentException(what + ": collection required");
+        }
     }
 
     /** PG Int16 bind-count limit is 32767; keep a safety margin (nexus-1usso). */
@@ -710,13 +727,13 @@ public final class AspectRepository {
      */
     public int importAspectsBatch(String tenant, List<Map<String, Object>> rows) {
         if (rows == null || rows.isEmpty()) return 0;
+        for (var body : rows) {   // before the transaction: a refused row refuses the whole batch
+            if (confidenceOf(body) >= MIN_CONFIDENCE) requireCollection(body.get("collection"), "aspect import");
+        }
         return DeadlockRetry.run("aspects.importAspectsBatch", () -> AspectDocIdReplace.retryOnRace("aspects.importAspectsBatch", () -> tenantScope.withTenant(tenant, ctx -> {
             List<Map<String, Object>> kept = new ArrayList<>();
             for (var body : rows) {
-                double confidence = body.containsKey("confidence") && body.get("confidence") != null
-                    ? ((Number) body.get("confidence")).doubleValue()
-                    : -1.0;
-                if (confidence >= MIN_CONFIDENCE) kept.add(body);
+                if (confidenceOf(body) >= MIN_CONFIDENCE) kept.add(body);
             }
             if (kept.isEmpty()) return 0;
 
@@ -1268,7 +1285,7 @@ public final class AspectRepository {
             if (valid.isEmpty()) return 0;
 
             int written = 0;
-            final int cols = 7;
+            final int cols = 8;   // the eight columns named below
             final int chunkSize = Math.max(1, MAX_BATCH_PARAMS / cols);
             for (int start = 0; start < valid.size(); start += chunkSize) {
                 var batch = valid.subList(start, Math.min(start + chunkSize, valid.size()));

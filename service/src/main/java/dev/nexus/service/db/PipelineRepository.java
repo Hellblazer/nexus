@@ -143,9 +143,6 @@ public final class PipelineRepository {
 
     private final TenantScope tenantScope;
 
-    /** RDR-229 P3.5c: whether gate 3 holds on the install, read on each statement built (never cached). */
-    private final Gate3 gate3;
-
     public PipelineRepository(TenantScope tenantScope) {
         this(tenantScope, Gate3.never());
     }
@@ -156,7 +153,7 @@ public final class PipelineRepository {
      */
     public PipelineRepository(TenantScope tenantScope, Gate3 gate3) {
         this.tenantScope = tenantScope;
-        this.gate3 = java.util.Objects.requireNonNull(gate3, "gate3");
+        java.util.Objects.requireNonNull(gate3, "gate3");   // kept in the signature for the callers; no writer or reader reads it since A3b
     }
 
     // ── resolution ───────────────────────────────────────────────────────────
@@ -349,7 +346,7 @@ public final class PipelineRepository {
                        .set(PDF_PIPELINE.KEYED_BY, keyedBy)
                        .set(PDF_PIPELINE.RUN_EPOCH, PDF_PIPELINE.RUN_EPOCH.plus(1))
                        .set(PDF_PIPELINE.UPDATED_AT, now)
-                 .where(PDF_PIPELINE.TENANT_ID.eq(tenant)
+                       .where(PDF_PIPELINE.TENANT_ID.eq(tenant)
                                .and(PDF_PIPELINE.PIPELINE_ID.eq(existing)))
                        .returning(PDF_PIPELINE.RUN_EPOCH)
                        .fetchOne(PDF_PIPELINE.RUN_EPOCH);
