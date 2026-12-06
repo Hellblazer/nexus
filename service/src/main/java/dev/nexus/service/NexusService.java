@@ -701,7 +701,11 @@ public final class NexusService {
         this.tokenStore = new TokenStore(dataSource, java.time.Clock.systemUTC());
         this.tokenCache = new TokenCache(tokenStore, java.time.Clock.systemUTC());
 
-        var memoryRepo    = new MemoryRepository(tenantScope);
+        // RDR-264: the notice poster finds the tuple repository through this holder, filled below; no tuple engine leaves it empty.
+        var noticeTuples  = new java.util.concurrent.atomic.AtomicReference<TupleRepository>();
+        var memoryNotices = new dev.nexus.service.db.MemoryNotices(noticeTuples::get);
+        var memoryRepo    = new MemoryRepository(tenantScope, memoryNotices);
+        var memoryImports = new dev.nexus.service.db.MemoryImports(tenantScope, memoryNotices);
         // Field, not a constructor local (mirrors scratchRepo/catalogRepo above):
         // runScheduledSweep's plan-expiry arm (hygiene-001 follow-on) needs it.
         this.planRepo     = new PlanRepository(tenantScope);
@@ -810,7 +814,7 @@ public final class NexusService {
         requestsCtx.getFilters().addAll(authFilter);
 
         // /v1/memory, plans, telemetry, t1, taxonomy, aspects, chash, remap, ladder, pipeline, identity: one place.
-        dev.nexus.service.http.TenantDataRoutes.register(server, authFilter, memoryRepo, planRepo, telemetryRepo,
+        dev.nexus.service.http.TenantDataRoutes.register(server, authFilter, memoryRepo, memoryImports, planRepo, telemetryRepo,
                 scratchRepo, taxonomyRepo, taxonomyCentroidRepo, taxonomyCoverage, aspectRepo, chashRepo, remapRepo,
                 ladderRepo, pipelineRepo, identityRepo, tokenStore.identityTokens(), identityFence, tenantScope);
 
@@ -898,6 +902,7 @@ public final class NexusService {
         dev.nexus.service.board.BoardOwnerWiring boardOwner = null;   // RDR-252 Step 3: the owner stamper, started with the sweeps below
         if (tupleTemplateRegistry != null) {
             this.tupleRepo = TupleRepository.fromEnv(tenantScope, tupleTemplateRegistry);
+            noticeTuples.set(tupleRepo);
             boardOwner = new dev.nexus.service.board.BoardOwnerWiring(tenantScope, tupleRepo, identityRepo, java.time.Clock.systemUTC());
             var tuplesCtx = server.createContext("/v1/tuples", new TupleHandler(tupleRepo, identityFence, boardOwner.hook(), dev.nexus.service.board.AckIdentity.counting(identityRepo)));
             tuplesCtx.getFilters().addAll(authFilter);

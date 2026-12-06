@@ -1,6 +1,7 @@
 package dev.nexus.service.db;
 
 import org.jooq.DSLContext;
+import org.jooq.Field;
 import org.jooq.impl.DSL;
 
 import java.time.OffsetDateTime;
@@ -76,5 +77,23 @@ final class TupleWritesWithin {
                     TupleRepository.TRANSITION_DEAD, now);
         }
         return DrainWrite.WRITTEN;
+    }
+
+    /**
+     * RDR-264 Step 4: one tuple written INSIDE the caller's tenant-scoped transaction, with the caller's {@code
+     * createdAt} stamp (a notice takes {@code clock_timestamp()}, the instant of its own insert; {@code out}'s own
+     * stamp is the transaction start) and, when {@code capExempt}, past the {@code max_live_rows} refusal (nothing
+     * else is skipped: size, shape, nonce and id are {@code out}'s). A caller that has a savepoint can undo it; the
+     * exceptions ({@link TooLargeException}, {@link SchemaViolationException}, {@link MaxLiveRowsExceededException},
+     * {@link UnknownSubspaceException}) are raised before any statement that writes. Call {@link
+     * TupleRepository#signalAvailable} after the commit.
+     */
+    byte[] outWithin(DSLContext ctx, String tenant, String subspace, Map<String, String> keys,
+                     Map<String, String> dims, String body, String nonce, Field<OffsetDateTime> createdAt,
+                     boolean capExempt) {
+        TupleRepository.PreparedOut prepared = repo.prepareOut(subspace, keys, dims, body, null, nonce, false, null);
+        byte[] id = TupleRepository.computeId(tenant, prepared.subspace(), prepared.template(),
+                prepared.keys(), prepared.dims(), nonce, body);
+        return repo.writeOut(ctx, tenant, prepared, body, id, null, createdAt, capExempt);
     }
 }

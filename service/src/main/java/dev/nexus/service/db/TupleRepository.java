@@ -657,6 +657,12 @@ public final class TupleRepository {
      */
     private byte[] writeOut(DSLContext ctx, String tenant, PreparedOut p, String body, byte[] id,
                             String senderSession) {
+        return writeOut(ctx, tenant, p, body, id, senderSession, DSL.currentOffsetDateTime(), false);
+    }
+
+    /** As above, with the {@code created_at} stamp the caller names and, when {@code capExempt}, no {@code max_live_rows} refusal (RDR-264). */
+    byte[] writeOut(DSLContext ctx, String tenant, PreparedOut p, String body, byte[] id, String senderSession,
+                    Field<OffsetDateTime> createdAt, boolean capExempt) {
         // nexus-5r2sc.2.1 (RDR-235 E1): available_at is, like senderSession, set in the INSERT
         // values only -- a refire of an existing row (keys refire, keys+nonce sameWrite) never moves
         // it, so a retry of the same write cannot extend or cancel the delay the first write set.
@@ -677,7 +683,7 @@ public final class TupleRepository {
             // sibling query regardless.
             boolean rowAlreadyExists = ctx.fetchExists(
                     ctx.selectOne().from(TUPLES).where(TUPLES.ID.eq(id).and(TUPLES.TENANT_ID.eq(tenant))));
-            if (!rowAlreadyExists) {
+            if (!rowAlreadyExists && !capExempt) {
                 enforceMaxLiveRows(ctx, tenant, p);
             }
         }
@@ -699,7 +705,7 @@ public final class TupleRepository {
                 .values(DSL.val(id), DSL.val(tenant), DSL.val(p.subspace()), DSL.val(p.template().name()),
                         DSL.val(p.keysJsonb()), dimsField, DSL.val(body),
                         DSL.val(0), DSL.currentOffsetDateTime().add(p.ttlInterval()),
-                        DSL.currentOffsetDateTime(), DSL.val(senderSession, TUPLES.SENDER_SESSION),
+                        createdAt, DSL.val(senderSession, TUPLES.SENDER_SESSION),
                         availableAt)
                 .onConflict(TUPLES.ID)
                 .doUpdate();
