@@ -51,6 +51,10 @@ unset NX_BUILD_LEASE_ROOT NX_SUITE_LEASE_WAIT NX_SUITE_LEASE_HELD_BY
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # HERE is tests/e2e; REPO_ROOT (the repo checkout root) is two levels up.
 REPO_ROOT="$(cd "$HERE/../.." && pwd)"
+# the boot-floor loop under Test 5 runs the gate's own "$E2E_PYTHON" line: give it the harness's one resolved interpreter, never a bare python3 (nexus-u67ow)
+# shellcheck source=lib/python.sh disable=SC1091
+source "$REPO_ROOT/tests/e2e/lib/python.sh"
+e2e_python_resolve || { echo "no usable python for the harness (tests/e2e/lib/python.sh)" >&2; exit 2; }
 WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/local_service_gate_guard_test.XXXXXX")"
 trap 'rm -rf "$WORKDIR"' EXIT
 # Never the real per-user lease-events log (nexus-jqk5c).
@@ -267,7 +271,7 @@ floor_run() {  # floor_run <held-after-n-polls> <wait-seconds> [<status-code>] -
   mkdir -p "$d"
   {
     echo 'set -u'
-    echo "SMOKE_DIR='$d'; E2E_PYTHON=python3; NX_GATE_FLOOR_WAIT_S=$wait_s; POLLS=0; SMOKE_CODE=''"
+    echo "SMOKE_DIR='$d'; E2E_PYTHON='$E2E_PYTHON'; NX_GATE_FLOOR_WAIT_S=$wait_s; POLLS=0; SMOKE_CODE=''"
     cat <<STUB
 smoke_request() {
   POLLS=\$((POLLS + 1))

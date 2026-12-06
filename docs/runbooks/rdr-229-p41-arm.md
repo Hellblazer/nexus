@@ -129,7 +129,7 @@ start against the store.** Such an engine still reads and writes the collection 
 - **A row registered before the gate.** The row's text is stored at registration and `registerIfAbsent` does nothing once the row exists, so a row a build without
   the gate registered keeps a text that nothing checks. The registration pass does not call such a row armed: while a worker can still run the row (not complete, not failed, and no other row's `supersedes` names it; a **paused** row counts, since
   a pause is a hold) and its `on_complete` does not carry the gate block of `p41-drop-on-complete.sql` exactly (a comment that names `nexus.p41_drop_builds` does not count) it reports
-  `ROW_TEXT_LACKS_BUILDS_GATE` (log event `p41_drop_refused`) at every boot. No such row should exist outside a development database while `NamePathRetired.PRESENT` is false (the row above that an administrator inserted by hand is the one way one could). The way out is the
+  `ROW_TEXT_LACKS_BUILDS_GATE` (log event `p41_drop_refused`) at every boot. No such row should exist outside a development database while `NamePathRetired.PRESENT` is false (a row an administrator inserted by hand is the one way one could; § Accepted limits of the gate). The way out is the
   replacement path below: a new move whose `supersedes` names `rdr229-p41-drop` takes the row out of the worker's open set, and the pass then finds the row and reports nothing. A failed row is
   out of it as well. Un-pausing does not clear the refusal.
 - **The row is complete.** The columns the older engine queries are gone (42703). The gate does not help here; only the restore point does.
@@ -143,6 +143,19 @@ rollback runs the newest changesets first: without their guards a rollback would
 The way back is the point-in-time restore of step 2, and only that. Restore the database to the backup label or timestamp you noted
 there, then start the engine you want (the older one included). Everything written after that point is lost, so the decision to
 restore is Sam's and is made in an announced window, like the arm.
+
+## Accepted limits of the gate (admin-only)
+
+The item 0 gate and the registration pass's row-text check stop an engine that never declared stage B. They do not stop an administrator of the engine's database, and Sam
+has ruled that they need not (ask `linda/p41-gate-admin-paths`, 2026-12-06, "accept on the admin paths"; T2 `nexus/sam-ruling-p41-gate-admin-paths-2026-12-06`). Two paths remain, both accepted:
+
+1. **A hand-inserted drop row without the gate block.** An administrator `INSERT`s an `rdr229-p41-drop` row whose `on_complete` lacks the item 0 block. A stage-B engine refuses it
+   (the pass reports `ROW_TEXT_LACKS_BUILDS_GATE`), but an older engine's worker would run that text. No `BEFORE INSERT` trigger on `nexus.data_moves` guards the label.
+2. **A hand-set token.** An administrator's own session sets `nexus.p41_drop_builds` to `'on:' || pg_backend_pid()` by hand before the text runs there. Role and database defaults are
+   closed in code (the token carries the session's pid), so this takes a session the administrator controls.
+
+Why they are accepted: each needs administrator rights over the engine's database, and an administrator with those rights can already drop the name columns directly. The gate is a
+guard against an engine of the wrong build, not against the database's owner.
 
 ## Every engine serving this store
 

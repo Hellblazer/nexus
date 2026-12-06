@@ -207,10 +207,11 @@ _ENTRY_RE = re.compile(
     r"new\s+CollectionScopedTable\(\s*"
     r'"(?P<key>[^"]+)"\s*,\s*'
     r"(?P<table>[A-Z0-9_]+)\s*,\s*"
-    r"[A-Z0-9_]+\.(?P<column>[A-Z0-9_]+)\s*"
-    # RDR-229 P3.1: an entry names the column's id twin as a fourth argument (``X.COLLECTION_ID``), which the rename
-    # and re-home statements set beside the name.
-    r"(?:,\s*[A-Z0-9_]+\.(?P<id_column>[A-Z0-9_]+)\s*)?\)"
+    # RDR-229 P4.0 stage B: an entry names the registry id column as a jOOQ field (``X.COLLECTION_ID``), the legacy name column as a
+    # string, and whether the table keeps that column after P4.1 as a boolean. Both columns are registered: the schema still carries
+    # the name column until P4.1's drop completes, and the id column is what every statement of the list now keys on.
+    r"[A-Z0-9_]+\.(?P<id_column>[A-Z0-9_]+)\s*,\s*"
+    r'"(?P<column>[a-z0-9_]+)"\s*,\s*(?:true|false)\s*\)'
 )
 
 #: Floor for the parsed-entry count. Not a magic number: the list held 18 entries when
