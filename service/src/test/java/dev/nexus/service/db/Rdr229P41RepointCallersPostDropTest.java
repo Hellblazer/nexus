@@ -23,6 +23,9 @@ import java.util.Map;
  * label-keyed repoint used to fix) present in the tenant: the verb finishes without error, did its own work (the row it registers, imports or renames
  * is there), and the retired row is exactly as it was. The callers: {@code CatalogRepository.upsertCollection} (a fresh row), the single
  * {@code importCollection}, {@code importCollectionsBatchReport}, and {@code CollectionOneRowRename.apply}.
+ *
+ * <p>The guard issues no statement, so a caller that stopped calling it would leave every effect below as it is. Each test therefore also asserts that the guard was
+ * reached exactly once ({@link CollectionTombstones#idOnlyNoOps}); with the guard deleted, the statement it guards fails 42703 here instead.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class Rdr229P41RepointCallersPostDropTest {
@@ -82,34 +85,41 @@ class Rdr229P41RepointCallersPostDropTest {
     @Test
     void upsertCollection_aFreshRow_callsTheRepointAndItChangesNothing() {
         long retired = retiredNoSuccessor("up");
+        long noOps = CollectionTombstones.idOnlyNoOps();
         String name = label("up");
         repo.upsertCollection(TENANT, body(name, "rp-up-owner"));
         assertThat(rowsOf(name)).as("the fresh row landed, so the repoint after it was reached").isEqualTo(1);
+        assertThat(CollectionTombstones.idOnlyNoOps() - noOps).as("the repoint was called once and returned at its guard").isEqualTo(1);
         assertThat(successorOf(retired)).as("the retired row is untouched").isEqualTo(retired);
     }
 
     @Test
     void importCollection_aNewRow_callsTheRepointAndItChangesNothing() {
         long retired = retiredNoSuccessor("io");
+        long noOps = CollectionTombstones.idOnlyNoOps();
         String name = label("io");
         repo.importCollection(TENANT, body(name, "rp-io-owner"));
         assertThat(rowsOf(name)).as("the row landed, so the repoint after it was reached").isEqualTo(1);
+        assertThat(CollectionTombstones.idOnlyNoOps() - noOps).as("the repoint was called once and returned at its guard").isEqualTo(1);
         assertThat(successorOf(retired)).as("the retired row is untouched").isEqualTo(retired);
     }
 
     @Test
     void importCollectionsBatchReport_newRows_callsTheRepointAndItChangesNothing() {
         long retired = retiredNoSuccessor("ib");
+        long noOps = CollectionTombstones.idOnlyNoOps();
         String a = label("iba");
         String b = label("ibb");
         var result = repo.importCollectionsBatchReport(TENANT, List.of(body(a, "rp-iba-owner"), body(b, "rp-ibb-owner")));
         assertThat(result.imported()).as("both rows landed, so the repoint after the chunk was reached").isEqualTo(2);
+        assertThat(CollectionTombstones.idOnlyNoOps() - noOps).as("the repoint was called once and returned at its guard").isEqualTo(1);
         assertThat(successorOf(retired)).as("the retired row is untouched").isEqualTo(retired);
     }
 
     @Test
     void theOneRowRename_callsTheRepointAndItChangesNothing() {
         long retired = retiredNoSuccessor("rn");
+        long noOps = CollectionTombstones.idOnlyNoOps();
         String from = label("rnfrom");
         String to = label("rnto");
         long id = world.registry(TENANT, from, "rp-rn-owner");
@@ -120,6 +130,7 @@ class Rdr229P41RepointCallersPostDropTest {
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.NAME.eq(to)).fetchOne(CATALOG_COLLECTIONS.COLLECTION_ID));
         assertThat(renamedId).as("the row kept its id under the new label, so the repoint after the rename was reached").isEqualTo(id);
         assertThat(rowsOf(from)).as("the old label is gone, no tombstone is written").isZero();
+        assertThat(CollectionTombstones.idOnlyNoOps() - noOps).as("the repoint was called once and returned at its guard").isEqualTo(1);
         assertThat(successorOf(retired)).as("the retired row is untouched").isEqualTo(retired);
     }
 }
