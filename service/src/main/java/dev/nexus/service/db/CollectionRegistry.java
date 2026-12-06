@@ -129,6 +129,12 @@ public final class CollectionRegistry {
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(CollectionRegistry.class);
 
     /**
+     * The registry row's {@code superseded_by} text, derived from {@code superseded_by_id} ({@link CollectionIdReads#successor()}: the successor's
+     * current label, {@code retired_no_successor} for a tombstone with none, {@code ''} for a live row), so a registry read names no column P4.1 drops.
+     */
+    static final Field<String> SUPERSEDED_TEXT = CollectionIdReads.successor().as("superseded_text");
+
+    /**
      * A write's registry row read is {@code FOR KEY SHARE} with no timeout of its own: an ingest writer waits as long as a retiring verb holds the row
      * (an operator's gc route is bounded instead, {@link GcCollectionReads}: it can be retried, while an ingest writer should not fail behind a
      * rare rename). The wait stays unbounded but is not silent: a read that took this long or longer is logged once it returns,
@@ -188,7 +194,7 @@ public final class CollectionRegistry {
     /**
      * The order in which a label held by several rows resolves to one: the live row first, then the NEWEST tombstone (linda's
      * corrected Q3 ruling, 2026-11-23: no resolver filters strictly to live in Phase 3). "Live" means not superseded,
-     * {@code superseded_by = ''} and {@code superseded_by_id IS NULL}, and not {@code lifecycle_state = 'live'}: a quarantined or
+     * {@code superseded_by_id IS NULL} (P4.0 stage B: the id alone; P4.1 drops {@code superseded_by}), and not {@code lifecycle_state = 'live'}: a quarantined or
      * trashed row that is not superseded still holds its label. Every label read that must pick one row ({@link #resolveLabel},
      * {@link #lifecycleState}, {@code CollectionPurgeScope#resolve}) orders by this and takes the first row, so the rule is
      * written once and a change to what "live" means is a change here. A by-id read selects one row by its key and needs no order.
@@ -199,7 +205,7 @@ public final class CollectionRegistry {
 
     /** The one definition of "live" for a label read: the row names no successor ({@link #labelResolutionOrder}). */
     public static Condition notSuperseded() {
-        return CATALOG_COLLECTIONS.SUPERSEDED_BY.eq("").and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull());
+        return CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull();   // by the id alone (RDR-229 P4.0 stage B: P4.1 drops superseded_by; the registry CHECK makes the id exact)
     }
 
     // ---- the id-keyed API (RDR-229 P3.5a) -------------------------------------------------------------------------------
@@ -378,7 +384,7 @@ public final class CollectionRegistry {
                 CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
                 CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.DIMENSION,
                 CATALOG_COLLECTIONS.LIFECYCLE_STATE, modelDimension,
-                CATALOG_COLLECTIONS.SUPERSEDED_BY)
+                SUPERSEDED_TEXT)
             .from(CATALOG_COLLECTIONS)
             .leftJoin(EMBEDDING_MODELS)
                 .on(EMBEDDING_MODELS.EMBEDDING_MODEL.eq(CATALOG_COLLECTIONS.EMBEDDING_MODEL))
@@ -475,7 +481,7 @@ public final class CollectionRegistry {
                 CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
                 CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.DIMENSION,
                 CATALOG_COLLECTIONS.LIFECYCLE_STATE, modelDimension,
-                CATALOG_COLLECTIONS.SUPERSEDED_BY)
+                SUPERSEDED_TEXT)
             .from(CATALOG_COLLECTIONS)
             .leftJoin(EMBEDDING_MODELS)
                 .on(EMBEDDING_MODELS.EMBEDDING_MODEL.eq(CATALOG_COLLECTIONS.EMBEDDING_MODEL))
@@ -578,7 +584,7 @@ public final class CollectionRegistry {
                 CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
                 CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.DIMENSION,
                 CATALOG_COLLECTIONS.LIFECYCLE_STATE, modelDimension,
-                CATALOG_COLLECTIONS.SUPERSEDED_BY)
+                SUPERSEDED_TEXT)
             .from(CATALOG_COLLECTIONS)
             .leftJoin(EMBEDDING_MODELS)
                 .on(EMBEDDING_MODELS.EMBEDDING_MODEL.eq(CATALOG_COLLECTIONS.EMBEDDING_MODEL))
@@ -760,7 +766,7 @@ public final class CollectionRegistry {
                 CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
                 CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.DIMENSION,
                 CATALOG_COLLECTIONS.LIFECYCLE_STATE, modelDimension,
-                CATALOG_COLLECTIONS.SUPERSEDED_BY)
+                SUPERSEDED_TEXT)
             .from(CATALOG_COLLECTIONS)
             .leftJoin(EMBEDDING_MODELS)
                 .on(EMBEDDING_MODELS.EMBEDDING_MODEL.eq(CATALOG_COLLECTIONS.EMBEDDING_MODEL))
@@ -893,7 +899,7 @@ public final class CollectionRegistry {
                 CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
                 CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.DIMENSION,
                 CATALOG_COLLECTIONS.LIFECYCLE_STATE, modelDimension,
-                CATALOG_COLLECTIONS.SUPERSEDED_BY)
+                SUPERSEDED_TEXT)
             .from(CATALOG_COLLECTIONS)
             .leftJoin(EMBEDDING_MODELS)
                 .on(EMBEDDING_MODELS.EMBEDDING_MODEL.eq(CATALOG_COLLECTIONS.EMBEDDING_MODEL))
@@ -947,7 +953,7 @@ public final class CollectionRegistry {
         Long id = r.get(CATALOG_COLLECTIONS.COLLECTION_ID);
         return new CollectionRow(r.get(CATALOG_COLLECTIONS.CONTENT_TYPE), r.get(CATALOG_COLLECTIONS.OWNER_ID),
             r.get(CATALOG_COLLECTIONS.EMBEDDING_MODEL), dimension, r.get(CATALOG_COLLECTIONS.LIFECYCLE_STATE),
-            r.get(CATALOG_COLLECTIONS.SUPERSEDED_BY), id == null ? 0L : id, label);
+            r.get(SUPERSEDED_TEXT), id == null ? 0L : id, label);
     }
 
     // ---- the process-wide registry, as static methods (every caller that predates the id) ---------------------------------

@@ -192,6 +192,18 @@ class Rdr229P40StageBLifeReadsTest {
     }
 
     @Test
+    void post5_collectionSelectorOf_resolvesALabelThroughNoSupersededByColumn_theLiveRowOverATombstoneThatSharesIt() {
+        DSLContext ctx = post5();
+        var sel = dev.nexus.service.vectors.CollectionSelector.of(() -> true, ctx, T, java.util.List.of("shared", "solo", "nope"));
+        assertThat(sel.idOf("shared")).as("of(...): the live row of a label a tombstone shares").isEqualTo(LIVE_SHARED);
+        assertThat(sel.idOf("solo")).as("of(...): no live row, the newest tombstone").isEqualTo(TOMB_SOLO);
+        assertThat(sel.idOf("nope")).as("of(...): an unregistered label resolves to nothing").isNull();
+        assertThat(sel.ids()).containsExactly(LIVE_SHARED, TOMB_SOLO);
+        assertThat(dev.nexus.service.vectors.CollectionSelector.of(() -> true, ctx, T, "shared").idOf("shared"))
+            .as("of(...) for one label").isEqualTo(LIVE_SHARED);
+    }
+
+    @Test
     void post5_theUriSegmentCensusGroupsByTheRegistrysLabelOfTheRowsId() {
         var rows = UriSegmentCensusReads.listQuery(post5(), T, 100).fetch();
         assertThat(rows).as("one group per document: the label comes from the registry row of the document's id").hasSize(2);

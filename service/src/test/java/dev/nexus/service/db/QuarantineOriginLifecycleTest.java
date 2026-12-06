@@ -141,8 +141,10 @@ class QuarantineOriginLifecycleTest extends AtomicWriteTestBase {
         Gate3 latched = () -> true;
 
         tenantScope.withTenant(t, ctx -> {
+            // the re-embed runner (ReembedSourceReader) asks this before the latch too (the boot floor is HTTP-only): since P4.0 stage B that read is
+            // by id as well, so it finds the renamed sibling's rows where the name arm it replaced found none
             assertThat(QuarantineOrigin.countRowsOf(ctx, t, origin, Gate3.never()))
-                .as("the name arm: the chunk rows name a collection that is no longer a quarantine label").isZero();
+                .as("before the latch: the id arm too, the chunk rows found under the sibling's new label").isEqualTo(2);
             assertThat(QuarantineOrigin.countRowsOf(ctx, t, origin, latched)).as("the id arm").isEqualTo(2);
             assertThat(QuarantineOrigin.holdsRowsOf(ctx, t, origin, latched)).isTrue();
             assertThat(QuarantineOrigin.deleteRowsOf(ctx, t, origin, latched)).as("the sibling that lost rows, by its current label")
@@ -194,8 +196,6 @@ class QuarantineOriginLifecycleTest extends AtomicWriteTestBase {
         Gate3 latched = () -> true;
 
         tenantScope.withTenant(t, ctx -> {
-            assertThat(QuarantineOrigin.retagRowsOf(ctx, t, origin, renamedOrigin, Gate3.never(), originId))
-                .as("control, the name arm: the chunk rows name a collection that is no longer a registered quarantine label").isZero();
             assertThat(QuarantineOrigin.retagRowsOf(ctx, t, origin, renamedOrigin, latched, originId))
                 .as("latched: the sibling's rows are found by its id, under its current label").isEqualTo(2);
             assertThat(QuarantineOrigin.retagRowsOf(ctx, t, origin, renamedOrigin, latched, originId))

@@ -245,7 +245,10 @@ class Rdr229Row14ReembedRenameGapTest {
         String docA = "row14-race-a-" + n.incrementAndGet();
         doc(docA, x);
         catalog.writeManifest(T, docA, x, List.of(row(0, hex, null)));
-        var gone = List.of(new DepartedWriterSpans.Gone(x, java.util.HexFormat.of().parseHex(hex), P_SPAN[0], P_SPAN[1], P_SPAN[2], P_SPAN[3]));
+        // the departed row names its collection by id (a span with no id is no span of any collection since P4.0 stage B)
+        long xId = su(ctx -> ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(T)).and(CATALOG_COLLECTIONS.NAME.eq(x)).fetchOne(CATALOG_COLLECTIONS.COLLECTION_ID));
+        var gone = List.of(new DepartedWriterSpans.Gone(x, java.util.HexFormat.of().parseHex(hex), P_SPAN[0], P_SPAN[1], P_SPAN[2], P_SPAN[3], xId));
         assertThat(chunkMetadata(hex).data()).as("setup: the chunk row bears the span").contains("line_start");
 
         ExecutorService pool = Executors.newSingleThreadExecutor();

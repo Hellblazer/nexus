@@ -158,7 +158,7 @@ public final class CollectionOneRowRename implements OneRowRename {
         CollectionRegistry.forgetWriteMemo(ctx);   // a write of the registry row: a row this transaction read under the old label is not the row now
         int renamed = ctx.update(CATALOG_COLLECTIONS).set(set)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(id))
-                .and(CATALOG_COLLECTIONS.NAME.eq(oldName)).and(CATALOG_COLLECTIONS.SUPERSEDED_BY.eq("")))
+                .and(CATALOG_COLLECTIONS.NAME.eq(oldName)).and(CollectionIdReads.live(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID)))
             .execute();
         if (renamed == 0) {
             throw new CatalogRepository.CollectionMergeRefused("renaming " + oldName + " to " + newName + ": " + oldName
@@ -210,10 +210,10 @@ public final class CollectionOneRowRename implements OneRowRename {
      * aspect task naming the label is refused and nothing is deleted.
      */
     private static void deleteRetiredTarget(DSLContext ctx, dev.nexus.service.datamove.Gate3 gate3, String tenant, String oldName, String newName) {
-        var rows = ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID, CATALOG_COLLECTIONS.SUPERSEDED_BY).from(CATALOG_COLLECTIONS)
+        var rows = ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID).from(CATALOG_COLLECTIONS)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(CATALOG_COLLECTIONS.NAME.eq(newName)))
             .orderBy(CATALOG_COLLECTIONS.COLLECTION_ID).fetch();
-        if (rows.stream().anyMatch(r -> r.value2() == null || r.value2().isEmpty())) {
+        if (rows.stream().anyMatch(r -> r.value2() == null)) {
             throw new CatalogRepository.CollectionMergeRefused("renaming " + oldName + " to " + newName + ": target collection already exists: " + newName
                 + " (it became live while this rename ran); nothing was renamed");
         }
@@ -241,7 +241,7 @@ public final class CollectionOneRowRename implements OneRowRename {
                 CATALOG_COLLECTIONS.MODEL_VERSION, CATALOG_COLLECTIONS.LIFECYCLE_STATE)
             .from(CATALOG_COLLECTIONS)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(CATALOG_COLLECTIONS.NAME.eq(oldName))
-                .and(CATALOG_COLLECTIONS.SUPERSEDED_BY.eq("")));
+                .and(CollectionIdReads.live(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID)));
         return forUpdate ? q.forUpdate().fetchOne() : q.fetchOne();
     }
 
@@ -292,7 +292,7 @@ public final class CollectionOneRowRename implements OneRowRename {
         var moving = CATALOG_DOCUMENTS.as("moving");
         var holder = CATALOG_DOCUMENTS.as("holder");
         Field<String> rewritten = NoteUri.moveTo(moving.SOURCE_URI, oldName, newName);
-        var hit = ctx.select(moving.TUMBLER, holder.SOURCE_URI, holder.TUMBLER, holder.PHYSICAL_COLLECTION)
+        var hit = ctx.select(moving.TUMBLER, holder.SOURCE_URI, holder.TUMBLER, CollectionIdReads.labelOf(holder.TENANT_ID, holder.PHYSICAL_COLLECTION_ID))
             .from(moving).join(holder).on(holder.TENANT_ID.eq(tenant).and(holder.SOURCE_URI.eq(rewritten)))
             .where(moving.TENANT_ID.eq(tenant).and(moving.PHYSICAL_COLLECTION_ID.eq(id)))
             .and(NoteUri.namesCollection(moving.SOURCE_URI, oldName))

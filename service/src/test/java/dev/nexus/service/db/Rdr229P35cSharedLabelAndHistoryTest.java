@@ -458,8 +458,6 @@ class Rdr229P35cSharedLabelAndHistoryTest extends AtomicWriteTestBase {
             return null;
         });
 
-        latched.set(false);
-        assertThat(gated.documentsByCollection(TENANT, shared, 0, 0)).as("the name path: both, as today").hasSize(2);
         latched.set(true);
         assertThat(gated.documentsByCollection(TENANT, shared, 0, 0)).as("the id path: the live collection's own").hasSize(1)
             .allSatisfy(m -> assertThat(String.valueOf(m.get("tumbler"))).startsWith("new.doc."));
@@ -474,10 +472,11 @@ class Rdr229P35cSharedLabelAndHistoryTest extends AtomicWriteTestBase {
         registerRetiredNoSuccessor(retired, dead, "wireowner-r");
         String live = label("wirelive");
         registerRow(live, "", null, "wireowner-l");
+        // id-only since P4.0 stage B: the stored text is not read whatever the gate, so the marker is shown with the gate down as well as up
         for (boolean gate : new boolean[] {false, true}) {
             latched.set(gate);
-            String shown = gate ? "retired_no_successor" : dead;
-            assertThat(gated.getCollection(TENANT, retired).get("superseded_by")).as("gate " + gate + ": the stored text before the latch, the marker from it, never its own name")
+            String shown = "retired_no_successor";
+            assertThat(gated.getCollection(TENANT, retired).get("superseded_by")).as("gate " + gate + ": the marker, never the stored text or its own name")
                 .isEqualTo(shown);
             assertThat(gated.getCollection(TENANT, live).get("superseded_by")).as("gate " + gate + ": live").isEqualTo("");
             assertThat(gated.listCollections(TENANT, null, null)).filteredOn(m -> retired.equals(m.get("name")))
@@ -498,8 +497,6 @@ class Rdr229P35cSharedLabelAndHistoryTest extends AtomicWriteTestBase {
             return null;
         });
 
-        latched.set(false);
-        assertThat(gated.getCollection(TENANT, tombstone).get("superseded_by")).as("the name path: the stored text").isEqualTo(successor);
         latched.set(true);
         assertThat(gated.getCollection(TENANT, tombstone).get("superseded_by")).as("by id: the successor's current label").isEqualTo(renamed);
     }
@@ -608,10 +605,11 @@ class Rdr229P35cSharedLabelAndHistoryTest extends AtomicWriteTestBase {
     // ---- no gate flip-back in these readers ---------------------------------------------------------------------------
 
     @Test
-    void theLabelHelpersReadTheGateWhenTheyBuildTheClause() {
+    void theLabelHelpersReadNoGateAndNoSupersededByColumnWhenTheyBuildTheClause() {
+        // P4.0 stage B: "live" is superseded_by_id IS NULL whatever the gate, so the clause names no column P4.1 drops
         var live = CollectionIdReads.live(Gate3.never(), CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID);
         var latchedLive = CollectionIdReads.live(() -> true, CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID);
-        assertThat(live.toString()).contains("superseded_by\" = ''");
-        assertThat(latchedLive.toString()).contains("superseded_by_id\" is null");
+        assertThat(live.toString()).doesNotContain("superseded_by\" =").contains("superseded_by_id\" is null");
+        assertThat(latchedLive.toString()).doesNotContain("superseded_by\" =").contains("superseded_by_id\" is null");
     }
 }

@@ -123,7 +123,7 @@ final class CollectionRename {
                 + "registry row; nothing was renamed, so try again");
         }
         if (ctx.fetchExists(ctx.selectOne().from(CATALOG_COLLECTIONS).where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))
-                .and(CATALOG_COLLECTIONS.NAME.eq(newName)).and(CATALOG_COLLECTIONS.SUPERSEDED_BY.eq("")))) {
+                .and(CATALOG_COLLECTIONS.NAME.eq(newName)).and(CollectionIdReads.live(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID)))) {
             throw new CatalogRepository.CollectionMergeRefused(operation + ": target collection already exists: " + newName
                 + " (registered while this rename waited); nothing was renamed");
         }
@@ -224,7 +224,7 @@ final class CollectionRename {
                 .set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, (Long) null)
                 .set(CATALOG_COLLECTIONS.SUPERSEDED_AT, (java.time.OffsetDateTime) null)
                 // only a RETIRED Y is revived: a live one is another rename's (or registration's) and is left alone
-                .where(CATALOG_COLLECTIONS.SUPERSEDED_BY.ne(""))
+                .where(CollectionIdReads.tombstoned(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID))
                 .execute();
     }
 

@@ -92,9 +92,12 @@ public final class CollectionIds {
                 .orderBy(DSL.field(live(c)).desc(), c.COLLECTION_ID.desc()).limit(1)));
     }
 
-    /** The registry row is live: the predicate of P3.6's live-label partial unique index, so it can infer that index. */
+    /**
+     * The registry row is live: it names no successor, by {@code superseded_by_id} alone (RDR-229 P4.0 stage B: P4.1 drops {@code superseded_by},
+     * and the registry CHECK {@code (superseded_by = '') = (superseded_by_id IS NULL)} makes the one column exact).
+     */
     public static Condition live(CatalogCollections c) {
-        return c.SUPERSEDED_BY.eq("").and(c.SUPERSEDED_BY_ID.isNull());
+        return c.SUPERSEDED_BY_ID.isNull();
     }
 
     /**

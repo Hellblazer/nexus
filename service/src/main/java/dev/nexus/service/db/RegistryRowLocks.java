@@ -4,6 +4,7 @@ package dev.nexus.service.db;
 
 import org.jooq.Condition;
 import org.jooq.DSLContext;
+import org.jooq.Field;
 import org.jooq.impl.DSL;
 
 import java.util.ArrayList;
@@ -61,9 +62,13 @@ final class RegistryRowLocks {
         Condition match = DSL.falseCondition();
         if (!idList.isEmpty()) match = match.or(CATALOG_COLLECTIONS.COLLECTION_ID.in(idList));
         if (!labelList.isEmpty()) match = match.or(CATALOG_COLLECTIONS.NAME.in(labelList));
+        // P4.0 stage B latch rule (nexus-p2m1x.34): workers reach these locks before the latch (the re-embed runner, the aspect drain), so the row's
+        // successor text is the stored column until the id alone is exact (CollectionIdReads#supersededByIdOnly), derived from superseded_by_id after
+        Field<String> supersededBy = (CollectionIdReads.supersededByIdOnly(ctx) ? CollectionIdReads.successor() : CATALOG_COLLECTIONS.SUPERSEDED_BY)
+            .as("superseded_text");
         var ordered = ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.COLLECTION_ID,
                 CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID, CATALOG_COLLECTIONS.EMBEDDING_MODEL,
-                CATALOG_COLLECTIONS.DIMENSION, CATALOG_COLLECTIONS.LIFECYCLE_STATE, CATALOG_COLLECTIONS.SUPERSEDED_BY)
+                CATALOG_COLLECTIONS.DIMENSION, CATALOG_COLLECTIONS.LIFECYCLE_STATE, supersededBy)
             .from(CATALOG_COLLECTIONS)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(match))
             .orderBy(CATALOG_COLLECTIONS.COLLECTION_ID);
@@ -72,7 +77,7 @@ final class RegistryRowLocks {
                 r.get(CATALOG_COLLECTIONS.EMBEDDING_MODEL),
                 // the dimension is not read by anything that holds one of these rows; a NULL is 0, never a guess
                 r.get(CATALOG_COLLECTIONS.DIMENSION) == null ? 0 : r.get(CATALOG_COLLECTIONS.DIMENSION),
-                r.get(CATALOG_COLLECTIONS.LIFECYCLE_STATE), r.get(CATALOG_COLLECTIONS.SUPERSEDED_BY),
+                r.get(CATALOG_COLLECTIONS.LIFECYCLE_STATE), r.get(supersededBy),
                 r.get(CATALOG_COLLECTIONS.COLLECTION_ID), r.get(CATALOG_COLLECTIONS.NAME)));
         for (CollectionRow row : rows) {
             WriteRegistryMemo.put(ctx, tenant, memoKey(row.collectionId()), row);

@@ -479,7 +479,7 @@ public final class CollectionMint {
                 .and(CATALOG_COLLECTIONS.OWNER_ID.eq(owner))
                 .and(CATALOG_COLLECTIONS.EMBEDDING_MODEL.eq(model))
                 .and(CATALOG_COLLECTIONS.MODEL_VERSION.eq(version))
-                .and(CollectionIdReads.live(gate3, CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID))
+                .and(CollectionIdReads.live(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID))
                 .and(CATALOG_COLLECTIONS.LIFECYCLE_STATE.ne("quarantine"))
                 .and(CATALOG_COLLECTIONS.NAME.ne(exceptName)))
             .orderBy(CATALOG_COLLECTIONS.COLLECTION_ID.asc()).limit(1).fetchOne(CATALOG_COLLECTIONS.NAME);
@@ -496,7 +496,7 @@ public final class CollectionMint {
                 .and(CATALOG_COLLECTIONS.OWNER_ID.eq(owner))
                 .and(CATALOG_COLLECTIONS.EMBEDDING_MODEL.eq(model))
                 .and(CATALOG_COLLECTIONS.MODEL_VERSION.eq(version))
-                .and(CollectionIdReads.live(gate3, CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID))
+                .and(CollectionIdReads.live(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID))
                 .and(CATALOG_COLLECTIONS.LIFECYCLE_STATE.ne("quarantine")))
             .orderBy(CATALOG_COLLECTIONS.COLLECTION_ID.asc())
             .limit(1)
