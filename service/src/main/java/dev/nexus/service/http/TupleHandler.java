@@ -10,6 +10,7 @@ import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
+import dev.nexus.service.db.BoardReadParkCapException;
 import dev.nexus.service.db.SchemaViolationException;
 import dev.nexus.service.db.TokenStore;
 import dev.nexus.service.db.TooLargeException;
@@ -111,7 +112,8 @@ import java.util.Optional;
  *                                   {@code board/ci/<topic>}, null when none does
  *   GET  /v1/tuples/subspace_stats  ?subspace= -&gt; the same census object for one subspace
  *   GET  /v1/tuples/park_stats      -&gt; {max_global, max_per_claimant, global_in_use, refused_global,
- *                                        refused_claimant, per_claimant: {claimant: slots}}
+ *                                        refused_claimant, board_read_park_cap, per_claimant: {claimant: slots}}
+ *                                       (board_read_park_cap, RDR-264 Step 5: refusals by the per-bearer limit)
  *                                       (RDR-211 Phase 1 Step 1, bead nexus-rplay.7 -- process-wide counters,
  *                                       never per-tenant; see {@link TupleRepository#parkStats})
  * </pre>
@@ -134,12 +136,14 @@ import java.util.Optional;
  * uses at every other bytea-identity boundary); {@code keys}/{@code dims}
  * are plain JSON objects of string values.
  *
- * <p>Errors: the fourteen RDR-205/RDR-211/RDR-235-family typed errors ({@link TupleException} and its
+ * <p>Errors: the fifteen RDR-205/RDR-211/RDR-235/RDR-264-family typed errors ({@link TupleException} and its
  * subtypes) are caught ahead of the generic ladder and rendered as {@code
  * {"error": "<code>", "detail": "<message>"}} at each exception's own
- * {@link TupleException#httpStatus()} — {@code ParkCapExceeded} additionally
- * carries the (always-empty, by construction — see its javadoc) probe-result
- * shape the endpoint would otherwise have returned. {@code
+ * {@link TupleException#httpStatus()} — {@code BoardReadParkCap} (RDR-264 Step 5) additionally
+ * carries the (always-empty, by construction) probe-result shape the endpoint would otherwise
+ * have returned: {@code "tuples": []} for {@code /rd}, {@code "results": []} for {@code /wait}.
+ * ({@code ParkCapExceeded}'s javadoc says the same of itself, but it has never been rendered
+ * that way: it falls to the generic rendering.) {@code
  * IllegalArgumentException} (malformed request body) maps to 400, same as
  * every other handler in this package; anything else falls through to
  * {@link HttpUtil#sendTypedDbError}.
@@ -219,12 +223,24 @@ public final class TupleHandler implements HttpHandler {
             return;
         }
 
+        // RDR-264 Step 5 (defense in depth layer 2; AuthFilter's BoardReadGuard.admitsRequest is the primary): a board-read
+        // credential may POST /rd and /wait and nothing else, and its key is the credentialHash of the Principal, never an
+        // exchange attribute (those live on the shared HttpContext, so concurrent requests race on them). A missing hash is a
+        // refusal, not a call that skips the count. The body is judged where it is read, in handleRd and handleWait.
+        final String boardReadKey = TokenStore.SCOPE_BOARD_READ.equals(RequestContext.scope())
+                ? RequestContext.credentialHash() : null;
+        if (TokenStore.SCOPE_BOARD_READ.equals(RequestContext.scope())
+                && (boardReadKey == null || !"POST".equals(method) || !("/rd".equals(op) || "/wait".equals(op)))) {
+            refuseBoardRead(exchange, op, boardReadKey == null ? "no_credential_hash" : "op_forbidden");
+            return;
+        }
+
         try {
             switch (op) {
                 case "/out" -> handleOut(exchange, tenant, method);
-                case "/rd" -> handleRd(exchange, tenant, method);
+                case "/rd" -> handleRd(exchange, tenant, method, boardReadKey);
                 case "/rdp" -> handleRdp(exchange, tenant, method);
-                case "/wait" -> handleWait(exchange, tenant, method);
+                case "/wait" -> handleWait(exchange, tenant, method, boardReadKey);
                 case "/in" -> handleIn(exchange, tenant, method);
                 case "/inp" -> handleInp(exchange, tenant, method);
                 case "/ack" -> handleAck(exchange, tenant, method);
@@ -359,12 +375,16 @@ public final class TupleHandler implements HttpHandler {
     // ── rd / rdp ─────────────────────────────────────────────────────────────
 
     @SuppressWarnings("unchecked")
-    private void handleRd(HttpExchange ex, String tenant, String method) throws IOException {
+    private void handleRd(HttpExchange ex, String tenant, String method, String boardReadKey) throws IOException {
         if (!"POST".equals(method)) {
             HttpUtil.send(ex, 405, "{\"error\":\"POST required\"}");
             return;
         }
         Map<String, Object> body = readBody(ex);
+        if (boardReadKey != null && !BoardReadGuard.admitsTupleBody("/rd", body)) {
+            refuseBoardRead(ex, "/rd", "body_forbidden");
+            return;
+        }
         String subspace = requireString(body, "subspace");
         Map<String, String> pattern = stringMap((Map<String, Object>) body.get("keys_pattern"));
         int n = intOrDefault("n", body.get("n"), 1);
@@ -372,8 +392,29 @@ public final class TupleHandler implements HttpHandler {
         TupleRepository.ReadCursor since = readCursor(body.get("since"));
         TupleRepository.ReadOrder order = readOrder(body.get("order"));
 
-        List<TupleRepository.TupleRow> rows = repo.rd(tenant, subspace, pattern, n, since, timeoutS, order);
+        List<TupleRepository.TupleRow> rows;
+        try {
+            rows = repo.rd(tenant, subspace, pattern, n, since, timeoutS, order, boardReadKey);
+        } catch (BoardReadParkCapException e) {
+            sendParkRefusal(ex, e, tuplesBody(List.of(), order, n));   // the empty probe of /rd, beside the error
+            return;
+        }
         HttpUtil.send(ex, 200, renderTuples(rows, order, n));
+    }
+
+    /** RDR-264 Step 5: the 403 of a board-read credential, naming the scope. */
+    private static void refuseBoardRead(HttpExchange ex, String op, String reason) throws IOException {
+        log.debug("event=tuples_handler_denied op={} reason=board_read_{}", op, reason);
+        HttpUtil.send(ex, 403, BoardReadGuard.REFUSAL_BODY);
+    }
+
+    /** RDR-264 Step 5: a 429 that carries the empty probe the call would have returned, with {@code error} and {@code detail}. */
+    private void sendParkRefusal(HttpExchange ex, TupleException e, Map<String, Object> emptyProbe) throws IOException {
+        log.warn("event=tuples_handler_typed_error code={} detail={}", e.code(), e.getMessage());
+        Map<String, Object> out = new LinkedHashMap<>(emptyProbe);
+        out.put("error", e.code());
+        out.put("detail", e.getMessage());
+        HttpUtil.send(ex, e.httpStatus(), MAPPER.writeValueAsString(out));
     }
 
     @SuppressWarnings("unchecked")
@@ -406,12 +447,16 @@ public final class TupleHandler implements HttpHandler {
      * UnknownSubspace} refusals, not re-checked here.
      */
     @SuppressWarnings("unchecked")
-    private void handleWait(HttpExchange ex, String tenant, String method) throws IOException {
+    private void handleWait(HttpExchange ex, String tenant, String method, String boardReadKey) throws IOException {
         if (!"POST".equals(method)) {
             HttpUtil.send(ex, 405, "{\"error\":\"POST required\"}");
             return;
         }
         Map<String, Object> body = readBody(ex);
+        if (boardReadKey != null && !BoardReadGuard.admitsTupleBody("/wait", body)) {
+            refuseBoardRead(ex, "/wait", "body_forbidden");
+            return;
+        }
         Object rawSpecs = body.get("subspaces");
         if (!(rawSpecs instanceof List<?> rawList) || rawList.isEmpty()) {
             throw new IllegalArgumentException("subspaces required");
@@ -440,7 +485,13 @@ public final class TupleHandler implements HttpHandler {
         }
         long timeoutS = longOrDefault("timeout_s", body.get("timeout_s"), 0);
 
-        List<TupleRepository.WaitResult> results = repo.waitAny(tenant, specs, timeoutS);
+        List<TupleRepository.WaitResult> results;
+        try {
+            results = repo.waitAny(tenant, specs, timeoutS, boardReadKey);
+        } catch (BoardReadParkCapException e) {
+            sendParkRefusal(ex, e, Map.of("results", List.of()));   // the empty probe of /wait, beside the error
+            return;
+        }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("results", results.stream().map(this::renderWaitResult).toList());
         HttpUtil.send(ex, 200, MAPPER.writeValueAsString(out));
@@ -847,6 +898,7 @@ public final class TupleHandler implements HttpHandler {
         out.put("global_in_use", stats.globalInUse());
         out.put("refused_global", stats.refusedGlobal());
         out.put("refused_claimant", stats.refusedClaimant());
+        out.put("board_read_park_cap", stats.refusedBoardRead());
         out.put("per_claimant", stats.perClaimant());
         HttpUtil.send(ex, 200, MAPPER.writeValueAsString(out));
     }
@@ -887,13 +939,17 @@ public final class TupleHandler implements HttpHandler {
      *  subspace ran out from one the cap trimmed. */
     private String renderTuples(List<TupleRepository.TupleRow> rows,
                                 TupleRepository.ReadOrder order, int n) throws IOException {
+        return MAPPER.writeValueAsString(tuplesBody(rows, order, n));
+    }
+
+    private Map<String, Object> tuplesBody(List<TupleRepository.TupleRow> rows, TupleRepository.ReadOrder order, int n) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("tuples", rows.stream().map(this::renderTuple).toList());
         if (order == TupleRepository.ReadOrder.DESC) {
             out.put("order", "desc");
             out.put("limit", repo.readLimit(n));
         }
-        return MAPPER.writeValueAsString(out);
+        return out;
     }
 
     private String renderClaim(Optional<TupleRepository.ClaimedTuple> result) throws IOException {

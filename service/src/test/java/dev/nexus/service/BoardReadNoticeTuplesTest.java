@@ -71,7 +71,7 @@ class BoardReadNoticeTuplesTest extends MemoryNoticeHttpHarness {
     }
 
     private Resp rd(String bearer, String subspace, int timeoutS, Object since) {
-        Map<String, Object> body = new LinkedHashMap<>(Map.of("subspace", subspace, "timeout_s", timeoutS));
+        Map<String, Object> body = new LinkedHashMap<>(Map.of("subspace", subspace, "timeout_s", timeoutS, "n", 100));
         if (since != null) {
             body.put("since", since);
         }
