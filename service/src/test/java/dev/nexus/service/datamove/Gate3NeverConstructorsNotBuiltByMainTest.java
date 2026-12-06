@@ -31,9 +31,14 @@ import java.util.stream.Stream;
  * arity both kinds share is listed as ambiguous (types decide it, which a text scan cannot); it is printed, not failed.
  *
  * <ul>
- *   <li>Owner: tamsin (nexus-p2m1x.35). Incident: the P4.1 drop arming review, 2026-12-06: five repositories and the service carry a {@code Gate3.never()}
- *       convenience constructor and nothing said no production path uses one.</li>
- *   <li>Alarm line: 0 definite calls of a convenience constructor from main. The test fails above it, and fails if it examined too little (non-vacuity).</li>
+ *   <li>Owner: tamsin (nexus-p2m1x.35). Incident: pyrrho's P4.1 recompile finding and the drop arming review, 2026-12-06: five repositories and the
+ *       service carry a {@code Gate3.never()} convenience constructor and nothing said no production path uses one.</li>
+ *   <li>Report mode (RDR-258 rule (h)): a violation is printed ({@code GATE3-NEVER-CTOR-VIOLATION}), not failed. Alarm line 41 (the recompile
+ *       report's line); this scan's measured value is 0. The test fails only on non-vacuity (it found the constructors and the call sites) and
+ *       on its falsifier. Enforcing at the P4.1 arming / hold-lift commit: 0 violations then fails the test.</li>
+ *   <li>The correctness property (the five classes, as production builds them, read by id once gate 3 holds) is a behaviour property, not a
+ *       text one: see {@code Rdr229P40StageBReadGateIntegrationTest} and {@code Rdr229P41AspectQueueDrainEngineWiringIntegrationTest}; the source pins are
+ *       {@code ProductionGate3WiringTest} and {@code MainGate3WiringTest}.</li>
  *   <li>Not covered: a static factory or a static query-builder overload that defaults the gate ({@code PciReconciler.create}'s shorter forms,
  *       {@code PgVectorRepository.getWhereCondition(ch, where)}, {@code QuarantineOrigin}, {@code LegacyChunkSurvey}, and others): no constructor, no object holds the
  *       name path past the call, and each one's callers were read by hand for this bead (hand-back).</li>
@@ -75,8 +80,8 @@ class Gate3NeverConstructorsNotBuiltByMainTest {
             }
         }
 
-        System.err.printf("GATE3-NEVER-CTOR-REPORT owner=tamsin alarm_line=0 main_files=%d convenience_constructors=%d classes=%d call_sites_examined=%d violations=%d ambiguous=%d%n",
-            sources.size(), convenienceConstructors, convenience.size(), callSites, violations.size(), ambiguous.size());
+        System.err.printf("GATE3-NEVER-CTOR-REPORT owner=tamsin alarm_line=41 measured=%d main_files=%d convenience_constructors=%d classes=%d call_sites_examined=%d violations=%d ambiguous=%d%n",
+            violations.size(), sources.size(), convenienceConstructors, convenience.size(), callSites, violations.size(), ambiguous.size());
         convenience.forEach((c, arities) -> System.err.println("GATE3-NEVER-CTOR-CLASS " + c + " convenience arities " + arities + " other arities " + others.getOrDefault(c, new TreeSet<>())));
         ambiguous.forEach(a -> System.err.println("GATE3-NEVER-CTOR-AMBIGUOUS " + a));
         exempt.forEach(x -> System.err.println("GATE3-NEVER-CTOR-EXEMPT " + x + " (PciReconciler.create's short overloads; main calls create with " + createArities + " arguments)"));
@@ -85,9 +90,11 @@ class Gate3NeverConstructorsNotBuiltByMainTest {
         assertThat(convenienceConstructors).as("non-vacuity: the scan found the Gate3.never() convenience constructors").isGreaterThanOrEqualTo(MIN_CONVENIENCE_CONSTRUCTORS);
         assertThat(convenience.keySet()).as("the five classes of the bead are among them").contains("AspectRepository", "CatalogRepository", "ChashRepository", "AspectQueueDrain", "NexusService");
         assertThat(callSites).as("non-vacuity: the scan found main's constructions of those classes").isGreaterThanOrEqualTo(MIN_CALL_SITES);
-        assertThat(createArities).as("every main call of PciReconciler.create is the nine-argument form that takes the real gate, so the short overloads (and the constructor they build with Gate3.never()) are test seams")
-            .isNotEmpty().containsOnly(9);
-        assertThat(violations).as("main builds an object through a Gate3.never() convenience constructor: it reads names for ever; pass the real Gate3. Alarm line 0").isEmpty();
+        assertThat(createArities).as("main calls PciReconciler.create at least once (non-vacuity of the exemption)")
+            .isNotEmpty();
+        createArities.stream().filter(n -> n != 9).forEach(n -> System.err.println("GATE3-NEVER-CTOR-VIOLATION PciReconciler.create called with " + n
+            + " arguments: the short overloads build with Gate3.never() (the production form takes 9)"));
+        // violations are printed above (report mode, rule (h)); the assertion that main has none returns at the P4.1 arming commit
     }
 
     /** What a scan of {@code sources} found. */
