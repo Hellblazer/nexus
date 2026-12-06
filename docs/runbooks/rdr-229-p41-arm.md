@@ -6,8 +6,10 @@ This is the operator's half of the arming Sam ruled on 2026-12-05 (ask `rdr229-p
 phases (E and F), so "every table" is true only once those have run. Once it completes, the way back is a
 point-in-time restore and nothing else (`docs/runbooks/rdr-229-p31-rollback.md` ends at its registration). On an install whose deploy
 sets `NX_IRREVERSIBLE_MOVE_ARM_REQUIRED`, the engine registers that move only after a row for it exists in
-`nexus.irreversible_move_arms`. Writing the row is the arm. On any other install (a local one, CI) the engine registers the move by
-itself once every other condition holds and this runbook does not apply.
+`nexus.irreversible_move_arms`. Writing the row is the arm. In this release no engine registers the move at all: the registration pass
+refuses until the engine's build declares P4.0 stage B (`NamePathRetired.PRESENT`, false in this tree), so nothing below is live yet. Once a
+release declares it, an install that does not set `NX_IRREVERSIBLE_MOVE_ARM_REQUIRED` (a local one, CI) registers the move by itself when every other
+condition holds, and this runbook does not apply to it.
 
 There is no `nx` verb and no HTTP route that writes the row. It is SQL, run as `nexus_admin`.
 
@@ -91,14 +93,19 @@ and rolling back). Once the move has completed there is no taking it back except
 Once the move row exists (step 4, or earlier when the engine registered it by itself), **no engine from before P4.1's stage B may
 start against the store.** Such an engine still reads and writes the collection name. What it does with the row depends on the row's state:
 
-- **The row is registered and open.** The older engine's worker does run the move. The row carries its own `on_complete`, and the worker works every open row of
-  `nexus.data_moves` with no filter on the label, so it needs no knowledge of the move. The text opens with a stage-B gate: it refuses with 55P03
-  ("the engine running this move does not carry P4.0 stage B ...") unless the transaction carries `nexus.p41_drop_builds = 'on'`, which only a worker built with
-  stage B sets, and only for a move whose text reads it. The older worker has no code that sets it, so its attempt refuses, changes nothing, writes no `failed_at`,
-  and retries at the backoff; the move is flagged "needs an operator" at the third attempt. The same holds for an engine rolled back after the registration, a mixed
-  fleet, an engine built with neither stage-B fact, and a row an administrator inserted by hand. A stage-B engine's worker completes the move when it reaches the row.
-  The cost of the older engine's attempts: before each one it ends in-flight index builds (PCI, leaf, id-unique), because it does not know the move waits for them.
-  Do not leave an older engine serving.
+- **The row is registered and open.** What this tree's code does, and what it cannot say. The row carries its own `on_complete`, and a worker works every open row of
+  `nexus.data_moves` with no filter on the label. The text opens with a stage-B gate: it refuses with 55P03 ("the engine running this move does not carry P4.0
+  stage B ...") unless the transaction carries `nexus.p41_drop_builds = 'on'`, which only a worker built with stage B sets, and only for a move whose text reads
+  it. In this tree a worker that declares no builds (the five-argument create), an engine built with neither stage-B fact, a row an administrator inserted by hand
+  and a worker of a mixed fleet that lacks the code all end at that text: it refuses, changes nothing, writes no `failed_at`, and retries at the backoff, and this
+  tree's failure handler flags the move "needs an operator" at the third attempt. The binaries from before this change are not in this tree. Whether one of them
+  reaches the third attempt, and whether it ends in-flight index builds before each attempt (this tree's worker does not for this move: it waits for them,
+  `ChunkFamily.waitsForIndexBuilds`), is unknown here. Treat an older engine serving this store as a risk of both. A stage-B engine's worker completes the move when
+  it reaches the row. Do not leave an older engine serving.
+- **A row registered before the gate.** The row's text is stored at registration and `registerIfAbsent` does nothing once the row exists, so a row a build without
+  the gate registered keeps a text that nothing checks. The registration pass does not call such a row armed: while the row is open and its `on_complete` does not read
+  `nexus.p41_drop_builds` it reports `ROW_TEXT_LACKS_BUILDS_GATE` (log event `p41_drop_refused`) at every boot. No such row can exist outside a development database
+  while `NamePathRetired.PRESENT` is false. The way out is the replacement path below (a new move that supersedes it).
 - **The row is complete.** The columns the older engine queries are gone (42703). The gate does not help here; only the restore point does.
 
 Do not flip the engine tag back, and do not run the P3.1 down-step: every rollback guard (the P3.1 down-step and re-add, and the
@@ -145,6 +152,8 @@ The move's `on_complete` runs in one transaction and rolls back whole on any err
   Nothing is lost by waiting; the move retries at its backoff (30 s, doubling to 15 min) and is flagged "needs an operator" from the third failure. Clear the named
   precondition: the engine's own index pass builds the id indexes (restart the engine, or wait for its next pass), and the stamp moves or the CHECK validation clear the
   others. The next retry completes the move; no reset is needed.
+  A refusal the move's own text raises (the gate, the recheck) waited on no lock, so the page and the `data_move_needs_operator` event name no bound (`bound_ms` is `-`);
+  a bound is named only when the server's own lock timeout or statement timeout fired.
 - **2BP01, an object depends on a name column.** An operator's view, rule or policy, a trigger whose column list or `WHEN` names the column, or a foreign key of another table that
   references it sits over `chunks.collection`, `catalog_document_chunks.collection`, `chunk_orphaned_at.collection` or `topic_assignments.source_collection`. The error names the
   object, and the move is flagged "needs an operator" on the first failure, because it will not go away by itself. A probe reads
