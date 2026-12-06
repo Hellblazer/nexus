@@ -57,6 +57,8 @@ class Rdr229A3bWritesTest {
     private static final List<Gate3> GATES = List.of(Gate3.never(), () -> true);
 
     private PostDropStore post;
+    /** POST2 alone: reembed_jobs keeps its names, which the registry verbs outside this package (CatalogRepository.refuseUnderReembedJob) still read. */
+    private PostDropStore post2;
     private PostDropStore pre;
 
     /** Collections the writes name, two chunks in X and one manifest row set over them, on top of the stage B ledgers. */
@@ -76,6 +78,7 @@ class Rdr229A3bWritesTest {
         post = PostDropStore.reach(Shape.POST2, Rdr229A3bWritesTest::seed);
         post.dropNames("chash_remap", "source_collection", "target_collection");
         post.dropNames("reembed_jobs", "source_collection", "target_collection");
+        post2 = PostDropStore.reach(Shape.POST2, Rdr229A3bWritesTest::seed);
         pre = PostDropStore.reachPreDrop(Rdr229A3bWritesTest::seed);
     }
 
@@ -83,6 +86,9 @@ class Rdr229A3bWritesTest {
     void close() {
         if (post != null) {
             post.close();
+        }
+        if (post2 != null) {
+            post2.close();
         }
         if (pre != null) {
             pre.close();
@@ -160,13 +166,13 @@ class Rdr229A3bWritesTest {
     @Test
     @Order(1)
     void renameCollectionRehomesChunksAndManifestRowsByIdOnTheSchemaWithoutTheirNameColumns() {
-        long x = idOf(post, X);
-        long y = idOf(post, Y);
-        int moved = new ChashRepository(post.scope(), Gate3.never()).renameCollection(TENANT, X, Y);
+        long x = idOf(post2, X);
+        long y = idOf(post2, Y);
+        int moved = new ChashRepository(post2.scope(), Gate3.never()).renameCollection(TENANT, X, Y);
         assertThat(moved).isEqualTo(2);
-        assertThat(chunksOf(post, x)).isZero();
-        assertThat(chunksOf(post, y)).isEqualTo(2);
-        assertThat(manifestRowsOf(post, y)).as("the manifest rows follow").isEqualTo(2);
+        assertThat(chunksOf(post2, x)).isZero();
+        assertThat(chunksOf(post2, y)).isEqualTo(2);
+        assertThat(manifestRowsOf(post2, y)).as("the manifest rows follow").isEqualTo(2);
     }
 
     private static int chunksOf(PostDropStore store, long id) {
