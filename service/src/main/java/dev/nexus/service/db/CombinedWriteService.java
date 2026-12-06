@@ -358,12 +358,20 @@ public final class CombinedWriteService {
         // nexus-afkjy: the owners are read from the rows, not the cache. owner_id can change behind the cache with no
         // evict (catalog-044's AFTER trigger on catalog_documents re-owns a code/docs/rdr row when a document lands, and
         // rederiveOwner re-fires it), and a model move is rare, so one read here costs nothing.
-        Map<String, String> owners = tenantScope.withTenant(tenant, ctx -> ctx
-            .select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.OWNER_ID)
-            .from(CATALOG_COLLECTIONS)
-            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))
-            .and(CATALOG_COLLECTIONS.NAME.in(source, target))
-            .fetchMap(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.OWNER_ID));
+        // RDR-229 P4.1 A5: one row per label, the live holder's, else the newest tombstone's (the order CollectionRegistry.lookup used for
+        // the rows above); a tombstone can share a label once step 5 swaps the key, and fetchMap on two rows of one key throws
+        Map<String, String> owners = tenantScope.withTenant(tenant, ctx -> {
+            var order = new java.util.ArrayList<org.jooq.OrderField<?>>();
+            order.add(CATALOG_COLLECTIONS.NAME.asc());
+            order.addAll(CollectionIdReads.liveFirst());
+            return ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.OWNER_ID)
+                .distinctOn(CATALOG_COLLECTIONS.NAME)
+                .from(CATALOG_COLLECTIONS)
+                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))
+                .and(CATALOG_COLLECTIONS.NAME.in(source, target))
+                .orderBy(order)
+                .fetchMap(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.OWNER_ID);
+        });
         String fromOwner = owners.get(source);
         String toOwner = owners.get(target);
         // Null (or blank) content type or owner on either side is no sibling: two nulls are equal to

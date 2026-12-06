@@ -4453,14 +4453,21 @@ public final class CatalogRepository {
      * transaction commits (nexus-afkjy), so it cannot see a change made inside this transaction or one still in flight,
      * and this answer decides what {@code apply} rewrites.
      */
-    private static Map<String, String> contentTypesOf(DSLContext ctx, String tenant, java.util.Collection<String> names) {
+    static Map<String, String> contentTypesOf(DSLContext ctx, String tenant, java.util.Collection<String> names) {
         Map<String, String> out = new HashMap<>();
         List<String> all = new ArrayList<>(names);
         for (int i = 0; i < all.size(); i += 500) {
+            // RDR-229 P4.1 A5: one row per label, the live holder's (else the newest tombstone's): a tombstone can share a label once step 5
+            // swaps the key, and a map put of every row would keep whichever came last
+            var order = new ArrayList<org.jooq.OrderField<?>>();
+            order.add(CATALOG_COLLECTIONS.NAME.asc());
+            order.addAll(CollectionIdReads.liveFirst());
             for (var r : ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.CONTENT_TYPE)
+                    .distinctOn(CATALOG_COLLECTIONS.NAME)
                     .from(CATALOG_COLLECTIONS)
                     .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)
                            .and(CATALOG_COLLECTIONS.NAME.in(all.subList(i, Math.min(i + 500, all.size())))))
+                    .orderBy(order)
                     .fetch()) {
                 out.put(r.value1(), r.value2());
             }
