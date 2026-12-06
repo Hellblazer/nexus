@@ -471,6 +471,16 @@ public final class TupleHandler implements HttpHandler {
             Map<String, String> pattern = stringMap((Map<String, Object>) spec.get("keys_pattern"));
             int n = intOrDefault("n", spec.get("n"), 1);
             TupleRepository.WaitSpec.Announce announce = readAnnounce(spec.get("announce"));
+            // RDR-264 Phase 1 review (CR-S1): an announce stamps the rows it returns (announced_at and announce_count,
+            // or a tuple_deliveries row), a write to the template, so an engine-only template refuses it as out does.
+            if (announce != null) {
+                String resolved = repo.resolveTemplateName(subspace);
+                if (ReservedTemplateGuard.isReserved(resolved)) {
+                    log.info("event=tuples_wait_denied subspace={} reason=reserved_template", subspace);
+                    HttpUtil.send(ex, 403, ReservedTemplateGuard.refusalBody(resolved));
+                    return;
+                }
+            }
             // bead nexus-n36sw: a per-subscriber announce (a board arm) honours since
             // as a bare created_at watermark -- the client (SubscriptionSet) records
             // only the topic's subscribe TIME, never a tuple id to pair it with, so
