@@ -2317,6 +2317,9 @@ public final class CatalogRepository {
             if ("physical_collection".equals(e.getKey())) {
                 more = (more == null) ? step.set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId(gate3))
                                       : more.set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId(gate3));
+                // the owner trigger of a store whose vectors-078-4 is not recorded is UPDATE OF physical_collection, deleted_at: a statement that names the id alone does not fire it, so
+                // the move names deleted_at too (unchanged: the WHERE says it is null), as completeMove does
+                more = more.set(CATALOG_DOCUMENTS.DELETED_AT, CATALOG_DOCUMENTS.DELETED_AT);
                 continue;
             }
             // metadata is a jsonb column: callers pass it as an object (or JSON
@@ -13291,6 +13294,7 @@ public final class CatalogRepository {
                       .set(CATALOG_DOCUMENTS.FILE_PATH,  EX_DOC_FPATH)
                       .set(CATALOG_DOCUMENTS.CORPUS, EX_DOC_CORPUS)
                .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, DSL.excluded(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID))
+               .set(CATALOG_DOCUMENTS.DELETED_AT, CATALOG_DOCUMENTS.DELETED_AT)   // names deleted_at: the owner trigger of a store without vectors-078-4 is UPDATE OF physical_collection, deleted_at; unchanged value
                       .set(CATALOG_DOCUMENTS.CHUNK_COUNT, EX_DOC_CHUNKS)
                       .set(CATALOG_DOCUMENTS.HEAD_HASH,   EX_DOC_HEAD)
                       .set(CATALOG_DOCUMENTS.INDEXED_AT,  DSL.excluded(CATALOG_DOCUMENTS.INDEXED_AT))
@@ -13363,6 +13367,7 @@ public final class CatalogRepository {
                .set(CATALOG_DOCUMENTS.FILE_PATH,  EX_DOC_FPATH)
                .set(CATALOG_DOCUMENTS.CORPUS, EX_DOC_CORPUS)
                .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, DSL.excluded(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID))
+               .set(CATALOG_DOCUMENTS.DELETED_AT, CATALOG_DOCUMENTS.DELETED_AT)   // names deleted_at: the owner trigger of a store without vectors-078-4 is UPDATE OF physical_collection, deleted_at; unchanged value
                .set(CATALOG_DOCUMENTS.CHUNK_COUNT, EX_DOC_CHUNKS)
                .set(CATALOG_DOCUMENTS.HEAD_HASH,   EX_DOC_HEAD)
                .set(CATALOG_DOCUMENTS.INDEXED_AT,  DSL.excluded(CATALOG_DOCUMENTS.INDEXED_AT))
