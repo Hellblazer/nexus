@@ -136,24 +136,6 @@ class Rdr229P41Step4RestoreIdsTest {
 
         ImportTestEnv.BackupFile file = post5.export(token);
         assertThat(keyOf(file, "catalog_collections")).as("the file keys the registry on the id (a)").containsExactly("tenant_id", "collection_id");
-        // a cursor on that key decodes and pages: after the live row's key the one row left is the tombstone's
-        String afterLive = TenantExportKeys.encode(List.of(src, String.valueOf(srcIds.get("live"))));
-        HttpResponse<String> opened = post5.call("POST", "/v1/tenant/export", token);
-        assertThat(opened.statusCode()).as(opened.body()).isEqualTo(200);
-        String session = ImportTestEnv.json(opened).get("session_id").asText();
-        try {
-            HttpResponse<byte[]> page = post5.http.send(TestHttp.request(post5.url("/v1/tenant/export/" + session + "/rows?table=catalog_collections&after="
-                + java.net.URLEncoder.encode(afterLive, java.nio.charset.StandardCharsets.UTF_8))).header("Authorization", "Bearer " + token).GET().build(),
-                HttpResponse.BodyHandlers.ofByteArray());
-            assertThat(page.statusCode()).isEqualTo(200);
-            assertThat(page.headers().firstValue("X-Nexus-Export-Rows")).as("the rows after the live row's key").contains("1");
-            assertThat(page.headers().firstValue("X-Nexus-Export-Last-Key").map(k -> TenantExportKeys.decode(k, dev.nexus.service.db.TenantExport.TABLES.stream()
-                .filter(t -> t.name().equals("catalog_collections")).findFirst().orElseThrow().primaryKey())))
-                .as("the last key of that page is the tombstone's (tenant, id)").isPresent();
-        } finally {
-            post5.call("DELETE", "/v1/tenant/export/" + session, token);
-        }
-
         String dst = "t-p41-tomb-dst";
         JsonNode end = post5.restore(post5.newTenant(dst), file);
         assertThat(end.path("status").asText()).as(end.toString()).isEqualTo("committed");
@@ -180,6 +162,48 @@ class Rdr229P41Step4RestoreIdsTest {
         assertThat(dstIds.values()).as("a restore draws new ids").doesNotContainAnyElementsOf(srcIds.values());
     }
 
+    /**
+     * The registry's cursor is the id key (tamsin's bar (a), the critique's minors): after the live row's key one row is left, the tombstone's, whose last key decodes
+     * against the id key to (tenant, its id); after that key nothing is left and the page is the last; a cursor of the name shape is a 400.
+     */
+    @Test
+    void theRegistrysCursorsAreOnTheIdKeyAtTheBoundaryAndAFalseNameCursorIsRefused() throws Exception {
+        String src = "t-p41-cursor-src";
+        String token = post5.newTenant(src);
+        String coll = TenantExportBatteryTest.Seed.collection(src, 768);
+        Map<String, Long> srcIds = post5.su(ctx -> {
+            PgContainerHelper.insertCollection(ctx, src, coll, BGE);
+            long live = CollectionIds.require(ctx, src, coll);
+            Map<String, Long> ids = new LinkedHashMap<>();
+            ids.put("live", live);
+            ids.put("tomb", cloneRegistryRowAsTombstone(ctx, src, live));
+            return ids;
+        });
+        String afterLive = TenantExportKeys.encode(List.of(src, String.valueOf(srcIds.get("live"))));
+        HttpResponse<String> opened = post5.call("POST", "/v1/tenant/export", token);
+        assertThat(opened.statusCode()).as(opened.body()).isEqualTo(200);
+        String session = ImportTestEnv.json(opened).get("session_id").asText();
+        try {
+            // after the live row's key the one row left is the tombstone's, and its last key decodes against the id key to (tenant, the tombstone's id)
+            HttpResponse<byte[]> page = registryPage(token, session, afterLive);
+            assertThat(page.statusCode()).isEqualTo(200);
+            assertThat(page.headers().firstValue("X-Nexus-Export-Rows")).as("the rows after the live row's key").contains("1");
+            assertThat(page.headers().firstValue("X-Nexus-Export-Last-Key").map(k -> TenantExportKeys.decode(k, dev.nexus.service.db.TenantExport.REGISTRY_ID_KEY)))
+                .as("the last key of that page is the tombstone's (tenant, id)").contains(List.of(src, String.valueOf(srcIds.get("tomb"))));
+            // the boundary: after the last row's key there is nothing, and the page says it is the last
+            HttpResponse<byte[]> end = registryPage(token, session, TenantExportKeys.encode(List.of(src, String.valueOf(srcIds.get("tomb")))));
+            assertThat(end.statusCode()).isEqualTo(200);
+            assertThat(end.headers().firstValue("X-Nexus-Export-Rows")).as("no row after the last key").contains("0");
+            assertThat(end.headers().firstValue("X-Nexus-Export-Done")).contains("true");
+            // a cursor of the name shape (the declared key) is no cursor of the id-keyed registry: a plain 400, before a read is opened
+            HttpResponse<byte[]> byName = registryPage(token, session, TenantExportKeys.encode(List.of(src, coll)));
+            assertThat(byName.statusCode()).as(new String(byName.body(), java.nio.charset.StandardCharsets.UTF_8)).isEqualTo(400);
+        } finally {
+            post5.call("DELETE", "/v1/tenant/export/" + session, token);
+        }
+
+    }
+
     /** The registry row {@code live} cloned with every column but its id, as a tombstone naming {@code live} as successor; returns its id. */
     static long cloneRegistryRowAsTombstone(DSLContext ctx, String tenant, long live) {
         List<String> cols = ctx.fetch("""
@@ -188,6 +212,12 @@ class Rdr229P41Step4RestoreIdsTest {
         String list = String.join(", ", cols.stream().map(c -> "\"" + c + "\"").toList());
         return ctx.fetchOne("insert into nexus.catalog_collections (" + list + ", superseded_by_id) select " + list + ", ? from nexus.catalog_collections "
             + "where tenant_id = ? and collection_id = ? returning collection_id", live, tenant, live).get(0, Long.class);
+    }
+
+    private HttpResponse<byte[]> registryPage(String token, String session, String after) throws Exception {
+        return post5.http.send(TestHttp.request(post5.url("/v1/tenant/export/" + session + "/rows?table=catalog_collections&after="
+            + java.net.URLEncoder.encode(after, java.nio.charset.StandardCharsets.UTF_8))).header("Authorization", "Bearer " + token).GET().build(),
+            HttpResponse.BodyHandlers.ofByteArray());
     }
 
     private static List<String> keyOf(ImportTestEnv.BackupFile file, String table) {
