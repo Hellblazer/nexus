@@ -1,0 +1,3 @@
+### Changed
+
+- **The P4.1 drop move refuses to run on an engine that does not carry the name-column retirement.** The refusal is in the move's own completion SQL (SQLSTATE 55P03), so it holds for any engine whose worker picks up the registered row, including an older engine or a row written by hand. The move stays open and is retried, and an engine that carries both builds completes it. Pausing the move (`paused_at`) stops it at any point before completion. The runbook (`docs/runbooks/rdr-229-p41-arm.md`) now says how to check that every engine serving the store runs the new build, and what a superseding move does not inherit.
