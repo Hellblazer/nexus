@@ -1,0 +1,7 @@
+# RDR-229 P4.1 (nexus-p2m1x.35, P41-R) recompile allowance, REPORT MODE (RDR-258 rule (h)); owner tamsin; incident: pyrrho's post-drop recompile finding, 2026-12-06.
+# One row per function signature that fails on the store the real drop leaves (P41PostDropRecompileReportIntegrationTest). It shrinks to empty when step 5's DROP FUNCTION RESTRICT removes the name variants.
+# arm      recompiled (LANGUAGE sql, re-created with check_function_bodies = on) or executed (plpgsql, called at run time)
+# function schema-qualified name and identity arguments, as pg_get_function_identity_arguments prints them
+# caller   path under service/src/main/java/dev/nexus/service (or "none": no Java names the function, which the test scans for) and line of the Java branch that decides the function is never called after gate 3; needle: text that line must hold (a moved line is printed, not failed)
+# reason   what makes the name variant unreachable
+arm	function	caller	needle	reason
