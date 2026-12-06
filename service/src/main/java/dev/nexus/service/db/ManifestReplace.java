@@ -71,6 +71,8 @@ final class ManifestReplace {
 
     /** Test hook: a positive value replaces {@link #MAX_CHANGED_ROWS}, so a small document can reach the cap. */
     static volatile int maxChangedRowsForTests;
+    /** Runs once the replace holds its lock on the document's manifest rows, before it reads the drop state or locks a chunk row: a test parks the transaction here (null in production). */
+    static volatile Runnable afterManifestLockForTests;
 
     /** One incoming row, as {@code insertManifestChunkRows} would write it. */
     private record Incoming(int position, String chashHex, int chunkIndex, Integer lineStart, Integer lineEnd,
@@ -151,6 +153,9 @@ final class ManifestReplace {
                 r.get(CATALOG_DOCUMENT_CHUNKS.SECTION_TYPE), r.get(CATALOG_DOCUMENT_CHUNKS.PAGE_NUMBER),
                 r.get(CATALOG_DOCUMENT_CHUNKS.LABELS_WRITTEN)));
         }
+        // test seam: the transaction holds its lock on the document's manifest rows and has read nothing else (Rdr229P41ManifestReplaceDropTransitionTest)
+        Runnable afterManifestLock = afterManifestLockForTests;
+        if (afterManifestLock != null) afterManifestLock.run();
 
         List<Stored> toDelete = new ArrayList<>();
         List<Incoming> toUpdate = new ArrayList<>();
@@ -198,8 +203,11 @@ final class ManifestReplace {
                 // the chunk's collection NAME (vectors-077) until the drop move's on_complete redefines them, then its collection_id (P4.1 step 2).
                 // Before the drop: the registry's label of the id, then the id (two ids that share a label), then chash. After it: the id, then chash,
                 // because a pre-lock in label order against a trigger in id order, in a concurrent statement, deadlocks (40P01) when the two orders
-                // disagree (a renamed collection). The state is read here, with the chunk table not yet locked by this statement: the drop's DROP COLUMN
-                // takes ACCESS EXCLUSIVE on chunks, so once this transaction holds a chunk row the state cannot change under it.
+                // disagree (a renamed collection). The state is read here, AFTER the select above locked this document's catalog_document_chunks rows
+                // (FOR UPDATE: ROW SHARE on that table, held to the end of the transaction). The drop's on_complete takes ACCESS EXCLUSIVE on
+                // catalog_document_chunks with its first ALTER TABLE (DROP CONSTRAINT fk_catalog_chunks_chunk, which takes chunks as the referenced table after it), so it cannot commit,
+                // and cannot hold chunks, while this transaction runs: the state read here is the state this transaction ends in, and no cycle can form (a
+                // ROW SHARE lock on chunks taken first, here, would invert that order against the drop and deadlock with it). Keep the manifest select above this read.
                 final boolean idOrder = !dev.nexus.service.datamove.CompletionCheck.columnExists(ctx, "chunks", "collection");
                 List<org.jooq.OrderField<?>> order = new ArrayList<>();
                 order.add(CHUNKS.TENANT_ID);

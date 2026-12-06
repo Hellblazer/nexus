@@ -45,6 +45,21 @@ public final class PostDropWriterEnv implements AutoCloseable {
         return new PostDropWriterEnv(ImportTestEnv.startPostDrop(Rdr229PostDropSchemaFixture.Shape.POST2));
     }
 
+    /**
+     * The stamped PRE-drop store, served: every name column is still there and the drop move's real on_complete has not run, so a test can run it ({@link #superuserConnection}
+     * with {@code P41RealDrop.apply}) while the engine's writers are mid-transaction.
+     */
+    public static PostDropWriterEnv startPreDrop() throws Exception {
+        return new PostDropWriterEnv(ImportTestEnv.startStampedPreDrop());
+    }
+
+    /** A new superuser connection (autocommit on), the caller's to close. */
+    public Connection superuserConnection() throws java.sql.SQLException {
+        Connection c = env.pg.createConnection("");
+        c.setAutoCommit(true);
+        return c;
+    }
+
     /** {@link #start}: kept for the tests that named it for the store with no stand-in column. */
     public static PostDropWriterEnv startBare() throws Exception {
         return start();
