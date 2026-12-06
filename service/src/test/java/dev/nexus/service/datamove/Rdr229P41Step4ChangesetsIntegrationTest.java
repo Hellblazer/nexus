@@ -78,8 +78,8 @@ class Rdr229P41Step4ChangesetsIntegrationTest {
     static final String NAME_A = "docs__p41e-a__minilm-l6-v2-384__v1";
     static final String NAME_B = "docs__p41e-b__minilm-l6-v2-384__v1";
 
-    /** One table of the step: its name columns, the id CHECK (null: none), the replacement indexes in precondition order, and its key afterwards. */
-    record Tbl(String table, List<String> nameColumns, String check, List<String> indexes, String keyAfter) {
+    /** One table of the step: its name columns, the NOT NULL id CHECK (null: none), the NAME_ID CHECKs its precondition also waits on (the nullable names, the target columns), the replacement indexes in precondition order, and its key afterwards. */
+    record Tbl(String table, List<String> nameColumns, String check, List<String> nameIdChecks, List<String> indexes, String keyAfter) {
         String changeset() {
             return "rdr229-p41-step4-" + table;
         }
@@ -99,23 +99,24 @@ class Rdr229P41Step4ChangesetsIntegrationTest {
 
     /** The ten tables of the changelog's CONTINUE arm; the eleventh, aspect_extraction_queue, is absent on this store (see {@link #theQueueChangesetIsRecordedWhereTheQueueIsAbsent}). */
     static final List<Tbl> TABLES = List.of(
-        new Tbl("taxonomy_centroids", List.of("collection"), "taxonomy_centroids_collection_id_not_null", List.of("taxonomy_centroids_cid_uq"),
+        new Tbl("taxonomy_centroids", List.of("collection"), "taxonomy_centroids_collection_id_not_null", List.of(), List.of("taxonomy_centroids_cid_uq"),
             "taxonomy_centroids_pk PRIMARY KEY (tenant_id, collection_id, topic_id, embedding_model)"),
-        new Tbl("document_aspects", List.of("collection"), "document_aspects_collection_id_not_null", List.of("idx_doc_aspects_id_source_path_uq"), null),
-        new Tbl("topics", List.of("collection"), "topics_collection_id_not_null",
+        new Tbl("document_aspects", List.of("collection"), "document_aspects_collection_id_not_null", List.of(), List.of("idx_doc_aspects_id_source_path_uq"), null),
+        new Tbl("topics", List.of("collection"), "topics_collection_id_not_null", List.of(),
             List.of("idx_topics_root_label_id_uq", "idx_topics_tenant_collection_id"), null),
-        new Tbl("taxonomy_meta", List.of("collection"), "taxonomy_meta_collection_id_not_null", List.of("idx_taxonomy_meta_id_uq"),
+        new Tbl("taxonomy_meta", List.of("collection"), "taxonomy_meta_collection_id_not_null", List.of(), List.of("idx_taxonomy_meta_id_uq"),
             "idx_taxonomy_meta_id_uq PRIMARY KEY (tenant_id, collection_id)"),
-        new Tbl("document_highlights", List.of("collection"), null, List.of("idx_doc_highlights_collection_id"), null),
-        new Tbl("canary_query_ring", List.of("collection"), "canary_query_ring_collection_id_not_null",
+        new Tbl("document_highlights", List.of("collection"), null, List.of("document_highlights_collection_id_check"),
+            List.of("idx_doc_highlights_collection_id"), null),
+        new Tbl("canary_query_ring", List.of("collection"), "canary_query_ring_collection_id_not_null", List.of(),
             List.of("idx_canary_query_ring_id_digest_uq"), "idx_canary_query_ring_id_digest_uq PRIMARY KEY (tenant_id, collection_id, vector_digest)"),
-        new Tbl("catalog_documents", List.of("physical_collection"), null,
+        new Tbl("catalog_documents", List.of("physical_collection"), null, List.of("catalog_documents_physical_collection_id_check"),
             List.of("idx_catalog_documents_collection_id_live", "idx_catalog_documents_collection_id_sensitive_live", "idx_catalog_documents_collection_id"),
             null),
-        new Tbl("chash_remap", List.of("source_collection", "target_collection"), "chash_remap_source_collection_id_not_null",
+        new Tbl("chash_remap", List.of("source_collection", "target_collection"), "chash_remap_source_collection_id_not_null", List.of("chash_remap_target_collection_id_check"),
             List.of("idx_chash_remap_id_old_id_uq"), "idx_chash_remap_id_old_id_uq PRIMARY KEY (tenant_id, source_collection_id, old_id)"),
-        new Tbl("pdf_pipeline", List.of("collection"), "pdf_pipeline_collection_id_not_null", List.of("idx_pdf_pipeline_id_uq"), null),
-        new Tbl("reembed_jobs", List.of("source_collection", "target_collection"), "reembed_jobs_source_collection_id_not_null",
+        new Tbl("pdf_pipeline", List.of("collection"), "pdf_pipeline_collection_id_not_null", List.of(), List.of("idx_pdf_pipeline_id_uq"), null),
+        new Tbl("reembed_jobs", List.of("source_collection", "target_collection"), "reembed_jobs_source_collection_id_not_null", List.of("reembed_jobs_target_collection_id_check"),
             List.of("idx_reembed_jobs_source_id_lock"), null));
 
     static final String QUEUE_CHANGESET = "rdr229-p41-step4-aspect_extraction_queue";
@@ -242,8 +243,47 @@ class Rdr229P41Step4ChangesetsIntegrationTest {
         });
     }
 
+    /**
+     * The NAME_ID CHECKs (the name is empty exactly where the id is NULL) of the two nullable-name tables and of the target column of the two tables
+     * whose NOT NULL check is on the source: nothing else proves, before the name goes, that every name had its id.
+     */
     @Test
     @Order(5)
+    void aNameIdCheckThatIsNotValidatedSkipsItsTable() throws Exception {
+        Map<String, List<String>> planted = new LinkedHashMap<>();
+        for (Tbl t : TABLES) {
+            if (!t.nameIdChecks().isEmpty()) planted.put(t.table(), t.nameIdChecks());
+        }
+        assertThat(planted.keySet()).as("four tables carry a NAME_ID arm").containsExactly("document_highlights", "catalog_documents", "chash_remap", "reembed_jobs");
+        for (var e : planted.entrySet()) {
+            for (String check : e.getValue()) {
+                assertThat(checkValidated(e.getKey(), check)).as("non-vacuity: %s of %s is validated on the booted store", check, e.getKey()).isTrue();
+            }
+        }
+        round("name id check", planted.keySet(), () -> planted.forEach((table, checks) -> checks.forEach(c -> setCheckValidated(table, c, false))),
+            () -> planted.forEach((table, checks) -> checks.forEach(c -> setCheckValidated(table, c, true))));
+        for (var e : planted.entrySet()) {   // and one table at a time: a table's own arm, not another's, holds it back
+            round("name id check of " + e.getKey() + " only", Set.of(e.getKey()), () -> e.getValue().forEach(c -> setCheckValidated(e.getKey(), c, false)),
+                () -> e.getValue().forEach(c -> setCheckValidated(e.getKey(), c, true)));
+        }
+    }
+
+    /**
+     * RESTRICT refuses a view that still names the column: the changeset is skipped, nothing is recorded, and the trigger, the function and the
+     * column are all still there (the statements ran in one transaction that rolled back).
+     */
+    @Test
+    @Order(6)
+    void aViewThatStillNamesTheColumnRefusesTheDropAtomically() throws Exception {
+        var view = DSL.name("nexus", "p41e_refusal_view");
+        round("view over catalog_documents.physical_collection", Set.of("catalog_documents"),
+            () -> ctx.createView(view).as(DSL.select(DSL.field(DSL.name("physical_collection"))).from(tableOf("catalog_documents"))).execute(),
+            () -> ctx.dropView(view).execute());
+        assertThat(PgCatalogProbes.tableExists(ctx, "nexus", "p41e_refusal_view")).as("the view is gone again").isFalse();
+    }
+
+    @Test
+    @Order(7)
     void catalogDocumentsWaitsForTheFormAChangesetThatRewritesCollectionDocCounts() throws Exception {
         var changelog = DSL.table(DSL.name("public", "databasechangelog"));
         var id = DSL.field(DSL.name("id"), String.class);
@@ -257,23 +297,33 @@ class Rdr229P41Step4ChangesetsIntegrationTest {
     }
 
     @Test
-    @Order(6)
+    @Order(8)
     void reembedJobsWaitsForTheSourceModelMove() throws Exception {
         round("reembed move", Set.of("reembed_jobs"), () -> ctx.update(DATA_MOVES).setNull(DATA_MOVES.COMPLETED_AT).where(DATA_MOVES.LABEL.eq(REEMBED_MOVE)).execute(),
             () -> ctx.update(DATA_MOVES).set(DATA_MOVES.COMPLETED_AT, reembedCompletedAt).where(DATA_MOVES.LABEL.eq(REEMBED_MOVE)).execute());
     }
 
     @Test
-    @Order(7)
+    @Order(9)
     void noRoundLeftAnythingPlantedOrMarked() {
-        assertThat(recorded()).isEmpty();
         assertThat(markers()).isEmpty();
+        assertThat(allRecorded()).as("nothing of the file is recorded but the retired queue's changeset (recorded at the first boot): no marker stayed, no plant applied")
+            .containsExactly(QUEUE_CHANGESET);
+        for (Tbl t : TABLES) {
+            for (String column : t.nameColumns()) {
+                assertThat(PgCatalogProbes.columnExists(ctx, "nexus", t.table(), column)).as("%s.%s is still there before the application", t.table(), column).isTrue();
+            }
+            assertThat(triggerExists(t.trigger())).as("%s: its W-B trigger is still there", t.table()).isTrue();
+            for (String check : t.nameIdChecks()) {
+                assertThat(checkValidated(t.table(), check)).as("%s: %s is back to validated", t.table(), check).isTrue();
+            }
+        }
     }
 
     // -- the application ---------------------------------------------------------------------------------------------
 
     @Test
-    @Order(8)
+    @Order(10)
     void onceEveryPreconditionHoldsAllElevenApplyAtOneBootAndEachTableIsRight() throws Exception {
         migrate();
 
@@ -308,7 +358,7 @@ class Rdr229P41Step4ChangesetsIntegrationTest {
     }
 
     @Test
-    @Order(9)
+    @Order(11)
     void aWriterThatNamesOnlyTheIdInsertsAndTheIdKeyedUpsertLeavesOneRow() throws Exception {
         requireApplied();
         for (Writer w : writers()) {
@@ -323,7 +373,7 @@ class Rdr229P41Step4ChangesetsIntegrationTest {
     }
 
     @Test
-    @Order(10)
+    @Order(12)
     void reembedJobsLockStillRefusesASecondActiveJobOnTheSameSourceById() throws Exception {
         requireApplied();
         UUID second = UUID.nameUUIDFromBytes("p41e-second-job".getBytes());
@@ -334,7 +384,7 @@ class Rdr229P41Step4ChangesetsIntegrationTest {
     }
 
     @Test
-    @Order(11)
+    @Order(13)
     void aCentroidsLeafMadeAfterThePrimaryKeyGetsNoSecondIdUnique() throws Exception {
         requireApplied();
         var indexes = DSL.table(DSL.name("pg_catalog", "pg_indexes"));
@@ -342,24 +392,26 @@ class Rdr229P41Step4ChangesetsIntegrationTest {
         Field<String> table = DSL.field(DSL.name("tablename"), String.class);
         Field<String> schema = DSL.field(DSL.name("schemaname"), String.class);
         Condition centroidsLeafUnique = schema.eq("nexus").and(table.like("taxonomy\\_centroids%", '\\')).and(name.like("%\\_cid\\_uq", '\\'));
+        Condition centroidsLeafPkey = schema.eq("nexus").and(table.like("taxonomy\\_centroids%", '\\')).and(name.like("%\\_pkey", '\\'));
         long before = ctx.fetchCount(indexes, centroidsLeafUnique);
+        long pkeysBefore = ctx.fetchCount(indexes, centroidsLeafPkey);
         PgContainerHelper.ensureTenantPartitions(ctx, "p41e2");   // makes the centroids leaf of a new tenant under the promoted key
-        assertThat(ctx.fetchCount(indexes, schema.eq("nexus").and(table.like("taxonomy\\_centroids%", '\\')).and(name.like("%\\_pkey", '\\'))))
-            .as("non-vacuity: the new leaf carries the primary key's own index").isGreaterThanOrEqualTo(1);
+        assertThat(ctx.fetchCount(indexes, centroidsLeafPkey)).as("non-vacuity: the new leaf carries the primary key's own index, one more than before")
+            .isGreaterThan(pkeysBefore);
         assertThat(ctx.fetchCount(indexes, centroidsLeafUnique)).as("no <leaf>_cid_uq is added to a leaf made under the primary key").isEqualTo(before);
         assertThat(PgCatalogProbes.constraintCountByType(ctx, "nexus", "taxonomy_centroids", "p")).as("one primary key on the parent").isEqualTo(1);
     }
 
     /**
-     * The export's declared keys of the three tables whose key changes (taxonomy_meta, taxonomy_centroids, canary_query_ring) name the collection by
+     * The export's declared keys of the four tables whose key changes (taxonomy_meta, taxonomy_centroids, canary_query_ring, chash_remap) name the collection by
      * name. Against the store the changesets have shaped, {@code TenantExport.keyedFor} yields the key the table now has: the id in the name's place,
      * which is each table's new primary key, column for column.
      */
     @Test
-    @Order(13)
-    void theExportKeysOfTheThreeKeyedTablesAreTheLivePrimaryKeysOnceTheNameIsGone() throws Exception {
+    @Order(15)
+    void theExportKeysOfTheFourKeyedTablesAreTheLivePrimaryKeysOnceTheNameIsGone() throws Exception {
         requireApplied();
-        for (String table : List.of("taxonomy_meta", "taxonomy_centroids", "canary_query_ring")) {
+        for (String table : List.of("taxonomy_meta", "taxonomy_centroids", "canary_query_ring", "chash_remap")) {
             var declared = dev.nexus.service.db.TenantExport.entry(table).orElseThrow();
             assertThat(declared.primaryKey()).as("non-vacuity: %s declares a key naming the collection by name", table)
                 .extracting(dev.nexus.service.db.TenantExport.Column::name).contains("collection");
@@ -381,14 +433,46 @@ class Rdr229P41Step4ChangesetsIntegrationTest {
      * recorded at the first boot, before the drop move completes, and stays so.
      */
     @Test
-    @Order(12)
+    @Order(14)
     void theQueueChangesetIsRecordedWhereTheQueueIsAbsent() {
         assertThat(PgCatalogProbes.tableExists(ctx, "nexus", "aspect_extraction_queue")).as("non-vacuity: the queue is absent").isFalse();
         assertThat(queueRecordedAtFirstBoot).as("recorded at the first boot, with the drop move still open").isTrue();
         assertThat(allRecorded()).contains(QUEUE_CHANGESET);
-        var row = ctx.select(DSL.field(DSL.name("exectype"), String.class)).from(DSL.table(DSL.name("public", "databasechangelog")))
-            .where(DSL.field(DSL.name("id"), String.class).eq(QUEUE_CHANGESET)).fetchOne();
-        assertThat(row.value1()).as("an absent table is a recorded no-op, not a CONTINUE skip").isIn("EXECUTED", "MARK_RAN");
+        assertThat(exectype()).as("an absent table is a recorded no-op: exactly EXECUTED (Liquibase allows one preConditions a changeset, so the absent arm is in the check)")
+            .isEqualTo("EXECUTED");
+        // and it changes nothing: run it again (its row deleted, every other changeset of the file recorded) and the schema is the one it found
+        Set<String> before = schemaSnapshot();
+        assertThat(before).as("non-vacuity: the snapshot reads the shaped schema").isNotEmpty();
+        ctx.deleteFrom(CHANGELOG).where(CL_FILE.eq(FILE)).and(CL_ID.eq(QUEUE_CHANGESET)).execute();
+        assertThat(allRecorded()).as("premise: only the queue's row is gone").hasSize(10).doesNotContain(QUEUE_CHANGESET);
+        try {
+            migrate();
+        } catch (Exception e) {
+            throw new AssertionError("the re-run of the queue changeset failed", e);
+        }
+        assertThat(allRecorded()).as("the queue changeset is recorded again, and nothing else of the file ran").hasSize(11).contains(QUEUE_CHANGESET);
+        assertThat(exectype()).isEqualTo("EXECUTED");
+        assertThat(schemaSnapshot()).as("the queue changeset created and dropped nothing").isEqualTo(before);
+    }
+
+    String exectype() {
+        return ctx.select(DSL.field(DSL.name("exectype"), String.class)).from(CHANGELOG).where(CL_ID.eq(QUEUE_CHANGESET)).and(CL_FILE.eq(FILE))
+            .fetchOne(DSL.field(DSL.name("exectype"), String.class));
+    }
+
+    /** The nexus schema's columns, triggers, routines and constraints, as one set of strings. */
+    Set<String> schemaSnapshot() {
+        Set<String> out = new LinkedHashSet<>();
+        var cols = DSL.table(DSL.name("information_schema", "columns"));
+        Field<String> tn = DSL.field(DSL.name("table_name"), String.class);
+        Field<String> cn = DSL.field(DSL.name("column_name"), String.class);
+        ctx.select(tn, cn).from(cols).where(DSL.field(DSL.name("table_schema"), String.class).eq("nexus")).fetch().forEach(r -> out.add("col " + r.value1() + "." + r.value2()));
+        ctx.select(DSL.field(DSL.name("tgname"), String.class)).from(DSL.table(DSL.name("pg_catalog", "pg_trigger")))
+            .where(DSL.field(DSL.name("tgisinternal"), Boolean.class).isFalse()).fetch().forEach(r -> out.add("trigger " + r.value1()));
+        ctx.select(DSL.field(DSL.name("routine_name"), String.class)).from(DSL.table(DSL.name("information_schema", "routines")))
+            .where(DSL.field(DSL.name("routine_schema"), String.class).eq("nexus")).fetch().forEach(r -> out.add("routine " + r.value1()));
+        PgCatalogProbes.constraintDefinitionsIn(ctx, List.of("nexus")).forEach(c -> out.add("constraint " + c.table() + " " + c.conname() + " " + c.definition()));
+        return out;
     }
 
     /** The tests after the application run on the shaped store: refuse to run on one the changesets did not shape (they would pass on the old shape). */
@@ -522,6 +606,17 @@ class Rdr229P41Step4ChangesetsIntegrationTest {
         assertThat(n).as("the CHECK %s of %s is there to plant", check, table).isEqualTo(1);
     }
 
+    boolean checkValidated(String table, String check) {
+        var cls = DSL.table(DSL.name("pg_catalog", "pg_class")).as("c");
+        var nsp = DSL.table(DSL.name("pg_catalog", "pg_namespace")).as("n");
+        return Boolean.TRUE.equals(ctx.select(DSL.field(DSL.name("convalidated"), Boolean.class)).from(DSL.table(DSL.name("pg_catalog", "pg_constraint")))
+            .where(DSL.field(DSL.name("conname"), String.class).eq(check))
+            .and(DSL.field(DSL.name("conrelid")).eq(DSL.select(DSL.field(DSL.name("c", "oid"))).from(cls).join(nsp)
+                .on(DSL.field(DSL.name("n", "oid")).eq(DSL.field(DSL.name("c", "relnamespace"))))
+                .where(DSL.field(DSL.name("n", "nspname"), String.class).eq("nexus")).and(DSL.field(DSL.name("c", "relname"), String.class).eq(table))))
+            .fetchOne(DSL.field(DSL.name("convalidated"), Boolean.class)));
+    }
+
     boolean triggerExists(String trigger) {
         return ctx.fetchExists(DSL.table(DSL.name("pg_catalog", "pg_trigger")), DSL.field(DSL.name("tgname"), String.class).eq(trigger));
     }
@@ -624,7 +719,8 @@ class Rdr229P41Step4ChangesetsIntegrationTest {
         all.add(new Writer("pdf_pipeline", (c, k) -> c.insertInto(PDF_PIPELINE).set(PDF_PIPELINE.TENANT_ID, TENANT)
             .set(PDF_PIPELINE.COLLECTION_ID, idA).set(PDF_PIPELINE.CONTENT_HASH, "h" + k).set(PDF_PIPELINE.PDF_PATH, "/p" + k)
             .set(PDF_PIPELINE.STARTED_AT, now).set(PDF_PIPELINE.UPDATED_AT, now)
-            .onConflictDoNothing().execute(),
+            .onConflict(PDF_PIPELINE.TENANT_ID, PDF_PIPELINE.CONTENT_HASH, PDF_PIPELINE.COLLECTION_ID, PDF_PIPELINE.PDF_PATH)
+            .doNothing().execute(),
             (c, k) -> c.fetchCount(PDF_PIPELINE, PDF_PIPELINE.TENANT_ID.eq(TENANT).and(PDF_PIPELINE.CONTENT_HASH.eq("h" + k)))));
         all.add(new Writer("reembed_jobs", (c, k) -> {
             // one job per source: key k=0 is the source idA, k=1 the source idB (the lock admits one active job a source)
