@@ -331,11 +331,20 @@ class PciRedRemedyTest {
 
     @Test
     void theRouterProbe_neverWrapsItsLimitNegative_whateverTheBound() {
-        var ctx = org.jooq.impl.DSL.using(org.jooq.SQLDialect.POSTGRES);
+        // RDR-229 P4.0 stage B: the probe selects by id only and resolves a by-name selector to ids in ctx
+        // (PgVectorRepository.probeSelectedRowsQuery), so ctx must answer that registry read: label "c" is id 424242.
+        var plain = org.jooq.impl.DSL.using(org.jooq.SQLDialect.POSTGRES);
+        var cc = dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
+        var ctx = org.jooq.impl.DSL.using(new org.jooq.tools.jdbc.MockConnection(exec -> {
+            var r = plain.newResult(cc.NAME, cc.COLLECTION_ID);
+            r.add(plain.newRecord(cc.NAME, cc.COLLECTION_ID).values("c", 424242L));
+            return new org.jooq.tools.jdbc.MockResult[] {new org.jooq.tools.jdbc.MockResult(1, r)};
+        }), org.jooq.SQLDialect.POSTGRES);
         for (int bound : new int[] {20_000, Integer.MAX_VALUE - 1, Integer.MAX_VALUE}) {
             String sql = ctx.renderInlined(PgVectorRepository.probeSelectedRowsQuery(ctx, 1024,
                 CollectionSelector.byName(List.of("c")), "voyage-code-3", "t", bound));
             assertThat(sql).as("bound " + bound).contains(bound == 20_000 ? "fetch next 20001 rows" : "fetch next 2147483647 rows");
+            assertThat(sql).as("non-vacuity: the probe selects the id the label resolved to").contains("424242");
         }
     }
 
