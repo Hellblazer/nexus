@@ -117,7 +117,10 @@ final class CollectionDeleteFence {
         // the seam of a request's by-id read, just before the transaction's first one (a no-op in production), as CollectionTombstones.lockRows has it
         ExpectedCollectionIds.beforeTransactionRead();
         lockInIdOrder(ctx, tenant, name, originId, !keepQuarantine && !QuarantineOrigin.isQuarantine(ctx, tenant, name), gate3);   // (2)
-        CollectionRow row = CollectionRefusals.requireSourceById(ctx, tenant, originId, name);   // (3): the row is held, so this waits for nothing
+        // (3): the row is held, so this waits for nothing. A delete that is not refused for a busy job is the re-embed runner's own delete of its
+        // source, which the job superseded: that row is retired by design (RDR-229 P4.1 A5)
+        CollectionRow row = refuseWhenBusy ? CollectionRefusals.requireSourceById(ctx, tenant, originId, name)
+            : CollectionRefusals.requireJobSourceById(ctx, tenant, originId, name);
         if (refuseWhenBusy) {
             refuseWhileAJobHolds(ctx, tenant, name, originId, List.of(row));   // (4)
         }
