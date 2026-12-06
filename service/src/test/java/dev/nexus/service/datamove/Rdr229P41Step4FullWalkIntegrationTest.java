@@ -254,6 +254,15 @@ class Rdr229P41Step4FullWalkIntegrationTest {
         assertThat(readsOf("execute format('select collection from nexus.topics where id = %s', 1)", tables, dropped)).as("a dynamic statement stays a read").isNotEmpty();
         assertThat(readsOf("v := 'select collection from nexus.topics'; execute v", tables, dropped)).as("SQL text assigned to a variable stays a read").isNotEmpty();
         assertThat(readsOf("select collection_id from nexus.topics", tables, dropped)).isEmpty();
+        assertThat(readsOf("raise exception 'x -- y'; insert into nexus.canary_query_ring (collection_id) values (1); raise warning 'collection %', 1;", tables, dropped))
+            .as("a comment marker inside a literal does not eat the closing quote").isEmpty();
+        assertThat(readsOf("raise exception 'x -- y'; insert into nexus.canary_query_ring (collection) values (1);", tables, dropped))
+            .as("a real read after such a literal is still found").isNotEmpty();
+        assertThat(readsOf("-- it's a comment with a quote\nselect 1 from nexus.topics where collection_id = 1; raise notice 'collection'", tables, dropped)).as("a quote inside a comment").isEmpty();
+        assertThat(readsOf("raise exception e'it\\'s collection'; select 1 from nexus.topics", tables, dropped)).as("an E string with a backslash-escaped quote").isEmpty();
+        assertThat(readsOf("v := $q$select collection from nexus.topics$q$; execute v", tables, dropped)).as("SQL in a dollar quote stays a read").isNotEmpty();
+        assertThat(readsOf("raise exception $m$no collection of topics$m$", tables, dropped)).as("a plain dollar-quoted message is not a read").isEmpty();
+
         assertThat(readsOf("select r.collection into v from nexus.topics_doc_count_drift(1) r; update nexus.topics set doc_count = 1", tables, dropped)).as("a function result's column is not a read").isEmpty();
         assertThat(readsOf("collection := r.collection; update nexus.topics set doc_count = 2", tables, dropped)).as("an assignment to an OUT parameter is not a read").isEmpty();
         assertThat(readsOf("select w.collection from _rc_w w; select 1 from nexus.topics", tables, dropped)).as("a temp table's column is not a read").isEmpty();
@@ -394,7 +403,7 @@ class Rdr229P41Step4FullWalkIntegrationTest {
     }
 
     static List<String> readsOf(String body, Map<String, List<String>> columnsOf, Set<String> tables, Set<String> dropped) {
-        String code = withoutPlainLiterals(body.replaceAll("(?s)/\\*.*?\\*/", " ").replaceAll("--[^\\n]*", " ").toLowerCase(java.util.Locale.ROOT));
+        String code = lexed(body.toLowerCase(java.util.Locale.ROOT));
         Map<String, String> out = new TreeMap<>();
         for (String statement : code.split(";")) {
             for (String table : tables) {
@@ -426,23 +435,76 @@ class Rdr229P41Step4FullWalkIntegrationTest {
         return rows;
     }
 
-    private static final Pattern STRING_LITERAL = Pattern.compile("'(?:[^']++|'')*+'");
-    private static final Pattern SQL_TEXT = Pattern.compile("^'\\s*(select|insert|update|delete|with|merge)\\b");
+    private static final Pattern SQL_TEXT = Pattern.compile("^\\s*(select|insert|update|delete|with|merge)\\b");
     private static final Pattern EXECUTES_OR_FORMATS = Pattern.compile("(?:execute\\s+(?:format\\s*\\(\\s*)?|format\\s*\\(\\s*)$");
 
     /**
-     * A body with its plain string literals blanked: a RAISE message that names a column is text, not a read. A literal that is SQL stays, since it runs: one that follows
-     * {@code execute}, {@code execute format(} or {@code format(}, and one that starts with a SQL verb (a statement assigned to a variable and executed later).
+     * One lexical pass over a (lower-cased) body, so that a comment marker inside a literal and a quote inside a comment cannot misread what follows: line comments
+     * ({@code --}) and block comments become a space; a plain string literal ({@code '...'} with {@code ''} escapes, {@code E'...'} with backslash escapes, a
+     * {@code $tag$...$tag$} body) becomes {@code ' '} (a RAISE message that names a column is text, not a read); a literal that is SQL stays whole, since it runs:
+     * one that follows {@code execute}, {@code execute format(} or {@code format(}, and one that starts with a SQL verb (a statement assigned to a variable and
+     * executed later).
      */
-    static String withoutPlainLiterals(String code) {
-        var m = STRING_LITERAL.matcher(code);
+    static String lexed(String code) {
         StringBuilder out = new StringBuilder();
-        while (m.find()) {
-            boolean sql = EXECUTES_OR_FORMATS.matcher(code.substring(0, m.start())).find() || SQL_TEXT.matcher(m.group()).find();
-            m.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(sql ? m.group() : " ' ' "));
+        int n = code.length();
+        int i = 0;
+        while (i < n) {
+            char c = code.charAt(i);
+            if (c == '-' && i + 1 < n && code.charAt(i + 1) == '-') {
+                while (i < n && code.charAt(i) != '\n') i++;
+                out.append(' ');
+            } else if (c == '/' && i + 1 < n && code.charAt(i + 1) == '*') {
+                int end = code.indexOf("*/", i + 2);
+                i = end < 0 ? n : end + 2;
+                out.append(' ');
+            } else if (c == '\'' ) {
+                boolean escapes = i > 0 && code.charAt(i - 1) == 'e' && (i < 2 || !isIdentChar(code.charAt(i - 2)));
+                int j = i + 1;
+                while (j < n) {
+                    char d = code.charAt(j);
+                    if (escapes && d == '\\') { j += 2; continue; }
+                    if (d == '\'') {
+                        if (j + 1 < n && code.charAt(j + 1) == '\'') { j += 2; continue; }
+                        break;
+                    }
+                    j++;
+                }
+                int end = Math.min(j + 1, n);
+                literal(out, code.substring(i + 1, Math.min(j, n)), code.substring(i, end));
+                i = end;
+            } else if (c == '$' && dollarTagAt(code, i) != null) {
+                String tag = dollarTagAt(code, i);
+                int close = code.indexOf(tag, i + tag.length());
+                int end = close < 0 ? n : close + tag.length();
+                literal(out, code.substring(i + tag.length(), close < 0 ? n : close), code.substring(i, end));
+                i = end;
+            } else {
+                out.append(c);
+                i++;
+            }
         }
-        m.appendTail(out);
         return out.toString();
+    }
+
+    private static boolean isIdentChar(char c) {
+        return Character.isLetterOrDigit(c) || c == '_';
+    }
+
+    /** The {@code $tag$} that opens at {@code i}, or null when the dollar is not the start of a dollar quote. */
+    private static String dollarTagAt(String code, int i) {
+        int j = i + 1;
+        while (j < code.length() && (isIdentChar(code.charAt(j)))) j++;
+        if (j < code.length() && code.charAt(j) == '$' && (i == 0 || !isIdentChar(code.charAt(i - 1)))
+            && (j == i + 1 || !Character.isDigit(code.charAt(i + 1)))) {
+            return code.substring(i, j + 1);
+        }
+        return null;
+    }
+
+    private static void literal(StringBuilder out, String content, String whole) {
+        boolean sql = EXECUTES_OR_FORMATS.matcher(out).find() || SQL_TEXT.matcher(content).find();
+        out.append(sql ? whole : " ' ' ");
     }
 
     private static Pattern word(String w) {
