@@ -899,7 +899,7 @@ public final class CatalogRepository {
             if (Boolean.TRUE.equals(written.get(0).value2())) {
                 auditFreshRows(ctx, tenant, java.util.Map.of(s(d, "tumbler"), sourceUriOf(d)),
                     incomingSensitive ? java.util.Set.of(s(d, "tumbler")) : java.util.Set.of(),
-                    SENS_REASON_UPSERT_INHERIT, SENS_REASON_UPSERT_SET);
+                    SENS_REASON_UPSERT_INHERIT, SENS_REASON_UPSERT_SET, gate3);
             }
             return null;
         }));
@@ -8330,7 +8330,7 @@ public final class CatalogRepository {
                 if (hook != null) hook.accept(ctx);
             }
             if (!toWrite.isEmpty()) {
-                stampIndexedAt(ctx, tenant, docId, spansGate);
+                stampIndexedAt(ctx, tenant, docId, gate3);
             }
             // nexus-11gh6 §7d: routed through the single-homed insert helper,
             // one row per call — this method does NOT dedupe by position
@@ -13320,7 +13320,7 @@ public final class CatalogRepository {
                     freshUris.put(s(d, "tumbler"), sourceUriOf(d));
                     if (sensitiveFlag(d)) freshFlagged.add(s(d, "tumbler"));
                 }
-                auditFreshRows(ctx, tenant, freshUris, freshFlagged, SENS_REASON_IMPORT_INHERIT, SENS_REASON_IMPORT_SET);
+                auditFreshRows(ctx, tenant, freshUris, freshFlagged, SENS_REASON_IMPORT_INHERIT, SENS_REASON_IMPORT_SET, gate3);
             }
             return rows.size();
         });
@@ -13386,7 +13386,7 @@ public final class CatalogRepository {
             if (Boolean.TRUE.equals(written.get(0).value2())) {
                 auditFreshRows(ctx, tenant, java.util.Map.of(s(d, "tumbler"), sourceUriOf(d)),
                     incomingSensitive ? java.util.Set.of(s(d, "tumbler")) : java.util.Set.of(),
-                    SENS_REASON_IMPORT_INHERIT, SENS_REASON_IMPORT_SET);
+                    SENS_REASON_IMPORT_INHERIT, SENS_REASON_IMPORT_SET, gate3);
             }
         }
     }
@@ -14048,7 +14048,7 @@ public final class CatalogRepository {
      */
     private static void auditFreshRows(DSLContext ctx, String tenant,
                                        java.util.Map<String, String> freshSourceUriByTumbler,
-                                       java.util.Set<String> bornFlagged, String inheritReason, String setReason) {
+                                       java.util.Set<String> bornFlagged, String inheritReason, String setReason, Gate3 gate3) {
         List<String> uris = freshSourceUriByTumbler.values().stream().filter(u -> !u.isEmpty()).distinct().toList();
         var predecessors = uris.isEmpty() ? java.util.Map.<String, Predecessor>of()
             : mostRecentTombstonedMany(ctx, tenant, uris);
