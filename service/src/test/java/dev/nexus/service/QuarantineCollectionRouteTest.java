@@ -89,7 +89,8 @@ class QuarantineCollectionRouteTest {
             PgContainerHelper.insertCollection(dsl, TENANT, SIBLING);
             PgContainerHelper.insertChunks(dsl, TENANT, SIBLING, List.of(quarantinedHex), List.of("route text"),
                 List.of(new float[384]),
-                List.of(Map.<String, Object>of("origin_collection", ORIGIN, "quarantined_at", "2026-09-01T00:00:00Z")));
+                List.of(Map.<String, Object>of("origin_collection", ORIGIN, "origin_collection_id", originId(dsl, ORIGIN),
+                    "quarantined_at", "2026-09-01T00:00:00Z")));
         }
     }
 
@@ -157,7 +158,7 @@ class QuarantineCollectionRouteTest {
             PgContainerHelper.insertCollection(dsl, TENANT, origin);
             PgContainerHelper.insertCollection(dsl, TENANT, sibling);
             PgContainerHelper.insertChunks(dsl, TENANT, sibling, List.of(hex), List.of("del text"),
-                List.of(new float[384]), List.of(Map.<String, Object>of("origin_collection", origin)));
+                List.of(new float[384]), List.of(quarantineTag(dsl, origin)));
         }
 
         var resp = post("/v1/catalog/collections/delete", "{\"name\":\"" + origin + "\"}");
@@ -177,8 +178,20 @@ class QuarantineCollectionRouteTest {
             PgContainerHelper.insertCollection(dsl, TENANT, origin);
             PgContainerHelper.insertCollection(dsl, TENANT, sibling);
             PgContainerHelper.insertChunks(dsl, TENANT, sibling, List.of(hex), List.of("seed text"),
-                List.of(new float[384]), List.of(Map.<String, Object>of("origin_collection", origin)));
+                List.of(new float[384]), List.of(quarantineTag(dsl, origin)));
         }
+    }
+
+    /**
+     * What the engine's mover writes on a quarantine row: the origin's label and its registry id. From the latch (RDR-229 P4.0 stage B) a row is
+     * the origin's by the id alone, so a seed with the label tag only is no sibling of any collection.
+     */
+    private static Map<String, Object> quarantineTag(org.jooq.DSLContext dsl, String origin) {
+        return Map.of("origin_collection", origin, "origin_collection_id", originId(dsl, origin));
+    }
+
+    private static long originId(org.jooq.DSLContext dsl, String origin) {
+        return dev.nexus.service.db.CollectionIds.require(dsl, TENANT, origin);
     }
 
     private int quarantineChunks(HttpResponse<String> resp) throws Exception {
@@ -207,13 +220,15 @@ class QuarantineCollectionRouteTest {
         assertThat(quarantineChunks(kept)).isZero();
         assertThat(chunksIn(sibling)).as("keep_quarantine:true leaves the row").isEqualTo(1);
 
-        // Same name again with the field omitted (an older client) or false: today's behaviour.
-        try (Connection su = pg.createConnection("")) {
-            PgContainerHelper.insertCollection(DSL.using(su, SQLDialect.POSTGRES), TENANT, origin);
-        }
-        var omitted = post("/v1/catalog/collections/delete", "{\"name\":\"" + origin + "\"}");
+        // The field omitted (an older client) or false: today's behaviour. A second origin: a collection registered again under the first's
+        // label is a new collection with a new id, and the quarantine rows are tagged with the first one's id (RDR-229 P4.0 stage B).
+        String originOmitted = "knowledge__qroute-keep-omitted__minilm-l6-v2-384__v1";
+        String siblingOmitted = "quarantine-" + originOmitted;
+        seedOriginWithQuarantineRow(originOmitted, siblingOmitted, Chash.ofText(siblingOmitted + "/keep").toHex());
+        var omitted = post("/v1/catalog/collections/delete", "{\"name\":\"" + originOmitted + "\"}");
         assertThat(quarantineChunks(omitted)).isEqualTo(1);
-        assertThat(chunksIn(sibling)).isZero();
+        assertThat(chunksIn(siblingOmitted)).isZero();
+        assertThat(chunksIn(sibling)).as("the kept rows are still there").isEqualTo(1);
 
         String origin2 = "knowledge__qroute-keep2__minilm-l6-v2-384__v1";
         String sibling2 = "quarantine-" + origin2;

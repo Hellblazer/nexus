@@ -63,6 +63,10 @@ class CatalogRenameIdentityCascadeTest {
         pg = PgContainerHelper.start();
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.applyProductSchema(su);
+            // RDR-229 P4.0 stage B: a rename is the one-row rename, past the gate 3 latch. This class is about what a rename does to the new row's
+            // attributes and to the note URIs, so its store is latched and its service reads the latch.
+            su.setAutoCommit(true);
+            LatchedRename.latchForService(DSL.using(su, SQLDialect.POSTGRES));
         }
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.bootstrapServiceRole(su, SVC_ROLE, SVC_PASS);
@@ -76,7 +80,7 @@ class CatalogRenameIdentityCascadeTest {
         cfg.setMaximumPoolSize(4);
         cfg.setAutoCommit(true);
         svcDs = new com.zaxxer.hikari.HikariDataSource(cfg);
-        service = new NexusService(0, TOKEN, svcDs);
+        service = LatchedRename.latchedService(TOKEN, svcDs);
         service.start();
         http = TestHttp.client();
         // Burn the once-per-process ghost sweep before registering anything
@@ -110,8 +114,9 @@ class CatalogRenameIdentityCascadeTest {
     }
 
     @Test
-    void clientSuppliedAttributesAlsoApplyWhenRevivingATombstone() throws Exception {
-        // B->A onto A's own rename tombstone takes the upsert's DO UPDATE arm, not the insert.
+    void clientSuppliedAttributesAlsoApplyWhenTakingTheOldLabelBack() throws Exception {
+        // B->A, onto the label the collection was renamed from. The one-row rename has no tombstone to revive (RDR-229 P4.0 stage B): the
+        // collection takes its label back, and the client's attributes apply to the row as they do on any rename.
         seedCollection("knowledge__rv-a", "knowledge", "rv-a");
         seedDocument("knowledge__rv-a", "rv-doc", "Revive");
         assertThat(rename("knowledge__rv-a", "knowledge__rv-b",
@@ -121,6 +126,7 @@ class CatalogRenameIdentityCascadeTest {
         var row = collectionRow("knowledge__rv-a");
         assertThat(row.get("superseded_by")).isEqualTo("");
         assertThat(row.get("owner_id")).isEqualTo("rv-a-revived");
+        assertThat(collectionRow("knowledge__rv-b")).as("the label it was renamed to is free again").isNull();
     }
 
     @Test
@@ -237,13 +243,17 @@ class CatalogRenameIdentityCascadeTest {
         seedDocument("knowledge__lg-other", "lg-squat", "Legacy");
         setSourceUri("lg-squat", "chroma://" + b + "/Legacy");
 
+        Long id = query(dsl -> CollectionIds.require(dsl, TENANT, a));
         assertThat(rename(a, b, Map.of()).statusCode()).isEqualTo(200);
 
         assertThat(docSourceUri("lg-doc")).isEqualTo("chroma://" + a + "/Legacy");
         assertThat(docSourceUri("lg-squat")).isEqualTo("chroma://" + b + "/Legacy");
-        assertThat(queryString(dsl -> dsl.select(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION).from(CATALOG_DOCUMENTS)
-            .where(CATALOG_DOCUMENTS.TUMBLER.eq("lg-doc")).fetchOne(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION)))
-            .as("the document itself moved").isEqualTo(b);
+        // one-row rename (RDR-229 P4.0 stage B): the document is the renamed collection's by its id, which did not change; no row was re-homed
+        Long idAfter = query(dsl -> CollectionIds.require(dsl, TENANT, b));
+        assertThat(idAfter).as("the renamed row keeps its id").isEqualTo(id);
+        Long docCollectionId = query(dsl -> dsl.select(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID).from(CATALOG_DOCUMENTS)
+            .where(CATALOG_DOCUMENTS.TUMBLER.eq("lg-doc")).fetchOne(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID));
+        assertThat(docCollectionId).as("the document is still the collection's").isEqualTo(id);
     }
 
     @Test

@@ -45,7 +45,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  *       orphan sweep finding zero production callers)</li>
  *   <li>validation still fails loud on the live routes: missing params 400,
  *       wrong method 405</li>
- *   <li>rename_collection stays REAL (re-homes chunks; Q3)</li>
+ *   <li>rename_collection is refused before the gate 3 latch (RDR-229 P4.0 stage B)</li>
  * </ol>
  *
  * <p>Hermetic: Testcontainers pgvector, port 0, requires Docker.
@@ -249,35 +249,35 @@ class ChashHandlerRerouteTest {
         assertThat(chunkRowCount()).isEqualTo(before);
     }
 
-    // ── rename_collection stays REAL (Q3) ────────────────────────────────────
+    // ── rename_collection before gate 3 ──────────────────────────────────────
 
+    /**
+     * RDR-229 P4.0 stage B (nexus-p2m1x.34): the re-home this route used to do is the retired name path (it moved chunks to another
+     * collection's id and wrote the name column P4.1 drops). Before the gate 3 latch the route answers 409 {@code rename_refused} naming
+     * the latch and touches nothing; past the latch it is a no-op that needs the registry rename first (pinned in
+     * {@code CollectionRenameRefusalTest}, which latches its store).
+     */
     @Test
     @SuppressWarnings("unchecked")
-    void renameCollection_isRealAndRehomesChunks() throws Exception {
-        // Own fixture collection so read tests elsewhere are unaffected.
+    void renameCollection_beforeGate3_isRefusedNamingTheLatch_andRehomesNothing() throws Exception {
         Chash renamed = Chash.ofText("wire-rename");
         try (Connection su = pg.createConnection("")) {
             su.setAutoCommit(true);
             PgContainerHelper.insertCollection(DSL.using(su, SQLDialect.POSTGRES), TENANT, "wire-ren-src", MODEL_384);
             chunk(su, 384, "wire-ren-src", renamed, OffsetDateTime.parse("2026-07-02T08:00:04Z"));
-            // RDR-204 Phase 1 (bead nexus-ft04v.7): /rename_collection no longer
-            // auto-registers a not-yet-seen destination name (the stub-insert
-            // that used to do it is retired) -- register the rename TARGET too,
-            // matching the coherent rename path's own precondition.
-            // (same model as the source: a rename across models is refused, RDR-225)
             PgContainerHelper.insertCollection(DSL.using(su, SQLDialect.POSTGRES), TENANT, "wire-ren-dst", MODEL_384);
         }
         var resp = post("/v1/chash/rename_collection",
             "{\"old\":\"wire-ren-src\",\"new\":\"wire-ren-dst\"}");
-        assertThat(resp.statusCode()).isEqualTo(200);
+        assertThat(resp.statusCode()).as(resp.body()).isEqualTo(409);
         Map<String, Object> body = mapper.readValue(resp.body(), MAP_T);
-        assertThat(body).containsOnlyKeys("updated");
-        assertThat(body.get("updated")).isEqualTo(1);
+        assertThat(body.get("reason")).isEqualTo("rename_refused");
+        assertThat(body.get("missing")).isEqualTo("gate3_latch");
 
         Map<String, Object> lookup = mapper.readValue(
             get("/v1/chash/lookup?chash=" + renamed.toHex()).body(), MAP_T);
         List<Map<String, String>> rows = (List<Map<String, String>>) lookup.get("rows");
-        assertThat(rows).extracting(r -> r.get("collection")).containsExactly("wire-ren-dst");
+        assertThat(rows).extracting(r -> r.get("collection")).containsExactly("wire-ren-src");
     }
 
     // ── validation still fails loud during the window ────────────────────────

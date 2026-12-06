@@ -35,6 +35,18 @@ class CollectionSelectorFilterTest {
         if (fx != null) fx.close();
     }
 
+    /** Every test starts unlatched, as the fixture does; the rename tests latch their own store (RDR-229 P4.0 stage B: a rename runs past the latch only). */
+    @org.junit.jupiter.api.BeforeEach
+    void unlatched() {
+        fx.gate3.set(false);
+        fx.renameWindow.set(dev.nexus.service.datamove.RenameReadiness.Missing.NAME_KEY_DROP_MOVE);
+    }
+
+    private void latch() {
+        fx.gate3.set(true);
+        fx.renameWindow.set(dev.nexus.service.datamove.RenameReadiness.Missing.NONE);
+    }
+
     /**
      * The delete route reads the id the boundary resolved from a private body field. A client that sends that field itself, plain
      * or with an escaped key (which a byte search would miss), gets it removed: the request is a delete by label, of the label it
@@ -65,6 +77,7 @@ class CollectionSelectorFilterTest {
      */
     @Test
     void aClientSuppliedResolvedIdOnTheSupersedeAndRenameRoutesIsIgnored() {
+        latch();
         for (String key : new String[] {"resolved_id", "resolved\\u005fsuccessor\\u005fid", "resolved_successor_id"}) {
             String from = label("sel-strip-from-" + key.length());
             String to = label("sel-strip-to-" + key.length());
@@ -72,6 +85,7 @@ class CollectionSelectorFilterTest {
             String renamed = label("sel-strip-renamed-" + key.length());
             fx.register(from, to, other);
             long otherId = fx.idOf(other);
+            long toId = fx.idOf(to);
 
             Resp sup = fx.post("/v1/catalog/collections/supersede",
                 "{\"name\":" + json(from) + ",\"superseded_by\":" + json(to) + ",\"" + key + "\":" + otherId + "}");
@@ -81,7 +95,10 @@ class CollectionSelectorFilterTest {
             Resp ren = fx.post("/v1/catalog/collections/rename",
                 "{\"old_name\":" + json(other) + ",\"new_name\":" + json(renamed) + ",\"" + key + "\":" + fx.idOf(to) + "}");
             assertThat(ren.status()).as("rename, key %s: %s", key, ren.body()).isEqualTo(200);
-            assertThat(fx.supersededBy(other)).isEqualTo(renamed);
+            // the one-row rename renames the row of the label the request named (other), never the row of the id the client chose (to's)
+            assertThat(fx.idOf(renamed)).as("the label's row took the new label").isEqualTo(otherId);
+            assertThat(fx.exists(other)).as("no row is left under the old label").isFalse();
+            assertThat(fx.idOf(to)).as("the id the client sent names a row the rename did not touch").isEqualTo(toId);
         }
     }
 
@@ -118,6 +135,7 @@ class CollectionSelectorFilterTest {
     /** A rename by id answers with the renamed row, as a rename by label does. */
     @Test
     void aRenameByIdAnswersWithTheRenamedRow() {
+        latch();
         String from = label("sel-ren-from");
         String to = label("sel-ren-to");
         fx.register(from);
@@ -125,7 +143,7 @@ class CollectionSelectorFilterTest {
         Resp r = fx.post("/v1/catalog/collections/rename", "{\"collection_id\":" + oldId + ",\"new_name\":" + json(to) + "}");
         assertThat(r.status()).as(r.body()).isEqualTo(200);
         assertThat(r.json().path("name").asText()).isEqualTo(to);
-        assertThat(r.json().path("collection_id").asLong(-1)).isEqualTo(fx.idOf(to)).isNotEqualTo(oldId);
-        assertThat(r.json().path("ids_stable").asBoolean(true)).isFalse();
+        assertThat(r.json().path("collection_id").asLong(-1)).isEqualTo(fx.idOf(to)).isEqualTo(oldId);
+        assertThat(r.json().path("ids_stable").asBoolean(false)).as("the one-row rename keeps the id").isTrue();
     }
 }

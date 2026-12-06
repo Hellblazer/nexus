@@ -51,6 +51,18 @@ class CollectionRetiredIdRoutesTest {
         if (fxLocal != null) fxLocal.close();
     }
 
+    /** Every test starts unlatched, as the fixture does; the rename tests latch (RDR-229 P4.0 stage B: a rename runs past the latch only). */
+    @org.junit.jupiter.api.BeforeEach
+    void unlatched() {
+        fx.gate3.set(false);
+        fx.renameWindow.set(dev.nexus.service.datamove.RenameReadiness.Missing.NAME_KEY_DROP_MOVE);
+    }
+
+    private void latch() {
+        fx.gate3.set(true);
+        fx.renameWindow.set(dev.nexus.service.datamove.RenameReadiness.Missing.NONE);
+    }
+
     private String registered(String stem) {
         String l = label("retired-" + stem + "-" + (n++));
         fx.register(l);
@@ -129,9 +141,13 @@ class CollectionRetiredIdRoutesTest {
         assertThat(again.json().has("successor_collection_id")).isFalse();
     }
 
-    /** A rename of a rename: the first tombstone is not re-pointed, and its id still names the live end, by its current label. */
+    /**
+     * A rename of a rename, in the one-row regime (RDR-229 P4.0 stage B): the id the first label bore is the id of every label after it, because a
+     * rename leaves no tombstone and no new row. The id names the live row by its current label, and answers 200: there is no retired row on the chain.
+     */
     @Test
-    void d3_aChainOfRenamesNamesTheLiveEnd() {
+    void d3_aChainOfRenamesKeepsTheIdOnTheLiveRow() {
+        latch();
         String a = registered("d3-chain-a");
         String b = label("retired-d3-chain-b-" + (n++));
         String c = label("retired-d3-chain-c-" + (n++));
@@ -140,13 +156,14 @@ class CollectionRetiredIdRoutesTest {
             .isEqualTo(200);
         assertThat(fx.post("/v1/catalog/collections/rename", "{\"old_name\":" + json(b) + ",\"new_name\":" + json(c) + "}").status())
             .isEqualTo(200);
-        assertThat(fx.exists(a)).as("setup: the first tombstone is still a row").isTrue();
+        assertThat(fx.exists(a)).as("setup: the first label names no row").isFalse();
+        assertThat(fx.exists(b)).as("setup: the middle label names no row").isFalse();
 
         Resp r = fx.get("/v1/catalog/collections/get?collection_id=" + aId);
 
-        assertThat(r.status()).as(r.body()).isEqualTo(409);
-        assertThat(r.json().path("superseded_by").asText()).as("the live end, not the middle tombstone: %s", r.body()).isEqualTo(c);
-        assertThat(r.json().path("successor_collection_id").asLong(-1)).isEqualTo(fx.idOf(c));
+        assertThat(r.status()).as("the id is the live row's: %s", r.body()).isEqualTo(200);
+        assertThat(r.json().path("name").asText()).as("by its current label: %s", r.body()).isEqualTo(c);
+        assertThat(r.json().path("collection_id").asLong(-1)).isEqualTo(aId).isEqualTo(fx.idOf(c));
     }
 
     @Test
@@ -184,21 +201,27 @@ class CollectionRetiredIdRoutesTest {
         assertThat(fresh.json().path("name").asText()).isEqualTo(x);
     }
 
-    /** The same revert, by a rename: the cached row of the old id must not outlive the rename that retired it. */
+    /**
+     * The same revert, by a rename (one-row, RDR-229 P4.0 stage B): the row cached under the id before the rename bears the OLD label, and a request
+     * by that id after the rename must answer with the new one. Revert the evict and the GET answers from the cache with the label the row no longer has.
+     */
     @Test
-    void f6_afterARename_theOldIdIsTheRetiredRowAndNotTheCachedLiveOne() {
+    void f6_afterARename_theIdAnswersWithTheNewLabelAndNotTheCachedOne() {
+        latch();
         String from = registered("f6-ren");
         String to = label("retired-f6-ren-to-" + (n++));
         long oldId = fx.idOf(from);
-        assertThat(fx.get("/v1/catalog/collections/get?collection_id=" + oldId).status()).as("setup: fills the cache").isEqualTo(200);
+        Resp cached = fx.get("/v1/catalog/collections/get?collection_id=" + oldId);
+        assertThat(cached.status()).as("setup: fills the cache").isEqualTo(200);
+        assertThat(cached.json().path("name").asText()).as("setup: the cache holds the old label").isEqualTo(from);
 
         Resp ren = fx.post("/v1/catalog/collections/rename", "{\"old_name\":" + json(from) + ",\"new_name\":" + json(to) + "}");
         assertThat(ren.status()).as("setup: " + ren.body()).isEqualTo(200);
-        assertThat(fx.idOf(to)).as("setup: the name path gives the collection a new id").isNotEqualTo(oldId);
+        assertThat(fx.idOf(to)).as("setup: the one-row rename keeps the id").isEqualTo(oldId);
 
         Resp r = fx.get("/v1/catalog/collections/get?collection_id=" + oldId);
-        assertThat(r.status()).as("a cached live row would answer 200: %s", r.body()).isEqualTo(409);
-        assertThat(r.json().path("superseded_by").asText()).isEqualTo(to);
+        assertThat(r.status()).as(r.body()).isEqualTo(200);
+        assertThat(r.json().path("name").asText()).as("a cached row would answer with the old label: %s", r.body()).isEqualTo(to);
     }
 
     // ---- a retired id on the chunk and manifest writes writes nothing --------------------------------------------------------------

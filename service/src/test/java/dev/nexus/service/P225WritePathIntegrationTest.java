@@ -417,8 +417,14 @@ class P225WritePathIntegrationTest {
 
     // ── renames and re-homes ─────────────────────────────────────────────────
 
+    /**
+     * RDR-229 P4.0 stage B: a per-store chash rename is the one-row regime's no-op, or it is refused. This class's store is unlatched, so each rename
+     * below is refused naming the latch, the cross-model one too (the model check lived in the name path's body, which no longer exists: the one-row
+     * rename keeps the renamed row's model, so no rename changes it), and none moves, drops or re-files a chunk. The latched no-op is
+     * {@code RenameNoOpOneRowTest}'s; the catalog rename's own model refusal (the client's token) is {@code CatalogHandlerRenameTest}'s.
+     */
     @Test
-    void chashRename_acrossModels_isRefusedNamingBoth_sameModelMoves_andACollisionCascadeStillWorks() throws Exception {
+    void chashRename_beforeTheLatch_isRefusedNamingTheLatch_andMovesNothing() throws Exception {
         String x = "code__w8x__voyage-code-3__v1";
         String y = "docs__w8y__voyage-context-3__v1";
         String x2 = "code__w8x2__voyage-code-3__v1";
@@ -426,54 +432,28 @@ class P225WritePathIntegrationTest {
         register(y, CONTEXT_3);
         register(x2, CODE_3);
         chunk(repo(1024), x, 61, "movable");
-
-        assertThatThrownBy(() -> chash.renameCollection(TA, x, y))
-            .isInstanceOfSatisfying(CollectionModelMismatchException.class, e -> {
-                assertThat(e.sourceModel()).isEqualTo(CODE_3);
-                assertThat(e.targetModel()).isEqualTo(CONTEXT_3);
-                assertThat(e.getMessage()).contains(x).contains(y).contains(CODE_3).contains(CONTEXT_3);
-            });
-        assertThat(countIn(x)).as("refused, never re-filed").isEqualTo(1);
-        assertThat(countIn(y)).isZero();
-
-        // Same model: the UPDATE of collection stays in the leaf.
         String before = leafHolding(x);
-        assertThat(chash.renameCollection(TA, x, x2)).isEqualTo(1);
-        assertThat(countIn(x2)).isEqualTo(1);
-        assertThat(leafHolding(x2)).as("the same leaf").isEqualTo(before);
 
-        // The RDR-162 cross-model cascade: the target already holds the chash, so the source's copy is dropped and
-        // nothing is left to move.
+        for (String[] pair : new String[][] {{x, y}, {x, x2}}) {
+            assertThatThrownBy(() -> chash.renameCollection(TA, pair[0], pair[1]))
+                .as(pair[0] + " -> " + pair[1])
+                .isInstanceOfSatisfying(dev.nexus.service.db.RenameRefusedException.class,
+                    e -> assertThat(e.missing()).isEqualTo(dev.nexus.service.datamove.RenameReadiness.Missing.GATE3_LATCH));
+        }
+        assertThat(countIn(x)).as("refused, never re-filed").isEqualTo(1);
+        assertThat(leafHolding(x)).as("the same leaf").isEqualTo(before);
+        assertThat(countIn(y)).isZero();
+        assertThat(countIn(x2)).isZero();
+
+        // The RDR-162 cascade shape (the target already holds the chash) is refused the same way and drops nothing.
         String x3 = "code__w8x3__voyage-code-3__v1";
         register(x3, CODE_3);
         chunk(repo(1024), x3, 62, "twin");
         chunk(repo(1024), y, 62, "twin");
-        assertThat(chash.renameCollection(TA, x3, y)).isZero();
-        assertThat(countIn(x3)).isZero();
+        assertThatThrownBy(() -> chash.renameCollection(TA, x3, y))
+            .isInstanceOf(dev.nexus.service.db.RenameRefusedException.class);
+        assertThat(countIn(x3)).isEqualTo(1);
         assertThat(countIn(y)).isEqualTo(1);
-    }
-
-    @Test
-    void catalogRename_canonical_revivingATombstoneWithAnotherModel_isNotServedFromAStaleRegistryRow() throws Exception {
-        String x = "code__w10x__voyage-code-3__v1";
-        String y = "docs__w10y__voyage-context-3__v1";
-        register(x, CODE_3);
-        register(y, CONTEXT_3);
-        // Retire y as a superseded tombstone (empty), so renaming x onto it takes the canonical branch and revives it
-        // with x's model.
-        try (Connection su = pg.createConnection("")) {
-            su.setAutoCommit(true);
-            CollectionIdSeeds.supersede(dsl(su), TA, y, "somewhere-else");
-        }
-        chunk(repo(1024), x, 81, "to move");
-        assertThat(CollectionRegistry.lookup(scope, TA, y).embeddingModel()).as("cached with the old model").isEqualTo(CONTEXT_3);
-        catalog.renameCollection(TA, x, y);
-        assertThat(CollectionRegistry.lookup(scope, TA, y).embeddingModel()).as("re-read after the revive").isEqualTo(CODE_3);
-        assertThat(countIn(y)).isEqualTo(1);
-        assertThat(leafHolding(y)).endsWith(expectedName("chunks", CODE_3, TA));
-        // A write now lands under the revived row's model.
-        chunk(repo(1024), y, 82, "after the revive");
-        assertThat(countIn(y)).isEqualTo(2);
     }
 
     @Test

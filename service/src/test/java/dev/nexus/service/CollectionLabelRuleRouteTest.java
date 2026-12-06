@@ -63,6 +63,10 @@ class CollectionLabelRuleRouteTest {
         pg = PgContainerHelper.start();
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.applyProductSchema(su);
+            // RDR-229 P4.0 stage B: a rename is the one-row rename, past the gate 3 latch. The rename tests here are about the label rule at the
+            // wire, so the store is latched and the service reads the latch.
+            su.setAutoCommit(true);
+            LatchedRename.latchForService(DSL.using(su, SQLDialect.POSTGRES));
         }
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.bootstrapServiceRole(su, SVC_ROLE, SVC_PASS);
@@ -76,7 +80,7 @@ class CollectionLabelRuleRouteTest {
         cfg.setAutoCommit(true);
         svcDs = new com.zaxxer.hikari.HikariDataSource(cfg);
         repo = new CatalogRepository(new TenantScope(svcDs));
-        service = new NexusService(0, TOKEN, svcDs);
+        service = LatchedRename.latchedService(TOKEN, svcDs);
         service.start();
         http = TestHttp.client();
         // Burn the once-per-process ghost sweep (it deletes registered but chunkless collections) before registering
@@ -199,7 +203,7 @@ class CollectionLabelRuleRouteTest {
         // A row of the minted form the engine wrote itself (P3.8 will; seeded here), then the client's idempotent
         // re-registration of it: 200, not the 400 a NEW c7 gets.
         try (Connection su = pg.createConnection("")) {
-            PgContainerHelper.insertCollection(DSL.using(su, SQLDialect.POSTGRES), TENANT, "c7");
+            LatchedRename.seed(DSL.using(su, SQLDialect.POSTGRES), TENANT, "c7");
         }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("name", "c7");
@@ -218,7 +222,7 @@ class CollectionLabelRuleRouteTest {
         // RDR-229 item 8: existing collections keep their names. Rows seeded directly, as an old install holds them.
         for (String legacy : List.of("legacy/slash/label", "é".repeat(130), "legacy\u0001control")) {
             try (Connection su = pg.createConnection("")) {
-                PgContainerHelper.insertCollection(DSL.using(su, SQLDialect.POSTGRES), TENANT, legacy);
+                LatchedRename.seed(DSL.using(su, SQLDialect.POSTGRES), TENANT, legacy);
             }
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("name", legacy);
@@ -259,7 +263,7 @@ class CollectionLabelRuleRouteTest {
         // that label is an old install's ('/'), and the rule must not block the way back.
         String legacy = "legacy/undo/label";
         try (Connection su = pg.createConnection("")) {
-            PgContainerHelper.insertCollection(DSL.using(su, SQLDialect.POSTGRES), TENANT, legacy);
+            LatchedRename.seed(DSL.using(su, SQLDialect.POSTGRES), TENANT, legacy);
         }
         var forward = rename(legacy, "undo forward label");
         assertThat(forward.statusCode()).as(forward.body()).isEqualTo(200);
@@ -382,7 +386,7 @@ class CollectionLabelRuleRouteTest {
     @Test
     void aCleanBatchReportsNoRefusals_andAnExistingBadLabelIsNotOne() throws Exception {
         try (Connection su = pg.createConnection("")) {
-            PgContainerHelper.insertCollection(DSL.using(su, SQLDialect.POSTGRES), TENANT, "clean/existing");
+            LatchedRename.seed(DSL.using(su, SQLDialect.POSTGRES), TENANT, "clean/existing");
         }
         var resp = post("/v1/catalog/import/collection",
             Map.of("rows", List.of(importRow("import clean"), importRow("clean/existing"))));
@@ -409,7 +413,7 @@ class CollectionLabelRuleRouteTest {
         assertThat(isRegistered("c4242")).isTrue();
         // an existing row is skipped (ON CONFLICT DO NOTHING), whatever its label
         try (Connection su = pg.createConnection("")) {
-            PgContainerHelper.insertCollection(DSL.using(su, SQLDialect.POSTGRES), TENANT, "import/existing");
+            LatchedRename.seed(DSL.using(su, SQLDialect.POSTGRES), TENANT, "import/existing");
         }
         var existing = post("/v1/catalog/import/collection", Map.of("rows", List.of(importRow("import/existing"))));
         assertThat(existing.statusCode()).as(existing.body()).isEqualTo(200);
@@ -441,7 +445,7 @@ class CollectionLabelRuleRouteTest {
 
         // a legacy collection the engine already holds under the word keeps it: an import judges a NEW row's label only
         try (Connection su = pg.createConnection("")) {
-            PgContainerHelper.insertCollection(DSL.using(su, SQLDialect.POSTGRES), TENANT, "retired_no_successor");
+            LatchedRename.seed(DSL.using(su, SQLDialect.POSTGRES), TENANT, "retired_no_successor");
         }
         var again = post("/v1/catalog/import/collection", Map.of("rows", List.of(importRow("retired_no_successor"))));
         assertThat(refusedRules(again)).isEmpty();

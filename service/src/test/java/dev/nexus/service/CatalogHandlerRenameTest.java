@@ -57,6 +57,10 @@ class CatalogHandlerRenameTest {
         pg = PgContainerHelper.start();
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.applyProductSchema(su);
+            // RDR-229 P4.0 stage B: a rename is the one-row rename, past the gate 3 latch, or it is refused. This class is about what the route does
+            // after a rename, so its store is latched and its service reads the latch (the refusal before it is pinned below).
+            su.setAutoCommit(true);
+            LatchedRename.latchForService(DSL.using(su, SQLDialect.POSTGRES));
         }
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.bootstrapServiceRole(su, SVC_ROLE, SVC_PASS);
@@ -70,7 +74,7 @@ class CatalogHandlerRenameTest {
         cfg.setMaximumPoolSize(4);
         cfg.setAutoCommit(true);
         svcDs = new com.zaxxer.hikari.HikariDataSource(cfg);
-        service = new NexusService(0, TOKEN, svcDs);
+        service = LatchedRename.latchedService(TOKEN, svcDs);
         service.start();
         http = HttpClient.newHttpClient();
 
@@ -92,8 +96,8 @@ class CatalogHandlerRenameTest {
         // Seed two registry rows to rename (one per route-shape test). RDR-204
         // nexus-ft04v.4/.5: routed through PgContainerHelper.insertCollection.
         try (Connection su = pg.createConnection("")) {
-            PgContainerHelper.insertCollection(DSL.using(su, SQLDialect.POSTGRES), TENANT, "hren__old");
-            PgContainerHelper.insertCollection(DSL.using(su, SQLDialect.POSTGRES), TENANT, "hren__old-alias");
+            LatchedRename.seed(DSL.using(su, SQLDialect.POSTGRES), TENANT, "hren__old");
+            LatchedRename.seed(DSL.using(su, SQLDialect.POSTGRES), TENANT, "hren__old-alias");
         }
     }
 
@@ -106,6 +110,7 @@ class CatalogHandlerRenameTest {
 
     @Test
     void post_canonicalKeys_returns200WithRenamedCounts() throws Exception {
+        long idBefore = idOf("hren__old");
         var resp = post("/v1/catalog/collections/rename",
             "{\"old_name\":\"hren__old\",\"new_name\":\"hren__new\"}");
         assertThat(resp.statusCode()).isEqualTo(200);
@@ -113,10 +118,14 @@ class CatalogHandlerRenameTest {
         assertThat(body).containsKey("renamed");
         @SuppressWarnings("unchecked")
         Map<String, Object> renamed = (Map<String, Object>) body.get("renamed");
-        assertThat(((Number) renamed.get("catalog_collections_inserted")).intValue())
-            .as("registry Y inserted via HTTP").isEqualTo(1);
-        assertThat(((Number) renamed.get("catalog_collections_superseded")).intValue())
-            .as("registry X retired as a tombstone via HTTP (nexus-cecqy)").isEqualTo(1);
+        // RDR-229 P4.0 stage B: the one-row rename updates the registry row's label and writes no new row and no tombstone
+        assertThat(((Number) renamed.get("catalog_collections_renamed")).intValue())
+            .as("the registry row's label updated via HTTP").isEqualTo(1);
+        assertThat(renamed).as("the name path's counts are gone").doesNotContainKeys("catalog_collections_inserted", "catalog_collections_superseded");
+        assertThat(((Number) body.get("collection_id")).longValue()).as("the answer names the row's own id").isEqualTo(idBefore);
+        assertThat(body.get("ids_stable")).isEqualTo(true);
+        assertThat(idOf("hren__new")).as("the new label holds the same collection_id").isEqualTo(idBefore);
+        assertThat(collectionRow("hren__old")).as("the old label is gone, not left as a tombstone").isNull();
     }
 
     @Test
@@ -128,7 +137,7 @@ class CatalogHandlerRenameTest {
         var body = mapper.readValue(resp.body(), MAP_T);
         @SuppressWarnings("unchecked")
         Map<String, Object> renamed = (Map<String, Object>) body.get("renamed");
-        assertThat(((Number) renamed.get("catalog_collections_inserted")).intValue())
+        assertThat(((Number) renamed.get("catalog_collections_renamed")).intValue())
             .as("alias old/new resolved").isEqualTo(1);
     }
 
@@ -159,8 +168,8 @@ class CatalogHandlerRenameTest {
         // nexus-gaou3: a rename onto an already-registered collection is a collision — 409.
         try (Connection su = pg.createConnection("")) {
             su.setAutoCommit(true);
-            PgContainerHelper.insertCollection(DSL.using(su, SQLDialect.POSTGRES), TENANT, "hren__c409-src");
-            PgContainerHelper.insertCollection(DSL.using(su, SQLDialect.POSTGRES), TENANT, "hren__c409-tgt");
+            LatchedRename.seed(DSL.using(su, SQLDialect.POSTGRES), TENANT, "hren__c409-src");
+            LatchedRename.seed(DSL.using(su, SQLDialect.POSTGRES), TENANT, "hren__c409-tgt");
         }
         var resp = post("/v1/catalog/collections/rename",
             "{\"old_name\":\"hren__c409-src\",\"new_name\":\"hren__c409-tgt\"}");
@@ -174,8 +183,8 @@ class CatalogHandlerRenameTest {
         // flag is a plain rename onto a live target: the same 409, and the document stays put.
         try (Connection su = pg.createConnection("")) {
             su.setAutoCommit(true);
-            PgContainerHelper.insertCollection(DSL.using(su, SQLDialect.POSTGRES), TENANT, "hren__xm-src");
-            PgContainerHelper.insertCollection(DSL.using(su, SQLDialect.POSTGRES), TENANT, "hren__xm-tgt");
+            LatchedRename.seed(DSL.using(su, SQLDialect.POSTGRES), TENANT, "hren__xm-src");
+            LatchedRename.seed(DSL.using(su, SQLDialect.POSTGRES), TENANT, "hren__xm-tgt");
             DSL.using(su, SQLDialect.POSTGRES).insertInto(CATALOG_DOCUMENTS)
                 .set(CATALOG_DOCUMENTS.TENANT_ID, TENANT)
                 .set(CATALOG_DOCUMENTS.TUMBLER, "xm-doc-1")
@@ -206,7 +215,7 @@ class CatalogHandlerRenameTest {
         try (Connection su = pg.createConnection("")) {
             su.setAutoCommit(true);
             for (String n : names) {
-                PgContainerHelper.insertCollection(DSL.using(su, SQLDialect.POSTGRES), TENANT, n);
+                LatchedRename.seed(DSL.using(su, SQLDialect.POSTGRES), TENANT, n);
             }
         }
     }
@@ -299,24 +308,24 @@ class CatalogHandlerRenameTest {
     }
 
     @Test
-    void post_supersede_targetIsARenameTombstone_returns409NamingItsSupersededBy() throws Exception {
-        // nexus-laa8j, shape (a): a RENAME tombstone — EMPTY, its children already
-        // re-homed by renameCollectionTxn step 3. Guard 3 used to be
-        // repo.collectionExists(tenant, supersededBy), which accepts ANY row including
-        // this one, building the two-hop unaudited chain guard 2 exists to refuse from
-        // the source side. It must 409, naming the target's OWN superseded_by.
+    void post_supersede_targetIsTheOldLabelOfARename_returns404AndWritesNothing() throws Exception {
+        // nexus-laa8j, shape (a), in the one-row regime (RDR-229 P4.0 stage B). A rename used to leave the old label as an EMPTY tombstone, and a
+        // supersede onto it had to 409 naming the tombstone's own superseded_by (guard 3). The one-row rename leaves no tombstone: the old label
+        // names no row, so a supersede onto it is the unregistered-target refusal. The shape (b) tombstone, which supersede itself writes, is
+        // still refused below.
         seedCollections("hsup__g3r-old", "hsup__g3r-tgt-src");
+        long id = idOf("hsup__g3r-tgt-src");
         assertThat(post("/v1/catalog/collections/rename",
             "{\"old_name\":\"hsup__g3r-tgt-src\",\"new_name\":\"hsup__g3r-tgt\"}")
             .statusCode()).isEqualTo(200);
-        // NON-VACUITY: the target really is a tombstone, and it is EMPTY (a rename leaves
-        // it so) — this is shape (a), not shape (b) below.
-        assertThat(collectionRow("hsup__g3r-tgt-src").get("superseded_by")).isEqualTo("hsup__g3r-tgt");
+        // NON-VACUITY: the rename happened and left no row at the old label
+        assertThat(idOf("hsup__g3r-tgt")).isEqualTo(id);
+        assertThat(collectionRow("hsup__g3r-tgt-src")).as("no tombstone at the old label").isNull();
 
         var resp = post("/v1/catalog/collections/supersede",
             "{\"name\":\"hsup__g3r-old\",\"superseded_by\":\"hsup__g3r-tgt-src\"}");
-        assertThat(resp.statusCode()).isEqualTo(409);
-        assertThat(resp.body()).contains("is itself superseded by").contains("hsup__g3r-tgt");
+        assertThat(resp.statusCode()).isEqualTo(404);
+        assertThat(resp.body()).contains("unregistered collection");
         assertThat((String) collectionRow("hsup__g3r-old").get("superseded_by"))
             .as("a refused supersede must write nothing").isEmpty();
     }
@@ -481,60 +490,48 @@ class CatalogHandlerRenameTest {
     }
 
     @Test
-    void post_supersede_afterRename_marksTheTombstoneTheRenameLeft() throws Exception {
-        // nexus-cecqy end to end over HTTP: rename retires X, the paired supersede call
-        // re-asserts it, and X survives as a datable record of where it went. Before the
-        // fix X was DELETEd and this second call updated ZERO rows while the CLI
-        // announced "Emitted CollectionSuperseded".
+    void post_supersede_afterRename_findsNoTombstoneToMark_andRetiresNothing() throws Exception {
+        // nexus-cecqy end to end over HTTP, in the one-row regime (RDR-229 P4.0 stage B). The rename used to retire X as a tombstone that the
+        // paired supersede call re-asserted. The one-row rename leaves no tombstone, so the paired call finds no row at the old label: 404, and the
+        // renamed collection is not retired by it.
         seedCollections("hsup__ren-old");
+        long id = idOf("hsup__ren-old");
         assertThat(post("/v1/catalog/collections/rename",
             "{\"old_name\":\"hsup__ren-old\",\"new_name\":\"hsup__ren-new\"}").statusCode()).isEqualTo(200);
 
-        var row = collectionRow("hsup__ren-old");
-        assertThat(row).as("the rename must leave the old name as a tombstone").isNotNull();
-        assertThat(row.get("superseded_by")).isEqualTo("hsup__ren-new");
+        assertThat(collectionRow("hsup__ren-old")).as("the rename leaves no tombstone at the old label").isNull();
+        assertThat(idOf("hsup__ren-new")).as("the renamed row keeps its id").isEqualTo(id);
 
         var resp = post("/v1/catalog/collections/supersede",
             "{\"name\":\"hsup__ren-old\",\"superseded_by\":\"hsup__ren-new\"}");
-        assertThat(resp.statusCode()).as("the paired supersede must not 409 on the "
-            + "tombstone the rename itself wrote").isEqualTo(200);
-        assertThat(mapper.readValue(resp.body(), MAP_T).get("updated")).isEqualTo(1);
+        assertThat(resp.statusCode()).as("the paired supersede finds no row at the old label").isEqualTo(404);
+        assertThat(resp.body()).contains("collection not found");
+        assertThat((String) collectionRow("hsup__ren-new").get("superseded_by")).as("the renamed collection stays live").isEmpty();
     }
 
     @Test
-    void post_renameBackOntoATombstonedName_revivesItInsteadOf409() throws Exception {
-        // nexus-cecqy REGRESSION. Undoing a rename is the operation the tombstone change
-        // was built around, and it is the one the HTTP path stopped allowing.
-        //
-        // renameCollectionTxn selects its branch on a LIVE target (superseded_by = ''), so
-        // a tombstone at the target takes the canonical branch and step 1's upsert revives
-        // it. But this handler's collision guard called collectionExists(), a bare
-        // row-existence check that sees tombstones, so the request 409'd before reaching
-        // the repo. Before the tombstone change the old row was DELETEd and this round
-        // trip worked; the two predicates disagreeing is what broke it.
-        //
-        // The repo-level round-trip test (CatalogRenameCollectionTest @Order(40)) calls
-        // repo.renameCollection directly and so never crossed this guard.
+    void post_renameBackOntoTheLabelItWasRenamedFrom_takesItBack() throws Exception {
+        // nexus-cecqy REGRESSION, in the one-row regime (RDR-229 P4.0 stage B). Undoing a rename is the operation the tombstone change was built
+        // around. There is no tombstone to revive now: the old label is reserved until P4.1 for the collection that was renamed away from it, and
+        // that collection takes it back (a different collection may not: Rdr229P37LabelReservedTest). The row keeps its id the whole way.
         seedCollections("hren__rt-a");
+        long id = idOf("hren__rt-a");
         assertThat(post("/v1/catalog/collections/rename",
             "{\"old_name\":\"hren__rt-a\",\"new_name\":\"hren__rt-b\"}").statusCode()).isEqualTo(200);
-        // NON-VACUITY: the forward rename really did leave a tombstone at the old name —
-        // otherwise the guard below has nothing to trip on.
-        assertThat(collectionRow("hren__rt-a").get("superseded_by")).isEqualTo("hren__rt-b");
+        // NON-VACUITY: the forward rename moved the label and left nothing at the old one
+        assertThat(collectionRow("hren__rt-a")).isNull();
+        assertThat(idOf("hren__rt-b")).isEqualTo(id);
 
         var back = post("/v1/catalog/collections/rename",
             "{\"old_name\":\"hren__rt-b\",\"new_name\":\"hren__rt-a\"}");
         assertThat(back.statusCode())
-            .as("renaming back onto a RETIRED name is a revive, not a collision — "
-                + "an operator undoing a rename has no other verb to reach for")
+            .as("renaming back onto the label the collection was renamed from is allowed: an operator undoing a rename has no other verb")
             .isEqualTo(200);
 
-        // The revived row must be LIVE again, or it stays invisible to collectionForTuple
-        // and the round trip only looks complete.
-        var revived = collectionRow("hren__rt-a");
-        assertThat(revived.get("superseded_by")).isEqualTo("");
-        // ...and the name it was renamed to is now the tombstone.
-        assertThat(collectionRow("hren__rt-b").get("superseded_by")).isEqualTo("hren__rt-a");
+        var restored = collectionRow("hren__rt-a");
+        assertThat(restored.get("superseded_by")).as("live again").isEqualTo("");
+        assertThat(idOf("hren__rt-a")).as("the same collection, the same id").isEqualTo(id);
+        assertThat(collectionRow("hren__rt-b")).as("the label it was renamed to is free again").isNull();
     }
 
     @Test
@@ -584,20 +581,23 @@ class CatalogHandlerRenameTest {
     }
 
     @Test
-    void post_renameBackOntoOwnTombstone_stillRevives() throws Exception {
-        // The counterpart to the pin above: the identity gate must not break the round trip
-        // nexus-u4e20 exists to restore. A tombstone whose superseded_by NAMES THE COLLECTION
-        // BEING RENAMED is the undo, and it still revives.
+    void post_renameThereAndBack_leavesTheCollectionsDocumentsOnItsId() throws Exception {
+        // The counterpart to the pin above, for the rows the collection holds: the one-row rename re-homes nothing, so a document filed in the
+        // collection keeps the collection's id through the round trip (the name path moved it to a new row and back).
         seedCollections("hren__v6-rt");
+        seedDocumentIn("hren__v6-rt", "9.603");
+        long id = idOf("hren__v6-rt");
         assertThat(post("/v1/catalog/collections/rename",
             "{\"old_name\":\"hren__v6-rt\",\"new_name\":\"hren__v6-rt2\"}")
             .statusCode()).isEqualTo(200);
-        assertThat(collectionRow("hren__v6-rt").get("superseded_by")).isEqualTo("hren__v6-rt2");
+        assertThat(documentCollectionId("9.603")).as("the document stays on the collection's id").isEqualTo(id);
 
         assertThat(post("/v1/catalog/collections/rename",
             "{\"old_name\":\"hren__v6-rt2\",\"new_name\":\"hren__v6-rt\"}")
             .statusCode()).isEqualTo(200);
         assertThat(collectionRow("hren__v6-rt").get("superseded_by")).isEqualTo("");
+        assertThat(idOf("hren__v6-rt")).isEqualTo(id);
+        assertThat(documentCollectionId("9.603")).isEqualTo(id);
     }
 
     @Test
@@ -612,14 +612,16 @@ class CatalogHandlerRenameTest {
             "{\"old_name\":\"hren__self\",\"new_name\":\"hren__self\"}")
             .statusCode()).isEqualTo(400);
 
-        // The tombstoned variant — the one the widened guard actually let through.
+        // The renamed-away variant, the one the widened guard actually let through while a rename left a tombstone: the guard comes before any
+        // lookup, so the old label of a one-row rename (no row there now) is refused the same way and nothing is written.
         assertThat(post("/v1/catalog/collections/rename",
             "{\"old_name\":\"hren__self\",\"new_name\":\"hren__self2\"}")
             .statusCode()).isEqualTo(200);
         var resp = post("/v1/catalog/collections/rename",
             "{\"old_name\":\"hren__self\",\"new_name\":\"hren__self\"}");
         assertThat(resp.statusCode()).isEqualTo(400);
-        assertThat(collectionRow("hren__self").get("superseded_by")).isEqualTo("hren__self2");
+        assertThat(collectionRow("hren__self")).as("no row came back under the old label").isNull();
+        assertThat(collectionRow("hren__self2").get("superseded_by")).as("the renamed collection is untouched").isEqualTo("");
     }
 
     @Test
@@ -683,12 +685,13 @@ class CatalogHandlerRenameTest {
         // The one arrangement where IDENTITY is the SOLE refusing condition. Without this,
         // deleting identityOk from the handler leaves every test green (found in review):
         // the merge pins all have emptiness false too, and the revive pin has identity true.
-        // Here the tombstone is EMPTY (a rename leaves it so) but points at a THIRD party,
-        // so reviving it would erase that supersession unaudited — the chain rewrite
-        // handleCollectionSupersede guard 2 refuses.
-        seedCollections("hren__id-x", "hren__id-z");
-        assertThat(post("/v1/catalog/collections/rename",
-            "{\"old_name\":\"hren__id-x\",\"new_name\":\"hren__id-y\"}")
+        // Here the tombstone is EMPTY but points at a THIRD party, so reviving it would erase
+        // that supersession unaudited — the chain rewrite handleCollectionSupersede guard 2 refuses.
+        // RDR-229 P4.0 stage B: a rename no longer leaves the empty tombstone, so the supersede verb writes it
+        // (an empty collection retired in favour of id-y).
+        seedCollections("hren__id-x", "hren__id-y", "hren__id-z");
+        assertThat(post("/v1/catalog/collections/supersede",
+            "{\"name\":\"hren__id-x\",\"superseded_by\":\"hren__id-y\"}")
             .statusCode()).isEqualTo(200);
         // NON-VACUITY: the tombstone must be empty, or this pins emptiness rather than identity.
         assertThat(collectionRow("hren__id-x").get("superseded_by")).isEqualTo("hren__id-y");
@@ -709,7 +712,22 @@ class CatalogHandlerRenameTest {
     private void seedCollectionWithModel(String name, String model) throws Exception {
         try (Connection su = pg.createConnection("")) {
             su.setAutoCommit(true);
-            PgContainerHelper.insertCollection(DSL.using(su, SQLDialect.POSTGRES), TENANT, name, model);
+            LatchedRename.seed(DSL.using(su, SQLDialect.POSTGRES), TENANT, name, model);
+        }
+    }
+
+    private long idOf(String name) throws Exception {
+        try (Connection su = pg.createConnection("")) {
+            return dev.nexus.service.db.CollectionIds.require(DSL.using(su, SQLDialect.POSTGRES), TENANT, name);
+        }
+    }
+
+    private long documentCollectionId(String tumbler) throws Exception {
+        try (Connection su = pg.createConnection("")) {
+            return DSL.using(su, SQLDialect.POSTGRES).select(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID)
+                .from(CATALOG_DOCUMENTS)
+                .where(CATALOG_DOCUMENTS.TENANT_ID.eq(TENANT)).and(CATALOG_DOCUMENTS.TUMBLER.eq(tumbler))
+                .fetchOne(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID);
         }
     }
 
@@ -755,13 +773,16 @@ class CatalogHandlerRenameTest {
         String neu = "hren__mm-ok-new";
         seedCollectionWithModel(old, MINILM);
         seedDocumentIn(old, "9.711");
+        long idBefore = idOf(old);
 
         var resp = post("/v1/catalog/collections/rename",
             "{\"old_name\":\"" + old + "\",\"new_name\":\"" + neu + "\",\"embedding_model\":\"" + MINILM + "\"}");
 
         assertThat(resp.statusCode()).as(resp.body()).isEqualTo(200);
         assertThat(collectionRow(neu).get("embedding_model")).isEqualTo(MINILM);
-        assertThat(documentCollection("9.711")).isEqualTo(neu);
+        // one-row rename (RDR-229 P4.0 stage B): the document is the renamed collection's by its id, which the rename did not change
+        assertThat(idOf(neu)).as("the same row").isEqualTo(idBefore);
+        assertThat(documentCollectionId("9.711")).isEqualTo(idBefore);
     }
 
     @Test

@@ -50,6 +50,8 @@ class NoteUriResidueRuleTest {
     HikariDataSource svcDs;
     TenantScope tenantScope;
     CatalogRepository repo;
+    /** RDR-229 P4.0 stage B: the repository a rename runs on (gate 3 read as latched, the rename ready), over the store {@link #startAll} latched. */
+    CatalogRepository latchedRepo;
     AspectRepository aspectRepo;
 
     @BeforeAll
@@ -57,6 +59,9 @@ class NoteUriResidueRuleTest {
         pg = PgContainerHelper.start();
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.applyProductSchema(su);
+            // the name path is retired: a rename is the one-row rename, past the gate 3 latch
+            su.setAutoCommit(true);
+            LatchedRename.latch(DSL.using(su, SQLDialect.POSTGRES));
         }
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.bootstrapServiceRole(su, SVC_ROLE, SVC_PASS);
@@ -70,6 +75,7 @@ class NoteUriResidueRuleTest {
         svcDs = new HikariDataSource(cfg);
         tenantScope = new TenantScope(svcDs);
         repo = new CatalogRepository(tenantScope);
+        latchedRepo = new CatalogRepository(tenantScope, () -> true, LatchedRename.guard());
         aspectRepo = new AspectRepository(tenantScope);
     }
 
@@ -144,10 +150,14 @@ class NoteUriResidueRuleTest {
     void rename_leavesResidueAndAFileRoutedNoteValueOnTheirOldSegment() throws Exception {
         Plant p = plant(false);   // a rename's target must not exist yet
 
-        repo.renameCollection(p.tenant(), p.src(), p.label());
+        long id = idOf(p.tenant(), p.src());
 
-        assertThat(physical(p, "res")).as("the documents did move").isEqualTo(p.label());
-        assertThat(physical(p, "nn")).isEqualTo(p.label());
+        latchedRepo.renameCollection(p.tenant(), p.src(), p.label());
+
+        // one-row rename (RDR-229 P4.0 stage B): the collection's row takes the label and keeps its id, and the documents are its by that id
+        assertThat(idOf(p.tenant(), p.label())).as("the renamed row keeps its id").isEqualTo(id);
+        assertThat(collectionIdOf(p, "res")).as("the documents are still the collection's").isEqualTo(id);
+        assertThat(collectionIdOf(p, "nn")).isEqualTo(id);
         assertUntouched(p, "rename");
     }
 
@@ -194,6 +204,15 @@ class NoteUriResidueRuleTest {
         repo.rehomeCollection(p.tenant(), p.src(), p.label());
 
         assertThat(docUri(p, "res")).isEqualTo(p.residue());
+    }
+
+    private long idOf(String tenant, String label) {
+        return tenantScope.withTenant(tenant, ctx -> dev.nexus.service.db.CollectionIds.require(ctx, tenant, label));
+    }
+
+    private Long collectionIdOf(Plant p, String tumbler) {
+        return tenantScope.withTenant(p.tenant(), ctx -> ctx.select(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID)
+            .from(CATALOG_DOCUMENTS).where(CATALOG_DOCUMENTS.TUMBLER.eq(tumbler)).fetchOne(0, Long.class));
     }
 
     private String physical(Plant p, String tumbler) {
