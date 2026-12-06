@@ -106,10 +106,7 @@ class Rdr229P41Step4KeptQueueIntegrationTest {
                     PgContainerHelper.alterTableOwner(su, QUEUE, ADMIN_ROLE);
 
                     // 4. the replacement index is gone: only the index fails
-                    try (Connection owner = ds.getConnection()) {
-                        owner.setAutoCommit(true);
-                        DSL.using(owner, SQLDialect.POSTGRES).dropIndex(DSL.name("nexus", INDEX)).execute();
-                    }
+                    PgContainerHelper.dropIndex(su, "nexus", INDEX);   // jOOQ's dropIndex renders the name unqualified on POSTGRES
                     SchemaMigrator.migrate(ds);
                     assertSkipped(ctx, "no replacement index");
                     try (Connection owner = ds.getConnection()) {
