@@ -1161,7 +1161,7 @@ public final class PciReconciler {
      * @return whether the anchor was written
      */
     boolean writeAnchor(PciBuilderSession.Pass pass, Leaf leaf, int dim, Build build, boolean afterReindex) {
-        if (build.collection() == null) {   // a leaf's own HNSW index (P2.3): its own anchor, the same retry
+        if (build.collection() == null && !build.byId()) {   // a leaf's own HNSW index (P2.3): its own anchor, the same retry
             return PciLeafIndexReads.anchorAfterReindex(pass, leaf, build.name(), clock, countTimeout);
         }
         String next = afterReindex ? "the next pass retries it" : "the next pass adopts it";
