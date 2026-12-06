@@ -345,6 +345,18 @@ class TenantExportRegistryParityTest {
         return wrong;
     }
 
+    /**
+     * The one table whose serial key is NOT a reassignedId (RDR-229 P4.1 step 5, K3, Sam via the coordinator 2026-12-06): after the registry changeset
+     * {@code catalog_collections} keys on {@code (tenant_id, collection_id)} and {@code collection_id} is an identity column, so the rule below would ask
+     * for {@code reassignedId = collection_id}. A restore does not reassign it from the file (a file written before step 5 has no such column, and
+     * {@code reassignedId} would put it under {@code identityColumns} as a column the file must carry): the load draws the id from the sequence
+     * ({@link TenantExport.Entry#importComputed}) and every child row's id is mapped from the file's id to the drawn one through the registry stage's
+     * pair of ids ({@code CollectionIdMap}), never by label, because a tombstone shares its label with the live row. A second table does not join this list
+     * without a reason of its own, and {@code theReassignedIdExceptionIsTheRegistryAlone} fails when one does.
+     */
+    static final Map<String, String> SERIAL_KEY_NOT_REASSIGNED = Map.of("catalog_collections",
+        "a serial in the key, drawn by the target's sequence on import; a restore maps children through the registry stage's id pairs, so reassignedId would make old files need collection_id");
+
     static List<String> reassignedIdMismatches(Map<String, LiveTable> live, List<ExportTable> tables) {
         List<String> wrong = new ArrayList<>();
         byName(tables).forEach((name, e) -> {
@@ -371,6 +383,8 @@ class TenantExportRegistryParityTest {
             });
             if (serials.size() > 1) {
                 wrong.add(name + ": more than one serial key column " + serials);
+            } else if (SERIAL_KEY_NOT_REASSIGNED.containsKey(name) && "collection_id".equals(serial) && e.reassignedId() == null) {
+                // the named exception above; any other shape of this table (a different serial, a reassignedId that is set) still goes through the rule
             } else if (!java.util.Objects.equals(serial, e.reassignedId())) {
                 wrong.add(name + ": live serial key " + serial + ", entry reassignedId " + e.reassignedId());
             } else if (serial != null && !ID_SHAPED_TYPES.contains(t.columns().get(serial).type())) {
@@ -569,6 +583,12 @@ class TenantExportRegistryParityTest {
     @Test
     void everyPrimaryKeyIsInItsEntryWithItsTypes() {
         assertThat(primaryKeyMismatches(live, TenantExport.TABLES)).isEmpty();
+    }
+
+    @Test
+    void theReassignedIdExceptionIsTheRegistryAlone() {
+        assertThat(SERIAL_KEY_NOT_REASSIGNED.keySet()).as("a second table joining the exception list needs its own ruling and this pin moved").containsExactly("catalog_collections");
+        assertThat(SERIAL_KEY_NOT_REASSIGNED.get("catalog_collections")).as("the reason is recorded where the exception is").contains("serial in the key");
     }
 
     @Test
