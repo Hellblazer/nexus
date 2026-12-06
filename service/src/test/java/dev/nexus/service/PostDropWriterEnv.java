@@ -58,12 +58,7 @@ public final class PostDropWriterEnv implements AutoCloseable {
      * gate 3 latch row. A writer that names a column step 4 dropped fails 42703 on it.
      */
     public static PostDropWriterEnv startAfterRealStep4() throws Exception {
-        PostDropWriterEnv e = new PostDropWriterEnv(ImportTestEnv.startAfterRealStep4());
-        e.su(ctx -> {
-            CompletionCheck.insertLatch(ctx, CompletionCheck.GATE3, "test-engine", false);
-            return null;
-        });
-        return e;
+        return new PostDropWriterEnv(ImportTestEnv.startAfterRealStep4());   // the latch row is in before the engine is served
     }
 
     /** A new superuser connection (autocommit on), the caller's to close. */

@@ -11,6 +11,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import dev.nexus.service.datamove.BootedSchema;
+import dev.nexus.service.datamove.CompletionCheck;
 import dev.nexus.service.datamove.Rdr229PostDropSchemaFixture;
 import dev.nexus.service.db.TenantConstants;
 import dev.nexus.service.db.TenantExportSessions;
@@ -164,8 +165,11 @@ final class ImportTestEnv implements AutoCloseable {
             var recorded = check.select(DSL.field(DSL.name("id"), String.class)).from(DSL.table(DSL.name("public", "databasechangelog")))
                 .where(DSL.field(DSL.name("id"), String.class).in(changesets)).fetch(DSL.field(DSL.name("id"), String.class));
             assertThat(recorded).as("the eleven step-4 changesets are recorded in databasechangelog").containsExactlyInAnyOrderElementsOf(changesets).hasSize(11);
+            // an engine that reached step 4 has gate 3 latched: the row goes in BEFORE the engine is served, so its boot latch (and every handler's Gate3) holds
+            su.setAutoCommit(true);
+            CompletionCheck.insertLatch(check, CompletionCheck.GATE3, "test-engine", false);
         }
-        return serve(pg, null, false);
+        return serve(pg, null, false, true);
     }
 
     /** The stamped pre-drop store ({@code bootPreDropStore}) served as it is, so a test can run the drop move's real {@code on_complete} itself, later. */
@@ -178,6 +182,11 @@ final class ImportTestEnv implements AutoCloseable {
     }
 
     private static ImportTestEnv serve(PostgreSQLContainer<?> pg, dev.nexus.service.vectors.EmbedderRouter router, boolean oneRow) throws Exception {
+        return serve(pg, router, oneRow, false);
+    }
+
+    /** {@code latched}: the service reads gate 3 as latched (an engine that reached step 4), as {@link LatchedRename#latchedService} does. */
+    private static ImportTestEnv serve(PostgreSQLContainer<?> pg, dev.nexus.service.vectors.EmbedderRouter router, boolean oneRow, boolean latched) throws Exception {
         try (Connection su = pg.createConnection("")) {
             su.setAutoCommit(true);
             DSLContext dsl = DSL.using(su, SQLDialect.POSTGRES);
@@ -191,7 +200,7 @@ final class ImportTestEnv implements AutoCloseable {
         cfg.setMaximumPoolSize(14);
         cfg.setAutoCommit(true);
         HikariDataSource ds = new HikariDataSource(cfg);
-        NexusService service = oneRow ? oneRowService(ds)
+        NexusService service = latched ? LatchedRename.latchedService(ROOT, ds) : oneRow ? oneRowService(ds)
             : router == null ? new NexusService(0, ROOT, ds) : new NexusService(0, ROOT, ds, router);
         service.importWiring().declareSingletonLockHeld(true);
         service.start();
