@@ -79,6 +79,11 @@
       "what" : "waits: catalog_collections_superseded_by_id_check is not on catalog_collections yet; registry rows with a blank model_version and no superseded_by_id hold its changeset back (D2's repair move or the superseded_by stamp clears them, then the next boot adds it); the switch is refused until then"
     } ],
     "validate_waits" : [ ],
-    "rename_missing" : "none"
+    "rename_missing" : "none",
+    "p41" : {
+      "drop_move_complete" : false,
+      "restart_can_help" : true,
+      "missing" : [ "rdr229-p41-step4-canary_query_ring", "rdr229-p41-step4-catalog_documents", "rdr229-p41-step4-chash_remap", "rdr229-p41-step4-document_aspects", "rdr229-p41-step4-document_highlights", "rdr229-p41-step4-pdf_pipeline", "rdr229-p41-step4-reembed_jobs", "rdr229-p41-step4-taxonomy_centroids", "rdr229-p41-step4-taxonomy_meta", "rdr229-p41-step4-topics", "rdr229-p41-step5-catalog_collections" ]
+    }
   }
 }

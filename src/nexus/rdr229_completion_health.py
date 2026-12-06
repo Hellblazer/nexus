@@ -61,6 +61,7 @@ ID_INDEX_LABEL = "RDR-229 id-predicate index"
 LATCH_POSTURE_LABEL = "RDR-229 gate 3 latch posture"
 RENAME_LABEL = "RDR-229 collection rename"
 BOOT_FLOOR_LABEL = "RDR-229 boot floor"
+P41_LABEL = "RDR-229 P4.1"
 NOT_KNOWN = (
     "not known: the engine has not reported its RDR-229 completion state yet (it has not read it, or it predates the check)"
 )
@@ -174,6 +175,42 @@ def _rename_row(field: dict[str, Any]) -> HealthResult | None:
         return None
     what = RENAME_WAITS.get(missing, f"the condition the engine names {missing!r}")
     return HealthResult(label=RENAME_LABEL, ok=True, detail=f"a collection rename is refused (409 rename_refused, missing={missing}) until {what}.")
+
+
+#: The registry changeset of P4.1 step 5 (``vectors-095``): the key swap that lets a retired label be reused.
+STEP5_REGISTRY_CHANGESET = "rdr229-p41-step5-catalog_collections"
+
+
+def _p41_row(field: dict[str, Any]) -> HealthResult | None:
+    """Where P4.1's changesets that wait for the drop move stand (the engine's ``p41`` object), or ``None`` when the engine says nothing,
+    the drop move has not completed, or every listed changeset has applied.
+
+    Information while a restart can still apply them (the one restart the engine asks for in ``boot_work``); a warning when it cannot: the
+    changesets were skipped at a boot after the drop move because a precondition did not hold, and the engine retries them at every boot.
+    The registry changeset, step 5, is the one a retired label's reuse waits for, so the row names it apart from the table changesets."""
+    p41 = field.get("p41")
+    if not isinstance(p41, dict) or p41.get("drop_move_complete") is not True:
+        return None
+    missing = [m for m in (p41.get("missing") if isinstance(p41.get("missing"), list) else []) if isinstance(m, str) and m]
+    if not missing:
+        return None
+    registry = STEP5_REGISTRY_CHANGESET in missing
+    tables = [m for m in missing if m != STEP5_REGISTRY_CHANGESET]
+    parts = []
+    if tables:
+        parts.append(f"{len(tables)} table changeset(s) that drop a collection-name column ({', '.join(tables[:4])}{' and more' if len(tables) > 4 else ''})")
+    if registry:
+        parts.append("the registry changeset (the id key, and the reuse of a retired collection's label)")
+    detail = f"P4.1's drop move has completed and {len(missing)} changeset(s) that wait for it have not applied yet: {'; '.join(parts)}."
+    if p41.get("restart_can_help") is True:
+        return HealthResult(label=P41_LABEL, ok=True, detail=f"{detail} The engine's restart notice names the one restart that applies them.")
+    return HealthResult(
+        label=P41_LABEL, ok=False, warn=True,
+        detail=(f"{detail} They were skipped at a boot after the drop move, because a precondition does not hold (an earlier changeset, the name-key drop "
+                "move, a name foreign key or an invalid CHECK), and the engine retries them at every boot."),
+        fix_suggestions=["Read the engine log for the changeset's skip message (onFailMessage) to see which precondition held it back",
+                         "Restart the engine once the named condition clears"],
+    )
 
 
 #: ``boot_floor.missing`` values that no wait lifts (``BootFloor.PG_BACKGROUND``, ``BootFloor.DATA_MOVE_LIBRARIES``).
@@ -383,6 +420,9 @@ def check_rdr229_completion(
     rename_row = _rename_row(field)
     if rename_row is not None:
         rows.append(rename_row)
+    p41_row = _p41_row(field)
+    if p41_row is not None:
+        rows.append(p41_row)
     floor_row = _boot_floor_row(status)
     if floor_row is not None:
         rows.append(floor_row)

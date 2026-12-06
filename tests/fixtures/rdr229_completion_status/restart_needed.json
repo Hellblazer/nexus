@@ -27,6 +27,7 @@
     "rename_missing": "restart",
     "gate3_latched": true,
     "id_index_invalid": false,
-    "gate3_latch_pci_off": false
+    "gate3_latch_pci_off": false,
+    "p41": {"drop_move_complete": false, "restart_can_help": true, "missing": []}
   }
 }
