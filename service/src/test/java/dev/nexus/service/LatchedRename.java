@@ -30,9 +30,18 @@ public final class LatchedRename {
 
     /** Brings {@code su}'s store to the latched state a one-row rename needs. Idempotent. Superuser context. */
     public static void latch(DSLContext su) {
+        latch(su, true);
+    }
+
+    /**
+     * {@link #latch(DSLContext)}, optionally keeping the foreign keys that reference the chunks' name key ({@code fk_catalog_chunks_chunk} and its kin). A
+     * real latched install still has them (they stay until P4.1: {@code Rdr229SwapMove} adds the id keys beside them), and {@code CatalogRepository.deleteCollection}
+     * names {@code fk_catalog_chunks_chunk}, so a test that deletes a collection after it renamed one latches with {@code dropChunkKeys} false.
+     */
+    public static void latch(DSLContext su, boolean dropChunkKeys) {
         RegistryRenameSupport.dropForeignKeysOntoTheRegistry(su);
         for (var key : CHUNKS.getKeys()) {
-            if (!key.getFields().contains(CHUNKS.COLLECTION)) continue;
+            if (!dropChunkKeys || !key.getFields().contains(CHUNKS.COLLECTION)) continue;
             for (var fk : key.getReferences()) {
                 su.alterTable(fk.getTable()).dropConstraintIfExists(fk.getName()).execute();
             }
@@ -40,5 +49,16 @@ public final class LatchedRename {
         if (CompletionCheck.readLatch(su, CompletionCheck.GATE3).isEmpty()) {
             CompletionCheck.insertLatch(su, CompletionCheck.GATE3, "test-engine", false);
         }
+        dev.nexus.service.db.RegistryLive.resetForTest();   // a decision cached while the latch row was absent is read again at once, not within the second
+    }
+
+    /**
+     * Takes the latch row away again and clears the per-database latch decision cache ({@link RegistryLive#resetForTest}), for a class whose OTHER tests
+     * need the store as it was before the latch and which latches around one rename test ({@link #latch}, the rename, then this in a finally). The foreign
+     * keys {@link #latch} dropped stay dropped: nothing puts them back, and a test that needs them is on its own store. Superuser context.
+     */
+    public static void unlatch(DSLContext su) {
+        su.deleteFrom(org.jooq.impl.DSL.table(org.jooq.impl.DSL.name("nexus", "rdr229_gate_latch"))).execute();
+        dev.nexus.service.db.RegistryLive.resetForTest();
     }
 }

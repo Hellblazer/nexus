@@ -48,8 +48,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * of a manifest purge), {@code ReembedJobRepository.reenter} and the earlier-job mark of {@code startMarking}.
  *
  * <p><b>Verb race</b> (an in-flight writer, which holds its registry row {@code FOR KEY SHARE}, against a verb that takes the row
- * {@code FOR UPDATE}): {@code ChashRepository.renameCollection} must wait for the writer, which it did not; and the span clear
- * ({@code DepartedWriterSpans.update}) must wait for a verb holding the row of the collection whose chunk rows it rewrites.
+ * {@code FOR UPDATE}): the span clear ({@code DepartedWriterSpans.update}) must wait for a verb holding the row of the collection whose
+ * chunk rows it rewrites. ({@code ChashRepository.renameCollection} used to wait for such a writer too; its name-path re-home is retired,
+ * RDR-229 P4.0 stage B, and the test now pins its refusal before the latch.)
  *
  * <p>The one-row rename is not on this base, so the superuser does what it does ({@code RenameGapSeededChildRowsTest}): every foreign key
  * that references a name-bearing registry key goes, on this class's own database, and the registry row takes its new label in place.
@@ -408,16 +409,21 @@ class Rdr229Row14ReembedRenameGapTest {
 
     // ── ChashRepository.renameCollection against an in-flight writer ────────
 
+    /**
+     * The chash re-home waited for an in-flight writer of the old collection by taking the registry row FOR UPDATE. That is the name path, which
+     * RDR-229 P4.0 stage B retired: before the gate 3 latch the rename is refused naming the latch (before it reads a row, so there is nothing to
+     * wait for), and past it the per-store rename is a no-op after the registry's one-row rename, which waits for a writer in
+     * {@code Rdr229P37OneRowLockOrderTest}. A writer holding the old row does not change the answer, and the chunk keeps its collection.
+     */
     @Timeout(60)
     @Test
-    void chashRename_waitsForAnInFlightWriterOfTheOldCollection_thenFollowsIt() throws Exception {
+    void chashRename_beforeTheLatch_isRefusedNamingTheLatch_evenWithAnInFlightWriter_andChangesNothing() throws Exception {
         String oldName = registered("chashold");
         String newName = registered("chashnew");
         String hex = hexOf("row14 chash rename " + oldName);
         su(ctx -> { PgContainerHelper.insertChunks(ctx, T, oldName, List.of(hex), List.of("row14 chash chunk"), List.of(new float[384]),
             List.of(Map.<String, Object>of())); return null; });
         var chash = new ChashRepository(scope);
-        CollectionTombstones.setRowLockTimeoutMsForTests("700");
         try (Connection writer = pg.createConnection("")) {
             writer.setAutoCommit(false);
             // an in-flight writer: it holds the old collection's registry row FOR KEY SHARE, as every writer does for the whole of its transaction
@@ -425,18 +431,17 @@ class Rdr229Row14ReembedRenameGapTest {
                 .where(CATALOG_COLLECTIONS.TENANT_ID.eq(T)).and(CATALOG_COLLECTIONS.NAME.eq(oldName)).forKeyShare().fetch();
             try {
                 assertThatThrownBy(() -> chash.renameCollection(T, oldName, newName))
-                    .as("the rename took the row FOR UPDATE and waited for the writer, up to its bound; it did not run past it")
-                    .isInstanceOf(RenameBusyException.class);
+                    .isInstanceOf(RenameRefusedException.class)
+                    .hasMessageContaining("a collection rename is refused until gate 3 has latched");
                 assertThat(chunkCollection(hex)).as("and changed nothing").isEqualTo(oldName);
             } finally {
                 writer.rollback();
             }
-        } finally {
-            CollectionTombstones.setRowLockTimeoutMsForTests(null);
         }
-
-        assertThat(chash.renameCollection(T, oldName, newName)).as("the writer is done: the rename goes through").isEqualTo(1);
-        assertThat(chunkCollection(hex)).isEqualTo(newName);
+        assertThatThrownBy(() -> chash.renameCollection(T, oldName, newName))
+            .as("the writer is done: the rename is still refused, it never waited on a row")
+            .isInstanceOf(RenameRefusedException.class);
+        assertThat(chunkCollection(hex)).isEqualTo(oldName);
     }
 
     private String chunkCollection(String hex) throws Exception {

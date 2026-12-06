@@ -37,8 +37,8 @@ import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * RDR-229 P3.5a, linda's "live at commit" ruling (bead nexus-p2m1x.23): every verb that RETIRES a registry row (the catalog rename's name
- * body and the collection supersede) takes, in this order, the rename lock shared, the old registry row {@code FOR UPDATE} (the
+ * RDR-229 P3.5a, linda's "live at commit" ruling (bead nexus-p2m1x.23): every verb that RETIRES a registry row (the catalog rename and the
+ * collection supersede) takes, in this order, the rename lock shared, the old registry row {@code FOR UPDATE} (the
  * target's too when a rename revives or retires it, in {@code collection_id} order), and only then does any chunk, manifest or child-row
  * work. A writer holds {@code FOR KEY SHARE} on the registry row it writes under (the registry check every write transaction runs
  * first takes it, by id through the request carrier and by label through the memoised in-transaction read, and the foreign key takes it
@@ -49,6 +49,11 @@ import static org.assertj.core.api.Assertions.assertThat;
  * work includes the writer's row. (ii) The reverse order: the verb holds X {@code FOR UPDATE} and is parked later in its own
  * transaction; a writer that then asks for X's key share waits, and when the verb commits it reads the RETIRED row, which is what the
  * engine answers 409 {@code collection_superseded} from, and writes nothing into it.
+ *
+ * <p>RDR-229 P4.0 stage B (nexus-p2m1x.34) retired the name path of the rename, so the rename tests run on a store at the gate 3 latch, where the
+ * rename is the one-row rename: the registry row takes the new label and keeps its {@code collection_id}, no tombstone is left and no child row is
+ * rewritten, so a writer's row is the renamed row's by id and a writer that asks for the old label finds no row. The lock order is the same, and so are
+ * the waits these tests order by; what they assert about the outcome is what the one-row rename does. The supersede tests run on the store as it was.
  *
  * <p>No timing is assumed: each step goes on only when the database shows the other side waiting (pg_stat_activity), and the verb is
  * parked by a lock the test holds (an advisory lock the rename takes next, or the row its supersede rewrites last).
@@ -64,10 +69,24 @@ class RetiringVerbsLiveAtCommitTest {
     HikariDataSource svcDs;
     ExecutorService pool;
     CatalogRepository repo;
+    /** The repository the rename tests use: a store at the gate 3 latch, the real one-row catalog rename (RDR-229 P4.0 stage B). */
+    CatalogRepository renameRepo;
     final AtomicInteger n = new AtomicInteger();
 
     /** Every retry {@code DeadlockRetry} made while a test ran: the belt turns a 40P01 into a clean answer, so each test asserts none. */
     private final java.util.concurrent.ConcurrentLinkedQueue<String> retries = new java.util.concurrent.ConcurrentLinkedQueue<>();
+
+    @org.junit.jupiter.api.BeforeEach
+    void latchForTheRenameTests(org.junit.jupiter.api.TestInfo info) {
+        if (!info.getTestMethod().orElseThrow().getName().contains("Supersede")) {
+            su(ctx -> { LatchedRename.latch(ctx); return null; });
+        }
+    }
+
+    @org.junit.jupiter.api.AfterEach
+    void unlatch() {
+        su(ctx -> { LatchedRename.unlatch(ctx); return null; });
+    }
 
     @org.junit.jupiter.api.BeforeEach
     void listenForRetries() {
@@ -105,6 +124,7 @@ class RetiringVerbsLiveAtCommitTest {
         pool = Executors.newFixedThreadPool(3);
         repo = new CatalogRepository(new TenantScope(svcDs), Gate3.never(),
             new RenameGuard(() -> Missing.NAME_KEY_DROP_MOVE, OneRowRename.failClosed()));
+        renameRepo = new CatalogRepository(new TenantScope(svcDs), () -> true, LatchedRename.guard());
     }
 
     @AfterAll
@@ -159,6 +179,27 @@ class RetiringVerbsLiveAtCommitTest {
         return su(ctx -> ctx.fetchCount(CHUNKS, CHUNKS.TENANT_ID.eq(TENANT).and(CHUNKS.COLLECTION.eq(collection))));
     }
 
+    private long idOf(String name) {
+        return su(ctx -> ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.NAME.eq(name)).fetchOne(CATALOG_COLLECTIONS.COLLECTION_ID));
+    }
+
+    /** The label of the registry row with this id now, or null when no row has it. */
+    private String nameOfId(long id) {
+        return su(ctx -> ctx.select(CATALOG_COLLECTIONS.NAME).from(CATALOG_COLLECTIONS)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(id)).fetchOne(CATALOG_COLLECTIONS.NAME));
+    }
+
+    /** How many registry rows carry this label: a one-row rename leaves none under the old one (no tombstone). */
+    private int rowsNamed(String name) {
+        return su(ctx -> ctx.fetchCount(CATALOG_COLLECTIONS, CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT).and(CATALOG_COLLECTIONS.NAME.eq(name))));
+    }
+
+    /** The chunks that belong to the registry row with this id, whatever label their name column carries. */
+    private int chunksOfId(long id) {
+        return su(ctx -> ctx.fetchCount(CHUNKS, CHUNKS.TENANT_ID.eq(TENANT).and(CHUNKS.COLLECTION_ID.eq(id))));
+    }
+
     private String supersededBy(String name) {
         return su(ctx -> ctx.select(CATALOG_COLLECTIONS.SUPERSEDED_BY).from(CATALOG_COLLECTIONS)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.NAME.eq(name))
@@ -199,28 +240,30 @@ class RetiringVerbsLiveAtCommitTest {
 
     @Timeout(120)
     @Test
-    void aRenameWaitsForAWriterInFlightOnItsSource_andTheRepointIncludesTheWritersRow() throws Exception {
+    void aRenameWaitsForAWriterInFlightOnItsSource_andTheWritersRowIsTheRenamedRowsById() throws Exception {
         String x = registered("rn-i-x");
         String y = label("rn-i-y");
+        long id = idOf(x);
         Future<?> rename;
         try (Connection w = pg.createConnection("")) {
             w.setAutoCommit(false);
             DSLContext wc = DSL.using(w, SQLDialect.POSTGRES);
             keyShare(wc, x);
             writeChunk(wc, x);   // the writer's row, not committed
-            rename = pool.submit(() -> repo.renameCollection(TENANT, x, y));
+            rename = pool.submit(() -> renameRepo.renameCollection(TENANT, x, y));
             try {
                 awaitWaiting(Wait.ROW, 1, rename, "the rename waits for the writer's key share on " + x);
                 assertThat(rename.isDone()).as("the rename waits for the writer").isFalse();
+                assertThat(nameOfId(id)).as("and has not renamed under the writer").isEqualTo(x);
             } finally {
                 w.commit();
             }
         }
         rename.get(60, TimeUnit.SECONDS);
 
-        assertThat(chunksNamed(y)).as("the repoint includes the writer's row").isEqualTo(1);
-        assertThat(chunksNamed(x)).as("nothing is left under the retired label").isZero();
-        assertThat(supersededBy(x)).as("the source is the tombstone of the target").isEqualTo(y);
+        assertThat(nameOfId(id)).as("the row keeps its id and takes the new label").isEqualTo(y);
+        assertThat(chunksOfId(id)).as("the writer's row is the renamed row's, by id: nothing was rewritten for it").isEqualTo(1);
+        assertThat(rowsNamed(x)).as("no tombstone is left under the old label").isZero();
     }
 
     @Timeout(120)
@@ -252,23 +295,25 @@ class RetiringVerbsLiveAtCommitTest {
 
     @Timeout(120)
     @Test
-    void aWriterArrivingWhileARenameHoldsTheSourceWaits_thenReadsTheRetiredRow_andWritesNothingIntoIt() throws Exception {
+    void aWriterArrivingWhileARenameHoldsTheSourceWaits_thenFindsNoRowUnderTheOldLabel_andWritesNothingIntoIt() throws Exception {
         String x = registered("rn-ii-x");
         String y = label("rn-ii-y");
-        su(ctx -> {
-            writeChunk(ctx, x);   // a chunk of X, committed: the rename's re-home rewrites it, in its child-row phase
-            return null;
-        });
+        long id = idOf(x);
+        // a note document of X: the rename rewrites its source URI in its child-row phase, AFTER it holds X's registry row FOR UPDATE
+        renameRepo.upsertDocument(TENANT, java.util.Map.of("tumbler", "1.1.7001", "title", "note", "content_type", "knowledge",
+            "physical_collection", x, "source_uri", "nx-note://" + x + "/note-1"));
         Future<?> rename;
         Future<String> writer;
         try (Connection gate = pg.createConnection("")) {
             gate.setAutoCommit(false);
-            // X's chunk row held FOR UPDATE parks the rename at its chunk re-home, AFTER it took the gates and X's registry row
-            DSL.using(gate, SQLDialect.POSTGRES).select(CHUNKS.CHASH).from(CHUNKS)
-                .where(CHUNKS.TENANT_ID.eq(TENANT)).and(CHUNKS.COLLECTION.eq(x)).forUpdate().fetch();
-            rename = pool.submit(() -> repo.renameCollection(TENANT, x, y));
+            // the document row held FOR UPDATE parks the rename at that rewrite, after it took the gates and X's registry row
+            DSL.using(gate, SQLDialect.POSTGRES).select(dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENTS.TUMBLER)
+                .from(dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENTS)
+                .where(dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENTS.TENANT_ID.eq(TENANT))
+                .and(dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENTS.TUMBLER.eq("1.1.7001")).forUpdate().fetch();
+            rename = pool.submit(() -> renameRepo.renameCollection(TENANT, x, y));
             try {
-                awaitWaiting(Wait.ROW, 1, rename, "the rename parks on X's chunk row");
+                awaitWaiting(Wait.ROW, 1, rename, "the rename parks on X's note document");
                 writer = pool.submit(writerSeeing(x));
                 awaitWaiting(Wait.ROW, 2, writer, "the writer waits for the key share on " + x);
                 assertThat(writer.isDone()).as("the writer waits for the verb").isFalse();
@@ -279,9 +324,11 @@ class RetiringVerbsLiveAtCommitTest {
         }
         rename.get(60, TimeUnit.SECONDS);
 
-        assertThat(writer.get(60, TimeUnit.SECONDS)).as("the writer reads the retired row: the successor's label, the 409's input").isEqualTo(y);
-        assertThat(chunksNamed(x)).as("nothing was written into the retired row: the chunk moved to Y").isZero();
-        assertThat(chunksNamed(y)).as("the rename's re-home had X's chunk, and the writer added none").isEqualTo(1);
+        assertThat(writer.get(60, TimeUnit.SECONDS)).as("the writer for the old label finds no row (and not a retired one): no successor label to answer").isNull();
+        assertThat(chunksNamed(x)).as("nothing was written into the old label").isZero();
+        assertThat(chunksOfId(id)).as("and nothing under the renamed row's id").isZero();
+        assertThat(nameOfId(id)).as("by id the row is there under the new label").isEqualTo(y);
+        assertThat(rowsNamed(x)).as("no tombstone").isZero();
     }
 
     @Timeout(120)
@@ -326,13 +373,14 @@ class RetiringVerbsLiveAtCommitTest {
      * queue for its gate behind the sweep, and the writer's key share would wait for the rename: writer, rename and sweep in a cycle,
      * which Postgres breaks with a deadlock and {@code DeadlockRetry} retries. In the canonical order the rename waits at the gate
      * with no row locked, the writer's key share goes through and it commits, the sweep takes and drops the gate, and the rename then
-     * completes with the writer's row in its repoint. The test asserts no retry fired.
+     * completes, the writer's row being the renamed row's by id. The test asserts no retry fired.
      */
     @Timeout(120)
     @Test
     void aSweepQueuedForTheExclusiveGate_closesNoCycleBetweenAWriterAndARename() throws Exception {
         String x = registered("cy-x");
         String y = label("cy-y");
+        long id = idOf(x);
         Future<?> sweep;
         Future<?> rename;
         try (Connection w = pg.createConnection("")) {
@@ -348,7 +396,7 @@ class RetiringVerbsLiveAtCommitTest {
                 return null;
             });
             awaitWaiting(Wait.ADVISORY, 1, sweep, "the sweep queues for the exclusive gate of " + x);
-            rename = pool.submit(() -> repo.renameCollection(TENANT, x, y));
+            rename = pool.submit(() -> renameRepo.renameCollection(TENANT, x, y));
             awaitWaiting(Wait.ADVISORY, 2, rename, "the rename queues for the gate behind the sweep");
 
             keyShare(wc, x);   // in the canonical order the rename holds no row yet, so this does not wait
@@ -360,30 +408,29 @@ class RetiringVerbsLiveAtCommitTest {
 
         assertThat(dev.nexus.service.db.DeadlockRetry.lastRetriedContext()).as("no deadlock, so this rename's transaction was not retried")
             .isNotEqualTo("catalog.renameCollection " + x);
-        assertThat(chunksNamed(y)).as("the rename's repoint includes the writer's row").isEqualTo(1);
-        assertThat(supersededBy(x)).isEqualTo(y);
+        assertThat(chunksOfId(id)).as("the writer's row is the renamed row's, by id").isEqualTo(1);
+        assertThat(nameOfId(id)).isEqualTo(y);
     }
 
-    // ---- a rename onto a tombstone locks both rows, in collection_id order, and revives the target ------------------------
+    // ---- a rename onto a tombstone locks both rows, in collection_id order, and takes the target's label ----------------------
 
     /**
-     * X is retired by a rename to Y, so Y has the higher id; renaming Y back onto X revives the tombstone X (the lower id). A writer
-     * holds Y's key share, so the rename takes X {@code FOR UPDATE} first (the lower id) and then waits on Y; a second reader of X's key
-     * share then waits too, which shows X was locked while the rename waited on Y. When the writer commits the rename completes and
-     * X is live again.
+     * X is a retired, empty row (a tombstone) with the LOWER id; a live Y with the higher id is renamed onto X's label. The one-row rename deletes the
+     * empty tombstone and gives Y's row the label. It locks both rows in one statement in {@code collection_id} order, so with a writer holding Y's key
+     * share it takes X {@code FOR UPDATE} first (the lower id) and then waits on Y; a reader of X's key share then waits too, which shows X was locked
+     * while the rename waited on Y. When the writer commits the rename completes: X's row is gone, Y's row (same id) carries X's label.
      */
     @Timeout(120)
     @Test
-    void aRenameOntoATombstoneLocksBothRowsInIdOrder_andRevivesTheTarget() throws Exception {
+    void aRenameOntoATombstoneLocksBothRowsInIdOrder_andTheRenamedRowTakesTheLabel() throws Exception {
         // X sorts AFTER Y by label and has the LOWER id: locking by label order instead of id order would lock Y first and this goes red
         String x = registered("rv-z");
-        String y = label("rv-a");
-        repo.renameCollection(TENANT, x, y);   // X is now the tombstone of Y; Y was minted after X, so it has the higher id
-        assertThat(supersededBy(x)).isEqualTo(y);
-        long idX = su(ctx -> ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
-            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.NAME.eq(x)).fetchOne(CATALOG_COLLECTIONS.COLLECTION_ID));
-        long idY = su(ctx -> ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
-            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.NAME.eq(y)).fetchOne(CATALOG_COLLECTIONS.COLLECTION_ID));
+        String y = registered("rv-a");
+        String o = registered("rv-o");
+        renameRepo.supersedeCollection(TENANT, x, o, null);   // X is now an empty tombstone naming O; Y was minted after X, so it has the higher id
+        assertThat(supersededBy(x)).isEqualTo(o);
+        long idX = idOf(x);
+        long idY = idOf(y);
         assertThat(idX).as("guard: the tombstone has the lower id").isLessThan(idY);
 
         Future<?> rename;
@@ -391,7 +438,7 @@ class RetiringVerbsLiveAtCommitTest {
         try (Connection w = pg.createConnection("")) {
             w.setAutoCommit(false);
             keyShare(DSL.using(w, SQLDialect.POSTGRES), y);   // a writer in flight on the source
-            rename = pool.submit(() -> repo.renameCollection(TENANT, y, x));
+            rename = pool.submit(() -> renameRepo.renameCollection(TENANT, y, x));
             try {
                 awaitWaiting(Wait.ROW, 1, rename, "the rename waits for the writer on " + y);
                 reader = pool.submit(writerSeeing(x));
@@ -403,9 +450,11 @@ class RetiringVerbsLiveAtCommitTest {
         }
         rename.get(60, TimeUnit.SECONDS);
 
-        assertThat(reader.get(60, TimeUnit.SECONDS)).as("the reader saw X after the revive: live").isEmpty();
-        assertThat(supersededBy(x)).as("the tombstone is revived").isEmpty();
-        assertThat(supersededBy(y)).as("the source is retired onto it").isEqualTo(x);
+        assertThat(reader.get(60, TimeUnit.SECONDS)).as("the reader never got a retired row's successor: the tombstone it waited on is deleted").isNull();
+        assertThat(nameOfId(idX)).as("the empty tombstone is deleted").isNull();
+        assertThat(nameOfId(idY)).as("the source row keeps its id and takes the label").isEqualTo(x);
+        assertThat(rowsNamed(y)).as("nothing is left under the source's old label").isZero();
+        assertThat(supersededBy(x)).as("and the label is live").isEmpty();
     }
 
     // ---- the supersede: the rename lock, and the successor's row too ------------------------------------------------------
@@ -478,11 +527,12 @@ class RetiringVerbsLiveAtCommitTest {
         var attrs = su(ctx -> ctx.select(CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION).from(CATALOG_COLLECTIONS)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.NAME.eq(x)).fetchOne());
         String newOwner = "tl-owner-y";
+        long id = idOf(x);
         Future<?> rename;
         try (Connection holder = pg.createConnection("")) {
             holder.setAutoCommit(false);
             DSL.using(holder, SQLDialect.POSTGRES).select(tupleLock(newOwner, attrs.value1(), attrs.value2())).fetch();
-            rename = pool.submit(() -> repo.renameCollection(TENANT, x, y, null, "knowledge", newOwner));
+            rename = pool.submit(() -> renameRepo.renameCollection(TENANT, x, y, null, "knowledge", newOwner));
             try {
                 awaitWaiting(Wait.ADVISORY, 1, rename, "the rename waits for the new row's tuple lock");
                 su(ctx -> ctx.select(CATALOG_COLLECTIONS.NAME).from(CATALOG_COLLECTIONS)
@@ -492,7 +542,8 @@ class RetiringVerbsLiveAtCommitTest {
             }
         }
         rename.get(60, TimeUnit.SECONDS);
-        assertThat(supersededBy(x)).as("the rename went through once the tuple lock was free").isEqualTo(y);
+        assertThat(nameOfId(id)).as("the rename went through once the tuple lock was free").isEqualTo(y);
+        assertThat(rowsNamed(x)).as("and left no tombstone").isZero();
     }
 
     // ---- a writer arrives while the verb is queued behind a holder; the verb's bound --------------------------------------
@@ -500,7 +551,7 @@ class RetiringVerbsLiveAtCommitTest {
     /**
      * The observed fairness (the engine run of this test is green): a new {@code FOR KEY SHARE} locker JOINS a row while a
      * {@code FOR UPDATE} waits for the earlier holder, it does not queue behind the verb. So the verb waits for BOTH writers, and its
-     * repoint includes both rows. The second writer's key share does not wait (a 3 s lock bound on it makes the test fail rather than
+     * renamed row holds both writers' rows. The second writer's key share does not wait (a 3 s lock bound on it makes the test fail rather than
      * hang if it did). This is why a verb can be starved by overlapping writers, and why it carries a bound.
      */
     @Timeout(120)
@@ -508,6 +559,7 @@ class RetiringVerbsLiveAtCommitTest {
     void aWriterArrivingWhileTheVerbIsQueuedBehindAHolderJoinsIt_andTheVerbWaitsForBoth() throws Exception {
         String x = registered("qq-x");
         String y = label("qq-y");
+        long id = idOf(x);
         Future<?> rename;
         try (Connection w1 = pg.createConnection(""); Connection w2 = pg.createConnection("")) {
             w1.setAutoCommit(false);
@@ -516,7 +568,7 @@ class RetiringVerbsLiveAtCommitTest {
             DSLContext c2 = DSL.using(w2, SQLDialect.POSTGRES);
             keyShare(c1, x);
             writeChunk(c1, x);
-            rename = pool.submit(() -> repo.renameCollection(TENANT, x, y));
+            rename = pool.submit(() -> renameRepo.renameCollection(TENANT, x, y));
             awaitWaiting(Wait.ROW, 1, rename, "the rename queues behind the first writer");
             c2.select(DSL.function("set_config", String.class, DSL.val("lock_timeout"), DSL.val("3000"), DSL.val(true))).fetch();
             keyShare(c2, x);   // joins: does not wait behind the queued FOR UPDATE
@@ -528,8 +580,8 @@ class RetiringVerbsLiveAtCommitTest {
             w2.commit();
         }
         rename.get(60, TimeUnit.SECONDS);
-        assertThat(chunksNamed(y)).as("the repoint includes both writers' rows").isEqualTo(2);
-        assertThat(chunksNamed(x)).isZero();
+        assertThat(chunksOfId(id)).as("both writers' rows are the renamed row's, by id").isEqualTo(2);
+        assertThat(nameOfId(id)).isEqualTo(y);
     }
 
     /**
@@ -550,7 +602,7 @@ class RetiringVerbsLiveAtCommitTest {
                 holder.setAutoCommit(false);
                 keyShare(DSL.using(holder, SQLDialect.POSTGRES), x);   // one writer, still in flight when the bound passes
                 started = System.nanoTime();
-                rename = pool.submit(() -> repo.renameCollection(TENANT, x, y));
+                rename = pool.submit(() -> renameRepo.renameCollection(TENANT, x, y));
                 Throwable failure = null;
                 try {
                     rename.get(30, TimeUnit.SECONDS);   // the holder has not committed: only the bound can end the wait
@@ -592,7 +644,7 @@ class RetiringVerbsLiveAtCommitTest {
             w.setAutoCommit(false);
             DSLContext wc = DSL.using(w, SQLDialect.POSTGRES);
             keyShare(wc, x);
-            rename = pool.submit(() -> repo.renameCollection(TENANT, x, y));
+            rename = pool.submit(() -> renameRepo.renameCollection(TENANT, x, y));
             try {
                 awaitWaiting(Wait.ROW, 1, rename, "the rename waits for the writer");
                 wc.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.OWNER_ID, "changed-while-waiting")
@@ -608,18 +660,25 @@ class RetiringVerbsLiveAtCommitTest {
             failure = e.getCause();
         }
         assertThat(failure).as("the rename is refused").isInstanceOf(CatalogRepository.CollectionMergeRefused.class)
-            .hasMessageContaining("changed while this rename waited");
-        assertThat(supersededBy(x)).as("nothing was renamed").isEmpty();
+            .hasMessageContaining("changed attributes while this one ran");
+        assertThat(supersededBy(x)).as("nothing was renamed: X is live").isEmpty();
+        assertThat(rowsNamed(y)).as("and Y was not registered").isZero();
     }
 
-    /** A writer: key share on the row first, and a row written only when the row is still live. */
+    /**
+     * A writer: key share on the row of the label first, and a row written only when that row is live. Answers the row's {@code superseded_by} (the
+     * retired row's successor, the 409's input), and null when the label has NO row to lock: after a one-row rename the old label names nothing.
+     */
     private Callable<String> writerSeeing(String x) {
         return () -> {
             try (Connection c = pg.createConnection("")) {
                 c.setAutoCommit(false);
                 DSLContext ctx = DSL.using(c, SQLDialect.POSTGRES);
-                String retiredTo = keyShare(ctx, x);
-                if (retiredTo == null || retiredTo.isEmpty()) {
+                var rows = ctx.select(CATALOG_COLLECTIONS.SUPERSEDED_BY).from(CATALOG_COLLECTIONS)
+                    .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.NAME.eq(x))
+                    .forKeyShare().fetch(CATALOG_COLLECTIONS.SUPERSEDED_BY);
+                String retiredTo = rows.isEmpty() ? null : rows.get(0);
+                if (!rows.isEmpty() && (retiredTo == null || retiredTo.isEmpty())) {
                     writeChunk(ctx, x);   // live: the write goes ahead
                 }
                 c.commit();

@@ -545,10 +545,23 @@ class LifecycleFromRowTest extends AtomicWriteTestBase {
 
         assertThatThrownBy(() -> repo.renameCollection(t, q, col("b4n")))
             .satisfies(e -> assertNamesTheSanctionedVerbs(e, q));
-        Map<String, Integer> counts = repo.renameCollection(t, l, target);
+        // The admitted rename is the one-row rename (P4.0 stage B retired the name path), which runs only past the latch: this test brings the store
+        // there for the one call and takes the latch row away again, so the class's other tests meet the store they were written for.
+        try (Connection su = pg.createConnection("")) {
+            LatchedRename.latch(org.jooq.impl.DSL.using(su, org.jooq.SQLDialect.POSTGRES), false);   // keeps fk_catalog_chunks_chunk, which this class's delete tests defer
+        }
+        try {
+            var latched = new dev.nexus.service.db.CatalogRepository(tenantScope, () -> true, LatchedRename.guard());
+            Map<String, Integer> counts = latched.renameCollection(t, l, target);
 
-        assertThat(counts).containsKey("catalog_collections_superseded");
-        assertThat(state(t, target)).isEqualTo("live");
+            assertThat(counts).containsKey("catalog_collections_renamed");
+            assertThat(counts.get("catalog_collections_renamed")).as("the row was admitted and its label changed").isEqualTo(1);
+            assertThat(state(t, target)).isEqualTo("live");
+        } finally {
+            try (Connection su = pg.createConnection("")) {
+                LatchedRename.unlatch(org.jooq.impl.DSL.using(su, org.jooq.SQLDialect.POSTGRES));
+            }
+        }
     }
 
     @Test

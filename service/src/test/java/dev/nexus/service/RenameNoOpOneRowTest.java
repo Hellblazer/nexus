@@ -12,6 +12,7 @@ import dev.nexus.service.db.OneRowRename;
 import dev.nexus.service.db.RenameGuard;
 import dev.nexus.service.db.RenameNoOpActivity;
 import dev.nexus.service.db.RenameNotInRegistryException;
+import dev.nexus.service.db.RenameRefusedException;
 import dev.nexus.service.db.TaxonomyRepository;
 import dev.nexus.service.db.TelemetryRepository;
 import dev.nexus.service.db.TenantScope;
@@ -52,7 +53,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * dropped first, as {@code CollectionDeleteScopeByIdTest} does). Every table a store's name body would touch is compared by {@code xmin}
  * before and after: an UPDATE of any row, even to the same values, writes a new row version, so an equal {@code xmin} list means no
  * row was written. The quarantine retag rows of the chash rename and the queued aspect task bodies are not seeded here.
- * The control is the same call before the latch, which rewrites as it did before.
+ * The control is the same call before the latch, which is refused naming the latch and writes nothing (the name path is retired, P4.0 stage B).
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class RenameNoOpOneRowTest {
@@ -77,11 +78,8 @@ class RenameNoOpOneRowTest {
     /** Main's readiness input. */
     final AtomicReference<Missing> readiness = new AtomicReference<>(Missing.NAME_KEY_DROP_MOVE);
 
-    /**
-     * One per-store rename: its call, every table (with its name column) its name body would touch, and the ones it rewrites by an
-     * explicit UPDATE (the rest follow by foreign key cascade, which the one-row simulation has dropped).
-     */
-    private record Store(String name, BiFunction<String, String, Object> rename, Map<String, String> touched, List<String> direct) { }
+    /** One per-store rename: its call, and every table (with its name column) its name body would touch. */
+    private record Store(String name, BiFunction<String, String, Object> rename, Map<String, String> touched) { }
 
     private List<Store> stores;
 
@@ -116,18 +114,15 @@ class RenameNoOpOneRowTest {
         stores = List.of(
             new Store("chash", (o, nw) -> chash.renameCollection(TENANT, o, nw),
                 Map.of("chunks", "collection", "catalog_document_chunks", "collection", "chunk_orphaned_at", "collection",
-                    "topic_assignments", "source_collection"),
-                List.of("chunks", "catalog_document_chunks")),
+                    "topic_assignments", "source_collection")),
             new Store("taxonomy", (o, nw) -> taxonomy.renameCollection(TENANT, o, nw),
-                Map.of("topics", "collection", "taxonomy_meta", "collection", "topic_assignments", "source_collection"),
-                List.of("topics", "taxonomy_meta", "topic_assignments")),
+                Map.of("topics", "collection", "taxonomy_meta", "collection", "topic_assignments", "source_collection")),
             new Store("telemetry", (o, nw) -> telemetry.renameCollection(TENANT, o, nw),
-                Map.of("search_telemetry", "collection", "hook_failures", "collection"),
-                List.of("search_telemetry", "hook_failures")),
+                Map.of("search_telemetry", "collection", "hook_failures", "collection")),
             new Store("aspects", (o, nw) -> aspects.renameAspectCollection(TENANT, o, nw),
-                Map.of("document_aspects", "collection"), List.of("document_aspects")),
+                Map.of("document_aspects", "collection")),
             new Store("highlights", (o, nw) -> aspects.renameHighlightsCollection(TENANT, o, nw),
-                Map.of("document_highlights", "collection"), List.of("document_highlights")));
+                Map.of("document_highlights", "collection")));
     }
 
     @AfterAll
@@ -210,13 +205,6 @@ class RenameNoOpOneRowTest {
             return !m.isEmpty() && m.values().stream().allMatch(v -> v instanceof Integer i && i == 0);
         }
         throw new AssertionError("an unexpected answer shape: " + counts);
-    }
-
-    private static boolean someChanged(Object counts) {
-        if (counts instanceof Integer i) {
-            return i > 0;
-        }
-        return counts instanceof Map<?, ?> m && m.values().stream().anyMatch(v -> v instanceof Integer i && i > 0);
     }
 
     private static void assertKeySet(Store s, Object answer) {
@@ -344,28 +332,33 @@ class RenameNoOpOneRowTest {
         }
     }
 
-    // ---- the control: before the latch the same call rewrites, as it did ------------------------------------------------
+    // ---- the control: before the latch the same call is refused, and writes nothing ---------------------------------------------
 
+    /**
+     * RDR-229 P4.0 stage B (nexus-p2m1x.34) retired the name path, so the control is no longer a call that rewrites: before the latch each per-store
+     * rename is refused naming the latch ({@code gate3_latch}) and changes nothing (the same {@code xmin} list, no row under the new label, no no-op
+     * counted). The latch row is the only thing that turns the refusal into the no-op above.
+     */
     @Test
-    void beforeTheLatch_theSameCallRewritesTheNameColumnsAsToday() {
+    void beforeTheLatch_theSameCallIsRefusedNamingTheLatch_andChangesNothing() {
         dropNameKeys();   // whatever order the tests run in, the foreign keys are as the one-row tests leave them
         for (Store s : stores) {
             String from = seeded(s.name() + "-c");
-            String to = registered(s.name() + "-d");   // the primitives re-point rows at a registered target, as their callers register it
+            String to = registered(s.name() + "-d");
+            Map<String, List<String>> before = snapshot(s);
             long noops = RenameNoOpActivity.total();
-            s.direct().forEach(table -> assertThat(rowsNamed(table, s.touched().get(table), from))
-                .as("%s: non-vacuity: %s holds a row under the old label", s.name(), table).isPositive());
 
-            Object answer = s.rename().apply(from, to);
+            assertThatThrownBy(() -> s.rename().apply(from, to)).as("%s: no latch row, no rename", s.name())
+                .satisfies(t -> {
+                    assertThat(t).as("%s: the typed refusal, got %s", s.name(), t).isInstanceOf(RenameRefusedException.class);
+                    assertThat(((RenameRefusedException) t).missing()).as("%s: it names the latch", s.name()).isEqualTo(Missing.GATE3_LATCH);
+                });
 
-            assertThat(someChanged(answer)).as("%s: rows changed, got %s", s.name(), answer).isTrue();
-            assertKeySet(s, answer);
-            s.direct().forEach(table -> {
-                String column = s.touched().get(table);
-                assertThat(rowsNamed(table, column, from)).as("%s: %s no longer names the old label", s.name(), table).isZero();
-                assertThat(rowsNamed(table, column, to)).as("%s: %s names the new label", s.name(), table).isPositive();
+            s.touched().forEach((table, column) -> {
+                assertThat(versions(table, column)).as("%s: %s is untouched", s.name(), table).isEqualTo(before.get(table));
+                assertThat(rowsNamed(table, column, to)).as("%s: nothing in %s was filed under the new label", s.name(), table).isZero();
             });
-            assertThat(RenameNoOpActivity.total()).as("%s: the name path is not a no-op", s.name()).isEqualTo(noops);
+            assertThat(RenameNoOpActivity.total()).as("%s: a refusal is not a no-op", s.name()).isEqualTo(noops);
         }
     }
 }

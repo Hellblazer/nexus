@@ -2028,28 +2028,8 @@ class CatalogRepositoryTest {
             .isEqualTo("dead3-6pbwx");
     }
 
-    /**
-     * nexus-6pbwx: a knowledge collection's owner is its subject, not its documents'
-     * tumbler. Knowledge documents live under 1.1, so deriving from them would overwrite
-     * every subject with 1-1. A rename keeps taking the owner the client derived from the
-     * new name.
-     */
-    @Test @Order(60)
-    void collectionOwner_knowledgeOwnerStaysTheSubject() {
-        String name = "knowledge__distributed-systems__voyage-context-3__v1";
-        registerColl(TENANT_OWN, name, "knowledge", "distributed-systems");
-        putDoc(TENANT_OWN, "1.1.501", "knowledge", name);
-        putDoc(TENANT_OWN, "1.1.502", "knowledge", name);
-        assertThat(ownerOf(TENANT_OWN, name)).as("document registration").isEqualTo("distributed-systems");
-        registerColl(TENANT_OWN, name, "knowledge", "distributed-systems");
-        assertThat(ownerOf(TENANT_OWN, name)).as("re-registration").isEqualTo("distributed-systems");
-
-        String renamed = "knowledge__consensus__voyage-context-3__v1";
-        repo.renameCollection(TENANT_OWN, name, renamed, null, "knowledge", "consensus");
-        assertThat(ownerOf(TENANT_OWN, renamed))
-            .as("rename derives the owner from the new name, and the re-homed documents do not override it")
-            .isEqualTo("consensus");
-    }
+    // collectionOwner_knowledgeOwnerStaysTheSubject and collectionOwner_renamedRepoCollectionKeepsItsSettledDocumentOwner moved to
+    // CatalogRepositoryRenameTest (P4.0 stage B, nexus-p2m1x.34): a rename needs a latched store, and this one is not.
 
     /** nexus-6pbwx: quarantine rows keep the owner they were filed with. */
     @Test @Order(60)
@@ -2058,22 +2038,6 @@ class CatalogRepositoryTest {
         registerColl(TENANT_OWN, name, "quarantine-code", "quar-6pbwx");
         putDoc(TENANT_OWN, "1.20.1", "code", name);
         assertThat(ownerOf(TENANT_OWN, name)).isEqualTo("quar-6pbwx");
-    }
-
-    /**
-     * nexus-6pbwx: renaming a repo collection re-homes its documents onto a row the
-     * client registered under the new name's owner segment. The new row takes the owner
-     * of the documents that moved onto it.
-     */
-    @Test @Order(60)
-    void collectionOwner_renamedRepoCollectionTakesTheDocumentsOwner() {
-        String old = "code__rn-old-6pbwx__voyage-code-3__v1";
-        String neu = "code__rn-new-6pbwx__voyage-code-3__v1";
-        registerColl(TENANT_OWN, old, "code", "rn-old-6pbwx");
-        putDoc(TENANT_OWN, "1.21.1", "code", old);
-        assertThat(ownerOf(TENANT_OWN, old)).as("guard").isEqualTo("1-21");
-        repo.renameCollection(TENANT_OWN, old, neu, null, "code", "rn-new-6pbwx");
-        assertThat(ownerOf(TENANT_OWN, neu)).isEqualTo("1-21");
     }
 
     /**
@@ -3144,47 +3108,8 @@ class CatalogRepositoryTest {
         assertThat(after.get("embedding_model")).as("importCollection must not overwrite live embedding_model").isEqualTo("voyage-code-3");
     }
 
-    @Test @Order(65)
-    void collection_rename_cascadesToDocuments() {
-        repo.upsertCollection(TENANT_A, Map.of(
-            "name", "knowledge__old__v1",
-            "content_type", "knowledge",
-            "owner_id", "nexus-1-1",
-            "embedding_model", "voyage-context-3",
-            "model_version", "v1"
-        ));
-        repo.upsertDocument(TENANT_A, Map.of("tumbler", "rn.1", "title", "Rename Test",
-            "content_type", "paper", "corpus", "knowledge",
-            "physical_collection", "knowledge__old__v1"));
-        var counts = repo.renameCollection(TENANT_A, "knowledge__old__v1", "knowledge__new__v1");
-        assertThat(counts.get("catalog_documents")).as("1 document re-homed").isEqualTo(1);
-        assertThat(counts.get("catalog_collections_inserted")).as("registry Y inserted").isEqualTo(1);
-        assertThat(counts.get("catalog_collections_superseded"))
-            .as("registry X retired as a superseded tombstone (nexus-cecqy)").isEqualTo(1);
-        var doc = repo.getDocument(TENANT_A, "rn.1");
-        assertThat(doc.get("physical_collection")).isEqualTo("knowledge__new__v1");
-    }
-
-    @Test @Order(66)
-    void collection_rename_ontoALivePreRegisteredTarget_isRefused_andMovesNothing() {
-        // nexus-avjrb: the RDR-162 cross-model COPY branch (repoint documents only onto a live,
-        // pre-registered target) is gone. A live target is an occupied name, refused in the
-        // transaction for any caller, not only by the handler's 409.
-        String src = "knowledge__xmrn__minilm-l6-v2-384__v1";
-        String tgt = "knowledge__xmrn__bge-base-en-v15-768__v1";
-        repo.upsertDocument(TENANT_A, reg(TENANT_A, Map.of("tumbler", "xmrn.1", "title", "Cross-model Rename",
-            "content_type", "knowledge", "corpus", "knowledge",
-            "physical_collection", src)));
-        repo.upsertCollection(TENANT_A, Map.of(
-            "name", tgt, "content_type", "knowledge", "owner_id", "nexus-1-1",
-            "embedding_model", "bge-base-en-v15-768", "model_version", "v1"));
-
-        assertThatThrownBy(() -> repo.renameCollection(TENANT_A, src, tgt))
-            .isInstanceOf(CatalogRepository.CollectionMergeRefused.class)
-            .hasMessageContaining("target collection already exists");
-        assertThat(repo.getDocument(TENANT_A, "xmrn.1").get("physical_collection")).isEqualTo(src);
-        assertThat(repo.getCollection(TENANT_A, tgt)).isNotNull();
-    }
+    // collection_rename_cascadesToDocuments (now collection_rename_changesTheLabel_keepsTheId_andTheDocumentsFollowByIdWithNoTombstone) and
+    // collection_rename_ontoALivePreRegisteredTarget_isRefused_andMovesNothing moved to CatalogRepositoryRenameTest (P4.0 stage B, nexus-p2m1x.34).
 
     // ══════════════════════════════════════════════════════════════════════════
     // STATS

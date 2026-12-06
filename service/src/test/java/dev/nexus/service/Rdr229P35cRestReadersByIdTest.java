@@ -171,27 +171,44 @@ class Rdr229P35cRestReadersByIdTest extends Rdr229P35cRestFixture {
     }
 
     /**
-     * The rename arm retags a row that carries an id by that id, and a row with no id by name (linda 2026-11-23: telemetry is a history
-     * table); from the latch the pre-id row is never stamped with the new id, so it reads as pre-id history under the new label.
+     * The telemetry rename arm no longer retags anything (P4.0 stage B, nexus-p2m1x.34: the name path is retired, and the one-row rename moves no
+     * history row): once the registry row has the new label it answers success with zero rows changed, so a row that carries an id keeps it and
+     * reads under the new label by that id, and a row with no id (telemetry is a history table; linda 2026-11-23) is never stamped with the new id and
+     * stays pre-id history under the label it was written under.
      */
     @Test
     void telemetryRepository_renameLeavesPreIdRowsAlone() throws Exception {
         String old = register(TENANT, "code", "tr");
-        String target = register(TENANT, "code", "tt");
         String now = Instant.now().truncatedTo(ChronoUnit.SECONDS).toString();
-        var byId = new TelemetryRepository(tenantScope, LATCHED);
         new TelemetryRepository(tenantScope).logSearchBatch(TENANT, List.<Object[]>of(new Object[] {now, "qh-r-" + old, old, 5, 3, 0.4, 0.5}));
         insertPreIdSearchRow(TENANT, old, 0);
-        // the name-path rename the route follows: the catalog retires the old row as a tombstone naming the new one, then the telemetry
-        // rename runs; the stamped row's id is the tombstone's, and the renamed row's own id is the successor's
-        long targetId = registryId(TENANT, target);
-        su(ctx -> ctx.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.SUPERSEDED_BY, target).set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, targetId)
-            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.NAME.eq(old)).execute());
-        assertThat(byId.renameCollection(TENANT, old, target)).containsEntry("search_telemetry", 2);
-        assertThat(byId.queryCollectionStats(TENANT, target, 365).get("row_count")).as("the stamped row, by id").isEqualTo(1L);
-        assertThat(byId.queryCollectionStats(TENANT, target, 365).get("pre_id_row_count"))
-            .as("the pre-id row is retagged by name and stays without an id").isEqualTo(1L);
-        assertThat(byId.queryCollectionStats(TENANT, old, 365).get("pre_id_row_count")).as("nothing is left under the old label").isEqualTo(0L);
+        // the one-row state the registry rename leaves: the registry row has the new label and the id it had, and the children keep the old text
+        long idBefore = registryId(TENANT, old);
+        String neu = renameRegistryRow(TENANT, old);
+        assertThat(registryId(TENANT, neu)).as("setup: the id survived the registry rename").isEqualTo(idBefore);
+        // the rename guard decides from the latch row, so the store has one for the call, and loses it again after
+        su(ctx -> {
+            dev.nexus.service.datamove.CompletionCheck.insertLatch(ctx, dev.nexus.service.datamove.CompletionCheck.GATE3, "test-engine", false);
+            return null;
+        });
+        try {
+            var byId = new TelemetryRepository(tenantScope, LATCHED,
+                new dev.nexus.service.db.RenameGuard(() -> dev.nexus.service.datamove.RenameReadiness.Missing.NONE,
+                    dev.nexus.service.db.OneRowRename.failClosed()));
+
+            assertThat(byId.renameCollection(TENANT, old, neu)).as("the per-store rename is a no-op that answers success")
+                .containsEntry("search_telemetry", 0);
+            assertThat(byId.queryCollectionStats(TENANT, neu, 365).get("row_count")).as("the stamped row, by id").isEqualTo(1L);
+            assertThat(byId.queryCollectionStats(TENANT, neu, 365).get("pre_id_row_count"))
+                .as("the pre-id row is not stamped with the new id, nor retagged to the new label").isEqualTo(0L);
+            assertThat(byId.queryCollectionStats(TENANT, old, 365).get("pre_id_row_count"))
+                .as("it stays pre-id history under the label it was written under").isEqualTo(1L);
+        } finally {
+            su(ctx -> {
+                dev.nexus.service.LatchedRename.unlatch(ctx);
+                return null;
+            });
+        }
     }
 
     @SuppressWarnings("unchecked")
