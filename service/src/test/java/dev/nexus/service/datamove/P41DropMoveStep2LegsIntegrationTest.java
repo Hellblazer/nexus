@@ -166,6 +166,21 @@ class P41DropMoveStep2LegsIntegrationTest {
             .and(DSL.field(DSL.name("trigger_name"), String.class).eq(w.trigger())));
     }
 
+    /**
+     * The move does not require the id twin of {@code idx_ta_tenant_by_source} (tenant_id, assigned_by, source_collection), a non-unique index over a
+     * name column: its recheck (a) is the id-key census and (c) is the pci_ predicate rule, and this index is neither. DROP COLUMN takes the index with
+     * the column. The twin {@code idx_ta_tenant_by_source_id} is A1/A2's (plan amendment of 2026-12-05); it is built nowhere at this base, and when it is
+     * built it must be VALID after the drop, which this test reads either way.
+     */
+    @Test
+    void theTopicAssignmentsSourceIndexGoesWithItsColumnAndTheMoveNeedsNoTwin() {
+        assertThat(taSourceIndexBefore).as("non-vacuity: the name index was there before the drop").isTrue();
+        assertThat(PgCatalogProbes.indexExists(ctx, "nexus", TA_SOURCE_INDEX)).as("DROP COLUMN took it").isFalse();
+        if (PgCatalogProbes.indexExists(ctx, "nexus", TA_SOURCE_TWIN)) {
+            assertThat(PgCatalogProbes.indexIsValid(ctx, TA_SOURCE_TWIN)).as("a built twin survives the drop valid").isTrue();
+        }
+    }
+
     private static String resourceText(String name) throws IOException {
         try (InputStream in = P41DropMoveStep2LegsIntegrationTest.class.getClassLoader().getResourceAsStream(name)) {
             assertThat(in).as("resource " + name).isNotNull();
