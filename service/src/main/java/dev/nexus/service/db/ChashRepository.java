@@ -3,6 +3,7 @@ package dev.nexus.service.db;
 import dev.nexus.service.datamove.Gate3;
 import dev.nexus.service.vectors.DimTables;
 import org.jooq.DSLContext;
+import org.jooq.Field;
 
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENT_CHUNKS;
@@ -64,32 +65,6 @@ public final class ChashRepository {
             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss'Z'")
                              .withZone(ZoneOffset.UTC);
 
-    /**
-     * The lookup probe: which collections hold this chash for the current
-     * tenant, with the first-insert timestamp.
-     *
-     * <p>RDR-191 Phase 4 (repoint-batch lane D5, bead nexus-o8dil.48 part
-     * 2): {@code nexus.chunks_384/768/1024} collapsed into ONE unified
-     * {@code nexus.chunks} table sharing the SAME PK shape
-     * ({@code tenant_id, collection, chash}), so the former three-leg
-     * {@code UNION ALL} (needed because a collection lived in exactly one
-     * physical dim table) is now a SINGLE {@code SELECT} against the one
-     * table — a three-way union of the identical predicate against the
-     * identical table would triple-return every row, not merely be
-     * redundant. Table name consulted from {@link
-     * dev.nexus.service.vectors.DimTables#CHUNKS_TABLE_NAME}, never
-     * hand-rolled. The explicit {@code tenant_id} predicate binds the
-     * leading column of {@code idx_chunks_tenant_chash} (one index now,
-     * not one per dim); RLS supplies the same qual for the serving role,
-     * and the plan keeps the index either way (pinned at 255k-row scale by
-     * {@code ChashProbePlanShapeTest}).
-     *
-     * <p>Public so plan-shape tests EXPLAIN exactly the shipped SQL.
-     */
-    public static final String PROBE_SQL =
-        "SELECT collection, created_at FROM " + DimTables.CHUNKS_TABLE_NAME +
-        " WHERE tenant_id = current_setting('nexus.tenant', true) AND chash = ?";
-
     private final TenantScope tenantScope;
     private final Gate3 gate3;
     /** RDR-229 P3.5a: the rename refusal this repository's rename consults first ({@link RenameGuard#open()} never refuses). */
@@ -114,10 +89,6 @@ public final class ChashRepository {
         this.tenantScope = tenantScope;
         this.gate3 = java.util.Objects.requireNonNull(gate3, "gate3");
         this.renameGuard = java.util.Objects.requireNonNull(renameGuard, "renameGuard");
-    }
-
-    private CollectionKey ck() {
-        return CollectionKey.of(gate3);
     }
 
     /**
@@ -148,9 +119,8 @@ public final class ChashRepository {
     // ── lookup ─────────────────────────────────────────────────────────────────
 
     /**
-     * The lookup probe from gate 3, typed: the collections holding this chash as the registry's current label of each chunk's
-     * {@code collection_id}, joined on the id. Public so {@code ChashProbePlanShapeTest} EXPLAINs exactly the statement {@code lookup} runs
-     * from the latch, as it does {@link #PROBE_SQL} before it.
+     * The lookup probe, typed: the collections holding this chash as the registry's current label of each chunk's
+     * {@code collection_id}, joined on the id. Public so {@code ChashProbePlanShapeTest} EXPLAINs exactly the statement {@code lookup} runs.
      */
     public static org.jooq.ResultQuery<?> idProbe(DSLContext ctx, String tenant, byte[] chash) {
         return ctx.select(CATALOG_COLLECTIONS.NAME.as("collection"), CHUNKS.CREATED_AT)
@@ -168,18 +138,14 @@ public final class ChashRepository {
      * ({@code collection}, {@code created_at}) and the second-precision UTC
      * timestamp format are unchanged from the router era — the HTTP shape is
      * part of the RDR-187 compatibility contract.
+     *
+     * <p>RDR-229 P4.0 stage B: the collection is the registry's label of the chunk's id, joined on the id; the chunk's own name column
+     * is not read (P4.1 drops it), and {@code ChashProbePlanShapeTest} EXPLAINs {@link #idProbe}, the statement this runs.
      */
-    // SANCTIONED RAW (nexus-piwya.3): PROBE_SQL is the PUBLISHED probe
-    // statement — ChashProbePlanShapeTest EXPLAINs the constant verbatim to
-    // pin index usage at 255k-row scale, so the executed SQL and the tested
-    // SQL must be the same string by construction. A jOOQ DSL rendering
-    // would decouple them (the pin would test a hand-maintained copy).
     public List<Map<String, String>> lookup(String tenant, Chash chash) {
         byte[] bytes = chash.toBytes();
         return tenantScope.withTenant(tenant, ctx -> {
-            // RDR-229 P3.5c: from gate 3 the collection is the registry's label of the chunk's id (typed, joined on the id);
-            // before it, the published probe over the name column.
-            var rows = ck().byId() ? idProbe(ctx, tenant, bytes).fetch() : ctx.resultQuery(PROBE_SQL, bytes).fetch();
+            var rows = idProbe(ctx, tenant, bytes).fetch();
             List<Map<String, String>> result = new ArrayList<>(rows.size());
             for (var r : rows) {
                 OffsetDateTime ts = r.get("created_at", OffsetDateTime.class);
@@ -211,18 +177,10 @@ public final class ChashRepository {
      */
     public Set<String> distinctCollections(String tenant) {
         DimTables.ChunkTable ch = DimTables.CHUNKS.get(384);
-        return tenantScope.withTenant(tenant, ctx -> {
-            if (ck().byId()) {
-                // DISTINCT collection_id first, then each id's label once (not a correlated label per chunk row)
-                // a dangling id is listed under its stored name, so ghost detection sees it (linda 2026-11-23)
-                return new HashSet<>(CollectionKey.distinctLabelsKeepingDangling(ctx, tenant, ch.table(), ch.tenantId().eq(tenant),
-                    CHUNKS.COLLECTION_ID, ch.collection()));
-            }
-            return new HashSet<>(ctx.selectDistinct(ch.collection())
-                             .from(ch.table())
-                             .where(ch.tenantId().eq(tenant))
-                             .fetch(ch.collection()));
-        });
+        return tenantScope.withTenant(tenant, ctx ->
+            // DISTINCT collection_id first, then each id's label once (not a correlated label per chunk row); a chunk row's id always has
+            // its registry row (the chunk's foreign key), so the join drops nothing
+            new HashSet<>(CollectionKey.distinctLabels(ctx, tenant, ch.table(), ch.tenantId().eq(tenant), CHUNKS.COLLECTION_ID)));
     }
 
     // ── rename_collection ──────────────────────────────────────────────────────
@@ -332,16 +290,20 @@ public final class ChashRepository {
             // as the representative accessor (table()/collection()/
             // tenantId()/chash() are identical across dims).
             DimTables.ChunkTable ch = DimTables.CHUNKS.get(384);
+            // RDR-229 P4.0 stage B: each end is read by its registry id (the name columns are P4.1's to drop); the id of a label is the
+            // registry's, a label with no row names none and matches nothing. newCollection is registered (checked above).
+            final Field<Long> oldIdOf = CollectionIds.idOf(tenant, oldCollection);
+            final Field<Long> newIdOf = CollectionIds.idOf(tenant, newCollection);
             // Drop OLD rows whose chash already exists under NEW (NEW-side
             // row wins — see the collision-policy paragraph above).
             ctx.deleteFrom(ch.table())
                .where(ch.tenantId().eq(tenant)
-                   .and(ch.collection().eq(oldCollection))
+                   .and(CHUNKS.COLLECTION_ID.eq(oldIdOf))
                    .and(ch.chash().in(
                        ctx.select(ch.chash())
                           .from(ch.table())
                           .where(ch.tenantId().eq(tenant)
-                              .and(ch.collection().eq(newCollection))))))
+                              .and(CHUNKS.COLLECTION_ID.eq(newIdOf))))))
                .execute();
             // RDR-225: after the collision delete, every row still at oldCollection would have to be
             // re-filed under newCollection. Across models that is not an UPDATE the schema allows (the
@@ -350,7 +312,7 @@ public final class ChashRepository {
             // holds every chash, so the delete above leaves nothing to move.
             if (oldModel != null && !oldModel.equals(newModel)
                     && ctx.fetchExists(ctx.selectOne().from(ch.table())
-                        .where(ch.tenantId().eq(tenant).and(ch.collection().eq(oldCollection))))) {
+                        .where(ch.tenantId().eq(tenant).and(CHUNKS.COLLECTION_ID.eq(oldIdOf))))) {
                 throw new CollectionModelMismatchException(oldCollection, oldModel, newCollection, newModel);
             }
             // nexus-wbfpw.43: deliberately does NOT refresh last_written_at. Re-homing
@@ -365,10 +327,12 @@ public final class ChashRepository {
                         .set(ch.collection(), newCollection)
                         .set(CHUNKS.COLLECTION_ID, newId)
                         .where(ch.tenantId().eq(tenant)
-                            .and(ch.collection().eq(oldCollection)))
+                            .and(CHUNKS.COLLECTION_ID.eq(oldIdOf)))
                         .execute();
             // Manifest re-home (collection is not part of its PK — no
-            // collision handling needed).
+            // collision handling needed). By the old id: a row the chunk cascade already
+            // renamed still carries it (the cascade writes the name, not the id), so this statement
+            // takes those too and nothing is left for a second, name-keyed pass.
             // RDR-225: the model follows the collection (fk_catalog_chunks_chunk is on
             // (tenant, collection, chash, model)); same-model it is the value already there.
             ctx.update(CATALOG_DOCUMENT_CHUNKS)
@@ -376,13 +340,7 @@ public final class ChashRepository {
                .set(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, newId)
                .set(CATALOG_DOCUMENT_CHUNKS.EMBEDDING_MODEL, newModel)
                .where(CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(tenant)
-                   .and(CATALOG_DOCUMENT_CHUNKS.COLLECTION.eq(oldCollection)))
-               .execute();
-            // The manifest rows the chunk cascade already renamed (the statement above then matched none of them).
-            ctx.update(CATALOG_DOCUMENT_CHUNKS).set(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, newId)
-               .where(CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(tenant)
-                   .and(CATALOG_DOCUMENT_CHUNKS.COLLECTION.eq(newCollection))
-                   .and(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID.isDistinctFrom(newId)))
+                   .and(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID.eq(oldIdOf)))
                .execute();
             CatalogIdStamps.repairCascadedIds(ctx, tenant, newCollection, newId);
             // nexus-wbfpw.68: quarantine rows tagged for oldCollection now name a collection that is gone;
@@ -457,7 +415,7 @@ public final class ChashRepository {
             Integer n = ctx.selectCount()
                            .from(ch.table())
                            .where(ch.tenantId().eq(tenant)
-                               .and(ck().eq(tenant, ch.collection(), CHUNKS.COLLECTION_ID, collection)))
+                               .and(CHUNKS.COLLECTION_ID.eq(CollectionIds.idOf(tenant, collection))))
                            .fetchOne(0, Integer.class);
             return n != null ? n : 0;
         });
@@ -497,7 +455,7 @@ public final class ChashRepository {
             for (String hex : ctx.selectDistinct(ch.chash())
                                  .from(ch.table())
                                  .where(ch.tenantId().eq(tenant)
-                                     .and(ck().eq(tenant, ch.collection(), CHUNKS.COLLECTION_ID, collection)))
+                                     .and(CHUNKS.COLLECTION_ID.eq(CollectionIds.idOf(tenant, collection))))
                                  .fetch(ch.chash())) {
                 if (hex != null && !hex.isEmpty()) {
                     result.add(hex);

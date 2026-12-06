@@ -206,11 +206,18 @@ public final class ReembedRunner {
      */
     boolean drive(String tenant, UUID jobId, int maxBatches) {
         boolean profileChecked = false;
+        boolean stampChecked = false;
         int batches = 0;
         while (true) {
             Job job = jobs.get(tenant, jobId).orElse(null);
             if (job == null) {
                 return false;
+            }
+            if (!stampChecked) {
+                if (!stampedForRead(tenant, job)) {
+                    return false;
+                }
+                stampChecked = true;
             }
             switch (State.fromWire(job.state())) {
                 case PLANNED -> {
@@ -242,6 +249,28 @@ public final class ReembedRunner {
                 }
             }
         }
+    }
+
+    /**
+     * Whether the job's rows can be read by registry id yet (P4.0 stage B). This worker runs before the boot floor lifts, on a store
+     * whose gate 3 may not have latched and whose stamp may not have reached every row. A job end with no id names no collection, and a
+     * source or target with an unstamped document, manifest or chunk row looks emptier to a read by id than it is: the runner must skip
+     * such a job (say so, leave its state for a later tick), never fail it, finish it on what it cannot see, or delete the source.
+     */
+    private boolean stampedForRead(String tenant, Job job) {
+        if (job.sourceCollectionId() == null || job.targetCollectionId() == null) {
+            log.warn("event=reembed_job_skipped_unstamped tenant={} job={} state={} source_id={} target_id={}",
+                tenant, job.jobId(), job.state(), job.sourceCollectionId(), job.targetCollectionId());
+            return false;
+        }
+        long source = reader.unstampedRows(tenant, job.sourceCollection());
+        long target = reader.unstampedRows(tenant, job.targetCollection());
+        if (source + target > 0) {
+            log.warn("event=reembed_job_skipped_unstamped_rows tenant={} job={} state={} source_rows={} target_rows={}",
+                tenant, job.jobId(), job.state(), source, target);
+            return false;
+        }
+        return true;
     }
 
     // ── profile ──────────────────────────────────────────────────────────────

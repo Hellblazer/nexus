@@ -250,23 +250,9 @@ class RawSqlGateTest {
      */
     private static final Map<String, Map<String, Map<String, Integer>>> SANCTIONED_STATEMENTS =
         Map.ofEntries(
-        Map.entry("ChashRepository.java", Map.of(
-            // SANCTIONED RAW (nexus-piwya.3): lookup executes PROBE_SQL, the
-            // PUBLISHED probe constant that ChashProbePlanShapeTest EXPLAINs
-            // verbatim to pin index usage at 255k-row scale — executed SQL
-            // and tested SQL must be the same string by construction; a DSL
-            // rendering would decouple them. Every other ChashRepository
-            // method uses typed DSL (DimTables). EMPTY statement multiset
-            // (nexus-4okz4 increment 5): PROBE_SQL is passed BY NAME
-            // (`ctx.resultQuery(PROBE_SQL, ...)`), not as a literal, so the
-            // RAW_EXECUTE regex's name-based heuristic never matches inside
-            // this method at all — a documented, pre-existing KNOWN
-            // RESIDUAL (see this class's own javadoc above), not something
-            // increment 5 introduced or is asked to close. Registered here
-            // anyway so a future LITERAL raw call accidentally added to
-            // lookup() is caught immediately rather than silently inheriting
-            // a blanket excuse.
-            "lookup", Map.of())),
+        // ChashRepository.java's "lookup" entry: REMOVED (nexus-p2m1x.34, RDR-229 P4.0 stage B). lookup executed PROBE_SQL, the published
+        // name probe over chunks.collection; that column goes in P4.1, so lookup runs ChashRepository.idProbe, a typed join on the
+        // collection id, which ChashProbePlanShapeTest explains. A registration for a method with no raw statement is removed outright.
         // PgVectorRepository.java's "rawVectorFetch" entry: REMOVED (nexus-zrcj7,
         // 2026-09-03). rawVectorFetch (the single execution chokepoint for
         // searchWithTokens()/hybridSearch()'s raw SQL) is deleted outright --
@@ -3611,11 +3597,6 @@ class RawSqlGateTest {
         new ExemptionEntry("PoolerModeCheck.java", "fetchShowConfig",
             "SHOW CONFIG is a PgBouncer admin-console meta-command, not SQL against any "
             + "nexus-owned table/schema — no jOOQ DSL form exists.",
-            false),
-        new ExemptionEntry("ChashRepository.java", "lookup",
-            "Executes the PUBLISHED PROBE_SQL constant BY NAME; a DSL rendering would "
-            + "decouple the EXECUTED statement from the one ChashProbePlanShapeTest "
-            + "EXPLAINs verbatim to pin index usage at 255k-row scale.",
             false)
     );
 

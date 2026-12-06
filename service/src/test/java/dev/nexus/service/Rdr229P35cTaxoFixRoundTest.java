@@ -212,7 +212,7 @@ class Rdr229P35cTaxoFixRoundTest extends AtomicWriteTestBase {
         var job = byName.start(TENANT, a, b, null, true, false);
         String aNew = rename(a);
 
-        assertThat(byName.get(TENANT, job.jobId()).orElseThrow().sourceCollection()).as("before gate 3: the stored name").isEqualTo(a);
+        assertThat(byName.get(TENANT, job.jobId()).orElseThrow().sourceCollection()).as("gate 3 no longer chooses: the live label of the id").isEqualTo(aNew);
         var seen = jobs.get(TENANT, job.jobId()).orElseThrow();
         assertThat(seen.sourceCollection()).as("get: the live label of the source id").isEqualTo(aNew);
         assertThat(seen.targetCollection()).isEqualTo(b);
@@ -230,10 +230,10 @@ class Rdr229P35cTaxoFixRoundTest extends AtomicWriteTestBase {
         assertThat(this.<String>su(ctx -> ctx.select(REEMBED_JOBS.SOURCE_COLLECTION).from(REEMBED_JOBS).where(REEMBED_JOBS.JOB_ID.eq(job.jobId()))
             .fetchOne(REEMBED_JOBS.SOURCE_COLLECTION)).toString()).as("the name column a runner looks the source up by").isEqualTo(aNew);
 
-        // history: a gone end reports its stored name and the flag
+        // history: a gone end has no label (the job keeps only its id from P4.1) and the flag
         deleteRegistryRow(b);
         var gone = jobs.get(TENANT, job.jobId()).orElseThrow();
-        assertThat(gone.targetCollection()).isEqualTo(b);
+        assertThat(gone.targetCollection()).startsWith("(deleted collection ");
         assertThat(gone.targetGone()).isTrue();
         assertThat(gone.sourceGone()).isFalse();
     }
@@ -264,20 +264,21 @@ class Rdr229P35cTaxoFixRoundTest extends AtomicWriteTestBase {
         return new RemapEntry(source, oldId, Chash.ofText("p35cf-" + oldId).toHex(), target, "p35c");
     }
 
-    /** S3: a target whose registry row is gone is reported by its stored name and a flag, not an NPE. */
+    /** S3: a target whose registry row is gone has no label (the row keeps only its id from P4.1; the reader shows a stand-in for it), and a flag, not an NPE. */
     @Test
-    void remap_aGoneTargetKeepsItsLastLabel() throws Exception {
+    void remap_aGoneTargetHasNoLabelAndIsFlagged() throws Exception {
         var remap = new RemapRepository(tenantScope, LATCHED);
         String src = register("gs"), tgt = register("gt");
         remap.recordBatch(TENANT, List.of(fact(src, "g1", tgt)));
         deleteRegistryRow(tgt);
         var entries = remap.entriesForCollection(TENANT, src);
         assertThat(entries).hasSize(1);
-        assertThat(entries.get(0).get("target_collection")).isEqualTo(tgt);
+        assertThat(entries.get(0).get("target_collection")).startsWith("(deleted collection ");
+        assertThat(entries.get(0)).containsKey("target_collection_id");
         assertThat(entries.get(0).get("target_gone")).isEqualTo("true");
     }
 
-    /** (a) rename, then find by the new label, with the id and the flag. (c) source gone, then sourceCollections lists it. */
+    /** (a) rename, then find by the new label, with the id and the flag. (c) source gone, then sourceCollections lists it with no label. */
     @Test
     void remap_renamedIsFoundByTheNewLabel_andAGoneSourceIsListed() throws Exception {
         var remap = new RemapRepository(tenantScope, LATCHED);
@@ -290,24 +291,26 @@ class Rdr229P35cTaxoFixRoundTest extends AtomicWriteTestBase {
         assertThat(remap.sourceCollections(TENANT)).contains(aNew).doesNotContain(a);
 
         deleteRegistryRow(aNew);
-        // the row's stored name, `a`, is its last label: written when the fact was
-        assertThat(remap.sourceCollections(TENANT)).as("(c) a gone source stays listed under its stored name").contains(a).doesNotContain(aNew);
-        assertThat(remap.entriesForCollection(TENANT, a)).as("and its facts stay reachable by that name").hasSize(1);
-        assertThat(remap.count(TENANT, a)).isEqualTo(1);
+        // the row keeps the id and no name after P4.1: the gone source is listed as one blank label, and no label reaches its facts
+        assertThat(remap.sourceCollections(TENANT)).as("(c) a gone source is listed under the stand-in for its id").anyMatch(l -> l.startsWith("(deleted collection ")).doesNotContain(a, aNew);
+        assertThat(remap.entriesForCollection(TENANT, a)).as("and no label reaches its facts").isEmpty();
+        assertThat(remap.count(TENANT, a)).isZero();
     }
 
-    /** (b) delete A, register the same name again (a new id), then clearLeg(A, B) clears the dangling old-id rows and the new ones. */
+    /** (b) delete A, register the same name again (a new id), then clearLeg(A, B) clears the new collection's rows only: the dangling old-id row has no label to be found by. */
     @Test
-    void remap_clearLegClearsTheDanglingOldIdAndTheNewRows() throws Exception {
+    void remap_clearLegClearsTheNewCollectionsRowsAndNotTheDanglingOldIdOnes() throws Exception {
         var remap = new RemapRepository(tenantScope, LATCHED);
         String a = register("ca"), b = register("cb");
         remap.recordBatch(TENANT, List.of(fact(a, "c1", b)));
         deleteRegistryRow(a);
         registerCollection(a);
         remap.recordBatch(TENANT, List.of(fact(a, "c2", b)));
-        assertThat(remap.count(TENANT, a)).as("both the dangling row and the new one answer to the label").isEqualTo(2);
-        assertThat(remap.clearLeg(TENANT, a, b)).isEqualTo(2);
+        assertThat(remap.count(TENANT, a)).as("only the new collection's row answers to the label").isEqualTo(1);
+        assertThat(remap.clearLeg(TENANT, a, b)).isEqualTo(1);
         assertThat(remap.count(TENANT, a)).isZero();
+        assertThat(this.<Integer>su(ctx -> ctx.fetchCount(CHASH_REMAP, CHASH_REMAP.TENANT_ID.eq(TENANT).and(CHASH_REMAP.OLD_ID.eq("c1")))).intValue())
+            .as("the dangling old-id row is still there: it has no label to name it by").isEqualTo(1);
     }
 
     /** (d) a stale name whose live id was renamed, beside a NEW collection that holds the old label: only the new collection's rows. */
@@ -327,17 +330,17 @@ class Rdr229P35cTaxoFixRoundTest extends AtomicWriteTestBase {
         assertThat(remap.count(TENANT, y)).as("the renamed collection's row is untouched").isEqualTo(1);
     }
 
-    /** reembed_jobs is history too: a job whose source is gone is still found by its last label; a stale name never matches the new holder. */
+    /** reembed_jobs is history too: a job whose target is gone has no label after P4.1, so a stale label never matches the collection that now holds it. */
     @Test
-    void reembedJobs_matchAsHistory() throws Exception {
+    void reembedJobs_aGoneEndsLabelNeverMatchesTheNewHolder() throws Exception {
         var jobs = new ReembedJobRepository(tenantScope, LATCHED);
         String a = register("ha"), b = register("hb"), c = register("hc");
         jobs.start(TENANT, a, b, null, true, false);
-        deleteRegistryRow(b);                                          // b is gone: its stored name is its last label
+        deleteRegistryRow(b);                                          // b is gone: the job keeps its id and no label
         registerCollection(b);                                         // a NEW collection takes the label b
-        // by name only a GONE row matches: the old job's target id no longer exists, so a start from b is refused as the target of a live job...
-        assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> jobs.start(TENANT, b, c, null, true, false)))
-            .as("the dangling target id is gone history; its stored name reaches it").isInstanceOf(ReembedJobRepository.JobLockHeld.class);
+        // the old job's target id is the deleted collection's, not the new holder's, so a start from b is not refused as the target of that job
+        assertThat(jobs.start(TENANT, b, c, null, true, false).state()).as("the stale target id never reaches the new holder of the label")
+            .isEqualTo(ReembedJobRepository.PLANNED);
     }
 
     /** Retires {@code name} to a tombstone naming {@code successor}: the row stays, but it is no longer a live collection. */
@@ -365,7 +368,7 @@ class Rdr229P35cTaxoFixRoundTest extends AtomicWriteTestBase {
         assertThat(remap.sourceCollections(TENANT)).contains(old);
         var asTarget = remap.entriesForCollection(TENANT, tgt);
         assertThat(asTarget).hasSize(1);
-        assertThat(asTarget.get(0).get("target_collection")).as("a tombstoned target keeps its stored name").isEqualTo(old);
+        assertThat(asTarget.get(0).get("target_collection")).as("a tombstoned target keeps its name in the registry").isEqualTo(old);
         assertThat(asTarget.get(0).get("target_gone")).isEqualTo("true");
 
         var seen = jobs.get(TENANT, job.jobId()).orElseThrow();
@@ -410,8 +413,9 @@ class Rdr229P35cTaxoFixRoundTest extends AtomicWriteTestBase {
             null, false, false);
         String neu = rename(f.collection());
 
-        assertThat(byName.candidates(TENANT, f.collection(), "", 10)).hasSize(1);
-        assertThat(byName.candidates(TENANT, neu, "", 10)).isEmpty();
+        // no gate: the readers read the id whatever gate 3 says, so both repositories answer alike
+        assertThat(byName.candidates(TENANT, f.collection(), "", 10)).isEmpty();
+        assertThat(byName.candidates(TENANT, neu, "", 10)).hasSize(1);
         assertThat(byId.candidates(TENANT, neu, "", 10)).hasSize(1);
         assertThat(byId.candidates(TENANT, f.collection(), "", 10)).isEmpty();
         assertThat(byId.anyCandidate(TENANT, neu)).isTrue();
@@ -421,15 +425,15 @@ class Rdr229P35cTaxoFixRoundTest extends AtomicWriteTestBase {
         assertThat(plan.chunks()).isEqualTo(1);
         assertThat(plan.ownerlessChunks()).isZero();
         assertThat(plan.tokenEstimate()).isPositive();
-        assertThat(byName.planCounts(TENANT, neu).documents()).isZero();
-        assertThat(byName.planCounts(TENANT, neu).tokenEstimate()).as("by name the chunk row is found under the old name only").isZero();
+        assertThat(byName.planCounts(TENANT, neu).documents()).isEqualTo(1);
+        assertThat(byName.planCounts(TENANT, neu).tokenEstimate()).as("the chunk row is found by its collection id").isPositive();
         var parity = byId.parity(TENANT, neu, neu, UUID.randomUUID(), 0);
         assertThat(parity.manifestRowsNamingSource()).as("the manifest row names the source's id").isEqualTo(1);
         assertThat(parity.liveHomedAtSource()).as("the document is homed at the source id").isEqualTo(1);
-        assertThat(byName.parity(TENANT, neu, neu, UUID.randomUUID(), 0).manifestRowsNamingSource()).isZero();
+        assertThat(byName.parity(TENANT, neu, neu, UUID.randomUUID(), 0).manifestRowsNamingSource()).isEqualTo(1);
         assertThat(byId.chunks(TENANT, neu, List.of(chash))).hasSize(1);
         assertThat(byId.chunks(TENANT, f.collection(), List.of(chash))).isEmpty();
-        assertThat(byName.chunks(TENANT, f.collection(), List.of(chash))).hasSize(1);
+        assertThat(byName.chunks(TENANT, f.collection(), List.of(chash))).isEmpty();
         assertThat(byId.tombstonedDocuments(TENANT, neu)).isZero();
     }
 

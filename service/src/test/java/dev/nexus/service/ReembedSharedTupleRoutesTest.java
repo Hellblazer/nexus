@@ -382,13 +382,16 @@ class ReembedSharedTupleRoutesTest {
                 var r = post(t, path, startBody(twin));
                 assertThat(r.statusCode()).as(path + " " + r.body()).isEqualTo(409);
                 Map<String, Object> body = json(r);
-                assertThat(body.get("error").toString()).contains(twin).contains(t.tgt()).contains(t.src())
+                // a source whose registry row is gone has no label (the job keeps its id): the message names it by the stand-in for its id
+                String src = rowGone ? "(deleted collection " : t.src();
+                assertThat(body.get("error").toString()).contains(twin).contains(t.tgt()).contains(src)
                     .contains("the job log shows").contains(first.toString()).contains("3 document(s) moved")
                     .contains("engine data move").contains("rename that re-homes the collection")
                     .contains(twin + " is re-owned, which gives it a different target tuple")
-                    .contains("re-owning " + t.src() + " does not take its documents out of the target")
+                    .contains("re-owning " + src).contains(" does not take its documents out of the target")
                     .contains("earlier version of " + twin).doesNotContain("holds documents");
-                assertThat(body).containsEntry("origin_source", t.src()).containsEntry("collection", t.tgt());
+                assertThat(body).containsEntry("collection", t.tgt());
+                assertThat(body.get("origin_source").toString()).startsWith(src);
             }
             assertThat(jobs.listAll(t.tenant())).as("rowGone=" + rowGone + ": no job from the refused start")
                 .hasSize(1);
