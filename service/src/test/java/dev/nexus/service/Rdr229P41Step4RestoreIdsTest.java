@@ -7,6 +7,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.fasterxml.jackson.databind.JsonNode;
 import dev.nexus.service.datamove.Rdr229PostDropSchemaFixture.Shape;
 import dev.nexus.service.db.CollectionIds;
+import dev.nexus.service.db.TenantExportKeys;
+import dev.nexus.service.db.TenantExportParityBridge;
 import org.jooq.DSLContext;
 import org.jooq.Field;
 import org.jooq.impl.DSL;
@@ -15,8 +17,12 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 
+import java.net.http.HttpResponse;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * RDR-229 P4.1 Phase E restore-ids (nexus-p2m1x.35): a tenant EXPORT from the store step 4 leaves ("post5": the tables the ten step-4 changesets
@@ -77,6 +83,112 @@ class Rdr229P41Step4RestoreIdsTest {
                 DSL.field(DSL.name("tenant_id"), String.class).eq(dst).and(DSL.field(DSL.name("collection_id"), Long.class).eq(dstId))));
             assertThat(onNewId).as("every restored %s row is filed under the restored registry row's id", table).isEqualTo(post5.count(table, dst));
         }
+    }
+
+    /**
+     * K3 (the coordinator's ruling, 2026-12-06): after step 5 the registry keys on {@code (tenant_id, collection_id)}. Every registry-parity check agrees on the
+     * shaped store (the key, the named reassignedId exception, the id foreign keys, no gone column, no trigger gap), so the entry's export key is the live key.
+     */
+    @Test
+    void theRegistryKeysOnTheIdAndItsParityChecksAgreeOnTheStoreStep5Leaves() {
+        List<String> livePk = post5.su(ctx -> ctx.fetch("""
+            select a.attname from pg_index i join pg_attribute a on a.attrelid = i.indrelid and a.attnum = any(i.indkey)
+            where i.indrelid = 'nexus.catalog_collections'::regclass and i.indisprimary order by array_position(i.indkey::int2[], a.attnum)""")
+            .getValues(0, String.class));
+        assertThat(livePk).as("non-vacuity: step 5 swapped the registry's primary key").containsExactly("tenant_id", "collection_id");
+        Map<String, List<String>> found = post5.su(ctx -> TenantExportParityBridge.mismatches(ctx, Set.of("catalog_collections")));
+        found.forEach((check, lines) -> assertThat(lines).as("registry parity, %s", check).isEmpty());
+    }
+
+    /**
+     * K3 (tamsin's bar, a) to (c): a live collection and a tombstone of the same label, each with children, export and restore. The file's registry key is
+     * {@code (tenant_id, collection_id)} and a cursor on it decodes; every child row's id is the new id of ITS registry row (the live's children on the live
+     * row, the tombstone's on the tombstone), assert per child; and the tombstone's successor is the restored live row.
+     */
+    @Test
+    void aLiveCollectionAndATombstoneOfOneLabelRestoreEachWithItsOwnChildren() throws Exception {
+        String src = "t-p41-tomb-src";
+        String token = post5.newTenant(src);
+        String coll = TenantExportBatteryTest.Seed.collection(src, 768);
+        Map<String, Long> srcIds = post5.su(ctx -> {
+            PgContainerHelper.insertCollection(ctx, src, coll, BGE);
+            long live = CollectionIds.require(ctx, src, coll);
+            long tomb = cloneRegistryRowAsTombstone(ctx, src, live);
+            for (int i = 1; i <= 2; i++) {
+                insert(ctx, "topics", List.of(col("tenant_id"), col("label"), col("collection_id"), col("created_at")), src, "live-topic-" + i, live, DSL.currentOffsetDateTime());
+                insert(ctx, "topics", List.of(col("tenant_id"), col("label"), col("collection_id"), col("created_at")), src, "tomb-topic-" + i, tomb, DSL.currentOffsetDateTime());
+            }
+            insert(ctx, "taxonomy_meta", List.of(col("tenant_id"), col("collection_id")), src, tomb);
+            Map<String, Long> ids = new LinkedHashMap<>();
+            ids.put("live", live);
+            ids.put("tomb", tomb);
+            return ids;
+        });
+        assertThat(srcIds.get("tomb")).as("non-vacuity: a second registry row of the same label").isNotEqualTo(srcIds.get("live"));
+        long sameLabel = post5.su(ctx -> (long) ctx.fetchCount(DSL.table(DSL.name("nexus", "catalog_collections")),
+            DSL.field(DSL.name("tenant_id"), String.class).eq(src).and(DSL.field(DSL.name("name"), String.class).eq(coll))));
+        assertThat(sameLabel).as("both rows carry the label").isEqualTo(2);
+
+        ImportTestEnv.BackupFile file = post5.export(token);
+        assertThat(keyOf(file, "catalog_collections")).as("the file keys the registry on the id (a)").containsExactly("tenant_id", "collection_id");
+        // a cursor on that key decodes and pages: after the live row's key the one row left is the tombstone's
+        String afterLive = TenantExportKeys.encode(List.of(src, String.valueOf(srcIds.get("live"))));
+        HttpResponse<String> opened = post5.call("POST", "/v1/tenant/export", token);
+        assertThat(opened.statusCode()).as(opened.body()).isEqualTo(200);
+        String session = ImportTestEnv.json(opened).get("session_id").asText();
+        try {
+            HttpResponse<byte[]> page = post5.http.send(TestHttp.request(post5.url("/v1/tenant/export/" + session + "/rows?table=catalog_collections&after="
+                + java.net.URLEncoder.encode(afterLive, java.nio.charset.StandardCharsets.UTF_8))).header("Authorization", "Bearer " + token).GET().build(),
+                HttpResponse.BodyHandlers.ofByteArray());
+            assertThat(page.statusCode()).isEqualTo(200);
+            assertThat(page.headers().firstValue("X-Nexus-Export-Rows")).as("the rows after the live row's key").contains("1");
+            assertThat(page.headers().firstValue("X-Nexus-Export-Last-Key").map(k -> TenantExportKeys.decode(k, dev.nexus.service.db.TenantExport.TABLES.stream()
+                .filter(t -> t.name().equals("catalog_collections")).findFirst().orElseThrow().primaryKey())))
+                .as("the last key of that page is the tombstone's (tenant, id)").isPresent();
+        } finally {
+            post5.call("DELETE", "/v1/tenant/export/" + session, token);
+        }
+
+        String dst = "t-p41-tomb-dst";
+        JsonNode end = post5.restore(post5.newTenant(dst), file);
+        assertThat(end.path("status").asText()).as(end.toString()).isEqualTo("committed");
+        Map<String, Long> dstIds = post5.su(ctx -> {
+            Map<String, Long> ids = new LinkedHashMap<>();
+            for (var r : ctx.fetch("select collection_id, superseded_by_id from nexus.catalog_collections where tenant_id = ? and name = ?", dst, coll)) {
+                ids.put(r.get("superseded_by_id") == null ? "live" : "tomb", r.get("collection_id", Long.class));
+            }
+            return ids;
+        });
+        assertThat(dstIds).as("the restore holds one live row and one tombstone of the label").containsOnlyKeys("live", "tomb");
+        Map<String, Long> topicsDst = post5.su(ctx -> {
+            Map<String, Long> m = new LinkedHashMap<>();
+            ctx.fetch("select label, collection_id from nexus.topics where tenant_id = ? order by label", dst).forEach(r -> m.put(r.get("label", String.class), r.get("collection_id", Long.class)));
+            return m;
+        });
+        assertThat(topicsDst).as("each child on the new id of its own registry row, not on the label's other row")
+            .containsEntry("live-topic-1", dstIds.get("live")).containsEntry("live-topic-2", dstIds.get("live"))
+            .containsEntry("tomb-topic-1", dstIds.get("tomb")).containsEntry("tomb-topic-2", dstIds.get("tomb")).hasSize(4);
+        Long metaId = post5.su(ctx -> ctx.fetchOne("select collection_id from nexus.taxonomy_meta where tenant_id = ?", dst).get(0, Long.class));
+        assertThat(metaId).as("the tombstone's taxonomy_meta row is on the tombstone's new id").isEqualTo(dstIds.get("tomb"));
+        Long successor = post5.su(ctx -> ctx.fetchOne("select superseded_by_id from nexus.catalog_collections where tenant_id = ? and collection_id = ?", dst, dstIds.get("tomb")).get(0, Long.class));
+        assertThat(successor).as("the tombstone names the restored live row as its successor").isEqualTo(dstIds.get("live"));
+        assertThat(dstIds.values()).as("a restore draws new ids").doesNotContainAnyElementsOf(srcIds.values());
+    }
+
+    /** The registry row {@code live} cloned with every column but its id, as a tombstone naming {@code live} as successor; returns its id. */
+    private static long cloneRegistryRowAsTombstone(DSLContext ctx, String tenant, long live) {
+        List<String> cols = ctx.fetch("""
+            select column_name from information_schema.columns where table_schema = 'nexus' and table_name = 'catalog_collections'
+            and is_generated = 'NEVER' and column_name not in ('collection_id', 'superseded_by_id') order by ordinal_position""").getValues(0, String.class);
+        String list = String.join(", ", cols.stream().map(c -> "\"" + c + "\"").toList());
+        return ctx.fetchOne("insert into nexus.catalog_collections (" + list + ", superseded_by_id) select " + list + ", ? from nexus.catalog_collections "
+            + "where tenant_id = ? and collection_id = ? returning collection_id", live, tenant, live).get(0, Long.class);
+    }
+
+    private static List<String> keyOf(ImportTestEnv.BackupFile file, String table) {
+        List<String> key = new ArrayList<>();
+        file.table(table).withArray("primary_key").forEach(c -> key.add(c.asText()));
+        return key;
     }
 
     private static void seed(DSLContext ctx, String t, String coll) {
