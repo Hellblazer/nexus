@@ -76,22 +76,15 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * own-index walk examines a fifth of the index, which is near-exhaustive. Whether an index beats the ef 1000 remedy at
  * 25,000 to 60,000 rows of dimension 1024 is measured by nexus-43ulx.31 on production-shaped data, not here.
  *
- * <p><b>The crowd-out (order 1) on the id path.</b> The name statement walked the leaf's shared graph with a filter, and the
- * siblings crowded the target out (over 20 runs the leaf-walk worst query stayed at or below 0.79). The by-id statement
- * ({@code collection_id = ANY(...)}) on this fixture is planned as an exact read of the target's 3000 rows through the leaf's
- * id key ({@code <leaf>_cid_uq}) and a sort whenever no valid id index serves it, so the crowd-out cannot happen here: order 1
- * asserts recall 1.0 and that plan. Whether a much larger target with no id index would flip to the leaf walk is not measured
- * here; the plan with an id index at 110,000 rows is pinned by {@code PciRedRemedyMeasurementTest}.
- *
  * <p><b>The id predicate (RDR-229 P4.0 stage B, nexus-p2m1x.34).</b> The search selects a collection by its registry id whatever the
  * gate, and asks the router's set for the collection's id-predicate index ({@code PgVectorRepository.runPlainSearchStatement}). So the
  * fixture builds the index the builder builds on a latched store ({@code BUILD_BY_ID_TEMPLATE}, {@code WHERE collection_id = '<id>'}),
  * reads the sweep by the id, and a set that claims an index claims it by the id too. The plan pin (order 4) is the check that the
  * production statement's predicate is one the planner proves against that partial index.
  *
- * <p><b>Order matters.</b> The crowd-out is measured before the target's index exists, and the index tests build it.
- * Tests are ordered for that reason ({@code @Order}), and the first one asserts the leaf holds no
- * {@code pci_} index so the order cannot silently flip.
+ * <p><b>Order matters.</b> The tests that need no index run before the index tests build it ({@code @Order}). The id-only
+ * premises (no id index, an odd-named one, two collections in one statement) are {@link PciPlanAndRecallIdOnlyIntegrationTest}'s,
+ * on this class's fixture.
  */
 @Tag("integration")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -194,13 +187,13 @@ class PciPlanAndRecallIntegrationTest {
 
     // -- fixture ---------------------------------------------------------------------------------------------
 
-    private static double dot(double[] a, double[] b) {
+    static double dot(double[] a, double[] b) {
         double s = 0;
         for (int i = 0; i < a.length; i++) s += a[i] * b[i];
         return s;
     }
 
-    private static double dot(float[] a, float[] b) {
+    static double dot(float[] a, float[] b) {
         double s = 0;
         for (int i = 0; i < a.length; i++) s += (double) a[i] * b[i];
         return s;
@@ -313,7 +306,7 @@ class PciPlanAndRecallIntegrationTest {
 
     // -- helpers ---------------------------------------------------------------------------------------------
 
-    private List<Map<String, Object>> search(PgVectorRepository repo, String collection, int i, int k) {
+    List<Map<String, Object>> search(PgVectorRepository repo, String collection, int i, int k) {
         return repo.searchWithTokens(TENANT, "q" + i, List.of(collection), k, null, false).value();
     }
 
@@ -337,27 +330,27 @@ class PciPlanAndRecallIntegrationTest {
     }
 
     /** Recall per query at k. */
-    private double[] recalls(PgVectorRepository repo, int k) {
+    double[] recalls(PgVectorRepository repo, int k) {
         double[] r = new double[QUERIES];
         for (int i = 0; i < QUERIES; i++) r[i] = recall(repo, i, k);
         return r;
     }
 
-    private static double mean(double[] v) {
+    static double mean(double[] v) {
         return Arrays.stream(v).average().orElseThrow();
     }
 
-    private static double min(double[] v) {
+    static double min(double[] v) {
         return Arrays.stream(v).min().orElseThrow();
     }
 
     /** A repository over the real sweep: its router set is what the catalog says. */
-    private PgVectorRepository realRepo(PciPlanCheck check) {
+    PgVectorRepository realRepo(PciPlanCheck check) {
         return new PgVectorRepository(scope, embedder, embedder, sweep, check);
     }
 
     /** A repository whose router set claims a valid index for every collection: serving ef, whatever exists. */
-    private PgVectorRepository claimingRepo(PciPlanCheck check) {
+    PgVectorRepository claimingRepo(PciPlanCheck check) {
         return new PgVectorRepository(scope, embedder, embedder, CLAIMS_EVERY, check);
     }
 
@@ -387,7 +380,7 @@ class PciPlanAndRecallIntegrationTest {
         }
     }
 
-    private static PciPlanCheck neverSample() {
+    static PciPlanCheck neverSample() {
         return new PciPlanCheck(Integer.MAX_VALUE, (ctx, q) -> {
             throw new AssertionError("the plan check must not sample here");
         });
@@ -426,18 +419,18 @@ class PciPlanAndRecallIntegrationTest {
             PciBuilderSession.BUILD_EF_CONSTRUCTION);
     }
 
-    private void buildIndex(String collection) throws Exception {
+    void buildIndex(String collection) throws Exception {
         long id = collectionId(collection);
         buildIndexNamed(PciCatalog.indexNameById(MODEL, TENANT, id), id);
     }
 
-    private void buildIndexNamed(String name, long collectionId) throws Exception {
+    void buildIndexNamed(String name, long collectionId) throws Exception {
         try (Connection su = pg.createConnection("")) {
             buildIdIndexLikeTheBuilder(su, name, collectionId);
         }
     }
 
-    private void ensureTargetIndex() throws Exception {
+    void ensureTargetIndex() throws Exception {
         if (!sweep.refresh() || !sweep.hasValidIdIndex(MODEL, TENANT, targetId)) {
             buildIndex(TARGET);
             assertThat(sweep.refresh()).isTrue();
@@ -445,7 +438,7 @@ class PciPlanAndRecallIntegrationTest {
         assertThat(sweep.hasValidIdIndex(MODEL, TENANT, targetId)).as("the router's set sees the built index").isTrue();
     }
 
-    private Boolean indexIsValid(String name) {
+    Boolean indexIsValid(String name) {
         try (Connection su = pg.createConnection("")) {
             var ctx = DSL.using(su, SQLDialect.POSTGRES);
             return ctx.select(DSL.field(DSL.name("i", "indisvalid"), Boolean.class))
@@ -460,7 +453,7 @@ class PciPlanAndRecallIntegrationTest {
     }
 
     /** The leaf's own (unconditional) HNSW index on the 384 column. */
-    private String leafHnswIndex() {
+    String leafHnswIndex() {
         try (Connection su = pg.createConnection("")) {
             return DSL.using(su, SQLDialect.POSTGRES)
                 .select(DSL.field(DSL.name("indexname"), String.class))
@@ -484,7 +477,7 @@ class PciPlanAndRecallIntegrationTest {
         }
     }
 
-    private List<String> checkMessages() {
+    List<String> checkMessages() {
         return checkLogs.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
     }
 
@@ -493,44 +486,6 @@ class PciPlanAndRecallIntegrationTest {
             double[] r = recalls(repo, k);
             System.out.printf("PCI-RECALL %s k=%d mean=%.4f min=%.4f%n", label, k, mean(r), min(r));
         }
-    }
-
-    // -- 1. the crowd-out, before any index -----------------------------------------------------------------
-
-    @Test
-    @Order(1)
-    void withNoIdIndex_theByIdStatementReadsTheTargetExactThroughTheIdKey_soTheCrowdOutCannotHappenHere() throws Exception {
-        assertThat(sweep.refresh()).isTrue();
-        assertThat(sweep.hasValidIdIndex(MODEL, TENANT, targetId))
-            .as("no per-collection index yet: the statement has only the leaf to read").isFalse();
-        assertThat(indexIsValid(targetIndex)).as("the target's index does not exist yet").isNull();
-        String hnswIndex = leafHnswIndex();
-        assertThat(hnswIndex).as("the leaf's own HNSW index exists: the walk the name statement took").isNotNull();
-        String idKey = leaf + "_cid_uq";
-
-        long hnswBefore = PgVectorRepository.routedHnswCount();
-        long exactBefore = PgVectorRepository.routedExactCount();
-        int mark = checkMessages().size();
-        CapturingPlans plans = new CapturingPlans();
-        // A set that claims the id index the leaf does not hold: the router sends the arm down HNSW at serving ef and samples
-        // every arm, so each plan is the one the serving statement gets with no valid id index.
-        PgVectorRepository noIdIndex = claimingRepo(new PciPlanCheck(1, plans));
-        List<String> table = new ArrayList<>();
-        for (int k : KS) {
-            double[] r = recalls(noIdIndex, k);
-            table.add(String.format("k=%d mean=%.4f min=%.4f", k, mean(r), min(r)));
-            assertThat(min(r)).as("k=%d: an exact read, so every own-topic query is at recall 1.0 (seed %d)", k, SEED).isEqualTo(1.0);
-        }
-        System.out.println("PCI-NO-ID-INDEX seed=" + SEED + " exact-through-id-key " + String.join(" | ", table));
-
-        assertThat(plans.plans).as("every arm was sampled").hasSize(KS.length * QUERIES).allSatisfy(plan -> assertThat(plan)
-            .as("the target's rows are read through the id key and sorted").contains("Index Scan using " + idKey));
-        assertThat(checkMessages().subList(mark, checkMessages().size())).anySatisfy(m -> assertThat(m)
-            .contains("event=pci_plan_check").contains("used=false").contains("index=" + targetIndex).contains(idKey));
-        assertThat(PgVectorRepository.routedHnswCount() - hnswBefore)
-            .as("the router sent every arm down HNSW: the exact read is the planner's choice, not an exact route")
-            .isEqualTo((long) KS.length * QUERIES);
-        assertThat(PgVectorRepository.routedExactCount() - exactBefore).isZero();
     }
 
     @Test
@@ -743,7 +698,7 @@ class PciPlanAndRecallIntegrationTest {
         return null;
     }
 
-    private void dropIfExists(String index) throws Exception {
+    void dropIfExists(String index) throws Exception {
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.dropIndexIfExists(su, DSL.name("nexus", index));
         }
@@ -753,7 +708,7 @@ class PciPlanAndRecallIntegrationTest {
      * With the TARGET collection's index not valid: the real router set sends the arm down the widest walk, a stale
      * set that still claims the index sends it down the serving walk, and both return rows. The second also
      * samples, and the planner skips an index that is not valid. With no valid id index the by-id statement on this
-     * fixture reads the target exact through the leaf's id key ({@code <leaf>_cid_uq}) and sorts (order 1), not the
+     * fixture reads the target exact through the leaf's id key ({@code <leaf>_cid_uq}) and sorts (PciPlanAndRecallIdOnlyIntegrationTest, order 1), not the
      * leaf's own HNSW index the name statement walked: the check reads used=false and names the id key, and the
      * stale arm's recall is 1.0.
      */
@@ -973,34 +928,6 @@ class PciPlanAndRecallIntegrationTest {
             .isLessThan(sleepMillis / 2);
     }
 
-    /**
-     * Retired: the name family's "an index under another hash is matched by the name the set holds" has no id counterpart, because no
-     * production path makes an id-predicate index under a name other than {@link PciCatalog#indexNameById}. The one creator is
-     * {@code PciBuilderSession.Pass.build} (PciBuilderSession.java:642-649): it names an id build {@code indexNameById(model, tenant, id)}
-     * and refuses a name {@code isBuilderName} rejects; REINDEX and the remedy's rebuild keep the index's name (PciBuilderSession.java:934,
-     * :987-996); {@code indexNameById} hashes only the model, the tenant, a domain tag and the id, with no configuration hash, unchanged
-     * since RDR-229 P3.4 (b3798288fe); no changelog creates an id-predicate {@code pci_} index; a REINDEX leftover is read by
-     * {@code leftoverCollectionId}. So {@code idOfBuilderIndex} (PciCatalog.java:1090-1117) leaves any other name unparsed by design:
-     * this test pins that an operator's odd-named id index is not attributed and not routed to, and search still returns rows.
-     */
-    @Test
-    @Order(13)
-    void anIdIndexUnderANonBuilderName_staysUnparsed_andIsNotRouted() throws Exception {
-        String odd = "pci_" + "0".repeat(24);
-        assertThat(odd).isNotEqualTo(smallIndex);
-        buildIndexNamed(odd, smallId);
-        try {
-            assertThat(sweep.refresh()).isTrue();
-            assertThat(indexIsValid(odd)).as("the odd-named index is built and valid").isTrue();
-            assertThat(sweep.hasValidIdIndex(MODEL, TENANT, smallId)).as("not the builder's name: not attributed to the id").isFalse();
-            assertThat(sweep.validIdIndex(MODEL, TENANT, smallId)).isEmpty();
-            assertThat(search(realRepo(neverSample()), SMALL, 0, 40)).as("no index routed: the widest walk still returns rows").hasSize(40);
-        } finally {
-            dropIfExists(odd);
-            assertThat(sweep.refresh()).isTrue();
-        }
-    }
-
     private String pgvectorVersion() {
         try (Connection su = pg.createConnection("")) {
             return DSL.using(su, SQLDialect.POSTGRES).select(DSL.field(DSL.name("extversion"), String.class))
@@ -1017,12 +944,12 @@ class PciPlanAndRecallIntegrationTest {
     static final dev.nexus.service.datamove.Gate3 LATCHED = () -> true;
 
     /** An id target, as the reconciler makes one once gate 3 has latched: the fixture's indexes are the id-predicate ones. */
-    private PciCanary.Target canaryTarget(String collection, String index) {
+    PciCanary.Target canaryTarget(String collection, String index) {
         return new PciCanary.Target("nexus." + leaf, TENANT, MODEL, collection, index, collectionId(collection));
     }
 
     /** The serving repository over the real sweep, with a real EXPLAIN source for the canary's forced plan check. */
-    private PgVectorRepository canaryRepo() {
+    PgVectorRepository canaryRepo() {
         return realRepo(new PciPlanCheck(Integer.MAX_VALUE, (ctx, q) -> ctx.explain(q).plan()));
     }
 
@@ -1241,77 +1168,4 @@ class PciPlanAndRecallIntegrationTest {
         assertThat(r.minRecall()).as("the canary's min is the counted one")
             .isCloseTo(low, org.assertj.core.data.Offset.offset(1.0 / KS[0]));
     }
-
-    /**
-     * nexus-enew7: a canary statement reports the ef its settings batch set, and the ef diagnosis relies on it. On a real
-     * indexed collection a page of 120 runs at the serving ef and a page of 1000 at the widest, with a plan that names the
-     * index; the same collection with no valid index in the router's set walks at the widest ef whatever the page size, and
-     * says so ({@code walkedWide}), which is what the diagnosis refuses to label as the serving ef.
-     */
-    @Test
-    @Order(20)
-    void canaryStatements_reportTheEfTheStatementRanWith() throws Exception {
-        ensureTargetIndex();
-        PciCanary.Target target = canaryTarget(TARGET, targetIndex);
-
-        PciCanary.Statements statements = canaryRepo().canaryStatements(LATCHED);
-        PciCanary.Leg serving = statements.hnsw(target, queries.get(0), 120, false);
-        PciCanary.Leg wide = statements.hnsw(target, queries.get(0), PciCanaryEfDiagnosis.WIDE_PAGE, true);
-
-        assertThat(serving.routedExact()).isFalse();
-        assertThat(serving.efSearch()).as("the serving floor, not the widest").isEqualTo(PgSession.efSearchFor(120));
-        assertThat(serving.walkedWide()).isFalse();
-        assertThat(wide.routedExact()).isFalse();
-        assertThat(wide.efSearch()).isEqualTo(PgSession.EF_SEARCH_WIDEST);
-        // The widest page (WIDE_PAGE, 1000 rows) is a third of the 3000-row target: the planner reads the target exact through the
-        // leaf's id key and sorts, which it prices under walking the id index for 1000 rows. PciRedRemedyMeasurementTest pins the id index for this
-        // page on a 110,000-row collection, where a flip to the exact read would be a regression.
-        assertThat(wide.plan()).as("the wide page over 3000 rows is an exact read through the id key, not the id index")
-            .contains("Index Scan using " + leaf + "_cid_uq");
-
-        PciCanary.Leg unindexed = new PgVectorRepository(scope, embedder, embedder, (m, t, c) -> false,
-            new PciPlanCheck(Integer.MAX_VALUE, (ctx, q) -> ctx.explain(q).plan()))
-            .canaryStatements(LATCHED).hnsw(target, queries.get(0), 120, false);
-        assertThat(unindexed.walkedWide()).as("no valid index in the router's set: the single-collection rule").isTrue();
-        assertThat(unindexed.efSearch()).as("a page of 120 at the widest ef: not the serving ef").isEqualTo(PgSession.EF_SEARCH_WIDEST);
-    }
-
-    // -- 21. two collections in one by-id statement ---------------------------------------------------------------
-
-    /**
-     * Critique S2 (nexus-p2m1x.35): a search over two collections is one by-id statement, {@code collection_id = ANY(a, b)}, which no
-     * per-collection partial index serves. With both collections id-indexed, its recall at k=40 against the exact top 40 of the union
-     * must still meet the target: multi-collection search keeps its recall on the id path.
-     */
-    @Test
-    @Order(21)
-    void twoCollectionsInOneByIdStatement_keepTheirRecall_againstTheExactUnion() throws Exception {
-        ensureTargetIndex();
-        buildIndex(SMALL);
-        try {
-            assertThat(sweep.refresh()).isTrue();
-            assertThat(sweep.hasValidIdIndex(MODEL, TENANT, smallId)).as("both collections id-indexed").isTrue();
-            Map<String, float[]> union = new LinkedHashMap<>(targetVectors);
-            union.putAll(smallVectors);
-            PgVectorRepository repo = realRepo(neverSample());
-            int k = 40;
-            double[] r = new double[QUERIES];
-            for (int i = 0; i < QUERIES; i++) {
-                float[] q = queries.get(i);
-                Set<String> got = repo.searchWithTokens(TENANT, "q" + i, List.of(TARGET, SMALL), k, null, false).value().stream()
-                    .map(row -> (String) row.get("id")).collect(Collectors.toSet());
-                Set<String> exact = union.entrySet().stream()
-                    .sorted((a, b) -> Double.compare(1 - dot(a.getValue(), q), 1 - dot(b.getValue(), q)))
-                    .limit(k).map(Map.Entry::getKey).collect(Collectors.toSet());
-                r[i] = (double) got.stream().filter(exact::contains).count() / k;
-            }
-            System.out.printf("PCI-TWO-COLLECTIONS k=%d mean=%.4f min=%.4f%n", k, mean(r), min(r));
-            assertThat(mean(r)).as("mean recall at k=%d over TARGET and SMALL", k).isGreaterThanOrEqualTo(TARGET_RECALL);
-            assertThat(min(r)).as("worst query at k=%d over TARGET and SMALL", k).isGreaterThanOrEqualTo(TARGET_RECALL);
-        } finally {
-            dropIfExists(smallIndex);
-            assertThat(sweep.refresh()).isTrue();
-        }
-    }
-
 }
