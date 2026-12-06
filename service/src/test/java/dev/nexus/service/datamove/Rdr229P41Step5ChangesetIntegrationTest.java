@@ -34,6 +34,7 @@ import org.testcontainers.containers.PostgreSQLContainer;
 
 import java.sql.Connection;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -69,6 +70,7 @@ class Rdr229P41Step5ChangesetIntegrationTest {
     private Set<String> overloadsBefore;
     private Set<String> overloadsAfter;
     private Map<String, FunctionDefinition> functionsAfter;
+    private PrimaryKey primaryKeyBefore;
 
     @BeforeAll
     void bootTheRealStoreWalkItAndShapeTheFixture() throws Exception {
@@ -77,6 +79,7 @@ class Rdr229P41Step5ChangesetIntegrationTest {
         P41Step5Support.bootRealPost2(suR);
         r = DSL.using(suR, SQLDialect.POSTGRES);
         overloadsBefore = overloads(r);
+        primaryKeyBefore = primaryKey(r);
         P41Step5Support.migrate(suR);
         functionsAfter = PgCatalogProbes.functionDefinitionsIn(r, SCHEMA);
         overloadsAfter = overloads(r);
@@ -146,6 +149,47 @@ class Rdr229P41Step5ChangesetIntegrationTest {
         assertThat(CollectionTupleIndexProbe.INDEX).isEqualTo("catalog_collections_live_tuple_uq");
         assertThat(PgCatalogProbes.indexExists(r, SCHEMA, "catalog_collections_pk")).as("the key's index is the new primary key's").isTrue();
         assertThat(PgCatalogProbes.indexDef(r, SCHEMA, "catalog_collections_pk")).endsWith("USING btree (tenant_id, collection_id)");
+    }
+
+    /** The registry's primary key as pg_constraint holds it: its name and its columns in key order (conkey resolved through pg_attribute). */
+    record PrimaryKey(String name, List<String> columns) { }
+
+    private static PrimaryKey primaryKey(DSLContext ctx) {
+        Field<String> conname = DSL.field(DSL.name("con", "conname"), String.class);
+        Field<Short[]> conkey = DSL.field(DSL.name("con", "conkey"), SQLDataType.SMALLINT.getArrayDataType());
+        Field<Short> attnum = DSL.field(DSL.name("a", "attnum"), Short.class);
+        Field<String> attname = DSL.field(DSL.name("a", "attname"), String.class);
+        var rows = ctx.select(conname, conkey, attnum, attname)
+            .from(DSL.table(DSL.name("pg_catalog", "pg_constraint")).as("con"))
+            .join(DSL.table(DSL.name("pg_catalog", "pg_class")).as("cl")).on(DSL.field(DSL.name("cl", "oid")).eq(DSL.field(DSL.name("con", "conrelid"))))
+            .join(DSL.table(DSL.name("pg_catalog", "pg_namespace")).as("n")).on(DSL.field(DSL.name("n", "oid")).eq(DSL.field(DSL.name("cl", "relnamespace"))))
+            .join(DSL.table(DSL.name("pg_catalog", "pg_attribute")).as("a")).on(DSL.field(DSL.name("a", "attrelid")).eq(DSL.field(DSL.name("con", "conrelid"))))
+            .where(DSL.field(DSL.name("n", "nspname"), String.class).eq(SCHEMA))
+            .and(DSL.field(DSL.name("cl", "relname"), String.class).eq(REGISTRY))
+            .and(DSL.cast(DSL.field(DSL.name("con", "contype")), SQLDataType.VARCHAR).eq("p"))
+            .and(attnum.gt((short) 0))
+            .fetch();
+        assertThat(rows).as("non-vacuity: the registry has a primary key to read").isNotEmpty();
+        Map<Short, String> names = new TreeMap<>();
+        rows.forEach(row -> names.put(row.get(attnum), row.get(attname)));
+        List<String> columns = Arrays.stream(rows.get(0).get(conkey)).map(names::get).toList();
+        return new PrimaryKey(rows.get(0).get(conname), columns);
+    }
+
+    /**
+     * The key step 5 leaves, read from pg_constraint (contype 'p', conkey in key order): (tenant_id, collection_id), under the name it had, with the text column gone.
+     * Before step 5 it is the name shape, so the assertion cannot pass on a store step 5 did not touch.
+     */
+    @Test
+    @Order(4)
+    void thePrimaryKeyIsExactlyTenantAndCollectionId_underItsOldName_andBeforeStep5ItWasTheNameShape() {
+        assertThat(primaryKeyBefore).as("non-vacuity: before vectors-095 the key is the name shape")
+            .isEqualTo(new PrimaryKey("catalog_collections_pk", List.of("tenant_id", "name")));
+        PrimaryKey after = primaryKey(r);
+        assertThat(after.name()).isEqualTo("catalog_collections_pk");
+        assertThat(after.columns()).as("the key, in key order").containsExactly("tenant_id", "collection_id");
+        assertThat(after).isNotEqualTo(primaryKeyBefore);
+        assertThat(PgCatalogProbes.columnExists(r, SCHEMA, REGISTRY, "superseded_by")).as("superseded_by is absent").isFalse();
     }
 
     @Test
