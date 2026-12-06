@@ -6,7 +6,7 @@ a real engine (nexus-dm617).
 ``tests/test_rename_lock_t1_2.py`` and ``tests/test_rename_lock_t2_race.py`` pin the
 RDR-138 rename-vs-worker races on the old queue TABLE. Under RDR-235 a rename is a
 task-body rewrite inside the engine (``AspectTaskRefs``), and the engine's Java
-suite covers that rewrite on its own (``AspectTaskRefsRenameTest``: the three task
+suite covers that rewrite on its own (``AspectTaskRefsOneRowRenameTest``: the three task
 states through both routes, a re-enqueue after the rename, a re-embed move, a purge,
 a rename racing a fenced WRITE for a claimed task). What it does not run is the
 Python producer in the loop: ``HttpAspectQueue.enqueue`` checks the name, then sends

@@ -2,6 +2,8 @@
 // Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 package dev.nexus.service.db;
 
+import dev.nexus.service.Gate3LatchRefusal;
+import dev.nexus.service.LatchedRename;
 import dev.nexus.service.PgActivityProbe;
 import dev.nexus.service.PgContainerHelper;
 import org.jooq.DSLContext;
@@ -9,8 +11,11 @@ import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.MethodOrderer;
+import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.api.TestMethodOrder;
 import org.testcontainers.containers.PostgreSQLContainer;
 
 import java.sql.Connection;
@@ -43,14 +48,18 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <ul>
  *   <li>{@link #theUpsertIsRetriedWhenItIsTheDeadlockVictim}: real upsert against a writer that took the aspect
  *       row first and then wants the catalog row. This is the side that had no retry before this change.</li>
- *   <li>{@link #theRenameIsRetriedWhenItIsTheDeadlockVictim} and
- *       {@link #theCollectionDeleteIsRetriedWhenItIsTheDeadlockVictim}: real rename and delete against a writer
+ *   <li>{@link #theCollectionDeleteIsRetriedWhenItIsTheDeadlockVictim}: a real delete against a writer
  *       that holds the catalog row {@code FOR SHARE} (what the upsert holds) and then wants the aspect row.
- *       Both already ran under {@code DeadlockRetry} through {@code manifestWriteTxn} (nexus-wbfpw.66); these
- *       pin that for this specific cycle.</li>
+ *       It already ran under {@code DeadlockRetry} through {@code manifestWriteTxn} (nexus-wbfpw.66); this
+ *       pins that for this specific cycle.</li>
+ *   <li>{@link #theOneRowRenameTakesTheUpsertsLockOrder_soNoCycleFormsAndNothingIsRetried}: the rename that wrote
+ *       the aspect rows before the catalog row (the name path) is retired (RDR-229 P4.0 stage B). The one-row
+ *       rename that replaced it takes the catalog document row first and an aspect row after, the upsert's own
+ *       order, so against the same writer there is no cycle to retry. It latches the store, so it runs last.</li>
  * </ul>
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class AspectUpsertDeadlockRetryTest {
 
     private static final String SVC_ROLE = "svc_aspect_deadlock_test";
@@ -62,6 +71,7 @@ class AspectUpsertDeadlockRetryTest {
 
     PostgreSQLContainer<?> pg;
     com.zaxxer.hikari.HikariDataSource svcDs;
+    TenantScope scope;
     CatalogRepository repo;
     AspectRepository aspects;
     MoveTestDb db;
@@ -85,7 +95,7 @@ class AspectUpsertDeadlockRetryTest {
         config.setConnectionTimeout(5000);
         config.setAutoCommit(true);
         svcDs = new com.zaxxer.hikari.HikariDataSource(config);
-        var scope = new TenantScope(svcDs);
+        scope = new TenantScope(svcDs);
         repo = new CatalogRepository(scope);
         aspects = new AspectRepository(scope);
         db = new MoveTestDb(pg);
@@ -106,6 +116,11 @@ class AspectUpsertDeadlockRetryTest {
 
     /** A live document in COLL with its first aspect row written. */
     private Seeded seed() throws Exception {
+        return seed(URI);
+    }
+
+    /** As {@link #seed()}, the document and its aspect row carrying {@code uri} as their source. */
+    private Seeded seed(String uri) throws Exception {
         String t = "aspect-deadlock-" + (++tenantSeq);
         Map<String, Object> o = new LinkedHashMap<>();
         o.put("tumbler_prefix", "1.1");
@@ -119,17 +134,21 @@ class AspectUpsertDeadlockRetryTest {
         f.put("content_type", "paper");
         f.put("corpus", "papers");
         f.put("physical_collection", COLL);
-        f.put("source_uri", URI);
+        f.put("source_uri", uri);
         String doc = repo.registerDocument(t, "1.1", f);
-        upsert(t, doc, "first extraction");
+        upsert(t, doc, "first extraction", uri);
         return new Seeded(t, doc);
     }
 
     private long upsert(String t, String docId, String text) {
+        return upsert(t, docId, text, URI);
+    }
+
+    private long upsert(String t, String docId, String text, String uri) {
         Map<String, Object> b = new LinkedHashMap<>();
         b.put("collection", COLL);
         b.put("source_path", PATH);
-        b.put("source_uri", URI);
+        b.put("source_uri", uri);
         b.put("doc_id", docId);
         b.put("problem_formulation", text);
         b.put("confidence", 0.9);
@@ -197,39 +216,7 @@ class AspectUpsertDeadlockRetryTest {
             .containsEntry("problem_formulation", "second extraction");
     }
 
-    // ── the rename and the delete are the victim ────────────────────────────
-
-    @Test
-    void theRenameIsRetriedWhenItIsTheDeadlockVictim() throws Exception {
-        Seeded s = seed();
-        long retriesBefore = DeadlockRetry.retryAttemptCount();
-        Map<String, Integer> counts;
-        try (Connection other = pg.createConnection("")) {
-            other.setAutoCommit(false);
-            DSLContext ex = otherWriter(other);
-            // An upsert's order: the catalog row FOR SHARE first.
-            shareLockCatalogRow(ex, s);
-
-            // The rename writes the aspect rows, then waits for the catalog row the other writer holds.
-            Future<Map<String, Integer>> rename = pool.submit(() -> repo.renameCollection(s.tenant(), COLL, COLL2));
-            assertThat(PgActivityProbe.waitsOnALock(pg, "%catalog_documents%"))
-                .as("the rename must block on the catalog row (else no race happened)").isTrue();
-
-            // The other writer now wants the aspect row the rename holds: the cycle.
-            Future<?> closeCycle = pool.submit(() -> lockAspectRow(ex, s));
-            closeCycle.get(60, TimeUnit.SECONDS);
-            other.commit();
-
-            counts = rename.get(60, TimeUnit.SECONDS);
-        }
-        assertThat(DeadlockRetry.retryAttemptCount() - retriesBefore)
-            .as("the rename must have been killed by a real 40P01 and retried").isGreaterThanOrEqualTo(1);
-        assertThat(counts).containsEntry("document_aspects", 1).containsEntry("catalog_documents", 1);
-        var rows = db.aspects(s.tenant());
-        assertThat(rows).hasSize(1);
-        assertThat(rows.get(0)).containsEntry("doc_id", s.doc()).containsEntry("collection", COLL2)
-            .containsEntry("problem_formulation", "first extraction");
-    }
+    // ── the delete is the victim ────────────────────────────────────────────
 
     @Test
     void theCollectionDeleteIsRetriedWhenItIsTheDeadlockVictim() throws Exception {
@@ -255,5 +242,61 @@ class AspectUpsertDeadlockRetryTest {
             .as("the delete must have been killed by a real 40P01 and retried").isGreaterThanOrEqualTo(1);
         assertThat(counts).containsEntry("document_aspects", 1);
         assertThat(db.aspects(s.tenant())).as("the delete removed the collection's aspect rows").isEmpty();
+    }
+
+    // ── the one-row rename shares the upsert's order ────────────────────────
+
+    /**
+     * The retired name path wrote {@code document_aspects} before it touched {@code catalog_documents}, the opposite of the upsert, and so could
+     * deadlock against it. The one-row rename rewrites a note source URI in the catalog document first and in the aspect row after, the upsert's
+     * order, so it waits for the writer that holds the catalog row {@code FOR SHARE}, and that writer's next statement (the aspect row, which
+     * the rename has not reached) does not wait for the rename: no 40P01, no retry. Before the latch the rename is refused.
+     *
+     * <p>The document and its aspect carry a note URI of the collection, the only source URI a rename rewrites. Ordered last: it latches the store.
+     */
+    @Test @Order(Integer.MAX_VALUE)
+    void theOneRowRenameTakesTheUpsertsLockOrder_soNoCycleFormsAndNothingIsRetried() throws Exception {
+        String noteUri = "nx-note://" + COLL + "/d/a.md";
+        Seeded s = seed(noteUri);
+        Gate3LatchRefusal.assertRefused(() -> repo.renameCollection(s.tenant(), COLL, COLL2));
+        try (Connection su = pg.createConnection("")) {
+            su.setAutoCommit(true);
+            LatchedRename.latch(DSL.using(su, SQLDialect.POSTGRES));
+        }
+        RegistryLive.resetForTest();
+        CollectionRegistry.evictAll();
+        var latched = new CatalogRepository(scope, () -> true, LatchedRename.guard());
+        long retriesBefore = DeadlockRetry.retryAttemptCount();
+        Map<String, Integer> counts;
+        try (Connection other = pg.createConnection("")) {
+            other.setAutoCommit(false);
+            DSLContext ex = otherWriter(other);
+            // An upsert's order: the catalog row FOR SHARE first.
+            shareLockCatalogRow(ex, s);
+
+            // The rename rewrites the catalog document's note URI first, and waits for the row the other writer holds.
+            Future<Map<String, Integer>> rename = pool.submit(() -> latched.renameCollection(s.tenant(), COLL, COLL2));
+            assertThat(PgActivityProbe.waitsOnALock(pg, "%catalog_documents%"))
+                .as("the rename must block on the catalog row (else no race happened)").isTrue();
+
+            // The other writer now takes the aspect row, as the upsert does next. The rename has not reached it, so this does not wait.
+            lockAspectRow(ex, s);
+            other.commit();
+
+            counts = rename.get(60, TimeUnit.SECONDS);
+        }
+        assertThat(DeadlockRetry.retryAttemptCount() - retriesBefore)
+            .as("no cycle formed, so nothing was killed and retried").isZero();
+        assertThat(counts).containsEntry("catalog_documents_source_uri", 1).containsEntry("document_aspects_source_uri", 1);
+        var rows = scope.withTenant(s.tenant(), ctx -> ctx.select(DOCUMENT_ASPECTS.DOC_ID, DOCUMENT_ASPECTS.COLLECTION, DOCUMENT_ASPECTS.SOURCE_URI,
+                DOCUMENT_ASPECTS.EXTRACTOR_NAME, DOCUMENT_ASPECTS.PROBLEM_FORMULATION)
+            .from(DOCUMENT_ASPECTS).where(DOCUMENT_ASPECTS.TENANT_ID.eq(s.tenant())).fetch());
+        assertThat(rows).hasSize(1);
+        var row = rows.get(0);
+        assertThat(row.value1()).isEqualTo(s.doc());
+        assertThat(row.value2()).as("the aspect row is not moved: its name column is the dead one").isEqualTo(COLL);
+        assertThat(row.value3()).as("its note URI follows the collection's new label").isEqualTo("nx-note://" + COLL2 + "/d/a.md");
+        assertThat(row.value4()).as("the other writer's update landed").isEqualTo("other-writer");
+        assertThat(row.value5()).isEqualTo("first extraction");
     }
 }

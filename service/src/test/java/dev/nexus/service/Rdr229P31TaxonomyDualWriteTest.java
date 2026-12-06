@@ -219,27 +219,28 @@ class Rdr229P31TaxonomyDualWriteTest {
         assertThat(List.of(topicCid(a), topicCid(b), topicCid(d))).containsOnly(registryId(c));
     }
 
+    /**
+     * RDR-229 P4.0 stage B: the name path, which gave every rewritten row the target's id, is retired. Before gate 3 the verb is refused, and each
+     * row keeps the id of the collection it was written to; in the one-row regime ids never move at all.
+     */
     @Test
-    void renameCollectionGivesEveryRewrittenRowTheTargetsId() throws Exception {
+    void renameCollection_isRefusedBeforeGate3_andEveryRowKeepsItsOwnId() throws Exception {
         String from = collection("rf", "rn-doc");
         String to = collection("rt");
         long t = topic(from);
         repo.assignTopic(TENANT, hex("rn-doc"), t, "hdbscan", null, from, null);
         repo.recordDiscoverCount(TENANT, from, 3, TS);
-        try (Connection su = pg.createConnection("")) {
-            // the chunk follows its collection (the name path moves them in one transaction)
-            PgContainerHelper.insertChunks(DSL.using(su, SQLDialect.POSTGRES), TENANT, to, List.of(hex("rn-doc")),
-                List.of("seed"), List.of(new float[768]), List.of(Map.of()));
-        }
+        Long fromId = registryId(from);
+        assertThat(topicCid(t)).as("fixture: the topic carries the source's id").isEqualTo(fromId);
 
-        Map<String, Integer> counts = repo.renameCollection(TENANT, from, to);
+        Gate3LatchRefusal.assertRefused(() -> repo.renameCollection(TENANT, from, to));
 
-        assertThat(counts).containsEntry("topics", 1).containsEntry("assignments", 1).containsEntry("meta", 1);
         Long toId = registryId(to);
-        assertThat(toId).isNotNull().isNotEqualTo(registryId(from));
-        assertThat(topicCid(t)).isEqualTo(toId);
-        assertThat(assignCid("rn-doc", t)).isEqualTo(toId);
-        assertThat(metaCid(to)).isEqualTo(toId);
+        assertThat(toId).isNotNull().isNotEqualTo(fromId);
+        assertThat(topicCid(t)).as("the topic keeps the source's id").isEqualTo(fromId);
+        assertThat(assignCid("rn-doc", t)).as("the assignment keeps the source's id").isEqualTo(fromId);
+        assertThat(metaCid(from)).as("the meta row keeps the source's id").isEqualTo(fromId);
+        assertThat(metaCid(to)).as("nothing was written for the target").isNull();
     }
 
     // ---- assignments -------------------------------------------------------------------------------------------

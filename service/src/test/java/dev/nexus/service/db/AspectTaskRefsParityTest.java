@@ -55,7 +55,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <h2>What it does not guarantee</h2>
  * That the call is the RIGHT verb for the site (a count where a rewrite is needed), that a site reached
  * through another file's call is covered, or that a new file holding such a statement is scanned: add it to
- * {@link #SCANNED}. The behaviour is held by {@code AspectTaskRefsRenameTest}.
+ * {@link #SCANNED}. The behaviour is held by {@code AspectTaskRefsRenameTest} and {@code AspectTaskRefsOneRowRenameTest}.
  */
 class AspectTaskRefsParityTest {
 

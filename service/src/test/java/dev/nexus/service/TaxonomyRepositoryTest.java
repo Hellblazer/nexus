@@ -516,22 +516,22 @@ class TaxonomyRepositoryTest {
         }
     }
 
+    /** RDR-229 P4.0 stage B: the name path is retired; the rename is refused before gate 3 and the rows stay under the source. */
     @Test @Order(17)
-    void renameCollection_updatesAllRows() {
+    void renameCollection_isRefusedBeforeGate3_andMovesNothing() {
         String oldCol = "knowledge__rename-old-" + System.nanoTime();
         String newCol = "knowledge__rename-new-" + System.nanoTime();
         // RDR-204 Phase 1 (bead nexus-ft04v.7): both names are freshly generated
         // per run (nanoTime-suffixed) — not in the class's bulk fixture registration
-        // — so register them here, matching what a real caller must now do before
-        // insertTopic/renameCollection's own registration check.
+        // — so register them here, as a real caller must before the rename's own registration check.
         registerReal(TENANT_A, oldCol);
         registerReal(TENANT_A, newCol);
         repo.insertTopic(TENANT_A, "rename-topic", null, oldCol, 1, null, null);
         repo.recordDiscoverCount(TENANT_A, oldCol, 1, null);
 
-        repo.renameCollection(TENANT_A, oldCol, newCol);
-        assertThat(repo.getAllTopics(TENANT_A, oldCol)).isEmpty();
-        assertThat(repo.getAllTopics(TENANT_A, newCol)).isNotEmpty();
+        Gate3LatchRefusal.assertRefused(() -> repo.renameCollection(TENANT_A, oldCol, newCol));
+        assertThat(repo.getAllTopics(TENANT_A, oldCol)).as("the topic stays under the source").isNotEmpty();
+        assertThat(repo.getAllTopics(TENANT_A, newCol)).as("nothing moved to the target").isEmpty();
     }
 
     /**

@@ -39,7 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  *   <li>setSalientSentences / getSalientSentences round-trip</li>
  *   <li>setSalientSentencesByKey: key-based update</li>
  *   <li>deleteAspect: row removed</li>
- *   <li>renameAspectCollection: moves rows; collision-defense deletes conflicting new-side</li>
+ *   <li>renameAspectCollection: refused before gate 3 has latched (the name path is retired); rows stay put</li>
  *   <li>importAspect fidelity: verbatim overwrite; confidence gate still applies</li>
  *   <li>RLS isolation: tenant A aspects invisible to tenant B</li>
  *   <li>RLS WITH CHECK: raw INSERT with mismatched tenant_id rejected</li>
@@ -48,7 +48,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  *   <li>importHighlight fidelity</li>
  *   <li>recordPromotion / listPromotions round-trip</li>
  *   <li>importPromotionRow: event-log DO NOTHING on conflict (idempotent)</li>
- *   <li>renameHighlightsCollection: moves rows; unknown collection returns 0; RLS isolation</li>
+ *   <li>renameHighlightsCollection: refused before gate 3 has latched, rows stay put, whatever the tenant or the collection</li>
  * </ol>
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -388,18 +388,19 @@ class AspectRepositoryTest {
         assertThat(repo.getAspect(TENANT_A, "del-coll", "del.pdf")).isEmpty();
     }
 
+    /**
+     * RDR-229 P4.0 stage B: the name path (rows move to the new name) is retired. A repository without a latched rename guard refuses the rename
+     * with {@code gate3_latch}, and every row stays under its collection. The one-row regime's no-op is {@code RenameNoOpOneRowTest}'s.
+     */
     @Test @Order(10)
-    void renameAspectCollection_movesRows() {
+    void renameAspectCollection_isRefusedBeforeGate3_andMovesNothing() {
         repo.upsertAspect(TENANT_A, withDoc(makeAspect("rename-src", "doc1.pdf"), "multi-rn-1"));
         repo.upsertAspect(TENANT_A, withDoc(makeAspect("rename-src", "doc2.pdf"), "multi-rn-2"));
 
-        int n = repo.renameAspectCollection(TENANT_A, "rename-src", "rename-dst");
-        assertThat(n).as("renameAspectCollection must move 2 rows").isEqualTo(2);
+        Gate3LatchRefusal.assertRefused(() -> repo.renameAspectCollection(TENANT_A, "rename-src", "rename-dst"));
 
-        List<Map<String, Object>> dst = repo.listByCollection(TENANT_A, "rename-dst", 0, 0);
-        assertThat(dst).hasSize(2);
-        List<Map<String, Object>> src = repo.listByCollection(TENANT_A, "rename-src", 0, 0);
-        assertThat(src).isEmpty();
+        assertThat(repo.listByCollection(TENANT_A, "rename-src", 0, 0)).as("both rows stay under the source").hasSize(2);
+        assertThat(repo.listByCollection(TENANT_A, "rename-dst", 0, 0)).as("nothing was filed under the target").isEmpty();
     }
 
     @Test @Order(11)
@@ -793,8 +794,8 @@ class AspectRepositoryTest {
     // ── renameHighlightsCollection ─────────────────────────────────────────────
 
     @Test @Order(53)
-    void renameHighlightsCollection_movesRows() {
-        // Seed two highlight rows under old collection
+    void renameHighlightsCollection_isRefusedBeforeGate3_andMovesNothing() {
+        // Seed two highlight rows under the source collection
         for (int i = 1; i <= 2; i++) {
             var body = new java.util.LinkedHashMap<String, Object>();
             body.put("doc_id",       "hl-rename-doc-" + i);
@@ -805,27 +806,27 @@ class AspectRepositoryTest {
             body.put("ingested_at",  "2026-01-01T00:00:00.000000Z");
             repo.upsertHighlight(TENANT_A, body);
         }
-        int n = repo.renameHighlightsCollection(TENANT_A, "hl-src", "hl-dst");
-        assertThat(n).as("renameHighlightsCollection must move 2 rows").isEqualTo(2);
 
-        // Verify rows now appear under new collection
+        Gate3LatchRefusal.assertRefused(() -> repo.renameHighlightsCollection(TENANT_A, "hl-src", "hl-dst"));
+
         var rows = repo.listHighlights(TENANT_A, 100, 0);
-        long underDst = rows.stream()
-            .filter(r -> "hl-dst".equals(r.get("collection")) &&
-                         ((String) r.get("doc_id")).startsWith("hl-rename-doc-"))
+        long underSrc = rows.stream()
+            .filter(r -> "hl-src".equals(r.get("collection")) && ((String) r.get("doc_id")).startsWith("hl-rename-doc-"))
             .count();
-        assertThat(underDst).as("both rows must appear under new collection").isEqualTo(2);
+        long underDst = rows.stream().filter(r -> "hl-dst".equals(r.get("collection"))).count();
+        assertThat(underSrc).as("both rows stay under the source").isEqualTo(2);
+        assertThat(underDst).as("nothing was filed under the target").isZero();
     }
 
+    /** The refusal comes before any read of the collections, so a name that holds no rows is refused too, not answered with zero. */
     @Test @Order(54)
-    void renameHighlightsCollection_unknownCollection_returnsZero() {
-        int n = repo.renameHighlightsCollection(TENANT_A, "hl-ghost-src", "hl-ghost-dst");
-        assertThat(n).as("rename of absent collection must return 0").isEqualTo(0);
+    void renameHighlightsCollection_unknownCollection_isRefusedBeforeGate3() {
+        Gate3LatchRefusal.assertRefused(() -> repo.renameHighlightsCollection(TENANT_A, "hl-ghost-src", "hl-ghost-dst"));
     }
 
     @Test @Order(55)
-    void renameHighlightsCollection_rlsIsolated() {
-        // TENANT_A inserts a highlight row; TENANT_B rename must not touch it
+    void renameHighlightsCollection_otherTenant_isRefusedBeforeGate3_andTheOwnersRowStays() {
+        // TENANT_A inserts a highlight row; TENANT_B's rename is refused and TENANT_A's row stays where it is
         var body = new java.util.LinkedHashMap<String, Object>();
         body.put("doc_id",      "hl-rls-doc");
         body.put("source_uri",  "file://hl-rls.md");
@@ -835,9 +836,7 @@ class AspectRepositoryTest {
         body.put("ingested_at", "2026-01-01T00:00:00.000000Z");
         repo.upsertHighlight(TENANT_A, body);
 
-        // TENANT_B renames: must see 0 rows affected
-        int n = repo.renameHighlightsCollection(TENANT_B, "hl-rls-src", "hl-rls-dst");
-        assertThat(n).as("TENANT_B rename must not affect TENANT_A rows (RLS)").isEqualTo(0);
+        Gate3LatchRefusal.assertRefused(() -> repo.renameHighlightsCollection(TENANT_B, "hl-rls-src", "hl-rls-dst"));
 
         // TENANT_A's row must still be under original collection
         var rows = repo.listHighlights(TENANT_A, 100, 0);
