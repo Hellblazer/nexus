@@ -44,6 +44,7 @@ class Rdr229P41Step4KeptQueueIntegrationTest {
     private static final String CHECK = "aspect_extraction_queue_collection_id_not_null";
     private static final String INDEX = "idx_aspect_queue_collection_id";
     private static final String TRIGGER = "trg_aspect_extraction_queue_name_from_id";
+    private static final String OTHER_OWNER = "p41e_queue_other_owner";
     private static final org.jooq.Table<?> QUEUE = DSL.table(DSL.name("nexus", "aspect_extraction_queue"));
 
     @Test
@@ -68,44 +69,62 @@ class Rdr229P41Step4KeptQueueIntegrationTest {
                     assertThat(triggerExists(ctx)).as("premise: the kept queue carries its W-B trigger").isTrue();
                     assertThat(PgCatalogProbes.constraintCount(ctx, CHECK)).as("premise: and its id CHECK").isEqualTo(1);
 
-                    // 1. nothing is ready: the stamp label was never registered (the table was absent when the moves were)
+                    // Every condition but one holds in each round (the others are set first), so deleting a clause of the precondition turns its round red.
+                    // Ready: the replacement index built, the id CHECK validated (the catalog row, as the P3.1 down-step leaves it), the drop move complete.
+                    try (Connection owner = ds.getConnection()) {
+                        owner.setAutoCommit(true);
+                        createIndex(owner);
+                    }
+                    setCheckValidated(ctx, true);
+                    var drop = ctx.selectFrom(DATA_MOVES).where(DATA_MOVES.LABEL.eq("rdr229-stamp-document_aspects")).fetchOne().copy();
+                    drop.setLabel(DROP);
+                    drop.setDrivingTable("chunks");
+                    drop.setChangesetId("engine:" + DROP + ":test");
+                    drop.setCompletedAt(OffsetDateTime.now());
+                    ctx.insertInto(DATA_MOVES).set(drop).execute();
+
+                    // 1. only the stamp label is missing (the table was absent when the moves were registered)
                     SchemaMigrator.migrate(ds);
                     assertSkipped(ctx, "no stamp label");
 
-                    // 2. the stamp label is complete, the drop move is registered and open
+                    // 2. the stamp label is complete, the drop move is registered and open: only the drop move fails
                     var copy = ctx.selectFrom(DATA_MOVES).where(DATA_MOVES.LABEL.eq("rdr229-stamp-document_aspects")).fetchOne().copy();
                     copy.setLabel(STAMP);
                     copy.setDrivingTable("aspect_extraction_queue");
                     copy.setCompletedAt(OffsetDateTime.now());
                     ctx.insertInto(DATA_MOVES).set(copy).execute();
-                    var drop = ctx.selectFrom(DATA_MOVES).where(DATA_MOVES.LABEL.eq("rdr229-stamp-document_aspects")).fetchOne().copy();
-                    drop.setLabel(DROP);
-                    drop.setDrivingTable("chunks");
-                    drop.setChangesetId("engine:" + DROP + ":test");
-                    drop.setCompletedAt(null);
-                    ctx.insertInto(DATA_MOVES).set(drop).execute();
+                    ctx.update(DATA_MOVES).setNull(DATA_MOVES.COMPLETED_AT).where(DATA_MOVES.LABEL.eq(DROP)).execute();
                     SchemaMigrator.migrate(ds);
                     assertSkipped(ctx, "drop move open");
-                    assertThat(PgCatalogProbes.constraintValidated(ctx, CHECK)).as("vectors-088-20 validated the id CHECK once the stamp completed").isTrue();
-
-                    // 3. the drop move is complete; the replacement index is not built
                     ctx.update(DATA_MOVES).set(DATA_MOVES.COMPLETED_AT, OffsetDateTime.now()).where(DATA_MOVES.LABEL.eq(DROP)).execute();
-                    SchemaMigrator.migrate(ds);
-                    assertSkipped(ctx, "no replacement index");
 
-                    // 4. the index is built and valid; the id CHECK is put back to not validated (vectors-088-20 is recorded and does not run again)
+                    // 3. the table is owned by a role the migrating role is not a member of (production's owner arm): only the owner fails
+                    PgContainerHelper.createNologinRole(su, OTHER_OWNER);
+                    PgContainerHelper.alterTableOwner(su, QUEUE, OTHER_OWNER);
+                    SchemaMigrator.migrate(ds);
+                    assertSkipped(ctx, "owned by a role the migrating role does not hold");
+                    PgContainerHelper.alterTableOwner(su, QUEUE, ADMIN_ROLE);
+
+                    // 4. the replacement index is gone: only the index fails
                     try (Connection owner = ds.getConnection()) {
                         owner.setAutoCommit(true);
-                        DSL.using(owner, SQLDialect.POSTGRES).createIndex(DSL.name(INDEX)).on(QUEUE, DSL.field(DSL.name("tenant_id")),
-                            DSL.field(DSL.name("collection_id"))).execute();
+                        DSL.using(owner, SQLDialect.POSTGRES).dropIndex(DSL.name("nexus", INDEX)).execute();
                     }
+                    SchemaMigrator.migrate(ds);
+                    assertSkipped(ctx, "no replacement index");
+                    try (Connection owner = ds.getConnection()) {
+                        owner.setAutoCommit(true);
+                        createIndex(owner);
+                    }
+
+                    // 5. the id CHECK is not validated: only the CHECK fails
                     setCheckValidated(ctx, false);
                     SchemaMigrator.migrate(ds);
                     assertSkipped(ctx, "id CHECK not validated");
                     setCheckValidated(ctx, true);
                     SchemaMigrator.migrate(ds);
 
-                    // 5. everything holds
+                    // 6. everything holds
                     assertThat(recorded(ctx)).as("applied once every condition holds").isTrue();
                     assertThat(PgCatalogProbes.columnExists(ctx, "nexus", "aspect_extraction_queue", "collection")).as("the name column is gone").isFalse();
                     assertThat(PgCatalogProbes.columnExists(ctx, "nexus", "aspect_extraction_queue", "collection_id")).isTrue();
@@ -113,11 +132,23 @@ class Rdr229P41Step4KeptQueueIntegrationTest {
                     assertThat(PgCatalogProbes.routineExists(ctx, "nexus", "aspect_extraction_queue_name_from_id")).as("and its function").isFalse();
                     ctx.insertInto(QUEUE).columns(DSL.field(DSL.name("tenant_id"), String.class), DSL.field(DSL.name("collection_id"), Long.class))
                         .values("p41q", 1L).execute();
+
+                    // 7. the arm for a table whose name column is already gone: with the stamp label and the drop move both open again, the precondition
+                    // still passes (nothing is left to drop), so the changeset is recorded at once and never waits for a restart for ever
+                    ctx.deleteFrom(DSL.table(DSL.name("public", "databasechangelog"))).where(DSL.field(DSL.name("id"), String.class).eq(ID)).execute();
+                    ctx.update(DATA_MOVES).setNull(DATA_MOVES.COMPLETED_AT).where(DATA_MOVES.LABEL.in(STAMP, DROP)).execute();
+                    assertThat(recorded(ctx)).as("premise: the row is gone").isFalse();
+                    SchemaMigrator.migrate(ds);
+                    assertThat(recorded(ctx)).as("no name column: recorded whatever else is open").isTrue();
                 }
             }
         } finally {
             pg.stop();
         }
+    }
+
+    private static void createIndex(Connection owner) {
+        DSL.using(owner, SQLDialect.POSTGRES).createIndex(DSL.name(INDEX)).on(QUEUE, DSL.field(DSL.name("tenant_id")), DSL.field(DSL.name("collection_id"))).execute();
     }
 
     private static void assertSkipped(DSLContext ctx, String why) {
