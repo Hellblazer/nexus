@@ -194,44 +194,47 @@ class Rdr229P41Step4FullWalkIntegrationTest {
 
     /**
      * REPORT MODE (house rule h: a new accounting check lands in report mode with an owner and the incident it answers). Owner: bob, bead nexus-p2m1x.35. Incident: the
-     * step-4 pg_proc reader scan, 2026-12-06 (this walk found 27 function names that read a dropped column after step 4 applies, and rdr229_restamp, which does not). While {@code true} the two pins of this
+     * step-4 pg_proc reader scan, 2026-12-06 (on the store the real on_complete leaves, this walk finds six function overloads that read a dropped column after step 4 applies, the name-kept search_topic ones). While {@code true} the two pins of this
      * class, the function readers and the parity foreignKey/goneColumns entries, print what they found against what is dispositioned and fail on neither; the hold-lift
      * commit flips this to {@code false}, which requires both sets empty, and deletes the step-4 lines of {@code scripts/release-holds.txt}.
      * {@link Rdr229P41Step4ReleaseHoldGuardTest} fails a commit that removes a step-4 hold line while this is {@code true}.
      */
     static final boolean REPORT_MODE = true;
 
+    /** The machine-readable pin: one TSV row per (overload, table, column), with its disposition and reason. */
+    static final String PIN_RESOURCE = "/rdr229/p41-step4-function-readers.tsv";
+
     /**
-     * The functions whose body, after step 4 has applied on this store, still names a dropped column of a step-4 table, by name (every overload), each with why. DROP
-     * COLUMN does not look into a body (late-bound), so each reader fails at run time with 42703 for the table it names the moment its statement runs: these are the readers
-     * the changesets leave behind, found by this scan (the rows read by hand against their live definitions: vectors-055/077/078, taxonomy-016, catalog-003/vectors-069), and
-     * the follow-on round folds their id-only rewrites into the step-4 changesets. One row is benign (rdr229_restamp, a data list).
+     * The rows of {@link #PIN_RESOURCE} (identity, table, column, disposition, reason; TAB separated, # comments): the functions whose body, after step 4 has applied on the
+     * store the real on_complete leaves, still names a dropped column of a step-4 table. DROP COLUMN does not look into a body (late-bound), so each fails at run time
+     * with 42703 once its statement runs; the six rows are the name-kept search_topic overloads, unreachable after gate 3 and dropped at step 5.
      */
+    static final List<List<String>> PIN_ROWS = readPin();
+
+    /** The pinned function names with their reasons (every overload of a name). */
     static final Map<String, String> FUNCTION_ALLOWANCE = new TreeMap<>();
 
     static {
-        String dual = "the id-or-name arm: (x.collection_id is null and x.collection = p_collection) of a name-keyed overload, which reads the dropped name when the row has no id";
-        for (String f : List.of("assign_from_chashes_384", "assign_from_chashes_768", "assign_from_chashes_1024", "cross_preview_384", "cross_preview_768",
-            "cross_preview_1024", "taxonomy_coverage_counts_384", "taxonomy_coverage_counts_768", "taxonomy_coverage_counts_1024",
-            "taxonomy_unassigned_chashes_384", "taxonomy_unassigned_chashes_768", "taxonomy_unassigned_chashes_1024")) {
-            FUNCTION_ALLOWANCE.put(f, dual + " (taxonomy_centroids.collection or topics.collection)");
+        for (List<String> row : PIN_ROWS) {
+            String identity = row.get(0);
+            FUNCTION_ALLOWANCE.put(identity.substring(0, identity.indexOf('(')), row.get(4));
         }
-        String byName = "a name-keyed overload (p_collection text): t.collection = p_collection on topics";
-        for (String f : List.of("search_topic_scoped_384", "search_topic_scoped_768", "search_topic_scoped_1024", "search_topic_set_384", "search_topic_set_768",
-            "search_topic_set_1024")) {
-            FUNCTION_ALLOWANCE.put(f, byName);
+    }
+
+    static List<List<String>> readPin() {
+        try (var in = Rdr229P41Step4FullWalkIntegrationTest.class.getResourceAsStream(PIN_RESOURCE)) {
+            if (in == null) throw new IllegalStateException("missing " + PIN_RESOURCE);
+            List<List<String>> rows = new ArrayList<>();
+            for (String line : new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).split("\n")) {
+                if (line.isBlank() || line.startsWith("#")) continue;
+                List<String> fields = List.of(line.split("\t", -1));
+                if (fields.size() != 5) throw new IllegalStateException("a pin row has five TAB separated fields: " + line);
+                rows.add(fields);
+            }
+            return rows;
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
         }
-        for (String f : List.of("topics_doc_count_drift", "topics_doc_count_recount_del", "topics_doc_count_recount_ins", "topics_recount_doc_count")) {
-            FUNCTION_ALLOWANCE.put(f, "joins the registry on cc.name = t.collection (topics.collection)");
-        }
-        for (String f : List.of("document_restore", "document_trash")) {
-            FUNCTION_ALLOWANCE.put(f, "cc.name = catalog_documents.physical_collection, the name arm of the registry join");
-        }
-        FUNCTION_ALLOWANCE.put("catalog_reconcile_commit", dual + " (catalog_documents.physical_collection)");
-        FUNCTION_ALLOWANCE.put("quarantine_reattach_plan", dual + " (catalog_documents.physical_collection)");
-        FUNCTION_ALLOWANCE.put("canary_query_ring_upsert", "its INSERT column list and conflict target name canary_query_ring.collection: the writer fails once the column is gone");
-        FUNCTION_ALLOWANCE.put("rdr229_restamp", "BENIGN, not a reader: a data list of (table, name column, id column, check) rows; since vectors-092 it probes only the name "
-            + "columns the live table still has and refuses a table with none, so it does not read a dropped column");
     }
 
     @Test
@@ -278,7 +281,11 @@ class Rdr229P41Step4FullWalkIntegrationTest {
         });
         Set<String> foundNames = new TreeSet<>();
         found.keySet().forEach(identity -> foundNames.add(identity.substring(0, identity.indexOf('('))));
-        report("pg_proc readers of a dropped column after step 4", foundNames, FUNCTION_ALLOWANCE.keySet());
+        Set<String> foundRows = new TreeSet<>();
+        Set<String> pinnedRows = new TreeSet<>();
+        PIN_ROWS.forEach(row -> pinnedRows.add(row.get(0) + " " + row.get(1) + "." + row.get(2)));
+        found.forEach((identity, where) -> where.forEach(w -> foundRows.add(identity + " " + w.substring(0, w.indexOf(':')))));
+        report("pg_proc readers of a dropped column after step 4 (overload, table.column)", foundRows, pinnedRows);
         found.forEach((identity, where) -> where.forEach(w -> System.out.println("PINROW\t" + identity + "\t" + w.substring(0, w.indexOf(':')).replace('.', '\t') + "\t" + w.substring(w.indexOf(':') + 2))));
         Map<String, List<String>> preDropFound = new TreeMap<>();
         functionsPreDrop.forEach((identity, def) -> {
@@ -368,6 +375,98 @@ class Rdr229P41Step4FullWalkIntegrationTest {
             assertThat(live).as("the live side has only the id foreign key").doesNotContain("(tenant_id,name");
             assertThat(entry).as("the entry's extra is the name foreign key").contains("(tenant_id,name");
         }
+    }
+
+    // -- the canary ring after step 4 -------------------------------------------------------------------------------
+
+    /**
+     * linda / marlowe: the query ring's admission is the real one Main binds ({@code PciQueryRing.followLatch(PciReconciler.canaryLatch())}, the latch the
+     * reconciler's retire gate feeds), on the store after step 4 (the name columns of canary_query_ring and the registry-keyed readers are gone).
+     * (2) Before the latch is bound, admission answers false with no SQL error: the in-memory index set reads the catalog through its sweep, finds no name index
+     * (they went with the name columns), so nothing is queued, flushed or written. (1) Once bound and gate 3 holds, one query is admitted and the canary's
+     * writer records it by id: the ring row exists, keyed by collection_id. A gate3Holds that stayed false would leave the first state for ever and the canary
+     * would record nothing (the red proof flips {@link #GATE3_HOLDS}).
+     */
+    @Test
+    @Order(6)
+    void theCanaryRingAdmitsNothingBeforeTheLatchIsBoundAndRecordsByIdOnceGate3Holds() throws Exception {
+        final String tenant = "p41ring";
+        final String model = "minilm-l6-v2-384";
+        final String name = "docs__p41ring__minilm-l6-v2-384__v1";
+        PgContainerHelper.ensureTenantPartitions(r, tenant);
+        PgContainerHelper.insertCollection(r, tenant, name, model);
+        long id = r.select(DSL.field(DSL.name("id"), Long.class)).from(DSL.table(DSL.name(SCHEMA, "catalog_collections")))
+            .where(DSL.field(DSL.name("tenant_id"), String.class).eq(tenant).and(DSL.field(DSL.name("name"), String.class).eq(name))).fetchOne().value1();
+        var cfg = new HikariConfig();
+        cfg.setJdbcUrl(pgR.getJdbcUrl());
+        cfg.setUsername(PgContainerHelper.SVC_USERNAME);
+        cfg.setPassword(PgContainerHelper.SVC_PASSWORD);
+        cfg.setMaximumPoolSize(4);
+        cfg.setAutoCommit(true);
+        try (var svc = new HikariDataSource(cfg)) {
+            var scope = new dev.nexus.service.db.TenantScope(svc);
+            var settings = new dev.nexus.service.db.PgSession.PciSettings(true, 300, 600, 16, null, false);
+            var sweep = dev.nexus.service.vectors.PciIndexSweep.create(svc, settings);
+            assertThat(sweep.refresh()).as("the sweep reads the catalog of the shaped store without error").isTrue();
+            assertThat(sweep.hasValidIndex(model, tenant, name)).as("no name index stands after step 4").isFalse();
+            // the set the ring asks: the sweep's name answer, and an id index that is valid (the reconciler builds it; the set is the only part that is not the real one)
+            java.util.concurrent.atomic.AtomicReference<RuntimeException> asked = new java.util.concurrent.atomic.AtomicReference<>();
+            dev.nexus.service.vectors.PciIndexSet indexes = new dev.nexus.service.vectors.PciIndexSet() {
+                @Override
+                public boolean hasValidIndex(String m, String t, String c) {
+                    try {
+                        return sweep.hasValidIndex(m, t, c);
+                    } catch (RuntimeException e) {
+                        asked.set(e);
+                        throw e;
+                    }
+                }
+
+                @Override
+                public boolean hasValidIdIndex(String m, String t, long collectionId) {
+                    return collectionId == id && m.equals(model) && t.equals(tenant);
+                }
+            };
+            float[] vector = new float[384];
+            vector[3] = 1f;
+            vector[11] = 0.5f;
+            var query = dev.nexus.service.vectors.QueryVector.alone(model, vector, name);
+            var ring = new dev.nexus.service.vectors.PciQueryRing(new dev.nexus.service.db.TenantScope(svc), indexes);
+            // the reconciler Main builds, its latch (the one Main hands the ring) not yet fed by a gate 3 that holds
+            dev.nexus.service.vectors.Embedder none = texts -> List.of();
+            var reconciler = dev.nexus.service.vectors.PciReconciler.create(svc, new dev.nexus.service.db.AdminConnection(pgR.getJdbcUrl(), DmlUtilsTestFixtures.ADMIN,
+                DmlUtilsTestFixtures.ADMIN_PASSWORD), "p41rn", sweep, settings, tenants -> 0, new dev.nexus.service.vectors.PgVectorRepository(scope, none, none), scope);
+            // (2) before the latch is bound: the ring is not told about any latch, and the reconciler's latch does not hold yet
+            ring.admit(tenant, query);
+            assertThat(ring.admissionsSeen()).as("the admission finished").isEqualTo(1);
+            assertThat(asked.get()).as("the admission asked the set and raised no SQL error").isNull();
+            assertThat(ring.queued()).as("before the latch is bound admission answers false: nothing queued").isZero();
+            assertThat(ring.flushNow()).as("and nothing is written").isZero();
+            assertThat(ringRows(tenant, id)).as("no ring row").isZero();
+            ring.followLatch(reconciler.canaryLatch());
+            assertThat(reconciler.canaryLatch().holds()).as("a latch bound to a reconciler whose gate 3 has not latched does not hold").isFalse();
+            ring.admit(tenant, query);
+            assertThat(ring.queued()).as("bound but gate 3 not latched: still the name answer, false, no error").isZero();
+            assertThat(asked.get()).isNull();
+
+            // (1) gate 3 holds (the retire gate the latch follows, latched, with the id readers present): one canary query is admitted and recorded by id
+            reconciler.retireNameIndexesWhen(() -> GATE3_HOLDS);
+            reconciler.idReadersPresent(() -> true);
+            assertThat(reconciler.canaryLatch().holds()).as("non-vacuity: the latch Main binds holds").isEqualTo(GATE3_HOLDS);
+            ring.admit(tenant, query);
+            assertThat(ring.queued()).as("gate 3 holds: the query is admitted on the id index").isEqualTo(1);
+            assertThat(ring.flushNow()).as("the writer records it").isEqualTo(1);
+            assertThat(ringRows(tenant, id)).as("the ring row exists, keyed by collection_id").isEqualTo(1);
+            assertThat(asked.get()).isNull();
+        }
+    }
+
+    /** Whether the reconciler's retire gate (gate 3 latched) answers true in the canary test; the red proof of its first assertion flips it. */
+    private static final boolean GATE3_HOLDS = true;
+
+    private int ringRows(String tenant, long id) {
+        return r.fetchCount(DSL.table(DSL.name(SCHEMA, "canary_query_ring")), DSL.field(DSL.name("tenant_id"), String.class).eq(tenant)
+            .and(DSL.field(DSL.name("collection_id"), Long.class).eq(id)));
     }
 
     /**
