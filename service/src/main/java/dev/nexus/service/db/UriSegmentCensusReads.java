@@ -77,8 +77,8 @@ public final class UriSegmentCensusReads {
     }
 
     private static Select<Record6<String, String, String, String, String, Integer>> perTable(
-            CollectionKey k, String tenant, Field<String> tableLabel, Field<String> schemeLabel, String prefix, Table<?> table,
-            Field<String> tenantId, Field<String> uri, Field<String> collection, Field<Long> collectionId) {
+            String tenant, Field<String> tableLabel, Field<String> schemeLabel, String prefix, Table<?> table,
+            Field<String> tenantId, Field<String> uri, Field<Long> collectionId) {
         var c = CATALOG_COLLECTIONS;
         // The text after the first "://" up to the next "/": for "chroma://x/y" and "nx-note://x/y" alike, "x". Typed
         // jOOQ with INLINE literal arguments, not binds: the select list and the GROUP BY each render this expression,
@@ -87,12 +87,12 @@ public final class UriSegmentCensusReads {
         Field<String> segment = DSL.function("split_part", String.class,
             DSL.function("split_part", String.class, uri, DSL.inline("://"), DSL.inline(2)),
             DSL.inline("/"), DSL.inline(1));
-        // the group's collection: the row's name before gate 3; the registry's current label of its id after (the join is on the id)
-        Field<String> coll = DSL.coalesce(k.byId() ? c.NAME : collection, DSL.inline(""));
+        // the group's collection: the registry's current label of the row's id (the join is on the id)
+        Field<String> coll = DSL.coalesce(c.NAME, DSL.inline(""));
         Field<String> ctype = DSL.coalesce(c.CONTENT_TYPE, DSL.inline(""));
         return DSL.select(tableLabel.as("tbl"), schemeLabel.as("scheme"), segment.as("segment"),
                           coll.as("coll"), ctype.as("ctype"), DSL.count().as("n"))
-            .from(table.leftJoin(c).on(c.TENANT_ID.eq(tenantId).and(k.same(c.NAME, c.COLLECTION_ID, collection, collectionId))))
+            .from(table.leftJoin(c).on(c.TENANT_ID.eq(tenantId).and(c.COLLECTION_ID.eq(collectionId))))
             .where(tenantId.eq(tenant).and(uri.startsWith(prefix)))
             .groupBy(segment, coll, ctype);
     }
@@ -106,25 +106,24 @@ public final class UriSegmentCensusReads {
         return listQuery(ctx, tenant, fetchLimit, Gate3.never());
     }
 
-    /** As {@link #listQuery(DSLContext, String, int)}, reading the collection by its id when {@code gate3} holds (read once here). */
+    /** As {@link #listQuery(DSLContext, String, int)}; the collection is read by its id and {@code gate3} is not read (id-only since P4.0 stage B). */
     public static Select<?> listQuery(DSLContext ctx, String tenant, int fetchLimit, Gate3 gate3) {
-        CollectionKey k = CollectionKey.of(gate3);
         var docs = CATALOG_DOCUMENTS;
         var asp = DOCUMENT_ASPECTS;
         var hl = DOCUMENT_HIGHLIGHTS;
         List<Select<Record6<String, String, String, String, String, Integer>>> parts = List.of(
-            perTable(k, tenant, DSL.inline("catalog_documents"), DSL.inline("chroma"), CHROMA, docs, docs.TENANT_ID,
-                     docs.SOURCE_URI, docs.PHYSICAL_COLLECTION, docs.PHYSICAL_COLLECTION_ID),
-            perTable(k, tenant, DSL.inline("catalog_documents"), DSL.inline("nx-note"), NOTE, docs, docs.TENANT_ID,
-                     docs.SOURCE_URI, docs.PHYSICAL_COLLECTION, docs.PHYSICAL_COLLECTION_ID),
-            perTable(k, tenant, DSL.inline("document_aspects"), DSL.inline("chroma"), CHROMA, asp, asp.TENANT_ID,
-                     asp.SOURCE_URI, asp.COLLECTION, asp.COLLECTION_ID),
-            perTable(k, tenant, DSL.inline("document_aspects"), DSL.inline("nx-note"), NOTE, asp, asp.TENANT_ID,
-                     asp.SOURCE_URI, asp.COLLECTION, asp.COLLECTION_ID),
-            perTable(k, tenant, DSL.inline("document_highlights"), DSL.inline("chroma"), CHROMA, hl, hl.TENANT_ID,
-                     hl.SOURCE_URI, hl.COLLECTION, hl.COLLECTION_ID),
-            perTable(k, tenant, DSL.inline("document_highlights"), DSL.inline("nx-note"), NOTE, hl, hl.TENANT_ID,
-                     hl.SOURCE_URI, hl.COLLECTION, hl.COLLECTION_ID));
+            perTable(tenant, DSL.inline("catalog_documents"), DSL.inline("chroma"), CHROMA, docs, docs.TENANT_ID,
+                     docs.SOURCE_URI, docs.PHYSICAL_COLLECTION_ID),
+            perTable(tenant, DSL.inline("catalog_documents"), DSL.inline("nx-note"), NOTE, docs, docs.TENANT_ID,
+                     docs.SOURCE_URI, docs.PHYSICAL_COLLECTION_ID),
+            perTable(tenant, DSL.inline("document_aspects"), DSL.inline("chroma"), CHROMA, asp, asp.TENANT_ID,
+                     asp.SOURCE_URI, asp.COLLECTION_ID),
+            perTable(tenant, DSL.inline("document_aspects"), DSL.inline("nx-note"), NOTE, asp, asp.TENANT_ID,
+                     asp.SOURCE_URI, asp.COLLECTION_ID),
+            perTable(tenant, DSL.inline("document_highlights"), DSL.inline("chroma"), CHROMA, hl, hl.TENANT_ID,
+                     hl.SOURCE_URI, hl.COLLECTION_ID),
+            perTable(tenant, DSL.inline("document_highlights"), DSL.inline("nx-note"), NOTE, hl, hl.TENANT_ID,
+                     hl.SOURCE_URI, hl.COLLECTION_ID));
         Select<Record6<String, String, String, String, String, Integer>> union = parts.get(0);
         for (int i = 1; i < parts.size(); i++) union = union.unionAll(parts.get(i));
         var u = union.asTable("u");

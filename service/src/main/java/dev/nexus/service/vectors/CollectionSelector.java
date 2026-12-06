@@ -162,12 +162,13 @@ public final class CollectionSelector {
     }
 
     /**
-     * The registry row that holds its label now: not a tombstone ({@code superseded_by} empty and {@code superseded_by_id} NULL, the
-     * predicate of the live-label unique index). A label resolves live first, then to the newest tombstone (linda Q3, {@link
-     * #liveFirst}): a collection retired with data in it still has readers and writers by its label until P4.1.
+     * The registry row that holds its label now: not a tombstone ({@link dev.nexus.service.db.RegistryLive}: the id alone from the latch, when the
+     * registry CHECK makes it exact and P4.1 may drop {@code superseded_by}; {@code superseded_by} empty and {@code superseded_by_id} NULL before it). A
+     * label resolves live first, then to the newest tombstone (linda Q3, {@link #liveFirst}): a collection retired with data in it still has readers and
+     * writers by its label until P4.1.
      */
     static Condition live() {
-        return DSL.coalesce(CATALOG_COLLECTIONS.SUPERSEDED_BY, "").eq("").and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull());
+        return dev.nexus.service.db.RegistryLive.ofRegistry();
     }
 
     /** {@link #collectionIs} for several labels: {@code idCol IN (SELECT collection_id ... WHERE name IN (...))}; none selects nothing. */

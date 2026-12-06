@@ -211,7 +211,7 @@ public final class CollectionTombstones {
             CollectionIds.require(ctx, tenant, supersededBy);
             successor = CollectionIds.idOf(tenant, supersededBy);
         }
-        return casSupersede(ctx, tenant, name, requestedSourceId, supersededBy, successor, requestedSuccessorId != null, stampedAt, gate3);
+        return casSupersede(ctx, tenant, name, requestedSourceId, supersededBy, successor, stampedAt);
     }
 
     /**
@@ -241,7 +241,7 @@ public final class CollectionTombstones {
      * {@link CollectionRefusals#requireSourceById} must not retire the other one.
      */
     static int supersede(DSLContext ctx, String tenant, String fromName, Long requestedSourceId, String toName, long toId, Gate3 gate3) {
-        return casSupersede(ctx, tenant, fromName, requestedSourceId, toName, DSL.val(toId), false, DSL.currentOffsetDateTime(), gate3);
+        return casSupersede(ctx, tenant, fromName, requestedSourceId, toName, DSL.val(toId), DSL.currentOffsetDateTime());
     }
 
     /**
@@ -250,7 +250,10 @@ public final class CollectionTombstones {
      */
     private static boolean alreadySupersededTo(DSLContext ctx, String tenant, long sourceId, String name, String supersededBy,
                                                Long requestedSuccessorId) {
-        var r = ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID)
+        // the successor's current label is derived from superseded_by_id (CollectionIdReads#successor), so a retry by label compares the label
+        // the id names now, never a stored text
+        Field<String> successorLabel = CollectionIdReads.successor().as("successor_label");
+        var r = ctx.select(CATALOG_COLLECTIONS.NAME, successorLabel, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID)
             .from(CATALOG_COLLECTIONS)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(sourceId))
             .fetchOne();
@@ -258,17 +261,16 @@ public final class CollectionTombstones {
             return false;
         }
         return requestedSuccessorId != null ? requestedSuccessorId.equals(r.get(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID))
-            : supersededBy.equals(r.get(CATALOG_COLLECTIONS.SUPERSEDED_BY));
+            : supersededBy.equals(r.get(successorLabel));
     }
 
     private static int casSupersede(DSLContext ctx, String tenant, String name, Long sourceId, String supersededBy,
-                                    Field<Long> successorId, boolean successorById, Field<OffsetDateTime> stampedAt, Gate3 gate3) {
-        // RDR-229 P3.5c: the row is the caller's label (the registry name stays); "live" and "already this target" read the
-        // id from gate 3. The name arm of a write (the SET) is the dual write's, not a read.
-        Condition live = CollectionIdReads.live(gate3, CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID);
-        // a successor named by id is "already this" by its id, never by a label text that a later holder may bear
-        Condition alreadyThis = gate3.holds() || successorById ? CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.eq(successorId)
-            : CATALOG_COLLECTIONS.SUPERSEDED_BY.eq(supersededBy);
+                                    Field<Long> successorId, Field<OffsetDateTime> stampedAt) {
+        // RDR-229 P3.5c: the row is the caller's label (the registry name stays); "live" and "already this target" read the id. The name
+        // arm of a write (the SET) is the dual write's, not a read (P4.0 stage B: the reads are id-only, so the gate is not consulted).
+        Condition live = RegistryLive.ofRegistry();
+        // "already this" by the successor's id, never by a label text that a later holder may bear
+        Condition alreadyThis = CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.eq(successorId);
         WriteRegistryMemo.forget(ctx);   // P3.5a: the transaction retires the row itself
         return ctx.update(CATALOG_COLLECTIONS)
             .set(CATALOG_COLLECTIONS.SUPERSEDED_BY, supersededBy)
@@ -341,7 +343,7 @@ public final class CollectionTombstones {
             .and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isDistinctFrom(registered))
             .and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull().or(DSL.notExists(DSL.selectOne().from(held)
                 .where(held.TENANT_ID.eq(tenant)).and(held.COLLECTION_ID.eq(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID))
-                .and(held.SUPERSEDED_BY.eq("")).and(held.SUPERSEDED_BY_ID.isNull()))))
+                .and(RegistryLive.of(held)))))
             .execute();
     }
 
@@ -417,7 +419,7 @@ public final class CollectionTombstones {
             .set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, CATALOG_COLLECTIONS.COLLECTION_ID)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))
             .and(CATALOG_COLLECTIONS.NAME.notIn(names))
-            .and(gate3.holds() ? byId : CATALOG_COLLECTIONS.SUPERSEDED_BY.in(names).or(byId))
+            .and(preStampByName(ctx, gate3) ? CATALOG_COLLECTIONS.SUPERSEDED_BY.in(names).or(byId) : byId)
             .execute();
         return ctx.deleteFrom(CATALOG_COLLECTIONS)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.NAME.in(names))
@@ -440,11 +442,20 @@ public final class CollectionTombstones {
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))
             .and(CATALOG_COLLECTIONS.COLLECTION_ID.ne(id))
             // from gate 3 a survivor names the deleted row by its id alone: a label can name two registry rows (linda 2026-11-23)
-            .and(gate3.holds() ? CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.eq(id)
-                : CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.eq(id).or(CATALOG_COLLECTIONS.SUPERSEDED_BY.eq(name)))
+            .and(preStampByName(ctx, gate3) ? CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.eq(id).or(CATALOG_COLLECTIONS.SUPERSEDED_BY.eq(name))
+                : CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.eq(id))
             .execute();
         return ctx.deleteFrom(CATALOG_COLLECTIONS)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(id))
             .execute();
+    }
+
+    /**
+     * Whether the successor-delete repair also finds a pre-stamp tombstone by its {@code superseded_by} text (P4.0 stage B, nexus-p2m1x.34): only
+     * before gate 3 latches, where labels are exact and a tombstone may still lack its id, and only while the column exists. From the latch the
+     * repair is by id alone (a label can name two rows); once P4.1 drops the column there is no text to read.
+     */
+    private static boolean preStampByName(DSLContext ctx, Gate3 gate3) {
+        return !gate3.holds() && !RegistryLive.columnGone(ctx);
     }
 }

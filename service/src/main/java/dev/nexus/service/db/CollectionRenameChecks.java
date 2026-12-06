@@ -147,7 +147,7 @@ final class CollectionRenameChecks {
         }
         if (targetRowExists && !liveTargetExists && expectedTargetSupersededBy != null) {
             // the column before the latch; from it the successor's label derived from the id (CollectionIdReads#successor picks the form by the database)
-            var supersededBy = CollectionIdReads.successorByDatabase();
+            var supersededBy = CollectionIdReads.successor();
             String actualTargetSupersededBy = ctx.select(supersededBy)
                 .from(CATALOG_COLLECTIONS).where(CATALOG_COLLECTIONS.NAME.eq(newName))
                 .fetchOne(supersededBy);

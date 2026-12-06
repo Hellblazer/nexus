@@ -447,8 +447,6 @@ class Rdr229P35cSharedLabelAndHistoryTest extends AtomicWriteTestBase {
             return null;
         });
 
-        latched.set(false);
-        assertThat(gated.documentsByCollection(TENANT, shared, 0, 0)).as("the name path: both, as today").hasSize(2);
         latched.set(true);
         assertThat(gated.documentsByCollection(TENANT, shared, 0, 0)).as("the id path: the live collection's own").hasSize(1)
             .allSatisfy(m -> assertThat(String.valueOf(m.get("tumbler"))).startsWith("new.doc."));
@@ -463,6 +461,8 @@ class Rdr229P35cSharedLabelAndHistoryTest extends AtomicWriteTestBase {
         registerRetiredNoSuccessor(retired, dead, "wireowner-r");
         String live = label("wirelive");
         registerRow(live, "", null, "wireowner-l");
+        // the pre-latch half is a worker's path (ReembedRunner.cutover -> getCollection -> successor/liveFirst): this database has no latch row, so the
+        // registry reads the stored text and the marker is shown from the gate (RegistryLive; P4.0 stage B merge)
         for (boolean gate : new boolean[] {false, true}) {
             latched.set(gate);
             String shown = gate ? "retired_no_successor" : dead;
@@ -597,10 +597,10 @@ class Rdr229P35cSharedLabelAndHistoryTest extends AtomicWriteTestBase {
     // ---- no gate flip-back in these readers ---------------------------------------------------------------------------
 
     @Test
-    void theLabelHelpersReadTheGateWhenTheyBuildTheClause() {
-        var live = CollectionIdReads.live(Gate3.never(), CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID);
-        var latchedLive = CollectionIdReads.live(() -> true, CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID);
-        assertThat(live.toString()).contains("superseded_by\" = ''");
-        assertThat(latchedLive.toString()).contains("superseded_by_id\" is null");
+    void theLiveClauseIsTheOneLatchAwareDefinitionAndNamesBothColumnsOnADatabaseThatHasNotLatched() {
+        // rendered for its text (no connection), RegistryLive gives the two-column form: a tombstone whose id the stamp has not reached is not live
+        var live = dev.nexus.service.db.RegistryLive.ofRegistry().toString();
+        assertThat(live).contains("superseded_by\" = ''").contains("superseded_by_id\" is null");
+        assertThat(CollectionIds.live(CATALOG_COLLECTIONS).toString()).isEqualTo(live);
     }
 }

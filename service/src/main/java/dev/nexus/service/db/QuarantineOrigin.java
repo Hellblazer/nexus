@@ -235,34 +235,29 @@ public final class QuarantineOrigin {
      * review F4). Null finds it by label, as before.
      */
     private static Condition rowsOf(String tenant, String origin, String exceptName, Gate3 gate3, Long originIdKnown) {
-        // RDR-229 P3.5c: before gate 3 the origin is found by the {@code origin_collection} TAG, a label, which stays current because the
-        // rename calls retagRowsOf (P3.7's one-row rename, wren's CollectionOneRowRename, must keep calling it); from gate 3 it is found by the
-        // tag's id ({@code origin_collection_id}, see taggedWith), which a rename does not change, and a row with no id is no sibling.
-        // one reading of gate 3 for the whole condition (RDR-229 P3.5c, linda 2026-11-23)
-        final boolean byId = CollectionKey.of(gate3).byId();
-        // the origin's id: the live-first resolver (a label may name a live row and tombstones); null before gate 3, where nothing reads it
+        // RDR-229 P3.5c, id-only since P4.0 stage B (the boot floor serves no route before gate 3 latches): the origin is found by the tag's id
+        // ({@code origin_collection_id}, see taggedWith), which a rename does not change, and a row with no id is no sibling.
+        // the origin's id: the live-first resolver (a label may name a live row and tombstones)
         // a one-row rename passes the id it renamed (its registry row no longer carries the label, P3.7), which wins over the resolver
-        final Field<Long> originId = !byId ? null
-            : originIdKnown != null ? DSL.val(originIdKnown) : CollectionIds.idOf(tenant, origin);
+        final Field<Long> originId = originIdKnown != null ? DSL.val(originIdKnown) : CollectionIds.idOf(tenant, origin);
         var sib = CATALOG_COLLECTIONS.as("quarantine_sibling");
         var org = CATALOG_COLLECTIONS.as("quarantine_origin");
         var twin = CATALOG_COLLECTIONS.as("quarantine_twin");
-        // RDR-229 P3.5c: from gate 3 a chunk is in a quarantine collection by the collection's id, not its name
+        // RDR-229 P3.5c: a chunk is in a quarantine collection by the collection's id, not its name
         Condition quarantineRows = CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(CATALOG_COLLECTIONS.LIFECYCLE_STATE.eq("quarantine"));
-        Condition inQuarantine = byId
-            ? CHUNKS.COLLECTION_ID.in(DSL.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS).where(quarantineRows))
-            : CHUNKS.COLLECTION.in(DSL.select(CATALOG_COLLECTIONS.NAME).from(CATALOG_COLLECTIONS).where(quarantineRows));
+        Condition inQuarantine =
+            CHUNKS.COLLECTION_ID.in(DSL.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS).where(quarantineRows));
         Condition anotherLiveTwin = twin.TENANT_ID.eq(tenant)
-            .and(byId ? twin.COLLECTION_ID.ne(originId) : twin.NAME.ne(origin))
+            .and(twin.COLLECTION_ID.ne(originId))
             .and(exceptName == null ? DSL.noCondition() : twin.NAME.ne(exceptName))
             .and(twin.LIFECYCLE_STATE.ne("quarantine"))
-            .and(CollectionIdReads.live(gate3, twin.SUPERSEDED_BY, twin.SUPERSEDED_BY_ID))
+            .and(RegistryLive.of(twin))
             .and(twin.OWNER_ID.eq(org.OWNER_ID))
             .and(twin.EMBEDDING_MODEL.eq(org.EMBEDDING_MODEL))
             .and(twin.MODEL_VERSION.eq(org.MODEL_VERSION))
             .and(twin.CONTENT_TYPE.eq(org.CONTENT_TYPE));
         Condition siblingRows = sib.TENANT_ID.eq(tenant)
-                   .and(originIdKnown != null ? org.COLLECTION_ID.eq(originIdKnown) : byId ? org.COLLECTION_ID.eq(originId) : org.NAME.eq(origin))
+                   .and(org.COLLECTION_ID.eq(originId))
                    .and(sib.LIFECYCLE_STATE.eq("quarantine"))
                    .and(sib.OWNER_ID.eq(org.OWNER_ID))
                    .and(sib.EMBEDDING_MODEL.eq(org.EMBEDDING_MODEL))
@@ -270,32 +265,31 @@ public final class QuarantineOrigin {
                    .and(sib.CONTENT_TYPE.eq(org.CONTENT_TYPE)
                        .or(sib.CONTENT_TYPE.eq(DSL.val(PREFIX).concat(org.CONTENT_TYPE))))
                    .and(DSL.notExists(DSL.selectOne().from(twin).where(anotherLiveTwin)));
-        Condition inRowDerivedSibling = byId
-            ? CHUNKS.COLLECTION_ID.in(DSL.select(sib.COLLECTION_ID).from(sib).join(org).on(org.TENANT_ID.eq(sib.TENANT_ID)).where(siblingRows))
-            : CHUNKS.COLLECTION.in(DSL.select(sib.NAME).from(sib).join(org).on(org.TENANT_ID.eq(sib.TENANT_ID)).where(siblingRows));
+        Condition inRowDerivedSibling =
+            CHUNKS.COLLECTION_ID.in(DSL.select(sib.COLLECTION_ID).from(sib).join(org).on(org.TENANT_ID.eq(sib.TENANT_ID)).where(siblingRows));
         Condition untaggedHere = ORIGIN_TAG.isNull()
-            .and(CollectionIdReads.is(gate3, tenant, CHUNKS.COLLECTION, CHUNKS.COLLECTION_ID, PREFIX + origin).or(inRowDerivedSibling));
-        // From gate 3 the tag names the origin by its id ({@code origin_collection_id}, which retagRowsOf writes), the label tag being the
-        // pre-latch arm and the arm of a row written before the id key existed (it carries no id key); a tag that names no id reads by label.
+            .and(CollectionIdReads.is(tenant, CHUNKS.COLLECTION_ID, PREFIX + origin).or(inRowDerivedSibling));
+        // The tag names the origin by its id ({@code origin_collection_id}, which retagRowsOf writes); a row that carries no id key is no sibling
+        // of the label's current holder (taggedWith).
         // a one-row rename names the origin by the id it renamed: the old label no longer resolves to that row, so the tag is read by that id
-        Condition tagged = byId && originIdKnown != null ? ORIGIN_ID.eq(DSL.val(String.valueOf(originIdKnown))) : taggedWith(byId, tenant, origin);
+        Condition tagged = originIdKnown != null ? ORIGIN_ID.eq(DSL.val(String.valueOf(originIdKnown))) : taggedWith(true, tenant, origin);
         return CHUNKS.TENANT_ID.eq(tenant).and(inQuarantine).and(tagged.or(untaggedHere));
     }
 
     /**
-     * True when {@code name} is a registered, live ({@code superseded_by = ''}) collection of {@code tenant}.
+     * True when {@code name} is a registered, live ({@code superseded_by_id IS NULL}) collection of {@code tenant}.
      * A live origin keeps its quarantine rows: it is still the place a restore returns them to.
      */
     static boolean isLiveRegistered(DSLContext ctx, String tenant, String name) {
         return isLiveRegistered(ctx, tenant, name, Gate3.never());
     }
 
-    /** {@link #isLiveRegistered(DSLContext, String, String)} reading the id from gate 3 (RDR-229 P3.5c). */
+    /** {@link #isLiveRegistered(DSLContext, String, String)}; the gate is not read (id-only, P4.0 stage B). */
     static boolean isLiveRegistered(DSLContext ctx, String tenant, String name, Gate3 gate3) {
         return ctx.fetchExists(ctx.selectOne().from(CATALOG_COLLECTIONS)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)
                 .and(CATALOG_COLLECTIONS.NAME.eq(name))
-                .and(CollectionIdReads.live(gate3, CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID))));
+                .and(RegistryLive.ofRegistry())));
     }
 
     /**
@@ -327,16 +321,12 @@ public final class QuarantineOrigin {
         return isQuarantine(ctx, tenant, origin) ? 0 : ctx.fetchCount(CHUNKS, rowsOf(tenant, origin, null, gate3));
     }
 
-    /** One quarantine collection that holds rows of an origin: its label (output only from gate 3) and, from gate 3, its registry id. */
+    /** One quarantine collection that holds rows of an origin: its registry id and its label (output only). */
     private record Sibling(Long id, String label) { }
 
-    /** The quarantine collections that hold at least one row of {@code origin}: by the chunk's collection id from gate 3, by name before. */
-    private static List<Sibling> siblingsHolding(DSLContext ctx, Condition rows, boolean byId) {
-        if (!byId) {
-            return ctx.selectDistinct(CHUNKS.COLLECTION).from(CHUNKS).where(rows).orderBy(CHUNKS.COLLECTION)
-                .fetch(r -> new Sibling(null, r.value1()));
-        }
-        // from gate 3 a sibling is a collection id; its label is the registry's current name of that id, for output only
+    /** The quarantine collections that hold at least one row of {@code origin}, by the chunk's collection id. */
+    private static List<Sibling> siblingsHolding(DSLContext ctx, Condition rows) {
+        // a sibling is a collection id; its label is the registry's current name of that id, for output only
         var c = CATALOG_COLLECTIONS.as("quarantine_label");
         Field<String> label = DSL.coalesce(DSL.field(DSL.select(c.NAME).from(c)
             .where(c.TENANT_ID.eq(CHUNKS.TENANT_ID).and(c.COLLECTION_ID.eq(CHUNKS.COLLECTION_ID)))), DSL.inline("")).as("label");
@@ -358,14 +348,13 @@ public final class QuarantineOrigin {
      * @return sibling name to rows deleted, for the siblings that lost rows, in name order
      */
     static Map<String, Integer> deleteRowsOf(DSLContext ctx, String tenant, String origin, Gate3 gate3) {
-        final boolean byId = CollectionKey.of(gate3).byId();
         Condition rows = rowsOf(tenant, origin, null, gate3);
         Map<String, Integer> out = new LinkedHashMap<>();
-        for (Sibling sib : siblingsHolding(ctx, rows, byId)) {
+        for (Sibling sib : siblingsHolding(ctx, rows)) {
             String sibling = sib.label();
-            // by the sibling's id from gate 3: a tombstone and a live row may share the label, and only the id tells their rows apart
+            // by the sibling's id: a tombstone and a live row may share the label, and only the id tells their rows apart
             List<String> hex = sorted(ctx.deleteFrom(CHUNKS)
-                .where(rows.and(byId ? CHUNKS.COLLECTION_ID.eq(sib.id()) : CHUNKS.COLLECTION.eq(sibling)))
+                .where(rows.and(CHUNKS.COLLECTION_ID.eq(sib.id())))
                 .returningResult(ChashHex.hex(CHUNKS.CHASH)).fetch(ChashHex.hex(CHUNKS.CHASH)));
             if (hex.isEmpty()) {
                 continue;
@@ -401,9 +390,8 @@ public final class QuarantineOrigin {
      * (folio's r3 review F4). Null reads the origin as the other callers do.
      */
     static int retagRowsOf(DSLContext ctx, String tenant, String from, String to, Gate3 gate3, Long originIdKnown) {
-        final boolean byId = CollectionKey.of(gate3).byId();
         Condition rows = rowsOf(tenant, from, to, gate3, originIdKnown);
-        keyShareSiblings(ctx, tenant, rows, byId);
+        keyShareSiblings(ctx, tenant, rows);
         // RDR-229 P3.1 stage 2b (nexus-p2m1x.17): the tag names the origin by id as well as by name, so a reader can
         // follow a rename by id. A metadata key, not a column. The id is the registry's now, in this transaction (the
         // rename registers its target before the retag runs); a target with no registry row is tagged by name alone.
@@ -416,20 +404,18 @@ public final class QuarantineOrigin {
         }
         JSONB incoming = JSONB.jsonb(tag.toString());
         int total = 0;
-        for (Sibling sib : siblingsHolding(ctx, rows, byId)) {
+        for (Sibling sib : siblingsHolding(ctx, rows)) {
             String sibling = sib.label();
             // Shallow merge, so every other key the move wrote (quarantined_at, quarantined_by, ...) survives.
             // COALESCE: jsonb_concat(NULL, x) is NULL, which would leave a NULL-metadata row untagged while
             // counting and auditing it as retagged. Only rows whose tag actually changes are returned.
             // Does not touch last_written_at: a retag is maintenance, never a client re-write.
-            // Before gate 3 a row the stamp has not reached (NULL id) gets the sibling's id, because chunks carries a NOT VALID CHECK evaluated on
-            // every updated row, which refuses such a row; a stored id is kept, never overwritten by what the label resolves to now (DepartedWriterSpans
-            // dropped the overwriting shape). From gate 3 the row keeps its own id, selected by it.
+            // The row keeps its own id, selected by it.
             var update = ctx.update(CHUNKS)
                 .set(CHUNKS.METADATA, PgVectorRepository.mergeMetadata(
                     DSL.coalesce(CHUNKS.METADATA, DSL.val(EMPTY_OBJECT)), DSL.val(incoming), null));
-            List<String> hex = sorted((byId ? update : update.set(CHUNKS.COLLECTION_ID, DSL.coalesce(CHUNKS.COLLECTION_ID, CollectionIds.idOf(tenant, sibling))))
-                .where(rows.and(byId ? CHUNKS.COLLECTION_ID.eq(sib.id()) : CHUNKS.COLLECTION.eq(sibling))
+            List<String> hex = sorted(update
+                .where(rows.and(CHUNKS.COLLECTION_ID.eq(sib.id()))
                     .and(ORIGIN_TAG.isDistinctFrom(to)))
                 .returningResult(ChashHex.hex(CHUNKS.CHASH)).fetch(ChashHex.hex(CHUNKS.CHASH)));
             if (hex.isEmpty()) {
@@ -459,15 +445,10 @@ public final class QuarantineOrigin {
      * The locks come after the origin's, so a delete of the same origin that holds a sibling {@code FOR UPDATE} and waits for the origin cycles with
      * the retag: PostgreSQL ends one with 40P01 and the caller's {@code DeadlockRetry} runs it again.
      */
-    private static void keyShareSiblings(DSLContext ctx, String tenant, Condition rows, boolean byId) {
+    private static void keyShareSiblings(DSLContext ctx, String tenant, Condition rows) {
         java.util.Set<Long> held = new java.util.HashSet<>();
         for (int pass = 0; pass < SIBLING_LOCK_PASSES; pass++) {
-            List<Sibling> found = siblingsHolding(ctx, rows, byId);
-            List<Long> ids = byId
-                ? found.stream().map(Sibling::id).toList()
-                : found.isEmpty() ? List.<Long>of() : ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
-                    .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.NAME.in(found.stream().map(Sibling::label).toList()))
-                    .orderBy(CATALOG_COLLECTIONS.COLLECTION_ID).fetch(CATALOG_COLLECTIONS.COLLECTION_ID);
+            List<Long> ids = siblingsHolding(ctx, rows).stream().map(Sibling::id).toList();
             List<Long> todo = ids.stream().filter(held::add).toList();
             if (todo.isEmpty()) {
                 return;
@@ -485,7 +466,7 @@ public final class QuarantineOrigin {
      */
     static int deleteQuarantineCollectionRows(DSLContext ctx, String tenant, String name, Gate3 gate3) {
         List<String> hex = sorted(ctx.deleteFrom(CHUNKS)
-            .where(CHUNKS.TENANT_ID.eq(tenant).and(CollectionIdReads.is(gate3, tenant, CHUNKS.COLLECTION, CHUNKS.COLLECTION_ID, name)))
+            .where(CHUNKS.TENANT_ID.eq(tenant).and(CollectionIdReads.is(tenant, CHUNKS.COLLECTION_ID, name)))
             .returningResult(ChashHex.hex(CHUNKS.CHASH)).fetch(ChashHex.hex(CHUNKS.CHASH)));
         if (!hex.isEmpty()) {
             CatalogRepository.insertGcAuditRow(ctx, tenant, OP_DELETE_QUARANTINE, name, ACTOR, false, hex,
@@ -496,6 +477,6 @@ public final class QuarantineOrigin {
 
     /** The quarantine collections that hold at least one row of {@code origin}, by name: the siblings {@link #deleteRowsOf} reaches. */
     static List<String> siblingsHolding(DSLContext ctx, String tenant, String origin, Gate3 gate3) {
-        return siblingsHolding(ctx, rowsOf(tenant, origin, null, gate3), CollectionKey.of(gate3).byId()).stream().map(Sibling::label).toList();
+        return siblingsHolding(ctx, rowsOf(tenant, origin, null, gate3)).stream().map(Sibling::label).toList();
     }
 }

@@ -5817,7 +5817,7 @@ public final class PgVectorRepository {
         // (linda Q4, revised 2026-12-05 for P4.1): superseded_by is derived from superseded_by_id as the registry routes derive it
         // (CollectionIdReads.successor), so a retired tombstone with no successor reports the fixed marker, not a dead label.
         final boolean byId = gate3.holds();
-        org.jooq.Condition lifecycleCond = lifecycleCondition(lifecycleFilter, byId);
+        org.jooq.Condition lifecycleCond = lifecycleCondition(lifecycleFilter);
         long statsStartNanos = System.nanoTime();
         var result = tenantScope.withTenant(tenant, ctx -> {
             // nexus-mz9jv: the view's inflated cost estimate trips JIT, 190 to 270 ms of compilation for a
@@ -5904,16 +5904,12 @@ public final class PgVectorRepository {
      * name. 'live' here is the ROUTING view, so it also requires the row not be superseded; an empty string is
      * the column's "not superseded" value, as NULL is.
      */
-    private static org.jooq.Condition lifecycleCondition(String lifecycleFilter, boolean byId) {
+    private static org.jooq.Condition lifecycleCondition(String lifecycleFilter) {
         org.jooq.Condition byState = (lifecycleFilter == null || lifecycleFilter.isBlank())
             ? org.jooq.impl.DSL.noCondition()
             : CATALOG_COLLECTIONS.LIFECYCLE_STATE.eq(lifecycleFilter);
-        // RDR-229 P3.5c: from gate 3 a tombstone is the row that names its successor by id (superseded_by_id), as the live-label
-        // index and the SQL readers read it; before it, the successor's name.
-        return "live".equals(lifecycleFilter)
-            ? byState.and(byId ? CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull()
-                               : CATALOG_COLLECTIONS.SUPERSEDED_BY.isNull().or(CATALOG_COLLECTIONS.SUPERSEDED_BY.eq("")))
-            : byState;
+        // a tombstone is the row that names a successor: by id alone from the latch, by both columns before it (RegistryLive, the one definition)
+        return "live".equals(lifecycleFilter) ? byState.and(dev.nexus.service.db.RegistryLive.ofRegistry()) : byState;
     }
 
     /**
@@ -5939,7 +5935,7 @@ public final class PgVectorRepository {
      */
     public List<Map<String, Object>> collectionRouting(String tenant, String lifecycleFilter) {
         final boolean byId = gate3.holds();   // RDR-229 P3.5c: read once; the registry joins the chunk probe by id from gate 3
-        org.jooq.Condition lifecycleCond = lifecycleCondition(lifecycleFilter, byId);
+        org.jooq.Condition lifecycleCond = lifecycleCondition(lifecycleFilter);
         long routingStartNanos = System.nanoTime();
         var result = tenantScope.withTenant(tenant, ctx ->
             ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,

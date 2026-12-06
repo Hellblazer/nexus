@@ -316,30 +316,27 @@ class CollectionRenameIdTest {
     // ── the curator moves, on rows the stamp has not reached ──────────────────
 
     @Test
-    void documentMove_stampsTheUnstampedRowsItRewrites() {
+    void documentMove_keepsTheIdsOfTheStampedRowsItRewrites() {
+        // since P4.0 stage B a move reads no name column to stamp a row: the engine serves no write before gate 3 latches, and a latched store has
+        // every row stamped, so the rows are stamped here and the move leaves their ids as they were
         String coll = "knowledge__mv-x__minilm-l6-v2-384__v1";
         repo.upsertOwner(T, Map.of("tumbler_prefix", "1.9", "name", "curator-mv", "owner_type", "curator",
             "repo_hash", "", "description", "", "repo_root", ""));
         su(ctx -> {
             PgContainerHelper.insertCollection(ctx, T, coll);
-            P31CheckReplay.lift(ctx, P31CheckReplay.CATALOG_DOCUMENTS);
-            P31CheckReplay.lift(ctx, P31CheckReplay.DOCUMENT_ASPECTS);
-            P31CheckReplay.lift(ctx, P31CheckReplay.DOCUMENT_HIGHLIGHTS);
+            final Long cid = CollectionIds.require(ctx, T, coll);
             ctx.insertInto(CATALOG_DOCUMENTS, CATALOG_DOCUMENTS.TENANT_ID, CATALOG_DOCUMENTS.TUMBLER,
-                    CATALOG_DOCUMENTS.TITLE, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION, CATALOG_DOCUMENTS.SOURCE_URI,
-                    CATALOG_DOCUMENTS.FILE_PATH)
-                .values(T, "1.9.1", "moving", coll, "file:///old/a.md", "/old/a.md").execute();
-            ctx.insertInto(DOCUMENT_ASPECTS, DOCUMENT_ASPECTS.TENANT_ID, DOCUMENT_ASPECTS.COLLECTION,
+                    CATALOG_DOCUMENTS.TITLE, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID,
+                    CATALOG_DOCUMENTS.SOURCE_URI, CATALOG_DOCUMENTS.FILE_PATH)
+                .values(T, "1.9.1", "moving", coll, cid, "file:///old/a.md", "/old/a.md").execute();
+            ctx.insertInto(DOCUMENT_ASPECTS, DOCUMENT_ASPECTS.TENANT_ID, DOCUMENT_ASPECTS.COLLECTION, DOCUMENT_ASPECTS.COLLECTION_ID,
                     DOCUMENT_ASPECTS.SOURCE_PATH, DOCUMENT_ASPECTS.EXTRACTED_AT, DOCUMENT_ASPECTS.MODEL_VERSION,
                     DOCUMENT_ASPECTS.EXTRACTOR_NAME, DOCUMENT_ASPECTS.DOC_ID, DOCUMENT_ASPECTS.SOURCE_URI)
-                .values(T, coll, "/old/a.md", OffsetDateTime.now(), "v1", "docling", "1.9.1", "file:///old/a.md").execute();
+                .values(T, coll, cid, "/old/a.md", OffsetDateTime.now(), "v1", "docling", "1.9.1", "file:///old/a.md").execute();
             ctx.insertInto(DOCUMENT_HIGHLIGHTS, DOCUMENT_HIGHLIGHTS.TENANT_ID, DOCUMENT_HIGHLIGHTS.DOC_ID,
-                    DOCUMENT_HIGHLIGHTS.COLLECTION, DOCUMENT_HIGHLIGHTS.SOURCE_URI, DOCUMENT_HIGHLIGHTS.HIGHLIGHTS_MD,
-                    DOCUMENT_HIGHLIGHTS.INGESTED_AT)
-                .values(T, "1.9.1", coll, "file:///old/a.md", "hi", OffsetDateTime.now()).execute();
-            P31CheckReplay.restore(ctx, P31CheckReplay.CATALOG_DOCUMENTS);
-            P31CheckReplay.restore(ctx, P31CheckReplay.DOCUMENT_ASPECTS);
-            P31CheckReplay.restore(ctx, P31CheckReplay.DOCUMENT_HIGHLIGHTS);
+                    DOCUMENT_HIGHLIGHTS.COLLECTION, DOCUMENT_HIGHLIGHTS.COLLECTION_ID, DOCUMENT_HIGHLIGHTS.SOURCE_URI,
+                    DOCUMENT_HIGHLIGHTS.HIGHLIGHTS_MD, DOCUMENT_HIGHLIGHTS.INGESTED_AT)
+                .values(T, "1.9.1", coll, cid, "file:///old/a.md", "hi", OffsetDateTime.now()).execute();
             return null;
         });
         new CatalogMoves(repo).moveDocument(T, "1.9.1", "file:///new/a.md", "/new/a.md", false);

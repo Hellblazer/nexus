@@ -72,6 +72,39 @@ public final class LabelReserved {
         return out;
     }
 
+    /**
+     * The probes whose name column still exists in this database (RDR-229 P4.0 stage B): a table whose name column P4.1 has dropped holds no stale name, so
+     * it cannot reserve a label and its probe would fail 42703. The shape is read from the catalog in {@code ctx}'s transaction; the policy (what reserves a
+     * label) is unchanged. On the schema before any drop every probe is present.
+     */
+    static List<Probe> presentProbes(DSLContext ctx) {
+        List<Probe> all = probes();
+        var a = DSL.table(DSL.name("pg_catalog", "pg_attribute")).as("a");
+        var c = DSL.table(DSL.name("pg_catalog", "pg_class")).as("c");
+        var n = DSL.table(DSL.name("pg_catalog", "pg_namespace")).as("n");
+        Field<String> rel = DSL.field(DSL.name("c", "relname"), String.class);
+        Field<String> att = DSL.field(DSL.name("a", "attname"), String.class);
+        java.util.Set<String> present = new java.util.HashSet<>();
+        for (var r : ctx.select(rel, att).from(a)
+                .join(c).on(DSL.field(DSL.name("c", "oid")).eq(DSL.field(DSL.name("a", "attrelid"))))
+                .join(n).on(DSL.field(DSL.name("n", "oid")).eq(DSL.field(DSL.name("c", "relnamespace"))))
+                .where(DSL.field(DSL.name("n", "nspname"), String.class).eq(DSL.inline("nexus")))
+                .and(DSL.field(DSL.name("a", "attnum"), Integer.class).gt(DSL.inline(0)))
+                .and(DSL.field(DSL.name("a", "attisdropped"), Boolean.class).isFalse())
+                .and(rel.in(all.stream().map(Probe::table).distinct().toList()))
+                .and(att.in(all.stream().map(Probe::nameColumn).distinct().toList()))
+                .fetch()) {
+            present.add(r.value1() + "." + r.value2());
+        }
+        List<Probe> out = new ArrayList<>();
+        for (Probe p : all) {
+            if (present.contains(p.table() + "." + p.nameColumn())) {
+                out.add(p);
+            }
+        }
+        return out;
+    }
+
     /** The first column of a key's column list that names the collection (its name column, or its id column in the twin). */
     private static String collectionColumn(String columns, String table) {
         for (String c : columns.split(",")) {
@@ -102,7 +135,7 @@ public final class LabelReserved {
     static org.jooq.Select<org.jooq.Record1<Boolean>> query(DSLContext ctx, String tenant, String label, Long becomingHolder) {
         var c = CATALOG_COLLECTIONS.as("c");
         Condition any = DSL.falseCondition();
-        for (Probe p : probes()) {
+        for (Probe p : presentProbes(ctx)) {
             Table<?> t = DSL.table(DSL.name("nexus", p.table())).as("x");
             Field<String> tenantCol = DSL.field(DSL.name("x", "tenant_id"), String.class);
             Field<String> nameCol = DSL.field(DSL.name("x", p.nameColumn()), String.class);

@@ -147,10 +147,11 @@ class CatalogDeleteRetiredPredecessorTest {
         assertThat(rowNames(tenant)).as("A's tombstone survives a reindex of B").contains(a).doesNotContain(b);
         assertThat(supersededBy(tenant, a)).isEqualTo(b);
 
-        // And the default (false) still removes it: the keep is the explicit opt-out. B re-registers through the registration route, which
-        // points the tombstones that name its label at the new row (the registry reads a tombstone's successor by id, never by the label).
-        repo.upsertCollection(tenant, java.util.Map.of("name", b, "content_type", "knowledge", "owner_id", "drp-r",
-            "embedding_model", "minilm-l6-v2-384", "model_version", "v2"));
+        // And the default (false) still removes it: the keep is the explicit opt-out.
+        seed(tenant, b, false);
+        // the registration of the name again re-points the tombstones that name it (CollectionTombstones.repointTombstonesNaming); the raw seed does not,
+        // and a tombstone is its successor's by id (P4.0 stage B), so the test does what the registration does
+        repointTombstoneAt(tenant, a, b);
         repo.deleteCollection(tenant, b, false);
         assertThat(rowNames(tenant)).doesNotContain(a, b);
     }
@@ -172,7 +173,8 @@ class CatalogDeleteRetiredPredecessorTest {
             String hex = dev.nexus.service.db.Chash.ofText(sibling + "/kept").toHex();
             PgContainerHelper.insertChunks(ctx, tenant, sibling, java.util.List.of(hex),
                 java.util.List.of("kept text"), java.util.List.of(new float[384]),
-                java.util.List.of(java.util.Map.of("origin_collection", a, "quarantined_at", "2026-09-01T00:00:00Z")));
+                java.util.List.of(java.util.Map.of("origin_collection", a, "origin_collection_id", String.valueOf(idOf(ctx, tenant, a)),
+                    "quarantined_at", "2026-09-01T00:00:00Z")));
         }
 
         repo.deleteCollection(tenant, b);
@@ -239,6 +241,20 @@ class CatalogDeleteRetiredPredecessorTest {
             DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
             return ctx.select(CATALOG_COLLECTIONS.NAME).from(CATALOG_COLLECTIONS)
                 .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).fetch(CATALOG_COLLECTIONS.NAME);
+        }
+    }
+
+    private static Long idOf(DSLContext ctx, String tenant, String name) {
+        return ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(CATALOG_COLLECTIONS.NAME.eq(name))).fetchOne(CATALOG_COLLECTIONS.COLLECTION_ID);
+    }
+
+    private void repointTombstoneAt(String tenant, String tombstone, String successor) throws Exception {
+        try (Connection su = pg.createConnection("")) {
+            su.setAutoCommit(true);
+            DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
+            ctx.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, idOf(ctx, tenant, successor))
+                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(CATALOG_COLLECTIONS.NAME.eq(tombstone))).execute();
         }
     }
 

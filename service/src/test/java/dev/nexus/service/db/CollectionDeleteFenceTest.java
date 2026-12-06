@@ -219,7 +219,8 @@ class CollectionDeleteFenceTest {
 
         boolean siblingKept = su(ctx -> ctx.fetchExists(CATALOG_COLLECTIONS, CATALOG_COLLECTIONS.TENANT_ID.eq(T)
             .and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(siblingId))));
-        assertThat(siblingKept).as("the renamed sibling's row was not touched").isTrue();
+        // found by its id (P4.0 stage B: the delete reads no label to find a sibling): the renamed sibling is emptied like any sibling, then unregistered
+        assertThat(siblingKept).as("the renamed sibling was found by its id and its row went with the delete").isFalse();
         assertThat(registered(origin)).isFalse();
     }
 
@@ -454,13 +455,19 @@ class CollectionDeleteFenceTest {
         assertThat(registered(origin)).isFalse();
     }
 
-    /** An origin of its own whose one chunk sits in {@code sibling}, tagged for it, as a quarantine move leaves it. */
+    /**
+     * An origin of its own whose one chunk sits in {@code sibling}, tagged for it as a quarantine move leaves it since P3.1 stage 2b: the label and the
+     * origin's id ({@link QuarantineOrigin#ORIGIN_ID_KEY}). The sibling read is by that id (P4.0 stage B); a tag with no id is no sibling.
+     */
     private String originInSharedSibling(String sibling) throws Exception {
         String origin = "docs__row14shr" + n.incrementAndGet() + "__minilm-l6-v2-384__v1";
         su(ctx -> {
             PgContainerHelper.insertCollection(ctx, T, origin);
+            long originId = ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
+                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(T)).and(CATALOG_COLLECTIONS.NAME.eq(origin)).fetchOne(CATALOG_COLLECTIONS.COLLECTION_ID);
             PgContainerHelper.insertChunks(ctx, T, sibling, List.of(Chash.ofText("row14 shared sibling chunk " + origin).toHex()),
-                List.of("row14 shared sibling chunk"), List.of(new float[384]), List.of(Map.<String, Object>of("origin_collection", origin)));
+                List.of("row14 shared sibling chunk"), List.of(new float[384]),
+                List.of(Map.<String, Object>of("origin_collection", origin, QuarantineOrigin.ORIGIN_ID_KEY, originId)));
             return null;
         });
         return origin;

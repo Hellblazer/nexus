@@ -36,7 +36,7 @@ final class CatalogIdOnly {
         var c = CATALOG_COLLECTIONS.as("cio");
         return idCol.in(DSL.select(c.COLLECTION_ID).distinctOn(c.NAME).from(c)
             .where(c.TENANT_ID.eq(tenant).and(c.NAME.in(labels)))
-            .orderBy(c.NAME.asc(), DSL.when(c.SUPERSEDED_BY_ID.isNull(), DSL.inline(1)).otherwise(DSL.inline(0)).desc(), c.COLLECTION_ID.desc()));
+            .orderBy(c.NAME.asc(), DSL.when(RegistryLive.of(c), DSL.inline(1)).otherwise(DSL.inline(0)).desc(), c.COLLECTION_ID.desc()));
     }
 
     /** The label a stored row shows: the registry's current name of its id ({@code ''} for no id). */

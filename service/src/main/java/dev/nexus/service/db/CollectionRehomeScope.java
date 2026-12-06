@@ -189,6 +189,11 @@ final class CollectionRehomeScope {
     Condition movable(DSLContext ctx, CollectionScopedTable t) {
         Condition where = atSource(t);
         int aliasSeq = 0;
+        // a key of the table that holds the collection is found by the id column's name or by the name column's (the id's name without its
+        // _id suffix), whichever the generated class knows: before P4.1's drop a key carries the name column, after it the id. Nothing reads the
+        // name column: its string only says which keys to match, and the match is by id.
+        String idName = t.collectionId().getName();
+        String nameName = idName.substring(0, idName.length() - "_id".length());
         for (org.jooq.UniqueKey<?> key : t.table().getKeys()) {
             // a key holds the collection as its name column (the generated classes of a store before P4.1) or as its id (after it)
             boolean keyed = key.getFields().stream()

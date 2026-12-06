@@ -129,7 +129,8 @@ class CatalogMovesPreLatchLockTest {
         Future<Map<String, Object>> move;
         try (Connection verb = verbHolding(t, OTHER)) {
             move = pool.submit(() -> moves.moveDocument(t, s, "file:///new/a.pdf", "/new/a.pdf", false).toMap());
-            assertThat(PgActivityProbe.waitsOnALock(pg, "%key share%catalog_collections%"))
+            // pg_stat_activity cuts a statement at 1024 bytes: the FOR KEY SHARE tail of the id-ordered read is past it, so match its join
+            assertThat(PgActivityProbe.waitsOnALock(pg, "%catalog_collections%embedding_models%"))
                 .as("the move waits on the registry row of the collection only a row of the document is filed under").isTrue();
             assertThat(move.isDone()).as("and has not finished").isFalse();
             String stillOld = su(ctx -> ctx.select(CATALOG_DOCUMENTS.SOURCE_URI).from(CATALOG_DOCUMENTS)

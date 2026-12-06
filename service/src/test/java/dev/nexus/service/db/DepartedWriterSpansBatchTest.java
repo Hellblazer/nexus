@@ -182,7 +182,8 @@ class DepartedWriterSpansBatchTest {
         List<String> hex = chunks(tag, n);
         liveHolder(hex);
         List<DepartedWriterSpans.Gone> gone = new ArrayList<>();
-        for (String h : hex) gone.add(new DepartedWriterSpans.Gone(COLL, bytes(h), null, null, null, null));
+        Long id = registryId(COLL);   // a span names its collection by id (P4.0 stage B: the gate is not read, so Gate3.never() below changes nothing)
+        for (String h : hex) gone.add(new DepartedWriterSpans.Gone(COLL, bytes(h), null, null, null, null, id));
         var statements = new Statements();
 
         int cleared = tenantScope.withTenant(TENANT, ctx ->
@@ -206,10 +207,11 @@ class DepartedWriterSpansBatchTest {
         // (1..12) is not the row's 500, so none of them wrote it and line_start stays; their other fields are
         // absent, so they could have, and those are cleared. Even-numbered chashes have a tuple at 500 too.
         List<DepartedWriterSpans.Gone> gone = new ArrayList<>();
+        Long id = registryId(COLL);
         for (int c = 0; c < chashes; c++) {
             for (int t = 1; t <= perChash; t++) {
                 int ls = (c % 2 == 0 && t == perChash) ? 500 : t;
-                gone.add(new DepartedWriterSpans.Gone(COLL, bytes(hex.get(c)), ls, null, null, null));
+                gone.add(new DepartedWriterSpans.Gone(COLL, bytes(hex.get(c)), ls, null, null, null, id));
             }
         }
         var statements = new Statements();

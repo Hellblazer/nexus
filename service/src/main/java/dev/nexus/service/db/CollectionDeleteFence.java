@@ -140,16 +140,19 @@ final class CollectionDeleteFence {
         for (CollectionRow row : locked) {
             if (originId != null ? row.collectionId() == originId : row.label().equals(name)) {
                 haveRow = true;
+                // a job holds the collection by the id its end stores (P4.0 stage B: the label columns of a job are not read; P4.1 drops them)
                 holds = holds
-                    .or(ReembedJobHold.endIs(REEMBED_JOBS.SOURCE_COLLECTION_ID, REEMBED_JOBS.SOURCE_COLLECTION, tenant, row.collectionId(), row.label()))
-                    .or(ReembedJobHold.endIs(REEMBED_JOBS.TARGET_COLLECTION_ID, REEMBED_JOBS.TARGET_COLLECTION, tenant, row.collectionId(), row.label()));
+                    .or(REEMBED_JOBS.SOURCE_COLLECTION_ID.eq(row.collectionId()))
+                    .or(REEMBED_JOBS.TARGET_COLLECTION_ID.eq(row.collectionId()));
             }
         }
         if (!haveRow) {
-            // no registry row to take an id from (a label with no row): a job that recorded the label still holds it
-            holds = REEMBED_JOBS.SOURCE_COLLECTION.eq(name).or(REEMBED_JOBS.TARGET_COLLECTION.eq(name));
+            // no registry row to take an id from (a label with no row): no job end can name it, so nothing holds it
+            return;
         }
-        var held = ctx.select(REEMBED_JOBS.JOB_ID, REEMBED_JOBS.STATE, REEMBED_JOBS.SOURCE_COLLECTION, REEMBED_JOBS.TARGET_COLLECTION)
+        var held = ctx.select(REEMBED_JOBS.JOB_ID, REEMBED_JOBS.STATE,
+                CollectionIdReads.labelOf(REEMBED_JOBS.TENANT_ID, REEMBED_JOBS.SOURCE_COLLECTION_ID),
+                CollectionIdReads.labelOf(REEMBED_JOBS.TENANT_ID, REEMBED_JOBS.TARGET_COLLECTION_ID))
             .from(REEMBED_JOBS)
             .where(REEMBED_JOBS.TENANT_ID.eq(tenant))
             .and(REEMBED_JOBS.STATE.in(ReembedJobRepository.LOCK_STATES))
@@ -239,7 +242,7 @@ final class CollectionDeleteFence {
                 // is then locked by label below, so a label that moved while this ran is still the row held)
                 Long position = originId != null ? originId : ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
                     .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.NAME.eq(origin))
-                    .and(CollectionIdReads.live(gate3, CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID))
+                    .and(RegistryLive.ofRegistry())
                     .fetchOne(CATALOG_COLLECTIONS.COLLECTION_ID);
                 // nexus-p2m1x.23 residual (b): a sibling is taken FOR UPDATE, the origin FOR KEY SHARE, in collection_id order across both modes (the
                 // delete by id's order, lockInIdOrder): the siblings below the origin's id, the origin, the siblings above it

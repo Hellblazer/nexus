@@ -279,7 +279,9 @@ class UriSegmentCensusRouteTest {
         docs(TENANT, LABEL, "chroma://" + LABEL, 1, false);
         docs(TENANT, "unregistered-coll", "chroma://unregistered-coll", 2, false);
         var gs = groups(census(""));
-        assertThat(find(gs, "catalog_documents", "chroma", "unregistered-coll", "unregistered-coll"))
+        // the document carries an id no registry row holds: the group's label is read from the registry by that id (P4.0 stage B: no name column),
+        // so it is the empty label, with the empty content type
+        assertThat(find(gs, "catalog_documents", "chroma", "unregistered-coll", ""))
             .containsEntry("rows", 2).containsEntry("content_type", "");
         assertThat(find(gs, "catalog_documents", "chroma", LABEL, LABEL)).containsEntry("content_type", "docs");
     }

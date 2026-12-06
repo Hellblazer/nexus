@@ -25,6 +25,8 @@ import java.util.Set;
  */
 class Rdr229P35cDispositionSitesTest {
 
+    // P4.0 stage B (nexus-p2m1x.34) made some reads of QuarantineOrigin and DepartedWriterSpans id-only whatever the gate, so their census lines name
+    // no gate token; each such line is listed, with its reason, in p40-stageB-gate-retired-sites.tsv (linda's ruling 4, 2026-12-06: no file leaves this set)
     private static final Set<String> FILES = Set.of("CatalogRepository", "CollectionTombstones", "CollectionMint", "QuarantineOrigin",
         "DepartedWriterSpans", "ManifestReplace");
     private static final Path RES = Path.of("src", "test", "resources", "rdr229");
@@ -52,6 +54,16 @@ class Rdr229P35cDispositionSitesTest {
                 disposition.put(p[1] + "\t" + p[2], p);
             }
         }
+        // file, census line, table, name_column, op of each retired site; a row must have a reason
+        Set<String> retiredSites = new java.util.HashSet<>();
+        for (String l : Files.readAllLines(RES.resolve("p40-stageB-gate-retired-sites.tsv"))) {
+            if (l.startsWith("#") || l.startsWith("file\t") || l.isBlank()) continue;
+            String[] r = l.split("\t", -1);
+            assertThat(r).as("six columns: " + l).hasSize(6);
+            assertThat(r[5].isBlank()).as("a retired site needs a reason: " + l).isFalse();
+            assertThat(retiredSites.add(String.join(" ", r[0] + ":" + r[1], r[2], r[3], r[4]))).as("listed once: " + l).isTrue();
+        }
+        Set<String> retiredSeen = new java.util.HashSet<>();
         Map<String, List<String>> sources = new HashMap<>();
         List<String> unswitched = new ArrayList<>();
         int checked = 0;
@@ -70,11 +82,18 @@ class Rdr229P35cDispositionSitesTest {
                     throw new IllegalStateException(e);
                 }
             });
+            String site = file + ":" + c[1] + " " + c[2] + " " + c[3] + " " + c[4];
+            if (retiredSites.contains(site)) {
+                retiredSeen.add(site);
+                continue;
+            }
             checked++;
-            if (!readsThroughTheGate(lines, Integer.parseInt(c[1]))) unswitched.add(file + ":" + c[1] + " " + c[2] + " " + c[3] + " " + c[4]);
+            if (!readsThroughTheGate(lines, Integer.parseInt(c[1]))) unswitched.add(site);
         }
-        // 28 lines at this tip: the named set held 31 while every row was id; two of its groups became both (a reason beside the id arm)
-        assertThat(checked).as("non-vacuity: the id groups were examined").isGreaterThan(25);
+        assertThat(retiredSeen).as("every retired site names an id-group census line of these files").isEqualTo(retiredSites);
+        // 29 id-group census lines at this tip: 11 read through the gate, 18 retired (DepartedWriterSpans 12, QuarantineOrigin 6). Was > 25 of 29.
+        assertThat(retiredSeen).as("the retired sites, counted").hasSize(18);
+        assertThat(checked).as("non-vacuity: the id groups were examined").isGreaterThanOrEqualTo(11);
         assertThat(unswitched).as("census lines of an id group that do not read through the gate").isEmpty();
     }
 }

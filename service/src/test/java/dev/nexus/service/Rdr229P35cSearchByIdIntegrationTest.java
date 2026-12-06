@@ -499,11 +499,11 @@ class Rdr229P35cSearchByIdIntegrationTest extends AtomicWriteTestBase {
             .filter(r -> name.equals(r.get("name"))).toList();
 
         assertThat(statsName).hasSize(1);
-        assertThat(statsName.get(0)).containsEntry("superseded_by", "gone-successor");
+        assertThat(statsName.get(0)).as("id-only since P4.0 stage B: the stored text is not read whatever the gate").containsEntry("superseded_by", "retired_no_successor");
         assertThat(statsId).hasSize(1);
         assertThat(statsId.get(0)).as("stats from the latch: the marker").containsEntry("superseded_by", "retired_no_successor");
         assertThat(statsId.get(0)).containsEntry("superseded_by_id", statsId.get(0).get("collection_id"));
-        assertThat(routingName.get(0)).containsEntry("superseded_by", "gone-successor");
+        assertThat(routingName.get(0)).containsEntry("superseded_by", "retired_no_successor");
         assertThat(routingId.get(0)).as("routing from the latch: the marker").containsEntry("superseded_by", "retired_no_successor");
         assertThat(routingId.get(0)).containsEntry("superseded_by_id", routingId.get(0).get("collection_id"));
     }

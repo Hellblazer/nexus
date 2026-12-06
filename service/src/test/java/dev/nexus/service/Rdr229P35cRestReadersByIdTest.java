@@ -54,12 +54,6 @@ class Rdr229P35cRestReadersByIdTest extends Rdr229P35cRestFixture {
         insertDocument(TENANT, "p35c.us." + seq.incrementAndGet(), old, "code", "", "chroma://" + segment + "/x", "", "");
         String neu = renameRegistryRow(TENANT, old);
 
-        var before = new UriSegmentCensusReads(repo).list(TENANT, 100).groups().stream()
-            .filter(g -> segment.equals(g.segment())).toList();
-        assertThat(before).hasSize(1);
-        assertThat(before.get(0).collection()).as("by name: the row's own name").isEqualTo(old);
-        assertThat(before.get(0).contentType()).as("by name the registry renamed row is not joined").isEmpty();
-
         var after = new UriSegmentCensusReads(repo, LATCHED).list(TENANT, 100).groups().stream()
             .filter(g -> segment.equals(g.segment())).toList();
         assertThat(after).hasSize(1);

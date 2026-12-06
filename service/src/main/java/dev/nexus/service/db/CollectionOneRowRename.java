@@ -214,7 +214,7 @@ public final class CollectionOneRowRename implements OneRowRename {
      * aspect task naming the label is refused and nothing is deleted.
      */
     private static void deleteRetiredTarget(DSLContext ctx, dev.nexus.service.datamove.Gate3 gate3, String tenant, String oldName, String newName) {
-        var supersededBy = CollectionIdReads.successorByDatabase();   // the column, or its id-derived label once the database is id-only
+        var supersededBy = CollectionIdReads.successor();   // the column, or its id-derived label once the database is id-only
         var rows = ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID, supersededBy).from(CATALOG_COLLECTIONS)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(CATALOG_COLLECTIONS.NAME.eq(newName)))
             .orderBy(CATALOG_COLLECTIONS.COLLECTION_ID).fetch();
@@ -297,7 +297,7 @@ public final class CollectionOneRowRename implements OneRowRename {
         var moving = CATALOG_DOCUMENTS.as("moving");
         var holder = CATALOG_DOCUMENTS.as("holder");
         Field<String> rewritten = NoteUri.moveTo(moving.SOURCE_URI, oldName, newName);
-        var hit = ctx.select(moving.TUMBLER, holder.SOURCE_URI, holder.TUMBLER, holder.PHYSICAL_COLLECTION)
+        var hit = ctx.select(moving.TUMBLER, holder.SOURCE_URI, holder.TUMBLER, CollectionIdReads.labelOf(holder.TENANT_ID, holder.PHYSICAL_COLLECTION_ID))
             .from(moving).join(holder).on(holder.TENANT_ID.eq(tenant).and(holder.SOURCE_URI.eq(rewritten)))
             .where(moving.TENANT_ID.eq(tenant).and(moving.PHYSICAL_COLLECTION_ID.eq(id)))
             .and(NoteUri.namesCollection(moving.SOURCE_URI, oldName))

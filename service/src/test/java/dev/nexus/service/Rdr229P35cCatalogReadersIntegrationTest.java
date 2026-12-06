@@ -102,11 +102,6 @@ class Rdr229P35cCatalogReadersIntegrationTest extends AtomicWriteTestBase {
     void documentListingFindsTheCollectionByIdUnderItsNewLabelOnceGate3Latches() throws Exception {
         Renamed r = renamedCollection();
 
-        latched.set(false);
-        assertThat(tumblers(gated.documentsByCollection(TENANT, r.oldLabel(), 0, 0)))
-            .as("before the latch: the name path, as today: the documents still name the old label").containsExactly(r.doc());
-        assertThat(gated.documentsByCollection(TENANT, r.newLabel(), 0, 0)).as("before the latch: the new label names no document").isEmpty();
-
         latched.set(true);
         var byNewLabel = gated.documentsByCollection(TENANT, r.newLabel(), 0, 0);
         assertThat(tumblers(byNewLabel)).as("from the latch: found by id under the new label").containsExactly(r.doc());
@@ -144,9 +139,6 @@ class Rdr229P35cCatalogReadersIntegrationTest extends AtomicWriteTestBase {
         Renamed r = renamedCollection();
 
         latched.set(false);
-        assertThat(gated.chashesForCollection(TENANT, r.oldLabel())).as("before: by name").containsExactly(r.chash());
-        assertThat(gated.chashesForCollection(TENANT, r.newLabel())).isEmpty();
-        assertThat(gated.getManifest(TENANT, r.doc())).extracting(m -> m.get("collection")).containsExactly(r.oldLabel());
         // RDR-229 P4.0 (nexus-p2m1x.34): the document label readers are id-only, the registry's label before the latch too
         assertThat(gated.collectionDocCountsIncludingDeleted(TENANT)).containsKey(r.newLabel()).doesNotContainKey(r.oldLabel());
         assertThat(gated.distinctDocCollections(TENANT)).contains(r.newLabel()).doesNotContain(r.oldLabel());
@@ -190,12 +182,7 @@ class Rdr229P35cCatalogReadersIntegrationTest extends AtomicWriteTestBase {
         gated.upsertDocument(TENANT, Map.of("tumbler", tumbler, "title", "no collection", "content_type", "knowledge",
             "corpus", "knowledge", "physical_collection", "", "chunk_count", 0));
 
-        latched.set(false);
-        assertThat(tumblers(gated.documentsByCollection(TENANT, "", 0, 0))).as("today: the '' name is matched").contains(tumbler);
-        assertThat(gated.distinctDocCollections(TENANT)).doesNotContain("");
-
-        latched.set(true);
-        assertThat(gated.documentsByCollection(TENANT, "", 0, 0)).as("from the latch: a '' label resolves to no id, so no rows").isEmpty();
+        assertThat(gated.documentsByCollection(TENANT, "", 0, 0)).as("a '' label resolves to no id, so no rows (id-only reads, P4.0 stage B)").isEmpty();
         assertThat(gated.distinctDocCollections(TENANT)).as("a document with no id is under no collection").doesNotContain("");
         assertThat(gated.collectionDocCountsIncludingDeleted(TENANT)).doesNotContainKey("");
     }
