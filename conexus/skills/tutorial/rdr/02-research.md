@@ -11,7 +11,7 @@ Research is a finding with a class and a method, written to T2 and to the RDR. E
    ```
 
    It prints `3 lines`, then `one`, `two` and `three`: the two trailing empty lines are gone.
-2. Record the spike. In the skill's `add`, give classification `verified`, method `spike`, and this finding, as one line:
+2. Record the spike. In the skill's `add`, run its steps 1 and 2 only (build with `research_add`, read back, `memory_put`): this lesson writes the file lines itself, in step 4, so the skill does not append them. Give classification `verified`, method `spike`, and this finding, as one line:
 
    ```text
    vendor/split_lines drops trailing empty lines: a file whose last two lines are empty comes back with those lines gone. Source: ran vendor/split_lines on a three-line file with two trailing empty lines
@@ -23,7 +23,7 @@ Research is a finding with a class and a method, written to T2 and to the RDR. E
    Users keep a greeting file in a known place. Source: assumed from the project docs; no user has been asked
    ```
 
-   For each record, the skill builds it with the `research_add` procedure, reads the title back, and writes it with `memory_put`. After each write add `created: memory <sandbox>_rdr/<title>` (the titles are `001-research-1` and `001-research-2`). Decline the skill's optional catalog link.
+   For each record, the skill builds it with the `research_add` procedure, reads the title back, and writes it with `memory_put`. After each write add `created: memory <sandbox>_rdr/<title>` (the titles are `001-research-1` and `001-research-2`).
 4. Add the two findings to the RDR file, in its Key Discoveries section. Use exactly the four lines below, in this order, after the last line of that section, with no blank line added. Change nothing else in the file, and do not commit it yet: the gate's findings quote line numbers that hold only for this text.
 
 ```text
@@ -41,7 +41,7 @@ Run:
 nx rdr preamble rdr-research -- 001
 nx memory get --project "<sandbox>_rdr" --title 001-research-1
 nx memory get --project "<sandbox>_rdr" --title 001-research-2
-grep -n "cuts every greeting at" "<sandbox>"/docs/rdr/001-*.md
+grep -n "cuts every greeting at" "<sandbox>/docs/rdr/001-where-greet-reads-its-greeting-from.md"
 ```
 
 Pass is all of these: the preamble lists `001-research-1` and `001-research-2`; the first record reads `classification: verified` and `verification_method: spike`; the second reads `classification: assumed` and `verification_method: docs_only`; `grep` prints two lines, starting `72:` and `115:`, which are the lines the four new entries moved down from 68 and 111. Then write `lesson_done: 2` and `next: 3`.
@@ -56,4 +56,4 @@ Nothing to run by hand. Cleanup deletes the two T2 titles from the note's `creat
 
 ## Deeper
 
-[Working with RDRs](https://hellblazer.github.io/nexus/rdr.html) covers how findings are classified, and why a verified finding names its method.
+[Working with RDRs](https://hellblazer.github.io/nexus/rdr.html) covers the three classes of evidence and the three verification methods.

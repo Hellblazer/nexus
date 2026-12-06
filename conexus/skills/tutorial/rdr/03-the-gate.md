@@ -37,15 +37,15 @@ Run:
 nx memory get --project "<sandbox>_rdr" --title 001-gate-latest
 ```
 
-Pass is `outcome: "BLOCKED"`, `critical_count` of 1 or more, and round 1 (a `round: 1` line, or a `critique:` line that ends `-r1`). Say which path ran.
+Pass is `outcome: "BLOCKED"`, `critical_count` of 1 or more, round 1 (a `round: 1` line, or a `critique:` line that ends `-r1`), and a `blob:` line that holds a hex string and not a placeholder, which shows the draft was committed. Say which path ran.
 
-On the free path, also run `grep -n "Sites:" "<rdr dir>/fixtures/critique-001-r1.md"` and show it next to the `grep -n "cuts every greeting at"` output of lesson 2: the critique's `Sites:` line names the Technical Design at line 72 and the Implementation Plan at line 115, the two lines that state the greeting limit as 40 and as 80. On the paid path the check is `critical_count` of 1 or more and nothing more: the critic may raise a different Critical, or miss this one.
+On the free path, also run `grep -n "Sites" "<rdr dir>/fixtures/critique-001-r1.md"` and show it next to the `grep -n "cuts every greeting at"` output of lesson 2: the critique's `Sites:` line names the Technical Design at line 72 and the Implementation Plan at line 115, the two lines that state the greeting limit as 40 and as 80. On the paid path the check is `critical_count` of 1 or more and nothing more: the critic may raise a different Critical, or miss this one.
 
 If the paid check fails, you may retry on the free path. First delete, by exact title from the `created:` lines, `001-gate-critique-<date>-r1` and `001-gate-latest` from `<sandbox>_rdr`, and every `<sandbox>` title the paid run ledgered, each with `nx memory delete --project <project> --title <title> --yes`, and remove those `created:` lines. Then run `nx rdr preamble rdr-gate -- 001 | grep -E "First gate|Re-gate"` and show that it reports no gate record, the line `First gate.`. Only then run the free path from step 3, as round 1.
 
 ## Why
 
-The outcome is never a judgement call: a tool computes it from the critique and the round number, and round 1 blocks on any Critical. Layers 1 and 2 are code. Layer 3 is the one part that needs a mind, which is why it is the paid part and why the free path hands you a recorded critique to read, labelled as a fixture. The gate record also keeps the text it judged, so a later round can show exactly what changed. The plan of this toy has one step. The preamble skipped the plan-grammar check for it, because that check applies to a real RDR numbered above 205, which must lay its plan out under Phase and Step headings.
+The outcome is never a judgement call: a tool computes it from the critique and the round number, and round 1 blocks on any Critical. Layers 1 and 2 are code. Layer 3 is the one part that needs a mind, which is why it is the paid part and why the free path hands you a recorded critique to read, labelled as a fixture. The gate record also keeps the text it judged, so a later round can show exactly what changed. The plan of this toy has one step. The preamble skipped the plan-grammar check for it, because that check applies only to an RDR numbered above 205, whose plan should sit under Phase and Step headings. Even then it only warns: it does not block the gate.
 
 ## Undo
 
@@ -53,4 +53,4 @@ Nothing to run by hand beyond the retry above. Cleanup deletes the ledgered titl
 
 ## Deeper
 
-[Working with RDRs](https://hellblazer.github.io/nexus/rdr.html) describes the gate's layers and how a finding becomes a fix.
+[Working with RDRs](https://hellblazer.github.io/nexus/rdr.html) describes the gate's three layers, when a gate blocks, and the fix step that follows a finding.

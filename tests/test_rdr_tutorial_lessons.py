@@ -622,6 +622,13 @@ def _lesson_names() -> dict[str, str]:
     return dict(re.findall(r"^- `(\w+)`: `([^`]+\.md)`\s*$", m.group(1), re.M))
 
 
+def _site_lines() -> tuple[int, int]:
+    """The two lines of the RDR file as it stands at lesson 3 that state the greeting limit (72 and 115)."""
+    hits = [i + 1 for i, ln in enumerate(_lesson_3_file()) if "cuts every greeting at" in ln]
+    assert len(hits) == 2
+    return hits[0], hits[1]
+
+
 def _lesson(lesson_id: str) -> str:
     path = _RDR_DIR / _lesson_names()[lesson_id]
     assert path.is_file(), f"{path} does not exist"
@@ -680,8 +687,11 @@ def test_the_ids_read_from_the_file_names_are_the_track_order() -> None:
 
 def test_lesson_2_never_names_the_greet_program_but_lesson_1a_names_both_files() -> None:
     # the word, not the substring: the verbatim Key Discoveries entries say "greeting file"
-    assert not re.search(r"\bgreet\b", _lesson("2"))
-    assert "greeting file" in _lesson("2")  # non-vacuity: the pattern would let the entries through
+    # the program's name, not its pinned file name `001-where-greet-reads-...md` (a path is not the program)
+    two = _lesson("2").replace("001-where-greet-reads-its-greeting-from.md", "")
+    assert not re.search(r"\bgreet\b", two)
+    assert "greeting file" in two  # non-vacuity: the pattern would let the entries through
+    assert "001-where-greet-reads-its-greeting-from.md" in _lesson("2")  # non-vacuity: the strip removed something
     one_a = _lesson("1a")
     assert re.search(r"\bgreet\b", one_a) and "vendor/split_lines" in one_a
 
@@ -721,6 +731,7 @@ def test_lesson_1a_states_the_restart_and_writes_its_note_lines_in_order() -> No
     text = _lesson("1a")
     assert text.index("sandbox_dir:") < text.index("git init") < text.index("lesson_done: 1a")
     assert "next: 1b" in text and "commit.gpgsign" in text and "/conexus:tutorial rdr" in text
+    assert 'nx collection list > "<sandbox>/.git/t3-baseline.txt"' in text
     assert "rdr-tutorial-" in text
 
 
@@ -731,6 +742,7 @@ def test_lesson_1b_checks_the_two_names_and_the_empty_projects_before_it_writes(
     assert 'nx memory list --project "<sandbox>_rdr"' in text and 'nx memory list --project "<sandbox>"' in text
     assert text.index('nx memory list --project "<sandbox>"') < text.index("/conexus:rdr-create")
     assert "/conexus:tutorial rdr reset" in text
+    assert "must be `<sandbox>` and `project` must be `<sandbox>_rdr`" in text
 
 
 def test_lesson_3_has_the_two_paths_the_retry_and_the_plan_grammar_why() -> None:
@@ -740,20 +752,33 @@ def test_lesson_3_has_the_two_paths_the_retry_and_the_plan_grammar_why() -> None
     assert "T1 notes" in text and "outside the two sandbox projects" in text
     retry = text[text.index("retry") :]
     assert "001-gate-latest" in retry and "001-gate-critique-" in retry and "no gate record" in retry.lower()
-    assert "205" in _section(text, "Why")
+    why = _section(text, "Why")
+    assert "205" in why and "only warns" in why and "does not block the gate" in why
+    assert "`blob:` line that holds a hex string" in text
+    n1, n2 = _site_lines()
+    assert f"line {n1}" in text and f"line {n2}" in text  # the free-path Check names the two sites
 
 
 def test_lesson_4_runs_rdr_fix_steps_one_to_four_and_stops_before_step_5() -> None:
     text = _lesson("4")
     assert "/conexus:rdr-fix 001" in text and "step 5" in text and "lesson 5" in text
-    assert "80" in text and "40" in text
+    assert "change `cuts every greeting at 80 characters` to `cuts every greeting at 40 characters`" in text
     assert "no agent" in text.lower()
+    n1, n2 = _site_lines()
+    assert f"line {n1}" in text and f"line {n2}" in text and f"@@ -{n2} +{n2} @@" in text
+    assert 'grep -n "^LIMIT"' in text and "commits:" in text
+    assert "Pass on the paid path" in text
 
 
 def test_lesson_5_asks_first_and_states_the_all_or_nothing_yes_and_both_paths() -> None:
     text = _lesson("5")
     assert text.index("opt-in") < text.index("round-2")
-    assert "four" in text and "any no" in text.lower() and "no partial" in text.lower()
+    # each run asks its own yes when its turn comes, after the two opt-ins asked first
+    assert "before each of the three fix-check dispatches and before the re-gate run" in text
+    assert "A no at any of them stops the spending" in text and "never written from fewer than three runs" in text
+    assert "runs already made were spent" in text and "A no is not a skip" in text
+    assert "delete by exact title the ledgered `001-fix-check-<blob>`" in text
+    assert "critique as" in text and 'grep "Fix check missing"' in text and "dispatches: 3" in text
     assert "field for field" in text and "fix_check:" in text
     assert "gate-not-passed" in text and "Fix check missing" in text
     assert "two of the three" in text
@@ -765,7 +790,10 @@ def test_lesson_6_declines_the_planning_handoff_prints_the_chain_and_runs_no_bd(
     text = _lesson("6")
     assert "sed -n '62,78p'" in text and "not run" in text
     assert "no `bd` command" in text
-    assert "reviewed-by" in text or "fixture" in text
+    assert "`**Step count detected:** 1`" in text
+    assert "`/conexus:create-plan`" in text
+    assert "Leave the flip staged" in text and "do not commit it" in text
+    assert "fixture-002.md" in text and "002-where-greet-reads-its-greeting-from.md" in text
 
 
 def test_the_accept_skill_still_has_its_handoff_on_the_lines_lesson_6_prints() -> None:
@@ -779,6 +807,9 @@ def test_lesson_7_names_the_real_file_runs_the_close_check_and_stops_on_a_body_c
     assert "docs/rdr/002-where-greet-reads-its-greeting-from.md" in text
     for word in ("FILE:", "FRONTMATTER ONLY", "BODY CHANGED", "STOP"):
         assert word in text, word
+    assert "steps 1 to 4 of the Abandoned flow" in text and "begins `RDR_DIR=docs/rdr`" in text
+    assert "skip steps 5 to 7" in text
+    assert 'nx collection list | diff "<sandbox>/.git/t3-baseline.txt" -' in text
     assert "nx index rdr" in text and "never run `nx index rdr`" in text
     assert text.index("nx rdr set-status 002 abandoned") < text.index("FRONTMATTER ONLY")  # the flip comes before the check
     assert "no `bd` command" in text
@@ -789,3 +820,82 @@ def test_every_lesson_file_is_in_the_pending_release_ledger() -> None:
     ledger = _PENDING.read_text(encoding="utf-8")
     for lesson_id in _IDS:
         assert f"- `conexus/skills/tutorial/rdr/{_lesson_names()[lesson_id]}`" in ledger, lesson_id
+
+
+def test_the_accept_skill_line_lesson_5_prints_is_the_gate_record_rule() -> None:
+    skill = (_TUTORIAL.parent / "rdr-accept-checklist" / "SKILL.md").read_text(encoding="utf-8").splitlines()
+    assert skill[50].startswith("1. **Verify gate result**"), skill[50][:40]
+    assert "`prior:` chain and no `fix_check:`" in skill[50]
+    assert "sed -n '51p'" in _lesson("5")
+
+
+def test_the_lesson_directory_is_three_levels_under_the_plugin_root() -> None:
+    """The lessons say the plugin root is three folders above the directory they were read from."""
+    root = _RDR_DIR.parent.parent.parent
+    assert (root / "resources" / "rdr" / "TEMPLATE.md").is_file()
+    assert (root / "resources" / "rdr" / "post-mortem" / "TEMPLATE.md").is_file()
+    assert (root / "resources" / "rdr" / "README-TEMPLATE.md").is_file()
+    assert (root / "skills" / "rdr-accept-checklist" / "SKILL.md").is_file()
+    assert (root / "skills" / "rdr-close" / "SKILL.md").is_file()
+    assert (_RDR_DIR / "fixtures").is_dir()
+    assert (root / ".claude-plugin" / "plugin.json").is_file() or (root / "registry.yaml").is_file()
+
+
+#: (lesson id, command regexp) -> substrings its output must hold. A promise a lesson makes about a shipped file is run.
+_PROMISES: list[tuple[str, str, tuple[str, ...]]] = [
+    ("3", r'^grep -n "Sites" ', ("Technical Design, line 72", "Implementation Plan, line 115")),
+    ("5", r"^sed -n '51p' ", ("**Verify gate result**", "`fix_check:`")),
+    ("6", r"^sed -n '62,78p' ", ("**Planning handoff**", "strategic-planner", "nx_enrich_beads")),
+    ("1b", r'^grep -n "cuts every greeting at" ', ("68:", "111:")),
+    ("2", r'^grep -n "cuts every greeting at" ', ("72:", "115:")),
+    ("3", r'^grep -n "cuts every greeting at" ', ("72:", "115:")),
+    ("4", r'^grep -n "cuts every greeting at" ', ("72:", "115:")),
+    ("4", r'^grep -n "\^LIMIT" ', ("6:LIMIT = 40",)),
+    ("1b", r"^sed -n '12,14p' ", ("---", "# RDR 001: Where greet reads its greeting from")),
+]
+
+
+def _fenced_lines(text: str) -> list[str]:
+    fenced = [ln.strip() for chunk in split_fences(text)[0] for ln in chunk.split("\n") if ln.strip()]
+    inline = re.findall(r"`((?:grep|sed) [^`]+)`", text)  # a command a lesson names in a sentence is run as well
+    return fenced + inline
+
+
+def test_every_fenced_grep_and_sed_that_reads_a_shipped_file_runs_and_prints_what_the_lesson_promises(
+    tmp_path: Path,
+) -> None:
+    """Run each fenced ``grep`` / ``sed`` line of the lessons against the real fixtures, skill and template (the sandbox
+    is rebuilt in a temporary directory), and hold the output to the promise the lesson makes. A line that reads a
+    shipped file and matches no promise here fails, so a new one must be promised on purpose."""
+    import shlex
+    import subprocess
+
+    root = _RDR_DIR.parent.parent.parent
+    sandbox = tmp_path / "sandbox"
+    (sandbox / "docs" / "rdr").mkdir(parents=True)
+    (sandbox / "vendor").mkdir()
+    (sandbox / "greet").write_text(_fx("greet"), encoding="utf-8")
+    (sandbox / "vendor" / "split_lines").write_text(_fx("vendor/split_lines"), encoding="utf-8")
+    name = "001-where-greet-reads-its-greeting-from.md"
+    base = _frontmatter_of(_TEMPLATE.read_text(encoding="utf-8")) + [""] + _fx("draft-001.md").splitlines()
+    files = {"1b": base, "2": _lesson_3_file(), "3": _lesson_3_file(), "4": _lesson_3_file()}
+    ran = 0
+    for lesson_id in _IDS:
+        text = _lesson(lesson_id)
+        (sandbox / "docs" / "rdr" / name).write_text("\n".join(files.get(lesson_id, _lesson_3_file())) + "\n", encoding="utf-8")
+        for line in _fenced_lines(text):
+            if not re.match(r"^(grep|sed) ", line) or not re.search(r"<rdr dir>|<root>|<sandbox>", line):
+                continue
+            cmd = line.replace("<rdr dir>", str(_RDR_DIR)).replace("<root>", str(root)).replace("<sandbox>", str(sandbox))
+            if "|" in cmd or "<" in cmd:  # a pipe or an unfilled placeholder: not a bare read of one file
+                continue
+            if "/002-" in cmd or "README.md" in cmd:  # a file the lesson itself writes after the flip, not a shipped one
+                continue
+            promise = [p for p in _PROMISES if p[0] == lesson_id and re.search(p[1], line)]
+            assert promise, f"lesson {lesson_id} runs a line no promise covers: {line}"
+            out = subprocess.run(shlex.split(cmd), capture_output=True, text=True, check=False)
+            assert out.returncode == 0 and out.stdout.strip(), f"{lesson_id}: {line}: exit {out.returncode} {out.stderr}"
+            for needle in promise[0][2]:
+                assert needle in out.stdout, f"{lesson_id}: {line}: promised {needle!r}, got {out.stdout!r}"
+            ran += 1
+    assert ran >= 8, f"only {ran} promises were run: the scan is vacuous"

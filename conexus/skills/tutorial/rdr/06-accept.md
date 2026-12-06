@@ -33,7 +33,7 @@ Lessons 6 and 7 do not run on your RDR 001. They run on a copy the tutorial ship
 
    With the Edit tool, add a row for 002 to `<sandbox>/docs/rdr/README.md` under the row for 001, in the same columns and shape, naming the file `002-where-greet-reads-its-greeting-from.md` and the status `Draft`.
 3. Run `nx rdr preamble rdr-gate -- 002 | grep "Write the critique as"` and take the title it prints, `002-gate-critique-<date>-r1`. Read `<rdr dir>/fixtures/critique-002-r1.md`, and say it is a fixture. Write `created: memory <sandbox>_rdr/002-gate-critique-<date>-r1`, store the file's text under that title, then run `nx rdr preamble rdr-verdict -- 002 002-gate-critique-<date>-r1`. It prints `Gate round 1`, `**Outcome: PASSED**` and a record with `fix_check: none (first gate)` and no `prior:` line. Write `created: memory <sandbox>_rdr/002-gate-latest` and store the record as printed (one sentence for `summary`), tags `rdr,gate`.
-4. Run `nx rdr preamble rdr-accept -- 002 | grep "Step count"`. It prints `Step count detected: 1`: below accept's threshold of two, so accept asks the planning question as an opt-out.
+4. Run `nx rdr preamble rdr-accept -- 002 | grep "Step count"`. It prints `**Step count detected:** 1`: below accept's threshold of two, so accept asks the planning question as an opt-out.
 5. Run `/conexus:rdr-accept 002`. Its checks pass on that record, and it flips the status with `nx rdr set-status 002 accepted`. Leave the flip staged; do not commit it. At the planning question, answer no, and do not offer the yes: a yes would run a planner agent, a plan audit and a bead enrichment, and this track runs none.
 6. Print the chain a yes would have run, marked as not run, and where planning happens in a real repository:
 
@@ -41,7 +41,7 @@ Lessons 6 and 7 do not run on your RDR 001. They run on a copy the tutorial ship
    sed -n '62,78p' "<root>/skills/rdr-accept-checklist/SKILL.md"
    ```
 
-   Say: this was not run. In a real repository, `/conexus:rdr-accept <id>` asks the same question and runs that chain; the `strategic-planning` skill is the stand-alone planning route.
+   Say: this was not run. In a real repository, `/conexus:rdr-accept <id>` asks the same question and runs that chain; `/conexus:create-plan` is the stand-alone planning command.
 
 ## Check
 
@@ -67,4 +67,4 @@ Nothing to run by hand. Cleanup deletes the ledgered titles and then the directo
 
 ## Deeper
 
-[Working with RDRs](https://hellblazer.github.io/nexus/rdr.html) covers what accept changes and what the planning handoff produces.
+[Working with RDRs](https://hellblazer.github.io/nexus/rdr.html) describes what accept verifies and flips, and the optional planning chain of agents and tools that follows it.

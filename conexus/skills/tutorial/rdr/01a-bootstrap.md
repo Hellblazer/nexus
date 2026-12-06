@@ -4,6 +4,7 @@
 
 Everything here happens in a throwaway directory, not in your project. This part runs in your own session and writes no RDR record anywhere. Claude Code may ask your permission for commands there, because it lies outside the directory you work in. Where this lesson says `<rdr dir>`, it means the directory you read this lesson file from: the fixtures are in its `fixtures` folder, and the plugin root is three folders above it.
 
+
 1. Make the practice repository's directory. It prints a real path in your operating system's temporary location, `rdr-tutorial-` and eight hex characters (use `python` if `python3` is not found):
 
    ```text
@@ -21,7 +22,13 @@ Everything here happens in a throwaway directory, not in your project. This part
    git -C "<sandbox>" config commit.gpgsign false
    ```
 
-4. Run the first-use setup of `/conexus:rdr-create` by hand, not through that skill: the skill writes into the repository your session started in, and that is your own project. Make the folders, then copy three files from `<root>/resources/rdr/`, where `<root>` is the plugin root: `TEMPLATE.md` to `<sandbox>/docs/rdr/TEMPLATE.md`, `post-mortem/TEMPLATE.md` to `<sandbox>/docs/rdr/post-mortem/TEMPLATE.md`, and `README-TEMPLATE.md` to `<sandbox>/docs/rdr/README.md`:
+4. Take the T3 baseline. This track writes nothing to T3, and lesson 7 compares against it. Run `nx collection list`, show the output, and save it where lesson 7 can read it and git does not see it:
+
+   ```text
+   nx collection list > "<sandbox>/.git/t3-baseline.txt"
+   ```
+
+5. Run the first-use setup of `/conexus:rdr-create` by hand, not through that skill: the skill writes into the repository your session started in, and that is your own project. Make the folders, then copy three files from `<root>/resources/rdr/`, where `<root>` is the plugin root: `TEMPLATE.md` to `<sandbox>/docs/rdr/TEMPLATE.md`, `post-mortem/TEMPLATE.md` to `<sandbox>/docs/rdr/post-mortem/TEMPLATE.md`, and `README-TEMPLATE.md` to `<sandbox>/docs/rdr/README.md`:
 
    ```text
    mkdir -p "<sandbox>/docs/rdr/post-mortem"
@@ -30,7 +37,7 @@ Everything here happens in a throwaway directory, not in your project. This part
    cp "<root>/resources/rdr/README-TEMPLATE.md" "<sandbox>/docs/rdr/README.md"
    ```
 
-5. With the Read and Write tools, copy two programs from `<rdr dir>/fixtures/` into the repository: `greet` to `<sandbox>/greet`, and `vendor/split_lines` to `<sandbox>/vendor/split_lines`. They lose their run permission in the copy, so always run them as `python3 <path>`. The `created: dir` line already covers them.
+6. With the Read and Write tools, copy two programs from `<rdr dir>/fixtures/` into the repository: `greet` to `<sandbox>/greet`, and `vendor/split_lines` to `<sandbox>/vendor/split_lines`. They lose their run permission in the copy, so always run them as `python3 <path>`. The `created: dir` line already covers them.
 
 ## Check
 
@@ -43,7 +50,7 @@ python3 "<sandbox>/greet" Ada
 nx memory list --project "<sandbox>_rdr"
 ```
 
-Pass is all four: the first prints `<sandbox>`; the second lists `README.md`, `TEMPLATE.md` and `post-mortem`, then `TEMPLATE.md`, then `split_lines`; the third prints `Hello, Ada! Welcome to the practice repo`, a greeting cut at 40 characters; the fourth prints `No entries found.`, so nothing was written to the RDR project.
+Pass is all four: the first prints `<sandbox>`; the second lists, under their folder names, `README.md`, `TEMPLATE.md` and `post-mortem` for `docs/rdr`, `TEMPLATE.md` for `post-mortem`, and `split_lines` for `vendor` (do not rely on the order of the groups); the third prints `Hello, Ada! Welcome to the practice repo`, a greeting cut at 40 characters; the fourth prints `No entries found.`, so nothing was written to the RDR project.
 
 After the output is shown, write `lesson_done: 1a` and `next: 1b`, then print this, with the real path in it:
 
@@ -61,4 +68,4 @@ Nothing to run by hand. `/conexus:tutorial rdr cleanup` removes the directory un
 
 ## Deeper
 
-[Working with RDRs](https://hellblazer.github.io/nexus/rdr.html) explains what an RDR is and why the skills keep its file and its T2 record together.
+[Working with RDRs](https://hellblazer.github.io/nexus/rdr.html) explains when to write an RDR, its statuses and its lifecycle from create to close.

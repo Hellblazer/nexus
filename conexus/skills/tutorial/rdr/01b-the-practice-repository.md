@@ -4,7 +4,7 @@
 
 This lesson runs in the practice repository: your session started there. Its first action is a guard, before anything is written. Where this lesson says `<rdr dir>`, it means the directory you read this lesson file from; the fixtures are in its `fixtures` folder. `<sandbox>` is the last `sandbox_dir:` line of the note.
 
-1. Check the two names. Run `nx rdr preamble rdr-create` and read its `Repo:` line. Then build, without writing, a research record for it: call `mcp__plugin_conexus_nexus__procedure_run` with name `research_add` and args `{"rdr": 1, "classification": "assumed", "method": "docs_only", "finding": "name check, nothing is written"}`, and read `project` in the reply. Show both. Both must name `<sandbox>_rdr`. If they differ, or name another project, stop with nothing written: the session did not start in the practice repository. Print the restart instruction of lesson 1a again, and write no `lesson_done:` line.
+1. Check the two names. Run `nx rdr preamble rdr-create` and read its `Repo:` line, which names the repository: `<sandbox>`. Then build, without writing, a research record for it: call `mcp__plugin_conexus_nexus__procedure_run` with name `research_add` and args `{"rdr": 1, "classification": "assumed", "method": "docs_only", "finding": "name check, nothing is written"}`, and read `project` in the reply, which names the T2 project: `<sandbox>_rdr`. Show both. The `Repo:` line must be `<sandbox>` and `project` must be `<sandbox>_rdr`. If either differs, stop with nothing written: the session did not start in the practice repository. Print the restart instruction of lesson 1a again, and write no `lesson_done:` line.
 2. Check that both projects are empty:
 
    ```text
@@ -31,10 +31,11 @@ sed -n '12,14p' "<sandbox>/docs/rdr/001-where-greet-reads-its-greeting-from.md"
 grep -n "cuts every greeting at" "<sandbox>/docs/rdr/001-where-greet-reads-its-greeting-from.md"
 ls "<sandbox>/docs/rdr"
 git -C "<sandbox>" status --short
+nx memory list --project "<sandbox>_rdr"
 nx memory get --project "<sandbox>_rdr" --title 001
 ```
 
-Pass is all of these: `sed` prints `---`, an empty line, and `# RDR 001: Where greet reads its greeting from`; `grep` prints two lines, starting `68:` and `111:`; `ls` lists `001-where-greet-reads-its-greeting-from.md`; `git status` prints nothing; the record's title is exactly `001` and its `file_path:` line names that file. The two names and the two empty projects were shown on screen before the first write. Then write `lesson_done: 1b` and `next: 2`.
+Pass is all of these: `sed` prints `---`, an empty line, and `# RDR 001: Where greet reads its greeting from`; `grep` prints two lines, starting `68:` and `111:`; `ls` lists `001-where-greet-reads-its-greeting-from.md`; `git status` prints nothing; the list shows one row, `<sandbox>_rdr/001`, so the title is exactly `001`, and the record's `file_path:` line names that file. The two names and the two empty projects were shown on screen before the first write. Then write `lesson_done: 1b` and `next: 2`.
 
 ## Why
 
@@ -46,4 +47,4 @@ Nothing to run by hand: `/conexus:tutorial rdr cleanup` removes the T2 titles fr
 
 ## Deeper
 
-[Working with RDRs](https://hellblazer.github.io/nexus/rdr.html) shows the file and the T2 record side by side, and says why the lifecycle commands change both.
+[Working with RDRs](https://hellblazer.github.io/nexus/rdr.html) describes the create step and the T2 record that each RDR keeps beside its file.

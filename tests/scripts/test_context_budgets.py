@@ -144,3 +144,54 @@ def test_repo_context_files_are_within_their_ceilings() -> None:
         assert any(p.startswith(kind) for p in sizes), kind
     errors = cb.check(_REPO).errors
     assert errors == [], "\n".join(errors)
+
+
+_EXCLUDED = (
+    "conexus/skills/tutorial/lessons/01-setup-and-tiers.md",
+    "conexus/skills/tutorial/rdr/01a-bootstrap.md",
+    "conexus/skills/tutorial/rdr/TRACK.md",
+    "conexus/skills/tutorial/rdr/fixtures/draft-001.md",
+)
+
+
+def _with_tutorial(root: Path) -> None:
+    for rel in _EXCLUDED:
+        _write(root, rel, 5000)
+    _write(root, "conexus/skills/tutorial/SKILL.md", 700)  # the tutorial's entry skill stays counted
+    _track(root)
+
+
+def test_on_demand_tutorial_files_add_nothing_to_the_total(repo: Path) -> None:
+    before = cb.measure(repo)
+    _with_tutorial(repo)
+    after = cb.measure(repo)
+    assert not [p for p in after if p in _EXCLUDED]
+    assert sum(after.values()) - sum(before.values()) == 700  # only SKILL.md counts
+    assert after["conexus/skills/tutorial/SKILL.md"] == 700
+
+
+def test_a_new_file_in_an_excluded_directory_is_not_a_missing_entry(repo: Path) -> None:
+    _with_tutorial(repo)
+    _ceil(repo, _EXACT + "conexus/skills/tutorial/SKILL.md 700\n")
+    f = cb.check(repo)
+    assert f.errors == [] and f.value == f.baseline == 5100
+
+
+def test_a_non_excluded_tutorial_file_is_still_counted_and_still_needs_an_entry(repo: Path) -> None:
+    _with_tutorial(repo)
+    _ceil(repo, _EXACT)  # no entry for conexus/skills/tutorial/SKILL.md
+    f = cb.check(repo)
+    assert any("conexus/skills/tutorial/SKILL.md" in e and "no entry" in e for e in f.errors)
+    assert not any("/tutorial/rdr/" in e or "/tutorial/lessons/" in e for e in f.errors)
+
+
+def test_update_exceptions_and_the_history_path_skip_the_excluded_files(repo: Path, tmp_path_factory: pytest.TempPathFactory) -> None:
+    _with_tutorial(repo)
+    _ceil(repo, _EXACT)
+    assert cb.update_exceptions(repo, allow_raise=True) == []
+    text = (repo / cb.CEILINGS).read_text()
+    assert "conexus/skills/tutorial/SKILL.md 700" in text
+    assert "/tutorial/rdr/" not in text and "/tutorial/lessons/" not in text
+    hist = tmp_path_factory.mktemp("hist") / "context.json"
+    assert cb.main(["--root", str(repo), "check", "--history", str(hist), "--label", "abc"]) == 0
+    assert hist.exists() and '"bytes": 5100' in hist.read_text()
