@@ -854,6 +854,25 @@ final class TupleWaitRegistry {
         return out;
     }
 
+    /** RDR-264 Step 5: the most parked calls one board-read bearer holds. */
+    static final int MAX_BOARD_READ_PARKED = 2;
+
+    void tryAcquireParkSlot(String claimantOrNull, String bearerKeyOrNull) {
+        tryAcquireParkSlot(claimantOrNull);
+    }
+
+    void releaseParkSlot(String claimantOrNull, String bearerKeyOrNull) {
+        releaseParkSlot(claimantOrNull);
+    }
+
+    long boardReadRefusedCount() {
+        return 0;
+    }
+
+    int perBearerTrackedCount() {
+        return 0;
+    }
+
     boolean isShuttingDown() {
         return shuttingDown;
     }
