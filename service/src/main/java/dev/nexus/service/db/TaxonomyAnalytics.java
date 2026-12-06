@@ -124,19 +124,22 @@ final class TaxonomyAnalytics {
                .fetch();
 
             // Per-hub source collection sets
-            var allSources = ctx.select(TOPIC_ASSIGNMENTS.TOPIC_ID, srcLabel)
+            var allSources = ctx.select(TOPIC_ASSIGNMENTS.TOPIC_ID, srcLabel, TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID)
                 .from(TOPIC_ASSIGNMENTS)
                 .where(TOPIC_ASSIGNMENTS.ASSIGNED_BY.eq("projection")
                     .and(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID.isNotNull()))
-                .orderBy(TOPIC_ASSIGNMENTS.TOPIC_ID, srcLabel)
+                .orderBy(TOPIC_ASSIGNMENTS.TOPIC_ID, srcLabel, TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID)
                 .fetch();
 
-            // Build topic_id -> [source_collection, ...] map
+            // Build topic_id -> [source_collection, ...] map (the labels, for the wire), and topic_id -> {source collection id}: RDR-229 P4.1 A5,
+            // a tombstone and a live row can bear one label, and they are two collections to discover, so the counts below key by id
             java.util.Map<Long, List<String>> sourcesMap = new java.util.HashMap<>();
+            java.util.Map<Long, java.util.Set<Long>> sourceIdsMap = new java.util.HashMap<>();
             for (var r : allSources) {
                 long tid = r.get(TOPIC_ASSIGNMENTS.TOPIC_ID);
                 String sc = r.get(srcLabel);
                 sourcesMap.computeIfAbsent(tid, k -> new ArrayList<>()).add(sc);
+                sourceIdsMap.computeIfAbsent(tid, k -> new java.util.LinkedHashSet<>()).add(r.get(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID));
             }
 
             // taxonomy_meta for every collection any hub draws from, in one query.
@@ -145,17 +148,16 @@ final class TaxonomyAnalytics {
             // discovered" here, and the oracle counted them together too (its
             // never_count summed the NULLs and the missing rows). So a single
             // "absent from this map" test covers both states.
-            var contributing = sourcesMap.values().stream()
-                .flatMap(List::stream).distinct().toList();
-            java.util.Map<String, OffsetDateTime> discoverAt = new java.util.HashMap<>();
+            var contributing = sourceIdsMap.values().stream()
+                .flatMap(java.util.Set::stream).distinct().toList();
+            java.util.Map<Long, OffsetDateTime> discoverAt = new java.util.HashMap<>();
             if (!contributing.isEmpty()) {
-                var metaLabel = TaxonomyIdKey.label(tenant, TAXONOMY_META.COLLECTION_ID);
-                for (var r : ctx.select(metaLabel, TAXONOMY_META.LAST_DISCOVER_AT)
+                for (var r : ctx.select(TAXONOMY_META.COLLECTION_ID, TAXONOMY_META.LAST_DISCOVER_AT)
                         .from(TAXONOMY_META)
-                        .where(idKey.in(ctx, tenant, TAXONOMY_META.COLLECTION_ID, contributing))
+                        .where(TAXONOMY_META.TENANT_ID.eq(tenant).and(TAXONOMY_META.COLLECTION_ID.in(contributing)))
                         .fetch()) {
                     OffsetDateTime at = r.get(TAXONOMY_META.LAST_DISCOVER_AT);
-                    if (at != null) discoverAt.put(r.get(metaLabel), at);
+                    if (at != null) discoverAt.put(r.get(TAXONOMY_META.COLLECTION_ID), at);
                 }
             }
 
@@ -175,7 +177,7 @@ final class TaxonomyAnalytics {
 
                 OffsetDateTime maxDiscover = null;
                 int neverCount = 0;
-                for (String coll : new java.util.LinkedHashSet<>(sources)) {
+                for (Long coll : sourceIdsMap.getOrDefault(tid, java.util.Set.of())) {
                     OffsetDateTime at = discoverAt.get(coll);
                     if (at == null) {
                         // NULL last_discover_at, or no taxonomy_meta row at all.
