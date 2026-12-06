@@ -4379,9 +4379,14 @@ public final class CatalogRepository {
         return rows.stream().limit(sample).map(StaleNote::asMap).toList();
     }
 
-    /** Live rows in a note spelling whose URI does not open with their own collection (a superset of the stale notes). */
-    private List<org.jooq.Record3<String, String, String>> liveStaleNoteRows(DSLContext ctx, String tenant) {
-        return ctx.select(CATALOG_DOCUMENTS.TUMBLER, CATALOG_DOCUMENTS.SOURCE_URI, CollectionIdReads.docLabel(gate3))
+    /**
+     * Live rows in a note spelling whose URI does not open with their own collection (a superset of the stale notes): tumbler, URI,
+     * the collection's label read by its id, and that id. The id tells a row whose registry row is gone (an id, no label) from one with
+     * no collection at all (no id).
+     */
+    private List<org.jooq.Record4<String, String, String, Long>> liveStaleNoteRows(DSLContext ctx, String tenant) {
+        return ctx.select(CATALOG_DOCUMENTS.TUMBLER, CATALOG_DOCUMENTS.SOURCE_URI, CollectionIdReads.docLabel(gate3),
+                          CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID)
             .from(CATALOG_DOCUMENTS)
             .where(CATALOG_DOCUMENTS.TENANT_ID.eq(tenant)
                    .and(CATALOG_DOCUMENTS.DELETED_AT.isNull())
@@ -4464,7 +4469,7 @@ public final class CatalogRepository {
     }
 
     /** Splits the live pre-filter rows into the rewrite, merge and refused classes (each sorted by tumbler). */
-    private void classifyStaleNotes(DSLContext ctx, String tenant, List<org.jooq.Record3<String, String, String>> rows,
+    private void classifyStaleNotes(DSLContext ctx, String tenant, List<org.jooq.Record4<String, String, String, Long>> rows,
                                            List<StaleNote> rewrite, List<StaleNote> merge, List<StaleNote> refused) {
         List<StaleNote> candidates = new ArrayList<>();
         java.util.Set<String> collections = new java.util.TreeSet<>();
@@ -4476,13 +4481,16 @@ public final class CatalogRepository {
             String tumbler = r.value1();
             String uri = r.value2();
             String coll = r.value3();
+            Long collId = r.value4();
             if (!NoteUri.isNote(uri)) continue;           // file-routed residue: never a note
             String scheme = uri.startsWith(NoteUri.NOTE) ? NoteUri.NOTE : NoteUri.LEGACY;
             String x = NoteUri.collectionOf(uri);
             boolean hasTitleSlash = uri.indexOf('/', scheme.length()) >= 0;
-            if (x == null || x.isEmpty() || coll.isBlank() || !hasTitleSlash) {
+            // The label is read by the id (RDR-229 P4.0 stage B), so a row whose registry row is gone reads a blank label with its id
+            // still set: that is an unregistered collection, not a malformed row. Only a row with neither label nor id names no collection.
+            if (x == null || x.isEmpty() || (coll.isBlank() && collId == null) || !hasTitleSlash) {
                 refused.add(new StaleNote(tumbler, uri, coll, null, "malformed", null));
-            } else if (!contentTypes.containsKey(coll)) {
+            } else if (coll.isBlank() || !contentTypes.containsKey(coll)) {
                 // No registry row: the content type cannot be read, so the row is never proven a note.
                 refused.add(new StaleNote(tumbler, uri, coll, null, "unregistered_collection", null));
             } else if (FILE_ROUTED_CONTENT_TYPES.contains(contentTypes.get(coll))) {
