@@ -325,3 +325,81 @@ def test_merge_chunk_metadata_direct_refuses_an_id_with_no_row(t2_service_env: s
     with pytest.raises(RuntimeError, match="a row is missing"):
         merge_chunk_metadata_direct(_COLL, [_chash("present"), _chash("absent")], [{"k": 1}, {"k": 2}])
 
+
+
+# ── a seed that deadlocks with a manifest write is retried, as the engine's chunk writers are ──
+
+_DEADLOCK_COLL = "knowledge__chunkseed-deadlock__bge-base-en-v15-768__v1"
+_HOLDER_APP = "nx-seed-deadlock-holder"
+
+
+def test_a_seed_that_deadlocks_with_a_manifest_fk_check_is_retried(t2_service_env: str) -> None:
+    """CI run 47634426350 (develop 860e9637b1): the indexer's thread pool wrote two
+    byte-identical files; copy 2's seed (``seed_chunks_direct``) and copy 1's manifest INSERT
+    (engine, ``fk_catalog_chunks_chunk``) deadlocked on the three shared chunk rows, and
+    Postgres chose the seed, which had no retry. The seed's conflict arm sets
+    ``collection_id`` (and ``collection`` once gate 3 holds), columns of a unique key, so it
+    locks each row FOR UPDATE, in chash order; the FK check locks FOR KEY SHARE in manifest
+    order. The engine runs both of its writers of these rows under ``DeadlockRetry``.
+
+    The holder below plays the manifest write: FOR KEY SHARE (the RI check's lock) on the
+    higher chash, waits until the seed is blocked on it, then asks for the lower chash, which
+    the seed already holds. The holder's deadlock check is set to wait 30 s, so the seed's
+    fires first and the seed is the victim; it must retry and land."""
+    state = ensure_engine()
+    tenant = ambient_tenant()
+    lo, hi = sorted(_chash(f"deadlock seed {i}") for i in range(2))
+    seed_chunks_direct(_DEADLOCK_COLL, [lo, hi], ["deadlock seed lo", "deadlock seed hi"])
+
+    def _row(chash: str) -> str:
+        return (f"SELECT 1 FROM nexus.chunks WHERE tenant_id = '{tenant}' AND collection = '{_DEADLOCK_COLL}' "
+                f"AND chash = decode('{chash}', 'hex') FOR KEY SHARE;\n")
+
+    holder_sql = (
+        # The holder's own deadlock check waits 30 s, so the seed's (the server's default) always runs first:
+        # the detecting backend is the victim, and the victim must be the seed.
+        "BEGIN;\nSET LOCAL deadlock_timeout = '30s';\n" + _row(hi)
+        + "DO $$ BEGIN\n"
+          "  FOR i IN 1..800 LOOP\n"
+          "    IF EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'transactionid' AND NOT granted\n"
+          "               AND transactionid = pg_current_xact_id()::text::xid) THEN RETURN; END IF;\n"
+          "    PERFORM pg_sleep(0.025);\n"
+          "  END LOOP;\n"
+          "  RAISE EXCEPTION 'no seed came to wait on the held row';\n"
+          "END $$;\n"
+        + _row(lo) + "COMMIT;\n"
+    )
+    holder = subprocess.Popen(
+        [str(Path(state["pg_bin"]) / "psql"), "-h", "127.0.0.1", "-p", str(state["pg_port"]),
+         "-U", state["pg_user"], "-d", state["pg_dbname"], "-v", "ON_ERROR_STOP=1", "-q", "-f", "-"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+        env={**os.environ, "PGCLIENTENCODING": "UTF8", "PGAPPNAME": _HOLDER_APP},
+    )
+    try:
+        assert holder.stdin is not None
+        holder.stdin.write(holder_sql)
+        holder.stdin.close()
+        # The holder holds the higher row once it is inside its wait loop.
+        for _ in range(400):
+            if _psql_rows(f"SELECT to_jsonb(count(*)) FROM pg_stat_activity WHERE application_name = '{_HOLDER_APP}' "
+                          "AND state = 'active' AND query LIKE 'DO %'") != [0]:
+                break
+            assert holder.poll() is None, holder.stderr.read() if holder.stderr else ""
+        else:
+            pytest.fail("the holder never reached its wait loop")
+
+        seed_chunks_direct(_DEADLOCK_COLL, [lo, hi], ["deadlock seed lo", "deadlock seed hi"],
+                           [{"title": "second"}, {"title": "second"}])
+    finally:
+        _out, err = holder.communicate(timeout=60)
+    assert holder.returncode == 0, err
+    assert _stored_row_in(tenant, _DEADLOCK_COLL, lo)["title"] == "second"
+    assert _stored_row_in(tenant, _DEADLOCK_COLL, hi)["title"] == "second"
+
+
+def _stored_row_in(tenant: str, collection: str, chash: str) -> dict:
+    [meta] = _psql_rows(
+        f"SELECT metadata FROM nexus.chunks WHERE tenant_id = '{tenant}' AND collection = '{collection}' "
+        f"AND chash = decode('{chash}', 'hex')"
+    )
+    return meta
