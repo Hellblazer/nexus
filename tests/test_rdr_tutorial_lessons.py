@@ -2,15 +2,55 @@
 # owner: plugin
 # guards: nexus-c3y18; conexus/skills/tutorial/rdr
 # class: U
-"""RDR-263 drift test: the ``rdr`` track of the tutorial skill is wired in and ``rdr/TRACK.md`` holds what the skill defers to it.
+"""RDR-263 drift test: the ``rdr`` track of the tutorial skill is wired in, its files hold what they promise, and everything
+it names exists. Every check, in file order:
 
-Step 1 checks only (the lessons and the fixtures come in later steps, with their own checks):
+Step 1, the track file and the skill:
 
 * the track file exists and lists the lesson ids 1a, 1b, 2, 3, 4, 5, 6, 7 in that order;
 * SKILL.md carries the one sentence that switches off every nexus-lesson-number rule under ``rdr``, and the sentence
   covers every numbered-lesson hit in SKILL.md (each such line is a rule that sentence has to switch off);
 * the track file names lessons 3 and 5 as its cost-yes lessons and says the track has no identity-based expected skip;
 * lesson 7 of the nexus tutorial links to ``/conexus:tutorial rdr``.
+
+Step 2, the fixtures under ``rdr/fixtures/``:
+
+* every fixture file exists and is in the release ledger; the program cuts a greeting at 40 characters and the vendored
+  helper never reads that limit; the draft states the limit two ways (40 and 80) and passes Layer 1;
+* the lesson 2 entries have rdr-research shape; the template frontmatter is the one the critique line numbers assume;
+* the three critiques tally to a Critical in round 1 and none in round 2 and in the copy's round 1, and each is labelled a
+  fixture before its findings; the real verdict command gives BLOCKED, PASSED, PASSED for them;
+* the round-1 ``Sites:`` line names both sections, and each line holds the text the critique quotes, on the file as it
+  stands at lesson 3 (the draft plus the two lesson 2 entries);
+* fixture copy 002 is the draft with the contradiction resolved, and its plan has exactly one step-like subheading
+  (accept's threshold is two; the real accept counter counts two as two);
+* the fixtures name no bead id, person, host or branch;
+* the copy's two status flips are frontmatter only to the close skill's body-change filter.
+
+Step 3, the eight lesson files:
+
+* the eight files exist, are the only lessons on disk, and their ids read from the names are 1a, 1b, 2 to 7 in pick-rule
+  order; each has its ``# Lesson <id>:`` title and Do, Check, Why, Undo, Deeper in order, each with a body (and the shape
+  check fails a lesson that lacks a part);
+* no heredoc, no plugin-root variable and no bare RDR id; lesson 2 never names the greet program and carries the two
+  Key Discoveries entries verbatim; the line numbers the lessons state are the ones the critique sites hold (72 and 115);
+* the content each lesson promises (1a restart and note order, 1b two-name check, 3 paths and retry, 4 steps 1 to 4, 5
+  consent order, 6 planning decline and no ``bd``, 7 close check and stop rule, T3 baseline), the lines they print from
+  shipped skills, and every fenced or inline ``grep`` / ``sed`` that reads a shipped file, run against the real files;
+* the plugin root is three folders above the lesson directory; every lesson file is in the release ledger.
+
+Step 4, the scan (the RDR-262 extractors and Click tree walk, imported from tests/test_tutorial_lessons.py):
+
+* commands: every ``nx <group> <command>`` in TRACK.md and the eight lessons resolves in the Click tree of
+  ``nexus.cli.main``, not only ``nx rdr``;
+* options: every ``--option`` beside such a command is an option of that command in the walked tree;
+* tools: every ``mcp__plugin_conexus_nexus__<tool>`` resolves in the server's ``list_tools()``, and ``research_add``,
+  the procedure the lessons name, ships as ``src/nexus/procedures/research_add.lua``;
+* placement: ``lessons/`` holds no rdr lesson file and ``rdr/`` sits beside it;
+* planted failures: a bad command and a bad tool in a synthetic lesson file each fail the scan with an exact
+  ``(kind, message)`` naming the file and the name, as do a bad option and a bad fenced command;
+* floors: each scan asserts the exact set of files it read (TRACK.md and the eight hardcoded names) and a minimum count
+  (the measured minimum less a margin), prints its counts (shown by ``-s``) and puts them in its assertion message.
 """
 from __future__ import annotations
 
@@ -908,3 +948,143 @@ def test_t3_check_fails_only_on_a_new_collection_and_the_baseline_file_is_checke
     assert 'test -s "<sandbox>/.git/t3-baseline.txt"' in _lesson("1a")
     assert "same title and same tags (`rdr,research`)" in _lesson("4")
     assert "\n\n\n" not in _lesson("1a")
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Step 4: the scan of every command, option and tool, placement, planted failures and floors
+# ---------------------------------------------------------------------------------------------------------------------
+
+from tests.test_tutorial_lessons import (  # noqa: E402  (the RDR-262 extractors and tree walk, imported and not copied)
+    _TOOL_PREFIX,
+    _command_paths,
+    _option_pairs,
+    _tool_names,
+    extract_commands,
+    extract_options,
+    extract_tools,
+    scan,
+)
+
+_REPO = Path(__file__).resolve().parent.parent
+_LESSON_FILES = (
+    "01a-bootstrap.md",
+    "01b-the-practice-repository.md",
+    "02-research.md",
+    "03-the-gate.md",
+    "04-fix-the-findings.md",
+    "05-fix-check-and-regate.md",
+    "06-accept.md",
+    "07-close-and-cleanup.md",
+)
+
+#: Non-vacuity floors: the measured minimum of each count over TRACK.md and the eight lessons, less a margin.
+_MIN_WALKED_PATHS = 200  # measured 322
+_MIN_COMMAND_MENTIONS = 35  # measured 48
+_MIN_OPTION_MENTIONS = 25  # measured 35
+_MIN_REGISTERED_TOOLS = 10  # measured 62
+_MIN_TOOL_MENTIONS = 1  # measured 1: the lessons name `procedure_run` once, and the skills they call carry the other tool calls
+
+
+def _scanned() -> list[Path]:
+    return [_RDR_DIR / "TRACK.md", *sorted(_RDR_DIR.glob("0*.md"))]
+
+
+def _expected_scanned() -> set[Path]:
+    return {_RDR_DIR / "TRACK.md", *(_RDR_DIR / n for n in _LESSON_FILES)}
+
+
+def _scan_paths(paths: list[Path], root: Path) -> list[tuple[str, str]]:
+    """``scan`` over each file, the messages naming the path relative to *root*."""
+    return [p for f in paths for p in scan(str(f.relative_to(root)), f.read_text(encoding="utf-8"))]
+
+
+def test_the_rdr_scan_reads_track_md_and_the_eight_hardcoded_lessons() -> None:
+    scanned = _scanned()
+    assert len(_LESSON_FILES) == 8 and len(set(_LESSON_FILES)) == 8
+    assert set(scanned) == _expected_scanned() and len(scanned) == 9, (
+        f"the scan read {len(scanned)} files: {sorted(p.name for p in scanned)}; expected TRACK.md and the eight named lessons"
+    )
+    assert sorted(_lesson_names().values()) == sorted(_LESSON_FILES)  # TRACK.md lists the same eight
+
+
+def test_lessons_holds_no_rdr_lesson_file_and_rdr_sits_beside_it() -> None:
+    lessons = _TUTORIAL / "lessons"
+    assert lessons.is_dir() and _RDR_DIR.is_dir() and _RDR_DIR.parent == lessons.parent == _TUTORIAL
+    on_disk = {p.name for p in lessons.glob("*.md")}
+    assert not on_disk & set(_LESSON_FILES), sorted(on_disk & set(_LESSON_FILES))
+    assert not [n for n in on_disk if re.match(r"0\d[ab]-", n)], sorted(on_disk)  # a 1a or 1b file belongs under rdr/
+    assert len(on_disk) == 8, f"lessons/ holds {len(on_disk)} .md files, the nexus tutorial's eight"
+    assert not (lessons / "rdr").exists()
+
+
+def test_every_command_the_rdr_track_names_exists() -> None:
+    files = _scanned()
+    texts = {p: p.read_text(encoding="utf-8") for p in files}
+    commands = [c for t in texts.values() for c in extract_commands(t)]
+    walked = len(_command_paths())
+    print(f"rdr commands: {len(files)} files scanned, {len(commands)} command mentions examined, "  # noqa: T201 (shown by -s)
+          f"{len(set(commands))} distinct, {walked} walked paths")
+    assert walked >= _MIN_WALKED_PATHS, f"the Click walk found {walked} paths, floor {_MIN_WALKED_PATHS}"
+    assert len(commands) >= _MIN_COMMAND_MENTIONS, (
+        f"{len(commands)} `nx` command mentions in {len(files)} files, floor {_MIN_COMMAND_MENTIONS}: the scan is vacuous"
+    )
+    bad = [m for k, m in _scan_paths(files, _REPO) if k == "command"]
+    assert not bad, f"{len(commands)} mentions examined, {len(bad)} unknown:\n" + "\n".join(bad)
+
+
+def test_every_option_the_rdr_track_names_exists() -> None:
+    files = _scanned()
+    texts = {p: p.read_text(encoding="utf-8") for p in files}
+    options = [pair for t in texts.values() for pair in extract_options(t)]
+    pairs = len(_option_pairs())
+    print(f"rdr options: {len(files)} files scanned, {len(options)} option mentions examined, "  # noqa: T201 (shown by -s)
+          f"{len(set(options))} distinct, {pairs} walked options")
+    assert pairs >= _MIN_WALKED_PATHS, f"the Click walk found {pairs} options, floor {_MIN_WALKED_PATHS}"
+    assert len(options) >= _MIN_OPTION_MENTIONS, (
+        f"{len(options)} option mentions in {len(files)} files, floor {_MIN_OPTION_MENTIONS}: the scan is vacuous"
+    )
+    bad = [m for k, m in _scan_paths(files, _REPO) if k == "option"]
+    assert not bad, f"{len(options)} mentions examined, {len(bad)} unknown:\n" + "\n".join(bad)
+
+
+def test_every_tool_the_rdr_track_names_exists_and_research_add_is_a_shipped_procedure() -> None:
+    files = _scanned()
+    texts = {p: p.read_text(encoding="utf-8") for p in files}
+    tools = [t for x in texts.values() for t in extract_tools(x)]
+    registered = len(_tool_names())
+    print(f"rdr tools: {len(files)} files scanned, {len(tools)} tool mentions examined, "  # noqa: T201 (shown by -s)
+          f"{len(set(tools))} distinct, {registered} registered tools")
+    assert registered >= _MIN_REGISTERED_TOOLS, f"list_tools() found {registered} tools, floor {_MIN_REGISTERED_TOOLS}"
+    assert len(tools) >= _MIN_TOOL_MENTIONS, (
+        f"{len(tools)} `{_TOOL_PREFIX}<tool>` mentions in {len(files)} files, floor {_MIN_TOOL_MENTIONS}: the scan is vacuous"
+    )
+    bad = [m for k, m in _scan_paths(files, _REPO) if k == "tool"]
+    assert not bad, f"{len(tools)} mentions examined, {len(bad)} unknown:\n" + "\n".join(bad)
+    # the one procedure the lessons name goes through `procedure_run`; it is a shipped one (the source `SHIPPED_FLOOR` reads)
+    assert f"{_TOOL_PREFIX}procedure_run" in tools
+    assert (_REPO / "src" / "nexus" / "procedures" / "research_add.lua").is_file()
+    assert "`research_add`" in _lesson("1b")
+
+
+def test_planted_bad_command_and_tool_in_an_rdr_lesson_fail_the_scan(tmp_path: Path) -> None:
+    lesson = tmp_path / "rdr" / "08-planted.md"
+    lesson.parent.mkdir()
+    lesson.write_text(
+        "# Lesson 8: planted\n\n## Do\n\n"
+        f"Run `nx rdr no-such` and call `{_TOOL_PREFIX}no_such_tool`. `nx rdr preamble rdr-gate` and `{_TOOL_PREFIX}scratch` are real.\n",
+        encoding="utf-8",
+    )
+    assert _scan_paths([lesson], tmp_path) == [
+        ("command", "rdr/08-planted.md: unknown command `nx rdr no-such`"),
+        ("tool", f"rdr/08-planted.md: unknown tool `{_TOOL_PREFIX}no_such_tool`"),
+    ]
+
+
+def test_planted_bad_option_and_a_bad_fenced_command_in_an_rdr_lesson_fail_the_scan(tmp_path: Path) -> None:
+    lesson = tmp_path / "rdr" / "TRACK.md"
+    lesson.parent.mkdir()
+    lesson.write_text("Run `nx memory list --projet p`.\n\n```text\nnx rdr preemble rdr-gate\n```\n", encoding="utf-8")
+    assert _scan_paths([lesson], tmp_path) == [
+        ("command", "rdr/TRACK.md: unknown command `nx rdr preemble rdr-gate`"),
+        ("option", "rdr/TRACK.md: unknown option `--projet` for `nx memory list`"),
+    ]
