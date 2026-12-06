@@ -25,17 +25,18 @@ import java.util.Map;
  * RDR-229 P3.1 stage 2b, chunks family (nexus-p2m1x.17): the two chunk UPDATE writers outside {@code PgVectorRepository}
  * that live in package {@code db}, {@link QuarantineOrigin#retagRowsOf} and {@link DepartedWriterSpans#clear}.
  *
- * <p>Each rewrites chunk rows without naming the collection, so on a chunk the P3.1 stamp has not reached (collection
- * set, {@code collection_id} NULL) the NOT VALID CHECK refuses the UPDATE unless the statement sets the id (23514).
- * {@code DepartedWriterSpans.clear} is fail-open, so the refusal would not even surface: the spans would stay and the
- * clear would report zero. The retag also gains the id of the origin it names, {@code origin_collection_id}, a metadata
- * key beside {@code origin_collection} (the tag the engine's move writes), so a reader can follow a rename by id.
- * The unstamped state is built with the changeset's own {@code <rollback>} and forward text, as the upgrade has it.
+ * <p>Each rewrites chunk rows without naming the collection. The retag also gains the id of the origin it names,
+ * {@code origin_collection_id}, a metadata key beside {@code origin_collection} (the tag the engine's move writes), so a
+ * reader can follow a rename by id.
+ *
+ * <p>RDR-229 P4.0 stage B: both writers are id-only. A chunk with no {@code collection_id} is no sibling of any origin and
+ * no span holder (the state a P3.1 stamp had to repair cannot exist past gate 3, which refuses to latch on one), and a
+ * quarantine row is its origin's by {@code origin_collection_id}: a row that carries only the label is skipped. The
+ * fixtures here build the rows the real writers produce on a latched store (stamped id, tag with the origin's id) and
+ * pin the skips beside them.
  */
 class Rdr229P31ChunkSideWritersTest extends AtomicWriteTestBase {
 
-    private static final String CHANGELOG = "db/changelog/vectors-068-collection-id-expand.xml";
-    private static final String CHUNK_CHECKS = "vectors-068-3";
     private static final String T = "p31-side-writers";
     private static final List<String> SPAN_KEYS = List.of("line_start", "line_end", "chunk_start_char", "chunk_end_char");
 
@@ -60,16 +61,6 @@ class Rdr229P31ChunkSideWritersTest extends AtomicWriteTestBase {
         }
     }
 
-    private void unstamp(String collection) throws Exception {
-        try (Connection su = pg.createConnection("")) {
-            su.setAutoCommit(true);
-            PgContainerHelper.replayChangesetRollback(su, CHANGELOG, CHUNK_CHECKS);
-            DSL.using(su, SQLDialect.POSTGRES).update(CHUNKS).setNull(CHUNKS.COLLECTION_ID)
-                .where(CHUNKS.TENANT_ID.eq(T)).and(CHUNKS.COLLECTION.eq(collection)).execute();
-            PgContainerHelper.replayChangeset(su, CHANGELOG, CHUNK_CHECKS);
-        }
-    }
-
     private record Row(Long collectionId, String metadata) {}
 
     private Row row(String collection, String hex) throws Exception {
@@ -84,8 +75,15 @@ class Rdr229P31ChunkSideWritersTest extends AtomicWriteTestBase {
 
     // ---- QuarantineOrigin.retagRowsOf --------------------------------------------------------------------------
 
+    private void quarantineRow(String sibling, String hex, String text, Map<String, Object> meta) throws Exception {
+        try (Connection su = pg.createConnection("")) {
+            PgContainerHelper.insertChunks(DSL.using(su, SQLDialect.POSTGRES), T, sibling, List.of(hex),
+                List.of(text), List.of(new float[384]), List.of(meta));
+        }
+    }
+
     @Test
-    void theRetagTagsTheOriginByNameAndId_andStampsAnUnstampedQuarantineRow() throws Exception {
+    void theRetagTagsTheOriginByNameAndId_andKeepsTheRowsOwnId() throws Exception {
         String from = col("from");
         String to = col("to");
         String sibling = "quarantine-" + from;
@@ -95,19 +93,17 @@ class Rdr229P31ChunkSideWritersTest extends AtomicWriteTestBase {
         String hex = Chash.ofText("retag " + seq.get()).toHex();
         Map<String, Object> meta = new LinkedHashMap<>();
         meta.put("origin_collection", from);
+        meta.put("origin_collection_id", registryId(from));
         meta.put("quarantined_at", "2026-01-02T00:00:00Z");
-        try (Connection su = pg.createConnection("")) {
-            PgContainerHelper.insertChunks(DSL.using(su, SQLDialect.POSTGRES), T, sibling, List.of(hex),
-                List.of("retag text"), List.of(new float[384]), List.of(meta));
-        }
-        unstamp(sibling);
-        assertThat(row(sibling, hex).collectionId()).as("fixture: unstamped").isNull();
+        quarantineRow(sibling, hex, "retag text", meta);
+        Long ownId = row(sibling, hex).collectionId();
+        assertThat(ownId).as("fixture: the row carries its collection's id, as a writer on a latched store leaves it").isEqualTo(registryId(sibling));
 
         int n = tenantScope.withTenant(T, ctx -> QuarantineOrigin.retagRowsOf(ctx, T, from, to, Gate3.never()));
 
         assertThat(n).as("one row retagged").isEqualTo(1);
         Row after = row(sibling, hex);
-        assertThat(after.collectionId()).as("the UPDATE sets the id of the row's own collection").isEqualTo(registryId(sibling));
+        assertThat(after.collectionId()).as("the retag rewrites the tag, never the row's own id").isEqualTo(ownId);
         assertThat(after.metadata()).contains("\"origin_collection\": \"" + to + "\"");
         assertThat(after.metadata()).as("origin_collection_id is the registry id of the new origin, a number")
             .contains("\"origin_collection_id\": " + registryId(to));
@@ -115,81 +111,85 @@ class Rdr229P31ChunkSideWritersTest extends AtomicWriteTestBase {
     }
 
     /**
-     * linda (census reconciliation, 2026-11-23): before the latch the retag stamps a NULL id with the sibling's, and keeps a stored one. A row whose stored
-     * id is another registered row's (the label was re-registered, or the row was stamped before a rename) must not be rewritten to what the label resolves
-     * to now: {@code DepartedWriterSpans} dropped that shape, and {@code retagRowsOf} keeps the stored id with a COALESCE.
+     * From gate 3 a quarantine row is the origin's by the id its tag carries ({@code origin_collection_id}). A row tagged with the label alone is skipped
+     * (it is no sibling of the label's current holder), and so is a chunk with no id of its own (no quarantine collection holds it); both stay as they are.
+     * The rows that carry the origin's id are retagged whichever quarantine collection holds them, and keep their own ids.
      */
     @Test
-    void theRetagKeepsAStoredIdThatDiffersFromTheSiblingsCurrentOne_andStampsOnlyANullId() throws Exception {
+    void theRetagTakesTheRowsTaggedWithTheOriginsId_andSkipsALabelOnlyTagAndAChunkWithNoId() throws Exception {
         String from = col("from");
         String to = col("to");
-        String other = col("other");
-        String sibling = "quarantine-" + from;      // its chunk's stored id will be OTHER's
-        String nullSibling = col("nullsib");        // its chunk is unstamped
+        String sibling = "quarantine-" + from;
+        String second = col("second");           // a second quarantine collection holding another row of the origin
+        String labelOnly = col("labelonly");     // a quarantine collection holding a row tagged with the label alone
+        String noId = col("noid");               // a quarantine collection whose chunk has no collection_id
         register(from, "live");
         register(to, "live");
-        register(other, "live");
         register(sibling, "quarantine");
-        register(nullSibling, "quarantine");
-        String keptHex = Chash.ofText("retag-keep " + seq.get()).toHex();
-        String nullHex = Chash.ofText("retag-null " + seq.get()).toHex();
-        try (Connection su = pg.createConnection("")) {
-            DSLContext d = DSL.using(su, SQLDialect.POSTGRES);
-            PgContainerHelper.insertChunks(d, T, sibling, List.of(keptHex), List.of("keep text"), List.of(new float[384]), List.of(Map.of("origin_collection", from)));
-            PgContainerHelper.insertChunks(d, T, nullSibling, List.of(nullHex), List.of("null text"), List.of(new float[384]), List.of(Map.of("origin_collection", from)));
-        }
-        unstamp(nullSibling);
-        long otherId = registryId(other);
+        register(second, "quarantine");
+        register(labelOnly, "quarantine");
+        register(noId, "quarantine");
+        long fromId = registryId(from);
+        String aHex = Chash.ofText("retag-a " + seq.get()).toHex();
+        String bHex = Chash.ofText("retag-b " + seq.get()).toHex();
+        String labelHex = Chash.ofText("retag-label " + seq.get()).toHex();
+        String noIdHex = Chash.ofText("retag-noid " + seq.get()).toHex();
+        quarantineRow(sibling, aHex, "a text", Map.<String, Object>of("origin_collection", from, "origin_collection_id", fromId));
+        quarantineRow(second, bHex, "b text", Map.<String, Object>of("origin_collection", from, "origin_collection_id", fromId));
+        quarantineRow(labelOnly, labelHex, "label text", Map.<String, Object>of("origin_collection", from));
+        quarantineRow(noId, noIdHex, "noid text", Map.<String, Object>of("origin_collection", from, "origin_collection_id", fromId));
         try (Connection su = pg.createConnection("")) {
             su.setAutoCommit(true);
-            // the W-B trigger (vectors-090) would move the name with the id; the state under test is a stored id that is another row's
-            PgContainerHelper.disableTrigger(su, "chunks", "trg_chunks_name_from_id");
-            try {
-                DSL.using(su, SQLDialect.POSTGRES).update(CHUNKS).set(CHUNKS.COLLECTION_ID, otherId)
-                    .where(CHUNKS.TENANT_ID.eq(T)).and(CHUNKS.COLLECTION.eq(sibling)).execute();
-            } finally {
-                PgContainerHelper.enableTrigger(su, "chunks", "trg_chunks_name_from_id");
-            }
+            // a chunk with no id of its own: the state the P3.1 stamp repaired before gate 3, built with the changeset's own text as the upgrade has it
+            PgContainerHelper.replayChangesetRollback(su, "db/changelog/vectors-068-collection-id-expand.xml", "vectors-068-3");
+            DSL.using(su, SQLDialect.POSTGRES).update(CHUNKS).setNull(CHUNKS.COLLECTION_ID)
+                .where(CHUNKS.TENANT_ID.eq(T)).and(CHUNKS.COLLECTION.eq(noId)).execute();
+            PgContainerHelper.replayChangeset(su, "db/changelog/vectors-068-collection-id-expand.xml", "vectors-068-3");
         }
-        assertThat(row(sibling, keptHex).collectionId()).as("fixture: the stored id is another row's").isEqualTo(otherId).isNotEqualTo(registryId(sibling));
-        assertThat(row(nullSibling, nullHex).collectionId()).as("fixture: the other row is unstamped").isNull();
+        Long aId = row(sibling, aHex).collectionId();
+        Long bId = row(second, bHex).collectionId();
+        assertThat(row(noId, noIdHex).collectionId()).as("fixture: this chunk has no id").isNull();
 
         int n = tenantScope.withTenant(T, ctx -> QuarantineOrigin.retagRowsOf(ctx, T, from, to, Gate3.never()));
 
-        assertThat(n).as("both rows retagged").isEqualTo(2);
-        Row kept = row(sibling, keptHex);
-        assertThat(kept.metadata()).as("the tag was retagged").contains("\"origin_collection\": \"" + to + "\"");
-        assertThat(kept.collectionId()).as("the stored id is kept, not rewritten to the sibling's current one").isEqualTo(otherId);
-        Row stamped = row(nullSibling, nullHex);
-        assertThat(stamped.metadata()).contains("\"origin_collection\": \"" + to + "\"");
-        assertThat(stamped.collectionId()).as("a NULL id is stamped with the sibling's").isEqualTo(registryId(nullSibling));
+        assertThat(n).as("the two rows tagged with the origin's id").isEqualTo(2);
+        for (var hit : List.of(Map.entry(sibling, aHex), Map.entry(second, bHex))) {
+            assertThat(row(hit.getKey(), hit.getValue()).metadata()).contains("\"origin_collection\": \"" + to + "\"")
+                .contains("\"origin_collection_id\": " + registryId(to));
+        }
+        assertThat(row(sibling, aHex).collectionId()).as("the stored id is kept").isEqualTo(aId);
+        assertThat(row(second, bHex).collectionId()).isEqualTo(bId);
+        assertThat(row(labelOnly, labelHex).metadata()).as("a label-only tag is no sibling: left as it was")
+            .contains("\"origin_collection\": \"" + from + "\"").doesNotContain("origin_collection_id");
+        Row skipped = row(noId, noIdHex);
+        assertThat(skipped.collectionId()).as("a chunk with no id is left alone, not stamped").isNull();
+        assertThat(skipped.metadata()).contains("\"origin_collection\": \"" + from + "\"");
     }
 
     @Test
-    void theRetagOfAnOriginWithNoRegistryRowStillTagsByName_andLeavesTheIdOut() throws Exception {
+    void theRetagOfAnOriginWithNoRegistryRowStillTagsByName_andKeepsTheIdItCarried() throws Exception {
         String from = col("from");
         String to = col("unregistered");
         String sibling = "quarantine-" + from;
         register(from, "live");
         register(sibling, "quarantine");
         String hex = Chash.ofText("retag-unreg " + seq.get()).toHex();
-        try (Connection su = pg.createConnection("")) {
-            PgContainerHelper.insertChunks(DSL.using(su, SQLDialect.POSTGRES), T, sibling, List.of(hex),
-                List.of("retag text"), List.of(new float[384]), List.of(Map.of("origin_collection", from)));
-        }
+        quarantineRow(sibling, hex, "retag text", Map.<String, Object>of("origin_collection", from, "origin_collection_id", registryId(from)));
 
         int n = tenantScope.withTenant(T, ctx -> QuarantineOrigin.retagRowsOf(ctx, T, from, to, Gate3.never()));
 
         assertThat(n).isEqualTo(1);
         Row after = row(sibling, hex);
-        assertThat(after.metadata()).contains("\"origin_collection\": \"" + to + "\"").doesNotContain("origin_collection_id");
+        assertThat(after.metadata()).contains("\"origin_collection\": \"" + to + "\"")
+            .as("a target with no registry row has no id to write: the tag keeps the id the row carried")
+            .contains("\"origin_collection_id\": " + registryId(from));
         assertThat(after.collectionId()).isEqualTo(registryId(sibling));
     }
 
     // ---- DepartedWriterSpans.clear -----------------------------------------------------------------------------
 
     @Test
-    void clearingASpanFromAnUnstampedHolderChunkStampsItsId() throws Exception {
+    void clearingASpanClearsTheHolderChunkByItsId_andASpanWithNoIdIsLeftAlone() throws Exception {
         String c = col("span");
         register(c, "live");
         String hex = Chash.ofText("span clear " + seq.get()).toHex();
@@ -200,9 +200,17 @@ class Rdr229P31ChunkSideWritersTest extends AtomicWriteTestBase {
                 List.of(Map.of("line_start", 500, "line_end", 510, "chunk_start_char", 5000, "chunk_end_char", 5100)));
             PgContainerHelper.ownChunks(d, T, c, hex);   // a live holder with no span of its own
         }
-        unstamp(c);
-        var gone = List.of(new DepartedWriterSpans.Gone(c, HexFormat.of().parseHex(hex), null, null, null, null));
+        byte[] chash = HexFormat.of().parseHex(hex);
+        var noId = List.of(new DepartedWriterSpans.Gone(c, chash, null, null, null, null));
 
+        // from gate 3 a span with no collection_id is not resolved by its stored label: counted unresolved, left alone
+        int skipped = tenantScope.withTenant(T, ctx -> DepartedWriterSpans.clear(ctx, T, noId, Gate3.never()));
+        assertThat(skipped).isZero();
+        for (String k : SPAN_KEYS) {
+            assertThat(row(c, hex).metadata()).as("the span key %s stays", k).contains("\"" + k + "\"");
+        }
+
+        var gone = List.of(new DepartedWriterSpans.Gone(c, chash, null, null, null, null, registryId(c)));
         int cleared = tenantScope.withTenant(T, ctx -> DepartedWriterSpans.clear(ctx, T, gone, Gate3.never()));
 
         assertThat(cleared).as("fail-open: a refused UPDATE would read 0 here").isEqualTo(1);

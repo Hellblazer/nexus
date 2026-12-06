@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import dev.nexus.service.db.CollectionIds;
 import dev.nexus.service.db.TenantConstants;
 import liquibase.Contexts;
 import liquibase.LabelExpression;
@@ -36,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 
+import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENTS;
 import static dev.nexus.service.jooq.nexus.Tables.DOCUMENT_ASPECTS;
 import static dev.nexus.service.jooq.nexus.Tables.DOCUMENT_HIGHLIGHTS;
@@ -155,7 +157,38 @@ class NoteUriMvvIntegrationTest {
                 PgContainerHelper.seedServiceToken(DSL.using(su, SQLDialect.POSTGRES), TOKEN, TENANT, "note-uri-mvv");
             }
             svcDs = pool(pg, svcRole, svcPass, 4, "svc-" + svcRole);
-            service = new NexusService(0, TOKEN, svcDs);
+            if (runBackfill) {
+                assertThat(noteRows(pg)).as("non-vacuity: the backfill rewrote the legacy spellings before the service starts")
+                    .containsEntry(NOTE_TUMBLER, NOTE_URI)
+                    .containsEntry(EXPORT_TUMBLER, EXPORT_NOTE);
+            }
+            // RDR-229 P4.0 stage B: the store is latched and the engine's rename readiness complete: the rename in step 6 is the one-row rename.
+            // A latched store is a stamped one (gate 3 cannot latch with an unstamped row, and every reader is by id), so the seeded rows get
+            // the ids the engine's stamp moves give them: the collections are registered and each row names its collection by id. This walk
+            // migrates without the data-move worker, so the stamp is the moves' own statement, typed, over the seeded rows only.
+            try (Connection su = pg.createConnection("")) {
+                su.setAutoCommit(true);
+                DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
+                for (String coll : List.of(C, IMP, CODE)) {
+                    // each label gets an owner of its own: the three non-conformant labels would share one live tuple, and the one-row rename
+                    // keeps the tuple and refuses a rename onto one another live row holds
+                    LatchedRename.seed(ctx, TENANT, coll);
+                }
+                ctx.update(CATALOG_DOCUMENTS)
+                    .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID,
+                        CollectionIds.idOf(CATALOG_DOCUMENTS.TENANT_ID, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION))
+                    .where(CATALOG_DOCUMENTS.TENANT_ID.eq(TENANT)).and(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID.isNull()).execute();
+                ctx.update(DOCUMENT_ASPECTS)
+                    .set(DOCUMENT_ASPECTS.COLLECTION_ID, CollectionIds.idOf(DOCUMENT_ASPECTS.TENANT_ID, DOCUMENT_ASPECTS.COLLECTION))
+                    .where(DOCUMENT_ASPECTS.TENANT_ID.eq(TENANT)).and(DOCUMENT_ASPECTS.COLLECTION_ID.isNull()).execute();
+                ctx.update(DOCUMENT_HIGHLIGHTS)
+                    .set(DOCUMENT_HIGHLIGHTS.COLLECTION_ID, CollectionIds.idOf(DOCUMENT_HIGHLIGHTS.TENANT_ID, DOCUMENT_HIGHLIGHTS.COLLECTION))
+                    .where(DOCUMENT_HIGHLIGHTS.TENANT_ID.eq(TENANT)).and(DOCUMENT_HIGHLIGHTS.COLLECTION_ID.isNull()).execute();
+                LatchedRename.latchForService(ctx);
+            }
+            service = new NexusService(0, TOKEN, svcDs, null, null, null, null, null, null, System::getenv,
+                () -> dev.nexus.service.db.PgSession.startupPciSettings().enabled(), null, null, () -> true,
+                dev.nexus.service.datamove.RenameReadiness.ready());
             service.start();
             Http h = new Http(service.getPort());
             // Burn the once-per-process ghost sweep before registering anything
@@ -216,10 +249,14 @@ class NoteUriMvvIntegrationTest {
             assertThat(noteRows(pg)).as("no duplicate export row").doesNotContainKey("1.1.97");
 
             // ── 6. rename the note's collection and the code__ collection ──
-            assertThat(h.post("/v1/catalog/collections/rename", Map.of("old_name", C, "new_name", C_NEW)).statusCode())
-                .isEqualTo(200);
-            assertThat(h.post("/v1/catalog/collections/rename", Map.of("old_name", CODE, "new_name", CODE_NEW))
-                .statusCode()).isEqualTo(200);
+            for (String[] pair : new String[][] {{C, C_NEW}, {CODE, CODE_NEW}}) {
+                var renamed = h.post("/v1/catalog/collections/rename", Map.of("old_name", pair[0], "new_name", pair[1]));
+                assertThat(renamed.statusCode()).as("rename %s -> %s: %s", pair[0], pair[1], renamed.body()).isEqualTo(200);
+            }
+            // non-vacuity for the rows that must NOT move: the registry labels did move, so a residue or export row that kept its spelling kept it
+            // through a rename that ran
+            assertThat(registryLabels(pg)).as("both renames moved their registry label")
+                .contains(C_NEW, CODE_NEW).doesNotContain(C, CODE);
             Map<String, String> after = noteRows(pg);
             assertThat(after.get(NOTE_TUMBLER)).as("the note follows in its own spelling")
                 .isEqualTo("nx-note://" + C_NEW + "/" + TITLE);
@@ -377,6 +414,12 @@ class NoteUriMvvIntegrationTest {
                 CATALOG_DOCUMENTS.CONTENT_TYPE, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION, CATALOG_DOCUMENTS.SOURCE_URI)
             .values(TENANT, tumbler, title, "knowledge", collection, uri)
             .execute();
+    }
+
+    /** The labels of the tenant's registry rows, read as the superuser. */
+    private static List<String> registryLabels(PostgreSQLContainer<?> pg) throws Exception {
+        return query(pg, c -> c.select(CATALOG_COLLECTIONS.NAME).from(CATALOG_COLLECTIONS)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).fetch(CATALOG_COLLECTIONS.NAME));
     }
 
     private static <T> T query(PostgreSQLContainer<?> pg, Function<DSLContext, T> body) throws Exception {

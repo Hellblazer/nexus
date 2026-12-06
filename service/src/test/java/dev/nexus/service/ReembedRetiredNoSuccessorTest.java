@@ -46,6 +46,13 @@ class ReembedRetiredNoSuccessorTest {
         fx.asSuperuser(ctx -> ctx.insertInto(EMBEDDING_PROFILE, EMBEDDING_PROFILE.TENANT_ID, EMBEDDING_PROFILE.CONTENT_TYPE,
                 EMBEDDING_PROFILE.EMBEDDING_MODEL, EMBEDDING_PROFILE.DIMENSION)
             .values(fx.tenant, "knowledge", MINI, 384).onConflictDoNothing().execute());
+        // RDR-229 P4.0 stage B: the store is latched (the one-row rename runs only past the latch, with the name keys dropped)
+        fx.gate3.set(true);
+        fx.renameWindow.set(dev.nexus.service.datamove.RenameReadiness.Missing.NONE);
+        fx.asSuperuser(ctx -> {
+            LatchedRename.latch(ctx, false);   // production shape: the chunk name keys stay until P4.1
+            return null;
+        });
     }
 
     @AfterAll
@@ -173,7 +180,7 @@ class ReembedRetiredNoSuccessorTest {
         assertThat(byId.json().path("successor_collection_id").asLong(-1)).isEqualTo(successorId);
     }
 
-    /** The successor is found by id, so its label is the one it bears now, not the one the tombstone stored. */
+    /** The successor is found by id, so its label is the one it bears now (the one-row rename keeps the id), not the one the tombstone stored. */
     @Test
     void aRetiredSourceWhoseSuccessorWasRenamed_namesTheLiveEndByItsCurrentLabel() {
         String owner = owner();

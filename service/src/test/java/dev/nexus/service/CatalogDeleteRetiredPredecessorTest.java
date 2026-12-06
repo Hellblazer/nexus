@@ -24,11 +24,15 @@ import static org.assertj.core.api.Assertions.assertThat;
  * nexus-s80u9 (7.77.0 shakeout N5): {@code nx collection rename A B} followed by {@code nx collection delete B}
  * left a ghost registry row for A.
  *
- * <p>A rename retires A as a tombstone ({@code superseded_by = B}); the tombstone is the rename's audit trail and
- * the target of a rename-back (nexus-cecqy). Once B is deleted the tombstone names nothing and holds nothing, so it
- * is debris, and the ghost sweep (and {@code nx doctor}'s "Ghost collections" row) counted it. Deleting B now
- * removes the retired rows that name it and hold no content. A retired row that still holds content (a plain
- * supersede moves nothing) is the data's only home and stays.
+ * <p>A retired row A ({@code superseded_by = B}) that holds nothing is debris once B is deleted, and the ghost sweep
+ * (and {@code nx doctor}'s "Ghost collections" row) counted it. Deleting B removes the retired rows that name it and
+ * hold no content. A retired row that still holds content (a plain supersede moves nothing) is the data's only home
+ * and stays.
+ *
+ * <p>RDR-229 P4.0 stage B: the name-path rename that used to leave A behind as an empty tombstone is retired; the
+ * one-row rename changes the registry row's label and leaves no second row. A retired predecessor now comes from a
+ * supersede of an empty source ({@link #retire}), the same shape on the registry (installs that renamed before the
+ * stage still carry such rows). The rename tests here pin what the one-row rename leaves: one row, the new label.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class CatalogDeleteRetiredPredecessorTest {
@@ -56,7 +60,13 @@ class CatalogDeleteRetiredPredecessorTest {
         cfg.setMaximumPoolSize(4);
         cfg.setAutoCommit(true);
         svcDs = new com.zaxxer.hikari.HikariDataSource(cfg);
-        repo = new CatalogRepository(new TenantScope(svcDs));
+        // RDR-229 P4.0 stage B: the store is latched (the one-row rename runs only past the latch). A rename leaves no tombstone, so the retired
+        // predecessors these tests are about come from a supersede, the only writer of one now
+        try (Connection su = pg.createConnection("")) {
+            su.setAutoCommit(true);
+            LatchedRename.latch(DSL.using(su, SQLDialect.POSTGRES), false);   // production shape: the chunk name keys stay until P4.1
+        }
+        repo = new CatalogRepository(new TenantScope(svcDs), () -> true, LatchedRename.guard());
     }
 
     @AfterAll
@@ -73,7 +83,8 @@ class CatalogDeleteRetiredPredecessorTest {
         seed(tenant, a, true);
 
         repo.renameCollection(tenant, a, b);
-        assertThat(rowNames(tenant)).as("the rename retires A as a tombstone").contains(a, b);
+        assertThat(rowNames(tenant)).as("the one-row rename moves A's row to B's label and leaves no tombstone")
+            .contains(b).doesNotContain(a);
 
         repo.deleteCollection(tenant, b);
 
@@ -83,15 +94,12 @@ class CatalogDeleteRetiredPredecessorTest {
     }
 
     @Test
-    void aChainOfRenames_isRemovedWhole_whenTheLastSuccessorIsDeleted() throws Exception {
+    void aChainOfRetiredRows_isRemovedWhole_whenTheLastSuccessorIsDeleted() throws Exception {
         String tenant = "del-retired-chain";
         String a = "knowledge__drp-c__minilm-l6-v2-384__v1";
         String b = "knowledge__drp-c__minilm-l6-v2-384__v2";
         String c = "knowledge__drp-c__minilm-l6-v2-384__v3";
-        seed(tenant, a, true);
-
-        repo.renameCollection(tenant, a, b);
-        repo.renameCollection(tenant, b, c);
+        retireChain(tenant, a, b, c);
         assertThat(rowNames(tenant)).contains(a, b, c);
 
         repo.deleteCollection(tenant, c);
@@ -121,10 +129,8 @@ class CatalogDeleteRetiredPredecessorTest {
         String t2 = "del-retired-t2";
         String a = "knowledge__drp-t__minilm-l6-v2-384__v1";
         String b = "knowledge__drp-t__minilm-l6-v2-384__v2";
-        seed(t1, a, true);
-        seed(t2, a, true);
-        repo.renameCollection(t1, a, b);
-        repo.renameCollection(t2, a, b);
+        retire(t1, a, b);
+        retire(t2, a, b);
 
         repo.deleteCollection(t1, b);
 
@@ -139,8 +145,7 @@ class CatalogDeleteRetiredPredecessorTest {
         String tenant = "del-retired-reindex";
         String a = "knowledge__drp-r__minilm-l6-v2-384__v1";
         String b = "knowledge__drp-r__minilm-l6-v2-384__v2";
-        seed(tenant, a, true);
-        repo.renameCollection(tenant, a, b);
+        retire(tenant, a, b);
 
         repo.deleteCollection(tenant, b, true);
 
@@ -163,8 +168,7 @@ class CatalogDeleteRetiredPredecessorTest {
         String tenant = "del-retired-quar";
         String a = "knowledge__drp-q__minilm-l6-v2-384__v1";
         String b = "knowledge__drp-q__minilm-l6-v2-384__v2";
-        seed(tenant, a, true);
-        repo.renameCollection(tenant, a, b);
+        retire(tenant, a, b);
         String sibling = "quarantine-" + a;
         try (Connection su = pg.createConnection("")) {
             su.setAutoCommit(true);
@@ -189,11 +193,10 @@ class CatalogDeleteRetiredPredecessorTest {
         String tenant = "sweep-retired-live";
         String a = "knowledge__sw-a__minilm-l6-v2-384__v1";
         String b = "knowledge__sw-a__minilm-l6-v2-384__v2";
-        seed(tenant, a, true);
-        repo.renameCollection(tenant, a, b);
+        retire(tenant, a, b);
 
         var dry = repo.sweepGhostsAndMarkDormant(tenant, true);
-        assertThat(dry.ghostNames()).as("nx doctor's Ghost collections row reads zero after a rename").isEmpty();
+        assertThat(dry.ghostNames()).as("nx doctor's Ghost collections row reads zero after a retire").isEmpty();
         assertThat(dry.ghostsDeleted()).isZero();
 
         var applied = repo.sweepGhostsAndMarkDormant(tenant, false);
@@ -207,8 +210,7 @@ class CatalogDeleteRetiredPredecessorTest {
         String tenant = "sweep-retired-dangling";
         String a = "knowledge__sw-d__minilm-l6-v2-384__v1";
         String b = "knowledge__sw-d__minilm-l6-v2-384__v2";
-        seed(tenant, a, true);
-        repo.renameCollection(tenant, a, b);
+        retire(tenant, a, b);
         // keep_quarantine skips the tombstone removal (the reindex path), so B is gone and A names nothing.
         repo.deleteCollection(tenant, b, true);
         assertThat(rowNames(tenant)).contains(a).doesNotContain(b);
@@ -224,9 +226,7 @@ class CatalogDeleteRetiredPredecessorTest {
         String a = "knowledge__sw-c__minilm-l6-v2-384__v1";
         String b = "knowledge__sw-c__minilm-l6-v2-384__v2";
         String c = "knowledge__sw-c__minilm-l6-v2-384__v3";
-        seed(tenant, a, true);
-        repo.renameCollection(tenant, a, b);
-        repo.renameCollection(tenant, b, c);
+        retireChain(tenant, a, b, c);
 
         var result = repo.sweepGhostsAndMarkDormant(tenant, false);
 
@@ -235,6 +235,24 @@ class CatalogDeleteRetiredPredecessorTest {
     }
 
     // ── fixture ──────────────────────────────────────────────────────────────
+
+    /** {@code from} retired by a supersede onto {@code to}: an empty retired row naming a successor that holds the content. */
+    private void retire(String tenant, String from, String to) throws Exception {
+        seed(tenant, from, false);
+        seed(tenant, to, true);
+        repo.supersedeCollection(tenant, from, to, null);
+    }
+
+    /** {@code names} in order, each retired onto the next, every row empty but the last (the live end of the chain). */
+    private void retireChain(String tenant, String... names) throws Exception {
+        for (int i = 0; i < names.length - 1; i++) {
+            seed(tenant, names[i], false);
+        }
+        seed(tenant, names[names.length - 1], true);
+        for (int i = 0; i < names.length - 1; i++) {
+            repo.supersedeCollection(tenant, names[i], names[i + 1], null);
+        }
+    }
 
     private java.util.List<String> rowNames(String tenant) throws Exception {
         try (Connection su = pg.createConnection("")) {
