@@ -257,10 +257,11 @@ class RenameRunsOnlyThroughRunRenameTest {
         // retired (P4.0 stage B: the catalog rename is the one-row rename only, CatalogRepository.renameOneRow). The per-store name bodies are deleted
         // (stage B, dead-body cleanup), retag with them; the pin below is that it is gone. 7 became 2 when the taxonomy writers went id-only (A3b,
         // RDR-229 P4.1: the topic and assignment re-home writes named no name column any more) and the aspects and telemetry name bodies were
-        // deleted: what is left inside a runRename call is ChashRepository.renameCollection's two (its chunk and manifest re-home).
+        // deleted, and then 2 became 0 when ChashRepository.renameCollection's name body (its chunk and manifest re-home) was: no name write is left
+        // inside a runRename call.
         // 39 outside sites became 38 when the catalog's re-home went id-only (bcf0cc9e51): rehomeCollection's per-table
         // .set(t.collection(), target) is gone, and its allowlist line with it; the rows move by .set(t.collectionId(), targetId) alone.
-        assertThat(inside).as("the primitives' own name writes, inside runRename: exact").isEqualTo(2);
+        assertThat(inside).as("the primitives' own name writes, inside runRename: exact").isEqualTo(0);
         assertThat(code(MAIN.resolve("dev/nexus/service/db/TelemetryRepository.java"))).as("the telemetry name body's helper is deleted with the body")
             .doesNotContain("retag(");
         assertThat(outside.values().stream().mapToInt(Integer::intValue).sum()).as("sites outside runRename: exact").isEqualTo(38);

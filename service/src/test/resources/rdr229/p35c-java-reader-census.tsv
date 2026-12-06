@@ -68,9 +68,7 @@ service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14925	gc_audit
 service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14927	gc_audit	collection	select	jooq	-
 service/src/main/java/dev/nexus/service/db/CatalogSensitiveLocatorReads.java	67	catalog_documents	physical_collection	select	alias	-
 service/src/main/java/dev/nexus/service/db/CatalogSensitiveReads.java	75	catalog_documents	physical_collection	select	jooq	-
-service/src/main/java/dev/nexus/service/db/ChashRepository.java	126	catalog_collections	name	select	jooq	-
-service/src/main/java/dev/nexus/service/db/ChashRepository.java	275	catalog_collections	name	where	jooq	-
-service/src/main/java/dev/nexus/service/db/ChashRepository.java	280	catalog_collections	name	where	jooq	-
+service/src/main/java/dev/nexus/service/db/ChashRepository.java	108	catalog_collections	name	select	jooq	-
 service/src/main/java/dev/nexus/service/db/CollectionDeleteFence.java	180	?	source_collection	expr	literal	0 candidate tables in the statement
 service/src/main/java/dev/nexus/service/db/CollectionDeleteFence.java	181	?	target_collection	expr	literal	0 candidate tables in the statement
 service/src/main/java/dev/nexus/service/db/CollectionDeleteFence.java	237	catalog_collections	name	where	jooq	-
