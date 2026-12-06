@@ -254,7 +254,10 @@ def test_a_both_or_id_disposition_names_an_object_p35b_redefines():
 # 132 -> 147 (RDR-229 P4.1 step 0, A3a, nexus-p2m1x.35): vectors-090's fifteen <table>_name_from_id trigger functions read (and set) the
 # collection name column they stamp, by design until P4.1 step 4 drops the columns. P4.1's checklist: drop those fifteen triggers and functions
 # with the name columns.
-_LIVE_NAME_READERS_PIN = 147
+# 147 -> 136 (RDR-229 P4.1 step 4, vectors-094, nexus-p2m1x.35): the step drops eleven of those <table>_name_from_id functions (aspect_extraction_queue,
+# canary_query_ring, catalog_documents, chash_remap, document_aspects, document_highlights, pdf_pipeline, reembed_jobs, taxonomy_centroids,
+# taxonomy_meta, topics) with the name columns they stamp; the drop accounts for the whole delta (39 census rows, 11 objects).
+_LIVE_NAME_READERS_PIN = 136
 
 
 def test_the_live_name_readers_are_pinned_for_p41_to_lower():
