@@ -181,6 +181,97 @@ class P41DropMoveStep2LegsIntegrationTest {
         }
     }
 
+    // ── the step-4 writers on the real move ───────────────────────────────────────────────────────────────────
+
+    @Test
+    void canaryQueryRingUpsertWritesTheIdOnlyAndTheSurvivingTriggerFillsTheName() throws Exception {
+        String tenant = "p41-ring";
+        String name = "docs__p41-ring__" + M768 + "__v1";
+        PgContainerHelper.insertCollection(ctx, tenant, name);
+        long cid = CollectionIds.require(ctx, tenant, name);
+        assertThat(PgCatalogProbes.columnExists(ctx, "nexus", "canary_query_ring", "collection")).as("non-vacuity: the name column is still there").isTrue();
+        byte[] digest = MessageDigest.getInstance("SHA-256").digest("p41-ring".getBytes(StandardCharsets.UTF_8));
+        String vector = VectorSeeds.vec(768, 0.1f).toString();
+        PgContainerHelper.setTenant(su, "nexus.tenant", tenant, false);
+        try {
+            int written = Routines.canaryQueryRingUpsert(ctx.configuration(), tenant, new String[] {name}, new String[] {M768},
+                new String[] {vector}, new byte[][] {digest});
+            assertThat(written).as("the entry was written").isEqualTo(1);
+            var row = ctx.select(CANARY_QUERY_RING.COLLECTION_ID, CANARY_QUERY_RING.COLLECTION).from(CANARY_QUERY_RING)
+                .where(CANARY_QUERY_RING.TENANT_ID.eq(tenant)).and(CANARY_QUERY_RING.VECTOR_DIGEST.eq(digest)).fetchOne();
+            assertThat(row).as("the ring row exists").isNotNull();
+            assertThat(row.value1()).as("keyed by the registry id").isEqualTo(cid);
+            assertThat(row.value2()).as("the name column holds the registry's label, set by trg_canary_query_ring_name_from_id").isEqualTo(name);
+            assertThat(Routines.canaryQueryRingUpsert(ctx.configuration(), tenant, new String[] {name}, new String[] {M768}, new String[] {vector},
+                new byte[][] {digest})).as("the same digest refreshes the row by id").isEqualTo(1);
+            assertThat(ctx.fetchCount(CANARY_QUERY_RING, CANARY_QUERY_RING.TENANT_ID.eq(tenant))).as("still one row").isEqualTo(1);
+        } finally {
+            PgContainerHelper.setTenant(su, "nexus.tenant", null, false);
+        }
+    }
+
+    @Test
+    void catalogReconcileCommitInsertsAndMovesDocumentsByIdAndTheSurvivingTriggerFillsTheName() throws Exception {
+        String tenant = "p41-rc";
+        String owner = "1.7";
+        String run = "run-p41-1";
+        String a = "code__p41-rca__" + M768 + "__v1";
+        String b = "code__p41-rcb__" + M768 + "__v1";
+        PgContainerHelper.insertCollection(ctx, tenant, a);
+        PgContainerHelper.insertCollection(ctx, tenant, b);
+        long aid = CollectionIds.require(ctx, tenant, a);
+        long bid = CollectionIds.require(ctx, tenant, b);
+        ctx.insertInto(CATALOG_OWNERS).set(CATALOG_OWNERS.TENANT_ID, tenant).set(CATALOG_OWNERS.TUMBLER_PREFIX, owner)
+            .set(CATALOG_OWNERS.NAME, "own-1.7").set(CATALOG_OWNERS.OWNER_TYPE, "repo").set(CATALOG_OWNERS.REPO_ROOT, "/r")
+            .set(CATALOG_OWNERS.NEXT_SEQ, 10L).execute();
+        doc(tenant, "1.7.1", "a.py", a);   // the walk moves it to b
+        doc(tenant, "1.7.3", "kept.py", a);   // unchanged
+        ctx.insertInto(CATALOG_RECONCILE_RUNS).set(CATALOG_RECONCILE_RUNS.TENANT_ID, tenant).set(CATALOG_RECONCILE_RUNS.RUN_ID, run)
+            .set(CATALOG_RECONCILE_RUNS.OWNER_TUMBLER, owner).set(CATALOG_RECONCILE_RUNS.WALK, "complete")
+            .set(CATALOG_RECONCILE_RUNS.EXPECTED_ROWS, 3).execute();
+        staged(tenant, run, 1, "a.py", b, "H1");
+        staged(tenant, run, 2, "kept.py", a, "H0");
+        staged(tenant, run, 3, "n.py", a, "H0");
+        assertThat(PgCatalogProbes.columnExists(ctx, "nexus", "catalog_documents", "physical_collection")).as("non-vacuity: the name column is still there").isTrue();
+        PgContainerHelper.setTenant(su, "nexus.tenant", tenant, false);
+        try {
+            Routines.catalogReconcileCommit(ctx.configuration(), owner, run);
+        } finally {
+            PgContainerHelper.setTenant(su, "nexus.tenant", null, false);
+        }
+        assertThat(docCollection(tenant, "1.7.1")).as("the update moved the document to b: id from the writer, name from the trigger")
+            .containsExactly(bid, b);
+        assertThat(docCollection(tenant, "1.7.3")).as("an unchanged document keeps its id and name").containsExactly(aid, a);
+        var created = ctx.select(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION).from(CATALOG_DOCUMENTS)
+            .where(CATALOG_DOCUMENTS.TENANT_ID.eq(tenant)).and(CATALOG_DOCUMENTS.FILE_PATH.eq("n.py")).fetch();
+        assertThat(created).as("the insert created the row").hasSize(1);
+        assertThat(created.get(0).value1()).as("the insert carries the id").isEqualTo(aid);
+        assertThat(created.get(0).value2()).as("and the name the W-B trigger took from the registry").isEqualTo(a);
+    }
+
+    private void doc(String tenant, String tumbler, String filePath, String collection) {
+        ctx.insertInto(CATALOG_DOCUMENTS).set(CATALOG_DOCUMENTS.TENANT_ID, tenant).set(CATALOG_DOCUMENTS.TUMBLER, tumbler)
+            .set(CATALOG_DOCUMENTS.TITLE, filePath).set(CATALOG_DOCUMENTS.CONTENT_TYPE, "code").set(CATALOG_DOCUMENTS.FILE_PATH, filePath)
+            .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION, collection)
+            .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CollectionIds.require(ctx, tenant, collection))
+            .set(CATALOG_DOCUMENTS.HEAD_HASH, "H0").set(CATALOG_DOCUMENTS.SOURCE_URI, "file:///r/" + filePath)
+            .set(CATALOG_DOCUMENTS.METADATA, JSONB.valueOf("{}")).execute();
+    }
+
+    private void staged(String tenant, String run, int seq, String path, String physical, String head) {
+        ctx.insertInto(CATALOG_RECONCILE_ROWS).set(CATALOG_RECONCILE_ROWS.TENANT_ID, tenant).set(CATALOG_RECONCILE_ROWS.RUN_ID, run)
+            .set(CATALOG_RECONCILE_ROWS.SEQ, seq).set(CATALOG_RECONCILE_ROWS.KIND, "present").set(CATALOG_RECONCILE_ROWS.FILE_PATH, path)
+            .set(CATALOG_RECONCILE_ROWS.CONTENT_TYPE, "code").set(CATALOG_RECONCILE_ROWS.TITLE, path)
+            .set(CATALOG_RECONCILE_ROWS.PHYSICAL_COLLECTION, physical).set(CATALOG_RECONCILE_ROWS.HEAD_HASH, head).execute();
+    }
+
+    private List<Object> docCollection(String tenant, String tumbler) {
+        var r = ctx.select(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION).from(CATALOG_DOCUMENTS)
+            .where(CATALOG_DOCUMENTS.TENANT_ID.eq(tenant)).and(CATALOG_DOCUMENTS.TUMBLER.eq(tumbler)).fetchOne();
+        assertThat(r).as("document %s exists", tumbler).isNotNull();
+        return List.of(r.value1(), r.value2());
+    }
+
     private static String resourceText(String name) throws IOException {
         try (InputStream in = P41DropMoveStep2LegsIntegrationTest.class.getClassLoader().getResourceAsStream(name)) {
             assertThat(in).as("resource " + name).isNotNull();

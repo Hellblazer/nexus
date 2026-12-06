@@ -68,9 +68,9 @@ import java.util.TreeMap;
  * {@code (tenant_id, collection_id, chash, embedding_model)}, the registry arm {@code ON CONFLICT (tenant_id, name) WHERE superseded_by_id IS
  * NULL}) with the same label in two tenants, the restores through the manifest key's renamed, IMMEDIATE form, and the expiries.
  *
- * <p><b>Not exercised here, and why.</b> {@code canary_query_ring_upsert}, {@code catalog_reconcile_commit} and the other survivors that write a
- * step-4 table (name column still present until step 4) write the id only; the NAME_ID CHECK holds the pair together through the W-B
- * name-from-id triggers (A3a, vectors-090), which this base does not carry. Their legs belong to the integrated train. The time the on_complete
+ * <p>The survivors that write a step-4 table (name column still present until step 4) write the id only; the NAME_ID CHECK holds the pair together
+ * through the W-B name-from-id triggers (A3a, vectors-090). Their legs ({@code canary_query_ring_upsert}, {@code catalog_reconcile_commit}), the W-B
+ * drop inventory, the owner trigger and the step-5 guard are {@link P41DropMoveStep2LegsIntegrationTest}'s. The time the on_complete
  * took is printed by {@link #theRealOnCompleteRunsAndLosesNoRow} for the record; the 1400 ms bound is confirmed by Phase R, not here.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
