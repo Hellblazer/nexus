@@ -11,8 +11,8 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * What a {@code board-read} credential may call (nexus-kp0xx): three GET routes of the memory handler, each for
- * one project, {@code threads} (the board) or {@code asks} (the answer records), given exactly once as a query
+ * What a {@code board-read} credential may call (nexus-kp0xx): three GET routes of the memory handler (and, since
+ * RDR-264 Step 5, two tuple routes: see the last paragraph), each memory route for one project, {@code threads} (the board) or {@code asks} (the answer records), given exactly once as a query
  * parameter. {@code nx ask list} reads both projects through {@code /v1/memory/all}; {@code nx ask show} reads one
  * answer record through {@code /v1/memory/get}; {@code /v1/memory/list} is the title summary of a project.
  *
@@ -50,7 +50,7 @@ final class BoardReadGuard {
     /**
      * RDR-264 Step 5: the notice subspaces a board-read bearer may read, each with the value of the {@code project} key its
      * notices carry. A subspace is matched by string equality, never by template resolution, and a {@code keys_pattern} may
-     * only be absent or exactly {@code {"project": <that value>}}. A small explicit table, so a later reader of another
+     * only be absent, {@code null}, {@code {}} (all three mean no filter) or exactly {@code {"project": <that value>}}. A small explicit table, so a later reader of another
      * notice subspace is one more row and not another comparison.
      */
     static final Map<String, String> NOTICE_SUBSPACES = Map.of(
@@ -136,7 +136,10 @@ final class BoardReadGuard {
             return false;
         }
         Object pattern = spec.get("keys_pattern");
-        return pattern == null || (pattern instanceof Map<?, ?> m && m.size() == 1 && project.equals(m.get("project")));
+        // Absent, null and {} all mean "no filter" to the repository, so they are admitted alike; a pattern with keys must be
+        // exactly {"project": <this subspace's project>}.
+        return pattern == null
+            || (pattern instanceof Map<?, ?> m && (m.isEmpty() || (m.size() == 1 && project.equals(m.get("project")))));
     }
 
     /**

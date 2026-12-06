@@ -521,13 +521,23 @@ class BoardReadTokenScopeTest {
     }
 
     @Test
+    void rd_withAnEmptyKeysPattern_isTheSameAsAnAbsentOne() throws Exception {
+        var absent = rdAs(boardReadA, "notice/memory/threads", null, 0);
+        var empty = rdAs(boardReadA, "notice/memory/threads", Map.of(), 0);
+        assertThat(absent.statusCode()).as(absent.body()).isEqualTo(200);
+        assertThat(empty.statusCode()).as(empty.body()).isEqualTo(200);
+        assertThat(titlesOf(MAPPER.readTree(empty.body()).get("tuples")))
+            .isEqualTo(titlesOf(MAPPER.readTree(absent.body()).get("tuples"))).isNotEmpty();
+    }
+
+    @Test
     void rd_onAnotherSubspaceOrAnotherPattern_is403_naming_boardRead() throws Exception {
         Object[][] cases = {
             {"board/ci/x", null}, {"notice/memory/secret", null}, {"notice/memory/Threads", null},
             {"notice/memory/threads/x", null}, {"notice/memory/", null}, {"mailbox/x", null}, {"aspects", null},
             {"notice/memory/threads", Map.of("project", "asks")}, {"notice/memory/asks", Map.of("project", "threads")},
             {"notice/memory/threads", Map.of("project", "threads", "title", "session-a")},
-            {"notice/memory/threads", Map.of("title", "session-a")}, {"notice/memory/threads", Map.of()}};
+            {"notice/memory/threads", Map.of("title", "session-a")}};
         for (Object[] c : cases) {
             var resp = rdAs(boardReadA, c[0], c[1], 0);
             assertThat(resp.statusCode()).as("rd %s %s: %s", c[0], c[1], resp.body()).isEqualTo(403);
