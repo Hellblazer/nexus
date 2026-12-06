@@ -2933,7 +2933,7 @@ public final class CatalogRepository {
         // lambda, and the VACUUM below runs only after the committed attempt returns.
         Map<String, Object> out = manifestWriteTxn(tenant, "catalog.purgeTrash", ctx -> {
             // RDR-229 P3.5a (row 14): the registry rows of the collections the purge reaches, FOR KEY SHARE in id order, before it deletes
-            TrashPurgeRegistryReads.lockCollectionsOfAgedTombstones(ctx, tenant, agedThreshold(olderThanDays));
+            TrashPurgeRegistryReads.lockCollectionsOfAgedTombstones(ctx, tenant, agedThreshold(olderThanDays), gate3);
             long chunks384  = strandedChunkCount(ctx, tenant, DimTables.CHUNKS.get(384), olderThanDays);
             long chunks768  = strandedChunkCount(ctx, tenant, DimTables.CHUNKS.get(768), olderThanDays);
             long chunks1024 = strandedChunkCount(ctx, tenant, DimTables.CHUNKS.get(1024), olderThanDays);
@@ -6812,13 +6812,14 @@ public final class CatalogRepository {
         }
         // RDR-229 P3.1: the registry's id, read in this transaction, on every row of the insert.
         final Long collectionId = CollectionIds.require(ctx, tenant, collection);
-        var insert = ctx.insertInto(ch.table(),
-                ch.tenantId(), ch.collection(), CHUNKS.COLLECTION_ID, ch.chash(), ch.embeddingModel(),
-                ch.chunkText(), ch.embedding(), ch.metadata());
+        // RDR-229 P4.0 stage B (nexus-p2m1x.34): the row is written by its id; the name column, while it exists, is filled from the registry by the
+        // W-B trigger (vectors-090-1), and from P4.1 step 2 there is no such column to name (A3b did the same to PgVectorRepository's upsert)
+        var insert = ctx.insertInto(ch.table())
+            .columns(ch.tenantId(), ch.chash(), ch.embeddingModel(), ch.chunkText(), ch.embedding(), ch.metadata(), CHUNKS.COLLECTION_ID);
         for (String c : toWrite) {
             ResolvedChunk rc = resolved.get(c);
-            insert = insert.values(tenant, collection, collectionId, c, embeddingModel, rc.text(),
-                    Vector.of(rc.embedding()), JSONB.jsonb(rc.metadataJson()));
+            insert = insert.values(tenant, c, embeddingModel, rc.text(),
+                    Vector.of(rc.embedding()), JSONB.jsonb(rc.metadataJson()), collectionId);
         }
         long raced = 0;
         // RDR-222 Phase 0 fix round (bead nexus-ulrjq, critic #1): a bounded sample
@@ -6849,8 +6850,9 @@ public final class CatalogRepository {
         final var finalInsert = insert;
         final boolean byId = gate3.holds();
         var returned = TwinKeyUpsert.run(ctx, "chunks", byId ? TwinKeyUpsert.Arbiter.ID_KEY : TwinKeyUpsert.Arbiter.NAME_KEY, c -> {
-            var conflict = (byId ? finalInsert.onConflict(ch.tenantId(), CHUNKS.COLLECTION_ID, ch.chash(), ch.embeddingModel())
-                                 : finalInsert.onConflict(ch.tenantId(), ch.collection(), ch.chash(), ch.embeddingModel()))
+            // the name arbiter is reachable only while gate 3 has not latched, and P4.1's drop of the column requires the latch
+            var conflict = (byId ? finalInsert.onConflict(ch.tenantId(), ch.collectionId(), ch.chash(), ch.embeddingModel())
+                                 : finalInsert.onConflict(ch.tenantId(), dev.nexus.service.vectors.PgVectorRepository.chunkNameKeyColumn(), ch.chash(), ch.embeddingModel()))
               .doUpdate()
               .set(ch.chunkText(), textSet)
               .set(ch.embedding(), embeddingSet)
@@ -6864,8 +6866,8 @@ public final class CatalogRepository {
               // The identical-text branch never reaches this INSERT: it is refreshed by
               // PgVectorRepository#batchUpdateMetadata.
               .set(ch.lastWrittenAt(), DimTables.lastWrittenNow());
-            // The id arm takes the writer's name too: fk_catalog_chunks_chunk ties the manifest's name to the chunk's until P3.7 (linda 2026-11-22).
-            return (byId ? conflict.set(ch.collection(), DSL.excluded(ch.collection())) : conflict)
+            // neither arm writes the name: a new row takes it from the W-B trigger, and a conflicting row keeps the name it has
+            return conflict
               .returningResult(ch.chash(), DSL.field(DimTables.insertedByThisStatement(ch)))
               .fetch();
         });

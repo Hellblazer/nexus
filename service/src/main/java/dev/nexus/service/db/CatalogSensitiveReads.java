@@ -72,7 +72,16 @@ public final class CatalogSensitiveReads {
      * plan-shape test can explain the exact statement the route runs.
      */
     public static Select<Record3<String, String, Integer>> listQuery(DSLContext ctx, String tenant, int fetchLimit) {
-        return ctx.select(CATALOG_DOCUMENTS.TUMBLER, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION, DSL.count().over())
+        return listQuery(ctx, tenant, fetchLimit, CollectionKey.of(dev.nexus.service.datamove.Gate3.never()));
+    }
+
+    /**
+     * {@link #listQuery(DSLContext, String, int)} reading the collection by the key the install can run (RDR-229 P4.0 stage B, nexus-p2m1x.34): from
+     * gate 3 the registry's current label of the document's {@code physical_collection_id}, and no name column, which P4.1 drops.
+     */
+    public static Select<Record3<String, String, Integer>> listQuery(DSLContext ctx, String tenant, int fetchLimit, CollectionKey key) {
+        org.jooq.Field<String> label = key.label(tenant, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID);
+        return ctx.select(CATALOG_DOCUMENTS.TUMBLER, key.byId() ? DSL.coalesce(label, DSL.inline("")) : label, DSL.count().over())
             .from(CATALOG_DOCUMENTS)
             .where(liveSensitive(tenant))
             .orderBy(CATALOG_DOCUMENTS.TUMBLER)
@@ -90,7 +99,7 @@ public final class CatalogSensitiveReads {
         return repo.tenantScope().withTenant(tenant, ctx -> {
             PgSession.setLocal(ctx, "statement_timeout", Integer.toString(Integer.getInteger(
                 CatalogRepository.FILLABLE_COUNT_TIMEOUT_PROPERTY, CatalogRepository.FILLABLE_COUNT_TIMEOUT_MS)));
-            var rows = listQuery(ctx, tenant, limit + 1).fetch();
+            var rows = listQuery(ctx, tenant, limit + 1, CollectionKey.of(repo.gate3())).fetch();
             int count = rows.isEmpty() ? 0 : rows.get(0).value3();
             // capped comes from the same window count, never from the row count: both are one snapshot, so the two cannot disagree.
             boolean capped = count > limit;

@@ -176,6 +176,11 @@ public final class PgVectorRepository {
      */
     private static final org.jooq.Field<String> CHUNK_NAME_KEY_COLUMN = DSL.field(DSL.name("collection"), String.class);
 
+    /** {@link #CHUNK_NAME_KEY_COLUMN}, for the other chunk upsert that arbitrates on the name key before the latch (the combined write's, in {@code CatalogRepository}). */
+    public static org.jooq.Field<String> chunkNameKeyColumn() {
+        return CHUNK_NAME_KEY_COLUMN;
+    }
+
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};

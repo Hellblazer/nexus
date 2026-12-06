@@ -60,11 +60,21 @@ public final class CatalogSensitiveLocatorReads {
      */
     public static Select<Record7<String, String, String, String, String, Boolean, Integer>> listQuery(
             DSLContext ctx, String tenant, int fetchLimit) {
+        return listQuery(ctx, tenant, fetchLimit, CollectionKey.of(dev.nexus.service.datamove.Gate3.never()));
+    }
+
+    /**
+     * {@link #listQuery(DSLContext, String, int)} reading the collection by the key the install can run (RDR-229 P4.0 stage B, nexus-p2m1x.34): from
+     * gate 3 the registry's current label of the document's {@code physical_collection_id}, and no name column, which P4.1 drops.
+     */
+    public static Select<Record7<String, String, String, String, String, Boolean, Integer>> listQuery(
+            DSLContext ctx, String tenant, int fetchLimit, CollectionKey key) {
         var d = CATALOG_DOCUMENTS.as("d");
         var s = CATALOG_DOCUMENTS.as("s");
         var sensitiveTumblers = ctx.select(s.TUMBLER).from(s)
             .where(s.TENANT_ID.eq(tenant).and(DSL.condition(s.SENSITIVE)).and(s.DELETED_AT.isNull()));
-        return ctx.select(d.TUMBLER, d.SOURCE_URI, d.FILE_PATH, d.ALIAS_OF, d.PHYSICAL_COLLECTION, d.SENSITIVE, DSL.count().over())
+        org.jooq.Field<String> label = key.label(tenant, d.PHYSICAL_COLLECTION, d.PHYSICAL_COLLECTION_ID);
+        return ctx.select(d.TUMBLER, d.SOURCE_URI, d.FILE_PATH, d.ALIAS_OF, key.byId() ? DSL.coalesce(label, DSL.inline("")) : label, d.SENSITIVE, DSL.count().over())
             .from(d)
             .where(d.TENANT_ID.eq(tenant).and(d.DELETED_AT.isNull())
                 .and(DSL.condition(d.SENSITIVE).or(d.ALIAS_OF.in(sensitiveTumblers))))
@@ -83,7 +93,7 @@ public final class CatalogSensitiveLocatorReads {
         return repo.tenantScope().withTenant(tenant, ctx -> {
             PgSession.setLocal(ctx, "statement_timeout", Integer.toString(Integer.getInteger(
                 CatalogRepository.FILLABLE_COUNT_TIMEOUT_PROPERTY, CatalogRepository.FILLABLE_COUNT_TIMEOUT_MS)));
-            var rows = listQuery(ctx, tenant, limit + 1).fetch();
+            var rows = listQuery(ctx, tenant, limit + 1, CollectionKey.of(repo.gate3())).fetch();
             int count = rows.isEmpty() ? 0 : rows.get(0).value7();
             boolean capped = count > limit;
             List<Doc> docs = new ArrayList<>(Math.min(rows.size(), limit));
