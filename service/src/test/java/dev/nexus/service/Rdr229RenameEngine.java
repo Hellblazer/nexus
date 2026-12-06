@@ -78,6 +78,8 @@ final class Rdr229RenameEngine implements AutoCloseable {
     private volatile boolean workerAtBoot = true;
     /** RDR-229 P4.0 stage A: whether the engine serves behind the boot floor, as {@code Main} wires it. Off by default: the P3 tests run the dual path. */
     private volatile boolean bootFloor;
+    /** RDR-229 P4.0 stage B: serve {@code /v1/vectors} through a {@link dev.nexus.service.vectors.PgVectorRepository} (a fake 384-wide embedder over the latched gate 3); off by default, as before. */
+    private volatile boolean vectorServing;
     /**
      * RDR-229 P4.0: run the engine's passes and the worker on the schedules production gives them ({@code Main}), not the 100-200 ms ones the chain tests
      * use, so a test can bound how long a fresh install waits for its floor. Off by default.
@@ -189,6 +191,12 @@ final class Rdr229RenameEngine implements AutoCloseable {
         return this;
     }
 
+    /** Serves {@code /v1/vectors} through a vector repository (fake embedder, the latched gate 3) instead of answering 503. Call before {@link #boot}. */
+    Rdr229RenameEngine vectorServing(boolean on) {
+        vectorServing = on;
+        return this;
+    }
+
     /** Runs the data-move worker, the id-unique-index pass and the name-key drop pass on production schedules (the leaf pass always does). Call before {@link #boot}. */
     Rdr229RenameEngine productionSchedules(boolean on) {
         productionSchedules = on;
@@ -231,7 +239,11 @@ final class Rdr229RenameEngine implements AutoCloseable {
         dev.nexus.service.datamove.CompletionBootWorkTestSupport.idReadersPresent(check, () -> true);
         readiness = check.renameReadiness();
         var latched = check;
-        service = new NexusService(0, ROOT, ds, null, null, null, null, null, null, System::getenv,
+        var vectorRepo = vectorServing
+            ? new dev.nexus.service.vectors.PgVectorRepository(scope, new PgVectorRepositoryContractTest.FakeEmbedder(384),
+                new PgVectorRepositoryContractTest.FakeEmbedder(384), latched::gate3Latched)
+            : null;
+        service = new NexusService(0, ROOT, ds, null, vectorRepo, null, null, null, null, System::getenv,
             () -> dev.nexus.service.db.PgSession.startupPciSettings().enabled(), null, null, latched::gate3Latched, readiness);
         service.bootWork(bootWork);
         var checkRef = new java.util.concurrent.atomic.AtomicReference<CompletionBootWork>();

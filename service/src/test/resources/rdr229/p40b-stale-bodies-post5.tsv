@@ -1,0 +1,87 @@
+# RDR-229 P4.0 stage B (nexus-p2m1x.34): the plpgsql and sql functions of schema nexus whose source names a dropped column, at POST5. identity<TAB>columns<TAB>md5 of the source. Regenerate: Rdr229P40StageBStaleBodyPinIntegrationTest javadoc.
+assign_from_chashes_1024(p_collection text, p_chashes text[], p_cross_collection boolean, p_embedding_model text, p_tenant text)	collection,source_collection,superseded_by	5f695b3cf6d2bfa7344ef6d74b78c052
+assign_from_chashes_384(p_collection text, p_chashes text[], p_cross_collection boolean, p_embedding_model text, p_tenant text)	collection,source_collection,superseded_by	7a9b8194ff9d9932d0c666bc911c2b8b
+assign_from_chashes_768(p_collection text, p_chashes text[], p_cross_collection boolean, p_embedding_model text, p_tenant text)	collection,source_collection,superseded_by	10b2a3a9145b3a5688086f58ae0cdcbe
+canary_query_ring_upsert(p_tenant text, p_collections text[], p_models text[], p_vectors text[], p_digests bytea[])	collection	64f63101fb2b490e2967ef681539c0a7
+catalog_documents_owner_to_collection()	superseded_by	15030d11fbb598850fee72b2f5fa6e46
+catalog_reconcile_commit(p_owner text, p_run_id text)	physical_collection	630a9d04d02a0b23edd710b91e7f5378
+chash_conformance_report(dim integer)	collection	a74f02fc42a010a81ec1d9770b8bbbe0
+chunk_is_reapable(p_tenant text, p_collection text, p_chash bytea, p_last_written_at timestamp with time zone, p_grace interval)	collection	bf8e351eec702bff601cbbc756801c1c
+chunk_live_owners(p_tenant text, p_collection text, p_chash bytea)	collection	22847a16709f9b00ab1428604a629e7f
+chunk_sensitive(p_tenant text, p_collection text, p_chash bytea)	collection	8a859311749f261442c72daa8152a03d
+chunk_sensitive_many(p_tenant text, p_collection text, p_chashes bytea[])	collection	aca8da63ceb508d92c970119f1438d62
+clear_orphaned_on_manifest_insert()	collection	8bc7354ab6f41dad1f8bd3d1eacad0fc
+cross_preview_1024(p_collection text, p_chashes text[], p_embedding_model text, p_tenant text)	collection,superseded_by	d1e7190a1845287ea8b0f03852c954d6
+cross_preview_384(p_collection text, p_chashes text[], p_embedding_model text, p_tenant text)	collection,superseded_by	a8ce7594eded042e207f64dafbe271c1
+cross_preview_768(p_collection text, p_chashes text[], p_embedding_model text, p_tenant text)	collection,superseded_by	0c0e1b8f081b3c134e31453327ab516d
+document_restore(tumbler text)	physical_collection	3e8b277f799918d958f29b5171c430f9
+document_text(doc_id text)	collection	a4c7adfefcd44171595a2612fe0bc61a
+document_trash(tumbler text)	physical_collection	33c361da94eec48837fc6c5fbb733059
+gc_expire_quarantine(dim integer, p_tenant_id text, p_quarantine_collection text, p_origin_collection text, p_cutoff text, p_floor_fraction double precision, p_floor_min_chunks integer, p_force boolean)	collection	9dbdd1d644359107841b25bf7ab5c463
+gc_expire_quarantine_bounded(dim integer, p_tenant_id text, p_quarantine_collection text, p_origin_collection text, p_cutoff text, p_floor_fraction double precision, p_floor_min_chunks integer, p_force boolean, p_row_limit integer, p_count_refused boolean)	collection	8f19d84dc5cf5921c56fcde32d63816c
+gc_quarantine_orphans(dim integer, p_tenant_id text, p_collection text, p_quarantine_collection text, p_quarantined_at text, p_sample_limit integer)	collection,superseded_by	0f9a91a7353acd50cc8d5c3df080fcbf
+gc_quarantine_orphans_bounded(dim integer, p_tenant_id text, p_collection text, p_quarantine_collection text, p_quarantined_at text, p_sample_limit integer, p_row_limit integer)	collection,superseded_by	a8dfc836fa721c8e732ad06d54031ba0
+gc_quarantine_orphans_floored(dim integer, p_tenant_id text, p_collection text, p_quarantine_collection text, p_quarantined_at text, p_sample_limit integer, p_row_limit integer, p_floor_fraction double precision, p_floor_min_chunks integer, p_force boolean, p_quarantine_expires_at text)	collection	5aa05cfd923ce9f68b455b2876b60342
+gc_restore_rereferenced(dim integer, p_tenant_id text, p_quarantine_collection text, p_origin_collection text)	collection,superseded_by	a6ee38b0579e4d98ea088025eb65b668
+gc_restore_rereferenced_bounded(dim integer, p_tenant_id text, p_quarantine_collection text, p_origin_collection text, p_row_limit integer)	collection,superseded_by	f41a13e9ecb0dc06851a7ec769e90842
+hybrid_search_1024(p_query nexus.vector, p_query_text text, p_collections text[], p_where jsonb, p_n integer, p_exclude_sensitive boolean)	collection	1b195864602f71f93e042f98f153ec12
+hybrid_search_384(p_query nexus.vector, p_query_text text, p_collections text[], p_where jsonb, p_n integer, p_exclude_sensitive boolean)	collection	2a3fe379f90b96f8107ac734b94e1f3c
+hybrid_search_768(p_query nexus.vector, p_query_text text, p_collections text[], p_where jsonb, p_n integer, p_exclude_sensitive boolean)	collection	abda3aaccc90bda24527b957fcf33308
+manifest_admits_chunk(p_tenant text, p_collection text, p_chash bytea, p_metadata jsonb, p_manifest_where jsonb, p_manifest_path text)	collection	35863ea96f4040ad6bed697188a3db38
+manifest_qualifying_hits(p_collections text[], p_where jsonb, p_where_path text, p_manifest_where jsonb, p_manifest_path text, p_cap integer, p_embedding_model text, p_tenant text, p_query_text text, p_exclude_sensitive boolean)	collection	d8ab3240d381a7909973e8c268afc6ab
+manifest_search_1024(p_query nexus.vector, p_query_text text, p_chashes bytea[], p_collections text[], p_where jsonb, p_where_path text, p_manifest_where jsonb, p_manifest_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	collection	43a98fd912bf05b9213ef410439c0e5e
+manifest_search_384(p_query nexus.vector, p_query_text text, p_chashes bytea[], p_collections text[], p_where jsonb, p_where_path text, p_manifest_where jsonb, p_manifest_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	collection	3b68094ea4fcaad641bd255ae18d7c53
+manifest_search_768(p_query nexus.vector, p_query_text text, p_chashes bytea[], p_collections text[], p_where jsonb, p_where_path text, p_manifest_where jsonb, p_manifest_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	collection	de4fd240f7cb57681ac6c142e70f405a
+manifest_verify(p_doc_id text)	collection	a41910b1b0d76c23f7491f74bae8e086
+plain_search_1024(p_query nexus.vector, p_collections text[], p_where jsonb, p_where_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	collection	f34ef83dfe27609374fca8718f7c7c64
+plain_search_384(p_query nexus.vector, p_collections text[], p_where jsonb, p_where_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	collection	cc5952339447c045cdd82c2ed6033fde
+plain_search_768(p_query nexus.vector, p_collections text[], p_where jsonb, p_where_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	collection	e85168a0664bfad6df4c7e1039e2e42b
+purge_trash(older_than interval)	collection	4828043e29aae45d719fe4dd1ce3072b
+quarantine_reattach_plan(p_tenant_id text, p_origin_collection text, p_quarantine_collection text, p_chashes text[], p_from_quarantine boolean)	collection,physical_collection	22875b1066e63162b3aa4011bb6103e2
+quarantine_restore_chunks(p_tenant_id text, p_origin_collection text, p_quarantine_collection text, p_chashes text[], p_actor text, p_source_audit_id bigint, p_dry_run boolean, p_reattach boolean)	collection	e3c1decd93a6ee1c44aa77a5ba37d354
+rdr229_restamp(p_table text)	collection,physical_collection,source_collection,superseded_by,target_collection	bd9067027af1e8e176aee57c15f08173
+reaper_expire_client_quarantine(p_tenant_id text, p_quarantine_collection text, p_origin_collection text, p_cutoff text, p_row_limit integer)	collection	4958c2863647bba7ed38dbfc6f1adbbb
+reaper_expire_quarantine(p_tenant_id text, p_quarantine_collection text, p_origin_collection text, p_cutoff text, p_row_limit integer)	collection	1b38bf5df4c0fcded5de36b85dbc774d
+reaper_quarantine_chunks(p_tenant_id text, p_collection text, p_quarantine_collection text, p_quarantined_at text, p_row_limit integer, p_grace interval, p_floor_fraction double precision, p_floor_min_chunks integer, p_dry_run boolean)	collection,superseded_by	eee942bb3f4d4cb92f3f6049eeedad97
+search_aspect_scoped_1024(p_query nexus.vector, p_collections text[], p_field text, p_pattern text, p_min_confidence double precision, p_where jsonb, p_manifest_where jsonb, p_manifest_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	collection	77f8fd3941f414860224c023a4cc61c8
+search_aspect_scoped_384(p_query nexus.vector, p_collections text[], p_field text, p_pattern text, p_min_confidence double precision, p_where jsonb, p_manifest_where jsonb, p_manifest_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	collection	c7ab8a88937713497aa5fee90f8ad3d6
+search_aspect_scoped_768(p_query nexus.vector, p_collections text[], p_field text, p_pattern text, p_min_confidence double precision, p_where jsonb, p_manifest_where jsonb, p_manifest_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	collection	59010362a2b01fd48df2a1fecec79a7e
+search_graph_hop_1024(p_query nexus.vector, p_seeds text[], p_collections text[], p_link_type text, p_depth integer, p_direction text, p_where jsonb, p_manifest_where jsonb, p_manifest_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	collection	b0da7bef1d3aa9d7b705436fb570b202
+search_graph_hop_384(p_query nexus.vector, p_seeds text[], p_collections text[], p_link_type text, p_depth integer, p_direction text, p_where jsonb, p_manifest_where jsonb, p_manifest_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	collection	5b9e4eb3f0ae35c1614b3f90b14414cd
+search_graph_hop_768(p_query nexus.vector, p_seeds text[], p_collections text[], p_link_type text, p_depth integer, p_direction text, p_where jsonb, p_manifest_where jsonb, p_manifest_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	collection	576cf0a0615d4dab163958b73567505d
+search_metadata_scoped_1024(p_query nexus.vector, p_collections text[], p_content_type text, p_author text, p_year integer, p_corpus text, p_subtree text, p_where jsonb, p_manifest_where jsonb, p_manifest_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	collection	492d5efde526f5c3f5a4e8e3fa62b01f
+search_metadata_scoped_384(p_query nexus.vector, p_collections text[], p_content_type text, p_author text, p_year integer, p_corpus text, p_subtree text, p_where jsonb, p_manifest_where jsonb, p_manifest_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	collection	d0812b6644f0685a283d0eda71ba082a
+search_metadata_scoped_768(p_query nexus.vector, p_collections text[], p_content_type text, p_author text, p_year integer, p_corpus text, p_subtree text, p_where jsonb, p_manifest_where jsonb, p_manifest_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	collection	16c64ec0da6223e9a01a86110f422026
+search_topic_scoped_1024(p_query nexus.vector, p_topic_label text, p_collection text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	collection	e6e355b9c51def2426456d018b0acc71
+search_topic_scoped_384(p_query nexus.vector, p_topic_label text, p_collection text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	collection	b05546fd99b67165fa277922294992ed
+search_topic_scoped_768(p_query nexus.vector, p_topic_label text, p_collection text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	collection	d0b78d8e65de1f4e717b8e74be59a3eb
+search_topic_set_1024(p_query nexus.vector, p_topic_ids bigint[], p_collection text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	collection	cf0d27679db55d39faf3e6e8cb5b477b
+search_topic_set_384(p_query nexus.vector, p_topic_ids bigint[], p_collection text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	collection	e8ed0d57a175d3fc4ff57f7693674478
+search_topic_set_768(p_query nexus.vector, p_topic_ids bigint[], p_collection text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	collection	e1d77fd1dae3c6dc8df4075f4fe20459
+stamp_chunks_on_manifest_delete()	collection	8e493f1626084eabe1d1d1d58e1c720e
+stamp_chunks_on_manifest_update()	collection	95ca6612198fc1ffaad310db51777dc8
+taxonomy_coverage_counts_1024(p_collection text)	collection	83a8554f15da281b59797361ce6e172b
+taxonomy_coverage_counts_384(p_collection text)	collection	58cfd464011d467800ef2f9bdd195ea7
+taxonomy_coverage_counts_768(p_collection text)	collection	68fab4a0348e71fbb3e83fdbdb9946c0
+taxonomy_unassigned_chashes_1024(p_collection text, p_limit integer, p_after text)	collection	02368d50032c355b262d98432e86fdd0
+taxonomy_unassigned_chashes_384(p_collection text, p_limit integer, p_after text)	collection	bdfbebfc3dd6523a29db9566bbbfe0aa
+taxonomy_unassigned_chashes_768(p_collection text, p_limit integer, p_after text)	collection	385991d139df8bb77f0693ae1f2db870
+text_gate_probe_1024(p_text text, p_collections text[], p_where jsonb, p_where_path text, p_cap integer, p_embedding_model text, p_tenant text)	collection	409ca749d523ebb88208279c6f875a14
+text_gate_probe_384(p_text text, p_collections text[], p_where jsonb, p_where_path text, p_cap integer, p_embedding_model text, p_tenant text)	collection	409ca749d523ebb88208279c6f875a14
+text_gate_probe_768(p_text text, p_collections text[], p_where jsonb, p_where_path text, p_cap integer, p_embedding_model text, p_tenant text)	collection	409ca749d523ebb88208279c6f875a14
+text_gate_probe_by_collection_1024(p_text text, p_collections text[], p_where jsonb, p_where_path text, p_cap integer, p_embedding_model text, p_tenant text)	collection	656c2bbd8a7df38c1b0a9b5b26b641fb
+text_gate_probe_by_collection_384(p_text text, p_collections text[], p_where jsonb, p_where_path text, p_cap integer, p_embedding_model text, p_tenant text)	collection	656c2bbd8a7df38c1b0a9b5b26b641fb
+text_gate_probe_by_collection_768(p_text text, p_collections text[], p_where jsonb, p_where_path text, p_cap integer, p_embedding_model text, p_tenant text)	collection	656c2bbd8a7df38c1b0a9b5b26b641fb
+text_gated_search_allowed_1024(p_query nexus.vector, p_query_text text, p_chashes bytea[], p_collections text[], p_where jsonb, p_where_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	collection	564b50a15f4104f05ca475fb001df016
+text_gated_search_allowed_384(p_query nexus.vector, p_query_text text, p_chashes bytea[], p_collections text[], p_where jsonb, p_where_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	collection	49c0249e0fd74bf36006129774304a07
+text_gated_search_allowed_768(p_query nexus.vector, p_query_text text, p_chashes bytea[], p_collections text[], p_where jsonb, p_where_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	collection	a490b2484974a7a6f1af15325dde3d6e
+text_gated_search_by_chash_1024(p_query nexus.vector, p_chashes bytea[], p_collections text[], p_where jsonb, p_where_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	collection	7edaa1c0213253721810eec321f4debc
+text_gated_search_by_chash_384(p_query nexus.vector, p_chashes bytea[], p_collections text[], p_where jsonb, p_where_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	collection	b4d3ebcb618ea04ce928c362262ad780
+text_gated_search_by_chash_768(p_query nexus.vector, p_chashes bytea[], p_collections text[], p_where jsonb, p_where_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	collection	b01d56abf376f806bf659a585738d0d0
+text_gated_search_hnsw_first_1024(p_query nexus.vector, p_query_text text, p_collections text[], p_where jsonb, p_where_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	collection	bcc32b523c9a0da8863abfb7fc15ff63
+text_gated_search_hnsw_first_384(p_query nexus.vector, p_query_text text, p_collections text[], p_where jsonb, p_where_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	collection	d0965afd5aa562b074501feecdce5b8e
+text_gated_search_hnsw_first_768(p_query nexus.vector, p_query_text text, p_collections text[], p_where jsonb, p_where_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	collection	062b16769dfd94394b28abfdc94b3f1e
+topics_doc_count_drift(p_tenant_id text)	collection	5e4dd09deb254664a2a5d0faa19be894
+topics_doc_count_recount_del()	collection	65984d0cb9fee98687a44b383f70e6bc
+topics_doc_count_recount_ins()	collection	93941080f1845484e312543237c3b843
+topics_recount_doc_count(p_tenant_id text, p_dry_run boolean)	collection	8ab306109ee6fd75e26c2c647da13c5e

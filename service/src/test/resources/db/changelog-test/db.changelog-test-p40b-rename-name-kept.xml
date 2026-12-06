@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    RDR-229 P4.0 stage B (nexus-p2m1x.34, G0 stage B routing IT, second pass): rename away every overload of the functions named in ${names}
+    (a comma-separated list of names in schema nexus), so a request that still reaches one of them fails with 42883 (undefined function) instead
+    of being counted by pg_stat_user_functions. That catches what the counter cannot: a LANGUAGE sql function the planner inlines runs without a
+    count. A rename keeps the function's oid, so a plan already built still runs it; the engine under test restarts after this, so every
+    statement it parses afterwards names the function by its old name and fails.
+    runAlways, idempotent, bookkeeping in its own table (PgContainerHelper#runSuperuserTestChangelog).
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="test-p40b-rename-name-kept" author="nexus-p2m1x.34" runAlways="true">
+        <sql splitStatements="false">
+DO $$
+DECLARE r record;
+BEGIN
+    FOR r IN SELECT p.oid::regprocedure AS sig, p.proname FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+             WHERE n.nspname = 'nexus' AND p.proname = ANY (string_to_array('${names}', ','))
+    LOOP
+        EXECUTE format('ALTER FUNCTION %s RENAME TO %I', r.sig, 'p40b_gone_' || r.proname);
+    END LOOP;
+END $$
+        </sql>
+    </changeSet>
+</databaseChangeLog>

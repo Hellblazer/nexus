@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    RDR-229 P4.0 stage B (nexus-p2m1x.34, G0 stage B routing IT): make every NEW session of this database count its function calls, so
+    pg_stat_user_functions shows which functions a request ran. track_functions is a superuser setting, so it is set on the database (a session
+    that opens after this inherits it; the engine under test restarts after, which opens a fresh pool). 'all' and not 'pl': most of the 41
+    name-kept functions are LANGUAGE sql, which 'pl' does not count (a plpgsql one is counted by both). An SQL function the planner inlines
+    leaves no count under either setting; the IT's second pass (the 41 renamed away) is what catches those.
+    runAlways, idempotent, bookkeeping in its own table (PgContainerHelper#runSuperuserTestChangelog).
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="test-p40b-track-functions" author="nexus-p2m1x.34" runAlways="true">
+        <sql splitStatements="false">
+DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET track_functions = ''all''', current_database()); END $$
+        </sql>
+    </changeSet>
+</databaseChangeLog>
