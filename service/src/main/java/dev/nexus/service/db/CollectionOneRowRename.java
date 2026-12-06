@@ -169,7 +169,7 @@ public final class CollectionOneRowRename implements OneRowRename {
         CollectionMint.refuseHeldTuple(ctx, tenant, newName, contentType, owner, own.value4(), own.value5(), own.value6(), "", gate3);
 
         CollectionRegistry.forgetWriteMemo(ctx);   // the tuple check above may have read a row; the tombstones repointed here are rows of the registry too
-        if (!RegistryLive.columnGone(ctx)) {
+        if (!RegistryLive.writeIdOnly(ctx)) {
             // the tombstones' label text follows the rename; they name the row by its id, which this rename keeps, and the column is
             // the one P4.1 drops: nothing to write once it is gone
             ctx.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.SUPERSEDED_BY, newName)

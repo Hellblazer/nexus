@@ -177,7 +177,7 @@ public final class CollectionIdReads {
     private static Field<String> byDatabase(Field<String> gated) {
         return CustomField.of(DSL.name("superseded_by"), SQLDataType.VARCHAR, ctx -> {
             if (ctx instanceof RenderContext) {
-                ctx.visit(RegistryLive.idOnly(ctx.configuration()) ? CatalogIdOnly.successor() : gated);
+                ctx.visit(RegistryLive.readIdOnly(ctx.configuration()) ? CatalogIdOnly.successor() : gated);
             }
         });
     }

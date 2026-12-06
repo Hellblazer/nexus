@@ -19,8 +19,9 @@ import java.util.List;
  * starts from, in the form this engine can run ({@link RegistryLive}).
  *
  * <p>Before the latch the select names {@code catalog_collections.superseded_by}. From the latch it never reads that column, which P4.1 drops: the row's
- * {@code supersededBy} value is derived from {@code superseded_by_id}, the successor's label by a join on the registry itself, a {@code #<id>} stand-in
- * when the successor's row is gone, and the empty string when the id is NULL (a live row). The record field it fills is named {@code superseded_by} in both
+ * {@code supersededBy} value is derived from {@code superseded_by_id}, the successor's label by a join on the registry itself, the marker
+ * {@link CollectionIdReads#NO_SUCCESSOR_LABEL} when the successor's row is gone or the row names itself (a retired collection with no live successor, as
+ * {@link CatalogIdOnly#successor} says on the wire), and the empty string when the id is NULL (a live row). The record field it fills is named {@code superseded_by} in both
  * forms, which is the name {@code rowOf} reads it by.
  */
 final class RegistryRowRead {
@@ -32,10 +33,11 @@ final class RegistryRowRead {
 
     /** {@code SELECT <the registry row's columns> FROM catalog_collections [LEFT JOIN its successor row]}, ready for the embedding-models join; {@code modelDimension} null leaves that column out. */
     static SelectJoinStep<Record> select(DSLContext ctx, Field<Integer> modelDimension) {
-        boolean idOnly = RegistryLive.idOnly(ctx);
+        boolean idOnly = RegistryLive.readIdOnly(ctx);
         Field<String> supersededBy = idOnly
             ? DSL.when(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull(), DSL.inline(""))
-                .otherwise(DSL.coalesce(SUCCESSOR.NAME, DSL.concat(DSL.inline("#"), CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.cast(String.class))))
+                .when(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.eq(CATALOG_COLLECTIONS.COLLECTION_ID), DSL.inline(CollectionIdReads.NO_SUCCESSOR_LABEL))
+                .otherwise(DSL.coalesce(SUCCESSOR.NAME, DSL.inline(CollectionIdReads.NO_SUCCESSOR_LABEL)))
                 .as("superseded_by")
             : CATALOG_COLLECTIONS.SUPERSEDED_BY;
         List<Field<?>> columns = new ArrayList<>(List.of(

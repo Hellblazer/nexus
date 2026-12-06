@@ -1177,7 +1177,7 @@ public final class CompletionCheck {
     /** As above with the column's presence and the CHECK's {@code convalidated} (null: the CHECK is absent) already read. */
     private static boolean registryIdOnly(DSLContext ctx, Set<String> tables, boolean supersededByColumn, Boolean checkValidated) {
         // the rule is RegistryLive's alone; this holds only the census one evaluation already read
-        return dev.nexus.service.db.RegistryLive.idOnly(tables.contains(REGISTRY_TABLE), supersededByColumn, Boolean.TRUE.equals(checkValidated),
+        return dev.nexus.service.db.RegistryLive.readIdOnly(tables.contains(REGISTRY_TABLE), supersededByColumn, Boolean.TRUE.equals(checkValidated),
             () -> readLatch(ctx, tables, GATE3).isPresent());
     }
 

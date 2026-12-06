@@ -115,7 +115,7 @@ class OneRowRenamePost5Test {
 
     @Test
     void theStoreIsTheP41Shape() {
-        assertThat(this.<Boolean>su(ctx -> RegistryLive.columnGone(ctx))).as("setup: superseded_by is gone, and the database says so").isTrue();
+        assertThat(this.<Boolean>su(ctx -> RegistryLive.writeIdOnly(ctx))).as("setup: superseded_by is gone, and the database says so").isTrue();
     }
 
     private CollectionOneRowRename.Outcome rename(String from, String to) {

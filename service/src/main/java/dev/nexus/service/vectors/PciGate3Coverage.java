@@ -206,7 +206,7 @@ final class PciGate3Coverage implements CompletionCheck.Gate3Source {
             // RDR-229 P4.0 stage B (nexus-p2m1x.34): two arms. A tombstone is read as one by superseded_by_id once superseded_by is gone (P4.1 step 5
             // drops it) or its CHECK is VALID behind the latch (the two then agree); before that, by superseded_by as before. The superseded_by arm
             // runs only before the latch or while the column exists, so a store past the drop never names it.
-            if (dev.nexus.service.db.RegistryLive.idOnly(ctx)) {
+            if (dev.nexus.service.db.RegistryLive.readIdOnly(ctx)) {
                 ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.COLLECTION_ID, CATALOG_COLLECTIONS.LIFECYCLE_STATE,
                         CATALOG_COLLECTIONS.SUPERSEDED_BY_ID)
                     .from(CATALOG_COLLECTIONS)

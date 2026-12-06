@@ -171,7 +171,7 @@ class RegistryLiveFormTest {
 
     @Test @Order(1)
     void unlatched_theUnstampedTombstoneIsNotLive_underEitherForm() {
-        assertThat(this.<Boolean>su(ctx -> RegistryLive.idOnly(ctx))).as("no latch row, no CHECK: the two-column form").isFalse();
+        assertThat(this.<Boolean>su(ctx -> RegistryLive.readIdOnly(ctx))).as("no latch row, no CHECK: the two-column form").isFalse();
         assertThat(liveIds()).as("notSuperseded").containsExactly(liveId, otherId);
         assertThat(liveIdsByAlias()).as("CollectionIds.live over an alias").containsExactly(liveId, otherId);
     }
@@ -221,7 +221,7 @@ class RegistryLiveFormTest {
         su(ctx -> ctx.insertInto(LATCH).columns(LATCH_GATE, DSL.field(DSL.name("latched_at"), OffsetDateTime.class), DSL.field(DSL.name("engine_version"), String.class))
             .values("gate3", OffsetDateTime.now(), "test").execute());
         RegistryLive.resetForTest();
-        assertThat(this.<Boolean>su(ctx -> RegistryLive.idOnly(ctx))).isFalse();
+        assertThat(this.<Boolean>su(ctx -> RegistryLive.readIdOnly(ctx))).isFalse();
         assertThat(liveIds()).containsExactly(liveId, otherId);
         assertThat(CollectionRegistry.lookup(scope, TENANT, SHARED).collectionId()).isEqualTo(liveId);
     }
@@ -241,23 +241,24 @@ class RegistryLiveFormTest {
             return null;
         });
         RegistryLive.resetForTest();
-        assertThat(this.<Boolean>su(ctx -> RegistryLive.idOnly(ctx))).isFalse();
+        assertThat(this.<Boolean>su(ctx -> RegistryLive.readIdOnly(ctx))).isFalse();
         assertThat(liveIds()).containsExactly(liveId, otherId);
     }
 
     /** The latch row and the CHECK valid: the id alone decides. Reached by the bounded re-read, with no reset. */
     @Test @Order(8)
     void fromTheLatchWithAValidCheck_theIdAloneDecides() throws Exception {
-        assertThat(this.<Boolean>su(ctx -> RegistryLive.idOnly(ctx))).as("read just now, and false").isFalse();
+        assertThat(this.<Boolean>su(ctx -> RegistryLive.readIdOnly(ctx))).as("read just now, and false").isFalse();
         su(ctx -> {
             setValidated(ctx, true);   // what VALIDATE CONSTRAINT leaves
             return null;
         });
         long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
-        while (!this.<Boolean>su(ctx -> RegistryLive.idOnly(ctx)) && System.nanoTime() < deadline) {
+        while (!this.<Boolean>su(ctx -> RegistryLive.readIdOnly(ctx)) && System.nanoTime() < deadline) {
             Thread.sleep(100);
         }
-        assertThat(this.<Boolean>su(ctx -> RegistryLive.idOnly(ctx))).as("the re-read of a false answer finds the valid CHECK within the bound").isTrue();
+        assertThat(this.<Boolean>su(ctx -> RegistryLive.readIdOnly(ctx))).as("the re-read of a false answer finds the valid CHECK within the bound").isTrue();
+        assertThat(this.<Boolean>su(ctx -> RegistryLive.writeIdOnly(ctx))).as("reads go by the id, but the column and its CHECK are still there: writers keep writing both").isFalse();
         assertThat(liveIds()).containsExactly(liveId, otherId);
         assertThat(liveIdsByAlias()).containsExactly(liveId, otherId);
         assertThat(CollectionRegistry.lookup(scope, TENANT, SHARED).collectionId()).isEqualTo(liveId);
@@ -269,6 +270,7 @@ class RegistryLiveFormTest {
     @Test @Order(9)
     void onceTrueItStaysTrue() {
         su(ctx -> ctx.deleteFrom(LATCH).execute());
-        assertThat(this.<Boolean>su(ctx -> RegistryLive.idOnly(ctx))).isTrue();
+        assertThat(this.<Boolean>su(ctx -> RegistryLive.readIdOnly(ctx))).isTrue();
+        assertThat(this.<Boolean>su(ctx -> RegistryLive.writeIdOnly(ctx))).as("still: the column is there").isFalse();
     }
 }

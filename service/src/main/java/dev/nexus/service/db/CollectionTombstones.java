@@ -102,7 +102,7 @@ public final class CollectionTombstones {
         // the tombstones that name either label: by the text before the latch, by the id of the rows of those labels from it (P4.1 drops superseded_by, and
         // this runs only past the latch, so the database says which form it can run: RegistryLive)
         org.jooq.Condition rows = CATALOG_COLLECTIONS.NAME.in(oldName, newName)
-            .or(RegistryLive.idOnly(ctx) ? CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.in(named) : CATALOG_COLLECTIONS.SUPERSEDED_BY.in(oldName, newName))
+            .or(RegistryLive.readIdOnly(ctx) ? CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.in(named) : CATALOG_COLLECTIONS.SUPERSEDED_BY.in(oldName, newName))
             .or(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.in(ctx.select(target.COLLECTION_ID).from(target)
                 .where(target.TENANT_ID.eq(tenant).and(target.NAME.eq(newName)))));
         if (sourceId != null) {
@@ -330,7 +330,7 @@ public final class CollectionTombstones {
     static int repointTombstonesNaming(DSLContext ctx, String tenant, java.util.Collection<String> names) {
         if (names.isEmpty()) return 0;
         // once P4.1 has dropped superseded_by a tombstone names its successor by id alone and carries no label text to repoint
-        if (RegistryLive.columnGone(ctx)) return 0;
+        if (RegistryLive.writeIdOnly(ctx)) return 0;
         WriteRegistryMemo.forget(ctx);
         var s = CATALOG_COLLECTIONS.as("reg");
         Field<Long> registered = DSL.field(DSL.select(s.COLLECTION_ID).from(s)
@@ -456,6 +456,6 @@ public final class CollectionTombstones {
      * repair is by id alone (a label can name two rows); once P4.1 drops the column there is no text to read.
      */
     private static boolean preStampByName(DSLContext ctx, Gate3 gate3) {
-        return !gate3.holds() && !RegistryLive.columnGone(ctx);
+        return !gate3.holds() && !RegistryLive.writeIdOnly(ctx);
     }
 }

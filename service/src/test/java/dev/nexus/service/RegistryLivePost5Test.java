@@ -123,10 +123,11 @@ class RegistryLivePost5Test {
     /** A POST5 store with no binding at all gets the id-only form, on each way a statement reaches the database. */
     @Test
     void aStoreWithNoBindingGetsTheIdOnlyForm_onADataSourceAndOnAConnection() {
-        assertThat(this.<Boolean>su(ctx -> RegistryLive.idOnly(ctx))).as("a plain connection").isTrue();
-        assertThat(scope.<Boolean>withTenant(TENANT, ctx -> RegistryLive.idOnly(ctx))).as("a tenant scope's transaction").isTrue();
+        assertThat(this.<Boolean>su(ctx -> RegistryLive.readIdOnly(ctx))).as("a plain connection").isTrue();
+        assertThat(this.<Boolean>su(ctx -> RegistryLive.writeIdOnly(ctx))).as("the column is gone: writers write the id alone").isTrue();
+        assertThat(scope.<Boolean>withTenant(TENANT, ctx -> RegistryLive.readIdOnly(ctx))).as("a tenant scope's transaction").isTrue();
         DSLContext overDataSource = DSL.using(svcDs, SQLDialect.POSTGRES);
-        assertThat(RegistryLive.idOnly(overDataSource)).as("a DataSource").isTrue();
+        assertThat(RegistryLive.readIdOnly(overDataSource)).as("a DataSource").isTrue();
         // the statement the readers build is rendered by the database it runs on: no column that is not there
         String sql = su(ctx -> ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS).where(CollectionRegistry.notSuperseded()).getSQL());
         assertThat(sql).contains("superseded_by_id").doesNotContain("\"superseded_by\"");

@@ -57,7 +57,7 @@ class RegistryLiveSingleDefinitionScanTest {
         Map.entry("dev/nexus/service/db/CatalogIdStamps.java", new Allowed(1,
             "the stamp writer's value expression for superseded_by_id (a SET value, not a predicate); P4.1 A3b (marlowe) retires it with the column")),
         Map.entry("dev/nexus/service/db/CollectionOneRowRename.java", new Allowed(1,
-            "the tombstone label repoint, a writer guarded by RegistryLive.columnGone; P4.1 A3b (marlowe)")),
+            "the tombstone label repoint, a writer guarded by RegistryLive.writeIdOnly; P4.1 A3b (marlowe)")),
         Map.entry("dev/nexus/service/db/CollectionTombstones.java", new Allowed(3,
             "writers and the parity diagnostic: stampTombstone's row-just-written guard, repointTombstonesNaming's not-yet-stamped arm (both read the text"
                 + " column they write) and invariantViolations, the two-column parity check no main code calls; P4.1 A3b (marlowe)")),
@@ -105,6 +105,63 @@ class RegistryLiveSingleDefinitionScanTest {
         // the definition itself is out of the scan; nothing else is
         assertThat(OWN).isEqualTo("dev/nexus/service/db/RegistryLive.java");
         assertThat(MAIN.resolve(OWN)).as("the definition's path is current").exists();
+    }
+
+    /**
+     * RDR-229 P4.0 (linda's ruling, corrected): {@link RegistryLive#readIdOnly} (a latch row and a VALID CHECK, or the column gone) says reads may go by the id
+     * alone; {@link RegistryLive#writeIdOnly} (the column gone, nothing else) says writers may stop writing the name. A writer on the read signal would
+     * leave a new tombstone with its name set and its id NULL, or stop maintaining a name the readers read. Each signal's call sites are a closed list: a
+     * writer on the first list, or a reader on the second, is the defect.
+     */
+    private static final Map<String, String> READERS = new TreeMap<>(Map.of(
+        "dev/nexus/service/vectors/PciGate3Coverage.java", "the coverage check's own registry form",
+        "dev/nexus/service/vectors/PciIdBuilds.java", "the build's registry form",
+        "dev/nexus/service/db/CollectionIdReads.java", "the successor CASE picks the id-only expression the readers use",
+        "dev/nexus/service/db/RegistryRowRead.java", "the registry row's derived text",
+        "dev/nexus/service/db/CollectionTombstones.java", "lockRowsOfOneRowRename: which rows a rename locks, a read",
+        "dev/nexus/service/datamove/CompletionCheck.java", "the completion check's census decides through the rule, a read"));
+
+    private static final Map<String, String> WRITERS = new TreeMap<>(Map.of(
+        "dev/nexus/service/db/CollectionOneRowRename.java", "the tombstone label repoint: nothing to write once the column is gone",
+        "dev/nexus/service/db/CollectionTombstones.java", "repointTombstonesNaming and preStampByName: the name column's maintenance"));
+
+    @Test
+    void theReadSignalAndTheWriteSignalEachHaveTheirOwnClosedListOfCallers() throws IOException {
+        Pattern read = Pattern.compile("RegistryLive\\s*\\.\\s*readIdOnly\\s*\\(");
+        Pattern write = Pattern.compile("RegistryLive\\s*\\.\\s*writeIdOnly\\s*\\(");
+        assertThat(count(read, "RegistryLive.readIdOnly(ctx)")).as("planted read").isEqualTo(1);
+        assertThat(count(write, "// RegistryLive.writeIdOnly(ctx)")).as("a comment is not a call").isZero();
+
+        Map<String, Integer> readers = new TreeMap<>();
+        Map<String, Integer> writers = new TreeMap<>();
+        try (Stream<Path> walk = Files.walk(MAIN)) {
+            for (Path p : (Iterable<Path>) walk.filter(f -> f.toString().endsWith(".java")).sorted()::iterator) {
+                String rel = MAIN.relativize(p).toString();
+                if (rel.equals(OWN)) {
+                    continue;
+                }
+                String source = Files.readString(p);
+                int r = count(read, source);
+                int w = count(write, source);
+                if (r > 0) {
+                    readers.put(rel, r);
+                }
+                if (w > 0) {
+                    writers.put(rel, w);
+                }
+            }
+        }
+        assertThat(readers.keySet()).as("the read signal's callers").containsExactlyInAnyOrderElementsOf(READERS.keySet());
+        assertThat(writers.keySet()).as("the write signal's callers").containsExactlyInAnyOrderElementsOf(WRITERS.keySet());
+    }
+
+    private static int count(Pattern shape, String source) {
+        Matcher m = shape.matcher(COMMENTS.matcher(source).replaceAll(""));
+        int n = 0;
+        while (m.find()) {
+            n++;
+        }
+        return n;
     }
 
     private static int count(String source) {

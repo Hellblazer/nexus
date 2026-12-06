@@ -102,20 +102,23 @@ public final class RegistryLive {
     }
 
     /** Whether registry liveness is read by {@code superseded_by_id} alone on the database {@code ctx} runs against (cached; see the class comment). */
-    public static boolean idOnly(DSLContext ctx) {
-        return idOnly(ctx.configuration());
+    public static boolean readIdOnly(DSLContext ctx) {
+        return readIdOnly(ctx.configuration());
     }
 
-    /** As {@link #idOnly(DSLContext)}, over a configuration. */
-    public static boolean idOnly(Configuration configuration) {
+    /** As {@link #readIdOnly(DSLContext)}, over a configuration. */
+    public static boolean readIdOnly(Configuration configuration) {
         return form(configuration) != Form.TWO_COLUMN;
     }
 
     /**
-     * Whether the {@code superseded_by} column is gone from the database {@code ctx} runs against (P4.1 has run): a write that keeps the column's text
-     * current has nothing to write. Until then the column is maintained beside the id, even where reads go by the id alone.
+     * Whether a registry writer may write {@code superseded_by_id} alone: the {@code superseded_by} column is gone, and nothing else. Not
+     * {@link #readIdOnly(DSLContext)}: with the latch row and a VALID CHECK reads go by the id alone, but the column is still there and the CHECK
+     * {@value #SUPERSEDED_BY_CHECK} ties it to the id both ways, so writers keep writing both columns until the column drops. A writer that stopped
+     * earlier would leave a new tombstone with its name set and its id NULL, read as live by the id; and with the CHECK gone by hand the same
+     * writer would leave readers on a name nobody maintains. Both decisions come from the same cached database read.
      */
-    public static boolean columnGone(DSLContext ctx) {
+    public static boolean writeIdOnly(DSLContext ctx) {
         return form(ctx.configuration()) == Form.NO_COLUMN;
     }
 
@@ -225,7 +228,7 @@ public final class RegistryLive {
     /**
      * The rule itself, the one place it is written: no registry table is the two-column form; no {@code superseded_by} column is the id alone
      * ({@link Form#NO_COLUMN}); otherwise the id alone only when {@code checkValid} and the latch row is there. {@code latchRowPresent} is asked last.
-     * The completion check, which holds its own table census for one evaluation, decides through this too ({@link #idOnly(boolean, boolean, boolean, BooleanSupplier)}).
+     * The completion check, which holds its own table census for one evaluation, decides through this too ({@link #readIdOnly(boolean, boolean, boolean, BooleanSupplier)}).
      */
     static Form rule(boolean registryPresent, boolean columnPresent, boolean checkValid, BooleanSupplier latchRowPresent) {
         if (!registryPresent) {
@@ -238,7 +241,7 @@ public final class RegistryLive {
     }
 
     /** {@link #rule} as a boolean, for a reader that has already read the registry's state (the completion check's census): not an independent definition. */
-    public static boolean idOnly(boolean registryPresent, boolean columnPresent, boolean checkValid, BooleanSupplier latchRowPresent) {
+    public static boolean readIdOnly(boolean registryPresent, boolean columnPresent, boolean checkValid, BooleanSupplier latchRowPresent) {
         return rule(registryPresent, columnPresent, checkValid, latchRowPresent) != Form.TWO_COLUMN;
     }
 
@@ -269,7 +272,7 @@ public final class RegistryLive {
             if (!(ctx instanceof RenderContext)) {
                 return;   // the bind pass: neither form carries a bind value
             }
-            ctx.visit(idOnly(ctx.configuration())
+            ctx.visit(readIdOnly(ctx.configuration())
                 ? c.SUPERSEDED_BY_ID.isNull()
                 : c.SUPERSEDED_BY.eq(DSL.inline("")).and(c.SUPERSEDED_BY_ID.isNull()));
         });

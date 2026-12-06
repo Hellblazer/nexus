@@ -191,7 +191,7 @@ final class PciIdBuilds {
     static List<RegistryRow> registry(DSLContext tx, String tenant, String model) {
         // RDR-229 P4.0 stage B (nexus-p2m1x.34): two arms (see PciGate3Coverage#registry). The planner reads the value only as empty or not, so the
         // id's text stands for the name's. The superseded_by arm runs only before the latch or while the column exists.
-        if (dev.nexus.service.db.RegistryLive.idOnly(tx)) {
+        if (dev.nexus.service.db.RegistryLive.readIdOnly(tx)) {
             return tx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.LIFECYCLE_STATE, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID,
                     CATALOG_COLLECTIONS.COLLECTION_ID)
                 .from(CATALOG_COLLECTIONS)
