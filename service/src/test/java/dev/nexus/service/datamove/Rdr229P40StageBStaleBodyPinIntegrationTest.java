@@ -35,8 +35,9 @@ import java.util.TreeSet;
  *
  * <p><b>What is pinned.</b> {@link Rdr229PostDropSchemaFixture#staleBodies}: the plpgsql and sql functions of schema {@code nexus} whose source
  * (comments and RAISE statements removed) names a drop-list column the applied shape dropped. A candidate list, not proof that a statement fails
- * (a name that also lives on a table the shape keeps is listed too). It counts 82 functions at POST2 and 86 at POST5 on the base this was written on;
- * the resource files hold the exact lists. Among them, by name, the two groups the ruling names, which this test asserts are on the list at both shapes:
+ * (a name that also lives on a table the shape keeps is listed too). On the base this was written on (59304fc659) it counts 91 functions at POST2 and
+ * 86 at POST5, as observed by the lab-remote run of this class; the brief's figure from {@code staleBodies()} was 82 at POST2 and 86 at POST5, so the
+ * POST2 list holds nine more than that count (POST5 matches). The pin is what the base holds; the resource files hold the exact lists. Among them, by name, the two groups the ruling names, which this test asserts are on the list at both shapes:
  * <ul>
  *   <li>the manifest statement triggers on {@code catalog_document_chunks} ({@code clear_orphaned_on_manifest_insert},
  *       {@code stamp_chunks_on_manifest_delete}, {@code stamp_chunks_on_manifest_update}), which plan their body even for a zero-row statement;</li>
@@ -44,6 +45,11 @@ import java.util.TreeSet;
  *       {@code gc_restore_rereferenced}, {@code gc_restore_rereferenced_bounded}).</li>
  * </ul>
  * At POST2 the list also holds the eleven tables' W-B name-from-id functions, which POST2 still carries and step 4 drops; they leave the list at POST5.
+ *
+ * <p><b>Rows that change when Phase C lands</b> (tamsin, nexus-p2m1x.35): the md5 of {@code rdr229_restamp} (POST2 {@code bd9067027af1e8e176aee57c15f08173}, and
+ * its POST5 row) and the POST5 md5s of {@code catalog_documents_owner_to_collection}, {@code catalog_reconcile_commit}, {@code document_restore} and
+ * {@code document_trash} all change when Phase C's redefinitions land. The rows stay in the pin; only their md5 changes. Whichever of stage B and
+ * Phase C lands second regenerates those rows (procedure below) and names the changeset in its commit.
  *
  * <p><b>The pin files</b> ({@code rdr229/p40b-stale-bodies-post2.tsv}, {@code -post5.tsv}): {@code identity<TAB>columns<TAB>md5 of the source}, sorted by
  * identity. A change to the set or to a row fails with the three differences named (appeared, gone, changed). To regenerate after a body is
