@@ -24,6 +24,7 @@ _FILES = (
     _ROOT / "db/changelog/vectors-088-rdr229-p41-id-not-null.xml",
     _ROOT / "db/changelog/vectors-090-rdr229-p41-name-from-id-triggers.xml",
     _ROOT / "db/changelog/vectors-094-rdr229-p41-step4-continue.xml",
+    _ROOT / "db/changelog/vectors-095-rdr229-p41-step5-registry.xml",
 )
 _LIST = _ROOT / "db/rdr229/p41-continue-changesets.txt"
 _CONTINUE = re.compile(r'<preConditions onFail="CONTINUE" onError="CONTINUE"[^>]*>\s*<sqlCheck expectedResult="(\d)">(.*?)</sqlCheck>', re.S)

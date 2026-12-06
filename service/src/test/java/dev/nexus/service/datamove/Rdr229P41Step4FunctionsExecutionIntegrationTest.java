@@ -6,7 +6,6 @@ import static dev.nexus.service.jooq.nexus.Tables.ASSIGN_FROM_CHASHES_1024;
 import static dev.nexus.service.jooq.nexus.Tables.ASSIGN_FROM_CHASHES_384;
 import static dev.nexus.service.jooq.nexus.Tables.ASSIGN_FROM_CHASHES_768;
 import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
-import static dev.nexus.service.jooq.nexus.Tables.DATA_MOVES;
 import static dev.nexus.service.jooq.nexus.Tables.TAXONOMY_CENTROIDS;
 import static dev.nexus.service.jooq.nexus.Tables.TOPICS;
 import static dev.nexus.service.jooq.nexus.Tables.TOPICS_DOC_COUNT_DRIFT;
@@ -73,7 +72,6 @@ import java.util.TreeMap;
 class Rdr229P41Step4FunctionsExecutionIntegrationTest {
 
     private static final String SCHEMA = "nexus";
-    private static final String DROP = "rdr229-p41-drop";
     private static final String TENANT = "p41x";
     private static final String OTHER_TENANT = "p41x-other";
     private static final int[] DIMS = {384, 768, 1024};
@@ -572,12 +570,9 @@ class Rdr229P41Step4FunctionsExecutionIntegrationTest {
         return out;
     }
 
+    /** The drop move and the name-key drop move, both complete: step 5 (vectors-095, on the same restart list) applies at the one boot only with both. */
     private static void plantTheCompletedDropMove(DSLContext ctx) {
-        ctx.insertInto(DATA_MOVES).set(DATA_MOVES.LABEL, DROP).set(DATA_MOVES.TEMPLATE, "the template text of a move")
-            .set(DATA_MOVES.DRIVING_SCHEMA, "nexus").set(DATA_MOVES.DRIVING_TABLE, "chunks").set(DATA_MOVES.CHUNK_SIZE, 1000)
-            .set(DATA_MOVES.SLEEP_MS, 50).set(DATA_MOVES.STATEMENT_TIMEOUT_MS, 1400)
-            .set(DATA_MOVES.VERIFICATION, "the verification query of a move").set(DATA_MOVES.CHANGESET_ID, "engine:" + DROP + ":test")
-            .set(DATA_MOVES.COMPLETED_AT, OffsetDateTime.now()).execute();
+        P41Step5Support.plantTheCompletedDropMove(ctx);
     }
 
     private static void migrate(Store s) throws Exception {

@@ -920,7 +920,9 @@ def test_the_p35b_continue_list_is_allowed_pending_on_a_fresh_boot_when_the_tree
 _P41_STEP4_WAITS = [f"rdr229-p41-step4-{t}" for t in (
     "taxonomy_centroids", "document_aspects", "topics", "taxonomy_meta", "document_highlights", "canary_query_ring", "catalog_documents",
     "chash_remap", "pdf_pipeline", "reembed_jobs")]
-_P41_VALIDATE_WAITS = [f"vectors-088-{n}" for n in (13, 14, 15, 16, 17, 18, 19, 21)] + _P41_STEP4_WAITS
+# then step 5's registry changeset (Phase F, vectors-095), which waits for the drop move and for step 4
+_P41_STEP5_WAITS = ["rdr229-p41-step5-catalog_collections"]
+_P41_VALIDATE_WAITS = [f"vectors-088-{n}" for n in (13, 14, 15, 16, 17, 18, 19, 21)] + _P41_STEP4_WAITS + _P41_STEP5_WAITS
 
 
 def test_the_p41_a1_validate_waits_are_allowed_pending_on_a_fresh_boot() -> None:

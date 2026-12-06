@@ -24,3 +24,6 @@ rdr229-p41-step4-catalog_documents
 rdr229-p41-step4-chash_remap
 rdr229-p41-step4-pdf_pipeline
 rdr229-p41-step4-reembed_jobs
+
+# Phase F (nexus-p2m1x.35): step 5's registry changeset of vectors-095, which applies at the same boot as step 4's, after it
+rdr229-p41-step5-catalog_collections

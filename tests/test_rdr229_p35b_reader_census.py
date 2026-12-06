@@ -84,11 +84,30 @@ def _dispositions() -> dict[tuple[str, str, str], tuple[str, str]]:
     return out
 
 
+_STEP5_DROP_LIST = _REPO / "service" / "src" / "test" / "resources" / "rdr229" / "p41-step5-drop-list.tsv"
+
+
+_STEP4_FILE = _REPO / "service" / "src" / "main" / "resources" / "db" / "changelog" / "vectors-094-rdr229-p41-step4-continue.xml"
+
+
+def _step5_dropped() -> set[str]:
+    """``nexus.<name>`` of every function the P4.1 changesets drop: vectors-095's frozen list of 44 overloads (step 5) and the
+    ``<table>_name_from_id`` functions vectors-094 drops with each name column (step 4). Their dispositions rows stay: the
+    drop pin (Rdr229P41Step5FunctionDropPinTest) and the Java dispositions readers still name them."""
+    names = {"nexus." + ln.split("(")[0] for ln in _STEP5_DROP_LIST.read_text().splitlines() if ln and not ln.startswith("#")}
+    assert len(names) >= 41, f"non-vacuity: only {len(names)} dropped function names read from the step-5 drop list"
+    step4 = set(re.findall(r"DROP\s+FUNCTION\s+IF\s+EXISTS\s+(nexus\.\w+_name_from_id)\(", _STEP4_FILE.read_text(), re.I))
+    assert len(step4) >= 11, f"non-vacuity: only {len(step4)} name_from_id functions read from vectors-094"
+    return names | {n.lower() for n in step4}
+
+
 def test_every_census_reader_has_a_disposition_and_every_disposition_a_reader():
     readers = {(r[0], r[1], r[4]) for r in _rows()}
     disp = _dispositions()
     missing = sorted(readers - disp.keys())
-    stale = sorted(disp.keys() - readers)
+    # a function vectors-095 drops leaves the census; its rows stay (D8 needs the six-argument signature on record), pinned both ways by
+    # Rdr229P41Step5FunctionDropPinTest
+    stale = sorted(k for k in disp.keys() - readers if not (k[0] == "function" and k[1] in _step5_dropped()))
     assert not missing, f"{len(missing)} census readers have no disposition, e.g. {missing[:10]}"
     assert not stale, f"{len(stale)} dispositions name no census reader: {stale[:10]}"
 
@@ -106,10 +125,12 @@ def _sql_writers() -> set[str]:
     return out
 
 
-def _rule_breaches(dispositions, forms, parses, writers=frozenset()) -> list[str]:
+def _rule_breaches(dispositions, forms, parses, writers=frozenset(), skip_dropped=False) -> list[str]:
     out = []
     for (kind, obj, col), (disposition, reason) in sorted(dispositions.items()):
         where = f"{kind} {obj} {col}"
+        if skip_dropped and kind == "function" and obj in _step5_dropped():
+            continue   # dropped by vectors-095: no census row, so no form to check the rule against; the drop pin owns these rows
         if disposition not in _VOCABULARY:
             out.append(f"{where}: {disposition!r} is not one of {sorted(_VOCABULARY)}")
         elif disposition == "label-kept" and col != "catalog_collections.name" and not col.startswith("metadata."):
@@ -148,7 +169,7 @@ def test_each_disposition_keeps_its_rule():
     rows = _rows()
     forms = {(r[0], r[1]): r[5] for r in rows}
     parses = {(r[0], r[1]): r[6] for r in rows}
-    assert _rule_breaches(_dispositions(), forms, parses, _sql_writers()) == []
+    assert _rule_breaches(_dispositions(), forms, parses, _sql_writers(), skip_dropped=True) == []
 
 
 def test_the_rules_refuse_what_they_name():
@@ -257,7 +278,10 @@ def test_a_both_or_id_disposition_names_an_object_p35b_redefines():
 # 147 -> 136 (RDR-229 P4.1 step 4, vectors-094, nexus-p2m1x.35): the step drops eleven of those <table>_name_from_id functions (aspect_extraction_queue,
 # canary_query_ring, catalog_documents, chash_remap, document_aspects, document_highlights, pdf_pipeline, reembed_jobs, taxonomy_centroids,
 # taxonomy_meta, topics) with the name columns they stamp; the drop accounts for the whole delta (39 census rows, 11 objects).
-_LIVE_NAME_READERS_PIN = 136
+# 136 -> 92 (RDR-229 P4.1 step 5, Phase F, nexus-p2m1x.35): vectors-095 drops 44 overloads (the 41 name-kept and no-caller functions and the three
+# D8 taxonomy_ann_query text ones); the census scanner honours a DROP by name, so 44 objects leave the live set. What is left (92) is the name arm
+# the registry key swap and the later steps remove.
+_LIVE_NAME_READERS_PIN = 92
 
 
 def test_the_live_name_readers_are_pinned_for_p41_to_lower():
