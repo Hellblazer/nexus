@@ -54,14 +54,15 @@ class Rdr229P41CollectionRenameWritersTest extends AtomicWriteTestBase {
     }
 
     private long live(String name) throws Exception {
-        return su(ctx -> {
+        su(ctx -> {
             ctx.insertInto(CATALOG_COLLECTIONS)
                 .set(CATALOG_COLLECTIONS.TENANT_ID, TENANT).set(CATALOG_COLLECTIONS.NAME, name)
                 .set(CATALOG_COLLECTIONS.CONTENT_TYPE, "knowledge").set(CATALOG_COLLECTIONS.OWNER_ID, "own-" + seq.incrementAndGet())
                 .set(CATALOG_COLLECTIONS.EMBEDDING_MODEL, MODEL).set(CATALOG_COLLECTIONS.MODEL_VERSION, "v1")
                 .set(CATALOG_COLLECTIONS.LIFECYCLE_STATE, "live").execute();
-            return idOf(name);
+            return null;
         });
+        return idOf(name);
     }
 
     private long idOf(String name) throws Exception {

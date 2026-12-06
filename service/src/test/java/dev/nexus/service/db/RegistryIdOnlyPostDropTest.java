@@ -18,13 +18,14 @@ class RegistryIdOnlyPostDropTest {
     void whenTheColumnIsGoneTheAnswerIsIdOnly_whateverTheLatchRow() throws Exception {
         RegistryIdOnly.forgetForTests();
         try (PostDropWriterEnv world = PostDropWriterEnv.startBare()) {
-            assertThat(world.su(ctx -> ctx.fetchExists(org.jooq.impl.DSL.table(org.jooq.impl.DSL.name("nexus", "rdr229_gate_latch")))))
-                .as("the fixture shapes the store with no latch row").isFalse();
+            Boolean latchRow = world.su(ctx -> ctx.fetchExists(org.jooq.impl.DSL.table(org.jooq.impl.DSL.name("nexus", "rdr229_gate_latch"))));
+            assertThat(latchRow).as("the fixture shapes the store with no latch row").isFalse();
             assertThat(world.scope.withTenant("a3b-idonly", RegistryIdOnly::now)).isTrue();
             // and a live registry row is written and read by id alone
             long id = world.registry("a3b-idonly", "knowledge__a3bidonly__minilm-l6-v2-384__v1", "idonly-owner");
-            assertThat(world.su(ctx -> ctx.select(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID).from(CATALOG_COLLECTIONS)
-                .where(CATALOG_COLLECTIONS.COLLECTION_ID.eq(id)).fetchOne(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID))).isNull();
+            Long successor = world.su(ctx -> ctx.select(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID).from(CATALOG_COLLECTIONS)
+                .where(CATALOG_COLLECTIONS.COLLECTION_ID.eq(id)).fetchOne(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID));
+            assertThat(successor).isNull();
         }
     }
 }

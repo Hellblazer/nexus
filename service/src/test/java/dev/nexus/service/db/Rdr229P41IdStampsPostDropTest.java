@@ -129,9 +129,10 @@ class Rdr229P41IdStampsPostDropTest {
             .where(CATALOG_DOCUMENTS.TENANT_ID.eq(TENANT)).and(CATALOG_DOCUMENTS.TUMBLER.eq(doc)).execute());
 
         assertThat(n).isEqualTo(1);
-        assertThat(world.su(ctx -> ctx.select(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID).from(CATALOG_DOCUMENTS)
+        Long stored = world.su(ctx -> ctx.select(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID).from(CATALOG_DOCUMENTS)
             .where(CATALOG_DOCUMENTS.TENANT_ID.eq(TENANT)).and(CATALOG_DOCUMENTS.TUMBLER.eq(doc))
-            .fetchOne(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID))).isEqualTo(cid);
+            .fetchOne(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID));
+        assertThat(stored).isEqualTo(cid);
     }
 
     @Test
@@ -159,10 +160,12 @@ class Rdr229P41IdStampsPostDropTest {
 
         assertThat(aspects).isEqualTo(1);
         assertThat(highlights).isEqualTo(1);
-        assertThat(world.su(ctx -> ctx.select(DOCUMENT_ASPECTS.COLLECTION_ID).from(DOCUMENT_ASPECTS)
-            .where(DOCUMENT_ASPECTS.TENANT_ID.eq(TENANT)).and(DOCUMENT_ASPECTS.DOC_ID.eq(doc)).fetchOne(DOCUMENT_ASPECTS.COLLECTION_ID))).isEqualTo(cid);
-        assertThat(world.su(ctx -> ctx.select(DOCUMENT_HIGHLIGHTS.COLLECTION_ID).from(DOCUMENT_HIGHLIGHTS)
-            .where(DOCUMENT_HIGHLIGHTS.TENANT_ID.eq(TENANT)).and(DOCUMENT_HIGHLIGHTS.DOC_ID.eq(doc)).fetchOne(DOCUMENT_HIGHLIGHTS.COLLECTION_ID))).isEqualTo(cid);
+        Long aspectId = world.su(ctx -> ctx.select(DOCUMENT_ASPECTS.COLLECTION_ID).from(DOCUMENT_ASPECTS)
+            .where(DOCUMENT_ASPECTS.TENANT_ID.eq(TENANT)).and(DOCUMENT_ASPECTS.DOC_ID.eq(doc)).fetchOne(DOCUMENT_ASPECTS.COLLECTION_ID));
+        Long highlightId = world.su(ctx -> ctx.select(DOCUMENT_HIGHLIGHTS.COLLECTION_ID).from(DOCUMENT_HIGHLIGHTS)
+            .where(DOCUMENT_HIGHLIGHTS.TENANT_ID.eq(TENANT)).and(DOCUMENT_HIGHLIGHTS.DOC_ID.eq(doc)).fetchOne(DOCUMENT_HIGHLIGHTS.COLLECTION_ID));
+        assertThat(aspectId).isEqualTo(cid);
+        assertThat(highlightId).isEqualTo(cid);
     }
 
     @Test
@@ -205,8 +208,9 @@ class Rdr229P41IdStampsPostDropTest {
             return null;
         });
 
-        assertThat(world.su(ctx -> ctx.select(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID).from(TOPIC_ASSIGNMENTS)
+        Long assigned = world.su(ctx -> ctx.select(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID).from(TOPIC_ASSIGNMENTS)
             .where(TOPIC_ASSIGNMENTS.TENANT_ID.eq(TENANT)).and(TOPIC_ASSIGNMENTS.TOPIC_ID.eq(topic))
-            .fetchOne(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID))).as("the assignment is as it was").isEqualTo(src);
+            .fetchOne(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID));
+        assertThat(assigned).as("the assignment is as it was").isEqualTo(src);
     }
 }
