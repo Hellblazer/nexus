@@ -5,6 +5,7 @@ package dev.nexus.service;
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENTS;
 import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
+import static dev.nexus.service.jooq.nexus.Tables.TOPIC_ASSIGNMENTS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.within;
@@ -112,6 +113,41 @@ class Rdr229P35cReadersByIdTest extends AtomicWriteTestBase {
 
     // ---- TaxonomyRepository: topics, taxonomy_meta, topic_assignments -------------------------------------------
 
+    /**
+     * The projection count by source collection, before gate 3 (colophon, census of 8a15040ffc): the id CHECK is still NOT VALID then, so a row the stamp has not
+     * reached (name set, id NULL) can exist, and a count that reads the id alone drops it. Before the latch the count reads the name column; from the latch, the id.
+     */
+    @Test
+    void theProjectionCountBeforeGate3CountsARowTheStampHasNotReached() throws Exception {
+        var byName = new TaxonomyRepository(tenantScope);
+        var byId = new TaxonomyRepository(tenantScope, LATCHED);
+        String coll = register("pc");
+        Chash chash = Chash.ofText("p35c-projection-count-" + seq.incrementAndGet());
+        insertChunk(coll, chash);
+        long topic = byName.insertTopic(TENANT, "p35c-pc-root-" + seq.incrementAndGet(), null, coll, 0, null, null);
+        assertThat(byName.assignTopic(TENANT, chash.toHex(), topic, "projection", 0.9, coll, null)).isTrue();
+        try (Connection su = pg.createConnection("")) {
+            su.setAutoCommit(true);
+            DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
+            P31CheckReplay.lift(ctx, "vectors-068-7");   // topic_assignments' name/id CHECK (with its vectors-088 companion)
+            try {
+                P31CheckReplay.withNameFromIdTriggerOff(ctx, "topic_assignments", () ->
+                    ctx.update(TOPIC_ASSIGNMENTS).set(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID, (Long) null)
+                        .where(TOPIC_ASSIGNMENTS.TENANT_ID.eq(TENANT)).and(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION.eq(coll)).execute());
+            } finally {
+                P31CheckReplay.restore(ctx, "vectors-068-7");
+            }
+            int unstamped = ctx.fetchCount(TOPIC_ASSIGNMENTS, TOPIC_ASSIGNMENTS.TENANT_ID.eq(TENANT), TOPIC_ASSIGNMENTS.SOURCE_COLLECTION.eq(coll),
+                TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID.isNull());
+            assertThat(unstamped).as("non-vacuity: the row has a name and no id").isEqualTo(1);
+        }
+
+        assertThat(byName.getProjectionCountsByCollection(TENANT)).as("before gate 3 the name column counts it")
+            .anySatisfy(m -> assertThat(m).containsEntry("source_collection", coll).containsEntry("count", 1));
+        assertThat(byId.getProjectionCountsByCollection(TENANT)).as("from the latch the id is the key, and this row has none")
+            .extracting(m -> m.get("source_collection")).doesNotContain(coll);
+    }
+
     @Test
     void taxonomyRepository_readsTheIdFromGate3() throws Exception {
         var byName = new TaxonomyRepository(tenantScope);
@@ -129,7 +165,8 @@ class Rdr229P35cReadersByIdTest extends AtomicWriteTestBase {
         assertThat(byName.getAllTopics(TENANT, neu)).hasSize(1);
         assertThat(byName.getLastDiscoverDocCount(TENANT, old)).isEmpty();
         assertThat(byName.getLastDiscoverDocCount(TENANT, neu)).contains(7);
-        assertThat(byName.getProjectionCountsByCollection(TENANT)).extracting(m -> m.get("source_collection")).contains(neu).doesNotContain(old);
+        // the projection count is the exception: before gate 3 it reads the name column (an unstamped row has no id), and a one-row rename leaves the child's name as it was
+        assertThat(byName.getProjectionCountsByCollection(TENANT)).extracting(m -> m.get("source_collection")).contains(old).doesNotContain(neu);
         assertThat(byName.topTopicsForCollection(TENANT, old, 5)).isEmpty();
         assertThat(byName.topTopicsForCollection(TENANT, neu, 5)).hasSize(1);
 

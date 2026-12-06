@@ -182,3 +182,4 @@ java	db/CollectionIdReads.java ? expr	superseded_by	both	CollectionIdReads.java:
 java	db/IdOnlyReads.java catalog_collections select	name	label-kept	IdOnlyReads.java:43 reads the registry's current label of an id: a read of catalog_collections.name, the label, not a child table's name column (nexus-p2m1x.34)
 java	db/LedgerLabels.java catalog_collections select	name	label-kept	LedgerLabels.java:31 reads the registry's name of the ledger row's collection id: a read of the label, not a child table's name column (nexus-p2m1x.34)
 java	db/RemapRepository.java catalog_collections select	name	label-kept	RemapRepository.java:362 left-joins the registry for the label of the remap row's collection id: a read of catalog_collections.name (nexus-p2m1x.34)
+java	db/TaxonomyRepository.java topic_assignments expr	source_collection	id	

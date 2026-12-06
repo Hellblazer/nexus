@@ -1997,20 +1997,30 @@ public final class TaxonomyRepository {
         });
     }
 
-    /** Return projection count by source_collection. */
+    /**
+     * Return projection count by source_collection. The key is read once, inside the tenant scope, so the key and the label agree. Before gate 3 it is the NAME
+     * column: the id CHECK is still NOT VALID then, so a row the stamp has not reached has no id and an id-only count would drop it (colophon, census of 8a15040ffc);
+     * the name column exists until the drop, which needs the latch. From the latch it is the id.
+     */
     public List<Map<String, Object>> getProjectionCountsByCollection(String tenant) {
-        return tenantScope.withTenant(tenant, ctx -> projectionCountsQuery(ctx, tenant).fetch().map(r -> Map.of(
+        return tenantScope.withTenant(tenant, ctx -> projectionCountsQuery(ctx, tenant, ck()).fetch().map(r -> Map.of(
             "source_collection", r.get("source_collection", String.class),
             "count",             r.get("cnt", Integer.class))));
     }
 
-    /** The statement above, its own method so a plan test explains the product's statement; it reads idx_ta_tenant_by_source_id's columns and names no name column. */
-    public static ResultQuery<?> projectionCountsQuery(DSLContext ctx, String tenant) {
+    /** The key for this call, reading gate 3 once: call it inside the statement's tenant scope. */
+    private CollectionKey ck() {
+        return CollectionKey.of(gate3);
+    }
+
+    /** The statement above under key {@code k}, its own method so a plan test explains the product's statement; the id key reads idx_ta_tenant_by_source_id's columns. */
+    public static ResultQuery<?> projectionCountsQuery(DSLContext ctx, String tenant, CollectionKey k) {
+        var sc = TOPIC_ASSIGNMENTS.SOURCE_COLLECTION;
         var scId = TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID;
-        return ctx.select(TaxonomyIdKey.label(tenant, scId).as("source_collection"), count().as("cnt"))
+        return ctx.select(k.label(tenant, sc, scId).as("source_collection"), count().as("cnt"))
            .from(TOPIC_ASSIGNMENTS)
-           .where(TOPIC_ASSIGNMENTS.ASSIGNED_BY.eq("projection").and(scId.isNotNull()))
-           .groupBy(scId);
+           .where(TOPIC_ASSIGNMENTS.ASSIGNED_BY.eq("projection").and(k.present(sc, scId)))
+           .groupBy(k.key(sc, scId));
     }
 
     // ══════════════════════════════════════════════════════════════════════════
