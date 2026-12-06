@@ -1,7 +1,9 @@
 # RDR-229 P4.1 A4 (nexus-p2m1x.35): the named allowlist of P4.1 keeps (design draft [53192] section 6: "a tsv beside p31-checks.tsv: file, symbol, reason, the step that ends it").
 # Every reference in service/src/main/java to the registry's text column catalog_collections.superseded_by (the jOOQ field .SUPERSEDED_BY, or DSL.name("superseded_by"))
-# sits in a member listed here. Rdr229P41KeepsAllowlistTest fails on a reference whose member is not listed: a reader that still names the column, outside a shape gate, would
-# fail 42703 once step 5 drops it, so a new one is either gated and listed with its reason, or written id-only. A listed row whose member no longer names the column is reported, not failed.
+# sits in a member listed here. Rdr229P41KeepsAllowlistTest reports a reference whose member is not listed: a reader that still names the column, outside a shape gate, would
+# fail 42703 once step 5 drops it, so a new one is either gated and listed with its reason, or written id-only. A listed row whose member no longer names the column is counted as stale.
+# REPORT MODE (rule (h)): an unlisted reference prints a ::warning:: line and does not fail the test. Owner: linda (the RDR-229 P4.1 combine lane). The incident it answers: references to the
+# registry's superseded_by text column surviving into step 5, the same class as the step-4 Java writer gap Rdr229P41Step4WritersTest found. It has no numeric value, so no alarm line.
 # (The 15 tables' name columns are not here: stage B retired their reads and Rdr229P41ChunkReadsRetiredScanTest, the P3.5c census and p31-writer-census.tsv hold them.)
 # symbol: the enclosing class member (method or field) of the reference, as the test's scan reads it (the nearest member declaration at 4 spaces of indent above it).
 # kind:

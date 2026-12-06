@@ -23,12 +23,16 @@ import org.junit.jupiter.api.Test;
 /**
  * RDR-229 P4.1 A4 (nexus-p2m1x.35): the named allowlist of P4.1 keeps ({@code rdr229/p41-keeps.tsv}; design draft [53192] section 6, "a tsv beside p31-checks.tsv: file,
  * symbol, reason, the step that ends it") and the scan that reads it. After step 5 {@code catalog_collections.superseded_by} is gone, so a statement that still names it
- * fails 42703; this fails on a reference to it, in the main sources, whose enclosing member is not on the list. A listed row is a keep with a reason and an end step,
- * never a plain read: the kinds are fixed ({@link #KINDS}). Owner: linda (the RDR-229 P4.1 combine lane). The incident it answers: the design's stage B pin, which
- * named such an allowlist and had none to read. The 15 tables' name columns are held by the chunk-package scan, the P3.5c census and the writer census, not here.
+ * fails 42703; this reports a reference to it, in the main sources, whose enclosing member is not on the list. A listed row is a keep with a reason and an end step,
+ * never a plain read: the kinds are fixed ({@link #KINDS}).
  *
- * <p>Non-vacuity: the scan counts the files it read and the references it matched and fails when it read none. A listed row whose member no longer names the column is
- * printed (the row can go at P4.G) and does not fail the run. {@link #theScanSeesAReferenceOutsideTheList} plants one.
+ * <p>REPORT MODE (CLAUDE.md rule (h): it is an accounting check over source text). Owner: linda (the RDR-229 P4.1 combine lane). The incident it answers: references
+ * to the registry's {@code superseded_by} text column surviving into step 5, the same class as the step-4 Java writer gap that {@code Rdr229P41Step4WritersTest} found.
+ * It has no numeric value, so it has no alarm line. An unlisted reference prints a {@code ::warning::} line naming the member and the kind the row would need, and a
+ * summary line carries the counts; neither fails the run. Only Sam can make it enforce. The one hard assertion is non-vacuity: the scan must read the main tree and
+ * find at least one listed member, or it fails. The 15 tables' name columns are held by the chunk-package scan, the P3.5c census and the writer census, not here.
+ *
+ * <p>A listed row whose member no longer names the column is counted as stale (the row can go at P4.G). {@link #theReportNamesAReferenceOutsideTheList} plants one.
  */
 class Rdr229P41KeepsAllowlistTest {
 
@@ -94,8 +98,18 @@ class Rdr229P41KeepsAllowlistTest {
         return out;
     }
 
+    /** The report lines for {@code found} against {@code list}: one ::warning:: per unlisted member. */
+    static List<String> report(Map<String, Integer> found, Map<String, String[]> list) {
+        List<String> lines = new ArrayList<>();
+        for (String unlisted : outsideTheList(found, list)) {
+            lines.add("::warning::p41-keeps: " + unlisted + " names catalog_collections.superseded_by outside the keeps list; add a row of kind "
+                + String.join("|", KINDS) + " with its reason and end step (gated on RegistryLive), or write it id-only");
+        }
+        return lines;
+    }
+
     @Test
-    void everyReferenceToTheDroppedRegistryColumnIsAKeepWithAReasonAndAnEnd() throws IOException {
+    void reportsEveryReferenceToTheDroppedRegistryColumnOutsideTheKeepsList() throws IOException {
         Map<String, String[]> list = allowlist();
         Map<String, Integer> found = new LinkedHashMap<>();
         int files = 0;
@@ -109,24 +123,26 @@ class Rdr229P41KeepsAllowlistTest {
                 references(rel, Files.readString(p)).forEach((k, n) -> found.merge(k, n, Integer::sum));
             }
         }
-        System.err.println("KEEPS-ALLOWLIST files=" + files + " members-with-a-reference=" + found.size() + " listed=" + list.size());
-        assertThat(files).as("non-vacuity: the scan read the main tree").isGreaterThan(100);
-        assertThat(found).as("non-vacuity: the scan matched references").hasSizeGreaterThan(10);
-
-        assertThat(outsideTheList(found, list)).as("a member of the main sources names catalog_collections.superseded_by outside the P4.1 keeps list "
-            + "(gate it on RegistryLive and add a row with its reason, or write it id-only)").isEmpty();
+        List<String> malformed = new ArrayList<>();
         for (String[] row : list.values()) {
-            assertThat(KINDS).as("kind of %s|%s", row[0], row[1]).contains(row[2]);
-            assertThat(row[3]).as("reason of %s|%s", row[0], row[1]).isNotBlank();
-            assertThat(row[4]).as("the step that ends %s|%s", row[0], row[1]).isNotBlank();
+            if (!KINDS.contains(row[2]) || row[3].isBlank() || row[4].isBlank()) {
+                malformed.add(row[0] + "|" + row[1]);
+            }
         }
         TreeSet<String> stale = new TreeSet<>(list.keySet());
         stale.removeAll(found.keySet());
-        System.err.println("KEEPS-ALLOWLIST stale rows (removable): " + stale);
+        List<String> warnings = report(found, list);
+        warnings.forEach(System.err::println);
+        System.err.println("p41-keeps: files=" + files + " members=" + found.size() + " listed=" + list.size() + " stale=" + stale.size()
+            + " unlisted=" + warnings.size() + " malformed-rows=" + malformed.size() + " stale-rows=" + stale);
+
+        // the one hard assertion: the scan looked at something
+        assertThat(files).as("non-vacuity: the scan read the main tree").isGreaterThan(100);
+        assertThat(found.keySet().stream().filter(list::containsKey).count()).as("non-vacuity: the scan found a listed member").isGreaterThan(0);
     }
 
     @Test
-    void theScanSeesAReferenceOutsideTheList() throws IOException {
+    void theReportNamesAReferenceOutsideTheList() throws IOException {
         String planted = """
             package dev.nexus.service.db;
             final class Planted {
@@ -138,6 +154,7 @@ class Rdr229P41KeepsAllowlistTest {
             """;
         Map<String, Integer> found = references("db/Planted.java", planted);
         assertThat(found).containsExactly(Map.entry("db/Planted.java|reader", 1));
-        assertThat(outsideTheList(found, allowlist())).containsExactly("db/Planted.java|reader (1 reference)");
+        assertThat(report(found, allowlist())).singleElement().asString()
+            .startsWith("::warning::p41-keeps: db/Planted.java|reader (1 reference)").contains("WRITER|").contains("GATED_READ");
     }
 }
