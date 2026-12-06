@@ -49,6 +49,7 @@ import java.util.stream.Collectors;
  *   <li>{@link Shape#POST2}: after step 2. The four chunk-family tables ({@code chunks}, {@code catalog_document_chunks},
  *       {@code chunk_orphaned_at}, {@code topic_assignments}) lose their name column; the other eleven NAME_ID tables and the registry's
  *       {@code superseded_by} keep theirs.</li>
+ *   <li>{@link Shape#POST4}: after steps 2 and 4, step 5 pending: the registry still has {@code superseded_by} and its name primary key (RDR-229 P4.1 restore-ids).</li>
  *   <li>{@link Shape#POST5}: after steps 4 and 5. All 17 NAME_ID columns and {@code catalog_collections.superseded_by} are gone.</li>
  * </ul>
  * Both keep every id twin VALID (the id columns, the unique indexes {@link IdUniqueIndexPass} builds, the parent UNIQUEs of chunks and
@@ -115,7 +116,7 @@ import java.util.stream.Collectors;
  */
 public final class Rdr229PostDropSchemaFixture {
 
-    public enum Shape { POST2, POST5 }
+    public enum Shape { POST2, POST4, POST5 }
 
     /** One column of the drop list: the name column, the id column that replaces it, and the table. */
     public record DropColumn(String table, String column, String idColumn) { }
@@ -265,8 +266,10 @@ public final class Rdr229PostDropSchemaFixture {
             Shaper s = new Shaper(conn, ctx, list);
             s.dropNameForeignKeys();
             s.step2ChunkFamily();
-            if (shape == Shape.POST5) {
+            if (shape != Shape.POST2) {
                 s.step4ElevenTables();
+            }
+            if (shape == Shape.POST5) {
                 s.step5Registry();
             }
             requireShape(ctx, shape, list);
@@ -279,7 +282,7 @@ public final class Rdr229PostDropSchemaFixture {
 
     /** The columns {@code shape} drops, as {@code table.column}. */
     private static List<DropColumn> droppedBy(Shape shape, List<DropColumn> list) {
-        return list.stream().filter(c -> shape == Shape.POST5 || CHUNK_FAMILY.contains(c.table())).toList();
+        return list.stream().filter(c -> shape == Shape.POST5 || (shape == Shape.POST4 && !c.table().equals(REGISTRY)) || CHUNK_FAMILY.contains(c.table())).toList();
     }
 
     /**
