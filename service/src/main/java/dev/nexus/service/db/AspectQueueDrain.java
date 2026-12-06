@@ -48,7 +48,7 @@ import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENTS;
  * </ul>
  * Each row is written and deleted in ONE transaction, scoped to the row's own tenant, so a crash leaves it in the
  * table (the next boot moves it) or in the tuple space and gone from the table, never in neither. A document
- * that already has a live task is not overwritten ({@link TupleRepository#drainReplaceWithin}): the row is the
+ * that already has a live task is not overwritten ({@link TupleWritesWithin#drainReplaceWithin}): the row is the
  * older of the two, and is deleted.
  *
  * <p>Rows that cannot move stay, and are reported: {@code event=aspect_queue_rows_retained rows=N reasons=...}.
@@ -125,6 +125,8 @@ public final class AspectQueueDrain {
 
     private final TenantScope scope;
     private final TupleRepository tuples;
+    /** The in-transaction tuple write over {@link #tuples}; null exactly when {@code tuples} is. */
+    private final TupleWritesWithin within;
     private final Census census;
     private final Supplier<? extends Collection<String>> fallbackTenants;
     private final Gate3 gate3;
@@ -147,6 +149,7 @@ public final class AspectQueueDrain {
                             Supplier<? extends Collection<String>> fallbackTenants, Gate3 gate3) {
         this.scope = scope;
         this.tuples = tuples;
+        this.within = tuples == null ? null : new TupleWritesWithin(tuples);
         this.census = census;
         this.fallbackTenants = fallbackTenants;
         this.gate3 = java.util.Objects.requireNonNull(gate3, "gate3");
@@ -424,13 +427,13 @@ public final class AspectQueueDrain {
             default -> { return REASON_UNKNOWN_STATUS; }
         }
         String body = identityBody(row);
-        TupleRepository.DrainWrite written = scope.withTenant(tenant, ctx -> {
-            TupleRepository.DrainWrite w =
-                tuples.drainReplaceWithin(ctx, tenant, SUBSPACE, KEYS, body, row.docId(), delay, dead);
+        TupleWritesWithin.DrainWrite written = scope.withTenant(tenant, ctx -> {
+            TupleWritesWithin.DrainWrite w =
+                within.drainReplaceWithin(ctx, tenant, SUBSPACE, KEYS, body, row.docId(), delay, dead);
             ctx.deleteFrom(QUEUE).where(TENANT.eq(tenant).and(ID.eq(row.id()))).execute();
             return w;
         });
-        if (written == TupleRepository.DrainWrite.ALREADY_QUEUED) {
+        if (written == TupleWritesWithin.DrainWrite.ALREADY_QUEUED) {
             counts.alreadyQueued++;
             tally.alreadyQueued++;
         } else if (dead) {
