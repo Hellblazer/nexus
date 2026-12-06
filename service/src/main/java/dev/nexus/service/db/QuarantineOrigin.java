@@ -423,7 +423,8 @@ public final class QuarantineOrigin {
         // RDR-229 P3.1 stage 2b (nexus-p2m1x.17): the tag names the origin by id as well as by name, so a reader can
         // follow a rename by id. A metadata key, not a column. The id is the registry's now, in this transaction (the
         // rename registers its target before the retag runs); a target with no registry row is tagged by name alone.
-        Long toId = ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
+        // a one-row rename passes the id of the row it moved onto the new label, which is that label's live holder: no second read of the registry
+        Long toId = originIdKnown != null ? originIdKnown : ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.NAME.eq(to))
             // RDR-229 P4.1 A5: the origin the tag names is the new label's live holder (the row the rename just registered); a tombstone may
             // share the label once step 5 swaps the key
