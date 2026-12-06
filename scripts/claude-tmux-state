@@ -33,6 +33,10 @@
 # OSC 7501 to Claude's terminal, so hc and any OSC 7501 viewer see it too:
 # working/held -> working, waiting -> done (unseen) or idle (seen),
 # needs -> blocked (kind=permission for a permission prompt), clear -> clear.
+# On each state change (bg, agentdone, the final block, clear) the hook also
+# starts conexus/hooks/scripts/session_state_post.py detached (RDR-265): it
+# posts the row to the board's session/state template. The hook always spawns;
+# the helper decides whether the user opted in. @cc_post counts the spawns.
 # Always exits 0 quickly: a hook that fails or stalls must never get in a
 # session's way.
 
@@ -88,6 +92,47 @@ fi
 
 p="$TMUX_PANE"
 get() { tmux show -p -t "$p" -qv "$1" 2>/dev/null; }
+
+# The installed hook is a symlink (~/.local/bin -> the checkout), so resolve our
+# own real path with plain readlink (macOS has no readlink -f) and find the post
+# helper beside it.
+self=$0
+while [ -L "$self" ]; do
+    t=$(readlink "$self")
+    case $t in /*) self=$t ;; *) self=$(dirname "$self")/$t ;; esac
+done
+helper=$(cd "$(dirname "$self")" 2>/dev/null && pwd -P)/../conexus/hooks/scripts/session_state_post.py
+
+# The session's name: the first ancestor of this hook with a registry file
+# <CLAUDE_CONFIG_DIR, else ~/.claude>/sessions/<pid>.json. Empty when there is none.
+session_name() {
+    sn_pid=$PPID sn_depth=0
+    while [ "$sn_depth" -lt 16 ] && [ "${sn_pid:-0}" -gt 1 ]; do
+        if [ -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions/$sn_pid.json" ]; then
+            jq -r '.name // ""' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions/$sn_pid.json" 2>/dev/null
+            return 0
+        fi
+        # shellcheck disable=SC2046  # ps prints one number
+        set -- $(ps -o ppid= -p "$sn_pid" 2>/dev/null)
+        sn_pid=${1:-0}
+        sn_depth=$((sn_depth + 1))
+    done
+}
+
+# post_state <state> <since> <seen 0|1> [ttl]: start the post helper detached, in
+# its own session with stdio on /dev/null so it holds no pipe the harness reads
+# and survives a group kill (nohup does not; macOS has no setsid binary). Spawns
+# nothing without the helper file or a session name; @cc_post counts the spawns.
+post_state() {
+    [ -f "$helper" ] || return 0
+    ps_name=$(session_name)
+    [ -n "$ps_name" ] || return 0
+    ps_n=$(get @cc_post)
+    case $ps_n in '' | *[!0-9]*) ps_n=0 ;; esac
+    ps_n=$((ps_n + 1))
+    tmux set -p -t "$p" @cc_post "$ps_n" 2>/dev/null
+    perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' python3 "$helper" "$1" "$2" "$3" "$p" "$ps_n" "$ps_name" ${4:+"$4"} </dev/null >/dev/null 2>&1 &
+}
 # Keep the jobs still running: a Bash job until its output file ends with the
 # harness's exit or kill line (or the file is gone), an agent until
 # SubagentStop removes it; anything older than 12 h is dropped.
@@ -132,8 +177,10 @@ case "$state" in
         payload=$(cat)
         if [ "$(get @cc_state)" != working ]; then
             tmux set -p -t "$p" @cc_state working 2>/dev/null
-            tmux set -p -t "$p" @cc_since "$(date +%s)" 2>/dev/null
+            since=$(date +%s)
+            tmux set -p -t "$p" @cc_since "$since" 2>/dev/null
             tmux set -p -t "$p" -u @cc_seen 2>/dev/null
+            post_state working "$since" 0
             tmux set -p -t "$p" @cc_cmd "$(tmux display -p -t "$p" '#{pane_current_command}' 2>/dev/null)" 2>/dev/null
             tmux refresh-client -S 2>/dev/null
             osc working
@@ -167,8 +214,10 @@ case "$state" in
         tmux set -p -t "$p" @cc_jobs "$kept" 2>/dev/null
         if [ -z "$kept" ] && [ "$(get @cc_state)" = held ]; then
             tmux set -p -t "$p" @cc_state waiting 2>/dev/null
-            tmux set -p -t "$p" @cc_since "$(date +%s)" 2>/dev/null
+            since=$(date +%s)
+            tmux set -p -t "$p" @cc_since "$since" 2>/dev/null
             tmux set -p -t "$p" -u @cc_seen 2>/dev/null
+            post_state waiting "$since" 0
             tmux refresh-client -S 2>/dev/null
             osc "done"
         fi
@@ -213,7 +262,8 @@ case "$state" in
         tmux set -p -t "$p" @cc_cmd "$(tmux display -p -t "$p" '#{pane_current_command}' 2>/dev/null)" 2>/dev/null
         # Keep the original time while the state holds, so "oldest" is honest.
         if [ "$cur" != "$state" ]; then
-            tmux set -p -t "$p" @cc_since "$(date +%s)" 2>/dev/null
+            since=$(date +%s) seen=0
+            tmux set -p -t "$p" @cc_since "$since" 2>/dev/null
             tmux set -p -t "$p" -u @cc_seen 2>/dev/null
             # A turn that ends in the pane Sam is looking at is already seen:
             # the active pane of the active window, with a focused client.
@@ -221,7 +271,9 @@ case "$state" in
                 [ "$(tmux display -p -t "$p" '#{&&:#{pane_active},#{window_active}}' 2>/dev/null)" = 1 ] &&
                 tmux list-clients -t "$p" -F '#{client_flags}' 2>/dev/null | grep -q focused; then
                 tmux set -p -t "$p" @cc_seen 1 2>/dev/null
+                seen=1
             fi
+            post_state "$state" "$since" "$seen"
         fi
         case "$state" in
             working|held) osc working ;;
@@ -236,6 +288,8 @@ case "$state" in
         tmux set -p -t "$p" -u @cc_jobs 2>/dev/null
         tmux set -p -t "$p" -u @cc_cmd 2>/dev/null
         tmux set -p -t "$p" -u @cc_seen 2>/dev/null
+        # @cc_post stays: the counter must keep rising across a clear.
+        post_state clear "$(date +%s)" 0 600
         osc clear
         ;;
 esac
