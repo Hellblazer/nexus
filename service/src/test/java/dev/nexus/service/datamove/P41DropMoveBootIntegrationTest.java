@@ -16,7 +16,6 @@ import org.junit.jupiter.api.Test;
 
 import java.sql.Connection;
 import java.time.Duration;
-import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -24,9 +23,8 @@ import java.util.TreeMap;
 /**
  * RDR-229 P4.1 Phase C (nexus-p2m1x.35, P41-C, K4 and the bead's accept line): the post-step-2 boot on the REAL {@code on_complete}. The store is
  * the engine's own P4.1 starting state ({@link Rdr229LatchedStore#reach}: gate 3 latched, the name-key drop move complete), seeded with a live
- * registry row, a tombstone, chunks, manifest rows, an orphaned_at record, topics and assignments; the engine is stopped, the drop move's
- * {@code on_complete} runs as {@link MoveSql#runOnComplete} runs it, the row is registered and completed as the worker leaves it, and the engine
- * boots on that store ({@link Rdr229PostDropSchemaFixtureTest} does the same over the fixture's POST2).
+ * registry row, a tombstone, chunks, manifest rows, an orphaned_at record, topics and assignments; the engine is stopped, the drop move is registered and run to completion by the production worker (a finisher that declares stage B, as the combined engine's will; the
+ * stopped engine's own Main does not yet), and the engine boots on that store ({@link Rdr229PostDropSchemaFixtureTest} does the same over the fixture's POST2).
  *
  * <p>What the boot reads of the completion check is pinned, not assumed: the manifest's key reads complete under its new name, and the four stamp
  * labels of the chunk family read incomplete ("CHECK ... is missing": their CHECKs named the columns step 2 dropped), which is stage B's to
@@ -49,19 +47,11 @@ class P41DropMoveBootIntegrationTest {
                 }
                 assertThat(PgCatalogProbes.columnExists(ctx, "nexus", "chunks", "collection")).as("non-vacuity: the store is pre-drop").isTrue();
 
-                su.setAutoCommit(false);
-                try {
-                    P41RealDrop.apply(su);
-                    su.commit();
-                } catch (Exception e) {
-                    su.rollback();
-                    throw e;
-                } finally {
-                    su.setAutoCommit(true);
-                }
+                // the move as the engine leaves it: the row is registered, and the production worker (the finisher of an engine that declares stage B, which the stopped
+                // engine's Main does not yet: Builds is wired at the combine) runs the REAL on_complete and writes completed_at in the one transaction
                 assertThat(P41DropMove.registerIfAbsent(ctx, "p41-boot-it")).isTrue();
-                assertThat(ctx.update(DATA_MOVES).set(DATA_MOVES.COMPLETED_AT, OffsetDateTime.now()).where(DATA_MOVES.LABEL.eq(P41DropGuard.LABEL)).execute())
-                    .isEqualTo(1);
+                completeThroughTheWorker(store.admin(), store.installer(), ctx);
+                assertThat(ctx.select(DATA_MOVES.COMPLETED_AT).from(DATA_MOVES).where(DATA_MOVES.LABEL.eq(P41DropGuard.LABEL)).fetchOne(0)).as("completed by the worker").isNotNull();
                 assertThat(PgCatalogProbes.columnExists(ctx, "nexus", "chunks", "collection")).as("the real on_complete dropped it").isFalse();
                 assertThat(rowCounts(ctx)).as("the drop loses no row").isEqualTo(before);
 
@@ -81,6 +71,18 @@ class P41DropMoveBootIntegrationTest {
                         "rdr229-stamp-topic_assignments");
                 assertThat(result.gate3Latched()).as("the latch row written before the drop is still what gate 3 reads").isTrue();
                 assertThat(world.liveId()).isPositive();
+            }
+        }
+    }
+
+    private static void completeThroughTheWorker(dev.nexus.service.db.AdminConnection admin, dev.nexus.service.db.DmlUtilsInstaller installer, DSLContext ctx) throws Exception {
+        var clock = new DataMoveFailureIntegrationTest.MutableClock();
+        try (var worker = new DataMoveWorker(admin, installer,
+                new DataMoveWorker.Settings(Duration.ofMillis(50), Duration.ofMillis(10), 0), "p41-boot-test", clock, new MoveStates(clock),
+                new DataMoveFailureHandler(admin, "p41-boot-test", clock), new VerifyingFinisher(new P41DropPass.Builds(true, true)), true)) {
+            for (int i = 0; i < 30 && ctx.select(DATA_MOVES.COMPLETED_AT).from(DATA_MOVES).where(DATA_MOVES.LABEL.eq(P41DropGuard.LABEL)).fetchOne(0) == null; i++) {
+                worker.runCycle();
+                clock.advance(Duration.ofMinutes(20));
             }
         }
     }

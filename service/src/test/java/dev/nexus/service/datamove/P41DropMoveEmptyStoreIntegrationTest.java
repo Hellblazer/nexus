@@ -19,6 +19,14 @@ import java.time.OffsetDateTime;
  * ({@link DataMoveWorker#EMPTY_STORE_FINISHABLE}), through the REAL {@link VerifyingFinisher} and the production failure handler. A fresh install
  * has an empty registry, so the move has no run to make and finishes on empty, as the name-key drop does ({@code Rdr229NoWorkerFloorTest}).
  *
+ * <p><b>Why the stand-ins stay</b> (fix round 2, confirm 54310 S4). The subject here is a store with NO worker libraries. The real {@code on_complete} cannot complete
+ * on such a store: what it requires (the stamp moves complete, the id twins built, the id CHECKs validated) is produced by the worker libraries this store lacks, so the
+ * real text ends at its recheck, 55P03, whatever the tick ({@link #theRealOnCompleteOnAStoreWithNoLibraries_waitsWith55P03_neverFails} runs it and asserts exactly
+ * that). The classes of failure the stand-ins below stand for are exercised against the real text where the real text can produce them:
+ * 55P03 in {@code P41DropMoveRecheckThroughWorkerIntegrationTest}, 2BP01 in {@code P41DropMoveOperatorObjectThroughWorkerIntegrationTest}. A P0001 post-condition
+ * defect is the one the real text cannot be made to raise without breaking the schema it checks, so {@link #aPostConditionDefect_P0001_failsTheMovePermanently}'s stand-in is
+ * the only way to hold the classifier's treatment of it.
+ *
  * <p>The row carries a stand-in {@code on_complete} ({@code on-complete-p41-empty-store.sql}): it raises {@code 55P03} (lock_not_available, the
  * SQLSTATE Phase C's own {@code on_complete} raises for a CHECK not yet validated or an id twin not yet built) until a table the test makes exists, then
  * creates a marker table. So the subject is the worker's and the failure handler's treatment of such a move, not Phase C's DDL: that a {@code 55P03}
@@ -118,6 +126,26 @@ class P41DropMoveEmptyStoreIntegrationTest extends DataMoveIntegrationBase {
         assertThat(completedAt(P41DropMove.LABEL)).as("the later tick completed it").isNotNull();
         assertThat(markerExists()).isTrue();
         assertThat(row().get(2, Integer.class)).as("a clean pass resets the count").isZero();
+    }
+
+    /**
+     * The real move on this store: the registry is empty (the move finishes on empty) and there are no libraries, so the stamp moves never ran and the real recheck
+     * refuses. That refusal is 55P03: transient, counted, never written as a failure, and the table the drop would have changed is untouched.
+     */
+    @Test
+    void theRealOnCompleteOnAStoreWithNoLibraries_waitsWith55P03_neverFails() throws Exception {
+        assertThat(P41DropMove.registerIfAbsent(ctx(), "9.9.9-p41-empty-real")).as("the real move is registered").isTrue();
+        var stageB = worker(installed(), null, new DataMoveFailureHandler(adminConnection, WORKER_NAME, clock, Duration.ofSeconds(3)),
+            new VerifyingFinisher(new P41DropPass.Builds(true, true)), true, clock);
+
+        assertThat(stageB.runCycle()).isEqualTo(1);
+
+        var first = row();
+        assertThat(first.get(0)).as("not failed (failure: %s)", first.get(1)).isNull();
+        assertThat(first.get(2, Integer.class)).as("a transient retry is counted").isEqualTo(1);
+        assertThat(first.get(3)).as("the move is open").isNull();
+        assertThat(first.get(4, String.class)).as("the refusal is the recheck's").contains("55P03").contains("rdr229 p41 drop refused");
+        assertThat(dev.nexus.service.PgCatalogProbes.columnExists(ctx(), "nexus", "chunks", "collection")).as("nothing was dropped").isTrue();
     }
 
     /** The target is the admin role's own table, as the product's are: the on_complete runs as that role and DROP COLUMN needs the owner. */
