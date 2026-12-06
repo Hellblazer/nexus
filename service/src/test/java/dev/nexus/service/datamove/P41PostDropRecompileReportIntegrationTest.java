@@ -1,0 +1,423 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+package dev.nexus.service.datamove;
+
+import static dev.nexus.service.jooq.nexus.Tables.TEXT_GATE_PROBE_1024;
+import static dev.nexus.service.jooq.nexus.Tables.TEXT_GATE_PROBE_384;
+import static dev.nexus.service.jooq.nexus.Tables.TEXT_GATE_PROBE_768;
+import static dev.nexus.service.jooq.nexus.Tables.TEXT_GATE_PROBE_BY_COLLECTION_1024;
+import static dev.nexus.service.jooq.nexus.Tables.TEXT_GATE_PROBE_BY_COLLECTION_1024_BY_ID;
+import static dev.nexus.service.jooq.nexus.Tables.TEXT_GATE_PROBE_BY_COLLECTION_384;
+import static dev.nexus.service.jooq.nexus.Tables.TEXT_GATE_PROBE_BY_COLLECTION_384_BY_ID;
+import static dev.nexus.service.jooq.nexus.Tables.TEXT_GATE_PROBE_BY_COLLECTION_768;
+import static dev.nexus.service.jooq.nexus.Tables.TEXT_GATE_PROBE_BY_COLLECTION_768_BY_ID;
+import static org.assertj.core.api.Assertions.assertThat;
+
+import static dev.nexus.service.jooq.nexus.Tables.DATA_MOVES;
+
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import dev.nexus.service.DmlUtilsTestFixtures;
+import dev.nexus.service.PgContainerHelper;
+import dev.nexus.service.db.AdminConnection;
+import dev.nexus.service.db.DmlUtilsInstaller;
+import dev.nexus.service.db.SchemaMigrator;
+import org.jooq.DSLContext;
+import org.jooq.Field;
+import org.jooq.SQLDialect;
+import org.jooq.Table;
+import org.jooq.exception.DataAccessException;
+import org.jooq.impl.DSL;
+import org.jooq.impl.SQLDataType;
+import org.junit.jupiter.api.Test;
+import org.testcontainers.containers.PostgreSQLContainer;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Savepoint;
+import java.time.Duration;
+import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.function.Supplier;
+
+/**
+ * RDR-229 P4.1 (nexus-p2m1x.35, P41-R): <b>report mode.</b> On a store where the REAL drop has run, every SQL function the schema still carries is
+ * checked against the columns the drop removed, in two arms, and each function that fails is listed with the reason it is allowed to.
+ *
+ * <p><b>Rule (h) record (RDR-258, AGENTS.md "A review gate has a stated end"):</b>
+ * <ul>
+ *   <li>Owner: tamsin (the P4.1 recompile bead, nexus-p2m1x.35). The owner of the allowance after the drop is armed is whoever cuts step 5.</li>
+ *   <li>Incident: pyrrho's recompile finding of 2026-12-06 (T2 nexus/rdr229-p41-postdrop-sql-recompile-pyrrho-2026-12-06 and the plpgsql
+ *       classification, nexus/rdr229-p41-postdrop-plpgsql-classification-pyrrho-2026-12-06): on the store the real drop leaves, 35 LANGUAGE sql
+ *       functions fail 42703 when re-created ({@code c.collection} of nexus.chunks, {@code m.collection} of nexus.catalog_document_chunks), and
+ *       three plpgsql ones (text_gate_probe_by_collection_N) fail at run time; nothing in the build saw either until a hand probe did.</li>
+ *   <li>Numeric value and alarm line: the count of failing functions with no allowance row (or an allowance row whose function the dispositions
+ *       file does not call {@code name-kept} or {@code no-caller}). <b>Alarm line 0:</b> the test fails above it. The allowance itself is
+ *       capped at its first size (41 rows: 35 + 3 + 3); it only shrinks, to empty when step 5's DROP FUNCTION RESTRICT removes the name variants.
+ *       Only Sam moves either line.</li>
+ * </ul>
+ * Report mode is the cost of a finding, never of a pass: the test fails on a function with no allowance row, and it fails if an arm examined
+ * nothing (non-vacuity). A stale source citation or an allowance row that no longer fails is printed, not failed.
+ *
+ * <p><b>The two arms.</b>
+ * <ol>
+ *   <li><b>Recompiled</b>: {@code db.changelog-test-sql-recompile-probe.xml} re-creates every LANGUAGE sql function of every non-system schema
+ *       from its own {@code pg_get_functiondef} with {@code check_function_bodies = on}, one savepoint each, rolled back, and records SQLSTATE
+ *       and message. SQL-language bodies are name-resolved at CREATE; a plpgsql body is not.</li>
+ *   <li><b>Executed</b>: the plpgsql functions the recompile cannot see. The list is a hand classification (pyrrho, T2 ...-plpgsql-classification):
+ *       {@code text_gate_probe_by_collection_N} runs a dynamic EXECUTE over {@code nexus.chunks c.collection}. Each is called, in a savepoint that is
+ *       rolled back, under each of the three {@code nexus.lexical_trgm} modes (the function has one EXECUTE per mode), with arguments that reach
+ *       the EXECUTE. {@code text_gate_probe_N} (the non-by-collection one) is called the same way: it is name-kept too and not in the
+ *       classification as failing, so a failure there is a finding. The {@code _by_id} twins are the positive control: they must run.</li>
+ * </ol>
+ *
+ * <p><b>The allowance</b> ({@code rdr229/p41-recompile-allowance.tsv}): one row per failing function signature: its reason (the family's
+ * {@code name-kept: unreachable after gate 3; dropped by step 5's DROP FUNCTION RESTRICT} with what makes the name branch unreachable) and the
+ * file:line of the Java branch that decides it, with a needle the cited line must contain. Every failing function must also be {@code name-kept}
+ * or {@code no-caller} in {@code rdr229/p35b-reader-dispositions.tsv}.
+ */
+class P41PostDropRecompileReportIntegrationTest {
+
+    private static final String PROBE = "nx_recompile_probe";
+    private static final String ALLOWANCE = "rdr229/p41-recompile-allowance.tsv";
+    private static final String DISPOSITIONS = "rdr229/p35b-reader-dispositions.tsv";
+    private static final Path MAIN_JAVA = Path.of("src/main/java");
+    /** The allowance cites a path under here ({@code vectors/SearchFunctions.java}). */
+    private static final Path SERVICE_ROOT = MAIN_JAVA.resolve("dev/nexus/service");
+    private static final String TRGM = "nexus.lexical_trgm";
+    private static final List<String> TRGM_MODES = List.of("off", "substring", "on");
+    private static final List<Integer> DIMS = List.of(384, 768, 1024);
+
+    /** One failure: the arm that saw it, the function, and what the server said. */
+    record Failure(String arm, String function, String sqlState, String message) { }
+
+    /** One allowance row. */
+    record Allowed(String arm, String function, String caller, String needle, String reason) { }
+
+    @Test
+    void everyFunctionTheRealDropBreaksIsAllowedAndNamesTheBranchThatNeverRunsIt() throws Exception {
+        // store A: the real drop's on_complete on the stamped pre-drop store, as ImportTestEnv.startPostDrop builds it, before step 4's changesets
+        Result afterDrop;
+        PostgreSQLContainer<?> pgA = BootedSchema.startContainer();
+        try (Connection su = pgA.createConnection("")) {
+            Rdr229PostDropSchemaFixture.bootPreDropStore(su);
+            P41RealDrop.apply(su);
+            afterDrop = measure(su);
+        } finally {
+            pgA.stop();
+        }
+        // store B: the drop move completed through the production worker, then the engine's next boot (the real changelog walk: step 4's eleven
+        // changesets and step 5's), so the bodies step 4 rewrites are the ones checked
+        Result afterStep4;
+        PostgreSQLContainer<?> pgB = BootedSchema.startContainer();
+        try (Connection su = pgB.createConnection("")) {
+            Rdr229PostDropSchemaFixture.bootPreDropStore(su);
+            PgContainerHelper.setCompleteOnEmpty(su, true);
+            completeTheDrop(su);
+            migrateRealTree(su);
+            afterStep4 = measure(su);
+        } finally {
+            pgB.stop();
+        }
+        // a function is a failure once, whichever store showed it first; the report says which showed it
+        Map<String, Failure> merged = new LinkedHashMap<>();
+        Map<String, String> seenIn = new LinkedHashMap<>();
+        for (var s : List.of(Map.entry("A", afterDrop), Map.entry("B", afterStep4))) {
+            for (Failure f : s.getValue().failures()) {
+                String key = f.arm() + "\t" + f.function();
+                merged.putIfAbsent(key, f);
+                seenIn.merge(key, s.getKey(), (x, y) -> x + y);
+            }
+        }
+        Result r = new Result(afterDrop.checked() + afterStep4.checked(), afterDrop.recompileFailures() + afterStep4.recompileFailures(),
+            afterDrop.skippedAtomic() + afterStep4.skippedAtomic(), afterDrop.executedFunctions(), afterDrop.executedCalls() + afterStep4.executedCalls(),
+            afterDrop.executedFailures() + afterStep4.executedFailures(), afterDrop.controlCalls() + afterStep4.controlCalls(),
+            afterDrop.controlOk() + afterStep4.controlOk(), List.copyOf(merged.values()));
+
+        Map<String, Allowed> allowance = loadAllowance();
+        Map<String, String> dispositions = loadDispositions();
+
+        List<String> unallowanced = new ArrayList<>();
+        List<String> undispositioned = new ArrayList<>();
+        Set<String> used = new LinkedHashSet<>();
+        int allowanced = 0;
+        for (Failure f : r.failures()) {
+            String key = f.arm() + "\t" + f.function();
+            Allowed a = allowance.get(key);
+            String name = f.function().substring(f.function().indexOf('.') + 1, f.function().indexOf('('));
+            String disposition = dispositions.get(name);
+            boolean dispositioned = "name-kept".equals(disposition) || "no-caller".equals(disposition);
+            if (a == null) {
+                unallowanced.add(key + "  " + f.sqlState() + " " + f.message());
+            } else if (!dispositioned) {
+                undispositioned.add(key + " (disposition " + disposition + ")");
+                unallowanced.add(key + "  allowance row exists but " + DISPOSITIONS + " calls it " + disposition + ", not name-kept or no-caller");
+            } else {
+                allowanced++;
+                used.add(key);
+            }
+        }
+        List<String> unused = new ArrayList<>();
+        allowance.keySet().stream().filter(k -> !used.contains(k) && r.failures().stream().noneMatch(f -> (f.arm() + "\t" + f.function()).equals(k)))
+            .forEach(unused::add);
+        List<String> stale = new ArrayList<>();
+        allowance.values().forEach(a -> {
+            String problem = citationProblem(a);
+            if (problem != null) {
+                stale.add(a.arm() + " " + a.function() + " -> " + a.caller() + ": " + problem);
+            }
+        });
+
+        System.err.printf("P41-RECOMPILE-REPORT owner=tamsin incident=pyrrho-recompile-2026-12-06 alarm_line=0 allowance_ceiling=41%n");
+        for (var st : List.of(Map.entry("A:after-drop", afterDrop), Map.entry("B:after-step-4", afterStep4))) {
+            Result x = st.getValue();
+            System.err.printf("P41-RECOMPILE-REPORT store=%s recompiled: checked=%d failed=%d skipped_atomic=%d%n", st.getKey(), x.checked(), x.recompileFailures(), x.skippedAtomic());
+            System.err.printf("P41-RECOMPILE-REPORT store=%s executed: functions=%d calls=%d failed_calls=%d control_calls=%d control_ok=%d%n",
+                st.getKey(), x.executedFunctions(), x.executedCalls(), x.executedFailures(), x.controlCalls(), x.controlOk());
+        }
+        System.err.printf("P41-RECOMPILE-REPORT failures=%d allowanced=%d unallowanced=%d unused_allowance=%d undispositioned=%d stale_citations=%d%n",
+            r.failures().size(), allowanced, unallowanced.size(), unused.size(), undispositioned.size(), stale.size());
+        r.failures().forEach(f -> System.err.println("P41-RECOMPILE-FAILURE " + f.arm() + " " + f.function() + "  " + f.sqlState() + " " + f.message()));
+        merged.forEach((k, f) -> System.err.println("P41-RECOMPILE-SEEN-IN stores=" + seenIn.get(k) + " " + k.replace('\t', ' ').replaceAll("\\(.*", "")));
+        unused.forEach(u -> System.err.println("P41-RECOMPILE-UNUSED-ALLOWANCE " + u));
+        stale.forEach(s -> System.err.println("P41-RECOMPILE-CITATION " + s));
+        undispositioned.forEach(u -> System.err.println("P41-RECOMPILE-UNDISPOSITIONED " + u));
+
+        assertThat(r.checked()).as("non-vacuity: the recompile arm re-created at least one LANGUAGE sql function").isGreaterThan(100);
+        assertThat(r.executedCalls()).as("non-vacuity: the run-time arm called its functions under every trigram mode").isEqualTo(r.executedFunctions() * TRGM_MODES.size() * 2);
+        assertThat(r.controlOk()).as("the _by_id twins ran under every mode: the run-time arm's arguments reach the EXECUTE").isEqualTo(r.controlCalls());
+        assertThat(r.controlCalls()).as("non-vacuity: the control ran").isPositive();
+        assertThat(unallowanced).as("failing functions with no (valid) allowance row; alarm line 0").isEmpty();
+    }
+
+
+    // -- the stores ---------------------------------------------------------------------------------------------------------------------
+
+    /** The drop move registered and completed through the production worker, stage B declared (P41RestartLiquibaseIntegrationTest's way). */
+    private static void completeTheDrop(Connection su) throws Exception {
+        DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
+        var clock = new DataMoveFailureIntegrationTest.MutableClock();
+        var admin = new AdminConnection(su.getMetaData().getURL(), DmlUtilsTestFixtures.ADMIN, DmlUtilsTestFixtures.ADMIN_PASSWORD);
+        assertThat(P41DropMove.registerIfAbsent(ctx, "9.9.9-recompile-report")).isTrue();
+        try (var worker = new DataMoveWorker(admin, new DmlUtilsInstaller(true), new DataMoveWorker.Settings(Duration.ofMillis(50), Duration.ofMillis(10), 0),
+                "p41-recompile-report", clock, new MoveStates(clock), new DataMoveFailureHandler(admin, "p41-recompile-report", clock),
+                new VerifyingFinisher(new P41DropPass.Builds(true, true)), true)) {
+            worker.runCycle();
+        }
+        assertThat(ctx.select(DATA_MOVES.COMPLETED_AT).from(DATA_MOVES).where(DATA_MOVES.LABEL.eq(P41DropMove.LABEL)).fetchOne(0, OffsetDateTime.class))
+            .as("the drop move completed").isNotNull();
+    }
+
+    /** The engine's next boot over the real changelog: step 4's changesets and step 5's apply, as a boot after the drop applies them. */
+    private static void migrateRealTree(Connection su) throws SQLException {
+        var cfg = new HikariConfig();
+        cfg.setJdbcUrl(su.getMetaData().getURL());
+        cfg.setUsername(DmlUtilsTestFixtures.ADMIN);
+        cfg.setPassword(DmlUtilsTestFixtures.ADMIN_PASSWORD);
+        cfg.setMaximumPoolSize(1);
+        try (var admin = new HikariDataSource(cfg)) {
+            SchemaMigrator.migrate(admin, new DmlUtilsInstaller(true));
+        }
+    }
+
+    // -- the measure --------------------------------------------------------------------------------------------------------------------
+
+    record Result(int checked, int recompileFailures, int skippedAtomic, int executedFunctions, int executedCalls, int executedFailures,
+                  int controlCalls, int controlOk, List<Failure> failures) { }
+
+    private static Result measure(Connection su) throws Exception {
+        su.setAutoCommit(true);
+        PgContainerHelper.runSuperuserTestChangelog(su, "db/changelog-test/db.changelog-test-sql-recompile-probe.xml",
+            "databasechangelog_test_sql_recompile_probe", Map.of("probe", PROBE));
+        DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
+
+        // arm 1: recompiled
+        Integer checked = ctx.select(DSL.function(DSL.name(PROBE, "recompile"), SQLDataType.INTEGER)).fetchOne(0, Integer.class);
+        Table<?> rows = DSL.table(DSL.name(PROBE, "recompile_result"));
+        Field<String> schema = DSL.field(DSL.name("schema_name"), String.class);
+        Field<String> signature = DSL.field(DSL.name("signature"), String.class);
+        Field<String> status = DSL.field(DSL.name("status"), String.class);
+        Field<String> sqlstate = DSL.field(DSL.name("sqlstate"), String.class);
+        Field<String> message = DSL.field(DSL.name("message"), String.class);
+        List<Failure> failures = new ArrayList<>();
+        int skipped = 0;
+        for (var row : ctx.select(schema, signature, status, sqlstate, message).from(rows).orderBy(schema, signature).fetch()) {
+            if ("skipped-atomic".equals(row.value3())) {
+                skipped++;
+            } else if ("fail".equals(row.value3())) {
+                failures.add(new Failure("recompiled", row.value1() + "." + row.value2(), row.value4(), row.value5()));
+            }
+        }
+        int recompileFailures = failures.size();
+
+        // arm 2: executed, in a transaction that is rolled back, one savepoint a call
+        int calls = 0;
+        int executedFailures = 0;
+        int controlCalls = 0;
+        int controlOk = 0;
+        Map<String, Failure> executed = new TreeMap<>();
+        Set<String> functions = new LinkedHashSet<>();
+        su.setAutoCommit(false);
+        try {
+            for (int dim : DIMS) {
+                for (String mode : TRGM_MODES) {
+                    for (var probe : List.of(
+                        Map.entry("text_gate_probe_by_collection_" + dim, (Supplier<Table<?>>) () -> byCollection(dim)),
+                        Map.entry("text_gate_probe_" + dim, (Supplier<Table<?>>) () -> plain(dim)))) {
+                        String fn = "nexus." + probe.getKey() + "(p_text text, p_collections text[], p_where jsonb, p_where_path text, p_cap integer, p_embedding_model text, p_tenant text)";
+                        functions.add(probe.getKey());
+                        calls++;
+                        Failure f = callInSavepoint(su, ctx, mode, probe.getValue().get(), "executed", fn);
+                        if (f != null) {
+                            executedFailures++;
+                            executed.putIfAbsent(fn, f);
+                        }
+                    }
+                    controlCalls++;
+                    if (callInSavepoint(su, ctx, mode, byId(dim), "control", "nexus.text_gate_probe_by_collection_" + dim + "_by_id") == null) {
+                        controlOk++;
+                    }
+                }
+            }
+        } finally {
+            su.rollback();
+            su.setAutoCommit(true);
+        }
+        failures.addAll(executed.values());
+        return new Result(checked == null ? 0 : checked, recompileFailures, skipped, functions.size(), calls, executedFailures, controlCalls, controlOk, failures);
+    }
+
+    private static Table<?> byCollection(int dim) {
+        return switch (dim) {
+            case 384 -> TEXT_GATE_PROBE_BY_COLLECTION_384.call("probe", new String[] {"c"}, null, null, 10, "m", "t");
+            case 768 -> TEXT_GATE_PROBE_BY_COLLECTION_768.call("probe", new String[] {"c"}, null, null, 10, "m", "t");
+            default -> TEXT_GATE_PROBE_BY_COLLECTION_1024.call("probe", new String[] {"c"}, null, null, 10, "m", "t");
+        };
+    }
+
+    private static Table<?> plain(int dim) {
+        return switch (dim) {
+            case 384 -> TEXT_GATE_PROBE_384.call("probe", new String[] {"c"}, null, null, 10, "m", "t");
+            case 768 -> TEXT_GATE_PROBE_768.call("probe", new String[] {"c"}, null, null, 10, "m", "t");
+            default -> TEXT_GATE_PROBE_1024.call("probe", new String[] {"c"}, null, null, 10, "m", "t");
+        };
+    }
+
+    private static Table<?> byId(int dim) {
+        return switch (dim) {
+            case 384 -> TEXT_GATE_PROBE_BY_COLLECTION_384_BY_ID.call("probe", new Long[] {1L}, null, null, 10, "m", "t");
+            case 768 -> TEXT_GATE_PROBE_BY_COLLECTION_768_BY_ID.call("probe", new Long[] {1L}, null, null, 10, "m", "t");
+            default -> TEXT_GATE_PROBE_BY_COLLECTION_1024_BY_ID.call("probe", new Long[] {1L}, null, null, 10, "m", "t");
+        };
+    }
+
+    /** Runs {@code fn} under {@code mode} inside a savepoint it rolls back; null when it ran, else what the server said. */
+    private static Failure callInSavepoint(Connection su, DSLContext ctx, String mode, Table<?> fn, String arm, String name) throws SQLException {
+        Savepoint sp = su.setSavepoint();
+        try {
+            ctx.select(DSL.function("set_config", SQLDataType.VARCHAR, DSL.val(TRGM), DSL.val(mode), DSL.inline(true))).fetch();
+            ctx.selectFrom(fn).fetch();
+            return null;
+        } catch (DataAccessException e) {
+            return new Failure(arm, name, e.sqlState(), "(trgm=" + mode + ") " + firstLine(e.getCause() == null ? e.getMessage() : e.getCause().getMessage()));
+        } finally {
+            su.rollback(sp);
+        }
+    }
+
+    private static String firstLine(String s) {
+        return s == null ? "" : s.lines().findFirst().orElse("");
+    }
+
+    // -- the allowance and the dispositions ----------------------------------------------------------------------------------------------
+
+    private static Map<String, Allowed> loadAllowance() throws IOException {
+        Map<String, Allowed> out = new LinkedHashMap<>();
+        for (String line : resource(ALLOWANCE).split("\n")) {
+            if (line.isBlank() || line.startsWith("#") || line.startsWith("arm\t")) {
+                continue;
+            }
+            String[] f = line.split("\t", -1);
+            assertThat(f).as("an allowance row has arm, function, caller, needle, reason: " + line).hasSize(5);
+            assertThat(out.put(f[0] + "\t" + f[1], new Allowed(f[0], f[1], f[2], f[3], f[4]))).as("duplicate allowance row " + f[1]).isNull();
+        }
+        return out;
+    }
+
+    /** Function name (no schema) to disposition, for the functions of the dispositions file. */
+    private static Map<String, String> loadDispositions() throws IOException {
+        Map<String, String> out = new TreeMap<>();
+        for (String line : resource(DISPOSITIONS).split("\n")) {
+            if (line.isBlank() || line.startsWith("#") || line.startsWith("kind\t")) {
+                continue;
+            }
+            String[] f = line.split("\t", -1);
+            if (f[0].equals("function")) {
+                out.merge(f[1].substring(f[1].indexOf('.') + 1), f[3], (a, b) -> a.equals(b) ? a : a + "+" + b);
+            }
+        }
+        return out;
+    }
+
+    private static String resource(String name) throws IOException {
+        try (InputStream in = P41PostDropRecompileReportIntegrationTest.class.getClassLoader().getResourceAsStream(name)) {
+            assertThat(in).as(name + " is on the test classpath").isNotNull();
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    /**
+     * Null when no main source names the function in code (its jOOQ constant, whole word, comments blanked) or in a string literal (its snake_case name); else
+     * where one does. A {@code _BY_ID} twin does not match: the word boundary stops at the underscore.
+     */
+    private static String referencedInMain(String function) {
+        var constant = java.util.regex.Pattern.compile("\\b" + function.toUpperCase(java.util.Locale.ROOT) + "\\b");
+        var literal = java.util.regex.Pattern.compile("\"[^\"\\n]*\\b" + function + "\\b[^\"\\n]*\"");
+        try (var walk = Files.walk(MAIN_JAVA)) {
+            for (Path p : walk.filter(x -> x.toString().endsWith(".java")).sorted().toList()) {
+                String text = Files.readString(p);
+                var m = constant.matcher(Gate3NeverConstructorsNotBuiltByMainTest.blank(text));
+                var l = literal.matcher(text);
+                if (m.find() || l.find()) {
+                    return "the allowance says no Java caller, but " + p + " names " + function;
+                }
+            }
+            return null;
+        } catch (IOException e) {
+            return "cannot scan " + MAIN_JAVA + ": " + e;
+        }
+    }
+
+    /** Null when the cited line of the cited main-source file holds the needle; else why not. Report only: a line that moved is a finding, not a failure. */
+    private static String citationProblem(Allowed a) {
+        if (a.caller().equals("none")) {
+            return referencedInMain(a.function().substring(a.function().indexOf('.') + 1, a.function().indexOf('(')));
+        }
+        int colon = a.caller().lastIndexOf(':');
+        if (colon < 0) {
+            return "no file:line";
+        }
+        Path file = SERVICE_ROOT.resolve(a.caller().substring(0, colon));
+        try {
+            List<String> lines = Files.readAllLines(file);
+            int n = Integer.parseInt(a.caller().substring(colon + 1));
+            if (n < 1 || n > lines.size()) {
+                return "line " + n + " is past the end of " + file;
+            }
+            return lines.get(n - 1).contains(a.needle()) ? null : "line " + n + " no longer holds \"" + a.needle() + "\"";
+        } catch (IOException | NumberFormatException e) {
+            return "cannot read " + file + ": " + e;
+        }
+    }
+}
