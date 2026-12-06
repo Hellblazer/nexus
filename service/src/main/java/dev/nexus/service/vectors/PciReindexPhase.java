@@ -36,12 +36,15 @@ final class PciReindexPhase {
         boolean write(PciBuilderSession.Pass pass, Leaf leaf, int dimension, Build build, boolean afterReindex);
     }
 
-    /** Records {@code red_unfixed} in the anchor of an index whose red-canary REINDEX re-measured still red. */
+    /**
+     * Records {@code red_unfixed} in the anchor of an index whose red-canary REINDEX re-measured still red. It is given the index itself
+     * (of either family): an id index's REINDEX names its collection {@code "#id:<id>"}, which no name index carries, so a write keyed
+     * on that label is refused as not the builder's index.
+     */
     @FunctionalInterface
     interface RedMarker {
         /** @return whether the field is written */
-        boolean mark(PciBuilderSession.Pass pass, Leaf leaf, String index, String collection, Instant at,
-                     List<String> queries);
+        boolean mark(PciBuilderSession.Pass pass, Leaf leaf, PciCatalog.Index index, Instant at, List<String> queries);
     }
 
     /**
@@ -103,7 +106,7 @@ final class PciReindexPhase {
 
     /** @param canary the canary's schedule, or null (a reconciler built without one measures nothing) */
     PciReindexPhase(PciReindexState state, PciCanarySchedule canary, Clock clock, Anchorer anchorer) {
-        this(state, canary, clock, anchorer, (pass, leaf, index, collection, at, ring) -> false);
+        this(state, canary, clock, anchorer, (pass, leaf, index, at, ring) -> false);
     }
 
     PciReindexPhase(PciReindexState state, PciCanarySchedule canary, Clock clock, Anchorer anchorer,
@@ -310,7 +313,7 @@ final class PciReindexPhase {
             if (after.redQueries() != null && pass.live()) {
                 List<String> ids = PciQueryRing.queryIds(after.redQueries());
                 if (reason == null) {
-                    redMarker.mark(pass, leaf, r.name(), r.collection(), clock.instant(), ids);
+                    redMarker.mark(pass, leaf, index, clock.instant(), ids);
                 } else {
                     marks.unfixed(pass, leaf, index, clock.instant(), ids, reason);
                 }

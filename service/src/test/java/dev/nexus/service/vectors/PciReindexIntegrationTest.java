@@ -853,7 +853,7 @@ class PciReindexIntegrationTest {
         schedule.remeasure(new PciCanary.Target(PciReconciler.leafId(leaf), tenant, M384, coll, idx.name()), null);
         var state = new PciReindexState();
         var phase = new PciReindexPhase(state, schedule, Clock.systemUTC(), (pass, l, dim, build, after) -> true,
-            (pass, l, index, collection, at, queries) -> {
+            (pass, l, index, at, queries) -> {
                 throw new IllegalStateException("the marker failed");
             });
         var reindex = new PciReconcilePlanner.Reindex(idx.name(), coll, PciReconcilePlanner.Trigger.RED_CANARY, 1000);
@@ -970,31 +970,31 @@ class PciReindexIntegrationTest {
         var idx = leaf.indexes().stream().filter(i -> i.idParsed() && i.valid()).findFirst().orElseThrow();
         var target = new PciCanary.Target(PciReconciler.leafId(leaf), tenant, M384, coll, idx.name(), id);
         schedule.remeasure(target, null);   // the canary's latest result for the index: red on ten queries
-        var reindex = new PciReconcilePlanner.Reindex(idx.name(), coll, PciReconcilePlanner.Trigger.RED_CANARY, 1000);
+        // as the reconciler makes it: the REINDEX names an id index's collection "#id:<id>", and reindexOne gets the pass's label for the id
+        var reindex = new PciReconcilePlanner.Reindex(idx.name(), PciReindexState.collectionLabel(idx), PciReconcilePlanner.Trigger.RED_CANARY, 1000);
         var subject = new PciReindexState.Subject(leaf, 384, idx, new PciReconciler.IndexReading(null, 1000, 300, 0, Instant.now()));
-        var marked = new java.util.concurrent.atomic.AtomicInteger();
-        PciReindexPhase.RedMarker marker = (pass, l, index, collection, at, queries) -> marked.incrementAndGet() > 0;
+        var marked = new java.util.ArrayList<Long>();
+        PciReindexPhase.RedMarker marker = (pass, l, index, at, queries) -> marked.add(index.collectionId());
         int before = canary.remeasuredTargets.size();
-
         // control: before the latch (the canary does not measure id indexes) the REINDEX is not re-measured
         var phase = new PciReindexPhase(new PciReindexState(), schedule, Clock.systemUTC(), (pass, l, dim, build, after) -> true, marker);
         phase.idCanaryWhen(() -> false);
         try (PciBuilderSession.Pass pass = new PciBuilderSession(pg.getJdbcUrl(), ADMIN_ROLE, ADMIN_PASS, NONCE, ON).open()) {
-            assertThat(phase.reindexOne(pass, subject, reindex)).isTrue();
+            assertThat(phase.reindexOne(pass, subject, reindex, coll)).isTrue();
         }
         assertThat(canary.remeasuredTargets).as("not re-measured before the latch").hasSize(before);
-        assertThat(marked).hasValue(0);
+        assertThat(marked).isEmpty();
 
         // latched: re-measured with the id target; still red, so reported and marked
         long reported = logged("event=pci_red_after_reindex");   // latched next
         phase.idCanaryWhen(() -> true);
         try (PciBuilderSession.Pass pass = new PciBuilderSession(pg.getJdbcUrl(), ADMIN_ROLE, ADMIN_PASS, NONCE, ON).open()) {
-            assertThat(phase.reindexOne(pass, subject, reindex)).isTrue();
+            assertThat(phase.reindexOne(pass, subject, reindex, coll)).isTrue();
         }
         assertThat(canary.remeasuredTargets).hasSize(before + 1);
-        assertThat(canary.remeasuredTargets.get(before)).as("an id target on the id index").extracting(PciCanary.Target::collectionId,
-            PciCanary.Target::index).containsExactly(id, idx.name());
+        assertThat(canary.remeasuredTargets.get(before)).as("an id target on the id index, named by the id's label, not the #id: key")
+            .extracting(PciCanary.Target::collectionId, PciCanary.Target::index, PciCanary.Target::collection).containsExactly(id, idx.name(), coll);
         assertThat(logged("event=pci_red_after_reindex")).as("the still-red re-measure of an id index is reported").isEqualTo(reported + 1);
-        assertThat(marked).as("and marked red_unfixed").hasValue(1);
+        assertThat(marked).as("and marked red_unfixed, on the id index itself").containsExactly(id);
     }
 }

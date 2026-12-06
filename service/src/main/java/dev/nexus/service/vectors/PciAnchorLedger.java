@@ -184,15 +184,14 @@ final class PciAnchorLedger implements PciReindexPhase.RemedyMarks {
     }
 
     /**
-     * A red-canary REINDEX of {@code indexName} was re-measured still red: write its anchor again with
+     * A red-canary REINDEX of {@code index} (either family) was re-measured still red: write its anchor again with
      * {@code red_unfixed} (the relfilenode of the fresh storage, the rows its fresh anchor counted, and {@code queries}, the
      * ids of the queries that read red), a second COMMENT after the one the REINDEX wrote. Nothing is written when the engine holds no anchor for the index or the index was rebuilt since.
      *
      * @return whether the field was written
      */
-    boolean markRedUnfixed(PciBuilderSession.Pass pass, Leaf leaf, String indexName, String collection, Instant at,
-                           java.util.List<String> queries) {
-        return markRedUnfixed(pass, leaf, new Index(indexName, true, collection), at, queries, null);
+    boolean markRedUnfixed(PciBuilderSession.Pass pass, Leaf leaf, Index index, Instant at, java.util.List<String> queries) {
+        return markRedUnfixed(pass, leaf, index, at, queries, null);
     }
 
     /** As above for the index itself (of either family), with the {@code reason} no remedy cured it (nexus-enew7), or null. */
