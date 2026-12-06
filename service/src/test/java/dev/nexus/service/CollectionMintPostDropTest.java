@@ -67,6 +67,9 @@ class CollectionMintPostDropTest {
         logs = new ListAppender<>();
         logs.start();
         mintLog.addAppender(logs);
+        // the ON CONFLICT inference is only exercised against an index that is there: assert it, so a clean log is not an absent index
+        boolean tupleIndex = world.su(CollectionMintSupport::indexPresent);
+        assertThat(tupleIndex).as("catalog_collections_live_tuple_uq is in the POST5 store under test").isTrue();
     }
 
     @AfterAll
@@ -166,7 +169,7 @@ class CollectionMintPostDropTest {
                 try (Connection holder = world.superuserConnection()) {
                     holder.setAutoCommit(false);
                     DSLContext h = DSL.using(holder, SQLDialect.POSTGRES);
-                    CollectionMintSupport.insertLiveRow(h, TENANT, label, holderOwner, MODEL, -next);
+                    // the retired row first, so heap order cannot put the live one first and hide a missing live-first ordering
                     if (withTombstone) {
                         long own = -next - 1_000_000L;
                         h.insertInto(CATALOG_COLLECTIONS)
@@ -178,6 +181,7 @@ class CollectionMintPostDropTest {
                             .set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, own)   // retired, no successor
                             .execute();
                     }
+                    CollectionMintSupport.insertLiveRow(h, TENANT, label, holderOwner, MODEL, -next);
                     Future<?> mint = pool.submit(() -> repo.mintCollection(TENANT, attrs(mintOwner), true));
                     boolean contended = false;
                     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);

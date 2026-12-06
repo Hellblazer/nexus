@@ -16,7 +16,7 @@
 #   NAME_ONLY    a string that names the column without reading or writing it: an existence probe, a constant, a retired-column declaration
 #   TEST_ONLY    no production caller; tests use it
 # What the scan matches (widened 2026-12-06, review [54767] F7): .SUPERSEDED_BY, any quoted "superseded_by" (plain or qualified DSL.name, constants), and x.superseded_by in SQL text;
-# a row.get("superseded_by") style wire-key read is skipped as a Map key.
+# a Map or JSON key (get/containsKey("superseded_by"), put/getOrDefault("superseded_by", x)) is skipped; a jOOQ record.get("superseded_by", Class) is not.
 # ends: the step that removes the reference. P4.G is the cleanup that deletes the two-column arms after step 5 has run everywhere.
 file	symbol	kind	reason	ends
 vectors/PciGate3Coverage.java	registry	GATED_READ	the two-column arm of the registry read for the coverage check; the id-only arm reads superseded_by_id	P4.G
@@ -57,3 +57,4 @@ db/TenantImportLoad.java	stagedLive	STAGE_COLUMN	reads the staged superseded_by 
 db/TenantExport.java	RETIRED	NAME_ONLY	declares the column retired by the P4.1 registry changeset, for the export's column list	P4.G
 datamove/CompletionCheck.java	SUPERSEDED_BY_COLUMN	NAME_ONLY	the constant the column probes use	P4.G
 datamove/CompletionCheck.java	danglingTombstones	GATED_READ	reads the text after an id-only early return; not reached once the column is gone	P4.G
+db/RegistryRowRead.java	supersededBy	NAME_ONLY	reads the wire row's superseded_by field by name from a jOOQ record, the label the select aliased (id-only form) or the column (two-column form)	P4.G
