@@ -2,6 +2,8 @@
 // Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 package dev.nexus.service.vectors;
 
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
@@ -13,6 +15,21 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /** RDR-230 Technical Design 3: the install reference a size rule compares an adopted index against. */
 class PciReindexPolicyTest {
+
+    /**
+     * The red_unfixed tests below pin step 1's hold (nexus-4lnn1.1.10) on purpose: with a remedy in force an anchor whose
+     * red_unfixed carries no outcome is not held (a remedy is due), which {@code PciRedRemedyTest} pins. The shipped default is
+     * REBUILD, so these say NONE.
+     */
+    @BeforeEach
+    void noRemedy() {
+        PciRedRemedyPolicy.overrideForTests(PciRedRemedyPolicy.Choice.of(PciRedRemedyPolicy.Remedy.NONE));
+    }
+
+    @AfterEach
+    void resetRemedy() {
+        PciRedRemedyPolicy.resetForTests();
+    }
 
     private static PciCatalog.Anchor built(long rows, long bytes) {
         return new PciCatalog.Anchor(Instant.parse("2026-11-01T00:00:00Z"), rows, bytes, PciCatalog.ORIGIN_BUILT);

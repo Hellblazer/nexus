@@ -70,6 +70,9 @@ class PciRedRemedyIntegrationTest extends PciIdIndexSupport {
      */
     static final PciCatalog.BuildParams STRONG = new PciCatalog.BuildParams(16, 100);
 
+    /** The no-remedy choice. The shipped default is REBUILD (nexus-enew7), so a test of the unremedied path says so. */
+    static final Choice NO_REMEDY = Choice.of(Remedy.NONE);
+
     ListAppender<ILoggingEvent> appender;
 
     @BeforeEach
@@ -343,7 +346,7 @@ class PciRedRemedyIntegrationTest extends PciIdIndexSupport {
 
     /** The fixture itself: a weak index is red, a stronger one of the same rows is green, and a REINDEX leaves the weak one weak and red. */
     @Test
-    void theFixture_aWeakIndexReadsRed_aStrongOneGreen_andTheRedCanaryReindexLeavesTheWeakOneRed() throws Exception {
+    void theFixture_aWeakIndexReadsRed_aStrongOneGreen_andTheRedCanaryReindexLeavesTheWeakOneRed_underNoRemedy() throws Exception {
         var fx = new Fixture("fixture");
         fx.buildIndex(16, 64);
         var control = fx.measure();
@@ -354,7 +357,8 @@ class PciRedRemedyIntegrationTest extends PciIdIndexSupport {
         var before = fx.measure();
         assertThat(before.state()).as(PciCanary.line(before)).isEqualTo(State.RED);
 
-        fx.reindexOnRed();   // default policy: today's behaviour
+        PciRedRemedyPolicy.overrideForTests(NO_REMEDY);   // on purpose: this pins the unremedied path the remedies are measured against
+        fx.reindexOnRed();
 
         assertThat(logged("event=pci_reindex")).as("the REINDEX ran").isPositive();
         var after = fx.latest();
@@ -366,6 +370,32 @@ class PciRedRemedyIntegrationTest extends PciIdIndexSupport {
         assertThat(anchor.buildParams()).as("default mode: an adopted index at other options is recorded as it always was").isNull();
         assertThat(anchor.exactRoute()).isNull();
         assertThat(logged("pci_red_remedied")).isZero();
+    }
+
+    /**
+     * The shipped default (nexus-enew7): no override, so {@link PciRedRemedyPolicy#REMEDY} is in force. An index that stays red after
+     * its REINDEX is rebuilt once at the policy's (32,200) and the anchor records the build. This fixture's 8000 rows are too few for
+     * the planner to use an index of m 20 or more (see {@link #STRONG}), so the re-measure reads unmeasured and the index ends held
+     * with a reason; whether (32,200) cures is not asserted here, the (16,100) test below does that.
+     */
+    @Test
+    void theShippedDefault_rebuildsAnIndexThatStaysRedAfterItsReindex_atThePolicysNumbers_andTheAnchorRecordsTheBuild() throws Exception {
+        var fx = new Fixture("default");
+        assertThat(PciRedRemedyPolicy.current().remedy()).as("no override is set").isEqualTo(Remedy.REBUILD);
+        fx.buildIndex(WEAK_M, WEAK_EF_CONSTRUCTION);
+        assertThat(fx.measure().state()).isEqualTo(State.RED);
+
+        fx.reindexOnRed();
+
+        assertThat(logged("pci_red_remedy remedy=rebuild")).as("the remedy ran once").isEqualTo(1);
+        assertThat(logged("pci_red_remedy remedy=rebuild index=" + fx.index)).isEqualTo(1);
+        assertThat(logged("m=32 ef_construction=200")).isPositive();
+        assertThat(fx.reloptions()).as("the index was rebuilt at the policy's numbers").contains("m=32").contains("ef_construction=200");
+        var anchor = fx.anchor();
+        assertThat(anchor.buildParams()).as("the anchor records the build").isEqualTo(new PciCatalog.BuildParams(32, 200));
+        assertThat(anchor.buildParams()).isEqualTo(PciRedRemedyPolicy.current().rebuildAt());
+        assertThat(anchor.origin()).isEqualTo(PciCatalog.ORIGIN_BUILT);
+        assertThat(anchor.exactRoute()).as("REBUILD records no route").isNull();
     }
 
     /** Remedy A: the red index is rebuilt at stronger options, they are recorded in the anchor, and the canary goes green. */
@@ -514,7 +544,8 @@ class PciRedRemedyIntegrationTest extends PciIdIndexSupport {
     void aHeldRedUnfixed_underRebuild_reachesTheRemedy() throws Exception {
         var fx = new Fixture("holdrb");
         fx.buildIndex(WEAK_M, WEAK_EF_CONSTRUCTION);
-        fx.reindexOnRed();   // the default mode: red_unfixed with no reason
+        PciRedRemedyPolicy.overrideForTests(NO_REMEDY);   // a red_unfixed that predates the remedy: written under NONE
+        fx.reindexOnRed();   // red_unfixed with no reason
         assertThat(fx.anchor().redUnfixed()).isNotNull();
         assertThat(fx.anchor().redUnfixed().reason()).isNull();
 
@@ -534,6 +565,7 @@ class PciRedRemedyIntegrationTest extends PciIdIndexSupport {
     void aHeldRedUnfixed_underExactRoute_reachesTheRemedy() throws Exception {
         var fx = new Fixture("holdroute");
         fx.buildIndex(WEAK_M, WEAK_EF_CONSTRUCTION);
+        PciRedRemedyPolicy.overrideForTests(NO_REMEDY);   // a red_unfixed that predates the remedy: written under NONE
         fx.reindexOnRed();
         assertThat(fx.anchor().redUnfixed()).isNotNull();
 

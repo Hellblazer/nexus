@@ -112,6 +112,9 @@ class PciReindexIntegrationTest {
 
     @BeforeEach
     void captureLogs() {
+        // nexus-enew7: the still-red REINDEX tests here pin the unremedied path (red_after_reindex reported once,
+        // red_unfixed recorded and held); the shipped default would rebuild instead, which PciRedRemedyIntegrationTest covers.
+        PciRedRemedyPolicy.overrideForTests(PciRedRemedyPolicy.Choice.of(PciRedRemedyPolicy.Remedy.NONE));
         appender = new ListAppender<>();
         appender.start();
         for (Class<?> c : List.of(PciReconciler.class, PciBuilderSession.class)) {
@@ -124,6 +127,7 @@ class PciReindexIntegrationTest {
     @AfterEach
     @SuppressWarnings("deprecation")
     void removeTenants() throws Exception {
+        PciRedRemedyPolicy.resetForTests();
         for (Class<?> c : List.of(PciReconciler.class, PciBuilderSession.class)) {
             ((ch.qos.logback.classic.Logger) LoggerFactory.getLogger(c)).detachAppender(appender);
         }
