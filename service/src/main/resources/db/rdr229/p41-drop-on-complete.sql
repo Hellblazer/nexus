@@ -148,6 +148,49 @@ BEGIN
 END
 $p41recheck$;
 
+-- ===== item 1b: the dependents probe (fix round 1, review 7f85e7be7f; the operator's object that DROP COLUMN ... RESTRICT would refuse) =====
+-- An object of someone else that depends on a name column this move drops (an operator's view, a policy) stops item 7 with 2BP01, and the transaction rolls back
+-- whole. By then items 4 to 6 have taken ACCESS EXCLUSIVE locks on the chunks tree and the three children (held to the end of the transaction, so a refused
+-- attempt stalls every chunk writer for its lock wait, on every retry, for as long as the object stays). This probe reads pg_depend before any lock is taken and
+-- raises the same SQLSTATE (dependent_objects_still_exist, 2BP01: the move's retry rule flags it needs-an-operator at once), naming the object. It judges the
+-- dependency kind RESTRICT refuses (normal), on the four name columns and on every leaf of chunks, and leaves out what the move itself replaces or drops first:
+-- the two views (item 3), the three name foreign keys and the copies of them on each partition of chunks (item 4), and what DROP COLUMN drops silently. The RESTRICT drops stay as the backstop for anything this misses.
+DO $p41deps$
+DECLARE
+    v_bad text;
+BEGIN
+    SELECT string_agg(o.descr, '; ' ORDER BY o.descr) INTO v_bad
+      FROM (SELECT DISTINCT pg_catalog.pg_describe_object(d.classid, d.objid, d.objsubid) AS descr
+              FROM pg_catalog.pg_depend d
+              JOIN pg_catalog.pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid AND NOT a.attisdropped
+             WHERE d.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass AND d.deptype = 'n'
+               AND ((a.attname = 'collection'
+                     AND d.refobjid IN (SELECT pt.relid FROM pg_catalog.pg_partition_tree('nexus.chunks'::pg_catalog.regclass) pt
+                                        UNION ALL SELECT 'nexus.catalog_document_chunks'::pg_catalog.regclass
+                                        UNION ALL SELECT 'nexus.chunk_orphaned_at'::pg_catalog.regclass))
+                    OR (a.attname = 'source_collection' AND d.refobjid = 'nexus.topic_assignments'::pg_catalog.regclass))
+               AND NOT (d.classid = 'pg_catalog.pg_rewrite'::pg_catalog.regclass
+                        AND EXISTS (SELECT 1 FROM pg_catalog.pg_rewrite r JOIN pg_catalog.pg_class v ON v.oid = r.ev_class
+                                     WHERE r.oid = d.objid AND v.relnamespace = 'nexus'::pg_catalog.regnamespace
+                                       AND v.relname IN ('live_chunks', 'collection_vector_stats')))
+               AND NOT (d.classid = 'pg_catalog.pg_constraint'::pg_catalog.regclass
+                        AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint c
+                                     WHERE c.oid = d.objid AND c.connamespace = 'nexus'::pg_catalog.regnamespace
+                                       AND (c.conname IN ('fk_catalog_chunks_chunk', 'chunk_orphaned_at_chunk_fk', 'topic_assignments_chunk_fk')
+                                            OR c.conparentid <> 0)))
+               -- DROP COLUMN drops silently what also depends on the column automatically or internally (a CHECK, a key or an index over it:
+               -- the expression gives them a normal dependency as well, and the automatic one wins). Only an object with no such dependency blocks it.
+               AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d2
+                                WHERE d2.classid = d.classid AND d2.objid = d.objid AND d2.objsubid = d.objsubid
+                                  AND d2.refclassid = d.refclassid AND d2.refobjid = d.refobjid AND d2.refobjsubid = d.refobjsubid
+                                  AND d2.deptype IN ('a', 'i'))) o;
+    IF v_bad IS NOT NULL THEN
+        RAISE EXCEPTION 'rdr229 p41 drop refused: object(s) % depend on a name column this move drops; drop them and the move completes on its next retry', v_bad
+            USING ERRCODE = 'dependent_objects_still_exist';
+    END IF;
+END
+$p41deps$;
+
 -- ===== item 2: the survivors, each CREATE OR REPLACE once, in final form (44: see P41DropMoveBodiesTest) =====
 
 CREATE OR REPLACE FUNCTION nexus.assign_from_chashes_1024(p_collection text, p_chashes text[], p_cross_collection boolean, p_embedding_model text, p_tenant text)

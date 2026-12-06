@@ -161,11 +161,12 @@ class P41DropMoveDefinitionTest {
         String sql = P41DropMove.onComplete();
         assertThat(sql.length()).as("non-vacuity: the resource is read whole").isGreaterThan(100_000);
         List<Stmt> stmts = parse(sql);
-        assertThat(stmts).as("non-vacuity: 44 bodies, 2 views, 3 + 1 + 1 + 7 + 7 + 4 + 1 + 1 statements and 2 DO blocks").hasSize(73);
+        assertThat(stmts).as("non-vacuity: 44 bodies, 2 views, 3 + 1 + 1 + 7 + 7 + 4 + 1 + 1 statements and 3 DO blocks").hasSize(74);
         assertThat(orderProblems(stmts, survivors())).isEmpty();
         assertThat(cascadeProblems(stmts)).isEmpty();
         assertThat(chunksKeyProblems(stmts)).as("chunks gets no primary key (Q1): its id UNIQUE is the row key").isEmpty();
         assertThat(recheckProblems(stmts)).isEmpty();
+        assertThat(depsProbeProblems(stmts)).isEmpty();
     }
 
     @Test
@@ -311,6 +312,7 @@ class P41DropMoveDefinitionTest {
     private static List<String> orderProblems(List<Stmt> stmts, Set<String> survivors) {
         List<List<Pick>> groups = new ArrayList<>();
         groups.add(List.of(new Pick(Kind.DO, null, "p41recheck", List.of())));
+        groups.add(List.of(new Pick(Kind.DO, null, "p41deps", List.of())));   // item 1b: the dependents probe, before any lock is taken
         groups.add(survivors.stream().map(f -> new Pick(Kind.CREATE_FUNCTION, null, f, List.of())).toList());
         groups.add(List.of(new Pick(Kind.CREATE_VIEW, null, "live_chunks", List.of()), new Pick(Kind.CREATE_VIEW, null, "collection_vector_stats", List.of())));
         List<Pick> nameKeys = new ArrayList<>();
@@ -480,6 +482,36 @@ class P41DropMoveDefinitionTest {
         }
         if (raises != classes) {
             problems.add(raises + " refusals, " + classes + " of them lock_not_available");
+        }
+        return problems;
+    }
+
+    /**
+     * The dependents probe (item 1b) comes right after the recheck and before the first statement that takes a table lock, and refuses with
+     * {@code dependent_objects_still_exist} (2BP01) only: the move's retry rule keys its needs-an-operator-at-once on that SQLSTATE.
+     */
+    private static List<String> depsProbeProblems(List<Stmt> stmts) {
+        int recheck = -1;
+        int deps = -1;
+        int firstAlter = -1;
+        for (int i = 0; i < stmts.size(); i++) {
+            Stmt s = stmts.get(i);
+            if (s.kind() == Kind.DO && s.object().equals("p41recheck")) recheck = i;
+            if (s.kind() == Kind.DO && s.object().equals("p41deps")) deps = i;
+            if (firstAlter < 0 && s.kind().name().startsWith("ALTER_TABLE")) firstAlter = i;
+        }
+        List<String> problems = new ArrayList<>();
+        if (deps < 0) {
+            return List.of("no dependents probe block");
+        }
+        if (!(recheck < deps && deps < firstAlter)) {
+            problems.add("the probe is not between the recheck and the first ALTER TABLE");
+        }
+        Stmt probe = stmts.get(deps);
+        long raises = probe.raiseWords().stream().filter(w -> w.equalsIgnoreCase("RAISE")).count();
+        long classes = probe.raiseWords().stream().filter(w -> w.equals("dependent_objects_still_exist")).count();
+        if (raises != 1 || classes != 1) {
+            problems.add("the probe refuses " + raises + " ways, " + classes + " of them dependent_objects_still_exist");
         }
         return problems;
     }
