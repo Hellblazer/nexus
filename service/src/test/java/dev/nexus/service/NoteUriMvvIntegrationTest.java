@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import dev.nexus.service.db.CollectionIds;
 import dev.nexus.service.db.TenantConstants;
 import liquibase.Contexts;
 import liquibase.LabelExpression;
@@ -22,6 +23,7 @@ import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.testcontainers.containers.PostgreSQLContainer;
 
 import java.net.URLEncoder;
@@ -36,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 
+import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENTS;
 import static dev.nexus.service.jooq.nexus.Tables.DOCUMENT_ASPECTS;
 import static dev.nexus.service.jooq.nexus.Tables.DOCUMENT_HIGHLIGHTS;
@@ -155,10 +158,32 @@ class NoteUriMvvIntegrationTest {
                 PgContainerHelper.seedServiceToken(DSL.using(su, SQLDialect.POSTGRES), TOKEN, TENANT, "note-uri-mvv");
             }
             svcDs = pool(pg, svcRole, svcPass, 4, "svc-" + svcRole);
-            // RDR-229 P4.0 stage B: the store is latched and the engine's rename readiness complete: the rename in step 6 is the one-row rename
+            if (runBackfill) {
+                assertThat(noteRows(pg)).as("non-vacuity: the backfill rewrote the legacy spellings before the service starts")
+                    .containsEntry(NOTE_TUMBLER, NOTE_URI)
+                    .containsEntry(EXPORT_TUMBLER, EXPORT_NOTE);
+            }
+            // RDR-229 P4.0 stage B: the store is latched and the engine's rename readiness complete: the rename in step 6 is the one-row rename.
+            // A latched store is a stamped one (gate 3 cannot latch with an unstamped row, and every reader is by id), so the seeded rows get
+            // the ids the engine's stamp moves give them: the collections are registered and each row names its collection by id. This walk
+            // migrates without the data-move worker, so the stamp is the moves' own statement, typed, over the seeded rows only.
             try (Connection su = pg.createConnection("")) {
                 su.setAutoCommit(true);
-                LatchedRename.latchForService(DSL.using(su, SQLDialect.POSTGRES));
+                DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
+                for (String coll : List.of(C, IMP, CODE)) {
+                    PgContainerHelper.insertCollection(ctx, TENANT, coll);
+                }
+                ctx.update(CATALOG_DOCUMENTS)
+                    .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID,
+                        CollectionIds.idOf(CATALOG_DOCUMENTS.TENANT_ID, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION))
+                    .where(CATALOG_DOCUMENTS.TENANT_ID.eq(TENANT)).and(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID.isNull()).execute();
+                ctx.update(DOCUMENT_ASPECTS)
+                    .set(DOCUMENT_ASPECTS.COLLECTION_ID, CollectionIds.idOf(DOCUMENT_ASPECTS.TENANT_ID, DOCUMENT_ASPECTS.COLLECTION))
+                    .where(DOCUMENT_ASPECTS.TENANT_ID.eq(TENANT)).and(DOCUMENT_ASPECTS.COLLECTION_ID.isNull()).execute();
+                ctx.update(DOCUMENT_HIGHLIGHTS)
+                    .set(DOCUMENT_HIGHLIGHTS.COLLECTION_ID, CollectionIds.idOf(DOCUMENT_HIGHLIGHTS.TENANT_ID, DOCUMENT_HIGHLIGHTS.COLLECTION))
+                    .where(DOCUMENT_HIGHLIGHTS.TENANT_ID.eq(TENANT)).and(DOCUMENT_HIGHLIGHTS.COLLECTION_ID.isNull()).execute();
+                LatchedRename.latchForService(ctx);
             }
             service = new NexusService(0, TOKEN, svcDs, null, null, null, null, null, null, System::getenv,
                 () -> dev.nexus.service.db.PgSession.startupPciSettings().enabled(), null, null, () -> true,
@@ -168,6 +193,15 @@ class NoteUriMvvIntegrationTest {
             // Burn the once-per-process ghost sweep before registering anything
             // (see CatalogRenameIdentityCascadeTest#startAll).
             h.get("/v1/catalog/collections/list");
+
+            // diagnostic (RDR-229 P4.0 stage B): what the registry holds for the seeded collections once the walk is latched
+            LoggerFactory.getLogger(NoteUriMvvIntegrationTest.class).warn("event=mvv_registry_census docs={} rows={} get={}",
+                query(pg, c -> c.select(CATALOG_DOCUMENTS.TUMBLER, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID)
+                    .from(CATALOG_DOCUMENTS).where(CATALOG_DOCUMENTS.TENANT_ID.eq(TENANT)).fetch().formatCSV()),
+                query(pg, c -> c.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.COLLECTION_ID, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID,
+                        CATALOG_COLLECTIONS.LIFECYCLE_STATE, CATALOG_COLLECTIONS.CONTENT_TYPE).from(CATALOG_COLLECTIONS)
+                    .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).fetch().formatCSV()),
+                h.get("/v1/catalog/collections/get?name=" + enc(C)).body());
 
             // ── 3. re-put the note in both spellings, through both register routes ──
             long liveBefore = liveDocuments(pg);
