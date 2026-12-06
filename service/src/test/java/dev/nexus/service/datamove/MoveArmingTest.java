@@ -56,6 +56,6 @@ class MoveArmingTest {
     @Test
     void theNameIsGeneric_itNamesNoFeatureAndNoProduct() {
         assertThat(MoveArming.ENV).doesNotContainIgnoringCase("rdr").doesNotContainIgnoringCase("p41").doesNotContainIgnoringCase("nexus");
-        assertThat(MoveArming.CHANGESET_ID).as("the held changeset's id, which scripts/release-holds.txt names").isEqualTo("vectors-093-1");
+        assertThat(MoveArming.CHANGESET_ID).as("the arm-table changeset's id").isEqualTo("vectors-093-1");
     }
 }

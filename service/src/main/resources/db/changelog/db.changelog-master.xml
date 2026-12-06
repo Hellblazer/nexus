@@ -2640,8 +2640,9 @@
 
     <!--
         Bead nexus-p2m1x.35 (RDR-229 P4.1, Phase B; Sam's ruling 2026-12-05, ask rdr229-p41-arming, option 2): vectors-093-1 creates nexus.irreversible_move_arms, the table an operator
-        writes an arm row into, after taking a restore point, before the P4.1 drop move may register on an install whose deploy sets NX_IRREVERSIBLE_MOVE_ARM_REQUIRED. HELD in
-        scripts/release-holds.txt (the hold lifts only after the cloud's deploy config has the setting on). DATA EFFECT: none; one empty table. After vectors-091 (vectors-092 is the
+        writes an arm row into, after taking a restore point, before the P4.1 drop move may register on an install whose deploy sets NX_IRREVERSIBLE_MOVE_ARM_REQUIRED. Ships
+        inert (Sam's ruling 2026-12-06, ask p41-hold-093-for-0208): the drop cannot register while NamePathRetired.PRESENT is false, and
+        scripts/release-holds.txt holds that constant at false until the cloud's deploy config has the setting on. DATA EFFECT: none; one empty table. After vectors-091 (vectors-092 is the
         restamp changeset of Phase C, which lands with this one), before the grants-nexus-svc.xml runAlways block. See the included file's header.
     -->
     <include file="db/changelog/vectors-093-rdr229-p41-arming.xml"/>

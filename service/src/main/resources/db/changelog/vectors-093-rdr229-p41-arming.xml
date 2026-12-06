@@ -8,8 +8,9 @@
     (MoveArming.ENV; the managed cloud's does) it registers only when this table holds a row for the move's label. The operator writes the row, by SQL on the operator
     connection, AFTER taking the restore point (docs/runbooks/rdr-229-p41-arm.md): restore_point records which one. There is no nx verb and no route that writes it.
     The setting defaults off, and off means automatic: a deploy that carries this changeset without the setting registers the drop at its first boot that meets the other
-    conditions. That is why this changeset is HELD (scripts/release-holds.txt, vectors-093-1): the hold lifts only after the cloud's deploy config has the setting ON,
-    verified on the running engine (the runbook's step 0).
+    conditions. This changeset ships inert (Sam's ruling 2026-12-06, ask p41-hold-093-for-0208): the drop cannot register while NamePathRetired.PRESENT is
+    false, and scripts/release-holds.txt holds that constant at false until the cloud's deploy config has the setting ON, verified on the running
+    engine (the runbook's step 0).
 
     THE TABLE. One row per armed move label (the table is generic: a later irreversible move uses the same table and setting).
       move_label     the primary key: the data_moves label the row arms ('rdr229-p41-drop').
@@ -29,7 +30,7 @@
         http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
 
     <changeSet id="vectors-093-1" author="nexus-p2m1x.35">
-        <comment>Create nexus.irreversible_move_arms, the arm rows an operator writes before an irreversible data move (RDR-229 P4.1 rdr229-p41-drop) may register on an install whose deploy requires arming. HELD in scripts/release-holds.txt. DATA EFFECT: none; one empty table, no row of any other table is read or written.</comment>
+        <comment>Create nexus.irreversible_move_arms, the arm rows an operator writes before an irreversible data move (RDR-229 P4.1 rdr229-p41-drop) may register on an install whose deploy requires arming. Ships inert: the drop cannot register while NamePathRetired.PRESENT is false (scripts/release-holds.txt). DATA EFFECT: none; one empty table, no row of any other table is read or written.</comment>
         <sql splitStatements="false" stripComments="false">
 CREATE TABLE nexus.irreversible_move_arms (
     move_label     TEXT        PRIMARY KEY,
