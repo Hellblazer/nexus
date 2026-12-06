@@ -75,7 +75,7 @@ class DataMoveWorkerNoLibrariesIntegrationTest extends DataMoveIntegrationBase {
     // ---- the allow-list -------------------------------------------------------------------------------------------
 
     @Test
-    void theAllowList_isTheMovesGate3WaitsOnAndTheNameKeyDropMove_andNothingElse() {
+    void theAllowList_isTheMovesGate3WaitsOnAndTheTwoDropMoves_andNothingElse() {
         Set<String> expected = new HashSet<>(StampLabels.all());
         expected.addAll(FkTwins.labels());
         expected.add(LeafIndexPass.swapLabel("chunks"));
@@ -83,16 +83,17 @@ class DataMoveWorkerNoLibrariesIntegrationTest extends DataMoveIntegrationBase {
         Rdr229SwapMove.CHILD_TABLES.forEach(t -> expected.add(Rdr229SwapMove.validationLabel(t)));
         expected.add(QuarantineOriginBackfill.LABEL);
         expected.add(NameKeyDropMove.LABEL);
+        expected.add(P41DropMove.LABEL);
         expected.add(Rdr229ChunksFk.ADOPT_LABEL);
         assertThat(DataMoveWorker.EMPTY_STORE_FINISHABLE).containsExactlyInAnyOrderElementsOf(expected);
         assertThat(DataMoveWorker.EMPTY_STORE_FINISHABLE).as("literal pins, so a rename of a constant cannot move the list unseen")
-            .contains("rdr229-name-key-drop", "rdr229-quarantine-origin-id", "rdr229-swap-chunks", "rdr229-swap-taxonomy_centroids")
+            .contains("rdr229-name-key-drop", "rdr229-p41-drop", "rdr229-quarantine-origin-id", "rdr229-swap-chunks", "rdr229-swap-taxonomy_centroids")
             .allMatch(l -> l.startsWith("rdr229-"));
         List<String> membersOutsideTheRead = new ArrayList<>(DataMoveWorker.EMPTY_STORE_FINISHABLE);
         membersOutsideTheRead.removeAll(CompletionCheck.ReadSet.boot().gate1Labels());
         membersOutsideTheRead.removeAll(CompletionCheck.ReadSet.boot().gate2Labels());
-        assertThat(membersOutsideTheRead).as("beyond gate 3's read set, only the drop move and the chunks key adoption the swap waits on")
-            .containsExactlyInAnyOrder(NameKeyDropMove.LABEL, Rdr229ChunksFk.ADOPT_LABEL);
+        assertThat(membersOutsideTheRead).as("beyond gate 3's read set, only the two drop moves and the chunks key adoption the swap waits on")
+            .containsExactlyInAnyOrder(NameKeyDropMove.LABEL, P41DropMove.LABEL, Rdr229ChunksFk.ADOPT_LABEL);
         assertThat(DataMoveWorker.EMPTY_STORE_FINISHABLE_PREFIXES).as("the one prefix: a chunks leaf's key validation")
             .containsExactly("rdr229-fkvalidate-chunks-leaf-");
         assertThat(DataMoveWorker.finishableOnEmpty("rdr229-fkvalidate-chunks-leaf-chunks_m1_t_x")).isTrue();

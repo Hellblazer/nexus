@@ -604,7 +604,8 @@ public final class DataMoveWorker implements AutoCloseable {
     /**
      * The moves the worker may finish over an empty table with no worker libraries (RDR-229 P4.0, nexus-p2m1x.34): the closed set gate 3 waits on
      * ({@link CompletionCheck.ReadSet#boot()}: the registry stamp moves, the FK-twin validations, the two swaps, the child validations and the
-     * quarantine-origin backfill), the name-key drop move, and the chunks foreign-key adoption move ({@link Rdr229ChunksFk#ADOPT_LABEL}), which the
+     * quarantine-origin backfill), the name-key drop move, the P4.1 drop move (nexus-p2m1x.35; its {@code on_complete} refuses with 55P03 until its prerequisites hold,
+     * and the failure handler retries that with backoff and leaves the move open), and the chunks foreign-key adoption move ({@link Rdr229ChunksFk#ADOPT_LABEL}), which the
      * chunks swap waits on. Any other move stays at the preflight. The leaf validation moves of that adoption are named by prefix
      * ({@link #EMPTY_STORE_FINISHABLE_PREFIXES}), because their labels carry a leaf table the pass names at run time.
      */
@@ -618,6 +619,7 @@ public final class DataMoveWorker implements AutoCloseable {
         labels.addAll(CompletionCheck.ReadSet.boot().gate1Labels());
         labels.addAll(CompletionCheck.ReadSet.boot().gate2Labels());
         labels.add(NameKeyDropMove.LABEL);
+        labels.add(P41DropMove.LABEL);
         labels.add(Rdr229ChunksFk.ADOPT_LABEL);
         return Set.copyOf(labels);
     }

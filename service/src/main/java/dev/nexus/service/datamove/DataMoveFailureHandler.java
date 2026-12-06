@@ -85,7 +85,7 @@ public final class DataMoveFailureHandler implements FailureHandler {
                 recorded = DataMoveRuns.errorsAbove(f.admin(), f.runLabel(), f.errorMark());
             }
         }
-        return DataMoveFailureClassifier.classify(f.stage(), f.raised(), recorded, f.detail());
+        return DataMoveFailureClassifier.classify(f.move().label(), f.stage(), f.raised(), recorded, f.detail());
     }
 
     private void pause() {
@@ -114,7 +114,8 @@ public final class DataMoveFailureHandler implements FailureHandler {
             return Disposition.blocked(reason, verdict.sqlstate(), Disposition.NOT_COUNTED);
         }
         int count = retries.getAsInt();
-        var run = runs.record(f.move().label(), count, MoveRetryPolicy.isOnCompleteBound(f.stage(), verdict.sqlstate()));
+        var run = runs.record(f.move().label(), count, MoveRetryPolicy.isOnCompleteBound(f.stage(), verdict.sqlstate()),
+            DataMoveFailureClassifier.operatorObject(f.move().label(), f.stage(), verdict.sqlstate()));
         boolean needs = MoveRetryPolicy.needsOperator(count, run.latched());
         // exactly one failure enters the state (the count is bumped by one UPDATE and the run by one thread per move); the
         // worker logs the page on it, through the announce set it shares with the status sampler

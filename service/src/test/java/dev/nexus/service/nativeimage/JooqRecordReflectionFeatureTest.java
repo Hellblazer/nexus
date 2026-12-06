@@ -326,7 +326,9 @@ class JooqRecordReflectionFeatureTest {
     // record type (Rdr229GateLatchRecord), +1.
     // 151 -> 189: nexus-p2m1x.24 (RDR-229 P3.5b), vectors-077 adds 38 id twins (<name>_by_id: 37 search functions, no hybrid_search
     // twin as it has no engine caller, and chunk_live_owners_by_id), each RETURNS TABLE or SETOF bytea, one generated record type each, +38.
-    private static final int EXPECTED_RECORD_TYPES = 189;
+    // 189 -> 190: nexus-p2m1x.35 (RDR-229 P4.1 Phase B), vectors-093-rdr229-p41-arming.xml added the table nexus.irreversible_move_arms, one generated
+    // record type (IrreversibleMoveArmsRecord), +1.
+    private static final int EXPECTED_RECORD_TYPES = 190;
 
     @Test
     void enumeratesEveryGeneratedRecordTypeViaTheSchemaModel() {

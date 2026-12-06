@@ -303,4 +303,24 @@ class DataMoveFailureClassifierTest {
         assertThat(MoveRetryPolicy.blockedReason(20, at, "no slot")).contains("retry 20").endsWith("needs an operator");
         assertThat(MoveRetryPolicy.blockedReason(21, at, "no slot")).contains("retry 21").endsWith("needs an operator");
     }
+
+    // ── RDR-229 P4.1 (nexus-p2m1x.35): an operator's object in the way of the drop move's DROP COLUMN ... RESTRICT ────────
+
+    @Test
+    void a2BP01FromTheP41DropMovesOnComplete_isTransient_andFromNothingElse() {
+        var dependent = raised("2BP01");
+        assertThat(DataMoveFailureClassifier.classify(P41DropMove.LABEL, Stage.ON_COMPLETE, dependent, List.of(), "d").permanent())
+            .as("the operator removes the view or index and the next tick completes it").isFalse();
+        assertThat(DataMoveFailureClassifier.classify("rdr229-name-key-drop", Stage.ON_COMPLETE, dependent, List.of(), "d").permanent())
+            .as("any other move: unchanged").isTrue();
+        assertThat(DataMoveFailureClassifier.classify(null, Stage.ON_COMPLETE, dependent, List.of(), "d").permanent()).isTrue();
+        assertThat(DataMoveFailureClassifier.classify(Stage.ON_COMPLETE, dependent, List.of(), "d").permanent())
+            .as("the label-free form is unchanged").isTrue();
+        assertThat(DataMoveFailureClassifier.classify(P41DropMove.LABEL, Stage.RECHECK, dependent, List.of(), "d").permanent())
+            .as("only on_complete's own statement").isTrue();
+        assertThat(DataMoveFailureClassifier.classify(P41DropMove.LABEL, Stage.PASS, dependent, List.of(), "d").permanent()).isTrue();
+        assertThat(DataMoveFailureClassifier.classify(P41DropMove.LABEL, Stage.ON_COMPLETE, raised("P0001"), List.of(), "d").permanent())
+            .as("a post-condition defect stays permanent").isTrue();
+        assertThat(DataMoveFailureClassifier.classify(P41DropMove.LABEL, Stage.ON_COMPLETE, null, List.of(), "d").permanent()).isTrue();
+    }
 }

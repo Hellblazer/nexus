@@ -201,6 +201,28 @@ public final class StatusHandler implements HttpHandler {
         return this;
     }
 
+    /** The deploy setting read from the process environment; null when its value is neither on nor off (the engine does not start on such a value, so null is a defensive answer). */
+    private static Boolean armRequiredFromEnv() {
+        try {
+            return dev.nexus.service.datamove.MoveArming.armRequired();
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    private volatile Supplier<Boolean> irreversibleMoveArmRequired = StatusHandler::armRequiredFromEnv;   // default: the setting itself; null supplier or value: key omitted
+
+    /**
+     * RDR-229 P4.1 (nexus-p2m1x.35, plan K9), [additive]: {@code irreversible_move_arm_required} (bool): the engine's deploy setting
+     * ({@code NX_IRREVERSIBLE_MOVE_ARM_REQUIRED}, {@code MoveArming}), true when an irreversible data move registers only after an operator has written an arm
+     * row. The operator's runbook step 0 reads it from the running engine before the held arming changeset may ship. Default false (off means automatic). Absent = an
+     * engine that predates the field; a client must not read an absent key as false. One boolean, no tenant, collection or move text.
+     */
+    public StatusHandler irreversibleMoveArmRequired(Supplier<Boolean> irreversibleMoveArmRequired) {
+        this.irreversibleMoveArmRequired = irreversibleMoveArmRequired;
+        return this;
+    }
+
     private volatile Supplier<java.util.List<dev.nexus.service.BootWorkRegistry.Entry>> bootWork;   // null: always []
 
     /**
@@ -816,6 +838,15 @@ public final class StatusHandler implements HttpHandler {
             Boolean available = epoch.get();
             if (available != null) {
                 body.append(",\"catalog_epoch_available\":").append(available);
+            }
+        }
+
+        // RDR-229 P4.1 (nexus-p2m1x.35, K9), [additive]: does the deploy require an arm row before the irreversible drop registers? Absent = cannot tell.
+        Supplier<Boolean> armRequired = irreversibleMoveArmRequired;
+        if (armRequired != null) {
+            Boolean required = armRequired.get();
+            if (required != null) {
+                body.append(",\"irreversible_move_arm_required\":").append(required);
             }
         }
 

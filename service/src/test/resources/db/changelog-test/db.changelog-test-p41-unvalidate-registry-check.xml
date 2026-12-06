@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    RDR-229 P4.1 Phase B (nexus-p2m1x.35; Sam's rule nexus-zrcj7: no SQL strings in Java, tests included): the registry's
+    catalog_collections_superseded_by_id_check put back NOT VALID, as the P3.1 down-step's re-add leaves it, so P41DropPassIntegrationTest can
+    plant "the registry CHECK is not validated". jOOQ cannot add a CHECK NOT VALID. The expression is vectors-068-19's. runAlways, bookkeeping in
+    its own table.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="p41-unvalidate-registry-check" author="nexus-p2m1x.35" runAlways="true">
+        <sql splitStatements="false">
+            ALTER TABLE nexus.catalog_collections DROP CONSTRAINT catalog_collections_superseded_by_id_check;
+            ALTER TABLE nexus.catalog_collections ADD CONSTRAINT catalog_collections_superseded_by_id_check
+                CHECK ((superseded_by = '') = (superseded_by_id IS NULL)) NOT VALID
+        </sql>
+    </changeSet>
+</databaseChangeLog>
