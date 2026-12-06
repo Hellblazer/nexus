@@ -499,39 +499,41 @@ def test_every_fixture_file_is_in_the_pending_release_ledger() -> None:
         assert needle in ledger, name
 
 
-def _close_filter_survivors(before: str, after: str) -> list[str]:
-    """The lines of a diff that ``rdr-close`` step 5's three filters leave, so lesson 7 would read them as a body change.
+def _git_in(root: Path, *args: str) -> None:
+    import subprocess
 
-    The skill pipes ``git diff HEAD`` through ``grep -v '^[+-]---'``, ``grep -v '^[+-][a-z_]*: '`` and ``grep -E '^[+-]'``.
-    The file headers (``--- a/..``, ``+++ b/..``) are skipped here on purpose: as shipped the skill's filter never drops
-    them (``^[+-]---`` matches only a ``---`` fence line), which is a separate defect in that skill, not a property of
-    the fixture. What this checks is every line after the headers.
-    """
-    import difflib
-
-    diff = list(difflib.unified_diff(before.splitlines(), after.splitlines(), "a/f.md", "b/f.md", lineterm=""))
-    body = diff[2:]  # skip the two file-header lines, see above
-    kept = [ln for ln in body if not re.match(r"^[+-]---", ln)]
-    kept = [ln for ln in kept if not re.match(r"^[+-][a-z_]*: ", ln)]
-    return [ln for ln in kept if re.match(r"^[+-]", ln)]
+    subprocess.run(
+        ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
+        check=True,
+        capture_output=True,
+    )
 
 
-def test_the_close_filter_drops_every_frontmatter_diff_line_of_the_copy() -> None:
-    """Lesson 6 flips the copy to accepted and stages it without committing; lesson 7 flips it to abandoned and diffs the
-    working tree against HEAD (the copy as shipped). Whatever the flips rewrite or insert in the frontmatter must be a
-    ``key: value`` line the close filter drops, or lesson 7 reads the diff as a body change and reindexes the copy."""
+def test_the_close_filter_prints_nothing_for_the_copys_two_flips(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Lesson 6 flips the copy to accepted and stages it without committing; lesson 7 flips it to abandoned and runs the
+    close skill's own body-change command (read from the skill, run under ``sh``) against HEAD, the copy as shipped.
+    Whatever the flips rewrite or insert in the frontmatter must be dropped by that command, or lesson 7 reads the diff
+    as a body change and reindexes the copy."""
     from nexus.commands.rdr import _rewrite_frontmatter_status
+    from tests._rdr_close_pipeline import run_close_pipeline
 
+    root = _git_repo(tmp_path, monkeypatch)
+    path = root / "docs" / "rdr" / "rdr-002-where-greet-reads-its-greeting-from.md"
     shipped = _fx("fixture-002.md")
+    path.write_text(shipped, encoding="utf-8")
+    _git_in(root, "add", str(path.relative_to(root)))
+    _git_in(root, "commit", "-q", "-m", "the fixture copy as lesson 1b or 6 writes it")
+
     accepted = _rewrite_frontmatter_status(shipped, "accepted", "2026-12-06")
+    path.write_text(accepted, encoding="utf-8")
+    _git_in(root, "add", str(path.relative_to(root)))  # staged, not committed
+    assert run_close_pipeline(root, "002") == "", "the accept flip alone"
+
     abandoned = _rewrite_frontmatter_status(accepted, "abandoned", "2026-12-06", "tutorial: the fixture copy is closed")
     assert "status: abandoned" in abandoned
-    assert _close_filter_survivors(shipped, abandoned) == []
-    # the accept flip alone, and the shape that fails: a blank `key:` line rewritten to a value is a `-key:` line
-    assert _close_filter_survivors(shipped, accepted) == []
-    assert _close_filter_survivors("---\naccepted_date:\n---\n", "---\naccepted_date: 2026-12-06\n---\n") == [
-        "-accepted_date:"
-    ]
+    path.write_text(abandoned, encoding="utf-8")
+    _git_in(root, "add", str(path.relative_to(root)))
+    assert run_close_pipeline(root, "002") == "", "accept then abandon, diffed against HEAD"
 
 
 def test_the_critiques_give_blocked_passed_passed_through_the_real_verdict_command(
