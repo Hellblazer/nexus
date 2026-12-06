@@ -50,6 +50,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @Tag("integration")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@NoRedRemedy
 @Timeout(value = 300, unit = TimeUnit.SECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class PciAnchorRebuildIntegrationTest {
 
@@ -96,9 +97,6 @@ class PciAnchorRebuildIntegrationTest {
 
     @BeforeEach
     void captureLogs() {
-        // nexus-enew7: the red_unfixed tests here pin step 1 (the hold the anchor carries); the shipped default would
-        // run the remedy inside the red-canary REINDEX, which PciRedRemedyIntegrationTest covers.
-        PciRedRemedyPolicy.overrideForTests(PciRedRemedyPolicy.Choice.of(PciRedRemedyPolicy.Remedy.NONE));
         appender = new ListAppender<>();
         appender.start();
         for (Class<?> c : LOGGERS) {
@@ -111,7 +109,6 @@ class PciAnchorRebuildIntegrationTest {
     @AfterEach
     @SuppressWarnings("deprecation")
     void removeTenants() throws Exception {
-        PciRedRemedyPolicy.resetForTests();
         for (Class<?> c : LOGGERS) {
             ((ch.qos.logback.classic.Logger) LoggerFactory.getLogger(c)).detachAppender(appender);
         }
