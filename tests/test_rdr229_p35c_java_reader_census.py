@@ -63,17 +63,20 @@ def test_the_census_is_not_vacuous():
     assert {"where", "join_on", "select", "group_by", "order_by", "on_conflict"} <= {r[4] for r in rows}
     # the files the stamp's readers live in
     files = {r[0] for r in rows}
-    for f in ("db/CatalogRepository.java", "db/TaxonomyRepository.java", "vectors/PgVectorRepository.java",
-              "vectors/TaxonomyCentroidRepository.java"):
+    for f in ("db/CatalogRepository.java", "vectors/PgVectorRepository.java"):
         assert _JAVA + f in files, f
+    # RDR-229 P4.1 A3b: the taxonomy writers name the id alone, so TaxonomyRepository holds no name-column occurrence at all and
+    # TaxonomyCentroidRepository only the registry's own name (its label lookup); a name column back in either is a regression
+    assert _JAVA + "db/TaxonomyRepository.java" not in files
+    assert {r[3] for r in _rows() if r[0] == _JAVA + "vectors/TaxonomyCentroidRepository.java"} <= {"name"}
 
 
 def test_the_two_upserts_are_on_conflict_rows():
     on_conflict = {(r[0], r[2], r[3]) for r in _rows() if r[4] == "on_conflict"}
-    # RDR item 6, P3.5c: PgVectorRepository's chunk upsert and TaxonomyCentroidRepository's centroid upsert take the id key as
-    # their conflict target from gate 3; today each names the name key (ch.collection() / ct.collection()).
+    # RDR item 6, P3.5c: PgVectorRepository's chunk upsert takes the id key as its conflict target from gate 3; today it names the
+    # name key (ch.collection()). The centroid upsert named it too until P4.1 A3b, which made it id-only: no centroid on_conflict row.
     assert (_JAVA + "vectors/PgVectorRepository.java", "chunks", "collection") in on_conflict
-    assert (_JAVA + "vectors/TaxonomyCentroidRepository.java", "taxonomy_centroids", "collection") in on_conflict
+    assert (_JAVA + "vectors/TaxonomyCentroidRepository.java", "taxonomy_centroids", "collection") not in on_conflict
 
 
 def test_every_unresolved_occurrence_is_a_row_and_a_printed_line():

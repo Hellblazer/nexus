@@ -42,6 +42,14 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class TaxonomySupersededWriteTest extends AtomicWriteTestBase {
 
+    /** RDR-229 P4.1 A3b: the taxonomy writers arbitrate on the id keys, whose unique indexes production builds after boot (idempotent, so per test: the base class's container starts in its own BeforeAll). */
+    @org.junit.jupiter.api.BeforeEach
+    void taxonomyIdArbiters() throws Exception {
+        try (Connection su = pg.createConnection("")) {
+            dev.nexus.service.TaxonomyIdArbiterFixture.ensure(su);
+        }
+    }
+
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final String MODEL_SEG = "__minilm-l6-v2-384__";
 

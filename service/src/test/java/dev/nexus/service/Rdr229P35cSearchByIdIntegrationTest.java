@@ -49,6 +49,14 @@ import org.junit.jupiter.api.TestInstance;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class Rdr229P35cSearchByIdIntegrationTest extends AtomicWriteTestBase {
 
+    /** RDR-229 P4.1 A3b: the taxonomy writers arbitrate on the id keys, whose unique indexes production builds after boot (idempotent, so per test: the base class's container starts in its own BeforeAll). */
+    @org.junit.jupiter.api.BeforeEach
+    void taxonomyIdArbiters() throws Exception {
+        try (Connection su = pg.createConnection("")) {
+            TaxonomyIdArbiterFixture.ensure(su);
+        }
+    }
+
     /**
      * The fixture latches gate 3 by hand on the fresh walk, which skips vectors-084 (CONTINUE-gated); in production gate 3 waits for
      * those three changesets, and annQuery calls their by-id overload with no fallback. So the by-id overloads are applied here, for the

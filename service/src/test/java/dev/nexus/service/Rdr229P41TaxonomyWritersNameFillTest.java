@@ -103,7 +103,7 @@ class Rdr229P41TaxonomyWritersNameFillTest {
 
     /** A registered collection holding the chunks {@code chunkSeeds} name. */
     private String collection(String tag, String... chunkSeeds) {
-        String c = "knowledge__a3bfill" + tag + seq.incrementAndGet();
+        String c = "knowledge__a3bfill" + tag + seq.incrementAndGet() + "__bge-base-en-v15-768__v1";
         su(ctx -> {
             PgContainerHelper.insertCollection(ctx, TENANT, c);
             for (String seed : chunkSeeds) {
@@ -240,6 +240,33 @@ class Rdr229P41TaxonomyWritersNameFillTest {
         String b = collection("bm");
         repo.importBatch(TENANT, "meta", List.of(Map.of("collection", b, "last_discover_doc_count", 1, "last_discover_at", TS)));
         assertThat(metaPair(b)).isEqualTo(pairOf(b));
+    }
+
+    // ---- rename (the retired name path's body: id re-home) -----------------------------------------------------
+
+    /**
+     * The name body of the rename stays until the cat2 merge deletes it; it re-homes every row onto the target's id and the W-B trigger
+     * names the rows after the target. On the POST5 shape the body is not reachable (its job-lock check reads reembed_jobs' dropped
+     * name columns, a reembed-job writer's own A3b item), so the body is exercised here, while the columns exist.
+     */
+    @Test
+    void renameCollection_rehomesEveryRowOntoTheTargetsIdAndTheTriggersNameThem() {
+        String from = collection("rf", "rn-doc");
+        String to = collection("rt", "rn-doc");
+        long t = topic(from);
+        repo.assignTopic(TENANT, hex("rn-doc"), t, "hdbscan", null, from, null);
+        repo.recordDiscoverCount(TENANT, from, 3, TS);
+
+        Map<String, Integer> counts = repo.renameCollection(TENANT, from, to);
+
+        assertThat(counts).containsEntry("topics", 1).containsEntry("assignments", 1).containsEntry("meta", 1);
+        assertThat(registryId(to)).isNotEqualTo(registryId(from));
+        assertThat(topicPair(t)).isEqualTo(pairOf(to));
+        assertThat(assignPair("rn-doc", t)).isEqualTo(pairOf(to));
+        assertThat(metaPair(to)).isEqualTo(pairOf(to));
+        Integer left = su(ctx -> ctx.fetchCount(TAXONOMY_META, TAXONOMY_META.TENANT_ID.eq(TENANT)
+            .and(TAXONOMY_META.COLLECTION_ID.eq(registryId(from)))));
+        assertThat(left).as("nothing is left under the old collection").isZero();
     }
 
     // ---- fidelity imports --------------------------------------------------------------------------------------
