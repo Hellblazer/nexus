@@ -717,7 +717,7 @@ class TupleHandlerWiringTest {
         assertThat(resp.statusCode()).isEqualTo(200);
         var body = mapper.readValue(resp.body(), MAP_T);
         assertThat(body).containsKeys("max_global", "max_per_claimant", "global_in_use",
-                "refused_global", "refused_claimant", "per_claimant");
+                "refused_global", "refused_claimant", "board_read_park_cap", "per_claimant");
         assertThat(((Number) body.get("max_global")).intValue())
                 .isEqualTo(TupleRepository.DEFAULT_PARK_CAP_GLOBAL);
         assertThat(((Number) body.get("max_per_claimant")).intValue())
