@@ -994,8 +994,7 @@ final class ManifestLabelStage {
             .from(probe)
             .where(DSL.exists(DSL.selectOne().from(CATALOG_DOCUMENT_CHUNKS)
                 .where(CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(tenant)
-                    .and(CollectionSelector.collectionIs(gate3, tenant, CATALOG_DOCUMENT_CHUNKS.COLLECTION,
-                                                         CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, collection))
+                    .and(IdOnly.collectionIs(tenant, CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, collection))
                     .and(CATALOG_DOCUMENT_CHUNKS.CHASH.eq(pChash))
                     .and(CATALOG_DOCUMENT_CHUNKS.DOC_ID.ne(pOwner)))));
     }
@@ -1147,7 +1146,7 @@ final class ManifestLabelStage {
                     // A tombstoned document owns nothing (nexus-mqd6t): it does not use up the bound.
                     .on(wd.TENANT_ID.eq(wc.TENANT_ID).and(wd.TUMBLER.eq(wc.DOC_ID)).and(wd.DELETED_AT.isNull()))
                 .where(wc.TENANT_ID.eq(tenant)
-                    .and(CollectionSelector.collectionIs(gate3, tenant, wc.COLLECTION, wc.COLLECTION_ID, collection))
+                    .and(IdOnly.collectionIs(tenant, wc.COLLECTION_ID, collection))
                     .and(wc.CHASH.eq(kChash)))
                 .orderBy(wc.DOC_ID)
                 .limit(perChashBound))
@@ -1162,8 +1161,7 @@ final class ManifestLabelStage {
             .join(CATALOG_DOCUMENT_CHUNKS)
                 .on(CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(tenant)
                     .and(CATALOG_DOCUMENT_CHUNKS.DOC_ID.eq(winDoc))
-                    .and(CollectionSelector.collectionIs(gate3, tenant, CATALOG_DOCUMENT_CHUNKS.COLLECTION,
-                                                         CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, collection))
+                    .and(IdOnly.collectionIs(tenant, CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, collection))
                     .and(CATALOG_DOCUMENT_CHUNKS.CHASH.eq(kChash)))
             .join(CATALOG_DOCUMENTS)
                 .on(CATALOG_DOCUMENTS.TENANT_ID.eq(CATALOG_DOCUMENT_CHUNKS.TENANT_ID)
@@ -1195,8 +1193,7 @@ final class ManifestLabelStage {
                     .and(CATALOG_DOCUMENTS.TUMBLER.eq(CATALOG_DOCUMENT_CHUNKS.DOC_ID))
                     .and(CATALOG_DOCUMENTS.DELETED_AT.isNull()))
             .where(CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(tenant)
-                .and(CollectionSelector.collectionIs(gate3, tenant, CATALOG_DOCUMENT_CHUNKS.COLLECTION,
-                                                     CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, collection))
+                .and(IdOnly.collectionIs(tenant, CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, collection))
                 .and(CATALOG_DOCUMENT_CHUNKS.CHASH.in(keys)))
             .orderBy(order);
     }

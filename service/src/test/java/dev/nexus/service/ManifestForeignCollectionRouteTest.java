@@ -350,7 +350,7 @@ class ManifestForeignCollectionRouteTest {
             System.out.println("EXPLAIN foreign_collection (one statement):\n" + plan);
             assertThat(plan).contains("WindowAgg").containsPattern("(?i)(Group|Hash)Aggregate");
             String sql = ctx.renderInlined(statement).toLowerCase();
-            assertThat(sql).contains("count(*) over ()").contains("group by").contains("<>");
+            assertThat(sql).contains("count(*) over ()").contains("group by").contains("is distinct from");   // by id (P4.0 stage B)
             assertThat(ctx.fetch(statement)).hasSize(6);
         }
     }

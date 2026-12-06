@@ -198,7 +198,7 @@ final class PciGate3Coverage implements CompletionCheck.Gate3Source {
         try {
             Map<String, Reg> out = new HashMap<>();
             ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.COLLECTION_ID, CATALOG_COLLECTIONS.LIFECYCLE_STATE,
-                    CATALOG_COLLECTIONS.SUPERSEDED_BY)
+                    CATALOG_COLLECTIONS.SUPERSEDED_BY_ID)
                 .from(CATALOG_COLLECTIONS)
                 .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))   // required: the admin role may read every tenant's rows
                 .and(CATALOG_COLLECTIONS.EMBEDDING_MODEL.eq(model))
@@ -206,7 +206,7 @@ final class PciGate3Coverage implements CompletionCheck.Gate3Source {
                 .forEach(r -> {
                     if (r.value2() != null) {
                         out.put(r.value1(), new Reg(r.value1(), r.value2(), "live".equals(r.value3()),
-                            r.value4() != null && !r.value4().isEmpty()));
+                            r.value4() != null));   // superseded: it names its successor by id (P4.0 stage B: superseded_by is dropped)
                     }
                 });
             return out;

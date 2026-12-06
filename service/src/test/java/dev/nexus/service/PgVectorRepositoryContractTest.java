@@ -1698,6 +1698,7 @@ class PgVectorRepositoryContractTest {
      * RDR-229 P3.5a row 14: the metadata update keeps the id the row STORES. A row whose label a one-row rename left behind, and another
      * collection has since taken, must keep the id of the collection it is in; the label's id fills only an unstamped row. The row here is
      * stamped to {@code other}'s id while its name column bears {@code col}, which resolves to a different id.
+     * P4.0 stage B: the update selects by id, so it is addressed by the collection the row is in ({@code other}); the row keeps that id.
      */
     @Test
     void batchUpdateMetadata_keepsTheStoredCollectionId_notTheIdItsLabelResolvesTo() throws SQLException {
@@ -1731,17 +1732,22 @@ class PgVectorRepositoryContractTest {
 
         DimTables.ChunkTable ch = DimTables.CHUNKS.get(1024);
         tenantScope.withTenant(TENANT_A, ctx ->
-            PgVectorRepository.batchUpdateMetadata(ctx, ch, TENANT_A, col, List.of(chash), List.of(Map.<String, Object>of("title", "After")), List.of(0),
+            PgVectorRepository.batchUpdateMetadata(ctx, ch, TENANT_A, other, List.of(chash), List.of(Map.<String, Object>of("title", "After")), List.of(0),
                 List.of(), dev.nexus.service.datamove.Gate3.never()));
 
         long storedId;
+        String storedMeta;
         try (Connection su = pg.createConnection("")) {
-            storedId = DSL.using(su, SQLDialect.POSTGRES).select(CHUNKS.COLLECTION_ID).from(CHUNKS)
-                .where(CHUNKS.COLLECTION.eq(col), CHUNKS.CHASH.eq(java.util.HexFormat.of().parseHex(chash)))
-                .fetchOne(CHUNKS.COLLECTION_ID);
+            var row = DSL.using(su, SQLDialect.POSTGRES).select(CHUNKS.COLLECTION_ID, CHUNKS.METADATA.cast(org.jooq.impl.SQLDataType.CLOB))
+                .from(CHUNKS)
+                .where(CHUNKS.COLLECTION_ID.eq(otherId), CHUNKS.CHASH.eq(java.util.HexFormat.of().parseHex(chash)))
+                .fetchOne();
+            assertThat(row).as("the row is still the one stored under the other collection's id").isNotNull();
+            storedId = row.value1();
+            storedMeta = row.value2();
         }
         assertThat(storedId).as("the update kept the id the row stored").isEqualTo(otherId);
-        assertThat(storedMeta(col, chash).get("title")).as("and wrote the metadata").isEqualTo("After");
+        assertThat(storedMeta).as("and wrote the metadata").contains("After");
     }
 
     @Test

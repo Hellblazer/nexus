@@ -240,12 +240,13 @@ public final class ManifestFillableCount {
     /**
      * The manifest row, its document and its chunk row, joined as the count and the fill job both read them: the
      * document by tumbler, the chunk row at the manifest row's own collection and embedding model and chash. The collection is matched
-     * by the name before gate 3 (a row the id stamp has not reached may carry no id) and by the collection id from it (RDR-229 P3.5c,
-     * linda): after a one-row rename the chunk's stored name is stale, and a name join would pair no chunk with its manifest row.
+     * by the collection id (RDR-229 P3.5c, linda; P4.0 stage B: only by id, the name columns are P4.1's to drop): after a one-row rename
+     * the chunk's stored name is stale, and a name join would pair no chunk with its manifest row. A NULL id matches nothing. {@code gate3}
+     * is read by no one here and stays for the callers' signatures.
      */
     static Table<?> joined(CatalogDocumentChunks row, CatalogDocuments doc, dev.nexus.service.datamove.Gate3 gate3) {
         java.util.Objects.requireNonNull(gate3, "gate3");
-        Condition sameCollection = gate3.holds() ? CHUNKS.COLLECTION_ID.eq(row.COLLECTION_ID) : CHUNKS.COLLECTION.eq(row.COLLECTION);
+        Condition sameCollection = CHUNKS.COLLECTION_ID.eq(row.COLLECTION_ID);
         return row.join(doc).on(doc.TENANT_ID.eq(row.TENANT_ID).and(doc.TUMBLER.eq(row.DOC_ID)))
             .join(CHUNKS).on(CHUNKS.TENANT_ID.eq(row.TENANT_ID)
                 .and(CHUNKS.EMBEDDING_MODEL.eq(row.EMBEDDING_MODEL))

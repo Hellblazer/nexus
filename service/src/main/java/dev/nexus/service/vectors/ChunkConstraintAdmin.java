@@ -166,7 +166,7 @@ public class ChunkConstraintAdmin {
         try (Session s = open(false)) {
             s.requireUnrestrictedView();
             s.setSession("statement_timeout", PROBE_STATEMENT_TIMEOUT);
-            return s.probe(plan, gate3.holds());
+            return s.probe(plan);
         }
     }
 
@@ -350,9 +350,9 @@ public class ChunkConstraintAdmin {
         }
 
         /** The probe query: one pass over {@code nexus.chunks}, grouped by tenant, typed jOOQ on the admin connection. */
-        List<TenantProbe> probe(ChunkKeyPlan plan, boolean byId) {
+        List<TenantProbe> probe(ChunkKeyPlan plan) {
             // A NULL id is no collection: its label is NULL, so the bypass test never admits it as a non-bypass collection.
-            Field<String> label = byId ? CollectionSelector.labelOf(CHUNKS.TENANT_ID, CHUNKS.COLLECTION_ID) : CHUNKS.COLLECTION;
+            Field<String> label = CollectionSelector.labelOf(CHUNKS.TENANT_ID, CHUNKS.COLLECTION_ID);
             var rows = ctx.select(CHUNKS.TENANT_ID, DSL.count(),
                     DSL.count().filterWhere(ChunkKeySweep.notBypass(label, plan).and(ChunkKeySweep.retired(plan))),
                     DSL.count().filterWhere(ChunkKeySweep.hashMismatch()),

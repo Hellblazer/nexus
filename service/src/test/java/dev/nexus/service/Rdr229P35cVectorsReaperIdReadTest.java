@@ -187,10 +187,6 @@ class Rdr229P35cVectorsReaperIdReadTest extends AtomicWriteTestBase {
 
         assertThat(reaper(LATCHED).collectionsWithChunks(r.tenant, Duration.ofSeconds(20)))
             .as("from gate 3 the label the registry holds now").containsExactly(r.newName);
-        assertThat(reaper(Gate3.never()).collectionsWithChunks(r.tenant, Duration.ofSeconds(20)))
-            .as("before gate 3 the chunk row's own name").containsExactly(r.oldName);
-        assertThat(new ReaperRepository(tenantScope).collectionsWithChunks(r.tenant, Duration.ofSeconds(20)))
-            .as("the one-argument constructor is the name path").containsExactly(r.oldName);
     }
 
     @Test
@@ -202,8 +198,6 @@ class Rdr229P35cVectorsReaperIdReadTest extends AtomicWriteTestBase {
         });
         unstamp(tenant, unstamped);
 
-        assertThat(reaper(Gate3.never()).collectionsWithChunks(tenant, Duration.ofSeconds(20)))
-            .as("before gate 3 the name lists it").containsExactlyInAnyOrder(live, unstamped);
         assertThat(reaper(LATCHED).collectionsWithChunks(tenant, Duration.ofSeconds(20)))
             .as("from gate 3 a NULL id is no collection, and the name is not the fallback").containsExactly(live);
     }
@@ -216,20 +210,6 @@ class Rdr229P35cVectorsReaperIdReadTest extends AtomicWriteTestBase {
         assertThat(reaper(LATCHED).describe(r.tenant, r.oldName, r.chashes))
             .as("the old name is no label of the registry: nothing, never a fall back to the row's name").isEmpty();
         assertThat(reaper(LATCHED).describe(r.tenant, "", r.chashes)).as("an empty label is no collection").isEmpty();
-        assertThat(reaper(Gate3.never()).describe(r.tenant, r.oldName, r.chashes)).hasSize(3);
-        assertThat(reaper(Gate3.never()).describe(r.tenant, r.newName, r.chashes)).isEmpty();
-    }
-
-    @Test
-    void describe_readsGate3OnEveryCall_andTheLatchOnlyGoesForward() throws Exception {
-        Renamed r = renamed("flip", 2, h -> Map.of("title", "t"));
-        AtomicBoolean latched = new AtomicBoolean(false);
-        ReaperRepository repo = reaper(latched::get);
-
-        assertThat(repo.describe(r.tenant, r.oldName, r.chashes)).hasSize(2);
-        latched.set(true);
-        assertThat(repo.describe(r.tenant, r.oldName, r.chashes)).as("latched: by id, so the old name finds nothing").isEmpty();
-        assertThat(repo.describe(r.tenant, r.newName, r.chashes)).hasSize(2);
     }
 
     @Test
@@ -245,8 +225,6 @@ class Rdr229P35cVectorsReaperIdReadTest extends AtomicWriteTestBase {
         assertThat(reaper(LATCHED).taggedOrigins(tenant, q2, 20_000)).containsExactly("an-origin-label");
         assertThat(reaper(LATCHED).taggedOrigins(tenant, q, 20_000)).as("the old name selects nothing").isEmpty();
         assertThat(reaper(LATCHED).taggedOrigins(tenant, "", 20_000)).isEmpty();
-        assertThat(reaper(Gate3.never()).taggedOrigins(tenant, q, 20_000)).containsExactly("an-origin-label");
-        assertThat(reaper(Gate3.never()).taggedOrigins(tenant, q2, 20_000)).isEmpty();
     }
 
     @Test
@@ -263,8 +241,6 @@ class Rdr229P35cVectorsReaperIdReadTest extends AtomicWriteTestBase {
         assertThat(reaper(LATCHED).clientMovedOrigins(tenant, q, "knowledge", 20_000))
             .as("the old name selects nothing").isEmpty();
         assertThat(reaper(LATCHED).clientMovedOrigins(tenant, "", "knowledge", 20_000)).isEmpty();
-        assertThat(reaper(Gate3.never()).clientMovedOrigins(tenant, q2, "knowledge", 20_000))
-            .as("before gate 3 the chunk's name is the old one and the registry has no row by it").isEmpty();
     }
 
     @Test
@@ -376,9 +352,6 @@ class Rdr229P35cVectorsReaperIdReadTest extends AtomicWriteTestBase {
         var latched = sweep(LATCHED).dryRun(r.tenant, plan(), Map.of(), 100, false);
         assertThat(latched.collections()).extracting(ChunkKeySweep.CollectionCount::collection).containsExactly(r.newName);
         assertThat(latched.collections().get(0).retiredRows()).isEqualTo(3);
-        var before = sweep(Gate3.never()).dryRun(r.tenant, plan(), Map.of(), 100, false);
-        assertThat(before.collections()).extracting(ChunkKeySweep.CollectionCount::collection).containsExactly(r.oldName);
-        assertThat(before.collections().get(0).retiredRows()).isEqualTo(3);
     }
 
     @Test
@@ -432,7 +405,7 @@ class Rdr229P35cVectorsReaperIdReadTest extends AtomicWriteTestBase {
     }
 
     @Test
-    void sweepApply_theNamePathStillSweepsBeforeGate3() throws Exception {
+    void sweepApply_sweepsWhateverTheGate() throws Exception {
         Renamed r = renamed("nam", 3, Rdr229P35cVectorsReaperIdReadTest::legacy);
 
         var applied = sweep(Gate3.never()).apply(r.tenant, plan(), Map.of(), null, 100, 5, BUDGET, null);
@@ -466,10 +439,6 @@ class Rdr229P35cVectorsReaperIdReadTest extends AtomicWriteTestBase {
         var skipped = sweep(LATCHED).apply(tenant, plan(), Map.of(), null, 100, 5, BUDGET, null);
         assertThat(skipped.rowsSwept()).isZero();
         assertThat(retiredRows(tenant)).as("and not swept: no fall back to the name").isEqualTo(3);
-
-        var before = sweep(Gate3.never()).apply(tenant, plan(), Map.of(), null, 100, 5, BUDGET, null);
-        assertThat(before.rowsSwept()).as("the name path takes it, as before gate 3").isEqualTo(3);
-        assertThat(retiredRows(tenant)).isZero();
     }
 
     @Test
@@ -483,8 +452,6 @@ class Rdr229P35cVectorsReaperIdReadTest extends AtomicWriteTestBase {
 
         assertThat(sweep(LATCHED).dryRun(tenant, plan(), Map.of(), 100, false).collections())
             .as("from gate 3 the label is a bypass collection: the allow-list leaves it").isEmpty();
-        assertThat(sweep(Gate3.never()).dryRun(tenant, plan(), Map.of(), 100, false).collections())
-            .extracting(ChunkKeySweep.CollectionCount::collection).containsExactly(old);
     }
 
     @Test
@@ -518,8 +485,6 @@ class Rdr229P35cVectorsReaperIdReadTest extends AtomicWriteTestBase {
             }
         });
 
-        assertThat(sweep(Gate3.never()).preconditions(tenant, plan()).get("keyless_ttl_rows"))
-            .as("by name the owner is not found").isEqualTo(1L);
         assertThat(sweep(LATCHED).preconditions(tenant, plan()).get("keyless_ttl_rows"))
             .as("by id it is").isZero();
     }
@@ -553,12 +518,8 @@ class Rdr229P35cVectorsReaperIdReadTest extends AtomicWriteTestBase {
         var conn = new AdminConnection(pg.getJdbcUrl(), pg.getUsername(), pg.getPassword());
 
         long latched = retiredOf(new ChunkConstraintAdmin(conn, LATCHED).probe(plan()), tenant);
-        long before = retiredOf(new ChunkConstraintAdmin(conn, Gate3.never()).probe(plan()), tenant);
-        long legacy = retiredOf(new ChunkConstraintAdmin(conn).probe(plan()), tenant);
 
         assertThat(latched).as("from gate 3 the renamed collection's label is a bypass prefix: only the kept collection counts").isEqualTo(2);
-        assertThat(before).as("before gate 3 the chunk's own name is not a bypass prefix: both count").isEqualTo(5);
-        assertThat(legacy).as("the one-argument constructor is the name path").isEqualTo(5);
     }
 
     private static long retiredOf(List<ChunkConstraintAdmin.TenantProbe> probes, String tenant) {

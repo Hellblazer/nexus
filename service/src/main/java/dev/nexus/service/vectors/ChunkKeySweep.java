@@ -13,7 +13,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import dev.nexus.service.datamove.Gate3;
 import dev.nexus.service.db.Chash;
-import dev.nexus.service.db.CollectionIds;
 import dev.nexus.service.db.ManifestCheck;
 import dev.nexus.service.db.PgSession;
 import dev.nexus.service.db.TenantScope;
@@ -204,23 +203,14 @@ public final class ChunkKeySweep {
         this.gate3 = java.util.Objects.requireNonNull(gate3, "gate3");
     }
 
-    /** Gate 3 read once, for one statement, so its predicates and its select list agree; the next statement reads it again. */
-    private Gate3 gateNow() {
-        boolean holds = gate3.holds();
-        return () -> holds;
+    /** The collection name a row of {@code c} reports: the registry's current label of its {@code collection_id} (P4.0 stage B: id-only). */
+    private static Field<String> label(Chunks c) {
+        return CollectionSelector.labelOf(c.TENANT_ID, c.COLLECTION_ID);
     }
 
-    /**
-     * The collection name a row of {@code c} reports: the row's own name before gate 3, the registry's current label of its
-     * {@code collection_id} from it.
-     */
-    private static Field<String> label(boolean byId, Chunks c) {
-        return byId ? CollectionSelector.labelOf(c.TENANT_ID, c.COLLECTION_ID) : c.COLLECTION;
-    }
-
-    /** A chunk row and its manifest row name one collection: by id from gate 3 (a NULL id matches nothing), by name before. */
-    private static Condition sameCollection(boolean byId, Chunks c, CatalogDocumentChunks m) {
-        return byId ? c.COLLECTION_ID.eq(m.COLLECTION_ID) : c.COLLECTION.eq(m.COLLECTION);
+    /** A chunk row and its manifest row name one collection, by id (a NULL id matches nothing). */
+    private static Condition sameCollection(Chunks c, CatalogDocumentChunks m) {
+        return c.COLLECTION_ID.eq(m.COLLECTION_ID);
     }
 
     // ---- the signed continuation --------------------------------------------------------------------------------
@@ -474,15 +464,14 @@ public final class ChunkKeySweep {
     /** Rows with a retired key per non-bypass collection, with the wrong-width part. */
     private List<CollectionCount> retiredByCollection(DSLContext ctx, String tenant, ChunkKeyPlan plan) {
         var wrong = DSL.count().filterWhere(width(false));
-        boolean byId = gateNow().holds();
-        Field<String> label = label(byId, CHUNKS);
+        Field<String> label = label(CHUNKS);
         Result<?> rows = ctx.select(label, DSL.count(), wrong)
             .from(CHUNKS)
             .where(CHUNKS.TENANT_ID.eq(tenant))
-            .and(byId ? CHUNKS.COLLECTION_ID.isNotNull() : DSL.trueCondition())
+            .and(CHUNKS.COLLECTION_ID.isNotNull())
             .and(notBypass(label, plan))
             .and(retired(plan))
-            .groupBy(byId ? List.<Field<?>>of(CHUNKS.TENANT_ID, CHUNKS.COLLECTION_ID) : List.<Field<?>>of(CHUNKS.COLLECTION))
+            .groupBy(CHUNKS.TENANT_ID, CHUNKS.COLLECTION_ID)
             .orderBy(label)
             .fetch();
         List<CollectionCount> out = new ArrayList<>();
@@ -529,7 +518,6 @@ public final class ChunkKeySweep {
         CatalogDocuments d = CATALOG_DOCUMENTS.as("d");
         CatalogDocumentChunks m = CATALOG_DOCUMENT_CHUNKS.as("m");
         Chunks c = CHUNKS.as("c");
-        boolean byId = gateNow().holds();   // one reading for the whole count: its joins and filters agree
         Condition liveDoc = d.TENANT_ID.eq(tenant).and(d.DELETED_AT.isNull());
 
         // A legacy manifest row (labels_written false) whose label is on the chunk row only: the sweep would lose it.
@@ -537,7 +525,7 @@ public final class ChunkKeySweep {
         out.put("legacy_label_rows", (long) ctx.fetchCount(
             DSL.selectOne().from(m)
                 .join(d).on(d.TENANT_ID.eq(m.TENANT_ID).and(d.TUMBLER.eq(m.DOC_ID)))
-                .join(c).on(c.TENANT_ID.eq(m.TENANT_ID).and(sameCollection(byId, c, m)).and(c.CHASH.eq(m.CHASH)))
+                .join(c).on(c.TENANT_ID.eq(m.TENANT_ID).and(sameCollection(c, m)).and(c.CHASH.eq(m.CHASH)))
                 .where(m.TENANT_ID.eq(tenant)).and(liveDoc).and(m.LABELS_WRITTEN.isFalse())
                 .and(hasAny(c.METADATA, LABEL_KEYS))));
 
@@ -553,11 +541,11 @@ public final class ChunkKeySweep {
         Field<String> rowTtl = DSL.jsonbGetAttributeAsText(c.METADATA, "ttl_days");
         out.put("keyless_ttl_rows", (long) ctx.fetchCount(
             DSL.selectOne().from(c)
-                .where(c.TENANT_ID.eq(tenant)).and(notBypass(label(byId, c), plan))
+                .where(c.TENANT_ID.eq(tenant)).and(notBypass(label(c), plan))
                 .and(rowTtl.isNotNull()).and(rowTtl.ne("0")).and(rowTtl.ne(""))
                 .andNotExists(DSL.selectOne().from(m).join(d)
                     .on(d.TENANT_ID.eq(m.TENANT_ID).and(d.TUMBLER.eq(m.DOC_ID)))
-                    .where(m.TENANT_ID.eq(c.TENANT_ID)).and(sameCollection(byId, c, m)).and(m.CHASH.eq(c.CHASH))
+                    .where(m.TENANT_ID.eq(c.TENANT_ID)).and(sameCollection(c, m)).and(m.CHASH.eq(c.CHASH))
                     .and(d.DELETED_AT.isNull())
                     .and(DSL.coalesce(hasKeyAsField(d.METADATA, "ttl_days"), DSL.inline(false)).isTrue()))));
 
@@ -566,7 +554,7 @@ public final class ChunkKeySweep {
         out.put("homeless_documents", (long) ctx.fetchCount(
             DSL.selectOne().from(d).where(liveDoc)
                 // A NULL id is no collection, and an empty name keeps a NULL id (P3.1's NULLIF rule): the same homeless set.
-                .and(byId ? d.PHYSICAL_COLLECTION_ID.isNull() : d.PHYSICAL_COLLECTION.eq(""))));
+                .and(d.PHYSICAL_COLLECTION_ID.isNull())));
 
         // A manifest span column that is NULL while the chunk row RECORDS the matching value: the sweep would lose that
         // position. "Recorded" is the Python client's manifest_span rule, by value: make_chunk_metadata writes 0 for "not
@@ -587,7 +575,7 @@ public final class ChunkKeySweep {
                 DSL.count().filterWhere(charStart), DSL.count().filterWhere(charEnd))
             .from(m)
             .join(d).on(d.TENANT_ID.eq(m.TENANT_ID).and(d.TUMBLER.eq(m.DOC_ID)))
-            .join(c).on(c.TENANT_ID.eq(m.TENANT_ID).and(sameCollection(byId, c, m)).and(c.CHASH.eq(m.CHASH)))
+            .join(c).on(c.TENANT_ID.eq(m.TENANT_ID).and(sameCollection(c, m)).and(c.CHASH.eq(m.CHASH)))
             .where(m.TENANT_ID.eq(tenant)).and(liveDoc)
             .and(lineStart.or(lineEnd).or(charStart).or(charEnd))
             .fetchOne();
@@ -660,7 +648,7 @@ public final class ChunkKeySweep {
         stage.accept("precondition:row_keys_on_live_rows");
         out.put("row_keys_on_live_rows", plan.rowKeys().isEmpty() ? 0L : (long) ctx.fetchCount(
             DSL.selectOne().from(CHUNKS).where(CHUNKS.TENANT_ID.eq(tenant))
-                .and(notBypass(label(byId, CHUNKS), plan)).and(hasAny(CHUNKS.METADATA, plan.rowKeys()))));
+                .and(notBypass(label(CHUNKS), plan)).and(hasAny(CHUNKS.METADATA, plan.rowKeys()))));
         stage.accept("precondition:quarantine_implication_violations");
         out.put("quarantine_implication_violations", plan.quarantineImplies().isEmpty() ? 0L : (long) ctx.fetchCount(
             DSL.selectOne().from(CHUNKS).where(CHUNKS.TENANT_ID.eq(tenant)).and(quarantineBreach(plan))));
@@ -680,11 +668,10 @@ public final class ChunkKeySweep {
         if (collections.isEmpty()) {
             return 0L;
         }
-        Gate3 g = gateNow();
         return ctx.fetchCount(DSL.selectOne().from(CHUNKS)
             .where(CHUNKS.TENANT_ID.eq(tenant))
-            .and(CollectionSelector.collectionIn(g, tenant, CHUNKS.COLLECTION, CHUNKS.COLLECTION_ID, collections))
-            .and(notBypass(label(g.holds(), CHUNKS), plan))
+            .and(IdOnly.collectionIn(tenant, CHUNKS.COLLECTION_ID, collections))
+            .and(notBypass(label(CHUNKS), plan))
             .and(retired(plan)).and(width(true)));
     }
 
@@ -760,14 +747,12 @@ public final class ChunkKeySweep {
             out.add(scope.withTenant(tenant, ctx -> {
                 PgSession.setStatementAndLockBounds(ctx, BATCH_STATEMENT_MS, BATCH_LOCK_MS);
                 long s0 = System.nanoTime();
-                Gate3 g = gateNow();
-                boolean byId = g.holds();
-                Field<?> order = byId ? CHUNKS.COLLECTION_ID : CHUNKS.COLLECTION;
+                Field<?> order = CHUNKS.COLLECTION_ID;
                 // The batch's own SELECT, without FOR UPDATE: a plain read, no row lock, no tuple stamped.
-                Result<?> rows = ctx.select(label(byId, CHUNKS), CHUNKS.CHASH, CHUNKS.EMBEDDING_MODEL, CHUNKS.METADATA)
+                Result<?> rows = ctx.select(label(CHUNKS), CHUNKS.CHASH, CHUNKS.EMBEDDING_MODEL, CHUNKS.METADATA)
                     .from(CHUNKS)
                     .where(CHUNKS.TENANT_ID.eq(tenant))
-                    .and(CollectionSelector.collectionIs(g, tenant, CHUNKS.COLLECTION, CHUNKS.COLLECTION_ID, collection))
+                    .and(IdOnly.collectionIs(tenant, CHUNKS.COLLECTION_ID, collection))
                     .and(width(true))
                     .and(retired(plan))
                     .orderBy(order, CHUNKS.CHASH)
@@ -886,7 +871,7 @@ public final class ChunkKeySweep {
             blocked = resume.blocked();
             remaining = resume.remaining();
             cursor = resume.cursor();
-            if (gateNow().holds() && cursor != null && cursor.collectionId() != null) {
+            if (cursor != null && cursor.collectionId() != null) {
                 // The continuation names its collections by the labels it was issued under; the collection in progress may have
                 // been renamed since (its cursor carries the id), so its current label joins the set (RDR-229 P3.5c review).
                 final Long inProgress = cursor.collectionId();
@@ -978,21 +963,18 @@ public final class ChunkKeySweep {
                            Cursor after) {
         dev.nexus.service.db.CollectionRegistry.exemptFromWriterCensus(ctx, "chunk-key sweep: SKIP LOCKED, waits for no lock, names no collection write");
         long s0 = System.nanoTime();
-        Gate3 g = gateNow();
-        boolean byId = g.holds();
-        // From gate 3 the keyset is the id's order and the cursor's own id is the position (never its label, which a rename between
+        // The keyset is the id's order and the cursor's own id is the position (never its label, which a rename between
         // batches leaves resolving to nothing); a cursor with no id was issued under the name order, so the sweep starts over.
         Condition keyset = after == null ? DSL.trueCondition()
-            : byId ? (after.collectionId() == null ? DSL.trueCondition()
-                : DSL.row(CHUNKS.COLLECTION_ID, CHUNKS.CHASH).gt(DSL.row(DSL.val(after.collectionId()), DSL.val(cursorChash(after)))))
-            : DSL.row(CHUNKS.COLLECTION, CHUNKS.CHASH).gt(DSL.row(after.collection(), cursorChash(after)));
-        Field<?> order = byId ? CHUNKS.COLLECTION_ID : CHUNKS.COLLECTION;
+            : (after.collectionId() == null ? DSL.trueCondition()
+                : DSL.row(CHUNKS.COLLECTION_ID, CHUNKS.CHASH).gt(DSL.row(DSL.val(after.collectionId()), DSL.val(cursorChash(after)))));
+        Field<?> order = CHUNKS.COLLECTION_ID;
         Result<Record5<String, byte[], String, JSONB, Long>> rows = ctx
-            .select(label(byId, CHUNKS), CHUNKS.CHASH, CHUNKS.EMBEDDING_MODEL, CHUNKS.METADATA, CHUNKS.COLLECTION_ID)
+            .select(label(CHUNKS), CHUNKS.CHASH, CHUNKS.EMBEDDING_MODEL, CHUNKS.METADATA, CHUNKS.COLLECTION_ID)
             .from(CHUNKS)
             .where(CHUNKS.TENANT_ID.eq(tenant))
-            .and(CollectionSelector.collectionIn(g, tenant, CHUNKS.COLLECTION, CHUNKS.COLLECTION_ID, collections))
-            .and(notBypass(label(byId, CHUNKS), plan))   // whatever the caller's set says: the exemption is the batch's own
+            .and(IdOnly.collectionIn(tenant, CHUNKS.COLLECTION_ID, collections))
+            .and(notBypass(label(CHUNKS), plan))   // whatever the caller's set says: the exemption is the batch's own
             .and(width(true))
             .and(retired(plan))
             .and(keyset)
@@ -1016,9 +998,9 @@ public final class ChunkKeySweep {
             // From gate 3 the row is stamped, so the id is the one it was selected by and the row is found by it.
             updates.add(ctx.update(CHUNKS)
                 .set(CHUNKS.METADATA, kept)
-                .set(CHUNKS.COLLECTION_ID, byId ? DSL.val(r.value5(), CHUNKS.COLLECTION_ID) : CollectionIds.idOf(tenant, r.value1()))
+                .set(CHUNKS.COLLECTION_ID, DSL.val(r.value5(), CHUNKS.COLLECTION_ID))
                 .where(CHUNKS.TENANT_ID.eq(tenant))
-                .and(byId ? CHUNKS.COLLECTION_ID.eq(r.value5()) : CHUNKS.COLLECTION.eq(r.value1()))
+                .and(CHUNKS.COLLECTION_ID.eq(r.value5()))
                 .and(CHUNKS.CHASH.eq(r.value2()))
                 .and(CHUNKS.EMBEDDING_MODEL.eq(r.value3())));
         }
@@ -1030,7 +1012,7 @@ public final class ChunkKeySweep {
             updated += Math.max(0, n);
         }
         var lastRow = rows.get(rows.size() - 1);
-        Cursor last = new Cursor(lastRow.value1(), HexFormat.of().formatHex(lastRow.value2()), byId ? lastRow.value5() : null);
+        Cursor last = new Cursor(lastRow.value1(), HexFormat.of().formatHex(lastRow.value2()), lastRow.value5());
         return new Batch(updated, rows.size(), selectMs, updateMs, last);
     }
 

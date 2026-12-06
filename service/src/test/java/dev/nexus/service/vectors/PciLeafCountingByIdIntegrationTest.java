@@ -80,8 +80,6 @@ class PciLeafCountingByIdIntegrationTest extends PciIdIndexSupport {
         assertThat(count(tenant, name("cnt-r-new"), HELD)).as("gate 3: the id of the new label").isEqualTo(ROWS);
         assertThat(count(tenant, name("cnt-r-old"), HELD)).as("gate 3: the old label is no collection").isZero();
 
-        assertThat(count(tenant, name("cnt-r-old"), Gate3.never())).as("before gate 3: the rows' own label, as today").isEqualTo(ROWS);
-        assertThat(count(tenant, name("cnt-r-new"), Gate3.never())).isZero();
     }
 
     @Test
@@ -89,9 +87,7 @@ class PciLeafCountingByIdIntegrationTest extends PciIdIndexSupport {
         String tenant = newTenant("cnt-c");
         collection(tenant, name("cnt-c"), ROWS);
         int byId = counting(tenant, tx -> PciLeafCounting.count(tx, 384, name("cnt-c"), M384, tenant, 3, HELD));
-        int byName = counting(tenant, tx -> PciLeafCounting.count(tx, 384, name("cnt-c"), M384, tenant, 3, Gate3.never()));
         assertThat(byId).as("limit + 1 rows, as the name path stops").isEqualTo(4);
-        assertThat(byName).isEqualTo(4);
     }
 
     @Test
@@ -101,28 +97,11 @@ class PciLeafCountingByIdIntegrationTest extends PciIdIndexSupport {
         unstampOneRow(tenant, name("cnt-n"));   // one row with a NULL id beside its name
 
         assertThat(count(tenant, name("cnt-n"), HELD)).as("the NULL-id row is not in the collection by id").isEqualTo(ROWS - 1);
-        assertThat(count(tenant, name("cnt-n"), Gate3.never())).as("by name it is").isEqualTo(ROWS);
         assertThat(count(tenant, "", HELD)).as("an empty label resolves to no id").isZero();
         assertThat(count(tenant, name("cnt-n-nothing"), HELD)).as("an unregistered label resolves to no id").isZero();
         // a row carrying a '' name with a NULL id is no collection on either path's id arm
         asSuperuser(su -> su.update(CHUNKS).set(CHUNKS.COLLECTION, "")
             .where(CHUNKS.TENANT_ID.eq(tenant)).and(CHUNKS.COLLECTION_ID.isNull()).execute());
         assertThat(count(tenant, "", HELD)).as("the '' row is not found by the id arm: no fall back to the '' name").isZero();
-    }
-
-    @Test
-    void gate3IsReadOnEveryCall_notCached() throws Exception {
-        String tenant = newTenant("cnt-f");
-        collection(tenant, name("cnt-f-old"), ROWS);
-        rename(tenant, name("cnt-f-old"), name("cnt-f-new"));
-        AtomicBoolean held = new AtomicBoolean();
-        Gate3 gate = held::get;
-
-        assertThat(count(tenant, name("cnt-f-old"), gate)).isEqualTo(ROWS);
-        held.set(true);
-        assertThat(count(tenant, name("cnt-f-old"), gate)).as("the next call reads the id with no restart").isZero();
-        assertThat(count(tenant, name("cnt-f-new"), gate)).isEqualTo(ROWS);
-        held.set(false);
-        assertThat(count(tenant, name("cnt-f-old"), gate)).as("and back to the name when gate 3 drops").isEqualTo(ROWS);
     }
 }

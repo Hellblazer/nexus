@@ -91,6 +91,9 @@ public final class TaxonomyCentroidRepository {
      * ({@link CollectionSelector}); before it the name path is exactly as it was. {@link Gate3#never()} when the
      * constructor takes none.
      */
+    /** The centroid name column, by string: it exists only before P4.1 step 2, and is read only while gate 3 has not latched. */
+    private static final Field<String> PRE_LATCH_NAME = DSL.field(DSL.name("nexus", "taxonomy_centroids", "collection"), String.class);
+
     private final Gate3 gate3;
 
     public TaxonomyCentroidRepository(TenantScope tenantScope) {
@@ -169,18 +172,23 @@ public final class TaxonomyCentroidRepository {
                 // The collection's own rows are found by its id (a rename in place leaves their name column at the old label, so a match by
                 // the current label misses them and the upsert below would meet the leaf's id unique index), by name only for a row the stamp
                 // has not reached: the row of this topic under another model, or under a stale label, is replaced by the write below.
+                final boolean byId = gate3.holds();
+                // Before gate 3 the name key arbitrates the upsert below, so a row of this id under another label is deleted here too (it would
+                // trip the id unique); that name is read by string, since it is a column P4.1 step 2 drops and the arm is not taken once the
+                // latch holds (the id key arbitrates then, and sets the name itself).
+                org.jooq.Condition otherModelOrLabel = byId ? ct.embeddingModel().ne(model)
+                    : ct.embeddingModel().ne(model).or(PRE_LATCH_NAME.ne(label));
                 ctx.deleteFrom(ct.table())
                    .where(ct.tenantId().eq(tenant)
                        .and(ownedBy(ct, collectionRow.collectionId(), label))
                        .and(ct.topicId().eq(r.topicId()))
-                       .and(ct.embeddingModel().ne(model).or(ct.collection().ne(label))))
+                       .and(otherModelOrLabel))
                    .execute();
                 // RDR-229 P3.1 stage 2b (nexus-p2m1x.17): the collection's registry id, read in this transaction,
                 // set beside the name on insert and on the conflict arm. taxonomy_centroids carries NOT VALID
                 // CHECKs (the name and id both set or both unset; collection_id NOT NULL), evaluated on every row
                 // version, so a centroid without the id is refused (23514), and so is the conflict update of one
                 // the stamp has not reached.
-                final boolean byId = gate3.holds();
                 final Long collectionId = collectionRow.collectionId();   // the locked row's id, I7 and I8
                 // The name key arbitrates until gate 3 holds, the id key (tenant_id, collection_id, topic_id,
                 // embedding_model: P3.3c's parent UNIQUE) from then on. RDR-229 #7 (nexus-p2m1x.20): either arbiter leaves
@@ -346,7 +354,7 @@ public final class TaxonomyCentroidRepository {
         DimTables.CentroidTable ct = DimTables.CENTROIDS.get(384);
         long total = tenantScope.withTenant(tenant, ctx -> collection != null
             ? ctx.fetchCount(ct.table(),
-                CollectionSelector.of(gate3, ctx, tenant, collection).eq(ct.collection(), ct.collectionId()))
+                IdOnly.eq(IdOnly.selector(ctx, tenant, collection), ct.collectionId()))
             : ctx.fetchCount(ct.table()));
         if (total > Integer.MAX_VALUE) {
             throw new IllegalStateException("centroid count overflow: " + total);
@@ -404,7 +412,7 @@ public final class TaxonomyCentroidRepository {
      */
     public List<CentroidRecord> getByCollection(String tenant, String collection) {
         return fetchCentroids(tenant, (ctx, held, ct) ->
-            CollectionSelector.of(held, ctx, tenant, collection).eq(ct.collection(), ct.collectionId()));
+            IdOnly.eq(IdOnly.selector(ctx, tenant, collection), ct.collectionId()));
     }
 
     /**
@@ -433,19 +441,12 @@ public final class TaxonomyCentroidRepository {
             // The registry label's rule, id-side from gate 3: a tombstone is the row that names a successor by id; its
             // centroids are not foreign. A collection that resolves to no id has no centroids of its own, so every
             // other centroid is foreign.
-            if (held.holds()) {
-                Long own = CollectionSelector.of(held, ctx, tenant, collection).idOf(collection);
-                return (own == null ? DSL.trueCondition() : ct.collectionId().ne(own)).and(DSL.notExists(
-                    DSL.selectOne().from(CATALOG_COLLECTIONS)
-                       .where(CATALOG_COLLECTIONS.TENANT_ID.eq(ct.tenantId()))
-                       .and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(ct.collectionId()))
-                       .and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNotNull())));
-            }
-            return ct.collection().ne(collection).and(DSL.notExists(
+            Long own = IdOnly.selector(ctx, tenant, collection).idOf(collection);
+            return (own == null ? DSL.trueCondition() : ct.collectionId().ne(own)).and(DSL.notExists(
                 DSL.selectOne().from(CATALOG_COLLECTIONS)
                    .where(CATALOG_COLLECTIONS.TENANT_ID.eq(ct.tenantId()))
-                   .and(CATALOG_COLLECTIONS.NAME.eq(ct.collection()))
-                   .and(DSL.coalesce(CATALOG_COLLECTIONS.SUPERSEDED_BY, "").ne(""))));
+                   .and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(ct.collectionId()))
+                   .and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNotNull())));
         });
     }
 
@@ -463,11 +464,10 @@ public final class TaxonomyCentroidRepository {
         return tenantScope.withTenant(tenant, ctx -> {
             List<CentroidRecord> out = new ArrayList<>();
             // RDR-229 P3.5c: gate 3 is read for the whole fetch (every dim, the predicate and the label); it is the latched value, which never goes back.
-            final boolean byId = gate3.holds();
             for (int dim : DIMS) {
                 DimTables.CentroidTable ct = DimTables.CENTROIDS.get(dim);
-                // From gate 3 a row's collection is the registry's label of its id (a one-row rename leaves the row's name stale).
-                Field<String> label = byId ? registryLabel(ct) : ct.collection();
+                // A row's collection is the registry's label of its id (a one-row rename leaves the row's name stale).
+                Field<String> label = registryLabel(ct);
                 var rows = ctx.select(label, ct.topicId(), ct.embedding(),
                                       ct.label(), ct.docCount())
                               .from(ct.table())
@@ -573,15 +573,10 @@ public final class TaxonomyCentroidRepository {
 
     /**
      * The centroid rows of one collection: by the registry id the write transaction read (a name column can be stale after a one-row
-     * rename, and the old name may now be another collection's), and by name only for a row the stamp has not reached (no id yet), with or
-     * without a registry row: a label no row holds may be the old name of a renamed collection, whose stamped rows are not its.
+     * rename, and the old name may now be another collection's). No registry row, no rows: a label no row holds names no collection.
      */
     private static org.jooq.Condition ownedBy(DimTables.CentroidTable ct, Long id, String collection) {
-        org.jooq.Field<Long> idColumn = ct.table().field("collection_id", Long.class);
-        if (id == null) {
-            return idColumn.isNull().and(ct.collection().eq(collection));   // no registry row: only a row the id stamp has not reached
-        }
-        return idColumn.eq(id).or(idColumn.isNull().and(ct.collection().eq(collection)));
+        return id == null ? DSL.falseCondition() : ct.collectionId().eq(id);
     }
 
     // centroidTable(int)/vectorLiteral(float[]): REMOVED (nexus-zrcj7, step 4). Both

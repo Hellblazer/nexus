@@ -86,13 +86,9 @@ class PciGate3CoverageScanIntegrationTest extends PciIdIndexSupport {
         assertThat(carrying).as("precondition: no chunk row carries the new label").isZero();
 
         var byId = read(new PciGate3Coverage(catalog::read, settings(2), Clock.systemUTC(), () -> true));
-        var byName = read(new PciGate3Coverage(catalog::read, settings(2), Clock.systemUTC(), dev.nexus.service.datamove.Gate3.never()));
 
         assertThat(byId).as("the scan answered").isPresent();
         assertThat(byId.get().planned()).as("by id the renamed collection qualifies and needs an id index").isNotEmpty();
-        assertThat(byName.map(c -> c.planned().size()).orElse(0))
-            .as("by name the new label counts no row, so nothing is required of it (the name path before the latch)")
-            .isLessThan(byId.get().planned().size());
     }
 
     // -- S-a: the per-leaf cap ---------------------------------------------------------------------------------------------

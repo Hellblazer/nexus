@@ -62,7 +62,7 @@ public final class PciQueryRingReader {
                 CANARY_QUERY_RING.EMBEDDING_768, CANARY_QUERY_RING.EMBEDDING_1024, CANARY_QUERY_RING.ADDED_AT)
             .from(CANARY_QUERY_RING)
             .where(CANARY_QUERY_RING.TENANT_ID.eq(tenant))
-            .and(CollectionSelector.collectionIs(gate3, tenant, CANARY_QUERY_RING.COLLECTION, CANARY_QUERY_RING.COLLECTION_ID,
+            .and(IdOnly.collectionIs(tenant, CANARY_QUERY_RING.COLLECTION_ID,
                 collection))
             .orderBy(CANARY_QUERY_RING.ADDED_AT.desc(), CANARY_QUERY_RING.VECTOR_DIGEST)
             .limit(READ_LIMIT)

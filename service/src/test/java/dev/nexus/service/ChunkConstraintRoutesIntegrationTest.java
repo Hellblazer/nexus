@@ -3,6 +3,7 @@
 package dev.nexus.service;
 
 import dev.nexus.service.db.CollectionIds;
+import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENT_CHUNKS;
 import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
 import static dev.nexus.service.jooq.nexus.Tables.SERVICE_TOKENS;
@@ -282,6 +283,11 @@ class ChunkConstraintRoutesIntegrationTest extends ChunkKeysTestBase {
             PgContainerHelper.createLoginRole(su, BLIND, BLIND_PASS, false);
             PgContainerHelper.grantSchemaUsage(su, "nexus", BLIND);
             DSL.using(su, SQLDialect.POSTGRES).grant(DSL.privilege("SELECT")).on(CHUNKS).to(DSL.role(BLIND)).execute();
+            // P4.0 stage B: the probe names a chunk's collection through the registry (its label), so the role reads that registry in full
+            // (the chunk policies below are what these tests vary)
+            DSL.using(su, SQLDialect.POSTGRES).grant(DSL.privilege("SELECT")).on(CATALOG_COLLECTIONS).to(DSL.role(BLIND)).execute();
+            PgContainerHelper.createPolicyUsingTrue(su, CATALOG_COLLECTIONS, "blind_registry_read", PgContainerHelper.PolicyKind.PERMISSIVE,
+                "SELECT", BLIND);
         }
     }
 

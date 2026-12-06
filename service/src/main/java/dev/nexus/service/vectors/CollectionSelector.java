@@ -43,6 +43,21 @@ public final class CollectionSelector {
         this.ids = ids;
     }
 
+    /**
+     * The id path with no gate (RDR-229 P4.0 stage B): the labels resolve to registry ids in {@code ctx}. For the readers of the chunk
+     * family, which select by id only: the boot floor serves no collection route before gate 3 has latched.
+     */
+    public static CollectionSelector ofIds(DSLContext ctx, String tenant, Collection<String> names) {
+        List<String> distinct = distinct(names);
+        return new CollectionSelector(distinct, resolve(ctx, tenant, distinct));
+    }
+
+    /** {@link #ofIds(DSLContext, String, Collection)} in its own tenant transaction. */
+    public static CollectionSelector ofIds(TenantScope scope, String tenant, Collection<String> names) {
+        List<String> distinct = distinct(names);
+        return new CollectionSelector(distinct, scope.withTenant(tenant, ctx -> resolve(ctx, tenant, distinct)));
+    }
+
     /** The name path: every predicate is the name column's. For a caller whose gate has not latched and for tests. */
     public static CollectionSelector byName(Collection<String> names) {
         return new CollectionSelector(distinct(names), null);
@@ -148,6 +163,14 @@ public final class CollectionSelector {
         if (!gate3.holds()) {
             return nameCol.eq(name);
         }
+        return collectionIsById(tenant, idCol, name);
+    }
+
+    /**
+     * The id arm of {@link #collectionIs} with no gate and no name column (RDR-229 P4.0 stage B: the readers of the chunk family
+     * select by id only; the boot floor serves no collection route before gate 3 has latched).
+     */
+    public static Condition collectionIsById(String tenant, Field<Long> idCol, String name) {
         if (name == null || name.isEmpty()) {
             return DSL.falseCondition();   // the empty label is no collection
         }
@@ -167,7 +190,7 @@ public final class CollectionSelector {
      * #liveFirst}): a collection retired with data in it still has readers and writers by its label until P4.1.
      */
     static Condition live() {
-        return DSL.coalesce(CATALOG_COLLECTIONS.SUPERSEDED_BY, "").eq("").and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull());
+        return CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull();
     }
 
     /** {@link #collectionIs} for several labels: {@code idCol IN (SELECT collection_id ... WHERE name IN (...))}; none selects nothing. */
@@ -177,6 +200,11 @@ public final class CollectionSelector {
         if (!gate3.holds()) {
             return nameCol.in(names);
         }
+        return collectionInById(tenant, idCol, names);
+    }
+
+    /** The id arm of {@link #collectionIn} with no gate and no name column (RDR-229 P4.0 stage B). */
+    public static Condition collectionInById(String tenant, Field<Long> idCol, Collection<String> names) {
         List<String> nonEmpty = names.stream().filter(n -> n != null && !n.isEmpty()).distinct().toList();
         if (nonEmpty.isEmpty()) {
             return DSL.falseCondition();

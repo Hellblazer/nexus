@@ -59,11 +59,8 @@ class Rdr229P35cManifestFillableByIdTest extends ManifestFillableTestBase {
         }
 
         var scope = new TenantScope(svcDs);
-        var byName = new ManifestFillableCount(new CatalogRepository(scope, () -> false, RenameGuard.open()));
         var byId = new ManifestFillableCount(new CatalogRepository(scope, () -> true, RenameGuard.open()));
         for (var kind : ManifestFillableCount.Kind.values()) {
-            assertThat(byName.count(TENANT, kind, 1000).fillable())
-                .as("before gate 3 (%s): the name join pairs the manifest row with no chunk", kind).isZero();
             assertThat(byId.count(TENANT, kind, 1000).fillable())
                 .as("from gate 3 (%s): the id join finds the chunk and the row is fillable", kind).isEqualTo(1);
         }

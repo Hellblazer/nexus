@@ -38,7 +38,6 @@ import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENTS;
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENT_CHUNKS;
 import static dev.nexus.service.jooq.nexus.Tables.CHUNK_IS_REAPABLE;
-import static dev.nexus.service.jooq.nexus.Tables.CHUNK_LIVE_OWNERS;
 import static dev.nexus.service.jooq.nexus.Tables.CHUNK_LIVE_OWNERS_BY_ID;
 import static dev.nexus.service.jooq.nexus.Tables.CHUNK_ORPHANED_AT;
 // RDR-191 Phase 4 (nexus-o8dil.16/.18): chunks_384/768/1024 collapsed into the
@@ -874,8 +873,7 @@ public final class PgVectorRepository {
                     .on(CATALOG_DOCUMENTS.TENANT_ID.eq(CATALOG_DOCUMENT_CHUNKS.TENANT_ID)
                         .and(CATALOG_DOCUMENTS.TUMBLER.eq(CATALOG_DOCUMENT_CHUNKS.DOC_ID)))
                 .where(CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(tenant)
-                    .and(CollectionSelector.collectionIs(gate3, tenant, CATALOG_DOCUMENT_CHUNKS.COLLECTION,
-                                                         CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, collection))
+                    .and(IdOnly.collectionIs(tenant, CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, collection))
                     .and(CATALOG_DOCUMENT_CHUNKS.CHASH.in(batch))
                     .and(CATALOG_DOCUMENTS.DELETED_AT.isNull()))
                 .fetch(0, String.class));
@@ -1623,7 +1621,7 @@ public final class PgVectorRepository {
         WherePlan wherePlan = planWhere(where).withManifest(manifest).withExcludeSensitive(excludeSensitive);
         // RDR-229 P3.5c: gate 3 is read here, once for the call. From gate 3 every name resolves to its registry id and the
         // statement is the <name>_by_id twin over all the ids; before it, the name function over the names, as always.
-        CollectionSelector sel = CollectionSelector.of(gate3, tenantScope, tenant, collectionNames);
+        CollectionSelector sel = IdOnly.selector(tenantScope, tenant, collectionNames);
 
         org.jooq.Table<?> fn = chashAllow == null
             ? plainSearchFn(dim, queryVec, sel, wherePlan, nResults, model, tenant)
@@ -1896,9 +1894,9 @@ public final class PgVectorRepository {
     static org.jooq.Select<? extends org.jooq.Record1<Integer>> probeSelectedRowsQuery(
             DSLContext ctx, int dim, CollectionSelector sel, String model, String tenant, int limit) {
         DimTables.ChunkTable ch = DimTables.CHUNKS.get(dim);
-        org.jooq.Condition selected = !sel.byId()
-            ? ch.collection().eq(DSL.any(sel.nameArray()))
-            : sel.selectsNothing() ? DSL.falseCondition() : ch.collectionId().eq(DSL.any(sel.idArray()));
+        // P4.0 stage B: the probe selects by id only; a selector built before the latch (name path) is resolved to ids here.
+        final CollectionSelector byId = sel.byId() ? sel : IdOnly.selector(ctx, tenant, sel.names());
+        org.jooq.Condition selected = byId.selectsNothing() ? DSL.falseCondition() : ch.collectionId().eq(DSL.any(byId.idArray()));
         return ctx.selectCount()
                   .from(ctx.selectOne()
                            .from(ch.table())
@@ -3233,7 +3231,7 @@ public final class PgVectorRepository {
         // RDR-229 P3.5c: gate 3 is read once for the request, and every label resolved to its id in one read. Each arm then
         // calls the id twin with its own ONE id (so a per-collection id index proves), as the name arm calls the name function
         // with its one name. The shared lexical probe takes all the ids, as the name probe takes all the names.
-        final CollectionSelector allSel = CollectionSelector.of(gate3, tenantScope, tenant, cols);
+        final CollectionSelector allSel = IdOnly.selector(tenantScope, tenant, cols);
         WherePlan wherePlan = planWhere(where).withManifest(manifest).withExcludeSensitive(excludeSensitive);
 
         // Embed ONCE, before any arm borrows a connection (embed-before-borrow). The vector's width
@@ -3585,17 +3583,17 @@ public final class PgVectorRepository {
         DimTables.ChunkTable ch = DimTables.CHUNKS.get(dim);
         // RDR-229 P3.5c: gate 3 read once. From it the chunk rows are found by the registry id of the labels the search rows
         // carry, and keyed by the registry label of the row's id (the row's own name is stale after a one-row rename).
-        final boolean byId = gate3.holds();
+        final boolean byId = true;
         var found = tenantScope.withTenant(tenant, ctx ->
-            ctx.select(byId ? CollectionSelector.labelOf(ch.tenantId(), ch.collectionId()) : ch.collection(),
+            ctx.select(CollectionSelector.labelOf(ch.tenantId(), ch.collectionId()),
                        ch.chash(), ch.embedding())
                .from(ch.table())
                .where(ch.embeddingModel().eq(model))
                .and(ch.tenantId().eq(tenant))
-               .and(CollectionSelector.collectionIn(gate3, tenant, ch.collection(), ch.collectionId(), colls))
+               .and(IdOnly.collectionIn(tenant, ch.collectionId(), colls))
                .and(ch.chash().in(chashes))
                .and(ch.embedding().isNotNull())
-               .and(liveChunksCondition(ctx, ch, byId))
+               .and(liveChunksCondition(ctx, ch))
                .fetch());
         Map<String, String> encoded = new HashMap<>(found.size() * 2);
         for (var rec : found) {
@@ -4162,7 +4160,7 @@ public final class PgVectorRepository {
         Vector queryVec = Vector.of(hybridEmbed.embeddings().get(0));
         WherePlan wherePlan = planWhere(where).withManifest(manifest).withExcludeSensitive(excludeSensitive);
         // RDR-229 P3.5c: gate 3 read once; from it the text-gated twins run over all the resolved ids.
-        final CollectionSelector sel = CollectionSelector.of(gate3, tenantScope, tenant, collectionNames);
+        final CollectionSelector sel = IdOnly.selector(tenantScope, tenant, collectionNames);
         String gateQueryText = queryText;
 
         Result<? extends Record> result = tenantScope.withTenant(tenant, ctx ->
@@ -4450,7 +4448,7 @@ public final class PgVectorRepository {
 
     /** The exclusion predicate over a chunk-table row: no live owner of the chunk is sensitive. */
     private org.jooq.Condition notSensitiveCondition(DimTables.ChunkTable ch) {
-        return ChunkSensitivity.notSensitive(gate3, ch.tenantId(), ch.collection(), ch.collectionId(),
+        return ChunkSensitivity.notSensitive(ch.tenantId(), ch.collectionId(),
                                              ch.table().field("chash", byte[].class));
     }
 
@@ -4619,7 +4617,7 @@ public final class PgVectorRepository {
                .where(chunkScope(ch, tenant, model, collection, gate3))
                .and(ch.chash().in(ids))
                .and(ch.embedding().isNotNull())
-               .and(liveChunksCondition(ctx, ch, gate3.holds()));
+               .and(liveChunksCondition(ctx, ch));
     }
 
     /**
@@ -4793,7 +4791,7 @@ public final class PgVectorRepository {
         }
         if (split.active()) {
             cond = cond.and(manifestAdmitsCondition(ch, ManifestPushdown.ofExact(split.labels()),
-                gate3.holds() ? DSL.val(collection) : ch.collection()));
+                DSL.val(collection)));
         }
         return cond;
     }
@@ -4876,8 +4874,7 @@ public final class PgVectorRepository {
                        .on(CATALOG_DOCUMENTS.TENANT_ID.eq(CATALOG_DOCUMENT_CHUNKS.TENANT_ID)
                            .and(CATALOG_DOCUMENTS.TUMBLER.eq(CATALOG_DOCUMENT_CHUNKS.DOC_ID)))
                    .where(CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(tenant)
-                       .and(CollectionSelector.collectionIs(gate3, tenant, CATALOG_DOCUMENT_CHUNKS.COLLECTION,
-                                                            CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, collection))
+                       .and(IdOnly.collectionIs(tenant, CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, collection))
                        .and(CATALOG_DOCUMENTS.DELETED_AT.isNull())
                        .and(ownValue))));
         }
@@ -5058,14 +5055,12 @@ public final class PgVectorRepository {
      */
     static org.jooq.Select<? extends org.jooq.Record1<String>> listCollectionsQuery(DSLContext ctx, String tenant,
                                                                                     Gate3 gate3) {
-        final boolean byId = gate3.holds();
         return ctx.selectDistinct(CATALOG_COLLECTIONS.NAME)
             .from(CATALOG_COLLECTIONS)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))
             .and(DSL.exists(ctx.selectOne().from(CHUNKS)
                 .where(CHUNKS.TENANT_ID.eq(CATALOG_COLLECTIONS.TENANT_ID))
-                .and(byId ? CHUNKS.COLLECTION_ID.eq(CATALOG_COLLECTIONS.COLLECTION_ID)
-                          : CHUNKS.COLLECTION.eq(CATALOG_COLLECTIONS.NAME))
+                .and(CHUNKS.COLLECTION_ID.eq(CATALOG_COLLECTIONS.COLLECTION_ID))
                 .and(CHUNKS.EMBEDDING_MODEL.eq(CATALOG_COLLECTIONS.EMBEDDING_MODEL))))
             .orderBy(CATALOG_COLLECTIONS.NAME);
     }
@@ -5170,7 +5165,7 @@ public final class PgVectorRepository {
         JSONB manifestWhere = rb.manifestContainment();
         String manifestPath = rb.manifestPath();
         // RDR-229 P3.5c: gate 3 read once; from it the id twins run over all the resolved ids.
-        final CollectionSelector sel = CollectionSelector.of(gate3, tenantScope, tenant, collectionNames);
+        final CollectionSelector sel = IdOnly.selector(tenantScope, tenant, collectionNames);
         String[] colls = sel.nameArray();
 
         org.jooq.Table<?> fn = SearchFunctions.metadataScopedFn(dim, sel, queryVec, contentType, author, year, corpus, subtree,
@@ -5294,7 +5289,7 @@ public final class PgVectorRepository {
         JSONB whereJsonb = rb.containment();
         JSONB manifestWhere = rb.manifestContainment();
         String manifestPath = rb.manifestPath();
-        final CollectionSelector sel = CollectionSelector.of(gate3, tenantScope, tenant, collectionNames);
+        final CollectionSelector sel = IdOnly.selector(tenantScope, tenant, collectionNames);
         String[] colls = sel.nameArray();
 
         org.jooq.Table<?> fn = SearchFunctions.aspectScopedFn(dim, sel, queryVec, field, pattern, minConfidence, whereJsonb,
@@ -5346,7 +5341,7 @@ public final class PgVectorRepository {
 
         // RDR-229 P3.5c: gate 3 read once; from it the collection resolves to its id and the id twin runs. A collection that
         // resolves to no id has no chunks ("a NULL id is no collection"): no rows.
-        final CollectionSelector sel = CollectionSelector.of(gate3, tenantScope, tenant, collection);
+        final CollectionSelector sel = IdOnly.selector(tenantScope, tenant, collection);
         if (sel.byId() && sel.idOf(collection) == null) {
             return new Tokened<>(List.of(), embed.tokens(), List.of(),
                                  QueryVector.alone(model, embed.embeddings().get(0), collection));
@@ -5457,7 +5452,7 @@ public final class PgVectorRepository {
         JSONB manifestWhere = rb.manifestContainment();
         String manifestPath = rb.manifestPath();
         String[] seedArr = seeds.toArray(String[]::new);
-        final CollectionSelector sel = CollectionSelector.of(gate3, tenantScope, tenant, collectionNames);
+        final CollectionSelector sel = IdOnly.selector(tenantScope, tenant, collectionNames);
         String[] colls = sel.nameArray();
 
         org.jooq.Table<?> fn = SearchFunctions.graphHopFn(dim, sel, queryVec, seedArr, linkType, clampedDepth, dir, whereJsonb,
@@ -5911,8 +5906,7 @@ public final class PgVectorRepository {
         // RDR-229 P3.5c: from gate 3 a tombstone is the row that names its successor by id (superseded_by_id), as the live-label
         // index and the SQL readers read it; before it, the successor's name.
         return "live".equals(lifecycleFilter)
-            ? byState.and(byId ? CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull()
-                               : CATALOG_COLLECTIONS.SUPERSEDED_BY.isNull().or(CATALOG_COLLECTIONS.SUPERSEDED_BY.eq("")))
+            ? byState.and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull())
             : byState;
     }
 
@@ -5949,8 +5943,7 @@ public final class PgVectorRepository {
                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))
                .and(DSL.exists(ctx.selectOne().from(CHUNKS)
                    .where(CHUNKS.TENANT_ID.eq(CATALOG_COLLECTIONS.TENANT_ID))
-                   .and(byId ? CHUNKS.COLLECTION_ID.eq(CATALOG_COLLECTIONS.COLLECTION_ID)
-                             : CHUNKS.COLLECTION.eq(CATALOG_COLLECTIONS.NAME))
+                   .and(CHUNKS.COLLECTION_ID.eq(CATALOG_COLLECTIONS.COLLECTION_ID))
                    .and(CHUNKS.EMBEDDING_MODEL.eq(CATALOG_COLLECTIONS.EMBEDDING_MODEL))))
                .and(lifecycleCond)
                .orderBy(CATALOG_COLLECTIONS.NAME.asc())
@@ -6446,12 +6439,9 @@ FROM scope s
             // RDR-229 P3.5c, item 6: from gate 3 the same statement with its four collection predicates on the id columns
             // (derived from the published text at class load, see MANIFEST_LESS_CENSUS_BY_ID_SQL); the collection's registry id
             // replaces the name in the two binds. A label with no id binds NULL, which selects no row: no collection.
-            if (gate3.holds()) {
-                Long id = CollectionSelector.of(gate3, ctx, tenant, collection).idOf(collection);
-                return ctx.resultQuery(MANIFEST_LESS_CENSUS_BY_ID_SQL, tenant, id, tenant, id, limit, offset).fetch();
-            }
-            return ctx.resultQuery(MANIFEST_LESS_CENSUS_SQL, tenant, collection, tenant, collection, limit, offset)
-               .fetch();
+            // P4.0 stage B: id-only, the name statement is no longer run (it stays published as the operator-facing text).
+            Long id = IdOnly.selector(ctx, tenant, collection).idOf(collection);
+            return ctx.resultQuery(MANIFEST_LESS_CENSUS_BY_ID_SQL, tenant, id, tenant, id, limit, offset).fetch();
         });
 
         Map<String, List<String>> chashes = new LinkedHashMap<>();
@@ -6550,8 +6540,7 @@ FROM scope s
         Field<java.time.OffsetDateTime> ownerlessSince = DSL.greatest(CHUNKS.LAST_WRITTEN_AT,
             DSL.field(DSL.select(CHUNK_ORPHANED_AT.ORPHANED_AT).from(CHUNK_ORPHANED_AT)
                 .where(CHUNK_ORPHANED_AT.TENANT_ID.eq(CHUNKS.TENANT_ID))
-                .and(byId ? CHUNK_ORPHANED_AT.COLLECTION_ID.eq(CHUNKS.COLLECTION_ID)
-                          : CHUNK_ORPHANED_AT.COLLECTION.eq(CHUNKS.COLLECTION))
+                .and(CHUNK_ORPHANED_AT.COLLECTION_ID.eq(CHUNKS.COLLECTION_ID))
                 .and(CHUNK_ORPHANED_AT.CHASH.eq(CHUNKS.CHASH))));
         org.jooq.Condition after = afterChash == null
             ? DSL.noCondition() : CHUNKS.CHASH.gt(dev.nexus.service.db.Chash.fromHex(afterChash).toBytes());
@@ -6562,7 +6551,7 @@ FROM scope s
                .from(CHUNKS)
                .leftJoin(owner).on(DSL.trueCondition())
                .where(CHUNKS.TENANT_ID.eq(tenant)
-                   .and(CollectionSelector.collectionIs(gate3, tenant, CHUNKS.COLLECTION, CHUNKS.COLLECTION_ID, collection)))
+                   .and(IdOnly.collectionIs(tenant, CHUNKS.COLLECTION_ID, collection)))
                .and(after)
                // RDR-229 P3.5b (the 5x80k EXPLAIN): tenant and collection as the call's constants, not the row's columns (equal
                // under the where above), so the inlined function's registry read runs once per statement, not once per chunk
@@ -6777,11 +6766,10 @@ FROM scope s
                        .on(CATALOG_DOCUMENTS.TENANT_ID.eq(CATALOG_DOCUMENT_CHUNKS.TENANT_ID)
                            .and(CATALOG_DOCUMENTS.TUMBLER.eq(CATALOG_DOCUMENT_CHUNKS.DOC_ID)))
                    .where(CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(ch.tenantId())
-                          .and(byId ? CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID.eq(ch.collectionId())
-                                    : CATALOG_DOCUMENT_CHUNKS.COLLECTION.eq(ch.collection()))
+                          .and(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID.eq(ch.collectionId()))
                           .and(ChashHex.hex(CATALOG_DOCUMENT_CHUNKS.CHASH).eq(ch.chash()))));
             return ctx.deleteFrom(ch.table())
-               .where(CollectionSelector.collectionIs(gate3, tenant, ch.collection(), ch.collectionId(), coll)   // the row's CURRENT label, not the request's (368cf7da04)
+               .where(IdOnly.collectionIs(tenant, ch.collectionId(), coll)   // the row's CURRENT label, not the request's (368cf7da04)
                    .and(ch.chash().in(ids)).andNot(stillReferenced))
                .execute();
         });
@@ -7433,7 +7421,7 @@ FROM scope s
         // on pre-id history.
         final boolean auditById = gate3.holds();
         final Long originId = auditById
-            ? CollectionSelector.of(gate3, tenantScope, tenant, originCollection).idOf(originCollection) : null;
+            ? IdOnly.selector(tenantScope, tenant, originCollection).idOf(originCollection) : null;
         if (auditById && row.value6() == null) {
             if (!originCollection.equals(row.value2())) {
                 throw new IllegalArgumentException("gc_audit row " + auditId + " is for collection " + row.value2()
@@ -7587,7 +7575,7 @@ FROM scope s
             ctx.select(ChashHex.hex(CHUNKS.CHASH))
                .from(CHUNKS)
                .where(CHUNKS.TENANT_ID.eq(tenant)
-                   .and(CollectionSelector.collectionIn(gate3, tenant, CHUNKS.COLLECTION, CHUNKS.COLLECTION_ID, siblings)))
+                   .and(IdOnly.collectionIn(tenant, CHUNKS.COLLECTION_ID, siblings)))
                .and(fromThisOrigin).and(window).and(past)
                .groupBy(CHUNKS.CHASH)
                .orderBy(CHUNKS.CHASH)
@@ -7749,8 +7737,7 @@ FROM scope s
                    .and(CATALOG_COLLECTIONS.NAME.eq(reaperName).or(DSL.exists(
                        DSL.selectOne().from(CHUNKS)
                           .where(CHUNKS.TENANT_ID.eq(CATALOG_COLLECTIONS.TENANT_ID)
-                              .and(byId ? CHUNKS.COLLECTION_ID.eq(CATALOG_COLLECTIONS.COLLECTION_ID)
-                                        : CHUNKS.COLLECTION.eq(CATALOG_COLLECTIONS.NAME))
+                              .and(CHUNKS.COLLECTION_ID.eq(CATALOG_COLLECTIONS.COLLECTION_ID))
                               // the origin by its id from the latch, the label tag before it (QuarantineOrigin's one definition)
                               .and(dev.nexus.service.db.QuarantineOrigin.taggedWith(byId, tenant, originCollection)))))))
                .fetch(CATALOG_COLLECTIONS.NAME);
@@ -8411,8 +8398,8 @@ FROM scope s
      * ({@code collection_id = collection_id}, which the CHECK passes) instead of deriving it again from the row's own name, which
      * a one-row rename leaves stale.
      */
-    private static Field<Long> rowCollectionId(DimTables.ChunkTable ch, boolean byId) {
-        return byId ? ch.collectionId() : CollectionIds.idOf(ch.tenantId(), ch.collection());
+    private static Field<Long> rowCollectionId(DimTables.ChunkTable ch) {
+        return ch.collectionId();
     }
 
     /**
@@ -8445,8 +8432,8 @@ FROM scope s
         // stamp keep a chunk with no live owner alive forever.
         return ctx.update(ch.table())
                   .set(ch.metadata(), mergeMetadata(ch.metadata(), incoming, deleteKeys))
-                  .set(CHUNKS.COLLECTION_ID, rowCollectionId(ch, byId))
-                  .where(CollectionSelector.collectionIs(gate3, tenant, ch.collection(), ch.collectionId(), collection)
+                  .set(CHUNKS.COLLECTION_ID, rowCollectionId(ch))
+                  .where(IdOnly.collectionIs(tenant, ch.collectionId(), collection)
                       .and(ch.chash().eq(chash)))
                   .execute();
     }
@@ -8562,8 +8549,8 @@ FROM scope s
                 queries.add(ctx.update(ch.table())
                                .set(ch.metadata(), value)
                                .set(ch.lastWrittenAt(), DimTables.lastWrittenNow())
-                               .set(CHUNKS.COLLECTION_ID, byId ? ch.collectionId() : DSL.coalesce(ch.collectionId(), rowCollectionId(ch, false)))   // the stored id wins (row 14); the label's id fills only an unstamped row
-                               .where(CollectionSelector.collectionIs(gate3, tenant, ch.collection(), ch.collectionId(),
+                               .set(CHUNKS.COLLECTION_ID, ch.collectionId())   // the stored id wins (row 14); the label's id fills only an unstamped row
+                               .where(IdOnly.collectionIs(tenant, ch.collectionId(),
                                                                       collection)
                                    .and(ch.chash().eq(ids.get(idx)))));
             }
@@ -8937,10 +8924,8 @@ FROM scope s
             // (a NULL id is no collection: the row reads as having none and refuses below), never the row's own name.
             var manifest = ctx.select(CATALOG_DOCUMENT_CHUNKS.POSITION,
                                       ChashHex.hex(CATALOG_DOCUMENT_CHUNKS.CHASH),
-                                      gate3.holds()
-                                          ? CollectionSelector.labelOf(CATALOG_DOCUMENT_CHUNKS.TENANT_ID,
-                                                                       CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID)
-                                          : CATALOG_DOCUMENT_CHUNKS.COLLECTION)
+                                      CollectionSelector.labelOf(CATALOG_DOCUMENT_CHUNKS.TENANT_ID,
+                                                                 CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID))
                               .from(CATALOG_DOCUMENT_CHUNKS)
                               .where(CATALOG_DOCUMENT_CHUNKS.DOC_ID.eq(tumbler))
                               .orderBy(CATALOG_DOCUMENT_CHUNKS.POSITION.asc())
@@ -9527,11 +9512,7 @@ FROM scope s
     static org.jooq.Condition chunkScope(DimTables.ChunkTable ch, String tenant, String model,
                                          String collection, Gate3 gate3) {
         return ch.embeddingModel().eq(model).and(ch.tenantId().eq(tenant))
-            .and(CollectionSelector.collectionIs(gate3, tenant, ch.collection(), ch.collectionId(), collection));
-    }
-
-    private org.jooq.Condition liveChunksCondition(DSLContext ctx, DimTables.ChunkTable ch) {
-        return liveChunksCondition(ctx, ch, gate3.holds());
+            .and(IdOnly.collectionIs(tenant, ch.collectionId(), collection));
     }
 
     /**
@@ -9539,11 +9520,10 @@ FROM scope s
      * {@code chunk_live_owners_by_id(tenant, collection_id, chash)} twin from it (RDR-229 P3.5c; vectors-077-140). Both are
      * one-row SQL functions called in FROM so that they inline.
      */
-    private static org.jooq.Condition liveChunksCondition(DSLContext ctx, DimTables.ChunkTable ch, boolean byId) {
+    private static org.jooq.Condition liveChunksCondition(DSLContext ctx, DimTables.ChunkTable ch) {
         Field<byte[]> rawChash = ch.table().field("chash", byte[].class);
-        org.jooq.Table<?> owners = byId
-            ? CHUNK_LIVE_OWNERS_BY_ID.call(ch.tenantId(), ch.collectionId(), rawChash)
-            : CHUNK_LIVE_OWNERS.call(ch.tenantId(), ch.collection(), rawChash);
+        // P4.0 stage B: id-only. The twin is called unconditionally: the boot floor serves no collection route before gate 3 latches.
+        org.jooq.Table<?> owners = CHUNK_LIVE_OWNERS_BY_ID.call(ch.tenantId(), ch.collectionId(), rawChash);
         return DSL.exists(ctx.selectOne().from(owners));
     }
 
