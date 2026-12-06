@@ -14,7 +14,6 @@ import dev.nexus.service.LatchedRename;
 import dev.nexus.service.PgContainerHelper;
 import dev.nexus.service.PostDropWriterEnv;
 import dev.nexus.service.datamove.BootedSchema;
-import dev.nexus.service.datamove.Gate3;
 import dev.nexus.service.datamove.Rdr229PostDropSchemaFixture;
 import dev.nexus.service.db.CatalogRepository.ManifestInsertMode;
 import dev.nexus.service.jooq.binding.Vector;
@@ -217,7 +216,7 @@ class Rdr229P41A3bCatalogRepoWritersTest {
 
     private void insert(Store s, String doc, String label, List<Map<String, Object>> rows, ManifestInsertMode mode) {
         s.scope().withTenant(TENANT, ctx -> {
-            CatalogRepository.insertManifestChunkRows(ctx, TENANT, doc, label, rows, mode, Gate3.never());
+            CatalogRepository.insertManifestChunkRows(ctx, TENANT, doc, label, rows, mode);
             return null;
         });
     }

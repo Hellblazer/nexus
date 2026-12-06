@@ -6248,7 +6248,7 @@ public final class CatalogRepository {
      *             multi-row batches are safe as-is.
      */
     static void insertManifestChunkRows(DSLContext ctx, String tenant, String docId, String coll,
-                                                 List<Map<String, Object>> rows, ManifestInsertMode mode, Gate3 gate3) {
+                                                 List<Map<String, Object>> rows, ManifestInsertMode mode) {
         if (rows == null || rows.isEmpty()) return;
         // RDR-191 (Hal ruling 2026-08-12): `coll` is the CALLER-SUPPLIED
         // collection -- validated non-blank at the HTTP boundary
@@ -6279,7 +6279,6 @@ public final class CatalogRepository {
         // RDR-229 P4.1 A3b (nexus-p2m1x.35): the row is written by its collection id and never by the name. While the name column exists the W-B
         // trigger trg_catalog_document_chunks_name_from_id fills it (the stored name of the referenced chunk, else the registry's label of the id,
         // which is G17's rule: a one-row rename leaves the chunk's name, not the request's label); from P4.1 step 2 there is no such column to name.
-        // `gate3` is no longer read here: it stays in the signature so the callers (writeManifestRows among them) need no change.
         var insert = ctx.insertInto(CATALOG_DOCUMENT_CHUNKS,
                 CATALOG_DOCUMENT_CHUNKS.TENANT_ID, CATALOG_DOCUMENT_CHUNKS.DOC_ID, CATALOG_DOCUMENT_CHUNKS.POSITION, CHK_CHASH_HEX, CATALOG_DOCUMENT_CHUNKS.CHUNK_INDEX,
                 CATALOG_DOCUMENT_CHUNKS.LINE_START, CATALOG_DOCUMENT_CHUNKS.LINE_END, CATALOG_DOCUMENT_CHUNKS.CHAR_START, CATALOG_DOCUMENT_CHUNKS.CHAR_END,
@@ -6526,7 +6525,7 @@ public final class CatalogRepository {
                 // stamped with the SAME `collection` -- there is no longer a
                 // per-row resolution outcome to vary on, so there is nothing to
                 // skip.
-                insertManifestChunkRows(ctx, tenant, docId, collection, rows, ManifestInsertMode.PLAIN, gate3);
+                insertManifestChunkRows(ctx, tenant, docId, collection, rows, ManifestInsertMode.PLAIN);
             }
         }
         // nexus-pvkbv: a chunk this document held and no longer does (edited so it dropped it, or now under
@@ -8345,7 +8344,7 @@ public final class CatalogRepository {
             final Gate3 spansGate = DepartedWriterSpans.pinned(gate3);   // read once for the pass
             Map<Integer, DepartedWriterSpans.Gone> priorAt = DepartedWriterSpans.rowsAt(ctx, tenant, docId, writtenAt.keySet(), spansGate);
             for (var row : toWrite) {
-                insertManifestChunkRows(ctx, tenant, docId, coll, List.of(row), ManifestInsertMode.UPSERT_APPEND, gate3);
+                insertManifestChunkRows(ctx, tenant, docId, coll, List.of(row), ManifestInsertMode.UPSERT_APPEND);
             }
             DepartedWriterSpans.clearDisplaced(ctx, tenant, docId, coll, priorAt, writtenAt, spansGate);
             // nexus-e4gel: fold documents.chunk_count in the SAME transaction,
@@ -13644,7 +13643,7 @@ public final class CatalogRepository {
                 final Gate3 spansGate = DepartedWriterSpans.pinned(gate3);   // read once for the pass
                 Map<Integer, DepartedWriterSpans.Gone> priorAt =
                     DepartedWriterSpans.rowsAt(ctx, tenant, docId, writtenAt.keySet(), spansGate);
-                insertManifestChunkRows(ctx, tenant, docId, coll, batch, ManifestInsertMode.UPSERT_IMPORT, gate3);
+                insertManifestChunkRows(ctx, tenant, docId, coll, batch, ManifestInsertMode.UPSERT_IMPORT);
                 DepartedWriterSpans.clearDisplaced(ctx, tenant, docId, coll, priorAt, writtenAt, spansGate);
             }
             return rows.size();
@@ -13660,7 +13659,7 @@ public final class CatalogRepository {
         Map<Integer, String> writtenAt = chashesByPosition(List.of(row));
         final Gate3 spansGate = DepartedWriterSpans.pinned(gate3);   // read once for the pass
         Map<Integer, DepartedWriterSpans.Gone> priorAt = DepartedWriterSpans.rowsAt(ctx, tenant, docId, writtenAt.keySet(), spansGate);
-        insertManifestChunkRows(ctx, tenant, docId, collection, List.of(row), ManifestInsertMode.UPSERT_IMPORT, gate3);
+        insertManifestChunkRows(ctx, tenant, docId, collection, List.of(row), ManifestInsertMode.UPSERT_IMPORT);
         DepartedWriterSpans.clearDisplaced(ctx, tenant, docId, collection, priorAt, writtenAt, spansGate);
     }
 

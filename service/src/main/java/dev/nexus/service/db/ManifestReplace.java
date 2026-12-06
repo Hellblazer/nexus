@@ -218,7 +218,7 @@ final class ManifestReplace {
         }
         if (!toInsert.isEmpty()) {
             CatalogRepository.insertManifestChunkRows(ctx, tenant, docId, collection, toInsert,
-                CatalogRepository.ManifestInsertMode.PLAIN, gate3);
+                CatalogRepository.ManifestInsertMode.PLAIN);
         }
 
         // The record of every chunk key the new set lists, in this document's collection: what the old path's INSERT
