@@ -80,7 +80,7 @@ import java.util.stream.Collectors;
  * its body, so a green sweep there proves nothing. A stage B IT on this fixture is limited to read routes and read workers; the SQL half
  * (write routes, gc, reaper) is a Phase C IT. Also absent: the 38 name-kept functions and the {@code hybrid_search} and
  * {@code taxonomy_ann_query} text overloads (step 5 item 6; a caller of them is green here and 42883 on a real post-drop store), the
- * W-B name-fill triggers (A3a) unless their function names are added to {@link #NAME_FILL_FUNCTION_PATTERNS}, the {@code catalog_documents}
+ * W-B name-fill triggers (A3a: dropped with the others, see {@link #NAME_FILL_FUNCTION_PATTERNS}, so a test on the fixture does not exercise them), the {@code catalog_documents}
  * id indexes and the id NOT NULL CHECKs (A1; NULL ids are accepted here), the promoted-key awareness of {@code partition_ensure_leaf} and
  * the leaf pass (A2: the post5 centroid primary key is a constraint the pre-A2 leaf code does not read, so a post5 leg that creates a tenant
  * leaf or runs the leaf pass runs pre-A2 behaviour), the {@code rdr229-p41-drop} data move row, and a partial step-4 state (one CONTINUE
@@ -127,12 +127,12 @@ public final class Rdr229PostDropSchemaFixture {
 
     /**
      * The name-fill trigger functions, as LIKE patterns over {@code pg_proc.proname}: a trigger whose function matches is dropped, then the
-     * function, in step 2 (the chunk family) and again in step 4 (the other tables). vectors-079's three end in {@code _name_from_chunk}. THE
-     * HOOK FOR A3a: the W-B name-fill triggers (nexus-p2m1x.35 A3a, vectors-090) are not on develop yet (the A1/A2 branch carries no vectors-09x
-     * changeset), so their function names are not known here; when A3a lands, its function-name patterns are added to this list, and
-     * {@link #staleBodies} finds any that was missed, because a name-fill function names the column it fills.
+     * function, in step 2 (the chunk family's) and again in step 4 (the other tables'). vectors-079's three end in {@code _name_from_chunk};
+     * the W-B name-from-id triggers (nexus-p2m1x.35 A3a, vectors-090, fifteen tables) end in {@code _name_from_id}. A trigger of either kind
+     * fires on a restore's INSERT and names the column it fills, so left in place on a shaped store it fails with 42703. {@link #staleBodies}
+     * finds any name-fill function a later changeset adds and this list misses, because such a function names the column it fills.
      */
-    static final List<String> NAME_FILL_FUNCTION_PATTERNS = List.of("%\\_name\\_from\\_chunk");
+    static final List<String> NAME_FILL_FUNCTION_PATTERNS = List.of("%\\_name\\_from\\_chunk", "%\\_name\\_from\\_id");
 
     private static final String SCHEMA = "nexus";
     private static final String REGISTRY = "catalog_collections";
@@ -541,7 +541,12 @@ public final class Rdr229PostDropSchemaFixture {
             ctx.alterTable(table("catalog_document_chunks")).alterColumn(DSL.name("collection_id")).setNotNull().execute();
         }
 
-        /** Every name-fill trigger of schema nexus (function name matching {@link #NAME_FILL_FUNCTION_PATTERNS}), then its function. Idempotent. */
+        /**
+         * Every name-fill trigger of schema nexus (function name matching {@link #NAME_FILL_FUNCTION_PATTERNS}), then its function. Idempotent.
+         * Step 2 drops the W-B triggers of the eleven tables too, which a real step 2 leaves until step 4: this fixture's subject is a restore
+         * onto the shape, and a W-B body naming a dropped column is not in play on a table that keeps its column, so the early drop only
+         * loses a trigger the shape's tests do not read.
+         */
         void dropNameFillTriggers() throws Exception {
             Set<String> functions = new LinkedHashSet<>();
             Field<String> proname = DSL.field(DSL.name("p", "proname"), String.class);
@@ -555,6 +560,8 @@ public final class Rdr229PostDropSchemaFixture {
                 .join(PG_NAMESPACE).on(DSL.field(DSL.name("n", "oid")).eq(DSL.field(DSL.name("c", "relnamespace"))))
                 .join(PG_PROC).on(DSL.field(DSL.name("p", "oid")).eq(DSL.field(DSL.name("t", "tgfoid"))))
                 .where(NSP.eq(SCHEMA)).and(DSL.field(DSL.name("t", "tgisinternal"), Boolean.class).isFalse())
+                // a trigger on a partitioned table is cloned onto each partition (tgparentid names the parent's); dropping the parent's drops the clones
+                .and(DSL.field(DSL.name("t", "tgparentid"), Long.class).eq(0L))
                 .and(named)
                 .orderBy(CON_REL_NAME, tgname)
                 .fetch();
@@ -571,7 +578,7 @@ public final class Rdr229PostDropSchemaFixture {
         void step4ElevenTables() throws Exception {
             List<String> eleven = columnsOf.keySet().stream().filter(t -> !CHUNK_FAMILY.contains(t) && !t.equals(REGISTRY)).toList();
             Set<String> hadNamePrimaryKey = tablesWhoseNameKeyIsThePrimaryKey(new LinkedHashSet<>(eleven));
-            dropNameFillTriggers();   // the W-B hook (A3a): a name-fill trigger on one of the eleven would 42703 every insert
+            dropNameFillTriggers();   // a name-fill trigger on one of the eleven would 42703 every insert
             for (String table : eleven) {
                 dropColumns(table);
             }

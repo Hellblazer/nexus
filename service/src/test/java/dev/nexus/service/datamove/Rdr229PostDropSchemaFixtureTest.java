@@ -411,7 +411,9 @@ class Rdr229PostDropSchemaFixtureTest {
 
         // the name-fill triggers and their functions are gone with the columns (step 2 item 6)
         assertThat(nameFillTriggers(ctx)).as("name-fill triggers").isEmpty();
-        assertThat(PgCatalogProbes.routineNamesLike(ctx, "nexus", "%\\_name\\_from\\_chunk")).as("name-fill functions").isEmpty();
+        for (String pattern : Rdr229PostDropSchemaFixture.NAME_FILL_FUNCTION_PATTERNS) {
+            assertThat(PgCatalogProbes.routineNamesLike(ctx, "nexus", pattern)).as("name-fill functions " + pattern).isEmpty();
+        }
 
         // the two views still answer with their label column and the appended id, and keep security_invoker (a CREATE OR REPLACE without it resets
         // the option, and a view that runs as its owner bypasses tenant RLS). That no view names a dropped column is DROP COLUMN RESTRICT's own
@@ -535,14 +537,14 @@ class Rdr229PostDropSchemaFixtureTest {
             .fetch(relname);
     }
 
-    /** Triggers of schema nexus whose function is a name-fill ({@code *_name_from_chunk}). */
+    /** Triggers of schema nexus whose function is a name-fill ({@code *_name_from_chunk} or {@code *_name_from_id}). */
     private static List<String> nameFillTriggers(DSLContext ctx) {
         var trigger = DSL.table(DSL.name("pg_catalog", "pg_trigger")).as("t");
         var proc = DSL.table(DSL.name("pg_catalog", "pg_proc")).as("p");
         var tgname = DSL.field(DSL.name("t", "tgname"), String.class);
         return ctx.select(tgname).from(trigger)
             .join(proc).on(DSL.field(DSL.name("p", "oid")).eq(DSL.field(DSL.name("t", "tgfoid"))))
-            .where(DSL.field(DSL.name("p", "proname"), String.class).like("%\\_name\\_from\\_chunk", '\\'))
+            .where(DSL.field(DSL.name("p", "proname"), String.class).like("%\\_name\\_from\\_chunk", '\\').or(DSL.field(DSL.name("p", "proname"), String.class).like("%\\_name\\_from\\_id", '\\')))
             .and(DSL.field(DSL.name("t", "tgisinternal"), Boolean.class).isFalse())
             .fetch(tgname);
     }
