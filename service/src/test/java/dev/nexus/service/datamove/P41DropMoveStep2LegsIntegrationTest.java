@@ -56,7 +56,7 @@ import java.util.regex.Pattern;
  *   <li>The step-5 guard: the signatures whose body names a dropped column through an alias-qualified reference are the signatures of the
  *       dispositions' name-kept and no-caller names. It holds only until step 5, which drops those 41; the complete body check is Phase H's.</li>
  *   <li>{@code rdr229_restamp}, called on each of the four chunk-family tables after the drop, and on chunks with its id NOT NULL CHECK planted NOT
- *       VALID (the name column the function would probe is gone: the answer is a sentence, not 42703).</li>
+ *       VALID (the name column the function would probe is gone: the answer is a refusal in words that names the CHECK, not 42703).</li>
  * </ul>
  *
  * <p>TODO (stage B, P4.0, nexus-p2m1x.34; owner linda, G0): the guard says WHICH functions still name a dropped column, not that nothing calls them.
@@ -67,6 +67,8 @@ import java.util.regex.Pattern;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class P41DropMoveStep2LegsIntegrationTest {
 
+    private static final String CHUNKS_IDNN_PLANT = "db/changelog-test/db.changelog-test-rdr229-p41-readd-chunks-idnn-not-valid.xml";
+    private static final String CHUNKS_IDNN_BOOKKEEPING = "databasechangelog_test_p41_chunks_idnn";
     private static final String M768 = "bge-base-en-v15-768";
     private static final String W_B_CHANGELOG = "db/changelog/vectors-090-rdr229-p41-name-from-id-triggers.xml";
     private static final String TA_SOURCE_INDEX = "idx_ta_tenant_by_source";
@@ -444,39 +446,49 @@ class P41DropMoveStep2LegsIntegrationTest {
      * A NOT VALID listed CHECK of a table whose name column the drop took away. {@code chunks_collection_id_not_null} is a listed CHECK of chunks
      * (kind NOT_NULL), so once it is NOT VALID the function gets past its third guard, and its probe loop then reaches the NAME_ID row of chunks,
      * which probes {@code t.collection}: a column the real drop removed. Before vectors-091-1 that raised 42703 ("column t.collection does not
-     * exist"); now the loop skips a row whose name column is absent from the live table, finds no name column left to probe, and says so. Nothing is
-     * registered. The CHECK is validated again afterwards, so the rest of the class sees the store the drop left.
+     * exist"); now the loop skips a row whose name column is absent from the live table and the function refuses in words: the table lost a name
+     * column, so there is nothing to stamp by name, and the CHECK that is still NOT VALID (named) needs VALIDATE CONSTRAINT, because its id column
+     * survives. Nothing is registered. The CHECK is validated again afterwards, in a finally that adds its own failure to the test's as a
+     * suppressed exception, so the rest of the class sees the store the drop left and a failed restore never hides the failure of the test.
+     * (vectors-091 is renumbered at the rebase: this javadoc names it.)
      */
     @Test
-    void rdr229RestampOnChunksWithItsIdNotNullCheckNotValidAfterTheDropSaysThereIsNoNameColumnToProbe() throws Exception {
+    void rdr229RestampOnChunksWithItsIdNotNullCheckNotValidAfterTheDropRefusesAndNamesTheCheckToValidate() throws Exception {
         String check = "chunks_collection_id_not_null";
         Table<?> chunks = DSL.table(DSL.name("nexus", "chunks"));
         assertThat(PgCatalogProbes.columnExists(ctx, "nexus", "chunks", "collection")).as("premise: chunks lost its name column").isFalse();
         assertThat(PgCatalogProbes.constraintValidated(ctx, check)).as("non-vacuity: the CHECK is validated before the plant").isTrue();
         int movesBefore = ctx.fetchCount(DSL.table(DSL.name("nexus", "data_moves")));
-        ctx.alterTable(chunks).dropConstraint(DSL.name(check)).execute();
         Throwable failure = null;
         try {
-            PgContainerHelper.runSuperuserTestChangelog(su, "db/changelog-test/db.changelog-test-rdr229-p41-readd-chunks-idnn-not-valid.xml",
-                "databasechangelog_test_p41_chunks_idnn", Map.of());
+            ctx.alterTable(chunks).dropConstraint(DSL.name(check)).execute();
+            PgContainerHelper.runSuperuserTestChangelog(su, CHUNKS_IDNN_PLANT, CHUNKS_IDNN_BOOKKEEPING, Map.of());
             assertThat(PgCatalogProbes.constraintValidated(ctx, check)).as("non-vacuity: the planted CHECK is NOT VALID").isFalse();
             String answer = ctx.select(DSL.function(DSL.name("nexus", "rdr229_restamp"), org.jooq.impl.SQLDataType.VARCHAR, DSL.val("chunks")))
                 .fetchOne(0, String.class);
             assertThat(answer).as("rdr229_restamp('chunks') with a NOT VALID CHECK and no name column")
-                .startsWith("not registered: chunks has no name column left to probe").endsWith("so there is nothing to stamp");
+                .startsWith("not registered: chunks has lost a name column").contains(check).contains("VALIDATE CONSTRAINT");
             assertThat(ctx.fetchCount(DSL.table(DSL.name("nexus", "data_moves")))).as("nothing was registered").isEqualTo(movesBefore);
         } catch (Throwable x) {
             failure = x;
+        } finally {
+            try {
+                if (!PgCatalogProbes.constraintExists(ctx, check)) {
+                    PgContainerHelper.runSuperuserTestChangelog(su, CHUNKS_IDNN_PLANT, CHUNKS_IDNN_BOOKKEEPING, Map.of());
+                }
+                PgContainerHelper.validateConstraintStandalone(su, chunks, check);
+                assertThat(PgCatalogProbes.constraintValidated(ctx, check)).as("the CHECK is back, validated, as the drop left it").isTrue();
+            } catch (Throwable restore) {
+                if (failure == null) {
+                    failure = restore;
+                } else {
+                    failure.addSuppressed(restore);
+                }
+            }
         }
-        if (!PgCatalogProbes.constraintExists(ctx, check)) {
-            PgContainerHelper.runSuperuserTestChangelog(su, "db/changelog-test/db.changelog-test-rdr229-p41-readd-chunks-idnn-not-valid.xml",
-                "databasechangelog_test_p41_chunks_idnn", Map.of());
-        }
-        PgContainerHelper.validateConstraintStandalone(su, chunks, check);
         if (failure != null) {
-            throw new AssertionError(failure);
+            throw failure instanceof AssertionError ae ? ae : new AssertionError(failure);
         }
-        assertThat(PgCatalogProbes.constraintValidated(ctx, check)).as("the CHECK is back, validated, as the drop left it").isTrue();
     }
 
     private static String resourceText(String name) throws IOException {
