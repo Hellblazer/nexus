@@ -34,8 +34,8 @@ import java.util.regex.Pattern;
  * the live catalog, never from {@link IdUniqueIndexPass#SPECS}, so a spec that was never built, or was built and then went INVALID, is found.
  *
  * <p><b>The drop list is a parameter</b>: step 2 drops the four chunk-family columns, step 4 the eleven tables' others, step 5 the registry's
- * {@code superseded_by}. P41DropPass and the step-4 changeset preconditions each pass the part of {@link #P41_FULL} their step drops, and an
- * index on a table outside the list is not looked at. {@code empty} is the census passing; each {@link Finding} names an index and says which half
+ * {@code superseded_by}. Phase B's drop registration (not yet written) passes the whole of {@link #P41_FULL}, so every step's twins are checked
+ * before anything is dropped; a step-4 changeset's SQL precondition cannot call this check. An index on a table outside the list is not looked at. {@code empty} is the census passing; each {@link Finding} names an index and says which half
  * is missing.
  */
 public final class NonUniqueTwinCensus {
