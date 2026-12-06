@@ -115,12 +115,12 @@ class RegistryLiveSingleDefinitionScanTest {
         "dev/nexus/service/vectors/PciIdBuilds.java", "the build's registry form",
         "dev/nexus/service/db/CollectionIdReads.java", "the successor CASE picks the id-only expression the readers use",
         "dev/nexus/service/db/RegistryRowRead.java", "the registry row's derived text",
-        "dev/nexus/service/db/CollectionTombstones.java", "lockRowsOfOneRowRename: which rows a rename locks, a read",
+        "dev/nexus/service/db/CollectionTombstones.java", "lockRowsOfOneRowRename: the id arm of which rows a rename locks, a read",
         "dev/nexus/service/datamove/CompletionCheck.java", "the completion check's census decides through the rule, a read"));
 
     private static final Map<String, String> WRITERS = new TreeMap<>(Map.of(
         "dev/nexus/service/db/CollectionOneRowRename.java", "the tombstone label repoint: nothing to write once the column is gone",
-        "dev/nexus/service/db/CollectionTombstones.java", "repointTombstonesNaming, preStampByName, stampTombstone and the retire's SET: the name column's maintenance",
+        "dev/nexus/service/db/CollectionTombstones.java", "repointTombstonesNaming, preStampByName, stampTombstone and the retire's SET: the name column's maintenance; lockRowsOfOneRowRename's text arm, a writer-aligned lock set (it covers the rows the repoint UPDATEs select by text while the column is writable)",
         "dev/nexus/service/db/CollectionMint.java", "the mint writes superseded_by beside the id until the column is gone",
         "dev/nexus/service/db/CatalogRepository.java", "upsertCollection's INSERT and revive SET, and the keepSupersededId stamps",
         "dev/nexus/service/db/RegistryIdOnly.java", "the writers' name for the decision: one delegating line"));

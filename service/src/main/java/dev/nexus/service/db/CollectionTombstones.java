@@ -101,8 +101,12 @@ public final class CollectionTombstones {
             .where(CATALOG_COLLECTIONS.as("named").TENANT_ID.eq(tenant).and(CATALOG_COLLECTIONS.as("named").NAME.in(oldName, newName)));
         // the tombstones that name either label: by the text before the latch, by the id of the rows of those labels from it (P4.1 drops superseded_by, and
         // this runs only past the latch, so the database says which form it can run: RegistryLive)
+        // the repoint UPDATEs below the lock (CollectionOneRowRename) select by the TEXT while the column is writable (RegistryLive.writeIdOnly false), so the
+        // text arm stays in the lock set until the column is gone, whatever the read form: a tombstone naming the new label by text, under its own or a
+        // foreign id, is locked here in id order and not at that UPDATE
         org.jooq.Condition rows = CATALOG_COLLECTIONS.NAME.in(oldName, newName)
-            .or(RegistryLive.readIdOnly(ctx) ? CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.in(named) : CATALOG_COLLECTIONS.SUPERSEDED_BY.in(oldName, newName))
+            .or(RegistryLive.readIdOnly(ctx) ? CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.in(named) : DSL.falseCondition())
+            .or(RegistryLive.writeIdOnly(ctx) ? DSL.falseCondition() : CATALOG_COLLECTIONS.SUPERSEDED_BY.in(oldName, newName))
             .or(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.in(ctx.select(target.COLLECTION_ID).from(target)
                 .where(target.TENANT_ID.eq(tenant).and(target.NAME.eq(newName)))));
         if (sourceId != null) {
