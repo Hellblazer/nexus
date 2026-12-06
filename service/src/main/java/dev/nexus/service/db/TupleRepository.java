@@ -394,7 +394,8 @@ public final class TupleRepository {
         return new ParkStats(
                 waitRegistry.maxGlobal(), waitRegistry.maxPerClaimant(),
                 waitRegistry.globalInUse(), waitRegistry.globalRefusedCount(),
-                waitRegistry.claimantRefusedCount(), waitRegistry.perClaimantSnapshot());
+                waitRegistry.claimantRefusedCount(), waitRegistry.boardReadRefusedCount(),
+                waitRegistry.perClaimantSnapshot());
     }
 
     /**
@@ -406,7 +407,7 @@ public final class TupleRepository {
      * counts toward {@code globalInUse} only.
      */
     public record ParkStats(int maxGlobal, int maxPerClaimant, int globalInUse,
-                             long refusedGlobal, long refusedClaimant,
+                             long refusedGlobal, long refusedClaimant, long refusedBoardRead,
                              Map<String, Integer> perClaimant) {
     }
 
@@ -1189,6 +1190,13 @@ public final class TupleRepository {
      *  (bead nexus-kp5q3); the order applies to every re-query a park makes. */
     public List<TupleRow> rd(String tenant, String subspace, Map<String, String> pattern, int n,
                               ReadCursor since, long timeoutSeconds, ReadOrder order) {
+        return rd(tenant, subspace, pattern, n, since, timeoutSeconds, order, null);
+    }
+
+    /** {@link #rd(String, String, Map, int, ReadCursor, long, ReadOrder)} for a board-read bearer (RDR-264 Step 5): {@code
+     *  bearerKey} is its credential hash, whose count of parked calls this call joins at the park slot; null for every other caller. */
+    public List<TupleRow> rd(String tenant, String subspace, Map<String, String> pattern, int n,
+                              ReadCursor since, long timeoutSeconds, ReadOrder order, String bearerKey) {
         validateTimeout(timeoutSeconds);
         if (timeoutSeconds <= 0) {
             return queryOnce(tenant, subspace, pattern, n, since, null, order);
@@ -1205,7 +1213,7 @@ public final class TupleRepository {
             if (!found.isEmpty()) {
                 return found;
             }
-            waitRegistry.tryAcquireParkSlot(null);
+            waitRegistry.tryAcquireParkSlot(null, bearerKey);
             try {
                 long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
                 while (true) {
@@ -1235,7 +1243,7 @@ public final class TupleRepository {
                     }
                 }
             } finally {
-                waitRegistry.releaseParkSlot(null);
+                waitRegistry.releaseParkSlot(null, bearerKey);
             }
         } finally {
             waiter.release();
@@ -1796,6 +1804,12 @@ public final class TupleRepository {
      * included, not only the park-loop path.
      */
     public List<WaitResult> waitAny(String tenant, List<WaitSpec> specs, long timeoutSeconds) {
+        return waitAny(tenant, specs, timeoutSeconds, null);
+    }
+
+    /** {@link #waitAny(String, List, long)} for a board-read bearer (RDR-264 Step 5): {@code bearerKey} is its credential hash,
+     *  whose count of parked calls this call joins at the park slot; null for every other caller. */
+    public List<WaitResult> waitAny(String tenant, List<WaitSpec> specs, long timeoutSeconds, String bearerKey) {
         validateTimeout(timeoutSeconds);
         if (specs == null || specs.isEmpty()) {
             throw new SchemaViolationException("subspaces", "must name at least one subspace");
@@ -1858,7 +1872,7 @@ public final class TupleRepository {
             }
             // wait parks with NO claimant, exactly as rd does -- one global slot, nothing
             // against the per-claimant cap of four.
-            waitRegistry.tryAcquireParkSlot(null);
+            waitRegistry.tryAcquireParkSlot(null, bearerKey);
             try {
                 long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
                 while (true) {
@@ -1888,7 +1902,7 @@ public final class TupleRepository {
                     }
                 }
             } finally {
-                waitRegistry.releaseParkSlot(null);
+                waitRegistry.releaseParkSlot(null, bearerKey);
             }
         } finally {
             waiter.release();
