@@ -899,3 +899,12 @@ def test_every_fenced_grep_and_sed_that_reads_a_shipped_file_runs_and_prints_wha
                 assert needle in out.stdout, f"{lesson_id}: {line}: promised {needle!r}, got {out.stdout!r}"
             ran += 1
     assert ran >= 8, f"only {ran} promises were run: the scan is vacuous"
+
+
+def test_t3_check_fails_only_on_a_new_collection_and_the_baseline_file_is_checked() -> None:
+    seven = _lesson("7")
+    assert "comm -13" in seven and "only a new collection can be something the track created" in seven
+    assert "do not fail the lesson" in seven and "free and the paid path alike" in seven
+    assert 'test -s "<sandbox>/.git/t3-baseline.txt"' in _lesson("1a")
+    assert "same title and same tags (`rdr,research`)" in _lesson("4")
+    assert "\n\n\n" not in _lesson("1a")

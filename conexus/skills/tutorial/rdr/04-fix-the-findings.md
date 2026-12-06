@@ -29,7 +29,7 @@ You fix the finding of lesson 3 with `/conexus:rdr-fix 001`, steps 1 to 4, and t
    git -C "<sandbox>" commit -m "RDR 001: state the greeting limit once" -- docs/rdr/001-where-greet-reads-its-greeting-from.md
    ```
 
-6. Fill the entry's `commits:` field now that the commit exists. Read the new short hash with `git -C "<sandbox>" log -1 --format=%h`, read the record `001-research-3`, and write it back under the same title with one added line, `commits: <hash>`.
+6. Fill the entry's `commits:` field now that the commit exists. Read the new short hash with `git -C "<sandbox>" log -1 --format=%h`, read the record `001-research-3`, and write it back under the same title and same tags (`rdr,research`) with one added line, `commits: <hash>`.
 
 Then stop, and say that the gate preamble and the fix check of step 5 are lesson 5's.
 
