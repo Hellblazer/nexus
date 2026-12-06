@@ -1317,3 +1317,4 @@ to Prior RDRs table carries several lines that restate the Research Findings.
 ## Revision History
 
 - 2026-12-06: Gate round 1 — PASSED (0 Critical, 7 Significant, 0 ship-blocker(s)); blob `ea4ccee4f87e`; critique `nexus_rdr/264-gate-critique-2026-12-06-r1`.
+- 2026-12-06: Gate round 2 — PASSED (0 Critical, 3 Significant, 0 ship-blocker(s)); blob `4bbf042f9992`; critique `nexus_rdr/264-gate-critique-2026-12-06-r2`.
