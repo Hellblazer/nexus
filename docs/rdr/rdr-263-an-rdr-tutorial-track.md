@@ -915,7 +915,8 @@ of its own (Decision 9).
   create (A5), and the learner is left in a second fix round.
   **Mitigation**: The draft is written to have one planted defect. Lesson 5 runs no
   second fix round on 001: a BLOCKED real round 2 is reported as the A5 case, and lessons
-  6 and 7 still run on the fixture copy.
+  6 and 7 still run on the fixture copy (Sam's ruling, T2
+  `nexus/sam-ruling-rdr263-a5-no-second-fix-round-2026-12-06`).
 - **Risk**: The paid critic raises no Critical on the toy draft (A6), so lesson 3's
   paid-path Check fails.
   **Mitigation**: The loop's fail path applies: "On fail, explain and offer to retry or
@@ -1300,4 +1301,4 @@ Recorded in T2 `nexus/sam-ruling-rdr263-design-r2-2026-12-05` (Sam, 2026-12-05 a
 - 2026-12-05: Gate round 1 — BLOCKED (3 Critical, 6 Significant, 3 ship-blocker(s)); blob `2c6495a33495`; critique `nexus_rdr/263-gate-critique-2026-12-05-r1`.
 - 2026-12-05: Gate round 2 — PASSED (0 Critical, 10 Significant, 0 ship-blocker(s)); blob `c9a031926d63`; critique `nexus_rdr/263-gate-critique-2026-12-05-r2`.
 - 2026-12-06: wording to reviewed code (grant 3): bead nexus-c3y18.15.8 review rounds.
-- 2026-12-06: wording to the reviewed lessons (grant 3, bead nexus-c3y18.15.10): 1a copies the programs and takes the T3 baseline, 1b's fixed answers and two-name check, lesson 2's steps 1 and 2 and verbatim lines, lesson 3's retry and acknowledged-assumption yes, lesson 4's steps 1 to 4 and `commits:`, lesson 5's consent order and failure stop, lesson 6's staged flip, lesson 7's stop rule and T3 comparison.
+- 2026-12-06: wording to the reviewed lessons (grant 3, bead nexus-c3y18.15.10): 1a copies the programs and takes the T3 baseline, 1b's fixed answers and two-name check, lesson 2's steps 1 and 2 and verbatim lines, lesson 3's retry and acknowledged-assumption yes, lesson 4's steps 1 to 4 and `commits:`, lesson 5's consent order and failure stop, lesson 6's staged flip, lesson 7's stop rule and T3 comparison. The A5 risk mitigation changed from a second fix round as an explicit step to no second fix round in lesson 5, on Sam's ruling (T2 `nexus/sam-ruling-rdr263-a5-no-second-fix-round-2026-12-06`).
