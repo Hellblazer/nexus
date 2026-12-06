@@ -118,9 +118,15 @@ public final class TaxonomyRepository {
             TOPICS.CENTROID_HASH, TOPICS.DOC_COUNT, TOPICS.CREATED_AT, TOPICS.REVIEW_STATUS, TOPICS.TERMS);
     }
 
-    // the conflict keys are ArbiterTwins' name and id columns for the table, not retyped here
-    private static final Field<?>[] META_NAME_KEY = CollectionKey.fields(TAXONOMY_META, TwinKeyUpsert.pair("taxonomy_meta").orElseThrow().nameKey());
-    private static final Field<?>[] META_ID_KEY = CollectionKey.fields(TAXONOMY_META, TwinKeyUpsert.pair("taxonomy_meta").orElseThrow().idKey());
+    /**
+     * The conflict key of a taxonomy_meta upsert: ArbiterTwins' id or name columns for the table, not retyped here. Resolved when a write
+     * arm runs, never in a static initializer: the name key names {@code taxonomy_meta.collection}, which P4.1 drops from the generated
+     * classes, and a class-init failure would stop NexusService building this repository for the read routes too (nexus-p2m1x.34).
+     */
+    private static Field<?>[] metaKey(boolean byId) {
+        var pair = TwinKeyUpsert.pair("taxonomy_meta").orElseThrow();
+        return CollectionKey.fields(TAXONOMY_META, byId ? pair.idKey() : pair.nameKey());
+    }
 
     // ── doc_id hex/bytes boundary (RDR-194 P3c, nexus-tk070.p3c) ────────────────
 
@@ -1858,7 +1864,7 @@ public final class TaxonomyRepository {
                .values(tenant, coll, docCount, discoveredAtTs, CollectionIds.require(ctx, tenant, collection));
             final boolean byId1 = ck().byId();
             TwinKeyUpsert.run(ctx, "taxonomy_meta", byId1 ? TwinKeyUpsert.Arbiter.ID_KEY : TwinKeyUpsert.Arbiter.NAME_KEY,
-                c -> { Field<?>[] key = byId1 ? META_ID_KEY : META_NAME_KEY; return insert
+                c -> { Field<?>[] key = metaKey(byId1); return insert
                .onConflict(key)
                .doUpdate()
                .set(TAXONOMY_META.LAST_DISCOVER_DOC_COUNT,
@@ -2363,7 +2369,7 @@ public final class TaxonomyRepository {
                        CollectionIds.require(ctx, tenant, collection));
             final boolean byId2 = ck().byId();
             TwinKeyUpsert.run(ctx, "taxonomy_meta", byId2 ? TwinKeyUpsert.Arbiter.ID_KEY : TwinKeyUpsert.Arbiter.NAME_KEY,
-                c -> { Field<?>[] key = byId2 ? META_ID_KEY : META_NAME_KEY; return insert
+                c -> { Field<?>[] key = metaKey(byId2); return insert
                .onConflict(key)
                .doUpdate()
                .set(TAXONOMY_META.LAST_DISCOVER_DOC_COUNT,
@@ -2593,7 +2599,7 @@ public final class TaxonomyRepository {
             final var rowsInsert = insert;
             final boolean byId3 = ck().byId();
             TwinKeyUpsert.run(ctx, "taxonomy_meta", byId3 ? TwinKeyUpsert.Arbiter.ID_KEY : TwinKeyUpsert.Arbiter.NAME_KEY,
-                c -> { Field<?>[] key = byId3 ? META_ID_KEY : META_NAME_KEY; return rowsInsert.onConflict(key)
+                c -> { Field<?>[] key = metaKey(byId3); return rowsInsert.onConflict(key)
                   .doUpdate()
                   .set(TAXONOMY_META.LAST_DISCOVER_DOC_COUNT,
                        field("GREATEST(nexus.taxonomy_meta.last_discover_doc_count,"
