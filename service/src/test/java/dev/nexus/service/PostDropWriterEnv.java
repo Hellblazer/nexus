@@ -6,6 +6,7 @@ import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENTS;
 import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
 
+import dev.nexus.service.datamove.CompletionCheck;
 import dev.nexus.service.datamove.Rdr229PostDropSchemaFixture;
 import dev.nexus.service.db.Chash;
 import dev.nexus.service.db.CollectionIds;
@@ -57,7 +58,17 @@ public final class PostDropWriterEnv implements AutoCloseable {
             PgContainerHelper.runSuperuserTestChangelog(c, "db/changelog-test/db.changelog-test-rdr229-registry-text-readonly.xml",
                 "databasechangelog_test_rdr229_registry_text", java.util.Map.of());
         }
+        // the fixture shapes the store without the engine's latch row (applyShapeOnly); the store P4.1 leaves has it
+        e.su(ctx -> {
+            CompletionCheck.insertLatch(ctx, CompletionCheck.GATE3, "test-engine", false);
+            return null;
+        });
         return e;
+    }
+
+    /** POST5 as it is: the registry's {@code superseded_by} is gone, so a statement that names it fails 42703. */
+    public static PostDropWriterEnv startBare() throws Exception {
+        return new PostDropWriterEnv(ImportTestEnv.startPostDrop(Rdr229PostDropSchemaFixture.Shape.POST5), false);
     }
 
     /** A live registry row by id-era columns only, the way a stamped store holds it: its own owner, and no text column to set. */
