@@ -48,15 +48,18 @@ import java.util.regex.Pattern;
  *   <li>The W-B triggers (vectors-090): the four chunk-family tables' triggers and functions are gone, the other eleven stay until step 4. The
  *       fifteen are read from the vectors-090 changeset, not listed here.</li>
  *   <li>The step-4 writers that never ran on the real move before the W-B triggers existed: {@code canary_query_ring_upsert} and
- *       {@code catalog_reconcile_commit} write ids only, and the surviving W-B trigger of their table fills the name column.</li>
+ *       {@code catalog_reconcile_commit} key their rows by id (their bodies name no column the move dropped), and the row's name column holds the
+ *       registry's label. The tests assert the row's id and label; which of the function or the surviving W-B trigger wrote the name is not asserted.</li>
  *   <li>{@code catalog_documents_owner_to_collection}: a numeric tumbler on a code, docs or rdr collection derives the collection's owner.</li>
- *   <li>The step-5 guard: the functions whose body still names a column step 2 dropped are exactly the dispositions' name-kept and no-caller
- *       objects.</li>
+ *   <li>The step-5 guard: the signatures whose body names a dropped column through an alias-qualified reference are the signatures of the
+ *       dispositions' name-kept and no-caller names. It holds only until step 5, which drops those 41; the complete body check is Phase H's.</li>
+ *   <li>{@code rdr229_restamp}, called on each of the four chunk-family tables after the drop.</li>
  * </ul>
  *
- * <p>TODO (stage B, P4.0, nexus-p2m1x.34): the guard below says WHICH functions still name a dropped column, not that nothing calls them. What keeps
- * calls away from them until step 5 is the by-id routing of the engine's readers. Stage B's integration test proves that a byId route invokes none
- * of these functions; its class name is cited here before Phase C merges. Until then this guard is the half that can be proved from the schema.
+ * <p>TODO (stage B, P4.0, nexus-p2m1x.34; owner linda, G0): the guard says WHICH functions still name a dropped column, not that nothing calls them.
+ * What keeps calls away from them until step 5 is the by-id routing of the engine's readers. Stage B's integration test proves that a byId route
+ * invokes none of these functions; its class name is cited here when linda sends it, before Phase C merges. Until then this guard is the half that
+ * can be proved from the schema.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class P41DropMoveStep2LegsIntegrationTest {
@@ -184,7 +187,7 @@ class P41DropMoveStep2LegsIntegrationTest {
     // ── the step-4 writers on the real move ───────────────────────────────────────────────────────────────────
 
     @Test
-    void canaryQueryRingUpsertWritesTheIdOnlyAndTheSurvivingTriggerFillsTheName() throws Exception {
+    void canaryQueryRingUpsertOnTheRealMoveKeysTheRowByIdAndTheSurvivingTriggerHoldsTheRegistrysLabel() throws Exception {
         String tenant = "p41-ring";
         String name = "docs__p41-ring__" + M768 + "__v1";
         PgContainerHelper.insertCollection(ctx, tenant, name);
@@ -211,7 +214,7 @@ class P41DropMoveStep2LegsIntegrationTest {
     }
 
     @Test
-    void catalogReconcileCommitInsertsAndMovesDocumentsByIdAndTheSurvivingTriggerFillsTheName() throws Exception {
+    void catalogReconcileCommitOnTheRealMoveInsertsAndMovesDocumentsByIdAndTheSurvivingTriggerHoldsTheRegistrysLabel() throws Exception {
         String tenant = "p41-rc";
         String owner = "1.7";
         String run = "run-p41-1";
@@ -322,29 +325,46 @@ class P41DropMoveStep2LegsIntegrationTest {
 
     /**
      * From step 2 until step 5 the dispositions' name-kept and no-caller functions keep bodies that read a name column step 2 dropped
-     * ({@code chunks.collection} and its three siblings): {@code DROP COLUMN RESTRICT} cannot see a function body. Calling one fails with 42703. So
-     * the set of functions in the live schema whose body names such a column must be exactly the set step 5 drops, read from the dispositions file
-     * (41 objects: 38 name-kept and the three {@code hybrid_search_<dim>}, which have no caller), plus nothing: a survivor that still names a
-     * dropped column, or a name-kept function that no longer does (and so is not dropped by a stale list), each fails here.
+     * ({@code chunks.collection} and its three siblings): {@code DROP COLUMN RESTRICT} cannot see a function body. Calling one fails with 42703. This
+     * test compares two sets of function SIGNATURES (the {@code regprocedure} identity, so an overload of {@code plain_search_384} is its own member and
+     * cannot hide behind its sibling): the signatures of every live overload of a name the dispositions file lists as name-kept or no-caller (41
+     * names: 38 name-kept and the three {@code hybrid_search_<dim>}, which have no caller), and the signatures whose body names a dropped column
+     * through an ALIAS-QUALIFIED reference ({@code <alias>.collection}, {@code <alias>.source_collection}, the alias bound by the body's own FROM or
+     * JOIN on a chunk-family table). A survivor that still names one, a listed overload that no longer does, and a listed name with a missing
+     * overload each fail here.
      *
-     * <p>The test reads the bodies' structure as {@link P41DropMoveDefinitionTest#parse} reads them (aliases bound by the body's own FROM and
-     * JOIN). {@code rdr229_restamp} is not in the set and needs no exception: its body lists the column names only as quoted data in a VALUES list
-     * and as a dynamic identifier ({@code t.%2$I}) behind a guard that needs a NOT VALID CHECK of the table, which the move drops with the column
-     * (plan T2 nexus/rdr229-p41-plan-2026-12-05, amendment of 2026-12-05), so it never reads a dropped column.
+     * <p><b>What this does not see</b>, and is not meant to: a bare column ({@code SELECT collection FROM nexus.chunks}), {@code NEW.}/{@code OLD.},
+     * USING and comma-join aliases, quoted identifiers, a schema-qualified {@code nexus.chunks.collection}, dynamic SQL. {@link
+     * #theScanSeesAliasQualifiedReferencesOnly} plants a bare one and shows it passes unseen. The complete body check is Phase H's pg_proc test (plan
+     * T2 nexus/rdr229-p41-plan-2026-12-05, Phase H and its amendment of 2026-12-05); this guard is the part that can be proved from the schema now.
+     *
+     * <p><b>It holds only before step 5.</b> Step 5 drops these 41 functions, so after it the second set is empty and the first is empty too (the
+     * overloads are gone): when the K4 fixture switches to the real step-4/5 changesets this test is replaced by Phase H's check, and its going red
+     * then is not a regression of this move.
+     *
+     * <p>{@code rdr229_restamp} is not in the set: its body lists the column names only as quoted data in a VALUES list and as a dynamic identifier
+     * ({@code t.%2$I}) behind a guard that needs a NOT VALID CHECK of the table. {@link #rdr229RestampOnTheFourChunkFamilyTablesFindsNothingToFinish}
+     * calls it on each of the four tables instead of reading its body.
      */
     @Test
-    void theFunctionsThatStillNameADroppedColumnAreExactlyThoseStep5Drops() throws Exception {
-        Set<String> expected = new TreeSet<>();
+    void theFunctionsNamingADroppedColumnThroughAnAlias_areTheDispositionsNameKeptAndNoCallerSignatures_beforeStep5() throws Exception {
+        Set<String> names = new TreeSet<>();
         for (String line : resourceText(DISPOSITIONS).lines().filter(l -> !l.isBlank() && !l.startsWith("#")).toList()) {
             String[] f = line.split("\t", -1);
             if (f[0].equals("function") && (f[3].equals("name-kept") || f[3].equals("no-caller"))) {
-                expected.add(f[1].trim().replaceFirst("^nexus\\.", ""));
+                names.add(f[1].trim().replaceFirst("^nexus\\.", ""));
             }
         }
-        assertThat(expected).as("non-vacuity: 38 name-kept functions and the three hybrid_search no-caller ones").hasSize(41)
+        assertThat(names).as("non-vacuity: 38 name-kept functions and the three hybrid_search no-caller ones").hasSize(41)
             .contains("hybrid_search_384", "hybrid_search_768", "hybrid_search_1024");
 
         var definitions = PgCatalogProbes.functionDefinitionsIn(ctx, "nexus");
+        Set<String> expected = new TreeSet<>();
+        for (String identity : definitions.keySet()) {
+            if (names.contains(identity.substring(0, identity.indexOf('(')))) {
+                expected.add(identity);
+            }
+        }
         TreeMap<String, Set<String>> naming = new TreeMap<>();
         int examined = 0;
         for (var d : definitions.values()) {
@@ -353,24 +373,67 @@ class P41DropMoveStep2LegsIntegrationTest {
                 continue;
             }
             examined++;
-            for (var stmt : parsed) {
-                Set<String> aliases = P41DropMoveDefinitionTest.chunkFamilyAliases(stmt.bodyWords());
-                for (String w : stmt.bodyWords()) {
-                    String bare = w.toLowerCase(Locale.ROOT);
-                    int dot = bare.lastIndexOf('.');
-                    if (dot > 0 && aliases.contains(bare.substring(0, dot))
-                        && (bare.endsWith(".collection") || bare.endsWith(".source_collection"))) {
-                        naming.computeIfAbsent(d.identity().substring(0, d.identity().indexOf('(')), k -> new TreeSet<>()).add(w);
-                    }
-                }
+            Set<String> hits = aliasQualifiedReferences(parsed);
+            if (!hits.isEmpty()) {
+                naming.put(d.identity(), hits);
             }
         }
         assertThat(examined).as("non-vacuity: the live nexus functions were parsed").isGreaterThan(200);
-        Set<String> actual = new TreeSet<>(naming.keySet());
-        assertThat(actual).as("functions whose body names a dropped column, with the columns they name: %s", naming).isEqualTo(expected);
-        for (String f : expected) {
-            assertThat(definitions.keySet()).as("%s is a live function (the dispositions are held to pg_proc both ways)", f)
-                .anyMatch(k -> k.startsWith(f + "("));
+        assertThat(expected.size()).as("non-vacuity: every listed name has at least one live signature").isGreaterThanOrEqualTo(names.size());
+        assertThat(naming.keySet()).as("signatures whose body names a dropped column through an alias, with the references: %s", naming)
+            .isEqualTo(expected);
+    }
+
+    /** The {@code <alias>.collection} and {@code <alias>.source_collection} references of {@code parsed} where the alias binds a chunk-family table. */
+    static Set<String> aliasQualifiedReferences(List<P41DropMoveDefinitionTest.Stmt> parsed) {
+        Set<String> hits = new TreeSet<>();
+        for (var stmt : parsed) {
+            Set<String> aliases = P41DropMoveDefinitionTest.chunkFamilyAliases(stmt.bodyWords());
+            for (String w : stmt.bodyWords()) {
+                String bare = w.toLowerCase(Locale.ROOT);
+                int dot = bare.lastIndexOf('.');
+                if (dot > 0 && aliases.contains(bare.substring(0, dot)) && (bare.endsWith(".collection") || bare.endsWith(".source_collection"))) {
+                    hits.add(w);
+                }
+            }
+        }
+        return hits;
+    }
+
+    /**
+     * The scan's reach, pinned from a planted file ({@code rdr229/p41-guard-planted-bodies.sql}): an alias-qualified reference is seen; a bare column
+     * of the same table is NOT (a documented limit, see the guard's javadoc: Phase H's pg_proc test closes it).
+     */
+    @Test
+    void theScanSeesAliasQualifiedReferencesOnly() throws Exception {
+        var planted = P41DropMoveDefinitionTest.parse(resourceText("rdr229/p41-guard-planted-bodies.sql"));
+        var byName = new TreeMap<String, Set<String>>();
+        for (var stmt : planted) {
+            byName.put(stmt.object(), aliasQualifiedReferences(List.of(stmt)));
+        }
+        assertThat(byName.keySet()).as("non-vacuity: the planted file defines both bodies").containsExactly("planted_bare", "planted_qualified");
+        assertThat(byName.get("planted_qualified")).as("an alias-qualified reference is seen").containsExactly("c.collection");
+        assertThat(byName.get("planted_bare")).as("a bare column of a chunk-family table is not seen: the documented limit").isEmpty();
+    }
+
+    // ── rdr229_restamp ────────────────────────────────────────────────────────────────────────────────────────
+
+    /**
+     * {@code rdr229_restamp} lists the four dropped columns as data and reads one dynamically ({@code t.%2$I}) once it finds a NOT VALID listed CHECK of
+     * its table, so reading its body proves nothing. Called on each of the four tables after the real drop it answers at the third guard (the stamp
+     * move of the table is registered and complete, so the first two guards pass), saying no CHECK of the table is NOT VALID, and raises nothing.
+     * The check that each guard was passed is the text: each guard has its own.
+     */
+    @Test
+    void rdr229RestampOnTheFourChunkFamilyTablesFindsNothingToFinish() {
+        List<String> family = new ArrayList<>(List.of("chunks"));
+        family.addAll(ChunkFamily.FOREIGN_KEY_TABLES);
+        assertThat(family).as("non-vacuity: four tables").hasSize(4);
+        for (String table : family) {
+            String answer = ctx.select(DSL.function(DSL.name("nexus", "rdr229_restamp"), org.jooq.impl.SQLDataType.VARCHAR, DSL.val(table)))
+                .fetchOne(0, String.class);
+            assertThat(answer).as("rdr229_restamp('%s') after the drop", table)
+                .startsWith("not registered: no CHECK of " + table + " is NOT VALID").endsWith("so there is nothing to finish");
         }
     }
 
