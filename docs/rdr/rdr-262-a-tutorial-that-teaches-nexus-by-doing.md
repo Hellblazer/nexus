@@ -1162,8 +1162,8 @@ fails only for a NEW context file or a total above the alarm line"
 (`tests/fixtures/context-budgets.txt:3`), the 850,000-byte total (`:6`).
 The lesson directories are excluded from that total (Sam, 2026-12-06, T2 `nexus/sam-ruling-context-budget-line-900k-2026-12-06`), so against the budget
 figures (Key Discoveries, the context-budget finding) only SKILL.md's planned
-6,000 bytes are added to it, and the 850,000-byte alarm keeps its headroom. SKILL.md is recorded with `update-exceptions
---allow-raise`, with the reason in the commit message. In use, the cost typically grows with the lessons read: a
+6,000 bytes are added to it, and the 850,000-byte alarm keeps its headroom. SKILL.md stays counted, and its drift from the baseline
+is report-only: the check reports it and fails only a total above the alarm line or a new context file. In use, the cost typically grows with the lessons read: a
 Read result usually stays in the conversation until the session is compacted
 or cleared (inferred, not read), so a run holds SKILL.md and one lesson, about
 10,000 bytes, at lesson 1, and SKILL.md and all eight lessons, about 38,000
@@ -1259,7 +1259,7 @@ The new test adds no lexicon scan of its own.
 | Provenance label for team lessons | RDR-259 project-text labels | Reuse the idea; the skill writes the label |
 | Command and tool checks | `test_cli_reference_coverage.py` Click walk; `test_conexus_readme_counts.py` `list_tools()` | Reuse their methods in the new test |
 | Audience checks | `test_plugin_text_operator_records_lint.py`, `test_user_wording_lexicon.py` | Reuse both as they are; the lexicon's skills scan already reads every file under `conexus/skills/` (`:502-523`) |
-| Budget | `scripts/context_budgets.py` | Reuse: record SKILL.md with `--allow-raise`; it alone reports size, and it excludes the tutorial's lesson directories from its total (Sam, 2026-12-06) |
+| Budget | `scripts/context_budgets.py` | Reuse: SKILL.md stays counted and its baseline drift is report-only; it alone reports size, and it excludes the tutorial's lesson directories from its total (Sam, 2026-12-06) |
 | Skill registration and decay checks | `test_plugin_structure.py`, `test_doc_skill_decay_lint.py` | Reuse: register `tutorial` in `conexus/registry.yaml` (Step 1); lessons keep fenced shell blocks parseable and inline repo-path tokens real (check (b)) |
 | A first-run banner | none (retired) | Not rebuilt (D8) |
 
@@ -1549,9 +1549,8 @@ skill directory, add `tutorial` under `standalone_skills` in
 `tests/test_plugin_structure.py::test_every_skill_dir_has_registry_entry`
 requires of every skill directory (`:1791-1797`), and update the skill count
 in `conexus/README.md` (`tests/test_conexus_readme_counts.py:52-54` checks
-it). The same commit also records the new SKILL.md's context-budget baseline (the
-lesson directories are excluded from the budget) with `scripts/context_budgets.py update-exceptions --allow-raise` and a
-reason in the commit message, and lists the new plugin files in
+it). The same commit leaves the context-budget baseline alone: SKILL.md stays counted, its drift from the baseline is
+report-only, and the lesson directories are excluded from the budget (`scripts/context_budgets.py check`). It also lists the new plugin files in
 `conexus/PENDING_RELEASE.md`, so these two push gates pass for each commit:
 the push script runs "`scripts/context_budgets.py check`" always and "the
 plugin release-drift ledger test ... for conexus/"
