@@ -272,6 +272,52 @@ class P41DropMoveStep2LegsIntegrationTest {
         return List.of(r.value1(), r.value2());
     }
 
+    // ── catalog_documents_owner_to_collection ─────────────────────────────────────────────────────────────────
+
+    /**
+     * Every other test's tumbler (trg.1, defer.1, pt.1) fails the trigger's {@code '^[0-9]+\.[0-9]+\.[0-9]+'} guard, so the body returns at once and
+     * the owner it derives was never asserted. Here a numeric tumbler lands on a slug-owned collection of each content type the trigger serves and
+     * the collection's owner becomes the tumbler's first two segments; a knowledge collection (not in the trigger's list) and a non-numeric tumbler
+     * are the controls.
+     */
+    @Test
+    void aNumericTumblerOnACodeDocsOrRdrCollectionDerivesTheOwnerAfterTheDrop() {
+        String tenant = "p41-own";
+        int n = 40;
+        for (String type : List.of("code", "docs", "rdr")) {
+            n++;
+            String name = type + "__p41-own" + n + "__" + M768 + "__v1";
+            PgContainerHelper.insertCollection(ctx, tenant, name);
+            ctx.insertInto(CATALOG_OWNERS).set(CATALOG_OWNERS.TENANT_ID, tenant).set(CATALOG_OWNERS.TUMBLER_PREFIX, "1." + n)
+                .set(CATALOG_OWNERS.NAME, "repo-" + n).set(CATALOG_OWNERS.OWNER_TYPE, "repo").set(CATALOG_OWNERS.REPO_ROOT, "").set(CATALOG_OWNERS.NEXT_SEQ, 0L)
+                .execute();
+            assertThat(ownerOf(tenant, name)).as("non-vacuity: %s starts with its slug owner", name).isEqualTo("p41-own" + n);
+            ownerDoc(tenant, "1." + n + ".1", name);
+            assertThat(ownerOf(tenant, name)).as("%s: the owner is derived from the document's tumbler", name).isEqualTo("1-" + n);
+        }
+        String knowledge = "knowledge__p41-own-k__" + M768 + "__v1";
+        PgContainerHelper.insertCollection(ctx, tenant, knowledge);
+        String before = ownerOf(tenant, knowledge);
+        ownerDoc(tenant, "1.60.1", knowledge);
+        assertThat(ownerOf(tenant, knowledge)).as("a knowledge collection is outside the trigger's content types").isEqualTo(before);
+        String plain = "docs__p41-own-p__" + M768 + "__v1";
+        PgContainerHelper.insertCollection(ctx, tenant, plain);
+        String plainBefore = ownerOf(tenant, plain);
+        ownerDoc(tenant, "trg.1", plain);
+        assertThat(ownerOf(tenant, plain)).as("a tumbler that is not numeric changes nothing").isEqualTo(plainBefore);
+    }
+
+    private void ownerDoc(String tenant, String tumbler, String collection) {
+        ctx.insertInto(CATALOG_DOCUMENTS).set(CATALOG_DOCUMENTS.TENANT_ID, tenant).set(CATALOG_DOCUMENTS.TUMBLER, tumbler)
+            .set(CATALOG_DOCUMENTS.TITLE, "Doc " + tumbler).set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION, collection)
+            .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CollectionIds.require(ctx, tenant, collection)).execute();
+    }
+
+    private String ownerOf(String tenant, String name) {
+        return ctx.select(CATALOG_COLLECTIONS.OWNER_ID).from(CATALOG_COLLECTIONS).where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))
+            .and(CATALOG_COLLECTIONS.NAME.eq(name)).fetchOne(CATALOG_COLLECTIONS.OWNER_ID);
+    }
+
     private static String resourceText(String name) throws IOException {
         try (InputStream in = P41DropMoveStep2LegsIntegrationTest.class.getClassLoader().getResourceAsStream(name)) {
             assertThat(in).as("resource " + name).isNotNull();
