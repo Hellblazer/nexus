@@ -323,8 +323,9 @@ public final class ChashRepository {
             // and the rows the chunk foreign keys carry along (the manifest, topic assignments, chunk_orphaned_at)
             // get the id from repairCascadedIds below, since the cascade renames them without writing their id.
             final Long newId = CollectionIds.require(ctx, tenant, newCollection);
+            // the name columns are not written: the W-B trigger (vectors-090) fills each from the registry by the new id while the column
+            // exists, and P4.1 drops them (A3b)
             int total = ctx.update(ch.table())
-                        .set(ch.collection(), newCollection)
                         .set(CHUNKS.COLLECTION_ID, newId)
                         .where(ch.tenantId().eq(tenant)
                             .and(CHUNKS.COLLECTION_ID.eq(oldIdOf)))
@@ -336,7 +337,6 @@ public final class ChashRepository {
             // RDR-225: the model follows the collection (fk_catalog_chunks_chunk is on
             // (tenant, collection, chash, model)); same-model it is the value already there.
             ctx.update(CATALOG_DOCUMENT_CHUNKS)
-               .set(CATALOG_DOCUMENT_CHUNKS.COLLECTION, newCollection)
                .set(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, newId)
                .set(CATALOG_DOCUMENT_CHUNKS.EMBEDDING_MODEL, newModel)
                .where(CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(tenant)
