@@ -29,14 +29,16 @@ import java.time.OffsetDateTime;
 
 /**
  * RDR-229 P4.1 step 4 (nexus-p2m1x.35, E review round): the catalog-052 residue moves ({@code rdr229-p31-residue-*}) name {@code physical_collection} and {@code collection} in their
- * templates, so one that runs after the drop gets 42703. The changesets of the three tables they touch wait while any of them is incomplete: with an incomplete move planted, the
- * migrator applies the other tables' changesets and leaves those three (their columns stay); once the move completes, the next boot drops them.
+ * templates, so one that runs after the drop gets 42703. The changesets of the three tables they touch wait while any of them is incomplete (CompletionCheck's rule: complete, or
+ * superseded by a complete move): with an incomplete head the migrator applies the other tables' changesets and leaves those three (their columns stay); a superseded head does not
+ * hold them but an open satellite still does; once every residue move is complete or superseded, the next boot drops them.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class Rdr229P41Step4ResidueMovesIntegrationTest {
 
     private static final String HEAD = "rdr229-p31-residue-catalog-documents";
+    private static final String SATELLITE = "rdr229-p31-residue-document-aspects";
 
     PostgreSQLContainer<?> pg;
     Connection su;
@@ -77,12 +79,33 @@ class Rdr229P41Step4ResidueMovesIntegrationTest {
 
     @Test
     @Order(2)
-    void onceTheResidueMoveCompletesTheNextBootDropsThem() throws Exception {
-        ctx.update(DATA_MOVES).set(DATA_MOVES.COMPLETED_AT, OffsetDateTime.now()).where(DATA_MOVES.LABEL.eq(HEAD)).execute();
+    void aSupersededHeadDoesNotHoldThemButAnIncompleteSatelliteStill() throws Exception {
+        // the head is superseded by a completed move, as CompletionCheck reads it; a satellite (the aspects move) is open
+        plantSuperseding("rdr229-p31-residue-replacement-head", HEAD);
+        int reopened = ctx.update(DATA_MOVES).setNull(DATA_MOVES.COMPLETED_AT).where(DATA_MOVES.LABEL.eq(SATELLITE)).execute();
+        assertThat(reopened).as("non-vacuity: the store registers " + SATELLITE).isEqualTo(1);
         migrate();
         for (String[] t : new String[][] {{"catalog_documents", "physical_collection"}, {"document_aspects", "collection"}, {"document_highlights", "collection"}}) {
-            assertThat(PgCatalogProbes.columnExists(ctx, "nexus", t[0], t[1])).as("%s.%s is dropped once the residue move completed", t[0], t[1]).isFalse();
+            assertThat(PgCatalogProbes.columnExists(ctx, "nexus", t[0], t[1])).as("%s.%s still waits: the satellite is open", t[0], t[1]).isTrue();
         }
+    }
+
+    @Test
+    @Order(3)
+    void onceEveryResidueMoveIsCompleteOrSupersededByACompleteOneTheNextBootDropsThem() throws Exception {
+        plantSuperseding("rdr229-p31-residue-replacement-satellite", SATELLITE);
+        migrate();
+        for (String[] t : new String[][] {{"catalog_documents", "physical_collection"}, {"document_aspects", "collection"}, {"document_highlights", "collection"}}) {
+            assertThat(PgCatalogProbes.columnExists(ctx, "nexus", t[0], t[1])).as("%s.%s is dropped once every residue move is complete or superseded", t[0], t[1]).isFalse();
+        }
+    }
+
+    private void plantSuperseding(String label, String supersedes) {
+        ctx.insertInto(DATA_MOVES).set(DATA_MOVES.LABEL, label).set(DATA_MOVES.TEMPLATE, "the template text of a move")
+            .set(DATA_MOVES.DRIVING_SCHEMA, "nexus").set(DATA_MOVES.DRIVING_TABLE, "chunks").set(DATA_MOVES.CHUNK_SIZE, 1000)
+            .set(DATA_MOVES.SLEEP_MS, 50).set(DATA_MOVES.STATEMENT_TIMEOUT_MS, 1400)
+            .set(DATA_MOVES.VERIFICATION, "the verification query of a move").set(DATA_MOVES.CHANGESET_ID, "engine:" + label + ":test")
+            .set(DATA_MOVES.SUPERSEDES, supersedes).set(DATA_MOVES.COMPLETED_AT, OffsetDateTime.now()).execute();
     }
 
     private void plant(String label, OffsetDateTime completedAt) {
