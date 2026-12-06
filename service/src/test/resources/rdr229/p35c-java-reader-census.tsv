@@ -5,9 +5,9 @@
 # The two upserts the RDR names are the on_conflict rows of PgVectorRepository (chunks) and TaxonomyCentroidRepository (taxonomy_centroids).
 # metadata label keys: origin_collection
 file	line	table	name_column	op	via	note
-service/src/main/java/dev/nexus/service/datamove/CompletionCheck.java	1284	catalog_collections	superseded_by	expr	literal	-
-service/src/main/java/dev/nexus/service/datamove/CompletionCheck.java	1310	catalog_collections	superseded_by	expr	literal	-
-service/src/main/java/dev/nexus/service/datamove/CompletionCheck.java	1348	catalog_collections	superseded_by	expr	literal	-
+service/src/main/java/dev/nexus/service/datamove/CompletionCheck.java	1285	catalog_collections	superseded_by	expr	literal	-
+service/src/main/java/dev/nexus/service/datamove/CompletionCheck.java	1311	catalog_collections	superseded_by	expr	literal	-
+service/src/main/java/dev/nexus/service/datamove/CompletionCheck.java	1349	catalog_collections	superseded_by	expr	literal	-
 service/src/main/java/dev/nexus/service/db/AspectRepository.java	83	?	collection	expr	literal	0 candidate tables in the statement
 service/src/main/java/dev/nexus/service/db/AspectRepository.java	99	?	collection	expr	literal	0 candidate tables in the statement
 service/src/main/java/dev/nexus/service/db/CatalogIdOnly.java	37	catalog_collections	name	distinct_on	alias	-
@@ -67,8 +67,8 @@ service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13901	catalog_
 service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14926	gc_audit	collection	expr	jooq	-
 service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14927	gc_audit	collection	expr	jooq	-
 service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14929	gc_audit	collection	select	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogSensitiveLocatorReads.java	76	catalog_documents	physical_collection	expr	alias	-
-service/src/main/java/dev/nexus/service/db/CatalogSensitiveReads.java	83	catalog_documents	physical_collection	expr	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogSensitiveLocatorReads.java	67	catalog_documents	physical_collection	expr	alias	-
+service/src/main/java/dev/nexus/service/db/CatalogSensitiveReads.java	74	catalog_documents	physical_collection	expr	jooq	-
 service/src/main/java/dev/nexus/service/db/ChashRepository.java	108	catalog_collections	name	select	jooq	-
 service/src/main/java/dev/nexus/service/db/CollectionDeleteFence.java	180	?	source_collection	expr	literal	0 candidate tables in the statement
 service/src/main/java/dev/nexus/service/db/CollectionDeleteFence.java	181	?	target_collection	expr	literal	0 candidate tables in the statement
@@ -224,7 +224,6 @@ service/src/main/java/dev/nexus/service/db/TaxonomyRegistryReads.java	330	catalo
 service/src/main/java/dev/nexus/service/db/TaxonomyRegistryReads.java	331	catalog_collections	name	where	jooq	-
 service/src/main/java/dev/nexus/service/db/TaxonomyRegistryReads.java	332	catalog_collections	name	order_by	jooq	-
 service/src/main/java/dev/nexus/service/db/TaxonomyRegistryReads.java	332	catalog_collections	name	result	jooq	-
-service/src/main/java/dev/nexus/service/db/TaxonomyRepository.java	2010	topic_assignments	source_collection	expr	jooq	-
 service/src/main/java/dev/nexus/service/db/TelemetryRepository.java	264	relevance_log	collection	select	jooq	-
 service/src/main/java/dev/nexus/service/db/TelemetryRepository.java	268	relevance_log	collection	select	jooq	-
 service/src/main/java/dev/nexus/service/db/TelemetryRepository.java	473	search_telemetry	collection	expr	jooq	-
