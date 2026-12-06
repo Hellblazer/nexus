@@ -7534,6 +7534,10 @@ public final class CatalogRepository {
         final Long targetId = CollectionIds.require(ctx, tenant, target);
         int pointed = ctx.update(CATALOG_DOCUMENTS)
             .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, targetId)
+            // deleted_at names the column the catalog-044-2 trigger definition lists next to physical_collection (UPDATE OF fires on the columns a statement
+            // NAMES; the W-B trigger's rewrite of the name does not count). vectors-078-4 moves it to the id, and until it is recorded this keeps the owner
+            // derivation running for a moved document. The WHERE says the value is null, so nothing changes (DocumentMoveOwnerTriggerWindowTest).
+            .set(CATALOG_DOCUMENTS.DELETED_AT, CATALOG_DOCUMENTS.DELETED_AT)
             .set(CATALOG_DOCUMENTS.SOURCE_URI, NoteUri.moveTo(CATALOG_DOCUMENTS.SOURCE_URI, source, target))
             .where(CATALOG_DOCUMENTS.TENANT_ID.eq(tenant)
                    .and(CATALOG_DOCUMENTS.TUMBLER.eq(docId))
