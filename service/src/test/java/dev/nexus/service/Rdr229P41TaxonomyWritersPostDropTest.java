@@ -208,26 +208,6 @@ class Rdr229P41TaxonomyWritersPostDropTest {
         assertThat(assignCid("mg-1", source)).as("the source topic holds nothing").isNull();
     }
 
-    // ---- rename (the retired name path's body) -----------------------------------------------------------------
-
-    @Test
-    void renameCollection_rehomesEveryRowOntoTheTargetsId() {
-        String from = collection("rf", "rn-doc");
-        String to = collection("rt", "rn-doc");
-        long t = topic(from);
-        repo.assignTopic(TENANT, hex("rn-doc"), t, "hdbscan", null, from, null);
-        repo.recordDiscoverCount(TENANT, from, 3, TS);
-
-        Map<String, Integer> counts = repo.renameCollection(TENANT, from, to);
-
-        assertThat(counts).containsEntry("topics", 1).containsEntry("assignments", 1).containsEntry("meta", 1);
-        assertThat(registryId(to)).isNotNull().isNotEqualTo(registryId(from));
-        assertThat(topicCid(t)).isEqualTo(registryId(to));
-        assertThat(assignCid("rn-doc", t)).isEqualTo(registryId(to));
-        assertThat(metaCount(to)).isEqualTo(3);
-        assertThat(metaCount(from)).as("nothing is left under the old collection").isNull();
-    }
-
     // ---- taxonomy_meta -----------------------------------------------------------------------------------------
 
     @Test
@@ -345,5 +325,49 @@ class Rdr229P41TaxonomyWritersPostDropTest {
 
         centroids.upsertCentroids(TENANT, List.of(new CentroidRecord(c, t, new float[768], "label-2", 2)));
         assertThat(centroidLabel(c, t)).as("the DO UPDATE arm").isEqualTo("label-2");
+    }
+
+    /**
+     * The centroid write path through {@code DimTables.CENTROIDS} on POST5 (linda 2026-12-06): the table accessor still carries a
+     * {@code collection} field looked up by name, which is null once the jOOQ classes are regenerated without the column, so a write arm that
+     * rendered it would fail. The topic is seeded by id alone (this test is about the centroid statements, not {@code insertTopic}); each
+     * write arm runs and the rows are read back by id: insert, the DO UPDATE arm, a delete by topic ids, a purge of the collection. A
+     * statement that named the dropped column fails here with 42703.
+     */
+    @Test
+    void theCentroidWriteArms_renderNoCollectionColumn() {
+        String c = collection("cw");
+        long id = registryId(c);
+        long t1 = seedTopicById(id);
+        long t2 = seedTopicById(id);
+
+        centroids.upsertCentroids(TENANT, List.of(new CentroidRecord(c, t1, new float[768], "w-1", 1), new CentroidRecord(c, t2, new float[768], "w-2", 2)));
+        assertThat(centroidRows(id)).containsExactlyInAnyOrder("w-1", "w-2");
+
+        centroids.upsertCentroids(TENANT, List.of(new CentroidRecord(c, t1, new float[768], "w-1b", 3)));
+        assertThat(centroidRows(id)).as("the DO UPDATE arm, one row per topic").containsExactlyInAnyOrder("w-1b", "w-2");
+
+        assertThat(centroids.deleteByIds(TENANT, c, List.of(t1))).isEqualTo(1);
+        assertThat(centroidRows(id)).containsExactly("w-2");
+
+        assertThat(centroids.purgeByCollection(TENANT, c)).isEqualTo(1);
+        assertThat(centroidRows(id)).isEmpty();
+    }
+
+    private long seedTopicById(long collectionId) {
+        return world.su(ctx -> ctx.insertInto(TOPICS)
+            .set(TOPICS.TENANT_ID, TENANT)
+            .set(TOPICS.LABEL, "seed" + seq.incrementAndGet())
+            .set(TOPICS.DOC_COUNT, 0)
+            .set(TOPICS.REVIEW_STATUS, "pending")
+            .set(TOPICS.CREATED_AT, java.time.OffsetDateTime.parse("2026-01-01T00:00:00Z"))
+            .set(TOPICS.COLLECTION_ID, collectionId)
+            .returningResult(TOPICS.ID).fetchOne().get(TOPICS.ID));
+    }
+
+    private List<String> centroidRows(long collectionId) {
+        return world.su(ctx -> ctx.select(TAXONOMY_CENTROIDS.LABEL).from(TAXONOMY_CENTROIDS)
+            .where(TAXONOMY_CENTROIDS.TENANT_ID.eq(TENANT)).and(TAXONOMY_CENTROIDS.COLLECTION_ID.eq(collectionId))
+            .fetch(TAXONOMY_CENTROIDS.LABEL));
     }
 }
