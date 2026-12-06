@@ -103,6 +103,19 @@ class Rdr229P41Step5RegistryImportSharedLabelTest {
     }
 
     @Test
+    void theSingleRowImportOfALiveRowOntoATombstoneOnlyLabelIsNotSkipped() {
+        String t = tenant();
+        String x = "knowledge__a5-sx" + SUFFIX;
+        String y = "knowledge__a5-sy" + SUFFIX;
+        repo.importCollectionsBatchReport(t, List.of(row(x, "o1", y), row(y, "o2", "")));
+        assertThat(rowsOf(t, x).values()).as("the target holds x only as a tombstone").containsExactly(true);
+        repo.importCollection(t, row(x, "o1", ""));
+        assertThat(rowsOf(t, x).values()).containsExactlyInAnyOrder(true, false);
+        repo.importCollection(t, row(x, "o1", ""));
+        assertThat(rowsOf(t, x)).as("the live row, sent again, is skipped").hasSize(2);
+    }
+
+    @Test
     void twoRowsOfOneLabelAndStateAreRefusedByName() {
         String t = tenant();
         String x = "knowledge__a5-dx" + SUFFIX;
