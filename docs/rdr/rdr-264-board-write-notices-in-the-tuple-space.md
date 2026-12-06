@@ -150,7 +150,7 @@ lacks it.
   filter by method and path, and again in the handler.
 - Release: an engine change ships as an `engine-service-v*` tag through the
   `engine-release` skill, separately from the conexus client release. This RDR
-  changes no client code.
+  changes client help text only (the `nx service` help for `--scope board-read`, `src/nexus/commands/service_cmd.py:97`), and its behaviour is unchanged.
 
 ## Research Findings
 
@@ -309,7 +309,7 @@ files (`AuthFilter`, `BoardReadGuard`), `MemoryHandler` (the board-read refusal 
   remaining notice inserts of its write) plus the consumer's look-back interval (at most
   25 s, a consumer obligation and not an engine fact) is under the look-back
   window of 60 s, that is, a commit latency under 35 s (264-research-24). The
-  commit latency was not measured. The consumer accepted the 60 s window with
+  commit latency was not measured; Step 4 measures the per-notice cost, and the per-write limit bounds the tail at 501 inserts. The consumer accepted the 60 s window with
   the hourly reconcile (264-research-13). Phase 1 Step 4 checks the stamp: each
   notice's `created_at` is not earlier than its write's last statement. The
   consumer's first-week reconcile is the production check. **Method**: Spike
@@ -511,7 +511,7 @@ the commit (`:143-144`) and posts nothing. `deleteEntries` therefore takes no po
 
 For a write that posts several notices, notice k's `created_at` trails the commit by the
 remaining notice inserts and the commit. The commit-latency premise (Critical Assumption 4,
-Risks) covers that whole tail, measured from each notice's own insert.
+Risks) covers that whole tail, measured from each notice's own insert. The per-write limit caps that tail at 501 inserts.
 
 #### What a reader can rely on
 
@@ -567,7 +567,7 @@ therefore defined across writes, and the notices of one write are a set.
 A notice can become visible after one with a later `created_at` that the reader
 has already passed, and the cursor never returns it. The reader's 60 s look-back
 read bounds that: it returns again every visible notice whose `created_at` is
-within 60 s before the cursor. A skipped notice's `created_at` trails the cursor
+within 60 s before the cursor, page by page (reader step 4). A skipped notice's `created_at` trails the cursor
 by at most its commit latency plus the look-back interval, so the look-back
 catches it while that sum is under 60 s: a commit latency under 35 s with a
 25 s interval (What a reader can rely on, Critical Assumptions). The hourly
@@ -592,20 +592,22 @@ of the write:
    keep theirs (264-research-23). Postgres's `clock_timestamp()` returns the
    instant of the call, where `current_timestamp` returns the transaction start
    (inferred, not read: Postgres manual).
-3. If a notice insert fails for a database error, the engine rolls back to the
+3. If a notice insert fails, with any `TupleException` or database error (a lock timeout included), the engine rolls back to the
    savepoint, logs `event=memory_notice_failed tenant= project= op= reason=`, and
    lets the memory write commit. A board write is never refused because its
    notice could not be posted. A notice refused by `max_live_rows` takes the cap
    path below.
-4. After the transaction commits, the owner of the transaction signals the wait
-   registry for each subspace it posted to, as `drainReplaceWithin`'s callers do
+4. After the transaction commits, each subspace the write posted to is signalled on the wait
+   registry. `MemoryRepository` signals it itself, right after its own `withTenant` returns; the identity callers signal after their transaction commits, as `drainReplaceWithin`'s callers do
    (264-research-4). Where a path does not signal (an identity sweep, say), a
    parked reader still finds the row within one second, on the wait registry's
    re-run timer (264-research-6).
 
+The per-write limit. A write posts at most 500 notices to one subspace in its transaction (upsert and delete notices; a reconcile notice is outside that count). When a 501st notice would be posted, the engine stops posting to that subspace and posts one reconcile notice for the project by the cap path below, logging `event=memory_notice_cap ... reason=write_limit` once. So notice 1 of a write trails its commit by at most 501 inserts, a latency bound of 501 times the per-notice cost, which Phase 1 Step 4 measures (Prerequisites). Each census path writes to one project, so to one subspace (inferred from the census table, which names one project per path).
+
 The cap path. On the first cap refusal for a subspace within one write's
 transaction, the engine stops posting further notices to that subspace in that
-transaction, logs `event=memory_notice_cap tenant= project= subspace=` once, and
+transaction, logs `event=memory_notice_cap tenant= project= subspace= reason=cap` once, and
 posts one notice with `op: "reconcile"` for the project. A reconcile notice is
 exempt from the cap through the cap-exempt flag of `outWithin` (the flag skips `enforceMaxLiveRows` and nothing else), and at most one is posted per transaction per
 subspace. A new reconcile notice replaces the live one for the same project and
@@ -615,7 +617,7 @@ passed the old one still sees the new one, with a later `created_at` and a new
 id. The replace is done in the write's transaction, in this order. `MemoryNotices`
 takes `pg_advisory_xact_lock` keyed on (tenant, subspace, reconcile), in the two-key form
 `BoardTopicLock` uses (264-research-35), so two writers that reach the cap at once
-serialise on that key. Under the lock it deletes the live reconcile row of the project
+serialise on that key. The lock wait runs inside the savepoint under `SET LOCAL lock_timeout = '2s'` (the changelogs set a lock timeout the same way, 264-research-42). A timeout rolls back to the savepoint and is logged as `memory_notice_failed`, so the write still commits. Under the lock it deletes the live reconcile row of the project
 and subspace, if there is one, and then inserts the new one through `outWithin` with a
 new nonce and so a new id. Without the lock, two transactions could each see no live
 reconcile row and each insert one, and the "at most one live" rule would fail under
@@ -657,7 +659,7 @@ Wiring, as the current code stands (264-research-18, -25):
 - `MemoryRepository` is built in `NexusService.java:702` (`new MemoryRepository(tenantScope)`) and in nine test classes. Its constructor gains the notice poster, so ten construction sites change: that one and nine in `service/src/test` (`MemoryRepositoryReplacesTest`, `MemoryRepositoryTest`, `TenantPoolingIsolationTest`, `PgBouncerTenantIsolationTest`, `MemorySearchPageTest`, `MemoryRepositoryQuarantineTest`, `MemoryRepositoryWritePathQuarantineTest`, `MemoryRepositoryQuarantineReadPathTest`, `db/MemorySearchPageStatementsTest`). The javadoc at `MemoryRepository.java:42` is not a site.
 - The tuple repository is built later, by `TupleRepository.fromEnv` at `NexusService.java:896`, and `tupleRepo` is null at `:901` when the tuple engine is off. The poster therefore cannot be built from `tupleRepo` at line 702. The implementer either builds the tuple repository earlier or passes a holder that `NexusService` fills at `:896`. With no tuple engine the poster is absent and notices are skipped.
 - `IdentityBoard`'s static methods `retitleKeepingTaken` and `retitle` take the poster as an argument; `deleteEntries` takes none, and its caller posts (see the identity deletes above). Their callers are `IdentityRetention.java:77` (deleteEntries) and `IdentityRepository.java:297` and `:701`, `IdentityBoard.java:66`, the test `IdentityAliasReadAndRetitleRaceTest.java:68` (264-research-40), and `IdentityRetention` is built at `IdentityRepository.java:94`, so those signatures and constructors change. `IdentityRetention` takes the poster as well: its purge and its tombstone pass post the removed titles after their audit insert.
-- The memory write methods that post notices return the subspaces they posted to, so the caller signals after commit. Today they return `long` (`upsert`, `importRow`), `boolean`, `int` (`importBatch`), `long[]` (`putOrMerge`), a record (`expire`, `replaceMemory`) or `void` (`mergeMemories`) (`MemoryRepository.java:95`, `:646`, `:657`, `:685`, `:759`, `:952`, `:1040`, `:1163`, `:1320`, `:1363`).
+- `MemoryRepository`'s write methods keep their return types: `long` (`upsert`, `importRow`), `boolean`, `int` (`importBatch`), `long[]` (`putOrMerge`), a record (`expire`, `replaceMemory`) or `void` (`mergeMemories`) (`MemoryRepository.java:95`, `:646`, `:657`, `:685`, `:759`, `:952`, `:1040`, `:1163`, `:1320`, `:1363`). Each one posts its notices inside its own `withTenant` and signals the wait registry itself, right after that `withTenant` returns. None calls another public write, so no signal is nested (264-research-48, -49). `IdentityBoard`'s static methods are the exception: their transaction belongs to `IdentityRepository` and `IdentityRetention`, so `retitleKeepingTaken` and `retitle` return the subspaces they posted to, and those callers signal after commit.
 - The import move: `MemoryHandler.java:747` (`importRow`) and `:817` (`importBatch`), and the `ImportRow` and `parseImportRow` uses at `:745`, `:790`, `:797`, `:800`, `:802`, `:886` and `:924`, move with `MemoryImports`. The 17 `importRow` lines in the five test files that construct `MemoryRepository` change with them, and so do the `importBatch` lines of `MemoryRepositoryWritePathQuarantineTest` (264-research-36). This RDR edits the callers and keeps no delegating stubs in `MemoryRepository`.
 
 Interfaces (illustrative; verify signatures during implementation):
@@ -672,8 +674,8 @@ byte[] outWithin(DSLContext ctx, String tenant, String subspace,
 
 // MemoryNotices (new)
 record Change(String project, String title, Op op, OffsetDateTime ts)   // Op: UPSERT | DELETE | RECONCILE; title and ts are null for RECONCILE
-Set<String> post(DSLContext ctx, String tenant, List<Change> changes)  // subspaces written; never throws
-void signal(String tenant, Set<String> subspaces)                       // call after commit
+Set<String> post(DSLContext ctx, String tenant, List<Change> changes)  // subspaces written; never throws: every TupleException and database error is caught inside its savepoint, and a test forces each declared exception
+void signal(String tenant, Set<String> subspaces)                       // MemoryRepository: right after its own withTenant; identity callers: after their commit
 ```
 
 #### Client writes to the template are refused
@@ -705,8 +707,8 @@ memory routes are:
     for this scope: the engine-wide `NX_TUPLE_TIMEOUT_CAP_SECONDS` (default
     25 s, inside the 10 to 60 s the panel accepts) applies, and a larger value
     is the existing 400 `TimeoutTooLong` (264-research-6).
-- Refusals are 403 with a body that names `board-read`, as kp0xx's are.
-- At most two parked calls per `board-read` bearer. A `board-read` bearer may hold at most two parked `/wait` or `/rd` calls at once, and a third gets 429 with error code `BoardReadParkCap`, whose detail names the two-call limit. Tenant tokens are not counted. The count is taken where a park slot is taken, in `TupleWaitRegistry`: `rd` and `wait` take a slot only after the immediate probe finds nothing (`TupleRepository.java:1255`, `:1908`), so an immediate return is not counted and only a call that would park is (264-research-31). Neither `rd` nor `wait` is under the per-claimant cap, so this per-bearer limit is the only per-caller limit they have. The key is the bearer's `credentialHash` from `RequestContext.Principal`, which `TupleHandler` reads for a principal whose scope is `board-read`; it is not an `HttpExchange` attribute, because `RequestContext`'s javadoc says exchange attributes live on the shared `HttpContext`, so concurrent requests on one context race on the same keys, a cross-tenant leak (264-research-32). `rd` and `wait` gain a bearer-key argument, which `TupleHandler` passes (null for every other caller), and the release in the same `finally` as the slot's release drops the count. A refused call returns the empty probe shape, as `ParkCapExceeded` does (`TupleHandler.java:140`). `BoardReadParkCap` is a new `TupleException` subclass, a new code and not a reuse of `ParkCapExceeded`: that code's scope field names only the engine-wide and per-claimant caps, and an operator counts the bearer limit apart from them under its own code. The consumer's back-off rule is the same for both codes. The two calls already parked are unaffected.
+- Refusals are 403 with a body that names `board-read`, as kp0xx's are. `BoardReadGuard.REFUSAL_BODY` also names the two tuple routes; its first clause, which `tests/test_ask_board_read_token.py:157` pins, stays as it is (264-research-41).
+- At most two parked calls per `board-read` bearer. A `board-read` bearer may hold at most two parked `/wait` or `/rd` calls at once, and a third gets 429 with error code `BoardReadParkCap`, whose detail names the two-call limit. Tenant tokens are not counted. The count is taken where a park slot is taken, in `TupleWaitRegistry`: `rd` and `wait` take a slot only after the immediate probe finds nothing (`TupleRepository.java:1255`, `:1908`), so an immediate return is not counted and only a call that would park is (264-research-31). Neither `rd` nor `wait` is under the per-claimant cap, so this per-bearer limit is the only per-caller limit they have. The key is the bearer's `credentialHash` from `RequestContext.Principal`, which `TupleHandler` reads for a principal whose scope is `board-read` and asserts non-null (a missing hash refuses the call with 403 instead of skipping the count); it is not an `HttpExchange` attribute, because `RequestContext`'s javadoc says exchange attributes live on the shared `HttpContext`, so concurrent requests on one context race on the same keys, a cross-tenant leak (264-research-32). `rd` and `wait` gain a bearer-key argument, which `TupleHandler` passes (null for every other caller), and the release in the same `finally` as the slot's release drops the count. A refused call returns the empty probe shape, as `ParkCapExceeded` does (`TupleHandler.java:140`). `BoardReadParkCap` is a new `TupleException` subclass, a new code and not a reuse of `ParkCapExceeded`: that code's scope field names only the engine-wide and per-claimant caps, and an operator counts the bearer limit apart from them under its own code. The consumer's back-off rule is the same for both codes. The two calls already parked are unaffected. `GET /v1/tuples/park_stats` reports these refusals as a `board_read_park_cap` counter beside `refused_global` (264-research-46).
 
 Why `/wait` as well as `/rd`: a reader of both projects with `/rd` alone parks
 two calls and holds two of the engine's 16 global park slots; one `/wait`
@@ -729,12 +731,12 @@ writer's tenant, so a `board-read` token sees only its own tenant's notices.
    reconcile that project instead, and so does an `op: "reconcile"` notice (accepted by the consumer, 264-research-29; several such notices for one project in one wake mean one re-list). Advance each cursor to its last row's
    `(created_at, id)`.
 4. Read back a short window after every return, timeouts included (at most 25 s apart, a consumer obligation and not an engine fact), with
-   `rd {since: {created_at: <cursor - W>, id: "00..00"}, n: 300, timeout_s: 0}`
-   per subspace, and add its unseen notices to the batch. This catches a
+   `rd {order: "asc", since: {created_at: <cursor - W>, id: "00..00"}, n: 300, timeout_s: 0}`
+   per subspace, and add its unseen notices to the batch. The `since` cursor is exclusive on `(created_at, id)` (264-research-37), so this page starts after the row `(cursor - W, 00..00)`. Page it: when a page holds 300 rows, repeat the read with `since` set to that page's last row, until a page is shorter than 300. An ascending response carries no `limit` key (264-research-38), so a reader cannot see the engine's read cap; if an operator lowers `NX_TUPLE_READ_MAX` below 300, every page looks short and paging stops early, and the hourly reconcile covers that. Dedupe every page's notices on tuple id. The page budget is three pages per look-back per subspace (the reader's number; the consumer accepted paging with id dedupe and asked for a budget, 264-research-50). A look-back that fills the budget stops paging, re-lists the project with `GET /v1/memory/list` (a full reconcile of that project), and moves its cursor to the window's end: the newest `(created_at, id)` it has read. A re-list covers every notice whose transaction committed before the list; a notice inserted before the list and committed after it is left to the hourly reconcile, the same bound the late-commit premise has (inferred, not read: the re-list is a snapshot, so a later commit is not in it). This catches a
    notice whose transaction started before, and committed after, one the
    reader already read: the cursor skips such a row for good (What a reader
    can rely on). The consumer uses W = 60 s (264-research-13); Phase 1 Step 4's
-   commit-latency premise (What a reader can rely on) is not checked by the Phase 1 Step 4 stamp test, which checks the stamp and not the latency; only the first-week reconcile (Validation, item 3) checks it.
+   commit-latency premise (What a reader can rely on) is bounded by the per-write limit and by the per-notice cost that Step 4 records; the first-week reconcile (Validation, item 3) checks it in production.
 5. After the batch, `GET /v1/memory/get` each distinct title once: a 404 means
    the row is gone, a 200 is its current state (264-research-15). The reader
    uses neither `ts` nor the order of notices, and reads `op` only to see `reconcile`.
@@ -920,7 +922,7 @@ fallback and until this ships.
   (264-research-6).
   **Mitigation**: the reader's look-back read after every return, and the
   hourly reconcile. The skip window is the notice's commit latency, from its insert to the
-  commit, which includes the remaining notice inserts of its write. The look-back catches it while that latency plus
+  commit, which includes the remaining notice inserts of its write. The per-write limit bounds that latency at 501 inserts times the measured per-notice cost. The look-back catches it while that latency plus
   the 25 s interval is under 60 s.
 - **Risk**: write-path cost on busy board writes.
   **Mitigation**: the cost is limited to two projects; Phase 1 Step 4 measures
@@ -964,13 +966,13 @@ fallback and until this ships.
   Nothing to undo in the database.
 - **A forged notice**: refused (403 `reserved_template`).
 - **A board-read bearer's third parked call**: 429 with error code `BoardReadParkCap`, whose body names the two-call limit; the first two calls are unaffected.
-- **A write crosses the cap**: the write commits; the notices after the first refusal in that transaction are not posted; one `op: "reconcile"` notice is posted; `event=memory_notice_cap` is logged once.
+- **A write crosses the cap or the per-write limit**: the write commits; the notices after the first refusal in that transaction are not posted; one `op: "reconcile"` notice is posted; `event=memory_notice_cap` is logged once.
 
 ## Implementation Plan
 
 ### Prerequisites
 
-- [ ] All Critical Assumptions verified, or assigned a measurement in Phase 1 Step 4 (the look-back window and the write-path cost)
+- [ ] All Critical Assumptions verified, or assigned a measurement in Phase 1 Step 4 (the look-back window, whose bound is 501 times the per-notice cost that Step 4 records, and the write-path cost)
 - [x] nexus-kp0xx merged to develop: `1de72d4a2d` is an ancestor of `origin/develop` (264-research-21). This RDR extends its `BoardReadGuard` and its board-read check in `AuthFilter` (`AuthFilter.java:348-356`). This RDR adds no changeset, but it ships no earlier than the first engine tag that carries `service-tokens-008`, which is after the `catalog-054-1` hold lifts (Activation Step 1).
 
 ### Minimum Viable Validation
@@ -1019,21 +1021,19 @@ reading the subspace: the expected notices as a set per write, their order only 
 Then the negative cases: a write to another project posts nothing; a `/get`
 (access tracking), the identity stamp, `insertSummary`, `reap` and a tenant
 import post nothing; a write rolled back after its notice leaves no notice; a
-notice failure (forced by a test hook only) commits
+notice failure (forced by a test hook only, one case per declared `TupleException` type and one for a lock timeout) commits
 the write, posts nothing and logs `memory_notice_failed`; a full `max_live_rows` takes the
 cap path instead (one reconcile notice and `memory_notice_cap`); a long title posts
 `title_omitted`. A source test, after `MemoryRepositoryQuarantineReadPathTest`, scans `service/src/main`
-for every class that references the `MEMORY` table and for the named raw-SQL writer
-`TenantImportLoad`. It classifies each `update`, `insertInto` or `deleteFrom` on `MEMORY`
+for every class that references the `MEMORY` table, for the named raw-SQL writer
+`TenantImportLoad`, and for string literals that carry DML on `nexus.memory`, so a raw-SQL writer the table scan would miss is named too. It classifies each `update`, `insertInto` or `deleteFrom` on `MEMORY`
 (and the generic insert of `TenantImportLoad`) against the census of Critical Assumption 3
 and 264-research-34. A writer that is neither a notice-posting write with a case above nor
 a named exempt write fails the test, and so does a scan that finds fewer writers than the
 census lists (non-vacuity). It also reflects on the public methods of `MemoryRepository`
 and `MemoryImports`, so a new public write method is named by the test. The same step measures the added time of a `threads` put with notices against one
-without, and records it in the bead. It also replaces the transaction-length
-measurement with a test that each notice's `created_at` is not earlier than the
-`clock_timestamp()` read after the write's last non-notice statement in the same
-transaction (What a reader can rely on). Then `MemoryNotices`, `outWithin`, and the calls from
+without, and records it in the bead. It also tests the stamp in statement order, not by a clock read after the HTTP
+call: a jOOQ `ExecuteListener` in the test (`NoticeStampOrderListener`) numbers each statement of the write, and at the end of the write's last non-notice statement runs `select clock_timestamp()` on the same connection and keeps the value. The test asserts that each notice row's `created_at` is not earlier than that value (What a reader can rely on). Step 4 also times one single `put` and one 500-notice import, and records the per-notice cost that the 501-times bound uses. Then `MemoryNotices`, `outWithin`, and the calls from
 `MemoryRepository` and `IdentityBoard`, with the after-commit signal. This step
 edits `TupleRepository` (the `createdAt` stamp in `writeOut`), so the census
 regeneration named in Step 1 runs again here.
@@ -1053,15 +1053,15 @@ to `rd` and `wait`), so the census regeneration named in Step 1 runs again here.
 
 The wire ledger entry in `docs/wire-contract-pending.md` (additive: a new
 template, a new admitted scope on two tuple routes, a new 403 code, a new notice `op` value
-`reconcile`, and a new 429 for the per-bearer park limit), and
+`reconcile`, and a new 429 for the per-bearer park limit), the widened refusal text (`BoardReadGuard.REFUSAL_BODY`, the `nx service` help at `src/nexus/commands/service_cmd.py:97`, and the kp0xx line at `docs/wire-contract-pending.md:76`), and
 `changelog/unreleased/nexus-mm7xj.md`.
 
 ### Phase 2: Operational Activation
 
 #### Activation Step 1: Engine release
 
-Cut and deploy through the `engine-release` skill, in the first engine tag that carries `service-tokens-008`, after the `catalog-054-1` release hold lifts. The hold is the `scripts/release-holds.txt` line for `catalog-054-1` (on origin/develop), held until every Phase 3 bead is deployed on both production tenants. No
-client release is needed. The session that owns this RDR tells labrun_79e the day the hold lifts.
+Cut and deploy through the `engine-release` skill, in the first engine tag that carries `service-tokens-008`, after the `catalog-054-1` release hold lifts. The hold is the `scripts/release-holds.txt` line for `catalog-054-1` (on origin/develop), held until every Phase 3 bead is deployed on both production tenants. The engine needs no
+client release; the `nx service` help text changes in the next client release, as help text only. The session that owns this RDR tells labrun_79e the day the hold lifts.
 
 #### Activation Step 2: The panel switches
 
@@ -1147,7 +1147,10 @@ None.
 - **Scenario**: a reconcile notice is posted at the cap — **Verify**: the body is `{"project": "threads", "title": null, "op": "reconcile", "ts": null}`, and the live reconcile row is not counted, so the subspace accepts up to the cap of upsert and delete notices alongside it.
 - **Scenario**: an identity delete that carries a board entry (a tombstone or purge) — **Verify**: its delete notice is inserted after the audit row, and `deleteEntries` posts nothing.
 - **Scenario**: a `board-read` bearer parks three calls, and a tenant token parks three: **Verify**: the third `board-read` call gets 429 `BoardReadParkCap` naming the limit, and a `board-read` call that returns at once (no park) is not counted; the tenant's third call parks normally: `rd` and `wait` park with no claimant, so the per-claimant cap of four (which applies to `in`) does not apply to them, and only the global cap of 16 does.
-- **Scenario**: each notice of a write, against the write's last statement: **Verify**: each notice's `created_at` is not earlier than the `clock_timestamp()` read after the write's last non-notice statement in the same transaction.
+- **Scenario**: each notice of a write, against the write's last statement: **Verify**: each notice's `created_at` is not earlier than the `clock_timestamp()` that `NoticeStampOrderListener` reads on the same connection at the end of the write's last non-notice statement (statement order, not a clock read after the HTTP call).
+- **Scenario**: an import of 501 notices in one transaction, to `threads`; **Verify**: 500 upsert notices, then one `op: reconcile` notice with a null title and `ts`, and one `memory_notice_cap` line with `reason=write_limit`.
+- **Scenario**: a look-back window of 601 notices (two full pages and a short third); **Verify**: the reader reads all 601 through three pages, dedupes on tuple id, and does not re-list.
+- **Scenario**: a look-back window of 1,000 notices (more than the budget of three full pages); **Verify**: the reader stops after the third page, re-lists the project with `GET /v1/memory/list`, and moves its cursor to the newest row it has read.
 - **Scenario**: two notices from one write: **Verify**: they are compared as a set; their order is asserted only against notices of a second write.
 
 ## Validation
@@ -1194,8 +1197,8 @@ four points need the reader's attention, and one is a tension inside the RDR.
    establishes that commit latency is under 35 s on these projects. The notices
    are the last statements of a write, so the latency is the time from each notice's
    insert to the commit, which includes the write's remaining notice inserts; the
-   planned stamp test checks the stamp, not the latency. The
-   safety margin is not yet known; the consumer's first-week reconcile is the
+   statement-order stamp test checks the stamp, and Step 4's timing gives the per-notice cost that bounds the latency at 501 inserts. The
+   safety margin follows from that timing; the consumer's first-week reconcile is the
    check.
 3. Two research records cite different lines for the same clock call:
    264-research-10 puts the upsert's `OffsetDateTime.now()` at
@@ -1203,11 +1206,16 @@ four points need the reader's attention, and one is a tension inside the RDR.
    put it at `:1460`. Resolved: the clock call is at `:1460`, inside
    private `doUpsert`, whose signature is at `:1451` (264-research-36). The design does not
    change, and the `:1451` citation was the method's start.
-4. The reader loop asks for `n: 300`. That equals the engine's default read cap
-   (`DEFAULT_READ_MAX`, `TupleRepository.java:96`, 264-research-16), so no
-   notice is cut off today. An operator who lowers `NX_TUPLE_READ_MAX` would
-   silently shorten a batch. The RDR does not say so; the reader's hourly
-   reconcile covers it.
+4. The reader loop asks for `n: 300`, which equals the engine's default read
+   cap (`DEFAULT_READ_MAX`, `TupleRepository.java:96`, 264-research-16). A
+   look-back read returns the oldest 300 rows after its start, in ascending
+   order (264-research-37, -38), so a window of more than 300 notices is read
+   only through its first page. The guarantee that a skipped notice is caught
+   therefore holds only when the reader pages the look-back (reader step 4): a
+   window of up to three full pages (900 notices) is paged in full, and a longer
+   one is re-listed, not paged (264-research-50, -51). An operator who lowers
+   `NX_TUPLE_READ_MAX` makes every page look short, so the reader stops early;
+   the hourly reconcile covers that case.
 
 Two statements in the research are inferred, not read, and the design leans on
 them lightly: that `currentOffsetDateTime()` renders as the transaction start
@@ -1225,12 +1233,12 @@ census; 264-research-2, -3, -4) and two are not:
   premise is a commit latency under 35 s after the notice's insert (including the write's remaining notice inserts), with
   the 25 s interval a consumer obligation (264-research-24). Plan: the Test Plan's
   late-commit scenario checks the cursor skip and the look-back return; the stamp
-  test checks `created_at`; the consumer's first-week reconcile is the production
+  statement-order test checks `created_at`; the consumer's first-week reconcile is the production
   check (Validation, item 3). The 60 s window is the consumer's choice
   (264-research-13) and can change without an engine change.
 - **Added cost on a write is small.** Unverified, by design: no target is set
   (Performance Expectations). Plan: Phase 1 Step 4 measures a `threads` put with
-  and without notices and records both numbers in the bead before review.
+  and without notices, and one 500-notice import, and records the numbers in the bead before review.
 
 These two will be measured during implementation, not before it begins; the
 Prerequisites checkbox says so and names them.
@@ -1318,9 +1326,18 @@ Validation and is not a substitute for it.
 
 ### Proportionality
 
-The change is one template, one engine class (`MemoryNotices`), a small guard
-extension, and two file moves forced by the size cap, for a single consumer.
-The document is long for that: about 1,300 lines with 36 research records. The
+The change is one template, two new engine classes (`MemoryNotices` and
+`TupleWritesWithin`), two file moves forced by the size cap (`MemoryImports`,
+and `drainReplaceWithin` with its writer), one exception class
+(`BoardReadParkCap`) with one `/park_stats` counter, a guard extension for two
+tuple routes, and the cap path with its per-write limit and reconcile replace,
+for a single consumer. The cap path is kept rather than cap-and-log with the
+hourly reconcile, because cap-and-log loses the reader's signal during a bulk
+write: a 5,000-notice import would leave a board reader waiting for the hour.
+The per-bearer park limit is kept rather than counting board-read calls under
+the tenant, because `rd` and `wait` have no per-claimant cap (Admission), so
+a read-only credential sharing a tenant could hold the pool's 16 global park
+slots alone. The document is long for that: about 1,360 lines with 55 research records. The
 length is mostly in the write census, the `ts` table and the ordering and
 look-back reasoning, each of which a reviewer needs to check the guarantee, so
 none is padding. Candidates to trim before locking: the Test Plan repeats rows
