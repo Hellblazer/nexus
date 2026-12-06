@@ -1596,9 +1596,10 @@ prompt, the README's tutorial row and the website edits wait for the release
 
 #### Step 6: Budget, ledger, review
 
-Confirm the context-budget baseline and the `conexus/PENDING_RELEASE.md`
-lines cover every new plugin file (each commit since Step 1 has added its
-own). Review with `code-review-expert` and
+Run `scripts/context_budgets.py check`: SKILL.md stays counted, its drift
+from the baseline is report-only, and no baseline is raised. Confirm the
+`conexus/PENDING_RELEASE.md` lines cover every new plugin file (each commit
+since Step 1 has added its own). Review with `code-review-expert` and
 `substantive-critic`, Ship when: every lesson passes the drift test, the MVV
 transcript shows pass and a clean cleanup, the recorded hand run of every
 lesson shows each Check passing and a clean cleanup, and no lesson carries a
