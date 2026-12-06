@@ -269,10 +269,13 @@ class RenameRunsOnlyThroughRunRenameTest {
         // 21 became 18 when the manifest insert and the re-home's manifest UPDATE stopped naming catalog_document_chunks.collection (A3b,
         // nexus-p2m1x.35): the insert's two conflict-arm .set(CATALOG_DOCUMENT_CHUNKS.COLLECTION, EX_CHK_COLL) and the re-home's .set(..., tgt) are gone,
         // 3 sites, and their two allowlist lines with them.
+        // 18 became 15 when the document move's three name writes (completeMove: catalog_documents.physical_collection, document_aspects.collection,
+        // document_highlights.collection) went id-only, so the move runs on both sides of the P4.1 drop (nexus-p2m1x.34): the W-B triggers fill the
+        // names while the columns exist. Three sites, and their three allowlist lines with them.
         assertThat(inside).as("the primitives' own name writes, inside runRename: exact").isEqualTo(0);
         assertThat(code(MAIN.resolve("dev/nexus/service/db/TelemetryRepository.java"))).as("the telemetry name body's helper is deleted with the body")
             .doesNotContain("retag(");
-        assertThat(outside.values().stream().mapToInt(Integer::intValue).sum()).as("sites outside runRename: exact").isEqualTo(18);
+        assertThat(outside.values().stream().mapToInt(Integer::intValue).sum()).as("sites outside runRename: exact").isEqualTo(15);
         assertThat(unlisted(outside, allowed)).as("a name-column write outside runRename that is not on the allowlist").isEmpty();
     }
 

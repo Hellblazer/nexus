@@ -7528,10 +7528,11 @@ public final class CatalogRepository {
         // row lock comes before any document_aspects statement (the claim-fenced aspect write's own order).
         // No collision step: a task's id comes from its doc_id, and one document has one tumbler.
         AspectTaskRefs.rewriteCollectionForDoc(ctx, tenant, source, target, docId);
-        // RDR-229 P3.1: the satellites follow the document to the target, name and id together.
+        // RDR-229 P3.1: the satellites follow the document to the target. The id only (P4.0 stage B): the W-B name-from-id triggers
+        // (vectors-090) set the name column of these three tables while it exists, because the update moves the id and leaves the name, so
+        // this statement runs on both sides of the P4.1 drop, where the name columns are gone.
         final Long targetId = CollectionIds.require(ctx, tenant, target);
         int pointed = ctx.update(CATALOG_DOCUMENTS)
-            .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION, target)
             .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, targetId)
             .set(CATALOG_DOCUMENTS.SOURCE_URI, NoteUri.moveTo(CATALOG_DOCUMENTS.SOURCE_URI, source, target))
             .where(CATALOG_DOCUMENTS.TENANT_ID.eq(tenant)
@@ -7582,7 +7583,6 @@ public final class CatalogRepository {
                               .and(targetAspects.DOC_ID.eq(docId))))))
             .execute();
         counts[0] = ctx.update(DOCUMENT_ASPECTS)
-            .set(DOCUMENT_ASPECTS.COLLECTION, target)
             .set(DOCUMENT_ASPECTS.COLLECTION_ID, targetId)
             .set(DOCUMENT_ASPECTS.SOURCE_URI, NoteUri.moveTo(DOCUMENT_ASPECTS.SOURCE_URI, source, target))
             .where(DOCUMENT_ASPECTS.TENANT_ID.eq(tenant)
@@ -7590,7 +7590,6 @@ public final class CatalogRepository {
                    .and(DOCUMENT_ASPECTS.DOC_ID.eq(docId)))
             .execute();
         counts[2] = ctx.update(DOCUMENT_HIGHLIGHTS)
-            .set(DOCUMENT_HIGHLIGHTS.COLLECTION, target)
             .set(DOCUMENT_HIGHLIGHTS.COLLECTION_ID, targetId)
             .set(DOCUMENT_HIGHLIGHTS.SOURCE_URI, NoteUri.moveTo(DOCUMENT_HIGHLIGHTS.SOURCE_URI, source, target))
             .where(DOCUMENT_HIGHLIGHTS.TENANT_ID.eq(tenant)
