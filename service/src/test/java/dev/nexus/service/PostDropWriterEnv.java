@@ -53,6 +53,19 @@ public final class PostDropWriterEnv implements AutoCloseable {
         return new PostDropWriterEnv(ImportTestEnv.startStampedPreDrop());
     }
 
+    /**
+     * The store the REAL step 4 leaves ({@link ImportTestEnv#startAfterRealStep4}: the ten changesets applied by the migrator, not the fixture's stand-in), with the engine's
+     * gate 3 latch row. A writer that names a column step 4 dropped fails 42703 on it.
+     */
+    public static PostDropWriterEnv startAfterRealStep4() throws Exception {
+        PostDropWriterEnv e = new PostDropWriterEnv(ImportTestEnv.startAfterRealStep4());
+        e.su(ctx -> {
+            CompletionCheck.insertLatch(ctx, CompletionCheck.GATE3, "test-engine", false);
+            return null;
+        });
+        return e;
+    }
+
     /** A new superuser connection (autocommit on), the caller's to close. */
     public Connection superuserConnection() throws java.sql.SQLException {
         Connection c = env.pg.createConnection("");

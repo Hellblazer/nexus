@@ -119,6 +119,39 @@ final class ImportTestEnv implements AutoCloseable {
         return serve(pg, null, false);
     }
 
+    /**
+     * The store the real step 4 leaves (RDR-229 P4.1, nexus-p2m1x.35 Phase E): the stamped store, the drop move's real {@code on_complete}, the chunk-family shape
+     * (POST2), the completed drop move planted, then the real {@code SchemaMigrator.migrate}, which applies the ten {@code rdr229-p41-step4-<table>} changesets (the
+     * queue's is recorded, not applied: the table is absent). The registry is as step 4 leaves it, {@code superseded_by} and the name key in place. Not latched:
+     * {@link PostDropWriterEnv#startAfterRealStep4} puts the latch row in.
+     */
+    static ImportTestEnv startAfterRealStep4() throws Exception {
+        PostgreSQLContainer<?> pg = BootedSchema.startContainer();
+        try (Connection su = pg.createConnection("")) {
+            su.setAutoCommit(true);
+            Rdr229PostDropSchemaFixture.bootPreDropStore(su);
+            dev.nexus.service.datamove.P41RealDrop.apply(su);
+            Rdr229PostDropSchemaFixture.applyShapeOnly(Rdr229PostDropSchemaFixture.Shape.POST2, su);
+            DSL.using(su, SQLDialect.POSTGRES).insertInto(dev.nexus.service.jooq.nexus.Tables.DATA_MOVES)
+                .set(dev.nexus.service.jooq.nexus.Tables.DATA_MOVES.LABEL, "rdr229-p41-drop").set(dev.nexus.service.jooq.nexus.Tables.DATA_MOVES.TEMPLATE, "the template text of a move")
+                .set(dev.nexus.service.jooq.nexus.Tables.DATA_MOVES.DRIVING_SCHEMA, "nexus").set(dev.nexus.service.jooq.nexus.Tables.DATA_MOVES.DRIVING_TABLE, "chunks")
+                .set(dev.nexus.service.jooq.nexus.Tables.DATA_MOVES.CHUNK_SIZE, 1000).set(dev.nexus.service.jooq.nexus.Tables.DATA_MOVES.SLEEP_MS, 50)
+                .set(dev.nexus.service.jooq.nexus.Tables.DATA_MOVES.STATEMENT_TIMEOUT_MS, 1400)
+                .set(dev.nexus.service.jooq.nexus.Tables.DATA_MOVES.VERIFICATION, "the verification query of a move")
+                .set(dev.nexus.service.jooq.nexus.Tables.DATA_MOVES.CHANGESET_ID, "engine:rdr229-p41-drop:test")
+                .set(dev.nexus.service.jooq.nexus.Tables.DATA_MOVES.COMPLETED_AT, java.time.OffsetDateTime.now()).execute();
+            var cfg = new com.zaxxer.hikari.HikariConfig();
+            cfg.setJdbcUrl(pg.getJdbcUrl());
+            cfg.setUsername(DmlUtilsTestFixtures.ADMIN);
+            cfg.setPassword(DmlUtilsTestFixtures.ADMIN_PASSWORD);
+            cfg.setMaximumPoolSize(1);
+            try (var admin = new com.zaxxer.hikari.HikariDataSource(cfg)) {
+                dev.nexus.service.db.SchemaMigrator.migrate(admin, new dev.nexus.service.db.DmlUtilsInstaller(true));
+            }
+        }
+        return serve(pg, null, false);
+    }
+
     /** The stamped pre-drop store ({@code bootPreDropStore}) served as it is, so a test can run the drop move's real {@code on_complete} itself, later. */
     static ImportTestEnv startStampedPreDrop() throws Exception {
         PostgreSQLContainer<?> pg = BootedSchema.startContainer();
