@@ -212,7 +212,7 @@ class P41DropMoveIntegrationTest {
      * move's two last statements, PRIMARY KEY USING INDEX and SET NOT NULL, skip their scan only because a validated CHECK proves the column; a
      * missing or NOT VALID one would make them scan the table under the move's ACCESS EXCLUSIVE lock.
      */
-    private static final List<String[]> IDNN_CHECKS = List.of(
+    static final List<String[]> IDNN_CHECKS = List.of(
         new String[] {"chunk_orphaned_at", "chunk_orphaned_at_collection_id_not_null"},
         new String[] {"catalog_document_chunks", "catalog_document_chunks_collection_id_not_null"});
 

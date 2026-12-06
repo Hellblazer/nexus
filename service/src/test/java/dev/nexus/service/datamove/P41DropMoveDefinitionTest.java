@@ -275,6 +275,36 @@ class P41DropMoveDefinitionTest {
         assertThat(recheckProblems(noCheck)).as("no recheck at all").isNotEmpty();
     }
 
+    /**
+     * The two id NOT NULL CHECKs recheck (b) requires are named three times: in the on_complete, in the integration test that plants their absence,
+     * and in p41-idnn-checks.tsv (the list the down-step and the re-add read). A rename in one and not the others would leave the recheck requiring
+     * a CHECK that no changeset adds, or a test planting one the recheck does not read.
+     */
+    @Test
+    void theIdNotNullChecksOfRecheckBAreTheTsvsAndTheIntegrationTestsPlants() throws IOException {
+        Map<String, String> tsv = new TreeMap<>();
+        for (String line : resource("db/rdr229/p41-idnn-checks.tsv")) {
+            String[] f = line.split("\t", -1);
+            if (f.length > 3 && f[4].equals("NOT_NULL")) {
+                tsv.put(f[0], f[3]);
+            }
+        }
+        assertThat(tsv).as("non-vacuity: the tsv lists the eleven tables' CHECKs").hasSize(11);
+        Map<String, String> sql = new TreeMap<>();
+        Matcher m = Pattern.compile("\\('(chunk_orphaned_at|catalog_document_chunks)',\\s*'(\\w+)'\\)").matcher(P41DropMove.onComplete());
+        while (m.find()) {
+            if (m.group(2).endsWith("_collection_id_not_null")) {
+                sql.put(m.group(1), m.group(2));
+            }
+        }
+        Map<String, String> plants = new TreeMap<>();
+        P41DropMoveIntegrationTest.IDNN_CHECKS.forEach(c -> plants.put(c[0], c[1]));
+        assertThat(sql).as("the on_complete's recheck names the two CHECKs").hasSize(2);
+        assertThat(sql).as("on_complete == tsv rows of the two chunk-family tables")
+            .containsExactlyInAnyOrderEntriesOf(Map.of("chunk_orphaned_at", tsv.get("chunk_orphaned_at"), "catalog_document_chunks", tsv.get("catalog_document_chunks")));
+        assertThat(plants).as("the refusal tests plant exactly what the recheck requires").isEqualTo(sql);
+    }
+
     // ── the checks, each over the parsed list ──────────────────────────────────────────────────────────────────
 
     /** The statements, in the design's groups: a statement of a group comes after every statement of the one before it, and nothing else is there. */
