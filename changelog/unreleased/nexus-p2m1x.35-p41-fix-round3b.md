@@ -1,5 +1,0 @@
-### Changed
-
-- **The drop move's item 0 gate is not opened by a role or database default, and the pass checks the gate block itself.** `nexus.p41_drop_builds` is now `on:<pid>`, the backend pid of the session that runs the text, so `ALTER ROLE ... SET` or `ALTER DATABASE ... SET` of the setting no longer lets a worker that never declared its builds complete the move. `P41DropPass` calls an existing open row armed only when its `on_complete` carries the exact gate block of `p41-drop-on-complete.sql`; a comment that names the setting does not count.
-- **The projection count by source collection reads the name column before gate 3.** A `topic_assignments` row the stamp has not reached has no id, and the id-only count dropped it from `GET /v1/taxonomy/projection_counts` on every install until the latch; the count is id-keyed from the latch.
-- **A failed or superseded drop row no longer reports `ROW_TEXT_LACKS_BUILDS_GATE`.** The refusal is for a row a worker can still run (not complete, not failed, not named by another row's `supersedes`; a paused row still counts), so the replacement the runbook names clears it.
