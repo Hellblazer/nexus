@@ -199,13 +199,15 @@ public final class PdfStubMetadataReads {
         return query(ctx, tenant, collection, model, fetchLimit, Gate3.never());
     }
 
-    /** As {@link #query(DSLContext, String, String, String, int)}, naming the collection by its id when {@code gate3} holds (read once here). */
+    /**
+     * As {@link #query(DSLContext, String, String, String, int)}. RDR-229 P4.1: the collection is named by its id column whatever
+     * {@code gate3} says (the name columns are gone after the drop), so the signal is accepted for the callers that pass it and not read.
+     */
     public static Select<Record2<String, Integer>> query(DSLContext ctx, String tenant, String collection, String model,
                                                          int fetchLimit, Gate3 gate3) {
-        CollectionKey k = CollectionKey.of(gate3);
-        return statement(ctx, tenant, model, fetchLimit, k,
-            (d, m) -> k.eq(tenant, d.PHYSICAL_COLLECTION, d.PHYSICAL_COLLECTION_ID, collection),
-            (d, m) -> k.eq(tenant, m.COLLECTION, m.COLLECTION_ID, collection));
+        return statement(ctx, tenant, model, fetchLimit,
+            (d, m) -> IdOnlyReads.eq(tenant, d.PHYSICAL_COLLECTION_ID, collection),
+            (d, m) -> IdOnlyReads.eq(tenant, m.COLLECTION_ID, collection));
     }
 
     /**
@@ -214,12 +216,12 @@ public final class PdfStubMetadataReads {
      */
     public static Select<Record2<String, Integer>> queryById(DSLContext ctx, String tenant, long collectionId, String model,
                                                              int fetchLimit) {
-        return statement(ctx, tenant, model, fetchLimit, CollectionKey.of(() -> true),
+        return statement(ctx, tenant, model, fetchLimit,
             (d, m) -> d.PHYSICAL_COLLECTION_ID.eq(collectionId), (d, m) -> m.COLLECTION_ID.eq(collectionId));
     }
 
     private static Select<Record2<String, Integer>> statement(
-            DSLContext ctx, String tenant, String model, int fetchLimit, CollectionKey k,
+            DSLContext ctx, String tenant, String model, int fetchLimit,
             java.util.function.BiFunction<CatalogDocuments, CatalogDocumentChunks, Condition> documentCollection,
             java.util.function.BiFunction<CatalogDocuments, CatalogDocumentChunks, Condition> manifestCollection) {
         var d = CATALOG_DOCUMENTS.as("d");
@@ -236,7 +238,7 @@ public final class PdfStubMetadataReads {
         Table<?> stubs = ctx.select(source.as("src"))
             .from(d)
             .join(m).on(m.TENANT_ID.eq(d.TENANT_ID).and(m.DOC_ID.eq(d.TUMBLER)))
-            .join(ch).on(ch.TENANT_ID.eq(m.TENANT_ID).and(k.same(ch.COLLECTION, ch.COLLECTION_ID, m.COLLECTION, m.COLLECTION_ID))
+            .join(ch).on(ch.TENANT_ID.eq(m.TENANT_ID).and(ch.COLLECTION_ID.eq(m.COLLECTION_ID))
                 .and(ch.CHASH.eq(m.CHASH)))
             .where(d.TENANT_ID.eq(tenant)
                 .and(documentCollection.apply(d, m))
@@ -251,7 +253,7 @@ public final class PdfStubMetadataReads {
                 // one chash per document: only the first position of a chunk a manifest lists twice
                 .and(DSL.notExists(ctx.selectOne().from(earlier)
                     .where(earlier.TENANT_ID.eq(m.TENANT_ID).and(earlier.DOC_ID.eq(m.DOC_ID))
-                        .and(k.same(earlier.COLLECTION, earlier.COLLECTION_ID, m.COLLECTION, m.COLLECTION_ID))
+                        .and(earlier.COLLECTION_ID.eq(m.COLLECTION_ID))
                         .and(earlier.CHASH.eq(m.CHASH))
                         .and(earlier.POSITION.lt(m.POSITION)))))
             )
@@ -312,22 +314,14 @@ public final class PdfStubMetadataReads {
         return new Page(limit, List.copyOf(out));
     }
 
-    /** The gate as it reads now, held for one statement. */
-    private static Gate3 snapshot(Gate3 g) {
-        boolean holds = g.holds();
-        return () -> holds;
-    }
-
     private CollectionStubs readOne(String tenant, CollectionRef ref, int limit, int boundMs) {
         return repo.tenantScope().withTenant(tenant, ctx -> {
             PgSession.setLocal(ctx, "statement_timeout", Integer.toString(boundMs));
             Map<String, Integer> sources = new LinkedHashMap<>();
-            // from gate 3 by the registry row's own id (carried from the list), never the label resolved back to an id
-            // one reading of gate 3 for the statement: the branch and the gated query agree
-            Gate3 once = snapshot(gate3);
-            var statement = once.holds()
+            // by the registry row's own id (carried from the list), never the label resolved back to an id; a ref with no id resolves its label
+            var statement = ref.id() != null
                 ? queryById(ctx, tenant, ref.id(), ref.embeddingModel(), limit + 1)
-                : query(ctx, tenant, ref.name(), ref.embeddingModel(), limit + 1, once);
+                : query(ctx, tenant, ref.name(), ref.embeddingModel(), limit + 1);
             for (var r : statement.fetch()) {
                 sources.merge(r.value1(), r.value2(), Integer::sum);
             }

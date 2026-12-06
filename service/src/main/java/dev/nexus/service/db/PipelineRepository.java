@@ -148,7 +148,8 @@ public final class PipelineRepository {
      *  the name is not changing, and the registry row may be gone by then (a cutover deletes it), which would null
      *  the id beside a non-empty name. */
     private static Field<Long> ownIdByName() {
-        return DSL.coalesce(PDF_PIPELINE.COLLECTION_ID, CollectionIds.idOf(PDF_PIPELINE.TENANT_ID, PDF_PIPELINE.COLLECTION));
+        return DSL.coalesce(PDF_PIPELINE.COLLECTION_ID,
+            CollectionIds.idOf(PDF_PIPELINE.TENANT_ID, DSL.field(DSL.name("pdf_pipeline", "collection"), String.class)));   // untyped: P4.1 drops the column
     }
 
     /** RDR-229 P3.5c: whether gate 3 holds on the install, read on each statement built (never cached). */
@@ -159,11 +160,8 @@ public final class PipelineRepository {
     }
 
     /**
-     * RDR-229 P3.5c: from gate 3 a collection is named by {@code collection_id} (the narrowing of a by-document ref, the
-     * per-collection delete, and the id an UPDATE re-asserts, which is the row's own); before it, by the {@code collection} column.
-     * pdf_pipeline is a LEDGER (no FK to the registry: the client deletes the registry row before it asks for the pipeline
-     * cleanup), so from gate 3 a label matches {@code collection_id = registry id of the label} OR the recorded name when no LIVE
-     * registry row holds the row's id ({@link CollectionKey#eqLedger}).
+     * RDR-229 P3.5c's constructor. The reads and the per-collection delete name a collection by {@code collection_id} whatever gate 3
+     * says (P4.1: the name column is gone after the drop); the signal still picks the id an UPDATE re-asserts ({@link #ownId()}).
      */
     public PipelineRepository(TenantScope tenantScope, Gate3 gate3) {
         this.tenantScope = tenantScope;
@@ -221,14 +219,14 @@ public final class PipelineRepository {
     }
 
     private Condition hashCondition(String tenant, PipelineRef ref) {
-        CollectionKey k = CollectionKey.of(gate3);
         Condition c = PDF_PIPELINE.TENANT_ID.eq(tenant)
                 .and(PDF_PIPELINE.CONTENT_HASH.eq(ref.contentHash()));
         if (!narrowed(ref)) {
             return c.and(PDF_PIPELINE.KEYED_BY.eq(KEYED_BY_CONTENT_HASH));
         }
         if (ref.collection() != null && !ref.collection().isBlank()) {
-            c = c.and(k.eqLedger(tenant, PDF_PIPELINE.COLLECTION, PDF_PIPELINE.COLLECTION_ID, ref.collection()));
+            // RDR-229 P4.1: by the registry id of the label, whatever gate 3 says (the recorded name is gone after the drop)
+            c = c.and(IdOnlyReads.eq(tenant, PDF_PIPELINE.COLLECTION_ID, ref.collection()));
         }
         if (ref.pdfPath() != null && !ref.pdfPath().isBlank()) {
             c = c.and(PDF_PIPELINE.PDF_PATH.eq(ref.pdfPath()));
@@ -379,6 +377,12 @@ public final class PipelineRepository {
                 throw new PipelineConflictException(contentHash, row.value3(),
                     Duration.between(updatedAt, now), STALE_THRESHOLD);
             }
+            // Also reached when an unstamped row (collection_id NULL) holds the
+            // key: the resolve reads by id only, so it never finds that row and
+            // the insert keeps colliding with it. Accepted (RDR-229 P4.1 stage
+            // B): stage B ships with P4.0's boot floor, so no route reads
+            // before the gate-3 latch, and a create meets an unstamped
+            // pipeline row only on a store the floor would not have served.
             throw new IllegalStateException(
                 "pipeline create for " + ref.describe() + " lost the insert race twice");
         });
@@ -411,12 +415,26 @@ public final class PipelineRepository {
            .fetchOne(PDF_PIPELINE.RUN_EPOCH);
     }
 
+    /**
+     * Every column of a pipeline row but the stored name, and the collection's CURRENT registry label as {@code collection} (NULL when no
+     * registry row holds the row's id: a ledger row outlives its registry row). RDR-229 P4.1: the name column is gone after the drop.
+     */
+    private static List<Field<?>> rowFields(String tenant) {
+        List<Field<?>> out = new ArrayList<>();
+        for (Field<?> f : PDF_PIPELINE.fields()) {
+            if (!"collection".equals(f.getName())) out.add(f);
+        }
+        out.add(IdOnlyReads.label(tenant, PDF_PIPELINE.COLLECTION_ID).as("collection"));
+        return out;
+    }
+
     /** Full pipeline row as a map, or null. */
     public Map<String, Object> get(String tenant, PipelineRef ref) {
         return tenantScope.withTenant(tenant, ctx -> {
             Long id = resolveIn(ctx, tenant, ref);
             if (id == null) return null;
-            var record = ctx.selectFrom(PDF_PIPELINE)
+            var record = ctx.select(rowFields(tenant))
+                            .from(PDF_PIPELINE)
                             .where(PDF_PIPELINE.TENANT_ID.eq(tenant)
                                     .and(PDF_PIPELINE.PIPELINE_ID.eq(id)))
                             .fetchOne();
@@ -427,7 +445,8 @@ public final class PipelineRepository {
     /** Every pipeline row for the tenant — the client-side orphan scan's input. */
     public List<Map<String, Object>> listPipelines(String tenant) {
         return tenantScope.withTenant(tenant, ctx ->
-            ctx.selectFrom(PDF_PIPELINE)
+            ctx.select(rowFields(tenant))
+               .from(PDF_PIPELINE)
                .where(PDF_PIPELINE.TENANT_ID.eq(tenant))
                .orderBy(PDF_PIPELINE.PIPELINE_ID)
                .fetch(r -> pipelineRowToMap(r.intoMap())));
@@ -827,12 +846,9 @@ public final class PipelineRepository {
             var row = RequestedCollectionRead.require(ctx, tenant, collection);   // P3.5a: a request by id reads that id first
             return ctx.deleteFrom(PDF_PIPELINE)
                .where(PDF_PIPELINE.TENANT_ID.eq(tenant)
-                       // a ledger outlives its registry row (the client deletes the row first, then asks for this cleanup by name): with
-                       // no row the rows are found by the name they recorded, from gate 3 only those whose id no live registry row holds
-                       // (before gate 3 the plain name match, which still reaches a collection registered meanwhile: DanglingLedger)
-                       .and(row.isPresent()
-                           ? CollectionOwnedRows.of(row, PDF_PIPELINE.COLLECTION_ID, PDF_PIPELINE.COLLECTION, collection)
-                           : DanglingLedger.of(gate3, tenant, PDF_PIPELINE.COLLECTION, PDF_PIPELINE.COLLECTION_ID, collection)))
+                       // RDR-229 P4.1: the rows that carry the registry row's id. A ledger row of a collection whose registry row is gone
+                       // is no longer found by the name it recorded (the name column is gone): with no registry row nothing matches
+                       .and(IdOnlyReads.owned(row, PDF_PIPELINE.COLLECTION_ID)))
                .execute();
         });
     }

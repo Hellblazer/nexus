@@ -165,10 +165,11 @@ class Rdr229P35cReadersByIdTest extends AtomicWriteTestBase {
             "highlights_md", "h", "collection", old))).isTrue();
         String neu = renameRegistryRow(old);
 
-        assertThat(byName.getAspect(TENANT, old, "paper.pdf")).isPresent();
-        assertThat(byName.getAspect(TENANT, neu, "paper.pdf")).isEmpty();
-        assertThat(byName.listByCollection(TENANT, neu, 10, 0)).isEmpty();
-        assertThat(byName.getHighlight(TENANT, doc).orElseThrow().get("collection")).isEqualTo(old);
+        // RDR-229 P4.1: the readers name a collection by its id whatever gate 3 says, so the never-gate repository reads as the latched one does
+        assertThat(byName.getAspect(TENANT, old, "paper.pdf")).isEmpty();
+        assertThat(byName.getAspect(TENANT, neu, "paper.pdf")).isPresent();
+        assertThat(byName.listByCollection(TENANT, neu, 10, 0)).hasSize(1);
+        assertThat(byName.getHighlight(TENANT, doc).orElseThrow().get("collection")).isEqualTo(neu);
 
         assertThat(byId.getAspect(TENANT, neu, "paper.pdf")).isPresent();
         assertThat(byId.getAspect(TENANT, neu, "paper.pdf").orElseThrow().get("collection")).isEqualTo(neu);

@@ -144,11 +144,12 @@ class Rdr229AspOpsUnstampedUpdateTest {
         assertThat(aspectId("ss.pdf")).isEqualTo(collId);
     }
 
+    /** RDR-229 P4.1: a collection label names the rows that carry its id; a row with no id is not addressed by the label (the name column is gone). */
     @Test
-    void setSalientSentencesByKey_stampsAnUnstampedRow() throws Exception {
+    void setSalientSentencesByKey_doesNotReachAnUnstampedRow() throws Exception {
         seedUnstampedAspect("ssk.pdf", "1.1.2");
-        assertThat(new AspectRepository(scope).setSalientSentencesByKey(T, COLL, "ssk.pdf", "[\"s\"]")).isEqualTo(1);
-        assertThat(aspectId("ssk.pdf")).isEqualTo(collId);
+        assertThat(new AspectRepository(scope).setSalientSentencesByKey(T, COLL, "ssk.pdf", "[\"s\"]")).isZero();
+        assertThat(aspectId("ssk.pdf")).as("left as it was").isNull();
     }
 
     @Test
@@ -221,43 +222,21 @@ class Rdr229AspOpsUnstampedUpdateTest {
             .fetchOne(PDF_PIPELINE.COLLECTION_ID));
     }
 
+    /**
+     * RDR-229 P4.1: a pipeline ref names the collection by its label, resolved to the registry's id, so a run whose id is NULL is found by
+     * no ref (the name column is gone after the drop): the updates reach no row and leave it as it was.
+     */
     @Test
-    void everyPipelineUpdate_stampsAnUnstampedRow() throws Exception {
+    void everyPipelineUpdate_leavesAnUnstampedRowAlone() throws Exception {
         var repo = new PipelineRepository(scope);
         var ref = PipelineRepository.PipelineRef.byDocument("h-upd", COLL, "/p/h-upd.pdf");
 
         long id = unstampedPipeline("h-upd");
+        assertThat(repo.resolve(T, ref)).as("no ref finds a run with no id").isNull();
         repo.updateProgress(T, ref, Map.of("pages_extracted", 3));
-        assertThat(pipelineIdOf(id)).as("updateProgress").isEqualTo(collId);
-
-        for (var step : List.<java.util.function.Consumer<PipelineRepository>>of(
-                r -> r.markCompleted(T, ref),   // first: it only completes a live run
-                r -> r.storeExtractionMeta(T, ref, "{}"),
-                r -> r.markFailed(T, ref, "boom"),
-                r -> r.resetUploaded(T, ref),
-                r -> r.clearOrphanWal(T, ref))) {
-            su(d -> d.update(PDF_PIPELINE).setNull(PDF_PIPELINE.COLLECTION_ID)
-                .where(PDF_PIPELINE.TENANT_ID.eq(T)).and(PDF_PIPELINE.PIPELINE_ID.eq(id)).execute());
-            step.accept(repo);
-            assertThat(pipelineIdOf(id)).isEqualTo(collId);
-        }
-    }
-
-    @Test
-    void pipelineCreate_takeoverAndLeftoverReset_stampAnUnstampedRow() throws Exception {
-        var repo = new PipelineRepository(scope);
-        long id = unstampedPipeline("h-take");
-        repo.markFailed(T, PipelineRepository.PipelineRef.byDocument("h-take", COLL, "/p/h-take.pdf"), "x");
-        su(d -> d.update(PDF_PIPELINE).setNull(PDF_PIPELINE.COLLECTION_ID)
-            .where(PDF_PIPELINE.TENANT_ID.eq(T)).and(PDF_PIPELINE.PIPELINE_ID.eq(id)).execute());
-        assertThat(repo.create(T, "h-take", "/p/h-take.pdf", COLL, true).status()).isEqualTo("resuming");
-        assertThat(pipelineIdOf(id)).as("takeover").isEqualTo(collId);
-
-        repo.markCompleted(T, PipelineRepository.PipelineRef.byDocument("h-take", COLL, "/p/h-take.pdf"));
-        su(d -> d.update(PDF_PIPELINE).setNull(PDF_PIPELINE.COLLECTION_ID)
-            .where(PDF_PIPELINE.TENANT_ID.eq(T)).and(PDF_PIPELINE.PIPELINE_ID.eq(id)).execute());
-        assertThat(repo.create(T, "h-take", "/p/h-take.pdf", COLL, true).status()).isEqualTo("created");
-        assertThat(pipelineIdOf(id)).as("leftover reset").isEqualTo(collId);
+        assertThat(pipelineIdOf(id)).as("updateProgress").isNull();
+        repo.markFailed(T, ref, "boom");
+        assertThat(pipelineIdOf(id)).as("markFailed").isNull();
     }
 
     // ── reembed_jobs ────────────────────────────────────────────────────────────
