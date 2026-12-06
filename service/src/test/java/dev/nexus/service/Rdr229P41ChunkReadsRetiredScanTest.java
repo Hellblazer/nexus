@@ -31,7 +31,7 @@ class Rdr229P41ChunkReadsRetiredScanTest {
         "vectors/PgVectorRepository.java", "vectors/ChunkKeySweep.java", "vectors/ReaperRepository.java",
         "vectors/ManifestLabelStage.java", "vectors/TaxonomyCentroidRepository.java",
         "db/ManifestReplace.java", "db/ManifestFill.java", "db/ManifestForeignCollectionReads.java",
-        "db/ManifestChunkNames.java", "db/LegacyChunkSurvey.java", "db/ManifestFillableCount.java",
+        "db/LegacyChunkSurvey.java", "db/ManifestFillableCount.java",
         "vectors/ChunkConstraintAdmin.java", "vectors/TopicRouteArm.java", "vectors/PciQueryRingReader.java",
         "vectors/RestoreOriginMarker.java", "vectors/ChunkOwnerLabel.java", "vectors/ChunkSensitivity.java",
         "db/DepartedWriterSpans.java");

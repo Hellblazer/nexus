@@ -333,7 +333,6 @@ public final class CatalogRepository {
     // comparison, via DSL.function -- see sweepChunks).
     private static final Field<String>  DOC_META_DOC_ID =
         DSL.jsonbGetAttributeAsText(CATALOG_DOCUMENTS.METADATA, "doc_id");
-    private static final Field<String>  EX_CHK_COLL   = DSL.field("EXCLUDED.collection",  String.class);
     private static final Field<Integer> EX_CHK_IDX   = DSL.field("EXCLUDED.chunk_index",  Integer.class);
     private static final Field<Integer> EX_CHK_LST   = DSL.field("EXCLUDED.line_start",   Integer.class);
     private static final Field<Integer> EX_CHK_LEN   = DSL.field("EXCLUDED.line_end",     Integer.class);
@@ -6277,13 +6276,14 @@ public final class CatalogRepository {
                 : CollectionRegistry.requireWritable(ctx, tenant, coll)).embeddingModel();
         // RDR-229 P3.1: the registry's id, read in this transaction (never cached), for every row of the call.
         final Long collectionId = CollectionIds.require(ctx, tenant, coll);
-        // G17: the name column is the referenced chunk's stored name (a one-row rename leaves it), not the request's label
-        final Map<String, String> chunkNames = gate3.holds()
-            ? ManifestChunkNames.of(ctx, tenant, collectionId, rows.stream().map(r -> s(r, "chash")).toList()) : Map.of();
+        // RDR-229 P4.1 A3b (nexus-p2m1x.35): the row is written by its collection id and never by the name. While the name column exists the W-B
+        // trigger trg_catalog_document_chunks_name_from_id fills it (the stored name of the referenced chunk, else the registry's label of the id,
+        // which is G17's rule: a one-row rename leaves the chunk's name, not the request's label); from P4.1 step 2 there is no such column to name.
+        // `gate3` is no longer read here: it stays in the signature so the callers (writeManifestRows among them) need no change.
         var insert = ctx.insertInto(CATALOG_DOCUMENT_CHUNKS,
                 CATALOG_DOCUMENT_CHUNKS.TENANT_ID, CATALOG_DOCUMENT_CHUNKS.DOC_ID, CATALOG_DOCUMENT_CHUNKS.POSITION, CHK_CHASH_HEX, CATALOG_DOCUMENT_CHUNKS.CHUNK_INDEX,
                 CATALOG_DOCUMENT_CHUNKS.LINE_START, CATALOG_DOCUMENT_CHUNKS.LINE_END, CATALOG_DOCUMENT_CHUNKS.CHAR_START, CATALOG_DOCUMENT_CHUNKS.CHAR_END,
-                CATALOG_DOCUMENT_CHUNKS.COLLECTION, CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, CATALOG_DOCUMENT_CHUNKS.EMBEDDING_MODEL,
+                CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, CATALOG_DOCUMENT_CHUNKS.EMBEDDING_MODEL,
                 CATALOG_DOCUMENT_CHUNKS.SECTION_TITLE, CATALOG_DOCUMENT_CHUNKS.SECTION_TYPE, CATALOG_DOCUMENT_CHUNKS.PAGE_NUMBER,
                 CATALOG_DOCUMENT_CHUNKS.LABELS_WRITTEN);
         for (var row : rows) {
@@ -6295,7 +6295,7 @@ public final class CatalogRepository {
             insert = insert.values(tenant, docId, i(row,"position"), s(row,"chash"),
                     ni(i(row,"chunk_index"), i(row,"position")),
                     i(row,"line_start"), i(row,"line_end"), i(row,"char_start"), i(row,"char_end"),
-                    ManifestChunkNames.nameFor(chunkNames, s(row,"chash"), coll), collectionId,
+                    collectionId,
                     embeddingModel,
                     // nexus-tko2w (RDR-108): the per-position section labels and whether they are this
                     // document's own answer (labels_written). A client that predates them sends no label
@@ -6311,12 +6311,9 @@ public final class CatalogRepository {
                 .onConflict(CATALOG_DOCUMENT_CHUNKS.TENANT_ID, CATALOG_DOCUMENT_CHUNKS.DOC_ID, CATALOG_DOCUMENT_CHUNKS.POSITION)
                 .doUpdate()
                 .set(CHK_CHASH_HEX, EX_CHK_CHASH)
-                // RDR-191: `coll` (hence EX_CHK_COLL) is validated non-blank
-                // above for every row in every call -- a plain SET is safe,
-                // never a NULL-overwrite risk (the nexus-o8dil.4 hazard this
-                // used to guard against required a ghost-resolution path
-                // that could hand back NULL; that path no longer exists).
-                .set(CATALOG_DOCUMENT_CHUNKS.COLLECTION, EX_CHK_COLL)
+                // RDR-191: `coll` is validated non-blank above for every row in every call, so the id below is never a NULL-overwrite
+                // risk (the nexus-o8dil.4 hazard this used to guard against required a ghost-resolution path that no longer exists).
+                // RDR-229 P4.1 A3b: the name is not set; a conflict that moves the id has the W-B trigger refill it.
                 .set(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, DSL.excluded(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID))
                 // RDR-225: the model follows the collection it names (fk_catalog_chunks_chunk is on
                 // (tenant, collection, chash, model)); a conflict that re-points the row at another
@@ -6346,8 +6343,7 @@ public final class CatalogRepository {
                 .set(CATALOG_DOCUMENT_CHUNKS.LINE_END, EX_CHK_LEN)
                 .set(CATALOG_DOCUMENT_CHUNKS.CHAR_START, EX_CHK_CST)
                 .set(CATALOG_DOCUMENT_CHUNKS.CHAR_END, EX_CHK_CEN)
-                // RDR-191: same reasoning as the UPSERT_APPEND arm above.
-                .set(CATALOG_DOCUMENT_CHUNKS.COLLECTION, EX_CHK_COLL)
+                // RDR-191 and RDR-229 P4.1 A3b: same reasoning as the UPSERT_APPEND arm above.
                 .set(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, DSL.excluded(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID))
                 .set(CATALOG_DOCUMENT_CHUNKS.EMBEDDING_MODEL, DSL.excluded(CATALOG_DOCUMENT_CHUNKS.EMBEDDING_MODEL))
                 .set(CATALOG_DOCUMENT_CHUNKS.SECTION_TITLE, DSL.excluded(CATALOG_DOCUMENT_CHUNKS.SECTION_TITLE))
@@ -11934,11 +11930,10 @@ public final class CatalogRepository {
                 }
                 moved.put(t.countKey(), moveScopedTable(ctx, t, scope, targetId, leftBehind));
             }
-            // The manifest rows the chunk cascade carried to the target (ManifestInsertGateTest: pinned writer).
-            // Written with the target's label as well as its id: the cascade of fk_catalog_chunks_chunk has done the label when that foreign key
-            // exists, and nothing has when it does not (P4.1 drops it), so the mover does not depend on it.
+            // The manifest rows the chunk cascade carried to the target (ManifestInsertGateTest: pinned writer). Written by the target's id alone
+            // (RDR-229 P4.1 A3b): while the name column exists the W-B trigger gives a row whose id moved the stored name of its chunk, which the chunk
+            // update above has just moved to the target's label (the chunk's own trigger), so the mover depends on no foreign key's cascade and names no column P4.1 drops.
             ctx.update(CATALOG_DOCUMENT_CHUNKS).set(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, targetId)
-                .set(CATALOG_DOCUMENT_CHUNKS.COLLECTION, tgt)
                 .where(scope.cascadedManifest(tenant, CATALOG_DOCUMENT_CHUNKS.TENANT_ID,
                     CATALOG_DOCUMENT_CHUNKS.CHASH, CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, targetId)).execute();
             scope.repairCascaded(ctx, tenant, targetId);
