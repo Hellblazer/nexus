@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
+import dev.nexus.service.db.MemoryImports;
 import dev.nexus.service.db.MemoryRepository;
 import dev.nexus.service.jooq.nexus.tables.records.MemoryRecord;
 import dev.nexus.service.jooq.nexus.tables.records.MemorySummariesRecord;
@@ -162,11 +163,14 @@ public final class MemoryHandler implements HttpHandler {
         java.util.regex.Pattern.compile("^/([^/]+)/restore$");
 
     private final MemoryRepository repo;
+    /** The fidelity-preserving import writes (RDR-264 Step 1: moved out of {@link MemoryRepository}). */
+    private final MemoryImports imports;
     /** RDR-253 Step 2: the ownership and generation checks of threads entries, and the T2 identity stamp. */
     private final IdentityFence fence;
 
-    public MemoryHandler(MemoryRepository repo, IdentityFence fence) {
+    public MemoryHandler(MemoryRepository repo, MemoryImports imports, IdentityFence fence) {
         this.repo = repo;
+        this.imports = imports;
         this.fence = fence;
     }
 
@@ -727,7 +731,7 @@ public final class MemoryHandler implements HttpHandler {
      * <p>Fidelity-preserving ETL import endpoint (bead nexus-gmiaf.8, RDR-152 P1.8).
      * Accepts the source row's {@code timestamp}, {@code access_count}, and
      * {@code last_accessed} and writes them verbatim via
-     * {@link MemoryRepository#importRow}, so migration does NOT reset these to
+     * {@link MemoryImports#importRow}, so migration does NOT reset these to
      * {@code now()} / {@code 0} / {@code null} as the normal {@code /put} path does.
      *
      * <p>ON CONFLICT (tenant_id, project, title) DO UPDATE propagates EXCLUDED.*
@@ -752,11 +756,11 @@ public final class MemoryHandler implements HttpHandler {
      */
     private void handleImport(HttpExchange ex, String tenant, String method) throws IOException {
         requireMethod(ex, method, "POST");
-        MemoryRepository.ImportRow r = parseImportRow(readBody(ex));
+        MemoryImports.ImportRow r = parseImportRow(readBody(ex));
         fence.threadsWrite(ex, tenant, r.project(), r.title(), r.content(), null);
-        long id = repo.importRow(tenant, r.project(), r.title(), r.content(), r.tags(),
-                                 r.session(), r.agent(), r.ttlDays(), r.timestamp(),
-                                 r.accessCount(), r.lastAccessed());
+        long id = imports.importRow(tenant, r.project(), r.title(), r.content(), r.tags(),
+                                    r.session(), r.agent(), r.ttlDays(), r.timestamp(),
+                                    r.accessCount(), r.lastAccessed());
         fence.stamp(tenant, id);
         HttpUtil.send(ex, 200, json(Map.of("id", id)));
     }
@@ -766,7 +770,7 @@ public final class MemoryHandler implements HttpHandler {
      *
      * <p>Body: {@code {"rows": [ {<same fields as /import>}, … ]}}. The whole
      * batch lands in ONE multi-row INSERT under ONE tenant transaction (GUC set
-     * once), via {@link MemoryRepository#importBatch}. Per-row parse/validation
+     * once), via {@link MemoryImports#importBatch}. Per-row parse/validation
      * is identical to {@code /import}; a malformed row (missing field, bad
      * timestamp shape) fails the whole batch with a 400 BEFORE any row reaches
      * the repository (the client re-batches ≤ the per-write quota) — that part
@@ -797,7 +801,7 @@ public final class MemoryHandler implements HttpHandler {
         if (!(rowsObj instanceof List<?> rawRows)) {
             throw new IllegalArgumentException("field 'rows' must be a JSON array");
         }
-        List<MemoryRepository.ImportRow> rows = new ArrayList<>(rawRows.size());
+        List<MemoryImports.ImportRow> rows = new ArrayList<>(rawRows.size());
         for (Object o : rawRows) {
             if (!(o instanceof Map<?, ?> rm)) {
                 throw new IllegalArgumentException("each element of 'rows' must be an object");
@@ -807,9 +811,9 @@ public final class MemoryHandler implements HttpHandler {
             rows.add(parseImportRow(row));
         }
 
-        List<MemoryRepository.ImportRow> valid = new ArrayList<>(rows.size());
+        List<MemoryImports.ImportRow> valid = new ArrayList<>(rows.size());
         List<String> skipped = new ArrayList<>();
-        for (MemoryRepository.ImportRow r : rows) {
+        for (MemoryImports.ImportRow r : rows) {
             Integer ttl = r.ttlDays();
             if (ttl != null && ttl <= 0) {
                 skipped.add(r.project() + "/" + r.title());
@@ -824,7 +828,7 @@ public final class MemoryHandler implements HttpHandler {
 
         fence.threadsBatch(ex, tenant, valid.stream()
             .map(r -> new IdentityFence.Entry(r.project(), r.title(), r.content())).toList());
-        int imported = repo.importBatch(tenant, valid);
+        int imported = imports.importBatch(tenant, valid);
         HttpUtil.send(ex, 200, json(Map.of(
             "imported", imported,
             "skipped_ttl_zero", skipped.size())));
@@ -893,7 +897,7 @@ public final class MemoryHandler implements HttpHandler {
     }
 
     /** Parse + validate one import row (shared by /import and /import_batch). */
-    private MemoryRepository.ImportRow parseImportRow(Map<String, Object> body) {
+    private MemoryImports.ImportRow parseImportRow(Map<String, Object> body) {
         String project  = requireString(body, "project");
         String title    = requireString(body, "title");
         String content  = requireString(body, "content");
@@ -931,7 +935,7 @@ public final class MemoryHandler implements HttpHandler {
             }
         }
 
-        return new MemoryRepository.ImportRow(project, title, content, tags, session,
+        return new MemoryImports.ImportRow(project, title, content, tags, session,
                                               agent, ttl, timestamp, accessCount, lastAccessed);
     }
 

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 package dev.nexus.service;
 
+import dev.nexus.service.db.MemoryImports;
 import dev.nexus.service.db.MemoryRepository;
 import dev.nexus.service.db.TenantScope;
 import dev.nexus.service.jooq.nexus.tables.records.MemoryRecord;
@@ -56,6 +57,7 @@ class MemoryRepositoryReplacesTest {
 
     PostgreSQLContainer<?> pg;
     MemoryRepository repo;
+    MemoryImports imports;
     TenantScope scope;
     com.zaxxer.hikari.HikariDataSource svcDs;
 
@@ -77,6 +79,7 @@ class MemoryRepositoryReplacesTest {
         svcDs = new com.zaxxer.hikari.HikariDataSource(cfg);
         scope = new TenantScope(svcDs);
         repo = new MemoryRepository(scope);
+        imports = new MemoryImports(scope);
     }
 
     @AfterAll
@@ -228,7 +231,7 @@ class MemoryRepositoryReplacesTest {
     @Test
     void aSummaryNamingAReplacedRowAndAnExpiredOne_isRefusedWhole_nothingMarked() {
         String t = tenant(); String p = project();
-        long expired = repo.importRow(t, p, "expired-note", "expired body", "a", null, null, 1, OLD, 0, null);
+        long expired = imports.importRow(t, p, "expired-note", "expired body", "a", null, null, 1, OLD, 0, null);
         assertThat(repo.expire(t).quarantinedIds()).containsExactly(expired);
         long replaced = put(t, p, "old-note", "old body", "a");
         replace(t, p, "new-note", "new", "x", "old-note");
@@ -244,7 +247,7 @@ class MemoryRepositoryReplacesTest {
     @Test
     void anExpiredRow_isStillSummarizedAndReaped() {
         String t = tenant(); String p = project();
-        long expired = repo.importRow(t, p, "expired-note", "expired body", "a", null, null, 1, OLD, 0, null);
+        long expired = imports.importRow(t, p, "expired-note", "expired body", "a", null, null, 1, OLD, 0, null);
         assertThat(repo.expire(t).quarantinedIds()).containsExactly(expired);
         assertThat(repo.listQuarantined(t, p).get(0).getTtlDays()).as("expiry keeps the ttl").isEqualTo(1);
 
@@ -382,7 +385,7 @@ class MemoryRepositoryReplacesTest {
     void replace_whenAQuarantinedRowHoldsTheNewTitle_isRefused_andItStaysQuarantined() {
         String t = tenant(); String p = project();
         put(t, p, "old", "old body", "a");
-        long id = repo.importRow(t, p, "new", "expired body", "a", null, null, 1, OLD, 0, null);
+        long id = imports.importRow(t, p, "new", "expired body", "a", null, null, 1, OLD, 0, null);
         assertThat(repo.expire(t).quarantinedIds()).containsExactly(id);
         List<Row> before = snapshot(t, p);
 
@@ -435,7 +438,7 @@ class MemoryRepositoryReplacesTest {
     @Test
     void refuses_aQuarantinedTarget_asMissingWouldHideIt() {
         String t = tenant(); String p = project();
-        long id = repo.importRow(t, p, "expired-note", "expired body", "a", null, null, 1, OLD, 0, null);
+        long id = imports.importRow(t, p, "expired-note", "expired body", "a", null, null, 1, OLD, 0, null);
         assertThat(repo.expire(t).quarantinedIds()).containsExactly(id);
         assertThat(live(t, p, "expired-note")).as("hidden from reads").isEmpty();
         assertRefused(t, p, "expired-note", "quarantined", IllegalStateException.class);
@@ -558,7 +561,7 @@ class MemoryRepositoryReplacesTest {
     @Test
     void anAuditTagAndAQuarantineAndAMatchingTitle_areCheckedInOrder_andOneMessageIsGiven() {
         String t = tenant(); String p = project();
-        long id = repo.importRow(t, p, "critique-q", "b", "gate", null, null, 1, OLD, 0, null);
+        long id = imports.importRow(t, p, "critique-q", "b", "gate", null, null, 1, OLD, 0, null);
         assertThat(repo.expire(t).quarantinedIds()).containsExactly(id);
         // Quarantine is reported first: restoring is the writer's next step, not an audit lecture.
         assertRefused(t, p, "critique-q", "quarantined", IllegalStateException.class);
