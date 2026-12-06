@@ -278,6 +278,103 @@ class Rdr229P41Step4WritersTest {
         assertThat(registryRows).as("non-vacuity: the registry rows are there").isEqualTo(2);
     }
 
+    // -- the document move, the keep expressions, the import load ---------------------------------------------------------------
+
+    /**
+     * RDR-254's document move after step 4: S moves onto a URI T holds, so T is absorbed into S and S's aspect rows follow (moveAspects) and T's highlights row is
+     * re-keyed to S (rekeyHighlights). Rows seeded by id alone, the writers under test being CatalogMoves'.
+     */
+    @Test
+    void theDocumentMoveMovesAspectsAndRekeysHighlightsByTheCollectionId() {
+        var repo = new CatalogRepository(world.scope, (Gate3) () -> true, LatchedRename.guard());
+        repo.upsertOwner(TENANT, Map.of("tumbler_prefix", "5.1", "name", "curator-s4w", "owner_type", "curator"));
+        for (int i = 1; i <= 2; i++) {
+            Map<String, Object> d = new LinkedHashMap<>();
+            d.put("tumbler", "5.1." + i);
+            d.put("title", "doc " + i);
+            d.put("physical_collection", C1);
+            d.put("source_uri", i == 1 ? "file:///s/old.md" : "file:///t/new.md");
+            d.put("file_path", i == 1 ? "/s/old.md" : "/t/new.md");
+            d.put("content_type", "knowledge");
+            repo.upsertDocument(TENANT, d);
+        }
+        world.su(ctx -> {
+            ctx.execute("insert into nexus.document_aspects (tenant_id, collection_id, source_path, extracted_at, model_version, extractor_name, source_uri, doc_id)"
+                + " values (?, ?, '/s/old.md', now(), 'v1', 'ex', 'file:///s/old.md', '5.1.1')", TENANT, c1);
+            ctx.execute("insert into nexus.document_highlights (tenant_id, doc_id, source_uri, collection_id, ingested_at, highlights_md, mentions_md)"
+                + " values (?, '5.1.2', 'file:///t/new.md', ?, now(), 'hl', '')", TENANT, c1);
+            return null;
+        });
+        new dev.nexus.service.db.CatalogMoves(repo).moveDocument(TENANT, "5.1.1", "file:///t/new.md", "/t/new.md", false);
+        Map<String, Long> aspectIds = world.su(ctx -> {
+            Map<String, Long> m = new LinkedHashMap<>();
+            ctx.select(DOCUMENT_ASPECTS.SOURCE_URI, DOCUMENT_ASPECTS.COLLECTION_ID).from(DOCUMENT_ASPECTS).where(DOCUMENT_ASPECTS.TENANT_ID.eq(TENANT))
+                .and(DOCUMENT_ASPECTS.DOC_ID.eq("5.1.1")).fetch().forEach(r -> m.put(r.value1(), r.value2()));
+            return m;
+        });
+        assertThat(aspectIds).as("S's aspect row follows the move, on its own collection id").containsEntry("file:///t/new.md", c1);
+        Map<String, Long> highlightIds = world.su(ctx -> {
+            Map<String, Long> m = new LinkedHashMap<>();
+            ctx.select(DOCUMENT_HIGHLIGHTS.DOC_ID, DOCUMENT_HIGHLIGHTS.COLLECTION_ID).from(DOCUMENT_HIGHLIGHTS).where(DOCUMENT_HIGHLIGHTS.TENANT_ID.eq(TENANT))
+                .and(DOCUMENT_HIGHLIGHTS.DOC_ID.in("5.1.1", "5.1.2")).fetch().forEach(r -> m.put(r.value1(), r.value2()));
+            return m;
+        });
+        assertThat(highlightIds).as("T's highlights row is re-keyed to S, on the collection id").containsEntry("5.1.1", c1);
+    }
+
+    /** The CatalogIdStamps.keepDocumentId(gate3) UPDATEs through their public callers: the trash, the alias, the index-run stamp. */
+    @Test
+    void theKeepDocumentIdUpdatesRunAfterStep4() {
+        var repo = new CatalogRepository(world.scope, (Gate3) () -> true, LatchedRename.guard());
+        for (int i = 1; i <= 3; i++) {
+            Map<String, Object> d = new LinkedHashMap<>();
+            d.put("tumbler", "6.1." + i);
+            d.put("title", "doc " + i);
+            d.put("physical_collection", C1);
+            repo.upsertDocument(TENANT, d);
+        }
+        assertThat(repo.setAlias(TENANT, "6.1.2", "6.1.1")).isEqualTo(1);
+        repo.beginIndexRun(TENANT, "6.1.1", "hash-1", "run-1", C1);
+        assertThat(repo.deleteDocument(TENANT, "6.1.3")).isEqualTo(1);
+        Map<String, Long> ids = world.su(ctx -> {
+            Map<String, Long> m = new LinkedHashMap<>();
+            ctx.select(CATALOG_DOCUMENTS.TUMBLER, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID).from(CATALOG_DOCUMENTS).where(CATALOG_DOCUMENTS.TENANT_ID.eq(TENANT))
+                .and(CATALOG_DOCUMENTS.TUMBLER.like("6.1.%")).fetch().forEach(r -> m.put(r.value1(), r.value2()));
+            return m;
+        });
+        assertThat(ids).as("each updated row keeps its collection id").containsEntry("6.1.1", c1).containsEntry("6.1.2", c1).containsEntry("6.1.3", c1);
+    }
+
+    /**
+     * The tenant import load (TenantImportLoad's generic INSERT ... SELECT from the stage) into the store step 4 leaves: a tenant's aspects and highlights, written by id
+     * (the seed is typed, by id), export from it and restore into a second tenant of the same store.
+     */
+    @Test
+    void theImportLoadOfAspectsAndHighlightsMapsTheCollectionIdAfterStep4() throws Exception {
+        String src = "p41-s4w-imp-src";
+        String token = world.env.newTenant(src);
+        long srcColl = world.collection(src, C1);
+        world.su(ctx -> {
+            ctx.insertInto(CATALOG_DOCUMENTS).set(CATALOG_DOCUMENTS.TENANT_ID, src).set(CATALOG_DOCUMENTS.TUMBLER, "7.1.1").set(CATALOG_DOCUMENTS.TITLE, "d").execute();
+            ctx.execute("insert into nexus.document_aspects (tenant_id, collection_id, source_path, extracted_at, model_version, extractor_name, source_uri, doc_id)"
+                + " values (?, ?, '/i/a.md', now(), 'v1', 'ex', 'file:///i/a.md', '7.1.1')", src, srcColl);
+            ctx.execute("insert into nexus.document_highlights (tenant_id, doc_id, source_uri, collection_id, ingested_at, highlights_md, mentions_md)"
+                + " values (?, '7.1.1', 'file:///i/a.md', ?, now(), 'hl', '')", src, srcColl);
+            return null;
+        });
+        var file = world.env.export(token);
+        String dst = "p41-s4w-imp-dst";
+        var end = world.env.restore(world.env.newTenant(dst), file);
+        assertThat(end.path("status").asText()).as(end.toString()).isEqualTo("committed");
+        long dstColl = world.su(ctx -> dev.nexus.service.db.CollectionIds.require(ctx, dst, C1));
+        Long aspectCid = world.su(ctx -> ctx.select(DOCUMENT_ASPECTS.COLLECTION_ID).from(DOCUMENT_ASPECTS).where(DOCUMENT_ASPECTS.TENANT_ID.eq(dst))
+            .fetchOne(DOCUMENT_ASPECTS.COLLECTION_ID));
+        Long highlightCid = world.su(ctx -> ctx.select(DOCUMENT_HIGHLIGHTS.COLLECTION_ID).from(DOCUMENT_HIGHLIGHTS).where(DOCUMENT_HIGHLIGHTS.TENANT_ID.eq(dst))
+            .fetchOne(DOCUMENT_HIGHLIGHTS.COLLECTION_ID));
+        assertThat(aspectCid).as("the aspect row is on the restored registry row's id").isEqualTo(dstColl);
+        assertThat(highlightCid).as("the highlights row is on the restored registry row's id").isEqualTo(dstColl);
+    }
+
     // -- bodies --------------------------------------------------------------------------------------------------------------------
 
     private static Map<String, Object> aspect(String collection, String path, String docId, String problem) {

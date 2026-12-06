@@ -181,6 +181,13 @@ The engine singleton lock (`EngineSingletonLock`, nexus-5tykh) is on by default 
 `NX_ENGINE_SINGLETON_LOCK=off` or a pooler is configured (`NX_PGBOUNCER_ADMIN_URL`, where the lock is skipped with a WARN). Where it is on, the check is the two rows of the one engine; a
 third row of another release is a second engine that opted out.
 
+## While the step-4 changesets apply
+
+The boot that applies vectors-094 drops the collection-name columns of the eleven step-4 tables one changeset at a time. A highlight insert that carries no collection
+(`HighlightNameFallback`) first probes `pg_attribute` for the name column and then writes; a `DROP COLUMN` that lands between the probe and the insert gives that one statement a
+single 42703 (`column "collection" of relation "document_highlights" does not exist`). It is expected and harmless: the client's retry finds the column gone and writes the id alone, so
+it needs no action and no retry in the engine. Any other 42703 on a step-4 table during or after that boot is a writer that still names a dropped column: stop and report it.
+
 ## The move is paged or failed
 
 The move's `on_complete` runs in one transaction and rolls back whole on any error, so a refusal changes nothing. The page
