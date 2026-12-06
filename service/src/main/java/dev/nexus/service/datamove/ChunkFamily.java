@@ -51,13 +51,15 @@ final class ChunkFamily {
 
     /**
      * True when a completion attempt of {@code move} waits for in-flight index builds instead of ending them: the name-key drop move
-     * ({@link NameKeyDropMove#LABEL}). Its {@code on_complete} names {@code nexus.chunks}, so {@link #touches} classes it as chunk-family,
-     * but its completion defers while any build runs (Sam 2026-11-23, T2 {@code nexus/sam-ruling-rdr229-drop-move-waits-for-id-builds-2026-11-24}:
-     * "Fix: wait, don't end"). The builds after gate 3 are id-index builds the reconciler keeps making, and ending one on every attempt
-     * throws an HNSW build away.
+     * ({@link NameKeyDropMove#LABEL}) and P4.1's drop move ({@link P41DropMove#LABEL}). Their {@code on_complete} names {@code nexus.chunks}, so
+     * {@link #touches} classes them as chunk-family, but their completion defers while any build runs (Sam 2026-11-23, T2
+     * {@code nexus/sam-ruling-rdr229-drop-move-waits-for-id-builds-2026-11-24}: "Fix: wait, don't end"; the row 23 ruling extends it to P4.1's drop,
+     * the move the RDR's own row 23 text names, nexus-p2m1x.35). The builds after gate 3 are id-index builds the reconciler keeps making, and ending
+     * one on every attempt throws an HNSW build away. Named by label, one by one, never by prefix: a move registered later under a prefix would
+     * wait without a decision that it should.
      */
     static boolean waitsForIndexBuilds(DataMove move) {
-        return NameKeyDropMove.LABEL.equals(move.label());
+        return NameKeyDropMove.LABEL.equals(move.label()) || P41DropMove.LABEL.equals(move.label());
     }
 
     /**

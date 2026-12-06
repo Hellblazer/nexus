@@ -62,13 +62,11 @@ import java.util.concurrent.TimeoutException;
  * refusal cannot be a store that was never healthy. Where a plant can be undone with a typed statement the test undoes it and expects the same pass to
  * register, so the plant alone is what held it back.
  *
- * <p><b>Two things this tree may lack, and what then fails.</b> {@code NonUniqueTwinCensus} is bob's class (A1, branch
- * {@code feature/nexus-p2m1x.35-a1-twin}); this tree carries a verbatim copy in its own commit, to be dropped when A1 lands. Until A1's twins
- * ({@code idx_catalog_documents_collection_id_live} and its sensitive twin, {@code idx_ta_tenant_by_source_id} in {@link IdUniqueIndexPass#SPECS}) are
- * in the tree, the census finds the catalog_documents name indexes without twins on the all-clear store, so the real pass's all-clear test fails on
- * {@link Cause#NON_UNIQUE_TWIN_MISSING} until A1 is merged; {@link #theAllClearStoreHoldsEveryPredicateThePassReads} says which predicate it is.
- * {@code NamePathRetired.PRESENT} (stage B, nexus-p2m1x.34) is not in this tree either: {@link P41DropPass.Builds} carries it as a boolean the
- * production wiring fills from the constant.
+ * <p><b>Two things this tree may lack.</b> {@code NonUniqueTwinCensus} is bob's class (A1, branch {@code feature/nexus-p2m1x.35-a1-twin}); this tree carries a
+ * verbatim copy in its own commit, to be dropped when A1 lands. A1 also adds the id twins ({@code idx_catalog_documents_collection_id_live} and its sensitive
+ * twin, {@code idx_ta_tenant_by_source_id}) to {@link IdUniqueIndexPass#SPECS}; until it does, the baseline here builds them itself, by the same names, columns
+ * and predicates ({@code createIndexIfNotExists}, so a tree with A1 builds them first and this is a no-op). {@code NamePathRetired.PRESENT} (stage B,
+ * nexus-p2m1x.34) is not in this tree either: {@link P41DropPass.Builds} carries it as a boolean the production wiring fills from the constant.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class P41DropPassIntegrationTest {
@@ -111,6 +109,10 @@ class P41DropPassIntegrationTest {
 
         P41DropPass pass(boolean namePathRetired, boolean b3Present, boolean armRequired) {
             return new P41DropPass(admin, VERSION, new P41DropPass.Builds(namePathRetired, b3Present), armRequired);
+        }
+
+        P41DropPass passWithEnv(java.util.function.Function<String, String> env) {
+            return new P41DropPass(admin, VERSION, new P41DropPass.Builds(true, true), env);
         }
 
         int rows() {
@@ -168,6 +170,17 @@ class P41DropPassIntegrationTest {
                 .on(DSL.table(DSL.name("nexus", "topic_assignments")), DSL.field(DSL.name("tenant_id")), DSL.field(DSL.name("assigned_by")),
                     DSL.field(DSL.name("source_collection_id")))
                 .execute();
+            // and likewise the two catalog_documents id twins A1 adds to IdUniqueIndexPass.SPECS (same names, columns and predicates), so the census finds every name index twinned
+            var documents = DSL.table(DSL.name("nexus", "catalog_documents"));
+            ctx.createIndexIfNotExists(DSL.name("idx_catalog_documents_collection_id_live"))
+                .on(documents, DSL.field(DSL.name("tenant_id")), DSL.field(DSL.name("physical_collection_id")))
+                .where(DSL.field(DSL.name("deleted_at")).isNull()).execute();
+            ctx.createIndexIfNotExists(DSL.name("idx_catalog_documents_collection_id_sensitive_live"))
+                .on(documents, DSL.field(DSL.name("tenant_id")), DSL.field(DSL.name("physical_collection_id")))
+                .where(DSL.field(DSL.name("sensitive"), Boolean.class).isTrue().and(DSL.field(DSL.name("deleted_at")).isNull())).execute();
+            // and the full, no-predicate twin of idx_catalog_documents_collection (tenant_id, physical_collection), for the readers that do not name deleted_at
+            ctx.createIndexIfNotExists(DSL.name("idx_catalog_documents_collection_id"))
+                .on(documents, DSL.field(DSL.name("tenant_id")), DSL.field(DSL.name("physical_collection_id"))).execute();
         }
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.createDatabase(su, CONTROL_DB);
@@ -260,7 +273,7 @@ class P41DropPassIntegrationTest {
         }
         var twins = NonUniqueTwinCensus.unsupported(s.ctx, NonUniqueTwinCensus.P41_FULL);
         if (!twins.isEmpty()) {
-            failing.add("NonUniqueTwinCensus.unsupported(P41_FULL) " + twins + " (bob's A1 twins are not in this tree until a1-twin is merged)");
+            failing.add("NonUniqueTwinCensus.unsupported(P41_FULL) " + twins + "");
         }
         assertThat(failing).as("the predicates the pass reads, on the store every refusal test starts from").isEmpty();
     }
@@ -652,5 +665,88 @@ class P41DropPassIntegrationTest {
             executor.shutdownNow();
         }
         assertRegisteredOnce(s, pass);
+    }
+
+    // ── the pci_ positive case, the arming setting, the log ──────────────────────────────────────────────
+
+    private static boolean namesCause(P41DropPass pass, Cause cause) {
+        return pass.lastRefusals().stream().anyMatch(r -> r.cause() == cause);
+    }
+
+    @Test
+    void aNamePredicatePciIndexWithAnIdTwinOnTheSameRelation_isNotRefused_andATwinOfAnotherCollectionDoesNotCount() throws Exception {
+        Store s = fresh();
+        String tenant = "p41-pass-pci";
+        String probe = StampMoveSeeds.collection(tenant, 1);
+        String other = StampMoveSeeds.collection(tenant, 2);   // two conformant names of different subjects: the registry's live tuple is unique
+        PgContainerHelper.insertCollection(s.ctx, tenant, probe, StampMoveSeeds.BGE);
+        PgContainerHelper.insertCollection(s.ctx, tenant, other, StampMoveSeeds.BGE);
+        long probeId = CollectionIds.require(s.ctx, tenant, probe);
+        long otherId = CollectionIds.require(s.ctx, tenant, other);
+        Table<?> chunks = DSL.table(DSL.name("nexus", "chunks"));
+        String nameIndex = "pci_000000000000000000000001";
+        String twin = "pci_000000000000000000000002";
+        s.ctx.createIndex(DSL.name(nameIndex)).on(chunks, DSL.field(DSL.name("tenant_id"))).where(DSL.field(DSL.name("collection"), String.class).eq(probe)).execute();
+        s.ctx.createIndex(DSL.name(twin)).on(chunks, DSL.field(DSL.name("tenant_id"))).where(DSL.field(DSL.name("collection_id"), Long.class).eq(otherId)).execute();
+        P41DropPass pass = s.pass();
+
+        assertRefused(s, pass, Cause.PCI_NAME_INDEX_WITHOUT_ID_TWIN, nameIndex);   // control: a twin of ANOTHER collection is not this collection's twin
+
+        PgContainerHelper.dropIndex(s.su, "nexus", twin);
+        s.ctx.createIndex(DSL.name(twin)).on(chunks, DSL.field(DSL.name("tenant_id"))).where(DSL.field(DSL.name("collection_id"), Long.class).eq(probeId)).execute();
+        assertThat(indexValid(s.ctx, twin)).as("non-vacuity: the id twin of the collection is VALID").isTrue();
+
+        pass.runOnce();
+        assertThat(namesCause(pass, Cause.PCI_NAME_INDEX_WITHOUT_ID_TWIN)).as("the name index has its id twin: it does not hold the registration back (%s)", pass.lastRefusals()).isFalse();
+    }
+
+    @Test
+    void anInvalidArmSettingRefuses_namingTheSetting_andAnUnsetOrValidOneDoesNot() throws Exception {
+        Store s = fresh();
+
+        P41DropPass bad = s.passWithEnv(name -> MoveArming.ENV.equals(name) ? "maybe" : null);
+        assertThat(bad.runOnce()).isEqualTo(Outcome.REFUSED);
+        assertThat(bad.lastRefusals()).anySatisfy(r -> {
+            assertThat(r.cause()).isEqualTo(Cause.ARM_SETTING_INVALID);
+            assertThat(r.detail()).contains(MoveArming.ENV).contains("maybe");
+        });
+        assertThat(s.rows()).as("a typo in the setting must not read as automatic").isZero();
+
+        P41DropPass on = s.passWithEnv(name -> MoveArming.ENV.equals(name) ? "on" : null);
+        on.runOnce();
+        assertThat(on.lastRefusals()).as("on, and no arm row").anySatisfy(r -> {
+            assertThat(r.cause()).isEqualTo(Cause.ARM_ROW_ABSENT);
+            assertThat(r.detail()).contains(P41DropMove.LABEL);
+        });
+        assertThat(s.rows()).as("on with no arm row registers nothing").isZero();
+
+        // last: with every other condition clear, an unset setting is off, so it registers the row and raises no arming refusal
+        P41DropPass unset = s.passWithEnv(name -> null);
+        unset.runOnce();
+        assertThat(unset.lastRefusals()).as("unset is off: no arming refusal").noneMatch(r -> r.cause() == Cause.ARM_SETTING_INVALID || r.cause() == Cause.ARM_ROW_ABSENT);
+    }
+
+    @Test
+    void aRefusalIsLoggedOncePerBoot_notOncePerTick() throws Exception {
+        Store s = fresh();
+        s.ctx.deleteFrom(LATCH).where(GATE.eq(CompletionCheck.GATE3)).execute();
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(P41DropPass.class);
+        var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            P41DropPass pass = s.pass();
+            for (int i = 0; i < 3; i++) {
+                assertThat(pass.runOnce()).isEqualTo(Outcome.REFUSED);
+            }
+            assertThat(appender.list.stream().filter(e -> e.getFormattedMessage().contains("cause=" + Cause.GATE3_NOT_LATCHED)).count())
+                .as("three ticks, one line for the cause").isEqualTo(1);
+            assertThat(appender.list).as("non-vacuity: the refusals were logged at all").anyMatch(e -> e.getFormattedMessage().contains("p41_drop_refused"));
+            s.pass().runOnce();
+            assertThat(appender.list.stream().filter(e -> e.getFormattedMessage().contains("cause=" + Cause.GATE3_NOT_LATCHED)).count())
+                .as("a new boot (a new pass) says it again").isEqualTo(2);
+        } finally {
+            logger.detachAppender(appender);
+        }
     }
 }

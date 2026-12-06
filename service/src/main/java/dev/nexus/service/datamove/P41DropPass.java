@@ -3,35 +3,82 @@
 package dev.nexus.service.datamove;
 
 import dev.nexus.service.db.AdminConnection;
+import dev.nexus.service.db.P41DropGuard;
+import dev.nexus.service.db.PgSession;
+import dev.nexus.service.db.SchemaMigrator;
+import org.jooq.DSLContext;
+import org.jooq.SQLDialect;
+import org.jooq.exception.DataAccessException;
+import org.jooq.impl.DSL;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Properties;
+import java.util.Set;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 
 /**
- * RDR-229 P4.1 (nexus-p2m1x.35), Phase B step 1: the engine pass that registers the irreversible drop move ({@link P41DropMove#LABEL}) once every
- * condition of the plan holds, and says which one does not when it refuses. <b>SKELETON, written only so that {@code P41DropPassIntegrationTest}
- * compiles: it never registers and never refuses.</b> linda replaces the body; the names below ({@link Outcome}, {@link Cause}, {@link Refusal},
- * {@link Builds}, the constructor, {@link #runOnce}, {@link #lastRefusals}) are the contract the test pins, and she changes them in the same commit as the
- * test if the real shape differs.
+ * RDR-229 P4.1 (nexus-p2m1x.35), Phase B step 1: the engine pass, after the engine serves, that registers the irreversible drop move
+ * ({@link P41DropMove#LABEL}) once every condition of the plan holds, and says which one does not when it refuses. It follows
+ * {@link NameKeyDropPass}: the admin connection, one registering INSERT ({@link P41DropMove#registerIfAbsent}, {@code ON CONFLICT (label) DO NOTHING}),
+ * the schema-migration lock yielded to, the same bounds, the same outcomes.
  *
- * <p>The contract the tests pin:
- * <ul>
- *   <li>{@link #runOnce()} is one tick: {@link Outcome#REGISTERED} when it inserted the row, {@link Outcome#PRESENT} when the row was already there,
- *       {@link Outcome#REFUSED} when a condition fails, {@link Outcome#FINISHED} once the row has been seen.</li>
- *   <li>Every failing condition of a tick is a {@link Refusal} in {@link #lastRefusals()} (all of them are evaluated; the first one found does not end the
- *       list), and each names its cause ({@link Cause}) and the thing at fault ({@link Refusal#detail()}: a changeset id, an index, a constraint, a table,
- *       a move label), so an operator reads what to fix.</li>
- *   <li>Every condition is read from the database on the admin connection, except the two build facts of {@link Builds} (constants compiled into the
- *       engine, injected so a test can plant their absence) and the arming setting ({@code armRequired}, {@link MoveArming}).</li>
- * </ul>
+ * <p><b>The conditions</b> ({@link P41DropConditions}, one {@link Cause} each) are read on the admin connection in the transaction that registers, after
+ * {@link P41DropGuard#lockRegistration}: the rollback guards (the operator down-step and re-add, the vectors-068 rollbacks) take the same lock first and
+ * look for the row, so a guard that saw no row cannot commit its DROP CONSTRAINTs after this registration, and the pass cannot read its conditions under
+ * a down-step that has not committed. The lock wait is bounded ({@link #LOCK_TIMEOUT_MS}); a guard holding it ends the tick as {@link Outcome#FAILED} and
+ * the next tick tries again. Every failing condition is a {@link Refusal} in {@link #lastRefusals()} (all of them are evaluated; the first one found does
+ * not end the list), naming its cause and the thing at fault, and is logged once per boot (cause and detail), so an operator reads what to fix without a
+ * line per tick.
+ *
+ * <p><b>The two build facts</b> ({@link Builds}) are constants compiled into the engine, read through the constructor: {@code NamePathRetired.PRESENT}
+ * (P4.0 stage B) and the B3 requirements. <b>The arming setting</b> ({@link MoveArming}) is validated when the pass is built: a value that is neither on
+ * nor off makes every tick refuse with {@link Cause#ARM_SETTING_INVALID}, because off is the dangerous direction and a typo must not read as "automatic".
+ *
+ * <p><b>Once the row exists</b>, however it got there, the pass is {@link Outcome#FINISHED} and later ticks open no connection (until the engine restarts).
+ * A row already there is found before any condition is read: the conditions are about registering, and after the move completes several of them
+ * (the name columns, their CHECKs and indexes) no longer hold by design.
  */
-public final class P41DropPass {
+public final class P41DropPass implements AutoCloseable {
+
+    private static final Logger log = LoggerFactory.getLogger(P41DropPass.class);
 
     /** The backend's {@code application_name}. */
     public static final String APPLICATION_NAME = "nexus-rdr229-p41-drop-pass";
+    static final Duration PERIOD = Duration.ofSeconds(10);
+    /** A tick that refused reads about forty catalog queries; the next one is this far off. */
+    static final Duration REFUSED_POLL = Duration.ofMinutes(1);
+    static final int STATEMENT_TIMEOUT_MS = 10_000;
+    static final int LOCK_TIMEOUT_MS = 5_000;
+    static final String SOCKET_TIMEOUT_SECONDS = "60";
 
     /** What one tick did. */
-    public enum Outcome { WAITING, MIGRATING, REFUSED, REGISTERED, PRESENT, FINISHED, FAILED }
+    public enum Outcome {
+        /** Reserved for a pass that has nothing to read yet. */
+        WAITING,
+        /** A schema migration holds its lock, or the lock could not be read: nothing was registered. */
+        MIGRATING,
+        /** A condition fails ({@link #lastRefusals()} says which): nothing was registered. */
+        REFUSED,
+        /** This tick inserted the row. */
+        REGISTERED,
+        /** The row was already there (an earlier boot, a peer engine). */
+        PRESENT,
+        /** An earlier tick of this pass saw the row: nothing was done and no connection opened. */
+        FINISHED,
+        /** The database could not be reached, the registration lock was held past its bound, or a read failed: the next tick tries again. */
+        FAILED
+    }
 
     /** Why a tick registered nothing: one value per condition of the plan (design section 6 step 1 and the amendments that name Phase B). */
     public enum Cause {
@@ -47,6 +94,8 @@ public final class P41DropPass {
         B3_CONSTANT_ABSENT,
         /** The arming changeset is not in {@code databasechangelog}. */
         ARMING_CHANGESET_UNRECORDED,
+        /** {@code NX_IRREVERSIBLE_MOVE_ARM_REQUIRED} is neither on nor off; the detail carries the message. */
+        ARM_SETTING_INVALID,
         /** The deploy setting requires an arm row and {@code nexus.irreversible_move_arms} has none for the move. */
         ARM_ROW_ABSENT,
         /** {@code IdUniqueIndexPass.allValid} is false; the detail names the spec. */
@@ -78,26 +127,192 @@ public final class P41DropPass {
      */
     public record Builds(boolean namePathRetired, boolean b3Present) { }
 
+    private final AdminConnection admin;
     private final String engineVersion;
+    private final Builds builds;
+    private final boolean armRequired;
+    private final String armSettingError;   // null: the setting reads
+    private final int lockTimeoutMs;
+    private final Object passLock = new Object();
+    private boolean finished;   // guarded by passLock
+    private volatile List<Refusal> lastRefusals = List.of();
+    private final Set<String> logged = new HashSet<>();   // guarded by passLock
+    private ScheduledExecutorService scheduler;   // guarded by this
 
     /**
      * @param builds the build constants
      * @param armRequired the deploy setting ({@link MoveArming#armRequired()}): when true the pass also requires an arm row for {@link P41DropMove#LABEL}
      */
     public P41DropPass(AdminConnection admin, String engineVersion, Builds builds, boolean armRequired) {
-        Objects.requireNonNull(admin, "admin");
-        Objects.requireNonNull(builds, "builds");
+        this(admin, engineVersion, builds, armRequired, null, LOCK_TIMEOUT_MS);
+    }
+
+    /**
+     * As above, with the setting read from {@code env} now: a value that is neither on nor off is not thrown but kept, and every tick refuses with
+     * {@link Cause#ARM_SETTING_INVALID} (the engine keeps serving; the drop is held until an operator fixes the deploy value). Production passes
+     * {@code System::getenv}.
+     */
+    public P41DropPass(AdminConnection admin, String engineVersion, Builds builds, Function<String, String> env) {
+        this(admin, engineVersion, builds, armRequiredOrFalse(env), armSettingError(env), LOCK_TIMEOUT_MS);
+    }
+
+    private P41DropPass(AdminConnection admin, String engineVersion, Builds builds, boolean armRequired, String armSettingError, int lockTimeoutMs) {
+        this.admin = Objects.requireNonNull(admin, "admin");
+        this.builds = Objects.requireNonNull(builds, "builds");
         P41DropMove.changesetId(engineVersion);   // refused now, not at the first tick
         this.engineVersion = engineVersion;
+        this.armRequired = armRequired;
+        this.armSettingError = armSettingError;
+        this.lockTimeoutMs = lockTimeoutMs;
     }
 
-    /** One tick, now. SKELETON: registers nothing. */
+    private static boolean armRequiredOrFalse(Function<String, String> env) {
+        try {
+            return MoveArming.armRequired(env);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    private static String armSettingError(Function<String, String> env) {
+        try {
+            MoveArming.armRequired(env);
+            return null;
+        } catch (IllegalArgumentException e) {
+            return e.getMessage();
+        }
+    }
+
+    /**
+     * The production pass, started: the build constants {@code namePathRetired} and {@code b3Present} (the caller reads them from the engine's
+     * constants), the arming setting from the process environment. Never throws; null when it could not start.
+     */
+    public static P41DropPass startForEngine(AdminConnection admin, String engineVersion, Builds builds) {
+        try {
+            var pass = new P41DropPass(admin, engineVersion == null || engineVersion.isBlank() ? "dev" : engineVersion, builds, System::getenv);
+            pass.start();
+            return pass;
+        } catch (VirtualMachineError e) {
+            throw e;
+        } catch (Throwable e) {
+            log.error("event=p41_drop_pass_not_started cause=\"{}\"", e.toString(), e);
+            return null;
+        }
+    }
+
+    /** Starts the production schedule: the first tick at once, then {@link #PERIOD} after a tick that did not refuse and {@link #REFUSED_POLL} after one that did. Never throws into the executor. */
+    public synchronized void start() {
+        if (scheduler != null) {
+            return;
+        }
+        scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "p41-drop-pass");
+            t.setDaemon(true);
+            return t;
+        });
+        scheduler.schedule(this::pacedTick, 0, TimeUnit.MILLISECONDS);
+    }
+
+    private void pacedTick() {
+        Duration next = PERIOD;
+        try {
+            Outcome outcome = runOnce();
+            if (outcome == Outcome.REFUSED) {
+                next = REFUSED_POLL;
+            } else if (outcome == Outcome.FINISHED) {
+                return;   // the row exists: nothing more to do until the engine restarts
+            }
+        } catch (VirtualMachineError e) {
+            throw e;
+        } catch (Throwable e) {
+            log.warn("event=p41_drop_pass_failed cause=\"{}\"", e.toString());
+        }
+        synchronized (this) {
+            if (scheduler != null) {
+                try {
+                    scheduler.schedule(this::pacedTick, next.toMillis(), TimeUnit.MILLISECONDS);
+                } catch (java.util.concurrent.RejectedExecutionException closed) {
+                    // close() shut the scheduler down between the check and the call
+                }
+            }
+        }
+    }
+
+    @Override
+    public synchronized void close() {
+        if (scheduler != null) {
+            scheduler.shutdownNow();
+            scheduler = null;
+        }
+    }
+
+    /** One tick, now. */
     public Outcome runOnce() {
-        return Outcome.WAITING;
+        synchronized (passLock) {
+            if (finished) {
+                return Outcome.FINISHED;
+            }
+            Properties props = new Properties();
+            props.setProperty("user", admin.user());
+            props.setProperty("password", admin.password());
+            props.setProperty("ApplicationName", APPLICATION_NAME);
+            props.setProperty("connectTimeout", "10");
+            props.setProperty("loginTimeout", "30");
+            props.setProperty("socketTimeout", SOCKET_TIMEOUT_SECONDS);
+            props.setProperty("tcpKeepAlive", "true");
+            try (Connection conn = DriverManager.getConnection(admin.url(), props)) {
+                conn.setAutoCommit(false);   // one transaction: the bounds are transaction-local, the registration lock is a transaction lock, and a close before the commit rolls back
+                DSLContext ctx = DSL.using(conn, SQLDialect.POSTGRES);
+                PgSession.setStatementAndLockBounds(ctx, STATEMENT_TIMEOUT_MS, lockTimeoutMs);
+                boolean migrating;
+                try {
+                    migrating = SchemaMigrator.migrationLockHolderPid(ctx) >= 0;
+                } catch (DataAccessException e) {
+                    log.warn("event=p41_drop_pass_skipped reason=migration_lock_unread cause=\"{}\"", e.toString());
+                    return Outcome.MIGRATING;
+                }
+                if (migrating) {
+                    log.info("event=p41_drop_pass_skipped reason=migration_in_progress key={}", SchemaMigrator.MIGRATION_ADVISORY_LOCK_KEY);
+                    return Outcome.MIGRATING;
+                }
+                if (P41DropConditions.moveState(ctx, P41DropMove.LABEL) != 0) {
+                    finished = true;   // the row exists, by an earlier boot or a peer engine
+                    lastRefusals = List.of();
+                    return Outcome.PRESENT;
+                }
+                P41DropGuard.lockRegistration(ctx);   // before the conditions: a down-step that has not committed is waited for, and one that has is read
+                List<Refusal> refusals = P41DropConditions.evaluate(ctx, builds, armRequired, armSettingError);
+                lastRefusals = refusals;
+                if (!refusals.isEmpty()) {
+                    logRefusals(refusals);
+                    conn.rollback();
+                    return Outcome.REFUSED;
+                }
+                boolean inserted = P41DropMove.registerIfAbsent(ctx, engineVersion);
+                conn.commit();
+                finished = true;
+                if (inserted) {
+                    log.info("event=p41_drop_registered label={} engine_version={}", P41DropMove.LABEL, engineVersion);
+                }
+                return inserted ? Outcome.REGISTERED : Outcome.PRESENT;
+            } catch (SQLException | DataAccessException e) {
+                log.warn("event=p41_drop_pass_failed cause=\"{}\"", e.toString());
+                return Outcome.FAILED;
+            }
+        }
     }
 
-    /** The conditions that failed on the last tick, in {@link Cause} order; empty after a tick that registered or found the row. SKELETON: always empty. */
+    /** One WARN per cause and detail per boot; the later ticks that find the same thing log nothing. */
+    private void logRefusals(List<Refusal> refusals) {
+        for (Refusal r : refusals) {
+            if (logged.add(r.cause() + "|" + r.detail())) {
+                log.warn("event=p41_drop_refused cause={} detail=\"{}\"", r.cause(), r.detail().replace('"', '\''));
+            }
+        }
+    }
+
+    /** The conditions that failed on the last tick, in {@link Cause} order; empty after a tick that registered or found the row. */
     public List<Refusal> lastRefusals() {
-        return List.of();
+        return lastRefusals;
     }
 }
