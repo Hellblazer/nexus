@@ -69,7 +69,7 @@ final class ChunkFamily {
 
     /**
      * True for the P4.1 id NOT NULL moves: chunk-family by their driving table ({@code catalog_document_chunks}, {@code chunk_orphaned_at},
-     * {@code topic_assignments}), but their completion is the validation of a CHECK of that one table. {@code VALIDATE CONSTRAINT} takes SHARE UPDATE
+     * {@code topic_assignments}), but their completion is the validation of a CHECK of that one table. the validating statement takes SHARE UPDATE
      * EXCLUSIVE on it, the mode {@code CREATE INDEX CONCURRENTLY} takes on the table it indexes, and that mode conflicts with itself. So the validation
      * conflicts with no build on a chunk leaf ({@code pci_...} indexes a leaf, a different relation) and has nothing to end there or wait for (A1 fix
      * round, review S5; Sam 2026-11-23: do not end a build that is not in the way). It does conflict with the builds of {@link IdUniqueIndexPass}
