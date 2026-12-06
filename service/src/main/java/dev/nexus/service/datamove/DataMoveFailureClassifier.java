@@ -147,6 +147,10 @@ final class DataMoveFailureClassifier {
      * @param recorded the chunk errors the run recorded since the pass began (empty outside a CALL)
      * @param detail   the worker's own account of the failure, used where the stage says nothing more precise
      */
+    static Verdict classify(String label, Stage stage, SQLException raised, List<DataMoveRuns.RunError> recorded, String detail) {
+        return classify(stage, raised, recorded, detail);   // red stub: the label is not read yet
+    }
+
     static Verdict classify(Stage stage, SQLException raised, List<DataMoveRuns.RunError> recorded, String detail) {
         // the SQLSTATE a decision rests on is the recorded chunk error's when there is one (byRecorded), else what was raised
         return decide(stage, raised, recorded, detail).resting(raised == null ? null : raised.getSQLState());

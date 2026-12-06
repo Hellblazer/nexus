@@ -125,6 +125,10 @@ final class MoveRetryPolicy {
         private final Map<String, Run> byLabel = new ConcurrentHashMap<>();
 
         /** Records the transient that made the row's count {@code retries}; {@code bound} is whether it is a bound failure. */
+        Step record(String label, int retries, boolean bound, boolean immediate) {
+            return record(label, retries, bound);   // red stub: immediate is not read yet
+        }
+
         Step record(String label, int retries, boolean bound) {
             Step[] out = new Step[1];
             byLabel.compute(label, (k, prior) -> {
