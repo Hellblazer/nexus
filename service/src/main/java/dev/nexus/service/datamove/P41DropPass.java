@@ -115,7 +115,9 @@ public final class P41DropPass implements AutoCloseable {
         /** A W-B name-from-id trigger of one of the 15 tables is missing. */
         W_B_TRIGGER_MISSING,
         /** {@code rdr229-reembed-source-model} is not complete (it reads the columns step 4 drops). */
-        REEMBED_MOVE_INCOMPLETE
+        REEMBED_MOVE_INCOMPLETE,
+        /** The drop move's row exists, is not complete, and its {@code on_complete} does not read {@value P41DropBuilds#SETTING}: a row an older build registered, gated by nothing. */
+        ROW_TEXT_LACKS_BUILDS_GATE
     }
 
     /** One failing condition: its cause, and the changeset, index, constraint, trigger, table or move that is at fault. */
@@ -275,7 +277,18 @@ public final class P41DropPass implements AutoCloseable {
                     log.info("event=p41_drop_pass_skipped reason=migration_in_progress key={}", SchemaMigrator.MIGRATION_ADVISORY_LOCK_KEY);
                     return Outcome.MIGRATING;
                 }
-                if (P41DropConditions.moveState(ctx, P41DropMove.LABEL) != 0) {
+                int rowState = P41DropConditions.moveState(ctx, P41DropMove.LABEL);
+                if (rowState == 1 && !rowTextCarriesTheBuildsGate(ctx)) {
+                    // registerIfAbsent is ON CONFLICT DO NOTHING: a row a build without the gate registered keeps its text for ever, and its worker runs that
+                    // text. The pass does not call that row armed; it says so, every boot, until an operator supersedes it (runbook, "a row registered before the gate").
+                    List<Refusal> refusals = List.of(new Refusal(Cause.ROW_TEXT_LACKS_BUILDS_GATE, P41DropMove.LABEL
+                        + " exists and is not complete, and its on_complete does not read " + P41DropBuilds.SETTING + ": no worker's build is checked before it runs"));
+                    lastRefusals = refusals;
+                    logRefusals(refusals);
+                    conn.rollback();
+                    return Outcome.REFUSED;
+                }
+                if (rowState != 0) {
                     finished = true;   // the row exists, by an earlier boot or a peer engine
                     lastRefusals = List.of();
                     return Outcome.PRESENT;
@@ -300,6 +313,13 @@ public final class P41DropPass implements AutoCloseable {
                 return Outcome.FAILED;
             }
         }
+    }
+
+    /** Whether the stored {@code on_complete} of the drop move's row reads the setting a declaring worker grants (the text is what every worker runs). */
+    private static boolean rowTextCarriesTheBuildsGate(DSLContext ctx) {
+        String text = ctx.select(dev.nexus.service.jooq.nexus.Tables.DATA_MOVES.ON_COMPLETE).from(dev.nexus.service.jooq.nexus.Tables.DATA_MOVES)
+            .where(dev.nexus.service.jooq.nexus.Tables.DATA_MOVES.LABEL.eq(P41DropMove.LABEL)).fetchOne(dev.nexus.service.jooq.nexus.Tables.DATA_MOVES.ON_COMPLETE);
+        return text != null && text.contains(P41DropBuilds.SETTING);
     }
 
     /** One WARN per cause and detail per boot; the later ticks that find the same thing log nothing. */

@@ -311,6 +311,33 @@ class P41DropPassIntegrationTest {
         assertThat(s.rows()).as("once only (ON CONFLICT (label) DO NOTHING)").isEqualTo(1);
     }
 
+    /**
+     * Arming requires the gate in the row's text (review 0d32958a77 M5): {@code registerIfAbsent} is ON CONFLICT DO NOTHING, so a row registered by a
+     * build whose {@code on_complete} lacked item 0 keeps that text, and its worker runs it. A pass that finds such a row, not complete, refuses and logs;
+     * it does not call the row armed. A row whose text carries the gate is found as before.
+     */
+    @Test
+    void anExistingOpenRowWhoseTextLacksTheBuildsGate_isRefusedAndNeverCalledPresent() throws Exception {
+        Store s = fresh();
+        assertRegisteredOnce(s, s.pass());
+        String gated = s.ctx.select(DATA_MOVES.ON_COMPLETE).from(DATA_MOVES).where(DATA_MOVES.LABEL.eq(P41DropMove.LABEL)).fetchOne(DATA_MOVES.ON_COMPLETE);
+        assertThat(gated).as("non-vacuity: the registered text reads the setting").contains(P41DropBuilds.SETTING);
+        s.ctx.update(DATA_MOVES).set(DATA_MOVES.ON_COMPLETE, gated.replace(P41DropBuilds.SETTING, "nexus.some_other_setting"))
+            .where(DATA_MOVES.LABEL.eq(P41DropMove.LABEL)).execute();
+
+        P41DropPass pass = s.pass();
+        assertThat(pass.runOnce()).as("an open row with no gate in its text").isEqualTo(Outcome.REFUSED);
+        assertThat(pass.lastRefusals()).extracting(P41DropPass.Refusal::cause).containsExactly(Cause.ROW_TEXT_LACKS_BUILDS_GATE);
+        assertThat(pass.runOnce()).as("and it stays refused: the pass is not finished").isEqualTo(Outcome.REFUSED);
+
+        s.ctx.update(DATA_MOVES).set(DATA_MOVES.ON_COMPLETE, gated).where(DATA_MOVES.LABEL.eq(P41DropMove.LABEL)).execute();
+        assertThat(s.pass().runOnce()).as("with the gate in the text it is the row it always was").isEqualTo(Outcome.PRESENT);
+
+        s.ctx.update(DATA_MOVES).set(DATA_MOVES.ON_COMPLETE, "select 1").set(DATA_MOVES.COMPLETED_AT, java.time.OffsetDateTime.now())
+            .where(DATA_MOVES.LABEL.eq(P41DropMove.LABEL)).execute();
+        assertThat(s.pass().runOnce()).as("a complete row has nothing left to gate").isEqualTo(Outcome.PRESENT);
+    }
+
     @Test
     void theLabelIsTheOneEveryRollbackGuardRefusesOn() {
         assertThat(P41DropMove.LABEL).as("Phase B accept line: the guards in vectors-068, the down-step and the re-add match this label exactly")
