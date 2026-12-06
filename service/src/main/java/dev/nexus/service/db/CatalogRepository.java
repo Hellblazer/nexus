@@ -11480,19 +11480,23 @@ public final class CatalogRepository {
         ctx.select(DSL.function("pg_advisory_xact_lock_shared", Object.class,
                    DSL.function("hashtext", Integer.class, DSL.val(reembedGuardKey(tenant)))))
            .fetch();
-        var held = ctx.select(REEMBED_JOBS.JOB_ID, REEMBED_JOBS.STATE, REEMBED_JOBS.SOURCE_COLLECTION,
-                REEMBED_JOBS.TARGET_COLLECTION)
+        // the job's two ends are its ids; the message names each by the registry's label of its id (the stand-in for a deleted collection)
+        var sourceLabel = LedgerLabels.label(tenant, REEMBED_JOBS.SOURCE_COLLECTION_ID);
+        var targetLabel = LedgerLabels.label(tenant, REEMBED_JOBS.TARGET_COLLECTION_ID);
+        var held = ctx.select(REEMBED_JOBS.JOB_ID, REEMBED_JOBS.STATE, sourceLabel, targetLabel,
+                REEMBED_JOBS.SOURCE_COLLECTION_ID, REEMBED_JOBS.TARGET_COLLECTION_ID)
             .from(REEMBED_JOBS)
             .where(REEMBED_JOBS.TENANT_ID.eq(tenant))
             .and(REEMBED_JOBS.STATE.in(ReembedJobRepository.LOCK_STATES))
-            .and(ReembedJobHold.holding(ctx, tenant, from, to))
+            .and(ReembedJobHold.holding(ctx, tenant, from, to).or(ReembedJobHold.holdingUnstamped(ctx, from, to)))
             .orderBy(REEMBED_JOBS.STARTED_AT, REEMBED_JOBS.JOB_ID)
             .limit(1)
             .fetchOne();
         if (held != null) {
             throw new CollectionHeldByReembedJob("cannot " + verb + " " + from + " to " + to + ": re-embed job "
-                + held.value1() + " (" + held.value2() + ") is moving documents from " + held.value3() + " to "
-                + held.value4() + ". Abort or finish the job first.", held.value1());
+                + held.value1() + " (" + held.value2() + ") is moving documents from "
+                + LedgerLabels.shown(held.value3(), held.value5()) + " to " + LedgerLabels.shown(held.value4(), held.value6())
+                + ". Abort or finish the job first.", held.value1());
         }
     }
 

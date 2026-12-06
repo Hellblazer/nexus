@@ -5,6 +5,7 @@ package dev.nexus.service.db;
 import org.jooq.Condition;
 import org.jooq.DSLContext;
 import org.jooq.Field;
+import org.jooq.impl.DSL;
 
 
 import static dev.nexus.service.jooq.nexus.Tables.REEMBED_JOBS;
@@ -30,6 +31,35 @@ final class ReembedJobHold {
         Field<Long> fromId = CollectionIds.idOf(tenant, from);
         Field<Long> toId = CollectionIds.idOf(tenant, to);
         return REEMBED_JOBS.SOURCE_COLLECTION_ID.in(fromId, toId).or(REEMBED_JOBS.TARGET_COLLECTION_ID.in(fromId, toId));
+    }
+
+    /**
+     * The name arm for a job whose id twin is not stamped yet: only while the name columns exist (before P4.1's step 4), a job end with no id is
+     * held by its stored name. The id arm ({@link #holding}) alone would miss such a job on a store whose stamp has not reached it, and a rename
+     * would be let through. The columns are named untyped, as the typed references go with them, and they are probed in the statement's own
+     * transaction; once they are gone this is {@code false}.
+     */
+    static Condition holdingUnstamped(DSLContext ctx, String from, String to) {
+        if (!nameColumnsExist(ctx)) {
+            return DSL.falseCondition();
+        }
+        Field<String> sourceName = DSL.field(DSL.name("nexus", "reembed_jobs", "source_collection"), String.class);
+        Field<String> targetName = DSL.field(DSL.name("nexus", "reembed_jobs", "target_collection"), String.class);
+        return REEMBED_JOBS.SOURCE_COLLECTION_ID.isNull().and(sourceName.in(from, to))
+            .or(REEMBED_JOBS.TARGET_COLLECTION_ID.isNull().and(targetName.in(from, to)));
+    }
+
+    private static boolean nameColumnsExist(DSLContext ctx) {
+        var a = DSL.table(DSL.name("pg_catalog", "pg_attribute")).as("a");
+        var c = DSL.table(DSL.name("pg_catalog", "pg_class")).as("c");
+        var n = DSL.table(DSL.name("pg_catalog", "pg_namespace")).as("n");
+        return ctx.fetchExists(DSL.selectOne().from(a)
+            .join(c).on(DSL.field(DSL.name("c", "oid")).eq(DSL.field(DSL.name("a", "attrelid"))))
+            .join(n).on(DSL.field(DSL.name("n", "oid")).eq(DSL.field(DSL.name("c", "relnamespace"))))
+            .where(DSL.field(DSL.name("n", "nspname"), String.class).eq("nexus"))
+            .and(DSL.field(DSL.name("c", "relname"), String.class).eq("reembed_jobs"))
+            .and(DSL.field(DSL.name("a", "attname"), String.class).eq("source_collection"))
+            .and(DSL.field(DSL.name("a", "attisdropped"), Boolean.class).isFalse()));
     }
 
     /** One job end against ONE collection, the match {@link #holding} makes: the job's stored id is the collection's id. */
