@@ -69,12 +69,16 @@ class P41RestartLiquibaseIntegrationTest {
             Map<String, String> files = new LinkedHashMap<>(realChangelogs());
             files.put("test:" + WAITING_CHANGELOG, resource(WAITING_CHANGELOG));
             Set<String> derived = P41RestartListDerivedTest.derive(files).waiting().keySet();
-            assertThat(derived).as("non-vacuity: the derivation finds the two test changesets and, today, nothing in the real tree").containsExactlyInAnyOrder(APPLIES, CONTINUE);
-            assertThat(P41RestartListDerivedTest.derive(realChangelogs()).waiting()).as("the real tree has none yet").isEmpty();
+            Set<String> realWaiting = P41RestartListDerivedTest.derive(realChangelogs()).waiting().keySet();
+            assertThat(realWaiting).as("non-vacuity: the real tree's waiting changesets are the shipped list (the eleven step-4 ids, Phase E)").isEqualTo(P41RestartChangesets.fromResource())
+                .hasSizeGreaterThanOrEqualTo(11);
+            Set<String> testWaiting = new TreeSet<>(derived);
+            testWaiting.removeAll(realWaiting);
+            assertThat(testWaiting).as("non-vacuity: the derivation finds the two test changesets beside the real tree's").containsExactlyInAnyOrder(APPLIES, CONTINUE);
 
             // before the move: the test changelog runs and records nothing (a CONTINUE skip), and nothing is pending
             PgContainerHelper.runSuperuserTestChangelog(su, WAITING_CHANGELOG, "databasechangelog", Map.of());
-            assertThat(journalOf(ctx, derived)).as("before the move completes both are skipped and neither is recorded").isEmpty();
+            assertThat(journalOf(ctx, testWaiting)).as("before the move completes both are skipped and neither is recorded").isEmpty();
             assertThat(read(ctx, derived, Instant.MIN).pending()).as("the move has not completed: no restart is asked for").isFalse();
 
             // the drop completes through the production worker, stage B declared
@@ -83,7 +87,7 @@ class P41RestartLiquibaseIntegrationTest {
             Instant startedAfter = completedAt.toInstant().plusSeconds(1);
             var asked = read(ctx, derived, startedBefore);
             assertThat(asked.dropMoveComplete()).isTrue();
-            assertThat(asked.missing()).as("both listed changesets wait for a restart").containsExactlyInAnyOrder(APPLIES, CONTINUE);
+            assertThat(asked.missing()).as("both test changesets (and the real step-4 ones not yet recorded) wait for a restart").contains(APPLIES, CONTINUE);
             assertThat(asked.pending()).as("the move completed after this engine started: a restart can apply them").isTrue();
 
             // the REAL Liquibase over the real tree, once (the engine's next boot), and over the test changelog
@@ -96,7 +100,8 @@ class P41RestartLiquibaseIntegrationTest {
             executed.removeAll(beforeRestart.keySet());
 
             // item 4: what the restart executed is the derived list (and the broken derivation fails the same check)
-            assertThat(executed).as("the restart applied the changeset that waited for the move, and only it").containsExactly(APPLIES);
+            assertThat(executed).as("the restart applied the test changeset that waited for the move").contains(APPLIES);
+            assertThat(unlisted(executed, realWaiting)).as("and, of the real tree, only changesets the derivation lists (the step-4 ones whose other preconditions hold)").containsExactly(APPLIES);
             assertThat(unlisted(executed, derived)).as("every changeset the restart executed is on the derived list").isEmpty();
             Set<String> brokenDerivation = P41RestartListDerivedTest.derive(realChangelogs()).waiting().keySet();
             assertThat(unlisted(executed, brokenDerivation)).as("the falsifier bites: a derivation that misses a waiting changeset leaves an executed one unlisted").containsExactly(APPLIES);
@@ -110,7 +115,7 @@ class P41RestartLiquibaseIntegrationTest {
             assertThat(journalOf(ctx, Set.of(CONTINUE))).as("a CONTINUE skip records nothing").isEmpty();
             assertThat(read(ctx, derived, startedBefore).pending()).as("an engine that started before the move completed still has a restart to take").isTrue();
             var after = read(ctx, derived, startedAfter);
-            assertThat(after.missing()).as("the continue-skipped changeset is still not in the journal").containsExactly(CONTINUE);
+            assertThat(after.missing()).as("the continue-skipped changeset is still not in the journal, the applied one is").contains(CONTINUE).doesNotContain(APPLIES);
             assertThat(after.pending()).as("the engine started after the move completed: its own boot ran Liquibase with the move complete, so a restart cannot apply it").isFalse();
         } finally {
             pg.stop();
