@@ -1187,5 +1187,4 @@ to Prior RDRs table carries several lines that restate the Research Findings.
 
 ## Revision History
 
-[One dated line per gate round, as the gate prints it. The findings themselves are
-not copied here: they live in the T2 gate records, which keeps the design sections clean.]
+- 2026-12-06: Gate round 1 — PASSED (0 Critical, 7 Significant, 0 ship-blocker(s)); blob `ea4ccee4f87e`; critique `nexus_rdr/264-gate-critique-2026-12-06-r1`.
