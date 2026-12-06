@@ -1,0 +1,440 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""scripts/claude-tmux-state spawns the detached session-state post helper (RDR-265 Step 4).
+
+On each state change the hook starts ``conexus/hooks/scripts/session_state_post.py`` detached
+(perl setsid, stdio on /dev/null) from four sites: the bg branch, agentdone, the final block
+and the clear branch. These tests copy the hook beside a fake helper that records its argv, its
+session id and where fds 0 to 2 point, then blocks until the test releases it. The pane is a
+real tmux pane on a private server (``tmux -L``); the hook's registry lookup reads a session
+file written for the test process, an ancestor of the hook. No engine and no request.
+
+Argument contract the hook gives the helper (Step 5 reads it):
+``state since seen pane post session [600]`` with ``seen`` 1 or 0 and ``600`` on clear only.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import statistics
+import subprocess
+import sys
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "claude-tmux-state"
+SESSION = "colophon s4"  # a space on purpose: the name is one argument
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX sh script")
+
+FAKE_HELPER = """\
+import json, os, sys, time
+
+null = os.stat("/dev/null")
+
+
+def on_null(fd):
+    st = os.fstat(fd)
+    return st.st_rdev == null.st_rdev and (st.st_mode & 0o170000) == 0o020000
+
+
+line = json.dumps({
+    "argv": sys.argv[1:], "pid": os.getpid(), "sid": os.getsid(0),
+    "null": [on_null(0), on_null(1), on_null(2)],
+}) + "\\n"
+fd = os.open(os.environ["FAKE_RECORD"], os.O_WRONLY | os.O_APPEND | os.O_CREAT)
+os.write(fd, line.encode())
+os.close(fd)
+release = os.environ["FAKE_RELEASE"]
+deadline = time.time() + 40
+while not os.path.exists(release) and time.time() < deadline:
+    time.sleep(0.05)
+"""
+
+# Everything but list-clients goes to the real tmux. A private detached server has no
+# client, so the final block's focused-client test needs this one answer faked.
+TMUX_WRAPPER = """\
+#!/bin/sh
+if [ "$1" = list-clients ] && [ -n "${FAKE_FOCUSED:-}" ]; then
+    echo attached,focused
+    exit 0
+fi
+exec @REAL@ "$@"
+"""
+
+
+def _missing_tools() -> list[str]:
+    return [t for t in ("tmux", "perl", "jq") if shutil.which(t) is None]
+
+
+@dataclass
+class Rig:
+    root: Path
+    socket: str
+    pane: str
+    env: dict[str, str]
+    runs: list[float] = field(default_factory=list)
+
+    @property
+    def hook(self) -> Path:
+        return self.root / "scripts" / "claude-tmux-state"
+
+    @property
+    def record(self) -> Path:
+        return self.root / "record.jsonl"
+
+    @property
+    def release_file(self) -> Path:
+        return self.root / "release"
+
+    def tmux(self, *args: str) -> str:
+        env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")}
+        out = subprocess.run(
+            ["tmux", "-L", self.socket, *args], env=env, capture_output=True, text=True, timeout=10
+        )
+        return out.stdout.strip()
+
+    def get(self, opt: str) -> str:
+        return self.tmux("show", "-p", "-t", self.pane, "-qv", opt)
+
+    def put(self, opt: str, value: str) -> None:
+        self.tmux("set", "-p", "-t", self.pane, opt, value)
+
+    def unset(self, opt: str) -> None:
+        self.tmux("set", "-p", "-t", self.pane, "-u", opt)
+
+    def run(
+        self, verb: str, stdin: str = "{}", *, exe: Path | None = None, **env_over: str | None
+    ) -> subprocess.CompletedProcess[str]:
+        """Run the hook with real pipes on stdout and stderr; a hook that waits on its child fails
+        on the timeout."""
+        env = dict(self.env)
+        for k, v in env_over.items():
+            if v is None:
+                env.pop(k, None)
+            else:
+                env[k] = v
+        start = time.monotonic()
+        proc = subprocess.run(
+            [str(exe or self.hook), verb], input=stdin, env=env, capture_output=True, text=True, timeout=20
+        )
+        self.runs.append(time.monotonic() - start)
+        assert proc.returncode == 0, proc.stderr
+        return proc
+
+    def records(self) -> list[dict]:
+        if not self.record.exists():
+            return []
+        return [json.loads(line) for line in self.record.read_text().splitlines() if line]
+
+    def wait_records(self, n: int, timeout: float = 15.0) -> list[dict]:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            got = self.records()
+            if len(got) >= n:
+                return got
+            time.sleep(0.05)
+        raise AssertionError(f"wanted {n} helper records, got {self.records()}")
+
+    def settle(self) -> None:
+        """A spawn that should not have happened would record within this window."""
+        time.sleep(0.6)
+
+    def write_registry(self, body: dict | None) -> None:
+        f = self.root / "claude" / "sessions" / f"{os.getpid()}.json"
+        if body is None:
+            f.unlink(missing_ok=True)
+        else:
+            f.write_text(json.dumps(body))
+
+
+@pytest.fixture
+def rig(tmp_path: Path):
+    missing = _missing_tools()
+    if missing:
+        # A skip here would read as a pass in CI; only a laptop without the tool may skip.
+        if os.environ.get("CI"):
+            pytest.fail(f"CI runner lacks {missing}: the claude-tmux-state post tests cannot run")
+        pytest.skip(f"needs {missing}")
+    root = tmp_path
+    (root / "scripts").mkdir()
+    shutil.copy(SCRIPT, root / "scripts" / "claude-tmux-state")
+    (root / "scripts" / "claude-tmux-state").chmod(0o755)
+    helper_dir = root / "conexus" / "hooks" / "scripts"
+    helper_dir.mkdir(parents=True)
+    (helper_dir / "session_state_post.py").write_text(FAKE_HELPER)
+    (root / "claude" / "sessions").mkdir(parents=True)
+    wrap = root / "tbin"
+    wrap.mkdir()
+    (wrap / "tmux").write_text(TMUX_WRAPPER.replace("@REAL@", shutil.which("tmux") or "tmux"))
+    (wrap / "tmux").chmod(0o755)
+    (root / "home").mkdir()
+
+    socket = f"nxs4{uuid.uuid4().hex[:10]}"
+    clean = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE", "HC_TERMINAL_ID")}
+    subprocess.run(
+        ["tmux", "-L", socket, "-f", "/dev/null", "new-session", "-d", "-s", "s4", "-x", "80", "-y", "24",
+         "sleep 3600"],
+        env=clean, check=True, timeout=15,
+    )
+    shown = subprocess.run(
+        ["tmux", "-L", socket, "display", "-p", "#{pane_id}|#{socket_path},#{pid},0"],
+        env=clean, capture_output=True, text=True, check=True, timeout=10,
+    ).stdout.strip()
+    pane, tmux_env = shown.split("|", 1)
+    env = {
+        **clean,
+        "PATH": f"{wrap}:{clean['PATH']}",
+        "HOME": str(root / "home"),
+        "XDG_CACHE_HOME": str(root / "cache"),
+        "CLAUDE_CONFIG_DIR": str(root / "claude"),
+        "TMUX": tmux_env,
+        "TMUX_PANE": pane,
+        "FAKE_RECORD": str(root / "record.jsonl"),
+        "FAKE_RELEASE": str(root / "release"),
+    }
+    r = Rig(root, socket, pane, env)
+    r.write_registry({"name": SESSION})
+    try:
+        yield r
+    finally:
+        r.release_file.touch()
+        subprocess.run(["tmux", "-L", socket, "kill-server"], env=clean, capture_output=True, timeout=10)
+        r.write_registry(None)
+
+
+# --- the four sites -----------------------------------------------------------------------
+
+
+def _bg(r: Rig) -> dict:
+    r.put("@cc_state", "waiting")
+    r.run("bg")
+    return {"state": "working"}
+
+
+def _agentdone(r: Rig) -> dict:
+    r.put("@cc_state", "held")
+    r.put("@cc_jobs", f"a:{int(time.time())}:agent1")
+    r.run("agentdone", '{"agent_id": "agent1"}')
+    return {"state": "waiting"}
+
+
+def _final(r: Rig) -> dict:
+    r.put("@cc_state", "working")
+    r.run("waiting")
+    return {"state": "waiting"}
+
+
+def _clear(r: Rig) -> dict:
+    r.run("clear", "")
+    return {"state": "clear"}
+
+
+SITES = {"bg": _bg, "agentdone": _agentdone, "final": _final, "clear": _clear}
+
+
+@pytest.mark.parametrize("site", SITES)
+def test_each_site_spawns_once_per_change(rig: Rig, site: str) -> None:
+    want = SITES[site](rig)
+    got = rig.wait_records(1)
+    rig.settle()
+    assert len(rig.records()) == 1, "a change spawns exactly one helper"
+    argv = got[0]["argv"]
+    assert argv[0] == want["state"]
+    assert argv[3] == rig.pane
+    assert argv[5] == SESSION
+    assert argv[1].isdigit() and argv[2] in ("0", "1")
+
+
+@pytest.mark.parametrize("site", ["bg", "agentdone", "final"])
+def test_since_is_the_pane_value_and_seen_unset(rig: Rig, site: str) -> None:
+    SITES[site](rig)
+    argv = rig.wait_records(1)[0]["argv"]
+    assert argv[1] == rig.get("@cc_since")
+    assert argv[2] == "0"
+
+
+def test_clear_carries_state_pane_name_and_600(rig: Rig) -> None:
+    before = int(time.time())
+    rig.put("@cc_state", "waiting")
+    rig.run("clear", "")
+    argv = rig.wait_records(1)[0]["argv"]
+    assert argv[0] == "clear"
+    assert argv[3] == rig.pane
+    assert argv[5] == SESSION
+    assert argv[6:] == ["600"]
+    assert before <= int(argv[1]) <= int(time.time())
+    assert argv[2] == "0"
+
+
+@pytest.mark.parametrize("site", ["bg", "agentdone", "final"])
+def test_only_the_clear_spawn_passes_a_seventh_argument(rig: Rig, site: str) -> None:
+    SITES[site](rig)
+    assert len(rig.wait_records(1)[0]["argv"]) == 6
+
+
+def test_the_final_block_carries_seen_from_a_focused_pane(rig: Rig) -> None:
+    rig.put("@cc_state", "working")
+    rig.run("waiting", FAKE_FOCUSED="1")
+    argv = rig.wait_records(1)[0]["argv"]
+    assert argv[0] == "waiting"
+    assert argv[2] == "1"
+    assert rig.get("@cc_seen") == "1"
+
+
+def test_the_final_block_carries_seen_unset_without_a_focused_client(rig: Rig) -> None:
+    rig.put("@cc_state", "working")
+    rig.run("waiting")
+    assert rig.wait_records(1)[0]["argv"][2] == "0"
+
+
+@pytest.mark.parametrize("verb,pre", [("working", "waiting"), ("need", "waiting"), ("hold", "waiting")])
+def test_the_final_block_spawns_for_each_state_it_writes(rig: Rig, verb: str, pre: str) -> None:
+    rig.put("@cc_state", pre)
+    rig.run(verb)
+    argv = rig.wait_records(1)[0]["argv"]
+    assert argv[0] == {"working": "working", "need": "needs", "hold": "held"}[verb]
+
+
+# --- no change, no spawn ------------------------------------------------------------------
+
+
+def test_unchanged_state_spawns_nothing(rig: Rig) -> None:
+    """Non-vacuity partner of the change cases above: the same verbs, with the state already
+    what the verb sets, post nothing."""
+    rig.put("@cc_state", "working")
+    rig.run("bg")  # bg runs the transition only when the state is not working
+    rig.put("@cc_state", "waiting")
+    rig.run("waiting")  # final block: cur == state
+    rig.put("@cc_state", "waiting")
+    rig.run("agentdone", '{"agent_id": "nobody"}')  # an agent that holds nothing
+    rig.settle()
+    assert rig.records() == []
+    assert rig.get("@cc_post") == ""
+
+
+# --- no name, no tmux, no helper -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("body", [None, {"name": None}, {"name": ""}, {}])
+def test_no_session_name_means_no_spawn(rig: Rig, body: dict | None) -> None:
+    rig.write_registry(body)
+    for site in SITES:
+        SITES[site](rig)
+    rig.settle()
+    assert rig.records() == []
+    assert rig.get("@cc_post") == ""
+
+
+def test_no_tmux_path_posts_nothing(rig: Rig) -> None:
+    for verb in ("working", "waiting", "clear"):
+        rig.run(verb, TMUX_PANE=None, TMUX=None)
+    rig.settle()
+    assert rig.records() == []
+    assert rig.get("@cc_post") == ""
+
+
+@pytest.mark.parametrize("site", SITES)
+def test_a_missing_helper_spawns_nothing(rig: Rig, site: str) -> None:
+    (rig.root / "conexus" / "hooks" / "scripts" / "session_state_post.py").unlink()
+    SITES[site](rig)
+    rig.settle()
+    assert rig.records() == []
+    assert rig.get("@cc_post") == ""
+
+
+def test_the_registry_is_found_above_the_direct_parent(rig: Rig) -> None:
+    """The lookup walks up from $PPID: the hook's parent here is an intermediate shell."""
+    rig.put("@cc_state", "waiting")
+    env = dict(rig.env)
+    subprocess.run(
+        ["sh", "-c", f'"{rig.hook}" bg; :'], input="{}", text=True, env=env, capture_output=True, timeout=20,
+        check=True,
+    )
+    assert rig.wait_records(1)[0]["argv"][5] == SESSION
+
+
+# --- the counter ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("site", SITES)
+def test_post_counter_rises_by_one_per_spawn_and_matches_the_pane(rig: Rig, site: str) -> None:
+    rig.put("@cc_post", "41")
+    seen = []
+    for i in (1, 2):
+        SITES[site](rig)
+        seen.append(rig.get("@cc_post"))
+        rig.wait_records(i)
+    posts = [r["argv"][4] for r in rig.wait_records(2)]
+    assert seen == ["42", "43"]
+    assert sorted(posts) == seen
+
+
+def test_the_counter_starts_at_one_and_clear_keeps_it(rig: Rig) -> None:
+    SITES["bg"](rig)
+    assert rig.get("@cc_post") == "1"
+    SITES["clear"](rig)
+    assert rig.get("@cc_post") == "2"
+    assert sorted(r["argv"][4] for r in rig.wait_records(2)) == ["1", "2"]
+
+
+def test_a_garbled_counter_restarts_at_one(rig: Rig) -> None:
+    rig.put("@cc_post", "oops")
+    SITES["bg"](rig)
+    assert rig.wait_records(1)[0]["argv"][4] == "1"
+    assert rig.get("@cc_post") == "1"
+
+
+# --- detach, symlink, return time ----------------------------------------------------------
+
+
+def test_the_helper_is_detached_and_the_hook_does_not_wait(rig: Rig) -> None:
+    SITES["bg"](rig)  # run() returned with the fake still blocked: it waits on the release file
+    rec = rig.wait_records(1)[0]
+    assert not rig.release_file.exists()
+    os.kill(rec["pid"], 0)  # still alive after the hook exited
+    assert rec["sid"] == rec["pid"], "its own session leader"
+    assert rec["sid"] != os.getsid(0), "not the hook's session"
+    assert rec["null"] == [True, True, True], "fds 0 to 2 are /dev/null"
+
+
+@pytest.mark.parametrize("target", ["abs", "rel"])
+def test_a_symlinked_install_finds_the_helper(rig: Rig, target: str) -> None:
+    bin_dir = rig.root / "bin"
+    bin_dir.mkdir()
+    link = bin_dir / "claude-tmux-state"
+    link.symlink_to(rig.hook if target == "abs" else Path("..") / "scripts" / "claude-tmux-state")
+    rig.put("@cc_state", "waiting")
+    rig.run("bg", exe=link)
+    assert rig.wait_records(1)[0]["argv"][5] == SESSION
+
+
+def test_a_chain_of_links_is_followed(rig: Rig) -> None:
+    hop = rig.root / "hop"
+    hop.mkdir()
+    (hop / "a").symlink_to(rig.hook)
+    (rig.root / "bin").mkdir()
+    link = rig.root / "bin" / "claude-tmux-state"
+    link.symlink_to(hop / "a")
+    rig.put("@cc_state", "waiting")
+    rig.run("bg", exe=link)
+    rig.wait_records(1)
+
+
+def test_return_time_with_real_pipes_is_recorded(rig: Rig, capsys: pytest.CaptureFixture[str]) -> None:
+    """Every hook run here has pipes on stdout and stderr and the fake blocked. The assertion is
+    that each run returned (the helper holds no pipe); the median goes to the bead, not a bound."""
+    for _ in range(5):
+        rig.put("@cc_state", "waiting")
+        rig.run("bg")
+    rig.wait_records(5)
+    assert not rig.release_file.exists()
+    with capsys.disabled():
+        print(
+            f"\nclaude-tmux-state spawn path: median {statistics.median(rig.runs) * 1000:.0f} ms "
+            f"over {len(rig.runs)} runs ({sys.platform}, {os.uname().nodename})"
+        )
