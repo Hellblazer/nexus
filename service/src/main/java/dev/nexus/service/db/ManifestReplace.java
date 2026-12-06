@@ -3,6 +3,7 @@
 package dev.nexus.service.db;
 
 import org.jooq.DSLContext;
+import org.jooq.Field;
 import org.jooq.Record;
 import org.jooq.Row3;
 import org.jooq.Row13;
@@ -95,8 +96,10 @@ final class ManifestReplace {
      *         insert, which refuses a bad row exactly as it always did
      */
     static List<DepartedWriterSpans.Gone> replace(DSLContext ctx, String tenant, String docId, String collection,
-                                                  List<Map<String, Object>> rows, dev.nexus.service.datamove.Gate3 gate3) {
+                                                  List<Map<String, Object>> rows, dev.nexus.service.datamove.Gate3 gateLive) {
         if (declineForTests) return null;
+        // read the gate once: the stored rows are read, compared, locked and cleared by one answer, never by the name path for one step and the id for the next
+        final dev.nexus.service.datamove.Gate3 gate3 = DepartedWriterSpans.pinned(gateLive);
         List<Incoming> incoming = new ArrayList<>(rows.size());
         Map<Integer, Incoming> byPosition = new HashMap<>(Math.max(16, rows.size() * 2));
         for (Map<String, Object> row : rows) {
@@ -126,15 +129,15 @@ final class ManifestReplace {
             // It never refused an unregistered label or a retired name (it removes rows and files none), and still does not.
             CollectionRegistry.requireForWriteIfPresent(ctx, tenant, collection);
         }
-        // G17: a manifest row's name column is the referenced chunk's stored name, which a one-row rename leaves (see ManifestChunkNames)
-        final Map<String, String> chunkNames = gate3.holds()
-            ? ManifestChunkNames.of(ctx, tenant, collectionId, incoming.stream().map(Incoming::chashHex).toList()) : Map.of();
 
+        // the label a stored row shows: its name column before gate 3; from gate 3 the registry's current label of its id (no name column is read)
+        final Field<String> storedLabel = gate3.holds() ? CollectionIdReads.manifestLabel(gate3).as("stored_label")
+            : CATALOG_DOCUMENT_CHUNKS.COLLECTION;
         List<Stored> stored = new ArrayList<>();
         for (Record r : ctx.select(CATALOG_DOCUMENT_CHUNKS.POSITION, CATALOG_DOCUMENT_CHUNKS.CHASH,
                     CATALOG_DOCUMENT_CHUNKS.CHUNK_INDEX, CATALOG_DOCUMENT_CHUNKS.LINE_START,
                     CATALOG_DOCUMENT_CHUNKS.LINE_END, CATALOG_DOCUMENT_CHUNKS.CHAR_START,
-                    CATALOG_DOCUMENT_CHUNKS.CHAR_END, CATALOG_DOCUMENT_CHUNKS.COLLECTION,
+                    CATALOG_DOCUMENT_CHUNKS.CHAR_END, storedLabel,
                     CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, CATALOG_DOCUMENT_CHUNKS.EMBEDDING_MODEL, CATALOG_DOCUMENT_CHUNKS.SECTION_TITLE,
                     CATALOG_DOCUMENT_CHUNKS.SECTION_TYPE, CATALOG_DOCUMENT_CHUNKS.PAGE_NUMBER,
                     CATALOG_DOCUMENT_CHUNKS.LABELS_WRITTEN)
@@ -146,7 +149,7 @@ final class ManifestReplace {
             stored.add(new Stored(r.get(CATALOG_DOCUMENT_CHUNKS.POSITION), r.get(CATALOG_DOCUMENT_CHUNKS.CHASH),
                 r.get(CATALOG_DOCUMENT_CHUNKS.CHUNK_INDEX), r.get(CATALOG_DOCUMENT_CHUNKS.LINE_START),
                 r.get(CATALOG_DOCUMENT_CHUNKS.LINE_END), r.get(CATALOG_DOCUMENT_CHUNKS.CHAR_START),
-                r.get(CATALOG_DOCUMENT_CHUNKS.CHAR_END), r.get(CATALOG_DOCUMENT_CHUNKS.COLLECTION),
+                r.get(CATALOG_DOCUMENT_CHUNKS.CHAR_END), r.get(storedLabel),
                 r.get(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID), r.get(CATALOG_DOCUMENT_CHUNKS.EMBEDDING_MODEL), r.get(CATALOG_DOCUMENT_CHUNKS.SECTION_TITLE),
                 r.get(CATALOG_DOCUMENT_CHUNKS.SECTION_TYPE), r.get(CATALOG_DOCUMENT_CHUNKS.PAGE_NUMBER),
                 r.get(CATALOG_DOCUMENT_CHUNKS.LABELS_WRITTEN)));
@@ -185,18 +188,34 @@ final class ManifestReplace {
         // The chunk rows of every row about to be deleted or rewritten, locked in key order in one pass, before
         // the first statement that fires a trigger (which would lock them again, already held).
         if (!toDelete.isEmpty() || !toUpdate.isEmpty()) {
-            List<Row3<String, String, byte[]>> keys = new ArrayList<>();
-            Set<String> seen = new HashSet<>();
-            for (Stored old : concat(toDelete, updatedFrom)) {
-                if (seen.add(old.collection() + "\u0000" + old.hex())) {
-                    keys.add(DSL.row(tenant, old.collection(), old.chash()));
+            if (gate3.holds()) {
+                // from gate 3 the chunk rows are found by the stored row's collection id: the chunk's name column is not read
+                List<Row3<String, Long, byte[]>> keysById = new ArrayList<>();
+                Set<String> seenById = new HashSet<>();
+                for (Stored old : concat(toDelete, updatedFrom)) {
+                    if (seenById.add(old.collectionId() + "\u0000" + old.hex())) {
+                        keysById.add(DSL.row(tenant, old.collectionId(), old.chash()));
+                    }
                 }
+                ctx.selectOne().from(CHUNKS)
+                    .where(DSL.row(CHUNKS.TENANT_ID, CHUNKS.COLLECTION_ID, CHUNKS.CHASH).in(keysById))
+                    .orderBy(CHUNKS.TENANT_ID, CHUNKS.COLLECTION_ID, CHUNKS.CHASH)
+                    .forNoKeyUpdate()
+                    .fetch();
+            } else {
+                List<Row3<String, String, byte[]>> keys = new ArrayList<>();
+                Set<String> seen = new HashSet<>();
+                for (Stored old : concat(toDelete, updatedFrom)) {
+                    if (seen.add(old.collection() + "\u0000" + old.hex())) {
+                        keys.add(DSL.row(tenant, old.collection(), old.chash()));
+                    }
+                }
+                ctx.selectOne().from(CHUNKS)
+                    .where(DSL.row(CHUNKS.TENANT_ID, CHUNKS.COLLECTION, CHUNKS.CHASH).in(keys))
+                    .orderBy(CHUNKS.TENANT_ID, CHUNKS.COLLECTION, CHUNKS.CHASH)
+                    .forNoKeyUpdate()
+                    .fetch();
             }
-            ctx.selectOne().from(CHUNKS)
-                .where(DSL.row(CHUNKS.TENANT_ID, CHUNKS.COLLECTION, CHUNKS.CHASH).in(keys))
-                .orderBy(CHUNKS.TENANT_ID, CHUNKS.COLLECTION, CHUNKS.CHASH)
-                .forNoKeyUpdate()
-                .fetch();
         }
 
         if (!toDelete.isEmpty()) {
@@ -206,7 +225,7 @@ final class ManifestReplace {
                 .execute();
         }
         if (!toUpdate.isEmpty()) {
-            update(ctx, tenant, docId, collection, collectionId, embeddingModel, toUpdate, chunkNames);
+            update(ctx, tenant, docId, collection, collectionId, embeddingModel, toUpdate);
         }
         if (!toInsert.isEmpty()) {
             CatalogRepository.insertManifestChunkRows(ctx, tenant, docId, collection, toInsert,
@@ -257,7 +276,7 @@ final class ManifestReplace {
 
     /** One UPDATE ... FROM (VALUES ...): every payload column from the incoming row, so one statement-level trigger run. */
     private static void update(DSLContext ctx, String tenant, String docId, String collection, Long collectionId,
-                               String embeddingModel, List<Incoming> changed, Map<String, String> chunkNames) {
+                               String embeddingModel, List<Incoming> changed) {
         @SuppressWarnings("unchecked")
         Row13<Integer, byte[], Integer, Integer, Integer, Integer, Integer, Long, String, String, String,
             Integer, Boolean>[] values = changed.stream().map(in -> DSL.row(

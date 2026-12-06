@@ -53,7 +53,7 @@ final class CatalogIdStamps {
      * row's own name column is gone after P4.1, so the id is kept as it stands and no name is read. Before gate 3 it is the form above.
      */
     static Field<Long> keep(Field<Long> id, Field<String> tenant, Field<String> name, Gate3 gate3) {
-        return keep(id, tenant, name);
+        return gate3.holds() ? id : keep(id, tenant, name);
     }
 
     /**
@@ -83,7 +83,7 @@ final class CatalogIdStamps {
 
     /** {@link #keepDocumentId()} for a caller that holds the gate: from gate 3 the id as it stands. */
     static Field<Long> keepDocumentId(Gate3 gate3) {
-        return keepDocumentId();
+        return keep(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CATALOG_DOCUMENTS.TENANT_ID, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION, gate3);
     }
 
     /** {@code catalog_documents.physical_collection_id} for an UPDATE that does not name {@code physical_collection}. */
@@ -94,7 +94,7 @@ final class CatalogIdStamps {
 
     /** {@link #keepAspectId()} for a caller that holds the gate: from gate 3 the id as it stands. */
     static Field<Long> keepAspectId(Gate3 gate3) {
-        return keepAspectId();
+        return keep(DOCUMENT_ASPECTS.COLLECTION_ID, DOCUMENT_ASPECTS.TENANT_ID, DOCUMENT_ASPECTS.COLLECTION, gate3);
     }
 
     /** {@code document_aspects.collection_id} for an UPDATE that does not name {@code collection}. */
@@ -104,7 +104,7 @@ final class CatalogIdStamps {
 
     /** {@link #keepHighlightId()} for a caller that holds the gate: from gate 3 the id as it stands. */
     static Field<Long> keepHighlightId(Gate3 gate3) {
-        return keepHighlightId();
+        return keep(DOCUMENT_HIGHLIGHTS.COLLECTION_ID, DOCUMENT_HIGHLIGHTS.TENANT_ID, DOCUMENT_HIGHLIGHTS.COLLECTION, gate3);
     }
 
     /** {@code document_highlights.collection_id} for an UPDATE that does not name {@code collection}. */
@@ -114,7 +114,7 @@ final class CatalogIdStamps {
 
     /** {@link #keepSupersededId()} for a caller that holds the answer of {@link RegistryIdOnly#now}: when it is true, the id as it stands. */
     static Field<Long> keepSupersededId(boolean idOnly) {
-        return keepSupersededId();
+        return idOnly ? CATALOG_COLLECTIONS.SUPERSEDED_BY_ID : keepSupersededId();
     }
 
     /**
@@ -154,6 +154,9 @@ final class CatalogIdStamps {
      * to repair (the rows are keyed by id, and {@link #repairCascadedIdsFrom} is the repair of a move), so it writes nothing.
      */
     static void repairCascadedIds(DSLContext ctx, String tenant, String collection, Long id, Gate3 gate3) {
+        if (gate3.holds()) {
+            return;
+        }
         repairCascadedIds(ctx, tenant, collection, id);
     }
 
