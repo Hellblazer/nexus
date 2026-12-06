@@ -48,7 +48,7 @@ class CollectionSupersedeIdRenameTest {
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.applyProductSchema(su);
             su.setAutoCommit(true);
-            LatchedRename.latchKeepingChunkKeys(DSL.using(su, SQLDialect.POSTGRES));
+            LatchedRename.latchForService(DSL.using(su, SQLDialect.POSTGRES));
         }
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.bootstrapServiceRole(su, SVC_ROLE, SVC_PASS);

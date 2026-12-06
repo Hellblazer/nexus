@@ -258,22 +258,26 @@ class CollectionLabelRuleRouteTest {
     }
 
     @Test
-    void renamingBackOntoATombstoneWhoseLabelBreaksTheRule_isNotRefused() throws Exception {
-        // RDR-229 item 8: an existing row keeps its label. The undo of a rename names the tombstone the rename left;
-        // that label is an old install's ('/'), and the rule must not block the way back.
+    void renamingBackOntoTheLegacyLabelItWasRenamedFrom_isRefusedByTheRule_asANewLabel() throws Exception {
+        // RDR-229 (the label rule): it applies "on a rename target that does not exist yet", and "an existing row keeps its label". The one-row
+        // rename (P4.0 stage B) leaves no tombstone, so after a legacy-labelled row is renamed its old label does not exist: the way back names
+        // a new label and the rule judges it as one. (Before stage B the undo named the tombstone the rename left, an existing row, and passed.)
         String legacy = "legacy/undo/label";
         try (Connection su = pg.createConnection("")) {
             LatchedRename.seed(DSL.using(su, SQLDialect.POSTGRES), TENANT, legacy);
         }
         var forward = rename(legacy, "undo forward label");
         assertThat(forward.statusCode()).as(forward.body()).isEqualTo(200);
+        assertThat(isRegistered(legacy)).as("the one-row rename leaves no tombstone under the old label").isFalse();
 
         var back = rename("undo forward label", legacy);
 
-        assertThat(back.statusCode()).as(back.body()).isEqualTo(200);
-        assertThat(isRegistered(legacy)).isTrue();
-        // while a NEW target that breaks the rule is still refused
-        assertThat(rename(legacy, "new/slash").statusCode()).isEqualTo(400);
+        assertThat(back.statusCode()).as(back.body()).isEqualTo(400);
+        assertThat(back.body()).contains("a label may not hold");
+        assertThat(isRegistered(legacy)).as("nothing was registered by the refused undo").isFalse();
+        assertThat(isRegistered("undo forward label")).as("the row keeps the label it has").isTrue();
+        // and a new target that breaks the rule is refused the same way
+        assertThat(rename("undo forward label", "new/slash").statusCode()).isEqualTo(400);
     }
 
     // ── import (ETL): a new row's shape, never its minted form, never an existing row ───────────────────────
