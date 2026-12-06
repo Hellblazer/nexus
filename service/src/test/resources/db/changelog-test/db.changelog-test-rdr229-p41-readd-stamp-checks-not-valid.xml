@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    RDR-229 P4.1 (nexus-p2m1x.35, fix round 1, critique S2; Sam's rule nexus-zrcj7: no SQL strings in Java, tests included): puts back, NOT VALID and each only when
+    its table lacks it, the five CHECKs that recheck (b) of the drop move's on_complete requires beyond the ones db.changelog-test-rdr229-p41-readd-idnn-not-valid.xml
+    covers: the four NAME_ID stamp CHECKs of chunks, catalog_document_chunks, chunk_orphaned_at and topic_assignments (p31-checks.tsv,
+    (NULLIF(<name>, '') IS NULL) = (<id> IS NULL)) and topic_assignments' id NOT NULL CHECK (p41-idnn-checks.tsv, vectors-088). For the refusal tests of
+    P41DropMoveStampChecksRecheckIntegrationTest. jOOQ has no ADD CONSTRAINT ... NOT VALID. The caller drops the constraint first and validates it afterwards
+    (PgContainerHelper#validateConstraintStandalone). No parameters. Run as the superuser on the test's own container. runAlways, bookkeeping in its own table.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="rdr229-p41-readd-stamp-chunks" author="nexus-p2m1x.35" runAlways="true">
+        <preConditions onFail="MARK_RAN">
+            <sqlCheck expectedResult="0">
+                SELECT count(*) FROM pg_constraint WHERE conrelid = 'nexus.chunks'::regclass AND conname = 'chunks_collection_id_check'
+            </sqlCheck>
+        </preConditions>
+        <sql>ALTER TABLE nexus.chunks ADD CONSTRAINT chunks_collection_id_check CHECK ((NULLIF(collection, '') IS NULL) = (collection_id IS NULL)) NOT VALID</sql>
+    </changeSet>
+
+    <changeSet id="rdr229-p41-readd-stamp-catalog-document-chunks" author="nexus-p2m1x.35" runAlways="true">
+        <preConditions onFail="MARK_RAN">
+            <sqlCheck expectedResult="0">
+                SELECT count(*) FROM pg_constraint
+                 WHERE conrelid = 'nexus.catalog_document_chunks'::regclass AND conname = 'catalog_document_chunks_collection_id_check'
+            </sqlCheck>
+        </preConditions>
+        <sql>ALTER TABLE nexus.catalog_document_chunks ADD CONSTRAINT catalog_document_chunks_collection_id_check CHECK ((NULLIF(collection, '') IS NULL) = (collection_id IS NULL)) NOT VALID</sql>
+    </changeSet>
+
+    <changeSet id="rdr229-p41-readd-stamp-chunk-orphaned-at" author="nexus-p2m1x.35" runAlways="true">
+        <preConditions onFail="MARK_RAN">
+            <sqlCheck expectedResult="0">
+                SELECT count(*) FROM pg_constraint
+                 WHERE conrelid = 'nexus.chunk_orphaned_at'::regclass AND conname = 'chunk_orphaned_at_collection_id_check'
+            </sqlCheck>
+        </preConditions>
+        <sql>ALTER TABLE nexus.chunk_orphaned_at ADD CONSTRAINT chunk_orphaned_at_collection_id_check CHECK ((NULLIF(collection, '') IS NULL) = (collection_id IS NULL)) NOT VALID</sql>
+    </changeSet>
+
+    <changeSet id="rdr229-p41-readd-stamp-topic-assignments" author="nexus-p2m1x.35" runAlways="true">
+        <preConditions onFail="MARK_RAN">
+            <sqlCheck expectedResult="0">
+                SELECT count(*) FROM pg_constraint
+                 WHERE conrelid = 'nexus.topic_assignments'::regclass AND conname = 'topic_assignments_source_collection_id_check'
+            </sqlCheck>
+        </preConditions>
+        <sql>ALTER TABLE nexus.topic_assignments ADD CONSTRAINT topic_assignments_source_collection_id_check CHECK ((NULLIF(source_collection, '') IS NULL) = (source_collection_id IS NULL)) NOT VALID</sql>
+    </changeSet>
+
+    <changeSet id="rdr229-p41-readd-idnn-topic-assignments" author="nexus-p2m1x.35" runAlways="true">
+        <preConditions onFail="MARK_RAN">
+            <sqlCheck expectedResult="0">
+                SELECT count(*) FROM pg_constraint
+                 WHERE conrelid = 'nexus.topic_assignments'::regclass AND conname = 'topic_assignments_source_collection_id_not_null'
+            </sqlCheck>
+        </preConditions>
+        <sql>ALTER TABLE nexus.topic_assignments ADD CONSTRAINT topic_assignments_source_collection_id_not_null CHECK (source_collection_id IS NOT NULL) NOT VALID</sql>
+    </changeSet>
+</databaseChangeLog>

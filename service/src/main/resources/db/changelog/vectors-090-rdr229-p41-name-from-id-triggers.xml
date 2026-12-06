@@ -44,6 +44,10 @@
     Function and trigger definitions only: DATA EFFECT none on every changeset, no row of any table is read or written. The rollbacks drop the trigger and
     the function. The number follows vectors-089 and is reserved by the P4.1 plan (T2 nexus rdr229-p41-plan-2026-12-05, K6). Before the
     grants-nexus-svc.xml runAlways block.
+
+    ROLLBACK GUARD (nexus-p2m1x.35, fix round 1, review 7f85e7be7f finding 3): every <rollback> below begins with the registration guard vectors-068's rollbacks carry (P41DropGuard.LOCK_KEY_NAME,
+    P41DropGuard.LABEL): it takes the registration advisory lock, then refuses with 55000 once nexus.data_moves holds a row labelled rdr229-p41-drop, in any state. A rollback is not part of a
+    changeset's checksum (Rdr229P41RollbackGuardsTest computes both), so adding the guard changes no stored checksum.
 -->
 <databaseChangeLog
     xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
@@ -85,6 +89,9 @@ REVOKE EXECUTE ON FUNCTION nexus.chunks_name_from_id() FROM PUBLIC;
 ]]></sql>
         <rollback>
             <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these triggers are the ones its on_complete relies on or the ones that move leaves in place and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
+            <sql splitStatements="false" stripComments="false">
 DROP TRIGGER IF EXISTS trg_chunks_name_from_id ON nexus.chunks;
 DROP FUNCTION IF EXISTS nexus.chunks_name_from_id();
             </sql>
@@ -124,6 +131,9 @@ CREATE OR REPLACE TRIGGER trg_taxonomy_centroids_name_from_id
 REVOKE EXECUTE ON FUNCTION nexus.taxonomy_centroids_name_from_id() FROM PUBLIC;
 ]]></sql>
         <rollback>
+            <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these triggers are the ones its on_complete relies on or the ones that move leaves in place and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
             <sql splitStatements="false" stripComments="false">
 DROP TRIGGER IF EXISTS trg_taxonomy_centroids_name_from_id ON nexus.taxonomy_centroids;
 DROP FUNCTION IF EXISTS nexus.taxonomy_centroids_name_from_id();
@@ -176,6 +186,9 @@ REVOKE EXECUTE ON FUNCTION nexus.catalog_document_chunks_name_from_id() FROM PUB
 ]]></sql>
         <rollback>
             <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these triggers are the ones its on_complete relies on or the ones that move leaves in place and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
+            <sql splitStatements="false" stripComments="false">
 DROP TRIGGER IF EXISTS trg_catalog_document_chunks_name_from_id ON nexus.catalog_document_chunks;
 DROP FUNCTION IF EXISTS nexus.catalog_document_chunks_name_from_id();
             </sql>
@@ -226,6 +239,9 @@ CREATE OR REPLACE TRIGGER trg_chunk_orphaned_at_name_from_id
 REVOKE EXECUTE ON FUNCTION nexus.chunk_orphaned_at_name_from_id() FROM PUBLIC;
 ]]></sql>
         <rollback>
+            <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these triggers are the ones its on_complete relies on or the ones that move leaves in place and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
             <sql splitStatements="false" stripComments="false">
 DROP TRIGGER IF EXISTS trg_chunk_orphaned_at_name_from_id ON nexus.chunk_orphaned_at;
 DROP FUNCTION IF EXISTS nexus.chunk_orphaned_at_name_from_id();
@@ -278,6 +294,9 @@ REVOKE EXECUTE ON FUNCTION nexus.topic_assignments_name_from_id() FROM PUBLIC;
 ]]></sql>
         <rollback>
             <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these triggers are the ones its on_complete relies on or the ones that move leaves in place and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
+            <sql splitStatements="false" stripComments="false">
 DROP TRIGGER IF EXISTS trg_topic_assignments_name_from_id ON nexus.topic_assignments;
 DROP FUNCTION IF EXISTS nexus.topic_assignments_name_from_id();
             </sql>
@@ -317,6 +336,9 @@ CREATE OR REPLACE TRIGGER trg_document_aspects_name_from_id
 REVOKE EXECUTE ON FUNCTION nexus.document_aspects_name_from_id() FROM PUBLIC;
 ]]></sql>
         <rollback>
+            <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these triggers are the ones its on_complete relies on or the ones that move leaves in place and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
             <sql splitStatements="false" stripComments="false">
 DROP TRIGGER IF EXISTS trg_document_aspects_name_from_id ON nexus.document_aspects;
 DROP FUNCTION IF EXISTS nexus.document_aspects_name_from_id();
@@ -358,6 +380,9 @@ REVOKE EXECUTE ON FUNCTION nexus.topics_name_from_id() FROM PUBLIC;
 ]]></sql>
         <rollback>
             <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these triggers are the ones its on_complete relies on or the ones that move leaves in place and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
+            <sql splitStatements="false" stripComments="false">
 DROP TRIGGER IF EXISTS trg_topics_name_from_id ON nexus.topics;
 DROP FUNCTION IF EXISTS nexus.topics_name_from_id();
             </sql>
@@ -397,6 +422,9 @@ CREATE OR REPLACE TRIGGER trg_taxonomy_meta_name_from_id
 REVOKE EXECUTE ON FUNCTION nexus.taxonomy_meta_name_from_id() FROM PUBLIC;
 ]]></sql>
         <rollback>
+            <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these triggers are the ones its on_complete relies on or the ones that move leaves in place and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
             <sql splitStatements="false" stripComments="false">
 DROP TRIGGER IF EXISTS trg_taxonomy_meta_name_from_id ON nexus.taxonomy_meta;
 DROP FUNCTION IF EXISTS nexus.taxonomy_meta_name_from_id();
@@ -438,6 +466,9 @@ REVOKE EXECUTE ON FUNCTION nexus.document_highlights_name_from_id() FROM PUBLIC;
 ]]></sql>
         <rollback>
             <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these triggers are the ones its on_complete relies on or the ones that move leaves in place and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
+            <sql splitStatements="false" stripComments="false">
 DROP TRIGGER IF EXISTS trg_document_highlights_name_from_id ON nexus.document_highlights;
 DROP FUNCTION IF EXISTS nexus.document_highlights_name_from_id();
             </sql>
@@ -478,6 +509,9 @@ REVOKE EXECUTE ON FUNCTION nexus.canary_query_ring_name_from_id() FROM PUBLIC;
 ]]></sql>
         <rollback>
             <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these triggers are the ones its on_complete relies on or the ones that move leaves in place and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
+            <sql splitStatements="false" stripComments="false">
 DROP TRIGGER IF EXISTS trg_canary_query_ring_name_from_id ON nexus.canary_query_ring;
 DROP FUNCTION IF EXISTS nexus.canary_query_ring_name_from_id();
             </sql>
@@ -517,6 +551,9 @@ CREATE OR REPLACE TRIGGER trg_catalog_documents_name_from_id
 REVOKE EXECUTE ON FUNCTION nexus.catalog_documents_name_from_id() FROM PUBLIC;
 ]]></sql>
         <rollback>
+            <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these triggers are the ones its on_complete relies on or the ones that move leaves in place and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
             <sql splitStatements="false" stripComments="false">
 DROP TRIGGER IF EXISTS trg_catalog_documents_name_from_id ON nexus.catalog_documents;
 DROP FUNCTION IF EXISTS nexus.catalog_documents_name_from_id();
@@ -569,6 +606,9 @@ REVOKE EXECUTE ON FUNCTION nexus.chash_remap_name_from_id() FROM PUBLIC;
 ]]></sql>
         <rollback>
             <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these triggers are the ones its on_complete relies on or the ones that move leaves in place and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
+            <sql splitStatements="false" stripComments="false">
 DROP TRIGGER IF EXISTS trg_chash_remap_name_from_id ON nexus.chash_remap;
 DROP FUNCTION IF EXISTS nexus.chash_remap_name_from_id();
             </sql>
@@ -608,6 +648,9 @@ CREATE OR REPLACE TRIGGER trg_pdf_pipeline_name_from_id
 REVOKE EXECUTE ON FUNCTION nexus.pdf_pipeline_name_from_id() FROM PUBLIC;
 ]]></sql>
         <rollback>
+            <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these triggers are the ones its on_complete relies on or the ones that move leaves in place and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
             <sql splitStatements="false" stripComments="false">
 DROP TRIGGER IF EXISTS trg_pdf_pipeline_name_from_id ON nexus.pdf_pipeline;
 DROP FUNCTION IF EXISTS nexus.pdf_pipeline_name_from_id();
@@ -659,6 +702,9 @@ CREATE OR REPLACE TRIGGER trg_reembed_jobs_name_from_id
 REVOKE EXECUTE ON FUNCTION nexus.reembed_jobs_name_from_id() FROM PUBLIC;
 ]]></sql>
         <rollback>
+            <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these triggers are the ones its on_complete relies on or the ones that move leaves in place and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
             <sql splitStatements="false" stripComments="false">
 DROP TRIGGER IF EXISTS trg_reembed_jobs_name_from_id ON nexus.reembed_jobs;
 DROP FUNCTION IF EXISTS nexus.reembed_jobs_name_from_id();
@@ -714,6 +760,9 @@ END
 $q$;
 ]]></sql>
         <rollback>
+            <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these triggers are the ones its on_complete relies on or the ones that move leaves in place and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
             <sql splitStatements="false" stripComments="false">
 DO $q$
 BEGIN

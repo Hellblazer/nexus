@@ -71,10 +71,6 @@ BEGIN
     IF v_bad IS NOT NULL THEN
         RAISE EXCEPTION 'rdr229 p41 drop refused: id key(s) % are missing or not validated', v_bad USING ERRCODE = 'lock_not_available';
     END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint c
-                    WHERE c.conname = 'chunks_collection_id_not_null' AND c.conrelid = 'nexus.chunks'::pg_catalog.regclass AND c.convalidated) THEN
-        RAISE EXCEPTION 'rdr229 p41 drop refused: chunks_collection_id_not_null is missing or not validated' USING ERRCODE = 'lock_not_available';
-    END IF;
     -- the id indexes IdUniqueIndexPass builds (RDR-229 P4.1 step 0, A1), each the twin of a name index that goes with its column: idx_ta_tenant_by_source's,
     -- catalog_documents' three (collection_live, sensitive_live and the full one) and idx_catalog_chunks_collection. The pass builds them by CREATE INDEX
     -- CONCURRENTLY after boot (a Liquibase changeset does not), so a fresh install has them only once the pass has run; without one, a read that used the name
@@ -105,16 +101,25 @@ BEGIN
         RAISE EXCEPTION 'rdr229 p41 drop refused: id index(es) % are missing, not valid or ready, or not as IdUniqueIndexPass defines them (the pass has not built them)', v_bad
             USING ERRCODE = 'lock_not_available';
     END IF;
-    -- the id NOT NULL CHECKs of vectors-088-1 and -2 (S1): item 8's PRIMARY KEY USING INDEX and item 9's SET NOT NULL skip their table scan only
-    -- because a VALIDATED CHECK (collection_id IS NOT NULL) proves the column, so each must exist and be validated before the locks are taken
+    -- every validated CHECK the stamp left on the four dropped chunk-family tables (fix round 1, critique S2): p31-checks.tsv's NAME_ID rows (the name and the id agree, row by row)
+    -- and its chunks NOT_NULL row, and p41-idnn-checks.tsv's rows (vectors-088: CHECK (<id> IS NOT NULL)). The drop takes a table's NAME_ID CHECK with its name column, so the
+    -- invariant it proves is gone after the move: it must be proven (VALIDATED) before the locks are taken, not assumed from the stamp moves' completion. And item 8's PRIMARY KEY USING
+    -- INDEX and item 9's SET NOT NULL skip their table scan only because a VALIDATED CHECK (collection_id IS NOT NULL) proves the column; a missing or NOT VALID one would make them
+    -- scan the table under the move's ACCESS EXCLUSIVE lock. P41DropMoveRecheckPinsChecksTest holds this list to the two tsv files.
     SELECT string_agg(k.name, ', ' ORDER BY k.name) INTO v_bad
-      FROM (VALUES ('chunk_orphaned_at', 'chunk_orphaned_at_collection_id_not_null'),
-                   ('catalog_document_chunks', 'catalog_document_chunks_collection_id_not_null')) AS k(tbl, name)
+      FROM (VALUES ('chunks', 'chunks_collection_id_check'),
+                   ('chunks', 'chunks_collection_id_not_null'),
+                   ('catalog_document_chunks', 'catalog_document_chunks_collection_id_check'),
+                   ('catalog_document_chunks', 'catalog_document_chunks_collection_id_not_null'),
+                   ('chunk_orphaned_at', 'chunk_orphaned_at_collection_id_check'),
+                   ('chunk_orphaned_at', 'chunk_orphaned_at_collection_id_not_null'),
+                   ('topic_assignments', 'topic_assignments_source_collection_id_check'),
+                   ('topic_assignments', 'topic_assignments_source_collection_id_not_null')) AS k(tbl, name)
      WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint c
                         WHERE c.conname = k.name AND c.contype = 'c' AND c.convalidated
                           AND c.conrelid = pg_catalog.format('nexus.%I', k.tbl)::pg_catalog.regclass);
     IF v_bad IS NOT NULL THEN
-        RAISE EXCEPTION 'rdr229 p41 drop refused: id NOT NULL check(s) % are missing or not validated', v_bad USING ERRCODE = 'lock_not_available';
+        RAISE EXCEPTION 'rdr229 p41 drop refused: stamp and id NOT NULL check(s) % are missing or not validated', v_bad USING ERRCODE = 'lock_not_available';
     END IF;
 
     -- (c) the pci_ condition: DROP COLUMN takes a per-collection index whose predicate names the column, so each pci_ index over a name
