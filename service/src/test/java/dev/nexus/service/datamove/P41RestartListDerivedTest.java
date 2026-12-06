@@ -31,10 +31,9 @@ import java.util.stream.Stream;
  * changeset's precondition may skip it with MARK_RAN only for a table that does not exist: a MARK_RAN guard that holds the drop-readiness condition records
  * the skip as applied, so the entry would stop asking while the changeset never ran.
  *
- * <p><b>Today's tree: this checks nothing.</b> The list is empty and no changeset names the drop move in a precondition yet (Phase E and F, bob, add the
- * first ones and the floor under this test: it then fails the first commit that adds a changeset without its list line, or a line without its changeset).
- * The checker is exercised on synthetic changelogs below, so the rule is known to fire; the real-tree test pins the empty state and will not pass
- * vacuously the day it stops being empty.
+ * <p>Phase E (nexus-p2m1x.35) put the first ones on the list and the floor under this test: it fails the first commit that adds a changeset without its
+ * list line, or a line without its changeset, and a list that falls below the eleven step-4 ids. The checker is exercised on synthetic changelogs below, so
+ * the rule is known to fire.
  */
 class P41RestartListDerivedTest {
 
@@ -123,7 +122,7 @@ class P41RestartListDerivedTest {
     // ── the real tree ────────────────────────────────────────────────────────────────────────────────────
 
     @Test
-    void theListIsExactlyTheChangesetsWhosePreconditionNamesTheDropMove_whichTodayIsNone() throws Exception {
+    void theListIsExactlyTheChangesetsWhosePreconditionNamesTheDropMove() throws Exception {
         var files = new TreeMap<String, String>();
         try (Stream<Path> walk = Files.walk(CHANGELOGS)) {
             for (Path p : walk.filter(x -> x.toString().endsWith(".xml")).sorted().toList()) {
@@ -136,6 +135,10 @@ class P41RestartListDerivedTest {
         Derived derived = derive(files);
         Set<String> listed = P41RestartChangesets.fromResource();
         assertThat(problems(derived, listed)).as("the list is derived from the changelog").isEmpty();
-        assertThat(derived.waiting().keySet()).as("the list is empty today and so is the derived set; Phase E and F put the floor here").isEqualTo(listed);
+        assertThat(derived.waiting().keySet()).as("the list is exactly the derived set").isEqualTo(listed);
+        // Phase E's floor (nexus-p2m1x.35): the eleven step-4 changesets wait for the drop move (the queue's too: its kept-table arm names it), so a list that
+        // silently loses one, or a changeset that stops naming the move, cannot pass as "derived and listed alike"
+        assertThat(listed).as("non-vacuity: at least the eleven step-4 changesets are on the list").hasSizeGreaterThanOrEqualTo(11);
+        assertThat(listed.stream().filter(id -> id.startsWith("rdr229-p41-step4-")).count()).as("the eleven step-4 ids").isEqualTo(11);
     }
 }
