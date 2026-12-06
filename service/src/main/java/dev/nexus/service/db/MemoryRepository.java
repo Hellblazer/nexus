@@ -648,21 +648,31 @@ public final class MemoryRepository {
      * Delete an entry by (project, title). Returns true if a row was deleted.
      */
     public boolean delete(String tenant, String project, String title) {
-        return tenantScope.withTenant(tenant,
-                ctx -> ctx.deleteFrom(MEMORY)
-                          .where(MEMORY.PROJECT.eq(project)
-                              .and(MEMORY.TITLE.eq(title)))
-                          .execute() > 0);
+        return notices.inTransaction(tenantScope, tenant, (ctx, changes) -> !noted(changes, MemoryNotices.Op.DELETE,
+                ctx.deleteFrom(MEMORY)
+                   .where(MEMORY.PROJECT.eq(project)
+                       .and(MEMORY.TITLE.eq(title)))
+                   .returning(MEMORY.PROJECT, MEMORY.TITLE, MEMORY.TIMESTAMP)
+                   .fetch()).isEmpty());
     }
 
     /**
      * Delete an entry by numeric id. Returns true if a row was deleted.
      */
     public boolean deleteById(String tenant, long id) {
-        return tenantScope.withTenant(tenant,
-                ctx -> ctx.deleteFrom(MEMORY)
-                          .where(MEMORY.ID.eq(id))
-                          .execute() > 0);
+        return notices.inTransaction(tenantScope, tenant, (ctx, changes) -> !noted(changes, MemoryNotices.Op.DELETE,
+                ctx.deleteFrom(MEMORY)
+                   .where(MEMORY.ID.eq(id))
+                   .returning(MEMORY.PROJECT, MEMORY.TITLE, MEMORY.TIMESTAMP)
+                   .fetch()).isEmpty());
+    }
+
+    /** Adds one notice change per row the statement returned ({@code project}, {@code title}, {@code timestamp}); answers the rows. */
+    private static <R extends org.jooq.Record> List<R> noted(List<MemoryNotices.Change> changes, MemoryNotices.Op op, List<R> rows) {
+        for (R r : rows) {
+            changes.add(new MemoryNotices.Change(r.get(MEMORY.PROJECT), r.get(MEMORY.TITLE), op, r.get(MEMORY.TIMESTAMP)));
+        }
+        return rows;
     }
 
     /**
@@ -687,7 +697,7 @@ public final class MemoryRepository {
      * population and reports it again in {@code quarantinedIds}.
      */
     public ExpireResult expire(String tenant) {
-        return tenantScope.withTenant(tenant, ctx -> {
+        return notices.inTransaction(tenantScope, tenant, (ctx, changes) -> {
             var candidates = ctx.select(MEMORY.ID, MEMORY.ACCESS_COUNT, MEMORY.TTL_DAYS, MEMORY.TIMESTAMP)
                                 .from(MEMORY)
                                 .where(MEMORY.TTL_DAYS.isNotNull()
@@ -713,11 +723,12 @@ public final class MemoryRepository {
             }
 
             if (!toQuarantine.isEmpty()) {
-                ctx.update(MEMORY)
+                noted(changes, MemoryNotices.Op.DELETE, ctx.update(MEMORY)
                    .set(MEMORY.QUARANTINED_AT, now)
                    .where(MEMORY.ID.in(toQuarantine)
                        .and(MEMORY.QUARANTINED_AT.isNull()))
-                   .execute();
+                   .returning(MEMORY.PROJECT, MEMORY.TITLE, MEMORY.TIMESTAMP)
+                   .fetch());
                 log.info("event=memory_quarantined tenant={} count={}", tenant, toQuarantine.size());
             }
             return new ExpireResult(List.of(), toQuarantine);
@@ -761,13 +772,15 @@ public final class MemoryRepository {
      *         not a restore target, exactly as a deleted one was not)
      */
     public boolean restore(String tenant, long id) {
-        return tenantScope.withTenant(tenant, ctx -> ctx.update(MEMORY)
-                .set(MEMORY.QUARANTINED_AT, (OffsetDateTime) null)
-                .set(MEMORY.ROLLED_UP_AT, (OffsetDateTime) null)
-                .set(MEMORY.TTL_DAYS, (Integer) null)
-                .where(MEMORY.ID.eq(id)
-                    .and(MEMORY.QUARANTINED_AT.isNotNull()))
-                .execute() > 0);
+        return notices.inTransaction(tenantScope, tenant, (ctx, changes) -> !noted(changes, MemoryNotices.Op.UPSERT,
+                ctx.update(MEMORY)
+                   .set(MEMORY.QUARANTINED_AT, (OffsetDateTime) null)
+                   .set(MEMORY.ROLLED_UP_AT, (OffsetDateTime) null)
+                   .set(MEMORY.TTL_DAYS, (Integer) null)
+                   .where(MEMORY.ID.eq(id)
+                       .and(MEMORY.QUARANTINED_AT.isNotNull()))
+                   .returning(MEMORY.PROJECT, MEMORY.TITLE, MEMORY.TIMESTAMP)
+                   .fetch()).isEmpty());
     }
 
     /**
@@ -958,7 +971,7 @@ public final class MemoryRepository {
             throw new IllegalArgumentException(
                 "keepId (" + keepId + ") must not be in deleteIds — would discard the entry meant to be kept");
         }
-        tenantScope.withTenant(tenant, ctx -> {
+        notices.inTransaction(tenantScope, tenant, (ctx, changes) -> {
             List<Long> involved = new ArrayList<>(deleteIds);
             involved.add(keepId);
             List<Long> quarantined = ctx.select(MEMORY.ID)
@@ -972,19 +985,21 @@ public final class MemoryRepository {
                     + "(nothing written)");
             }
             OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
-            int updated = ctx.update(MEMORY)
+            var kept = noted(changes, MemoryNotices.Op.UPSERT, ctx.update(MEMORY)
                              .set(MEMORY.CONTENT,   mergedContent)
                              .set(MEMORY.TIMESTAMP, now).set(MEMORY.IDENTITY, (String) null) // handler re-stamps
                              .where(MEMORY.ID.eq(keepId))
-                             .execute();
-            if (updated == 0) {
+                             .returning(MEMORY.PROJECT, MEMORY.TITLE, MEMORY.TIMESTAMP)
+                             .fetch());
+            if (kept.isEmpty()) {
                 throw new IllegalStateException(
                     "keepId " + keepId + " not found — aborted merge to prevent data loss");
             }
             if (!deleteIds.isEmpty()) {
-                ctx.deleteFrom(MEMORY)
+                noted(changes, MemoryNotices.Op.DELETE, ctx.deleteFrom(MEMORY)
                    .where(MEMORY.ID.in(deleteIds))
-                   .execute();
+                   .returning(MEMORY.PROJECT, MEMORY.TITLE, MEMORY.TIMESTAMP)
+                   .fetch());
             }
             return null;
         });
@@ -1058,7 +1073,7 @@ public final class MemoryRepository {
                 "replaces refused: '" + replacesTitle + "' is the title being written; a row cannot replace "
                 + "itself (nothing written)");
         }
-        return tenantScope.withTenant(tenant, ctx -> {
+        return notices.inTransaction(tenantScope, tenant, (ctx, changes) -> {
             // No NOT_QUARANTINED predicate: a quarantined target must be refused by name, not read as missing.
             MemoryRecord target = ctx.selectFrom(MEMORY)
                                      .where(MEMORY.PROJECT.eq(project)
@@ -1115,7 +1130,7 @@ public final class MemoryRepository {
                     + " (nothing written)");
             }
             String replacedContent = target.getContent();
-            int quarantined = ctx.update(MEMORY)
+            int quarantined = noted(changes, MemoryNotices.Op.DELETE, ctx.update(MEMORY)
                                  .set(MEMORY.QUARANTINED_AT, OffsetDateTime.now(ZoneOffset.UTC))
                                  // ttl NULL is the mark of a replaced row: expire() stamps only rows
                                  // that HAVE a ttl, so "quarantined AND ttl NULL" can only be a replace.
@@ -1126,7 +1141,8 @@ public final class MemoryRepository {
                                  .set(MEMORY.ROLLED_UP_AT, (OffsetDateTime) null)
                                  .where(MEMORY.ID.eq(target.getId())
                                      .and(MEMORY.QUARANTINED_AT.isNull()))
-                                 .execute();
+                                 .returning(MEMORY.PROJECT, MEMORY.TITLE, MEMORY.TIMESTAMP)
+                                 .fetch()).size();
             if (quarantined != 1) {
                 // The row is locked FOR UPDATE, so 0 means an UPDATE policy or trigger hid it. Writing the
                 // new row now would echo a row as quarantined that was not: roll everything back.
@@ -1134,7 +1150,7 @@ public final class MemoryRepository {
                     "replaces refused: quarantining '" + replacesTitle + "' affected " + quarantined
                     + " rows, expected 1 (nothing written)");
             }
-            long id = doUpsert(ctx, new ArrayList<>(), tenant, project, title, content, tags, session, agent, ttlDays);
+            long id = doUpsert(ctx, changes, tenant, project, title, content, tags, session, agent, ttlDays);
             log.info("event=memory_replace tenant={} project={} replaced_title={} replaced_id={} id={} title={}",
                      tenant, project, replacesTitle, target.getId(), id, title);
             return new ReplaceResult(id, target.getId(), replacesTitle, replacedContent);
@@ -1173,7 +1189,7 @@ public final class MemoryRepository {
                              String agent,
                              Integer ttlDays,
                              double minSimilarity) {
-        return tenantScope.withTenant(tenant, ctx -> {
+        return notices.inTransaction(tenantScope, tenant, (ctx, changes) -> {
             Set<String> newWords = contentWords(content);
             if (!newWords.isEmpty()) {
                 // Scan all project entries except same-title (identity upsert path)
@@ -1209,17 +1225,18 @@ public final class MemoryRepository {
                         + "\n\n<!-- merged from " + escapeHtmlAttr(title) + " @ " + ts
                         + " (jaccard=" + String.format("%.2f", bestJaccard) + ") -->\n"
                         + content;
-                    ctx.update(MEMORY)
+                    noted(changes, MemoryNotices.Op.UPSERT, ctx.update(MEMORY)
                        .set(MEMORY.CONTENT,   merged)
                        .set(MEMORY.TIMESTAMP, now)
                        .set(MEMORY.IDENTITY,  (String) null) // RDR-253: the handler re-stamps for a token
                        .where(MEMORY.ID.eq(bestId))
-                       .execute();
+                       .returning(MEMORY.PROJECT, MEMORY.TITLE, MEMORY.TIMESTAMP)
+                       .fetch());
                     return new long[]{bestId, 1L}; // 1 = merged
                 }
             }
             // Normal upsert
-            long rowId = doUpsert(ctx, new ArrayList<>(), tenant, project, title, content, tags, session, agent, ttlDays);
+            long rowId = doUpsert(ctx, changes, tenant, project, title, content, tags, session, agent, ttlDays);
             return new long[]{rowId, 0L}; // 0 = inserted
         });
     }
