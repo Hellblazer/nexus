@@ -1,5 +1,6 @@
 package dev.nexus.service;
 
+import dev.nexus.service.db.MemoryImports;
 import dev.nexus.service.db.MemoryRepository;
 import dev.nexus.service.db.TenantScope;
 import dev.nexus.service.jooq.nexus.tables.records.MemoryRecord;
@@ -22,7 +23,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * quarantined row, by shape (RDR-207 § Technical Design, assumption A5).
  *
  * <ul>
- *   <li><b>Conflict branch</b> ({@code upsert}, {@code importRow}, {@code importBatch}):
+ *   <li><b>Conflict branch</b> ({@code upsert}, {@link MemoryImports#importRow importRow}, {@link MemoryImports#importBatch importBatch}):
  *       a write naming an existing title keeps the SAME id, takes the written content
  *       and the write's own TTL, and clears both stamps.</li>
  *   <li><b>Similarity scan</b> ({@code putOrMerge}): a quarantined row is never a merge
@@ -43,6 +44,7 @@ class MemoryRepositoryWritePathQuarantineTest {
 
     PostgreSQLContainer<?> pg;
     MemoryRepository repo;
+    MemoryImports imports;
     com.zaxxer.hikari.HikariDataSource svcDs;
 
     @BeforeAll
@@ -61,7 +63,9 @@ class MemoryRepositoryWritePathQuarantineTest {
         cfg.setMaximumPoolSize(5);
         cfg.setAutoCommit(true);
         svcDs = new com.zaxxer.hikari.HikariDataSource(cfg);
-        repo = new MemoryRepository(new TenantScope(svcDs));
+        var scope = new TenantScope(svcDs);
+        repo = new MemoryRepository(scope);
+        imports = new MemoryImports(scope);
     }
 
     @AfterAll
@@ -76,7 +80,7 @@ class MemoryRepositoryWritePathQuarantineTest {
 
     /** A quarantined AND marked row: imported past its TTL, expired, summarized. */
     private long quarantinedMarked(String t, String p, String title) {
-        long id = repo.importRow(t, p, title, "original " + title, "t", null, null, 1, OLD, 0, null);
+        long id = imports.importRow(t, p, title, "original " + title, "t", null, null, 1, OLD, 0, null);
         assertThat(repo.expire(t).quarantinedIds()).containsExactly(id);
         repo.insertSummary(t, p, "summary of " + title, List.of(id), "m", null);
         MemoryRecord q = repo.listQuarantined(t, p).get(0);
@@ -133,7 +137,7 @@ class MemoryRepositoryWritePathQuarantineTest {
         OffsetDateTime ts = OffsetDateTime.now(ZoneOffset.UTC).minusDays(2).withNano(0);
         OffsetDateTime la = OffsetDateTime.now(ZoneOffset.UTC).minusDays(1).withNano(0);
 
-        long written = repo.importRow(t, p, "keep", "imported content", "x,y", "sess", "agent",
+        long written = imports.importRow(t, p, "keep", "imported content", "x,y", "sess", "agent",
             90, ts, 7, la);
 
         assertThat(written).isEqualTo(id);
@@ -152,9 +156,9 @@ class MemoryRepositoryWritePathQuarantineTest {
         long id = quarantinedMarked(t, p, "keep");
         OffsetDateTime ts = OffsetDateTime.now(ZoneOffset.UTC).minusDays(2).withNano(0);
 
-        int n = repo.importBatch(t, List.of(
-            new MemoryRepository.ImportRow(p, "keep", "batched content", "b", null, null, 60, ts, 0, null),
-            new MemoryRepository.ImportRow(p, "other", "another row", "b", null, null, 60, ts, 0, null)));
+        int n = imports.importBatch(t, List.of(
+            new MemoryImports.ImportRow(p, "keep", "batched content", "b", null, null, 60, ts, 0, null),
+            new MemoryImports.ImportRow(p, "other", "another row", "b", null, null, 60, ts, 0, null)));
 
         assertThat(n).isEqualTo(2);
         MemoryRecord r = repo.findById(t, id).orElseThrow();

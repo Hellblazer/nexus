@@ -46,7 +46,7 @@ public final class TenantDataRoutes {
                                 IdentityRepository identityRepo, IdentityTokenStore identityTokens,
                                 IdentityFence fence, TenantScope tenantScope) {
         // /v1/memory/* — memory endpoints
-        server.createContext("/v1/memory", new MemoryHandler(memoryRepo, fence)).getFilters().addAll(authFilter);
+        server.createContext("/v1/memory", new MemoryHandler(memoryRepo, new dev.nexus.service.db.MemoryImports(tenantScope), fence)).getFilters().addAll(authFilter);
 
         // /v1/plans/* — plan library endpoints (bead nexus-gmiaf.11)
         server.createContext("/v1/plans", new PlanHandler(planRepo)).getFilters().addAll(authFilter);

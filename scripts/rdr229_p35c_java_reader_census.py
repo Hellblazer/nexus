@@ -334,9 +334,9 @@ EXCLUSIONS = {
         "excluded", "key presence over NON_CHUNK_ROW_KEYS (PdfStubMetadataReads.java:136), the union of ChunkMetadataKeys DOCUMENT, POSITION and LEGACY "
         "(none is origin_collection or any label); a presence test, no value compared"),
     ("db/TupleRepository.java", "readCondition"): (
-        "excluded", "nexus.tuples.keys, not chunks.metadata: the key is a tuple pattern key the caller names (TupleRepository.java:1327); no collection is resolved"),
+        "excluded", "nexus.tuples.keys, not chunks.metadata: the key is a tuple pattern key the caller names (TupleRepository.java:1273); no collection is resolved"),
     ("db/TupleRepository.java", "matchCondition"): (
-        "excluded", "nexus.tuples.keys, not chunks.metadata: the key is a required tuple key the caller names (TupleRepository.java:2282); no collection is resolved"),
+        "excluded", "nexus.tuples.keys, not chunks.metadata: the key is a required tuple key the caller names (TupleRepository.java:2228); no collection is resolved"),
     ("vectors/ChunkKeySweep.java", "hasKey"): (
         "excluded", "key presence of the quarantine implication pair (plan.quarantineImplies(), callers ChunkKeySweep.java:468-469: quarantined_by then quarantined_at); "
         "an actor and a timestamp, no label, a presence test"),
