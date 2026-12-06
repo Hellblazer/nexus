@@ -146,4 +146,87 @@ class A5ReembedSharedLabelTest extends ReembedFixture {
         assertThat(registered(fx, newId)).as("the new holder is registered").isTrue();
         assertThat(chunksOf(fx, quarantineId)).as("the new holder's quarantine row is still there").isEqualTo(1);
     }
+
+    /**
+     * The two pieces of the delete that find rows by the label alone: the aspect tasks whose body names the label, and the untagged rows of
+     * {@code quarantine-<label>}. With the label held by a new live row they are its own, so the delete of the retired row leaves them (and says so in the
+     * log, event=reembed_source_delete_label_reused). With no other holder the same delete takes them, as before.
+     */
+    @Test
+    void theJobsDeleteOfARetiredSourceLeavesTheNewHoldersAspectTasksAndUntaggedQuarantineRows() {
+        Fx fx = pair("c1t");
+        long retiredId = idOfLabel(fx, fx.src());
+        String quarantine = "quarantine-" + fx.src();
+        register(fx.tenant(), quarantine);
+        retire(fx, retiredId);
+        long newId = registerNewHolder(fx, fx.src());
+        // the quarantine collection belongs to the NEW holder by its attributes too (an untagged row is derived to the origin whose owner it bears)
+        su(ctx -> ctx.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.OWNER_ID, "a5new" + fx.tag())
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(fx.tenant())).and(CATALOG_COLLECTIONS.NAME.eq(quarantine)).execute());
+        String hex = ch("a5 untagged quarantine row of the new holder " + fx.tag());
+        su(ctx -> {
+            PgContainerHelper.insertChunks(ctx, fx.tenant(), quarantine, List.of(hex), List.of("untagged"), List.of(new float[768]),
+                List.of(java.util.Map.<String, Object>of()));
+            return null;
+        });
+        long quarantineId = idOfLabel(fx, quarantine);
+        tuples().out(fx.tenant(), "aspects", java.util.Map.of("queue", "aspects"), java.util.Map.of(),
+            "{\"collection\":\"" + fx.src() + "\",\"source_path\":\"p/t.md\",\"doc_id\":\"t-" + fx.tag() + "\",\"content_hash\":\"h\"}",
+            "t-" + fx.tag(), null);
+        assertThat(tasksNaming(fx, fx.src())).as("setup: one task names the label").isEqualTo(1);
+        assertThat(chunksOf(fx, quarantineId)).as("setup: one untagged row in quarantine-<label>").isEqualTo(1);
+
+        catalog.deleteJobSourceById(fx.tenant(), fx.src(), retiredId);
+
+        assertThat(registered(fx, retiredId)).as("the retired row is deleted").isFalse();
+        assertThat(registered(fx, newId)).isTrue();
+        assertThat(tasksNaming(fx, fx.src())).as("the new holder's pending aspect task is left").isEqualTo(1);
+        assertThat(chunksOf(fx, quarantineId)).as("the new holder's untagged quarantine row is left").isEqualTo(1);
+    }
+
+    /** The control: no other holder of the label, so the same delete takes the tasks and untagged rows that name it, as it always did. */
+    @Test
+    void theJobsDeleteOfARetiredSourceWithNoOtherHolderStillTakesTheTasksAndUntaggedQuarantineRows() {
+        Fx fx = pair("c1u");
+        long retiredId = idOfLabel(fx, fx.src());
+        String quarantine = "quarantine-" + fx.src();
+        register(fx.tenant(), quarantine);
+        String hex = ch("a5 untagged quarantine row of the source " + fx.tag());
+        su(ctx -> {
+            PgContainerHelper.insertChunks(ctx, fx.tenant(), quarantine, List.of(hex), List.of("untagged"), List.of(new float[768]),
+                List.of(java.util.Map.<String, Object>of()));
+            return null;
+        });
+        long quarantineId = idOfLabel(fx, quarantine);
+        retire(fx, retiredId);
+        tuples().out(fx.tenant(), "aspects", java.util.Map.of("queue", "aspects"), java.util.Map.of(),
+            "{\"collection\":\"" + fx.src() + "\",\"source_path\":\"p/u.md\",\"doc_id\":\"u-" + fx.tag() + "\",\"content_hash\":\"h\"}",
+            "u-" + fx.tag(), null);
+
+        catalog.deleteJobSourceById(fx.tenant(), fx.src(), retiredId);
+
+        assertThat(tasksNaming(fx, fx.src())).as("the source's own task goes with it").isZero();
+        assertThat(chunksOf(fx, quarantineId)).as("and its untagged quarantine row").isZero();
+    }
+
+    private dev.nexus.service.db.TupleRepository tuples() {
+        return new dev.nexus.service.db.TupleRepository(scope,
+            dev.nexus.service.tuples.TemplateRegistry.loadAtBoot(null, null, dev.nexus.service.NexusService.SWEEP_INTERVAL_HOURS * 3600L));
+    }
+
+    private int tasksNaming(Fx fx, String label) {
+        return scope.withTenant(fx.tenant(), ctx -> dev.nexus.service.db.AspectTaskRefs.countNaming(ctx, fx.tenant(), label));
+    }
+
+    private long idOfLabel(Fx fx, String label) {
+        return su(ctx -> ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(fx.tenant())).and(CATALOG_COLLECTIONS.NAME.eq(label))
+            .fetchOne(CATALOG_COLLECTIONS.COLLECTION_ID));
+    }
+
+    private void retire(Fx fx, long id) {
+        su(ctx -> ctx.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.SUPERSEDED_BY, "retired-" + id)
+            .set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, id)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(fx.tenant())).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(id)).execute());
+    }
 }

@@ -235,6 +235,15 @@ public final class QuarantineOrigin {
      * review F4). Null finds it by label, as before.
      */
     private static Condition rowsOf(String tenant, String origin, String exceptName, Gate3 gate3, Long originIdKnown) {
+        return rowsOf(tenant, origin, exceptName, gate3, originIdKnown, true);
+    }
+
+    /**
+     * {@link #rowsOf(String, String, String, Gate3, Long)} with the untagged rows of {@code quarantine-<origin>} optional: they are found by LABEL, so when
+     * the label's live holder is not the origin acted on (a retired source whose label a new row took, RDR-229 P4.1 A5) they are the holder's, and the
+     * caller leaves them out ({@code untaggedByLabel} false). The siblings derived from the origin row's own attributes stay: they are found by its id.
+     */
+    private static Condition rowsOf(String tenant, String origin, String exceptName, Gate3 gate3, Long originIdKnown, boolean untaggedByLabel) {
         // RDR-229 P3.5c, id-only since P4.0 stage B (the boot floor serves no route before gate 3 latches): the origin is found by the tag's id
         // ({@code origin_collection_id}, see taggedWith), which a rename does not change, and a row with no id is no sibling.
         // the origin's id: the live-first resolver (a label may name a live row and tombstones)
@@ -268,7 +277,7 @@ public final class QuarantineOrigin {
         Condition inRowDerivedSibling =
             CHUNKS.COLLECTION_ID.in(DSL.select(sib.COLLECTION_ID).from(sib).join(org).on(org.TENANT_ID.eq(sib.TENANT_ID)).where(siblingRows));
         Condition untaggedHere = ORIGIN_TAG.isNull()
-            .and(CollectionIdReads.is(tenant, CHUNKS.COLLECTION_ID, PREFIX + origin).or(inRowDerivedSibling));
+            .and(untaggedByLabel ? CollectionIdReads.is(tenant, CHUNKS.COLLECTION_ID, PREFIX + origin).or(inRowDerivedSibling) : inRowDerivedSibling);
         // The tag names the origin by its id ({@code origin_collection_id}, which retagRowsOf writes); a row that carries no id key is no sibling
         // of the label's current holder (taggedWith).
         // a one-row rename names the origin by the id it renamed: the old label no longer resolves to that row, so the tag is read by that id
@@ -321,6 +330,12 @@ public final class QuarantineOrigin {
         return isQuarantine(ctx, tenant, origin) ? 0 : ctx.fetchCount(CHUNKS, rowsOf(tenant, origin, null, gate3));
     }
 
+    /** How many rows only the label arm of {@link #rowsOf} reaches (the untagged rows of {@code quarantine-<origin>}): what a delete by id skips when the label is reused. */
+    static int untaggedByLabelRows(DSLContext ctx, String tenant, String origin, Gate3 gate3, Long originIdKnown) {
+        return ctx.fetchCount(CHUNKS, rowsOf(tenant, origin, null, gate3, originIdKnown, true))
+            - ctx.fetchCount(CHUNKS, rowsOf(tenant, origin, null, gate3, originIdKnown, false));
+    }
+
     /** One quarantine collection that holds rows of an origin: its registry id and its label (output only). */
     private record Sibling(Long id, String label) { }
 
@@ -356,7 +371,12 @@ public final class QuarantineOrigin {
      * whose label a new live row now bears must not take that row's quarantine rows with it. Null finds the origin by label, as before.
      */
     static Map<String, Integer> deleteRowsOf(DSLContext ctx, String tenant, String origin, Gate3 gate3, Long originIdKnown) {
-        Condition rows = rowsOf(tenant, origin, null, gate3, originIdKnown);
+        return deleteRowsOf(ctx, tenant, origin, gate3, originIdKnown, true);
+    }
+
+    /** {@link #deleteRowsOf(DSLContext, String, String, Gate3, Long)} that leaves the untagged rows found by label alone when {@code untaggedByLabel} is false. */
+    static Map<String, Integer> deleteRowsOf(DSLContext ctx, String tenant, String origin, Gate3 gate3, Long originIdKnown, boolean untaggedByLabel) {
+        Condition rows = rowsOf(tenant, origin, null, gate3, originIdKnown, untaggedByLabel);
         Map<String, Integer> out = new LinkedHashMap<>();
         for (Sibling sib : siblingsHolding(ctx, rows)) {
             String sibling = sib.label();
