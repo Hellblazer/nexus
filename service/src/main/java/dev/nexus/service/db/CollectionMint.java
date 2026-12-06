@@ -172,19 +172,26 @@ public final class CollectionMint {
         // built afresh for each attempt: a jOOQ insert is mutable, and the ON CONFLICT arm must not leak into the plain one
         final String rowState = state;
         final String displayName = nne(CatalogRepository.s(coll, "display_name"));
-        Supplier<InsertSetMoreStep<CatalogCollectionsRecord>> insert = () -> ctx.insertInto(CATALOG_COLLECTIONS)
-            .set(CATALOG_COLLECTIONS.TENANT_ID, tenant)
-            .set(CATALOG_COLLECTIONS.NAME, choice.label())
-            .set(CATALOG_COLLECTIONS.COLLECTION_ID, choice.collectionId())
-            .set(CATALOG_COLLECTIONS.CONTENT_TYPE, contentType)
-            .set(CATALOG_COLLECTIONS.OWNER_ID, owner)
-            .set(CATALOG_COLLECTIONS.EMBEDDING_MODEL, model.model())
-            .set(CATALOG_COLLECTIONS.MODEL_VERSION, version)
-            .set(CATALOG_COLLECTIONS.DISPLAY_NAME, displayName)
-            .set(CATALOG_COLLECTIONS.SUPERSEDED_BY, "")
-            .set(CATALOG_COLLECTIONS.CREATED_AT, java.time.OffsetDateTime.now(java.time.ZoneOffset.UTC))
-            .set(CATALOG_COLLECTIONS.DIMENSION, model.dimension())
-            .set(CATALOG_COLLECTIONS.LIFECYCLE_STATE, rowState);
+        // RDR-229 P4.1 A3b: a live row carries no label text once the registry is id-only (RegistryIdOnly); the id is NULL either way
+        final boolean idOnly = RegistryIdOnly.now(ctx);
+        Supplier<InsertSetMoreStep<CatalogCollectionsRecord>> insert = () -> {
+            var row = ctx.insertInto(CATALOG_COLLECTIONS)
+                .set(CATALOG_COLLECTIONS.TENANT_ID, tenant)
+                .set(CATALOG_COLLECTIONS.NAME, choice.label())
+                .set(CATALOG_COLLECTIONS.COLLECTION_ID, choice.collectionId())
+                .set(CATALOG_COLLECTIONS.CONTENT_TYPE, contentType)
+                .set(CATALOG_COLLECTIONS.OWNER_ID, owner)
+                .set(CATALOG_COLLECTIONS.EMBEDDING_MODEL, model.model())
+                .set(CATALOG_COLLECTIONS.MODEL_VERSION, version)
+                .set(CATALOG_COLLECTIONS.DISPLAY_NAME, displayName)
+                .set(CATALOG_COLLECTIONS.LIFECYCLE_STATE, rowState);
+            if (!idOnly) {
+                row = row.set(CATALOG_COLLECTIONS.SUPERSEDED_BY, "");
+            }
+            return row
+                .set(CATALOG_COLLECTIONS.CREATED_AT, java.time.OffsetDateTime.now(java.time.ZoneOffset.UTC))
+                .set(CATALOG_COLLECTIONS.DIMENSION, model.dimension());
+        };
         int inserted;
         try {
             Integer done = null;

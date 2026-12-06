@@ -345,8 +345,8 @@ public final class ManifestFill {
             .and(ManifestFillableCount.strict(kind, candDoc)).and(inRange);
         Table<?> from = ManifestFillableCount.joined(cand, candDoc, gate3);
         return kind == Kind.LABELS
-            ? applyLabels(ctx, tenant, t, from, fillable, cand, skipLocked, bDoc, bPos, bChash)
-            : applySpans(ctx, tenant, t, from, fillable, cand, skipLocked, bDoc, bPos, bChash);
+            ? applyLabels(ctx, tenant, t, from, fillable, cand, skipLocked, bDoc, bPos, bChash, gate3)
+            : applySpans(ctx, tenant, t, from, fillable, cand, skipLocked, bDoc, bPos, bChash, gate3);
     }
 
     private static long lockTimeoutMs() {
@@ -371,7 +371,8 @@ public final class ManifestFill {
 
     private static Update<?> applyLabels(DSLContext ctx, String tenant, CatalogDocumentChunks t, Table<?> from,
                                    Condition fillable, CatalogDocumentChunks cand, boolean skipLocked,
-                                   Field<String> bDoc, Field<Integer> bPos, Field<byte[]> bChash) {
+                                   Field<String> bDoc, Field<Integer> bPos, Field<byte[]> bChash,
+                                   dev.nexus.service.datamove.Gate3 gate3) {
         Field<String> title = labelText("section_title").as("b_title");
         Field<String> type = labelText("section_type").as("b_type");
         Field<Integer> page = DSL.when(ManifestFillableCount.anyInt("page_number"),
@@ -383,7 +384,7 @@ public final class ManifestFill {
             .set(t.PAGE_NUMBER, b.field(page))
             .set(t.LABELS_WRITTEN, true)
             // RDR-229 P3.1: a row the stamp has not reached is stamped by the write that touches it.
-            .set(t.COLLECTION_ID, CatalogIdStamps.keep(t.COLLECTION_ID, t.TENANT_ID, t.COLLECTION))
+            .set(t.COLLECTION_ID, CatalogIdStamps.keep(t.COLLECTION_ID, t.TENANT_ID, t.COLLECTION, gate3))
             .from(b)
             // the target row's own guard: a row a concurrent writer already labelled is not written over
             .where(sameRow(t, tenant, b, bDoc, bPos, bChash).and(t.LABELS_WRITTEN.isFalse()));
@@ -397,7 +398,8 @@ public final class ManifestFill {
 
     private static Update<?> applySpans(DSLContext ctx, String tenant, CatalogDocumentChunks t, Table<?> from,
                                   Condition fillable, CatalogDocumentChunks cand, boolean skipLocked,
-                                  Field<String> bDoc, Field<Integer> bPos, Field<byte[]> bChash) {
+                                  Field<String> bDoc, Field<Integer> bPos, Field<byte[]> bChash,
+                                  dev.nexus.service.datamove.Gate3 gate3) {
         Field<Integer> ls = ManifestFillableCount.recordedLineStart().as("b_ls");
         Field<Integer> le = ManifestFillableCount.recordedLineEnd().as("b_le");
         Field<Integer> cs = ManifestFillableCount.recordedCharStart().as("b_cs");
@@ -409,7 +411,7 @@ public final class ManifestFill {
             .set(t.LINE_END, DSL.coalesce(t.LINE_END, rle))
             .set(t.CHAR_START, DSL.coalesce(t.CHAR_START, rcs))
             .set(t.CHAR_END, DSL.coalesce(t.CHAR_END, rce))
-            .set(t.COLLECTION_ID, CatalogIdStamps.keep(t.COLLECTION_ID, t.TENANT_ID, t.COLLECTION))
+            .set(t.COLLECTION_ID, CatalogIdStamps.keep(t.COLLECTION_ID, t.TENANT_ID, t.COLLECTION, gate3))
             .from(b)
             // the target row's own guard: a NULL column the chunk records and no column it contradicts, now
             .where(sameRow(t, tenant, b, bDoc, bPos, bChash)

@@ -6,7 +6,7 @@ import dev.nexus.service.vectors.CollectionSelector;
 import org.jooq.DSLContext;
 import org.jooq.Record;
 import org.jooq.Row3;
-import org.jooq.Row14;
+import org.jooq.Row13;
 import org.jooq.impl.DSL;
 import org.jooq.impl.SQLDataType;
 
@@ -96,8 +96,10 @@ final class ManifestReplace {
      *         insert, which refuses a bad row exactly as it always did
      */
     static List<DepartedWriterSpans.Gone> replace(DSLContext ctx, String tenant, String docId, String collection,
-                                                  List<Map<String, Object>> rows, dev.nexus.service.datamove.Gate3 gate3) {
+                                                  List<Map<String, Object>> rows, dev.nexus.service.datamove.Gate3 gateLive) {
         if (declineForTests) return null;
+        // read the gate once: the stored rows are read, compared, locked and cleared by one answer, never by the name path for one step and the id for the next
+        final dev.nexus.service.datamove.Gate3 gate3 = DepartedWriterSpans.pinned(gateLive);
         List<Incoming> incoming = new ArrayList<>(rows.size());
         Map<Integer, Incoming> byPosition = new HashMap<>(Math.max(16, rows.size() * 2));
         for (Map<String, Object> row : rows) {
@@ -262,7 +264,7 @@ final class ManifestReplace {
     private static void update(DSLContext ctx, String tenant, String docId, String collection, Long collectionId,
                                String embeddingModel, List<Incoming> changed) {
         @SuppressWarnings("unchecked")
-        Row14<Integer, byte[], Integer, Integer, Integer, Integer, Integer, String, Long, String, String, String,
+        Row13<Integer, byte[], Integer, Integer, Integer, Integer, Integer, Long, String, String, String,
             Integer, Boolean>[] values = changed.stream().map(in -> DSL.row(
                 DSL.val(in.position(), SQLDataType.INTEGER).cast(SQLDataType.INTEGER),
                 DSL.val(HexFormat.of().parseHex(in.chashHex()), SQLDataType.BLOB).cast(SQLDataType.BLOB),
@@ -271,16 +273,15 @@ final class ManifestReplace {
                 DSL.val(in.lineEnd(), SQLDataType.INTEGER).cast(SQLDataType.INTEGER),
                 DSL.val(in.charStart(), SQLDataType.INTEGER).cast(SQLDataType.INTEGER),
                 DSL.val(in.charEnd(), SQLDataType.INTEGER).cast(SQLDataType.INTEGER),
-                DSL.val(collection, SQLDataType.VARCHAR).cast(SQLDataType.VARCHAR),
                 DSL.val(collectionId, SQLDataType.BIGINT).cast(SQLDataType.BIGINT),
                 DSL.val(embeddingModel, SQLDataType.VARCHAR).cast(SQLDataType.VARCHAR),
                 DSL.val(in.sectionTitle(), SQLDataType.VARCHAR).cast(SQLDataType.VARCHAR),
                 DSL.val(in.sectionType(), SQLDataType.VARCHAR).cast(SQLDataType.VARCHAR),
                 DSL.val(in.pageNumber(), SQLDataType.INTEGER).cast(SQLDataType.INTEGER),
                 DSL.val(in.labelsWritten(), SQLDataType.BOOLEAN).cast(SQLDataType.BOOLEAN)))
-            .toArray(Row14[]::new);
+            .toArray(Row13[]::new);
         var v = DSL.values(values).asTable("v", "position", "chash", "chunk_index", "line_start", "line_end",
-            "char_start", "char_end", "collection", "collection_id", "embedding_model", "section_title",
+            "char_start", "char_end", "collection_id", "embedding_model", "section_title",
             "section_type", "page_number", "labels_written");
         ctx.update(CATALOG_DOCUMENT_CHUNKS)
             .set(CATALOG_DOCUMENT_CHUNKS.CHASH, v.field("chash", byte[].class))
@@ -289,7 +290,6 @@ final class ManifestReplace {
             .set(CATALOG_DOCUMENT_CHUNKS.LINE_END, v.field("line_end", Integer.class))
             .set(CATALOG_DOCUMENT_CHUNKS.CHAR_START, v.field("char_start", Integer.class))
             .set(CATALOG_DOCUMENT_CHUNKS.CHAR_END, v.field("char_end", Integer.class))
-            .set(CATALOG_DOCUMENT_CHUNKS.COLLECTION, v.field("collection", String.class))
             .set(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, v.field("collection_id", Long.class))
             .set(CATALOG_DOCUMENT_CHUNKS.EMBEDDING_MODEL, v.field("embedding_model", String.class))
             .set(CATALOG_DOCUMENT_CHUNKS.SECTION_TITLE, v.field("section_title", String.class))
