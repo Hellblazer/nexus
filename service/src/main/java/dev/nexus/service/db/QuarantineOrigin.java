@@ -397,6 +397,9 @@ public final class QuarantineOrigin {
         // rename registers its target before the retag runs); a target with no registry row is tagged by name alone.
         Long toId = ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.NAME.eq(to))
+            // RDR-229 P4.1 A5: the origin the tag names is the new label's live holder (the row the rename just registered); a tombstone may
+            // share the label once step 5 swaps the key
+            .and(RegistryLive.ofRegistry())
             .fetchOne(CATALOG_COLLECTIONS.COLLECTION_ID);
         var tag = CatalogRepository.MAPPER.createObjectNode().put("origin_collection", to);
         if (toId != null) {
