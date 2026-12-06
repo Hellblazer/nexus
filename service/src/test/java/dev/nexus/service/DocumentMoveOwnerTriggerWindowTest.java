@@ -90,14 +90,47 @@ class DocumentMoveOwnerTriggerWindowTest {
         }
     }
 
-    @Test
-    void aDocumentMoveFiresTheOwnerTriggerOfTheStoreWhoseChangeset078_4IsNotYetRecorded() {
+    private void installProbe() {
+        if (su(ctx -> ctx.fetchOne("select to_regclass('nexus.zz_owner_window_probe')").get(0)) != null) return;   // idempotent: the probe is installed once per store
         try (Connection c = pg.createConnection("")) {
             PgContainerHelper.runSuperuserTestChangelog(c, "db/changelog-test/db.changelog-test-owner-window-probe.xml",
                 "databasechangelog_test_owner_window_probe", Map.of());
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    /**
+     * The update, update_many and import verbs that move a document name {@code physical_collection_id} alone since step 4 (E review round), so each also names
+     * {@code deleted_at} (unchanged) or the owner trigger of this window does not fire for a document they move.
+     */
+    @Test
+    void theUpdateAndImportVerbsThatMoveADocumentFireTheOwnerTriggerOfTheWindowToo() {
+        installProbe();
+        String owner = "ow2";
+        String a = "knowledge__" + owner + "__" + BGE + "__v1";
+        String b = "knowledge__" + owner + "b__" + BGE + "__v1";
+        for (String c : List.of(a, b)) {
+            scope.withTenant(TENANT, ctx -> {
+                PgContainerHelper.insertCollection(ctx, TENANT, c);
+                return null;
+            });
+        }
+        for (String d : List.of("ow2.u", "ow2.m", "ow2.i", "ow2.b")) {
+            catalog.upsertDocument(TENANT, Map.of("tumbler", d, "title", d, "content_type", "knowledge", "corpus", "knowledge", "physical_collection", a, "chunk_count", 0));
+        }
+        su(ctx -> ctx.truncate(DSL.table(DSL.name("nexus", "zz_owner_window_probe"))).execute());
+        catalog.updateDocument(TENANT, "ow2.u", Map.of("physical_collection", b));
+        catalog.updateDocumentsMany(TENANT, List.of(Map.of("tumbler", "ow2.m", "physical_collection", b)));
+        catalog.importDocument(TENANT, Map.of("tumbler", "ow2.i", "title", "ow2.i", "physical_collection", b));
+        catalog.importDocumentsBatch(TENANT, List.of(Map.of("tumbler", "ow2.b", "title", "ow2.b", "physical_collection", b)));
+        List<String> fired = su(ctx -> ctx.select(DSL.field(DSL.name("tumbler"), String.class)).from(DSL.table(DSL.name("nexus", "zz_owner_window_probe"))).fetch(0, String.class));
+        assertThat(fired).as("each verb's move fired the trigger").contains("ow2.u", "ow2.m", "ow2.i", "ow2.b");
+    }
+
+    @Test
+    void aDocumentMoveFiresTheOwnerTriggerOfTheStoreWhoseChangeset078_4IsNotYetRecorded() {
+        installProbe();
         String owner = "ow1";
         String src = "knowledge__" + owner + "__" + BGE + "__v1";
         String tgt = "knowledge__" + owner + "__" + MINI + "__v1";
