@@ -117,6 +117,11 @@ public final class MemoryNotices {
      * returns the subspaces it wrote (empty when it wrote none). The notices go in under one savepoint, in the order
      * given, each stamped {@code clock_timestamp()} at its own insert.
      *
+     * <p>A write posts at most {@link #WRITE_LIMIT} upsert and delete notices to one subspace. At the 501st the write stops
+     * posting to that subspace, logs {@code event=memory_notice_cap reason=write_limit} once, and posts one {@code
+     * reconcile} notice for the project in their place: the bound that keeps one write's notices, and the time they take
+     * before the commit, small.
+     *
      * <p>A subspace at its {@code max_live_rows} refuses a notice with {@link MaxLiveRowsExceededException}: that is not a
      * failure. The write stops posting to that subspace in this transaction, logs {@code event=memory_notice_cap
      * reason=cap} once, and posts one {@code reconcile} notice for the project in its place ({@link #reconcile}).
@@ -135,6 +140,7 @@ public final class MemoryNotices {
         TupleWritesWithin within = new TupleWritesWithin(repo);
         Set<String> posted = new LinkedHashSet<>();
         Set<String> stopped = new LinkedHashSet<>();   // the projects whose subspace refused a notice: no more are posted to it
+        Map<String, Integer> counts = new java.util.HashMap<>();   // upsert and delete notices posted to each project's subspace
         Savepoint sp = ctx.connectionResult(c -> c.setSavepoint());
         Change current = null;
         try {
@@ -142,10 +148,16 @@ public final class MemoryNotices {
                 if (!watches(c.project()) || stopped.contains(c.project())) {
                     continue;
                 }
+                if (counts.getOrDefault(c.project(), 0) >= WRITE_LIMIT) {
+                    stopped.add(c.project());   // the 501st: one reconcile notice stands for the rest
+                    logCap(tenant, c.project(), "write_limit");
+                    continue;
+                }
                 current = c;
                 try {
                     insert(ctx, within, tenant, c, false);
                     posted.add(subspaceOf(c.project()));
+                    counts.merge(c.project(), 1, Integer::sum);
                 } catch (MaxLiveRowsExceededException e) {
                     // Raised before the insert, so nothing is half written and the savepoint holds the notices so far.
                     stopped.add(c.project());
