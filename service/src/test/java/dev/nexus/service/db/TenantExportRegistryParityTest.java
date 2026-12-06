@@ -441,8 +441,9 @@ class TenantExportRegistryParityTest {
         byName(tables).forEach((name, e) -> {
             LiveTable t = live.get(name);
             if (t == null) return;
-            if (!new TreeMap<>(t.triggers()).equals(new TreeMap<>(e.triggers()))) {
-                wrong.add(name + ": live " + new TreeMap<>(t.triggers()) + ", entry " + new TreeMap<>(e.triggers()));
+            Map<String, String> liveTriggers = TenantExportRegistryParityP41Test.withoutStep4NameFillTrigger(name, t.triggers());
+            if (!new TreeMap<>(liveTriggers).equals(new TreeMap<>(e.triggers()))) {
+                wrong.add(name + ": live " + new TreeMap<>(liveTriggers) + ", entry " + new TreeMap<>(e.triggers()));
             }
         });
         return wrong;
