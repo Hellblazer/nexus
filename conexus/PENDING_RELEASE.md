@@ -58,7 +58,7 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `conexus/skills/tutorial/lessons/08-team-lessons.md`: lesson 8, team lessons from `.nexus/tutorial/`, and removing the sandbox (RDR-262 Phase 1)
 - `conexus/registry.yaml`: `tutorial` under `standalone_skills` (RDR-262 Phase 1); one trigger for learning the RDR loop (RDR-263 Phase 1)
 - `conexus/README.md`: skill count 40 to 41 (RDR-262 Phase 1)
-- `conexus/skills/rdr-close/SKILL.md`: the reindex check in Step 4 no longer prints the diff's `--- a/` and `+++ b/` file headers, so a frontmatter-only close prints nothing and skips the reindex
+- `conexus/skills/rdr-close/SKILL.md`: the reindex check in Step 4 no longer prints the diff's `--- a/` and `+++ b/` file headers, and its key filter accepts hyphenated and empty-valued keys (`reviewed-by`, a blank `accepted_date:`), so a frontmatter-only close prints nothing and skips the reindex
 - `conexus/skills/tutorial/rdr/TRACK.md`: the `rdr` track of the tutorial: lesson ids and file names, pick rule, progress-note line, sandbox bounds, paid steps (RDR-263 Phase 1)
 - `conexus/skills/tutorial/rdr/fixtures/greet`: the toy program of the `rdr` track, which cuts its greeting at 40 characters (RDR-263 Phase 1)
 - `conexus/skills/tutorial/rdr/fixtures/vendor/split_lines`: the vendored helper that lesson 2's spike runs (RDR-263 Phase 1)
