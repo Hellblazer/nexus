@@ -98,6 +98,36 @@ final class Rdr229P40bPciSupport {
         }
     }
 
+    /**
+     * Gives the registered collection {@code coll} (a 768-wide model's) {@code rows} owned rows of seeded random unit vectors: the tombstone of the
+     * guard, whose leaf (its own model's) is not the live collection's, so the planner's choice for the live collection's statement is the one the
+     * control measured.
+     */
+    static void seedPlain768(DSLContext su, String tenant, String coll, String model, int rows) {
+        var rnd = new java.util.Random(77);
+        String[] hex = new String[rows];
+        for (int from = 0; from < rows; from += 100) {
+            var step = su.insertInto(CHUNKS, CHUNKS.TENANT_ID, CHUNKS.COLLECTION, CHUNKS.CHASH, CHUNKS.EMBEDDING_MODEL, CHUNKS.CHUNK_TEXT,
+                CHUNKS.EMBEDDING_768, CHUNKS.METADATA);
+            for (int i = from; i < Math.min(rows, from + 100); i++) {
+                hex[i] = Chash.ofText(tenant + "/" + coll + "/" + i).toHex();
+                float[] v = new float[768];
+                double norm = 0;
+                for (int d = 0; d < v.length; d++) {
+                    v[d] = (float) rnd.nextGaussian();
+                    norm += (double) v[d] * v[d];
+                }
+                float scale = (float) (1.0 / Math.sqrt(norm));
+                for (int d = 0; d < v.length; d++) {
+                    v[d] *= scale;
+                }
+                step = step.values(tenant, coll, Chash.fromHex(hex[i]).toBytes(), model, "row " + i, Vector.of(v), JSONB.jsonb("{}"));
+            }
+            step.onConflictDoNothing().execute();
+        }
+        PgContainerHelper.ownChunks(su, tenant, coll, hex);
+    }
+
     /** What the canary's statement does for {@code target}: routed exact or HNSW, the ef, and the plan, for the message of a failure that is a defect of the harness. */
     static String diagnose(PciCanary.Statements statements, PciCanary.Target target) {
         try {

@@ -33,10 +33,16 @@ import java.util.random.RandomGenerator;
  * row and names the live label as its successor.
  *
  * <p>The store is {@link PciIdIndexSupport}'s (migrated, the chunk id CHECKs lifted: the unstamped state an upgraded install has; here also the registry's
- * {@code superseded_by_id} CHECK, which would refuse the tombstone). The test asserts: the registry resolves the live label to the live row and reads the
- * tombstone as superseded; the name index builds and the canary measures it and answers GREEN, its statement finding hits of the live collection.
- * The leaf holds the live collection's chunks alone, as {@code PciIdCanaryIntegrationTest}'s does (the planner takes the index there; see
- * {@code Rdr229P40bPciSupport#seedClustered}). No server-log scan: this store is the pre-drop schema, where no column is missing. On the stage B base
+ * {@code superseded_by_id} CHECK, which would refuse the tombstone). The tombstone (the old model's collection, as a re-embed leaves it) holds 250 chunks of its own in its own model's leaf, over the build threshold. The test asserts:
+ * <ul>
+ * <li>the registry resolves the live label to the live row;</li>
+ * <li>the OLD label (the tombstone's own name) reads as superseded and not live, through {@code CollectionRegistry.lookup}; {@code CollectionSelector.of} is
+ * the name path unlatched and, latched, names the tombstone's own id and never the live one;</li>
+ * <li>the reconciler builds the live collection's name index and no index for the tombstone, and the canary measures the live index (GREEN, hits in the live
+ * collection) and never the tombstone's. A predicate that read the tombstone as live would build and measure it.</li>
+ * </ul>
+ * The live collection's rows were rewritten once by the stamp, as an upgraded install's are, and its leaf holds no other collection, which is what lets
+ * the planner take the index (see {@code Rdr229P40bPciSupport#seedClustered}; with a second collection in the leaf the planner took the leaf's own index). No server-log scan: this store is the pre-drop schema, where no column is missing. On the stage B base
  * it passes: it is a guard for the registry read the canary depends on, not a red.
  */
 @Tag("integration")
@@ -59,9 +65,13 @@ class Rdr229P40StageBPciCanaryTombstoneIntegrationTest extends PciIdIndexSupport
         });
         long liveId = stamp(tenant, coll);
         // the tombstone: its own registry row (the leaf holds the live collection's chunks alone, as PciIdCanaryIntegrationTest's does), superseded_by naming the live label and superseded_by_id NULL (a row older than the stamp)
-        String old = name("tomb-old");
+        // the tombstone is the re-embed's source: the old model's collection, superseded by the live one, with chunks of its own in its own model's leaf
+        String oldModel = "bge-base-en-v15-768";
+        String old = "knowledge__pciid-tomb-old__" + oldModel + "__v1";
         asSuperuser(su -> {
-            PgContainerHelper.insertCollection(su, tenant, old, M384);
+            PgContainerHelper.insertCollection(su, tenant, old, oldModel);
+            // more chunks than the build threshold (B), so a reconciler that took it for live would build its index and the canary would measure it
+            Rdr229P40bPciSupport.seedPlain768(su, tenant, old, oldModel, 250);
             return null;
         });
         long tombId = stamp(tenant, old);
@@ -87,6 +97,22 @@ class Rdr229P40StageBPciCanaryTombstoneIntegrationTest extends PciIdIndexSupport
         CollectionRow oldRow = CollectionRegistry.lookup(scope, tenant, old);
         if (!coll.equals(oldRow.supersededBy()) || oldRow.collectionId() != tombId) {
             failures.add("the registry reads the tombstone " + old + " as id " + oldRow.collectionId() + " superseded_by '" + oldRow.supersededBy() + "', not " + tombId + " -> " + coll);
+        }
+
+        // the tombstone's own label (the OLD one): superseded, never live; the selector, unlatched, is the name path and, latched, names the tombstone's own id
+        if (oldRow.supersededBy().isEmpty() || oldRow.collectionId() == liveId) {
+            failures.add("the tombstone " + old + " reads as live (superseded_by '" + oldRow.supersededBy() + "', id " + oldRow.collectionId() + ")");
+        }
+        var byName = CollectionSelector.of(() -> false, scope, tenant, old);
+        if (byName.byId() || !byName.names().equals(List.of(old))) {
+            failures.add("the unlatched selector of " + old + " is not the name path: byId " + byName.byId() + " names " + byName.names());
+        }
+        var byId = CollectionSelector.of(() -> true, scope, tenant, old);
+        if (!byId.ids().equals(List.of(tombId))) {
+            failures.add("the latched selector of " + old + " resolves to " + byId.ids() + ", not the tombstone's own id " + tombId);
+        }
+        if (CollectionRegistry.lookup(scope, tenant, coll).collectionId() != liveId) {
+            failures.add("looking up the old label's successor " + coll + " no longer reaches the live row");
         }
 
         // the reconciler and the canary, unlatched: the name index builds and is measured
@@ -120,6 +146,15 @@ class Rdr229P40StageBPciCanaryTombstoneIntegrationTest extends PciIdIndexSupport
                 failures.add("the canary is RED on " + index + " (target " + r.target().collection() + "): " + PciCanary.line(r));
             }
         });
+        String oldIndex = PciCatalog.indexName(oldModel, tenant, old);
+        boolean oldIndexed = catalog.read().leaves().stream().filter(l -> tenant.equals(l.tenant()))
+            .flatMap(l -> l.indexes().stream()).anyMatch(i -> old.equals(i.collection()));
+        if (oldIndexed) {
+            failures.add("an index was built for the tombstone " + old + ": the reconciler took the superseded collection for live");
+        }
+        if (reconciler.canaryResults().containsKey(oldIndex)) {
+            failures.add("the canary measured the tombstone's index " + oldIndex + ": it took the superseded collection for a live target");
+        }
         PciCanary.Result result = reconciler.canaryResults().get(nameIndex);
         if (result == null) {
             failures.add("the canary never measured " + nameIndex + " (results " + reconciler.canaryResults().keySet() + ")");
