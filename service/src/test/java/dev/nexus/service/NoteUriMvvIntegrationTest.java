@@ -23,7 +23,6 @@ import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
-import org.slf4j.LoggerFactory;
 import org.testcontainers.containers.PostgreSQLContainer;
 
 import java.net.URLEncoder;
@@ -171,7 +170,9 @@ class NoteUriMvvIntegrationTest {
                 su.setAutoCommit(true);
                 DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
                 for (String coll : List.of(C, IMP, CODE)) {
-                    PgContainerHelper.insertCollection(ctx, TENANT, coll);
+                    // each label gets an owner of its own: the three non-conformant labels would share one live tuple, and the one-row rename
+                    // keeps the tuple and refuses a rename onto one another live row holds
+                    LatchedRename.seed(ctx, TENANT, coll);
                 }
                 ctx.update(CATALOG_DOCUMENTS)
                     .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID,
@@ -193,15 +194,6 @@ class NoteUriMvvIntegrationTest {
             // Burn the once-per-process ghost sweep before registering anything
             // (see CatalogRenameIdentityCascadeTest#startAll).
             h.get("/v1/catalog/collections/list");
-
-            // diagnostic (RDR-229 P4.0 stage B): what the registry holds for the seeded collections once the walk is latched
-            LoggerFactory.getLogger(NoteUriMvvIntegrationTest.class).warn("event=mvv_registry_census docs={} rows={} get={}",
-                query(pg, c -> c.select(CATALOG_DOCUMENTS.TUMBLER, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID)
-                    .from(CATALOG_DOCUMENTS).where(CATALOG_DOCUMENTS.TENANT_ID.eq(TENANT)).fetch().formatCSV()),
-                query(pg, c -> c.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.COLLECTION_ID, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID,
-                        CATALOG_COLLECTIONS.LIFECYCLE_STATE, CATALOG_COLLECTIONS.CONTENT_TYPE).from(CATALOG_COLLECTIONS)
-                    .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).fetch().formatCSV()),
-                h.get("/v1/catalog/collections/get?name=" + enc(C)).body());
 
             // ── 3. re-put the note in both spellings, through both register routes ──
             long liveBefore = liveDocuments(pg);
@@ -257,10 +249,14 @@ class NoteUriMvvIntegrationTest {
             assertThat(noteRows(pg)).as("no duplicate export row").doesNotContainKey("1.1.97");
 
             // ── 6. rename the note's collection and the code__ collection ──
-            assertThat(h.post("/v1/catalog/collections/rename", Map.of("old_name", C, "new_name", C_NEW)).statusCode())
-                .isEqualTo(200);
-            assertThat(h.post("/v1/catalog/collections/rename", Map.of("old_name", CODE, "new_name", CODE_NEW))
-                .statusCode()).isEqualTo(200);
+            for (String[] pair : new String[][] {{C, C_NEW}, {CODE, CODE_NEW}}) {
+                var renamed = h.post("/v1/catalog/collections/rename", Map.of("old_name", pair[0], "new_name", pair[1]));
+                assertThat(renamed.statusCode()).as("rename %s -> %s: %s", pair[0], pair[1], renamed.body()).isEqualTo(200);
+            }
+            // non-vacuity for the rows that must NOT move: the registry labels did move, so a residue or export row that kept its spelling kept it
+            // through a rename that ran
+            assertThat(registryLabels(pg)).as("both renames moved their registry label")
+                .contains(C_NEW, CODE_NEW).doesNotContain(C, CODE);
             Map<String, String> after = noteRows(pg);
             assertThat(after.get(NOTE_TUMBLER)).as("the note follows in its own spelling")
                 .isEqualTo("nx-note://" + C_NEW + "/" + TITLE);
@@ -418,6 +414,12 @@ class NoteUriMvvIntegrationTest {
                 CATALOG_DOCUMENTS.CONTENT_TYPE, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION, CATALOG_DOCUMENTS.SOURCE_URI)
             .values(TENANT, tumbler, title, "knowledge", collection, uri)
             .execute();
+    }
+
+    /** The labels of the tenant's registry rows, read as the superuser. */
+    private static List<String> registryLabels(PostgreSQLContainer<?> pg) throws Exception {
+        return query(pg, c -> c.select(CATALOG_COLLECTIONS.NAME).from(CATALOG_COLLECTIONS)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).fetch(CATALOG_COLLECTIONS.NAME));
     }
 
     private static <T> T query(PostgreSQLContainer<?> pg, Function<DSLContext, T> body) throws Exception {
