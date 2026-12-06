@@ -40,4 +40,13 @@ public final class NamePathRetired {
     public static boolean b3Present() {
         return B3_PRESENT;
     }
+
+    /**
+     * What this engine's build declares, in one place: the registration pass ({@link P41DropPass}) reads it and so does the data-move worker
+     * ({@link DataMoveWorker#create}, which grants the drop move's {@code on_complete} its setting only when both facts are true). Main passes this and
+     * never a literal, so the pass and the worker cannot be given different Builds; NamePathRetiredWiringTest holds that.
+     */
+    public static P41DropPass.Builds builds() {
+        return new P41DropPass.Builds(present(), b3Present());
+    }
 }

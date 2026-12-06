@@ -46,17 +46,38 @@ class NamePathRetiredWiringTest {
         }
     }
 
+    /** The text of the call that starts with {@code opening} in {@code main}: from it to its balanced closing parenthesis. */
+    private static String callText(String main, String opening) {
+        int at = main.indexOf(opening);
+        assertThat(at).as("Main contains " + opening).isGreaterThanOrEqualTo(0);
+        int open = main.indexOf('(', at + opening.length() - 1);
+        int depth = 0;
+        for (int i = open; i < main.length(); i++) {
+            char c = main.charAt(i);
+            if (c == '(') depth++;
+            else if (c == ')' && --depth == 0) return main.substring(at, i + 1);
+        }
+        throw new AssertionError("unbalanced call at " + opening);
+    }
+
     @Test
-    void mainPassesTheConstantsNeverALiteral() throws IOException {
+    void mainPassesTheOneBuildsToThePassAndToTheWorkerNeverALiteral() throws IOException {
         String main = Files.readString(MAIN);
-        String call = "new dev.nexus.service.datamove.P41DropPass.Builds(";
-        int at = main.indexOf(call);
-        assertThat(at).as("Main builds the drop pass's Builds").isGreaterThanOrEqualTo(0);
-        String args = main.substring(at, main.indexOf(");", at));
-        assertThat(args).as("Main passes NamePathRetired.present() and b3Present(), not true or false")
-            .contains("NamePathRetired.present()").contains("NamePathRetired.b3Present()")
+        assertThat(main).as("Main builds no Builds of its own: the one source is NamePathRetired.builds()")
+            .doesNotContain("Builds(").doesNotContain("P41DropPass.Builds");
+        String pass = callText(main, "P41DropPass.startForEngine(");
+        String worker = callText(main, "DataMoveWorker.create(");
+        assertThat(pass).as("the drop pass gets the build's declaration").contains("NamePathRetired.builds()");
+        assertThat(worker).as("the worker gets the SAME declaration, through the six-argument create").contains("NamePathRetired.builds()")
             .doesNotContain("true").doesNotContain("false");
-        assertThat(main.indexOf("P41DropPass.Builds(", at + call.length())).as("one Builds in Main").isEqualTo(-1);
+        assertThat(main.split("NamePathRetired\\.builds\\(\\)", -1).length - 1).as("exactly the pass and the worker read it").isEqualTo(2);
+    }
+
+    @Test
+    void theOneBuildsIsTheConstants() {
+        assertThat(NamePathRetired.builds()).isEqualTo(new P41DropPass.Builds(NamePathRetired.PRESENT, NamePathRetired.B3_PRESENT));
+        // and the worker's grant reads exactly those two facts: both true or no grant
+        assertThat(P41DropBuilds.declared(NamePathRetired.builds())).isEqualTo(NamePathRetired.PRESENT && NamePathRetired.B3_PRESENT);
     }
 
     @Test

@@ -765,7 +765,7 @@ public final class Main {
         // RDR-229 P4.1: the drop pass registers only on an engine that carries P4.0 stage B (NamePathRetired.PRESENT, held by Rdr229NamePathRetiredPinTest) and the B3 requirements
         // on the completion check and the floor (NamePathRetired.B3_PRESENT). NamePathRetiredWiringTest fails if either constant is true without the tests that prove it.
         var p41DropPass = dev.nexus.service.datamove.P41DropPass.startForEngine(adminConnection, dev.nexus.service.http.VersionHandler.resolveReleaseVersion(),
-            new dev.nexus.service.datamove.P41DropPass.Builds(dev.nexus.service.datamove.NamePathRetired.present(), dev.nexus.service.datamove.NamePathRetired.b3Present()));
+            dev.nexus.service.datamove.NamePathRetired.builds());
         // nexus-p2m1x.22 (RDR-229 P3.4): the id-keyed UNIQUE arbiters the id-keyed upserts need and the id twins' supporting indexes, after the engine serves, once gate 2 of
         // the completion check holds (its latest read; no check, no pass). Gate 3 requires them.
         var idUniqueIndexPass = startIdUniqueIndexPass(bootWork, adminConnection, completionCheck);
@@ -897,7 +897,9 @@ public final class Main {
             String engineApplicationName, boolean singletonLockHeld) {
         try {
             var worker = dev.nexus.service.datamove.DataMoveWorker.create(admin, installer,
-                dev.nexus.service.datamove.DataMoveWorker.Settings.fromEnv(System::getenv), engineApplicationName, singletonLockHeld);
+                dev.nexus.service.datamove.DataMoveWorker.Settings.fromEnv(System::getenv), engineApplicationName, singletonLockHeld,
+                // the same Builds the drop pass gets (RDR-229 P4.1 fix round 2): the worker grants the drop move's on_complete its setting only on a declared build
+                dev.nexus.service.datamove.NamePathRetired.builds());
             worker.start();
             return worker;
         } catch (VirtualMachineError e) {
