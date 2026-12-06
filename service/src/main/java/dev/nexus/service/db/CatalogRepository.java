@@ -8891,7 +8891,7 @@ public final class CatalogRepository {
      * returns an empty list either way, so callers gate on the count first to
      * avoid a wasted query.
      */
-    private List<String> sampleMissingChashes(DSLContext ctx, String tenant, String docId, int limit) {
+    List<String> sampleMissingChashes(DSLContext ctx, String tenant, String docId, int limit) {
         return ctx.select(CHK_CHASH_HEX)
             .from(CATALOG_DOCUMENT_CHUNKS)
             .join(CATALOG_DOCUMENTS)
@@ -10045,6 +10045,21 @@ public final class CatalogRepository {
         }
     }
 
+    /**
+     * The registry row an upsert of {@code name} finds: the live row of the label, else the newest tombstone, as (embedding model, owner id,
+     * model version, lifecycle state, successor text, content type); {@code null} for no row.
+     */
+    org.jooq.Record6<String, String, String, String, String, String> existingRegistration(DSLContext ctx, String tenant, String name) {
+        return ctx.select(CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.OWNER_ID,
+                        CATALOG_COLLECTIONS.MODEL_VERSION, CATALOG_COLLECTIONS.LIFECYCLE_STATE,
+                        CollectionIdReads.successor(gate3), CATALOG_COLLECTIONS.CONTENT_TYPE)
+                .from(CATALOG_COLLECTIONS)
+                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))
+                .and(CATALOG_COLLECTIONS.NAME.eq(name))
+                .orderBy(CollectionIdReads.liveFirst()).limit(1)   // the live row of the label, else the newest tombstone
+                .fetchOne();
+    }
+
     private void upsertCollectionTxn(String tenant, Map<String, Object> coll, boolean clientRoute, String[] tuple) {
         CollectionMint.refusingRace(tenantScope, tenant, () -> tenantScope.withTenant(tenant, ctx -> {
             String name           = s(coll, "name");
@@ -10081,14 +10096,7 @@ public final class CatalogRepository {
                 CollectionRegistration.requireClientState(requestedState, name);
             }
 
-            var existingRow = ctx.select(CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.OWNER_ID,
-                            CATALOG_COLLECTIONS.MODEL_VERSION, CATALOG_COLLECTIONS.LIFECYCLE_STATE,
-                            CollectionIdReads.successor(gate3), CATALOG_COLLECTIONS.CONTENT_TYPE)
-                    .from(CATALOG_COLLECTIONS)
-                    .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))
-                    .and(CATALOG_COLLECTIONS.NAME.eq(name))
-                    .orderBy(CollectionIdReads.liveFirst()).limit(1)   // the live row of the label, else the newest tombstone
-                    .fetchOne();
+            var existingRow = existingRegistration(ctx, tenant, name);
 
             String  effectiveModel;
             Integer effectiveDimension = null;
