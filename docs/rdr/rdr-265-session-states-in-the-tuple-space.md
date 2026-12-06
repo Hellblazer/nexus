@@ -2,7 +2,8 @@
 title: "Session states in the tuple space: the tmux state hook posts each session's state and the board panel reads it"
 id: RDR-265
 type: Feature
-status: draft
+status: accepted
+accepted_date: 2026-12-06
 priority: medium
 author: Hal Hildebrand
 reviewed-by: self
@@ -926,3 +927,4 @@ The flag is kept for retention. Without it a replace keeps the first post's `exp
 - 2026-12-06: Gate round 1 — BLOCKED (2 Critical, 5 Significant, 2 ship-blocker(s)); blob `39f4254e5e24`; critique `nexus_rdr/265-gate-critique-2026-12-06-r1`.
 - 2026-12-06: Gate round 2 — PASSED (0 Critical, 3 Significant, 0 ship-blocker(s)); blob `363b501f752a`; critique `nexus_rdr/265-gate-critique-2026-12-06-r2`.
 - 2026-12-06: Gate round 3 — PASSED (0 Critical, 2 Significant, 0 ship-blocker(s)); blob `42e6b32c2405`; critique `nexus_rdr/265-gate-critique-2026-12-06-r3`.
+- 2026-12-06: Accepted (Sam, ask rdr265-accept option 1). Residual dispositions: all 7 gate residuals to epic nexus-9hs8z, folded into phase-step beads by the planning chain.
