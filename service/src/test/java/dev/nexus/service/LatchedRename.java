@@ -30,10 +30,25 @@ public final class LatchedRename {
 
     /** Brings {@code su}'s store to the latched state a one-row rename needs. Idempotent. Superuser context. */
     public static void latch(DSLContext su) {
+        latch(su, false);
+    }
+
+    /**
+     * The latched state with the manifest's name key onto the chunk, {@code fk_catalog_chunks_chunk}, left in place. The name-key drop move
+     * ({@code NameKeyDropMove}) drops only the keys onto the registry; this key stays until P4.1, and the engine's collection delete and
+     * {@code purge_trash} defer it by name ({@code SET CONSTRAINTS nexus.fk_catalog_chunks_chunk DEFERRED}), which raises when it is gone. A test that
+     * deletes a collection from a latched store latches with this form.
+     */
+    public static void latchKeepingTheManifestChunkKey(DSLContext su) {
+        latch(su, true);
+    }
+
+    private static void latch(DSLContext su, boolean keepManifestChunkKey) {
         RegistryRenameSupport.dropForeignKeysOntoTheRegistry(su);
         for (var key : CHUNKS.getKeys()) {
             if (!key.getFields().contains(CHUNKS.COLLECTION)) continue;
             for (var fk : key.getReferences()) {
+                if (keepManifestChunkKey && MANIFEST_CHUNK_KEY.equals(fk.getName())) continue;
                 su.alterTable(fk.getTable()).dropConstraintIfExists(fk.getName()).execute();
             }
         }
@@ -41,4 +56,6 @@ public final class LatchedRename {
             CompletionCheck.insertLatch(su, CompletionCheck.GATE3, "test-engine", false);
         }
     }
+
+    private static final String MANIFEST_CHUNK_KEY = "fk_catalog_chunks_chunk";
 }

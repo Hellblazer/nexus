@@ -91,7 +91,17 @@ class TaxonomyPersistHandlerTest {
         cfg.setAutoCommit(true);
         svcDs = new com.zaxxer.hikari.HikariDataSource(cfg);
 
-        service = new NexusService(0, TOKEN, svcDs);
+        // RDR-229 P4.0 stage B: the store is latched (the id arbiters a latched upsert infers from, the name keys dropped, the latch row) and the
+        // engine's rename readiness is complete: a collection rename is the registry's one-row rename, and this route's rename follows it as a no-op
+        try (Connection su = pg.createConnection("")) {
+            su.setAutoCommit(true);
+            var ctx = DSL.using(su, SQLDialect.POSTGRES);
+            CollectionRouteFixture.buildIdArbiters(ctx);
+            LatchedRename.latch(ctx);
+        }
+        service = new NexusService(0, TOKEN, svcDs, null, null, null, null, null, null, System::getenv,
+            () -> dev.nexus.service.db.PgSession.startupPciSettings().enabled(), null, null, () -> true,
+            dev.nexus.service.datamove.RenameReadiness.ready());
         service.start();
         http = HttpClient.newHttpClient();
 
@@ -226,37 +236,32 @@ class TaxonomyPersistHandlerTest {
         // "new_collection" outlier, which 400'd the cross-model ref-remap (the
         // first real caller). A test posting the wrong fields would 400; this one
         // posts the right fields and asserts the rename took effect end-to-end.
-        String oldCol = "knowledge__rn-old";
-        String newCol = "knowledge__rn-new";
-        // RDR-194 P3d (nexus-tk070.p3d): topic_assignments_chunk_fk now requires
-        // a matching nexus.chunks row for the assignment below, AND for the
-        // in-place UPDATE this test's own rename_collection call performs on
-        // topic_assignments.source_collection (oldCol -> newCol) -- unlike
-        // catalog_collections' own topic_assignments_collection_fk, this new
-        // FK does NOT auto-cascade with the collection rename (CatalogRepository
-        // .renameCollectionTxn is the ONLY writer that repoints nexus.chunks.
-        // collection, and this test calls the taxonomy-only rename endpoint in
-        // isolation). Seeding the SAME chash under both names is the correct
-        // simulation of a real caller sequencing the catalog-level chunk rename
-        // ahead of this taxonomy-level rename, which is this test's own scope
-        // boundary (isolated single-endpoint coverage, per its own javadoc).
+        // conformant names with their own owners: the registry's one-row rename keeps the tuple, and a tuple has one live collection, so the
+        // non-conformant names the other tests here share (one tuple) could not be renamed to
+        String oldCol = "knowledge__rnold__minilm-l6-v2-384__v1";
+        String newCol = "knowledge__rnnew__minilm-l6-v2-384__v1";
+        // RDR-229 P4.0 stage B: a collection rename is the registry's one-row rename (the id stays, the label moves, no topic or assignment row is
+        // rewritten); the taxonomy route that follows it is a no-op that answers success with zero rows changed. The topic is on the collection's id,
+        // so it resolves under the NEW label and not the old.
         seedChunk(oldCol, hexChash("rn-1"), 384);
-        seedChunk(newCol, hexChash("rn-1"), 384);
         var spec = Map.of(
             "label", "rn-topic", "doc_count", 1, "terms", "[\"x\"]",
             "assigned_by", "hdbscan", "doc_ids", List.of(hexChash("rn-1")));
         assertThat(post("/v1/taxonomy/topics/persist_discovered",
             mapper.writeValueAsString(Map.of("collection", oldCol, "specs", List.of(spec))))
             .statusCode()).isEqualTo(200);
+        var registryRename = post("/v1/catalog/collections/rename",
+            mapper.writeValueAsString(Map.of("old_name", oldCol, "new_name", newCol)));
+        assertThat(registryRename.statusCode()).as("setup: the registry's one-row rename: " + registryRename.body()).isEqualTo(200);
 
+        // the route reads the "old"/"new" fields (the convention of every other rename_collection); a wrong-field body is the 400 below
         var resp = post("/v1/taxonomy/rename_collection",
             mapper.writeValueAsString(Map.of("old", oldCol, "new", newCol)));
-        assertThat(resp.statusCode()).isEqualTo(200);
+        assertThat(resp.statusCode()).as(resp.body()).isEqualTo(200);
         var counts = mapper.readValue(resp.body(), MAP_T);
-        // Repo returns topics/assignments/meta counts; the topic row moved.
-        assertThat(((Number) counts.get("topics")).intValue()).isEqualTo(1);
+        assertThat(((Number) counts.get("topics")).intValue()).as("nothing to rewrite: the topic is on the collection's id").isZero();
 
-        // The topic now resolves under the NEW collection, not the old.
+        // The topic resolves under the NEW label, not the old.
         var newState = mapper.convertValue(
             mapper.readValue(get("/v1/taxonomy/rebuild/old_state?collection=" + newCol).body(),
                 MAP_T).get("old_topic_map"), LIST_T);
@@ -268,12 +273,11 @@ class TaxonomyPersistHandlerTest {
     }
 
     @Test
-    void renameCollection_acrossModels_refilesTheAssignmentsUnderTheTargetsModel() throws Exception {
-        // RDR-225 (nexus-3wh8d.10 C1): topic_assignments_chunk_fk is (tenant, source_collection, doc_id,
-        // embedding_model) -> chunks. The RDR-162 cross-model ref-remap renames the T2 rows from the
-        // source collection to a target that holds the SAME chashes under the TARGET's model, so the
-        // UPDATE must carry the target's model with it; leaving the old one matches no chunk (23514 /
-        // 23503, a 409 "T2 reference cascade failed").
+    void renameCollection_inTheOneRowRegime_refilesNothingAcrossModels_andRefusesAPairTheRegistryHasNotMoved() throws Exception {
+        // RDR-225 (nexus-3wh8d.10 C1) had this route re-file a source collection's assignments under a target that holds the SAME chashes under the
+        // TARGET's model (the RDR-162 cross-model ref-remap). That was the name path's work and it is retired (RDR-229 P4.0 stage B): from the latch
+        // the route is the no-op that follows the registry's one-row rename, and a pair the registry has not renamed (two live collections, as a
+        // cross-model remap names) is refused 409 rename_not_in_registry. Nothing is re-filed, under either model.
         String oldCol = "knowledge__rn-xm-old";
         String newCol = "knowledge__rn-xm-new";
         String oldModel = "voyage-code-3";
@@ -290,11 +294,10 @@ class TaxonomyPersistHandlerTest {
 
         var resp = post("/v1/taxonomy/rename_collection",
             mapper.writeValueAsString(Map.of("old", oldCol, "new", newCol)));
-        assertThat(resp.statusCode()).as(resp.body()).isEqualTo(200);
-        assertThat(assignmentModels(oldCol)).isEmpty();
-        assertThat(assignmentModels(newCol))
-            .as("the assignment now belongs to the target and carries the target's model")
-            .containsExactly(newModel);
+        assertThat(resp.statusCode()).as(resp.body()).isEqualTo(409);
+        assertThat(mapper.readValue(resp.body(), MAP_T).get("reason")).isEqualTo("rename_not_in_registry");
+        assertThat(assignmentModels(oldCol)).as("the assignment stays on the source with its own model").containsExactly(oldModel);
+        assertThat(assignmentModels(newCol)).as("and nothing is filed under the target").isEmpty();
     }
 
     @Test

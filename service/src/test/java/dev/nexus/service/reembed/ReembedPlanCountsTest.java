@@ -100,7 +100,7 @@ class ReembedPlanCountsTest extends ReembedFixture {
             for (int i = 0; i < 2; i++) {
                 String text = "quarantined " + i + " " + fx.tag();
                 PgContainerHelper.insertChunks(ctx, fx.tenant(), sibling, List.of(ch(text)), List.of(text),
-                    List.of(new float[768]), List.of(Map.of("origin_collection", fx.src())));
+                    List.of(new float[768]), List.of(Map.<String, Object>of("origin_collection", fx.src(), "origin_collection_id", CollectionIds.require(ctx, fx.tenant(), fx.src()))));
             }
             String foreign = "quarantined for another origin " + fx.tag();
             PgContainerHelper.insertChunks(ctx, fx.tenant(), otherOrigin, List.of(ch(foreign)), List.of(foreign),
@@ -323,7 +323,7 @@ class ReembedPlanCountsTest extends ReembedFixture {
             for (int i = 0; i < scale; i++) {
                 String q = "quarantined " + i + " " + fx.tag();
                 PgContainerHelper.insertChunks(ctx, fx.tenant(), sibling, List.of(ch(q)), List.of(q),
-                    List.of(new float[768]), List.of(Map.of("origin_collection", fx.src())));
+                    List.of(new float[768]), List.of(Map.<String, Object>of("origin_collection", fx.src(), "origin_collection_id", CollectionIds.require(ctx, fx.tenant(), fx.src()))));
             }
             PgContainerHelper.insertChunks(ctx, fx.tenant(), fx.tgt(), List.of(ch(foreignText)), List.of(foreignText),
                 List.of(new float[384]), List.of(Map.of()));

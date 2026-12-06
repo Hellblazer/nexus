@@ -820,7 +820,7 @@ class ReembedCutoverTest extends ReembedFixture {
             for (int i = 0; i < 3; i++) {
                 String text = "quarantined " + i + " " + fx.tag();
                 PgContainerHelper.insertChunks(ctx, fx.tenant(), sibling, List.of(ch(text)), List.of(text),
-                    List.of(new float[768]), List.of(java.util.Map.of("origin_collection", fx.src())));
+                    List.of(new float[768]), List.of(java.util.Map.<String, Object>of("origin_collection", fx.src(), "origin_collection_id", CollectionIds.require(ctx, fx.tenant(), fx.src()))));
             }
             PgContainerHelper.insertChunks(ctx, fx.tenant(), fx.tgt(), List.of(ch(otherText)), List.of(otherText),
                 List.of(new float[384]), List.of(java.util.Map.of()));

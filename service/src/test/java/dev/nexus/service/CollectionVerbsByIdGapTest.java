@@ -57,6 +57,13 @@ class CollectionVerbsByIdGapTest {
     @BeforeAll
     void startAll() throws Exception {
         fx = new CollectionRouteFixture();
+        // RDR-229 P4.0 stage B: the store is latched (the one-row rename runs only past the latch, with the name keys dropped)
+        fx.gate3.set(true);
+        fx.renameWindow.set(dev.nexus.service.datamove.RenameReadiness.Missing.NONE);
+        fx.asSuperuser(ctx -> {
+            LatchedRename.latchKeepingTheManifestChunkKey(ctx);
+            return null;
+        });
     }
 
     @AfterAll
@@ -174,12 +181,14 @@ class CollectionVerbsByIdGapTest {
         String b = registered("live-b");
         String c = registered("live-c");
         String renamed = label("verbgap-live-renamed-" + (n++));
+        long idC = fx.idOf(c);
         assertThat(fx.post("/v1/catalog/collections/supersede",
             "{\"collection_id\":" + fx.idOf(a) + ",\"superseded_by_id\":" + fx.idOf(b) + "}").status()).isEqualTo(200);
         assertThat(fx.supersededBy(a)).isEqualTo(b);
         Resp r = fx.post("/v1/catalog/collections/rename", "{\"collection_id\":" + fx.idOf(c) + ",\"new_name\":" + json(renamed) + "}");
         assertThat(r.status()).as(r.body()).isEqualTo(200);
-        assertThat(fx.supersededBy(c)).isEqualTo(renamed);
+        assertThat(fx.idOf(renamed)).as("the one-row rename keeps the id under the new label").isEqualTo(idC);
+        assertThat(fx.exists(c)).as("and leaves no tombstone under the old one").isFalse();
     }
 
     // ---- supersede: the SUCCESSOR named by id (B3) ----------------------------------------------------------------------------------

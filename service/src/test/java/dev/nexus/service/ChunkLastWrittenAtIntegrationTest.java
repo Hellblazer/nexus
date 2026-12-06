@@ -103,7 +103,8 @@ class ChunkLastWrittenAtIntegrationTest {
 
         for (String col : List.of(COL_UPSERT_FORCE, COL_UPSERT_DIVERGENT, COL_UPSERT_HAVE_VECTOR,
                 COL_CW_IDENTICAL, COL_CW_DIVERGENT, COL_MAINTENANCE, COL_FRESH,
-                COL_REHOME_OLD, COL_REHOME_NEW, COL_RENAME_OLD, COL_QUARANTINE_ORIGIN)) {
+                COL_REHOME_OLD, COL_RENAME_OLD, COL_QUARANTINE_ORIGIN)) {
+            // COL_REHOME_NEW is not registered: a one-row rename onto a registered label is refused, and the rename tests below make it
             tenantScope.withTenant(TENANT, ctx -> {
                 PgContainerHelper.insertCollection(ctx, TENANT, col);
                 return null;
@@ -256,10 +257,16 @@ class ChunkLastWrittenAtIntegrationTest {
             List.of(Map.of()));
         Stamps aged = age(COL_REHOME_OLD, chash);
 
-        int moved = new ChashRepository(tenantScope).renameCollection(TENANT, COL_REHOME_OLD, COL_REHOME_NEW);
-        assertThat(moved).as("precondition: the row really moved").isEqualTo(1);
+        // RDR-229 P4.0 stage B: the store is latched, and a rename is the registry's one-row rename; the per-store re-home that follows it
+        // finds the label already moved and rewrites nothing. The chunk row keeps its collection id, so the stamps are read by id.
+        latch();
+        long id = idOf(COL_REHOME_OLD);
+        latchedCatalog().renameCollection(TENANT, COL_REHOME_OLD, COL_REHOME_NEW);
+        assertThat(idOf(COL_REHOME_NEW)).as("precondition: the registry row moved to the new label under its own id").isEqualTo(id);
+        int moved = new ChashRepository(tenantScope, () -> true, LatchedRename.guard()).renameCollection(TENANT, COL_REHOME_OLD, COL_REHOME_NEW);
+        assertThat(moved).as("the per-store re-home rewrites no row once the registry has moved the label").isZero();
 
-        Stamps after = stamps(COL_REHOME_NEW, chash);
+        Stamps after = stampsOfId(id, chash);
         assertThat(after.lastWrittenAt())
             .as("a re-home is maintenance: it must not extend an unowned chunk's grace")
             .isEqualTo(aged.lastWrittenAt());
@@ -273,10 +280,13 @@ class ChunkLastWrittenAtIntegrationTest {
             List.of(Map.of()));
         Stamps aged = age(COL_RENAME_OLD, chash);
 
-        var counts = catalog.renameCollection(TENANT, COL_RENAME_OLD, COL_RENAME_NEW);
-        assertThat(counts.get("chunks")).as("precondition: the rename moved the chunk row").isEqualTo(1);
+        // RDR-229 P4.0 stage B: the one-row rename moves the registry label and rewrites no chunk row, which keeps its collection id: read by id
+        latch();
+        long id = idOf(COL_RENAME_OLD);
+        latchedCatalog().renameCollection(TENANT, COL_RENAME_OLD, COL_RENAME_NEW);
+        assertThat(idOf(COL_RENAME_NEW)).as("precondition: the registry row moved to the new label under its own id").isEqualTo(id);
 
-        Stamps after = stamps(COL_RENAME_NEW, chash);
+        Stamps after = stampsOfId(id, chash);
         assertThat(after.lastWrittenAt())
             .as("a collection rename is maintenance: it must not extend a chunk's grace")
             .isEqualTo(aged.lastWrittenAt());
@@ -365,6 +375,39 @@ class ChunkLastWrittenAtIntegrationTest {
         Stamps s = stamps(collection, chash);
         assertThat(s.recent()).as("precondition: the aged row is no longer recent").isFalse();
         return s;
+    }
+
+    /** Brings the store to the latched state a one-row rename needs (idempotent). */
+    private void latch() throws SQLException {
+        try (Connection su = pg.createConnection("")) {
+            su.setAutoCommit(true);
+            LatchedRename.latch(DSL.using(su, SQLDialect.POSTGRES));
+        }
+    }
+
+    private CatalogRepository latchedCatalog() {
+        return new CatalogRepository(tenantScope, () -> true, LatchedRename.guard());
+    }
+
+    private long idOf(String label) throws SQLException {
+        try (Connection su = pg.createConnection("")) {
+            return CollectionIds.require(DSL.using(su, SQLDialect.POSTGRES), TENANT, label);
+        }
+    }
+
+    private Stamps stampsOfId(long collectionId, String chash) throws SQLException {
+        DimTables.ChunkTable ch = DimTables.CHUNKS.get(384);
+        Field<OffsetDateTime> createdAt = ch.table().field("created_at", OffsetDateTime.class);
+        Field<Long> idCol = ch.table().field("collection_id", Long.class);
+        try (Connection su = pg.createConnection("")) {
+            var ctx = DSL.using(su, SQLDialect.POSTGRES);
+            var r = ctx.select(createdAt, ch.lastWrittenAt(), DimTables.lastWrittenNow())
+                .from(ch.table())
+                .where(idCol.eq(collectionId).and(ch.chash().eq(chash)))
+                .fetchOne();
+            assertThat(r).as("row of id %s / %s must exist", collectionId, chash).isNotNull();
+            return new Stamps(r.value1(), r.value2(), r.value3());
+        }
     }
 
     private Stamps stamps(String collection, String chash) throws SQLException {

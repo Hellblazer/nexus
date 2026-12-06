@@ -45,6 +45,13 @@ class CollectionDeleteByIdTest {
     @BeforeAll
     void startAll() throws Exception {
         fx = new CollectionRouteFixture();
+        // RDR-229 P4.0 stage B: the store is latched (the one-row rename runs only past the latch, with the name keys dropped)
+        fx.gate3.set(true);
+        fx.renameWindow.set(dev.nexus.service.datamove.RenameReadiness.Missing.NONE);
+        fx.asSuperuser(ctx -> {
+            LatchedRename.latchKeepingTheManifestChunkKey(ctx);
+            return null;
+        });
     }
 
     @AfterAll
@@ -153,8 +160,8 @@ class CollectionDeleteByIdTest {
      * successor is untouched. A superseded row's ID is refused (D3, which replaces this test's earlier "a retired id is deleted"):
      * 409 {@code collection_superseded} naming the successor's label ({@code superseded_by}, the key the client reads) and id
      * ({@code successor_collection_id}), and nothing is deleted. (From gate 3 the label's purge is scoped by the tombstone's own
-     * id: {@link CollectionDeleteScopeByIdTest}.) Both ways a tombstone arises: a supersede (the tombstone keeps its data) and a
-     * name-path rename (the tombstone is empty).
+     * id: {@link CollectionDeleteScopeByIdTest}.) A tombstone arises from a supersede (it keeps its data, or holds none when the source was empty);
+     * the name-path rename that also left an empty one is retired, and the one-row rename leaves none (the last part).
      */
     @Test
     void point4_aSupersededLabelIsDeleted_aSupersededIdIsRefused409NamingTheSuccessor() {
@@ -185,21 +192,19 @@ class CollectionDeleteByIdTest {
         assertThat(fx.exists(oldTwo)).as("a refused delete removes nothing").isTrue();
         assertThat(fx.exists(successor)).isTrue();
 
-        // a name-path rename: the old label is an empty tombstone of the new one; its label deletes it, its id is refused
+        // the one-row rename (RDR-229 P4.0 stage B): the same row under a new label, no tombstone. The old label names nothing, and the id,
+        // which did not change, deletes the renamed collection
         String from = registered("p4-ren-from");
         long fromId = fx.idOf(from);
         String to = label("del-p4-ren-to-" + (n++));
         Resp ren = fx.post("/v1/catalog/collections/rename", "{\"old_name\":" + json(from) + ",\"new_name\":" + json(to) + "}");
         assertThat(ren.status()).as("setup: " + ren.body()).isEqualTo(200);
-        Resp tombstoneById = fx.post(DELETE, "{\"collection_id\":" + fromId + "}");
-        assertThat(tombstoneById.status()).as(tombstoneById.body()).isEqualTo(409);
-        assertThat(tombstoneById.json().path("superseded_by").asText()).isEqualTo(to);
-        assertThat(tombstoneById.json().path("successor_collection_id").asLong(-1)).isEqualTo(fx.idOf(to));
-        assertThat(fx.exists(from)).isTrue();
-        Resp byTombstone = fx.post(DELETE, "{\"name\":" + json(from) + "}");
-        assertThat(byTombstone.status()).as(byTombstone.body()).isEqualTo(200);
-        assertThat(fx.exists(from)).as("the rename's empty tombstone goes").isFalse();
-        assertThat(fx.exists(to)).as("the renamed collection stays").isTrue();
+        assertThat(fx.exists(from)).as("the old label is not left behind as a tombstone").isFalse();
+        assertThat(fx.idOf(to)).as("the id is the one the old label had").isEqualTo(fromId);
+        Resp renamedById = fx.post(DELETE, "{\"collection_id\":" + fromId + "}");
+        assertThat(renamedById.status()).as(renamedById.body()).isEqualTo(200);
+        assertThat(renamedById.json().path("name").asText()).as("the label the id bears now").isEqualTo(to);
+        assertThat(fx.exists(to)).isFalse();
     }
 
     /**
@@ -210,9 +215,9 @@ class CollectionDeleteByIdTest {
     @Test
     void point4_theEmptyTombstoneSweepIsUnchanged_deletingTheSuccessorByIdStillRemovesIt() {
         String from = registered("p4s-from");
-        String to = label("del-p4s-to-" + (n++));
-        assertThat(fx.post("/v1/catalog/collections/rename",
-            "{\"old_name\":" + json(from) + ",\"new_name\":" + json(to) + "}").status()).isEqualTo(200);
+        String to = registered("p4s-to");
+        assertThat(fx.post("/v1/catalog/collections/supersede",
+            "{\"name\":" + json(from) + ",\"superseded_by\":" + json(to) + "}").status()).isEqualTo(200);
         assertThat(fx.supersededBy(from)).as("setup: an empty tombstone").isEqualTo(to);
 
         Resp r = fx.post(DELETE, "{\"collection_id\":" + fx.idOf(to) + "}");
@@ -268,14 +273,15 @@ class CollectionDeleteByIdTest {
         assertThat(kept.json().path("deleted").path("quarantine_chunks").asInt(-1)).isZero();
         assertThat(chunksIn(sibling)).as("keep_quarantine:true leaves the row").isEqualTo(1);
 
-        // the same name registered again is a new row with a new id; omitted takes the sibling's rows
+        // the same name registered again is a new row with a new id. From gate 3 a quarantine row is its origin's by the origin's id, so the rows
+        // tagged for the deleted row are not the new row's: omitted keep_quarantine takes none of them
         fx.register(origin);
         long again = fx.idOf(origin);
         assertThat(again).as("setup: the re-registered name has its own id").isNotEqualTo(originId);
         Resp omitted = fx.post(DELETE, "{\"collection_id\":" + again + "}");
         assertThat(omitted.status()).as(omitted.body()).isEqualTo(200);
-        assertThat(omitted.json().path("deleted").path("quarantine_chunks").asInt(-1)).isEqualTo(1);
-        assertThat(chunksIn(sibling)).isZero();
+        assertThat(omitted.json().path("deleted").path("quarantine_chunks").asInt(-1)).isZero();
+        assertThat(chunksIn(sibling)).as("rows tagged for the old id stay").isEqualTo(1);
     }
 
     private void seedOriginWithQuarantineRow(String origin, String sibling, String hex) {
@@ -283,7 +289,9 @@ class CollectionDeleteByIdTest {
         fx.asSuperuser(ctx -> {
             PgContainerHelper.insertChunks(ctx, CollectionRouteFixture.TENANT, sibling, List.of(hex), List.of("p7 text"),
                 List.of(new float[384]),
-                List.of(Map.<String, Object>of("origin_collection", origin, "quarantined_at", "2026-09-01T00:00:00Z")));
+                List.of(Map.<String, Object>of("origin_collection", origin,
+                    "origin_collection_id", dev.nexus.service.db.CollectionIds.require(ctx, CollectionRouteFixture.TENANT, origin),
+                    "quarantined_at", "2026-09-01T00:00:00Z")));
             return null;
         });
     }
