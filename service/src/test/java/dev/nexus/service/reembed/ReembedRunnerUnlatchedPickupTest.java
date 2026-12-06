@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 package dev.nexus.service.reembed;
 
+import dev.nexus.service.PgCatalogProbes;
 import dev.nexus.service.Rdr229CompleteStamps;
 import dev.nexus.service.db.ReembedJobRepository.Job;
 import org.jooq.Field;
@@ -28,18 +29,21 @@ class ReembedRunnerUnlatchedPickupTest extends ReembedFixture {
 
     private static final List<String> JOB_TABLES = List.of("reembed_jobs");
 
-    /** The id twins of {@code tables} (all of the NAME_ID list when {@code tables} is null) NULLed for the tenant, their CHECKs dropped first. */
+    /** The id twins of {@code tables} (every table of the P3.1 list when null) NULLed for the tenant, their CHECKs dropped first. */
     private void unstamp(String tenant, Set<String> tables) throws IOException {
         for (String[] r : Rdr229CompleteStamps.checkRows()) {
-            if (!r[4].equals("NAME_ID") || (tables != null && !tables.contains(r[0]))) {
+            if (!(r[4].equals("NAME_ID") || r[4].equals("NOT_NULL")) || (tables != null && !tables.contains(r[0]))) {
                 continue;
             }
             su(ctx -> {
-                var table = DSL.table(DSL.name("nexus", r[0]));
-                if (!dev.nexus.service.PgCatalogProbes.tableExists(ctx, "nexus", r[0])) {
+                if (!PgCatalogProbes.tableExists(ctx, "nexus", r[0])) {
                     return null;
                 }
+                var table = DSL.table(DSL.name("nexus", r[0]));
                 ctx.alterTable(table).dropConstraintIfExists(DSL.name(r[3])).execute();
+                if (r[0].equals("reembed_jobs")) {   // P3.x's own NOT NULL guards of the two ids, which the list does not carry
+                    ctx.alterTable(table).dropConstraintIfExists(DSL.name(r[2] + "_not_null")).execute();
+                }
                 Field<Long> id = DSL.field(DSL.name("nexus", r[0], r[2]), Long.class);
                 ctx.update(table).set(id, DSL.castNull(Long.class))
                     .where(DSL.field(DSL.name("nexus", r[0], "tenant_id"), String.class).eq(tenant)).execute();
