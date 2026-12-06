@@ -1262,8 +1262,8 @@ class PciPlanAndRecallIntegrationTest {
         assertThat(serving.walkedWide()).isFalse();
         assertThat(wide.routedExact()).isFalse();
         assertThat(wide.efSearch()).isEqualTo(PgSession.EF_SEARCH_WIDEST);
-        // A 750-row page is a quarter of the 3000-row target: the planner reads the target exact through the leaf's id key and
-        // sorts, which it prices under walking the id index for 750 rows. PciRedRemedyMeasurementTest pins the id index for this
+        // The widest page (WIDE_PAGE, 1000 rows) is a third of the 3000-row target: the planner reads the target exact through the
+        // leaf's id key and sorts, which it prices under walking the id index for 1000 rows. PciRedRemedyMeasurementTest pins the id index for this
         // page on a 110,000-row collection, where a flip to the exact read would be a regression.
         assertThat(wide.plan()).as("the wide page over 3000 rows is an exact read through the id key, not the id index")
             .contains("Index Scan using " + leaf + "_cid_uq").doesNotContain(targetIndex);

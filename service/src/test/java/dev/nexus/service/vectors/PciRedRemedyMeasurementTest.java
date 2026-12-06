@@ -140,7 +140,7 @@ class PciRedRemedyMeasurementTest extends PciIdIndexSupport {
             var reading = canary.run(target, "probe");
             out("canary m=%d efc=%d %s", m, efc, PciCanary.line(reading));
             // The plan pin at this size (nexus-p2m1x.35). On the 3000-row PciPlanAndRecallIntegrationTest fixture the by-id statement reads
-            // a 750-row page exact through the id key (cid_uq) and sorts; on a collection this big it must walk the id index, at the
+            // the canary's widest page (WIDE_PAGE, 1000 rows) exact through the id key (cid_uq) and sorts; on a collection this big it must walk the id index, at the
             // serving page and at the canary's widest page. An exact read here would be a cost-based flip, a performance regression.
             var statements = repo.canaryStatements(PciRedRemedyIntegrationTest.LATCHED);
             PciCanary.Leg serving = statements.hnsw(target, queries.get(0), K, true);
