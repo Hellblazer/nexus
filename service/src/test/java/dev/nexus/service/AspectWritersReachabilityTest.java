@@ -135,4 +135,56 @@ class AspectWritersReachabilityTest {
         assertThat(classViolations(Map.of("http/AspectHandler.java", "class H { AspectRepository r; }"))).isEmpty();
         assertThat(callViolations(Map.of("http/AspectHandler.java", "class H { void f() { repo.upsertAspect(t, b); } }"))).isEmpty();
     }
+
+    /**
+     * The three files allow-listed for AspectDocIdReplace's pure statics may name that class only as {@code AspectDocIdReplace.beats} or
+     * {@code AspectDocIdReplace.dedupeStaged}; any other member of it, a bare mention, or either repository is flagged, so the allowance is per
+     * member and not per file.
+     */
+    @Test
+    void anAllowListedFileMayReferenceOnlyThePureStatics() {
+        assertThat(classViolations(Map.of(
+            "db/CatalogRepository.java", "class C { boolean f() { return AspectDocIdReplace.beats(a, b); } }",
+            "db/CollectionRehomeScope.java", "class R { boolean f() { return AspectDocIdReplace . beats(a, b); } }",
+            "db/TenantImportLoad.java", "class T { void f() { n = AspectDocIdReplace.dedupeStaged(ctx, t, true); } }")))
+            .as("the two pure statics are the allowance").isEmpty();
+        assertThat(classViolations(Map.of("db/CatalogRepository.java", "class C { void f() { AspectDocIdReplace.dropSiblings(ctx, t, c, i, d, p); } }")))
+            .containsExactly("db/CatalogRepository.java names AspectDocIdReplace.dropSiblings");
+        assertThat(classViolations(Map.of("db/TenantImportLoad.java", "class T { void f() { AspectDocIdReplace.reconcileImport(ctx, t, m, r); } }")))
+            .containsExactly("db/TenantImportLoad.java names AspectDocIdReplace.reconcileImport");
+        assertThat(classViolations(Map.of("db/CollectionRehomeScope.java", "class R { AspectRepository repo; }")))
+            .containsExactly("db/CollectionRehomeScope.java names AspectRepository");
+        assertThat(classViolations(Map.of("db/CatalogRepository.java", "import static x.AspectDocIdReplace.beats; class C { }")))
+            .as("a static import hides the member from the call site").hasSize(1);
+        assertThat(classViolations(Map.of("db/CatalogRepository.java",
+            "class C { void f() { AspectDocIdReplace.beats(a, b); AspectDocIdReplace.dropSiblings(ctx, t, c, i, d, p); } }")))
+            .as("an allowed use beside a forbidden one in the same file").containsExactly("db/CatalogRepository.java names AspectDocIdReplace.dropSiblings");
+    }
+
+    /**
+     * The scan names the aspect-side verbs the first version left out (the deletes, the promotion writers, the doc-id statics) and the pipeline
+     * repository's writers; each family is callable from its own handler and repository only.
+     */
+    @Test
+    void everyWriterVerbIsScannedAndEachFamilyHasItsOwnCallers() {
+        List<String> aspectVerbs = List.of("deleteAspect", "deleteHighlight", "recordPromotion", "importPromotionRow", "importPromotionBatch", "dropSiblings");
+        List<String> pipelineVerbs = List.of("updateProgress", "storeExtractionMeta", "markCompleted", "markFailed", "writePages", "writeChunks",
+            "markUploaded", "resetUploaded", "clearOrphanWal", "deletePipeline", "deleteForCollection");
+        for (String verb : aspectVerbs) {
+            var planted = Map.of("datamove/SomeMove.java", "class SomeMove { void f(Object r) { r." + verb + "(null); } }");
+            assertThat(callViolations(planted)).as(verb).containsExactly("datamove/SomeMove.java calls " + verb);
+            assertThat(callViolations(Map.of("http/AspectHandler.java", "class H { void f() { repo." + verb + "(t); } }"))).as(verb + " from its handler").isEmpty();
+            assertThat(callViolations(Map.of("http/PipelineHandler.java", "class H { void f() { repo." + verb + "(t); } }")))
+                .as(verb + " from the other family's handler").containsExactly("http/PipelineHandler.java calls " + verb);
+        }
+        for (String verb : pipelineVerbs) {
+            var planted = Map.of("datamove/SomeMove.java", "class SomeMove { void f(Object r) { r." + verb + "(null); } }");
+            assertThat(callViolations(planted)).as(verb).containsExactly("datamove/SomeMove.java calls " + verb);
+            assertThat(callViolations(Map.of("http/PipelineHandler.java", "class H { void f() { repo." + verb + "(t); } }"))).as(verb + " from its handler").isEmpty();
+            assertThat(callViolations(Map.of("http/AspectHandler.java", "class H { void f() { repo." + verb + "(t); } }")))
+                .as(verb + " from the other family's handler").containsExactly("http/AspectHandler.java calls " + verb);
+        }
+        assertThat(callViolations(Map.of("datamove/DataMoveFailureHandler.java", "class D { boolean f() { return MoveFailureRecords.markFailed(ctx, l, n, r); } }")))
+            .as("a same-named static of another class is not the pipeline writer").isEmpty();
+    }
 }
