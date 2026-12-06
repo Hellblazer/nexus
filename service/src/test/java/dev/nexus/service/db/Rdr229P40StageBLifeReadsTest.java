@@ -5,6 +5,7 @@ package dev.nexus.service.db;
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENTS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import dev.nexus.service.datamove.BootedSchema;
 import dev.nexus.service.datamove.CompletionCheck;
@@ -107,6 +108,82 @@ class Rdr229P40StageBLifeReadsTest {
             .set(CATALOG_DOCUMENTS.TENANT_ID, T).set(CATALOG_DOCUMENTS.TUMBLER, tumbler).set(CATALOG_DOCUMENTS.TITLE, tumbler)
             .set(CATALOG_DOCUMENTS.SOURCE_URI, uri).set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION, label)
             .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, collectionId).execute();
+    }
+
+    /**
+     * The delete's re-embed guard reads a job's two ends by the ids they store and shows them by the registry's current label: on POST5 the job table
+     * has no label column, so a read of one fails 42703 (nexus-p2m1x.34; the guard had named REEMBED_JOBS.SOURCE_COLLECTION and TARGET_COLLECTION).
+     */
+    @Test
+    void post5_aRunningReembedJobHoldsItsEndsByIdAndTheDeleteGuardRefusesAndNamesThem() {
+        var job = java.util.UUID.nameUUIDFromBytes("life-job".getBytes());
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        post5().insertInto(dev.nexus.service.jooq.nexus.Tables.REEMBED_JOBS)
+            .set(dev.nexus.service.jooq.nexus.Tables.REEMBED_JOBS.TENANT_ID, T).set(dev.nexus.service.jooq.nexus.Tables.REEMBED_JOBS.JOB_ID, job)
+            .set(dev.nexus.service.jooq.nexus.Tables.REEMBED_JOBS.STATE, "running")
+            .set(dev.nexus.service.jooq.nexus.Tables.REEMBED_JOBS.STARTED_AT, now).set(dev.nexus.service.jooq.nexus.Tables.REEMBED_JOBS.UPDATED_AT, now)
+            .set(dev.nexus.service.jooq.nexus.Tables.REEMBED_JOBS.SOURCE_COLLECTION_ID, LIVE_SHARED)
+            .set(dev.nexus.service.jooq.nexus.Tables.REEMBED_JOBS.TARGET_COLLECTION_ID, LIVE_OTHER).execute();
+        try {
+            assertThatThrownBy(() -> post5().transaction(cfg ->
+                CollectionDeleteFence.lockByIdFirst(DSL.using(cfg), T, "other", LIVE_OTHER, false, true, () -> true)))
+                .as("the target end, held by id").isInstanceOf(CatalogRepository.CollectionHeldByReembedJob.class)
+                .hasMessageContaining("from shared to other");
+        } finally {
+            post5().deleteFrom(dev.nexus.service.jooq.nexus.Tables.REEMBED_JOBS)
+                .where(dev.nexus.service.jooq.nexus.Tables.REEMBED_JOBS.JOB_ID.eq(job)).execute();
+        }
+    }
+
+    private static void job(DSLContext ctx, java.util.UUID id, java.util.function.Consumer<org.jooq.InsertSetMoreStep<?>> ends) {
+        var r = dev.nexus.service.jooq.nexus.Tables.REEMBED_JOBS;
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        var step = ctx.insertInto(r).set(r.TENANT_ID, T).set(r.JOB_ID, id).set(r.STATE, "running").set(r.STARTED_AT, now).set(r.UPDATED_AT, now);
+        ends.accept(step);
+        step.execute();
+    }
+
+    /** A delete of a label no registry row bears has no id to match a job by; the label arm runs while the job table has the label columns (the job's ids name rows that are gone). */
+    @Test
+    void post2_aJobThatStoredTheLabelAsAnEndHoldsALabelWithNoRegistryRow() {
+        var ctx = DSL.using(su2, SQLDialect.POSTGRES);
+        var id = java.util.UUID.nameUUIDFromBytes("life-label-job".getBytes());
+        var r = dev.nexus.service.jooq.nexus.Tables.REEMBED_JOBS;
+        // the CHECK ties a stored label to a stored id, so the ids are there; they name registry rows that are gone (a deleted collection keeps no row)
+        job(ctx, id, step -> step.set(r.SOURCE_COLLECTION, "ghost-label").set(r.SOURCE_COLLECTION_ID, 880001L)
+            .set(r.TARGET_COLLECTION, "other-end").set(r.TARGET_COLLECTION_ID, 880002L));
+        try {
+            assertThatThrownBy(() -> CollectionDeleteFence.refuseWhileAJobHolds(ctx, T, "ghost-label", null, List.of()))
+                .isInstanceOf(CatalogRepository.CollectionHeldByReembedJob.class).hasMessageContaining("from ghost-label to other-end");
+            CollectionDeleteFence.refuseWhileAJobHolds(ctx, T, "another-label", null, List.of());   // no job names it: no refusal
+        } finally {
+            ctx.deleteFrom(r).where(r.JOB_ID.eq(id)).execute();
+        }
+    }
+
+    /** POST5: the job table has no label columns. No unstamped job: nothing can match, and the delete passes COUNTED, never silently. */
+    @Test
+    void post5_aLabelWithNoRegistryRowPassesTheGuardCountedWhenNoJobCouldMatch() {
+        long before = CollectionDeleteFence.unmatchableLabelGuards();
+        CollectionDeleteFence.refuseWhileAJobHolds(post5(), T, "ghost-label", null, List.of());
+        assertThat(CollectionDeleteFence.unmatchableLabelGuards()).as("the skip is counted").isEqualTo(before + 1);
+    }
+
+    /** POST5: a job in a lock state with an end that stored no id could be the one, so the delete is refused on it. */
+    @Test
+    void post5_aLabelWithNoRegistryRowIsRefusedWhileAJobHasAnEndWithNoId() {
+        var ctx = post5();
+        var id = java.util.UUID.nameUUIDFromBytes("life-unstamped-job".getBytes());
+        var r = dev.nexus.service.jooq.nexus.Tables.REEMBED_JOBS;
+        job(ctx, id, step -> step.set(r.SOURCE_COLLECTION_ID, LIVE_SHARED));   // the target end has no id
+        try {
+            long before = CollectionDeleteFence.unmatchableLabelGuards();
+            assertThatThrownBy(() -> CollectionDeleteFence.refuseWhileAJobHolds(ctx, T, "ghost-label", null, List.of()))
+                .isInstanceOf(CatalogRepository.CollectionHeldByReembedJob.class).hasMessageContaining("stored no collection id");
+            assertThat(CollectionDeleteFence.unmatchableLabelGuards()).as("a refusal is not a skip").isEqualTo(before);
+        } finally {
+            ctx.deleteFrom(r).where(r.JOB_ID.eq(id)).execute();
+        }
     }
 
     // ── POST5 ────────────────────────────────────────────────────────────────────────────────────────────────────
