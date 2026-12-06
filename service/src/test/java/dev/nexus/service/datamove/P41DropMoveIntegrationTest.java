@@ -207,10 +207,69 @@ class P41DropMoveIntegrationTest {
         }
     }
 
-    // ── 2. the real run ─────────────────────────────────────────────────────────────────────────────────────────────────────
+    /**
+     * S1: recheck (b) requires the vectors-088-1 and -2 id CHECKs (chunk_orphaned_at and catalog_document_chunks) to exist and be VALIDATED. The
+     * move's two last statements, PRIMARY KEY USING INDEX and SET NOT NULL, skip their scan only because a validated CHECK proves the column; a
+     * missing or NOT VALID one would make them scan the table under the move's ACCESS EXCLUSIVE lock.
+     */
+    private static final List<String[]> IDNN_CHECKS = List.of(
+        new String[] {"chunk_orphaned_at", "chunk_orphaned_at_collection_id_not_null"},
+        new String[] {"catalog_document_chunks", "catalog_document_chunks_collection_id_not_null"});
 
     @Test
     @Order(5)
+    void aMissingIdNotNullCheckRefusesTheDropWith55P03AndChangesNothing() throws Exception {
+        for (String[] c : IDNN_CHECKS) {
+            assertThat(PgCatalogProbes.constraintValidated(ctx, c[1])).as("non-vacuity: %s is there and validated before the plant", c[1]).isTrue();
+            planted(c[0], c[1], false);
+        }
+    }
+
+    @Test
+    @Order(6)
+    void aNotValidIdNotNullCheckRefusesTheDropWith55P03AndChangesNothing() throws Exception {
+        for (String[] c : IDNN_CHECKS) {
+            assertThat(PgCatalogProbes.constraintValidated(ctx, c[1])).as("non-vacuity: %s is validated before the plant", c[1]).isTrue();
+            planted(c[0], c[1], true);
+        }
+    }
+
+    /** Drops {@code check} (re-adding it NOT VALID when {@code notValid}), expects the refusal to name it and change nothing, then restores it VALIDATED. */
+    private void planted(String table, String check, boolean notValid) throws Exception {
+        Table<?> t = DSL.table(DSL.name("nexus", table));
+        ctx.alterTable(t).dropConstraint(DSL.name(check)).execute();
+        if (notValid) {
+            PgContainerHelper.runSuperuserTestChangelog(su, "db/changelog-test/db.changelog-test-rdr229-p41-readd-idnn-not-valid.xml",
+                "databasechangelog_test_p41_idnn", Map.of());
+        }
+        Throwable failure = null;
+        try {
+            assertThat(PgCatalogProbes.constraintExists(ctx, check)).as("non-vacuity: the plant left the CHECK %s", notValid ? "NOT VALID" : "missing").isEqualTo(notValid);
+            if (notValid) {
+                assertThat(PgCatalogProbes.constraintValidated(ctx, check)).as("non-vacuity: the planted CHECK is NOT VALID").isFalse();
+            }
+            Map<String, String> before = digest();
+            refused("55P03");
+            assertThat(lastMessage).as("the refusal names the CHECK").contains(check);
+            assertThat(digest()).as("a refused drop changes nothing").isEqualTo(before);
+        } catch (Throwable x) {
+            failure = x;
+        }
+        if (!PgCatalogProbes.constraintExists(ctx, check)) {
+            PgContainerHelper.runSuperuserTestChangelog(su, "db/changelog-test/db.changelog-test-rdr229-p41-readd-idnn-not-valid.xml",
+                "databasechangelog_test_p41_idnn", Map.of());
+        }
+        PgContainerHelper.validateConstraintStandalone(su, t, check);
+        if (failure != null) {
+            throw new AssertionError(failure);
+        }
+        assertThat(PgCatalogProbes.constraintValidated(ctx, check)).as("the CHECK is back, validated, as it was").isTrue();
+    }
+
+    // ── 2. the real run ─────────────────────────────────────────────────────────────────────────────────────────────────────
+
+    @Test
+    @Order(7)
     void theRealOnCompleteRunsAndLosesNoRow() throws Exception {
         Map<String, Integer> before = rowCounts();
         for (String t : List.of("chunks", "catalog_document_chunks", "chunk_orphaned_at", "topic_assignments", "topics", "catalog_documents")) {
@@ -251,7 +310,7 @@ class P41DropMoveIntegrationTest {
     }
 
     @Test
-    @Order(6)
+    @Order(8)
     void theManifestKeyTakesTheNameKeysNameAndIsDeferrableInitiallyImmediate_theOtherKeysAndTheRowKeysAreAsDesigned() throws Exception {
         requireDropped();
         var fk = PgCatalogProbes.foreignKey(ctx, "nexus", "fk_catalog_chunks_chunk");
@@ -280,7 +339,7 @@ class P41DropMoveIntegrationTest {
     }
 
     @Test
-    @Order(7)
+    @Order(9)
     void theNameFillTriggersAndTheirSevenFunctionsAreGone() throws Exception {
         requireDropped();
         for (String fn : List.of("catalog_document_chunks_name_from_chunk", "chunk_orphaned_at_name_from_chunk", "topic_assignments_name_from_chunk",
@@ -298,7 +357,7 @@ class P41DropMoveIntegrationTest {
     }
 
     @Test
-    @Order(8)
+    @Order(10)
     void theViewsKeepSecurityInvokerAndTheLabelByIdAndAppendTheId_aSharedLabelInTwoTenantsMultipliesNothing() throws Exception {
         requireDropped();
         for (String v : List.of("live_chunks", "collection_vector_stats")) {
@@ -337,7 +396,7 @@ class P41DropMoveIntegrationTest {
     // ── 3. the legs on the real on_complete ──────────────────────────────────────────────────────────────────────────────────
 
     @Test
-    @Order(9)
+    @Order(11)
     void theManifestStatementTriggersStampAndClearOrphanedAtById() throws Exception {
         requireDropped();
         String c = docs("trg");
@@ -380,7 +439,7 @@ class P41DropMoveIntegrationTest {
     }
 
     @Test
-    @Order(10)
+    @Order(12)
     void theFiveVectors085BodiesRunOnTheRealOnCompleteWithTheSameLabelInTwoTenants() throws Exception {
         requireDropped();
         int moved = 0;
@@ -408,7 +467,7 @@ class P41DropMoveIntegrationTest {
     }
 
     @Test
-    @Order(11)
+    @Order(13)
     void theRegistryArmMintsAFirstSiblingAndLeavesALiveOneAlone() throws Exception {
         requireDropped();
         // no sibling yet: the body registers it (ON CONFLICT (tenant_id, name) WHERE superseded_by_id IS NULL DO NOTHING arm); a second call finds it
@@ -432,7 +491,7 @@ class P41DropMoveIntegrationTest {
     }
 
     @Test
-    @Order(12)
+    @Order(14)
     void theExpiriesTheFlooredRefusalAndTheQuarantineRestoreRunOnTheRealOnComplete() throws Exception {
         requireDropped();
         expiry("gc_expire_quarantine", "ex1", false, false, (q, o) -> ctx.selectFrom(GC_EXPIRE_QUARANTINE.call(768, T, q, o, "2099-01-01T00:00:00Z", 1.0, 0, true)).fetch());
@@ -467,7 +526,7 @@ class P41DropMoveIntegrationTest {
     }
 
     @Test
-    @Order(13)
+    @Order(15)
     void purgeTrashAndTheManifestKeyDeferralWorkWithManifestRowsStillPresent() throws Exception {
         requireDropped();
         // CatalogRepository#deferManifestChunkFk (deleteCollectionTxn's first step) names fk_catalog_chunks_chunk: the rename is what keeps it working
@@ -513,7 +572,7 @@ class P41DropMoveIntegrationTest {
     }
 
     @Test
-    @Order(14)
+    @Order(16)
     void noSurvivorBodyOfTheRealSchemaNamesAColumnTheStep2DroppedAndTheLateBodiesAreTheOnesTheMoveWrote() throws Exception {
         requireDropped();
         var survivors = P41DropMoveDefinitionTest.survivors();
@@ -549,7 +608,7 @@ class P41DropMoveIntegrationTest {
      * this move's.
      */
     @Test
-    @Order(15)
+    @Order(17)
     void aLeafCreatedAfterTheMoveGetsOneIdUniqueKey() throws Exception {
         requireDropped();
         String t = "p41-leaf";
@@ -568,7 +627,7 @@ class P41DropMoveIntegrationTest {
      * and goes red when stage B lands, the cue to replace it with the end-to-end assertions below it.
      */
     @Test
-    @Order(16)
+    @Order(18)
     void deleteCollectionOnTheStoreTheMoveLeavesFailsOnTheDroppedColumnUntilStageBLands_strictExpectedFailure() throws Exception {
         requireDropped();
         String t = "p41-del";
@@ -612,7 +671,7 @@ class P41DropMoveIntegrationTest {
      * so a recount that still read it would fail the first statement.
      */
     @Test
-    @Order(17)
+    @Order(19)
     void topicAssignmentsRecountDocCountThroughTheSurvivingTriggersAfterTheDrop() throws Exception {
         requireDropped();
         String t = "p41-ta";
@@ -654,7 +713,7 @@ class P41DropMoveIntegrationTest {
     // ── helpers ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
     private void requireDropped() {
-        assertThat(dropped).as("the real on_complete ran (test 5); these legs need its schema").isTrue();
+        assertThat(dropped).as("the real on_complete ran (theRealOnCompleteRunsAndLosesNoRow); these legs need its schema").isTrue();
     }
 
     private String lastMessage;

@@ -75,6 +75,17 @@ BEGIN
                     WHERE c.conname = 'chunks_collection_id_not_null' AND c.conrelid = 'nexus.chunks'::pg_catalog.regclass AND c.convalidated) THEN
         RAISE EXCEPTION 'rdr229 p41 drop refused: chunks_collection_id_not_null is missing or not validated' USING ERRCODE = 'lock_not_available';
     END IF;
+    -- the id NOT NULL CHECKs of vectors-088-1 and -2 (S1): item 8's PRIMARY KEY USING INDEX and item 9's SET NOT NULL skip their table scan only
+    -- because a VALIDATED CHECK (collection_id IS NOT NULL) proves the column, so each must exist and be validated before the locks are taken
+    SELECT string_agg(k.name, ', ' ORDER BY k.name) INTO v_bad
+      FROM (VALUES ('chunk_orphaned_at', 'chunk_orphaned_at_collection_id_not_null'),
+                   ('catalog_document_chunks', 'catalog_document_chunks_collection_id_not_null')) AS k(tbl, name)
+     WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint c
+                        WHERE c.conname = k.name AND c.contype = 'c' AND c.convalidated
+                          AND c.conrelid = pg_catalog.format('nexus.%I', k.tbl)::pg_catalog.regclass);
+    IF v_bad IS NOT NULL THEN
+        RAISE EXCEPTION 'rdr229 p41 drop refused: id NOT NULL check(s) % are missing or not validated', v_bad USING ERRCODE = 'lock_not_available';
+    END IF;
 
     -- (c) the pci_ condition: DROP COLUMN takes a per-collection index whose predicate names the column, so each pci_ index over a name
     -- predicate needs the id twin (the same leaf, a valid pci_ index over the id of that name in that leaf's tenant) before the column goes
