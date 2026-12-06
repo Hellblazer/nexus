@@ -81,7 +81,7 @@ public final class TemplateRegistry {
      * The shipped v1 templates (RDR-205, plus {@code board/<topic>},
      * {@code lock/<resource>}, {@code queue/<name>} from RDR-211 Phase 1
      * Step 2, bead nexus-rplay.8, and the literal one-segment {@code aspects}
-     * from RDR-235 E3, bead nexus-5r2sc.2.4; the RDR-205 {@code ledger/<session_id>}
+     * from RDR-235 E3, bead nexus-5r2sc.2.4, and the engine-only {@code notice/memory/<project>} from RDR-264; the RDR-205 {@code ledger/<session_id>}
      * template was retired by bead nexus-onjvw, and the RDR-208 {@code directory/<name>} template by bead
      * nexus-hczdo.2.1, RDR-253 Phase 2 step 7). Loaded by explicit name — never by
      * classpath directory enumeration, which native image has none of. List
@@ -98,6 +98,7 @@ public final class TemplateRegistry {
             "/tuples/templates/board-ci.yaml",
             "/tuples/templates/lock.yaml",
             "/tuples/templates/mailbox.yaml",
+            "/tuples/templates/memory-notice.yaml",
             "/tuples/templates/queue.yaml");
 
     private static final ObjectMapper DIGEST_MAPPER = new ObjectMapper();

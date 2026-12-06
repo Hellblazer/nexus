@@ -7,8 +7,8 @@ timeout-ordering arithmetic, the parked-502 gateway retry) that do not need
 a live tuple row and are cheaper and more deterministic as mock-transport /
 monkeypatch tests than as engine round trips.
 
-Six templates are loaded at engine boot (``service/src/main/resources/
-tuples/templates/{aspects,board,board-ci,lock,mailbox,queue}.yaml``; the
+Seven templates are loaded at engine boot (``service/src/main/resources/
+tuples/templates/{aspects,board,board-ci,lock,mailbox,memory-notice,queue}.yaml``; the
 ``ledger/<session_id>`` template was retired by nexus-onjvw and
 ``directory/<name>`` by nexus-hczdo.2.1). The tests below exercise mailbox and
 board, plus ``lock/<resource>`` as the ``id_from=keys`` reply target:
