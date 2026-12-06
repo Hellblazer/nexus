@@ -39,7 +39,9 @@
     statement_timeout_ms 60000, the bound every small stamp move carries. NX_DATA_MOVE_SLEEP_MS overrides the pause engine-wide.
 
     DATA EFFECT: vectors-091-1 none (a nullable column). vectors-091-2 one row added to the global registry nexus.data_moves; no existing row of any
-    table changes at boot. The rollbacks drop the column and unregister the move; neither undoes a backfill that ran.
+    table changes at boot. The rollbacks drop the column and unregister the move; neither undoes a backfill that ran. Both begin with the P4.1 registration guard of vectors-090 (nexus-p2m1x.35, fix round 2, review 54322 F1;
+    P41DropGuard.LABEL, 55000): a rollback runs 093, 092 and 091 before 090's guard, and without their own the half rollback deleted this move's row and the jobs' source models. A rollback is not
+    part of a changeset's checksum (Rdr229P41RollbackGuardsTest computes it for 091, 092 and 093 too).
 -->
 <databaseChangeLog
     xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
@@ -53,7 +55,12 @@
 ALTER TABLE nexus.reembed_jobs ADD COLUMN IF NOT EXISTS source_embedding_model TEXT;
         </sql>
         <rollback>
-            ALTER TABLE nexus.reembed_jobs DROP COLUMN IF EXISTS source_embedding_model;
+            <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so this column is the source of the source models of the reembed jobs, which step 4 of the drop reads and which nothing refills once the name columns are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
+            <sql splitStatements="false" stripComments="false">
+ALTER TABLE nexus.reembed_jobs DROP COLUMN IF EXISTS source_embedding_model;
+            </sql>
         </rollback>
     </changeSet>
 
@@ -70,7 +77,12 @@ VALUES ('rdr229-reembed-source-model',
         'vectors-091-2');
         ]]></sql>
         <rollback>
-            <sql>DELETE FROM nexus.data_moves WHERE label = 'rdr229-reembed-source-model'</sql>
+            <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so the row of the move rdr229-reembed-source-model is one the registration of the drop required complete and step 4 reads again, and deleting it loses the record that its backfill ran; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
+            <sql splitStatements="false" stripComments="false">
+DELETE FROM nexus.data_moves WHERE label = 'rdr229-reembed-source-model'
+            </sql>
         </rollback>
     </changeSet>
 

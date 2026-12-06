@@ -22,7 +22,7 @@ import java.util.Map;
 import java.util.TreeMap;
 
 /**
- * RDR-229 P4.1 (nexus-p2m1x.35, fix round 1, review 7f85e7be7f finding 3): the rollbacks of vectors-088 (23 changesets) and vectors-090 (15) refuse with
+ * RDR-229 P4.1 (nexus-p2m1x.35, fix round 1, review 7f85e7be7f finding 3): the rollbacks of vectors-088 (23 changesets), vectors-090 (15), vectors-091 (2), vectors-092 (1) and vectors-093 (1) refuse with
  * 55000 once the drop move is registered, in the state it has right after registration, and change nothing; without the row they run as before.
  * Modelled on {@code Rdr229P31DownStepIntegrationTest#everyVectors068RollbackRefusesOnceTheP41DropMoveIsRegistered_andRunsAsBeforeWithoutIt}.
  * The text is {@link Rdr229P41RollbackGuardsTest}'s; the checksum claim is there too.
@@ -63,18 +63,25 @@ class Rdr229P41RollbackGuardsIntegrationTest {
         return "ok";
     }
 
-    /** What the rollbacks can change: every CHECK constraint of the nexus schema, and every trigger. */
+    /** What the rollbacks can change: every CHECK constraint, function and column of the nexus schema, and the reembed move's row. */
     private Map<String, String> digest() {
         Map<String, String> out = new TreeMap<>();
         PgCatalogProbes.constraintDefinitionsIn(ctx, List.of("nexus")).forEach(c -> out.put("con " + c.table() + "." + c.conname(), c.definition()));
         PgCatalogProbes.functionDefinitionsIn(ctx, "nexus").forEach((k, v) -> out.put("fn " + k, v.definition()));
+        PgCatalogProbes.columnsIn(ctx, List.of("nexus")).forEach(c -> out.put("col " + c.table() + "." + c.column(), c.dataType()));   // reembed_jobs.source_embedding_model, the arming table
+        out.put("rows reembed move", Integer.toString(ctx.fetchCount(DATA_MOVES, DATA_MOVES.LABEL.eq("rdr229-reembed-source-model"))));   // the row vectors-091-2's rollback deletes
         return out;
     }
 
+    /** The changesets in file order, which is the order they applied in: the reverse is the order a rollback runs them. */
     private static List<String[]> rollbacks() {
         List<String[]> out = new ArrayList<>();
         for (int i = 1; i <= 23; i++) out.add(new String[] {Rdr229P41RollbackGuardsTest.F088, "vectors-088-" + i});
         for (int i = 1; i <= 15; i++) out.add(new String[] {Rdr229P41RollbackGuardsTest.F090, "vectors-090-" + i});
+        // fix round 2, review 54322 F1: the later changesets a rollback runs BEFORE it reaches 090's guard (093, 092, 091 come first in a rollbackCount)
+        for (int i = 1; i <= 2; i++) out.add(new String[] {Rdr229P41RollbackGuardsTest.F091, "vectors-091-" + i});
+        out.add(new String[] {Rdr229P41RollbackGuardsTest.F092, "vectors-092-1"});
+        out.add(new String[] {Rdr229P41RollbackGuardsTest.F093, "vectors-093-1"});
         return out;
     }
 
@@ -98,7 +105,8 @@ class Rdr229P41RollbackGuardsIntegrationTest {
         } finally {
             ctx.deleteFrom(DATA_MOVES).where(DATA_MOVES.LABEL.eq(P41DropGuard.LABEL)).execute();
         }
-        assertThat(refused).as("non-vacuity: every rollback of the two files was tried").isEqualTo(38);
+        assertThat(refused).as("non-vacuity: every rollback of the five files was tried").isEqualTo(42);
+        assertThat(before.get("rows reembed move")).as("non-vacuity: the reembed move's row is there for 091-2's rollback to lose").isEqualTo("1");
 
         List<String[]> reversed = new ArrayList<>(rollbacks());
         java.util.Collections.reverse(reversed);

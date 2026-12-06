@@ -39,7 +39,12 @@ CREATE TABLE nexus.irreversible_move_arms (
 );
         </sql>
         <rollback>
-            DROP TABLE IF EXISTS nexus.irreversible_move_arms;
+            <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so nexus.irreversible_move_arms is the table the registration of the drop reads and the arm record an operator wrote; dropping it loses the record of what was armed and when; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
+            <sql splitStatements="false" stripComments="false">
+DROP TABLE IF EXISTS nexus.irreversible_move_arms;
+            </sql>
         </rollback>
     </changeSet>
 
