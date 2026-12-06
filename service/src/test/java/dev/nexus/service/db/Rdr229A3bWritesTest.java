@@ -31,6 +31,7 @@ import static dev.nexus.service.jooq.nexus.Tables.CHASH_REMAP;
 import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
 import static dev.nexus.service.jooq.nexus.Tables.REEMBED_JOBS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * RDR-229 P4.1 A3b (nexus-p2m1x.35), the first three write rows of the chash package: the writes that named a drop-list column stop naming it and
@@ -79,6 +80,8 @@ class Rdr229A3bWritesTest {
         post.dropNames("chash_remap", "source_collection", "target_collection");
         post.dropNames("reembed_jobs", "source_collection", "target_collection");
         post2 = PostDropStore.reach(Shape.POST2, Rdr229A3bWritesTest::seed);
+        // its function body (vectors-021) names catalog_document_chunks.collection, a routine Phase C redefines; the Java write is what is under test
+        post2.dropTrigger("catalog_document_chunks", "trg_catalog_chunks_stamp_on_update");
         pre = PostDropStore.reachPreDrop(Rdr229A3bWritesTest::seed);
     }
 
@@ -182,6 +185,52 @@ class Rdr229A3bWritesTest {
     private static int manifestRowsOf(PostDropStore store, long id) {
         return su(store, ctx -> ctx.fetchCount(CATALOG_DOCUMENT_CHUNKS, CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(TENANT),
             CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID.eq(id)));
+    }
+
+    // -- CatalogRepository.refuseUnderReembedJob: the guard every collection rename takes first -----------------------------
+
+    private static void refuse(PostDropStore store, String from, String to) {
+        store.scope().withTenant(TENANT, ctx -> {
+            CatalogRepository.refuseUnderReembedJob(ctx, TENANT, "rename", from, to);
+            return null;
+        });
+    }
+
+    /** On the schema without reembed_jobs' names: a rename of collections no job holds passes, and one of a live job's ends is refused by id. */
+    @Test
+    @Order(1)
+    void theRenameGuardReadsTheJobsByIdOnTheSchemaWithoutTheNameColumns() {
+        refuse(post, X, Y);   // no job holds either: passes
+
+        for (String[] ends : new String[][] {{A, X}, {X, A}, {B, X}, {X, B}}) {
+            assertThatThrownBy(() -> refuse(post, ends[0], ends[1]))
+                .as("%s to %s: A and B are the ends of the running A to B job", ends[0], ends[1])
+                .isInstanceOf(CatalogRepository.CollectionHeldByReembedJob.class)
+                .satisfies(e -> assertThat(((CatalogRepository.CollectionHeldByReembedJob) e).jobId()).isEqualTo(StageBSeeds.JOB_RUNNING_A_TO_B))
+                .hasMessageContaining("re-embed job " + StageBSeeds.JOB_RUNNING_A_TO_B + " (running) is moving documents from " + A + " to " + B);
+        }
+    }
+
+    // -- the unlatched store before the stamp reached a job: the guard must not miss it -------------------------------------
+
+    /** A job whose id twins are still NULL is held by its names while the columns exist (the id arm alone would miss it and let the rename through). */
+    @Test
+    @Order(2)
+    void theRenameGuardStillHoldsAJobWhoseIdsAreNotStampedYetBeforeTheDrop() {
+        var jobId = new ReembedJobRepository(pre.scope(), Gate3.never()).start(TENANT, R, S, null, true, false).jobId();
+        su(pre, ctx -> {
+            for (String k : new String[] {"reembed_jobs_source_collection_id_check", "reembed_jobs_target_collection_id_check",
+                    "reembed_jobs_source_collection_id_not_null", "reembed_jobs_target_collection_id_not_null"}) {
+                ctx.alterTable(DSL.table(DSL.name("nexus", "reembed_jobs"))).dropConstraintIfExists(DSL.name(k)).execute();
+            }
+            return ctx.update(REEMBED_JOBS).setNull(REEMBED_JOBS.SOURCE_COLLECTION_ID).setNull(REEMBED_JOBS.TARGET_COLLECTION_ID)
+                .where(REEMBED_JOBS.TENANT_ID.eq(TENANT)).and(REEMBED_JOBS.JOB_ID.eq(jobId)).execute();
+        });
+
+        assertThatThrownBy(() -> refuse(pre, R, X)).isInstanceOf(CatalogRepository.CollectionHeldByReembedJob.class)
+            .satisfies(e -> assertThat(((CatalogRepository.CollectionHeldByReembedJob) e).jobId()).isEqualTo(jobId));
+        assertThatThrownBy(() -> refuse(pre, X, S)).isInstanceOf(CatalogRepository.CollectionHeldByReembedJob.class);
+        refuse(pre, X, Y);   // a rename of collections it does not hold passes
     }
 
     // -- the pre-drop store: the name column is still filled, now by the W-B trigger -------------------------------------

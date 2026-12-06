@@ -103,6 +103,17 @@ final class PostDropStore implements AutoCloseable {
         }
     }
 
+    /**
+     * A trigger of the shaped store dropped by hand: one whose function body (a routine, Phase C's) still names a column the shape dropped, so a
+     * Java write the test is about cannot reach its own commit while it fires.
+     */
+    void dropTrigger(String table, String trigger) throws Exception {
+        try (Connection su = pg.createConnection("")) {
+            su.setAutoCommit(true);
+            dev.nexus.service.PgContainerHelper.dropTrigger(su, DSL.table(DSL.name("nexus", table)), trigger);
+        }
+    }
+
     TenantScope scope() {
         return scope;
     }
