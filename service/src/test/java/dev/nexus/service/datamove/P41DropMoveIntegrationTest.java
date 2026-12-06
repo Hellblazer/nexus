@@ -31,6 +31,7 @@ import dev.nexus.service.db.Chash;
 import dev.nexus.service.db.CollectionIds;
 import dev.nexus.service.jooq.nexus.Routines;
 import org.jooq.DSLContext;
+import org.jooq.Field;
 import org.jooq.JSONB;
 import org.jooq.SQLDialect;
 import org.jooq.Table;
@@ -266,10 +267,87 @@ class P41DropMoveIntegrationTest {
         assertThat(PgCatalogProbes.constraintValidated(ctx, check)).as("the CHECK is back, validated, as it was").isTrue();
     }
 
-    // ── 2. the real run ─────────────────────────────────────────────────────────────────────────────────────────────────────
+    /**
+     * Recheck (b) requires the id twin of topic_assignments' idx_ta_tenant_by_source: {@code idx_ta_tenant_by_source_id}, which {@link IdUniqueIndexPass}
+     * builds by CREATE INDEX CONCURRENTLY after boot (a Liquibase changeset does not, so a fresh install has it only once the pass has run). Without it, the
+     * name index goes with its column and GET /v1/taxonomy/projection_counts falls back to a table scan. The recheck judges it as the pass's own
+     * {@code valid} does: VALID, not unique, no predicate, the spec's key columns in order; and READY, which a build in progress is not.
+     */
+    static final String TA_TWIN = "idx_ta_tenant_by_source_id";
 
     @Test
     @Order(7)
+    void aMissingTopicAssignmentsIdTwinRefusesTheDropWith55P03AndChangesNothing() throws Exception {
+        twinRefused("missing", () -> {
+            try {
+                PgContainerHelper.dropIndex(su, "nexus", TA_TWIN);
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+            assertThat(PgCatalogProbes.indexExists(ctx, "nexus", TA_TWIN)).as("non-vacuity: the plant dropped the twin (the pass has not run)").isFalse();
+        });
+    }
+
+    @Test
+    @Order(8)
+    void anInvalidTopicAssignmentsIdTwinRefusesTheDropWith55P03AndChangesNothing() throws Exception {
+        twinRefused("invalid", () -> {
+            PgContainerHelper.markIndexInvalid(su, "nexus", TA_TWIN);
+            assertThat(PgCatalogProbes.indexIsValid(ctx, TA_TWIN)).as("non-vacuity: the plant left the twin INVALID").isFalse();
+        });
+    }
+
+    @Test
+    @Order(9)
+    void aTopicAssignmentsIdTwinOverTheWrongColumnsRefusesTheDropWith55P03AndChangesNothing() throws Exception {
+        twinRefused("wrong columns", () -> {
+            try {
+                PgContainerHelper.dropIndex(su, "nexus", TA_TWIN);
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+            buildTaTwin("tenant_id, source_collection_id");
+            assertThat(PgCatalogProbes.indexIsValid(ctx, TA_TWIN)).as("non-vacuity: a VALID index of the name stands over other columns").isTrue();
+        });
+    }
+
+    /** The spec's columns, as {@code IdUniqueIndexPass} builds them (its test seam is package-private; this test shares the package). */
+    private String taTwinColumns() {
+        return IdUniqueIndexPass.SPECS.stream().filter(s -> s.index().equals(TA_TWIN)).findFirst().orElseThrow().columns();
+    }
+
+    private void buildTaTwin(String columns) {
+        List<Field<?>> cols = java.util.Arrays.stream(columns.split(",\\s*")).<Field<?>>map(c -> DSL.field(DSL.name(c))).toList();
+        ctx.createIndex(DSL.name(TA_TWIN)).on(DSL.table(DSL.name("nexus", "topic_assignments")), cols).execute();
+    }
+
+    /** Plants one fault in the twin, expects the refusal to name it and change nothing, then puts the twin back as the pass builds it. */
+    private void twinRefused(String what, Runnable plant) throws Exception {
+        assertThat(PgCatalogProbes.indexIsValid(ctx, TA_TWIN)).as("non-vacuity: the twin is there and valid before the plant (%s)", what).isTrue();
+        Throwable failure = null;
+        try {
+            plant.run();
+            Map<String, String> before = digest();
+            refused("55P03");
+            assertThat(lastMessage).as("the refusal names the index").contains(TA_TWIN);
+            assertThat(digest()).as("a refused drop changes nothing").isEqualTo(before);
+        } catch (Throwable t) {
+            failure = t;
+        }
+        if (PgCatalogProbes.indexExists(ctx, "nexus", TA_TWIN)) {
+            PgContainerHelper.dropIndex(su, "nexus", TA_TWIN);
+        }
+        buildTaTwin(taTwinColumns());
+        if (failure != null) {
+            throw new AssertionError(failure);
+        }
+        assertThat(PgCatalogProbes.indexIsValid(ctx, TA_TWIN)).as("the twin is back, as the pass builds it").isTrue();
+    }
+
+    // ── 2. the real run ─────────────────────────────────────────────────────────────────────────────────────────────────────
+
+    @Test
+    @Order(10)
     void theRealOnCompleteRunsAndLosesNoRow() throws Exception {
         Map<String, Integer> before = rowCounts();
         for (String t : List.of("chunks", "catalog_document_chunks", "chunk_orphaned_at", "topic_assignments", "topics", "catalog_documents")) {
@@ -310,7 +388,7 @@ class P41DropMoveIntegrationTest {
     }
 
     @Test
-    @Order(8)
+    @Order(11)
     void theManifestKeyTakesTheNameKeysNameAndIsDeferrableInitiallyImmediate_theOtherKeysAndTheRowKeysAreAsDesigned() throws Exception {
         requireDropped();
         var fk = PgCatalogProbes.foreignKey(ctx, "nexus", "fk_catalog_chunks_chunk");
@@ -339,7 +417,7 @@ class P41DropMoveIntegrationTest {
     }
 
     @Test
-    @Order(9)
+    @Order(12)
     void theNameFillTriggersAndTheirSevenFunctionsAreGone() throws Exception {
         requireDropped();
         for (String fn : List.of("catalog_document_chunks_name_from_chunk", "chunk_orphaned_at_name_from_chunk", "topic_assignments_name_from_chunk",
@@ -357,7 +435,7 @@ class P41DropMoveIntegrationTest {
     }
 
     @Test
-    @Order(10)
+    @Order(13)
     void theViewsKeepSecurityInvokerAndTheLabelByIdAndAppendTheId_aSharedLabelInTwoTenantsMultipliesNothing() throws Exception {
         requireDropped();
         for (String v : List.of("live_chunks", "collection_vector_stats")) {
@@ -396,7 +474,7 @@ class P41DropMoveIntegrationTest {
     // ── 3. the legs on the real on_complete ──────────────────────────────────────────────────────────────────────────────────
 
     @Test
-    @Order(11)
+    @Order(14)
     void theManifestStatementTriggersStampAndClearOrphanedAtById() throws Exception {
         requireDropped();
         String c = docs("trg");
@@ -439,7 +517,7 @@ class P41DropMoveIntegrationTest {
     }
 
     @Test
-    @Order(12)
+    @Order(15)
     void theFiveVectors085BodiesRunOnTheRealOnCompleteWithTheSameLabelInTwoTenants() throws Exception {
         requireDropped();
         int moved = 0;
@@ -467,7 +545,7 @@ class P41DropMoveIntegrationTest {
     }
 
     @Test
-    @Order(13)
+    @Order(16)
     void theRegistryArmMintsAFirstSiblingAndLeavesALiveOneAlone() throws Exception {
         requireDropped();
         // no sibling yet: the body registers it (ON CONFLICT (tenant_id, name) WHERE superseded_by_id IS NULL DO NOTHING arm); a second call finds it
@@ -491,7 +569,7 @@ class P41DropMoveIntegrationTest {
     }
 
     @Test
-    @Order(14)
+    @Order(17)
     void theExpiriesTheFlooredRefusalAndTheQuarantineRestoreRunOnTheRealOnComplete() throws Exception {
         requireDropped();
         expiry("gc_expire_quarantine", "ex1", false, false, (q, o) -> ctx.selectFrom(GC_EXPIRE_QUARANTINE.call(768, T, q, o, "2099-01-01T00:00:00Z", 1.0, 0, true)).fetch());
@@ -526,7 +604,7 @@ class P41DropMoveIntegrationTest {
     }
 
     @Test
-    @Order(15)
+    @Order(18)
     void purgeTrashAndTheManifestKeyDeferralWorkWithManifestRowsStillPresent() throws Exception {
         requireDropped();
         // CatalogRepository#deferManifestChunkFk (deleteCollectionTxn's first step) names fk_catalog_chunks_chunk: the rename is what keeps it working
@@ -572,7 +650,7 @@ class P41DropMoveIntegrationTest {
     }
 
     @Test
-    @Order(16)
+    @Order(19)
     void noSurvivorBodyOfTheRealSchemaNamesAColumnTheStep2DroppedAndTheLateBodiesAreTheOnesTheMoveWrote() throws Exception {
         requireDropped();
         var survivors = P41DropMoveDefinitionTest.survivors();
@@ -608,7 +686,7 @@ class P41DropMoveIntegrationTest {
      * this move's.
      */
     @Test
-    @Order(17)
+    @Order(20)
     void aLeafCreatedAfterTheMoveGetsOneIdUniqueKey() throws Exception {
         requireDropped();
         String t = "p41-leaf";
@@ -627,7 +705,7 @@ class P41DropMoveIntegrationTest {
      * and goes red when stage B lands, the cue to replace it with the end-to-end assertions below it.
      */
     @Test
-    @Order(18)
+    @Order(21)
     void deleteCollectionOnTheStoreTheMoveLeavesFailsOnTheDroppedColumnUntilStageBLands_strictExpectedFailure() throws Exception {
         requireDropped();
         String t = "p41-del";
@@ -671,7 +749,7 @@ class P41DropMoveIntegrationTest {
      * so a recount that still read it would fail the first statement.
      */
     @Test
-    @Order(19)
+    @Order(22)
     void topicAssignmentsRecountDocCountThroughTheSurvivingTriggersAfterTheDrop() throws Exception {
         requireDropped();
         String t = "p41-ta";
