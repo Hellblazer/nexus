@@ -97,10 +97,15 @@ abstract class IdentityFenceHarness {
         cfg.setAutoCommit(true);
         ds = new HikariDataSource(cfg);
         scope = new TenantScope(ds);
-        TemplateRegistry registry = TemplateRegistry.loadAtBoot(null, null, NexusService.SWEEP_INTERVAL_HOURS * 3600L);
+        TemplateRegistry registry = registry();
         service = new NexusService(0, BOOT, ds, null, null, null, null, registry);
         service.start();
         port = service.getPort();
+    }
+
+    /** The template registry the service boots with; null boots it with no tuple engine (RDR-264 Step 4 overrides it). */
+    protected TemplateRegistry registry() throws Exception {
+        return TemplateRegistry.loadAtBoot(null, null, NexusService.SWEEP_INTERVAL_HOURS * 3600L);
     }
 
     @AfterAll

@@ -81,6 +81,11 @@ public final class MemoryRepository {
         this.tenantScope = tenantScope;
     }
 
+    /** RDR-264 Step 4 (red stub): the same repository with the notice poster. */
+    public MemoryRepository(TenantScope tenantScope, MemoryNotices notices) {
+        this(tenantScope);
+    }
+
     /**
      * Insert or update a memory entry.
      *
