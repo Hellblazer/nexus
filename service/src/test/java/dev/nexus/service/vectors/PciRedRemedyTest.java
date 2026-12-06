@@ -268,8 +268,13 @@ class PciRedRemedyTest {
     }
 
     private static PciReindexPolicy.Candidate unused(PciCatalog.Anchor anchor, java.time.Instant lastRed, String reason) {
+        return unused(anchor, lastRed, reason, "top=\"Seq Scan\"", null);
+    }
+
+    private static PciReindexPolicy.Candidate unused(PciCatalog.Anchor anchor, java.time.Instant lastRed, String reason,
+                                                     String detail, List<String> redQueries) {
         return new PciReindexPolicy.Candidate("pci_x", "c", 1024, anchor, 900_000_000L, 110_000, 0, java.util.OptionalLong.empty(),
-            false, PciCanary.State.UNMEASURED, 10, lastRed, false, OptionalDouble.empty(), null, reason);
+            false, PciCanary.State.UNMEASURED, 10, lastRed, false, OptionalDouble.empty(), redQueries, reason, detail);
     }
 
     /**
@@ -296,8 +301,13 @@ class PciRedRemedyTest {
             PciCanary.INDEX_NOT_USED), due)).as("another build is not the policy's numbers").isEmpty();
         assertThat(PciReindexPolicy.trigger(unused(rebuilt.withExactRoute(new PciCatalog.ExactRoute(AT, 4242L, 1L, 10)), null,
             PciCanary.INDEX_NOT_USED), due)).as("a routed index is unmeasured for the route").isEmpty();
-        assertThat(PciReindexPolicy.trigger(unused(rebuilt, null, PciCanary.INDEX_NOT_USED), due.plus(java.time.Duration.ofDays(30))))
-            .as("a hold changes nothing").contains(PciReconcilePlanner.Trigger.REBUILD_ROLLBACK);
+        assertThat(PciReindexPolicy.trigger(unused(rebuilt, null, PciCanary.INDEX_NOT_USED, PciCanary.ROUTED_EXACT, null), due))
+            .as("the router sent the statement exact: the index is healthy, not skipped").isEmpty();
+        var held = rebuilt.withRedUnfixed(new PciCatalog.RedUnfixed(AT, 4242L, 110_000, List.of(QID),
+            "rebuild_exhausted m=32 ef_construction=200"));
+        assertThat(PciReindexPolicy.trigger(unused(held, null, PciCanary.INDEX_NOT_USED, "top=\"Seq Scan\"", List.of(QID)),
+            due.plus(java.time.Duration.ofDays(30)))).as("a hold with red queries changes nothing")
+            .contains(PciReconcilePlanner.Trigger.REBUILD_ROLLBACK);
         PciRedRemedyPolicy.overrideForTests(Choice.of(Remedy.NONE));
         assertThat(PciReindexPolicy.trigger(unused(rebuilt, null, PciCanary.INDEX_NOT_USED), due)).as("no remedy in force").isEmpty();
     }

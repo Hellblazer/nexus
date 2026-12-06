@@ -107,26 +107,38 @@ final class PciReindexPolicy {
      * @param reference      the install reference (bytes per row) for the index's dimension, for an adopted anchor
      * @param redQueries     {@link PciQueryRing#queryIds} of the queries that read red in the canary's latest run when it
      *                       was red, or null: what a {@code red_unfixed} in the anchor is compared with
-     * @param canaryReason   {@link PciCanary.Result#reason} of the canary's latest result (set for an unmeasured one), or null:
-     *                       what tells an index the planner skips from one the canary could not measure for another cause
+     * @param canaryReason   {@link PciCanary.Result#reason} of the canary's latest result (set for an unmeasured one), or null.
+     *                       {@code index_not_used} covers two causes, told apart by {@code canaryDetail}; any other reason is
+     *                       an unmeasured index for a cause that is not the planner's
+     * @param canaryDetail   {@link PciCanary.Result#detail} of that result, or null: {@link PciCanary#ROUTED_EXACT} when the router
+     *                       sent the statement exact (the index is healthy and was not walked), otherwise for
+     *                       {@code index_not_used} the plan's top node, which is the planner skipping the index
      */
     record Candidate(String name, String collection, int dimension, PciCatalog.Anchor anchor, long bytes, long rows,
                      long writtenSince, OptionalLong previousRows, boolean bulkPending, PciCanary.State canary,
                      int canaryQueries, Instant lastRedReindexAt, boolean backedOff, OptionalDouble reference,
-                     java.util.List<String> redQueries, String canaryReason) {
+                     java.util.List<String> redQueries, String canaryReason, String canaryDetail) {
+        Candidate(String name, String collection, int dimension, PciCatalog.Anchor anchor, long bytes, long rows,
+                  long writtenSince, OptionalLong previousRows, boolean bulkPending, PciCanary.State canary,
+                  int canaryQueries, Instant lastRedReindexAt, boolean backedOff, OptionalDouble reference,
+                  java.util.List<String> redQueries, String canaryReason) {
+            this(name, collection, dimension, anchor, bytes, rows, writtenSince, previousRows, bulkPending, canary,
+                canaryQueries, lastRedReindexAt, backedOff, reference, redQueries, canaryReason, null);
+        }
+
         Candidate(String name, String collection, int dimension, PciCatalog.Anchor anchor, long bytes, long rows,
                   long writtenSince, OptionalLong previousRows, boolean bulkPending, PciCanary.State canary,
                   int canaryQueries, Instant lastRedReindexAt, boolean backedOff, OptionalDouble reference,
                   java.util.List<String> redQueries) {
             this(name, collection, dimension, anchor, bytes, rows, writtenSince, previousRows, bulkPending, canary,
-                canaryQueries, lastRedReindexAt, backedOff, reference, redQueries, null);
+                canaryQueries, lastRedReindexAt, backedOff, reference, redQueries, null, null);
         }
 
         Candidate(String name, String collection, int dimension, PciCatalog.Anchor anchor, long bytes, long rows,
                   long writtenSince, OptionalLong previousRows, boolean bulkPending, PciCanary.State canary,
                   int canaryQueries, Instant lastRedReindexAt, boolean backedOff, OptionalDouble reference) {
             this(name, collection, dimension, anchor, bytes, rows, writtenSince, previousRows, bulkPending, canary,
-                canaryQueries, lastRedReindexAt, backedOff, reference, null, null);
+                canaryQueries, lastRedReindexAt, backedOff, reference, null, null, null);
         }
     }
 
@@ -201,12 +213,15 @@ final class PciReindexPolicy {
      * rollback is tried again, under the red-canary trigger's own limits: a day since the anchor's {@code built_at} and since the
      * engine's last red-canary attempt on this index, which {@link PciReindexPhase} resets on every attempt, whether it lands or not.
      * No hold is read: a failed rollback may have written none (an ended pass writes nothing), and one it wrote does not matter. An
-     * index with an {@code exact_route} is unmeasured for that reason, not this one.
+     * index with an {@code exact_route} is unmeasured for that reason, not this one, and neither is one the router sends exact
+     * under {@code NX_SEARCH_EXACT_MAX_ROWS} (the canary reads {@code index_not_used} with detail {@code routed_exact}): its
+     * (32,200) graph is healthy and only unwalked, and a rollback would throw it away.
      */
     static boolean rollbackOwed(Candidate c, Instant now) {
         PciRedRemedyPolicy.Choice choice = PciRedRemedyPolicy.current();
         if (choice.remedy() != PciRedRemedyPolicy.Remedy.REBUILD || c.canary() != PciCanary.State.UNMEASURED
-            || !PciCanary.INDEX_NOT_USED.equals(c.canaryReason()) || c.anchor().exactRoute() != null
+            || !PciCanary.INDEX_NOT_USED.equals(c.canaryReason()) || PciCanary.ROUTED_EXACT.equals(c.canaryDetail())
+            || c.anchor().exactRoute() != null
             || !choice.rebuildAt().equals(c.anchor().buildParams())) {
             return false;
         }

@@ -134,7 +134,7 @@ final class PciReindexState {
                 PciReindexPolicy.installReference(s.dimension(), anchorsByDimension.get(s.dimension())),
                 result != null && result.state() == PciCanary.State.RED && result.redQueries() != null
                     ? PciQueryRing.queryIds(result.redQueries()) : null,
-                result == null ? null : result.reason()));
+                result == null ? null : result.reason(), result == null ? null : result.detail()));
             previousRows.put(name, reading.rows());
         }
         forgetAllBut(snapshotIndexes);
