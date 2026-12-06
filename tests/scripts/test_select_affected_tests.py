@@ -761,6 +761,17 @@ class TestNamingScans:
         _write(scan_tree, "tests/test_variant_scan.py", self._scan_text(self._allowed(), walk))
         assert "tests/test_variant_scan.py" in _sel(scan_tree, [self.JAVA]).files
 
+    @pytest.mark.parametrize("walk", [
+        "[n for n in ast.walk(ast.parse('x'))]",
+        "sorted(root.glob('test_*_no_trigger.py'))",
+        "list(root.iglob('*.py'))",
+    ])
+    def test_a_tree_walk_that_is_not_a_walk_of_the_repository_does_not_count(self, scan_tree: pathlib.Path, walk: str) -> None:
+        """``ast.walk`` visits syntax nodes, and a flat glob lists one directory: this very test file holds an
+        allowed set of three engine paths beside both, and is no scan (confirmation pass on 1b7756dd9a)."""
+        _write(scan_tree, "tests/test_not_a_scan.py", "import ast\n" + self._scan_text(self._allowed(), walk))
+        assert "tests/test_not_a_scan.py" not in _sel(scan_tree, [self.JAVA]).files
+
     def test_a_bare_walk_counts_only_when_it_comes_from_os(self, scan_tree: pathlib.Path) -> None:
         _write(scan_tree, "tests/test_from_os.py", "from os import walk\n" + self._scan_text(self._allowed(), "list(walk(root))"))
         _write(scan_tree, "tests/test_own_walk.py", "def walk(root):\n    return []\n" + self._scan_text(self._allowed(), "walk(root)"))
@@ -818,7 +829,9 @@ class TestNamingScans:
         assert got.capped
         assert scans <= set(got.files), sorted(scans - set(got.files))
         found = {f for f, facts in sat.build_index(REPO_ROOT).files.items() if facts.get("walks_engine_sources")}
-        assert scans <= found, sorted(scans - found)  # a floor: a new scan is found by its shape
+        # equal, not a floor: a fourth file with the shape (this test file was one, via ast.walk) is selected for
+        # every non-prose change, so it must be a scan or the fingerprint is wrong
+        assert found == scans, (sorted(found - scans), sorted(scans - found))
 
     @pytest.mark.parametrize("path", ["src/nexus/commands/newverb.py", "tests/test_brand_new_thing.py", "deploy/newthing.yaml"])
     def test_the_real_tree_selects_every_no_trigger_scan_for_a_non_java_file_too(self, path: str) -> None:
