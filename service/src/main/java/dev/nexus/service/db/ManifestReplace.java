@@ -73,6 +73,10 @@ final class ManifestReplace {
     static volatile int maxChangedRowsForTests;
     /** Runs once the replace holds its lock on the document's manifest rows, before it reads the drop state or locks a chunk row: a test parks the transaction here (null in production). */
     static volatile Runnable afterManifestLockForTests;
+    /** Runs on entry, before the replace has read or locked anything, so it holds nothing the drop's on_complete waits for: a test lets the whole drop complete here (null in production). */
+    static volatile Runnable atEntryForTests;
+    /** Called with the chunk-lock order the replace chose (true: by id, the name column is gone), where it chose it; a test reads the decision, which no statement's success shows (null in production). */
+    static volatile java.util.function.Consumer<Boolean> idOrderChosenForTests;
 
     /** One incoming row, as {@code insertManifestChunkRows} would write it. */
     private record Incoming(int position, String chashHex, int chunkIndex, Integer lineStart, Integer lineEnd,
@@ -100,6 +104,9 @@ final class ManifestReplace {
     static List<DepartedWriterSpans.Gone> replace(DSLContext ctx, String tenant, String docId, String collection,
                                                   List<Map<String, Object>> rows, dev.nexus.service.datamove.Gate3 gateLive) {
         if (declineForTests) return null;
+        // test seam: nothing has been read or locked yet (Rdr229P41ManifestReplaceDropTransitionTest)
+        Runnable atEntry = atEntryForTests;
+        if (atEntry != null) atEntry.run();
         // read the gate once: the stored rows are read, compared, locked and cleared by one answer, never by the name path for one step and the id for the next
         final dev.nexus.service.datamove.Gate3 gate3 = DepartedWriterSpans.pinned(gateLive);
         List<Incoming> incoming = new ArrayList<>(rows.size());
@@ -209,6 +216,8 @@ final class ManifestReplace {
                 // and cannot hold chunks, while this transaction runs: the state read here is the state this transaction ends in, and no cycle can form (a
                 // ROW SHARE lock on chunks taken first, here, would invert that order against the drop and deadlock with it). Keep the manifest select above this read.
                 final boolean idOrder = !dev.nexus.service.datamove.CompletionCheck.columnExists(ctx, "chunks", "collection");
+                java.util.function.Consumer<Boolean> chosen = idOrderChosenForTests;
+                if (chosen != null) chosen.accept(idOrder);
                 List<org.jooq.OrderField<?>> order = new ArrayList<>();
                 order.add(CHUNKS.TENANT_ID);
                 if (!idOrder) {
