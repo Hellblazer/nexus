@@ -272,7 +272,7 @@ floor_run() {  # floor_run <held-after-n-polls> <wait-seconds> [<status-code>] -
 smoke_request() {
   POLLS=\$((POLLS + 1))
   if [ "\$POLLS" -gt $held_after ]; then h=true; else h=false; fi
-  printf '{"boot_floor":{"held":%s,"waiting_for":"gate3-latch"}}' "\$h" > "\$SMOKE_DIR/resp.json"
+  printf '{"boot_floor":{"held":%s,"missing":["gate3_latch"]}}' "\$h" > "\$SMOKE_DIR/resp.json"
   SMOKE_CODE=$code
 }
 smoke_fail() { echo "SMOKE_FAIL: \$1 body=\$(cat "\$SMOKE_DIR/resp.json")"; echo "polls=\$POLLS"; exit 9; }
@@ -290,7 +290,7 @@ out_wait="$(floor_run 3 30)"
 out_now="$(floor_run 0 30)"
 [[ "$out_now" == *"polls=1"* && "$out_now" == *"rc=0"* ]] && ok "Test 5: a floor already held proceeds after one poll" || bad "Test 5: a held floor was not taken at once: $out_now"
 out_timeout="$(floor_run 1000 2)"
-[[ "$out_timeout" == *"SMOKE_FAIL: the engine's boot floor did not lift within 2s"* && "$out_timeout" == *'"waiting_for":"gate3-latch"'* && "$out_timeout" == *"rc=9"* ]] \
+[[ "$out_timeout" == *"SMOKE_FAIL: the engine's boot floor did not lift within 2s"* && "$out_timeout" == *'"missing":["gate3_latch"]'* && "$out_timeout" == *"rc=9"* ]] \
   && ok "Test 5: a floor that never lifts fails after the bound, naming the boot_floor body" \
   || bad "Test 5: the timeout path did not fail with the boot_floor body: $out_timeout"
 out_503="$(floor_run 0 2 503)"

@@ -152,6 +152,7 @@ class Rdr229ByIdRoutingRunsNoNameKeptFunctionIntegrationTest {
                 .where(dev.nexus.service.jooq.nexus.Tables.CHUNKS.TENANT_ID.eq(TENANT))
                 .and(dev.nexus.service.jooq.nexus.Tables.CHUNKS.CHASH.eq(java.util.HexFormat.of().parseHex(CENSUS_CHASH))).execute();
             System.err.println("p41_routing scrubbed_census_chunks=" + scrubbed);
+            assertThat(scrubbed).as("non-vacuity: pass one wrote the census chunk, so there is one to scrub (else the two passes compare unlike tenants)").isGreaterThanOrEqualTo(1);
             PgContainerHelper.runSuperuserTestChangelog(su, "db/changelog-test/db.changelog-test-p40b-rename-name-kept.xml",
                 "databasechangelog_test_p40b_rename", Map.of("names", String.join(",", names)));
             assertThat(languagesOf(DSL.using(su, org.jooq.SQLDialect.POSTGRES), names)).as("none of the 41 is left under its name").isEmpty();
