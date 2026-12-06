@@ -1968,8 +1968,8 @@ DECLARE
     v_refused   bigint;
     v_frac      float8;
 BEGIN
-    SELECT cc.collection_id INTO v_origin_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_origin_collection;
-    SELECT cc.collection_id INTO v_quar_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_quarantine_collection;
+    SELECT cc.collection_id INTO v_origin_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_origin_collection ORDER BY (cc.superseded_by_id IS NULL) DESC, cc.collection_id DESC LIMIT 1;
+    SELECT cc.collection_id INTO v_quar_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_quarantine_collection ORDER BY (cc.superseded_by_id IS NULL) DESC, cc.collection_id DESC LIMIT 1;
     IF dim NOT IN (384, 768, 1024) THEN
         RAISE EXCEPTION
             'gc_expire_quarantine: unsupported dim %. Supported values: 384, 768, 1024',
@@ -2075,8 +2075,8 @@ DECLARE
     v_rows       bigint := 0::bigint;
     v_more       boolean := false;
 BEGIN
-    SELECT cc.collection_id INTO v_origin_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_origin_collection;
-    SELECT cc.collection_id INTO v_quar_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_quarantine_collection;
+    SELECT cc.collection_id INTO v_origin_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_origin_collection ORDER BY (cc.superseded_by_id IS NULL) DESC, cc.collection_id DESC LIMIT 1;
+    SELECT cc.collection_id INTO v_quar_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_quarantine_collection ORDER BY (cc.superseded_by_id IS NULL) DESC, cc.collection_id DESC LIMIT 1;
     IF dim NOT IN (384, 768, 1024) THEN
         RAISE EXCEPTION
             'gc_expire_quarantine_bounded: unsupported dim %. Supported values: 384, 768, 1024',
@@ -4388,11 +4388,11 @@ DECLARE
     v_expired    bigint;
     v_now        text;
 BEGIN
-    SELECT cc.collection_id INTO v_origin_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_origin_collection;
-    SELECT cc.collection_id INTO v_quar_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_quarantine_collection;
+    SELECT cc.collection_id INTO v_origin_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_origin_collection ORDER BY (cc.superseded_by_id IS NULL) DESC, cc.collection_id DESC LIMIT 1;
+    SELECT cc.collection_id INTO v_quar_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_quarantine_collection ORDER BY (cc.superseded_by_id IS NULL) DESC, cc.collection_id DESC LIMIT 1;
     v_marker := NOT EXISTS (SELECT 1 FROM nexus.catalog_collections o
                              WHERE o.tenant_id       = p_tenant_id
-                               AND o.name            = p_origin_collection
+                               AND o.collection_id   = v_origin_id
                                AND o.content_type    = 'knowledge'
                                AND o.lifecycle_state = 'live');
     IF COALESCE(p_row_limit, 0) <= 0 THEN
@@ -4430,7 +4430,7 @@ BEGIN
     IF NOT COALESCE(
             EXISTS (SELECT 1 FROM nexus.catalog_collections q
                          WHERE q.tenant_id       = p_tenant_id
-                           AND q.name            = p_quarantine_collection
+                           AND q.collection_id   = v_quar_id
                            AND q.content_type    = 'knowledge'
                            AND q.lifecycle_state = 'quarantine'),
             false) THEN
@@ -4556,8 +4556,8 @@ DECLARE
     v_deleted    bytea[];
     v_expired    bigint;
 BEGIN
-    SELECT cc.collection_id INTO v_origin_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_origin_collection;
-    SELECT cc.collection_id INTO v_quar_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_quarantine_collection;
+    SELECT cc.collection_id INTO v_origin_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_origin_collection ORDER BY (cc.superseded_by_id IS NULL) DESC, cc.collection_id DESC LIMIT 1;
+    SELECT cc.collection_id INTO v_quar_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_quarantine_collection ORDER BY (cc.superseded_by_id IS NULL) DESC, cc.collection_id DESC LIMIT 1;
     IF COALESCE(p_row_limit, 0) <= 0 THEN
         RAISE EXCEPTION
             'reaper_expire_quarantine: p_row_limit must be positive, got %', p_row_limit
