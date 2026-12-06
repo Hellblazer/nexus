@@ -105,10 +105,10 @@ class PciRedRemedyIntegrationTest extends PciIdIndexSupport {
 
     // -- the fixture ---------------------------------------------------------------------------------------------
 
-    /** The real clock, moved forward by the test (see PciReindexIntegrationTest: row stamps are the database's). */
     /** The gate the canary's id statements read: latched, as the serving engine's is once stage B serves. */
     static final dev.nexus.service.datamove.Gate3 LATCHED = () -> true;
 
+    /** The real clock, moved forward by the test (see PciReindexIntegrationTest: row stamps are the database's). */
     static final class MovingClock extends Clock {
         private volatile Instant now = Instant.now();
 
@@ -410,6 +410,10 @@ class PciRedRemedyIntegrationTest extends PciIdIndexSupport {
         assertThat(anchor.buildParams()).as("default mode: an adopted index at other options is recorded as it always was").isNull();
         assertThat(anchor.exactRoute()).isNull();
         assertThat(logged("pci_red_remedied")).isZero();
+
+        long reindexes = fx.reconciler.reindexes();
+        fx.dayOn();
+        assertThat(fx.reconciler.reindexes()).as("the red_unfixed holds: the next day does not REINDEX it again").isEqualTo(reindexes);
     }
 
     /** The options of an index as a set, so a test names exactly the two it expects ({@code contains} would match {@code m=160}). */
