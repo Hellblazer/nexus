@@ -19,6 +19,8 @@ import java.util.Set;
 public final class P35bContinueChangesets {
 
     public static final String LIST = "db/rdr229/p35b-continue-changesets.txt";
+    /** RDR-229 P4.1 A1's list, same format; also read by {@code scripts/engine_windows_smoke.py}, kept equal to the changelog by {@code tests/test_rdr229_p41_continue_list.py}. */
+    public static final String P41_LIST = "db/rdr229/p41-continue-changesets.txt";
     /** P3.8's self-retrying changeset: waits for its data move on a fresh install. */
     static final String COLLECTIONS_WAIT = "collections-001-2";
     /** nexus-8ps97's self-retrying changeset: waits for the stamp move {@code rdr229-stamp-document_aspects}, which a fresh install has not completed. */
@@ -30,27 +32,31 @@ public final class P35bContinueChangesets {
      * so they skip on every fresh walk. (-20 is the retired queue's: its precondition passes where the table is gone, so it is recorded as a no-op,
      * as are -10 and vectors-090-15, the guarded pair.)
      */
-    public static final List<String> P41_VALIDATE_WAITS = List.of("vectors-088-13", "vectors-088-14", "vectors-088-15", "vectors-088-16",
-        "vectors-088-17", "vectors-088-18", "vectors-088-19", "vectors-088-21");
+    public static final List<String> P41_VALIDATE_WAITS = ids(P41_LIST);
 
     private P35bContinueChangesets() {}
 
     /** The ids in {@value #LIST}, in file order; blank and {@code #} lines skipped. A missing or empty list is an error. */
     public static List<String> ids() {
-        try (InputStream in = P35bContinueChangesets.class.getClassLoader().getResourceAsStream(LIST)) {
+        return ids(LIST);
+    }
+
+    /** The ids in the classpath list {@code resource}, in file order; blank and {@code #} lines skipped. A missing or empty list is an error. */
+    static List<String> ids(String resource) {
+        try (InputStream in = P35bContinueChangesets.class.getClassLoader().getResourceAsStream(resource)) {
             if (in == null) {
-                throw new IllegalStateException("classpath resource missing: " + LIST);
+                throw new IllegalStateException("classpath resource missing: " + resource);
             }
             List<String> ids = new String(in.readAllBytes(), StandardCharsets.UTF_8).lines()
                 .map(String::strip)
                 .filter(l -> !l.isEmpty() && !l.startsWith("#"))
                 .toList();
             if (ids.isEmpty()) {
-                throw new IllegalStateException(LIST + " lists no changeset");
+                throw new IllegalStateException(resource + " lists no changeset");
             }
             return ids;
         } catch (IOException e) {
-            throw new IllegalStateException("cannot read " + LIST, e);
+            throw new IllegalStateException("cannot read " + resource, e);
         }
     }
 

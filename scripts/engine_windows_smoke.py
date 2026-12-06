@@ -144,6 +144,9 @@ _CHANGESET_ID_RE = re.compile(r'<changeSet\b[^>]*?\bid="([^"]+)"')
 #: RDR-229 P3.5b's CONTINUE-gated changesets (vectors-078 and vectors-084), one id a line, kept equal to the changelog by
 #: tests/test_rdr229_p35b_continue_list.py. Absent on a tree without P3.5b, where it adds nothing.
 P35B_CONTINUE_LIST: Path = Path(__file__).resolve().parents[1] / "service" / "src" / "main" / "resources" / "db" / "rdr229" / "p35b-continue-changesets.txt"
+#: RDR-229 P4.1 A1's VALIDATE changesets (vectors-088-13 to -19 and -21), same format, kept equal to the changelog by
+#: tests/test_rdr229_p41_continue_list.py and read by the Java fresh-walk census too (nexus-p2m1x.35). Absent on a tree without A1.
+P41_CONTINUE_LIST: Path = P35B_CONTINUE_LIST.with_name("p41-continue-changesets.txt")
 
 
 def continue_list_ids(path: Path) -> list[str]:
@@ -155,14 +158,22 @@ def continue_list_ids(path: Path) -> list[str]:
     return [line for line in lines if line and not line.startswith("#")]
 
 
-FRESH_BOOT_PENDING: dict[str, str] = {
-    "collections-001-2": "the live-tuple unique index waits for the rdr229-reown-repo-stems-from-curator move "
-                         "(RDR-229 P3.8), which runs after the first boot; applied on a later boot",
-    "aspects-006-2": "the document_aspects unique doc_id index waits for the rdr229-stamp-document_aspects move "
-                     "(nexus-8ps97), which runs after the first boot; applied on a later boot",
-    **{cid: "P3.5b: CONTINUE-gated on the gate 3 state a fresh install reaches after its first boot; retried at every boot"
-       for cid in continue_list_ids(P35B_CONTINUE_LIST)},
-}
+def fresh_boot_pending(p35b_list: Path, p41_list: Path) -> dict[str, str]:
+    """The allowlist: the two hand entries plus every id of the two CONTINUE list files, each with its reason."""
+    return {
+        "collections-001-2": "the live-tuple unique index waits for the rdr229-reown-repo-stems-from-curator move "
+                             "(RDR-229 P3.8), which runs after the first boot; applied on a later boot",
+        "aspects-006-2": "the document_aspects unique doc_id index waits for the rdr229-stamp-document_aspects move "
+                         "(nexus-8ps97), which runs after the first boot; applied on a later boot",
+        **{cid: "P3.5b: CONTINUE-gated on the gate 3 state a fresh install reaches after its first boot; retried at every boot"
+           for cid in continue_list_ids(p35b_list)},
+        **{cid: "P4.1 A1: its VALIDATE waits, behind a CONTINUE precondition, for its table's rdr229-stamp-* move, which completes "
+                "after the first boot; retried at every boot"
+           for cid in continue_list_ids(p41_list)},
+    }
+
+
+FRESH_BOOT_PENDING: dict[str, str] = fresh_boot_pending(P35B_CONTINUE_LIST, P41_CONTINUE_LIST)
 
 
 def changeset_ids(changelog_dir: Path) -> set[str]:
