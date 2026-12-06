@@ -128,7 +128,7 @@ public final class TupleRepository {
      */
     public static final int MAX_WAIT_SUBSPACES = 34;
 
-    private static final String CLAIM_STATE_CLAIMED = "claimed";
+    static final String CLAIM_STATE_CLAIMED = "claimed";
     static final String CLAIM_STATE_DEAD = "dead";
     private static final String TRANSITION_CLAIM = "claim";
     private static final String TRANSITION_ACK = "ack";
@@ -3174,13 +3174,13 @@ public final class TupleRepository {
      * of the same {@code UnknownSubspaceException} every other operation
      * raises. {@link #subspaceList}, which enumerates subspaces that
      * genuinely hold rows, deliberately keeps its own unchecked call to
-     * {@link #computeCensus} — those subspace names come from live data,
+     * {@link TupleCensus#computeCensus} — those subspace names come from live data,
      * not caller input, and may legitimately outlive a template that was
      * since removed from the registry.
      */
     public SubspaceCensus subspaceStats(String tenant, String subspace) {
         resolveOrThrow(subspace);
-        return tenantScope.withTenant(tenant, ctx -> computeCensus(ctx, tenant, subspace));
+        return tenantScope.withTenant(tenant, ctx -> TupleCensus.computeCensus(ctx, tenant, subspace));
     }
 
     /** {@code subspace_list(prefix) -> [{subspace, total, available, ..., oldest_created_at, newest_created_at}]}.
@@ -3199,9 +3199,9 @@ public final class TupleRepository {
      * 2): ONE {@code GROUP BY subspace} query computing every {@link
      * SubspaceCensus} field for every matching subspace in a single round
      * trip -- replaces the prior {@code SELECT DISTINCT subspace} plus one
-     * {@link #computeCensus} call PER subspace, an N+1 shape whose cost
+     * {@link TupleCensus#computeCensus} call PER subspace, an N+1 shape whose cost
      * scaled with subspace count rather than row count. Semantics match
-     * {@link #computeCensus} exactly: {@code total} is live rows only
+     * {@link TupleCensus#computeCensus} exactly: {@code total} is live rows only
      * (available+claimed+dead); the two timestamps span every row, live or
      * not.
      *
@@ -3317,8 +3317,8 @@ public final class TupleRepository {
                         DSL.max(TUPLES.CREATED_AT),
                         DSL.count().filterWhere(live.and(TUPLES.CLAIM_STATE.eq(CLAIM_STATE_CLAIMED))
                                 .and(TUPLES.LEASE_UNTIL.lt(now))).cast(Long.class),
-                        DSL.count().filterWhere(delayedCond(live, now)).cast(Long.class),
-                        DSL.min(TUPLES.CREATED_AT).filterWhere(claimableCond(live, now)))
+                        DSL.count().filterWhere(TupleCensus.delayedCond(live, now)).cast(Long.class),
+                        DSL.min(TUPLES.CREATED_AT).filterWhere(TupleCensus.claimableCond(live, now)))
                 .from(TUPLES)
                 .where(cond)
                 .groupBy(TUPLES.SUBSPACE)
@@ -3358,71 +3358,6 @@ public final class TupleRepository {
             }
             return new SubspacePage(out, nextCursor);
         });
-    }
-
-    /**
-     * total counts LIVE rows only (available+claimed+dead); the two timestamps span
-     * ALL rows including expired/consumed (the census needs the newest write, not the
-     * newest live row) — RDR-205 §Technical Design "Operations".
-     *
-     * <p>nexus-5r2sc.2.1 (RDR-235 E1), decision: {@code available} does NOT subtract rows hidden by
-     * {@code available_at}. A delayed or retry-pending task counts as available (gate observation O5
-     * of RDR-235), so depth and the drain test stay conservative: a queue holding only retries that
-     * have not come due is not reported empty. {@link #subspaceListPage}'s GROUP BY counts the same
-     * way; the two are kept in step.
-     */
-    private static SubspaceCensus computeCensus(DSLContext ctx, String tenant, String subspace) {
-        Field<OffsetDateTime> now = DSL.currentOffsetDateTime();
-        Condition live = TUPLES.CONSUMED_AT.isNull().and(TUPLES.EXPIRES_AT.gt(now));
-
-        var rec = ctx.select(
-                        DSL.count().filterWhere(live.and(TUPLES.CLAIM_STATE.isNull())).cast(Long.class),
-                        DSL.count().filterWhere(live.and(TUPLES.CLAIM_STATE.eq(CLAIM_STATE_CLAIMED))).cast(Long.class),
-                        DSL.count().filterWhere(live.and(TUPLES.CLAIM_STATE.eq(CLAIM_STATE_DEAD))).cast(Long.class),
-                        DSL.count().filterWhere(TUPLES.CONSUMED_AT.isNotNull()).cast(Long.class),
-                        DSL.count().filterWhere(TUPLES.CONSUMED_AT.isNull().and(TUPLES.EXPIRES_AT.le(now)))
-                                .cast(Long.class),
-                        DSL.min(TUPLES.CREATED_AT),
-                        DSL.max(TUPLES.CREATED_AT),
-                        DSL.count().filterWhere(live.and(TUPLES.CLAIM_STATE.eq(CLAIM_STATE_CLAIMED))
-                                .and(TUPLES.LEASE_UNTIL.lt(now))).cast(Long.class),
-                        DSL.count().filterWhere(delayedCond(live, now)).cast(Long.class),
-                        DSL.min(TUPLES.CREATED_AT).filterWhere(claimableCond(live, now)))
-                .from(TUPLES)
-                .where(TUPLES.TENANT_ID.eq(tenant).and(TUPLES.SUBSPACE.eq(subspace)))
-                .fetchOne();
-
-        long available = rec.value1();
-        long claimed = rec.value2();
-        long dead = rec.value3();
-        long consumed = rec.value4();
-        long expiredUnpurged = rec.value5();
-        OffsetDateTime oldest = rec.value6();
-        OffsetDateTime newest = rec.value7();
-        long lapsed = rec.value8();
-        long delayed = rec.value9();
-        OffsetDateTime oldestClaimable = rec.value10();
-        return new SubspaceCensus(subspace, available + claimed + dead, available, claimed, dead,
-                consumed, expiredUnpurged, oldest, newest, lapsed, delayed, oldestClaimable);
-    }
-
-    /**
-     * nexus-p909o (RDR-235): a live unclaimed row whose {@code available_at} is still ahead of the
-     * database clock. It is a SUBSET of {@code available} (which keeps counting it), so a reader can
-     * tell a task waiting out a retry from one a worker could claim now.
-     */
-    private static Condition delayedCond(Condition live, Field<OffsetDateTime> now) {
-        return live.and(TUPLES.CLAIM_STATE.isNull()).and(TUPLES.AVAILABLE_AT.gt(now));
-    }
-
-    /**
-     * nexus-p909o: a live unclaimed row a claim could take now ({@code available_at} NULL or reached).
-     * {@code available} minus {@code delayed} counts these; the census reports the oldest one's
-     * {@code created_at}, the age a stalled consumer shows.
-     */
-    private static Condition claimableCond(Condition live, Field<OffsetDateTime> now) {
-        return live.and(TUPLES.CLAIM_STATE.isNull())
-                .and(TUPLES.AVAILABLE_AT.isNull().or(TUPLES.AVAILABLE_AT.le(now)));
     }
 
     // ── shared helpers ───────────────────────────────────────────────────────

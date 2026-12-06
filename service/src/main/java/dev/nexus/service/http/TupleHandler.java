@@ -720,6 +720,9 @@ public final class TupleHandler implements HttpHandler {
         if (t.claimLogTtlSeconds() != null) {
             m.put("claim_log_ttl_seconds", t.claimLogTtlSeconds());
         }
+        if (t.replaceRestartsClock()) {
+            m.put("replace_restarts_clock", true);   // RDR-265: present only when true, like retention_by_suffix
+        }
         // nexus-mdbds.2.12 (RDR-239 S4 Q1 = B): doc rides only when the caller asked (?doc=1) and
         // the template declares one; the default response keeps the size the hot callers rely on.
         if (withDoc && t.doc() != null) {

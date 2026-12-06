@@ -81,7 +81,8 @@ public final class TemplateRegistry {
      * The shipped v1 templates (RDR-205, plus {@code board/<topic>},
      * {@code lock/<resource>}, {@code queue/<name>} from RDR-211 Phase 1
      * Step 2, bead nexus-rplay.8, and the literal one-segment {@code aspects}
-     * from RDR-235 E3, bead nexus-5r2sc.2.4; the RDR-205 {@code ledger/<session_id>}
+     * from RDR-235 E3, bead nexus-5r2sc.2.4, and the literal {@code session/state} from RDR-265, bead
+     * nexus-9hs8z.1; the RDR-205 {@code ledger/<session_id>}
      * template was retired by bead nexus-onjvw, and the RDR-208 {@code directory/<name>} template by bead
      * nexus-hczdo.2.1, RDR-253 Phase 2 step 7). Loaded by explicit name — never by
      * classpath directory enumeration, which native image has none of. List
@@ -98,7 +99,8 @@ public final class TemplateRegistry {
             "/tuples/templates/board-ci.yaml",
             "/tuples/templates/lock.yaml",
             "/tuples/templates/mailbox.yaml",
-            "/tuples/templates/queue.yaml");
+            "/tuples/templates/queue.yaml",
+            "/tuples/templates/session-state.yaml");
 
     private static final ObjectMapper DIGEST_MAPPER = new ObjectMapper();
 
@@ -626,6 +628,11 @@ public final class TemplateRegistry {
         }
         if (t.claimLogTtlSeconds() != null) {
             m.put("claim_log_ttl_seconds", t.claimLogTtlSeconds());
+        }
+        // RDR-265: only when true, so a template without the flag keeps the canonical shape (and its
+        // contribution to the digest) it had before the field existed.
+        if (t.replaceRestartsClock()) {
+            m.put("replace_restarts_clock", true);
         }
         // RDR-239 S4 Q2: the doc block is part of the digest, so a doc-only edit changes it and
         // "changes whenever a template file changes" stays true. Absent doc adds no key, so a
