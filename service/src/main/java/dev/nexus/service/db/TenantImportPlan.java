@@ -206,6 +206,13 @@ public final class TenantImportPlan {
                     load.add(c.name());
                 }
             }
+            // RDR-229 P4.1 step 5: a registry file with no superseded_by was written after the registry changeset (it keys the registry on the id and
+            // lets a tombstone share its live row's label); a store whose registry still has the column (steps 1 to 4 done, step 5 pending) would load
+            // the tombstones with that column's default and fail on the name key or the check of superseded_by_id, a raw constraint error. A named
+            // refusal instead; nothing is staged.
+            if (REGISTRY_TABLE.equals(e.name()) && !fileNames.contains(REGISTRY_STEP5_COLUMN) && liveByName.containsKey(REGISTRY_STEP5_COLUMN)) {
+                problems.add(REGISTRY_BEFORE_STEP_5);
+            }
             List<String> defaulted = new ArrayList<>();
             Set<String> mustHave = identityColumns(e);
             // RDR-229 P4.1 makes the id twins NOT NULL where their name column goes (the chunk family's in step 2, the promoted keys in
@@ -272,6 +279,12 @@ public final class TenantImportPlan {
         }
         return new Plan(List.copyOf(refusals), byName, List.copyOf(notes));
     }
+
+    private static final String REGISTRY_TABLE = "catalog_collections";
+    private static final String REGISTRY_STEP5_COLUMN = "superseded_by";
+    /** The refusal of a registry file written after P4.1 step 5 onto a store that has not run it (the restore-ids round, nexus-p2m1x.35). */
+    static final String REGISTRY_BEFORE_STEP_5 = "the file's catalog_collections has no superseded_by, so it was written after P4.1 step 5, and this store's registry still has"
+        + " that column (step 5 has not run here): restore it onto a store that has run step 5";
 
     /** Columns whose absence from the file means the load cannot rebuild a row's identity or its references. */
     private static Set<String> identityColumns(ExportTable e) {
