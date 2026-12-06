@@ -64,7 +64,7 @@ the rule this RDR meets; RDR-220 and RDR-252 are the nearest precedents.
 | RDR-211 (closed), board, queue and lock templates | Precedent | It met RDR-205's rule the same way ("This is that RDR", `rdr-211-board-queue-and-lock-tuple-templates.md:60-61`) and created `board/<topic>`. The notices do not use `board/<topic>`: that template is client-writable, keeps rows 7 days and caps a topic at 500 live rows (264-research-5). |
 | RDR-220 (closed), CI status to the tuple space | Precedent | CI posts are written by an outside adapter through `POST /v1/tuples/out` with a `board-ci` token held to one template (264-research-12). It shows a narrow token scope checked in the tuple handler against the resolved template, which is the shape this RDR uses for the read side. Its own three-segment template (`board/ci/<topic>`) is the precedent for a template of its own instead of a topic under `board/<topic>`. |
 | RDR-252 (closed), one responder | Precedent | Its owner stamper is the engine writing tuples itself (`board/OwnerStamper.java:382-383`), with a dim value no client may write. The notices are engine-written too, and the template refuses every client write. |
-| RDR-213 (closed), channel delivery | Adjacent, finished | Its per-subscriber announce mode (nexus-q82tk) is the engine's answer to the since-cursor late-commit defect (264-research-6). This RDR does not use it for the board-read token, because announce mode writes delivery rows; that choice is an open question for Sam (Prerequisites). |
+| RDR-213 (closed), channel delivery | Adjacent, finished | Its per-subscriber announce mode (nexus-q82tk) is the engine's answer to the since-cursor late-commit defect (264-research-6). This RDR does not use it: announce mode writes delivery rows, `board-read` stays strictly read-only, and the consumer accepted the skip with its own look-back read (264-research-13). |
 | RDR-209 (closed), heat-based graduation | Constraint | Every tracked memory read bumps `access_count` (`MemoryRepository.java:1262`, `:1278`). A notice on that write would make a reader's own read post a notice that wakes it again, so access tracking posts nothing (264-research-3). Heat is otherwise untouched: the reader's `/get` calls are the ones it makes today, and the `board-read` `/get` records no access (nexus-kp0xx wire entry). |
 | RDR-207 (closed), summarization at the expiry boundary | Constraint | Expiry quarantines a row instead of deleting it, and every read hides a quarantined row. For a board reader a quarantine is a delete and a restore is an upsert; the design maps them so. |
 | RDR-245 (closed), structured asks; RDR-253 (accepted), session identity | Origin of the two projects | RDR-245 created the `asks` answer records on the `threads` board. RDR-253 added engine-side writes to `threads`: the retitle on identity promote and rename, and the delete of an identity's entry when it is tombstoned or purged (264-research-2). Those writes have no client, which is Gap 2. |
@@ -94,6 +94,24 @@ author sent the consumer constraints on 2026-12-06; they are recorded in T2
   title and an upsert of the new one;
 - one notice per write; coalescing is optional, since the panel dedupes titles
   per wake.
+
+The panel's author answered the first draft's open questions on 2026-12-06
+(264-research-13): the since-cursor skip of a late-committing notice is
+acceptable, covered by a re-read of the last 60 s after each wake and the
+hourly reconcile, and the engine should not close it; `board-read` stays
+strictly read-only; retention is 600 s; one parked `/v1/tuples/wait` over both
+subspaces at the 25 s cap, with a 400 above it; no sequence number; nothing is
+posted on tenant import, because a reader reconciles on start; a rename is a
+delete of the old title and an upsert of the new one. They asked one question,
+answered under What `ts` means: is a notice's `ts` the same instant as the
+row's `timestamp` that `/list` and `/get` show in whole seconds?
+
+The panel's author then fixed the reader rule (264-research-15): dedupe
+notices on the tuple id, collect the distinct titles in a batch, and
+`GET /v1/memory/get` each title once after the batch; a 404 means deleted and
+a 200 means current. The reader relies on neither `op`, `ts` nor the order of
+notices. The one guarantee it needs from the engine is that each committed
+write produces at least one notice naming its title.
 
 Sam's direction on 2026-12-06: "New nexus RDR, poll meanwhile". The panel keeps
 polling until this ships and falls back to polling against any engine that
@@ -152,6 +170,10 @@ the tuple templates under `service/src/main/resources/tuples/templates/`. Ran
 | 264-research-10 | Live row counts and timestamp precision |
 | 264-research-11 | File-size caps on the files this touches; the reflection-derived path test precedent |
 | 264-research-12 | RDR-205's consumer rule and `LISTEN/NOTIFY` decision; RDR-211, RDR-220 and RDR-252 precedents |
+| 264-research-13 | The consumer's answers to the first draft's open questions (documented) |
+| 264-research-14 | Where `nexus.memory.timestamp` is set on each write path, and how `/list` renders it |
+| 264-research-15 | The consumer's reader rule: dedupe on tuple id, one `/get` per distinct title per batch (documented) |
+| 264-research-16 | The order `rd` and `wait` return rows in, and how `created_at` is stamped |
 
 #### Dependency Source Verification
 
@@ -191,6 +213,19 @@ the tuple templates under `service/src/main/resources/tuples/templates/`. Ran
   after, a row the reader already read (264-research-6).
 - **Verified**: no monotonic sequence is available, and a new one would not
   make a gap mean a lost notice (264-research-7).
+- **Verified**: a memory row's `timestamp` has no database default and no
+  trigger. Put, put-or-merge and merge set it from the engine's Java clock;
+  import writes the client's value; expire, the replaced row's quarantine,
+  restore and the identity retitle leave it unchanged. `/list` and `/get` drop
+  the fraction of a second. Every write statement can return the stored value
+  itself (264-research-14).
+- **Documented**: the consumer accepts the design's open points as drafted,
+  with 600 s retention and one parked `wait` (264-research-13), and reads with
+  a rule that needs only one guarantee: at least one notice naming the title
+  of each committed write (264-research-15).
+- **Verified**: within one subspace, `rd` and `wait` return the visible rows
+  after the cursor in `(created_at, id)` order, and `created_at` is stamped at
+  insert, before commit, so that order is not commit order (264-research-16).
 - **Verified**: `board-read`'s guard sees method and URI only; a subspace in a
   POST body has to be checked in the tuple handler (264-research-9).
 - **Verified**: `MemoryRepository.java` is exactly at the 1500-line cap and
@@ -219,11 +254,13 @@ the tuple templates under `service/src/main/resources/tuples/templates/`. Ran
   **Method**: Source Search
 - [ ] A since-cursor reader that repeats a short look-back read catches the
   notices the cursor skips. — **Status**: Unverified. It holds when the
-  look-back window is longer than the longest memory transaction on the two
+  look-back window, less the 25 s between look-backs, is longer than the
+  longest memory transaction on the two
   projects; how long those transactions run was not measured (inferred, not
   read: they are single-row statements and, for put-or-merge, a scan of one
-  project). Phase 1 Step 4 measures it in the engine test, and the hourly
-  reconcile covers what the look-back misses. — **Method**: Spike (Phase 1 Step 4)
+  project). The consumer accepted this risk with a 60 s look-back and the
+  hourly reconcile (264-research-13). Phase 1 Step 4 measures the longest
+  transaction so the 60 s can be checked. — **Method**: Spike (Phase 1 Step 4)
 - [ ] The extra statements on a `threads` or `asks` write cost little. —
   **Status**: Unverified; measured in Phase 1 Step 4, reported, with no target
   set in advance. — **Method**: Spike
@@ -287,8 +324,9 @@ Why 600 seconds: a notice is useful only to a reader that is running. A
 restarted reader reconciles and reads from the tail, so it never needs a notice
 older than its own restart (264-research-1). Ten minutes covers a reader's
 network drop or an engine restart (tuples persist in Postgres across it).
-The panel's author asked for about 10 minutes with 1 hour as margin; the
-template's retention is a ceiling, and raising it later is one YAML value.
+The panel's author first asked for about 10 minutes with 1 hour as margin,
+then settled on 600 s (264-research-13); the template's retention is a
+ceiling, and raising it later is one YAML value.
 Expired rows stop being readable at once and are deleted by the 6-hour sweep
 (264-research-8). The claim-log boot check (claim-log TTL greater than
 retention plus one sweep interval) holds with the 180-day default.
@@ -312,24 +350,70 @@ body:  {"project": "threads", "title": "<title>", "op": "upsert",
   replaced by `"title": null, "title_omitted": true`; a reader treats that
   notice as "reconcile this project now". Today's titles are under 100
   characters (264-research-10).
-- `ts` is ISO-8601 UTC at microsecond precision. For an upsert it is the row's
-  stored `timestamp` after the write; for a delete it is the engine's clock at
-  the delete. `/list` and `/get` render whole seconds (264-research-10), so `ts`
-  lets a reader tell two writes in one second apart. An import keeps the
-  source row's timestamp and a restore leaves the timestamp alone, so `ts` can
-  be older than an earlier notice: a reader re-reads on every upsert notice
-  and never skips one because `ts` is not newer.
+- `ts` is always a value of the row's `timestamp` column, returned by the
+  statement that made the change (`RETURNING timestamp`, in the same
+  transaction), never a second read of any clock. For an upsert it is the
+  column after the write; for a delete it is the column as the row stood when
+  it was removed or hidden. It is rendered as ISO-8601 UTC with exactly six
+  fractional digits (microseconds, the column's precision), so two values
+  compare as strings. See What `ts` means, below.
 - No sequence number. None exists, and a new one would not make a gap mean a
   lost notice (264-research-7). The reader's tuple cursor and the reconcile
   take its place.
 - No content, tags, session, agent or identity.
 
+#### What `ts` means
+
+Where the stored value comes from, per write (264-research-14):
+
+| Write | Row `timestamp` after the write | Notice `ts` |
+| --- | --- | --- |
+| put; replace's new row; put-or-merge, inserted | engine Java clock at the write (`MemoryRepository.java:1460`) | the stored value |
+| put-or-merge, merged; merge's kept row | engine Java clock at the write (`:1202`, `:970`) | the stored value |
+| import, import batch | the client's value, verbatim (`MemoryHandler.java:895-900`) | the stored value |
+| restore | unchanged (`:759-766`) | the stored value, which is the row's old timestamp |
+| identity retitle | unchanged (`IdentityBoard.java:96-99`) | delete and upsert both carry the row's unchanged timestamp |
+| replace's old title; expire | unchanged; only `quarantined_at` is stamped (`:1115`, `:712-715`) | the row's timestamp as it stood (delete notice) |
+| delete, delete by id, merge's deleted rows, identity entry delete | row removed | the removed row's last timestamp (delete notice) |
+
+What a reader may assume:
+
+1. For an upsert notice, `ts` is exactly the instant stored in the row's
+   `timestamp` column by that write, at full stored precision. Cut to whole
+   seconds (the fraction dropped, not rounded), it is the value `/list` and
+   `/get` showed for the row right after that write (`MemoryRepository.java:63-64`).
+   Phase 1 Step 4 tests this equality against the column and against `/get`.
+2. For a delete notice, `ts` is the `timestamp` the row held when it left
+   reads. When no write came between, it equals the `ts` of that row's last
+   upsert notice. It is not the time of the delete.
+3. `ts` is not the time of the write and is not monotonic per title: a restore
+   and an identity retitle keep the row's earlier timestamp, and an import
+   carries the client's timestamp, which may be older than anything already
+   seen.
+4. So `(project, title, ts)` does not identify one notice. A put followed by a
+   delete with no write between gives two notices with the same triple, and a
+   restore repeats the triple of the upsert before the quarantine. The tuple
+   `id` that `rd` and `wait` return is unique per notice. The consumer's
+   reader dedupes on it and does not use `ts` or `op` at all (264-research-15);
+   `ts` and `op` are there for a reader that wants them.
+
+Why read back and not take a clock: the instant the reader compares against
+is the stored column, and the stored value can differ from the Java value the
+engine computed (the JVM clock may carry nanoseconds and the column keeps
+microseconds; inferred, not read). Returning the column from the write
+statement removes that question. The write statements can return columns in
+the same statement (`RETURNING`, already used by upsert, import and `reap`;
+264-research-14), so this costs no extra statement.
+
 #### Which writes post which notices
 
 Only rows in project `threads` or `asks` post. For any other project the cost
 is one set lookup and no SQL. Each path below is from 264-research-2; the
-statement that changes the row returns the project and title it changed
-(`RETURNING`), so a delete by id or a merge still knows what to announce.
+statement that changes the row returns the project, title and `timestamp` it
+changed (`RETURNING`), so a delete by id or a merge still knows what to
+announce, and `ts` comes from the same statement. The identity retitle also
+reads the entry's old title in the select that finds the entry, since an
+`UPDATE ... RETURNING` gives only the new title.
 
 | Write | Notices |
 | --- | --- |
@@ -354,6 +438,58 @@ tracking on a read, the identity stamp after a write, the rollup mark of
 `insertSummary`, `reap` (it deletes rows a quarantine already hid, and their
 delete notice went out then), the tenant import load (it fills an empty tenant;
 a reader reconciles when it starts), and Liquibase changesets.
+
+#### What a reader can rely on
+
+The guarantee: every committed write that changes what `/v1/memory/get` or
+`/v1/memory/list` returns for a row in `threads` or `asks` produces at least
+one notice naming that row's title, in that project's subspace, committed in
+the same transaction as the write. A write that names two titles (a rename, a
+replace, a merge) produces a notice for each. Checked against every path in
+the census (264-research-2), using the table above:
+
+- put, replace (both titles), put-or-merge (the row actually changed), delete
+  and delete by id (when a row was removed), expire (each row it hides),
+  restore, merge (the kept row and each deleted row), import and import batch
+  (each row, including an overwrite that changes nothing), the identity
+  retitle (both titles) and the identity entry delete (each entry): each
+  returns the changed rows from its own statement and posts for each. A write
+  that changes no row (a delete that found nothing, a retitle refused as
+  `title_taken`, a put refused by the identity fence) posts nothing and
+  needs nothing.
+
+The exceptions, each covered by the reader's reconcile:
+
+- **A failed notice insert.** The write commits without its notice and the
+  engine logs `memory_notice_failed` (Transaction semantics, step 3).
+- **The tenant import load.** It fills an empty tenant and posts nothing; a
+  reader reconciles when it starts (264-research-3, -13).
+- **Writes that post nothing by design**, because they change nothing the
+  reader acts on: access tracking (it changes `access_count` and
+  `last_accessed`, which `/get` shows, and a notice there would loop the
+  reader through its own reads), the identity stamp (`identity` is not a
+  field `/get` returns; `MemoryHandler.java:950-967`), the rollup mark, `reap`
+  (it removes rows already hidden, whose delete notice went out at
+  quarantine), and Liquibase changesets.
+
+The order, as a fact and not a promise: within one subspace, `rd` and `wait`
+return the notices visible to the reading statement that sort after the since
+cursor, in ascending `(created_at, id)` order, where `created_at` is stamped
+when the notice is inserted, inside the write's transaction and before its
+commit; this is insert-stamp order among the rows visible at read time, not
+commit order (`TupleRepository.java:1336-1343`, `:1381-1383`, `:1310-1313`,
+`:702`; 264-research-16). A notice can therefore become visible after one with
+a later `created_at` that the reader has already passed, and the cursor never
+returns it. The reader's 60 s look-back read bounds that: it returns again
+every visible notice whose `created_at` is within 60 s before the cursor. A
+skipped notice's `created_at` trails the cursor by at most the length of its
+own transaction when it commits, and a look-back runs after every return, at
+most 25 s apart, so the next look-back finds it when its transaction lasted
+less than 60 s minus 25 s, that is 35 s. The hourly reconcile covers a longer
+one; Phase 1 Step 4 measures how long these transactions run. Because the
+reader acts on distinct titles with a fresh `/get` and never on `op` or on
+order, a batch that holds an upsert and a delete of one title in either order
+ends with the right state: the `/get` answers what is current.
 
 #### Transaction semantics
 
@@ -464,21 +600,24 @@ writer's tenant, so a `board-read` token sees only its own tenant's notices.
    start", which is at most 10 minutes of notices).
 2. Wait: `wait {subspaces: [{subspace, since: <cursor>, n: 300}, ...],
    timeout_s: 25}`.
-3. For each returned notice: an upsert means `GET /v1/memory/get` for that
-   title; a delete means drop it; `title_omitted` means reconcile that project.
-   Dedupe titles per wake. Advance each cursor to its last row's
+3. Collect the batch: drop any notice whose tuple `id` was already seen,
+   then take the distinct titles per project. A `title_omitted` notice means
+   reconcile that project instead. Advance each cursor to its last row's
    `(created_at, id)`.
-4. After every return, timeouts included, read back a short window with
+4. Read back a short window after every return, timeouts included, with
    `rd {since: {created_at: <cursor - W>, id: "00..00"}, n: 300, timeout_s: 0}`
-   and act on notices whose tuple id it has not seen. This catches a notice
-   whose transaction started before, and committed after, one the reader
-   already read: the cursor skips such a row for good (264-research-6). W is
-   longer than the longest memory transaction on these projects; 60 s is the
-   suggestion, to be checked against Phase 1 Step 4's measurement.
-5. Reconcile every hour, and at once after an error, a 429 `ParkCapExceeded`
+   per subspace, and add its unseen notices to the batch. This catches a
+   notice whose transaction started before, and committed after, one the
+   reader already read: the cursor skips such a row for good (What a reader
+   can rely on). The consumer uses W = 60 s (264-research-13); Phase 1 Step 4's
+   measurement of the longest memory transaction on these projects checks it.
+5. After the batch, `GET /v1/memory/get` each distinct title once: a 404 means
+   the row is gone, a 200 is its current state (264-research-15). The reader
+   uses neither `op`, `ts` nor the order of notices.
+6. Reconcile every hour, and at once after an error, a 429 `ParkCapExceeded`
    (back off and retry), or a gap longer than 10 minutes since the last
    successful read.
-6. Fall back to the one-minute poll on a 403 or 404 from the tuple routes: an
+7. Fall back to the one-minute poll on a 403 or 404 from the tuple routes: an
    engine without this RDR answers 404 `UnknownSubspace` or, with kp0xx only,
    403.
 
@@ -507,6 +646,24 @@ writer of `nexus.tuples` with one id derivation and one set of template checks.
 Two subspaces and one engine-only template give `board-read` an exact, small
 surface to admit (Gap 3). The 10-minute life matches what a running reader
 needs and keeps the table small.
+
+Settled with the consumer on 2026-12-06 (264-research-13), and no longer open:
+
+- The late-commit skip stays a reader concern, covered by the 60 s look-back
+  and the hourly reconcile. The engine does not close it, and `board-read`
+  gets no route that writes (Briefly Rejected: per-subscriber announce mode).
+- Retention is 600 s.
+- `board-read` is admitted to `wait` as well as `rd`, so one parked call covers
+  both subspaces; the cap is the engine's existing 25 s and a larger
+  `timeout_s` is the existing 400.
+- No sequence number.
+- Tenant import posts nothing: the load fills an empty tenant, and a reader
+  reconciles when it starts. This is the decision, not an open point.
+- A rename is a delete of the old title and an upsert of the new one.
+- `ts` is the stored row timestamp read back from the write (What `ts` means).
+- The reader dedupes on tuple id and re-reads each distinct title once per
+  batch; the engine promises at least one notice per committed write naming
+  its title, and no order (What a reader can rely on; 264-research-15).
 
 ## Alternatives Considered
 
@@ -607,11 +764,12 @@ fallback and until this ships.
   so `board-read` admits each by name (264-research-1).
 - **Per-subscriber announce mode for `board-read`**: it avoids the late-commit
   skip in the engine, but it writes delivery rows, and `board-read` writes
-  nothing (kp0xx wire entry). Open for Sam (Prerequisites).
+  nothing (kp0xx wire entry). The consumer rejected it and accepted the skip
+  with its look-back read (264-research-13).
 - **Coalescing notices per title**: optional for the consumer, who dedupes per
   wake; one notice per write is simpler to test.
-- **A notice for the tenant import load**: it fills an empty tenant; a reader
-  starts with a reconcile.
+- **A notice for the tenant import load**: it fills an empty tenant, and a
+  reader reconciles on start; the consumer agreed (264-research-13).
 
 ## Trade-offs
 
@@ -686,11 +844,6 @@ fallback and until this ships.
   and `AuthFilter` branch). Its engine tag is held behind catalog-054-1 by
   `scripts/release-holds.txt` (kp0xx wire entry); this RDR adds no changeset,
   but it ships no earlier than kp0xx's tag.
-- [ ] Sam decides two questions. First, whether `board-read` should instead
-  read through the per-subscriber announce mode, which closes the late-commit
-  skip in the engine but writes delivery rows under a read-only token
-  (Briefly Rejected). Second, whether the retention is 600 s or the panel
-  author's 3600 s margin (The template and its subspaces).
 
 ### Minimum Viable Validation
 
@@ -824,9 +977,26 @@ None.
   `rd`.
 - **Scenario**: the late-commit case for a notice (a memory transaction held
   open while a later one commits and is read) — **Verify**: the cursor read
-  skips it and the look-back read with W returns it.
+  skips it, the look-back read with W returns it, and `rd` returns the two in
+  `(created_at, id)` order, the late-committing one first.
+- **Scenario**: every path in the census, run once each against Postgres —
+  **Verify**: each committed write that changes a `threads` or `asks` row
+  leaves at least one notice naming each title it changed; the exceptions
+  (failed notice insert, tenant import, the by-design list) leave none and
+  the failure leaves its log line.
 - **Scenario**: a new public write method added to `MemoryRepository` without a
   classification — **Verify**: the reflection test fails naming it.
+- **Scenario**: put, merge and put-or-merge to `threads` — **Verify**: each
+  upsert notice's `ts` equals the row's `timestamp` read from the table in
+  SQL, to the microsecond, and cut to seconds equals the `timestamp` of
+  `/v1/memory/get` and `/v1/memory/list` for that row.
+- **Scenario**: import of a row with a client timestamp; restore; identity
+  retitle — **Verify**: `ts` is the stored timestamp: the client's value, and
+  the row's unchanged earlier value for restore and both retitle notices.
+- **Scenario**: put then delete of one title with no write between; expire of
+  a row — **Verify**: the delete notice's `ts` equals the last upsert's `ts`
+  and the row's timestamp before removal; the two notices have different
+  tuple ids.
 
 ## Validation
 
