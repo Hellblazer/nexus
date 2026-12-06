@@ -39,6 +39,8 @@ rdr: <RDR number>
 
 One `rdr:` line for each RDR number the track wrote: `001`, and `002` for the fixture copy.
 
+After the restart, the session in the practice repository may hold a different seat, or none, so its title rule can miss the note that lesson 1a wrote. When no note is found under this session's title, list project `rdr-tutorial` and take the progress note whose last `next:` line names a track lesson id. If more than one note qualifies, ask the learner which sandbox path is theirs and take the note whose `sandbox_dir:` line matches it. From then on, read and write that note by the title it was found under. This fallback is the rdr track's own: under the nexus track the skill's title rule alone stands.
+
 ## Cost-yes lessons and skips
 
 Cost-yes lessons: 3 (gate critic) and 5 (fix check and real re-gate).
@@ -55,7 +57,7 @@ The track's own steps may write only inside these bounds, and each delete checks
 - T2: the track's own steps write only to projects `rdr-tutorial` (the progress note only), `<sandbox>_rdr` and `<sandbox>`, where `<sandbox>` is the final component of the sandbox directory. The track's own titles go in `<sandbox>_rdr`: `001`, `001-research-<seq>`, `001-gate-latest`, `001-gate-critique-<date>-r<N>` and `001-fix-check-<sha>`, and the three fixture titles `002`, `002-gate-latest` and `002-gate-critique-<date>-r1`. Each delete names its exact title from a `created:` line. No lesson or cleanup deletes a whole project.
 - Session: the RDR skills write into the repository their session started in, so the learner starts Claude Code in the practice repository before lesson 1b. Lesson 1a prints the restart instruction, and the first action of 1b checks it.
 - T3: the track's own steps write none. Lesson 7 declines the post-mortem offer and skips the reindex, the two steps of the Abandoned close flow that touch T3. Lessons 3 and 5 decline the gate skill's optional T3 copy of a critique, and research entries skip the optional catalog link.
-- Beads: none is created and no `bd` command runs. The planning handoff is declined in lesson 6, and the track does not offer the yes.
+- Beads: none is created and the track writes nothing with `bd`. The one `bd` call is read-only: the `nx rdr preamble rdr-create` of lesson 1b runs `bd list` and may print the in-progress beads it finds. The planning handoff is declined in lesson 6, and the track does not offer the yes.
 
 The T2 bound is not exhaustive. It covers the track's own steps plus the listing of project `<sandbox>` after each paid run: a paid critic run (lesson 3, or lesson 5 on an opt-in) may write its gate record under `<sandbox>`, the repository's own name, with a title of its choosing, so the lesson lists that project after each such run and ledgers every title it finds.
 

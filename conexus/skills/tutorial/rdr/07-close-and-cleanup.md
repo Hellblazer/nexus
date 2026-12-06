@@ -2,7 +2,7 @@
 
 ## Do
 
-You close the fixture copy, RDR 002, as abandoned, and then remove everything the track made. The Abandoned close flow of `/conexus:rdr-close` dispatches no critic and has no bead gate. The Implemented flow would add a critic run, a bead gate and a post-mortem stored in T3; this lesson takes none of them, and runs no `bd` command. `<sandbox>` is the last `sandbox_dir:` line of the note.
+You close the fixture copy, RDR 002, as abandoned, and then remove everything the track made. The Abandoned close flow of `/conexus:rdr-close` dispatches no critic and has no bead gate. The Implemented flow would add a critic run, a bead gate and a post-mortem stored in T3; this lesson takes none of them, and runs no `bd` command. `<sandbox>` is the last `sandbox_dir:` line of the note. Where `<sandbox>` names a T2 project or a repository name (as in `<sandbox>_rdr`), it is the final component of that path.
 
 1. Run steps 1 to 4 of the Abandoned flow of `/conexus:rdr-close 002`, and then stop. Step 1: reason Abandoned, with the free-text reason `tutorial: the fixture copy is closed`. Step 2: decline the post-mortem, so nothing is written to T3. Step 3: let the skill record the reason in the T2 record `002`. Step 4: it runs `nx rdr set-status 002 abandoned`, which prints `set 002-where-greet-reads-its-greeting-from.md status -> abandoned`.
 2. Do not run steps 5 to 7 yet. Step 5 is the reindex, and it depends on whether the file's body changed. Find out with the check in the Implemented flow's Step 4 of the rdr-close skill, which the Abandoned flow's step 5 points to: run the block there that begins `RDR_DIR=docs/rdr`, as one shell call from `<sandbox>`, with `002` typed where it says `NNN`. Show its output. For this file it prints:

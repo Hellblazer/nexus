@@ -2,7 +2,7 @@
 
 ## Do
 
-You fix the finding of lesson 3 with `/conexus:rdr-fix 001`, steps 1 to 4, and then commit. You stop before the rest of step 5, because step 5 dispatches the three-run fix check, and that is lesson 5's paid opt-in. This lesson dispatches no agent on either path. `<sandbox>` is the last `sandbox_dir:` line of the note.
+You fix the finding of lesson 3 with `/conexus:rdr-fix 001`, steps 1 to 4, and then commit. You stop before the rest of step 5, because step 5 dispatches the three-run fix check, and that is lesson 5's paid opt-in. This lesson dispatches no agent on either path. `<sandbox>` is the last `sandbox_dir:` line of the note. Where `<sandbox>` names a T2 project or a repository name (as in `<sandbox>_rdr`), it is the final component of that path.
 
 1. Run `nx rdr preamble rdr-fix -- 001`. Show the Critical it prints, with its `Sites:` line. On the paid path, work from the Critical the critic raised, which may not be this one: do the same steps for its own sites. The steps below are for the planted one.
 2. Read the sources with tools, and show the output:
@@ -26,7 +26,7 @@ You fix the finding of lesson 3 with `/conexus:rdr-fix 001`, steps 1 to 4, and t
    ```text
    git -C "<sandbox>" diff --stat
    git -C "<sandbox>" add docs/rdr/001-where-greet-reads-its-greeting-from.md
-   git -C "<sandbox>" commit -m "RDR 001: state the greeting limit once" -- docs/rdr/001-where-greet-reads-its-greeting-from.md
+   git -C "<sandbox>" commit -m "RDR 001: make the Implementation Plan limit agree with the program (40)" -- docs/rdr/001-where-greet-reads-its-greeting-from.md
    ```
 
 6. Fill the entry's `commits:` field now that the commit exists. Read the new short hash with `git -C "<sandbox>" log -1 --format=%h`, read the record `001-research-3`, and write it back under the same title and same tags (`rdr,research`) with one added line, `commits: <hash>`.

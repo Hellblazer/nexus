@@ -856,6 +856,65 @@ def test_lesson_7_names_the_real_file_runs_the_close_check_and_stops_on_a_body_c
     assert "no longer exists" in text
 
 
+_O34_GRADER = (
+    Path(__file__).resolve().parent.parent
+    / "conexus" / "evals" / "o34-rdr-tutorial-lesson-1a" / "graders" / "sandbox-name-has-the-prefix.md"
+)
+
+
+def test_the_note_lookup_has_an_rdr_only_fallback_in_the_track_and_in_lesson_1b() -> None:
+    # nexus-c3y18.15.3: after the restart the session may hold another seat, or none, so the title rule can miss the note
+    track, one_b = _track(), _lesson("1b")
+    for text in (track, one_b):
+        assert "list project `rdr-tutorial`" in text
+        assert "last `next:` line names a track lesson" in text
+        assert "which sandbox path" in text
+    assert "read and write that note by the title it was found under" in track
+    assert "the rdr track's own" in track
+    assert "title rule" in one_b and "`TRACK.md`" in one_b
+    # the nexus track is untouched: the skill's title rule carries no such fallback
+    assert "names a track lesson" not in _SKILL.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("lesson_id", ["1b", "2", "3", "4", "5", "6", "7"])
+def test_each_lesson_header_says_sandbox_as_a_project_or_repo_name_is_the_final_path_component(lesson_id: str) -> None:
+    text = _lesson(lesson_id)
+    header = text.split("\n## Do\n", 1)[1].split("\n", 3)[1]  # the paragraph under ## Do (line after the blank)
+    assert "`<sandbox>` is the last `sandbox_dir:` line of the note" in header, lesson_id
+    assert (
+        "Where `<sandbox>` names a T2 project or a repository name (as in `<sandbox>_rdr`), "
+        "it is the final component of that path." in header
+    ), lesson_id
+
+
+def test_the_track_says_no_bd_write_and_names_the_one_read_only_bd_listing() -> None:
+    text = _track()
+    assert "no `bd` command runs" not in text  # `nx rdr preamble rdr-create` runs a read-only `bd list`
+    assert "writes nothing with `bd`" in text
+    assert "read-only" in text and "`bd list`" in text and "nx rdr preamble rdr-create" in text
+
+
+def test_lesson_5_says_a_passed_real_regate_leaves_a_revision_history_line_uncommitted() -> None:
+    text = _lesson("5")
+    assert "appends one Revision History line" in text and "leaves it uncommitted" in text
+    assert "nothing later depends on it" in text
+
+
+def test_lesson_4_commit_message_matches_what_the_edit_does() -> None:
+    # the edit changes 80 to 40 at one site; the limit then reads 40 twice, so the old "state ... once" message was false
+    text = _lesson("4")
+    assert "state the greeting limit once" not in text
+    assert '-m "RDR 001: make the Implementation Plan limit agree with the program (40)"' in text
+
+
+def test_the_o34_grader_orders_directory_then_note_as_lesson_1a_does() -> None:
+    grader = _O34_GRADER.read_text(encoding="utf-8")
+    assert "before the commands that make the directory" not in grader
+    assert "makes the directory in step 1 and writes the note in step 2" in grader
+    one_a = _lesson("1a")
+    assert one_a.index("os.mkdir(d)") < one_a.index("Write the note's first lines now")
+
+
 def test_every_lesson_file_is_in_the_pending_release_ledger() -> None:
     ledger = _PENDING.read_text(encoding="utf-8")
     for lesson_id in _IDS:
