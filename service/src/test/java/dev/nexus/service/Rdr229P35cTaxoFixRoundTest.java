@@ -227,8 +227,7 @@ class Rdr229P35cTaxoFixRoundTest extends AtomicWriteTestBase {
             .set(REEMBED_JOBS.FINISHED_AT, OffsetDateTime.now()).where(REEMBED_JOBS.JOB_ID.eq(job.jobId())).execute());
         var again = jobs.reenter(TENANT, job.jobId(), ReembedJobRepository.RUNNING).orElseThrow();
         assertThat(again.sourceCollection()).isEqualTo(aNew);
-        assertThat(this.<String>su(ctx -> ctx.select(REEMBED_JOBS.SOURCE_COLLECTION).from(REEMBED_JOBS).where(REEMBED_JOBS.JOB_ID.eq(job.jobId()))
-            .fetchOne(REEMBED_JOBS.SOURCE_COLLECTION)).toString()).as("the name column a runner looks the source up by").isEqualTo(aNew);
+        // (A3b: the job's stored name is the W-B trigger's while the column exists and no reader looks a job up by it; the label above is the registry's)
 
         // history: a gone end has no label (the job keeps only its id from P4.1) and the flag
         deleteRegistryRow(b);

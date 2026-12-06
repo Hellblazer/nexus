@@ -11462,27 +11462,20 @@ public final class CatalogRepository {
         ctx.select(DSL.function("pg_advisory_xact_lock_shared", Object.class,
                    DSL.function("hashtext", Integer.class, DSL.val(reembedGuardKey(tenant)))))
            .fetch();
-        // the labels the job's ends bear now, from their ids (P4.0 stage B: P4.1 drops the recorded names); '' for an end whose registry row is gone
-        var held = ctx.select(REEMBED_JOBS.JOB_ID, REEMBED_JOBS.STATE,
-                CatalogIdOnly.labelOf(REEMBED_JOBS.TENANT_ID, REEMBED_JOBS.SOURCE_COLLECTION_ID),
-                CatalogIdOnly.labelOf(REEMBED_JOBS.TENANT_ID, REEMBED_JOBS.TARGET_COLLECTION_ID))
+        var held = ctx.select(REEMBED_JOBS.JOB_ID, REEMBED_JOBS.STATE, LedgerLabels.label(tenant, REEMBED_JOBS.SOURCE_COLLECTION_ID),
+                LedgerLabels.label(tenant, REEMBED_JOBS.TARGET_COLLECTION_ID), REEMBED_JOBS.SOURCE_COLLECTION_ID, REEMBED_JOBS.TARGET_COLLECTION_ID)
             .from(REEMBED_JOBS)
             .where(REEMBED_JOBS.TENANT_ID.eq(tenant))
             .and(REEMBED_JOBS.STATE.in(ReembedJobRepository.LOCK_STATES))
-            .and(ReembedJobHold.holding(ctx, tenant, from, to))
+            .and(ReembedJobHold.holding(ctx, tenant, from, to).or(ReembedJobHold.holdingUnstamped(ctx, from, to)))
             .orderBy(REEMBED_JOBS.STARTED_AT, REEMBED_JOBS.JOB_ID)
             .limit(1)
             .fetchOne();
         if (held != null) {
             throw new CollectionHeldByReembedJob("cannot " + verb + " " + from + " to " + to + ": re-embed job "
-                + held.value1() + " (" + held.value2() + ") is moving documents from " + endLabel(held.value3()) + " to "
-                + endLabel(held.value4()) + ". Abort or finish the job first.", held.value1());
+                + held.value1() + " (" + held.value2() + ") is moving documents from " + LedgerLabels.shown(held.value3(), held.value5())
+                + " to " + LedgerLabels.shown(held.value4(), held.value6()) + ". Abort or finish the job first.", held.value1());
         }
-    }
-
-    /** A re-embed job end's label for a refusal message: the registry's current name of its id, or a stand-in when that row is gone. */
-    private static String endLabel(String label) {
-        return label == null || label.isEmpty() ? "(a collection since deleted)" : label;
     }
 
     /** RLS-scoped {@link #collectionIsEmpty(DSLContext, String, String)} for callers outside a txn. */

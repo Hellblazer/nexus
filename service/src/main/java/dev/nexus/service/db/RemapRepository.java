@@ -166,28 +166,21 @@ public final class RemapRepository {
             }
             CollectionRegistry.requireAllForWrite(ctx, tenant, touched);
             var ids = new HashMap<String, Long>();
-            var current = new HashMap<String, String>();   // each name as asked -> the registry row's CURRENT label (the id is the identity)
             for (RemapEntry e : deduped) {
                 for (String n : new String[] {e.sourceCollection(), e.targetCollection()}) {
-                    current.computeIfAbsent(n, k -> CollectionRegistry.requireForWrite(ctx, tenant, k).label());
-                    ids.computeIfAbsent(n, k -> CollectionIds.require(ctx, tenant, k));
+                    ids.computeIfAbsent(n, k -> CollectionIds.require(ctx, tenant, k));   // the id is the identity; the name is the W-B trigger's
                 }
             }
             var insert = ctx.insertInto(CHASH_REMAP,
-                    CHASH_REMAP.TENANT_ID, CHASH_REMAP.SOURCE_COLLECTION,
-                    CHASH_REMAP.OLD_ID, CHASH_REMAP.NEW_CHASH,
-                    CHASH_REMAP.TARGET_COLLECTION, CHASH_REMAP.CREATED_AT,
+                    CHASH_REMAP.TENANT_ID, CHASH_REMAP.OLD_ID, CHASH_REMAP.NEW_CHASH, CHASH_REMAP.CREATED_AT,
                     CHASH_REMAP.PROVENANCE,
                     CHASH_REMAP.SOURCE_COLLECTION_ID, CHASH_REMAP.TARGET_COLLECTION_ID);
-            var step = insert.values(tenant,
-                    current.get(deduped.get(0).sourceCollection()), deduped.get(0).oldId(),
-                    newChashBytes(deduped.get(0).newChash()), current.get(deduped.get(0).targetCollection()),
+            var step = insert.values(tenant, deduped.get(0).oldId(), newChashBytes(deduped.get(0).newChash()),
                     now, deduped.get(0).provenance(),
                     ids.get(deduped.get(0).sourceCollection()), ids.get(deduped.get(0).targetCollection()));
             for (int i = 1; i < deduped.size(); i++) {
                 RemapEntry e = deduped.get(i);
-                step = step.values(tenant, current.get(e.sourceCollection()), e.oldId(),
-                        newChashBytes(e.newChash()), current.get(e.targetCollection()), now, e.provenance(),
+                step = step.values(tenant, e.oldId(), newChashBytes(e.newChash()), now, e.provenance(),
                         ids.get(e.sourceCollection()), ids.get(e.targetCollection()));
             }
             final var rows = step;
@@ -196,10 +189,9 @@ public final class RemapRepository {
                 c -> { Field<?>[] key = byId1 ? ID_KEY : nameKey(); return rows.onConflict(key)
                 .doUpdate()
                 .set(CHASH_REMAP.NEW_CHASH, DSL.field("EXCLUDED.new_chash", byte[].class))
-                .set(CHASH_REMAP.TARGET_COLLECTION, DSL.field("EXCLUDED.target_collection", String.class))
                 .set(CHASH_REMAP.CREATED_AT, DSL.field("EXCLUDED.created_at", OffsetDateTime.class))
                 .set(CHASH_REMAP.PROVENANCE, DSL.field("EXCLUDED.provenance", String.class))
-                // the conflict branch re-stamps both ids: a row not stamped yet has names and no ids
+                // the conflict branch re-stamps both ids (a row not stamped yet has names and no ids); the target's name follows its id by the W-B trigger
                 .set(CHASH_REMAP.SOURCE_COLLECTION_ID, DSL.field("EXCLUDED.source_collection_id", Long.class))
                 .set(CHASH_REMAP.TARGET_COLLECTION_ID, DSL.field("EXCLUDED.target_collection_id", Long.class))
                 .execute(); });

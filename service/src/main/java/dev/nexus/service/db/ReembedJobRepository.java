@@ -398,9 +398,7 @@ public final class ReembedJobRepository {
                 return new Started(job(ctx, tenant, ctx.insertInto(REEMBED_JOBS)
                 .set(REEMBED_JOBS.TENANT_ID, tenant)
                 .set(REEMBED_JOBS.JOB_ID, jobId)
-                .set(REEMBED_JOBS.SOURCE_COLLECTION, sourceRow.label())
-                .set(REEMBED_JOBS.TARGET_COLLECTION, targetRow.label())
-                // RDR-229 P3.1: both ends' registry ids, from the locked rows
+                // RDR-229 P3.1: both ends' registry ids, from the locked rows (the names are the W-B trigger's while the columns exist)
                 .set(REEMBED_JOBS.SOURCE_COLLECTION_ID, sourceRow.collectionId())
                 .set(REEMBED_JOBS.TARGET_COLLECTION_ID, targetRow.collectionId())
                 // RDR-229 P4.3: the source's model, as the locked row says now; foreignOrigin reads it back, never the source's name
@@ -589,8 +587,6 @@ public final class ReembedJobRepository {
                     endLabel(ctx, tenant, row.value1()), endLabel(ctx, tenant, row.value2()));
                 requireNotHeldFromTheOtherSide(ctx, tenant, ends.source().label(), ends.target().label());
                 return ctx.update(REEMBED_JOBS)
-                    .set(REEMBED_JOBS.SOURCE_COLLECTION, ends.source().label())
-                    .set(REEMBED_JOBS.TARGET_COLLECTION, ends.target().label())
                     .set(REEMBED_JOBS.STATE, to)
                     .set(REEMBED_JOBS.PASS_NUMBER, (short) 1)
                     .set(REEMBED_JOBS.DOC_CURSOR, "")
