@@ -82,6 +82,7 @@ class Rdr229P41Step4FullWalkIntegrationTest {
     private List<Held> after;
     private Set<String> leavesAndTables;
     private Map<String, FunctionDefinition> functionsBefore;
+    private Map<String, FunctionDefinition> functionsPreDrop;
     private CompletionCheck.Result askedBefore;
 
     @BeforeAll
@@ -89,6 +90,7 @@ class Rdr229P41Step4FullWalkIntegrationTest {
         pgR = BootedSchema.startContainer();
         suR = pgR.createConnection("");
         Rdr229PostDropSchemaFixture.bootPreDropStore(suR);
+        functionsPreDrop = PgCatalogProbes.functionDefinitionsIn(DSL.using(suR, SQLDialect.POSTGRES), SCHEMA);
         P41RealDrop.apply(suR);   // the drop move's real on_complete (it redefines the functions into their id-only bodies) before the shape goes on top, as ImportTestEnv.startPostDrop; the move row is planted below
         Rdr229PostDropSchemaFixture.applyShapeOnly(Shape.POST2, suR);
         r = DSL.using(suR, SQLDialect.POSTGRES);
@@ -252,6 +254,10 @@ class Rdr229P41Step4FullWalkIntegrationTest {
         assertThat(readsOf("execute format('select collection from nexus.topics where id = %s', 1)", tables, dropped)).as("a dynamic statement stays a read").isNotEmpty();
         assertThat(readsOf("v := 'select collection from nexus.topics'; execute v", tables, dropped)).as("SQL text assigned to a variable stays a read").isNotEmpty();
         assertThat(readsOf("select collection_id from nexus.topics", tables, dropped)).isEmpty();
+        assertThat(readsOf("select r.collection into v from nexus.topics_doc_count_drift(1) r; update nexus.topics set doc_count = 1", tables, dropped)).as("a function result's column is not a read").isEmpty();
+        assertThat(readsOf("collection := r.collection; update nexus.topics set doc_count = 2", tables, dropped)).as("an assignment to an OUT parameter is not a read").isEmpty();
+        assertThat(readsOf("select w.collection from _rc_w w; select 1 from nexus.topics", tables, dropped)).as("a temp table's column is not a read").isEmpty();
+
         assertThat(readsOf("select x from nexus.topics tp where tp.collection = 1", tables, dropped)).as("an alias of the table").isNotEmpty();
         assertThat(readsOf("select c.collection from nexus.chunks c, nexus.topics tp where tp.id = 1", tables, dropped)).as("another table's column, qualified").isEmpty();
         assertThat(readsOf("insert into nexus.topics (tenant_id, collection) values (1, 2)", tables, dropped)).as("an insert column list").isNotEmpty();
@@ -264,13 +270,49 @@ class Rdr229P41Step4FullWalkIntegrationTest {
         Set<String> foundNames = new TreeSet<>();
         found.keySet().forEach(identity -> foundNames.add(identity.substring(0, identity.indexOf('('))));
         report("pg_proc readers of a dropped column after step 4", foundNames, FUNCTION_ALLOWANCE.keySet());
-        found.forEach((identity, where) -> where.forEach(w -> System.out.println("PINROW\t" + identity + "\t" + w.substring(0, w.indexOf(':')).replace('.', '\t'))));
+        found.forEach((identity, where) -> where.forEach(w -> System.out.println("PINROW\t" + identity + "\t" + w.substring(0, w.indexOf(':')).replace('.', '\t') + "\t" + w.substring(w.indexOf(':') + 2))));
+        Map<String, List<String>> preDropFound = new TreeMap<>();
+        functionsPreDrop.forEach((identity, def) -> {
+            List<String> reads = readsOf(def.body(), tables, dropped);
+            if (!reads.isEmpty()) preDropFound.put(identity, reads);
+        });
         Map<String, List<String>> beforeFound = new TreeMap<>();
         functionsBefore.forEach((identity, def) -> {
             List<String> reads = readsOf(def.body(), tables, dropped);
             if (!reads.isEmpty()) beforeFound.put(identity, reads);
         });
-        assertThat(beforeFound.keySet()).as("non-vacuity: before the boot the scan finds the W-B functions the changesets drop").hasSizeGreaterThanOrEqualTo(9);
+        Set<String> wbNames = new TreeSet<>();
+        Rdr229P41Step4ChangesetsIntegrationTest.TABLES.forEach(t -> wbNames.add(t.function()));
+        Set<String> wbPreDrop = namesOf(functionsPreDrop, wbNames);
+        Set<String> wbBefore = namesOf(functionsBefore, wbNames);
+        Set<String> wbAfter = namesOf(functions, wbNames);
+        Set<String> scanBeforeWb = new TreeSet<>(names(beforeFound.keySet()));
+        scanBeforeWb.retainAll(wbNames);
+        System.out.println("MEASURE rdr229-p41-step4 W-B functions " + wbNames + ": on the stamped store " + wbPreDrop + ", after the real on_complete and the shape (before step 4) "
+            + wbBefore + ", after step 4 " + wbAfter + "; the scan finds before step 4: " + names(beforeFound.keySet()) + "; stamped store: " + names(preDropFound.keySet()));
+        assertThat(wbBefore).as("before step 4, on the real-drop store, every W-B function the changesets drop exists (the DROP FUNCTION lines act)").isEqualTo(wbNames);
+        assertThat(wbAfter).as("after step 4 none of them does").isEmpty();
+        assertThat(scanBeforeWb).as("the W-B functions the scan finds before step 4 (measured on this store)").isEqualTo(WB_READ_BEFORE_STEP4);
+        assertThat(names(preDropFound.keySet())).as("non-vacuity: the scan finds readers on the stamped store, before the drop move's on_complete").isNotEmpty();
+        assertThat(names(beforeFound.keySet())).as("the drop move's real on_complete redefined readers into id-only bodies: the scan finds fewer after it")
+            .hasSizeLessThan(names(preDropFound.keySet()).size());
+        System.out.println("REPORT rdr229-p41-step4 reader scan: stamped store " + names(preDropFound.keySet()).size() + " names, after the drop move's on_complete "
+            + names(beforeFound.keySet()).size() + ", after step 4 " + foundNames.size());
+    }
+
+    /** The step-4 W-B functions the scan finds on the real-drop store before step 4 (measured; set after the first run). */
+    static final Set<String> WB_READ_BEFORE_STEP4 = new TreeSet<>(Set.of());
+
+    private static Set<String> names(Set<String> identities) {
+        Set<String> out = new TreeSet<>();
+        identities.forEach(i -> out.add(i.substring(0, i.indexOf('('))));
+        return out;
+    }
+
+    private static Set<String> namesOf(Map<String, FunctionDefinition> functions, Set<String> wanted) {
+        Set<String> out = new TreeSet<>(names(functions.keySet()));
+        out.retainAll(wanted);
+        return out;
     }
 
     // -- d -------------------------------------------------------------------------------------------------------------
