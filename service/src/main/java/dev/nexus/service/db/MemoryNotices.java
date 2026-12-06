@@ -98,6 +98,11 @@ public final class MemoryNotices {
         return new MemoryNotices(() -> null);
     }
 
+    /** The key of the advisory lock that serialises the reconcile notice of one subspace ({@link BoardTopicLock}'s two-key form). */
+    public static String reconcileLockKey(String subspace) {
+        return subspace + "/reconcile";
+    }
+
     public static String subspaceOf(String project) {
         return "notice/memory/" + project;
     }
