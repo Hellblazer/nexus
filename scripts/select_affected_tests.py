@@ -82,7 +82,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 SCAN_ROOTS = ("src/nexus", "tests", "scripts", "conexus")
 SKIP_DIRS = {"__pycache__", ".venv", "node_modules", ".git", "output", ".pytest_cache", "fixtures_big"}
 CACHE_REL = ".pytest_cache/select_affected_index.json"
-CACHE_VERSION = 13
+CACHE_VERSION = 14
 #: Paths whose change selects every test.
 RUN_EVERYTHING = ("tests/conftest.py", "pyproject.toml", "uv.lock", "pytest.ini", "tox.ini", "setup.cfg")
 #: A single-segment directory literal selects only for these (a bare ``"docs"`` or ``"src"`` is a collection
@@ -137,9 +137,13 @@ ALLOWED_SET_MIN = 3
 #: Prose is not scanned: every naming scan skips ``*.md`` (the ``path.suffix == ".md"`` test in its ``_scan``). The
 #: skipped directories are read from each scan's own ``SKIP_DIRS`` (``scan_skip_dirs`` in its facts).
 NAMING_SCAN_PROSE = ".md"
-_WALK_ATTRS = {"walk", "rglob", "glob", "iglob"}
+#: How a scan lists the tracked tree. ``rglob`` and ``walk`` are the recursive calls (``walk`` on ``ast`` visits syntax
+#: nodes, not files); ``glob`` and ``iglob`` count only for a ``**`` pattern or a pattern the code does not spell, since a
+#: flat ``glob("x_*.py")`` lists one directory. A command counts as a whole string (``git ls-files -z``) or as a word of
+#: an argv list, never as text inside a longer string (a fixture's source code names it without running it).
 _WALK_FROM = {"os": {"walk"}, "glob": {"glob", "iglob"}}
-_LS_FILES_RE = re.compile(r"\bls-files\b|\bgit\s+grep\b")
+_NOT_FILE_WALKERS = {"ast"}
+_GIT_LIST_RE = re.compile(r"git\s+(?:ls-files|grep)\b")
 DEFAULT_WORKERS = 8
 #: A closure larger than this share of the suite's test files is not printed: the direct tier is (Sam 2026-11-23,
 #: "why would we do the expensive horrible thing"). Develop CI runs the whole suite after every push, so the hand
@@ -316,25 +320,45 @@ def _module_strings(tree: ast.AST) -> dict[str, str]:
     return consts
 
 
+def _is_tree_walk(call: ast.Call, bare: dict[str, str]) -> bool:
+    """``os.walk``, ``Path.walk``, ``rglob``, or a ``glob`` that recurses; never ``ast.walk``. ``bare`` maps a name
+    imported from ``os`` or ``glob`` to what it is."""
+    fn = call.func
+    if isinstance(fn, ast.Name):
+        attr = bare.get(fn.id)
+    elif isinstance(fn, ast.Attribute):
+        attr = fn.attr
+    else:
+        return False
+    if attr == "rglob":
+        return True
+    if attr == "walk":
+        return not (isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name) and fn.value.id in _NOT_FILE_WALKERS)
+    if attr in ("glob", "iglob"):
+        pattern = call.args[0] if call.args else None
+        spelled = isinstance(pattern, ast.Constant) and isinstance(pattern.value, str)
+        return not spelled or "**" in pattern.value
+    return False
+
+
 def _walks_engine_sources(tree: ast.AST) -> bool:
     """True for a naming scan: the file lists every tracked file (``git ls-files``, ``git grep``, ``os.walk``,
     ``rglob``, ``glob``) and holds an allowed set (a set, list or tuple display, never a dict) of at least
     ``ALLOWED_SET_MIN`` engine source paths, however it spells them (a constant, a ``+``, an f-string)."""
     consts = _module_strings(tree)
-    bare: set[str] = set()
+    bare: dict[str, str] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module in _WALK_FROM:
-            bare.update(a.asname or a.name for a in node.names if a.name in _WALK_FROM[node.module])
+            bare.update({a.asname or a.name: a.name for a in node.names if a.name in _WALK_FROM[node.module]})
     walks = allowed = False
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            walks = walks or bool(_LS_FILES_RE.search(node.value))
+            walks = walks or bool(_GIT_LIST_RE.match(node.value))
         elif isinstance(node, ast.Call):
-            fn = node.func
-            walks = walks or (isinstance(fn, ast.Attribute) and fn.attr in _WALK_ATTRS) or (isinstance(fn, ast.Name) and fn.id in bare)
+            walks = walks or _is_tree_walk(node, bare)
         if isinstance(node, (ast.Set, ast.List, ast.Tuple)):
             words = [e.value for e in node.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)]
-            walks = walks or ("git" in words and "grep" in words)
+            walks = walks or "ls-files" in words or ("git" in words and "grep" in words)
             named = sum(1 for e in node.elts if _ENGINE_SOURCE_RE.fullmatch(_static_text(e, consts)))
             allowed = allowed or named >= ALLOWED_SET_MIN
     return walks and allowed

@@ -775,9 +775,13 @@ class TestNamingScans:
     def test_a_bare_walk_counts_only_when_it_comes_from_os(self, scan_tree: pathlib.Path) -> None:
         _write(scan_tree, "tests/test_from_os.py", "from os import walk\n" + self._scan_text(self._allowed(), "list(walk(root))"))
         _write(scan_tree, "tests/test_own_walk.py", "def walk(root):\n    return []\n" + self._scan_text(self._allowed(), "walk(root)"))
+        _write(scan_tree, "tests/test_bare_glob.py", "from glob import glob\n" + self._scan_text(self._allowed(), "glob('**/*', recursive=True)"))
+        _write(scan_tree, "tests/test_flat_glob.py", "from glob import glob\n" + self._scan_text(self._allowed(), "glob('x_*.py')"))
         got = _sel(scan_tree, [self.JAVA]).files
         assert "tests/test_from_os.py" in got
         assert "tests/test_own_walk.py" not in got
+        assert "tests/test_bare_glob.py" in got
+        assert "tests/test_flat_glob.py" not in got
 
     @pytest.mark.parametrize("allowed", [
         '{"service/src/main/java/dev/nexus/service/" + "A.java", "service/src/main/java/dev/nexus/service/" + "B.java", "service/src/test/java/C.java"}',
