@@ -393,8 +393,8 @@ class Rdr229P41Step4ChangesetsIntegrationTest {
         Field<String> schema = DSL.field(DSL.name("schemaname"), String.class);
         Condition centroidsLeafUnique = schema.eq("nexus").and(table.like("taxonomy\\_centroids%", '\\')).and(name.like("%\\_cid\\_uq", '\\'));
         Condition centroidsLeafPkey = schema.eq("nexus").and(table.like("taxonomy\\_centroids%", '\\')).and(name.like("%\\_pkey", '\\'));
-        long before = ctx.fetchCount(indexes, centroidsLeafUnique);
-        long pkeysBefore = ctx.fetchCount(indexes, centroidsLeafPkey);
+        int before = ctx.fetchCount(indexes, centroidsLeafUnique);
+        int pkeysBefore = ctx.fetchCount(indexes, centroidsLeafPkey);
         PgContainerHelper.ensureTenantPartitions(ctx, "p41e2");   // makes the centroids leaf of a new tenant under the promoted key
         assertThat(ctx.fetchCount(indexes, centroidsLeafPkey)).as("non-vacuity: the new leaf carries the primary key's own index, one more than before")
             .isGreaterThan(pkeysBefore);
