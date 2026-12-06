@@ -327,6 +327,30 @@ public final class TenantExport {
     }
 
     /**
+     * The entry as it describes a store whose live columns are {@code liveColumns} (RDR-229 P4.1, Phase E restore-ids): {@link #keyedFor}, and without any
+     * reference that names a collection-name column the store no longer has. A name column is gone when it is not live, P4.1 retires it
+     * ({@link #retiredByP41}) and its id twin ({@link RestoreIdFill#idTwin}) is live: the entry declares the id reference beside it (the id foreign key,
+     * {@code importComputedRef}), and a name reference to a column the store does not have is neither read nor enforced there. A column that is not live and
+     * not so retired stays named, so the parity check still finds it. The export and the import read an entry this way; a store that still has the name
+     * column keeps every reference as declared.
+     */
+    public static ExportTable forStore(ExportTable t, Collection<String> liveColumns) {
+        ExportTable keyed = keyedFor(t, liveColumns);
+        List<Reference> kept = new ArrayList<>();
+        for (Reference r : keyed.references()) {
+            if (r.columns().stream().noneMatch(c -> goneNameColumn(t.name(), c, liveColumns))) kept.add(r);
+        }
+        return kept.size() == keyed.references().size() ? keyed : new ExportTable(keyed.schema(), keyed.table(), keyed.exportClass(), keyed.reason(),
+            keyed.primaryKey(), keyed.reassignedId(), kept, keyed.triggers(), keyed.loadsAfter(), keyed.triggerMaintained(), keyed.notReferences(), keyed.seededKeys());
+    }
+
+    private static boolean goneNameColumn(String table, String column, Collection<String> liveColumns) {
+        if (liveColumns.contains(column)) return false;
+        boolean retired = RETIRED.stream().anyMatch(r -> retiredByP41(r) && r.table().equals(table) && column.equals(r.column()));
+        return retired && RestoreIdFill.idTwin(table, column).filter(liveColumns::contains).isPresent();
+    }
+
+    /**
      * The key {@code t} has once every collection-name column of it is gone: {@link #keyedFor} against a store that holds only the id twins.
      * A cursor the declared key does not decode may still be a cursor of this one (the drop move changes the key's types), so the export route
      * accepts either before it opens a read; the read itself decodes against the key of its own snapshot.
