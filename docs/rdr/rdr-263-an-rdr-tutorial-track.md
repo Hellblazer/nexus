@@ -612,7 +612,7 @@ says go.
    `nx_enrich_beads` out of the track. It then prints the chain a yes would have run
    (`sed -n '62,78p'` of the accept skill) and a pointer to planning in a real repository:
    `/conexus:rdr-accept <id>` asks the same question and runs the chain, and
-   `/conexus:create-plan` is the stand-alone planning command. No `bd` command runs.
+   the `strategic-planning` skill is the stand-alone planning route. No `bd` command runs.
    Check: the output says it ran on the fixture copy, the file's `status:` and the README
    row both read `accepted`, the T2 record agrees, and the printed chain is marked as
    not run.
