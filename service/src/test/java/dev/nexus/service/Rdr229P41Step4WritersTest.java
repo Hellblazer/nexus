@@ -523,6 +523,39 @@ class Rdr229P41Step4WritersTest {
         assertThat(checkedPairs).as("the NAME_ID pairs of the nine tables with a writer test (catalog_documents, chash_remap and reembed_jobs have two or one)").isGreaterThanOrEqualTo(9);
     }
 
+    /**
+     * POST /v1/catalog/update and update_many on the store step 4 leaves, a move by {@code physical_collection_id} alone: 200, the row on the new id, and a batch whose one item moves
+     * does not fail (a 42703 on one statement would fail the whole batch).
+     */
+    @Test
+    void theUpdateRoutesMoveADocumentByIdAfterStep4() throws Exception {
+        String tenant = "p41-s4w-http";
+        String token = world.env.newTenant(tenant);
+        long h1 = world.collection(tenant, C1);
+        long h2 = world.collection(tenant, C2);
+        world.su(ctx -> {
+            for (int i = 1; i <= 4; i++) {
+                ctx.insertInto(CATALOG_DOCUMENTS).set(CATALOG_DOCUMENTS.TENANT_ID, tenant).set(CATALOG_DOCUMENTS.TUMBLER, "4.1." + i)
+                    .set(CATALOG_DOCUMENTS.TITLE, "doc " + i).set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, h1).execute();
+            }
+            return null;
+        });
+        var one = world.env.callJson("POST", "/v1/catalog/update", token, "{\"tumbler\":\"4.1.1\",\"physical_collection_id\":" + h2 + "}");
+        assertThat(one.statusCode()).as(one.body()).isEqualTo(200);
+        assertThat(one.body()).contains("\"updated\":1");
+        var many = world.env.callJson("POST", "/v1/catalog/update_many", token, "{\"updates\":[{\"tumbler\":\"4.1.2\",\"physical_collection_id\":" + h2
+            + "},{\"tumbler\":\"4.1.3\",\"title\":\"retitled\"},{\"tumbler\":\"4.1.4\",\"physical_collection\":\"" + C2 + "\"}]}");
+        assertThat(many.statusCode()).as(many.body()).isEqualTo(200);
+        assertThat(many.body()).contains("[1,1,1]");
+        Map<String, Long> ids = world.su(ctx -> {
+            Map<String, Long> m = new LinkedHashMap<>();
+            ctx.select(CATALOG_DOCUMENTS.TUMBLER, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID).from(CATALOG_DOCUMENTS).where(CATALOG_DOCUMENTS.TENANT_ID.eq(tenant))
+                .fetch().forEach(r -> m.put(r.value1(), r.value2()));
+            return m;
+        });
+        assertThat(ids).containsEntry("4.1.1", h2).containsEntry("4.1.2", h2).containsEntry("4.1.3", h1).containsEntry("4.1.4", h2);
+    }
+
     @Test
     void theRemapWriterWritesBothCollectionsByTheId() {
         theRemapWriterWritesBothCollectionsByTheIdFamilyOn(after());
