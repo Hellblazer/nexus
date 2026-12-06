@@ -211,6 +211,9 @@ class Rdr229P41Step4FullWalkIntegrationTest {
         assertThat(readsOf("select t.source_collection from chash_remap t", tables, dropped)).isNotEmpty();
         assertThat(readsOf("execute format('select collection from nexus.topics')", tables, dropped)).as("a dynamic statement is a read").isNotEmpty();
         assertThat(readsOf("select collection_id from nexus.topics", tables, dropped)).isEmpty();
+        assertThat(readsOf("select x from nexus.topics tp where tp.collection = 1", tables, dropped)).as("an alias of the table").isNotEmpty();
+        assertThat(readsOf("select c.collection from nexus.chunks c, nexus.topics tp where tp.id = 1", tables, dropped)).as("another table's column, qualified").isEmpty();
+        assertThat(readsOf("insert into nexus.topics (tenant_id, collection) values (1, 2)", tables, dropped)).as("an insert column list").isNotEmpty();
         assertThat(readsOf("-- the collection of the topics\nselect 1 /* collection topics */", tables, dropped)).as("comments are not reads").isEmpty();
         Map<String, List<String>> found = new TreeMap<>();
         functions.forEach((identity, def) -> {
@@ -247,30 +250,74 @@ class Rdr229P41Step4FullWalkIntegrationTest {
 
     @Test
     @Order(5)
-    void theExportRegistryParityChecksFindNothingWrongForTheStep4TablesOnTheShapedStore() {
+    void theExportRegistryParityChecksAgreeOnTheShapedStoreExceptTheDeclaredNameColumnsAndForeignKeys() {
         assertThat(TenantExportParityBridge.liveTables(r)).as("non-vacuity: RLS tables read").isGreaterThan(40);
         Set<String> tables = new TreeSet<>();
         Rdr229P41Step4ChangesetsIntegrationTest.TABLES.forEach(t -> tables.add(t.table()));
         Map<String, List<String>> found = TenantExportParityBridge.mismatches(r, tables);
-        assertThat(found.get("trigger")).as("the triggers: none declared, none live").isEmpty();
-        assertThat(found.get("primaryKey")).as("the export keys").isEmpty();
-        assertThat(found).as("every check").allSatisfy((check, lines) -> assertThat(lines).as(check).isEmpty());
+        assertThat(found.get("trigger")).as("the triggers: none declared, none live (the W-B trigger is dropped, the owner trigger's id form is the entry's)").isEmpty();
+        assertThat(found.get("primaryKey")).as("the export keys: keyedFor reads the id where the name is gone").isEmpty();
+        assertThat(found.get("reassignedId")).isEmpty();
+        assertThat(found.get("softReference")).isEmpty();
+        // What this step does NOT settle, pinned so the next phase sees it: five entries still DECLARE the name foreign key and seven the name columns
+        // (fk("tenant_id,collection", "catalog_collections", "tenant_id,name"), the pk text and importComputed lists), which the restore reads to remap a collection by
+        // name. They name columns this step drops; the entries change with the restore's own move to ids, not with the changesets (P4.1 phases G and H).
+        assertThat(found.get("goneColumns")).as("entries that still name a dropped column").containsExactlyInAnyOrder("canary_query_ring.collection",
+            "chash_remap.source_collection", "document_aspects.collection", "document_highlights.collection", "taxonomy_centroids.collection",
+            "taxonomy_meta.collection", "topics.collection");
+        assertThat(found.get("foreignKey")).as("entries that still declare the foreign key on the dropped name column")
+            .extracting(line -> line.substring(0, line.indexOf(':'))).containsExactlyInAnyOrder("canary_query_ring", "document_aspects", "document_highlights",
+                "taxonomy_meta", "topics");
+        for (String line : found.get("foreignKey")) {
+            String live = line.substring(line.indexOf("live "), line.indexOf(", entry "));
+            String entry = line.substring(line.indexOf(", entry "));
+            assertThat(live).as("the live side has only the id foreign key").doesNotContain("(tenant_id,name");
+            assertThat(entry).as("the entry's extra is the name foreign key").contains("(tenant_id,name");
+        }
     }
 
     // -- machinery -----------------------------------------------------------------------------------------------------
 
+    private static final Set<String> NOT_AN_ALIAS = Set.of("set", "where", "on", "using", "values", "select", "join", "left", "right", "inner", "outer", "cross", "full",
+        "for", "group", "order", "limit", "returning", "as", "from", "into", "and", "or", "when", "then", "else", "end", "loop", "do", "union", "except", "intersect",
+        "natural", "lateral", "tablesample", "with", "is", "in", "not", "the");
+
     /**
-     * Where a body (comments removed) names a step-4 table and, as a whole word, a dropped column, bare or qualified: up to three snippets around the column. A body
-     * that never names one of the eleven tables cannot read their columns.
+     * Where a function body (comments removed, split into statements at {@code ;}) names a step-4 table as a whole word and, in the same statement, one of that
+     * table's dropped columns as a whole word: bare, qualified by the table, or qualified by an alias the statement gives the table. Up to three snippets. A statement
+     * that does not name the table cannot read its column, so a body that names the column of another table (a parameter, a literal key) is not a hit unless it also
+     * names the table beside it; a bare name in a statement that names the table is a hit, since SQL resolves it to a column of a table in that statement.
      */
     static List<String> readsOf(String body, Set<String> tables, Set<String> dropped) {
+        return readsOf(body, Rdr229P41Step4ChangesetsIntegrationTest.TABLES.stream().collect(java.util.stream.Collectors.toMap(Tbl::table, Tbl::nameColumns)), tables, dropped);
+    }
+
+    static List<String> readsOf(String body, Map<String, List<String>> columnsOf, Set<String> tables, Set<String> dropped) {
         String code = body.replaceAll("(?s)/\\*.*?\\*/", " ").replaceAll("--[^\\n]*", " ").toLowerCase(java.util.Locale.ROOT);
-        if (tables.stream().noneMatch(t -> word(t).matcher(code).find())) return List.of();
         List<String> out = new ArrayList<>();
-        for (String c : dropped) {
-            var m = word(c).matcher(code);
-            while (m.find() && out.size() < 3) {
-                out.add(c + ": " + code.substring(Math.max(0, m.start() - 40), Math.min(code.length(), m.end() + 40)).replaceAll("\\s+", " "));
+        for (String statement : code.split(";")) {
+            for (String table : tables) {
+                if (!word(table).matcher(statement).find()) continue;
+                Set<String> qualifiers = new TreeSet<>(Set.of(table));
+                var alias = Pattern.compile("(?<![a-z0-9_])" + Pattern.quote(table) + "\\s+(?:as\\s+)?([a-z_][a-z0-9_]*)").matcher(statement);
+                while (alias.find()) {
+                    if (!NOT_AN_ALIAS.contains(alias.group(1))) qualifiers.add(alias.group(1));
+                }
+                for (String column : columnsOf.getOrDefault(table, List.of())) {
+                    var m = word(column).matcher(statement);
+                    while (m.find() && out.size() < 3) {
+                        String before = statement.substring(0, m.start());
+                        boolean qualified = before.endsWith(".");
+                        String qualifier = "";
+                        if (qualified) {
+                            var q = Pattern.compile("([a-z_][a-z0-9_]*)\\.$").matcher(before);
+                            qualifier = q.find() ? q.group(1) : "";
+                        }
+                        if (!qualified || qualifiers.contains(qualifier)) {
+                            out.add(table + "." + column + ": " + statement.substring(Math.max(0, m.start() - 40), Math.min(statement.length(), m.end() + 40)).replaceAll("\\s+", " "));
+                        }
+                    }
+                }
             }
         }
         return out;
