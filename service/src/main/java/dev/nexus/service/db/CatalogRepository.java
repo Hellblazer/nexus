@@ -10165,23 +10165,26 @@ public final class CatalogRepository {
             // RDR-229 P4.1 A3a: once the registry is id-only (RegistryIdOnly) neither the INSERT nor the revive arm names superseded_by; before it
             // both write the text and the id, as ever. The ON CONFLICT arbiter below is not this switch's (CollectionIdReads.liveLabelConflict).
             final boolean idOnly = RegistryIdOnly.now(ctx);
-            var cols = new java.util.ArrayList<Field<?>>(List.of(CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME,
-                CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID, CATALOG_COLLECTIONS.EMBEDDING_MODEL,
-                CATALOG_COLLECTIONS.MODEL_VERSION, CATALOG_COLLECTIONS.DISPLAY_NAME));
             var vals = new java.util.ArrayList<Object>(java.util.Arrays.asList(tenant, name, nne(contentType),
                 nne(s(coll, "owner_id")), effectiveModel, modelVersion, nne(s(coll, "display_name"))));
-            if (!idOnly) {
-                // RDR-229 P3.1: inserted live; a tombstone is stamped below (name and successor id together).
-                cols.add(CATALOG_COLLECTIONS.SUPERSEDED_BY);
-                vals.add("");
-            }
-            cols.addAll(List.of(CATALOG_COLLECTIONS.SUPERSEDED_AT, CATALOG_COLLECTIONS.CREATED_AT,
-                CATALOG_COLLECTIONS.DIMENSION, CATALOG_COLLECTIONS.LIFECYCLE_STATE));
+            // RDR-229 P3.1: inserted live; a tombstone is stamped below (name and successor id together).
+            if (!idOnly) vals.add("");
             // hygiene-001 (nexus-tk070.p6a follow-on): created_at is NOT NULL now — the client never sends it (nexus-1wjmq class), so
             // stamp "now" on insert rather than binding NULL (mirrors createdAtOrNow's existing catalog_links fix, nexus-4j80w).
             vals.addAll(java.util.Arrays.asList(tsOrNull(s(coll, "superseded_at")), createdAtOrNow(s(coll, "created_at")),
                 effectiveDimension, lifecycleState));
-            var revive = ctx.insertInto(CATALOG_COLLECTIONS, cols).values(vals)
+            // The column list is written in the statement, in the order of vals (the two lists differ by superseded_by alone), so that
+            // CollectionLifecycleWritersPinTest sees LIFECYCLE_STATE in this statement.
+            var revive = ctx.insertInto(CATALOG_COLLECTIONS, idOnly
+                    ? List.<Field<?>>of(CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.CONTENT_TYPE,
+                        CATALOG_COLLECTIONS.OWNER_ID, CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
+                        CATALOG_COLLECTIONS.DISPLAY_NAME, CATALOG_COLLECTIONS.SUPERSEDED_AT, CATALOG_COLLECTIONS.CREATED_AT,
+                        CATALOG_COLLECTIONS.DIMENSION, CATALOG_COLLECTIONS.LIFECYCLE_STATE)
+                    : List.<Field<?>>of(CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.CONTENT_TYPE,
+                        CATALOG_COLLECTIONS.OWNER_ID, CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
+                        CATALOG_COLLECTIONS.DISPLAY_NAME, CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_AT,
+                        CATALOG_COLLECTIONS.CREATED_AT, CATALOG_COLLECTIONS.DIMENSION, CATALOG_COLLECTIONS.LIFECYCLE_STATE))
+               .values(vals)
                // RDR-229 G15: the live-label key; a label held only by a tombstone is no conflict once the name key is gone (new live row).
                .onConflict(CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME).where(CollectionIdReads.liveLabelConflict())
                .doUpdate()
@@ -13987,8 +13990,16 @@ public final class CatalogRepository {
             for (int start = 0; start < fresh.size(); start += chunkSize) {
                 var batch = fresh.subList(start, Math.min(start + chunkSize, fresh.size()));
                 // RDR-229 P4.1 A3a: once the registry is id-only (RegistryIdOnly) the INSERT does not name superseded_by (the stamp below writes the id).
-                var insertCols = importInsertColumns(idOnly);
-                var insert = ctx.insertInto(CATALOG_COLLECTIONS, insertCols);
+                // The column list is written in the statement, in the order of importInsertValues, so that CollectionLifecycleWritersPinTest sees LIFECYCLE_STATE.
+                var insert = ctx.insertInto(CATALOG_COLLECTIONS, idOnly
+                        ? List.<Field<?>>of(CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.CONTENT_TYPE,
+                            CATALOG_COLLECTIONS.OWNER_ID, CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
+                            CATALOG_COLLECTIONS.DISPLAY_NAME, CATALOG_COLLECTIONS.SUPERSEDED_AT, CATALOG_COLLECTIONS.CREATED_AT,
+                            CATALOG_COLLECTIONS.LIFECYCLE_STATE)
+                        : List.<Field<?>>of(CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.CONTENT_TYPE,
+                            CATALOG_COLLECTIONS.OWNER_ID, CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
+                            CATALOG_COLLECTIONS.DISPLAY_NAME, CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_AT,
+                            CATALOG_COLLECTIONS.CREATED_AT, CATALOG_COLLECTIONS.LIFECYCLE_STATE));
                 for (Map<String, Object> coll : batch) {
                     insert = insert.values(importInsertValues(tenant, coll, idOnly));
                 }
@@ -14037,20 +14048,11 @@ public final class CatalogRepository {
     }
 
     /**
-     * The columns of an import's INSERT, in the order {@link #importInsertValues} binds them. RDR-229 P4.1 A3a: {@code superseded_by} is named only
-     * while the registry still has it (not {@link RegistryIdOnly}); the row is inserted live and {@link CollectionTombstones#stampTombstone} writes
-     * the tombstone (the id, and the text before the switch). The ON CONFLICT arbiter is not this switch's ({@link CollectionIdReads#liveLabelConflict}).
+     * One row's values for an import's INSERT, in the order of the column list written in {@link #importCollectionsBatchReport} and {@link #doImportCollection}
+     * ({@code superseded_by} is in both only while the registry still has it, not {@link RegistryIdOnly}: RDR-229 P4.1 A3a). The row is inserted live and
+     * {@link CollectionTombstones#stampTombstone} writes the tombstone (the id, and the text before the switch). The ON CONFLICT arbiter is not this switch's
+     * ({@link CollectionIdReads#liveLabelConflict}). The column lists stay in the statements, not here, because CollectionLifecycleWritersPinTest reads them there.
      */
-    private static List<Field<?>> importInsertColumns(boolean idOnly) {
-        var cols = new java.util.ArrayList<Field<?>>(List.of(CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME,
-            CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID, CATALOG_COLLECTIONS.EMBEDDING_MODEL,
-            CATALOG_COLLECTIONS.MODEL_VERSION, CATALOG_COLLECTIONS.DISPLAY_NAME));
-        if (!idOnly) cols.add(CATALOG_COLLECTIONS.SUPERSEDED_BY);
-        cols.addAll(List.of(CATALOG_COLLECTIONS.SUPERSEDED_AT, CATALOG_COLLECTIONS.CREATED_AT, CATALOG_COLLECTIONS.LIFECYCLE_STATE));
-        return cols;
-    }
-
-    /** One row's values for {@link #importInsertColumns}, same {@code idOnly}. */
     private static List<Object> importInsertValues(String tenant, Map<String, Object> coll, boolean idOnly) {
         var vals = new java.util.ArrayList<Object>(java.util.Arrays.asList(tenant,
             s(coll, "name"), nne(s(coll, "content_type")),
@@ -14097,7 +14099,16 @@ public final class CatalogRepository {
         LabelReserved.requireFree(ctx, tenant, s(coll, "name"));   // linda 2026-11-23, folio's review SB2: 409 label_reserved
         CollectionMint.refuseLiveTupleConflicts(ctx, tenant, List.of(coll), gate3);
         final boolean idOnly = RegistryIdOnly.now(ctx);   // RDR-229 P4.1 A3a: id-only INSERT, as in the batch
-        var insert = ctx.insertInto(CATALOG_COLLECTIONS, importInsertColumns(idOnly))
+        // Columns in the statement, in the order of importInsertValues (see the batch); CollectionLifecycleWritersPinTest sees LIFECYCLE_STATE here.
+        var insert = ctx.insertInto(CATALOG_COLLECTIONS, idOnly
+                ? List.<Field<?>>of(CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.CONTENT_TYPE,
+                    CATALOG_COLLECTIONS.OWNER_ID, CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
+                    CATALOG_COLLECTIONS.DISPLAY_NAME, CATALOG_COLLECTIONS.SUPERSEDED_AT, CATALOG_COLLECTIONS.CREATED_AT,
+                    CATALOG_COLLECTIONS.LIFECYCLE_STATE)
+                : List.<Field<?>>of(CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.CONTENT_TYPE,
+                    CATALOG_COLLECTIONS.OWNER_ID, CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
+                    CATALOG_COLLECTIONS.DISPLAY_NAME, CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_AT,
+                    CATALOG_COLLECTIONS.CREATED_AT, CATALOG_COLLECTIONS.LIFECYCLE_STATE))
            .values(importInsertValues(tenant, coll, idOnly));
         var landed = insert.onConflict(CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME)
               .where(CollectionIdReads.liveLabelConflict())  // RDR-229 G15 (see upsertCollection)
