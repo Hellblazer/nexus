@@ -44,8 +44,11 @@ class Rdr229P41KeepsAllowlistTest {
      * literal), and a column qualified in SQL text ({@code t.superseded_by}).
      */
     private static final Pattern REFERENCE = Pattern.compile("\\.SUPERSEDED_BY\\b|\"superseded_by\"|\\b[a-z]\\w*\\.superseded_by\\b");
-    /** A wire-row key ({@code row.get("superseded_by")}), a Map key and not a column: out of scope. */
-    private static final Pattern WIRE_KEY = Pattern.compile("\\b(?:get|put|containsKey|getOrDefault)\\(\"superseded_by\"");
+    /**
+     * A wire-row key, a Map or JSON key and not a column: {@code row.get("superseded_by")}, {@code containsKey(...)}, {@code put("superseded_by", value)},
+     * {@code getOrDefault("superseded_by", d)}. A jOOQ {@code record.get("superseded_by", String.class)} is not skipped: it reads the column by name.
+     */
+    private static final Pattern WIRE_KEY = Pattern.compile("\\b(?:get|containsKey)\\(\"superseded_by\"\\)|\\b(?:put|getOrDefault)\\(\"superseded_by\",");
     /** A member declaration of the top-level class (4 spaces of indent): its modifiers, type, then the name before "(" or "=". */
     private static final Pattern MEMBER = Pattern.compile(
         "^ {4}(?=[^\\s@}])(?:(?:public|private|protected|static|final|synchronized|abstract)\\s+)*[\\w<>\\[\\],.?]+(?:\\s[\\w<>\\[\\],.?]+)*?\\s(\\w+)\\s*(?:\\(|=)");
