@@ -120,8 +120,11 @@ class P41DropMoveEmptyStoreIntegrationTest extends DataMoveIntegrationBase {
         assertThat(row().get(2, Integer.class)).as("a clean pass resets the count").isZero();
     }
 
-    private void makeTheRestrictTarget() {
-        ctx().createTable(DSL.name("nexus", TARGET)).column(DSL.name("collection"), SQLDataType.VARCHAR).execute();
+    /** The target is the admin role's own table, as the product's are: the on_complete runs as that role and DROP COLUMN needs the owner. */
+    private void makeTheRestrictTarget() throws Exception {
+        try (var c = adminPool.getConnection()) {
+            DSL.using(c, org.jooq.SQLDialect.POSTGRES).createTable(DSL.name("nexus", TARGET)).column(DSL.name("collection"), SQLDataType.VARCHAR).execute();
+        }
     }
 
     private boolean targetHasTheColumn() {
@@ -134,7 +137,7 @@ class P41DropMoveEmptyStoreIntegrationTest extends DataMoveIntegrationBase {
      * view does not go away by waiting, and a retry costs no index build), is never failed, and once the view is dropped the next tick completes it.
      */
     @Test
-    void anOperatorsViewNamingTheDroppedColumn_is2BP01_flagsTheMoveAtOnce_neverFailsIt_andCompletesOnceTheViewIsGone() {
+    void anOperatorsViewNamingTheDroppedColumn_is2BP01_flagsTheMoveAtOnce_neverFailsIt_andCompletesOnceTheViewIsGone() throws Exception {
         makeThePrerequisite();
         makeTheRestrictTarget();
         ctx().createView(DSL.name("nexus", DEPENDENT_VIEW)).as(DSL.select(DSL.field(DSL.name("collection"))).from(table("nexus", TARGET))).execute();
@@ -143,7 +146,7 @@ class P41DropMoveEmptyStoreIntegrationTest extends DataMoveIntegrationBase {
         assertThat(worker.runCycle()).isEqualTo(1);
 
         var first = row();
-        assertThat(first.get(0)).as("not failed: an object an operator can remove is not a defect").isNull();
+        assertThat(first.get(0)).as("not failed: an object an operator can remove is not a defect; failure: %s", first.get(1)).isNull();
         assertThat(first.get(1)).as("no failure text").isNull();
         assertThat(first.get(2, Integer.class)).as("a retry is counted").isEqualTo(1);
         assertThat(first.get(3)).as("the move is open").isNull();
