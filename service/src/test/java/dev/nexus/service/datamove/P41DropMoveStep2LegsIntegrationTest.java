@@ -18,6 +18,7 @@ import dev.nexus.service.jooq.nexus.Routines;
 import org.jooq.DSLContext;
 import org.jooq.JSONB;
 import org.jooq.SQLDialect;
+import org.jooq.Table;
 import org.jooq.impl.DSL;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -33,6 +34,7 @@ import java.sql.Connection;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -53,7 +55,8 @@ import java.util.regex.Pattern;
  *   <li>{@code catalog_documents_owner_to_collection}: a numeric tumbler on a code, docs or rdr collection derives the collection's owner.</li>
  *   <li>The step-5 guard: the signatures whose body names a dropped column through an alias-qualified reference are the signatures of the
  *       dispositions' name-kept and no-caller names. It holds only until step 5, which drops those 41; the complete body check is Phase H's.</li>
- *   <li>{@code rdr229_restamp}, called on each of the four chunk-family tables after the drop.</li>
+ *   <li>{@code rdr229_restamp}, called on each of the four chunk-family tables after the drop, and on chunks with its id NOT NULL CHECK planted NOT
+ *       VALID (the name column the function would probe is gone: the answer is a sentence, not 42703).</li>
  * </ul>
  *
  * <p>TODO (stage B, P4.0, nexus-p2m1x.34; owner linda, G0): the guard says WHICH functions still name a dropped column, not that nothing calls them.
@@ -435,6 +438,45 @@ class P41DropMoveStep2LegsIntegrationTest {
             assertThat(answer).as("rdr229_restamp('%s') after the drop", table)
                 .startsWith("not registered: no CHECK of " + table + " is NOT VALID").endsWith("so there is nothing to finish");
         }
+    }
+
+    /**
+     * A NOT VALID listed CHECK of a table whose name column the drop took away. {@code chunks_collection_id_not_null} is a listed CHECK of chunks
+     * (kind NOT_NULL), so once it is NOT VALID the function gets past its third guard, and its probe loop then reaches the NAME_ID row of chunks,
+     * which probes {@code t.collection}: a column the real drop removed. Before vectors-091-1 that raised 42703 ("column t.collection does not
+     * exist"); now the loop skips a row whose name column is absent from the live table, finds no name column left to probe, and says so. Nothing is
+     * registered. The CHECK is validated again afterwards, so the rest of the class sees the store the drop left.
+     */
+    @Test
+    void rdr229RestampOnChunksWithItsIdNotNullCheckNotValidAfterTheDropSaysThereIsNoNameColumnToProbe() throws Exception {
+        String check = "chunks_collection_id_not_null";
+        Table<?> chunks = DSL.table(DSL.name("nexus", "chunks"));
+        assertThat(PgCatalogProbes.columnExists(ctx, "nexus", "chunks", "collection")).as("premise: chunks lost its name column").isFalse();
+        assertThat(PgCatalogProbes.constraintValidated(ctx, check)).as("non-vacuity: the CHECK is validated before the plant").isTrue();
+        int movesBefore = ctx.fetchCount(DSL.table(DSL.name("nexus", "data_moves")));
+        ctx.alterTable(chunks).dropConstraint(DSL.name(check)).execute();
+        Throwable failure = null;
+        try {
+            PgContainerHelper.runSuperuserTestChangelog(su, "db/changelog-test/db.changelog-test-rdr229-p41-readd-chunks-idnn-not-valid.xml",
+                "databasechangelog_test_p41_chunks_idnn", Map.of());
+            assertThat(PgCatalogProbes.constraintValidated(ctx, check)).as("non-vacuity: the planted CHECK is NOT VALID").isFalse();
+            String answer = ctx.select(DSL.function(DSL.name("nexus", "rdr229_restamp"), org.jooq.impl.SQLDataType.VARCHAR, DSL.val("chunks")))
+                .fetchOne(0, String.class);
+            assertThat(answer).as("rdr229_restamp('chunks') with a NOT VALID CHECK and no name column")
+                .startsWith("not registered: chunks has no name column left to probe").endsWith("so there is nothing to stamp");
+            assertThat(ctx.fetchCount(DSL.table(DSL.name("nexus", "data_moves")))).as("nothing was registered").isEqualTo(movesBefore);
+        } catch (Throwable x) {
+            failure = x;
+        }
+        if (!PgCatalogProbes.constraintExists(ctx, check)) {
+            PgContainerHelper.runSuperuserTestChangelog(su, "db/changelog-test/db.changelog-test-rdr229-p41-readd-chunks-idnn-not-valid.xml",
+                "databasechangelog_test_p41_chunks_idnn", Map.of());
+        }
+        PgContainerHelper.validateConstraintStandalone(su, chunks, check);
+        if (failure != null) {
+            throw new AssertionError(failure);
+        }
+        assertThat(PgCatalogProbes.constraintValidated(ctx, check)).as("the CHECK is back, validated, as the drop left it").isTrue();
     }
 
     private static String resourceText(String name) throws IOException {
