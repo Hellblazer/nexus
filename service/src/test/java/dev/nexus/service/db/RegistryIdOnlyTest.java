@@ -23,9 +23,10 @@ import java.sql.Connection;
 import java.util.function.Function;
 
 /**
- * RDR-229 P4.1 A3b (nexus-p2m1x.35): {@link RegistryIdOnly#now}, the one answer every writer of {@code catalog_collections.superseded_by} asks. The three
- * facts it reads move in one direction on a head-schema store, so the tests run in order: no latch row; the latch row with the registry CHECK still
- * there (false: that CHECK ties the two columns, so an id-only tombstone write is refused 23514); the CHECK gone (true, and it stays true).
+ * RDR-229 P4.1 A3b (nexus-p2m1x.35): {@link RegistryIdOnly#now}, the one answer every writer of {@code catalog_collections.superseded_by} asks. On a
+ * head-schema store the column is present, so the answer is false in every state of the latch row and the registry CHECK; the tests run in order: no
+ * latch row; the latch row with the CHECK still there (the CHECK ties the two columns, so an id-only tombstone write is refused 23514); the CHECK gone
+ * (the state a hand downstep leaves, still false). That the answer is true when the column is gone is {@link RegistryIdOnlyPostDropTest}'s.
  */
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class RegistryIdOnlyTest extends AtomicWriteTestBase {
@@ -63,7 +64,7 @@ class RegistryIdOnlyTest extends AtomicWriteTestBase {
         });
         assertThat(now()).as("latch row present, CHECK present").isFalse();
 
-        // the reason the rule is not the readers' (latch plus a VALID check): the CHECK is (superseded_by = '') = (superseded_by_id IS NULL)
+        // why the CHECK matters to a writer that skipped the text: the CHECK is (superseded_by = '') = (superseded_by_id IS NULL)
         long live = su(ctx -> {
             ctx.insertInto(CATALOG_COLLECTIONS)
                 .set(CATALOG_COLLECTIONS.TENANT_ID, TENANT).set(CATALOG_COLLECTIONS.NAME, "knowledge__idonly-a__" + MODEL + "__v1")
@@ -82,13 +83,20 @@ class RegistryIdOnlyTest extends AtomicWriteTestBase {
 
     @Test
     @Order(3)
-    void onceTheCheckIsGoneItIsTrue_andStaysTrueAfterTheLatchRowIsGone() throws Exception {
+    void withTheCheckGoneAndTheColumnStillThere_itIsFalse_withTheLatchRowOrWithout() throws Exception {
+        // a hand downstep (or step 5 stopped before the column drop) leaves exactly this store: the CHECK gone, the column still read by the readers
         try (Connection c = pg.createConnection("")) {
             PgContainerHelper.dropConstraint(c, CATALOG_COLLECTIONS, CompletionCheck.SUPERSEDED_BY_CHECK);
         }
-        assertThat(now()).as("latch row present, CHECK gone").isTrue();
+        assertThat(now()).as("latch row present, CHECK gone, column present: a writer must still write the text").isFalse();
 
         su(ctx -> ctx.deleteFrom(DSL.table(DSL.name("nexus", "rdr229_gate_latch"))).execute());
-        assertThat(now()).as("a true is kept for the database, whatever is read after it").isTrue();
+        assertThat(now()).as("no latch row, CHECK gone, column present").isFalse();
+
+        su(ctx -> {
+            CompletionCheck.insertLatch(ctx, CompletionCheck.GATE3, "test-engine", false);
+            return null;
+        });
+        assertThat(now()).as("latch row back, CHECK gone, column present").isFalse();
     }
 }
