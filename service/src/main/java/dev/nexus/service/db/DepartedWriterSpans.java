@@ -531,8 +531,11 @@ final class DepartedWriterSpans {
     /** A metadata key no chunk row has, deleted where a field is kept (deleting an absent key changes nothing). */
     private static final String NO_KEY = "pvkbv.no-such-key";
 
+    /** The alias of the key column of the derived tables {@code dep}, {@code span_holders} and {@code span_writers}: the registry id. */
+    private static final String KEY = "collection_key";
+
     /** The columns of the departing-rows table, {@code dep}: the chunk's key and the departing value per span field. */
-    private static final String[] DEP_FIELDS = {"collection", "chash", "ls", "le", "cs", "ce"};
+    private static final String[] DEP_FIELDS = {KEY, "chash", "ls", "le", "cs", "ce"};
 
     /** The departing-value column of {@link #SPAN_KEYS}{@code [i]} in {@code dep}. */
     private static final List<String> DEP_COLUMNS = List.of("ls", "le", "cs", "ce");
@@ -561,7 +564,7 @@ final class DepartedWriterSpans {
             DSL.condition(DSL.boolOr(rows.LINE_START.isNull())), DSL.condition(DSL.boolOr(rows.LINE_END.isNull())),
             DSL.condition(DSL.boolOr(rows.CHAR_START.isNull())), DSL.condition(DSL.boolOr(rows.CHAR_END.isNull())));
         Field<Object> key = keyOf(rows.COLLECTION_ID);
-        List<SelectField<?>> columns = new ArrayList<>(List.of(key.as("collection"),
+        List<SelectField<?>> columns = new ArrayList<>(List.of(key.as(KEY),
             rows.CHASH.as("chash"), rows.EMBEDDING_MODEL.as("model")));
         Condition anyLacks = DSL.falseCondition();
         for (int i = 0; i < lacks.size(); i++) {
@@ -593,9 +596,9 @@ final class DepartedWriterSpans {
      */
     private static Table<?> writers(DSLContext ctx, String tenant, Table<?> dep) {
         var chunk = CHUNKS.as("writer_chunk");
-        Field<Object> depCollection = asObject(dep.field("collection", Long.class));
+        Field<Object> depCollection = asObject(dep.field(KEY, Long.class));
         Field<byte[]> depChash = dep.field("chash", byte[].class);
-        List<SelectField<?>> columns = new ArrayList<>(List.of(depCollection.as("collection"),
+        List<SelectField<?>> columns = new ArrayList<>(List.of(depCollection.as(KEY),
             depChash.as("chash"), chunk.EMBEDDING_MODEL.as("model")));
         for (int i = 0; i < SPAN_KEYS.size(); i++) {
             Field<String> key = DSL.cast(DSL.val(SPAN_KEYS.get(i)), SQLDataType.CLOB);
@@ -646,7 +649,7 @@ final class DepartedWriterSpans {
 
     private static int update(DSLContext ctx, String tenant, Table<?> dep, Table<?> holders, List<Long> liveIds) {
         Table<?> writers = writers(ctx, tenant, dep);
-        Field<Object> collection = asObject(holders.field("collection", Long.class));
+        Field<Object> collection = asObject(holders.field(KEY, Long.class));
         Field<byte[]> chash = holders.field("chash", byte[].class);
         Field<String> model = holders.field("model", String.class);
         // jsonb_delete(jsonb, text) and jsonb_exists(jsonb, text) are the functions behind the "-" and "?"
@@ -682,7 +685,7 @@ final class DepartedWriterSpans {
             // every row is stamped and the collection is read by id, so the id stays as it is
             .set(CHUNKS.COLLECTION_ID, CHUNKS.COLLECTION_ID)
             .from(holders.join(writers)
-                .on(asObject(writers.field("collection", Long.class)).eq(collection)
+                .on(asObject(writers.field(KEY, Long.class)).eq(collection)
                     .and(writers.field("chash", byte[].class).eq(chash))
                     .and(writers.field("model", String.class).eq(model))))
             .where(CHUNKS.TENANT_ID.eq(tenant)

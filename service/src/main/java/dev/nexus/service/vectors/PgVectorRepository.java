@@ -169,6 +169,13 @@ public final class PgVectorRepository {
 
     private static final Logger log = LoggerFactory.getLogger(PgVectorRepository.class);
 
+    /**
+     * The name column of {@code nexus.chunks} as the conflict target of the pre-latch name key (RDR-229 P4.1 A3b, nexus-p2m1x.35). Built by name,
+     * not read from the table's typed handle, so it names the column only in the one statement that arbitrates on it; that arm runs only while gate 3 has
+     * not latched, and P4.1's drop of the column requires the latch.
+     */
+    private static final org.jooq.Field<String> CHUNK_NAME_KEY_COLUMN = DSL.field(DSL.name("collection"), String.class);
+
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
@@ -1327,12 +1334,14 @@ public final class PgVectorRepository {
                     // so a row without it is refused (23514); the conflict arm also stamps a chunk the stamp has not
                     // reached, whose update the CHECK would otherwise refuse. An unregistered name refuses here, 422.
                     final Long collectionId = registered.collectionId();
+                    // RDR-229 P4.1 A3b (nexus-p2m1x.35): the row is written by its id; the name column, while it exists, is filled from the
+                    // registry by the W-B trigger (vectors-090-1), and from P4.1 step 2 there is no such column to name
                     var insert = ctx.insertInto(ch.table())
-                        .columns(ch.tenantId(), ch.collection(), ch.chash(), ch.embeddingModel(),
+                        .columns(ch.tenantId(), ch.chash(), ch.embeddingModel(),
                                  ch.chunkText(), ch.embedding(), ch.metadata(), CHUNKS.COLLECTION_ID);
                     for (int k = 0; k < finalInsertIdx.size(); k++) {
                         int idx = finalInsertIdx.get(k);
-                        insert = insert.values(tenant, coll, dedupIds.get(idx), embeddingModel,
+                        insert = insert.values(tenant, dedupIds.get(idx), embeddingModel,
                                 dedupDocs.get(idx),
                                 Vector.of(embeddings.get(k)),
                                 JSONB.jsonb(toJson(dedupMetas.get(idx))),
@@ -1342,14 +1351,15 @@ public final class PgVectorRepository {
                     // RDR-229 P3.5c (nexus-p2m1x.25), item 6: the name key arbitrates until gate 3 holds on the install, the id key
                     // (tenant_id, collection_id, chash, embedding_model: P3.3c's parent UNIQUE) from then on; Gate3 is read here, per
                     // attempt, never cached. RDR-229 #7 (nexus-p2m1x.20): either arbiter leaves the other unique key to trip on a
-                    // racing insert, so the statement retries once (TwinKeyUpsert). The id arm also sets the name to the writer's,
-                    // since fk_catalog_chunks_chunk ties the manifest's name to the chunk's until P3.7 (linda 2026-11-22).
+                    // racing insert, so the statement retries once (TwinKeyUpsert). Neither arm writes the name: a new row takes it from
+                    // the W-B trigger, and a conflicting row keeps the name it has (P4.1 A3b; the id arm used to set the writer's label).
+                    // The name arbiter is reachable only while gate 3 has not latched, and P4.1's drop needs the latch, so the column exists then.
                     final boolean byId = gate3.holds();
                     final var finalInsert = insert;
                     dev.nexus.service.db.TwinKeyUpsert.run(ctx, "chunks",
                         byId ? dev.nexus.service.db.TwinKeyUpsert.Arbiter.ID_KEY : dev.nexus.service.db.TwinKeyUpsert.Arbiter.NAME_KEY, c -> {
                     var upsert = (byId ? finalInsert.onConflict(ch.tenantId(), ch.collectionId(), ch.chash(), ch.embeddingModel())
-                          : finalInsert.onConflict(ch.tenantId(), ch.collection(), ch.chash(), ch.embeddingModel()))
+                          : finalInsert.onConflict(ch.tenantId(), CHUNK_NAME_KEY_COLUMN, ch.chash(), ch.embeddingModel()))
                           .doUpdate()
                           .set(ch.chunkText(), DSL.excluded(ch.chunkText()))
                           .set(ch.embedding(), DSL.excluded(ch.embedding()))
@@ -1391,9 +1401,6 @@ public final class PgVectorRepository {
                           // (a typed field comparison, not a raw SQL string, so RawSqlGateTest needs no
                           // SANCTIONED_STATEMENTS entry).
                           ;
-                    if (byId) {
-                        upsert = upsert.set(ch.collection(), DSL.excluded(ch.collection()));
-                    }
                     return upsert.returningResult(ch.chash(), DSL.field(DimTables.insertedByThisStatement(ch)))
                           .fetch(); })
                           .forEach(r -> {
