@@ -9,8 +9,10 @@ import dev.nexus.service.db.PgSession;
  * {@link PciCanaryPolicy} and {@link PciReindexPolicy}: changing the remedy, or a number it uses, is a change to this file
  * and no other. Nothing here reads configuration.
  *
- * <p><b>The choice point is {@link #REMEDY}.</b> It is {@link Remedy#REBUILD}. Sam chose it on a read-only production read
- * (T2 {@code conexus/canary-1-87-pci-read-2026-12-06}): the leaf of {@code code__1-87}, about 110,847 rows, sat at (16,64) with
+ * <p><b>The choice point is {@link #REMEDY}.</b> It is {@link Remedy#REBUILD}, set by marlowe under Sam's option 1 of ask
+ * {@code canary-remedy-pick} ("bob runs a read-only check; I set the switch from what it shows"), from a read-only production
+ * read (T2 {@code conexus/canary-1-87-pci-read-2026-12-06}). Sam did not choose REBUILD; the read measured the canary only at the
+ * current (16,64), never under a remedy's settings. The read: the leaf of {@code code__1-87}, about 110,847 rows, sat at (16,64) with
  * ring recall 0.954 at ef 600 and 0.966 at ef 1000, where the ring holds served search vectors; recall over the document vectors
  * was 1.0; and exact routing cost 565 ms p50 against 14 to 19 ms for the graph, so {@link Remedy#EXACT_ROUTE} was not chosen.
  * Setting {@link #REMEDY} is the whole change; {@link Remedy#NONE} is the earlier behaviour (the anchor records
@@ -78,7 +80,7 @@ final class PciRedRemedyPolicy {
      * 110,000 rows (p50 897.5 ms, p95 1061.7 ms, against 16 to 20 ms for HNSW), so 50,000 rows is about 0.4 s a query
      * (extrapolated, not measured). Above that Remedy A applies: a 110 thousand row collection like the production one is the
      * rebuild's case, not the route's. The bound is below the router's own ceiling ({@link PgSession#SEARCH_EXACT_MAX_ROWS_MAX}).
-     * It is a latency-for-correctness trade; the production read measured it at 565 ms p50 for the 110,847 row leaf and Sam did not ship it.
+     * It is a latency-for-correctness trade; the production read measured it at 565 ms p50 for the 110,847 row leaf and marlowe did not ship it.
      */
     static final int EXACT_ROUTE_MAX_ROWS = 50_000;
 
