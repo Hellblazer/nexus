@@ -96,6 +96,11 @@ public final class IdentityRepository {
         this.work = new IdentityWork(scope, clock);
     }
 
+    /** RDR-264 Step 4 (red stub): the same repository with the notice poster. */
+    public IdentityRepository(TenantScope scope, Clock clock, int pruneBatch, int pruneMaxBatches, MemoryNotices notices) {
+        this(scope, clock, pruneBatch, pruneMaxBatches);
+    }
+
     private OffsetDateTime now() {
         return OffsetDateTime.now(clock);
     }
