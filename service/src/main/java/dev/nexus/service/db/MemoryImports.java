@@ -25,6 +25,11 @@ public final class MemoryImports {
         this.tenantScope = tenantScope;
     }
 
+    /** RDR-264 Step 4 (red stub): the same imports with the notice poster. */
+    public MemoryImports(TenantScope tenantScope, MemoryNotices notices) {
+        this(tenantScope);
+    }
+
     /**
      * Fidelity-preserving import for ETL use (bead nexus-gmiaf.8, RDR-152 P1.8).
      *
