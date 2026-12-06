@@ -265,31 +265,48 @@ def _section(text: str, heading: str, level: int = 2) -> str:
     return "\n".join(out)
 
 
-_STEP_LIKE = re.compile(r"^(?:Phase|Step|Stage|Part)\b|^\d+[.:)]", re.I)
+_FRONT_001 = """---
+title: "Where greet reads its greeting from"
+id: RDR-001
+type: Feature
+status: draft
+priority: medium
+author: learner
+reviewed-by:
+created: 2026-12-06
+accepted_date:
+related_issues: []
+---
+
+"""
 
 
-def _step_like_count(text: str) -> int:
-    """Accept's count: in each plan section, the subheadings that start with Phase, Step, Stage or Part, or are numbered.
+def _git_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A throwaway git repository with ``docs/rdr``, as the cwd, so the real preamble commands can read an RDR file."""
+    import subprocess
 
-    A plan section is a heading matching Implementation Plan, Approach, Steps or Phases; its subheadings run to the next
-    heading of the same or a higher level. Bounded this way, ``### Technical Design`` cannot be counted.
+    root = tmp_path / "practice"
+    (root / "docs" / "rdr").mkdir(parents=True)
+    subprocess.run(["git", "-C", str(root), "init", "-q"], check=True, capture_output=True)
+    monkeypatch.chdir(root)
+    return root
+
+
+def _accept_step_count(root: Path, number: str, text: str) -> int:
+    """The step count ``nx rdr preamble rdr-accept`` detects: the real counter, not a copy of its regexes.
+
+    Accept offers the planning handoff by default and makes it mandatory at 2 or more; the track needs 1.
     """
-    lines = text.splitlines()
-    total = 0
-    for i, ln in enumerate(lines):
-        m = re.match(r"^(#+) (.+)$", ln)
-        if not m or not re.search(r"implementation plan|approach|steps|phases", m.group(2), re.I):
-            continue
-        level = len(m.group(1))
-        for sub in lines[i + 1 :]:
-            sm = re.match(r"^(#+) (.+)$", sub)
-            if not sm:
-                continue
-            if len(sm.group(1)) <= level:
-                break
-            if _STEP_LIKE.match(sm.group(2).strip()):
-                total += 1
-    return total
+    from click.testing import CliRunner
+
+    from nexus.commands.rdr import rdr
+
+    (root / "docs" / "rdr" / f"{number}-where-greet-reads-its-greeting-from.md").write_text(text, encoding="utf-8")
+    result = CliRunner().invoke(rdr, ["preamble", "rdr-accept", "--", number])
+    assert result.exit_code == 0, result.output
+    m = re.search(r"\*\*Step count detected:\*\* (\d+)", result.output)
+    assert m, result.output
+    return int(m.group(1))
 
 
 _LAYER_1 = [
@@ -344,10 +361,10 @@ def test_the_draft_states_the_limit_two_ways() -> None:
     assert len(re.findall(r"\b(?:40|80)\b", body)) == 2
 
 
-def test_the_draft_passes_layer_1_and_has_one_step_like_subheading() -> None:
+def test_the_draft_passes_layer_1_and_has_one_step_like_subheading(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     body = _fx("draft-001.md")
     _assert_layer_1(body)
-    assert _step_like_count(body) == 1
+    assert _accept_step_count(_git_repo(tmp_path, monkeypatch), "001", _FRONT_001 + body) == 1
     assert not body.startswith("---"), "the draft is body only: lesson 1b keeps the frontmatter rdr-create wrote"
 
 
@@ -453,15 +470,16 @@ def test_fixture_002_is_the_draft_with_the_contradiction_resolved() -> None:
     _assert_layer_1(body)
 
 
-def test_fixture_002_plan_has_exactly_one_step_like_subheading() -> None:
+def test_fixture_002_plan_has_exactly_one_step_like_subheading(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # accept's threshold is two: one means the planning handoff is optional and lesson 6 declines it
-    assert _step_like_count(_fx("fixture-002.md")) == 1
+    assert _accept_step_count(_git_repo(tmp_path, monkeypatch), "002", _fx("fixture-002.md")) == 1
 
 
-def test_the_step_like_count_reads_what_accept_counts() -> None:
-    plan = "## Implementation Plan\n### Prerequisites\n### Phase 1: a\n#### Step 1: b\n### 2. numbered\n## Test Plan\n### Step 9\n"
-    assert _step_like_count(plan) == 3
-    assert _step_like_count("## Proposed Solution\n### Technical Design\n## Implementation Plan\n### Step 1\n") == 1
+def test_the_real_accept_counter_counts_two_steps_as_two(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Non-vacuity: the counter the two tests above read does count more than one when a plan has more."""
+    two = _fx("fixture-002.md").replace("### Step 1: Read", "### Step 2: Test\n\nx\n\n### Step 1: Read")
+    assert two != _fx("fixture-002.md")
+    assert _accept_step_count(_git_repo(tmp_path, monkeypatch), "002", two) == 2
 
 
 def test_the_fixtures_name_no_nexus_only_ids_people_hosts_or_branches() -> None:
@@ -479,3 +497,98 @@ def test_every_fixture_file_is_in_the_pending_release_ledger() -> None:
     for name in _FIXTURE_FILES:
         needle = f"- `conexus/skills/tutorial/rdr/fixtures/{name}`"
         assert needle in ledger, name
+
+
+def _close_filter_survivors(before: str, after: str) -> list[str]:
+    """The lines of a diff that ``rdr-close`` step 5's three filters leave, so lesson 7 would read them as a body change.
+
+    The skill pipes ``git diff HEAD`` through ``grep -v '^[+-]---'``, ``grep -v '^[+-][a-z_]*: '`` and ``grep -E '^[+-]'``.
+    The file headers (``--- a/..``, ``+++ b/..``) are skipped here on purpose: as shipped the skill's filter never drops
+    them (``^[+-]---`` matches only a ``---`` fence line), which is a separate defect in that skill, not a property of
+    the fixture. What this checks is every line after the headers.
+    """
+    import difflib
+
+    diff = list(difflib.unified_diff(before.splitlines(), after.splitlines(), "a/f.md", "b/f.md", lineterm=""))
+    body = diff[2:]  # skip the two file-header lines, see above
+    kept = [ln for ln in body if not re.match(r"^[+-]---", ln)]
+    kept = [ln for ln in kept if not re.match(r"^[+-][a-z_]*: ", ln)]
+    return [ln for ln in kept if re.match(r"^[+-]", ln)]
+
+
+def test_the_close_filter_drops_every_frontmatter_diff_line_of_the_copy() -> None:
+    """Lesson 6 flips the copy to accepted and stages it without committing; lesson 7 flips it to abandoned and diffs the
+    working tree against HEAD (the copy as shipped). Whatever the flips rewrite or insert in the frontmatter must be a
+    ``key: value`` line the close filter drops, or lesson 7 reads the diff as a body change and reindexes the copy."""
+    from nexus.commands.rdr import _rewrite_frontmatter_status
+
+    shipped = _fx("fixture-002.md")
+    accepted = _rewrite_frontmatter_status(shipped, "accepted", "2026-12-06")
+    abandoned = _rewrite_frontmatter_status(accepted, "abandoned", "2026-12-06", "tutorial: the fixture copy is closed")
+    assert "status: abandoned" in abandoned
+    assert _close_filter_survivors(shipped, abandoned) == []
+    # the accept flip alone, and the shape that fails: a blank `key:` line rewritten to a value is a `-key:` line
+    assert _close_filter_survivors(shipped, accepted) == []
+    assert _close_filter_survivors("---\naccepted_date:\n---\n", "---\naccepted_date: 2026-12-06\n---\n") == [
+        "-accepted_date:"
+    ]
+
+
+def test_the_critiques_give_blocked_passed_passed_through_the_real_verdict_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The three fixture critiques through ``nx rdr preamble rdr-verdict``, with an in-memory T2 double (never a real
+    ``T2Database``: the production write guard refuses one)."""
+    import subprocess
+
+    from click.testing import CliRunner
+
+    import nexus.commands.rdr as rdr_mod
+
+    class FakeT2:
+        def __init__(self, entries: dict[str, str]) -> None:
+            self.store = dict(entries)
+
+        def __enter__(self) -> "FakeT2":
+            return self
+
+        def __exit__(self, *exc: object) -> bool:
+            return False
+
+        def get_all(self, project: str | None = None) -> list[dict]:
+            return [{"title": k, "content": v} for k, v in self.store.items()]
+
+        def get(self, project: str | None = None, title: str | None = None, id: int | None = None):
+            content = self.store.get(title)
+            return None if content is None else {"title": title, "content": content, "id": 1}
+
+    root = _git_repo(tmp_path, monkeypatch)
+    for number, text in (("001", _FRONT_001 + _fx("draft-001.md")), ("002", _fx("fixture-002.md"))):
+        (root / "docs" / "rdr" / f"{number}-where-greet-reads-its-greeting-from.md").write_text(text, encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "add", "-A"], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+         "commit", "-q", "-m", "fixtures"],
+        check=True, capture_output=True,
+    )
+
+    def verdict(store: dict[str, str], number: str, title: str) -> str:
+        fake = FakeT2(store)
+        monkeypatch.setattr(rdr_mod, "_t2_client_factory", lambda: fake)
+        result = CliRunner().invoke(rdr_mod.rdr, ["preamble", "rdr-verdict", "--", number, title])
+        assert result.exit_code == 0, result.output
+        return result.output
+
+    r1 = "001-gate-critique-2026-12-06-r1"
+    out1 = verdict({r1: _fx("critique-001-r1.md")}, "001", r1)
+    assert "Gate round 1" in out1 and "**Outcome: BLOCKED**" in out1, out1
+    record = re.search(r"```\n(.*?)```", out1, re.DOTALL).group(1)  # the gate record the lesson writes after round 1
+
+    r2 = "001-gate-critique-2026-12-06-r2"
+    out2 = verdict({r1: _fx("critique-001-r1.md"), "001-gate-latest": record, r2: _fx("critique-001-r2.md")}, "001", r2)
+    assert "Gate round 2" in out2 and "**Outcome: PASSED**" in out2, out2
+
+    c2 = "002-gate-critique-2026-12-06-r1"
+    out3 = verdict({c2: _fx("critique-002-r1.md")}, "002", c2)
+    assert "Gate round 1" in out3 and "**Outcome: PASSED**" in out3, out3
+    assert "fix_check: none (first gate)" in out3 and "prior:" not in out3, out3

@@ -7,7 +7,6 @@ priority: medium
 author: tutorial fixture
 reviewed-by: self
 created: 2026-12-06
-accepted_date:
 related_issues: []
 ---
 
