@@ -58,7 +58,7 @@ a post that waits would hold the prompt. The one hook that already calls the
 engine, `conexus/hooks/scripts/mailbox_drain.py`, caps each HTTP call at 2 s
 and its whole prompt at 6 s, against a 10 s harness kill (265-research-10). A
 state post gets its own bound: the post runs detached, the hook returns at
-once, and the child's nx call is capped at 5 s. A failed post must cost the
+once, and the detached helper's socket is capped at 5 s. A failed post must cost the
 session nothing.
 
 #### Gap 3: The board's log is the wrong shape for a current state
@@ -102,7 +102,7 @@ and RDR-211 (the board templates).
 | RDR-205 (closed), Linda tuple space over Postgres | Origin of the rule this RDR meets | It shipped the tuple space with named consumers only, and said a consumer not named there "needs its own RDR". This RDR is that RDR for one consumer, the midnite panel. It adds one literal template and one admission rule, and no new tuple semantics. |
 | RDR-211 (closed), board, queue and lock templates | Precedent and the rejected interim | It created `board/<topic>`, which labrun offered as the stopgap. This RDR does not use it: each post adds a row, so a busy topic reaches its cap, and the reader must dedupe (Alternative 1). |
 | RDR-220 (closed), CI status to the tuple space | Precedent | Its `board/ci/<topic>` template and its token confined to one template show the shape this RDR uses for a write path that only a narrow token may reach (265-research-9). |
-| RDR-264 (accepted 2026-12-06; on branch `docs/rdr-board-notices`, not yet on develop when this was written), board write notices | Shares the board-read widening | RDR-264 widens the `board-read` admission to `rd` and `wait` on two notice subspaces. This RDR adds a third subspace to the same rule. Both must use one admission table, or one RDR will overwrite the other's rule (Risks). RDR-264 posts notices on memory writes. This RDR posts nothing from the engine. |
+| RDR-264 (accepted 2026-12-06; on branch `docs/rdr-board-notices`, not yet on develop when this was written), board write notices | Shares the board-read widening | RDR-264 widens the `board-read` admission to `rd` and `wait` on two notice subspaces. This RDR adds a third entry to the same admission table, and amends RDR-264's Step 5 by landing after it (Read admission). RDR-264 posts notices on memory writes. This RDR posts nothing from the engine. |
 | RDR-209 (closed), heat-based graduation | Constraint | Memory reads and writes carry heat. Session states are not memory, so this RDR keeps them out of the memory tier and its heat accounting (Alternative 2). |
 | nexus-kp0xx (bead, closed; on develop as engine commit `1de72d4a2d`) | Prerequisite | It adds the `board-read` scope this RDR widens. Its `BoardReadGuard` and the check in `AuthFilter` are the place the new rule goes. |
 
@@ -210,8 +210,8 @@ entries 22 to 34 are items 22 to 34 below.
     calls `POSIX::setsid` and then `exec`s survives. The spike used that exact
     perl form (265-research-15). The spike did not run on Linux.
 16. `max_live_rows` is per tenant (verified, source). The count filters on
-    tenant and subspace (`enforceMaxLiveRows`), so 500 bounds one tenant's live
-    session rows.
+    tenant and subspace (`enforceMaxLiveRows`), so the cap bounds one tenant's
+    live session rows (300 in the design; 265-research-26).
 17. `~/.tmux.conf` already sets `@cc_seen` in a `pane-focus-in` hook at line
     110 (verified). The seen post needs one added call from that hook.
 18. macOS has no `setsid` command (verified; `command -v setsid` exits 1). A
@@ -272,7 +272,7 @@ nothing to the cap, and signals parked waits after commit (265-research-6, -7,
 does not see the row, and retention runs from the first post. The board-ci
 token already shows how a token can be confined to one template
 (265-research-9). The gap is therefore a template, an admission rule and a
-hook, plus the timestamp question above.
+hook, plus one template field that makes a live replace restart the clock.
 
 The `seen` flag cannot be posted from the state script alone (265-research-4).
 That is a Sam decision about `~/.tmux.conf`, which is his configuration, not
@@ -285,8 +285,8 @@ the repository's.
   `nohup ... &` child does not. The hook uses the setsid form. The spike
   simulated a group kill; how the harness kills a hook was not read. The
   return time of the hook is not yet measured, and Phase 2 Step 4 measures it.
-  Not tested on Linux. If the setsid form fails on a host, the post moves to a long-lived
-  helper process, which this RDR does not design.
+  Not tested on Linux. If the setsid form fails on a host, the post moves to a
+  long-lived helper process, which this RDR does not design.
 - A2: The state hook is registered in the user's settings, not in the plugin
   (assumed; 265-research-12). If it is in the plugin, every user gets the post.
   The post then needs the nexus data token, and a user without one must skip it
@@ -309,11 +309,13 @@ the repository's.
 
 ### Approach
 
-Every Claude session posts its own current state to one subspace,
+Every named Claude session posts its own current state to one subspace,
 `session/state`. The subspace holds one live row per session, written with a
-replace. The engine's replace rewrites the row in place. A row that is not
-rewritten expires 48 hours after its last post. The `board-read` token reads
-and waits on that one subspace, and on nothing else.
+replace. The engine's replace rewrites the row in place. For this template a
+replace of a live row also restarts the row's clock, so the row moves past a
+waiting reader's cursor and expires 48 hours after its last post. The
+`board-read` token reads and waits on that subspace and on the two notice
+subspaces of RDR-264, and on nothing else.
 
 Terms: a *subspace* is a named lane of the tuple space. A *template* is the
 YAML that fixes a subspace's keys, dimensions, retention and cap. A *replace*
@@ -329,46 +331,80 @@ named in the `TemplateRegistry` load list (265-research-5):
 
 ```text
 name: session/state
-keys:            session              (the session name)
-dimensions:      none required
-id_from:         keys+nonce           (nonce fixed to "state": one row per session)
-take:            enabled: false       (read-only; no reader claims a row)
-retention_seconds: 172800             (48 h, from the last post)
-max_body_bytes:  1024
-max_live_rows:   500                  (per tenant: live session rows, not posts)
-doc:             summary, writers (the session hook), readers (board-read panel), fields
+keys:                   session              (the session name)
+dimensions:             none required
+id_from:                keys+nonce           (nonce fixed to "state": one row per session)
+take:                   enabled: false       (read-only; no reader claims a row)
+retention_seconds:      172800               (48 h)
+replace_restarts_clock: true                 (a replace of a live row sets created_at and expires_at)
+max_body_bytes:         1024
+max_live_rows:          300                  (per tenant: live session rows, not posts)
+doc:                    summary, writers (the session hook), readers (board-read panel), fields
 ```
+
+`replace_restarts_clock` is a new template field, parsed by `TemplateRegistry`
+(Phase 1 Step 1). When it is set, a live replace sets the row's `created_at` to
+now and its `expires_at` to now plus `retention_seconds`. Templates without it
+keep today's behaviour, where a live replace leaves both alone. The queue
+templates need that: the aspect queue re-enqueues by replace
+(`aspects.yaml:68`), and the announce-path claim orders by `created_at`
+(`TupleRepository.java:1457`), so restarting the clock would send a re-enqueued
+task to the back of the order (265-research-28; the effect on the queue is
+inferred). The available-row branch of the `outReplace` javadoc already keeps
+`available_at` and `attempts` for the queue's backoff (`TupleRepository.java:883`).
+
+`max_live_rows` is 300, the default read cap (`TupleRepository.java:96`), so one
+`rd` reads every live row. If an operator lowers `NX_TUPLE_READ_MAX`, the reader
+pages a full read with its `since` cursor.
 
 The body is the labrun shape, one JSON object:
 
 ```text
 {"session": "<name>", "state": "<needs|waiting|held|working|clear>",
- "seen": <true|false>, "since": "<UTC instant>"}
+ "seen": <true|false>, "since": "<UTC instant>", "seq": <epoch milliseconds>}
 ```
 
 `identity` is optional. The hook does not look it up on a change. The reader
 joins a row to the session's threads entry on the session name, which is the
 entry's title (265-research-20). A body may carry an `identity` field if a
-writer has one, and the reader ignores it. `seen` is posted from Phase 2 on
-(see "seen is Phase 2"); Phase 1 bodies may omit it or send `false`.
+writer has one, and the reader ignores it. `session` equals the key: the writer
+sets both from one name. `seq` is the epoch milliseconds at the change, taken
+when the hook sees it. Phase 1 sends `seen` as the final block already knows it
+(see "seen is Phase 2").
 
 Illustrative; the YAML is the authority. The subspace is a literal name, so
 it is looked up before any parameterised template (265-research-14).
 
 #### The write
 
-The hook posts only when the state differs from what the script last wrote.
-From Phase 2 it also posts when `seen` differs. It reuses the comparison the
-script already makes (265-research-3). The post is a `mode=replace` write,
-never a plain `out`. A plain `out` with a changed body under a used nonce is
-refused, because the nonce names the row (265-research-6).
+The hook posts only when the state differs from the last value a post
+confirmed. That value is a second tmux pane option, `@cc_posted`, which the
+post helper sets after the engine answers 2xx. The script's own comparison is
+not enough: it advances on every write, so a post that failed would never be
+retried while the session stayed in that state. From Phase 2 the comparison
+also covers `seen`.
+
+The script writes `@cc_state` at three sites (265-research-34): the bg branch
+(line 134), the agentdone branch (line 169) and the final block (line 212). The
+post is made from each, after its write. A `hold` or `need` run mid-turn sets
+only `@cc_bg`, so the row shows `working` until the turn's Stop, as the tmux
+dot does. A session on the no-tmux path (lines 63-87) posts nothing in Phase 1
+and is absent from the panel, because it has no pane option to compare.
+
+The post is an HTTP `POST /v1/tuples/out` with `mode: "replace"`
+(`TupleHandler.java:326-328`), never a plain `out`. A plain `out` with a
+changed body under a used nonce is refused, because the nonce names the row
+(265-research-6). The `nx tuple out` CLI cannot send `mode` (265-research-29),
+so the helper posts over HTTP.
 
 The hook runs on every tool call (`bg` fires on each `PostToolUse`), so the
 post must not hold the hook. The hook starts the post detached in its own
-session and returns at once. The detach call is
+session and returns at once. The detach call is the spike's form, with stdin,
+stdout and stderr on `/dev/null`, so the helper inherits no pipe the harness
+reads:
 
 ```text
-perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' nx ...
+perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' python3 <helper> <args> </dev/null >/dev/null 2>&1
 ```
 
 Perl ships with macOS. The spike showed that a child started with `nohup ... &`
@@ -378,29 +414,38 @@ dies when the hook's process group is killed, and a child that calls
 post nothing. Python's `os.setsid` is the named fallback. The hook never uses
 `nohup ... &`.
 
-The detached post carries its own timeout: its `nx` call is bounded to 5 s.
-The post carries the session's data token from the config directory's lease,
-as `mailbox_drain.py` does (265-research-10). Any failure is silent and exits
-0, as the script's header requires. The 5 s bound applies to the detached
-child only. The hook's own path has no network call.
+The helper is a stdlib-only Python script that imports no sibling helper;
+`mailbox_drain.py` imports five (265-research-32). It carries the session's
+data token from the config directory's lease, as `mailbox_drain.py` does
+(265-research-10), and sets a 5 s socket timeout. It retries a failed post at
+most three times, so the last attempt starts within about 30 s. Any failure is
+silent and exits 0, as the script's header requires. The hook's own path has no
+network call. A later hook event reposts a state whose post failed, because
+`@cc_posted` did not advance.
 
 The session's name comes from the registry file for the Claude pid, which the
 hook finds from its parent process (265-research-11). The hook does no
 identity lookup on a change. The identity is optional in the body (see "The
-template" above).
+template" above). An unnamed session (a null `name`, `holder.py:167`) posts
+nothing, and a blank key is refused (265-research-31). Two live sessions with
+one name share a row, and the higher `seq` wins. Names are chosen unique by
+convention, and ListAgents shows the names in use. The key stays the session
+name, because the panel joins on it.
 
-#### Retention is 48 hours from the last post
+#### Retention is 48 hours from the last change
 
-`expires_at` restarts on a replace only for a consumed, expired or dead row
-(265-research-24). A replace of a live row leaves it, so the 48 hours run from
-the first post, not the last. The design changes this. The window is 48 hours
-(`retention_seconds: 172800`), not the 12 hours of the first draft.
-The reason: a session that waits on Sam overnight fires no hook, so it cannot
-refresh its row, and it is the row the panel most needs. A 12-hour window
-would drop it in the morning. Labrun's design said "12 h past since". This
-RDR does not implement that wording, because the hook posts only on a change
-and a row cannot be kept alive without a heartbeat. labrun_79e chose the
-48-hour window from the last post (265-research-21).
+With `replace_restarts_clock: true`, a replace of a live row sets `created_at`
+to now and `expires_at` to now plus `retention_seconds`, so the 48 hours run
+from the last post. A row that stops changing expires 48 hours after its last
+post. Without the flag, a live replace leaves both timestamps alone, and the
+48 hours run from the first post (265-research-24).
+
+The window is 48 hours (`retention_seconds: 172800`), not the 12 hours of the
+first draft. A session that waits on Sam overnight fires no hook, so it cannot
+refresh its row, and it is the row the panel most needs. A 12-hour window would
+drop it in the morning (265-research-21, 265-research-22). Labrun's design said
+"12 h past since". This RDR does not implement that wording, because the hook
+posts only on a change and a row cannot be kept alive without a heartbeat.
 
 The reader shows a row whose `since` is older than 12 hours faded, with its
 age. A row past retention is gone.
@@ -424,8 +469,10 @@ Claude.
 
 #### seen is Phase 2
 
-Phase 1 posts `state` only, and the panel shows `waiting` without the seen
-split (Gap 5). Phase 2 adds the seen post. `~/.tmux.conf` already sets
+Phase 1 posts `seen` as the final block already knows it: true only when a
+turn ends in the focused pane (`claude-tmux-state` lines 220-223). The panel
+shows the seen split for those turns and waiting for the rest. Phase 2 adds
+the seen post, which covers a focus change with no state change (Gap 5). `~/.tmux.conf` already sets
 `@cc_seen` in a `pane-focus-in` hook (line 110, 265-research-17). That hook
 calls `claude-tmux-state` with a seen event, which re-posts the row with
 `seen` set, so the panel's amber dots match tmux's marker. `~/.tmux.conf` is
@@ -440,21 +487,29 @@ RDR-264: each row carries the whole current state.
 
 #### Read admission
 
-The `board-read` rule adds exactly one admission: `rd` and `wait` on the
-subspace `session/state`, with no key pattern (the panel reads all sessions),
-and a `wait` without `announce` (announce writes delivery rows, which a
-read-only token must not do). `BoardReadGuard` admits only GET on the memory
+The `board-read` admission table gains one entry, `session/state`, next to the
+two notice subspaces of RDR-264. Each entry is an exact subspace name (string
+equality, not template resolution). `session/state` has no key restriction
+beyond the template's, because the panel reads all sessions. The notice
+subspaces keep RDR-264's `keys_pattern` rule. No `wait` carries `announce`,
+which writes delivery rows (RDR-264). `BoardReadGuard` admits only GET on the memory
 routes (265-research-8), so `AuthFilter` cannot judge a POST body. `TupleHandler`
-must check the subspace in the body, as RDR-264 splits it (265-research-27). RDR-264 needs the same two
-routes on two other subspaces, so the two RDRs share one table of admitted
-subspaces (Risks).
+must check each spec's subspace in the body, as RDR-264 splits it
+(265-research-27).
+
+This RDR amends RDR-264's Step 5 and lands after it. RDR-264's `/wait` rule is
+that every spec names one of its two notice subspaces. This RDR extends it so
+every spec names an admitted subspace. The panel uses one multi-spec `wait`
+over the notice subspaces and `session/state`, within RDR-264's cap of two
+parked calls per `board-read` bearer. Phase 1 Step 3 adds the entry.
 
 #### Writes from the hook are not refused
 
 Unlike RDR-264's notices, `session/state` accepts writes from any tenant
 token. The hook writes with the user's own token, and the template's readers
 trust the row only as far as the tenant. A forged state can mislead a panel,
-and nothing else. The template's doc says "written by the session hook" and
+and nothing else; a forged `seq` can make a reader keep the wrong row. The
+template's doc says "written by the session hook" and
 does not say "the engine alone".
 
 ### Existing Infrastructure Audit
@@ -465,7 +520,7 @@ does not say "the engine alone".
 | Turn-change comparison | Exists at two sites | script, `bg` branch (line 133) and final block (line 215) (265-research-3, -34) |
 | Replace on `keys+nonce` | Exists; a live row keeps `created_at` and `expires_at` | `TupleRepository.outReplace`, `writeReplace` (265-research-6, -24) |
 | Literal template resolution | Exists | `TemplateRegistry.resolveIn` (265-research-14) |
-| Board-read widening | Missing | `BoardReadGuard`, `AuthFilter` (265-research-8) |
+| Board-read widening | Missing; RDR-264 Step 5 owns the table | `BoardReadGuard`, `AuthFilter`, `TupleHandler` (265-research-8, -27) |
 | Detached hook post | Missing; detach form verified on macOS | Spike (265-research-15); `perl POSIX::setsid` (265-research-18) |
 | Session name | Exists | `holder.py` registry fields (265-research-11); identity optional, not looked up |
 | `seen` post | Missing; Phase 2; Sam's go given 2026-12-06 (265-research-23) | Gap 5 (265-research-4), focus hook (265-research-17) |
@@ -475,10 +530,11 @@ does not say "the engine alone".
 
 A replace on a per-session row is the smallest design that gives the panel
 what it reads: one current row per session, a live-only set, and a cap that
-counts sessions. It reuses a path the engine already has. The template is
-literal, so it cannot collide with the board's templates. The read admission
-is one more row in the admission table, which is where kp0xx put the rule for
-the memory routes.
+counts sessions. It reuses the engine's replace. The one new rule is the clock
+restart, and it applies only to templates that set `replace_restarts_clock`,
+so no other template's order or backoff changes. The template is literal, so
+it cannot collide with the board's templates. The read admission is one more
+entry in the table RDR-264 defines.
 
 ## Alternatives Considered
 
@@ -516,17 +572,32 @@ running (`working`), whether a pane has focus (`seen`), or whether a Claude
 process is alive (`dead`). The engine cannot see the tmux pane, so it cannot
 derive those states. A hook is the only source with all of them.
 
+### Alternative 4: Append-only per-change rows, the reader keeps the newest
+
+Each change is a row with its own `seq`, under a 48-hour template, and the
+reader keeps the newest row per session. This needs no clock flag and keeps the
+wake (critic option b). Declined. Every change adds a row, so the cap must cover
+every change of every session over 48 hours. That count is not measured
+(inferred), and a cap set too low refuses the newest changes, the failure
+Alternative 1 already has. The reader also dedupes on every read.
+
+### Alternative 5: The panel polls the row
+
+The panel reads the row on a timer and needs no wake (critic option c).
+Declined. A timer sees a change only at its next read. A wait wakes on the
+commit (265-research-25), so the panel sees a change when it happens.
+
 ## Trade-offs
 
 ### Consequences
 
 - The panel reads the engine, not the laptop. A laptop that sleeps posts
   nothing. Its rows fade after 12 hours and drop after 48.
-- One row per session makes the cap a session count, per tenant. 500 live
-  sessions is far above a laptop's concurrent sessions. The reader assumes a
-  few dozen rows and reads them in one `rd`. One `rd` returns at most 300 rows
-  (265-research-26), so a cap of 500 cannot be read in one call. The session
-  count is an estimate, not a measurement.
+- One row per session makes the cap a session count, per tenant. 300 live
+  sessions is far above a laptop's concurrent sessions. The reader reads every
+  live row in one `rd`. One `rd` returns at most 300 rows
+  (265-research-26), so the cap is 300 (Technical Design). The session count
+  is an estimate, not a measurement.
 - The `board-read` admission table gains a third entry. It is one more place
   a wrong rule can admit too much, so the admission tests cover it.
 - A post costs the hook one detached process spawn per change. Phase 2 Step 4
@@ -539,9 +610,8 @@ derive those states. A hook is the only source with all of them.
   return time. Linux is untested. Fallback: a long-lived helper, not designed
   here.
 - **Two RDRs overwrite one admission rule.** RDR-264 and this RDR both edit
-  `BoardReadGuard` and the `AuthFilter` check. Mitigation: one shared table of
-  admitted subspaces, and whichever RDR lands second adds its rows to it.
-  Phase 1 Step 3 names the table.
+  `BoardReadGuard` and the `AuthFilter` check. Mitigation: this RDR amends the
+  RDR-264 Step 5 table and lands after it (Read admission).
 - **A dead session lingers up to 48 hours.** Mitigation: the reader fades a
   row past 12 hours and shows its age. A dead-pane clear is Phase 2.
 - **A wait longer than 48 hours drops off with no marker.** A row that expires
@@ -552,11 +622,18 @@ derive those states. A hook is the only source with all of them.
 - **`seen` is missing from the panel in Phase 1.** Mitigation: Phase 1 shows
   waiting without the seen split. Phase 2 adds the focus-hook post. Sam
   gave the go (265-research-23).
+- **Posts land out of order.** The engine keeps the last write, so a stale post
+  can land after a newer one. Mitigation: each post carries `seq`, and the
+  reader drops a row whose `seq` is lower than the highest it holds for that
+  session. Residual: a reader that starts after such a reorder can show the
+  stale row until the session's next change.
 
 ### Failure Modes
 
 - **Engine unreachable**: the detached post fails silently. The pane keeps its
   tmux state, and the panel shows the last row, then ages it out.
+- **Post fails**: `@cc_posted` keeps its old value; the helper retries at most
+  three times, and the next hook event reposts.
 - **Cap reached**: a post is refused and logged. The next change repairs the row.
 - **Token absent**: the post is skipped silently, as the mailbox hook does.
 - **Hook killed mid-post**: the row keeps its last value. The next change
@@ -567,8 +644,8 @@ derive those states. A hook is the only source with all of them.
 ### Prerequisites
 
 - nexus-kp0xx on develop (done, engine commit `1de72d4a2d`).
-- A decision on the admission table shared with RDR-264, before either RDR's
-  admission code lands.
+- RDR-264 Step 5 lands first. This RDR's Step 3 amends its admission table and
+  lands after it.
 
 ### Minimum Viable Validation
 
@@ -586,35 +663,55 @@ covered. This closes Assumption A1 for macOS.
 ### Phase 1: Engine, tests first
 
 Step 1: Template and registration. Test first: the template loads from the
-list; `session/state` resolves as a literal; the boot check passes (the claim
+list with `replace_restarts_clock` set, and the queue templates (`queue.yaml`,
+`aspects.yaml`) load with it unset; `session/state` resolves as a literal; the
+boot check passes (the claim
 log is 180 days by default, which exceeds 48 hours). The template's name goes
 on `TemplateRegistry.RESOURCE_TEMPLATE_PATHS`, which `TemplateDocLintTest`
 checks against the templates directory (265-research-33). RDR-264's notice
 template is on the same list.
 
-Step 2: Replace semantics. Test first, against real Postgres: two posts for one
-session leave one live row; a `wait` with a cursor from before the second post
-returns it (A3); a plain `out` with a changed body under the same nonce is
-refused; the 501st live session of one tenant is refused, the 500 before it are not,
-and a second tenant's post is accepted while the first is full (the cap is
-per tenant, 265-research-16).
+Step 2: Replace semantics. Test first, against real Postgres. Two posts for one
+session leave one live row. A live replace on a template with
+`replace_restarts_clock` sets `created_at` and `expires_at`: a `wait` parked
+with `since` at the cursor from before the replace wakes and returns the row
+(the signal at `TupleRepository.java:916`, 265-research-25). A replace 40 h
+after the first post leaves the row live 60 h after the first post. The test
+ages the first post's timestamps by SQL, with no sleep. The 47 h probe does
+not separate the two cases, since the first post expires at 48 h either way.
+A template without the flag keeps `created_at` and `expires_at` on a live
+replace. A plain `out` with a changed body under the same nonce is refused.
+The 301st live session of one tenant is refused, the 300 before it are not,
+and a second tenant's post is accepted while the first is full (the cap is per
+tenant, 265-research-16).
 
-Step 3: Read admission. Test first: `board-read` may `rd` and `wait` on
-`session/state` with no key pattern; it is refused `announce`, a write, any
-other subspace, and the notice subspaces (unless RDR-264 has added them to the
-shared table, which this step checks). Add the rows to the shared table.
+Step 3: Read admission, amending RDR-264 Step 5. Test first, on
+`BoardReadGuard`, `AuthFilter` and `TupleHandler`: `board-read` may `POST`
+`rd` and `wait` over `session/state` with no key pattern, and over each notice
+subspace with its project pattern. A `wait` mixing a notice subspace,
+`session/state` and `board/x` is refused with 403 naming `board-read`. A spec
+with `announce`, a write, `/rdp`, `/out` or `/in`, and a subspace outside the
+table, are refused. A third parked call by one bearer gets 429
+`BoardReadParkCap` (RDR-264). The `session/state` entry is added to RDR-264's
+table in one place.
 
 ### Phase 2: Hook, tests first
 
-Step 4: The state script posts on change only. Test first, with a real local
-listener on port 0: no post when the state is unchanged; one post when it
-changes; the script returns in under 50 ms with a listener that never answers,
-and the return time is recorded on the RDR; it exits 0 with no token.
+Step 4: The state script posts on change only, from each of its three write
+sites. Test first, with a real local listener on port 0 and a fake helper
+executable (Test Plan): no post when the state is unchanged; one post when it
+changes, from each site; a failed post leaves `@cc_posted` unchanged, and the
+next hook event reposts; a no-tmux run posts nothing; an unnamed session posts
+nothing; the hook exits 0 with no token. The test runs the hook with stdout and
+stderr as pipes, and the return time is recorded on the RDR (Performance
+Expectations).
 
 Step 5: The post helper. Test first: it is started with the perl setsid form
-(or `os.setsid` as the fallback), it sends the body in Step 2's shape with the
-nonce fixed to `state`, and its `nx` call is bounded at 5 s. A test starts the
-helper from a parent that is then killed by group, and asserts the row lands.
+(or `os.setsid` as the fallback) and stdio on `/dev/null`. It sends the Step 2
+body with the nonce fixed to `state` and `mode: "replace"`, over
+`POST /v1/tuples/out` with a 5 s socket timeout. It retries at most three times
+and sets `@cc_posted` only on a 2xx. A test against the real engine asserts that
+the row lands.
 
 Step 6: The seen post (Sam's go given, 265-research-23). Test first: the
 focus hook's seen event re-posts the row with `seen` true, and a second focus
@@ -622,7 +719,7 @@ event posts nothing new.
 
 ### Phase 3: Reader (labrun)
 
-The panel reads `rd` once for the whole subspace (a few dozen rows), then
+The panel reads `rd` once for the whole subspace (up to 300 rows), then
 `wait` for changes. It drops `clear` rows, fades rows older than 12 hours, and
 drops rows past retention. This phase is in labrun's repository, not nexus's.
 
@@ -643,7 +740,8 @@ census (inferred, not read).
 
 ### New Dependencies
 
-None. The post helper is stdlib Python, as the mailbox hook is.
+None beyond the standard library. The post helper is stdlib Python and imports
+no sibling helper (265-research-32).
 
 ## Test Plan
 
@@ -652,9 +750,13 @@ None. The post helper is stdlib Python, as the mailbox hook is.
 - Shell test of the state script with a real listener on port 0. The test
   asserts at least one post in the change case, so an unwired post cannot pass
   as no post.
-- Detach test: a helper started with the perl setsid form survives the kill of
-  its parent's process group, and a `nohup ... &` control does not (the spike
-  of 265-research-15, kept as a test).
+- Detach test, deterministic: a fake executable, named by an environment
+  variable the hook reads only in tests, records its session id and where fds
+  0 to 2 point, then blocks until the test releases it. The test asserts that
+  the session id differs from the hook's and that fds 0 to 2 are `/dev/null`.
+  The hook must exit while the fake is blocked. A hook that waited would never
+  exit, and the test's timeout fails it. The group-kill result stays the
+  spike's (265-research-15); no wall-clock or `nohup` control test is added.
 - Admission tests on both `AuthFilter` and `TupleHandler` (Phase 1 Step 3).
 - A non-vacuity check: the Phase 2 test fails if the script posts on an
   unchanged state.
@@ -670,21 +772,25 @@ time.
 ### Performance Expectations
 
 Expected, not measured: a hook returns in under 50 ms when the post is
-detached. The detached post completes within its 5 s bound. Both are checked
-in Phase 2 Steps 4 and 5.
+detached. Phase 2 Step 4 records the measured return time on this RDR. The
+test asserts that the hook exits while the fake helper is blocked, not a
+wall-clock bound. The detached post's 5 s bound is the helper's socket timeout
+(Step 5).
 
 ## Finalization Gate
 
 ### Contradiction Check
 
-Gap 5 says `seen` is missing; the Phase 1 design shows waiting without the
-seen split. That is consistent: the gap is named, and Phase 1 does not close
-it. The retention wording in Alternative 1 and the design agree.
+Gap 5 says `seen` is missing. Phase 1 posts the seen value the final block
+already knows, so a turn that ends in the focused pane posts `seen` true. The
+focus-hook step that Gap 5 needs is Phase 2, and the gap stays named until then.
+The retention wording in Alternative 1 and the design agree.
 
 ### Assumption Verification
 
-A1 is closed for macOS by the spike (265-research-15). A2 is assumed. A3 to
-A5 are inferred, and A6 is documented. Each open one has a test or a Phase 2
+A1 is closed for macOS by the spike (265-research-15). A2 is assumed. A3 is
+refuted (265-research-24, -25), and the design changes it. A4 and A5 are
+inferred, and A6 is documented. Each open one has a test or a Phase 2
 measurement that decides it. The research entries carry the classes.
 
 ### API Verification
@@ -693,11 +799,14 @@ The replace path, the literal resolution, the admission rule and the
 template loader were read from source (265-research-5, -6, -8, -14). The
 hook's call bounds were read from `mailbox_drain.py` (265-research-10). The
 per-tenant cap was read from `enforceMaxLiveRows` (265-research-16). The
-detach form was measured on macOS (265-research-15, -18).
+detach form was measured on macOS (265-research-15, -18). The replace field,
+the stats routes, the template list test and the state script's write sites
+were read (265-research-24 to -34).
 
 ### Scope Verification
 
-One consumer (the midnite panel), one template, one admission row, one hook.
+One consumer (the midnite panel), one template, one template field, one
+admission entry in RDR-264's table, one hook and one helper.
 The `seen` post and the dead-pane clear are Phase 2, outside Phase 1. The
 faded-row display is in the reader (Phase 3), outside this nexus RDR.
 
@@ -707,20 +816,22 @@ faded-row display is in the reader (Phase 3), outside this nexus RDR.
   in both modes. The laptop's post path in cloud mode was not read (inferred).
 - **Brief check.** Consumers: the labrun panel, through `rd` and `wait`; no
   other nexus code reads the subspace. Final order: the panel orders rows by
-  `since` in its own code, after its own filter. Bounds: `max_live_rows` 500
-  per tenant against that tenant's session count; the reader reads a few dozen
-  rows in one `rd`; the detached post has no shared pool. State: the
-  only shared state is the tmux pane option, written by the script and read
-  by the script's own comparison; no cache in the engine, and a replace resets
-  the row itself.
+  `since` in its own code, after its own filter. Bounds: `max_live_rows` 300
+  per tenant, the default read cap (265-research-26); the reader reads every
+  live row in one `rd`; the detached post has no shared pool. State: the tmux
+  pane options `@cc_state` and `@cc_posted` are written by the script and the
+  helper, and the script's own comparison reads them; no cache in the engine,
+  and a live replace on a flagged template sets the row's clock itself.
 - **Recorded beside the design.** The tenant token is the security boundary.
   No row is trusted beyond the tenant (see "Writes from the hook are not
   refused").
 
 ### Proportionality
 
-One literal template, one admission row, one hook change, one helper. The
-design adds no tuple semantics, no notices and no new table.
+One literal template, one template field that a live replace reads, one
+admission entry, one hook change and one helper. The field is the one new tuple
+rule, and it applies to one template. The design adds no notices and no new
+table.
 
 ## References
 
