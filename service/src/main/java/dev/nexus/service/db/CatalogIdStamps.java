@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 package dev.nexus.service.db;
 
+import dev.nexus.service.datamove.Gate3;
 import org.jooq.DSLContext;
 import org.jooq.Field;
 import org.jooq.impl.DSL;
@@ -48,6 +49,14 @@ final class CatalogIdStamps {
     }
 
     /**
+     * {@link #keep(Field, Field, Field)} from gate 3 (RDR-229 P4.1 A3b, nexus-p2m1x.35): every row carries its id, the NOT VALID CHECK is validated, and the
+     * row's own name column is gone after P4.1, so the id is kept as it stands and no name is read. Before gate 3 it is the form above.
+     */
+    static Field<Long> keep(Field<Long> id, Field<String> tenant, Field<String> name, Gate3 gate3) {
+        return keep(id, tenant, name);
+    }
+
+    /**
      * True when {@code tumbler} is a live (not tombstoned) document of {@code tenant}. An update resolves the target
      * collection's id only after this answers true: an update of an unknown or tombstoned tumbler stays a no-op (0 rows)
      * whatever collection it names, as it was before the dual write, never the typed 422 for an unregistered one.
@@ -72,10 +81,20 @@ final class CatalogIdStamps {
         return id;
     }
 
+    /** {@link #keepDocumentId()} for a caller that holds the gate: from gate 3 the id as it stands. */
+    static Field<Long> keepDocumentId(Gate3 gate3) {
+        return keepDocumentId();
+    }
+
     /** {@code catalog_documents.physical_collection_id} for an UPDATE that does not name {@code physical_collection}. */
     static Field<Long> keepDocumentId() {
         return keep(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CATALOG_DOCUMENTS.TENANT_ID,
             CATALOG_DOCUMENTS.PHYSICAL_COLLECTION);
+    }
+
+    /** {@link #keepAspectId()} for a caller that holds the gate: from gate 3 the id as it stands. */
+    static Field<Long> keepAspectId(Gate3 gate3) {
+        return keepAspectId();
     }
 
     /** {@code document_aspects.collection_id} for an UPDATE that does not name {@code collection}. */
@@ -83,9 +102,19 @@ final class CatalogIdStamps {
         return keep(DOCUMENT_ASPECTS.COLLECTION_ID, DOCUMENT_ASPECTS.TENANT_ID, DOCUMENT_ASPECTS.COLLECTION);
     }
 
+    /** {@link #keepHighlightId()} for a caller that holds the gate: from gate 3 the id as it stands. */
+    static Field<Long> keepHighlightId(Gate3 gate3) {
+        return keepHighlightId();
+    }
+
     /** {@code document_highlights.collection_id} for an UPDATE that does not name {@code collection}. */
     static Field<Long> keepHighlightId() {
         return keep(DOCUMENT_HIGHLIGHTS.COLLECTION_ID, DOCUMENT_HIGHLIGHTS.TENANT_ID, DOCUMENT_HIGHLIGHTS.COLLECTION);
+    }
+
+    /** {@link #keepSupersededId()} for a caller that holds the answer of {@link RegistryIdOnly#now}: when it is true, the id as it stands. */
+    static Field<Long> keepSupersededId(boolean idOnly) {
+        return keepSupersededId();
     }
 
     /**
@@ -118,6 +147,14 @@ final class CatalogIdStamps {
         ctx.update(CHUNK_ORPHANED_AT).set(CHUNK_ORPHANED_AT.COLLECTION_ID, id)
             .where(CHUNK_ORPHANED_AT.TENANT_ID.eq(tenant)).and(CHUNK_ORPHANED_AT.COLLECTION.eq(collection))
             .and(CHUNK_ORPHANED_AT.COLLECTION_ID.isDistinctFrom(id)).execute();
+    }
+
+    /**
+     * {@link #repairCascadedIds(DSLContext, String, String, Long)} for a caller that holds the gate: from gate 3 there is no cascade by name
+     * to repair (the rows are keyed by id, and {@link #repairCascadedIdsFrom} is the repair of a move), so it writes nothing.
+     */
+    static void repairCascadedIds(DSLContext ctx, String tenant, String collection, Long id, Gate3 gate3) {
+        repairCascadedIds(ctx, tenant, collection, id);
     }
 
     /**
