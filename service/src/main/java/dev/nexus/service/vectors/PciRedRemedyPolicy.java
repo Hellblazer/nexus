@@ -49,7 +49,7 @@ import dev.nexus.service.db.PgSession;
  * <ul>
  *   <li>The tests' red comes from a weak build (m 4, ef_construction 8). Production's index was built at the defaults and stayed red
  *       after its REINDEX, so the fixture does not model production's failure. The default-path test runs the rebuild at 32/200 on
- *       8000 rows, where the planner does not use the index, so it asserts the rollback (to 16/64, which reads green on that fixture), a second test the hold when the earlier
+ *       8000 rows, where the planner does not use the index, so it asserts the rollback (to 16/64, which reads green on most builds of that fixture; a red read is held, which the test accepts), a second test the hold when the earlier
  *       parameters stay red; the tests that assert a cure rebuild at 16/100. What is unmeasured is a cure at 32/200. Planner use at 32/200 (ef 600, the canary's own EXPLAIN check,
  *       synthetic data): used at 50,000 rows at 768 and 1024 dimensions and at 110,000 rows at 1024; not used at 20,000 rows at
  *       either dimension nor at 110,000 rows at 768. 16/64 is used at all six. Between 20,001 and about 49,999 rows the planner's choice is unmeasured (the sizes run are
