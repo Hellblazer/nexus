@@ -691,16 +691,16 @@ public final class CompletionCheck {
 
     /**
      * As above, with the P4.1 changesets that wait for a boot after the drop move supplied by {@code p41} ({@link P41RestartChangesets#resource()} in
-     * production; a test passes its own list).
+     * production; a test passes its own list). It reads {@link #ENGINE_START}, as production does: a test of another start passes it to the form below.
      */
     static Result evaluate(DSLContext ctx, ReadSet readSet, Gate3Source gate3, ViolatorCounter counter,
                            List<java.util.function.Predicate<DSLContext>> gate3Extras, LatchWriter latchWriter,
                            java.util.function.Supplier<Set<String>> p35b, java.util.function.Supplier<Set<String>> p41) {
-        return evaluate(ctx, readSet, gate3, counter, gate3Extras, latchWriter, p35b, p41, Instant.MIN);
+        return evaluate(ctx, readSet, gate3, counter, gate3Extras, latchWriter, p35b, p41, ENGINE_START);
     }
 
     /**
-     * As above, with the instant this engine started supplied ({@link #ENGINE_START} in production; {@link Instant#MIN} when a test does not say, which reads
+     * As above, with the instant this engine started supplied ({@link #ENGINE_START} in production; a test passes {@link Instant#MIN} to read
      * every completion as one this engine has not yet applied the changesets of).
      */
     static Result evaluate(DSLContext ctx, ReadSet readSet, Gate3Source gate3, ViolatorCounter counter,

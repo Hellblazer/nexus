@@ -108,4 +108,32 @@ class P41RestartIntegrationTest {
         assertThat(p41.listed()).isZero();
         assertThat(p41.pending()).isFalse();
     }
+
+    /**
+     * The production input of the restart read (nexus-p2m1x.35, fix round 3: review S2, critic S5): {@link CompletionCheck#evaluate} with a supplied P4.1 list
+     * reads {@link CompletionCheck#ENGINE_START}, the JVM's start. A drop move that completed BEFORE this engine started was seen by the boot that
+     * ran Liquibase, so a restart cannot help: nothing is pending, whatever is unrecorded. Passing {@code Instant.MIN} there would ask for a restart for ever
+     * (the changeset that cannot run keeps the request alive), and no test that supplies its own start would notice.
+     */
+    @Test
+    void aDropMoveThatCompletedBeforeThisEnginesStart_isNeverPending_throughTheProductionOverload() {
+        String unapplied = "p41-restart-test-never-applied";
+        OffsetDateTime beforeStart = OffsetDateTime.ofInstant(CompletionCheck.ENGINE_START.minusSeconds(3600), java.time.ZoneOffset.UTC);
+        ctx.deleteFrom(DATA_MOVES).where(DATA_MOVES.LABEL.eq(P41DropMove.LABEL)).execute();
+        try {
+            ctx.insertInto(DATA_MOVES).set(DATA_MOVES.LABEL, P41DropMove.LABEL).set(DATA_MOVES.TEMPLATE, NameKeyDropMove.TEMPLATE)
+                .set(DATA_MOVES.DRIVING_SCHEMA, NameKeyDropMove.DRIVING_SCHEMA).set(DATA_MOVES.DRIVING_TABLE, NameKeyDropMove.DRIVING_TABLE)
+                .set(DATA_MOVES.CHUNK_SIZE, NameKeyDropMove.CHUNK_SIZE).set(DATA_MOVES.SLEEP_MS, NameKeyDropMove.SLEEP_MS)
+                .set(DATA_MOVES.STATEMENT_TIMEOUT_MS, NameKeyDropMove.STATEMENT_TIMEOUT_MS).set(DATA_MOVES.VERIFICATION, NameKeyDropMove.VERIFICATION)
+                .set(DATA_MOVES.ON_COMPLETE, "not read here").set(DATA_MOVES.CHANGESET_ID, P41DropMove.changesetId("9.9.9-restart-engine-start"))
+                .set(DATA_MOVES.COMPLETED_AT, beforeStart).execute();
+            var p41 = CompletionCheck.evaluate(ctx, CompletionCheck.ReadSet.boot(), CompletionCheck.Gate3Source.NOT_INSTALLED, CompletionCheck.DIRECT,
+                List.of(), CompletionCheck.LatchWriter.NONE, P35bChangesets.resource(), () -> Set.of(unapplied)).rename().p41();
+            assertThat(p41.dropMoveComplete()).as("non-vacuity: the drop move is complete").isTrue();
+            assertThat(p41.missing()).as("non-vacuity: a listed changeset is unapplied").containsExactly(unapplied);
+            assertThat(p41.pending()).as("it completed before this JVM started: the boot that ran Liquibase has seen it").isFalse();
+        } finally {
+            ctx.deleteFrom(DATA_MOVES).where(DATA_MOVES.LABEL.eq(P41DropMove.LABEL)).execute();
+        }
+    }
 }

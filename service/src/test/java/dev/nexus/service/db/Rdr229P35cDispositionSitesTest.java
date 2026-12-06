@@ -66,11 +66,13 @@ class Rdr229P35cDispositionSitesTest {
         Set<String> retiredSeen = new java.util.HashSet<>();
         Map<String, List<String>> sources = new HashMap<>();
         List<String> unswitched = new ArrayList<>();
+        int visited = 0;
         for (String l : Files.readAllLines(RES.resolve("p35c-java-reader-census.tsv"))) {
             if (!l.startsWith("service/")) continue;
             String[] c = l.split("\t");
             String file = c[0].substring(c[0].lastIndexOf('/') + 1, c[0].length() - 5);
             if (!FILES.contains(file)) continue;
+            visited++;
             String[] d = disposition.get("db/" + file + ".java " + c[2] + " " + c[4] + "\t" + c[3]);
             assertThat(d).as("a disposition for " + l).isNotNull();
             if (!d[3].equals("id") || !named.contains("db/" + file + ".java " + c[2] + " " + c[4] + "\t" + c[3])) continue;
@@ -89,6 +91,10 @@ class Rdr229P35cDispositionSitesTest {
             if (!readsThroughTheGate(lines, Integer.parseInt(c[1]))) unswitched.add(site);
         }
         assertThat(retiredSeen).as("every retired site names an id-group census line of these files").isEqualTo(retiredSites);
+        // Non-vacuity of the whole sweep (review 0d32958a77 S1, critic S4): the census lines of these files, each asserted above to have a disposition. 75 measured at the
+        // combined tree, the floor just under it (Sam's ruling stageb-shrink-floors); a changed path or prefix that skips every line fails here instead of passing over nothing.
+        // This is the number of lines visited, not the id-group clause the ruling removed (no id-group line is left).
+        assertThat(visited).as("census lines of these files visited (each must have a disposition)").isGreaterThanOrEqualTo(74);
         // the retired sites: 29 (11 and 18) of the id-group lines at the base, 3 on 0dc6a1ea4e (DepartedWriterSpans' string aliases of its derived tables), none on the
         // stage B merge tree, where the A3b chunk branch renamed those aliases; the file keeps its mechanism and its header, and the equality above holds it to its rows
         // (ruling stageb-shrink-floors, Sam 2026-12-06)
