@@ -47,8 +47,8 @@ class P41DropMoveBootIntegrationTest {
                 }
                 assertThat(PgCatalogProbes.columnExists(ctx, "nexus", "chunks", "collection")).as("non-vacuity: the store is pre-drop").isTrue();
 
-                // the move as the engine leaves it: the row is registered, and the production worker (the finisher of an engine that declares stage B, which the stopped
-                // engine's Main does not yet: Builds is wired at the combine) runs the REAL on_complete and writes completed_at in the one transaction
+                // the move as the engine leaves it: the row is registered, and the production worker (the finisher of an engine that declares stage B: this test builds
+                // it by hand, with Builds(true, true); the engine's own factory is MainDataMoveWorkerBuildsTest's) runs the REAL on_complete and writes completed_at in the one transaction
                 assertThat(P41DropMove.registerIfAbsent(ctx, "p41-boot-it")).isTrue();
                 completeThroughTheWorker(store.admin(), store.installer(), ctx);
                 assertThat(ctx.select(DATA_MOVES.COMPLETED_AT).from(DATA_MOVES).where(DATA_MOVES.LABEL.eq(P41DropGuard.LABEL)).fetchOne(0)).as("completed by the worker").isNotNull();

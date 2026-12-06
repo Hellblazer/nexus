@@ -892,14 +892,25 @@ public final class Main {
      * Starts the data-move worker, or returns null when it cannot start. Any failure here is logged and swallowed: the
      * engine serves whether or not a move can run, and every registered move then shows as not worked.
      */
-    private static dev.nexus.service.datamove.DataMoveWorker startDataMoveWorker(
+    static dev.nexus.service.datamove.DataMoveWorker startDataMoveWorker(
             dev.nexus.service.db.AdminConnection admin, dev.nexus.service.db.DmlUtilsInstaller installer,
             String engineApplicationName, boolean singletonLockHeld) {
+        // the same declaration the drop pass gets (RDR-229 P4.1 fix round 2): the worker grants the drop move's on_complete its setting only on a declared build
+        return startDataMoveWorker(admin, installer, engineApplicationName, singletonLockHeld,
+            dev.nexus.service.datamove.DataMoveWorker.Settings.fromEnv(System::getenv), dev.nexus.service.datamove.NamePathRetired.builds());
+    }
+
+    /**
+     * The engine's worker factory with its schedule and its build declaration supplied: what {@link #startDataMoveWorker(dev.nexus.service.db.AdminConnection,
+     * dev.nexus.service.db.DmlUtilsInstaller, String, boolean)} calls with the environment's settings and {@code NamePathRetired.builds()}. A test boots the worker through
+     * here with a fast schedule and a declared build (fix round 3: the worker's half of the drop move's gate has a behaviour test, not a text pin).
+     */
+    static dev.nexus.service.datamove.DataMoveWorker startDataMoveWorker(
+            dev.nexus.service.db.AdminConnection admin, dev.nexus.service.db.DmlUtilsInstaller installer,
+            String engineApplicationName, boolean singletonLockHeld, dev.nexus.service.datamove.DataMoveWorker.Settings settings,
+            dev.nexus.service.datamove.P41DropPass.Builds builds) {
         try {
-            var worker = dev.nexus.service.datamove.DataMoveWorker.create(admin, installer,
-                dev.nexus.service.datamove.DataMoveWorker.Settings.fromEnv(System::getenv), engineApplicationName, singletonLockHeld,
-                // the same Builds the drop pass gets (RDR-229 P4.1 fix round 2): the worker grants the drop move's on_complete its setting only on a declared build
-                dev.nexus.service.datamove.NamePathRetired.builds());
+            var worker = dev.nexus.service.datamove.DataMoveWorker.create(admin, installer, settings, engineApplicationName, singletonLockHeld, builds);
             worker.start();
             return worker;
         } catch (VirtualMachineError e) {

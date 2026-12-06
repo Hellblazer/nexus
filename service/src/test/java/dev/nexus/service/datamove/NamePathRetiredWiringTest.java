@@ -12,9 +12,10 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 
 /**
- * RDR-229 P4.1 (nexus-p2m1x.35, review 7f85e7be7f S1): what the engine tells {@link P41DropPass} about itself must be true. {@code Main} passes the build
- * constants {@link NamePathRetired#PRESENT} and {@link NamePathRetired#B3_PRESENT} and never a literal, and each constant is true only while the tests that
- * prove it exist in the tree and are not disabled:
+ * RDR-229 P4.1 (nexus-p2m1x.35, review 7f85e7be7f S1): what the engine tells {@link P41DropPass} about itself must be true. The build constants
+ * {@link NamePathRetired#PRESENT} and {@link NamePathRetired#B3_PRESENT} reach the pass and the worker as one {@link NamePathRetired#builds()} ({@code Main}
+ * passes it to both: {@code MainDataMoveWorkerBuildsTest} proves the worker's half by behaviour), and each constant is true only while the tests that
+ * prove it exist in the tree and can run:
  * <ul>
  *   <li>{@code PRESENT}: {@code Rdr229NamePathRetiredPinTest} (the pin on the census) and {@code Rdr229ByIdRoutingRunsNoNameKeptFunctionIntegrationTest}
  *       (the post-step-2 routing run), plus the post-step-2 and post-step-5 boot ITs;</li>
@@ -23,7 +24,6 @@ import org.junit.jupiter.api.Test;
  */
 class NamePathRetiredWiringTest {
 
-    private static final Path MAIN = Path.of("src/main/java/dev/nexus/service/Main.java");
     private static final Path TESTS = Path.of("src/test/java");
 
     static final List<String> PRESENT_PROOFS = List.of("Rdr229NamePathRetiredPinTest", "Rdr229ByIdRoutingRunsNoNameKeptFunctionIntegrationTest",
@@ -38,39 +38,45 @@ class NamePathRetiredWiringTest {
         }
     }
 
+    /** What keeps a test class from running (or from proving anything) in the union and in CI's default run; the pom's {@code test.excluded.groups} default is integration and measurement. */
+    static final List<String> NEVER_RUNS = List.of("@Disabled", "@EnabledIf", "@DisabledIf", "@EnabledOn", "@DisabledOn", "@EnabledFor", "@DisabledFor",
+        "assumeTrue(", "assumeFalse(", "Assumptions.", "@Tag(\"integration\")", "@Tag(\"measurement\")");
+
+    /**
+     * Owner: the RDR-229 P4.1 lane (nexus-p2m1x.35). The incident it answers: review 7f85e7be7f S1, a constant that said "stage B is present" with no test proving
+     * it, and review 0d32958a77 S4, a proof class that this check passed while it could not run. It stays an enforcing check, not a report: it guards a build
+     * constant the irreversible drop reads, and it only ever fails while that constant is true. A proof class counts when it is in the tree, nothing in it turns it
+     * off or excludes it from the default run ({@link #NEVER_RUNS}), and it holds at least one test and one assertion.
+     */
+    /** Why {@code src} does not count as a proof: empty when it does. */
+    static List<String> whyItDoesNotCount(String src) {
+        List<String> why = new java.util.ArrayList<>();
+        for (String off : NEVER_RUNS) {
+            if (src.contains(off)) why.add("contains " + off);
+        }
+        if (!java.util.regex.Pattern.compile("@(Test|ParameterizedTest)\\b").matcher(src).find()) why.add("holds no test");
+        if (!java.util.regex.Pattern.compile("assertThat\\(|assertEquals\\(|assertTrue\\(|assertThrows\\(|assertThatThrownBy\\(").matcher(src).find()) why.add("asserts nothing");
+        return why;
+    }
+
     private static void requireProofs(String constant, List<String> classes) throws IOException {
         for (String c : classes) {
             String src = source(c);
             assertThat(src).as(constant + " is true, so " + c + " must be in the tree").isNotNull();
-            assertThat(src).as(c + " proves " + constant + " and must not be disabled").doesNotContain("@Disabled");
+            assertThat(whyItDoesNotCount(src)).as(c + " proves " + constant + " and must run and assert").isEmpty();
         }
-    }
-
-    /** The text of the call that starts with {@code opening} in {@code main}: from it to its balanced closing parenthesis. */
-    private static String callText(String main, String opening) {
-        int at = main.indexOf(opening);
-        assertThat(at).as("Main contains " + opening).isGreaterThanOrEqualTo(0);
-        int open = main.indexOf('(', at + opening.length() - 1);
-        int depth = 0;
-        for (int i = open; i < main.length(); i++) {
-            char c = main.charAt(i);
-            if (c == '(') depth++;
-            else if (c == ')' && --depth == 0) return main.substring(at, i + 1);
-        }
-        throw new AssertionError("unbalanced call at " + opening);
     }
 
     @Test
-    void mainPassesTheOneBuildsToThePassAndToTheWorkerNeverALiteral() throws IOException {
-        String main = Files.readString(MAIN);
-        assertThat(main).as("Main builds no Builds of its own: the one source is NamePathRetired.builds()")
-            .doesNotContain("Builds(").doesNotContain("P41DropPass.Builds");
-        String pass = callText(main, "P41DropPass.startForEngine(");
-        String worker = callText(main, "DataMoveWorker.create(");
-        assertThat(pass).as("the drop pass gets the build's declaration").contains("NamePathRetired.builds()");
-        assertThat(worker).as("the worker gets the SAME declaration, through the six-argument create").contains("NamePathRetired.builds()")
-            .doesNotContain("true").doesNotContain("false");
-        assertThat(main.split("NamePathRetired\\.builds\\(\\)", -1).length - 1).as("exactly the pass and the worker read it").isEqualTo(2);
+    void theProofCheckRefusesWhatCannotRunOrProveNothing() {
+        String good = "class X { @Test void t() { assertThat(1).isEqualTo(1); } }";
+        assertThat(whyItDoesNotCount(good)).as("non-vacuity: a class that runs and asserts counts").isEmpty();
+        assertThat(whyItDoesNotCount(good.replace("@Test", "@EnabledIfSystemProperty(named=\"x\", matches=\"y\") @Test"))).isNotEmpty();
+        assertThat(whyItDoesNotCount(good.replace("@Test", "@Tag(\"integration\") @Test"))).isNotEmpty();
+        assertThat(whyItDoesNotCount(good.replace("assertThat(1)", "assumeTrue(false); assertThat(1)"))).isNotEmpty();
+        assertThat(whyItDoesNotCount(good.replace("@Test", "@Disabled @Test"))).isNotEmpty();
+        assertThat(whyItDoesNotCount(good.replace("@Test", ""))).as("no test").contains("holds no test");
+        assertThat(whyItDoesNotCount(good.replace("assertThat(1).isEqualTo(1)", ""))).as("no assertion").contains("asserts nothing");
     }
 
     @Test
