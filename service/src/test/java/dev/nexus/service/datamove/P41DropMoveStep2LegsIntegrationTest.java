@@ -59,10 +59,11 @@ import java.util.regex.Pattern;
  *       VALID (the name column the function would probe is gone: the answer is a refusal in words that names the CHECK, not 42703).</li>
  * </ul>
  *
- * <p>TODO (stage B, P4.0, nexus-p2m1x.34; owner linda, G0): the guard says WHICH functions still name a dropped column, not that nothing calls them.
- * What keeps calls away from them until step 5 is the by-id routing of the engine's readers. Stage B's integration test proves that a byId route
- * invokes none of these functions; its class name is cited here when linda sends it, before Phase C merges. Until then this guard is the half that
- * can be proved from the schema.
+ * <p>The guard says WHICH functions still name a dropped column, not that nothing calls them. What keeps calls away from them until step 5 is the
+ * by-id routing of the engine's readers, which stage B (P4.0, nexus-p2m1x.34) proves in
+ * {@code dev.nexus.service.Rdr229ByIdRoutingRunsNoNameKeptFunctionIntegrationTest}: it reads the same 41 rows of
+ * {@code rdr229/p35b-reader-dispositions.tsv}, counts their calls with {@code track_functions=all}, and runs a second pass with the 41 renamed away
+ * to catch SQL bodies inlined into a caller. This guard is the half that can be proved from the schema; that test is the other half.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class P41DropMoveStep2LegsIntegrationTest {
