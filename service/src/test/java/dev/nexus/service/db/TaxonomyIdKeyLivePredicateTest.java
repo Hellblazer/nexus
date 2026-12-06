@@ -4,6 +4,8 @@ package dev.nexus.service.db;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import dev.nexus.service.P31CheckReplay;
+import dev.nexus.service.PgCatalogProbes;
 import dev.nexus.service.PgContainerHelper;
 import dev.nexus.service.datamove.BootedSchema;
 import dev.nexus.service.datamove.Gate3;
@@ -45,11 +47,17 @@ class TaxonomyIdKeyLivePredicateTest {
     private static final String LIVE = "docs__sbtaxlpa__minilm-l6-v2-384__v1";
     private static final String TOMB = "docs__sbtaxlpb__minilm-l6-v2-384__v1";
     private static final String SUCC = "docs__sbtaxlpc__minilm-l6-v2-384__v1";
+    /** A collection that holds the chunk a projection is filed from. */
+    private static final String SRC = "docs__sbtaxlpd__minilm-l6-v2-384__v1";
+    private static final String CHECK = "catalog_collections_superseded_by_id_check";
 
     private PostgreSQLContainer<?> pg;
     private HikariDataSource ds;
     private long liveTopic;
     private long tombTopic;
+    private long tombId;
+    private long succId;
+    private String chash;
 
     @BeforeAll
     void start() throws Exception {
@@ -69,9 +77,14 @@ class TaxonomyIdKeyLivePredicateTest {
             try (Connection su = pg.createConnection("")) {
                 DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
                 // registered in this order: TOMB's id is the higher, so a tie between the two rows goes to the tombstone
-                for (String c : List.of(LIVE, TOMB, SUCC)) {
+                for (String c : List.of(LIVE, TOMB, SUCC, SRC)) {
                     PgContainerHelper.insertCollection(ctx, T, c);
                 }
+                chash = Chash.ofText(T + "-d1").toHex();
+                PgContainerHelper.insertChunks(ctx, T, SRC, List.of(chash), List.of("one"), List.of(new float[384]),
+                    List.of(java.util.Map.<String, Object>of()));
+                tombId = idOf(ctx, TOMB);
+                succId = idOf(ctx, SUCC);
             }
             CollectionRegistry.shared().evictTenant(T);
             var repo = new TaxonomyRepository(scope);
@@ -131,5 +144,137 @@ class TaxonomyIdKeyLivePredicateTest {
             .as("the batch read resolves the label the same way").containsExactly(11);
         assertThat(centroids.getByCollection(T, LIVE)).extracting(CentroidRecord::topicId).containsExactly(liveTopic);
         assertThat(centroids.count(T, LIVE)).isEqualTo(1);
+    }
+
+    // -- the registry CHECK that is present but NOT VALID ----------------------------------------------------------------
+
+    /**
+     * The CHECK is there but not validated (the state a skip-upgrade install sits in until the stamp has run): it does not yet say that
+     * {@code superseded_by_id} alone names a tombstone, so the predicate stays two-column even with the latch held. Dropping the
+     * {@code convalidated} condition of the probe makes this read the tombstone.
+     */
+    @Timeout(300)
+    @org.junit.jupiter.api.Test
+    void aNotValidCheckDoesNotMakeTheIdColumnAloneTheLivePredicate() {
+        su(ctx -> addCheck(ctx, false));
+        try {
+            var key = new TaxonomyIdKey(() -> true);
+            assertThat(render(key)).as("two-column: superseded_by is still read").contains("\"superseded_by\"");
+            var scope = new TenantScope(ds);
+            assertThat(new TaxonomyRepository(scope, () -> true).getAllTopics(T, LIVE)).extracting(m -> m.get("id"))
+                .as("the live row's topic").containsExactly(liveTopic);
+            assertThat(new TaxonomyCentroidRepository(scope, () -> true).getByCollection(T, LIVE)).extracting(CentroidRecord::topicId)
+                .containsExactly(liveTopic);
+        } finally {
+            su(TaxonomyIdKeyLivePredicateTest::dropCheck);
+        }
+    }
+
+    // -- latch held and CHECK validated: the column-free form --------------------------------------------------------------
+
+    /**
+     * The one branch where the id column alone is the predicate: the latch holds AND the CHECK is validated. The tombstone carries its
+     * successor's id (a validated CHECK allows nothing else). Asserted on the rendered predicate (no {@code superseded_by} in it) and on
+     * the cache: once chosen, the instance stays column-free after the CHECK goes, while a fresh instance reads the column again; the latch
+     * alone, or the CHECK alone, does not choose it.
+     */
+    @Timeout(300)
+    @org.junit.jupiter.api.Test
+    void theColumnFreeFormIsChosenWhenTheLatchHoldsAndTheCheckIsValidatedAndIsRemembered() {
+        su(ctx -> {
+            setTombstoneSuccessorId(ctx, succId);
+            addCheck(ctx, true);
+        });
+        try {
+            var latched = new TaxonomyIdKey(() -> true);
+            var unlatched = new TaxonomyIdKey(Gate3.never());
+            assertThat(render(unlatched)).as("a validated CHECK without the latch: still two-column").contains("\"superseded_by\"");
+            assertThat(render(latched)).as("latch + validated CHECK: the id column alone").doesNotContain("\"superseded_by\"")
+                .contains("superseded_by_id");
+            var scope = new TenantScope(ds);
+            assertThat(new TaxonomyRepository(scope, () -> true).getAllTopics(T, LIVE)).extracting(m -> m.get("id"))
+                .containsExactly(liveTopic);
+
+            su(ctx -> {
+                dropCheck(ctx);
+                setTombstoneSuccessorId(ctx, null);
+            });
+            assertThat(render(latched)).as("remembered: the instance stays column-free once chosen").doesNotContain("\"superseded_by\"");
+            assertThat(render(new TaxonomyIdKey(() -> true))).as("a fresh instance sees no CHECK again").contains("\"superseded_by\"");
+        } finally {
+            su(ctx -> {
+                dropCheck(ctx);
+                setTombstoneSuccessorId(ctx, null);
+            });
+        }
+    }
+
+    // -- the tombstone tests of the readers ----------------------------------------------------------------------------------
+
+    /** A projection onto a name-only tombstone's topic is skipped as one onto a superseded collection; one onto the live row's topic is not. */
+    @Timeout(300)
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aProjectionOntoANameOnlyTombstonesTopicIsSkipped(boolean latched) {
+        var repo = new TaxonomyRepository(new TenantScope(ds), latched ? () -> true : Gate3.never());
+
+        assertThat(repo.assignTopic(T, chash, tombTopic, "projection", 0.9, SRC, TS)).as("the tombstone's topic: skipped").isFalse();
+        assertThat(repo.assignTopic(T, chash, liveTopic, "projection", 0.9, SRC, TS)).as("the live row's topic: written").isTrue();
+    }
+
+    /** A name-only tombstone's centroids are not foreign to another collection; the live row's are. */
+    @Timeout(300)
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aNameOnlyTombstonesCentroidsAreNotForeign(boolean latched) {
+        var centroids = new TaxonomyCentroidRepository(new TenantScope(ds), latched ? () -> true : Gate3.never());
+
+        assertThat(centroids.getForeignCentroids(T, SUCC)).extracting(CentroidRecord::topicId)
+            .as("outside the successor: the live row's centroid, not the tombstone's").containsExactly(liveTopic);
+    }
+
+    // -- helpers -------------------------------------------------------------------------------------------------------------
+
+    private void su(java.util.function.Consumer<DSLContext> work) {
+        try (Connection c = pg.createConnection("")) {
+            work.accept(DSL.using(c, SQLDialect.POSTGRES));
+        } catch (java.sql.SQLException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * The registry CHECK as the migration adds it (vectors-068-19, replayed): NOT VALID, then validated in the same changeset when no row violates
+     * it. So the name-only tombstone keeps it NOT VALID, and a tombstone stamped with its successor's id lets it validate. {@code validated} is
+     * what the caller expects, asserted so a seed that drifts cannot turn one case into the other.
+     */
+    private static void addCheck(DSLContext ctx, boolean validated) {
+        P31CheckReplay.restore(ctx, P31CheckReplay.COLLECTIONS_SUPERSEDED);
+        Boolean actual = PgCatalogProbes.constraintValidated(ctx, CHECK);
+        assertThat(actual).as("the registry CHECK is present, validated=" + validated).isEqualTo(validated);
+    }
+
+    private static void dropCheck(DSLContext ctx) {
+        ctx.alterTable(DSL.table(DSL.name("nexus", "catalog_collections"))).dropConstraintIfExists(DSL.name(CHECK)).execute();
+    }
+
+    private void setTombstoneSuccessorId(DSLContext ctx, Long id) {
+        ctx.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, id)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(T)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(tombId)).execute();
+    }
+
+    private static long idOf(DSLContext ctx, String name) {
+        return ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(T)).and(CATALOG_COLLECTIONS.NAME.eq(name)).fetchOne(CATALOG_COLLECTIONS.COLLECTION_ID);
+    }
+
+    /** The predicate {@code key} chooses now, rendered with its values inlined. */
+    private String render(TaxonomyIdKey key) {
+        try (Connection c = pg.createConnection("")) {
+            DSLContext ctx = DSL.using(c, SQLDialect.POSTGRES);
+            return ctx.renderInlined(key.live(ctx, CATALOG_COLLECTIONS.as("x")));
+        } catch (java.sql.SQLException e) {
+            throw new IllegalStateException(e);
+        }
     }
 }

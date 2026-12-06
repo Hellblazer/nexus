@@ -32,8 +32,10 @@ public final class TaxonomyIdKey {
 
     private final Gate3 gate3;
     /**
-     * True once the live predicate is the column-free one. Monotone, so a remembered true is never wrong: the latch never goes back, a
-     * column once dropped does not return, and the CHECK is dropped only with the column.
+     * True once the live predicate is the column-free one. Remembered because the latch never goes back and a dropped column does not
+     * return. It does not rely on the registry CHECK staying: nothing enforces that the CHECK is dropped only with the column, and that is
+     * not load-bearing, because every writer dual-writes {@code superseded_by_id} with {@code superseded_by}, so the id column keeps saying
+     * what the name column said whether or not the CHECK is still there.
      */
     private volatile boolean columnFree;
 
@@ -52,6 +54,10 @@ public final class TaxonomyIdKey {
      * regenerated without it; the shape is read from the catalog in {@code ctx}'s transaction, not in a static initializer.
      *
      * <p>TODO(nexus-p2m1x.34): replace with CollectionIds.live(c) at the stage B merge.
+     *
+     * <p>When the regenerated jOOQ class has no {@code superseded_by} field, this caches the column-free form without proving the live
+     * database's shape. That is safe only if the column drop and the jOOQ regeneration ship together: a store whose CONTINUE-gated drop was
+     * skipped, with an unstamped name-only tombstone (superseded_by set, superseded_by_id NULL), would read that row as live.
      */
     public Condition live(DSLContext ctx, CatalogCollections c) {
         if (!columnFree && !(gate3.holds() && checkValidated(ctx)) && !supersededByAbsent(ctx)) {

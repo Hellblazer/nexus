@@ -525,12 +525,12 @@ service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	599	?	superseded_b
 service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	604	catalog_collections	name	where	alias	-
 service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	648	catalog_collections	name	where	alias	-
 service/src/main/java/dev/nexus/service/db/TaxonomyCollectionLock.java	88	catalog_collections	name	where	jooq	-
-service/src/main/java/dev/nexus/service/db/TaxonomyIdKey.java	58	?	superseded_by	expr	literal	0 candidate tables in the statement
-service/src/main/java/dev/nexus/service/db/TaxonomyIdKey.java	107	catalog_collections	name	where	alias	-
-service/src/main/java/dev/nexus/service/db/TaxonomyIdKey.java	124	catalog_collections	name	distinct_on	alias	-
-service/src/main/java/dev/nexus/service/db/TaxonomyIdKey.java	125	catalog_collections	name	where	alias	-
-service/src/main/java/dev/nexus/service/db/TaxonomyIdKey.java	126	catalog_collections	name	order_by	alias	-
-service/src/main/java/dev/nexus/service/db/TaxonomyIdKey.java	137	catalog_collections	name	select	alias	-
+service/src/main/java/dev/nexus/service/db/TaxonomyIdKey.java	64	?	superseded_by	expr	literal	0 candidate tables in the statement
+service/src/main/java/dev/nexus/service/db/TaxonomyIdKey.java	113	catalog_collections	name	where	alias	-
+service/src/main/java/dev/nexus/service/db/TaxonomyIdKey.java	130	catalog_collections	name	distinct_on	alias	-
+service/src/main/java/dev/nexus/service/db/TaxonomyIdKey.java	131	catalog_collections	name	where	alias	-
+service/src/main/java/dev/nexus/service/db/TaxonomyIdKey.java	132	catalog_collections	name	order_by	alias	-
+service/src/main/java/dev/nexus/service/db/TaxonomyIdKey.java	143	catalog_collections	name	select	alias	-
 service/src/main/java/dev/nexus/service/db/TaxonomyRegistryReads.java	109	topics	collection	expr	jooq	-
 service/src/main/java/dev/nexus/service/db/TaxonomyRegistryReads.java	318	catalog_collections	name	where	jooq	-
 service/src/main/java/dev/nexus/service/db/TaxonomyRegistryReads.java	338	catalog_collections	name	select	jooq	-
