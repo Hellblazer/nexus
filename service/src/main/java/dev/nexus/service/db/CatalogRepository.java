@@ -13747,24 +13747,42 @@ public final class CatalogRepository {
         return CollectionMint.refusingRace(tenantScope, tenant, () -> tenantScope.withTenant(tenant, ctx -> {
             var refusals = new ImportLabelRefusals();
             for (var coll : rows) CollectionMint.refuseSuppliedId(coll);
+            // RDR-229 P4.1 step 5 (restore-ids, A5): once the registry is id-only a tombstone and a live row may share a label, so the collapse is by (label, state) and a label
+            // sent twice in one state is refused by name (the wire carries no id to tell the two apart). Before step 5 a label is one row, and the last occurrence wins as before.
+            final boolean idOnly = RegistryIdOnly.now(ctx);
             var unique = new java.util.LinkedHashMap<String, Map<String, Object>>(rows.size());
-            for (var coll : rows) unique.put(s(coll, "name"), coll);
+            var stateCount = new java.util.HashMap<String, Integer>();
+            for (var coll : rows) {
+                String key = idOnly ? s(coll, "name") + "\u0000" + (isTombstoneRow(coll) ? "t" : "l") : s(coll, "name");
+                unique.put(key, coll);
+                stateCount.merge(key, 1, Integer::sum);
+            }
+            if (idOnly) {
+                for (var e : stateCount.entrySet()) {
+                    if (e.getValue() > 1) {
+                        String label = e.getKey().substring(0, e.getKey().indexOf('\u0000'));
+                        refusals.refuseDuplicate(label, "the file sends " + e.getValue() + " " + (e.getKey().endsWith("\u0000t") ? "tombstones" : "live rows")
+                            + " of this label; the import cannot tell them apart without an id");
+                    }
+                }
+            }
             // RDR-229 P3.6 and item 10: a NUL or a lone surrogate cannot be bound into the lookups below (a database
             // error, not a 400); the row is refused, the batch goes on.
             List<Map<String, Object>> deduped = List.copyOf(
-                refusals.keepStorable(List.copyOf(unique.values()), c -> s(c, "name")));
+                refusals.keepStorable(unique.values().stream().filter(c -> !refusals.refuses(s(c, "name"))).toList(), c -> s(c, "name")));
 
             // RDR-229 P2.5 (review S-import): the model_version and lifecycle_state checks judge a row that will be
             // INSERTed. A name already registered is a no-op (ON CONFLICT DO NOTHING), so it is left out here and
             // never reaches them: re-importing an existing legacy row with a blank version is not a 400. One SELECT
             // of the existing names for the whole batch.
-            Set<String> existing = existingCollectionNames(ctx, tenant,
-                deduped.stream().map(c -> s(c, "name")).toList());
+            Set<String> existing = idOnly
+                ? existingRowsByState(ctx, tenant, deduped, refusals)
+                : existingCollectionNames(ctx, tenant, deduped.stream().map(c -> s(c, "name")).toList());
             // RDR-229 P3.6 and item 10: the label rule an import applies (the shape and not_reserved) to a NEW row, which
             // is refused alone, never the minted-form clause (an import carries another install's labels, engine-minted ones included) and never
             // an existing row (skipped here). A row refused for its label is judged by no later check.
             List<Map<String, Object>> shaped = refusals.keepImportable(
-                deduped.stream().filter(c -> !existing.contains(s(c, "name"))).toList(), c -> s(c, "name"));
+                deduped.stream().filter(c -> !refusals.refuses(s(c, "name")) && !existing.contains(existenceKey(idOnly, c))).toList(), c -> s(c, "name"));
             // nexus-3fsyx: validate the WHOLE deduped batch before any chunk's INSERT
             // executes, mirroring doImportCollection's single-row guard -- a row with no
             // content_type refuses the batch atomically (nothing lands) rather than
@@ -13787,11 +13805,17 @@ public final class CatalogRepository {
             List<String> corrected = fresh.stream().filter(CollectionRegistration::stateCorrectedOnImport)
                 .map(c -> s(c, "name")).toList();
 
-            final boolean idOnly = RegistryIdOnly.now(ctx);
             final int cols = 11;
             final int chunkSize = Math.max(1, MAX_BATCH_PARAMS / cols);
-            for (int start = 0; start < fresh.size(); start += chunkSize) {
-                var batch = fresh.subList(start, Math.min(start + chunkSize, fresh.size()));
+            // a live row whose label the same batch sends a tombstone of goes in AFTER that tombstone is stamped, so the two never meet in the live-label index (the tombstone
+            // is inserted live and stamped, as every tombstone is); RDR-229 P4.1 step 5, restore-ids, A5
+            var tombstonedLabels = new java.util.HashSet<String>();
+            if (idOnly) fresh.stream().filter(CatalogRepository::isTombstoneRow).forEach(c -> tombstonedLabels.add(s(c, "name")));
+            List<Map<String, Object>> liveAfterTombstone = fresh.stream().filter(c -> !isTombstoneRow(c) && tombstonedLabels.contains(s(c, "name"))).toList();
+            List<Map<String, Object>> firstPass = fresh.stream().filter(c -> !liveAfterTombstone.contains(c)).toList();
+            for (List<Map<String, Object>> pass : List.of(firstPass, liveAfterTombstone))
+            for (int start = 0; start < pass.size(); start += chunkSize) {
+                var batch = pass.subList(start, Math.min(start + chunkSize, pass.size()));
                 // RDR-229 P4.1 A3a: once the registry is id-only (RegistryIdOnly) the INSERT does not name superseded_by (the stamp below writes the id).
                 // The column list is written in the statement, in the order of importInsertValues, so that CollectionLifecycleWritersPinTest sees LIFECYCLE_STATE.
                 var insert = ctx.insertInto(CATALOG_COLLECTIONS, idOnly
@@ -13833,6 +13857,47 @@ public final class CatalogRepository {
     private static void logStateCorrected(String tenant, String name) {
         log.warn("event=collection_import_state_corrected tenant={} name={} from=live to=quarantine "
                  + "reason=prefix-evidence", tenant, name);
+    }
+
+    /** True when a registry row sent on the label-only wire is a tombstone: it names a successor. */
+    private static boolean isTombstoneRow(Map<String, Object> coll) {
+        String successor = nne(s(coll, "superseded_by"));
+        return successor != null && !successor.isEmpty();
+    }
+
+    /** What an import row's existence is judged by: the label before step 5 (one row per label), the label and the state after it. */
+    private static String existenceKey(boolean idOnly, Map<String, Object> coll) {
+        return idOnly ? s(coll, "name") + "\u0000" + (isTombstoneRow(coll) ? "t" : "l") : s(coll, "name");
+    }
+
+    /**
+     * After step 5 (RDR-229 P4.1, restore-ids, A5): the (label, state) keys of {@code rows} that the tenant's registry already holds, so a live row skips a live row and a
+     * tombstone skips a tombstone, and a label held only as a tombstone does not skip a live import. A (label, state) the registry holds more than once, that a row also sends,
+     * is refused by name: the label-only wire cannot say which of them the row is.
+     */
+    private static Set<String> existingRowsByState(DSLContext ctx, String tenant, List<Map<String, Object>> rows, ImportLabelRefusals refusals) {
+        Set<String> incoming = new java.util.HashSet<>();
+        for (var r : rows) incoming.add(existenceKey(true, r));
+        Set<String> out = new java.util.HashSet<>();
+        List<String> names = rows.stream().map(c -> s(c, "name")).distinct().toList();
+        final int chunk = Math.max(1, MAX_BATCH_PARAMS - 1);
+        var tomb = CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNotNull();
+        for (int start = 0; start < names.size(); start += chunk) {
+            var found = ctx.select(CATALOG_COLLECTIONS.NAME, tomb, DSL.count())
+                .from(CATALOG_COLLECTIONS)
+                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)
+                    .and(CATALOG_COLLECTIONS.NAME.in(names.subList(start, Math.min(start + chunk, names.size())))))
+                .groupBy(CATALOG_COLLECTIONS.NAME, tomb).fetch();
+            for (var r : found) {
+                String key = r.value1() + "\u0000" + (Boolean.TRUE.equals(r.value2()) ? "t" : "l");
+                out.add(key);
+                if (r.value3() > 1 && incoming.contains(key)) {
+                    refusals.refuseDuplicate(r.value1(), "the registry already holds " + r.value3() + (Boolean.TRUE.equals(r.value2()) ? " tombstones" : " live rows")
+                        + " of this label; the import cannot tell which one the row is without an id");
+                }
+            }
+        }
+        return out;
     }
 
     /** The names among {@code names} that already have a {@code catalog_collections} row for {@code tenant}. */
