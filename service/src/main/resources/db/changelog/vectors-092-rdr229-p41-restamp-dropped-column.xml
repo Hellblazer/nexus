@@ -7,9 +7,9 @@
     "no redefinition" line: the function itself is fixed, in this plain changeset and not in the on_complete.
 
     NUMBER (plan K6): every new P4.1 changeset file takes its number after the .34 (stage B) branches land, or is renumbered at merge. This file is
-    vectors-091, the next free number on this base (the highest is vectors-090, A3a). linda's P4.3 took vectors-091 on its own branch, so the coordinator
-    renumbers this one (to vectors-092) at the rebase. Every place that names the number, to change together:
-      1. this file's name, and its changeset id vectors-091-1 (and this header);
+    vectors-092, the next free number on this base (develop's vectors-091 is the P4.3 reembed changeset, vectors-091-reembed-source-model.xml; this file was vectors-091
+    until the rebase onto it). Every place that names the number, to change together:
+      1. this file's name, and its changeset id vectors-092-1 (and this header);
       2. the include and its comment in db.changelog-master.xml;
       3. changelog/unreleased/nexus-p2m1x.35-restamp.md;
       4. Rdr229RestampFunctionIntegrationTest#theFunctionsListIsTheSameAsP31ChecksTsv (the List.of of the two changelog file names);
@@ -22,7 +22,7 @@
     xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
         http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
 
-    <changeSet id="vectors-091-1" author="nexus-p2m1x.35">
+    <changeSet id="vectors-092-1" author="nexus-p2m1x.35">
         <comment>nexus-p2m1x.35 (RDR-229 P4.1 step 0, phase C, round 4): nexus.rdr229_restamp(p_table text) (vectors-071-1's body) probes only the name columns the live table still has, and refuses when the table has lost ANY of them. After the P4.1 drop move the four chunk-family tables (chunks, catalog_document_chunks, chunk_orphaned_at, topic_assignments) have no name column; a NOT VALID listed CHECK of one of them that the drop leaves (chunks_collection_id_not_null is a NOT_NULL row of the function's list) got the call past its guard, and the probe loop then read the dropped column (t.collection) and raised 42703. The loop now skips a NAME_ID row whose name column is absent from the live table (a pg_attribute check on the table's own oid, dropped columns excluded) and remembers that it did. After the loop, if any row was skipped, the function answers 'not registered: &lt;table&gt; has lost a name column (P4.1 dropped it), so a rerun of its stamp move could not read the table by name; the CHECK still NOT VALID (&lt;names&gt;) needs VALIDATE CONSTRAINT, since its id column survives' and registers nothing. It refuses on ANY skipped row, not only when every row was skipped: on a two-name table (chash_remap, reembed_jobs) with one name column gone and the sibling CHECK NOT VALID, probing the surviving column would find no orphan and register a rerun whose vectors-070 template names both columns, which could not run. The names are the listed CHECKs of the table that are NOT VALID, read by the third guard (string_agg, in name order); that guard's own answer, 'no CHECK of &lt;table&gt; is NOT VALID', is unchanged. A table that still has all its name columns, a table with no NAME_ID row (catalog_collections), and every other answer of vectors-071-1 are unchanged. The list, the SECURITY INVOKER, the REVOKE from PUBLIC and the probe bound are vectors-071-1's. Function definition only; DATA EFFECT: none (the function is created, not called; no row of any table is read or written). A plain changeset outside the drop move's on_complete, so the on_complete's time budget is untouched. The rollback restores vectors-071-1's body verbatim.</comment>
         <sql splitStatements="false" stripComments="false"><![CDATA[
 CREATE OR REPLACE FUNCTION nexus.rdr229_restamp(p_table text) RETURNS text

@@ -33,7 +33,7 @@ import java.time.OffsetDateTime;
  * the stamp move. That rerun's vectors-070 template names BOTH columns, so it could not run. The function refuses when ANY name column of the table
  * is gone: it says so, names the CHECK that is still NOT VALID and that it needs VALIDATE CONSTRAINT (the id column survives), and registers nothing.
  *
- * <p>The function is vectors-091-1; the number is renumbered at the rebase (K6), and this javadoc names it.
+ * <p>The function is vectors-092-1 (vectors-091 is develop's P4.3 reembed changeset; this one was vectors-091-1 until the rebase onto it).
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class Rdr229RestampDroppedNameColumnIntegrationTest {

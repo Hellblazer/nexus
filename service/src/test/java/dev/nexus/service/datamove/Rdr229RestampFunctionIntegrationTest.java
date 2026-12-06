@@ -278,7 +278,7 @@ class Rdr229RestampFunctionIntegrationTest {
     /** The function carries its own copy of the list (the name and id columns and the constraints per table): the TSV is the one list, this pins them equal. */
     @Test
     void theFunctionsListIsTheSameAsP31ChecksTsv() throws IOException {
-        for (String file : List.of("vectors-071-collection-id-restamp.xml", "vectors-091-rdr229-p41-restamp-dropped-column.xml")) {
+        for (String file : List.of("vectors-071-collection-id-restamp.xml", "vectors-092-rdr229-p41-restamp-dropped-column.xml")) {
             assertListIsTheTsv(Files.readString(java.nio.file.Path.of("src", "main", "resources", "db", "changelog", file)), file);
         }
     }

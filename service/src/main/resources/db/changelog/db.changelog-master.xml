@@ -2614,15 +2614,6 @@
     <include file="db/changelog/vectors-090-rdr229-p41-name-from-id-triggers.xml"/>
 
     <!--
-        Bead nexus-p2m1x.35 (RDR-229 P4.1 phase C, round 4): vectors-091-1 redefines nexus.rdr229_restamp so its orphan-probe loop skips a row whose name column the live
-        table no longer has (after the P4.1 drop move the four chunk-family tables have none; a NOT VALID listed CHECK of one raised 42703 on the dropped column), and so it
-        refuses, naming the CHECK to validate, when the table has lost any name column. Function
-        definition only. DATA EFFECT: none. A plain changeset, not part of the drop move's on_complete. After vectors-090, before the grants-nexus-svc.xml runAlways block.
-        The number is K6's: renumbered at merge if the stage B branches land a changeset first. See the included file's header.
-    -->
-    <include file="db/changelog/vectors-091-rdr229-p41-restamp-dropped-column.xml"/>
-
-    <!--
         Bead nexus-kp0xx: service-tokens-008-1 widens chk_service_tokens_scope to admit 'board-read', the credential that reads the threads
         board and the ask answer records (GET /v1/memory/list, /get, /all; projects threads and asks). DDL only (one DROP CONSTRAINT and one ADD
         CONSTRAINT), no row touched. After vectors-090, before the grants-nexus-svc.xml runAlways block. See the included file's header.
@@ -2637,6 +2628,15 @@
         the move needs) and after vectors-090, before the grants-nexus-svc.xml runAlways block. See the included file's header.
     -->
     <include file="db/changelog/vectors-091-reembed-source-model.xml"/>
+
+    <!--
+        Bead nexus-p2m1x.35 (RDR-229 P4.1 phase C, round 4): vectors-092-1 redefines nexus.rdr229_restamp so its orphan-probe loop skips a row whose name column the live
+        table no longer has (after the P4.1 drop move the four chunk-family tables have none; a NOT VALID listed CHECK of one raised 42703 on the dropped column), and so it
+        refuses, naming the CHECK to validate, when the table has lost any name column. Function
+        definition only. DATA EFFECT: none. A plain changeset, not part of the drop move's on_complete. After vectors-090 and vectors-091 (the P4.3 reembed changeset), before the grants-nexus-svc.xml runAlways block.
+        The number is K6's: renumbered at merge if the stage B branches land a changeset first. See the included file's header.
+    -->
+    <include file="db/changelog/vectors-092-rdr229-p41-restamp-dropped-column.xml"/>
 
     <!--
         Consolidated nexus_svc DML grants (bead nexus-net63) — runAlways="true".

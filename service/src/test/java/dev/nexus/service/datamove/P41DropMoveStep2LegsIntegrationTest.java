@@ -445,12 +445,12 @@ class P41DropMoveStep2LegsIntegrationTest {
     /**
      * A NOT VALID listed CHECK of a table whose name column the drop took away. {@code chunks_collection_id_not_null} is a listed CHECK of chunks
      * (kind NOT_NULL), so once it is NOT VALID the function gets past its third guard, and its probe loop then reaches the NAME_ID row of chunks,
-     * which probes {@code t.collection}: a column the real drop removed. Before vectors-091-1 that raised 42703 ("column t.collection does not
+     * which probes {@code t.collection}: a column the real drop removed. Before vectors-092-1 that raised 42703 ("column t.collection does not
      * exist"); now the loop skips a row whose name column is absent from the live table and the function refuses in words: the table lost a name
      * column, so there is nothing to stamp by name, and the CHECK that is still NOT VALID (named) needs VALIDATE CONSTRAINT, because its id column
      * survives. Nothing is registered. The CHECK is validated again afterwards, in a finally that adds its own failure to the test's as a
      * suppressed exception, so the rest of the class sees the store the drop left and a failed restore never hides the failure of the test.
-     * (vectors-091 is renumbered at the rebase: this javadoc names it.)
+     * (The function is vectors-092-1; it was vectors-091-1 until the rebase onto develop's reembed changeset.)
      */
     @Test
     void rdr229RestampOnChunksWithItsIdNotNullCheckNotValidAfterTheDropRefusesAndNamesTheCheckToValidate() throws Exception {
