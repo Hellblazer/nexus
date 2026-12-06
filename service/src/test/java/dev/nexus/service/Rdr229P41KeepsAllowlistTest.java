@@ -37,10 +37,15 @@ import org.junit.jupiter.api.Test;
 class Rdr229P41KeepsAllowlistTest {
 
     private static final Path MAIN = Path.of("src", "main", "java", "dev", "nexus", "service");
-    private static final Set<String> KINDS = Set.of("WRITER", "ARBITER", "GATED_READ", "STAGE_COLUMN", "TEST_ONLY");
+    private static final Set<String> KINDS = Set.of("WRITER", "ARBITER", "GATED_READ", "STAGE_COLUMN", "MOVE_TEXT", "WIRE_KEY", "NAME_ONLY", "TEST_ONLY");
 
-    /** The registry's text column, as a jOOQ field or a name. */
-    private static final Pattern REFERENCE = Pattern.compile("\\.SUPERSEDED_BY\\b|DSL\\.name\\(\"superseded_by\"\\)");
+    /**
+     * The registry's text column: the jOOQ field, any quoted {@code "superseded_by"} (a plain or qualified {@code DSL.name}, a constant, a probe's
+     * literal), and a column qualified in SQL text ({@code t.superseded_by}).
+     */
+    private static final Pattern REFERENCE = Pattern.compile("\\.SUPERSEDED_BY\\b|\"superseded_by\"|\\b[a-z]\\w*\\.superseded_by\\b");
+    /** A wire-row key ({@code row.get("superseded_by")}), a Map key and not a column: out of scope. */
+    private static final Pattern WIRE_KEY = Pattern.compile("\\b(?:get|put|containsKey|getOrDefault)\\(\"superseded_by\"");
     /** A member declaration of the top-level class (4 spaces of indent): its modifiers, type, then the name before "(" or "=". */
     private static final Pattern MEMBER = Pattern.compile(
         "^ {4}(?=[^\\s@}])(?:(?:public|private|protected|static|final|synchronized|abstract)\\s+)*[\\w<>\\[\\],.?]+(?:\\s[\\w<>\\[\\],.?]+)*?\\s(\\w+)\\s*(?:\\(|=)");
@@ -51,7 +56,8 @@ class Rdr229P41KeepsAllowlistTest {
         Map<String, Integer> found = new LinkedHashMap<>();
         for (int i = 0; i < lines.size(); i++) {
             String t = lines.get(i).strip();
-            if (t.startsWith("*") || t.startsWith("//") || t.startsWith("/*") || !REFERENCE.matcher(lines.get(i)).find()) {
+            if (t.startsWith("*") || t.startsWith("//") || t.startsWith("/*") || !REFERENCE.matcher(lines.get(i)).find()
+                || WIRE_KEY.matcher(lines.get(i)).find()) {
                 continue;
             }
             String symbol = "?";
@@ -103,13 +109,13 @@ class Rdr229P41KeepsAllowlistTest {
         List<String> lines = new ArrayList<>();
         for (String unlisted : outsideTheList(found, list)) {
             lines.add("::warning::p41-keeps: " + unlisted + " names catalog_collections.superseded_by outside the keeps list; add a row of kind "
-                + String.join("|", KINDS) + " with its reason and end step (gated on RegistryLive), or write it id-only");
+                + new TreeSet<>(KINDS) + " with its reason and end step (gated on RegistryLive), or write it id-only");
         }
         return lines;
     }
 
     @Test
-    void reportsEveryReferenceToTheDroppedRegistryColumnOutsideTheKeepsList() throws IOException {
+    void reportsReferencesToTheDroppedRegistryColumnOutsideTheKeepsList() throws IOException {
         Map<String, String[]> list = allowlist();
         Map<String, Integer> found = new LinkedHashMap<>();
         int files = 0;
@@ -155,6 +161,6 @@ class Rdr229P41KeepsAllowlistTest {
         Map<String, Integer> found = references("db/Planted.java", planted);
         assertThat(found).containsExactly(Map.entry("db/Planted.java|reader", 1));
         assertThat(report(found, allowlist())).singleElement().asString()
-            .startsWith("::warning::p41-keeps: db/Planted.java|reader (1 reference)").contains("WRITER|").contains("GATED_READ");
+            .startsWith("::warning::p41-keeps: db/Planted.java|reader (1 reference)").contains("WRITER").contains("GATED_READ");
     }
 }
