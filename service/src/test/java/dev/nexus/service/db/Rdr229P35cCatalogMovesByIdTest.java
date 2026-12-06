@@ -205,8 +205,9 @@ class Rdr229P35cCatalogMovesByIdTest {
         Hl moved = highlightOf(t, s);
         assertThat(moved).as("the absorbed document's highlights now belong to S").isNotNull();
         assertThat(moved.collectionId()).as("they are filed under the renamed collection's id, not the new holder of the old label").isEqualTo(x).isNotEqualTo(y);
-        // The label column is not asserted: the re-key writes the id only (nexus-p2m1x.35, Phase E: step 4 drops the name column, CatalogMovesHighlightIdOnlyTest
-        // pins that no write names it). The id above is the registry row X, whose current label is C; a label stored beside it is the row's own, never read.
+        // The label column is not asserted. In the latched case the one-row rename is latch-gated (CollectionOneRowRename:40-48: it rewrites the registry row and not the
+        // fourteen collection-scoped tables, which are keyed by id), so a label stored beside the id stays the stale one and only the id is authoritative; the re-key
+        // writes the id only (nexus-p2m1x.35, Phase E: step 4 drops the name column, CatalogMovesHighlightIdOnlyTest pins that no write names it).
         assertThat(moved.collectionId()).as("the id is the row of the renamed collection, whose label is now %s", c).isEqualTo(x);
     }
 

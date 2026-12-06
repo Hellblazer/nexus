@@ -6,6 +6,7 @@ import static dev.nexus.service.jooq.nexus.Tables.CANARY_QUERY_RING;
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
 import static dev.nexus.service.jooq.nexus.Tables.DATA_MOVES;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -198,7 +199,7 @@ class Rdr229P41Step4FullWalkIntegrationTest {
      * REPORT MODE (house rule h: a new accounting check lands in report mode with an owner and the incident it answers). Owner: bob, bead nexus-p2m1x.35. Incident: the
      * step-4 pg_proc reader scan, 2026-12-06 (on the store the real on_complete leaves, this walk finds six function overloads that read a dropped column after step 4 applies, the name-kept search_topic ones). While {@code true} the two pins of this
      * class, the function readers and the parity foreignKey/goneColumns entries, print what they found against what is dispositioned and fail on neither; the hold-lift
-     * commit flips this to {@code false}, which requires both sets empty, and deletes the step-4 lines of {@code scripts/release-holds.txt}.
+     * commit flips this to {@code false}, which requires each pin to equal what the scan finds (NEW and STALE both empty: {@link #enforce}), and deletes the step-4 lines of {@code scripts/release-holds.txt}.
      * {@link Rdr229P41Step4ReleaseHoldGuardTest} fails a commit that removes a step-4 hold line while this is {@code true}.
      */
     static final boolean REPORT_MODE = true;
@@ -258,6 +259,9 @@ class Rdr229P41Step4FullWalkIntegrationTest {
         assertThat(readsOf("raise exception 'topics has no collection %', 1; select 1 from nexus.topics", tables, dropped)).as("a RAISE text naming the column is not a read").isEmpty();
         assertThat(readsOf("execute format('select collection from nexus.topics where id = %s', 1)", tables, dropped)).as("a dynamic statement stays a read").isNotEmpty();
         assertThat(readsOf("v := 'select collection from nexus.topics'; execute v", tables, dropped)).as("SQL text assigned to a variable stays a read").isNotEmpty();
+        assertThat(readsOf("execute format('update nexus.topics set %I = 1', 'collection')", tables, dropped)).as("a format( argument naming the column is a read").isNotEmpty();
+        assertThat(readsOf("select format('%I', 'collection') from nexus.topics", tables, dropped)).as("a format( argument beside the table, outside execute").isNotEmpty();
+        assertThat(readsOf("raise notice 'collection'; select format('%I', 'collection_id') from nexus.topics", tables, dropped)).as("a RAISE text after a format( call is blanked again").isEmpty();
         assertThat(readsOf("select collection_id from nexus.topics", tables, dropped)).isEmpty();
         assertThat(readsOf("raise exception 'x -- y'; insert into nexus.canary_query_ring (collection_id) values (1); raise warning 'collection %', 1;", tables, dropped))
             .as("a comment marker inside a literal does not eat the closing quote").isEmpty();
@@ -471,19 +475,49 @@ class Rdr229P41Step4FullWalkIntegrationTest {
     }
 
     /**
-     * Report mode ({@link #REPORT_MODE}): prints the count, what is found and not dispositioned (NEW) and what is dispositioned and no longer found (STALE); fails only
-     * when report mode is off and the set is not empty.
+     * Report mode ({@link #REPORT_MODE}): prints the count, what is found and not pinned (NEW) and what is pinned and no longer found (STALE). While report mode is on
+     * it fails on neither; with it off the pin must equal what is found, both NEW and STALE empty ({@link #mismatch}).
      */
-    private static void report(String what, Set<String> found, Set<String> dispositioned) {
-        Set<String> fresh = new TreeSet<>(found);
-        fresh.removeAll(dispositioned);
-        Set<String> stale = new TreeSet<>(dispositioned);
-        stale.removeAll(found);
+    private static void report(String what, Set<String> found, Set<String> pinned) {
         System.out.println("REPORT rdr229-p41-step4 [owner bob, nexus-p2m1x.35; incident: the step-4 pg_proc reader scan, 2026-12-06] " + what + ": examined the store after the walk, found "
-            + found.size() + ", dispositioned " + dispositioned.size() + ", NEW " + fresh + ", STALE " + stale + ", found " + found);
+            + found.size() + ", pinned " + pinned.size() + ", " + mismatch(found, pinned) + ", found " + found);
         if (!REPORT_MODE) {
-            assertThat(found).as(what + ": report mode is off, so none may remain").isEmpty();
+            enforce(what, found, pinned);
         }
+    }
+
+    /** Enforcing mode: the pin equals what the scan found. */
+    static void enforce(String what, Set<String> found, Set<String> pinned) {
+        assertThat(newOnes(found, pinned)).as(what + ": found and not pinned (NEW)").isEmpty();
+        assertThat(staleOnes(found, pinned)).as(what + ": pinned and no longer found (STALE)").isEmpty();
+    }
+
+    static String mismatch(Set<String> found, Set<String> pinned) {
+        return "NEW " + newOnes(found, pinned) + ", STALE " + staleOnes(found, pinned);
+    }
+
+    private static Set<String> newOnes(Set<String> found, Set<String> pinned) {
+        Set<String> fresh = new TreeSet<>(found);
+        fresh.removeAll(pinned);
+        return fresh;
+    }
+
+    private static Set<String> staleOnes(Set<String> found, Set<String> pinned) {
+        Set<String> stale = new TreeSet<>(pinned);
+        stale.removeAll(found);
+        return stale;
+    }
+
+    @Test
+    @Order(7)
+    void enforcingModeFailsOnAReaderTheScanFindsThatIsNotPinnedAndOnAPinnedRowItNoLongerFinds() {
+        Set<String> pinned = Set.of("f(a) topics.collection", "g(b) topics.collection");
+        enforce("equal sets", Set.of("f(a) topics.collection", "g(b) topics.collection"), pinned);
+        assertThatThrownBy(() -> enforce("an unpinned reader", Set.of("f(a) topics.collection", "g(b) topics.collection", "h(c) topics.collection"), pinned))
+            .as("NEW: a reader found and not pinned").isInstanceOf(AssertionError.class).hasMessageContaining("h(c) topics.collection");
+        assertThatThrownBy(() -> enforce("a pinned row gone", Set.of("f(a) topics.collection"), pinned))
+            .as("STALE: a pinned row the scan no longer finds").isInstanceOf(AssertionError.class).hasMessageContaining("g(b) topics.collection");
+        assertThat(mismatch(Set.of("x"), Set.of("y"))).isEqualTo("NEW [x], STALE [y]");
     }
 
     // -- machinery -----------------------------------------------------------------------------------------------------
@@ -542,16 +576,30 @@ class Rdr229P41Step4FullWalkIntegrationTest {
      * One lexical pass over a (lower-cased) body, so that a comment marker inside a literal and a quote inside a comment cannot misread what follows: line comments
      * ({@code --}) and block comments become a space; a plain string literal ({@code '...'} with {@code ''} escapes, {@code E'...'} with backslash escapes, a
      * {@code $tag$...$tag$} body) becomes {@code ' '} (a RAISE message that names a column is text, not a read); a literal that is SQL stays whole, since it runs:
-     * one that follows {@code execute}, {@code execute format(} or {@code format(}, and one that starts with a SQL verb (a statement assigned to a variable and
-     * executed later).
+     * one that follows {@code execute}, one inside a {@code format(} call (its text and its arguments: {@code format('%I', 'collection')} names the column), and one
+     * that starts with a SQL verb (a statement assigned to a variable and executed later). The limit: a literal handed to a variable and formatted elsewhere,
+     * outside any {@code format(} call and not starting with a SQL verb, is blanked.
      */
     static String lexed(String code) {
         StringBuilder out = new StringBuilder();
         int n = code.length();
         int i = 0;
+        int depth = 0;
+        int formatDepth = -1;   // the paren depth of the format( call the lexer is inside, or -1
         while (i < n) {
             char c = code.charAt(i);
-            if (c == '-' && i + 1 < n && code.charAt(i + 1) == '-') {
+            if (c == '(' || c == ')') {
+                if (c == '(') {
+                    depth++;
+                    out.append(c);
+                    if (formatDepth < 0 && FORMAT_OPEN.matcher(out).find()) formatDepth = depth;
+                } else {
+                    if (depth == formatDepth) formatDepth = -1;
+                    depth--;
+                    out.append(c);
+                }
+                i++;
+            } else if (c == '-' && i + 1 < n && code.charAt(i + 1) == '-') {
                 while (i < n && code.charAt(i) != '\n') i++;
                 out.append(' ');
             } else if (c == '/' && i + 1 < n && code.charAt(i + 1) == '*') {
@@ -571,13 +619,13 @@ class Rdr229P41Step4FullWalkIntegrationTest {
                     j++;
                 }
                 int end = Math.min(j + 1, n);
-                literal(out, code.substring(i + 1, Math.min(j, n)), code.substring(i, end));
+                literal(out, code.substring(i + 1, Math.min(j, n)), code.substring(i, end), formatDepth >= 0);
                 i = end;
             } else if (c == '$' && dollarTagAt(code, i) != null) {
                 String tag = dollarTagAt(code, i);
                 int close = code.indexOf(tag, i + tag.length());
                 int end = close < 0 ? n : close + tag.length();
-                literal(out, code.substring(i + tag.length(), close < 0 ? n : close), code.substring(i, end));
+                literal(out, code.substring(i + tag.length(), close < 0 ? n : close), code.substring(i, end), formatDepth >= 0);
                 i = end;
             } else {
                 out.append(c);
@@ -602,8 +650,11 @@ class Rdr229P41Step4FullWalkIntegrationTest {
         return null;
     }
 
-    private static void literal(StringBuilder out, String content, String whole) {
-        boolean sql = EXECUTES_OR_FORMATS.matcher(out).find() || SQL_TEXT.matcher(content).find();
+    private static final Pattern FORMAT_OPEN = Pattern.compile("(?<![a-z0-9_])format\\s*\\($");
+
+    private static void literal(StringBuilder out, String content, String whole, boolean inFormatCall) {
+        // a literal inside a format( call is the format text or an argument of it (format('%I', 'collection') names the column an identifier slot receives): it stays
+        boolean sql = inFormatCall || EXECUTES_OR_FORMATS.matcher(out).find() || SQL_TEXT.matcher(content).find();
         out.append(sql ? whole : " ' ' ");
     }
 
