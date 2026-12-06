@@ -99,14 +99,17 @@ public final class TenantExport {
 
     /**
      * What retires {@code catalog_collections.superseded_by} (step 5, the registry changeset) and each non-chunk table's name column
-     * (step 4, one CONTINUE changeset per table) of RDR-229 P4.1. Their ids are the changesets' own once Phases E and F write them; these
-     * stand for them until then, and a retired entry's changeset is documentation (nothing matches on it). They are placeholders, and
+     * (step 4, one CONTINUE changeset per table, written by Phase E: the table entries name their own ids) of RDR-229 P4.1. Their ids are the
+     * changesets' own once Phases E and F write them; the registry's stands for it until then, and a retired entry's changeset is documentation (nothing matches on it). They are placeholders, and
      * {@code TenantExportRetiredPlaceholderTest} fails once the real class or changeset exists and a placeholder survives: the move's class
      * {@code dev.nexus.service.datamove.P41DropMove} (for {@link #P41_DROP_CHANGESET}), or a changeset in {@code db/changelog} whose id
      * starts {@code rdr229-p41-step4-} (the table entries) or {@code rdr229-p41-step5-} (the registry entry). Phases B, E and F replace the placeholders with the real ids in the change that adds them.
      */
     public static final String P41_REGISTRY_CHANGESET = "rdr229-p41-step5-registry";
-    public static final String P41_TABLE_CHANGESET = "rdr229-p41-step4-table";
+    /**
+     * The id prefix of the step-4 changesets of {@code vectors-094-rdr229-p41-step4-continue.xml} (Phase E): one per table, {@code rdr229-p41-step4-<table>}, which each table's retired entries name.
+     */
+    public static final String P41_TABLE_CHANGESET_PREFIX = "rdr229-p41-step4-";
 
     /**
      * Tables and columns removed since the export format shipped. A migration that drops an exported table or
@@ -136,26 +139,26 @@ public final class TenantExport {
         new Retired("chunk_orphaned_at", "collection", P41_DROP_CHANGESET),
         new Retired("topic_assignments", "source_collection", P41_DROP_CHANGESET),
         // the other eleven tables' thirteen columns each go with one CONTINUE changeset (step 4)
-        new Retired("taxonomy_centroids", "collection", P41_TABLE_CHANGESET),
-        new Retired("document_aspects", "collection", P41_TABLE_CHANGESET),
-        new Retired("topics", "collection", P41_TABLE_CHANGESET),
-        new Retired("taxonomy_meta", "collection", P41_TABLE_CHANGESET),
-        new Retired("document_highlights", "collection", P41_TABLE_CHANGESET),
-        new Retired("canary_query_ring", "collection", P41_TABLE_CHANGESET),
-        new Retired("aspect_extraction_queue", "collection", P41_TABLE_CHANGESET),
-        new Retired("catalog_documents", "physical_collection", P41_TABLE_CHANGESET),
-        new Retired("chash_remap", "source_collection", P41_TABLE_CHANGESET),
-        new Retired("chash_remap", "target_collection", P41_TABLE_CHANGESET),
-        new Retired("pdf_pipeline", "collection", P41_TABLE_CHANGESET),
-        new Retired("reembed_jobs", "source_collection", P41_TABLE_CHANGESET),
-        new Retired("reembed_jobs", "target_collection", P41_TABLE_CHANGESET),
+        new Retired("taxonomy_centroids", "collection", P41_TABLE_CHANGESET_PREFIX + "taxonomy_centroids"),
+        new Retired("document_aspects", "collection", P41_TABLE_CHANGESET_PREFIX + "document_aspects"),
+        new Retired("topics", "collection", P41_TABLE_CHANGESET_PREFIX + "topics"),
+        new Retired("taxonomy_meta", "collection", P41_TABLE_CHANGESET_PREFIX + "taxonomy_meta"),
+        new Retired("document_highlights", "collection", P41_TABLE_CHANGESET_PREFIX + "document_highlights"),
+        new Retired("canary_query_ring", "collection", P41_TABLE_CHANGESET_PREFIX + "canary_query_ring"),
+        new Retired("aspect_extraction_queue", "collection", P41_TABLE_CHANGESET_PREFIX + "aspect_extraction_queue"),
+        new Retired("catalog_documents", "physical_collection", P41_TABLE_CHANGESET_PREFIX + "catalog_documents"),
+        new Retired("chash_remap", "source_collection", P41_TABLE_CHANGESET_PREFIX + "chash_remap"),
+        new Retired("chash_remap", "target_collection", P41_TABLE_CHANGESET_PREFIX + "chash_remap"),
+        new Retired("pdf_pipeline", "collection", P41_TABLE_CHANGESET_PREFIX + "pdf_pipeline"),
+        new Retired("reembed_jobs", "source_collection", P41_TABLE_CHANGESET_PREFIX + "reembed_jobs"),
+        new Retired("reembed_jobs", "target_collection", P41_TABLE_CHANGESET_PREFIX + "reembed_jobs"),
         // and the registry's successor name goes with the registry changeset (step 5)
         new Retired("catalog_collections", "superseded_by", P41_REGISTRY_CHANGESET));
 
     /** True when {@code r} is a column RDR-229 P4.1 drops: it may still be live on an install the drop has not reached. */
     public static boolean retiredByP41(Retired r) {
         return r.column() != null && (P41_DROP_CHANGESET.equals(r.changeset()) || P41_REGISTRY_CHANGESET.equals(r.changeset())
-            || P41_TABLE_CHANGESET.equals(r.changeset()));
+            || r.changeset().startsWith(P41_TABLE_CHANGESET_PREFIX));
     }
 
     /**
