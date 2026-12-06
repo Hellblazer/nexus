@@ -364,7 +364,7 @@ class P41DropMoveIntegrationTest {
         long t0 = System.nanoTime();
         su.setAutoCommit(false);
         try {
-            MoveSql.runOnComplete(su, P41DropMove.onComplete());
+            P41RealDrop.apply(su);
             su.commit();
         } catch (Exception e) {
             su.rollback();
@@ -805,7 +805,7 @@ class P41DropMoveIntegrationTest {
     private String refusal() throws Exception {
         su.setAutoCommit(false);
         try {
-            MoveSql.runOnComplete(su, P41DropMove.onComplete());
+            P41RealDrop.apply(su);
             su.commit();
             throw new AssertionError("the on_complete was expected to be refused, and it ran to commit");
         } catch (SQLException e) {

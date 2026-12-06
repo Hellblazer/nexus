@@ -38,7 +38,7 @@ class P41DropMoveShapeEqualityIntegrationTest {
                 // P4.1's starting state includes the name-key drop move (P3.7): the fixture's shaper plays it too (dropNameForeignKeys)
                 MoveSql.runOnComplete(su, NameKeyDropMove.onComplete());
                 su.commit();
-                MoveSql.runOnComplete(su, P41DropMove.onComplete());
+                P41RealDrop.apply(su);
                 su.commit();
             } catch (Exception e) {
                 su.rollback();

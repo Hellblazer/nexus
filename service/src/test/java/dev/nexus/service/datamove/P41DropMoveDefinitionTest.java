@@ -15,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.stream.IntStream;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -161,12 +162,13 @@ class P41DropMoveDefinitionTest {
         String sql = P41DropMove.onComplete();
         assertThat(sql.length()).as("non-vacuity: the resource is read whole").isGreaterThan(100_000);
         List<Stmt> stmts = parse(sql);
-        assertThat(stmts).as("non-vacuity: 44 bodies, 2 views, 3 + 1 + 1 + 7 + 7 + 4 + 1 + 1 statements and 3 DO blocks").hasSize(74);
+        assertThat(stmts).as("non-vacuity: 44 bodies, 2 views, 3 + 1 + 1 + 7 + 7 + 4 + 1 + 1 statements and 4 DO blocks").hasSize(75);
         assertThat(orderProblems(stmts, survivors())).isEmpty();
         assertThat(cascadeProblems(stmts)).isEmpty();
         assertThat(chunksKeyProblems(stmts)).as("chunks gets no primary key (Q1): its id UNIQUE is the row key").isEmpty();
         assertThat(recheckProblems(stmts)).isEmpty();
         assertThat(depsProbeProblems(stmts)).isEmpty();
+        assertThat(buildsGateProblems(stmts)).isEmpty();
     }
 
     @Test
@@ -267,10 +269,18 @@ class P41DropMoveDefinitionTest {
 
         // the recheck: a RAISE that does not carry the lock-not-available class
         List<Stmt> loose = new ArrayList<>(real);
-        int doIdx = indexOfKind(loose, Kind.DO);
+        int doIdx = IntStream.range(0, loose.size()).filter(i -> loose.get(i).kind() == Kind.DO && loose.get(i).object().equals("p41recheck")).findFirst().orElseThrow();
         List<String> rw = new ArrayList<>(loose.get(doIdx).raiseWords());
         rw.remove("lock_not_available");
         assertThat(recheckProblems(replaced(loose, doIdx, loose.get(doIdx).withRaiseWords(rw)))).as("a refusal with another class").isNotEmpty();
+        // the stage-B gate: missing, or refusing with another class (P0001 would fail the move for good)
+        assertThat(buildsGateProblems(real)).as("the real resource is clean").isEmpty();
+        List<Stmt> noGate = new ArrayList<>(real);
+        noGate.remove(0);
+        assertThat(buildsGateProblems(noGate)).as("no stage-B gate at the head").isNotEmpty();
+        List<String> gw = new ArrayList<>(real.get(0).raiseWords());
+        gw.remove("lock_not_available");
+        assertThat(buildsGateProblems(replaced(real, 0, real.get(0).withRaiseWords(gw)))).as("a stage-B refusal with another class").isNotEmpty();
         List<Stmt> noCheck = new ArrayList<>(real);
         noCheck.remove(doIdx);
         assertThat(recheckProblems(noCheck)).as("no recheck at all").isNotEmpty();
@@ -311,6 +321,7 @@ class P41DropMoveDefinitionTest {
     /** The statements, in the design's groups: a statement of a group comes after every statement of the one before it, and nothing else is there. */
     private static List<String> orderProblems(List<Stmt> stmts, Set<String> survivors) {
         List<List<Pick>> groups = new ArrayList<>();
+        groups.add(List.of(new Pick(Kind.DO, null, "p41builds", List.of())));   // item 0: the engine that runs this text carries stage B, before anything is read or locked
         groups.add(List.of(new Pick(Kind.DO, null, "p41recheck", List.of())));
         groups.add(List.of(new Pick(Kind.DO, null, "p41deps", List.of())));   // item 1b: the dependents probe, before any lock is taken
         groups.add(survivors.stream().map(f -> new Pick(Kind.CREATE_FUNCTION, null, f, List.of())).toList());
@@ -482,6 +493,27 @@ class P41DropMoveDefinitionTest {
         }
         if (raises != classes) {
             problems.add(raises + " refusals, " + classes + " of them lock_not_available");
+        }
+        return problems;
+    }
+
+    /**
+     * The stage-B gate (item 0, confirm 54310 S1) is the first statement: it reads {@code nexus.p41_drop_builds} and refuses exactly once, with
+     * {@code lock_not_available} (55P03, a retried prerequisite: P0001 would fail the move for good, and a stage-B engine would then have to clear it by hand).
+     */
+    private static List<String> buildsGateProblems(List<Stmt> stmts) {
+        if (stmts.isEmpty() || stmts.get(0).kind() != Kind.DO || !stmts.get(0).object().equals("p41builds")) {
+            return List.of("the first statement is not the stage-B gate");
+        }
+        Stmt gate = stmts.get(0);
+        List<String> problems = new ArrayList<>();
+        if (!gate.bodyWords().contains(P41DropBuilds.SETTING)) {
+            problems.add("the gate does not read " + P41DropBuilds.SETTING);
+        }
+        long raises = gate.raiseWords().stream().filter(w -> w.equalsIgnoreCase("RAISE")).count();
+        long classes = gate.raiseWords().stream().filter(w -> w.equals("lock_not_available")).count();
+        if (raises != 1 || classes != 1) {
+            problems.add("the gate refuses " + raises + " ways, " + classes + " of them lock_not_available");
         }
         return problems;
     }

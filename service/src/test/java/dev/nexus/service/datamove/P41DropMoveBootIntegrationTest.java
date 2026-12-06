@@ -51,7 +51,7 @@ class P41DropMoveBootIntegrationTest {
 
                 su.setAutoCommit(false);
                 try {
-                    MoveSql.runOnComplete(su, P41DropMove.onComplete());
+                    P41RealDrop.apply(su);
                     su.commit();
                 } catch (Exception e) {
                     su.rollback();

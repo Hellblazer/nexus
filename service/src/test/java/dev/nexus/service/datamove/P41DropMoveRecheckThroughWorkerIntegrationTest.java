@@ -61,7 +61,7 @@ class P41DropMoveRecheckThroughWorkerIntegrationTest {
         PgContainerHelper.setCompleteOnEmpty(su, true);
         assertThat(P41DropMove.registerIfAbsent(ctx, VERSION)).as("the drop move is registered, with the production on_complete").isTrue();
         worker = new DataMoveWorker(admin, new DmlUtilsInstaller(true), new DataMoveWorker.Settings(Duration.ofMillis(50), Duration.ofMillis(10), 0),
-            WORKER, clock, new MoveStates(clock), new DataMoveFailureHandler(admin, WORKER, clock), new VerifyingFinisher(), true);
+            WORKER, clock, new MoveStates(clock), new DataMoveFailureHandler(admin, WORKER, clock), new VerifyingFinisher(new P41DropPass.Builds(true, true)), true);
     }
 
     @AfterEach
