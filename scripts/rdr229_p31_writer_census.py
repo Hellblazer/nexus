@@ -217,6 +217,9 @@ SCOPED = [  # CatalogRepository.COLLECTION_SCOPED_TABLES, read from source below
 cr = (JAVA / "dev/nexus/service/db/CatalogRepository.java").read_text()
 m = re.search(r"COLLECTION_SCOPED_TABLES = List\.of\((.*?)\)\);", cr, re.S)
 SCOPED = re.findall(r'new CollectionScopedTable\("([a-z_]+)"', m.group(1))
+# the entries whose name column survives P4.1 (the last constructor argument, nameSurvives = true: the four history tables). The loop's UPDATE sets a
+# name only for those (CollectionScopedTable.keptName); for the other ten it sets the id and the W-B trigger fills the name.
+SCOPED_KEEPS_NAME = {n for n, keeps in re.findall(r'new CollectionScopedTable\("([a-z_]+)"[^\n]*,\s*(true|false)\)', m.group(1)) if keeps == "true"}
 EXPORT = re.findall(r'(?:data|rls)\("([a-z_]+)"\)', (JAVA / "dev/nexus/service/db/TenantExport.java").read_text())
 
 CALL = re.compile(r"\b(insertInto|update|mergeInto)\(\s*([A-Za-z_][\w.]*(?:\([^()]*\))?)")
@@ -243,7 +246,7 @@ for p in sorted(JAVA.rglob("*.java")):
         elif hm and hm.group(1) == "t" and p.name == "CatalogRepository.java":
             for t in SCOPED:
                 if t in FAMILY:
-                    add(t, rel, line, op, "helper", name_columns_written(t, op, span) or [NAME_COLS[t][0]],
+                    add(t, rel, line, op, "helper", [NAME_COLS[t][0]] if t in SCOPED_KEEPS_NAME else [],
                         "COLLECTION_SCOPED_TABLES loop (rename/re-home)", registry=registry_class(t, code, mm.start()))
         elif "DSL.table(DSL.name(e.schema()" in code[mm.start():mm.start() + 200]:
             for t in EXPORT:
