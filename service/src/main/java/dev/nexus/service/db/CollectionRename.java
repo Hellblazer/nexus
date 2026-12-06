@@ -123,7 +123,9 @@ final class CollectionRename {
                 + "registry row; nothing was renamed, so try again");
         }
         if (ctx.fetchExists(ctx.selectOne().from(CATALOG_COLLECTIONS).where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))
-                .and(CATALOG_COLLECTIONS.NAME.eq(newName)).and(CATALOG_COLLECTIONS.SUPERSEDED_BY.eq("")))) {
+                .and(CATALOG_COLLECTIONS.NAME.eq(newName))
+                // RDR-229 P4.1 A3b: live by the id once the registry is id-only (RegistryIdOnly)
+                .and(RegistryIdOnly.now(ctx) ? CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull() : CATALOG_COLLECTIONS.SUPERSEDED_BY.eq("")))) {
             throw new CatalogRepository.CollectionMergeRefused(operation + ": target collection already exists: " + newName
                 + " (registered while this rename waited); nothing was renamed");
         }
@@ -180,26 +182,33 @@ final class CollectionRename {
      */
     static int writeSuccessor(DSLContext ctx, String tenant, String oldName, String newName, long successorId,
                               Field<String> newContentType, Field<String> newOwnerId) {
-        return ctx.insertInto(CATALOG_COLLECTIONS,
-                    CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.COLLECTION_ID,
-                    CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
-                    CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
-                    CATALOG_COLLECTIONS.DISPLAY_NAME,
-                    CATALOG_COLLECTIONS.DIMENSION, CATALOG_COLLECTIONS.LIFECYCLE_STATE,
-                    CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_AT,
-                    CATALOG_COLLECTIONS.CREATED_AT)
-                .select(ctx.select(
-                        CATALOG_COLLECTIONS.TENANT_ID, DSL.val(newName), DSL.val(successorId),
-                        newContentType, newOwnerId,
-                        CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
-                        CATALOG_COLLECTIONS.DISPLAY_NAME,
-                        // dimension and lifecycle_state carry NOT NULL / CHECK constraints (hygiene-002, RDR-204): carried
-                        // forward from X like every other attribute, never left unset
-                        CATALOG_COLLECTIONS.DIMENSION, CATALOG_COLLECTIONS.LIFECYCLE_STATE,
-                        // the new row is LIVE by construction, never a copy of the source's tombstone markers (nexus-c29vr)
-                        DSL.val("", CATALOG_COLLECTIONS.SUPERSEDED_BY),
-                        DSL.val(null, CATALOG_COLLECTIONS.SUPERSEDED_AT),
-                        CATALOG_COLLECTIONS.CREATED_AT)
+        // RDR-229 P4.1 A3b: once the registry is id-only (RegistryIdOnly) a live row carries no label text, and a retired Y is told by its id
+        boolean idOnly = RegistryIdOnly.now(ctx);
+        List<Field<?>> columns = new java.util.ArrayList<>(List.of(
+            CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.COLLECTION_ID,
+            CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
+            CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
+            CATALOG_COLLECTIONS.DISPLAY_NAME,
+            CATALOG_COLLECTIONS.DIMENSION, CATALOG_COLLECTIONS.LIFECYCLE_STATE));
+        List<Field<?>> values = new java.util.ArrayList<>(List.of(
+            CATALOG_COLLECTIONS.TENANT_ID, DSL.val(newName), DSL.val(successorId),
+            newContentType, newOwnerId,
+            CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
+            CATALOG_COLLECTIONS.DISPLAY_NAME,
+            // dimension and lifecycle_state carry NOT NULL / CHECK constraints (hygiene-002, RDR-204): carried
+            // forward from X like every other attribute, never left unset
+            CATALOG_COLLECTIONS.DIMENSION, CATALOG_COLLECTIONS.LIFECYCLE_STATE));
+        if (!idOnly) {
+            columns.add(CATALOG_COLLECTIONS.SUPERSEDED_BY);
+            // the new row is LIVE by construction, never a copy of the source's tombstone markers (nexus-c29vr)
+            values.add(DSL.val("", CATALOG_COLLECTIONS.SUPERSEDED_BY));
+        }
+        columns.add(CATALOG_COLLECTIONS.SUPERSEDED_AT);
+        values.add(DSL.val(null, CATALOG_COLLECTIONS.SUPERSEDED_AT));
+        columns.add(CATALOG_COLLECTIONS.CREATED_AT);
+        values.add(CATALOG_COLLECTIONS.CREATED_AT);
+        var revive = ctx.insertInto(CATALOG_COLLECTIONS, columns)
+                .select(ctx.select(values)
                     .from(CATALOG_COLLECTIONS)
                     .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(CATALOG_COLLECTIONS.NAME.eq(oldName))))
                 // UPSERT, not a bare INSERT (nexus-cecqy): the conflict that can reach here is Y's own tombstone from an
@@ -218,13 +227,16 @@ final class CollectionRename {
                 .set(CATALOG_COLLECTIONS.MODEL_VERSION,        DSL.excluded(CATALOG_COLLECTIONS.MODEL_VERSION))
                 .set(CATALOG_COLLECTIONS.DISPLAY_NAME,         DSL.excluded(CATALOG_COLLECTIONS.DISPLAY_NAME))
                 .set(CATALOG_COLLECTIONS.DIMENSION,            DSL.excluded(CATALOG_COLLECTIONS.DIMENSION))
-                .set(CATALOG_COLLECTIONS.LIFECYCLE_STATE,      DSL.excluded(CATALOG_COLLECTIONS.LIFECYCLE_STATE))
-                // revive: the tombstone markers are cleared, both of them (P3.1's CHECK ties the id to the name)
-                .set(CATALOG_COLLECTIONS.SUPERSEDED_BY, "")
+                .set(CATALOG_COLLECTIONS.LIFECYCLE_STATE,      DSL.excluded(CATALOG_COLLECTIONS.LIFECYCLE_STATE));
+        // revive: the tombstone markers are cleared, both of them (P3.1's CHECK ties the id to the name) while the text is written
+        if (!idOnly) {
+            revive = revive.set(CATALOG_COLLECTIONS.SUPERSEDED_BY, "");
+        }
+        return revive
                 .set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, (Long) null)
                 .set(CATALOG_COLLECTIONS.SUPERSEDED_AT, (java.time.OffsetDateTime) null)
                 // only a RETIRED Y is revived: a live one is another rename's (or registration's) and is left alone
-                .where(CATALOG_COLLECTIONS.SUPERSEDED_BY.ne(""))
+                .where(idOnly ? CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNotNull() : CATALOG_COLLECTIONS.SUPERSEDED_BY.ne(""))
                 .execute();
     }
 
