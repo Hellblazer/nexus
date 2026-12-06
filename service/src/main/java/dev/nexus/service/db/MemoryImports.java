@@ -69,8 +69,8 @@ public final class MemoryImports {
                           OffsetDateTime timestamp,
                           int accessCount,
                           OffsetDateTime lastAccessed) {
-        return tenantScope.withTenant(tenant, ctx -> doImport(
-                ctx, tenant, project, title, content, tags, session, agent,
+        return notices.inTransaction(tenantScope, tenant, (ctx, changes) -> doImport(
+                ctx, changes, tenant, project, title, content, tags, session, agent,
                 ttlDays, timestamp, accessCount, lastAccessed));
     }
 
@@ -103,7 +103,7 @@ public final class MemoryImports {
      */
     public int importBatch(String tenant, List<ImportRow> rows) {
         if (rows == null || rows.isEmpty()) return 0;
-        return tenantScope.withTenant(tenant, ctx -> {
+        return notices.inTransaction(tenantScope, tenant, (ctx, changes) -> {
             var insert = ctx.insertInto(MEMORY,
                     MEMORY.TENANT_ID, MEMORY.PROJECT, MEMORY.TITLE, MEMORY.CONTENT,
                     MEMORY.TAGS, MEMORY.SESSION, MEMORY.AGENT, MEMORY.TIMESTAMP,
@@ -133,13 +133,16 @@ public final class MemoryImports {
                 // RDR-207 (bead .4): a write naming an existing title is a decision to keep it, so the
                 // conflict branch clears both quarantine stamps (and, RDR-253, the identity stamp).
                 .set(IdentityLine.overwriteClears())
-                .execute();
+                .returning(MEMORY.PROJECT, MEMORY.TITLE, MEMORY.TIMESTAMP)
+                .fetch().forEach(r -> changes.add(new MemoryNotices.Change(
+                    r.get(MEMORY.PROJECT), r.get(MEMORY.TITLE), MemoryNotices.Op.UPSERT, r.get(MEMORY.TIMESTAMP))));
             log.debug("event=memory_import_batch tenant={} rows={}", tenant, rows.size());
             return rows.size();
         });
     }
 
     private long doImport(DSLContext ctx,
+                          java.util.List<MemoryNotices.Change> changes,
                           String tenant,
                           String project,
                           String title,
@@ -181,10 +184,13 @@ public final class MemoryImports {
                         // RDR-207 (bead .4): a write naming an existing title is a decision to keep it, so the
                         // conflict branch clears both quarantine stamps (and, RDR-253, the identity stamp).
                         .set(IdentityLine.overwriteClears())
-                        .returning(MEMORY.ID)
+                        .returning(MEMORY.ID, MEMORY.TIMESTAMP)
                         .fetchOne();
 
         long id = result != null ? result.getId() : -1L;
+        if (result != null) {
+            changes.add(new MemoryNotices.Change(project, title, MemoryNotices.Op.UPSERT, result.getTimestamp()));
+        }
         log.debug("event=memory_import tenant={} project={} title={} id={}", tenant, project, title, id);
         return id;
     }

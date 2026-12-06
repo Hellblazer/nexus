@@ -49,8 +49,12 @@ class MemoryNoticesCursorTest extends MemoryNoticeHarness {
     @Test
     void aNoticeCommittedAfterALaterWriteIsSkippedByTheCursorAndFoundBySixtySecondsBefore() throws Exception {
         String t = tenant();
+        String warm = title("warm");
         String held = title("held");
         String later = title("later");
+        // A first notice in the tenant makes its tuple_tenants row (the insert path refreshes it at most once a minute); a held
+        // transaction that had made it first would hold the other writer's notice until it committed.
+        repo.upsert(t, "threads", warm, "c", "", null, null, null);
         CountDownLatch inserted = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         Thread holder = new Thread(() -> scope.withTenant(t, ctx -> {
@@ -68,19 +72,22 @@ class MemoryNoticesCursorTest extends MemoryNoticeHarness {
 
         repo.upsert(t, "threads", later, "c", "", null, null, null);   // commits while the first transaction is still open
         var seen = read(t, null);
-        assertThat(seen).as("only the committed notice is visible").hasSize(1);
-        var cursor = new TupleRepository.ReadCursor(seen.get(0).createdAt(), seen.get(0).id());
+        assertThat(seen).as("only the committed notices are visible: the held one is not")
+            .extracting(r -> r.body()).allSatisfy(b -> assertThat(b).doesNotContain(held));
+        assertThat(seen).hasSize(2);
+        var last = seen.get(seen.size() - 1);
+        var cursor = new TupleRepository.ReadCursor(last.createdAt(), last.id());
 
         release.countDown();
         holder.join(60_000);
 
         assertThat(read(t, cursor)).as("the since cursor passes the late notice for good").isEmpty();
-        var back = new TupleRepository.ReadCursor(seen.get(0).createdAt().minusSeconds(60), new byte[32]);
+        var back = new TupleRepository.ReadCursor(last.createdAt().minusSeconds(60), new byte[32]);
         var again = read(t, back);
-        assertThat(again).as("a read from the cursor minus 60 s returns both").hasSize(2);
+        assertThat(again).as("a read from the cursor minus 60 s returns all three").hasSize(3);
         assertThat(notices(t, "threads").stream().map(Notice::title).toList())
-            .as("(created_at, id) order: the held notice's stamp is the earlier").containsExactly(held, later);
-        assertThat(again.get(0).createdAt()).isBeforeOrEqualTo(again.get(1).createdAt());
+            .as("(created_at, id) order: the held notice was stamped at its insert, before the later write's").containsExactly(warm, held, later);
+        assertThat(again.get(1).createdAt()).isBeforeOrEqualTo(again.get(2).createdAt());
     }
 
     @Test
