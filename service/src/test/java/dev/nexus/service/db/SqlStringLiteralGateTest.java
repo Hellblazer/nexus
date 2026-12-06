@@ -163,6 +163,8 @@ class SqlStringLiteralGateTest {
         Map.entry("dev/nexus/service/db/ReapableConsumersScanTest.java", 6),
         // pg_get_triggerdef texts, input to the trigger-firing parser under test
         Map.entry("dev/nexus/service/db/TenantExportRegistryParityTest.java", 3),
+        // expected statement text of the step-4 changesets (vectors-094), pinned against the changelog file; never sent to a database (nexus-p2m1x.35, Phase E)
+        Map.entry("dev/nexus/service/db/Rdr229P41Step4ChangelogPinsTest.java", 5),
         // a pattern matched against changelog text
         Map.entry("dev/nexus/service/db/TenantScopeVacuumMaintainGrantParityTest.java", 1),
         // expected substrings of the trigger function bodies
