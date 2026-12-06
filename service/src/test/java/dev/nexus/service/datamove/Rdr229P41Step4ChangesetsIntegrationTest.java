@@ -138,6 +138,7 @@ class Rdr229P41Step4ChangesetsIntegrationTest {
         pg = BootedSchema.startContainer();
         su = pg.createConnection("");
         Rdr229PostDropSchemaFixture.bootPreDropStore(su);
+        P41RealDrop.apply(su);   // the drop move's real on_complete (it redefines the functions into their id-only bodies) before the shape goes on top, as ImportTestEnv.startPostDrop; the move row is planted below
         Rdr229PostDropSchemaFixture.applyShapeOnly(Shape.POST2, su);
         ctx = DSL.using(su, SQLDialect.POSTGRES);
         PgContainerHelper.ensureTenantPartitions(ctx, TENANT);

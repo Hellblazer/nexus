@@ -89,6 +89,7 @@ class Rdr229P41Step4FullWalkIntegrationTest {
         pgR = BootedSchema.startContainer();
         suR = pgR.createConnection("");
         Rdr229PostDropSchemaFixture.bootPreDropStore(suR);
+        P41RealDrop.apply(suR);   // the drop move's real on_complete (it redefines the functions into their id-only bodies) before the shape goes on top, as ImportTestEnv.startPostDrop; the move row is planted below
         Rdr229PostDropSchemaFixture.applyShapeOnly(Shape.POST2, suR);
         r = DSL.using(suR, SQLDialect.POSTGRES);
         plantTheCompletedDropMove();
@@ -102,6 +103,7 @@ class Rdr229P41Step4FullWalkIntegrationTest {
         pgF = BootedSchema.startContainer();
         suF = pgF.createConnection("");
         Rdr229PostDropSchemaFixture.bootPreDropStore(suF);
+        P41RealDrop.apply(suF);   // the drop move's real on_complete (it redefines the functions into their id-only bodies) before the shape goes on top, as ImportTestEnv.startPostDrop; the move row is planted below
         Rdr229PostDropSchemaFixture.applyShapeOnly(Shape.POST5, suF);
         f = DSL.using(suF, SQLDialect.POSTGRES);
     }
