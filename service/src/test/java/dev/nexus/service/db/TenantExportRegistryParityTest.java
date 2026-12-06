@@ -403,8 +403,7 @@ class TenantExportRegistryParityTest {
             Set<String> liveFks = new TreeSet<>();
             t.foreignKeys().forEach(fk -> liveFks.add(fk.toString()));
             Set<String> entryFks = new TreeSet<>();
-            // RDR-229 P4.1: the entry as the store has it (TenantExport#forStore): no name foreign key where the name column is gone
-            for (Reference r : TenantExport.forStore(e, t.columns().keySet()).references()) {
+            for (Reference r : e.references()) {
                 if (r.foreignKey()) {
                     entryFks.add(new LiveFk(r.columns(), r.parentName(), r.parentColumns()).toString());
                 }
@@ -444,7 +443,7 @@ class TenantExportRegistryParityTest {
         byName(tables).forEach((name, e) -> {
             LiveTable t = live.get(name);
             if (t == null) return;
-            TenantExport.forStore(e, t.columns().keySet()).namedColumns().forEach(c -> {
+            e.namedColumns().forEach(c -> {
                 if (!t.columns().containsKey(c)) gone.add(name + "." + c);
             });
         });
