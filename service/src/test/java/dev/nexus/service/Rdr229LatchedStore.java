@@ -148,6 +148,14 @@ public final class Rdr229LatchedStore implements AutoCloseable {
         return Rdr229RenameEngine.await(timeout, this::bootFloorHeld);
     }
 
+    /**
+     * RDR-229 P4.0 stage B: from the next {@link #restartEngine}, the engine reads gate 3's PCI clause from {@code source} (a real
+     * {@code PciReconciler#gate3Source()}), not the harness's simulation of it. {@code null} goes back to the simulation.
+     */
+    public void useGate3Source(dev.nexus.service.datamove.CompletionCheck.Gate3Source source) {
+        engine.gate3Source(source);
+    }
+
     /** {@code GET /v1/status} (unauthenticated): the HTTP status the engine answers now. */
     public int statusCode() throws Exception {
         HttpResponse<String> r = engine.call("GET", "/v1/status", null, null);

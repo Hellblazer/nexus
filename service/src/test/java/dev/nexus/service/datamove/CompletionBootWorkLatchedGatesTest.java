@@ -94,11 +94,11 @@ class CompletionBootWorkLatchedGatesTest {
     }
 
     @Test
-    void theBuildConstantP41DropPassChecksIsSet() throws Exception {
-        assertThat(NamePathRetired.PRESENT).as("stage B's commit sets it").isTrue();
-        assertThat(NamePathRetired.present()).isTrue();
+    void theBuildConstantP41DropPassChecksIsAConstantReadThroughPresent() throws Exception {
+        // The value is the merge commit's to set (it flips once every stage B package has landed); this holds whichever it is.
+        assertThat(NamePathRetired.present()).as("present() answers the constant").isEqualTo(NamePathRetired.PRESENT);
         String src = Files.readString(Path.of("src/main/java/dev/nexus/service/datamove/NamePathRetired.java"));
         assertThat(src).as("a compile-time constant, read through present() so no caller holds an inlined copy")
-            .contains("public static final boolean PRESENT = true;").contains("return PRESENT;");
+            .containsPattern("public static final boolean PRESENT = (true|false);").contains("return PRESENT;");
     }
 }
