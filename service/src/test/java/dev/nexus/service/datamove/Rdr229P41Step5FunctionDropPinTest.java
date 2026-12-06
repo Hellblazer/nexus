@@ -115,7 +115,9 @@ class Rdr229P41Step5FunctionDropPinTest {
     @Test
     void everyDroppedFunctionHasADispositionsRow_andEveryNameKeptOrNoCallerFunctionIsDropped() {
         Map<String, List<String[]>> rows = dispositions();
-        assertThat(rows).as("non-vacuity: the dispositions were read").hasSizeGreaterThan(100);
+        // Measured at 98 distinct function names on f3f6c0ea15, after that commit removed the dispositions rows of the 11 *_name_from_id functions step 4 drops.
+        // Exact, so a row added or removed is a change someone reads (an empty read cannot pass); a later step that drops more moves it in its own commit.
+        assertThat(rows).as("non-vacuity: the dispositions were read").hasSize(98);
         Set<String> droppedNames = P41Step5Support.dropList().stream().map(Overload::name).collect(Collectors.toCollection(TreeSet::new));
         assertThat(droppedNames).as("non-vacuity: 44 overloads are 41 names plus the three taxonomy_ann_query names").hasSize(44);
 
