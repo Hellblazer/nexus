@@ -147,8 +147,9 @@ public final class PipelineRepository {
      *  CHECK looks at each updated row, and a row not stamped yet has a name and no id). An id already stored is kept:
      *  the name is not changing, and the registry row may be gone by then (a cutover deletes it), which would null
      *  the id beside a non-empty name. */
-    private static final Field<Long> OWN_ID_BY_NAME = DSL.coalesce(PDF_PIPELINE.COLLECTION_ID,
-        CollectionIds.idOf(PDF_PIPELINE.TENANT_ID, PDF_PIPELINE.COLLECTION));
+    private static Field<Long> ownIdByName() {
+        return DSL.coalesce(PDF_PIPELINE.COLLECTION_ID, CollectionIds.idOf(PDF_PIPELINE.TENANT_ID, PDF_PIPELINE.COLLECTION));
+    }
 
     /** RDR-229 P3.5c: whether gate 3 holds on the install, read on each statement built (never cached). */
     private final Gate3 gate3;
@@ -169,9 +170,9 @@ public final class PipelineRepository {
         this.gate3 = java.util.Objects.requireNonNull(gate3, "gate3");
     }
 
-    /** The id every UPDATE of a row sets (see {@link #OWN_ID_BY_NAME}): after gate 3 every row is stamped, so the row's own id. */
+    /** The id every UPDATE of a row sets (see {@link #ownIdByName()}): after gate 3 every row is stamped, so the row's own id. */
     private Field<Long> ownId() {
-        return CollectionKey.of(gate3).byId() ? PDF_PIPELINE.COLLECTION_ID : OWN_ID_BY_NAME;
+        return CollectionKey.of(gate3).byId() ? PDF_PIPELINE.COLLECTION_ID : ownIdByName();
     }
 
     // ── resolution ───────────────────────────────────────────────────────────

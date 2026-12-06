@@ -71,12 +71,11 @@ class AspectTaskRefsParityTest {
         "ReembedSourceReader#deleteCounts",
         "CatalogRepository#blockingTable",
         "CatalogRepository#collectionHoldsContent",
-        "CatalogRepository#renameCollectionTxn",
         "CatalogRepository#rehomeCollection",
         "CatalogRepository#rehomeStatus"));
 
     /** The non-vacuity floor: the census names ten sites. */
-    private static final int MIN_SITES = 10;
+    private static final int MIN_SITES = 9;   // nine census methods since the catalog name body (renameCollectionTxn) was retired (P4.0 stage B)
 
     // nexus-hbnml: the sites were keyed on ASPECT_EXTRACTION_QUEUE until that table was retired. The tasks that
     // replaced its rows travel with document_aspects everywhere (every site that rewrites, deletes or counts a

@@ -147,8 +147,10 @@ class CatalogDeleteRetiredPredecessorTest {
         assertThat(rowNames(tenant)).as("A's tombstone survives a reindex of B").contains(a).doesNotContain(b);
         assertThat(supersededBy(tenant, a)).isEqualTo(b);
 
-        // And the default (false) still removes it: the keep is the explicit opt-out.
-        seed(tenant, b, false);
+        // And the default (false) still removes it: the keep is the explicit opt-out. B re-registers through the registration route, which
+        // points the tombstones that name its label at the new row (the registry reads a tombstone's successor by id, never by the label).
+        repo.upsertCollection(tenant, java.util.Map.of("name", b, "content_type", "knowledge", "owner_id", "drp-r",
+            "embedding_model", "minilm-l6-v2-384", "model_version", "v2"));
         repo.deleteCollection(tenant, b, false);
         assertThat(rowNames(tenant)).doesNotContain(a, b);
     }

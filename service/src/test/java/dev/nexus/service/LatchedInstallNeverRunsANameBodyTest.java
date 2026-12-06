@@ -47,7 +47,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * <li>(c) the HTTP rename route of each of the five per-store renames on a latched install answers the no-op (the premise met),
  *     {@code rename_not_in_registry} or {@code rename_refused}, never its name body, with {@code xmin} unchanged.</li>
  * </ul>
- * Every state also has its non-vacuity: the same call with no latch row does run the name body.
+ * With no latch row the name path is retired too (P4.0 stage B): the same call is refused naming {@code gate3_latch} and writes nothing.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class LatchedInstallNeverRunsANameBodyTest {
@@ -193,11 +193,11 @@ class LatchedInstallNeverRunsANameBodyTest {
         new State("row, drop move missing", true, Missing.NAME_KEY_DROP_MOVE),
         new State("row, restart missing", true, Missing.P35B_RESTART),
         new State("no row, readiness complete (latch_row_missing)", false, Missing.NONE),
-        new State("no row, drop move missing (the name path)", false, Missing.NAME_KEY_DROP_MOVE));
+        new State("no row, drop move missing (refused: gate3_latch)", false, Missing.NAME_KEY_DROP_MOVE));
 
     @Test
-    void runRename_neverInvokesTheNameBodyWhenTheLatchRowExists() {
-        int nameRuns = 0;
+    void runRename_neverInvokesTheNameBody_inAnyState() {
+        int refusedOrRan = 0;
         for (State s : STATES) {
             latchRow(s.row());
             var guard = new RenameGuard(() -> s.readiness(), OneRowRename.failClosed());
@@ -216,30 +216,29 @@ class LatchedInstallNeverRunsANameBodyTest {
                 thrown = e;
             }
 
-            if (s.row()) {
-                assertThat(names.get()).as("%s: the name body never ran", s.name()).isZero();
-            }
+            assertThat(names.get()).as("%s: the name body never ran (the name path is retired)", s.name()).isZero();
             if (s.row() && s.readiness() == Missing.NONE) {
                 assertThat(result).as(s.name()).isEqualTo("one");
                 assertThat(ones.get()).isEqualTo(1);
-            } else if (s.row() || s.readiness() == Missing.NONE) {
+            } else {
                 assertThat(refusalIn(thrown)).as("%s: refused: %s", s.name(), thrown).isNotNull();
-                assertThat(refusalIn(thrown).missing()).isEqualTo(s.row() ? s.readiness() : Missing.LATCH_ROW_MISSING);
+                assertThat(refusalIn(thrown).missing()).isEqualTo(s.row() ? s.readiness()
+                    : s.readiness() == Missing.NONE ? Missing.LATCH_ROW_MISSING : Missing.GATE3_LATCH);
                 assertThat(names.get()).as("%s: neither body ran", s.name()).isZero();
                 assertThat(ones.get()).isZero();
-            } else {
-                assertThat(result).as("non-vacuity: with no row and the move missing the name body does run").isEqualTo("name");
-                nameRuns += names.get();
+            }
+            if (s.row()) {
+                refusedOrRan++;
             }
         }
-        assertThat(nameRuns).as("non-vacuity: exactly the one pre-latch state ran a name body").isEqualTo(1);
+        assertThat(refusedOrRan).as("non-vacuity: the three latched states were examined").isEqualTo(3);
     }
 
     // ---- (b) the catalog name-path cascade does not run on a latched install -------------------------------------------
 
     @Test
     void renameCollectionOutcome_onALatchedInstall_doesNotRunTheCatalogNamePathCascade() {
-        for (State s : STATES.subList(0, 4)) {
+        for (State s : STATES) {
             String from = seeded("cat-a");
             String to = label("cat-b");
             Map<String, List<String>> before = footprint();
@@ -317,15 +316,16 @@ class LatchedInstallNeverRunsANameBodyTest {
             body.fields().forEachRemaining(e -> assertThat(e.getValue().asLong(-1)).as("%s: %s is 0", route.path(), e.getKey()).isZero());
             assertSame(route.path() + " no-op", beforeNoop, footprint());
 
-            // non-vacuity: without the latch row the same route (a fresh pair) does run its name body and moves rows
+            // non-vacuity: without the latch row the same route (a fresh pair) is refused naming the latch, and no row version changes
             fx.gate3.set(false);
             fx.renameWindow.set(Missing.NAME_KEY_DROP_MOVE);
             String a4 = seeded("rt-a4");
             String b4 = registered("rt-b4");
             Map<String, List<String>> beforeName = footprint();
             Resp name = rename(route, a4, b4);
-            assertThat(name.status()).as("%s with no latch row: %s", route.path(), name.body()).isEqualTo(200);
-            assertThat(footprint()).as("%s: the name path rewrites rows, so some row version changed", route.path()).isNotEqualTo(beforeName);
+            assertThat(name.status()).as("%s with no latch row: %s", route.path(), name.body()).isEqualTo(409);
+            assertThat(name.json().path("missing").asText()).as(name.body()).isEqualTo("gate3_latch");
+            assertSame(route.path() + " with no latch row", beforeName, footprint());
         }
     }
 

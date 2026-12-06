@@ -40,7 +40,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
@@ -284,92 +283,28 @@ class RenameGuardLatchRecheckTest {
         }
     }
 
-    // ---- the latch is written after the rename commits ------------------------------------------------------------------
-
-    /** A rename with no latch commits and stands; the latch written after it is no concern of it; the next rename is refused. */
-    @Test
-    void aRenameThatCommitsBeforeTheLatchStands_andTheNextOneIsRefusedByTheRow() {
-        for (Prim p : prims) {
-            String from = register("after");
-            String to = p.registeredTarget() ? register("after-to") : fresh("after");
-            p.rename().accept(from, to);   // no latch: the name path
-            if (p.name().startsWith("catalog")) {
-                assertThat(supersededBy(from)).as("the catalog rename stands: the source names its successor").isEqualTo(to);
-                assertThat(supersededBy(to)).as("and the target is a live row").isEqualTo("");
-            }
-
-            writeLatch();
-            assertThat(latchRow()).as("%s: the latch write follows the committed rename", p.name()).isTrue();
-
-            String from2 = register("after2");
-            String to2 = p.registeredTarget() ? register("after2-to") : fresh("after2");
-            assertRefused(p.name(), () -> p.rename().accept(from2, to2));
-            su(ctx -> ctx.deleteFrom(LATCH).execute());
-        }
+    private String runRenameDecision(RenameGuard g) {
+        return g.runRename(new TenantScope(svcDs), TENANT, ctx -> "ONE_ROW");
     }
 
     /**
-     * A real rename in flight (stopped at its source row, held by a session of the test) holds the lock; the latch write waits for
-     * it, does not write the row, and goes on only once the rename has committed. The rename stands and the row is written after it.
-     */
-    @Test
-    void aLatchWriteWaitsForARenameInFlight_andFollowsItsCommit() throws Exception {
-        String from = register("inflight");
-        String to = fresh("inflight");
-        Future<?> latch = null;
-        Future<?> rename;
-        try (Connection holder = pg.createConnection("")) {
-            holder.setAutoCommit(false);
-            DSL.using(holder, SQLDialect.POSTGRES).select(CATALOG_COLLECTIONS.NAME).from(CATALOG_COLLECTIONS)
-                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.NAME.eq(from)).forUpdate().fetch();
-
-            rename = pool.submit(() -> catalog.renameCollection(TENANT, from, to));
-            try {
-                await(true, rename, "the rename holds the lock");   // it took the shared lock; it stands still at the held source row
-                latch = pool.submit(this::writeLatch);
-                await(false, latch, "the latch write");
-                assertThat(latch.isDone()).as("the latch write waits for the rename in flight").isFalse();
-                assertThat(rename.isDone()).as("guard: the rename is held at the source row").isFalse();
-                assertThat(latchRow()).as("no latch row while the rename is in flight").isFalse();
-            } finally {
-                holder.rollback();
-            }
-        }
-        rename.get(60, TimeUnit.SECONDS);
-        latch.get(60, TimeUnit.SECONDS);
-
-        assertThat(supersededBy(from)).as("the rename stands: the source names its successor").isEqualTo(to);
-        assertThat(supersededBy(to)).as("and the target is live").isEqualTo("");
-        assertThat(latchRow()).as("the latch row was written once the rename was done").isTrue();
-        assertThatThrownBy(() -> {
-            try {
-                pool.submit(() -> catalog.renameCollection(TENANT, register("inflight2"), fresh("inflight2"))).get(60, TimeUnit.SECONDS);
-            } catch (java.util.concurrent.ExecutionException e) {
-                throw e.getCause();
-            }
-        }).as("after the latch, the next rename is refused").satisfies(t -> assertThat(refusalIn(t)).isNotNull());
-    }
-
-    private RenameGuard.RenamePath runRenameDecision(RenameGuard g) {
-        return g.runRename(new TenantScope(svcDs), TENANT, ctx -> RenameGuard.RenamePath.NAME_PATH, ctx -> RenameGuard.RenamePath.ONE_ROW);
-    }
-
-    /**
-     * runRename decides from the latch row: none (the readiness still waiting) is the name path, the row with readiness complete is the
-     * one-row body, the row with readiness missing is the refusal, and no row with readiness complete is the inconsistency refusal
-     * (linda's Q-B). The open guard is always the name path.
+     * runRename decides from the latch row: none (the readiness still waiting) is the refusal naming {@code gate3_latch} (there is no name path),
+     * the row with readiness complete is the one-row body, the row with readiness missing is the refusal, and no row with readiness complete is the
+     * inconsistency refusal (linda's Q-B). The open guard always refuses {@code gate3_latch}.
      */
     @Test
     void runRenameDecidesFromTheLatchRowOnly() {
         var preLatch = new RenameGuard(() -> Missing.NAME_KEY_DROP_MOVE, OneRowRename.failClosed());
         var ready = new RenameGuard(() -> Missing.NONE, OneRowRename.failClosed());
-        assertThat(runRenameDecision(preLatch)).as("no row, the drop move missing: the name path").isEqualTo(RenameGuard.RenamePath.NAME_PATH);
-        assertThatThrownBy(() -> runRenameDecision(ready)).as("no row, readiness complete: never the name path")
+        assertThatThrownBy(() -> runRenameDecision(preLatch)).as("no row, the drop move missing: no name path, the refusal names the latch")
+            .satisfies(t -> assertThat(refusalIn(t).missing()).isEqualTo(Missing.GATE3_LATCH));
+        assertThatThrownBy(() -> runRenameDecision(ready)).as("no row, readiness complete: the inconsistency")
             .satisfies(t -> assertThat(refusalIn(t).missing()).isEqualTo(Missing.LATCH_ROW_MISSING));
 
         writeLatch();
-        assertThat(runRenameDecision(ready)).as("the row and readiness complete").isEqualTo(RenameGuard.RenamePath.ONE_ROW);
-        assertThat(runRenameDecision(RenameGuard.open())).as("the open guard never leaves the name path").isEqualTo(RenameGuard.RenamePath.NAME_PATH);
+        assertThat(runRenameDecision(ready)).as("the row and readiness complete").isEqualTo("ONE_ROW");
+        assertThatThrownBy(() -> runRenameDecision(RenameGuard.open())).as("the open guard refuses whatever the row says")
+            .satisfies(t -> assertThat(refusalIn(t).missing()).isEqualTo(Missing.GATE3_LATCH));
         assertRefused("runRename", () -> runRenameDecision(preLatch));
     }
 
@@ -380,7 +315,7 @@ class RenameGuardLatchRecheckTest {
         try (Connection c = pg.createConnection("")) {
             c.setAutoCommit(true);
             DSLContext autocommit = DSL.using(c, SQLDialect.POSTGRES);
-            assertThatThrownBy(() -> guard.runRename(work -> work.apply(autocommit), x -> "name", x -> "one"))
+            assertThatThrownBy(() -> guard.runRename(work -> work.apply(autocommit), x -> "one"))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("one transaction");
         }
     }
@@ -425,14 +360,14 @@ class RenameGuardLatchRecheckTest {
             DSLContext wctx = DSL.using(w, SQLDialect.POSTGRES);
             RenameLatchLock.exclusive(wctx);
             insertLatchRow(wctx);
-            Future<RenameGuard.RenamePath> decision = pool.submit(() -> runRenameDecision(ready));
+            Future<String> decision = pool.submit(() -> runRenameDecision(ready));
             try {
                 await(false, decision, "the decision");
                 assertThat(decision.isDone()).as("the decision waits for the latch write").isFalse();
             } finally {
                 w.commit();
             }
-            assertThat(decision.get(60, TimeUnit.SECONDS)).as("it read the row it waited for").isEqualTo(RenameGuard.RenamePath.ONE_ROW);
+            assertThat(decision.get(60, TimeUnit.SECONDS)).as("it read the row it waited for").isEqualTo("ONE_ROW");
         }
     }
 
@@ -466,7 +401,8 @@ class RenameGuardLatchRecheckTest {
                     w.rollback();
                 }
             }
-            rename.get(60, TimeUnit.SECONDS);   // no latch row: the name path completes once the writer is gone
+            assertThatThrownBy(() -> rename.get(60, TimeUnit.SECONDS)).as("%s: no latch row, so once the writer is gone it is refused on the latch", p.name())
+                .satisfies(t -> assertThat(refusalIn(t).missing()).isEqualTo(Missing.GATE3_LATCH));
         }
     }
 
@@ -478,7 +414,7 @@ class RenameGuardLatchRecheckTest {
             c.setAutoCommit(false);
             c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
             DSLContext ctx = DSL.using(c, SQLDialect.POSTGRES);
-            assertThatThrownBy(() -> guard.runRename(work -> work.apply(ctx), x -> "name", x -> "one"))
+            assertThatThrownBy(() -> guard.runRename(work -> work.apply(ctx), x -> "one"))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("READ COMMITTED").hasMessageContaining("repeatable read");
             c.rollback();
         }
@@ -541,7 +477,7 @@ class RenameGuardLatchRecheckTest {
         assertThat(versions).as("ON CONFLICT DO NOTHING: one row, the first writer's").containsExactly("first");
     }
 
-    /** The open guard takes no lock and reads no row: what a repository built without a guard gets. */
+    /** The open guard takes no lock and reads no row, and refuses: what a repository built without a guard gets. */
     @Test
     void theOpenGuardTakesNoLockAndReadsNoRow() throws Exception {
         try (Connection w = pg.createConnection("")) {
@@ -549,8 +485,11 @@ class RenameGuardLatchRecheckTest {
             RenameLatchLock.exclusive(DSL.using(w, SQLDialect.POSTGRES));   // a latch write in flight
             Future<?> f = pool.submit(() -> runRenameDecision(RenameGuard.open()));
             try {
-                f.get(30, TimeUnit.SECONDS);   // returns at once: it does not wait on the lock the writer holds
-            } catch (TimeoutException e) {
+                assertThatThrownBy(() -> f.get(30, TimeUnit.SECONDS)).as("refused at once: it does not wait on the lock the writer holds")
+                    .satisfies(t -> assertThat(refusalIn(t).missing()).isEqualTo(Missing.GATE3_LATCH));
+            } catch (AssertionError e) {
+                throw e;
+            } catch (RuntimeException e) {
                 throw new AssertionError("the open guard waited on the latch lock", e);
             } finally {
                 w.rollback();

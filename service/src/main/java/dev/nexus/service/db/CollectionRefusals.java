@@ -45,13 +45,7 @@ public final class CollectionRefusals {
         WriteRegistryMemo.exempt(ctx, "a retiring verb that locks its source row FOR UPDATE by id");
         ExpectedCollectionIds.beforeTransactionRead();   // test seam, once per request, before the first by-id read; a no-op in production
         var modelDimension = EMBEDDING_MODELS.DIMENSION.as("model_dimension");
-        Record r = ctx.select(
-                CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.COLLECTION_ID,
-                CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
-                CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.DIMENSION,
-                CATALOG_COLLECTIONS.LIFECYCLE_STATE, modelDimension,
-                CATALOG_COLLECTIONS.SUPERSEDED_BY)
-            .from(CATALOG_COLLECTIONS)
+        Record r = RegistryRowRead.select(ctx, modelDimension)
             .leftJoin(EMBEDDING_MODELS).on(EMBEDDING_MODELS.EMBEDDING_MODEL.eq(CATALOG_COLLECTIONS.EMBEDDING_MODEL))
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(id))
             // the registry row alone: PostgreSQL refuses a row lock on the nullable side of the join. Unbounded here (linda and tamsin,

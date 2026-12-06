@@ -10419,12 +10419,11 @@ public final class CatalogRepository {
             // so a rename tombstone (superseded_by set, lifecycle still 'live') is
             // left out of it on both routes. The unfiltered inventory keeps it.
             if ("live".equals(lifecycleState)) {
-                cond = cond.and(gate3.holds() ? CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull()
-                    : CATALOG_COLLECTIONS.SUPERSEDED_BY.isNull().or(CATALOG_COLLECTIONS.SUPERSEDED_BY.eq("")));
+                cond = cond.and(CatalogIdOnly.live());
             }
             return ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID, CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
                            CATALOG_COLLECTIONS.DISPLAY_NAME,
-                           CollectionIdReads.successor(gate3), F_COL_SUPAT, F_COL_CRTAT,
+                           CatalogIdOnly.successor(), F_COL_SUPAT, F_COL_CRTAT,
                            CATALOG_COLLECTIONS.DIMENSION, CATALOG_COLLECTIONS.LIFECYCLE_STATE, CATALOG_COLLECTIONS.ASPECTS_ENABLED,
                            CATALOG_COLLECTIONS.COLLECTION_ID, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID)
                        .from(CATALOG_COLLECTIONS).where(cond).orderBy(CATALOG_COLLECTIONS.NAME).fetch()
@@ -10761,7 +10760,7 @@ public final class CatalogRepository {
                 .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.NAME.eq(name))
                 .and(rowId == null ? DSL.trueCondition() : CATALOG_COLLECTIONS.COLLECTION_ID.eq(rowId))
                 .and(CATALOG_COLLECTIONS.LIFECYCLE_STATE.ne("quarantine"))
-                .and(CollectionIdReads.live(gate3, CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID))
+                .and(CatalogIdOnly.live())
                 .fetchOne();
             counts.put("catalog_collections", scope.matchesNothing() ? 0 : rowId != null
                 ? CollectionTombstones.deleteRegistryRowById(ctx, tenant, name, rowId, retiredRemoved, gate3)
@@ -10790,7 +10789,7 @@ public final class CatalogRepository {
             List<String> removed = new ArrayList<>();
             for (String retired : ctx.select(CATALOG_COLLECTIONS.NAME).from(CATALOG_COLLECTIONS)
                     .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))
-                    .and(CollectionIdReads.in(gate3, tenant, CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, frontier))
+                    .and(CatalogIdOnly.idIn(tenant, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, frontier))
                     .fetch(CATALOG_COLLECTIONS.NAME)) {
                 // not yet deleted, so a cycle (A names B names A) must be cut here: a name seen once is not walked again
                 if (retired.equals(successor) || all.contains(retired) || removed.contains(retired)) {
@@ -10848,12 +10847,11 @@ public final class CatalogRepository {
                 .and(CATALOG_COLLECTIONS.EMBEDDING_MODEL.eq(model))
                 .and(CATALOG_COLLECTIONS.MODEL_VERSION.eq(version))
                 .and(CATALOG_COLLECTIONS.LIFECYCLE_STATE.ne("quarantine"))
-                .and(CollectionIdReads.live(gate3, CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID))
+                .and(CatalogIdOnly.live())
                 .and(CATALOG_COLLECTIONS.OWNER_ID.notLikeRegex(TUMBLER_SHAPED_OWNER))
                 .and(org.jooq.impl.DSL.exists(org.jooq.impl.DSL.selectOne().from(CATALOG_DOCUMENTS)
                     .where(CATALOG_DOCUMENTS.TENANT_ID.eq(tenant))
-                    .and(CollectionIdReads.same(gate3, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID,
-                        CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.COLLECTION_ID))
+                    .and(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID.eq(CATALOG_COLLECTIONS.COLLECTION_ID))
                     .and(CATALOG_DOCUMENTS.DELETED_AT.isNull())
                     .and(CATALOG_DOCUMENTS.TUMBLER.startsWith(prefix))))
                 .fetch(CATALOG_COLLECTIONS.NAME)) {
@@ -11007,14 +11005,14 @@ public final class CatalogRepository {
         return tenantScope.withTenant(tenant, ctx -> {
             var r = ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID, CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
                                CATALOG_COLLECTIONS.DISPLAY_NAME,
-                               CollectionIdReads.successor(gate3), F_COL_SUPAT, F_COL_CRTAT,
+                               CatalogIdOnly.successor(), F_COL_SUPAT, F_COL_CRTAT,
                                CATALOG_COLLECTIONS.LIFECYCLE_STATE, CATALOG_COLLECTIONS.COLLECTION_ID,
                                CATALOG_COLLECTIONS.SUPERSEDED_BY_ID)
                        .from(CATALOG_COLLECTIONS)
                        .where(CATALOG_COLLECTIONS.CONTENT_TYPE.eq(contentType)
                               .and(CATALOG_COLLECTIONS.OWNER_ID.eq(ownerId))
                               .and(CATALOG_COLLECTIONS.EMBEDDING_MODEL.eq(embeddingModel))
-                              .and(CollectionIdReads.live(gate3, CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID))
+                              .and(CatalogIdOnly.live())
                               // nexus-bc7ps: a QUARANTINE sibling is not a candidate.
                               // Without this the tie below falls to NAME DESC and 'q'
                               // sorts above 'c'/'d'/'k', so every contested tuple
@@ -11189,48 +11187,17 @@ public final class CatalogRepository {
         // no row yet (a new target) keeps the prefix rule.
         QuarantineOrigin.requireNotQuarantine(tenantScope, tenant, "rename", oldName);
         QuarantineOrigin.requireNotQuarantine(tenantScope, tenant, "rename", newName);
-        String[] tuple = new String[5]; RenameOutcome[] oneRow = new RenameOutcome[1];   // oneRow: set when P3.7's body ran
-        String[] epoch = new String[1];   // baton's CatalogEpoch, read inside the transaction's tenant scope
-        Map<String, Integer> counts;
-        boolean returned = false;
+        String[] tuple = new String[5];
         try {
-            counts = CollectionMint.refusingRace(tenantScope, tenant,
-                () -> renameCollectionTxn(tenant, oldName, newName, requestedSourceId, expectedTargetSupersededBy, newContentType,
-                    newOwnerId, newNameEmbeddingModel, tuple, epoch, oneRow), CollectionMint.recheckOf(tenant, tuple, gate3));
-            returned = true;
+            return CollectionMint.refusingRace(tenantScope, tenant,
+                () -> renameOneRow(tenant, oldName, newName, requestedSourceId, expectedTargetSupersededBy, newContentType,
+                    newOwnerId, newNameEmbeddingModel, tuple), CollectionMint.recheckOf(tenant, tuple, gate3));
         } finally {
             // Row 15 addendum: a COMMIT that reached the client as an exception may still have been applied (PostgreSQL applied it, the client saw an
-            // error), so both labels leave the cache on a throw of either path as they do after a one-row return; evicting is always safe. The name
-            // path's own post-return evictions follow below; the one-row path's are this one (RenameGuard#evictOneRowLabels), run once the body ran.
-            if (!returned || oneRow[0] != null) renameGuard.evictOneRowLabels(tenant, oldName, newName);
+            // error), so both labels leave the registry cache on a throw as they do after a return; evicting is always safe
+            // (RenameGuard#evictOneRowLabels).
+            renameGuard.evictOneRowLabels(tenant, oldName, newName);
         }
-        if (oneRow[0] != null) return renameGuard.committedOneRow(tenant, oldName, newName, oneRow[0]);   // the path taken, not a count key
-        long renamedId = 0;
-        // Post-commit (nexus-h8rf6 wave review): the rename RETIRES the old registry row —
-        // evict it so a later same-named collection re-registers.
-        //
-        // nexus-cecqy: the key is catalog_collections_superseded since the retire stopped
-        // being a DELETE. The eviction is still right — the row survives, so the skipped
-        // INSERT ... ON CONFLICT DO NOTHING would be a no-op either way, but a caller
-        // re-registering the old name must reach upsertCollection rather than be short-
-        // circuited by a stale KNOWN entry.
-        if (counts.containsKey("catalog_collections_superseded")) {
-            CollectionRegistry.evict(tenant, oldName);
-            // RDR-225 (nexus-3wh8d.13): newName is evicted first. Step 1's upsert can REVIVE a
-            // tombstone of newName and, with it, replace the model that tombstone carried (the target
-            // holds no data by the emptiness check, so the swap is allowed). Every chunk, manifest and
-            // centroid write now takes its model from this cached row, so a lookup that answered from
-            // a stale entry would file the next write under a model the row no longer has.
-            CollectionRegistry.evict(tenant, newName);
-            // RDR-204 nexus-ft04v.14: re-read the row step 1 of the transaction just wrote
-            // (copied from oldName's metadata) so newName's cache entry carries its real
-            // attributes instead of forcing the next reader to pay a redundant SELECT. The
-            // lookup's miss caches it through the guarded fill (nexus-hkh1y); a direct
-            // markKnown of the returned row would re-cache a read that a concurrent evict
-            // had already invalidated.
-            renamedId = CollectionRegistry.lookup(tenantScope, tenant, newName).collectionId();
-        }
-        return new RenameOutcome(counts, renamedId, epoch[0], renameGuard.idsStable());
     }
 
     /**
@@ -11296,25 +11263,26 @@ public final class CatalogRepository {
     // re-home is maintenance, not a client re-write, and would otherwise extend the
     // reapable(c) grace window of a chunk that has no live owner.
     static final List<CollectionScopedTable> COLLECTION_SCOPED_TABLES = List.of(
-        new CollectionScopedTable("chunks",                  CHUNKS,                  CHUNKS.COLLECTION, CHUNKS.COLLECTION_ID),
-        new CollectionScopedTable("catalog_document_chunks", CATALOG_DOCUMENT_CHUNKS, CATALOG_DOCUMENT_CHUNKS.COLLECTION, CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID),
-        new CollectionScopedTable("topic_assignments",       TOPIC_ASSIGNMENTS,       TOPIC_ASSIGNMENTS.SOURCE_COLLECTION, TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID),
-        new CollectionScopedTable("topics",                  TOPICS,                  TOPICS.COLLECTION, TOPICS.COLLECTION_ID),
-        new CollectionScopedTable("taxonomy_meta",           TAXONOMY_META,           TAXONOMY_META.COLLECTION, TAXONOMY_META.COLLECTION_ID),
-        new CollectionScopedTable("taxonomy_centroids",      TAXONOMY_CENTROIDS,      TAXONOMY_CENTROIDS.COLLECTION, TAXONOMY_CENTROIDS.COLLECTION_ID),
-        new CollectionScopedTable("document_aspects",        DOCUMENT_ASPECTS,        DOCUMENT_ASPECTS.COLLECTION, DOCUMENT_ASPECTS.COLLECTION_ID),
-        new CollectionScopedTable("document_highlights",     DOCUMENT_HIGHLIGHTS,     DOCUMENT_HIGHLIGHTS.COLLECTION, DOCUMENT_HIGHLIGHTS.COLLECTION_ID),
-        new CollectionScopedTable("catalog_documents",       CATALOG_DOCUMENTS,       CATALOG_DOCUMENTS.PHYSICAL_COLLECTION, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID),
-        new CollectionScopedTable("relevance_log",           RELEVANCE_LOG,           RELEVANCE_LOG.COLLECTION, RELEVANCE_LOG.COLLECTION_ID),
-        new CollectionScopedTable("search_telemetry",        SEARCH_TELEMETRY,        SEARCH_TELEMETRY.COLLECTION, SEARCH_TELEMETRY.COLLECTION_ID),
-        new CollectionScopedTable("hook_failures",           HOOK_FAILURES,           HOOK_FAILURES.COLLECTION, HOOK_FAILURES.COLLECTION_ID),
+        new CollectionScopedTable("chunks",                  CHUNKS,                  CHUNKS.COLLECTION_ID, "collection", false),
+        new CollectionScopedTable("catalog_document_chunks", CATALOG_DOCUMENT_CHUNKS, CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, "collection", false),
+        new CollectionScopedTable("topic_assignments",       TOPIC_ASSIGNMENTS,       TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID, "source_collection", false),
+        new CollectionScopedTable("topics",                  TOPICS,                  TOPICS.COLLECTION_ID, "collection", false),
+        new CollectionScopedTable("taxonomy_meta",           TAXONOMY_META,           TAXONOMY_META.COLLECTION_ID, "collection", false),
+        new CollectionScopedTable("taxonomy_centroids",      TAXONOMY_CENTROIDS,      TAXONOMY_CENTROIDS.COLLECTION_ID, "collection", false),
+        new CollectionScopedTable("document_aspects",        DOCUMENT_ASPECTS,        DOCUMENT_ASPECTS.COLLECTION_ID, "collection", false),
+        new CollectionScopedTable("document_highlights",     DOCUMENT_HIGHLIGHTS,     DOCUMENT_HIGHLIGHTS.COLLECTION_ID, "collection", false),
+        new CollectionScopedTable("catalog_documents",       CATALOG_DOCUMENTS,       CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, "physical_collection", false),
+        // the four history tables below keep their name column (p31-checks kind HISTORY): P4.1 does not drop it, and a re-home still writes it
+        new CollectionScopedTable("relevance_log",           RELEVANCE_LOG,           RELEVANCE_LOG.COLLECTION_ID, "collection", true),
+        new CollectionScopedTable("search_telemetry",        SEARCH_TELEMETRY,        SEARCH_TELEMETRY.COLLECTION_ID, "collection", true),
+        new CollectionScopedTable("hook_failures",           HOOK_FAILURES,           HOOK_FAILURES.COLLECTION_ID, "collection", true),
         // nexus-jqvzk, added 2026-07-30 — and MISSED by the first version of this list,
         // written 2026-07-31. Both reviewers found it independently by reading the
         // changelogs; nothing mechanical did, which is what nexus-20890's gate now fixes.
         // Same audit family as the three above, and re-homed for the same RDR-164 reason:
         // "what happened to THIS collection" (idx_gc_audit_collection) must keep answering
         // after a rename, or incident triage silently loses the collection's GC history.
-        new CollectionScopedTable("gc_audit",                GC_AUDIT,                GC_AUDIT.COLLECTION, GC_AUDIT.COLLECTION_ID),
+        new CollectionScopedTable("gc_audit",                GC_AUDIT,                GC_AUDIT.COLLECTION_ID, "collection", true),
         // nexus-4lnn1.1.2 (RDR-230 P1.2a, vectors-054): the recall canary's persisted query ring. A derived cache of
         // one collection, so it follows a rename and a re-home with the collection. Its key (tenant_id, collection,
         // vector_digest) holds the collection, so a re-home that finds the same digest on both sides leaves the
@@ -11322,18 +11290,28 @@ public final class CatalogRepository {
         // may then exceed its 32 rows until its next write trims it. The foreign key to catalog_collections
         // (tenant_id, name, embedding_model) is satisfied by a rename (the new registry row is written first and
         // copies the model) and by a same-model re-home; see rehomeCollection for the cross-model case.
-        new CollectionScopedTable("canary_query_ring",       CANARY_QUERY_RING,       CANARY_QUERY_RING.COLLECTION, CANARY_QUERY_RING.COLLECTION_ID));
+        new CollectionScopedTable("canary_query_ring",       CANARY_QUERY_RING,       CANARY_QUERY_RING.COLLECTION_ID, "collection", false));
 
     /**
-     * One denorm-collection table: its rename-count key, the table, and its collection
-     * column. Package-private (widened from private alongside {@link
+     * One denorm-collection table: its rename-count key, the table, its registry id column, and the name of its
+     * (legacy) collection name column. Package-private (widened from private alongside {@link
      * #COLLECTION_SCOPED_TABLES}, RDR-204 bead nexus-ft04v.3) so the ghost-sweep
-     * parametrised test can read {@code countKey()}/{@code table()}/{@code collection()}
+     * parametrised test can read {@code countKey()}/{@code table()}/{@code nameColumn()}
      * for each entry without a reflective or copied inventory.
      */
-    record CollectionScopedTable(String countKey, Table<?> table, Field<String> collection, Field<Long> collectionId) {
-        /** The rows of {@code label}: by name before gate 3, by its registry id from gate 3 (RDR-229 P3.5c). */
-        Condition named(Gate3 gate3, String tenant, String label) { return CollectionIdReads.is(gate3, tenant, collection, collectionId, label); }
+    record CollectionScopedTable(String countKey, Table<?> table, Field<Long> collectionId, String nameColumn, boolean nameSurvives) {
+        /**
+         * The rows of {@code label}: by its registry id, the one column every entry keeps (RDR-229 P4.0 stage B; the name columns of ten of
+         * the fourteen go in P4.1, and a read that names one fails there).
+         */
+        Condition named(String tenant, String label) { return collectionId.eq(CollectionIdReads.idOfLabel(tenant, label)); }
+
+        /**
+         * The name column of a table that keeps it after P4.1 (the four history tables), else null. A writer that sets the name sets it here
+         * only; the other ten tables' name is the registry's by id (the W-B trigger fills it while the column exists).
+         */
+        @SuppressWarnings("unchecked")
+        Field<String> keptName() { return nameSurvives ? (Field<String>) table.field(nameColumn) : null; }
     }
 
     /**
@@ -11480,8 +11458,10 @@ public final class CatalogRepository {
         ctx.select(DSL.function("pg_advisory_xact_lock_shared", Object.class,
                    DSL.function("hashtext", Integer.class, DSL.val(reembedGuardKey(tenant)))))
            .fetch();
-        var held = ctx.select(REEMBED_JOBS.JOB_ID, REEMBED_JOBS.STATE, REEMBED_JOBS.SOURCE_COLLECTION,
-                REEMBED_JOBS.TARGET_COLLECTION)
+        // the labels the job's ends bear now, from their ids (P4.0 stage B: P4.1 drops the recorded names); '' for an end whose registry row is gone
+        var held = ctx.select(REEMBED_JOBS.JOB_ID, REEMBED_JOBS.STATE,
+                CatalogIdOnly.labelOf(REEMBED_JOBS.TENANT_ID, REEMBED_JOBS.SOURCE_COLLECTION_ID),
+                CatalogIdOnly.labelOf(REEMBED_JOBS.TENANT_ID, REEMBED_JOBS.TARGET_COLLECTION_ID))
             .from(REEMBED_JOBS)
             .where(REEMBED_JOBS.TENANT_ID.eq(tenant))
             .and(REEMBED_JOBS.STATE.in(ReembedJobRepository.LOCK_STATES))
@@ -11491,9 +11471,14 @@ public final class CatalogRepository {
             .fetchOne();
         if (held != null) {
             throw new CollectionHeldByReembedJob("cannot " + verb + " " + from + " to " + to + ": re-embed job "
-                + held.value1() + " (" + held.value2() + ") is moving documents from " + held.value3() + " to "
-                + held.value4() + ". Abort or finish the job first.", held.value1());
+                + held.value1() + " (" + held.value2() + ") is moving documents from " + endLabel(held.value3()) + " to "
+                + endLabel(held.value4()) + ". Abort or finish the job first.", held.value1());
         }
+    }
+
+    /** A re-embed job end's label for a refusal message: the registry's current name of its id, or a stand-in when that row is gone. */
+    private static String endLabel(String label) {
+        return label == null || label.isEmpty() ? "(a collection since deleted)" : label;
     }
 
     /** RLS-scoped {@link #collectionIsEmpty(DSLContext, String, String)} for callers outside a txn. */
@@ -11598,7 +11583,7 @@ public final class CatalogRepository {
     java.util.Optional<BlockingTable> blockingTable(DSLContext ctx, String tenant, String name) {
         BlockingTable auditHit = null;
         for (CollectionScopedTable t : COLLECTION_SCOPED_TABLES) {
-            if (ctx.fetchExists(ctx.selectOne().from(t.table()).where(t.named(gate3, tenant, name)))) {
+            if (ctx.fetchExists(ctx.selectOne().from(t.table()).where(t.named(tenant, name)))) {
                 BlockingTable hit = new BlockingTable(t.countKey(), AUDIT_ONLY_TABLES.contains(t.countKey()));
                 if (!hit.auditOnly()) {
                     return java.util.Optional.of(hit);
@@ -11665,7 +11650,7 @@ public final class CatalogRepository {
             if (AUDIT_ONLY_TABLES.contains(t.countKey())) {
                 continue;
             }
-            if (ctx.fetchExists(ctx.selectOne().from(t.table()).where(t.named(gate3, tenant, name)))) {
+            if (ctx.fetchExists(ctx.selectOne().from(t.table()).where(t.named(tenant, name)))) {
                 return true;
             }
         }
@@ -11683,209 +11668,20 @@ public final class CatalogRepository {
     }
 
     /**
-     * RDR-231: refuse a rename or re-home of {@code source} onto {@code target} when a note URI of {@code source}'s own
-     * documents, rewritten by {@link NoteUri#moveTo}, a different live document already holds: throws {@link
-     * SourceUriCollision} naming the first such holder. Only the collection's OWN documents move
-     * (physical_collection = source): a stale URI naming {@code source} on a document in another collection is not the
-     * move's to touch (critique of a11876053). A tombstoned mover is not checked: it cannot collide under catalog-016.
+     * The rename's one transaction: the shared refusals (sweep gates, re-embed job, model token, live or populated target), then P3.7's one-row
+     * body, both inside {@link RenameGuard#runRename}, which refuses before either runs when gate 3 has not latched ({@code gate3_latch}).
+     * The whole transaction is retried on 40P01 ({@code manifestWriteTxn}).
      */
-    static void requireCollectionUrisFree(DSLContext ctx, String tenant, String source, String target,
-                                                  String operation) {
-        var hit = moveUriCollisions(ctx, tenant, source, target,
-            m -> m.PHYSICAL_COLLECTION.eq(source).and(NoteUri.namesCollection(m.SOURCE_URI, source)))
-            .stream().findFirst().orElse(null);
-        if (hit != null) {
-            throw new SourceUriCollision(operation, hit.value2(), hit.value3(), hit.value4());
-        }
-    }
-
-    private Map<String, Integer> renameCollectionTxn(String tenant, String oldName, String newName,
-                                                        Long requestedSourceId, String expectedTargetSupersededBy,
-                                                        String newContentTypeOrNull, String newOwnerIdOrNull,
-                                                        String newNameEmbeddingModelOrNull, String[] tupleOut,
-                                                        String[] epochOut, RenameOutcome[] oneRowOut) {
-        // nexus-wbfpw.66: UPDATEs catalog_document_chunks.collection, which fires
-        // vectors-021-3's chunk-locking trigger; whole transaction retried on 40P01. `counts` is
-        // built inside the lambda, so each attempt starts from an empty map.
+    private RenameOutcome renameOneRow(String tenant, String oldName, String newName, Long requestedSourceId,
+                                       String expectedTargetSupersededBy, String newContentTypeOrNull, String newOwnerIdOrNull,
+                                       String newNameEmbeddingModelOrNull, String[] tupleOut) {
+        RenameOutcome[] out = new RenameOutcome[1];
         return renameGuard.runRename(work -> manifestWriteTxn(tenant, "catalog.renameCollection " + oldName, work), ctx -> {
-            Map<String, Integer> counts = new LinkedHashMap<>(); oneRowOut[0] = null;   // a retried attempt decides afresh
             CollectionRenameChecks.shared(this, ctx, tenant, oldName, newName, expectedTargetSupersededBy, newNameEmbeddingModelOrNull);
-
-            // nexus-sis0m.3: the note source_uri rewrite below must not land on a URI a live
-            // document already holds (the catalog-016 partial unique index would abort the
-            // transaction with an opaque 500). Checked here, in this transaction and before
-            // anything moves, so the refusal leaves X untouched.
-            requireCollectionUrisFree(ctx, tenant, oldName, newName, "renaming " + oldName + " to " + newName);
-            // nexus-sis0m.3: Y's content_type and owner_id are the client's, derived from Y's
-            // name (see the 6-arg renameCollection); absent, they are X's. Copying X's
-            // unconditionally left a renamed knowledge collection carrying X's subject as its
-            // owner. embedding_model, dimension and the rest stay X's.
-            // nexus-6pbwx: for code/docs/rdr, a name-derived value that is a slug is replaced (since
-            // catalog-051 a curator's segment stands). The insert below fires catalog-044's BEFORE trigger (Y has no
-            // documents yet, so nothing changes), and the documents re-home step further down
-            // fires its AFTER trigger, which replaces THAT kind of owner (not tumbler-shaped) with
-            // the documents'. A tumbler-shaped repo owner written here stands, and
-            // a knowledge collection is outside the rule and keeps exactly what is written here.
-            Field<String> newContentType = newContentTypeOrNull != null
-                ? DSL.val(newContentTypeOrNull, CATALOG_COLLECTIONS.CONTENT_TYPE)
-                : CATALOG_COLLECTIONS.CONTENT_TYPE;
-            Field<String> newOwnerId = newOwnerIdOrNull != null
-                ? DSL.val(newOwnerIdOrNull, CATALOG_COLLECTIONS.OWNER_ID)
-                : CATALOG_COLLECTIONS.OWNER_ID;
-
-            // 1. RETIRE X, naming Y and Y's id, then register (or revive) Y, copying X's metadata so children can re-home
-            //    onto it. X goes first: Y has X's live tuple, which the partial UNIQUE index refuses while X holds it, and
-            //    P3.1's superseded_by_id CHECK needs Y's id before Y has a row. The whole step, the revive of a retired Y
-            //    (nexus-cecqy, nexus-v6za0) and the order are CollectionRename's.
-            CollectionRename.retireAndRegister(ctx, tenant, oldName, newName, requestedSourceId, newContentType, newOwnerId, counts, tupleOut, gate3);
-
-            // 2. Re-home every child denorm-collection table X->Y (Y now exists, FK satisfied).
-            //    Driven by COLLECTION_SCOPED_TABLES so this loop and collectionIsEmpty can
-            //    never disagree about WHICH tables carry a collection name. They were two
-            //    literals for exactly one commit and drifted 17-vs-5 immediately, which is
-            //    how a taxonomy-only collection read as empty and got merged (nexus-v6za0).
-            //    Covers: T3 chunk vectors (fk-002 RESTRICT); the manifest's denormalized
-            //    collection, the combined-query join key that rename was the second door back
-            //    into the silently-empty-join state for (nexus-x6kdz); taxonomy assignments /
-            //    topics / meta (fk-002-5, fk-003, fk-003-4 RESTRICT); centroids (no FK to
-            //    topics, so an explicit re-home); aspects, highlights and the extraction
-            //    queue; catalog_documents itself; and the audit/telemetry tables.
-            //    (chash_index leg RETIRED — RDR-187/nexus-piwya.9.)
-            // RDR-194 P3d (nexus-tk070.p3d): topic_assignments_chunk_fk (tenant_id,
-            // source_collection, doc_id) -> chunks(tenant_id, collection, chash) is ON
-            // UPDATE CASCADE, and chunks is re-homed BEFORE topic_assignments in the
-            // list above (correct: topic_assignments's own explicit UPDATE below would
-            // otherwise try to move source_collection to newName while doc_id's chunk
-            // is STILL at oldName, an immediate FK violation -- the target tuple must
-            // already exist). But that ordering means chunks' rename CASCADES topic_
-            // assignments.source_collection to newName as a side effect, silently,
-            // before the loop's own topic_assignments statement ever runs -- its
-            // `WHERE source_collection = oldName` then matches zero already-cascaded
-            // rows, and would under-report a real rename as zero in the counts map
-            // this method returns (a cross-language contract read by collection_
-            // rename.py). Capture the TRUE population via a pre-count BEFORE the loop,
-            // independent of whichever mechanism (explicit UPDATE or FK cascade)
-            // ends up performing the actual write -- this is a 1:1 rename (every
-            // oldName row becomes a newName row, never a merge-with-loss), so the
-            // pre-count is exactly the correct post-rename delta regardless.
-            // RDR-235 (nexus-5r2sc.2.6): the unconsumed aspects tasks (available, claimed and dead) name the
-            // collection in their body, not in a registry table, so they are re-homed here, reported under their
-            // own key. BEFORE the loop below, which writes document_aspects: the tuple row locks come first (the
-            // claim-fenced aspect write locks its task row and then writes document_aspects, so the orders agree).
-            counts.put(ASPECT_TASKS_KEY, AspectTaskRefs.rewriteCollection(ctx, tenant, oldName, newName));
-            int topicAssignmentsPreCount = ctx.selectCount().from(TOPIC_ASSIGNMENTS)
-                .where(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION.eq(oldName))
-                .fetchOne(0, Integer.class);
-            // NOT a pre-count for catalog_document_chunks, deliberately, and this note
-            // exists because it looks like the exact sibling of the case above and is
-            // not (nexus-wsx4l considered and rejected adding one). The mechanism IS
-            // identical -- fk_catalog_chunks_chunk is ON UPDATE CASCADE with chunks as
-            // parent, chunks is list entry ONE and the manifest entry TWO, so the
-            // manifest's own UPDATE matches zero rows. The DIFFERENCE is what the count
-            // is for: this map's manifest key has no consumer (collection_rename.py maps
-            // topic_assignments, taxonomy, aspects, audit and catalog_documents into its
-            // own dict and never reads this one), and
-            // ManifestCollectionStampTest#renameCollection_reHomesManifestRows PINS the
-            // 0 with the reasoning that a per-statement affected-row count of 0 is
-            // legitimate when the cascade did the work. Changing it would flip a
-            // documented contract for no caller. If the two keys should ever report on
-            // the same basis, that is one deliberate decision about the whole map, not a
-            // drive-by in a bead about re-homing.
-            // RDR-229 P3.1: every rewritten row takes the NEW registry row's id with the name. Step 1 inserted that row
-            // (or revived the target's tombstone, which keeps its id) in this transaction, so it is read here, never
-            // cached. The rows the chunk foreign keys carry (the manifest, the topic assignments, chunk_orphaned_at)
-            // are renamed by the cascade and matched by none of the statements below: repairCascadedIds follows.
-            final Long newId = CollectionIds.require(ctx, tenant, newName);
-            for (CollectionScopedTable t : COLLECTION_SCOPED_TABLES) {
-                counts.put(t.countKey(),
-                    ctx.update(t.table()).set(t.collection(), newName).set(t.collectionId(), newId)
-                       .where(t.collection().eq(oldName)).execute());
-            }
-            // The manifest rows the chunk cascade renamed (ManifestInsertGateTest: this method is a pinned writer).
-            ctx.update(CATALOG_DOCUMENT_CHUNKS).set(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, newId)
-                .where(CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(tenant)).and(CATALOG_DOCUMENT_CHUNKS.COLLECTION.eq(newName))
-                .and(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID.isDistinctFrom(newId)).execute();
-            CatalogIdStamps.repairCascadedIds(ctx, tenant, newName, newId);
-            // Override with the pre-count captured above -- see the comment there.
-            counts.put("topic_assignments", topicAssignmentsPreCount);
-            // 2b. nexus-wbfpw.68: the quarantine rows tagged for oldName now name a collection that is gone.
-            //     Retag them to newName (an untagged row in oldName's siblings is tagged too), one audit row
-            //     per sibling. Sibling NAMES are not renamed: the engine finds a sibling by this tag.
-            QuarantineOrigin.retagRowsOf(ctx, tenant, oldName, newName, gate3);
-
-            // 3. (X is RETIRED in step 1.) The old registry row stays as a superseded tombstone (nexus-cecqy).
-            //
-            // This used to DELETE X. The delete was never required — by this point every
-            // RESTRICT child has been re-homed onto Y, so X is childless and free to
-            // either go or stay — and it destroyed the rename's own audit trail: the CLI
-            // called supersede_collection(X, Y) immediately afterwards, that UPDATE
-            // matched ZERO rows, and the operator was told "Emitted
-            // CollectionSuperseded(X -> Y)" about something that had not happened. X
-            // ended ABSENT rather than marked-superseded and the rename became
-            // unrecoverable history.
-            //
-            // Keeping X ALIVE-but-unmarked was the other candidate and is worse: X and Y
-            // share the (content_type, owner_id, embedding_model) tuple (step 1 copies
-            // the metadata), and collectionForTuple resolves that tuple with
-            // `superseded_by = '' ORDER BY name DESC LIMIT 1`. An unmarked X wins that
-            // race whenever it sorts ABOVE Y — e.g. renaming to fix a typo,
-            // code__zold__... -> code__anew__... — handing every subsequent write the
-            // now-empty old name. The tombstone carries superseded_by != '', so it is
-            // filtered out of tuple resolution by construction.
-            //
-            // Renaming back INTO a tombstoned name is ALLOWED, and is the point: it is the
-            // round-trip undo, and step 1's upsert revives the row (nexus-u4e20). An earlier
-            // version of this comment said the handler 409'd on it via collectionExists —
-            // true before nexus-cecqy introduced tombstones, false after, and it sat here
-            // contradicting the fix 120 lines above. The handler now permits exactly one
-            // revive: a tombstone whose superseded_by names the collection being renamed
-            // (nexus-v6za0). Every other non-live target 409s.
-            // nexus-sis0m.3: a knowledge note's identity is nx-note://<collection>/<title> (RDR-231; chroma:// before it), so
-            // the URI must follow the collection or a re-put into Y misses its own document
-            // and mints a duplicate. Three columns hold such a URI (the enumeration is pinned
-            // by CatalogRenameIdentityCascadeTest against information_schema, not by this
-            // list). starts_with, not LIKE: collection names contain '_', a LIKE wildcard.
-            // TOMBSTONE-EXEMPT (nexus-mqd6t): tombstoned documents are rewritten too. A rename must follow ALL
-            // documents under the old name, tombstoned or not, or a later restore points at a
-            // retired collection name (see TombstoneFilterGateTest.TOMBSTONE_EXEMPT). Scoped to rows the re-home loop
-            // above just moved to Y (the target held nothing before, per the emptiness check),
-            // so a foreign row carrying a stale X-named URI is left alone.
-            // RDR-231, RDR-229 P2.10: NoteUri.moveTo rewrites only nx-note://X/ URIs that isNote classes as
-            // notes (X has no file-routed prefix); chroma:// values, nx-note:// values with a file-routed segment
-            // and every other value are unchanged, and namesCollection selects exactly the rewritten ones.
-            counts.put("catalog_documents_source_uri", ctx.update(CATALOG_DOCUMENTS)
-                .set(CATALOG_DOCUMENTS.SOURCE_URI, NoteUri.moveTo(CATALOG_DOCUMENTS.SOURCE_URI, oldName, newName))
-                .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId())
-                .where(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION.eq(newName))
-                .and(NoteUri.namesCollection(CATALOG_DOCUMENTS.SOURCE_URI, oldName)).execute());
-            counts.put("document_aspects_source_uri", ctx.update(DOCUMENT_ASPECTS)
-                .set(DOCUMENT_ASPECTS.SOURCE_URI, NoteUri.moveTo(DOCUMENT_ASPECTS.SOURCE_URI, oldName, newName))
-                .set(DOCUMENT_ASPECTS.COLLECTION_ID, CatalogIdStamps.keepAspectId())
-                .where(DOCUMENT_ASPECTS.COLLECTION.eq(newName))
-                .and(NoteUri.namesCollection(DOCUMENT_ASPECTS.SOURCE_URI, oldName)).execute());
-            counts.put("document_highlights_source_uri", ctx.update(DOCUMENT_HIGHLIGHTS)
-                .set(DOCUMENT_HIGHLIGHTS.SOURCE_URI, NoteUri.moveTo(DOCUMENT_HIGHLIGHTS.SOURCE_URI, oldName, newName))
-                .set(DOCUMENT_HIGHLIGHTS.COLLECTION_ID, CatalogIdStamps.keepHighlightId())
-                .where(DOCUMENT_HIGHLIGHTS.COLLECTION.eq(newName))
-                .and(NoteUri.namesCollection(DOCUMENT_HIGHLIGHTS.SOURCE_URI, oldName)).execute());
-
-            // (X was retired in step 1, before Y was written: see CollectionRename.)
-            // catalog-051-2 (RDR-229): step 2 re-homed the documents while X was still live and held the
-            // (content_type, owner_id, embedding_model, model_version) tuple the documents' owner names, so its
-            // AFTER trigger's guard kept Y's slug owner. X is retired now; this no-op write names owner_id, which
-            // fires catalog-044's BEFORE trigger (UPDATE OF owner_id) again, and the guard now sees a free tuple
-            // unless a third live collection holds it. A tumbler-shaped or knowledge owner is untouched by the trigger.
-            rederiveOwner(ctx, tenant, newName);
-            // RDR-229 P3.5a: the epoch is read here, inside the rename's own tenant scope (CatalogEpoch.of is empty outside
-            // it), and carried out with the result; a retried attempt overwrites it.
-            epochOut[0] = CatalogEpoch.of(ctx, tenant).orElse(null);
-            return counts;
-        }, ctx -> {
-            // the same refusals as the name path (sweep gates, re-embed job, model token, live or populated target), then the one-row body
-            CollectionRenameChecks.shared(this, ctx, tenant, oldName, newName, expectedTargetSupersededBy, newNameEmbeddingModelOrNull);
-            return renameGuard.oneRow(ctx, tenant, oldName, newName,
+            renameGuard.oneRow(ctx, tenant, oldName, newName,
                 new OneRowRename.Request(requestedSourceId, newContentTypeOrNull, newOwnerIdOrNull, tupleOut,
-                    locked -> CollectionRenameChecks.target(this, locked, tenant, newName, expectedTargetSupersededBy)), oneRowOut);
+                    locked -> CollectionRenameChecks.target(this, locked, tenant, newName, expectedTargetSupersededBy)), out);
+            return out[0];
         });
     }
 
@@ -12092,9 +11888,9 @@ public final class CatalogRepository {
                 gateLabels[1] = tgt;
                 throw new RenameFollow.Moved(src);
             }
-            // RDR-229 P3.5a (linda's ruling R-B): before gate 3 the name columns scope every read and write of this
-            // re-home; from it the ids of the locked rows do (a one-row rename leaves the names stale).
-            CollectionRehomeScope scope = CollectionRehomeScope.ofLocked(gate3.holds(), sourceRow, targetRow);
+            // RDR-229 P3.5a (linda's ruling R-B): the ids of the locked rows scope every read and write of this re-home (a
+            // one-row rename leaves the names stale; P4.0 stage B: and P4.1 drops the name columns).
+            CollectionRehomeScope scope = CollectionRehomeScope.ofLocked(sourceRow, targetRow);
             // RDR-225 (nexus-3wh8d.13): the chunk UPDATE below files the source's chunk rows under the
             // target, and a chunk keeps its collection's embedding model (the composite foreign key to
             // catalog_collections, and the partition the row lives in). Across models that UPDATE cannot
@@ -12116,7 +11912,7 @@ public final class CatalogRepository {
             // than fail the whole re-home on the foreign key. It is a derived cache that refills from live queries.
             if (!sourceModel.equals(targetModel)) {
                 ctx.deleteFrom(CANARY_QUERY_RING).where(CANARY_QUERY_RING.TENANT_ID.eq(tenant))
-                    .and(scope.atSource(CANARY_QUERY_RING.COLLECTION, CANARY_QUERY_RING.COLLECTION_ID))   // by the id from gate3 (CollectionRehomeScope)
+                    .and(scope.atSource(CANARY_QUERY_RING.COLLECTION_ID))   // by the source's id (CollectionRehomeScope)
                     .execute();
             }
             // RDR-231: the move rewrites note URIs from source to target (moveScopedTable). If a live
@@ -12132,7 +11928,7 @@ public final class CatalogRepository {
             moved.put(ASPECT_TASKS_KEY, scope.sourceMatchesNothing() ? 0 : AspectTaskRefs.rewriteCollection(ctx, tenant, src, tgt));
             // RDR-229 P3.1: the moved rows take the target's id with its name; the rows the chunk cascade carried
             // (the manifest, the topic assignments, chunk_orphaned_at) are given it afterwards.
-            final Long targetId = scope.targetId(ctx, tenant);
+            final Long targetId = scope.targetId();
             for (CollectionScopedTable t : COLLECTION_SCOPED_TABLES) {
                 if (CASCADE_CARRIED_TABLES.contains(t.countKey())) {
                     continue;
@@ -12144,7 +11940,7 @@ public final class CatalogRepository {
             // exists, and nothing has when it does not (P4.1 drops it), so the mover does not depend on it.
             ctx.update(CATALOG_DOCUMENT_CHUNKS).set(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, targetId)
                 .set(CATALOG_DOCUMENT_CHUNKS.COLLECTION, tgt)
-                .where(scope.cascadedManifest(tenant, CATALOG_DOCUMENT_CHUNKS.TENANT_ID, CATALOG_DOCUMENT_CHUNKS.COLLECTION,
+                .where(scope.cascadedManifest(tenant, CATALOG_DOCUMENT_CHUNKS.TENANT_ID,
                     CATALOG_DOCUMENT_CHUNKS.CHASH, CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, targetId)).execute();
             scope.repairCascaded(ctx, tenant, targetId);
             return new RehomeResult(
@@ -12172,7 +11968,7 @@ public final class CatalogRepository {
     /** {@link #rehomeStatus(String, String)} that can also say what is STUCK, given the target. */
     public RehomeStatus rehomeStatus(String tenant, String source, String target) {
         return tenantScope.withTenant(tenant, ctx ->
-            rehomeStatus(ctx, tenant, CollectionRehomeScope.resolve(ctx, gate3.holds(), tenant, source, target)));
+            rehomeStatus(ctx, tenant, CollectionRehomeScope.resolve(ctx, tenant, source, target)));
     }
 
     /**
@@ -12277,7 +12073,12 @@ public final class CatalogRepository {
             log.info("event=rehome_aspect_rows_replaced source={} target={} replaced_at_target={}", source, target, replacedAtTarget);
         }
         Condition where = scope.movable(ctx, t);
-        var set = ctx.update(t.table()).set(t.collection(), target).set(t.collectionId(), targetId);
+        // the id; the name too only where the table keeps one after P4.1 (the history tables), the other ten take the registry's name from the id
+        var set = ctx.update(t.table()).set(t.collectionId(), targetId);
+        Field<String> keptName = t.keptName();
+        if (keptName != null) {
+            set = set.set(keptName, target);
+        }
         Field<String> uri = noteUriColumn(t);
         if (uri != null) {
             // RDR-231: a moved note's URI names its new collection, in the same UPDATE.
@@ -12563,7 +12364,7 @@ public final class CatalogRepository {
     public GhostSweepResult sweepGhostsAndMarkDormant(String tenant, boolean dryRun) {
         List<SweptRow> rows = CollectionRegistry.evictingTenantIfItThrows(tenant, !dryRun, () -> tenantScope.withTenant(tenant, ctx -> {
             var nameAndState = ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.LIFECYCLE_STATE,
-                    CollectionIdReads.successor(gate3), CATALOG_COLLECTIONS.COLLECTION_ID)
+                    CatalogIdOnly.successor(), CATALOG_COLLECTIONS.COLLECTION_ID)
                 .from(CATALOG_COLLECTIONS)
                 .fetch();
             java.util.Set<String> registered = new java.util.HashSet<>();
@@ -12921,14 +12722,12 @@ public final class CatalogRepository {
      * {@code SELECT DISTINCT physical_collection FROM documents WHERE physical_collection != ''}
      */
     public List<String> distinctDocCollections(String tenant) {
-        boolean byId = gate3.holds();
-        Field<String> coll = CollectionIdReads.docLabel(gate3);
+        Field<String> coll = CatalogIdOnly.labelOf(CATALOG_DOCUMENTS.TENANT_ID, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID);
         return tenantScope.withTenant(tenant, ctx ->
             ctx.selectDistinct(coll)
                .from(CATALOG_DOCUMENTS)
-               .where((byId ? CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID.isNotNull() : CATALOG_DOCUMENTS.PHYSICAL_COLLECTION.ne(""))
-                   .and(CATALOG_DOCUMENTS.DELETED_AT.isNull()))
-               .orderBy(byId ? DSL.inline(1) : coll)
+               .where(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID.isNotNull().and(CATALOG_DOCUMENTS.DELETED_AT.isNull()))
+               .orderBy(DSL.inline(1))
                .fetch(coll)
         );
     }
@@ -13102,7 +12901,8 @@ public final class CatalogRepository {
      */
     public List<Map<String, Object>> docsWithAbsolutePaths(String tenant) {
         return tenantScope.withTenant(tenant, ctx ->
-            ctx.select(CATALOG_DOCUMENTS.TUMBLER, CATALOG_DOCUMENTS.FILE_PATH, CollectionIdReads.docLabel(gate3))
+            ctx.select(CATALOG_DOCUMENTS.TUMBLER, CATALOG_DOCUMENTS.FILE_PATH,
+                CatalogIdOnly.labelOf(CATALOG_DOCUMENTS.TENANT_ID, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID))
                .from(CATALOG_DOCUMENTS)
                .where(CATALOG_DOCUMENTS.FILE_PATH.startsWith("/").and(CATALOG_DOCUMENTS.DELETED_AT.isNull()))
                .orderBy(CATALOG_DOCUMENTS.TUMBLER)
@@ -13195,13 +12995,10 @@ public final class CatalogRepository {
     // exists to prevent (substantive-critic round 2, T1 1922bd4b).
     public Map<String, Long> collectionDocCountsIncludingDeleted(String tenant) {
         return tenantScope.withTenant(tenant, ctx -> {
-            boolean byId = gate3.holds();
-            var rows = ctx.select(CollectionIdReads.docLabel(gate3), DSL.count().cast(Long.class))
+            var rows = ctx.select(CatalogIdOnly.labelOf(CATALOG_DOCUMENTS.TENANT_ID, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID), DSL.count().cast(Long.class))
                           .from(CATALOG_DOCUMENTS)
-                          .where(byId ? CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID.isNotNull()
-                                 : CATALOG_DOCUMENTS.PHYSICAL_COLLECTION.isNotNull().and(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION.ne("")))
-                          .groupBy(byId ? new Field<?>[] {CATALOG_DOCUMENTS.TENANT_ID, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID}
-                                        : new Field<?>[] {CATALOG_DOCUMENTS.PHYSICAL_COLLECTION})
+                          .where(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID.isNotNull())
+                          .groupBy(CATALOG_DOCUMENTS.TENANT_ID, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID)
                           .fetch();
             Map<String, Long> result = new LinkedHashMap<>();
             for (var r : rows) {
@@ -13978,7 +13775,7 @@ public final class CatalogRepository {
             List<String> corrected = fresh.stream().filter(CollectionRegistration::stateCorrectedOnImport)
                 .map(c -> s(c, "name")).toList();
 
-            final int cols = 11;
+            final int cols = 10;   // superseded_by is not in the list: a new row is live (P4.0 stage B: P4.1 drops the column); the tombstones are stamped below
             final int chunkSize = Math.max(1, MAX_BATCH_PARAMS / cols);
             for (int start = 0; start < fresh.size(); start += chunkSize) {
                 var batch = fresh.subList(start, Math.min(start + chunkSize, fresh.size()));
@@ -13987,14 +13784,14 @@ public final class CatalogRepository {
                         CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
                         CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
                         CATALOG_COLLECTIONS.DISPLAY_NAME,
-                        CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_AT,
+                        CATALOG_COLLECTIONS.SUPERSEDED_AT,
                         CATALOG_COLLECTIONS.CREATED_AT, CATALOG_COLLECTIONS.LIFECYCLE_STATE);
                 for (Map<String, Object> coll : batch) {
                     insert = insert.values(tenant,
                             s(coll, "name"), nne(s(coll, "content_type")),
                             nne(s(coll, "owner_id")), nne(s(coll, "embedding_model")),
                             CollectionRegistration.importModelVersion(coll), nne(s(coll, "display_name")),
-                            "", tsOrNull(s(coll, "superseded_at")),
+                            tsOrNull(s(coll, "superseded_at")),
                             // hygiene-001: created_at is NOT NULL now; stamp "now" when
                             // the import row doesn't carry one (see upsertCollection).
                             createdAtOrNow(s(coll, "created_at")),
@@ -14082,13 +13879,13 @@ public final class CatalogRepository {
                 CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
                 CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
                 CATALOG_COLLECTIONS.DISPLAY_NAME,
-                CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_AT,
+                CATALOG_COLLECTIONS.SUPERSEDED_AT,
                 CATALOG_COLLECTIONS.CREATED_AT, CATALOG_COLLECTIONS.LIFECYCLE_STATE)
            .values(tenant,
                    s(coll, "name"), nne(s(coll, "content_type")),
                    nne(s(coll, "owner_id")), nne(s(coll, "embedding_model")),
                    CollectionRegistration.importModelVersion(coll), nne(s(coll, "display_name")),
-                   "", tsOrNull(s(coll, "superseded_at")),
+                   tsOrNull(s(coll, "superseded_at")),
                    // hygiene-001: created_at is NOT NULL now; stamp "now" when the
                    // import row doesn't carry one (see upsertCollection).
                    createdAtOrNow(s(coll, "created_at")),
@@ -14767,11 +14564,13 @@ public final class CatalogRepository {
     // HELPERS
     // ══════════════════════════════════════════════════════════════════════════
 
-    /** The document fields; from gate 3 the collection is the registry's label of the row's id, still named {@code physical_collection}. */
+    /**
+     * The document fields; the collection is the registry's label of the row's id, still named {@code physical_collection} on the wire
+     * (P4.0 stage B: read by id alone, the name column goes in P4.1). {@code gate3} is kept for the callers that pass it.
+     */
     @SuppressWarnings("unchecked")
     static SelectField<?>[] documentFields(Gate3 gate3) {
-        SelectField<?> collection = gate3.holds()
-            ? CollectionIdReads.docLabel(gate3).as("physical_collection") : CATALOG_DOCUMENTS.PHYSICAL_COLLECTION;
+        SelectField<?> collection = CatalogIdOnly.labelOf(CATALOG_DOCUMENTS.TENANT_ID, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID).as("physical_collection");
         return new SelectField<?>[]{
             CATALOG_DOCUMENTS.TUMBLER, CATALOG_DOCUMENTS.TITLE, CATALOG_DOCUMENTS.AUTHOR, CATALOG_DOCUMENTS.YEAR,
             CATALOG_DOCUMENTS.CONTENT_TYPE, CATALOG_DOCUMENTS.FILE_PATH, CATALOG_DOCUMENTS.CORPUS, collection, CATALOG_DOCUMENTS.CHUNK_COUNT,

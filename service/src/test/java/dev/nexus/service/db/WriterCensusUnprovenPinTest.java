@@ -80,7 +80,6 @@ class WriterCensusUnprovenPinTest {
         "ChunkKeySweep.java|oneBatch|chunks",
         "CollectionMint.java|mint|catalog_collections",
         "CollectionMint.java|withDisplayName|catalog_collections",
-        "CollectionRename.java|writeSuccessor|catalog_collections",
         "CollectionTombstones.java|casSupersede|catalog_collections",
         "CollectionTombstones.java|deleteRegistryRows|catalog_collections",
         "CollectionTombstones.java|repointTombstonesNaming|catalog_collections",

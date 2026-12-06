@@ -77,8 +77,10 @@ public final class AspectRepository {
     // OWN_ID is the id of the row's own name, for an UPDATE that does not name the collection (the NOT VALID CHECK
     // looks at every updated row, and a row not stamped yet has a name and no id).
     private static final Field<Long>            EX_COLLECTION_ID          = excluded(DOCUMENT_ASPECTS.COLLECTION_ID);
-    private static final Field<Long>            ASPECT_OWN_NAME_ID        = coalesce(DOCUMENT_ASPECTS.COLLECTION_ID,
-        CollectionIds.idOf(DOCUMENT_ASPECTS.TENANT_ID, DOCUMENT_ASPECTS.COLLECTION));
+    /** Built per statement, never held in a static: the id of a label reads the registry's liveness in the form the latch picks ({@link RegistryLive}). */
+    private static Field<Long> aspectOwnNameId() {
+        return coalesce(DOCUMENT_ASPECTS.COLLECTION_ID, CollectionIds.idOf(DOCUMENT_ASPECTS.TENANT_ID, DOCUMENT_ASPECTS.COLLECTION));
+    }
 
     // COALESCE(EXCLUDED.x, table.x) fields for importAspect path
     private static final Field<String>          EX_SOURCE_URI_COALESCE =
@@ -138,7 +140,7 @@ public final class AspectRepository {
 
     /** The id an UPDATE that names no collection leaves on the row: its own id from gate 3 (the name may be stale), else the name's. */
     private Field<Long> ownId() {
-        return ck().byId() ? DOCUMENT_ASPECTS.COLLECTION_ID : ASPECT_OWN_NAME_ID;
+        return ck().byId() ? DOCUMENT_ASPECTS.COLLECTION_ID : aspectOwnNameId();
     }
 
     // ── Timestamp helpers ──────────────────────────────────────────────────────

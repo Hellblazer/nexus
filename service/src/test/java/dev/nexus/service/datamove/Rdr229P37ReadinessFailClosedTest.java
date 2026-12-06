@@ -84,7 +84,7 @@ class Rdr229P37ReadinessFailClosedTest {
         var guard = new RenameGuard(readinessOver(r), (ctx, tenant, from, to, request) -> {
             throw new AssertionError("the one-row body must not run on an unreadable readiness");
         });
-        return guard.runRename(work -> inTransaction(work), ctx -> "name path", ctx -> "one-row");
+        return guard.runRename(work -> inTransaction(work), ctx -> "one-row");
     }
 
     private void assertFailsClosed(CompletionCheck.Result r) {
@@ -92,8 +92,9 @@ class Rdr229P37ReadinessFailClosedTest {
         assertThat(r.readinessMissing()).as("never NONE from an error").isEqualTo(Missing.READINESS_UNREADABLE);
         assertThat(RenameRefusedException.wireValue(r.readinessMissing())).isEqualTo("readiness_unreadable");
 
-        // before the latch (no latch row): the rename is the name path, the answer is not acted on, nothing refuses
-        assertThat(runRename(r, false)).as("a name-path rename proceeds before the latch").isEqualTo("name path");
+        // before the latch (no latch row): there is no name path, so the rename is refused on the latch itself and the readiness answer is not acted on
+        assertThatThrownBy(() -> runRename(r, false)).isInstanceOf(RenameRefusedException.class)
+            .extracting(e -> ((RenameRefusedException) e).missing()).isEqualTo(Missing.GATE3_LATCH);
         assertThat(r.renameMissing(false)).as("and /v1/status keeps saying none before the latch").isEqualTo(Missing.NONE);
 
         // after the latch (the row exists): refused, naming the unreadable readiness

@@ -4,7 +4,6 @@ package dev.nexus.service.db;
 
 import dev.nexus.service.datamove.RenameReadiness;
 import dev.nexus.service.datamove.RenameReadiness.Missing;
-import dev.nexus.service.db.RenameGuard.RenamePath;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Modifier;
@@ -36,24 +35,31 @@ class RenameGuardTest {
 
     @Test
     void aLatchRowWithTheReadinessUnset_refusesNamingTheDropMove() {
-        assertThatThrownBy(() -> RenameGuard.decide(true, mainReadiness())).isInstanceOf(RenameRefusedException.class)
+        assertThatThrownBy(() -> RenameGuard.requireOneRow(true, mainReadiness())).isInstanceOf(RenameRefusedException.class)
             .extracting(e -> ((RenameRefusedException) e).missing()).isEqualTo(Missing.NAME_KEY_DROP_MOVE);
     }
 
-    /** Before the latch (the readiness still waits for something) there is no row, and the rename is the name path. */
+    /** Before the latch there is no row, and there is no name path: the rename is refused naming the latch. */
     @Test
-    void noLatchRowWithTheReadinessNotComplete_isTheNamePath() {
-        assertThat(RenameGuard.decide(false, mainReadiness())).isEqualTo(RenamePath.NAME_PATH);
-        assertThat(RenameGuard.decide(false, () -> Missing.P35B_RESTART)).isEqualTo(RenamePath.NAME_PATH);
+    void noLatchRowWithTheReadinessNotComplete_isRefusedNamingTheLatch() {
+        for (RenameReadiness r : new RenameReadiness[] {mainReadiness(), () -> Missing.P35B_RESTART}) {
+            assertThatThrownBy(() -> RenameGuard.requireOneRow(false, r)).isInstanceOf(RenameRefusedException.class)
+                .satisfies(e -> {
+                    var x = (RenameRefusedException) e;
+                    assertThat(x.missing()).isEqualTo(Missing.GATE3_LATCH);
+                    assertThat(x.wireValue()).isEqualTo("gate3_latch");
+                    assertThat(x.getMessage()).contains("gate 3");
+                });
+        }
     }
 
     /**
      * linda's Q-B: the readiness says the move is complete but there is no latch row, an inconsistency (as after a partial restore):
-     * the typed 409 {@code rename_refused} whose {@code missing} is {@code latch_row_missing}, never the name path (it would mint a new id).
+     * the typed 409 {@code rename_refused} whose {@code missing} is {@code latch_row_missing}.
      */
     @Test
     void noLatchRowWithTheReadinessComplete_isRefusedNamingTheMissingRow() {
-        assertThatThrownBy(() -> RenameGuard.decide(false, RenameReadiness.ready())).isInstanceOf(RenameRefusedException.class)
+        assertThatThrownBy(() -> RenameGuard.requireOneRow(false, RenameReadiness.ready())).isInstanceOf(RenameRefusedException.class)
             .satisfies(e -> {
                 var r = (RenameRefusedException) e;
                 assertThat(r.missing()).isEqualTo(Missing.LATCH_ROW_MISSING);
@@ -62,32 +68,37 @@ class RenameGuardTest {
             });
     }
 
-    /** A rename that names no body for the one-row regime is a construction error, not a null pointer in the one-row regime only. */
+    /** A rename that names no body for the one-row regime is a construction error. */
     @Test
     void aNullOneRowBodyFailsAtOnce_namingTheArgument() {
         var guard = new RenameGuard(mainReadiness(), OneRowRename.failClosed());
-        assertThatThrownBy(() -> guard.runRename(work -> work.apply(null), ctx -> "name", null))
+        assertThatThrownBy(() -> guard.runRename(work -> work.apply(null), null))
             .isInstanceOf(NullPointerException.class).hasMessageContaining("oneRowBody");
-        assertThatThrownBy(() -> RenameGuard.open().runRename(work -> work.apply(null), ctx -> "name", null))
+        assertThatThrownBy(() -> RenameGuard.open().runRename(work -> work.apply(null), null))
             .as("the open guard too").isInstanceOf(NullPointerException.class);
     }
 
     @Test
     void onceTheCheckExistsItsAnswerDecides_andARowStaysRefusingWhileAConditionIsMissing() {
         check.set(() -> Missing.P35B_RESTART);
-        assertThatThrownBy(() -> RenameGuard.decide(true, mainReadiness())).isInstanceOf(RenameRefusedException.class)
+        assertThatThrownBy(() -> RenameGuard.requireOneRow(true, mainReadiness())).isInstanceOf(RenameRefusedException.class)
             .extracting(e -> ((RenameRefusedException) e).missing()).isEqualTo(Missing.P35B_RESTART);
 
         check.set(RenameReadiness.ready());
-        assertThat(RenameGuard.decide(true, mainReadiness())).as("the row and the readiness complete: the one-row regime")
-            .isEqualTo(RenamePath.ONE_ROW);
+        assertThatCode(() -> RenameGuard.requireOneRow(true, mainReadiness())).as("the row and the readiness complete: the one-row regime")
+            .doesNotThrowAnyException();
     }
 
+    /** The open guard is what a repository built without a guard gets: it refuses at once, running no body and opening no transaction. */
     @Test
-    void theOpenGuardRunsTheNameBodyAtOnce_withNoTransactionContextOfItsOwn() {
-        String ran = RenameGuard.open().runRename(work -> work.apply(null), ctx -> "name", ctx -> "one-row");
-        assertThat(ran).isEqualTo("name");
-        assertThat(RenameGuard.open().idsStable()).isFalse();
+    void theOpenGuardRefusesNamingTheLatch_runningNoBodyAndOpeningNoTransaction() {
+        var opened = new java.util.concurrent.atomic.AtomicBoolean();
+        assertThatThrownBy(() -> RenameGuard.open().runRename(work -> {
+            opened.set(true);
+            return work.apply(null);
+        }, ctx -> "one-row")).isInstanceOf(RenameRefusedException.class)
+            .extracting(e -> ((RenameRefusedException) e).missing()).isEqualTo(Missing.GATE3_LATCH);
+        assertThat(opened).as("no transaction was opened").isFalse();
     }
 
     /** The default one-row catalog rename refuses, writing nothing: P3.7 replaces it where the guard is built. */
@@ -107,7 +118,7 @@ class RenameGuardTest {
         assertThat(Arrays.stream(RenameGuard.class.getConstructors()).count()).as("one public constructor").isEqualTo(1);
         assertThat(Arrays.stream(RenameGuard.class.getDeclaredMethods()).filter(m -> Modifier.isPublic(m.getModifiers()))
             .map(m -> m.getName()).distinct().toList())
-            .as("the public surface: open, runRename, idsStable (the one-row body and its commit hook are package-private)")
-            .containsExactlyInAnyOrder("open", "runRename", "idsStable");
+            .as("the public surface: open, runRename (the one-row body and its commit hook are package-private)")
+            .containsExactlyInAnyOrder("open", "runRename");
     }
 }
