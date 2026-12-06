@@ -17,8 +17,9 @@
 #   entries FAILS unless --no-ledger-entries-ok gives a reason. --core-only runs the fixed core alone and reports how many
 #   ledger routes it did not drive; it is not needed before a deploy: a cloud run reads the engine release the cloud runs
 #   (GET /version, after every local refusal) and SKIPS each ledger route whose engine tag is later ("engine tag not
-#   deployed"; the verdict then reads NOT A RELEASE PASS); the gating rerun after the deploy passes --require-deployed, which
-#   fails on any such skip. --expect-red
+#   deployed"; the verdict then reads NOT A RELEASE PASS); the rerun after the deploy passes --require-deployed, which
+#   fails on any such skip (it gates the client tag when the ledger is all additive; otherwise it runs right after the deploy,
+#   release skill Step 6f). --expect-red
 #   <step>@<status>:<reason> turns that step's cloud-only failure into EXPECTED-RED only when the cloud returned exactly
 #   the pinned status (a step the cut itself fixes, e.g. identity-seat-create@403);
 #   any other failure on it stays FAIL, and a PASS on it fails the run. --plan-only prints the plan and stops (a cloud
