@@ -48,7 +48,10 @@ class Rdr229P41Step4RestoreIdsTest {
         String src = "t-p41-ids-src";
         String token = post5.newTenant(src);
         String coll = TenantExportBatteryTest.Seed.collection(src, 768);
-        post5.su(ctx -> seed(ctx, src, coll));
+        post5.su(ctx -> {
+            seed(ctx, src, coll);
+            return null;
+        });
         for (String table : TABLES) {
             assertThat(post5.count(table, src)).as("non-vacuity: %s seeded", table).isPositive();
         }
