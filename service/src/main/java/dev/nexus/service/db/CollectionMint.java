@@ -183,14 +183,14 @@ public final class CollectionMint {
                 .set(CATALOG_COLLECTIONS.OWNER_ID, owner)
                 .set(CATALOG_COLLECTIONS.EMBEDDING_MODEL, model.model())
                 .set(CATALOG_COLLECTIONS.MODEL_VERSION, version)
-                .set(CATALOG_COLLECTIONS.DISPLAY_NAME, displayName);
+                .set(CATALOG_COLLECTIONS.DISPLAY_NAME, displayName)
+                .set(CATALOG_COLLECTIONS.LIFECYCLE_STATE, rowState);
             if (!idOnly) {
                 row = row.set(CATALOG_COLLECTIONS.SUPERSEDED_BY, "");
             }
             return row
                 .set(CATALOG_COLLECTIONS.CREATED_AT, java.time.OffsetDateTime.now(java.time.ZoneOffset.UTC))
-                .set(CATALOG_COLLECTIONS.DIMENSION, model.dimension())
-                .set(CATALOG_COLLECTIONS.LIFECYCLE_STATE, rowState);
+                .set(CATALOG_COLLECTIONS.DIMENSION, model.dimension());
         };
         int inserted;
         try {

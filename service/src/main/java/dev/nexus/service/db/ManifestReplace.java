@@ -188,6 +188,8 @@ final class ManifestReplace {
         // The chunk rows of every row about to be deleted or rewritten, locked in key order in one pass, before
         // the first statement that fires a trigger (which would lock them again, already held).
         if (!toDelete.isEmpty() || !toUpdate.isEmpty()) {
+            final org.jooq.Condition lockKeys;
+            final List<org.jooq.OrderField<?>> lockOrder;
             if (gate3.holds()) {
                 // from gate 3 the chunk rows are found by the stored row's collection id: the chunk's name column is not read
                 List<Row3<String, Long, byte[]>> keysById = new ArrayList<>();
@@ -197,11 +199,8 @@ final class ManifestReplace {
                         keysById.add(DSL.row(tenant, old.collectionId(), old.chash()));
                     }
                 }
-                ctx.selectOne().from(CHUNKS)
-                    .where(DSL.row(CHUNKS.TENANT_ID, CHUNKS.COLLECTION_ID, CHUNKS.CHASH).in(keysById))
-                    .orderBy(CHUNKS.TENANT_ID, CHUNKS.COLLECTION_ID, CHUNKS.CHASH)
-                    .forNoKeyUpdate()
-                    .fetch();
+                lockKeys = DSL.row(CHUNKS.TENANT_ID, CHUNKS.COLLECTION_ID, CHUNKS.CHASH).in(keysById);
+                lockOrder = List.of(CHUNKS.TENANT_ID, CHUNKS.COLLECTION_ID, CHUNKS.CHASH);
             } else {
                 List<Row3<String, String, byte[]>> keys = new ArrayList<>();
                 Set<String> seen = new HashSet<>();
@@ -210,12 +209,14 @@ final class ManifestReplace {
                         keys.add(DSL.row(tenant, old.collection(), old.chash()));
                     }
                 }
-                ctx.selectOne().from(CHUNKS)
-                    .where(DSL.row(CHUNKS.TENANT_ID, CHUNKS.COLLECTION, CHUNKS.CHASH).in(keys))
-                    .orderBy(CHUNKS.TENANT_ID, CHUNKS.COLLECTION, CHUNKS.CHASH)
-                    .forNoKeyUpdate()
-                    .fetch();
+                lockKeys = DSL.row(CHUNKS.TENANT_ID, CHUNKS.COLLECTION, CHUNKS.CHASH).in(keys);
+                lockOrder = List.of(CHUNKS.TENANT_ID, CHUNKS.COLLECTION, CHUNKS.CHASH);
             }
+            ctx.selectOne().from(CHUNKS)
+                .where(lockKeys)
+                .orderBy(lockOrder)
+                .forNoKeyUpdate()
+                .fetch();
         }
 
         if (!toDelete.isEmpty()) {
