@@ -137,8 +137,9 @@ they are not classified here (inferred, not read).
    bytes more than the 127 it has now. The registry's `tutorial` entry
    (`conexus/registry.yaml:372-378`) gets one trigger for the same.
 3. Lesson pick (`:34`): under `rdr`, the ids, the lesson files and the pick rule come from
-   `rdr/TRACK.md`. The nexus tutorial's numeric pick and its eight exact file names are
-   unchanged.
+   `rdr/TRACK.md`, which governs where the pick paragraph differs from it, as it does for a
+   no to a paid yes. The numbers and file names in that paragraph are the nexus tutorial's,
+   and its numeric pick and its eight exact file names are unchanged.
 4. Progress note (`:31`, `:49`, `:72`): under `rdr` the note's project is `rdr-tutorial`
    and it adds the `rdr:` line. The other line shapes are unchanged.
 5. Cleanup guards (`:85`, `:88`): under `rdr`, the `dir` guard's prefix is `rdr-tutorial-`
@@ -147,13 +148,23 @@ they are not classified here (inferred, not read).
    the `dir` guard; `<sandbox>` is the final component of that directory).
    The track's titles carry no session id, so the guard's UUID test does not apply to them;
    the project name, which comes from the validated sandbox directory, bounds them.
+   The cleanup report names `nx memory list --project <sandbox>_rdr` and
+   `nx memory list --project <sandbox>` in place of the three nexus listings
+   (`tutorial-scratch`, `threads` and `asks`), and `nx collection list` stays.
 6. Rules (`:92`), Agent Invocation (`:108-110`) and Agent-Specific PRODUCE (`:112-116`):
    the track's bounds, in `TRACK.md`, join the list of places a lesson may write. Under
    `rdr` the subagent runs are the RDR skills' own (the gate critic and the fix-check
-   dispatches), each behind its own yes, and not a lesson's brief.
+   dispatches), each behind its own yes, and not a lesson's brief. The PRODUCE bullet for
+   `rdr` lists the note in `rdr-tutorial`, titles in `<sandbox>_rdr`, the ledgered titles
+   of a paid run in `<sandbox>`, the sandbox directory, and no T3 write by the track's own
+   steps.
+7. Numbered-lesson rules (the `rdr` argument entry): under `rdr`, any clause in the skill
+   that names a nexus lesson number does not apply, though the rest of the rule that holds
+   the clause stands; every sentence marked as under `rdr` stands; where the skill and
+   `rdr/TRACK.md` differ, `rdr/TRACK.md` governs, and it states the track's own.
 
 The link from lesson 7 of the nexus tutorial (`lessons/07-review-discipline.md:85`) to
-`/conexus:tutorial rdr` is a seventh edit, to a lesson file and not to `SKILL.md`. The
+`/conexus:tutorial rdr` is an eighth edit, to a lesson file and not to `SKILL.md`. The
 skill has twelve headings below its title (`grep -n "^#"`); the four not named above are Session id, Collection label,
 Team Lessons and Success Criteria. Team Lessons begin "After lesson 8" (`:104`), which
 the `rdr` track never reaches (inferred, not read: the track has no lesson 8). The loop
@@ -605,10 +616,16 @@ halves of the rule [263-research-28, -32]. The lesson ids, in order, are
 1a, 1b, 2, 3, 4, 5, 6, 7. On resume the next lesson is the first id with no `lesson_done:`
 line. Within a run, after a skip, it is the first id after the skipped one with no
 `lesson_done:` line. `next:` stays a record for the learner and the pick still
-ignores it, and its value is one of those ids. A lesson that is declined or skipped
-writes no `lesson_done:` line and is offered again on resume, as in RDR-262.
+ignores it, and its value is one of those ids. A lesson that is skipped writes no
+`lesson_done:` line and is offered again on resume, as in RDR-262. A no to a paid yes is
+not a skip: it selects the free path, the lesson runs and its Check runs, and
+`lesson_done:` is written. `lesson_done:` is withheld when the lesson does not pass its
+Check: a skip (including one chosen after a failed Check), or a refusal or stop, such as
+the stop of lesson 1b when the practice repository already holds records. No lesson may
+depend on a session identity (an authoring rule), so the track has no expected skip based
+on identity.
 
-**Sandbox bounds.** The track may write only inside these bounds, and each delete
+**Sandbox bounds.** The track's own steps may write only inside these bounds, and each delete
 checks them first:
 
 - Files: one directory whose real path lies inside the OS temporary location
@@ -617,8 +634,9 @@ checks them first:
   this prefix). No other path is deleted. The directory is
   removed last, after every T2 delete, because the session's own directory is the
   sandbox from lesson 1b on [263-research-24].
-- T2: projects `<sandbox>_rdr` and `<sandbox>` only (the skill's `memory` guard,
-  `SKILL.md:85`, with these projects). The track's own titles go in `<sandbox>_rdr`. A
+- T2: the track's own steps write only to projects `rdr-tutorial` (the progress note
+  only), `<sandbox>_rdr` and `<sandbox>` (the skill's `memory` guard, `SKILL.md:85`, with
+  the last two). The track's own titles go in `<sandbox>_rdr`. A
   paid critic run (lesson 3 paid, lesson 5 opt-in) may write its gate record under
   `<sandbox>`, the repository's own name, with a title of its choosing
   (`rdr-gate-checklist/SKILL.md:260`, `src/nexus/procedures/gate_record.lua:5-8`); the
@@ -627,7 +645,10 @@ checks them first:
   `001-gate-latest`, `001-gate-critique-<date>-r<N>` and `001-fix-check-<sha>`
   (`conexus/skills/rdr-gate-checklist/SKILL.md:93`, `:260-261`), and the three fixture
   titles `002`, `002-gate-latest` and `002-gate-critique-<date>-r1`. Each delete names its exact title from a `created:` line. No
-  lesson or cleanup deletes a whole project.
+  lesson or cleanup deletes a whole project. The T2 bound is not exhaustive: it covers the
+  track's own steps plus the listing of `<sandbox>` after each paid run. A real critic or
+  RDR-skill run may write T1 scratch, T2 under a project it chooses, or T3, and cleanup
+  removes only the ledgered `<sandbox>` titles, not any other write of that kind.
 - Session: the RDR skills write into the repository their session started in, so the
   learner starts Claude Code in the practice repository before lesson 1b. Lesson 1a
   prints the restart instruction, and the first action of 1b checks it
@@ -644,8 +665,9 @@ checks them first:
 - Beads: none is created and no `bd` command runs. Accept's planning handoff is declined
   in lesson 6, and the track does not offer the yes.
 
-**Paid steps and defaults.** Each paid step has its own yes, which RDR-262's paid-yes
-rule already requires for off-machine reads and writes. On a learner's first pass the
+**Paid steps and defaults.** Each paid step has its own yes, in every storage mode
+(`TRACK.md`: "Each paid step has its own yes, in every storage mode"), which RDR-262's
+paid-yes rule already requires for off-machine reads and writes. On a learner's first pass the
 only paid step is the gate critic, and the other steps take their default:
 
 | Step | Default on a first pass | Paid if the learner opts in | Runs if opted in |
@@ -675,7 +697,8 @@ learning the verdict and accept paths, not for the gate's judgement.
 
 **Shipping inside `/conexus:tutorial`.** The track's directory is
 `conexus/skills/tutorial/rdr/`, with `TRACK.md` and `01a-...`, `01b-...` and
-`02-...` to `07-...`. Each of 1a and 1b is a lesson file with the five sections. The
+`02-...` to `07-...`. Each of 1a and 1b is a lesson file with the five sections, and the skill reads each
+lesson file from the `rdr/` directory beside `TRACK.md`. The
 directory sits beside `lessons/` and not inside it, because
 `test_the_lessons_on_disk_are_exactly_the_eight_named` lists `lessons/*.md` and asserts
 exactly the eight nexus names (`tests/test_tutorial_lessons.py:271-273`) [263-research-30].
@@ -698,7 +721,13 @@ and `nx rdr preamble <name>` a lesson names exists in the click tree; that every
 `mcp__plugin_conexus_nexus__<tool>` a lesson names exists; that `research_add` exists
 as a shipped procedure; that the fixture copy's plan section has exactly one step-like
 subheading, below accept's threshold of two; and that no RDR lesson file is in
-`lessons/`, so the nexus test's exactly-eight check still holds. It checks names and
+`lessons/`, so the nexus test's exactly-eight check still holds. It also pins the skill
+text the track depends on: the exact set of `SKILL.md` lines that name a nexus lesson
+number, with each line's match count and word-form numbers read, so a new numbered rule
+fails the test until it is read; the guard text (the `rdr-tutorial-` prefix, the
+`<sandbox>_rdr` and `<sandbox>` projects and the `rdr-tutorial` note project); the
+precedence and change-7 sentences; and that `TRACK.md` holds no plugin-root variable,
+which only `SKILL.md` has substituted. It checks names and
 shape, not behavior. The behavior is checked by the clean-account run in the
 Implementation Plan.
 
@@ -996,7 +1025,7 @@ is declined and shown, and the Abandoned close flow runs no bead command
 - **Scenario**: Lesson 3 with the paid yes declined. **Verify**: no critic dispatch
   (zero agent runs in the transcript); the verdict prints from the fixture; the output
   labels the fixture; the fixture critique's `Sites:` line names the two sections that
-  disagree about `greet`'s limit.
+  disagree about `greet`'s limit; the Check runs and `lesson_done: 3` is written.
 - **Scenario**: Lesson 3 with the paid yes given. **Verify**: exactly one critic run;
   the verdict is BLOCKED with `critical_count` of at least 1, and the Check requires no
   more than that. The run records the critic's Critical count and whether it named the
@@ -1006,7 +1035,7 @@ is declined and shown, and the Abandoned close flow runs no bead command
 - **Scenario**: Lesson 5 on a first pass (not opted in). **Verify**: no dispatch; the
   preamble prints `Fix check missing` on the round-2 record written without a
   `fix_check:` line; `nx rdr set-status 001 accepted` refuses it; the consensus rule is
-  taught in the output.
+  taught in the output; the Check runs and `lesson_done: 5` is written.
 - **Scenario**: Lesson 5 opted in. **Verify**: exactly three dispatches, each under its
   own yes; a defect counts only when two raise it.
 - **Scenario**: Lesson 6 on the fixture copy with the planning handoff declined and
@@ -1225,3 +1254,4 @@ Recorded in T2 `nexus/sam-ruling-rdr263-design-r2-2026-12-05` (Sam, 2026-12-05 a
 - 2026-12-05: closed the three counted DISCOVER rows: the within-run skip half of the pick rule (263-research-32), lesson 1b's `reset` route to a new sandbox name (263-research-33), the paid critic's T2 rows under project `<sandbox>` in the bound, the ledger and the cleanup Checks (263-research-34); fixed the Gap 2 wording and the Day 2 temporary-repository row (263-research-35).
 - 2026-12-05: Gate round 1 — BLOCKED (3 Critical, 6 Significant, 3 ship-blocker(s)); blob `2c6495a33495`; critique `nexus_rdr/263-gate-critique-2026-12-05-r1`.
 - 2026-12-05: Gate round 2 — PASSED (0 Critical, 10 Significant, 0 ship-blocker(s)); blob `c9a031926d63`; critique `nexus_rdr/263-gate-critique-2026-12-05-r2`.
+- 2026-12-06: wording to reviewed code (grant 3): bead nexus-c3y18.15.8 review rounds.
