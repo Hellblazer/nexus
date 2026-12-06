@@ -10160,26 +10160,26 @@ public final class CatalogRepository {
             // catalog-002-1-temporal-typing (RDR-156 P0.2). Parse the ISO-8601-or-empty
             // strings to OffsetDateTime in Java (blank -> NULL) and bind the generated
             // typed fields — no ?::timestamptz cast, no raw SQL.
-            var inserted = ctx.insertInto(CATALOG_COLLECTIONS,
-                    CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME,
-                    CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
-                    CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
-                    CATALOG_COLLECTIONS.DISPLAY_NAME,
-                    CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_AT,
-                    CATALOG_COLLECTIONS.CREATED_AT,
-                    CATALOG_COLLECTIONS.DIMENSION, CATALOG_COLLECTIONS.LIFECYCLE_STATE)
-               .values(tenant,
-                       name, nne(contentType),
-                       nne(s(coll, "owner_id")), effectiveModel,
-                       modelVersion, nne(s(coll, "display_name")),
-                       // RDR-229 P3.1: inserted live; a tombstone is stamped below (name and successor id together).
-                       "", tsOrNull(s(coll, "superseded_at")),
-                       // hygiene-001 (nexus-tk070.p6a follow-on): created_at is NOT NULL
-                       // now — the client never sends it (nexus-1wjmq class), so stamp
-                       // "now" on insert rather than binding NULL (mirrors createdAtOrNow's
-                       // existing catalog_links fix, nexus-4j80w).
-                       createdAtOrNow(s(coll, "created_at")),
-                       effectiveDimension, lifecycleState)
+            // RDR-229 P4.1 A3a: once the registry is id-only (RegistryIdOnly) neither the INSERT nor the revive arm names superseded_by; before it
+            // both write the text and the id, as ever. The ON CONFLICT arbiter below is not this switch's (CollectionIdReads.liveLabelConflict).
+            final boolean idOnly = RegistryIdOnly.now(ctx);
+            var cols = new java.util.ArrayList<Field<?>>(List.of(CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME,
+                CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID, CATALOG_COLLECTIONS.EMBEDDING_MODEL,
+                CATALOG_COLLECTIONS.MODEL_VERSION, CATALOG_COLLECTIONS.DISPLAY_NAME));
+            var vals = new java.util.ArrayList<Object>(java.util.Arrays.asList(tenant, name, nne(contentType),
+                nne(s(coll, "owner_id")), effectiveModel, modelVersion, nne(s(coll, "display_name"))));
+            if (!idOnly) {
+                // RDR-229 P3.1: inserted live; a tombstone is stamped below (name and successor id together).
+                cols.add(CATALOG_COLLECTIONS.SUPERSEDED_BY);
+                vals.add("");
+            }
+            cols.addAll(List.of(CATALOG_COLLECTIONS.SUPERSEDED_AT, CATALOG_COLLECTIONS.CREATED_AT,
+                CATALOG_COLLECTIONS.DIMENSION, CATALOG_COLLECTIONS.LIFECYCLE_STATE));
+            // hygiene-001 (nexus-tk070.p6a follow-on): created_at is NOT NULL now — the client never sends it (nexus-1wjmq class), so
+            // stamp "now" on insert rather than binding NULL (mirrors createdAtOrNow's existing catalog_links fix, nexus-4j80w).
+            vals.addAll(java.util.Arrays.asList(tsOrNull(s(coll, "superseded_at")), createdAtOrNow(s(coll, "created_at")),
+                effectiveDimension, lifecycleState));
+            var revive = ctx.insertInto(CATALOG_COLLECTIONS, cols).values(vals)
                // RDR-229 G15: the live-label key; a label held only by a tombstone is no conflict once the name key is gone (new live row).
                .onConflict(CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME).where(CollectionIdReads.liveLabelConflict())
                .doUpdate()
@@ -10244,9 +10244,12 @@ public final class CatalogRepository {
                // superseded row to be absent from T3). /collections/upsert is the caller
                // asserting "this collection exists and is current"; a caller that wants it
                // retired says so via /collections/supersede.
-               .set(CATALOG_COLLECTIONS.SUPERSEDED_BY, "")
                .set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, DSL.castNull(Long.class))
-               .set(CATALOG_COLLECTIONS.SUPERSEDED_AT, (java.time.OffsetDateTime) null)
+               .set(CATALOG_COLLECTIONS.SUPERSEDED_AT, (java.time.OffsetDateTime) null);
+            if (!idOnly) {
+                revive = revive.set(CATALOG_COLLECTIONS.SUPERSEDED_BY, "");
+            }
+            var inserted = revive
                .returningResult(ROW_INSERTED)
                .fetch();
             // A fresh row that the request named as a tombstone (an ETL or migration registration); an existing row
