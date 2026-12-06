@@ -38,6 +38,12 @@ A test file is selected when ANY of these holds (over-selecting is fine, under-s
    (``service/src/main/java/``, ``service/src/main/resources/``, the script, its helpers, its committed census);
    a changed path under one selects that test, in both tiers.
 
+7. **Naming scans.** A test that walks every tracked file and holds an allowed set of engine source files (the
+   ``*_no_trigger`` scans: only these classes may name a route, a table or a key) reads the files it scans, not by
+   import or by path, so a new engine class that names the thing fails it with no edit to the test. It is found by
+   shape (``walks_engine_sources`` in ``extract_facts``), not by name, and a changed path under
+   ``ENGINE_SOURCE_ROOTS`` selects it, in both tiers (nexus-kp0xx: develop red on 78a8b679c5).
+
 **Cutoff (Sam 2026-11-23).** When that selection is more than ``DEFAULT_CAP_PCT`` (30%) of the suite's test files,
 the direct tier is printed instead and stderr says so: the changed test files, the tests that import a changed
 module themselves (one hop, not through a conftest), the tests that name a changed file by path or basename, the
@@ -74,7 +80,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 SCAN_ROOTS = ("src/nexus", "tests", "scripts", "conexus")
 SKIP_DIRS = {"__pycache__", ".venv", "node_modules", ".git", "output", ".pytest_cache", "fixtures_big"}
 CACHE_REL = ".pytest_cache/select_affected_index.json"
-CACHE_VERSION = 11
+CACHE_VERSION = 12
 #: Paths whose change selects every test.
 RUN_EVERYTHING = ("tests/conftest.py", "pyproject.toml", "uv.lock", "pytest.ini", "tox.ini", "setup.cfg")
 #: A single-segment directory literal selects only for these (a bare ``"docs"`` or ``"src"`` is a collection
@@ -122,6 +128,13 @@ CENSUS_TESTS: dict[str, tuple[str, ...]] = {
         _CENSUS_OUT + "p35c-i8-stored-label-census.tsv",
     ),
 }
+#: Paths whose change selects the naming scans (rule 7): the engine's sources and tests, which the scans walk and
+#: whose allowed sets they hold. A new class there can name what only the listed classes may name.
+ENGINE_SOURCE_ROOTS = ("service/src/main/", "service/src/test/")
+#: An engine source file as a scan's allowed set names it, and how many of them make a set an allowed set (a dict of
+#: fixture files or a lone pinned path is not one).
+_ENGINE_SOURCE_RE = re.compile(r"service/src/(?:main|test)/\S+\.java")
+ALLOWED_SET_MIN = 3
 DEFAULT_WORKERS = 8
 #: A closure larger than this share of the suite's test files is not printed: the direct tier is (Sam 2026-11-23,
 #: "why would we do the expensive horrible thing"). Develop CI runs the whole suite after every push, so the hand
@@ -273,9 +286,25 @@ def _div_parts(node: ast.AST, acc: list[ast.Constant | None], skip: set[int]) ->
         acc.append(_const_str(node))
 
 
+def _walks_engine_sources(tree: ast.AST) -> bool:
+    """True for a naming scan: the file lists every tracked file (``git ls-files`` or ``os.walk``) and holds an
+    allowed set (a set, list or tuple display) of at least ``ALLOWED_SET_MIN`` engine source paths."""
+    walks = allowed = False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant):
+            walks = walks or node.value == "ls-files"
+        elif isinstance(node, ast.Call):
+            fn = node.func
+            walks = walks or (isinstance(fn, ast.Attribute) and fn.attr == "walk" and isinstance(fn.value, ast.Name) and fn.value.id == "os")
+        elif isinstance(node, (ast.Set, ast.List, ast.Tuple)):
+            named = sum(1 for e in node.elts if isinstance(e, ast.Constant) and isinstance(e.value, str) and _ENGINE_SOURCE_RE.fullmatch(e.value))
+            allowed = allowed or named >= ALLOWED_SET_MIN
+    return walks and allowed
+
+
 def extract_facts(text: str, rel: str) -> dict:
     """Imports, dotted-module strings and path-ish tokens of one Python file."""
-    facts: dict = {"imports": [], "modrefs": [], "tokens": [], "mentions": [], "scans": False, "spawns_nx": False, "words": [], "idents": [], "registrar": {}, "substrate": False}
+    facts: dict = {"imports": [], "modrefs": [], "tokens": [], "mentions": [], "scans": False, "spawns_nx": False, "words": [], "idents": [], "registrar": {}, "substrate": False, "walks_engine_sources": False}
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -368,6 +397,7 @@ def extract_facts(text: str, rel: str) -> dict:
     facts["words"] = sorted(words)[:4000]
     facts["idents"] = sorted(idents)
     facts["substrate"] = is_test and bool(_SUBSTRATE_RE.search(text))
+    facts["walks_engine_sources"] = is_test and _walks_engine_sources(tree)
     facts["imports"] = sorted(imports)
     facts["modrefs"] = sorted(modrefs)
     facts["tokens"] = sorted(tokens)[:600]
@@ -649,6 +679,16 @@ def _census(changed: list[str], sel: Selection) -> None:
                 break
 
 
+def _naming_scans(idx: Index, changed: list[str], sel: Selection) -> None:
+    """Rule 7: a change under the engine's sources or tests selects every naming scan."""
+    hit = next((c for c in changed if c.startswith(ENGINE_SOURCE_ROOTS)), None)
+    if hit is None:
+        return
+    for f, facts in sorted(idx.files.items()):
+        if is_test_file(f) and facts.get("walks_engine_sources"):
+            sel.add(f, f"walks every tracked file and holds an allowed set of engine files; {hit} changed and may name what it forbids")
+
+
 def _service(
     repo: Path, idx: Index, changed: list[str], sel: Selection, seeds: dict[str, str], service_substrate: bool, wide: Selection,
     tbl: Selection,
@@ -848,6 +888,7 @@ def select(
 
     _service(repo, idx, changed, sel, seeds, service_substrate, wide, tbl)
     _census(changed, sel)
+    _naming_scans(idx, changed, sel)
 
     cl_files, cl_everything = _closure_tier(idx, seeds, max_depth, direct=False)
 
