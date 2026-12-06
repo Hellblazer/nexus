@@ -84,6 +84,48 @@ class TenantExportRegistryParityP41Test {
             .as("the four chunk-family columns").isEqualTo(4);
     }
 
+    /** The tables whose name column a step-4 changeset ({@code rdr229-p41-step4-<table>}) drops, from the retired list. */
+    static Set<String> step4Tables() {
+        Set<String> out = new TreeSet<>();
+        TenantExport.RETIRED.stream().filter(r -> r.changeset().startsWith(TenantExport.P41_TABLE_CHANGESET_PREFIX)).forEach(r -> out.add(r.table()));
+        return out;
+    }
+
+    /**
+     * {@code triggers} of {@code table} less its W-B name-fill trigger when a step-4 changeset drops it with the name column: the trigger is live until the changeset
+     * applies and is gone after, so an entry cannot declare it either way (nexus-p2m1x.35, final-commit list e).
+     */
+    static Map<String, String> withoutStep4NameFillTrigger(String table, Map<String, String> triggers) {
+        if (!step4Tables().contains(table)) return triggers;
+        Map<String, String> out = new TreeMap<>(triggers);
+        out.remove("trg_" + table + "_name_from_id");
+        return out;
+    }
+
+    @Test
+    void noEntryDeclaresTheNameFillTriggerOfATableStep4DropsAndTheLiveOneIsTheChangesetsToRemove() {
+        assertThat(step4Tables()).as("non-vacuity: the retired list names the tables of the eleven step-4 changesets (the queue's among them)")
+            .hasSize(11).contains("topics", "chash_remap", "aspect_extraction_queue");
+        for (ExportTable e : TenantExport.TABLES) {
+            if (!step4Tables().contains(e.name())) continue;
+            assertThat(e.triggers().keySet()).as("%s: its W-B trigger is dropped with the name column (step 4), so it is not declared", e.name())
+                .doesNotContain("trg_" + e.name() + "_name_from_id");
+        }
+        // before the changesets apply the live store still has the triggers: the comparison does not count them; a different live trigger is still one
+        long live = 0;
+        for (var t : this.live.values()) {
+            if (step4Tables().contains(t.name()) && t.triggers().containsKey("trg_" + t.name() + "_name_from_id")) live++;
+        }
+        assertThat(live).as("non-vacuity: the booted store still carries the W-B triggers of the step-4 tables").isGreaterThanOrEqualTo(9);
+        assertThat(TenantExportRegistryParityTest.triggerMismatches(this.live, TenantExport.TABLES)).isEmpty();
+        Map<String, LiveTable> planted = new TreeMap<>(this.live);
+        LiveTable topics = this.live.get("topics");
+        Map<String, String> extra = new TreeMap<>(topics.triggers());
+        extra.put("trg_topics_other", "BEFORE INSERT FOR EACH ROW");
+        planted.put("topics", new LiveTable("topics", topics.columns(), topics.primaryKey(), topics.foreignKeys(), extra, topics.uniqueKeys()));
+        assertThat(TenantExportRegistryParityTest.triggerMismatches(planted, TenantExport.TABLES)).singleElement().asString().startsWith("topics:");
+    }
+
     @Test
     void aColumnP41DropsMayBeLiveWhileItsIdTwinIsThereAndANonP41EntryMayNot() {
         // before the drop: every P4.1 entry names a live column, and the check passes (the booted schema is before the drop)
