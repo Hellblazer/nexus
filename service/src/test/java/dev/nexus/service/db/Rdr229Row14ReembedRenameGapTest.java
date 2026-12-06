@@ -300,7 +300,7 @@ class Rdr229Row14ReembedRenameGapTest {
         assertThat(again.get().targetCollection()).as("under that row's current label (the registry's name of the id; A3b leaves the stored name to the W-B trigger)").isEqualTo(renamed);
         assertThat(row.sourceId()).isEqualTo(srcId);
         int jobsOnNewHolder = su(ctx -> ctx.fetchCount(REEMBED_JOBS, REEMBED_JOBS.TENANT_ID.eq(T)
-            .and(REEMBED_JOBS.TARGET_COLLECTION_ID.eq(newHolder).or(REEMBED_JOBS.TARGET_COLLECTION.eq(tgt)))));
+            .and(REEMBED_JOBS.TARGET_COLLECTION_ID.eq(newHolder))));
         assertThat(jobsOnNewHolder).as("no job targets the new holder of the old label").isZero();
     }
 
