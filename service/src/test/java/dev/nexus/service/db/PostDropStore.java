@@ -63,6 +63,46 @@ final class PostDropStore implements AutoCloseable {
         }
     }
 
+    /**
+     * A store that is still pre-drop (every name column there, the W-B name-from-id triggers in place), seeded as {@link #reach} seeds,
+     * for the test that a writer which stopped naming a column leaves that column filled.
+     */
+    static PostDropStore reachPreDrop(Consumer<DSLContext> seed) throws Exception {
+        PostgreSQLContainer<?> pg = BootedSchema.startContainer();
+        try {
+            try (Connection su = pg.createConnection("")) {
+                Rdr229PostDropSchemaFixture.bootPreDropStore(su);
+                seed.accept(DSL.using(su, SQLDialect.POSTGRES));
+            }
+            var cfg = new HikariConfig();
+            cfg.setJdbcUrl(pg.getJdbcUrl());
+            cfg.setUsername(DmlUtilsTestFixtures.ADMIN);
+            cfg.setPassword(DmlUtilsTestFixtures.ADMIN_PASSWORD);
+            cfg.setMaximumPoolSize(4);
+            return new PostDropStore(pg, new HikariDataSource(cfg), null);
+        } catch (Exception | Error e) {
+            pg.stop();
+            throw e;
+        }
+    }
+
+    /**
+     * Step 4 for one table, on a store shaped POST2: its W-B name-from-id trigger and function go, then the name columns. The state
+     * of {@code chash_remap} or {@code reembed_jobs} after P4.1 step 4, with the registry still carrying {@code superseded_by} (which
+     * the repositories of this branch still read), so the write under test is the only statement that can fail with 42703.
+     */
+    void dropNames(String table, String... columns) throws Exception {
+        try (Connection su = pg.createConnection("")) {
+            su.setAutoCommit(true);
+            var ctx = DSL.using(su, SQLDialect.POSTGRES);
+            dev.nexus.service.PgContainerHelper.dropTrigger(su, DSL.table(DSL.name("nexus", table)), "trg_" + table + "_name_from_id");
+            dev.nexus.service.PgContainerHelper.dropFunction(su, "nexus", table + "_name_from_id");
+            for (String c : columns) {
+                ctx.alterTable(DSL.table(DSL.name("nexus", table))).dropColumn(DSL.field(DSL.name(c))).restrict().execute();
+            }
+        }
+    }
+
     TenantScope scope() {
         return scope;
     }
