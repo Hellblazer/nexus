@@ -250,6 +250,7 @@ public class ReaperRepository {   // not final: ChunkReaperIntegrationTest raise
                          int rowLimit, int statementTimeoutMs, int lockTimeoutMs) {
         var rec = tenantScope.withTenant(tenant, ctx -> {
             PgSession.setStatementAndLockBounds(ctx, statementTimeoutMs, lockTimeoutMs);
+            holdTheRows(ctx, tenant, quarantineCollection, originCollection);
             return ctx.selectFrom(REAPER_EXPIRE_QUARANTINE.call(
                     tenant, quarantineCollection, originCollection, cutoff, rowLimit))
                .fetchOne();
@@ -314,12 +315,26 @@ public class ReaperRepository {   // not final: ChunkReaperIntegrationTest raise
                                     String cutoff, int rowLimit, int statementTimeoutMs, int lockTimeoutMs) {
         var rec = tenantScope.withTenant(tenant, ctx -> {
             PgSession.setStatementAndLockBounds(ctx, statementTimeoutMs, lockTimeoutMs);
+            holdTheRows(ctx, tenant, quarantineCollection, originCollection);
             return ctx.selectFrom(REAPER_EXPIRE_CLIENT_QUARANTINE.call(
                     tenant, quarantineCollection, originCollection, cutoff, rowLimit))
                .fetchOne();
         });
         return new Expiry(rec.get(REAPER_EXPIRE_CLIENT_QUARANTINE.EXPIRED),
                           rec.get(REAPER_EXPIRE_CLIENT_QUARANTINE.PROTECTED_COUNT));
+    }
+
+    /**
+     * RDR-229 P4.1 A5, D2: the sweep gate of the two labels (shared, in label order, before any registry row), then every registry row of each label
+     * {@code FOR KEY SHARE} in {@code collection_id} order, retired ones too, in this transaction. The expiry's SQL function resolves the two labels
+     * itself, with no lock; a rename or a retire of either row that is mid-flight finishes first, and the row the function reads is the one held. A label
+     * has one row before step 5 (the registry key), so before it this holds the same single row the function reads.
+     */
+    private static void holdTheRows(org.jooq.DSLContext ctx, String tenant, String quarantineCollection, String originCollection) {
+        for (String label : java.util.stream.Stream.of(quarantineCollection, originCollection).sorted().distinct().toList()) {
+            dev.nexus.service.db.CatalogRepository.acquireSweepGateShared(ctx, tenant, label);
+        }
+        dev.nexus.service.db.CollectionRegistry.lockForCleanup(ctx, tenant, List.of(), List.of(quarantineCollection, originCollection));
     }
 
     private Pass call(String tenant, String collection, String quarantineCollection, String quarantinedAt,
