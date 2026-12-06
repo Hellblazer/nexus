@@ -45,7 +45,7 @@ class Rdr229P40StageBReadRouteEnumerationTest {
 
     /** Handler and repository sources of the T2-store families the prefix rows exclude, under the engine package. */
     private static final Map<String, List<String>> T2_FAMILY_SOURCES = Map.of(
-        "/v1/memory", List.of("http/MemoryHandler.java", "db/MemoryRepository.java"),
+        "/v1/memory", List.of("http/MemoryHandler.java", "db/MemoryRepository.java", "db/MemoryImports.java"),
         "/v1/plans", List.of("http/PlanHandler.java", "db/PlanRepository.java"),
         "/v1/t1", List.of("http/ScratchHandler.java", "db/ScratchRepository.java"),
         "/v1/tuples", List.of("http/TupleHandler.java"),
