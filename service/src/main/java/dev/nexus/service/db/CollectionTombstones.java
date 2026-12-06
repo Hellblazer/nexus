@@ -337,6 +337,14 @@ public final class CollectionTombstones {
             .execute();
     }
 
+    /** How many calls of {@link #repointTombstonesNaming} returned at its id-only guard: a test seam, so a test can tell that a caller reached it (the guard issues no statement). */
+    private static final java.util.concurrent.atomic.LongAdder ID_ONLY_NO_OPS = new java.util.concurrent.atomic.LongAdder();
+
+    /** The count of {@link #repointTombstonesNaming} calls that found the registry id-only and wrote nothing. Test seam. */
+    static long idOnlyNoOps() {
+        return ID_ONLY_NO_OPS.sum();
+    }
+
     /**
      * A registration of {@code names} in {@code tenant}: a tombstone whose {@code superseded_by} names one of them and whose id is NULL
      * (before the stamp, while the CHECK is NOT VALID) or dangling (its own id, "retired, no successor", included) takes that row's id. One whose id
@@ -352,7 +360,10 @@ public final class CollectionTombstones {
     static int repointTombstonesNaming(DSLContext ctx, String tenant, java.util.Collection<String> names) {
         if (names.isEmpty()) return 0;
         // once P4.1 has dropped superseded_by a tombstone names its successor by id alone and carries no label text to repoint
-        if (RegistryLive.writeIdOnly(ctx)) return 0;
+        if (RegistryLive.writeIdOnly(ctx)) {
+            ID_ONLY_NO_OPS.increment();
+            return 0;
+        }
         WriteRegistryMemo.forget(ctx);
         var s = CATALOG_COLLECTIONS.as("reg");
         Field<Long> registered = DSL.field(DSL.select(s.COLLECTION_ID).from(s)
