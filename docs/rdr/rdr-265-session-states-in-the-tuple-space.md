@@ -140,14 +140,15 @@ tag and the live-only session set matches tmux (labrun design, T2).
   `@cc_cmd`) and an OSC 7501 terminal report. It makes no network call
   (265-research-2).
 - The script compares the new state with the stored one at two sites: the bg
-  branch (line 133) and the final block (line 215). The agentdone branch sets
-  waiting without a comparison, and the no-tmux branch has no pane option
+  branch (line 133) and the final block (line 215). The agentdone branch writes
+  waiting only when the pane is held (guard at line 168), with no comparison
+  against the stored state, and the no-tmux branch has no pane option
   (265-research-3, 265-research-34). The since time resets only when the state
   changes.
 - The engine is Java, with Postgres. Tuple templates are YAML files loaded by
   name from an explicit list in `TemplateRegistry` (265-research-5).
 - A session's name is the `name` field of `<claude config>/sessions/<pid>.json`,
-  which `src/nexus/identity/holder.py` reads (265-research-11). Its identity is
+  which `src/nexus/identity/holder.py` reads (265-research-11). The directory moves with `CLAUDE_CONFIG_DIR` (265-research-62). Its identity is
   a server-side binding, not a field of that file (inferred, not read).
 - Hooks reach the engine through a data-token lease in the config directory
   (265-research-10).
@@ -157,9 +158,9 @@ tag and the live-only session set matches tmux (labrun design, T2).
 ### Investigation
 
 Each finding is a T2 research entry in project `nexus_rdr`, titles
-`265-research-1` to `265-research-50`. Numbers below match those titles.
+`265-research-1` to `265-research-64`. Numbers below match those titles.
 Entries 15 to 21 are the spike and the consumer review (items 15 to 21);
-entries 22 to 50 are items 22 to 50 below.
+entries 22 to 64 are items 22 to 64 below.
 
 1. States and their hook events (verified, source search). See Background.
 2. The script posts nothing to the engine (verified). Its writes are tmux
@@ -278,6 +279,20 @@ entries 22 to 50 are items 22 to 50 below.
 48. TemplateDocLintTest requires doc.example on every template (265-research-48).
 49. TupleRepository.java is over its size cap at 3587 lines (265-research-49).
 50. A stamp taken after the interpreter re-exec is not ordered by spawn time (265-research-50; inferred from the measured costs, not measured for the helper).
+51. The installed state hook is a symlink into the primary checkout: `~/.local/bin/claude-tmux-state` points at `/Users/hal.hildebrand/git/nexus/scripts/claude-tmux-state` (verified, `ls -l` and `readlink`; 265-research-51). The six hook entries in `~/.claude/settings.json` all run that link.
+52. A symlink loop needs only plain `readlink` (spike on this host; 265-research-52).
+53. The helper follows `mailbox_drain.py`'s endpoint and credential rule, not a copy of its legs. This corrects item 32's plan; item 32 stays as stored (265-research-53).
+54. `_endpoint_resolve.py` provides the resolution functions and `bearer_opener`, which carries the proxy and CA rule (265-research-54).
+55. The re-exec costs about 35 ms, and a helper started by bare `python3` pays at most about 58 ms before its stamp. The 58 ms row is the `_interpreter.py` docstring's and is not measured for the helper (265-research-55). This corrects the range in item 50.
+56. A user-only bool setting is declared in both audience copies and read by a reader beside `telemetry_enabled`. The state hook is not in the audience manifest (265-research-56).
+57. The cap refusal is HTTP 429 with the body `error: MaxLiveRowsExceeded`, which settles the shape item 42 left inferred (265-research-57).
+58. The focus hook at `~/.tmux.conf` line 110 guards on the waiting state only, sets `@cc_seen` itself and calls no script (265-research-58).
+59. A pane's Claude pid is a child of the pane shell's `pane_pid`, and its registry file is named by that pid (spike; 265-research-59).
+60. RDR-264's read floor is a 60 s re-read after each wake plus an hourly reconcile, and its Step 2 moves the pins to seven (265-research-60).
+61. A new template changes the tuple docs (consumer count, registry digest, template count) and the wire ledger. The stats command is `nx tuple stats` (265-research-61).
+62. The registry directory moves with `CLAUDE_CONFIG_DIR`, which neither the state script nor `mailbox_drain.py` reads (265-research-62).
+63. The OpenSSL-env test covers only the scripts `hooks.json` launches, so the helper carries its own first-statement drop (inferred from the comment in `mailbox_drain.py`; 265-research-63).
+64. `TemplateRegistryTest` has three count pins at six (`:100`, `:114`, `:326`), and RDR-264 names two of them (265-research-64).
 
 ### Key Discoveries
 
@@ -304,17 +319,19 @@ the repository's.
   return time of the hook is not yet measured, and Phase 2 Step 4 measures it.
   Not tested on Linux. If the setsid form fails on a host, the post moves to a
   long-lived helper process, which this RDR does not design.
-- A2: The state hook is registered in the user's settings, not in the plugin
-  (assumed; 265-research-12). If it is in the plugin, every user gets the post.
-  The post then needs the nexus data token, and a user without one must skip it
-  silently.
+- A2: The state hook is registered in the user's settings on Sam's laptop
+  (read: six entries in `~/.claude/settings.json`, 265-research-51; the earlier
+  assumption is 265-research-12). Whether another user's install registers it is
+  not read. The post needs the user's data token, and a user without one skips it
+  silently. No test in this RDR decides A2; the Phase 4 hand check does.
 - A3 (refuted by 265-research-24 and -25): a replace of a live row does not
   restart `created_at` or `expires_at`. The `outReplace` javadoc says so for
   available and claimed rows (`TupleRepository.java:883-892`), and the live arm
   sets only body, dims and sender (1080-1089). A `wait` whose cursor is past
   the row's old `created_at` does not return the row. The design changes this.
 - A4: The laptop reaches the engine with its data token when the panel
-  reads (assumed; labrun's laptop feed uses the same path).
+  reads (assumed; labrun's laptop feed uses the same path). No test in this RDR
+  decides A4.
 - A5: Session names fit a key value without a grammar check (inferred). The
   address grammar applies to a `<param>` segment (265-research-14), not to a
   key, and the session name is a key here.
@@ -363,7 +380,7 @@ max_live_rows:          300                  (per tenant: live session rows, not
 doc:                    summary, writers (the session hook), readers (board-read panel), fields
 ```
 
-`replace_restarts_clock` is a new template field, parsed by `TemplateRegistry`
+`replace_restarts_clock` is a new template field, parsed by `TemplateSchemaParser`
 (Phase 1 Step 1). When it is set, a live replace sets the row's `created_at` to
 now and its `expires_at` to now plus the write's ttlInterval (the caller's ttl, or the retention default when none is given), as the dead arm does (`TupleRepository.java:1072`, 265-research-40). Templates without it
 keep today's behaviour, where a live replace leaves both alone. The queue
@@ -390,8 +407,7 @@ The body is the labrun shape, one JSON object:
 joins a row to the session's threads entry on the session name, which is the
 entry's title (265-research-20). A body may carry an `identity` field if a
 writer has one, and the reader ignores it. `session` equals the key: the writer
-sets both from one name. `seq` is the epoch milliseconds at the change, taken
-when the hook sees it. From the hook's first release (Phase 2) `seen` is the value the final block already knows
+sets both from one name. `seq` is the epoch milliseconds the helper stamps at its start (see The write). From the hook's first release (Phase 2) `seen` is the value the final block already knows
 (see "seen is Phase 2").
 
 Illustrative; the YAML is the authority. The subspace is a literal name, so
@@ -435,7 +451,7 @@ post nothing. Python's `os.setsid` is the named fallback. The hook never uses
 
 The helper is `conexus/hooks/scripts/session_state_post.py`, beside `mailbox_drain.py`. It is stdlib only and imports no sibling helper (`mailbox_drain.py` imports five, 265-research-32). The state script reaches it at `../conexus/hooks/scripts/session_state_post.py`, relative to its own file (`scripts/claude-tmux-state`); this assumes the script runs from the repository checkout (inferred, not read). The helper copies two legs of `_endpoint_resolve.py`: the base-URL precedence (lines 20-37, 265-research-45) and the data-token lease, `data_token_lease.`, as `mailbox_drain.py` uses it (265-research-10). A static `service_token` from config is the last resort, as the module's docstring describes (lines 35-38). Each attempt has a 5 s socket timeout. The helper makes three attempts, at 0 s, about 5 s and about 20 s. It retries a connection error, a timeout, a 5xx or a 429. A 429 whose error code is `MaxLiveRowsExceeded` is a cap refusal and is not retried (265-research-42; the body's shape is inferred, not read). Any other 4xx is not retried. A post that is not accepted is written once to the helper's log, and the helper exits 0, as the script's header requires. The hook's own path has no network call.
 
-The helper stamps `seq` once, at its start, as epoch milliseconds (`time.time_ns() // 1_000_000`), and every retry reuses that value. Helpers start in hook-event order, so `seq` follows the order of changes (inferred, not read). The stamp comes after the interpreter re-exec, which costs about 20 to 60 ms (265-research-50), so two changes spawned close together can carry `seq` out of firing order. The reader keeps the highest `seq` per session (Phase 3); on equal `seq` it keeps the row it reads now, which is the engine's last write for that session.
+The helper stamps `seq` once, at its start, as epoch milliseconds (`time.time_ns() // 1_000_000`), and every retry reuses that value. Helpers start in hook-event order, so `seq` follows the order of changes (inferred, not read). The stamp comes after the interpreter re-exec, which costs about 35 ms, and a bare-`python3` start is at most about 58 ms (265-research-55; not measured for the helper), so two changes spawned close together can carry `seq` out of firing order. The reader keeps the highest `seq` per session (Phase 3); on equal `seq` it keeps the row it reads now, which is the engine's last write for that session.
 
 The session's name comes from the registry file for the Claude pid, which the
 hook finds from its parent process (265-research-11). The hook does no
@@ -681,7 +697,7 @@ boot check passes (the claim
 log is 180 days by default, which exceeds 48 hours). The template's name goes
 on `TemplateRegistry.RESOURCE_TEMPLATE_PATHS`, which `TemplateDocLintTest`
 checks against the templates directory (265-research-33). RDR-264's notice
-template is on the same list. Step 1 also adds `replace_restarts_clock` to the top-level key set of `TemplateSchemaParser` (lines 25-26, 265-research-38), and the parser refuses the key at load on a template that is not `id_from: keys+nonce`, is `lock: true`, or has `take` enabled. The template's `doc` block gets an `example`, which `TemplateDocLintTest` requires (265-research-48). Step 1 moves the count pins `TemplateRegistryTest.java:100`, `:114` and `:326` from six to seven (265-research-37). RDR-264 Step 1 moves the same pins (its line 1008), so whichever RDR lands second moves them again. `TupleRepository.java` is over its size cap (265-research-49), so Step 1 moves out of it at least as many lines as the flag's new class adds; `scripts/file_size_ratchet.py` checks the move.
+template is on the same list. Step 1 also adds `replace_restarts_clock` to the top-level key set of `TemplateSchemaParser` (lines 25-26, 265-research-38), and the parser refuses the key at load on a template that is not `id_from: keys+nonce`, is `lock: true`, or has `take` enabled. The template's `doc` block gets an `example`, which `TemplateDocLintTest` requires (265-research-48). Step 1 moves the count pins `TemplateRegistryTest.java:100`, `:114` and `:326` from six to seven when RDR-264 has not landed, or from seven to eight after it (265-research-37, 265-research-60). RDR-264 Step 2 moves the same pins, `:100` and `:326` only (its line 1008; `:114` is added by 265-research-64), so whichever RDR lands second moves them again. `TupleRepository.java` is over its size cap (265-research-49), so Step 1 moves out of it at least as many lines as the flag's new class adds; `scripts/file_size_ratchet.py` checks the move.
 
 Step 2: Replace semantics. Test first, against real Postgres. Two posts for one
 session leave one live row. A live replace on a template with
@@ -727,7 +743,7 @@ event posts nothing new.
 ### Phase 3: Reader (labrun)
 
 The panel reads `rd` once for the whole subspace (up to 300 rows), then
-`wait` for changes, and does a full `rd` every 60 s as a floor: a row whose `created_at` commits after the cursor has passed it is never returned by a wait from that cursor (265-research-44; RDR-264 takes the same floor for notices, 264 lines 96-100). It drops `clear` rows, fades rows older than 12 hours, and
+`wait` for changes, and does a full `rd` every 60 s as a floor: a row whose `created_at` commits after the cursor has passed it is never returned by a wait from that cursor (265-research-44). RDR-264 takes a different floor for notices, a re-read of the last 60 s after each wake and an hourly reconcile (264 lines 97-101). This RDR has no reconcile notice, so its full read every 60 s is its only recovery for a missed wake (265-research-60). It drops `clear` rows, fades rows older than 12 hours, and
 drops rows past retention. This phase is in labrun's repository, not nexus's.
 
 ### Phase 4: Activation
@@ -740,8 +756,8 @@ settings was not read (A2).
 
 A count of live `session/state` rows is the signal for the cap. The engine's
 stats reads already expose it: `GET /v1/tuples/subspace_stats`
-(`TupleHandler.java:236`) and the `tuple_stats` command (`tuple_cmd.py:950`,
-takes a subspace) (265-research-30). Both need a tenant token; the `board-read`
+(`TupleHandler.java:236`) and the `nx tuple stats` command (`tuple_cmd.py:947`, handler at `:950`,
+takes a subspace) (265-research-30, 265-research-61). Both need a tenant token; the `board-read`
 scope does not admit them (265-research-8). Refused posts are not in that
 census (inferred, not read).
 
@@ -795,9 +811,13 @@ The retention wording in Alternative 1 and the design agree.
 
 ### Assumption Verification
 
-A1 is closed for macOS by the spike (265-research-15). A2 is assumed. A3 is
-refuted (265-research-24, -25), and the design changes it. A2 and A4 are assumed, A5 is inferred, and A6 is documented. Each open one has a test or a Phase 2
-measurement that decides it. The research entries carry the classes.
+A1 is closed for macOS by the spike (265-research-15). A2 is read in part
+(265-research-51). A3 is refuted (265-research-24, -25), and the design changes
+it. A4 and A5 are assumed and inferred, and A6 is documented (265-research-20).
+A1 is decided for macOS by the spike, and A3 is refuted, so neither needs a new
+test here. A2, A4, A5 and A6 have no test in this RDR. A5 is bounded only by the
+engine's refusal of a blank key (265-research-31). The research entries carry the
+classes.
 
 ### API Verification
 
@@ -866,7 +886,7 @@ table.
 5. **Closed (labrun_79e, 2026-12-06).** Identity is optional in the body. The
    hook does no lookup on a change, and the reader joins on the session name
    (265-research-20, 265-research-21).
-6. **Closed (author, 2026-12-06).** The detach launches the helper under a bare `python3` (the bootstrap token), and the helper's first statement re-execs itself under `_interpreter.resolve()` (Technical Design), the pattern `mailbox_drain.py` uses (265-research-50). The other form, computing the interpreter path with a second Python run in the hook, costs a process on every state change and is declined.
+6. **Closed (author, 2026-12-06).** The detach launches the helper under a bare `python3` (the bootstrap token), and the helper's first statement re-execs itself under `_interpreter.resolve()` (Technical Design), the pattern `mailbox_drain.py` uses (265-research-39). The other form, computing the interpreter path with a second Python run in the hook, costs a process on every state change and is declined.
 
 ## Revision History
 
