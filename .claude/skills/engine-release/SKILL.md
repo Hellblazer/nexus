@@ -200,7 +200,7 @@ git -C "$TAG_TREE" status --short   # clean
 uv run python scripts/check_release_holds.py --root "$TAG_TREE"   # exit 0 = RELEASE_HOLDS_CLEAR
 ```
 
-`scripts/release-holds.txt` lists changesets that have landed on develop ahead of their release gates; a tag from develop would ship them to the cloud and, through the pin, to every local install. Exit 1 names each held changeset and its bead: do not tag. Either cut from a commit without the changeset, or release it by deleting its line in a reviewed commit once its bead says it may ship (for `vectors-030-1`: RDR-225's .19 closed, the PITR-fork rehearsal recorded, and Sam's go). The release workflow's `create-release` job runs the same check on the tagged tree and refuses to create the release, so a tag pushed past this step builds nothing.
+`scripts/release-holds.txt` lists changesets that have landed on develop ahead of their release gates, and Java boolean constants (`const:<path>:<NAME>=<value>`) a tag may not carry at that value; a tag from develop would ship them to the cloud and, through the pin, to every local install. Exit 1 names each held changeset or constant and its bead: do not tag. (Exit 2: the holds file is malformed, or a hold names a changeset, file or constant the tree does not have.) Either cut from a commit without the changeset, or release it by deleting its line in a reviewed commit once its bead says it may ship (for `vectors-030-1`: RDR-225's .19 closed, the PITR-fork rehearsal recorded, and Sam's go). The release workflow's `create-release` job runs the same check on the tagged tree and refuses to create the release, so a tag pushed past this step builds nothing.
 
 ### 3h. PRE-TAG check: an upgrade does not rewrite user data at boot (nexus-f3yqd.1)
 

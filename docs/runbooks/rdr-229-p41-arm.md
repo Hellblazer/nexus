@@ -29,8 +29,10 @@ curl -s https://<engine host>/v1/status | jq .irreversible_move_arm_required
 ```
 
 - `true`: the engine waits for an arm row. Go on.
-- `false`: the engine would register the drop by itself. **Stop.** The held changeset (`vectors-093-1`) must not ship, or the drop
-  registers at the engine's first boot that meets the other conditions, with no restore point taken.
+- `false`: the engine would register the drop by itself. **Stop.** The release hold on `NamePathRetired.PRESENT=true` (`scripts/release-holds.txt`, checked by
+  `scripts/check_release_holds.py` before an engine tag) must stay: the arming changeset `vectors-093-1` ships inert, because with `PRESENT` false the registration pass refuses every
+  tick, and a tag that flips `PRESENT` to true while this setting is off would register the drop at the engine's first boot that meets the other conditions, with no restore point
+  taken. Sam lifts the hold (deletes the line) once this step shows `true` on the running engine (Sam's ruling, T2 `nexus/sam-ruling-p41-hold-093-for-0208-2026-12-06`).
 - key absent: the engine predates the field, **or** its setting is neither on nor off (`ARM_SETTING_INVALID`: the route leaves the key out rather than guess). Treat as `false`, and
   read the engine's deploy value before going on: a value from the list above makes the key appear.
 
