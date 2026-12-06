@@ -25,7 +25,6 @@ import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -42,8 +41,6 @@ class Rdr229P41A3bChunkUpsertTest {
 
     private static final String TENANT = "p41-a3b-upsert";
     private static final String COLL = "knowledge__p41a3bupsert__minilm-l6-v2-384__v1";
-    private static final String REGISTRY_BLOCKED =
-        "POST5: CollectionRegistry/CollectionIdReads still read catalog_collections.superseded_by (registry package)";
 
     private record Store(PostgreSQLContainer<?> pg, HikariDataSource ds, TenantScope scope) {
         void close() {
@@ -154,7 +151,6 @@ class Rdr229P41A3bChunkUpsertTest {
     }
 
     @Test
-    @Disabled(REGISTRY_BLOCKED)
     void post5_writesTheChunkByIdOnTheSchemaThatLostEveryNameColumn() throws Exception {
         writeTwice(post5, () -> true, "post5");
     }

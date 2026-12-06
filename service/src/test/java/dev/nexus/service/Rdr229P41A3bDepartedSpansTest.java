@@ -30,7 +30,6 @@ import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -54,8 +53,6 @@ class Rdr229P41A3bDepartedSpansTest {
     private static final String MODEL = "minilm-l6-v2-384";
     private static final String DOC_P = "a3b-doc-p";
     private static final String DOC_A = "a3b-doc-a";
-    private static final String REGISTRY_BLOCKED =
-        "POST5: writeManifest reads catalog_collections.superseded_by and catalog_documents.physical_collection (registry and catalog packages)";
 
     private static String chash(String name) {
         return Chash.ofText("a3b-manifest-" + name).toHex();
@@ -184,7 +181,6 @@ class Rdr229P41A3bDepartedSpansTest {
     }
 
     @Test
-    @Disabled(REGISTRY_BLOCKED)
     void post5_theDepartedWritersSpanIsClearedFromTheChunk() throws Exception {
         departedSpans(post5);
     }

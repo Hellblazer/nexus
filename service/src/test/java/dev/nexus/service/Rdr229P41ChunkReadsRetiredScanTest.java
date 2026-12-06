@@ -40,18 +40,14 @@ class Rdr229P41ChunkReadsRetiredScanTest {
     private static final Pattern NAME_COLUMN = Pattern.compile(
         "\\b(?!COLLECTION_VECTOR_STATS\\b|GC_AUDIT\\b)\\w+\\.(COLLECTION|SOURCE_COLLECTION|PHYSICAL_COLLECTION|SUPERSEDED_BY)\\b"
             + "|\\b(ch|ct)\\.collection\\(\\)"
-            + "|DSL\\.name\\(\"(collection|source_collection|physical_collection|superseded_by)\"\\)"
+            + "|DSL\\.name\\((?:(?:[^()]|\\([^()]*\\))*,\\s*)?\"(collection|source_collection|physical_collection|superseded_by)\"\\)"
             + "|field\\(\"collection\"");
 
     /** WRITE and UPSERT-SET lines (file, trimmed line): P4.1 A3b's, not this package's. */
     static final Set<String> WRITES = Set.of(
         // A3b (nexus-p2m1x.35): the one name arbiter of the chunk upsert, built by name, reachable only before gate 3 latches
         "vectors/PgVectorRepository.java|private static final org.jooq.Field<String> CHUNK_NAME_KEY_COLUMN = DSL.field(DSL.name(\"collection\"), String.class);",
-        "vectors/TaxonomyCentroidRepository.java|.columns(ct.tenantId(), ct.collection(), ct.topicId(), ct.embeddingModel(),",
-        "vectors/TaxonomyCentroidRepository.java|: upsert.onConflict(ct.tenantId(), ct.collection(), ct.topicId(), ct.embeddingModel()))",
-        "vectors/TaxonomyCentroidRepository.java|onConflict = onConflict.set(ct.collection(), DSL.excluded(ct.collection()));",
-        "db/ManifestFill.java|.set(t.COLLECTION_ID, CatalogIdStamps.keep(t.COLLECTION_ID, t.TENANT_ID, t.COLLECTION, gate3))",
-        "db/ManifestReplace.java|.set(CATALOG_DOCUMENT_CHUNKS.COLLECTION, v.field(\"collection\", String.class))");
+        "db/ManifestFill.java|.set(t.COLLECTION_ID, CatalogIdStamps.keep(t.COLLECTION_ID, t.TENANT_ID, t.COLLECTION, gate3))");
 
     @Test
     void theChunkPackageReadsNoDropListNameColumn() throws IOException {
@@ -77,5 +73,14 @@ class Rdr229P41ChunkReadsRetiredScanTest {
         assertThat(matched).as("non-vacuity: the allowed write lines are still there (a rewritten line must be re-listed)")
             .isGreaterThanOrEqualTo(WRITES.size());
         assertThat(offenders).as("a read of a drop-list name column (id-only reads, P4.1 step 2 and 5)").isEmpty();
+    }
+
+    @Test
+    void theScanSeesAQualifiedNameBuild() {
+        // a name built with a qualifier before the column (a schema and a table, or a table's own name) is a name read too
+        assertThat(NAME_COLUMN.matcher("DSL.field(DSL.name(\"nexus\", \"taxonomy_centroids\", \"collection\"), String.class)").find()).isTrue();
+        assertThat(NAME_COLUMN.matcher("DSL.field(DSL.name(t.getName(), \"collection\"), String.class)").find()).isTrue();
+        assertThat(NAME_COLUMN.matcher("DSL.field(DSL.name(\"collection\"), String.class)").find()).isTrue();
+        assertThat(NAME_COLUMN.matcher("DSL.field(DSL.name(\"collection_key\"), String.class)").find()).isFalse();
     }
 }
