@@ -53,7 +53,7 @@ class QuarantineCollectionLifecycleTest extends AtomicWriteTestBase {
         // the origin's registry id, which is what a quarantine move writes (origin_collection_id) and what qrow writes below
         try (Connection su = pg.createConnection("")) {
             su.setAutoCommit(true);
-            LatchedRename.latchKeepingTheManifestChunkKey(DSL.using(su, SQLDialect.POSTGRES));
+            LatchedRename.latch(DSL.using(su, SQLDialect.POSTGRES));
         }
         repo = new CatalogRepository(tenantScope, () -> true, LatchedRename.guard());
         vectors = new PgVectorRepository(tenantScope, embedder, embedder, () -> true);

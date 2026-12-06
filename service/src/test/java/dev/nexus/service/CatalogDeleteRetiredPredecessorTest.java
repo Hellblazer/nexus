@@ -64,7 +64,7 @@ class CatalogDeleteRetiredPredecessorTest {
         // predecessors these tests are about come from a supersede, the only writer of one now
         try (Connection su = pg.createConnection("")) {
             su.setAutoCommit(true);
-            LatchedRename.latchKeepingTheManifestChunkKey(DSL.using(su, SQLDialect.POSTGRES));
+            LatchedRename.latch(DSL.using(su, SQLDialect.POSTGRES));
         }
         repo = new CatalogRepository(new TenantScope(svcDs), () -> true, LatchedRename.guard());
     }

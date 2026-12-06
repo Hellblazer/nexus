@@ -61,7 +61,7 @@ class CollectionVerbsByIdGapTest {
         fx.gate3.set(true);
         fx.renameWindow.set(dev.nexus.service.datamove.RenameReadiness.Missing.NONE);
         fx.asSuperuser(ctx -> {
-            LatchedRename.latchKeepingTheManifestChunkKey(ctx);
+            LatchedRename.latch(ctx);
             return null;
         });
     }
@@ -623,14 +623,20 @@ class CollectionVerbsByIdGapTest {
     }
 
     @Test
-    void aRenameByAnIdRetiredInTheGapAnswers409CollectionSuperseded_andNothingIsRegisteredUnderTheNewName() {
+    void aRenameByAnIdRetiredAfterTheBoundaryIsRefused409_andNothingIsRegisteredUnderTheNewName() {
         String a = registered("retired-ren-a");
         String c = registered("retired-ren-c");
         String target = label("verbgap-retired-ren-target-" + (n++));
         long x = fx.idOf(a);
         AtomicInteger fired = new AtomicInteger();
         AtomicInteger retireStatus = new AtomicInteger();
-        fx.service.collectionSelectorFilter().testHooks(null, retireInTheGap(a, c, fired, retireStatus), null, null);
+        // RDR-229 P4.0 stage B: the one-row rename takes the source's registry row in its ordered lock before it reads the row by id, so the
+        // before-first-read seam now runs inside that lock: a supersede fired there waits on the row for its own bounded lock and answers 503
+        // rename_busy (the label verbs' answer for a row in use) instead of retiring the source. The gap the one-row path still has is the
+        // route boundary's (afterResolve), and from there the handler's own by-label read of the source finds it retired and refuses first, with
+        // the plain 409 that names the supersession (no collection_superseded reason: that typed answer needs the retirement to land between the
+        // handler's read and the lock, a window no seam reaches now; a concurrent supersede that wins the lock gets it from the verb's by-id read).
+        fx.service.collectionSelectorFilter().testHooks(retireInTheGap(a, c, fired, retireStatus), null, null, null);
         Resp r;
         try {
             r = fx.post("/v1/catalog/collections/rename", "{\"collection_id\":" + x + ",\"new_name\":" + json(target) + "}");
@@ -640,9 +646,9 @@ class CollectionVerbsByIdGapTest {
 
         assertThat(retireStatus.get()).as("setup: the hook retired the source").isEqualTo(200);
         assertThat(r.status()).as(r.body()).isEqualTo(409);
-        assertThat(r.reason()).isEqualTo("collection_superseded");
-        assertThat(r.json().path("collection_id").asLong(-1)).isEqualTo(x);
+        assertThat(r.body()).as("the refusal says the source is retired").contains("is retired");
         assertThat(fx.exists(target)).as("nothing was registered under the new name").isFalse();
+        assertThat(fx.idOf(a)).as("the retired row keeps its id").isEqualTo(x);
         assertThat(fx.supersededBy(a)).as("the tombstone is the hook's").isEqualTo(c);
     }
 

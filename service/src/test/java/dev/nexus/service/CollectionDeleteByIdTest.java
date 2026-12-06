@@ -49,7 +49,7 @@ class CollectionDeleteByIdTest {
         fx.gate3.set(true);
         fx.renameWindow.set(dev.nexus.service.datamove.RenameReadiness.Missing.NONE);
         fx.asSuperuser(ctx -> {
-            LatchedRename.latchKeepingTheManifestChunkKey(ctx);
+            LatchedRename.latch(ctx);
             return null;
         });
     }

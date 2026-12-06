@@ -158,7 +158,7 @@ class NoteUriMvvIntegrationTest {
             // RDR-229 P4.0 stage B: the store is latched and the engine's rename readiness complete: the rename in step 6 is the one-row rename
             try (Connection su = pg.createConnection("")) {
                 su.setAutoCommit(true);
-                LatchedRename.latch(DSL.using(su, SQLDialect.POSTGRES));
+                LatchedRename.latchForService(DSL.using(su, SQLDialect.POSTGRES));
             }
             service = new NexusService(0, TOKEN, svcDs, null, null, null, null, null, null, System::getenv,
                 () -> dev.nexus.service.db.PgSession.startupPciSettings().enabled(), null, null, () -> true,
