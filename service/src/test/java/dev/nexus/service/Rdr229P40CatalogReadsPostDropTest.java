@@ -69,6 +69,7 @@ class Rdr229P40CatalogReadsPostDropTest {
         pg = BootedSchema.startContainer();
         try (Connection su = pg.createConnection("")) {
             Rdr229PostDropSchemaFixture.bootPreDropStore(su);
+            PgContainerHelper.installTestObjectsAfterProductSchema(su);   // the service role's changelog grants on nexus_test too
             PgContainerHelper.bootstrapServiceRole(su, SVC_ROLE, SVC_PASS);
         }
         su(ctx -> {
