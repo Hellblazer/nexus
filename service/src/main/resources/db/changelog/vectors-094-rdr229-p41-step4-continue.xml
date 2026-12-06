@@ -1,0 +1,250 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    RDR-229 P4.1 step 4, Phase E (bead nexus-p2m1x.35; design [53192] section 6 step 4): the eleven per-table CONTINUE changesets that take the collection
+    NAME columns off the tables the drop move does not own. Each runs at the boot AFTER the drop move rdr229-p41-drop has completed.
+
+    WHAT EACH DOES. SET LOCAL lock_timeout = '5s'; DROP TRIGGER IF EXISTS trg_<table>_name_from_id and DROP FUNCTION IF EXISTS <table>_name_from_id() (vectors-090's
+    W-B pair, which names the column and would 42703 every insert once it is gone); ALTER TABLE ... DROP COLUMN IF EXISTS <name columns> (RESTRICT). Three tables then promote
+    the id unique index that has stood beside the name key since P3.3 to the primary key under the index's own name (taxonomy_meta, canary_query_ring, chash_remap:
+    PRIMARY KEY USING INDEX: no build, no NULL scan, because the validated step-0 CHECK proves the id present). taxonomy_centroids drops its UNIQUE
+    taxonomy_centroids_cid_uq and adds the primary key taxonomy_centroids_pk on the same columns in one ALTER (a plain ADD PRIMARY KEY: one index build over 1,339 rows;
+    vectors-089 keeps a leaf made after it from getting a second unique index). No data moves, and no row of any table is rewritten.
+
+    WHEN EACH RUNS. Every changeset carries onFail="CONTINUE" onError="CONTINUE" and failOnError="false", the shape of catalog-054-1: while any precondition fails the changeset is
+    skipped WITHOUT a databasechangelog row and re-evaluated at every boot. The preconditions are: the table's stamp label rdr229-stamp-<table> has completed_at (RDR-246 rule 3);
+    rdr229-p41-drop has completed_at; each replacement index is valid and ready (pg_index, through to_regclass); the step-0 id CHECK (<table>_<id>_not_null) is validated where the table has one
+    (document_highlights and catalog_documents have none: their names are nullable). catalog_documents also needs vectors-078-13 recorded (it rewrites collection_doc_counts to read the id;
+    DROP COLUMN RESTRICT would refuse while the view names physical_collection) and reembed_jobs the move rdr229-reembed-source-model (it fills source_embedding_model from source_collection).
+    vectors-078-4 (a trigger) and -14 and -15 (views) are not preconditions: DROP COLUMN RESTRICT refuses while one still names a column, and P41DropPass registration requires them.
+
+    THE RETIRED QUEUE. nexus.aspect_extraction_queue is absent on every install that ran aspects-005-2. Its changeset passes at once where the table or its collection column is absent, and its body
+    (a DO block) then does nothing, so it is recorded at that boot instead of staying skipped for ever (a skip writes no row, so p41RestartNeeded() would ask for a restart at every boot).
+    Where a kept table exists it waits like the others and the migrating role must own it. OBSERVATION: a kept queue's unique key aspect_queue_tenant_col_path_uq names the column and goes with it; no id twin
+    of that key exists, so the dropped key is not replaced. The queue is retired and unwritten; the design is silent.
+
+    HELD FROM RELEASE. scripts/release-holds.txt holds each of the eleven ids (bead nexus-p2m1x.35) until P4.1 is armed and released: an engine that still reads a name column fails once it is gone.
+
+    LOCK DISCIPLINE. The CONTINUE lint (tests/test_changelog_continue_precondition_chunks_lint.py) refuses a chunk-family, leaf, partition_ or pci_ name in a CONTINUE body: none is named here. The 11
+    entries of its allowlist carry the lock argument. RDR-246 rule 2: catalog_documents (a growing table) takes the column drop only, no constraint, no VALIDATE, no SET NOT NULL.
+
+    DATA EFFECT notes are on each changeset. Numbering: vectors-092 and vectors-093 are taken on the B+C+D branch (restamp, arming), so this file is vectors-094.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="rdr229-p41-step4-taxonomy_centroids" author="nexus-p2m1x.35" failOnError="false">
+        <preConditions onFail="CONTINUE" onError="CONTINUE" onFailMessage="rdr229-p41-step4-taxonomy_centroids skipped: a precondition does not hold yet (stamp label, drop move, replacement index, id CHECK); retried at every boot">
+            <sqlCheck expectedResult="1">SELECT CASE WHEN EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-stamp-taxonomy_centroids' AND completed_at IS NOT NULL) AND EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop' AND completed_at IS NOT NULL) AND EXISTS (SELECT 1 FROM pg_catalog.pg_index i WHERE i.indexrelid = to_regclass('nexus.taxonomy_centroids_cid_uq') AND i.indisvalid AND i.indisready) AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = to_regclass('nexus.taxonomy_centroids') AND conname = 'taxonomy_centroids_collection_id_not_null' AND convalidated) THEN 1 ELSE 0 END</sqlCheck>
+        </preConditions>
+        <comment>nexus.taxonomy_centroids: drop the W-B trigger trg_taxonomy_centroids_name_from_id and its function, then collection (RDR-229 P4.1 step 4, Phase E, nexus-p2m1x.35). Guarded by a precondition with onFail="CONTINUE" onError="CONTINUE": the stamp move rdr229-stamp-taxonomy_centroids has completed (RDR-246 rule 3), the drop move rdr229-p41-drop has completed, every replacement index (taxonomy_centroids_cid_uq) is valid and ready, and the id CHECK taxonomy_centroids_collection_id_not_null is validated. CONTINUE skips the changeset WITHOUT recording it, so every boot re-evaluates it; failOnError="false" with a 5 s lock_timeout make a lock wait or a late violation a skip with the same retry, never a failed boot. DROP COLUMN RESTRICT: a view or function still naming the column refuses it and the changeset skips. DATA EFFECT: drops taxonomy_centroids.collection with the values held (every one is also held by the collection id column beside it, which the registry resolves to the name); no row goes and no other column changes. Replaces the UNIQUE taxonomy_centroids_cid_uq with the primary key taxonomy_centroids_pk on the same id columns: one index build over the table, under ACCESS EXCLUSIVE, bounded by the 5 s lock_timeout; a build that does not finish in time is a skip and a retry. Irreversible for the values: the rollback re-adds collection as nullable text with no values, restores neither the W-B trigger and function nor the primary key, and an older engine that wrote the name needs the P3.1 down-step before it runs.</comment>
+        <sql splitStatements="true" stripComments="false">
+SET LOCAL lock_timeout = '5s';
+DROP TRIGGER IF EXISTS trg_taxonomy_centroids_name_from_id ON nexus.taxonomy_centroids;
+DROP FUNCTION IF EXISTS nexus.taxonomy_centroids_name_from_id();
+ALTER TABLE nexus.taxonomy_centroids DROP COLUMN IF EXISTS collection;
+ALTER TABLE nexus.taxonomy_centroids DROP CONSTRAINT IF EXISTS taxonomy_centroids_cid_uq, ADD CONSTRAINT taxonomy_centroids_pk PRIMARY KEY (tenant_id, collection_id, topic_id, embedding_model);
+        </sql>
+        <rollback>
+            <sql splitStatements="true">
+ALTER TABLE nexus.taxonomy_centroids ADD COLUMN IF NOT EXISTS collection text;
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="rdr229-p41-step4-document_aspects" author="nexus-p2m1x.35" failOnError="false">
+        <preConditions onFail="CONTINUE" onError="CONTINUE" onFailMessage="rdr229-p41-step4-document_aspects skipped: a precondition does not hold yet (stamp label, drop move, replacement index, id CHECK); retried at every boot">
+            <sqlCheck expectedResult="1">SELECT CASE WHEN EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-stamp-document_aspects' AND completed_at IS NOT NULL) AND EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop' AND completed_at IS NOT NULL) AND EXISTS (SELECT 1 FROM pg_catalog.pg_index i WHERE i.indexrelid = to_regclass('nexus.idx_doc_aspects_id_source_path_uq') AND i.indisvalid AND i.indisready) AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = to_regclass('nexus.document_aspects') AND conname = 'document_aspects_collection_id_not_null' AND convalidated) THEN 1 ELSE 0 END</sqlCheck>
+        </preConditions>
+        <comment>nexus.document_aspects: drop the W-B trigger trg_document_aspects_name_from_id and its function, then collection (RDR-229 P4.1 step 4, Phase E, nexus-p2m1x.35). Guarded by a precondition with onFail="CONTINUE" onError="CONTINUE": the stamp move rdr229-stamp-document_aspects has completed (RDR-246 rule 3), the drop move rdr229-p41-drop has completed, every replacement index (idx_doc_aspects_id_source_path_uq) is valid and ready, and the id CHECK document_aspects_collection_id_not_null is validated. CONTINUE skips the changeset WITHOUT recording it, so every boot re-evaluates it; failOnError="false" with a 5 s lock_timeout make a lock wait or a late violation a skip with the same retry, never a failed boot. DROP COLUMN RESTRICT: a view or function still naming the column refuses it and the changeset skips. DATA EFFECT: drops document_aspects.collection with the values held (every one is also held by the collection id column beside it, which the registry resolves to the name); no row goes and no other column changes. Irreversible for the values: the rollback re-adds collection as nullable text with no values, restores neither the W-B trigger and function nor the primary key, and an older engine that wrote the name needs the P3.1 down-step before it runs.</comment>
+        <sql splitStatements="true" stripComments="false">
+SET LOCAL lock_timeout = '5s';
+DROP TRIGGER IF EXISTS trg_document_aspects_name_from_id ON nexus.document_aspects;
+DROP FUNCTION IF EXISTS nexus.document_aspects_name_from_id();
+ALTER TABLE nexus.document_aspects DROP COLUMN IF EXISTS collection;
+        </sql>
+        <rollback>
+            <sql splitStatements="true">
+ALTER TABLE nexus.document_aspects ADD COLUMN IF NOT EXISTS collection text;
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="rdr229-p41-step4-topics" author="nexus-p2m1x.35" failOnError="false">
+        <preConditions onFail="CONTINUE" onError="CONTINUE" onFailMessage="rdr229-p41-step4-topics skipped: a precondition does not hold yet (stamp label, drop move, replacement index, id CHECK); retried at every boot">
+            <sqlCheck expectedResult="1">SELECT CASE WHEN EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-stamp-topics' AND completed_at IS NOT NULL) AND EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop' AND completed_at IS NOT NULL) AND EXISTS (SELECT 1 FROM pg_catalog.pg_index i WHERE i.indexrelid = to_regclass('nexus.idx_topics_root_label_id_uq') AND i.indisvalid AND i.indisready) AND EXISTS (SELECT 1 FROM pg_catalog.pg_index i WHERE i.indexrelid = to_regclass('nexus.idx_topics_tenant_collection_id') AND i.indisvalid AND i.indisready) AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = to_regclass('nexus.topics') AND conname = 'topics_collection_id_not_null' AND convalidated) THEN 1 ELSE 0 END</sqlCheck>
+        </preConditions>
+        <comment>nexus.topics: drop the W-B trigger trg_topics_name_from_id and its function, then collection (RDR-229 P4.1 step 4, Phase E, nexus-p2m1x.35). Guarded by a precondition with onFail="CONTINUE" onError="CONTINUE": the stamp move rdr229-stamp-topics has completed (RDR-246 rule 3), the drop move rdr229-p41-drop has completed, every replacement index (idx_topics_root_label_id_uq, idx_topics_tenant_collection_id) is valid and ready, and the id CHECK topics_collection_id_not_null is validated. CONTINUE skips the changeset WITHOUT recording it, so every boot re-evaluates it; failOnError="false" with a 5 s lock_timeout make a lock wait or a late violation a skip with the same retry, never a failed boot. DROP COLUMN RESTRICT: a view or function still naming the column refuses it and the changeset skips. DATA EFFECT: drops topics.collection with the values held (every one is also held by the collection id column beside it, which the registry resolves to the name); no row goes and no other column changes. Irreversible for the values: the rollback re-adds collection as nullable text with no values, restores neither the W-B trigger and function nor the primary key, and an older engine that wrote the name needs the P3.1 down-step before it runs.</comment>
+        <sql splitStatements="true" stripComments="false">
+SET LOCAL lock_timeout = '5s';
+DROP TRIGGER IF EXISTS trg_topics_name_from_id ON nexus.topics;
+DROP FUNCTION IF EXISTS nexus.topics_name_from_id();
+ALTER TABLE nexus.topics DROP COLUMN IF EXISTS collection;
+        </sql>
+        <rollback>
+            <sql splitStatements="true">
+ALTER TABLE nexus.topics ADD COLUMN IF NOT EXISTS collection text;
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="rdr229-p41-step4-taxonomy_meta" author="nexus-p2m1x.35" failOnError="false">
+        <preConditions onFail="CONTINUE" onError="CONTINUE" onFailMessage="rdr229-p41-step4-taxonomy_meta skipped: a precondition does not hold yet (stamp label, drop move, replacement index, id CHECK); retried at every boot">
+            <sqlCheck expectedResult="1">SELECT CASE WHEN EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-stamp-taxonomy_meta' AND completed_at IS NOT NULL) AND EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop' AND completed_at IS NOT NULL) AND EXISTS (SELECT 1 FROM pg_catalog.pg_index i WHERE i.indexrelid = to_regclass('nexus.idx_taxonomy_meta_id_uq') AND i.indisvalid AND i.indisready) AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = to_regclass('nexus.taxonomy_meta') AND conname = 'taxonomy_meta_collection_id_not_null' AND convalidated) THEN 1 ELSE 0 END</sqlCheck>
+        </preConditions>
+        <comment>nexus.taxonomy_meta: drop the W-B trigger trg_taxonomy_meta_name_from_id and its function, then collection (RDR-229 P4.1 step 4, Phase E, nexus-p2m1x.35). Guarded by a precondition with onFail="CONTINUE" onError="CONTINUE": the stamp move rdr229-stamp-taxonomy_meta has completed (RDR-246 rule 3), the drop move rdr229-p41-drop has completed, every replacement index (idx_taxonomy_meta_id_uq) is valid and ready, and the id CHECK taxonomy_meta_collection_id_not_null is validated. CONTINUE skips the changeset WITHOUT recording it, so every boot re-evaluates it; failOnError="false" with a 5 s lock_timeout make a lock wait or a late violation a skip with the same retry, never a failed boot. DROP COLUMN RESTRICT: a view or function still naming the column refuses it and the changeset skips. DATA EFFECT: drops taxonomy_meta.collection with the values held (every one is also held by the collection id column beside it, which the registry resolves to the name); no row goes and no other column changes. Promotes the already-built unique index idx_taxonomy_meta_id_uq to the primary key under its own name (PRIMARY KEY USING INDEX: no index build, and no scan for NULLs because the validated id CHECK proves them absent). Irreversible for the values: the rollback re-adds collection as nullable text with no values, restores neither the W-B trigger and function nor the primary key, and an older engine that wrote the name needs the P3.1 down-step before it runs.</comment>
+        <sql splitStatements="true" stripComments="false">
+SET LOCAL lock_timeout = '5s';
+DROP TRIGGER IF EXISTS trg_taxonomy_meta_name_from_id ON nexus.taxonomy_meta;
+DROP FUNCTION IF EXISTS nexus.taxonomy_meta_name_from_id();
+ALTER TABLE nexus.taxonomy_meta DROP COLUMN IF EXISTS collection;
+ALTER TABLE nexus.taxonomy_meta ADD CONSTRAINT idx_taxonomy_meta_id_uq PRIMARY KEY USING INDEX idx_taxonomy_meta_id_uq;
+        </sql>
+        <rollback>
+            <sql splitStatements="true">
+ALTER TABLE nexus.taxonomy_meta ADD COLUMN IF NOT EXISTS collection text;
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="rdr229-p41-step4-document_highlights" author="nexus-p2m1x.35" failOnError="false">
+        <preConditions onFail="CONTINUE" onError="CONTINUE" onFailMessage="rdr229-p41-step4-document_highlights skipped: a precondition does not hold yet (stamp label, drop move, replacement index, id CHECK); retried at every boot">
+            <sqlCheck expectedResult="1">SELECT CASE WHEN EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-stamp-document_highlights' AND completed_at IS NOT NULL) AND EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop' AND completed_at IS NOT NULL) AND EXISTS (SELECT 1 FROM pg_catalog.pg_index i WHERE i.indexrelid = to_regclass('nexus.idx_doc_highlights_collection_id') AND i.indisvalid AND i.indisready) THEN 1 ELSE 0 END</sqlCheck>
+        </preConditions>
+        <comment>nexus.document_highlights: drop the W-B trigger trg_document_highlights_name_from_id and its function, then collection (RDR-229 P4.1 step 4, Phase E, nexus-p2m1x.35). Guarded by a precondition with onFail="CONTINUE" onError="CONTINUE": the stamp move rdr229-stamp-document_highlights has completed (RDR-246 rule 3), the drop move rdr229-p41-drop has completed, every replacement index (idx_doc_highlights_collection_id) is valid and ready. CONTINUE skips the changeset WITHOUT recording it, so every boot re-evaluates it; failOnError="false" with a 5 s lock_timeout make a lock wait or a late violation a skip with the same retry, never a failed boot. DROP COLUMN RESTRICT: a view or function still naming the column refuses it and the changeset skips. DATA EFFECT: drops document_highlights.collection with the values held (every one is also held by the collection id column beside it, which the registry resolves to the name); no row goes and no other column changes. Irreversible for the values: the rollback re-adds collection as nullable text with no values, restores neither the W-B trigger and function nor the primary key, and an older engine that wrote the name needs the P3.1 down-step before it runs.</comment>
+        <sql splitStatements="true" stripComments="false">
+SET LOCAL lock_timeout = '5s';
+DROP TRIGGER IF EXISTS trg_document_highlights_name_from_id ON nexus.document_highlights;
+DROP FUNCTION IF EXISTS nexus.document_highlights_name_from_id();
+ALTER TABLE nexus.document_highlights DROP COLUMN IF EXISTS collection;
+        </sql>
+        <rollback>
+            <sql splitStatements="true">
+ALTER TABLE nexus.document_highlights ADD COLUMN IF NOT EXISTS collection text;
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="rdr229-p41-step4-canary_query_ring" author="nexus-p2m1x.35" failOnError="false">
+        <preConditions onFail="CONTINUE" onError="CONTINUE" onFailMessage="rdr229-p41-step4-canary_query_ring skipped: a precondition does not hold yet (stamp label, drop move, replacement index, id CHECK); retried at every boot">
+            <sqlCheck expectedResult="1">SELECT CASE WHEN EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-stamp-canary_query_ring' AND completed_at IS NOT NULL) AND EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop' AND completed_at IS NOT NULL) AND EXISTS (SELECT 1 FROM pg_catalog.pg_index i WHERE i.indexrelid = to_regclass('nexus.idx_canary_query_ring_id_digest_uq') AND i.indisvalid AND i.indisready) AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = to_regclass('nexus.canary_query_ring') AND conname = 'canary_query_ring_collection_id_not_null' AND convalidated) THEN 1 ELSE 0 END</sqlCheck>
+        </preConditions>
+        <comment>nexus.canary_query_ring: drop the W-B trigger trg_canary_query_ring_name_from_id and its function, then collection (RDR-229 P4.1 step 4, Phase E, nexus-p2m1x.35). Guarded by a precondition with onFail="CONTINUE" onError="CONTINUE": the stamp move rdr229-stamp-canary_query_ring has completed (RDR-246 rule 3), the drop move rdr229-p41-drop has completed, every replacement index (idx_canary_query_ring_id_digest_uq) is valid and ready, and the id CHECK canary_query_ring_collection_id_not_null is validated. CONTINUE skips the changeset WITHOUT recording it, so every boot re-evaluates it; failOnError="false" with a 5 s lock_timeout make a lock wait or a late violation a skip with the same retry, never a failed boot. DROP COLUMN RESTRICT: a view or function still naming the column refuses it and the changeset skips. DATA EFFECT: drops canary_query_ring.collection with the values held (every one is also held by the collection id column beside it, which the registry resolves to the name); no row goes and no other column changes. Promotes the already-built unique index idx_canary_query_ring_id_digest_uq to the primary key under its own name (PRIMARY KEY USING INDEX: no index build, and no scan for NULLs because the validated id CHECK proves them absent). Irreversible for the values: the rollback re-adds collection as nullable text with no values, restores neither the W-B trigger and function nor the primary key, and an older engine that wrote the name needs the P3.1 down-step before it runs.</comment>
+        <sql splitStatements="true" stripComments="false">
+SET LOCAL lock_timeout = '5s';
+DROP TRIGGER IF EXISTS trg_canary_query_ring_name_from_id ON nexus.canary_query_ring;
+DROP FUNCTION IF EXISTS nexus.canary_query_ring_name_from_id();
+ALTER TABLE nexus.canary_query_ring DROP COLUMN IF EXISTS collection;
+ALTER TABLE nexus.canary_query_ring ADD CONSTRAINT idx_canary_query_ring_id_digest_uq PRIMARY KEY USING INDEX idx_canary_query_ring_id_digest_uq;
+        </sql>
+        <rollback>
+            <sql splitStatements="true">
+ALTER TABLE nexus.canary_query_ring ADD COLUMN IF NOT EXISTS collection text;
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="rdr229-p41-step4-aspect_extraction_queue" author="nexus-p2m1x.35" failOnError="false">
+        <preConditions onFail="CONTINUE" onError="CONTINUE" onFailMessage="rdr229-p41-step4-aspect_extraction_queue skipped: a precondition does not hold yet (stamp label, drop move, replacement index, id CHECK); retried at every boot">
+            <sqlCheck expectedResult="1">SELECT CASE WHEN to_regclass('nexus.aspect_extraction_queue') IS NULL THEN 1 WHEN NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a WHERE a.attrelid = to_regclass('nexus.aspect_extraction_queue') AND a.attname = 'collection' AND NOT a.attisdropped) THEN 1 WHEN pg_has_role(current_user, (SELECT c.relowner FROM pg_catalog.pg_class c WHERE c.oid = to_regclass('nexus.aspect_extraction_queue')), 'USAGE') AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a WHERE a.attrelid = to_regclass('nexus.aspect_extraction_queue') AND a.attname = 'collection_id' AND NOT a.attisdropped) AND EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-stamp-aspect_extraction_queue' AND completed_at IS NOT NULL) AND EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop' AND completed_at IS NOT NULL) AND EXISTS (SELECT 1 FROM pg_catalog.pg_index i WHERE i.indexrelid = to_regclass('nexus.idx_aspect_queue_collection_id') AND i.indisvalid AND i.indisready) AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = to_regclass('nexus.aspect_extraction_queue') AND conname = 'aspect_extraction_queue_collection_id_not_null' AND convalidated) THEN 1 ELSE 0 END</sqlCheck>
+        </preConditions>
+        <comment>nexus.aspect_extraction_queue: drop the W-B trigger trg_aspect_extraction_queue_name_from_id and its function, then collection (RDR-229 P4.1 step 4, Phase E, nexus-p2m1x.35). Guarded by a precondition with onFail="CONTINUE" onError="CONTINUE": the stamp move rdr229-stamp-aspect_extraction_queue has completed (RDR-246 rule 3), the drop move rdr229-p41-drop has completed, every replacement index (idx_aspect_queue_collection_id) is valid and ready, and the id CHECK aspect_extraction_queue_collection_id_not_null is validated. CONTINUE skips the changeset WITHOUT recording it, so every boot re-evaluates it; failOnError="false" with a 5 s lock_timeout make a lock wait or a late violation a skip with the same retry, never a failed boot. WHERE THE RETIRED QUEUE IS ABSENT (or its collection column is) the precondition passes at once and the DO block does nothing, so the changeset is RECORDED at that boot and is never a skip that asks for a restart for ever (as vectors-088-20 and vectors-090-15). Where a kept queue exists the migrating role must own it, as vectors-090-15 requires. DROP COLUMN RESTRICT: a view or function still naming the column refuses it and the changeset skips. DATA EFFECT: drops aspect_extraction_queue.collection with the values held (every one is also held by the collection id column beside it, which the registry resolves to the name); no row goes and no other column changes. Irreversible for the values: the rollback re-adds collection as nullable text with no values, restores neither the W-B trigger and function nor the primary key, and an older engine that wrote the name needs the P3.1 down-step before it runs.</comment>
+        <sql splitStatements="false" stripComments="false"><![CDATA[
+SET LOCAL lock_timeout = '5s';
+DO $q$
+BEGIN
+    IF to_regclass('nexus.aspect_extraction_queue') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM pg_attribute a
+                    WHERE a.attrelid = to_regclass('nexus.aspect_extraction_queue') AND a.attname = 'collection' AND NOT a.attisdropped) THEN
+        DROP TRIGGER IF EXISTS trg_aspect_extraction_queue_name_from_id ON nexus.aspect_extraction_queue;
+        DROP FUNCTION IF EXISTS nexus.aspect_extraction_queue_name_from_id();
+        ALTER TABLE nexus.aspect_extraction_queue DROP COLUMN IF EXISTS collection;
+    END IF;
+END
+$q$;
+        ]]></sql>
+        <rollback>
+            <sql splitStatements="true">
+ALTER TABLE nexus.aspect_extraction_queue ADD COLUMN IF NOT EXISTS collection text;
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="rdr229-p41-step4-catalog_documents" author="nexus-p2m1x.35" failOnError="false">
+        <preConditions onFail="CONTINUE" onError="CONTINUE" onFailMessage="rdr229-p41-step4-catalog_documents skipped: a precondition does not hold yet (stamp label, drop move, replacement index, id CHECK); retried at every boot">
+            <sqlCheck expectedResult="1">SELECT CASE WHEN EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-stamp-catalog_documents' AND completed_at IS NOT NULL) AND EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop' AND completed_at IS NOT NULL) AND EXISTS (SELECT 1 FROM pg_catalog.pg_index i WHERE i.indexrelid = to_regclass('nexus.idx_catalog_documents_collection_id_live') AND i.indisvalid AND i.indisready) AND EXISTS (SELECT 1 FROM pg_catalog.pg_index i WHERE i.indexrelid = to_regclass('nexus.idx_catalog_documents_collection_id_sensitive_live') AND i.indisvalid AND i.indisready) AND EXISTS (SELECT 1 FROM pg_catalog.pg_index i WHERE i.indexrelid = to_regclass('nexus.idx_catalog_documents_collection_id') AND i.indisvalid AND i.indisready) AND EXISTS (SELECT 1 FROM public.databasechangelog WHERE id = 'vectors-078-13') THEN 1 ELSE 0 END</sqlCheck>
+        </preConditions>
+        <comment>nexus.catalog_documents: drop the W-B trigger trg_catalog_documents_name_from_id and its function, then physical_collection (RDR-229 P4.1 step 4, Phase E, nexus-p2m1x.35). Guarded by a precondition with onFail="CONTINUE" onError="CONTINUE": the stamp move rdr229-stamp-catalog_documents has completed (RDR-246 rule 3), the drop move rdr229-p41-drop has completed, every replacement index (idx_catalog_documents_collection_id_live, idx_catalog_documents_collection_id_sensitive_live, idx_catalog_documents_collection_id) is valid and ready, and vectors-078-13 (the collection_doc_counts view by id) is recorded, so the view no longer reads the column. CONTINUE skips the changeset WITHOUT recording it, so every boot re-evaluates it; failOnError="false" with a 5 s lock_timeout make a lock wait or a late violation a skip with the same retry, never a failed boot. DROP COLUMN RESTRICT: a view or function still naming the column refuses it and the changeset skips. DATA EFFECT: drops catalog_documents.physical_collection with the values held (every one is also held by the collection id column beside it, which the registry resolves to the name); no row goes and no other column changes. Irreversible for the values: the rollback re-adds physical_collection as nullable text with no values, restores neither the W-B trigger and function nor the primary key, and an older engine that wrote the name needs the P3.1 down-step before it runs.</comment>
+        <sql splitStatements="true" stripComments="false">
+SET LOCAL lock_timeout = '5s';
+DROP TRIGGER IF EXISTS trg_catalog_documents_name_from_id ON nexus.catalog_documents;
+DROP FUNCTION IF EXISTS nexus.catalog_documents_name_from_id();
+ALTER TABLE nexus.catalog_documents DROP COLUMN IF EXISTS physical_collection;
+        </sql>
+        <rollback>
+            <sql splitStatements="true">
+ALTER TABLE nexus.catalog_documents ADD COLUMN IF NOT EXISTS physical_collection text;
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="rdr229-p41-step4-chash_remap" author="nexus-p2m1x.35" failOnError="false">
+        <preConditions onFail="CONTINUE" onError="CONTINUE" onFailMessage="rdr229-p41-step4-chash_remap skipped: a precondition does not hold yet (stamp label, drop move, replacement index, id CHECK); retried at every boot">
+            <sqlCheck expectedResult="1">SELECT CASE WHEN EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-stamp-chash_remap' AND completed_at IS NOT NULL) AND EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop' AND completed_at IS NOT NULL) AND EXISTS (SELECT 1 FROM pg_catalog.pg_index i WHERE i.indexrelid = to_regclass('nexus.idx_chash_remap_id_old_id_uq') AND i.indisvalid AND i.indisready) AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = to_regclass('nexus.chash_remap') AND conname = 'chash_remap_source_collection_id_not_null' AND convalidated) THEN 1 ELSE 0 END</sqlCheck>
+        </preConditions>
+        <comment>nexus.chash_remap: drop the W-B trigger trg_chash_remap_name_from_id and its function, then source_collection and target_collection (RDR-229 P4.1 step 4, Phase E, nexus-p2m1x.35). Guarded by a precondition with onFail="CONTINUE" onError="CONTINUE": the stamp move rdr229-stamp-chash_remap has completed (RDR-246 rule 3), the drop move rdr229-p41-drop has completed, every replacement index (idx_chash_remap_id_old_id_uq) is valid and ready, and the id CHECK chash_remap_source_collection_id_not_null is validated. CONTINUE skips the changeset WITHOUT recording it, so every boot re-evaluates it; failOnError="false" with a 5 s lock_timeout make a lock wait or a late violation a skip with the same retry, never a failed boot. DROP COLUMN RESTRICT: a view or function still naming the column refuses it and the changeset skips. DATA EFFECT: drops chash_remap.source_collection and chash_remap.target_collection with the values held (every one is also held by the collection id column beside it, which the registry resolves to the name); no row goes and no other column changes. Promotes the already-built unique index idx_chash_remap_id_old_id_uq to the primary key under its own name (PRIMARY KEY USING INDEX: no index build, and no scan for NULLs because the validated id CHECK proves them absent). Irreversible for the values: the rollback re-adds source_collection and target_collection as nullable text with no values, restores neither the W-B trigger and function nor the primary key, and an older engine that wrote the name needs the P3.1 down-step before it runs.</comment>
+        <sql splitStatements="true" stripComments="false">
+SET LOCAL lock_timeout = '5s';
+DROP TRIGGER IF EXISTS trg_chash_remap_name_from_id ON nexus.chash_remap;
+DROP FUNCTION IF EXISTS nexus.chash_remap_name_from_id();
+ALTER TABLE nexus.chash_remap DROP COLUMN IF EXISTS source_collection, DROP COLUMN IF EXISTS target_collection;
+ALTER TABLE nexus.chash_remap ADD CONSTRAINT idx_chash_remap_id_old_id_uq PRIMARY KEY USING INDEX idx_chash_remap_id_old_id_uq;
+        </sql>
+        <rollback>
+            <sql splitStatements="true">
+ALTER TABLE nexus.chash_remap ADD COLUMN IF NOT EXISTS source_collection text;
+ALTER TABLE nexus.chash_remap ADD COLUMN IF NOT EXISTS target_collection text;
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="rdr229-p41-step4-pdf_pipeline" author="nexus-p2m1x.35" failOnError="false">
+        <preConditions onFail="CONTINUE" onError="CONTINUE" onFailMessage="rdr229-p41-step4-pdf_pipeline skipped: a precondition does not hold yet (stamp label, drop move, replacement index, id CHECK); retried at every boot">
+            <sqlCheck expectedResult="1">SELECT CASE WHEN EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-stamp-pdf_pipeline' AND completed_at IS NOT NULL) AND EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop' AND completed_at IS NOT NULL) AND EXISTS (SELECT 1 FROM pg_catalog.pg_index i WHERE i.indexrelid = to_regclass('nexus.idx_pdf_pipeline_id_uq') AND i.indisvalid AND i.indisready) AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = to_regclass('nexus.pdf_pipeline') AND conname = 'pdf_pipeline_collection_id_not_null' AND convalidated) THEN 1 ELSE 0 END</sqlCheck>
+        </preConditions>
+        <comment>nexus.pdf_pipeline: drop the W-B trigger trg_pdf_pipeline_name_from_id and its function, then collection (RDR-229 P4.1 step 4, Phase E, nexus-p2m1x.35). Guarded by a precondition with onFail="CONTINUE" onError="CONTINUE": the stamp move rdr229-stamp-pdf_pipeline has completed (RDR-246 rule 3), the drop move rdr229-p41-drop has completed, every replacement index (idx_pdf_pipeline_id_uq) is valid and ready, and the id CHECK pdf_pipeline_collection_id_not_null is validated. CONTINUE skips the changeset WITHOUT recording it, so every boot re-evaluates it; failOnError="false" with a 5 s lock_timeout make a lock wait or a late violation a skip with the same retry, never a failed boot. DROP COLUMN RESTRICT: a view or function still naming the column refuses it and the changeset skips. DATA EFFECT: drops pdf_pipeline.collection with the values held (every one is also held by the collection id column beside it, which the registry resolves to the name); no row goes and no other column changes. Irreversible for the values: the rollback re-adds collection as nullable text with no values, restores neither the W-B trigger and function nor the primary key, and an older engine that wrote the name needs the P3.1 down-step before it runs.</comment>
+        <sql splitStatements="true" stripComments="false">
+SET LOCAL lock_timeout = '5s';
+DROP TRIGGER IF EXISTS trg_pdf_pipeline_name_from_id ON nexus.pdf_pipeline;
+DROP FUNCTION IF EXISTS nexus.pdf_pipeline_name_from_id();
+ALTER TABLE nexus.pdf_pipeline DROP COLUMN IF EXISTS collection;
+        </sql>
+        <rollback>
+            <sql splitStatements="true">
+ALTER TABLE nexus.pdf_pipeline ADD COLUMN IF NOT EXISTS collection text;
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="rdr229-p41-step4-reembed_jobs" author="nexus-p2m1x.35" failOnError="false">
+        <preConditions onFail="CONTINUE" onError="CONTINUE" onFailMessage="rdr229-p41-step4-reembed_jobs skipped: a precondition does not hold yet (stamp label, drop move, replacement index, id CHECK); retried at every boot">
+            <sqlCheck expectedResult="1">SELECT CASE WHEN EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-stamp-reembed_jobs' AND completed_at IS NOT NULL) AND EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop' AND completed_at IS NOT NULL) AND EXISTS (SELECT 1 FROM pg_catalog.pg_index i WHERE i.indexrelid = to_regclass('nexus.idx_reembed_jobs_source_id_lock') AND i.indisvalid AND i.indisready) AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = to_regclass('nexus.reembed_jobs') AND conname = 'reembed_jobs_source_collection_id_not_null' AND convalidated) AND EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-reembed-source-model' AND completed_at IS NOT NULL) THEN 1 ELSE 0 END</sqlCheck>
+        </preConditions>
+        <comment>nexus.reembed_jobs: drop the W-B trigger trg_reembed_jobs_name_from_id and its function, then source_collection and target_collection (RDR-229 P4.1 step 4, Phase E, nexus-p2m1x.35). Guarded by a precondition with onFail="CONTINUE" onError="CONTINUE": the stamp move rdr229-stamp-reembed_jobs has completed (RDR-246 rule 3), the drop move rdr229-p41-drop has completed, every replacement index (idx_reembed_jobs_source_id_lock) is valid and ready, and the id CHECK reembed_jobs_source_collection_id_not_null is validated, and the move rdr229-reembed-source-model has completed, so source_embedding_model no longer needs source_collection. CONTINUE skips the changeset WITHOUT recording it, so every boot re-evaluates it; failOnError="false" with a 5 s lock_timeout make a lock wait or a late violation a skip with the same retry, never a failed boot. DROP COLUMN RESTRICT: a view or function still naming the column refuses it and the changeset skips. DATA EFFECT: drops reembed_jobs.source_collection and reembed_jobs.target_collection with the values held (every one is also held by the collection id column beside it, which the registry resolves to the name); no row goes and no other column changes. Irreversible for the values: the rollback re-adds source_collection and target_collection as nullable text with no values, restores neither the W-B trigger and function nor the primary key, and an older engine that wrote the name needs the P3.1 down-step before it runs.</comment>
+        <sql splitStatements="true" stripComments="false">
+SET LOCAL lock_timeout = '5s';
+DROP TRIGGER IF EXISTS trg_reembed_jobs_name_from_id ON nexus.reembed_jobs;
+DROP FUNCTION IF EXISTS nexus.reembed_jobs_name_from_id();
+ALTER TABLE nexus.reembed_jobs DROP COLUMN IF EXISTS source_collection, DROP COLUMN IF EXISTS target_collection;
+        </sql>
+        <rollback>
+            <sql splitStatements="true">
+ALTER TABLE nexus.reembed_jobs ADD COLUMN IF NOT EXISTS source_collection text;
+ALTER TABLE nexus.reembed_jobs ADD COLUMN IF NOT EXISTS target_collection text;
+            </sql>
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>
