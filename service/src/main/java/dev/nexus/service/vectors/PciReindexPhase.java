@@ -233,7 +233,7 @@ final class PciReindexPhase {
                     vacuumLeaf(pass, leaf);
                 }
                 // The canary measures the family the serving statement selects by: a name index before the latch, an id index once it holds.
-                if (id == null || idCanary.getAsBoolean()) {
+                if ((id != null) == idCanary.getAsBoolean()) {
                     String measured = canaryCollection(r, id, idLabel);
                     if (measured != null) {
                         remeasure(pass, subject, r, wasRed, id, measured);
