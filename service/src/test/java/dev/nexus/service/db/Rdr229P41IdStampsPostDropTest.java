@@ -26,8 +26,9 @@ import java.time.OffsetDateTime;
  * RDR-229 P4.1 A3b (nexus-p2m1x.35): the id stamps of {@link CatalogIdStamps} and the manifest fill's UPDATE ({@link ManifestFill#updateStatement}) on the
  * store P4.1 leaves, where {@code catalog_document_chunks.collection}, {@code catalog_documents.physical_collection}, {@code document_aspects.collection},
  * {@code document_highlights.collection}, the registry's {@code superseded_by} and the two cascaded name columns are gone. From gate 3 each stamp keeps
- * the id as it stands and reads no name column; a statement that still reads one fails 42703. The environment is the bare POST5 store: no stand-in
- * column, so a read of the registry's text is as fatal here as in production.
+ * the id as it stands and reads no name column; a statement that still reads one fails 42703. The environment is {@link PostDropWriterEnv#start}: POST5
+ * with the registry's text column back, bare and nullable, because the seed helpers resolve a label through the registry's own reads (another branch's);
+ * nothing under test here reads or writes that column, and a statement that names one of the other dropped columns fails.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class Rdr229P41IdStampsPostDropTest {
@@ -42,7 +43,7 @@ class Rdr229P41IdStampsPostDropTest {
 
     @BeforeAll
     void boot() throws Exception {
-        world = PostDropWriterEnv.startBare();
+        world = PostDropWriterEnv.start();
     }
 
     @AfterAll

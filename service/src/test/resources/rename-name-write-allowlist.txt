@@ -5,8 +5,6 @@
 # and the DimTables / CollectionScopedTable accessor form .set(<t>.collection(), ...), and fails when a file's count for a site differs
 # from this list. A label-changing site belongs inside runRename, not here. Out of scope for the scan: writes built with DSL.field(name) and raw SQL in string literals.
 # Format: <file> | <count> | <site text> | <reason>
-CatalogIdStamps.java | 1 | .set(CHUNK_ORPHANED_AT.COLLECTION, targetLabel) | the re-home carries the orphan marks of the chunks it moved to the target, by the target's label and id (a move, not a rename)
-CatalogIdStamps.java | 1 | .set(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION, targetLabel) | the re-home carries the topic assignments of the chunks it moved to the target, by the target's label and id (a move, not a rename)
 AspectRepository.java | 3 | .set(DOCUMENT_HIGHLIGHTS.COLLECTION, EX_HL_COLLECTION) | highlight upserts and imports: the row's own collection on insert or conflict, not a rename
 CatalogMoves.java | 1 | .set(DOCUMENT_HIGHLIGHTS.COLLECTION, collection) | the document move's re-key of highlights to the target collection (a move, not a label change)
 CatalogRepository.java | 3 | .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION, EX_DOC_PCOLL) | document upserts and imports: the document's own collection
@@ -20,7 +18,6 @@ CatalogRepository.java | 1 | .set(t.collection(), target) | rehomeCollection's p
 CatalogRepository.java | 1 | .set(CATALOG_DOCUMENT_CHUNKS.COLLECTION, tgt) | the collection re-home moves the manifest rows of the chunks it moved to the target, by the target's label and id (a move, not a rename: no row changes the label it bears)
 CatalogMoves.java | 1 | .set(DOCUMENT_HIGHLIGHTS.COLLECTION, label) | rekeyHighlights from gate 3 writes the locked registry row's current label beside its id (a label copy, no rename)
 CollectionMint.java | 1 | .set(CATALOG_COLLECTIONS.NAME, choice.label()) | a mint names a NEW registry row (an insert), not a rename of an existing one
-ManifestReplace.java | 1 | .set(CATALOG_DOCUMENT_CHUNKS.COLLECTION, v.field("", String.class)) | the manifest replace writes each row's own collection
 ReembedJobRepository.java | 1 | .set(REEMBED_JOBS.SOURCE_COLLECTION, sourceRow.label()) | a re-embed job row records its source collection on insert, by the current label of the registry row the start locked
 ReembedJobRepository.java | 1 | .set(REEMBED_JOBS.SOURCE_COLLECTION, ends.source().label()) | a re-entered re-embed job is filed under the current label of the source row the re-entry locked by the job's stored id (nexus-p2m1x.23)
 TaxonomyRepository.java | 1 | .set(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION, coll) | the assignment's own source collection, by the current label of the registry row the write locked
