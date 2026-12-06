@@ -188,7 +188,7 @@ public final class CollectionRegistry {
     /**
      * The order in which a label held by several rows resolves to one: the live row first, then the NEWEST tombstone (linda's
      * corrected Q3 ruling, 2026-11-23: no resolver filters strictly to live in Phase 3). "Live" means not superseded,
-     * {@code superseded_by_id IS NULL} (P4.0 stage B: the id alone; P4.1 drops {@code superseded_by}), and not {@code lifecycle_state = 'live'}: a quarantined or
+     * {@code superseded_by_id IS NULL} (P4.0 stage B: the id alone from the latch, with {@code superseded_by = ''} before it, {@link RegistryLive}; P4.1 drops {@code superseded_by}), and not {@code lifecycle_state = 'live'}: a quarantined or
      * trashed row that is not superseded still holds its label. Every label read that must pick one row ({@link #resolveLabel},
      * {@link #lifecycleState}, {@code CollectionPurgeScope#resolve}) orders by this and takes the first row, so the rule is
      * written once and a change to what "live" means is a change here. A by-id read selects one row by its key and needs no order.
@@ -199,7 +199,7 @@ public final class CollectionRegistry {
 
     /** The one definition of "live" for a label read: the row names no successor ({@link #labelResolutionOrder}). */
     public static Condition notSuperseded() {
-        return CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull();   // by the id alone (RDR-229 P4.0 stage B: P4.1 drops superseded_by; the registry CHECK makes the id exact)
+        return RegistryLive.ofRegistry();   // the id alone from the latch, the two columns before it (RDR-229 P4.0 stage B: P4.1 drops superseded_by)
     }
 
     // ---- the id-keyed API (RDR-229 P3.5a) -------------------------------------------------------------------------------
@@ -373,13 +373,7 @@ public final class CollectionRegistry {
         }
         Field<Integer> modelDimension = EMBEDDING_MODELS.DIMENSION.as("model_dimension");
         long waitStarted = System.nanoTime();
-        List<CollectionRow> rows = ctx.select(
-                CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.COLLECTION_ID,
-                CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
-                CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.DIMENSION,
-                CATALOG_COLLECTIONS.LIFECYCLE_STATE, modelDimension,
-                CATALOG_COLLECTIONS.SUPERSEDED_BY)
-            .from(CATALOG_COLLECTIONS)
+        List<CollectionRow> rows = RegistryRowRead.select(ctx, modelDimension)
             .leftJoin(EMBEDDING_MODELS)
                 .on(EMBEDDING_MODELS.EMBEDDING_MODEL.eq(CATALOG_COLLECTIONS.EMBEDDING_MODEL))
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(match))
@@ -470,13 +464,7 @@ public final class CollectionRegistry {
         }
         Field<Integer> modelDimension = EMBEDDING_MODELS.DIMENSION.as("model_dimension");
         long waitStarted = System.nanoTime();
-        List<CollectionRow> rows = ctx.select(
-                CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.COLLECTION_ID,
-                CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
-                CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.DIMENSION,
-                CATALOG_COLLECTIONS.LIFECYCLE_STATE, modelDimension,
-                CATALOG_COLLECTIONS.SUPERSEDED_BY)
-            .from(CATALOG_COLLECTIONS)
+        List<CollectionRow> rows = RegistryRowRead.select(ctx, modelDimension)
             .leftJoin(EMBEDDING_MODELS)
                 .on(EMBEDDING_MODELS.EMBEDDING_MODEL.eq(CATALOG_COLLECTIONS.EMBEDDING_MODEL))
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(match))
@@ -573,13 +561,7 @@ public final class CollectionRegistry {
                                                   java.util.Collection<String> labels) {
         noteWriteRead(tenant, String.join(",", labels));
         Field<Integer> modelDimension = EMBEDDING_MODELS.DIMENSION.as("model_dimension");
-        var read = ctx.select(
-                CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.COLLECTION_ID,
-                CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
-                CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.DIMENSION,
-                CATALOG_COLLECTIONS.LIFECYCLE_STATE, modelDimension,
-                CATALOG_COLLECTIONS.SUPERSEDED_BY)
-            .from(CATALOG_COLLECTIONS)
+        var read = RegistryRowRead.select(ctx, modelDimension)
             .leftJoin(EMBEDDING_MODELS)
                 .on(EMBEDDING_MODELS.EMBEDDING_MODEL.eq(CATALOG_COLLECTIONS.EMBEDDING_MODEL))
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(match))
@@ -755,13 +737,7 @@ public final class CollectionRegistry {
         }
         Field<Integer> modelDimension = EMBEDDING_MODELS.DIMENSION.as("model_dimension");
         Map<String, CollectionRow> out = new java.util.LinkedHashMap<>();
-        ctx.select(
-                CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.COLLECTION_ID,
-                CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
-                CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.DIMENSION,
-                CATALOG_COLLECTIONS.LIFECYCLE_STATE, modelDimension,
-                CATALOG_COLLECTIONS.SUPERSEDED_BY)
-            .from(CATALOG_COLLECTIONS)
+        RegistryRowRead.select(ctx, modelDimension)
             .leftJoin(EMBEDDING_MODELS)
                 .on(EMBEDDING_MODELS.EMBEDDING_MODEL.eq(CATALOG_COLLECTIONS.EMBEDDING_MODEL))
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(CATALOG_COLLECTIONS.NAME.in(labels)))
@@ -888,13 +864,7 @@ public final class CollectionRegistry {
             evictionsBeforeRead = evictions[0];
         }
         Field<Integer> modelDimension = EMBEDDING_MODELS.DIMENSION.as("model_dimension");
-        var read = ctx.select(
-                CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.COLLECTION_ID,
-                CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
-                CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.DIMENSION,
-                CATALOG_COLLECTIONS.LIFECYCLE_STATE, modelDimension,
-                CATALOG_COLLECTIONS.SUPERSEDED_BY)
-            .from(CATALOG_COLLECTIONS)
+        var read = RegistryRowRead.select(ctx, modelDimension)
             .leftJoin(EMBEDDING_MODELS)
                 .on(EMBEDDING_MODELS.EMBEDDING_MODEL.eq(CATALOG_COLLECTIONS.EMBEDDING_MODEL))
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(where))
@@ -947,7 +917,7 @@ public final class CollectionRegistry {
         Long id = r.get(CATALOG_COLLECTIONS.COLLECTION_ID);
         return new CollectionRow(r.get(CATALOG_COLLECTIONS.CONTENT_TYPE), r.get(CATALOG_COLLECTIONS.OWNER_ID),
             r.get(CATALOG_COLLECTIONS.EMBEDDING_MODEL), dimension, r.get(CATALOG_COLLECTIONS.LIFECYCLE_STATE),
-            r.get(CATALOG_COLLECTIONS.SUPERSEDED_BY), id == null ? 0L : id, label);
+            RegistryRowRead.supersededBy(r), id == null ? 0L : id, label);
     }
 
     // ---- the process-wide registry, as static methods (every caller that predates the id) ---------------------------------

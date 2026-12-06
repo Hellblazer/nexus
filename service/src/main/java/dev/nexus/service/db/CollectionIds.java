@@ -93,11 +93,12 @@ public final class CollectionIds {
     }
 
     /**
-     * The registry row is live: it names no successor, by {@code superseded_by_id} alone (RDR-229 P4.0 stage B: P4.1 drops {@code superseded_by},
-     * and the registry CHECK {@code (superseded_by = '') = (superseded_by_id IS NULL)} makes the one column exact).
+     * The registry row is live: it names no successor ({@link RegistryLive}: by {@code superseded_by_id} alone from the latch, when the registry CHECK
+     * {@code (superseded_by = '') = (superseded_by_id IS NULL)} makes the one column exact and P4.1 may drop {@code superseded_by}; with
+     * {@code superseded_by = ''} before it).
      */
     public static Condition live(CatalogCollections c) {
-        return c.SUPERSEDED_BY_ID.isNull();
+        return RegistryLive.of(c);
     }
 
     /**

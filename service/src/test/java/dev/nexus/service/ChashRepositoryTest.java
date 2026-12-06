@@ -240,80 +240,11 @@ class ChashRepositoryTest {
     }
 
     @Test
-    void renameCollection_rehomesEveryRow_andIsIdempotent() {
-        int updated = repo.renameCollection(TENANT_A, "ren-src", "ren-dst");
-        assertThat(updated).as("both rows of the source collection re-homed").isEqualTo(2);
-
-        assertThat(repo.lookup(TENANT_A, ch("ren-1")))
-            .extracting(r -> r.get("collection")).containsExactly("ren-dst");
-        assertThat(repo.lookup(TENANT_A, ch("ren-2")))
-            .extracting(r -> r.get("collection")).containsExactly("ren-dst");
-        assertThat(repo.countForCollection(TENANT_A, "ren-src")).isZero();
-
-        // Second call = the cascade-already-ran topology (RDR-187 Q3): the
-        // source is empty, the rename is a clean 0-row no-op, no error.
-        assertThat(repo.renameCollection(TENANT_A, "ren-src", "ren-dst")).isZero();
-
-        // The new collection was registered in-transaction (fk-002 RESTRICT
-        // would have rejected the re-home otherwise) — visible to the registry.
-        assertThat(repo.distinctCollections(TENANT_A)).contains("ren-dst");
-
-        // The manifest's denormalized collection re-homed too — renaming
-        // chunks without it strands the combined-query join key on the old
-        // name (nexus-x6kdz class; .3 critique S2).
-        assertThat(manifestRowsIn("ren-dst")).isEqualTo(1);
-        assertThat(manifestRowsIn("ren-src")).isZero();
-    }
-
-    @Test
-    void renameCollection_collisionDefense_newSideRowWins() {
-        int updated = repo.renameCollection(TENANT_A, "ren-collide-src", "ren-collide-dst");
-        // 'collide' collided (dst already holds it — src copy dropped, dst
-        // row survives with ITS created_at); only 'collide-2' re-homed.
-        assertThat(updated).isEqualTo(1);
-
-        List<Map<String, String>> collide = repo.lookup(TENANT_A, ch("collide"));
-        assertThat(collide).hasSize(1);
-        assertThat(collide.get(0).get("collection")).isEqualTo("ren-collide-dst");
-        assertThat(collide.get(0).get("created_at"))
-            .as("the surviving row is the destination's (its created_at kept)")
-            .isEqualTo("2026-07-01T00:00:10Z");
-        assertThat(repo.lookup(TENANT_A, ch("collide-2")))
-            .extracting(r -> r.get("collection")).containsExactly("ren-collide-dst");
-        assertThat(repo.countForCollection(TENANT_A, "ren-collide-src")).isZero();
-    }
-
-    @Test
     void renameCollection_blankArguments_rejected() {
         assertThatThrownBy(() -> repo.renameCollection(TENANT_A, "", "x"))
             .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> repo.renameCollection(TENANT_A, "x", " "))
             .isInstanceOf(IllegalArgumentException.class);
-    }
-
-    @Test
-    void renameCollection_unregisteredNewSide_throwsAndWritesNoRow() {
-        // RDR-204 Phase 1 (nexus-ft04v.7 gap 3, closed by nexus-ft04v.8's test
-        // addendum): renameCollection's NEW-side ensureCollectionRegistered
-        // guard runs before any row is re-homed -- a never-registered
-        // destination must fail loud (UnregisteredCollectionException) and
-        // create no catalog_collections row for it, whether or not the
-        // source collection carries any chunks.
-        String oldCollection = "chr-unreg-src";
-        String newCollection = "chr-unreg-dst";
-
-        assertThatThrownBy(() -> repo.renameCollection(TENANT_A, oldCollection, newCollection))
-            .isInstanceOf(dev.nexus.service.db.UnregisteredCollectionException.class)
-            .hasMessageContaining(newCollection)
-            .hasMessageContaining("POST /v1/catalog/collections/upsert");
-
-        boolean stubRowExists = tenantScope.withTenant(TENANT_A, ctx -> ctx.fetchExists(
-                ctx.selectOne().from(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS)
-                   .where(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT_A))
-                   .and(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS.NAME.eq(newCollection))));
-        assertThat(stubRowExists)
-            .as("the rejected rename must not have created a catalog_collections stub row for the new side")
-            .isFalse();
     }
 
     // ── is_empty / count_for_collection ──────────────────────────────────────
@@ -430,79 +361,6 @@ class ChashRepositoryTest {
                 DSL.val(String.valueOf(lockTimeoutMs)), DSL.inline(true))).fetch();
         ctx.select(DSL.function("pg_advisory_xact_lock", Object.class,
                 DSL.function("hashtext", Integer.class, DSL.val("sweepgate:" + tenant + "/" + collection)))).fetch();
-    }
-
-    private void assertRenameBlocksOnExternalExclusiveGate(String gatedCollection,
-            String oldCollection, String newCollection) throws Exception {
-        try (Connection external = dsConnection()) {
-            external.setAutoCommit(false);
-            PgContainerHelper.setTenant(external, TenantScope.DEFAULT_TENANT_GUC, TENANT_A, false);
-            acquireGateExclusive(external, TENANT_A, gatedCollection, 60_000);
-
-            ExecutorService executor = Executors.newSingleThreadExecutor();
-            try {
-                Future<Integer> future = executor.submit(
-                    () -> repo.renameCollection(TENANT_A, oldCollection, newCollection));
-                assertThatThrownBy(() -> future.get(750, TimeUnit.MILLISECONDS))
-                    .as("renameCollection must BLOCK while '" + gatedCollection
-                        + "' is held EXCLUSIVE externally")
-                    .isInstanceOf(TimeoutException.class);
-
-                external.rollback();
-
-                future.get(15, TimeUnit.SECONDS);
-            } finally {
-                executor.shutdownNow();
-            }
-        }
-    }
-
-    @Test
-    void renameCollection_blocksOnExternalExclusiveGate_onOldCollection_thenProceeds() throws Exception {
-        assertRenameBlocksOnExternalExclusiveGate(
-            "gate-rename-old-1", "gate-rename-old-1", "gate-rename-old-1-dst");
-    }
-
-    @Test
-    void renameCollection_blocksOnExternalExclusiveGate_onNewCollection_thenProceeds() throws Exception {
-        assertRenameBlocksOnExternalExclusiveGate(
-            "gate-rename-new-1-dst", "gate-rename-new-1", "gate-rename-new-1-dst");
-    }
-
-    /**
-     * SANITY CHECK, NOT A DISCRIMINATING REGRESSION TEST (renamed post-review
-     * — T2 nexus/critique-11gh6-gate-impl-2026-08-08 [21798] REWORK DELTA
-     * item (d)): both endpoints are taken SHARED, never upgraded, and shared
-     * locks never conflict with EACH OTHER regardless of acquisition order —
-     * there is, structurally, NO deadlock possible here today whether or not
-     * the two collection names are sorted before acquisition. The critic
-     * confirmed this test would pass IDENTICALLY whether or not the
-     * {@code sorted().distinct()} call in {@link
-     * dev.nexus.service.db.ChashRepository#renameCollection} were removed —
-     * it cannot falsify a hypothetical "sorting regression" given the
-     * current all-SHARED lock set (mirrors {@code
-     * CatalogRepository.renameCollectionTxn}'s own §5.1 deadlock analysis,
-     * T2 nexus/design-11gh6-sweep-write-skew-closure [21768]). What it DOES
-     * legitimately prove: two opposite-direction renames sharing both
-     * endpoints, run concurrently, complete without a PostgreSQL deadlock
-     * abort (which WOULD surface as a thrown exception from one of the
-     * futures) — a real, if non-discriminating, sanity check. The sort call
-     * remains pure future-proofing for a hypothetical later EXCLUSIVE
-     * acquisition on this path, not a defense this test can verify.
-     */
-    @Test
-    void renameCollection_concurrentOppositeDirectionRenames_completeWithoutIncident() throws Exception {
-        String a = "gate-deadlock-a";
-        String b = "gate-deadlock-b";
-        ExecutorService executor = Executors.newFixedThreadPool(2);
-        try {
-            Future<Integer> f1 = executor.submit(() -> repo.renameCollection(TENANT_A, a, b));
-            Future<Integer> f2 = executor.submit(() -> repo.renameCollection(TENANT_A, b, a));
-            assertThat(f1.get(15, TimeUnit.SECONDS)).isGreaterThanOrEqualTo(0);
-            assertThat(f2.get(15, TimeUnit.SECONDS)).isGreaterThanOrEqualTo(0);
-        } finally {
-            executor.shutdownNow();
-        }
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────

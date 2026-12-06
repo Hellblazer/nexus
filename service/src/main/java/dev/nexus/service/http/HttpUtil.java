@@ -396,9 +396,9 @@ public final class HttpUtil {
      *       carries {@code missing}: {@code name_key_drop_move} while the name-key drop move has no {@code completed_at},
      *       {@code p35b_list_missing} when this build ships no P3.5b changeset list, {@code readiness_unreadable} when what the rename waits for cannot
      *       be read, {@code p35c_readers_absent} while this engine's readers still select by name,
-     *       else {@code restart} (a P3.5b changeset has not applied), or {@code latch_row_missing} when the readiness says the
-     *       move is complete but the install has no gate 3 latch row (an inconsistency, as after a partial restore; never the
-     *       name path). Nothing was renamed. The collection routes also answer
+     *       else {@code restart} (a P3.5b changeset has not applied), {@code latch_row_missing} when the readiness says the
+     *       move is complete but the install has no gate 3 latch row (an inconsistency, as after a partial restore), or
+     *       {@code gate3_latch} when there is no latch row yet (the name path is retired: no rename runs before the latch). Nothing was renamed. The collection routes also answer
      *       404 {@code unknown_collection_id} ({@link #UNKNOWN_COLLECTION_ID_REASON}, naming {@code collection_id}) for an id
      *       no row has, and 409 {@code collection_superseded} for the id of a retired row (the body also carries {@code collection_id}
      *       and, when a live row bears the successor's label, {@code successor_collection_id}), and 500

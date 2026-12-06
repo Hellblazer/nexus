@@ -4,9 +4,13 @@ package dev.nexus.service.db;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import dev.nexus.service.LatchedRename;
 import dev.nexus.service.PgContainerHelper;
+import dev.nexus.service.datamove.Gate3;
 import dev.nexus.service.vectors.Embedder;
 import dev.nexus.service.vectors.EmbedderRouter;
+import org.jooq.SQLDialect;
+import org.jooq.impl.DSL;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -157,10 +161,9 @@ class CollectionRegistryTest {
 
     // -------------------------------------------------------------------------
     // RDR-204 Phase 1 (bead nexus-ft04v.7): CollectionRegistry.requireRegistered's
-    // fail-loud contract, driven through ChashRepository.renameCollection — the
-    // surviving in-txn ensureCollectionRegistered caller after RDR-187 retired the
-    // upsert write path (PgVectorRepository's ingest registration mirrors the same
-    // seam).
+    // fail-loud contract, driven through CollectionRegistry.require / requireForWrite
+    // (the write path's in-transaction registry check; the chash rename that once
+    // drove it is refused before the latch, P4.0 stage B).
     // -------------------------------------------------------------------------
 
     @Test
@@ -170,7 +173,7 @@ class CollectionRegistryTest {
         assertThat(rowExists(collection)).isFalse();
 
         assertThatThrownBy(
-                () -> repo.renameCollection(TENANT, "cr-miss-src", collection))
+                () -> tenantScope.withTenant(TENANT, ctx -> CollectionRegistry.require(ctx, TENANT, collection)))
             .isInstanceOf(UnregisteredCollectionException.class)
             .hasMessageContaining(collection)
             .hasMessageContaining("POST /v1/catalog/collections/upsert");
@@ -187,7 +190,7 @@ class CollectionRegistryTest {
         seedRegistered(collection);
         assertThat(CollectionRegistry.isKnown(TENANT, collection)).isFalse();
 
-        assertThatCode(() -> repo.renameCollection(TENANT, "cr-hit-src", collection))
+        assertThatCode(() -> tenantScope.withTenant(TENANT, ctx -> CollectionRegistry.require(ctx, TENANT, collection)))
             .doesNotThrowAnyException();
 
         assertThat(CollectionRegistry.isKnown(TENANT, collection))
@@ -197,22 +200,20 @@ class CollectionRegistryTest {
 
     @Test
     void renameIntoACachedButUnregisteredTarget_refusesWithTheTypedError() {
-        // Retired premise: a cached pair skipped the DB check. RDR-229 P3.1: ids never come from a cache, so a rename resolves the target's id from the registry in its own transaction.
+        // Retired premise: a cached pair skipped the DB check. RDR-229 P3.1: ids never come from a cache, so a write check resolves the row from the registry in its own transaction.
         String collection = "code__cr-cached__voyage-code-3__v1";
         CollectionRegistry.markKnown(TENANT, collection,
             new CollectionRow("code", "cr-cached", "voyage-code-3", 1024, "live"));
         assertThat(CollectionRegistry.isKnown(TENANT, collection)).isTrue();
         assertThat(rowExists(collection)).isFalse();
 
-        assertThatThrownBy(() -> repo.renameCollection(TENANT, "cr-cached-src", collection))
+        assertThatThrownBy(() -> tenantScope.withTenant(TENANT, ctx -> CollectionRegistry.requireForWrite(ctx, TENANT, collection)))
             .as("a cached (tenant, collection) pair with no registry row must not stand in for the row")
             .isInstanceOf(UnregisteredCollectionException.class)
             .hasMessageContaining(collection);
 
         assertThat(rowExists(collection))
-            .as("the refused rename must create no catalog_collections row").isFalse();
-        assertThat(rowExists("cr-cached-src"))
-            .as("nor one for the source").isFalse();
+            .as("the refused write check must create no catalog_collections row").isFalse();
     }
 
     // -------------------------------------------------------------------------
@@ -349,29 +350,32 @@ class CollectionRegistryTest {
     }
 
     @Test
-    void renameCollection_canonicalBranch_evictsOldName_andCachesNewNameRow() {
+    void renameCollection_oneRow_evictsOldName_andTheNewNameResolvesTheSameRow() {
         String oldName = "code__cr-ren-old__voyage-code-3__v1";
         String newName = "code__cr-ren-new__voyage-code-3__v1";
         seedRegisteredWithAttributes(oldName, "code", "cr-ren-old", "voyage-code-3", 1024, "live");
+        try (Connection c = pg.createConnection("")) {
+            LatchedRename.latch(DSL.using(c, SQLDialect.POSTGRES));
+        } catch (java.sql.SQLException e) {
+            throw new IllegalStateException(e);
+        }
+        var latched = new CatalogRepository(tenantScope, Gate3.never(), LatchedRename.guard());
+        long id = CollectionRegistry.lookup(tenantScope, TENANT, oldName).collectionId();
         CollectionRegistry.markKnown(TENANT, oldName,
             new CollectionRow("code", "cr-ren-old", "voyage-code-3", 1024, "live"));
 
-        catalogRepo.renameCollection(TENANT, oldName, newName);
+        latched.renameCollection(TENANT, oldName, newName);
 
         assertThat(CollectionRegistry.cached(TENANT, oldName))
-            .as("the canonical rename branch retires oldName as a tombstone; a stale cache entry "
-                + "would make a LATER reuse of oldName silently skip re-registration")
+            .as("the one-row rename evicts the old label: a stale entry would make a LATER reuse of it silently skip re-registration")
             .isEmpty();
-        assertThat(CollectionRegistry.cached(TENANT, newName))
-            .as("markKnown must cache newName's row, copied from oldName's metadata by the "
-                + "rename's own INSERT-SELECT")
-            .hasValueSatisfying(row -> {
-                assertThat(row.contentType()).isEqualTo("code");
-                assertThat(row.ownerId()).isEqualTo("cr-ren-old");
-                assertThat(row.embeddingModel()).isEqualTo("voyage-code-3");
-                assertThat(row.dimension()).isEqualTo(1024);
-                assertThat(row.lifecycleState()).isEqualTo("live");
-            });
+        var renamed = CollectionRegistry.lookup(tenantScope, TENANT, newName);
+        assertThat(renamed.collectionId()).as("the id survives the rename").isEqualTo(id);
+        assertThat(renamed.contentType()).isEqualTo("code");
+        assertThat(renamed.ownerId()).isEqualTo("cr-ren-old");
+        assertThat(renamed.embeddingModel()).isEqualTo("voyage-code-3");
+        assertThat(renamed.dimension()).isEqualTo(1024);
+        assertThat(renamed.lifecycleState()).isEqualTo("live");
     }
 
     @Test

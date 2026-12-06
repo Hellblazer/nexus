@@ -961,8 +961,8 @@ public final class ReembedJobRepository {
             .set(REEMBED_JOBS.DOCUMENTS_SKIPPED, REEMBED_JOBS.DOCUMENTS_SKIPPED.plus(skippedDelta))
             .set(REEMBED_JOBS.DOC_CURSOR, DSL.greatest(REEMBED_JOBS.DOC_CURSOR, DSL.val(docId)))
             .set(REEMBED_JOBS.UPDATED_AT, clock())
-            .set(REEMBED_JOBS.SOURCE_COLLECTION_ID, SOURCE_OWN_NAME_ID)
-            .set(REEMBED_JOBS.TARGET_COLLECTION_ID, TARGET_OWN_NAME_ID)
+            .set(REEMBED_JOBS.SOURCE_COLLECTION_ID, sourceOwnNameId())
+            .set(REEMBED_JOBS.TARGET_COLLECTION_ID, targetOwnNameId())
             .where(REEMBED_JOBS.TENANT_ID.eq(tenant))
             .and(REEMBED_JOBS.JOB_ID.eq(jobId))
             .execute();
@@ -974,19 +974,22 @@ public final class ReembedJobRepository {
      *  CHECKs look at each updated row, and a row not stamped yet has names and no ids). An id already stored is kept
      *  (no UPDATE here changes a name), because a cutover deletes the source's registry row and a live subselect would
      *  then null the id beside a non-empty name. */
-    // coalesce reads the stored id first, so it is the row's own id once stamped: the static recordMoveInTxn keeps it (no Gate3 reaches it)
-    private static final Field<Long> SOURCE_OWN_NAME_ID = DSL.coalesce(REEMBED_JOBS.SOURCE_COLLECTION_ID,
-        CollectionIds.idOf(REEMBED_JOBS.TENANT_ID, REEMBED_JOBS.SOURCE_COLLECTION));
-    private static final Field<Long> TARGET_OWN_NAME_ID = DSL.coalesce(REEMBED_JOBS.TARGET_COLLECTION_ID,
-        CollectionIds.idOf(REEMBED_JOBS.TENANT_ID, REEMBED_JOBS.TARGET_COLLECTION));
+    // coalesce reads the stored id first, so it is the row's own id once stamped: the static recordMoveInTxn keeps it (no Gate3 reaches it).
+    // Built per statement, never held in a static: the id of a label reads the registry's liveness in the form the latch picks (RegistryLive).
+    private static Field<Long> sourceOwnNameId() {
+        return DSL.coalesce(REEMBED_JOBS.SOURCE_COLLECTION_ID, CollectionIds.idOf(REEMBED_JOBS.TENANT_ID, REEMBED_JOBS.SOURCE_COLLECTION));
+    }
+    private static Field<Long> targetOwnNameId() {
+        return DSL.coalesce(REEMBED_JOBS.TARGET_COLLECTION_ID, CollectionIds.idOf(REEMBED_JOBS.TENANT_ID, REEMBED_JOBS.TARGET_COLLECTION));
+    }
 
     /** From gate 3 the row's own id outright (P3.5c: its name may be stale after a one-row rename); before it, the id else the name's. */
     private Field<Long> sourceOwnId() {
-        return ck().byId() ? REEMBED_JOBS.SOURCE_COLLECTION_ID : SOURCE_OWN_NAME_ID;
+        return ck().byId() ? REEMBED_JOBS.SOURCE_COLLECTION_ID : sourceOwnNameId();
     }
 
     private Field<Long> targetOwnId() {
-        return ck().byId() ? REEMBED_JOBS.TARGET_COLLECTION_ID : TARGET_OWN_NAME_ID;
+        return ck().byId() ? REEMBED_JOBS.TARGET_COLLECTION_ID : targetOwnNameId();
     }
 
     private static Field<OffsetDateTime> clock() {

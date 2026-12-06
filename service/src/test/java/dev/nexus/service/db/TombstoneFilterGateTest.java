@@ -323,12 +323,6 @@ class TombstoneFilterGateTest {
             + "DELETED_AT.isNull() — see buildUpdateDocumentQuery/writeManifestRows/"
             + "appendManifestChunks) — filtering this subquery in isolation would silently zero "
             + "the count instead of failing loud on the guarded D-5/eldyi paths"),
-        new ExemptEntry("CatalogRepository.java", "renameCollectionTxn",
-            "collection rename must repoint ALL documents under the old physical_collection "
-            + "name, tombstoned or not — a tombstoned document's physical_collection has to "
-            + "track the collection's CURRENT name so a later restore does not resurrect it "
-            + "pointing at a retired name (found during gate authorship; undocumented before "
-            + "this — see the in-code marker at the call site for the fix)"),
         // NOTE: moveScopedTable, which does the re-home's actual writes, carries NO entry
         // here -- not because it filters tombstones (it deliberately does not) but because
         // this gate cannot see it at all: it addresses tables through COLLECTION_SCOPED_TABLES

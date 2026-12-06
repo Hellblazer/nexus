@@ -14,6 +14,7 @@ import dev.nexus.service.datamove.Rdr229PostDropSchemaFixture;
 import dev.nexus.service.datamove.Rdr229PostDropSchemaFixture.Shape;
 import dev.nexus.service.db.CatalogRepository;
 import dev.nexus.service.db.CollectionIds;
+import dev.nexus.service.db.RegistryLive;
 import dev.nexus.service.db.RenameGuard;
 import dev.nexus.service.db.TenantScope;
 import org.jooq.DSLContext;
@@ -96,6 +97,7 @@ class Rdr229P40CatalogReadsPostDropTest {
 
     @AfterAll
     void stop() {
+        RegistryLive.bind(Gate3.never());
         if (svcDs != null) svcDs.close();
         if (pg != null) pg.stop();
     }
@@ -129,6 +131,7 @@ class Rdr229P40CatalogReadsPostDropTest {
     @Test @Order(3)
     void readsAfterEveryNameColumnAndSupersededByDrop() throws Exception {
         shape(Shape.POST5);
+        RegistryLive.bind(() -> true);   // the latch always holds once superseded_by is gone: the process signal the engine binds
         assertReads();
     }
 

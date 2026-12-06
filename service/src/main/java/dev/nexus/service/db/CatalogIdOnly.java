@@ -23,12 +23,9 @@ final class CatalogIdOnly {
     private CatalogIdOnly() {
     }
 
-    /**
-     * A registry row is live: it names no successor. Exact once the registry's CHECK {@code (superseded_by = '') = (superseded_by_id IS NULL)}
-     * is valid, which the latch implies (a tombstone with no successor holds its own id, so each column alone would miss one kind).
-     */
+    /** A registry row is live: it names no successor ({@link RegistryLive}: the id alone from the latch, the two columns before it). */
     static Condition live() {
-        return CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull();
+        return RegistryLive.ofRegistry();
     }
 
     /**

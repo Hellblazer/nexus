@@ -346,17 +346,6 @@ class Rdr229P35cSharedLabelAndHistoryTest extends AtomicWriteTestBase {
         }
     }
 
-    @Test
-    void theSuccessorIdOfASharedLabelIsAFreshDrawNowThatTheNameKeyIsGone() throws Exception {
-        String shared = label("succ");
-        long tombstone = registerRetiredNoSuccessor(shared, "gone-" + seq.incrementAndGet(), "succowner-t");
-        registerRow(shared, "", null, "succowner-l");
-
-        long drawn = tenantScope.withTenant(TENANT, ctx -> CollectionRename.successorId(ctx, TENANT, shared));
-
-        assertThat(drawn).as("no TooManyRows, and not the tombstone's id: the new row gets its own").isNotEqualTo(tombstone);
-    }
-
     /**
      * folio review F4: repointTombstones takes the tombstone rows FOR UPDATE in collection_id order (a retiring verb's lockRows order) before it
      * updates them. A session holds the HIGHER id x2; the re-point must wait on it HOLDING the lower x1, which a third session sees as a refused

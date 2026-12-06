@@ -87,7 +87,6 @@ class ManifestWriteRetryGateTest {
         "CatalogRepository#importChunk",
         "CatalogRepository#importChunksBatch",
         "CatalogRepository#deleteCollectionTxn",
-        "CatalogRepository#renameCollectionTxn",
         "CatalogRepository#rehomeCollection",
         "CatalogRepository#purgeTrash",
         "ChashRepository#renameCollection",

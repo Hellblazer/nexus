@@ -141,7 +141,7 @@ COLLECTION_BUSY_REASON: str = "collection_busy"
 #: not that window: the walk that latches gate 3 normally applies every listed
 #: P3.5b changeset, so ``restart`` appears only when one fails or is skipped on its own (``vectors-078-4`` under lock contention)
 #: and the engine must restart to apply it. The
-#: others are ``p35b_list_missing``, ``readiness_unreadable``, ``p35c_readers_absent`` and ``latch_row_missing``. Nothing was renamed.
+#: others are ``p35b_list_missing``, ``readiness_unreadable``, ``p35c_readers_absent``, ``latch_row_missing`` and ``gate3_latch`` (no gate 3 latch row: there is no name-path rename, so a rename waits for the latch). Nothing was renamed.
 RENAME_REFUSED_REASON: str = "rename_refused"
 
 #: A collection-scoped route while the engine serves migration-only (HTTP 503 with ``Retry-After``, RDR-229 P4.0). The engine
