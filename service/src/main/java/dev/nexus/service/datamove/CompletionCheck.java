@@ -16,6 +16,7 @@ import org.jooq.impl.SQLDataType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -301,17 +302,27 @@ public final class CompletionCheck {
      * {@link P41DropMove#LABEL} has {@code completed_at}. An empty list means nothing is pending a restart; a restart cannot fix a list that is wrong, so
      * there is no "missing list" state here.
      */
-    public record P41Restart(boolean dropMoveComplete, int listed, List<String> missing) {
+    public record P41Restart(boolean dropMoveComplete, int listed, List<String> missing, boolean restartCanHelp) {
         public P41Restart {
             missing = List.copyOf(missing);
+        }
+
+        /** A state read where a restart can still help (the move completed during this engine's life, or the engine's start is not known). */
+        public P41Restart(boolean dropMoveComplete, int listed, List<String> missing) {
+            this(dropMoveComplete, listed, missing, true);
         }
 
         /** Not read, or built by hand: nothing pending. */
         public static final P41Restart NONE = new P41Restart(false, 0, List.of());
 
-        /** The drop move has completed and a listed changeset has not applied: one restart applies it. */
+        /**
+         * The drop move has completed, a listed changeset has not applied, and a restart can still apply it. A restart cannot when this engine started
+         * after the move completed ({@code restartCanHelp} false): its own boot ran Liquibase with the move complete, so a listed changeset that is still
+         * unrecorded was skipped for another reason (a CONTINUE precondition records nothing, so the journal never shows it applied), and asking again
+         * would ask for ever.
+         */
         public boolean pending() {
-            return dropMoveComplete && listed > 0 && !missing.isEmpty();
+            return dropMoveComplete && listed > 0 && !missing.isEmpty() && restartCanHelp;
         }
     }
 
@@ -663,8 +674,13 @@ public final class CompletionCheck {
     static Result evaluate(DSLContext ctx, ReadSet readSet, Gate3Source gate3, ViolatorCounter counter,
                            List<java.util.function.Predicate<DSLContext>> gate3Extras, LatchWriter latchWriter,
                            java.util.function.Supplier<Set<String>> p35b) {
-        return evaluate(ctx, readSet, gate3, counter, gate3Extras, latchWriter, p35b, P41RestartChangesets.resource());
+        return evaluate(ctx, readSet, gate3, counter, gate3Extras, latchWriter, p35b, P41RestartChangesets.resource(), ENGINE_START);
     }
+
+    /**
+     * When this engine's process started: the boot that ran Liquibase. A move that completed before it was seen complete by that run ({@link P41Restart#pending}).
+     */
+    static final Instant ENGINE_START = Instant.ofEpochMilli(java.lang.management.ManagementFactory.getRuntimeMXBean().getStartTime());
 
     /**
      * As above, with the P4.1 changesets that wait for a boot after the drop move supplied by {@code p41} ({@link P41RestartChangesets#resource()} in
@@ -673,6 +689,17 @@ public final class CompletionCheck {
     static Result evaluate(DSLContext ctx, ReadSet readSet, Gate3Source gate3, ViolatorCounter counter,
                            List<java.util.function.Predicate<DSLContext>> gate3Extras, LatchWriter latchWriter,
                            java.util.function.Supplier<Set<String>> p35b, java.util.function.Supplier<Set<String>> p41) {
+        return evaluate(ctx, readSet, gate3, counter, gate3Extras, latchWriter, p35b, p41, Instant.MIN);
+    }
+
+    /**
+     * As above, with the instant this engine started supplied ({@link #ENGINE_START} in production; {@link Instant#MIN} when a test does not say, which reads
+     * every completion as one this engine has not yet applied the changesets of).
+     */
+    static Result evaluate(DSLContext ctx, ReadSet readSet, Gate3Source gate3, ViolatorCounter counter,
+                           List<java.util.function.Predicate<DSLContext>> gate3Extras, LatchWriter latchWriter,
+                           java.util.function.Supplier<Set<String>> p35b, java.util.function.Supplier<Set<String>> p41, Instant engineStart) {
+        Objects.requireNonNull(engineStart, "engineStart");
         Objects.requireNonNull(p41, "p41");
         Objects.requireNonNull(gate3Extras, "gate3Extras");
         Objects.requireNonNull(latchWriter, "latchWriter");
@@ -774,7 +801,7 @@ public final class CompletionCheck {
         }
         return new Result(gate1, gate2, gate3Holds, List.copyOf(states.values()), List.copyOf(checks), supersededByPresent,
             waiting, List.copyOf(violators), List.copyOf(uncovered), why, danglingTombstones(ctx, tables, null), pciNotApplicable,
-            latch.isPresent(), idInvalid, latch.orElse(false), readRenameState(ctx, moves, p35b, p41));
+            latch.isPresent(), idInvalid, latch.orElse(false), readRenameState(ctx, moves, p35b, p41, engineStart));
     }
 
     /** The most quarantine chunks without the origin key the probe counts: it stops there (it needs existence, and a count to report). */
@@ -859,7 +886,7 @@ public final class CompletionCheck {
      * {@link RenameState#UNREADABLE} and never an exception or a NONE (a sample that threw would leave the last answer standing; this one says so).
      */
     private static RenameState readRenameState(DSLContext ctx, Map<String, Move> moves, java.util.function.Supplier<Set<String>> p35b,
-                                               java.util.function.Supplier<Set<String>> p41) {
+                                               java.util.function.Supplier<Set<String>> p41, Instant engineStart) {
         Integer original = networkTimeoutOf(ctx);   // the session's own bound, read before setLocal binds the short one
         try {
             Set<String> listed = p35b.get();
@@ -868,7 +895,7 @@ public final class CompletionCheck {
                 DSLContext tx = cfg.dsl();
                 // PgSession.setLocal binds the matching network timeout with the statement bound (nexus-u9zkn)
                 PgSession.setLocal(tx, "statement_timeout", Long.toString(READINESS_READ_TIMEOUT_MS));
-                return renameState(tx, moves, listed, p41Listed);
+                return renameState(tx, moves, listed, p41Listed, engineStart);
             });
         } catch (RuntimeException e) {
             log.warn("event=rdr229_rename_readiness_unreadable cause=\"{}\"", e.toString());
@@ -896,11 +923,14 @@ public final class CompletionCheck {
     }
 
     /** P3.7: the name-key drop move's completion (a label with no row is incomplete) and the P3.5b changesets not yet in databasechangelog. */
-    private static RenameState renameState(DSLContext ctx, Map<String, Move> moves, Set<String> listed, Set<String> p41Listed) {
+    private static RenameState renameState(DSLContext ctx, Map<String, Move> moves, Set<String> listed, Set<String> p41Listed, Instant engineStart) {
         boolean dropped = complete(ctx, NameKeyDropMove.LABEL, moves, new HashSet<>());
         boolean readable = ctx.fetchExists(DSL.selectOne().where(DSL.function("to_regclass", Object.class, DSL.val("public.databasechangelog")).isNotNull()));
+        OffsetDateTime p41CompletedAt = completedAtOf(P41DropMove.LABEL, moves, new HashSet<>());
+        // a restart helps while the move completed after this engine started; a completion time that is not known (a failed move whose table is gone) is read as one it can help
+        boolean restartCanHelp = p41CompletedAt == null || p41CompletedAt.toInstant().isAfter(engineStart);
         P41Restart p41 = new P41Restart(complete(ctx, P41DropMove.LABEL, moves, new HashSet<>()), p41Listed.size(),
-            readable ? unapplied(ctx, p41Listed) : List.copyOf(new TreeSet<>(p41Listed)));
+            readable ? unapplied(ctx, p41Listed) : List.copyOf(new TreeSet<>(p41Listed)), restartCanHelp);
         if (listed.isEmpty()) {
             return new RenameState(dropped, 0, List.of(), false, p41);
         }
@@ -1008,7 +1038,7 @@ public final class CompletionCheck {
     }
 
     /** A move row, as far as the check reads it. */
-    private record Move(String label, boolean completed, boolean failed, String schema, String table, String supersedes) { }
+    private record Move(String label, boolean completed, boolean failed, String schema, String table, String supersedes, OffsetDateTime completedAt) { }
 
     private static Map<String, Move> readMoves(DSLContext ctx) {
         Field<String> label = DSL.field(DSL.name("label"), String.class);
@@ -1020,7 +1050,7 @@ public final class CompletionCheck {
         Map<String, Move> out = new HashMap<>();
         for (var r : ctx.select(label, completedAt, failedAt, schema, table, supersedes).from(MOVES).fetch()) {
             out.put(r.value1(), new Move(r.value1(), r.value2() != null, r.value3() != null, r.value4(), r.value5(),
-                r.value6()));
+                r.value6(), r.value2()));
         }
         return out;
     }
@@ -1042,6 +1072,26 @@ public final class CompletionCheck {
         // to_regclass of the driving table is NULL (the table is gone): the move cannot ever run, and a table that is gone
         // has nothing to stamp (RDR-246: how aspect_extraction_queue ends, 42P01 is permanent).
         return m.failed() && !relationExists(ctx, m.schema(), m.table());
+    }
+
+    /** When {@code label} completed: its own {@code completed_at}, else a completed superseding move's; null when it is not complete that way (including a failed move whose table is gone). */
+    private static OffsetDateTime completedAtOf(String label, Map<String, Move> moves, Set<String> seen) {
+        Move m = moves.get(label);
+        if (m == null || !seen.add(label)) {
+            return null;
+        }
+        if (m.completed()) {
+            return m.completedAt();
+        }
+        for (Move other : moves.values()) {
+            if (label.equals(other.supersedes())) {
+                OffsetDateTime at = completedAtOf(other.label(), moves, seen);
+                if (at != null) {
+                    return at;
+                }
+            }
+        }
+        return null;
     }
 
     private static boolean relationExists(DSLContext ctx, String schema, String table) {

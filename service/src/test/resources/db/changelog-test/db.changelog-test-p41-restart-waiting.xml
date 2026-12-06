@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    RDR-229 P4.1 (nexus-p2m1x.35, fix round 2, confirm 54310 item 4 and S3): two changesets shaped as step 4's and step 5's will be, so P41RestartLiquibaseIntegrationTest can run the
+    REAL Liquibase over them against a real database, before and after the drop move completes. Both wait for the move in a precondition (onFail CONTINUE: a skip records nothing,
+    so the changeset stays pending until a later boot).
+      p41-restart-test-applies:  waits for the move only; applies at the first boot after it.
+      p41-restart-test-continue: waits for the move AND needs a table this store never has; the skip is a CONTINUE, which records nothing, so the journal never shows it applied.
+    Run through the engine's own bookkeeping tables (public.databasechangelog), the ones CompletionCheck reads. Test resource only: nothing here ships.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="p41-restart-test-applies" author="nexus-p2m1x.35">
+        <preConditions onFail="CONTINUE">
+            <sqlCheck expectedResult="1">SELECT count(*) FROM nexus.data_moves WHERE label = 'rdr229-p41-drop' AND completed_at IS NOT NULL</sqlCheck>
+        </preConditions>
+        <createTable tableName="p41_restart_probe_applies">
+            <column name="id" type="int"/>
+        </createTable>
+    </changeSet>
+
+    <changeSet id="p41-restart-test-continue" author="nexus-p2m1x.35">
+        <preConditions onFail="CONTINUE">
+            <and>
+                <sqlCheck expectedResult="1">SELECT count(*) FROM nexus.data_moves WHERE label = 'rdr229-p41-drop' AND completed_at IS NOT NULL</sqlCheck>
+                <tableExists tableName="p41_restart_probe_absent"/>
+            </and>
+        </preConditions>
+        <createTable tableName="p41_restart_probe_continue">
+            <column name="id" type="int"/>
+        </createTable>
+    </changeSet>
+</databaseChangeLog>
