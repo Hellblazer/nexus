@@ -714,14 +714,25 @@ class PciBuilderTerminationIntegrationTest {
         if (!dev.nexus.service.Rdr229CompleteStamps.formAApplied()) {
             ids.add("db/changelog/aspects-006-doc-id-unique-index.xml::aspects-006-2");
             for (String id : dev.nexus.service.P35bContinueChangesets.P41_VALIDATE_WAITS) {   // RDR-229 P4.1 A1: vectors-088's stamp-waiting validations
-                ids.add("db/changelog/vectors-088-rdr229-p41-id-not-null.xml::" + id);
+                if (!id.startsWith(STEP4_PREFIX)) {
+                    ids.add("db/changelog/vectors-088-rdr229-p41-id-not-null.xml::" + id);
+                }
             }
             for (String id : dev.nexus.service.P35bContinueChangesets.ids()) {
                 ids.add(dev.nexus.service.P35bContinueChangesets.file(id) + "::" + id);
             }
         }
+        // RDR-229 P4.1 step 4 (Phase E, vectors-094): the per-table changesets wait for rdr229-p41-drop, which neither a fresh walk nor the form A
+        // clone has completed, so they are pending on both (the queue's records: its table is absent)
+        for (String id : dev.nexus.service.P35bContinueChangesets.P41_VALIDATE_WAITS) {
+            if (id.startsWith(STEP4_PREFIX)) {
+                ids.add("db/changelog/vectors-094-rdr229-p41-step4-continue.xml::" + id);
+            }
+        }
         return java.util.Set.copyOf(ids);
     }
+
+    private static final String STEP4_PREFIX = "rdr229-p41-step4-";
 
     /** The ids the boot named in its {@code event=pci_build_kept_for_retrying} lines. */
     static java.util.Set<String> keptForRetrying(List<String> logs) {
