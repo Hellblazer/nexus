@@ -145,33 +145,46 @@ class Rdr229P41Step4FullWalkIntegrationTest {
             if (namesADroppedColumn(h)) nameHolding.add(h.key());
         }
         assertThat(nameHolding).as("non-vacuity: some indexes and constraints name a name column").hasSizeGreaterThan(10);
+        // a key a hash partition keeps under the same name with another definition (its primary key, re-cloned from the parent's new one) went and came
         Set<String> went = new TreeSet<>(was.keySet());
         went.removeAll(is.keySet());
         Set<String> came = new TreeSet<>(is.keySet());
         came.removeAll(was.keySet());
+        for (String key : was.keySet()) {
+            if (is.containsKey(key) && !is.get(key).definition().equals(was.get(key).definition())) {
+                went.add(key);
+                came.add(key);
+            }
+        }
 
-        // what went: every holder of a name, and the centroids' id UNIQUE (the primary key took its place), nothing else
+        // what went: every holder of a name, and the centroids' id UNIQUE and its partitions' clones (the primary key took their place), nothing else
         Set<String> expectedWent = new TreeSet<>(nameHolding);
-        expectedWent.add("constraint taxonomy_centroids.taxonomy_centroids_cid_uq");
-        expectedWent.add("index taxonomy_centroids.taxonomy_centroids_cid_uq");
+        was.keySet().stream().filter(k -> CENTROIDS_ID_UNIQUE.matcher(k).matches()).forEach(expectedWent::add);
+        assertThat(expectedWent).as("non-vacuity: the centroids' id UNIQUE and at least one partition clone are there to go")
+            .anyMatch(k -> k.equals("constraint taxonomy_centroids.taxonomy_centroids_cid_uq")).anyMatch(k -> k.contains("_m") && k.endsWith("_cid_uq"));
         assertThat(went).as("what went: the indexes and constraints that held a name column, and the centroids' id UNIQUE").isEqualTo(expectedWent);
 
-        // what came: the primary key of each table whose name key was its primary key, as a constraint (the index under it is the replacement index the changeset promotes,
-        // already there), and the centroids' new index
+        // what came: the promoted primary keys (the constraint of each table whose name key was its primary key, over the replacement index already there), the
+        // centroids' new primary key index, and its partitions' clones of it
         Set<String> expectedCame = new TreeSet<>();
         for (Tbl t : Rdr229P41Step4ChangesetsIntegrationTest.TABLES) {
             if (t.keyAfter() != null) expectedCame.add("constraint " + t.table() + "." + t.keyAfter().substring(0, t.keyAfter().indexOf(' ')));
         }
         expectedCame.add("index taxonomy_centroids.taxonomy_centroids_pk");
+        is.keySet().stream().filter(k -> CENTROIDS_PARTITION_PKEY.matcher(k).matches()).forEach(expectedCame::add);
+        assertThat(expectedCame).as("non-vacuity: a partition's primary key is among them").anyMatch(k -> k.contains("_m") && k.endsWith("_pkey"));
         assertThat(came).as("what came: the promoted primary keys").isEqualTo(expectedCame);
 
-        // a survivor is unchanged
+        // every other index and constraint of the eleven tables is unchanged
         for (String key : is.keySet()) {
-            if (was.containsKey(key)) {
+            if (!came.contains(key)) {
                 assertThat(is.get(key).definition()).as("%s survives unchanged", key).isEqualTo(was.get(key).definition());
             }
         }
     }
+
+    private static final Pattern CENTROIDS_ID_UNIQUE = Pattern.compile("(?:constraint|index) taxonomy_centroids\\.taxonomy_centroids(?:_m[0-9a-f]{8})?_cid_uq");
+    private static final Pattern CENTROIDS_PARTITION_PKEY = Pattern.compile("(?:constraint|index) taxonomy_centroids\\.taxonomy_centroids_m[0-9a-f]{8}_pkey");
 
     // -- c3 ------------------------------------------------------------------------------------------------------------
 
@@ -193,19 +206,23 @@ class Rdr229P41Step4FullWalkIntegrationTest {
             dropped.addAll(t.nameColumns());
         }
         assertThat(dropped).containsExactlyInAnyOrder("collection", "physical_collection", "source_collection", "target_collection");
-        // a hand-made function that reads a dropped column of a step-4 table is found by the same scan (the scan can fail)
-        assertThat(namesADroppedColumnOfAStep4Table("SELECT collection FROM nexus.topics WHERE id = 1", tables, dropped)).isTrue();
-        assertThat(namesADroppedColumnOfAStep4Table("SELECT collection_id FROM nexus.topics", tables, dropped)).isFalse();
-        Map<String, String> found = new TreeMap<>();
+        // a hand-made body that reads a dropped column of a step-4 table is found by the same scan (the scan can fail), a comment is not a read
+        assertThat(readsOf("select collection from nexus.topics where id = 1", tables, dropped)).isNotEmpty();
+        assertThat(readsOf("select t.source_collection from chash_remap t", tables, dropped)).isNotEmpty();
+        assertThat(readsOf("execute format('select collection from nexus.topics')", tables, dropped)).as("a dynamic statement is a read").isNotEmpty();
+        assertThat(readsOf("select collection_id from nexus.topics", tables, dropped)).isEmpty();
+        assertThat(readsOf("-- the collection of the topics\nselect 1 /* collection topics */", tables, dropped)).as("comments are not reads").isEmpty();
+        Map<String, List<String>> found = new TreeMap<>();
         functions.forEach((identity, def) -> {
-            if (namesADroppedColumnOfAStep4Table(def.body(), tables, dropped)) found.put(identity, "reads");
+            List<String> reads = readsOf(def.body(), tables, dropped);
+            if (!reads.isEmpty()) found.put(identity, reads);
         });
-        // the functions that read a dropped column BEFORE the boot are the W-B functions (dropped by the changesets) and whatever else is listed; after, only the listed
-        assertThat(found.keySet()).as("functions that name a dropped column beside a step-4 table's name: after the boot only the listed ones")
+        assertThat(found.keySet()).as("functions that name a dropped column beside a step-4 table's name, after the boot (each with where): only the listed ones\n%s", found)
             .isEqualTo(FUNCTION_ALLOWANCE.keySet());
-        Map<String, String> beforeFound = new TreeMap<>();
+        Map<String, List<String>> beforeFound = new TreeMap<>();
         functionsBefore.forEach((identity, def) -> {
-            if (namesADroppedColumnOfAStep4Table(def.body(), tables, dropped)) beforeFound.put(identity, "reads");
+            List<String> reads = readsOf(def.body(), tables, dropped);
+            if (!reads.isEmpty()) beforeFound.put(identity, reads);
         });
         assertThat(beforeFound.keySet()).as("non-vacuity: before the boot the scan finds the W-B functions the changesets drop").hasSizeGreaterThanOrEqualTo(9);
     }
@@ -242,11 +259,21 @@ class Rdr229P41Step4FullWalkIntegrationTest {
 
     // -- machinery -----------------------------------------------------------------------------------------------------
 
-    /** {@code SELECT collection FROM nexus.topics}: a body that names a step-4 table and, as a whole word, a dropped column (bare or qualified). */
-    static boolean namesADroppedColumnOfAStep4Table(String body, Set<String> tables, Set<String> dropped) {
-        String lower = body.toLowerCase(java.util.Locale.ROOT);
-        boolean table = tables.stream().anyMatch(t -> word(t).matcher(lower).find());
-        return table && dropped.stream().anyMatch(c -> word(c).matcher(lower).find());
+    /**
+     * Where a body (comments removed) names a step-4 table and, as a whole word, a dropped column, bare or qualified: up to three snippets around the column. A body
+     * that never names one of the eleven tables cannot read their columns.
+     */
+    static List<String> readsOf(String body, Set<String> tables, Set<String> dropped) {
+        String code = body.replaceAll("(?s)/\\*.*?\\*/", " ").replaceAll("--[^\\n]*", " ").toLowerCase(java.util.Locale.ROOT);
+        if (tables.stream().noneMatch(t -> word(t).matcher(code).find())) return List.of();
+        List<String> out = new ArrayList<>();
+        for (String c : dropped) {
+            var m = word(c).matcher(code);
+            while (m.find() && out.size() < 3) {
+                out.add(c + ": " + code.substring(Math.max(0, m.start() - 40), Math.min(code.length(), m.end() + 40)).replaceAll("\\s+", " "));
+            }
+        }
+        return out;
     }
 
     private static Pattern word(String w) {
