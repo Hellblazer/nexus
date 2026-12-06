@@ -19,9 +19,9 @@ import java.util.Map;
 /**
  * RDR-229 P4.1 A3b (nexus-p2m1x.35): {@link ManifestReplace#replace} from gate 3 on the store P4.1 leaves, where {@code catalog_document_chunks.collection} and
  * {@code chunks.collection} are gone: the stored rows are read with the registry's current label of their id, the chunk rows of the deleted and rewritten
- * ones are locked by id, and no chunk name is looked up. The registry's own reads still select {@code superseded_by} (another branch's), so the store carries
- * the read-only stand-in column ({@link PostDropWriterEnv#startWithRegistryText}). What it does not reach: a replace that INSERTS a new position
- * ({@code CatalogRepository.insertManifestChunkRows} is another session's); the head-schema ManifestReplaceDiffTest covers the whole diff.
+ * ones are locked by id, and no chunk name is looked up. The store is the real POST5 ({@link PostDropWriterEnv#startLatched}), with no stand-in column.
+ * What it does not reach: a replace that INSERTS a new position ({@code CatalogRepository.insertManifestChunkRows}); the head-schema
+ * ManifestReplaceDiffTest covers the whole diff.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class Rdr229P41ManifestReplacePostDropTest {
@@ -34,7 +34,7 @@ class Rdr229P41ManifestReplacePostDropTest {
 
     @BeforeAll
     void boot() throws Exception {
-        world = PostDropWriterEnv.startWithRegistryText();
+        world = PostDropWriterEnv.startLatched();
     }
 
     @AfterAll

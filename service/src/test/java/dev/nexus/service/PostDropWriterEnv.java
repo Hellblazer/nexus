@@ -15,7 +15,6 @@ import dev.nexus.service.jooq.binding.Vector;
 import org.jooq.DSLContext;
 import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
-import org.jooq.impl.SQLDataType;
 
 import java.sql.Connection;
 import java.util.function.Function;
@@ -31,44 +30,32 @@ public final class PostDropWriterEnv implements AutoCloseable {
     final ImportTestEnv env;
     public final TenantScope scope;
 
-    private PostDropWriterEnv(ImportTestEnv env, boolean registryTextStandIn) {
+    private PostDropWriterEnv(ImportTestEnv env) {
         this.env = env;
         this.scope = new TenantScope(env.ds);
-        if (registryTextStandIn) {
-            // The registry's own reads still select catalog_collections.superseded_by (CollectionRegistry, another session's rows for this
-            // step), and POST5 drops it. The column goes back here, bare and nullable, so the writers under test can run; nothing of this
-            // step's writers reads or writes it. Delete this when the registry reads are by id alone.
-            su(ctx -> ctx.alterTable(CATALOG_COLLECTIONS)
-                .addColumn(DSL.field(DSL.name("superseded_by"), SQLDataType.VARCHAR)).execute());
-        }
     }
 
+    /** POST5 as P4.1 leaves it: the registry's {@code superseded_by} is gone, so a statement that names it fails 42703. No stand-in column, no latch row. */
     public static PostDropWriterEnv start() throws Exception {
-        return new PostDropWriterEnv(ImportTestEnv.startPostDrop(Rdr229PostDropSchemaFixture.Shape.POST5), true);
+        return new PostDropWriterEnv(ImportTestEnv.startPostDrop(Rdr229PostDropSchemaFixture.Shape.POST5));
+    }
+
+    /** {@link #start}: kept for the tests that named it for the store with no stand-in column. */
+    public static PostDropWriterEnv startBare() throws Exception {
+        return start();
     }
 
     /**
-     * POST5 with the registry's text column back as a read-only stand-in (a GENERATED column: {@code ''} for a live row, {@code 'retired'} for one with
-     * a {@code superseded_by_id}; {@code db.changelog-test-rdr229-registry-text-readonly.xml}), for a path whose reads of it (the registry's,
-     * another branch's) must run to reach the statements under test. A statement that writes the column fails 428C9.
+     * {@link #start} with the engine's gate 3 latch row, which the fixture shapes the store without (applyShapeOnly) and the store P4.1 leaves has. The
+     * registry's text column is NOT put back: the writers and the registry reads run on the schema as it is, and a read or write of the column fails 42703.
      */
-    public static PostDropWriterEnv startWithRegistryText() throws Exception {
-        PostDropWriterEnv e = new PostDropWriterEnv(ImportTestEnv.startPostDrop(Rdr229PostDropSchemaFixture.Shape.POST5), false);
-        try (Connection c = e.env.pg.createConnection("")) {
-            PgContainerHelper.runSuperuserTestChangelog(c, "db/changelog-test/db.changelog-test-rdr229-registry-text-readonly.xml",
-                "databasechangelog_test_rdr229_registry_text", java.util.Map.of());
-        }
-        // the fixture shapes the store without the engine's latch row (applyShapeOnly); the store P4.1 leaves has it
+    public static PostDropWriterEnv startLatched() throws Exception {
+        PostDropWriterEnv e = start();
         e.su(ctx -> {
             CompletionCheck.insertLatch(ctx, CompletionCheck.GATE3, "test-engine", false);
             return null;
         });
         return e;
-    }
-
-    /** POST5 as it is: the registry's {@code superseded_by} is gone, so a statement that names it fails 42703. */
-    public static PostDropWriterEnv startBare() throws Exception {
-        return new PostDropWriterEnv(ImportTestEnv.startPostDrop(Rdr229PostDropSchemaFixture.Shape.POST5), false);
     }
 
     /** A live registry row by id-era columns only, the way a stamped store holds it: its own owner, and no text column to set. */

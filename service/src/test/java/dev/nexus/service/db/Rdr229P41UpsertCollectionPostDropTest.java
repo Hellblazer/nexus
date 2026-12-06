@@ -6,8 +6,6 @@ import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.nexus.service.PostDropWriterEnv;
-import org.jooq.impl.DSL;
-import org.jooq.impl.SQLDataType;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -18,8 +16,9 @@ import java.util.Map;
 
 /**
  * RDR-229 P4.1 A3a (nexus-p2m1x.35): {@link CatalogRepository#upsertCollection} on POST5, where {@code catalog_collections.superseded_by} is gone. The
- * INSERT's column list and the revive arm's SET used to name the column; on this store the column is a READ-ONLY stand-in
- * ({@link PostDropWriterEnv#startWithRegistryText}), so a statement that names it fails 428C9 and a converted one writes {@code superseded_by_id} alone.
+ * INSERT's column list and the revive arm's SET used to name the column. The store is the real POST5 ({@link PostDropWriterEnv#startLatched}: no
+ * stand-in column, the latch row there), so a statement that names the column fails 42703, as does the ON CONFLICT arbiter and any registry or label read
+ * that still names it; a converted one writes {@code superseded_by_id} alone.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class Rdr229P41UpsertCollectionPostDropTest {
@@ -33,16 +32,8 @@ class Rdr229P41UpsertCollectionPostDropTest {
 
     @BeforeAll
     void boot() throws Exception {
-        RegistryIdOnly.forgetForTests();
-        world = PostDropWriterEnv.startWithRegistryText();
+        world = PostDropWriterEnv.startLatched();
         repo = new CatalogRepository(world.scope, () -> true, RenameGuard.open());
-        // The latch row is there, so the upsert's LabelReserved.requireFree probes the name columns of the name-keyed tables, which POST5 has dropped
-        // (42703): it is another session's to make POST5-safe. Bare nullable stand-ins (they never equal a label, so nothing is reserved) let the
-        // statements this step owns run. Delete this when LabelReserved stops reading the dropped columns.
-        for (LabelReserved.Probe probe : LabelReserved.probes()) {
-            world.su(ctx -> ctx.alterTable(DSL.table(DSL.name("nexus", probe.table())))
-                .addColumnIfNotExists(DSL.field(DSL.name(probe.nameColumn()), SQLDataType.VARCHAR)).execute());
-        }
     }
 
     @AfterAll
