@@ -61,6 +61,7 @@ class P41RollbackAfterCompletedDropIntegrationTest {
                 .containsKey("col irreversible_move_arms.move_label");
             List<String[]> newestFirst = List.of(
                 new String[] {F093, "vectors-093-1"},
+                new String[] {F092, "vectors-092-2"},
                 new String[] {F092, "vectors-092-1"},
                 new String[] {F091, "vectors-091-2"},
                 new String[] {F091, "vectors-091-1"});

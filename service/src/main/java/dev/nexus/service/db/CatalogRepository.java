@@ -2412,8 +2412,8 @@ public final class CatalogRepository {
             more = more.set(CATALOG_DOCUMENTS.INDEXED_AT,
                              stampedIndexedAtOnHeadHashChange(String.valueOf(fields.get("head_hash"))));
         }
-        // RDR-229 P3.1: the id follows the name. A caller that moves the collection names it (the generic SET above
-        // wrote the name); every other update keeps the row's id, stamping a row the move has not reached.
+        // RDR-229 P3.1, P4.1 step 4: a caller that moves the collection writes the id alone (the loop above skips physical_collection; the W-B trigger fills the name while the
+        // column exists); every other update keeps the row's id, stamping a row the move has not reached.
         Object movedColl = fields.get("physical_collection");
         if (movedColl != null && !CatalogIdStamps.liveDocumentExists(ctx, tenant, target)) return null;   // unknown tumbler: no-op
         more = more.set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, movedColl != null
