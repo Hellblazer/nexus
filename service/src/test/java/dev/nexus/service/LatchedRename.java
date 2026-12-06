@@ -2,6 +2,8 @@
 // Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 package dev.nexus.service;
 
+import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
+
 import dev.nexus.service.datamove.CompletionCheck;
 import dev.nexus.service.datamove.RenameReadiness.Missing;
 import dev.nexus.service.db.CollectionOneRowRename;
