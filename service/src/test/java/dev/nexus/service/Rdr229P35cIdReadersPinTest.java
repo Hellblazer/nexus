@@ -145,7 +145,7 @@ class Rdr229P35cIdReadersPinTest {
         List<String> sql = resource("rdr229/p35b-reader-dispositions.tsv");
         String src = mainSource();
         assertThat(censusRows(census).size()).as("non-vacuity: the census readers are read (floor 300, Sam 2026-12-06: stage B retires the name-path rename; 318 measured)").isGreaterThanOrEqualTo(300);
-        assertThat(java.size()).as("non-vacuity: the Java dispositions are read").isGreaterThan(200);
+        assertThat(java.size()).as("non-vacuity: the Java dispositions are read (floor 150: 192 measured after stage B retired the readers it retired, was 200; the same cause as the census floor above)").isGreaterThan(150);
         assertThat(sql.stream().filter(r -> r.split("\t", -1)[3].equals("name-kept")).count())
             .as("non-vacuity: the name-kept SQL functions are read").isEqualTo(38);
 

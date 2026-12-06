@@ -339,8 +339,11 @@ class Rdr229AspOpsUnstampedUpdateTest {
         repo.applyTransition(T, again.jobId(), ReembedJobRepository.PLANNED, null, ReembedJobRepository.DONE,
             ReembedJobRepository.Transition.disposition("kept_tombstoned"));
         unstamp(again.jobId());
-        assertThat(repo.reenter(T, again.jobId(), ReembedJobRepository.RUNNING)).isPresent();
-        assertEndsStayNull(again.jobId(), "reenter");
+        // a job whose ends carry no id names no registered collection: the re-entry is refused (typed), changes nothing, and waits for the move
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> repo.reenter(T, again.jobId(), ReembedJobRepository.RUNNING))
+            .isInstanceOf(ReembedJobRepository.EndRefused.class);
+        assertEndsStayNull(again.jobId(), "a refused reenter");
         assertTheMoveFillsTheEnds(again.jobId(), "docs__aspopsu-e2src__bge-base-en-v15-768__v1", "docs__aspopsu-e2tgt__minilm-l6-v2-384__v1");
+        assertThat(repo.reenter(T, again.jobId(), ReembedJobRepository.RUNNING)).as("once the move has stamped the ends").isPresent();
     }
 }
