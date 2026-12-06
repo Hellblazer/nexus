@@ -1,0 +1,5 @@
+{
+  "name": "repo-watch",
+  "version": "0.0.0",
+  "description": "Eval-only: logs a reading of the repository a session started in, so a case can show the run left it unchanged. Not part of the conexus plugin."
+}

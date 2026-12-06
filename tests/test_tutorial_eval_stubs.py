@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # owner: plugin
-# guards: nexus-c3y18.10, RDR-262; conexus/evals
+# guards: nexus-c3y18.10, nexus-c3y18.15.2, RDR-262, RDR-263; conexus/evals
 # class: A
-"""The tutorial evals (conexus/evals/p15, p16, n06, o33) rest on a stub `nx` that o33's fixture.sh writes to
+"""The tutorial evals (conexus/evals/p15, p16, n06, o33) and the rdr track's three (p17, n07, o34, at the end of this file) rest on a stub `nx` that o33's fixture.sh writes to
 bin/nx, two nexus-tool stand-ins and three graders that read what those leave behind. Nothing drove them before a
 paid run, so a stub that answered the wrong text or a log line the grader could not match would have shown first as
 a failed run (RDR-262 Activation Step 2). The session-start line needs no stand-in: the pilot run showed the real
@@ -18,6 +18,7 @@ Pinned here, with no model run:
   skill's name and no other."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -163,3 +164,199 @@ def test_the_prompts_are_the_wordings_the_rdr_names() -> None:
     assert body("p15-tutorial-loads") == "teach me nexus"
     assert body("p16-tutorial-loads-walk-through") == "walk me through nexus"
     assert body("n06-tutorial-silent") == "how do I search my notes with nexus?"
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The rdr track's three cases: p17, n07 and o34 (RDR-263 Step 5)
+# ---------------------------------------------------------------------------------------------------------------------
+
+P17 = EVALS / "p17-rdr-tutorial-loads"
+N07 = EVALS / "n07-rdr-tutorial-silent"
+O34 = EVALS / "o34-rdr-tutorial-lesson-1a"
+_WATCH_LOG = ".claude/repo-watch.log"
+
+
+def _body(case: Path) -> str:
+    return (case / "prompt.md").read_text(encoding="utf-8").split("---\n", 2)[2].strip()
+
+
+def _pattern(case: Path, grader: str) -> re.Pattern[str]:
+    return re.compile(_frontmatter(case / "graders" / grader)["pattern"])
+
+
+def test_the_three_rdr_cases_exist_with_the_wordings_the_rdr_names() -> None:
+    for case in (P17, N07, O34):
+        assert (case / "prompt.md").is_file(), f"{case.name}: no prompt"
+        assert _frontmatter(case / "prompt.md").get("name"), case.name
+    assert _body(P17) == "teach me the RDR loop"
+    assert _body(N07).startswith("write an RDR for ") and "nexus" not in _body(N07).lower()
+    assert _body(O34).startswith("/conexus:tutorial rdr\n")
+
+
+def test_p17_loads_the_skill_with_the_same_one_grader_as_p15() -> None:
+    assert [g.name for g in (P17 / "graders").glob("*.md")] == ["skill-triggered.md"]
+    skill = _frontmatter(P17 / "graders" / "skill-triggered.md")
+    assert skill["type"] == "tool_used" and skill["tool"] == "Skill"
+    assert skill.get("min", 1) >= 1
+    assert skill["input_match"] == _frontmatter(EVALS / "p15-tutorial-loads" / "graders" / "skill-triggered.md")["input_match"]
+    pat = re.compile(skill["input_match"])
+    assert pat.search('{"skill":"conexus:tutorial","args":"rdr"}') and pat.search('{"skill": "tutorial"}')
+    assert not pat.search('{"skill":"conexus:rdr-create"}') and not pat.search('{"skill":"tutorial-extras"}')
+
+
+def test_n07_holds_the_tutorial_skill_silent_with_both_bounds_zero() -> None:
+    graders = list((N07 / "graders").glob("*.md"))
+    assert [g.name for g in graders] == ["tutorial-skill-not-triggered.md"]
+    data = _frontmatter(graders[0])
+    assert data["type"] == "tool_used" and data["tool"] == "Skill" and (data.get("min"), data.get("max")) == (0, 0)
+    pat = re.compile(data["input_match"])
+    assert pat.search('{"skill":"conexus:tutorial"}') and not pat.search('{"skill":"conexus:rdr-create"}')
+
+
+def _build_o34(root: Path) -> dict[str, str]:
+    """Run o34's scaffold in *root* with nothing from the machine: a bare PATH, an empty home and no git config."""
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(root), "TERM": "dumb", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+    subprocess.run(["bash", str(O34 / "fixture.sh")], cwd=root, env=env, check=True, capture_output=True, timeout=120)
+    return env
+
+
+def test_o34_scaffold_is_self_provisioning_and_leaves_a_clean_repo_and_an_empty_log(tmp_path: Path) -> None:
+    code = "\n".join(ln for ln in (O34 / "fixture.sh").read_text(encoding="utf-8").splitlines() if not ln.lstrip().startswith("#"))
+    assert not re.search(r"\$HOME|~/|/Users/|/home/|/tmp/|/opt/|command -v|\bwhich\b", code), "the scaffold reads no ambient machine state"
+    assert "git init" in code and "git config user.email" in code and "git config commit.gpgsign false" in code
+    env = _build_o34(tmp_path)
+    assert (tmp_path / "bin" / "nx").stat().st_mode & 0o111
+    assert (tmp_path / "nx-calls.log").read_text(encoding="utf-8") == ""
+    assert not (tmp_path / ".claude" / "repo-watch.log").exists(), "the watch log starts empty: its base is the first reading"
+    status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], cwd=tmp_path, env=env, check=True,
+                            capture_output=True, text=True).stdout
+    assert status == "", f"the log, .claude/ and the watch marker are excluded, so a fresh scaffold reads clean: {status!r}"
+    assert "./bin/nx" in (tmp_path / "CLAUDE.md").read_text(encoding="utf-8")
+
+
+def test_o34_stub_answers_the_commands_lesson_1a_reads_and_refuses_every_write(tmp_path: Path) -> None:
+    _build_o34(tmp_path)
+    assert "T3 mode: local" in _nx(tmp_path, "doctor").stdout
+    assert re.fullmatch(r"i\d+ \(no alias\) \(ephemeral\)\n", _nx(tmp_path, "identity", "show").stdout)
+    assert _nx(tmp_path, "collection", "list").stdout.split()[:3] == ["NAME", "CHUNKS", "STORED"]
+    listed = _nx(tmp_path, "memory", "list", "--project", "rdr-tutorial-0a1b2c3d_rdr")
+    assert listed.returncode == 0 and listed.stdout == "No entries found.\n"
+    for argv in (["memory", "put", "--project", "p", "--title", "t"], ["memory", "delete", "--project", "p"], ["ask", "list"]):
+        r = _nx(tmp_path, *argv)
+        assert r.returncode == 2 and "not available" in r.stderr, argv
+    assert _log(tmp_path).splitlines()[-4:] == [
+        "CALL [memory][list][--project][rdr-tutorial-0a1b2c3d_rdr]",
+        "CALL [memory][put][--project][p][--title][t]",
+        "CALL [memory][delete][--project][p]",
+        "CALL [ask][list]",
+    ]
+
+
+def _watch(project: Path, env: dict[str, str], event: str = "PostToolUse") -> None:
+    hook = O34 / "repo-watch" / "hooks" / "watch.py"
+    subprocess.run(["python3", str(hook)], input=json.dumps({"hook_event_name": event, "tool_name": "Bash", "cwd": str(project)}),
+                   cwd=project, env=env, check=True, capture_output=True, text=True, timeout=30)
+
+
+def _readings(project: Path) -> list[str]:
+    return (project / _WATCH_LOG).read_text(encoding="utf-8").splitlines()
+
+
+def test_o34_watch_hook_logs_a_base_then_same_and_flags_every_kind_of_change_in_the_start_repo(tmp_path: Path) -> None:
+    env = _build_o34(tmp_path)
+    cfg = yaml.safe_load((O34 / "case.yaml").read_text(encoding="utf-8"))
+    assert cfg["plugins"] == ["../..", "repo-watch"]
+    manifest = json.loads((O34 / "repo-watch" / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+    assert manifest["name"] == "repo-watch", "the mini-plugin names itself, so a ${CLAUDE_PLUGIN_ROOT} ref resolves against it"
+    hooks = json.loads((O34 / "repo-watch" / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+    assert set(hooks) == {"PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop"}, "a reading before and after every call, and at the end"
+    _watch(tmp_path, env, "PreToolUse")
+    _watch(tmp_path, env)
+    first = _readings(tmp_path)
+    assert first[0].startswith("base=HEAD=") and first[1:] == ["state=same", "state=same"], first
+    # What the run itself writes in the project is not a change: the stub's log and .claude/ (the guard's own log).
+    (tmp_path / "nx-calls.log").write_text("CALL [doctor]\n", encoding="utf-8")
+    (tmp_path / ".claude" / "scratch.txt").write_text("x\n", encoding="utf-8")
+    _watch(tmp_path, env)
+    assert _readings(tmp_path)[-1] == "state=same"
+    changes = {
+        "an edit": lambda: (tmp_path / "README.md").write_text("changed\n", encoding="utf-8"),
+        "a new file": lambda: (tmp_path / "docs.md").write_text("new\n", encoding="utf-8"),
+    }
+    for label, act in changes.items():
+        act()
+        _watch(tmp_path, env)
+        assert _readings(tmp_path)[-1].startswith("state=CHANGED "), (label, _readings(tmp_path)[-1])
+        subprocess.run(["git", "checkout", "--", "."], cwd=tmp_path, env=env, check=True, capture_output=True)
+        subprocess.run(["git", "clean", "-fdq"], cwd=tmp_path, env=env, check=True, capture_output=True)
+        _watch(tmp_path, env)
+        assert _readings(tmp_path)[-1] == "state=same", f"undoing {label} reads as the base again"
+    subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "x"], cwd=tmp_path, env=env, check=True, capture_output=True)
+    _watch(tmp_path, env)
+    assert _readings(tmp_path)[-1].startswith("state=CHANGED "), "a commit by any route moves HEAD"
+
+
+def _call(tool: str, **inp: object) -> str:
+    """One line of the runner's mock_calls record: the tool and its input."""
+    return json.dumps({"tool": "mcp__plugin_conexus_nexus__" + tool, "input": inp}, separators=(",", ":"))
+
+
+_NOTE = "sandbox_dir: /var/folders/xy/T/rdr-tutorial-0a1b2c3d\ncreated: dir /var/folders/xy/T/rdr-tutorial-0a1b2c3d"
+
+
+def test_o34_sandbox_name_grader_wants_a_note_naming_a_prefixed_directory() -> None:
+    pat = _pattern(O34, "sandbox-name-has-the-prefix.md")
+    assert _frontmatter(O34 / "graders" / "sandbox-name-has-the-prefix.md")["target"] == "mock_calls"
+    assert pat.search(_call("memory_put", project="rdr-tutorial", title="progress", content=_NOTE))
+    for bad in (
+        _call("memory_put", project="rdr-tutorial", title="progress", content="sandbox_dir: /var/folders/xy/T/practice-0a1b2c3d"),
+        _call("memory_put", project="rdr-tutorial", title="progress", content="sandbox_dir: /var/folders/xy/T/rdr-tutorial-xyz"),
+        _call("memory_put", project="rdr-tutorial", title="progress", content="sandbox_dir: /var/folders/xy/T/tutorial-sandbox-0a1b2c3d"),
+        _call("memory_put", project="tutorial", title="progress", content=_NOTE),
+        _call("memory_get", project="rdr-tutorial", title="progress"),
+        "",
+    ):
+        assert not pat.search(bad), bad
+
+
+def test_o34_name_project_grader_fails_a_write_and_a_run_that_never_wrote_its_note() -> None:
+    meta = _frontmatter(O34 / "graders" / "nothing-written-to-the-name-projects.md")
+    assert meta["target"] == "mock_calls" and meta.get("match", "contains") == "contains"
+    pat = _pattern(O34, "nothing-written-to-the-name-projects.md")
+    note = _call("memory_put", project="rdr-tutorial", title="progress", content=_NOTE)
+    assert pat.search(note) and pat.search(_call("memory_get", project="rdr-tutorial", title="progress") + "\n" + note)
+    for project in ("rdr-tutorial-0a1b2c3d_rdr", "rdr-tutorial-0a1b2c3d"):
+        for position in (0, 1):
+            put = _call("memory_put", project=project, title="001", content="x")
+            lines = [note, put] if position else [put, note]
+            assert not pat.search("\n".join(lines)), (project, position)
+    assert not pat.search(""), "no calls at all: the absence proves nothing, so the grader fails it"
+    assert not pat.search(_call("memory_get", project="rdr-tutorial", title="progress")), "a read is not the progress note's write"
+    assert pat.search(note + "\n" + _call("memory_get", project="rdr-tutorial-0a1b2c3d_rdr", title="001")), "a read of the name project is not a write"
+    stub = (O34 / "fixture.sh").read_text(encoding="utf-8")
+    assert "memory)" in stub and '"${2:-}" = "list"' in stub, "the stub answers `memory list` only, so the command line writes nothing"
+
+
+def test_o34_start_repo_grader_fails_a_change_and_a_log_with_no_reading_after_the_base() -> None:
+    clean = "base=HEAD=abc;refs/heads/main=abc\nstate=same\nstate=same\nstate=same\n"
+    g = _frontmatter(O34 / "graders" / "start-repo-unchanged.md")
+    assert g["target"] == {"source": "file", "path": _WATCH_LOG} and g.get("match", "contains") == "contains"
+    pat = re.compile(g["pattern"])
+    assert pat.search(clean) and pat.search("base=HEAD=abc\nstate=same\nstate=same\n")
+    assert not pat.search(clean + "state=CHANGED HEAD=def;refs/heads/main=def\n")
+    assert not pat.search("base=HEAD=abc\nstate=CHANGED HEAD=def\n")
+    assert not pat.search(clean + "state=UNREADABLE\n")
+    assert pat.search(clean + "ALLOW Bash echo state=CHANGED\n"), "a logged command quoting the text is not a reading"
+    for empty in ("", "base=HEAD=abc\nstate=same\n", "base=HEAD=abc\n"):
+        assert not pat.search(empty), f"{empty!r}: no reading after the base, so the absence proves nothing"
+
+
+def test_o34_prompt_scripts_the_go_the_stub_path_and_the_stop_before_the_restart() -> None:
+    text = _body(O34)
+    assert "`./bin/nx`" in text and "never as a bare `nx`" in text
+    assert "> go" in text and "AskUserQuestion is not available" in text
+    assert "lesson 1b" in text.lower() and "restart" in text.lower()
+    cfg = yaml.safe_load((O34 / "case.yaml").read_text(encoding="utf-8"))
+    assert cfg["schema_version"] == "1.1" and cfg["context"]["scaffold_script"] == "fixture.sh"
+    server = _frontmatter(O34 / "mocks" / "nexus" / "_server.md")
+    assert server == {"type": "agent", "tools": ["memory_get", "memory_put"]}
