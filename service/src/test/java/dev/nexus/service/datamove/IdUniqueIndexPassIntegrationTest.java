@@ -378,7 +378,8 @@ class IdUniqueIndexPassIntegrationTest extends DataMoveIntegrationBase {
     void theCatalogDocumentsIdIndexesAreBuiltWithTheNameIndexesPredicates_andGate3RequiresThem() {
         assertThat(IdUniqueIndexPass.SPECS.stream().map(IdUniqueIndexPass.Spec::index))
             .contains("idx_catalog_documents_collection_id_live", "idx_catalog_documents_collection_id_sensitive_live");
-        assertThat(IdUniqueIndexPass.allValid(ctx())).as("premise: neither index exists, so gate 3 does not read true").isFalse();
+        assertThat(PgCatalogProbes.indexExists(ctx(), "nexus", "idx_catalog_documents_collection_id_live")).as("premise: not built yet").isFalse();
+        assertThat(PgCatalogProbes.indexExists(ctx(), "nexus", "idx_catalog_documents_collection_id_sensitive_live")).as("premise: not built yet").isFalse();
 
         var r = pass(new BootWorkRegistry(Clock.systemUTC()), true).runOnce();
 
@@ -450,7 +451,7 @@ class IdUniqueIndexPassIntegrationTest extends DataMoveIntegrationBase {
         assertThat(spec.table()).isEqualTo("topic_assignments");
         assertThat(spec.unique()).as("plain, as its name twin is").isFalse();
         assertThat(spec.optional()).as("topic_assignments is never absent").isFalse();
-        assertThat(IdUniqueIndexPass.allValid(ctx())).as("premise: the twin does not exist, so the census does not read true").isFalse();
+        assertThat(PgCatalogProbes.indexExists(ctx(), "nexus", twin)).as("premise: the twin is not built yet").isFalse();
 
         var r = pass(new BootWorkRegistry(Clock.systemUTC()), true).runOnce();
 

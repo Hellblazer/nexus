@@ -160,7 +160,8 @@ public final class IdUniqueIndexPass implements AutoCloseable {
         Spec.support("topic_assignments", "idx_ta_tenant_source_collection_id", "tenant_id, source_collection_id", false),
         // the id twin of idx_ta_tenant_by_source (tenant_id, assigned_by, source_collection), which goes with the name column at P4.1 step 2 (RDR-229 P4.1 step 0, A1, linda's
         // ruling 2026-12-05): GET /v1/taxonomy/projection_counts groups the 'projection' rows by collection and reads these three columns only, an index-only scan
-        // here and a seq scan of topic_assignments without it. Not a foreign key's supporting index: the one above is.
+        // here and a seq scan of topic_assignments without it. Not a foreign key's supporting index: the one above is. The pass builds it at run time by
+        // CREATE INDEX CONCURRENTLY after boot, with no write lock; gate 3 waits for it; its duration on the cloud is unmeasured (a Phase R item).
         Spec.support("topic_assignments", "idx_ta_tenant_by_source_id", "tenant_id, assigned_by, source_collection_id", false),
         Spec.support("topics", "idx_topics_tenant_collection_id", "tenant_id, collection_id", false),
         Spec.support("document_highlights", "idx_doc_highlights_collection_id", "tenant_id, collection_id", false),
