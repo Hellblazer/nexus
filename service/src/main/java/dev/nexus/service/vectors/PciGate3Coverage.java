@@ -9,6 +9,7 @@ import dev.nexus.service.vectors.PciCatalog.Index;
 import dev.nexus.service.vectors.PciCatalog.Leaf;
 import dev.nexus.service.db.PgSession;
 import org.jooq.DSLContext;
+import org.jooq.Field;
 import org.jooq.impl.DSL;
 import org.jooq.impl.SQLDataType;
 import org.slf4j.Logger;
@@ -197,8 +198,11 @@ final class PciGate3Coverage implements CompletionCheck.Gate3Source {
         bindTenant(ctx, tenant);
         try {
             Map<String, Reg> out = new HashMap<>();
-            ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.COLLECTION_ID, CATALOG_COLLECTIONS.LIFECYCLE_STATE,
-                    CATALOG_COLLECTIONS.SUPERSEDED_BY)
+            // RDR-229 P4.0 stage B (nexus-p2m1x.34): a tombstone is read as one by superseded_by_id once superseded_by is gone (P4.1 step 5 drops
+            // it) or its CHECK is VALID behind the latch (the two then agree); before that, by superseded_by as before. Untyped fields: the
+            // generated column of the dropped name would raise 42703 on a store past the drop.
+            Field<Object> superseded = DSL.field(DSL.name(CompletionCheck.registryIdOnly(ctx) ? "superseded_by_id" : "superseded_by"));
+            ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.COLLECTION_ID, CATALOG_COLLECTIONS.LIFECYCLE_STATE, superseded)
                 .from(CATALOG_COLLECTIONS)
                 .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))   // required: the admin role may read every tenant's rows
                 .and(CATALOG_COLLECTIONS.EMBEDDING_MODEL.eq(model))
@@ -206,7 +210,7 @@ final class PciGate3Coverage implements CompletionCheck.Gate3Source {
                 .forEach(r -> {
                     if (r.value2() != null) {
                         out.put(r.value1(), new Reg(r.value1(), r.value2(), "live".equals(r.value3()),
-                            r.value4() != null && !r.value4().isEmpty()));
+                            r.value4() != null && !r.value4().toString().isEmpty()));
                     }
                 });
             return out;

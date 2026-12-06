@@ -8,7 +8,7 @@ package dev.nexus.service.datamove;
  * serving path, and its completion check, floor and index passes run over the post-drop schemas. An engine without it fails with 42703 on the first
  * statement that names a dropped column, so the drop must never register on one.
  *
- * <p>Set by the commit that finishes stage B. It is {@code false} on any build where a read of a drop-list column remains, and
+ * <p>Set by the merge commit that lands the last stage B package. It is {@code false} on any build where a read of a drop-list column remains, and
  * {@code Rdr229NamePathRetiredPinTest} (stage B's pin) holds the value to the census: it fails while this is {@code true} and a name-column read
  * remains. Read through {@link #present()}, so a caller compiled against an older value never holds an inlined copy (as {@code IdReaders}).
  */
@@ -16,8 +16,11 @@ public final class NamePathRetired {
 
     private NamePathRetired() { }
 
-    /** True once this engine's readers and completion check work on the post-drop schemas (stage B, nexus-p2m1x.34). */
-    public static final boolean PRESENT = true;
+    /**
+     * True once this engine's readers and completion check work on the post-drop schemas (stage B, nexus-p2m1x.34). False until the merge commit that
+     * lands every stage B package flips it: one package's branch cannot say the others have landed.
+     */
+    public static final boolean PRESENT = false;
 
     /** {@link #PRESENT}, read through a method. */
     public static boolean present() {

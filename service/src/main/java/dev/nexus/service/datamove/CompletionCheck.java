@@ -1160,6 +1160,17 @@ public final class CompletionCheck {
     }
 
     /**
+     * {@link #registryIdOnly(DSLContext, Set)} for a reader outside this package (the PCI reconciler's registry reads, RDR-229 P4.0 stage B,
+     * nexus-p2m1x.34), which has no table census: the registry is taken as present, the latch row is looked for by one {@code to_regclass}.
+     * Read on the reader's own session, per registry read.
+     */
+    public static boolean registryIdOnly(DSLContext ctx) {
+        boolean latchTable = Boolean.TRUE.equals(ctx.select(DSL.field(DSL.function("to_regclass", Object.class,
+            DSL.val("nexus.rdr229_gate_latch")).isNotNull())).fetchOne(0, Boolean.class));
+        return registryIdOnly(ctx, latchTable ? Set.of(REGISTRY_TABLE, "rdr229_gate_latch") : Set.of(REGISTRY_TABLE));
+    }
+
+    /**
      * Whether registry reads go by {@code superseded_by_id} alone (RDR-229 P4.0 stage B, design section 6 B3): when {@code superseded_by} is gone,
      * or when gate 3 has latched and {@value #SUPERSEDED_BY_CHECK} is VALID, which makes {@code superseded_by_id IS NULL} exactly
      * {@code superseded_by = ''}. Before both hold the two-column form stays.
@@ -1185,7 +1196,8 @@ public final class CompletionCheck {
         return Boolean.TRUE.equals(checkValidated) && readLatch(ctx, tables, GATE3).isPresent();
     }
 
-    static boolean columnExists(DSLContext ctx, String table, String column) {
+    /** Whether {@code nexus.<table>.<column>} exists (a dropped column does not count). */
+    public static boolean columnExists(DSLContext ctx, String table, String column) {
         var a = DSL.table(DSL.name("pg_catalog", "pg_attribute")).as("a");
         var c = DSL.table(DSL.name("pg_catalog", "pg_class")).as("c");
         var n = DSL.table(DSL.name("pg_catalog", "pg_namespace")).as("n");

@@ -2,11 +2,13 @@
 // Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 package dev.nexus.service.vectors;
 
+import dev.nexus.service.datamove.CompletionCheck;
 import dev.nexus.service.datamove.Gate3;
 import dev.nexus.service.db.PgSession.PciSettings;
 import dev.nexus.service.vectors.PciCatalog.Leaf;
 import dev.nexus.service.vectors.PciReconcilePlanner.RegistryRow;
 import org.jooq.DSLContext;
+import org.jooq.Field;
 import org.jooq.exception.DataAccessException;
 import org.jooq.impl.DSL;
 import org.slf4j.Logger;
@@ -128,6 +130,11 @@ final class PciIdBuilds {
         if (checksValidated(tx)) {
             return Set.of();
         }
+        if (!CompletionCheck.columnExists(tx, "chunks", "collection")) {
+            // RDR-229 P4.0 stage B (nexus-p2m1x.34): P4.1's step 2 dropped the name column, and the CHECKs on it went with it. The id is the only
+            // identity a row has left, so no row can be "a name beside a null id"; a probe by name would raise 42703 and hold every id build back.
+            return Set.of();
+        }
         Set<String> out = new HashSet<>();
         for (RegistryRow row : candidates) {
             try {
@@ -183,12 +190,15 @@ final class PciIdBuilds {
      * not filtered by row-level security, and another tenant's live row of the same name would mask this leaf's NOT_IN_REGISTRY drop.
      */
     static List<RegistryRow> registry(DSLContext tx, String tenant, String model) {
-        return tx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.LIFECYCLE_STATE,
-                CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.COLLECTION_ID)
+        // RDR-229 P4.0 stage B (nexus-p2m1x.34): by superseded_by_id once superseded_by is gone or its CHECK is VALID behind the latch (see
+        // PciGate3Coverage#registry); the planner reads the value only as empty or not, so the id's text stands for the name's.
+        boolean idOnly = CompletionCheck.registryIdOnly(tx);
+        Field<Object> superseded = DSL.field(DSL.name(idOnly ? "superseded_by_id" : "superseded_by"));
+        return tx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.LIFECYCLE_STATE, superseded, CATALOG_COLLECTIONS.COLLECTION_ID)
             .from(CATALOG_COLLECTIONS)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))
             .and(CATALOG_COLLECTIONS.EMBEDDING_MODEL.eq(model))
-            .fetch(r -> new RegistryRow(r.value1(), r.value2(), r.value3(), r.value4()));
+            .fetch(r -> new RegistryRow(r.value1(), r.value2(), r.value3() == null ? null : r.value3().toString(), r.value4()));
     }
 
     /**
