@@ -429,7 +429,8 @@ final class PciReindexPhase {
      * the collection would scan: put the index back at what it had, the anchor's earlier {@code build} or, when the anchor held
      * none, the build's own parameters ({@link PciRedRemedy#DEFAULTS}), with the same {@code ALTER INDEX} and
      * {@code REINDEX CONCURRENTLY} the remedy used, and re-measure. The engine does not read reloptions, so "what it had" is what
-     * the anchor says; an index someone built at other parameters comes back at the defaults.
+     * the anchor says; an index someone built at other parameters comes back at the defaults. The retry after a rollback that did not land
+     * ({@link #retryRollback}) passes no prior build, because the rebuild's anchor replaced it, so it always restores the defaults, (16,64).
      *
      * <p>Green is cured and nothing is held (a fresh graph at the earlier numbers reads green: more likely build variance than a
      * weaker graph curing it). Anything else ends held as {@code red_unfixed} with the reason {@code rebuild_unused_rolled_back},

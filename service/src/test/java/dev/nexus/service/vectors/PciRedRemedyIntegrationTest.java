@@ -406,7 +406,7 @@ class PciRedRemedyIntegrationTest extends PciIdIndexSupport {
     }
 
     /**
-     * What an index put back at (16,64) or (16,100) on this fixture reads: green on most builds, red on a few (the graph build
+     * What an index put back at (16,64) or (16,100) on this fixture reads: usually green, red in one run observed (the graph build
      * varies, 2 queries of 10 read red in one run of several). Either way the planner uses it, so it is measured, and a red read is
      * held with the rollback's reason; what a test must not see is {@code unmeasured}, the planner still skipping it.
      */
@@ -426,7 +426,7 @@ class PciRedRemedyIntegrationTest extends PciIdIndexSupport {
      * The shipped default (nexus-enew7): no override, so {@link PciRedRemedyPolicy#REMEDY} is in force. An index that stays red after
      * its REINDEX is rebuilt once at the policy's (32,200). This fixture's 8000 rows are too few for the planner to use an index of m
      * 20 or more (see {@link #STRONG}), so the re-measure reads {@code unmeasured index_not_used} and the rebuild is rolled back to the
-     * build's own (16,64), which on this fixture reads green on most builds (cured, nothing held) and red on a few (held with the reason). Three REINDEXes are counted, each one a REINDEX: the
+     * build's own (16,64), which on this fixture usually reads green (cured, nothing held) and was red in one run observed (held with the reason). Three REINDEXes are counted, each one a REINDEX: the
      * red-canary one, the rebuild, the rollback. Whether (32,200) cures is not asserted here; the (16,100) test below does that for a
      * target the planner uses at this size.
      */
@@ -451,7 +451,7 @@ class PciRedRemedyIntegrationTest extends PciIdIndexSupport {
         assertThat(anchor.buildParams()).as("the anchor records no build: the rollback restored what it had").isNull();
         assertThat(anchor.origin()).isEqualTo(PciCatalog.ORIGIN_BUILT);
         assertThat(anchor.exactRoute()).as("REBUILD records no route").isNull();
-        assertRolledBackAndMeasured(fx);   // (16,64) reads green here on most builds: cured, nothing held; a red build is held
+        assertRolledBackAndMeasured(fx);   // (16,64) usually reads green here: cured, nothing held; a red build is held
         assertThat(logged("pci_red_remedied remedy=rebuild_rolled_back")).isEqualTo(fx.latest().state() == State.GREEN ? 1 : 0);
 
         // maintenance.reindexes and last_reindex_at count every REINDEX the engine finished: the red-canary one, the rebuild, the rollback
