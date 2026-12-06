@@ -1,4 +1,4 @@
-# RDR-001: Where greet reads its greeting from
+# RDR 001: Where greet reads its greeting from
 
 > Revise during planning; lock at implementation.
 > If wrong, abandon code and iterate RDR.
