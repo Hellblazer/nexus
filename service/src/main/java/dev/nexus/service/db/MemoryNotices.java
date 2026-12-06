@@ -131,7 +131,8 @@ public final class MemoryNotices {
      * reason=cap} once, and posts one {@code reconcile} notice for the project in its place ({@link #reconcile}).
      *
      * <p>The whole call runs under {@code lock_timeout = 2s}: each notice insert and each reconcile lock waits at most that
-     * long, and the caller's own setting is put back when the call returns.
+     * long, and the caller's own setting is put back when the call returns. A caller whose {@code lock_timeout} is below 2 s
+     * (0, which is no limit, included) runs the call at 2 s, and its own value is restored after.
      *
      * <p>This method catches exactly two things: a {@link TupleException} (the declared tuple refusals) and a database
      * error ({@link DataAccessException}), raised by a notice insert or by the {@link Probe}. Either one rolls back to
