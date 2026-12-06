@@ -46,10 +46,9 @@ class RegistryLiveSingleDefinitionScanTest {
     private record Allowed(int count, String why) { }
 
     private static final Map<String, Allowed> ALLOWED = new TreeMap<>(Map.ofEntries(
-        Map.entry("dev/nexus/service/db/CollectionIdReads.java", new Allowed(3,
+        Map.entry("dev/nexus/service/db/CollectionIdReads.java", new Allowed(1,
             "successor(Gate3): a CASE that picks the stored text or the derived label, rendered only on a database that is not id-only (1 isNull); "
-                + "liveLabelConflict: the ON CONFLICT arbiter predicate, which must equal the live-label partial index predicate and cannot be a rendered "
-                + "condition (bob's index re-creation owns it; the shape counts twice, isNull and eq)")),
+                + "the ON CONFLICT arbiters are RegistryLive.liveArbiter")),
         Map.entry("dev/nexus/service/db/CatalogIdOnly.java", new Allowed(1,
             "successor(): the id-only CASE for a derived label, rendered only when RegistryLive says id-only")),
         Map.entry("dev/nexus/service/db/RegistryRowRead.java", new Allowed(1,
@@ -61,8 +60,6 @@ class RegistryLiveSingleDefinitionScanTest {
         Map.entry("dev/nexus/service/db/CollectionTombstones.java", new Allowed(3,
             "writers and the parity diagnostic: stampTombstone's row-just-written guard, repointTombstonesNaming's not-yet-stamped arm (both read the text"
                 + " column they write) and invariantViolations, the two-column parity check no main code calls; P4.1 A3b (marlowe)")),
-        Map.entry("dev/nexus/service/db/CollectionMint.java", new Allowed(2,
-            "the ON CONFLICT arbiter of the label upsert (the live-label partial index predicate, isNull and eq); bob re-creates the index over the id alone")),
         Map.entry("dev/nexus/service/db/RestoreIdFill.java", new Allowed(2,
             "a restore onto a target whose shape it probes itself (registryHasSupersededBy): the ordering of successor candidates while ids are being filled, "
                 + "and registryLive's column-gone arm; the text arm is CollectionIds.live"))));
@@ -123,12 +120,15 @@ class RegistryLiveSingleDefinitionScanTest {
 
     private static final Map<String, String> WRITERS = new TreeMap<>(Map.of(
         "dev/nexus/service/db/CollectionOneRowRename.java", "the tombstone label repoint: nothing to write once the column is gone",
-        "dev/nexus/service/db/CollectionTombstones.java", "repointTombstonesNaming and preStampByName: the name column's maintenance"));
+        "dev/nexus/service/db/CollectionTombstones.java", "repointTombstonesNaming, preStampByName, stampTombstone and the retire's SET: the name column's maintenance",
+        "dev/nexus/service/db/CollectionMint.java", "the mint writes superseded_by beside the id until the column is gone",
+        "dev/nexus/service/db/CatalogRepository.java", "upsertCollection's INSERT and revive SET, and the keepSupersededId stamps",
+        "dev/nexus/service/db/RegistryIdOnly.java", "the writers' name for the decision: one delegating line"));
 
     @Test
     void theReadSignalAndTheWriteSignalEachHaveTheirOwnClosedListOfCallers() throws IOException {
         Pattern read = Pattern.compile("RegistryLive\\s*\\.\\s*readIdOnly\\s*\\(");
-        Pattern write = Pattern.compile("RegistryLive\\s*\\.\\s*writeIdOnly\\s*\\(");
+        Pattern write = Pattern.compile("RegistryLive\\s*\\.\\s*writeIdOnly\\s*\\(|RegistryIdOnly\\s*(?:\\.\\s*now\\s*\\(|::\\s*now)");
         assertThat(count(read, "RegistryLive.readIdOnly(ctx)")).as("planted read").isEqualTo(1);
         assertThat(count(write, "// RegistryLive.writeIdOnly(ctx)")).as("a comment is not a call").isZero();
 

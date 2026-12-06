@@ -204,8 +204,7 @@ public final class CollectionMint {
                         // AND lifecycle_state <> 'quarantine') and the id-only one P4.1 builds (superseded_by_id IS NULL AND ...): an
                         // ON CONFLICT predicate needs only to imply the index's own, so the one statement infers its arbiter on either
                         // index (linda 2026-11-23; pinned by Rdr229P35cSharedLabelAndHistoryTest on the id-only index).
-                        .where(CATALOG_COLLECTIONS.SUPERSEDED_BY.eq(DSL.inline(""))
-                            .and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull())
+                        .where(RegistryLive.liveArbiter()
                             .and(CATALOG_COLLECTIONS.LIFECYCLE_STATE.ne(DSL.inline("quarantine"))))
                         .doNothing().execute());
                 } catch (DataAccessException e) {

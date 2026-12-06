@@ -191,7 +191,7 @@ public final class CollectionIdReads {
      * tombstone's label still conflicts there.
      */
     static Condition liveLabelConflict() {
-        return CATALOG_COLLECTIONS.SUPERSEDED_BY.eq(DSL.inline("")).and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull());
+        return RegistryLive.liveArbiter();
     }
 
     /**

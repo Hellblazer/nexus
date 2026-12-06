@@ -318,6 +318,26 @@ public final class RegistryLive {
         });
     }
 
+    /**
+     * The inference predicate of the registry's {@code ON CONFLICT} upserts (the live-label and live-tuple partial unique indexes), in the form the
+     * database can run. It is not {@link #of}: an inference predicate must imply the predicate of an index that exists, and that index changes only
+     * with the column. Before the drop it is {@code superseded_by = '' AND superseded_by_id IS NULL}, which implies the index over {@code superseded_by = ''}
+     * (catalog-053-1) and the one over the id; once {@code superseded_by} is gone (P4.1 re-creates the indexes over {@code superseded_by_id IS NULL} in the
+     * same changeset) it is {@code superseded_by_id IS NULL}, the column's name being an error ({@code 42703}) in the statement otherwise. The
+     * writer's signal ({@link #writeIdOnly}), not the reader's: a latched database with the column still there still has the old index. Inlined,
+     * no bind value, as an inference predicate must be provable at parse time.
+     */
+    public static Condition liveArbiter() {
+        return CustomCondition.of(ctx -> {
+            if (!(ctx instanceof RenderContext)) {
+                return;
+            }
+            ctx.visit(form(ctx.configuration(), true) == Form.NO_COLUMN
+                ? CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull()
+                : CATALOG_COLLECTIONS.SUPERSEDED_BY.eq(DSL.inline("")).and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull()));
+        });
+    }
+
     /** {@link #of(CatalogCollections)} over the registry table itself. */
     public static Condition ofRegistry() {
         return of(CATALOG_COLLECTIONS);
