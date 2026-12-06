@@ -69,6 +69,10 @@ final class PciCanary implements PciCanarySchedule.Runner {
          */
         CollectionSelector selector(dev.nexus.service.datamove.Gate3 latched, dev.nexus.service.db.TenantScope scope) {
             if (collectionId == null) {
+                // read at statement time: a target built before the latch and run after it must not reach the name plain_search (RDR-229 P4.1)
+                if (latched.holds()) {
+                    throw new IllegalStateException("a name-predicate index target is retired once gate 3 has latched (index " + index + ")");
+                }
                 return CollectionSelector.byName(List.of(collection));
             }
             CollectionSelector sel = CollectionSelector.of(latched, scope, tenant, collection);
