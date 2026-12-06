@@ -348,7 +348,15 @@ public final class QuarantineOrigin {
      * @return sibling name to rows deleted, for the siblings that lost rows, in name order
      */
     static Map<String, Integer> deleteRowsOf(DSLContext ctx, String tenant, String origin, Gate3 gate3) {
-        Condition rows = rowsOf(tenant, origin, null, gate3);
+        return deleteRowsOf(ctx, tenant, origin, gate3, null);
+    }
+
+    /**
+     * {@link #deleteRowsOf(DSLContext, String, String, Gate3)} for the origin row the delete acts on, named by id (RDR-229 P4.1 A5): a retired source
+     * whose label a new live row now bears must not take that row's quarantine rows with it. Null finds the origin by label, as before.
+     */
+    static Map<String, Integer> deleteRowsOf(DSLContext ctx, String tenant, String origin, Gate3 gate3, Long originIdKnown) {
+        Condition rows = rowsOf(tenant, origin, null, gate3, originIdKnown);
         Map<String, Integer> out = new LinkedHashMap<>();
         for (Sibling sib : siblingsHolding(ctx, rows)) {
             String sibling = sib.label();

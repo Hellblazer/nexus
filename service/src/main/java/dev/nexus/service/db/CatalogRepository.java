@@ -10309,13 +10309,25 @@ public final class CatalogRepository {
      * row read: {@link #collRow}'s 9 keys plus {@code lifecycle_state} (10, RDR-229 P2.5).
      */
     public Map<String, Object> getCollection(String tenant, String name) {
+        return collectionRow(tenant, CATALOG_COLLECTIONS.NAME.eq(name));
+    }
+
+    /**
+     * {@link #getCollection} of the registry row {@code id}, retired or not (RDR-229 P4.1 A5): a caller that holds the id (a re-embed job's source) must
+     * not resolve its label, which a new live row can bear once step 5 lets a registration reuse it. Null when no row has the id.
+     */
+    public Map<String, Object> getCollectionById(String tenant, long id) {
+        return collectionRow(tenant, CATALOG_COLLECTIONS.COLLECTION_ID.eq(id));
+    }
+
+    private Map<String, Object> collectionRow(String tenant, Condition match) {
         return tenantScope.withTenant(tenant, ctx -> {
             var r = ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID, CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
                                CATALOG_COLLECTIONS.DISPLAY_NAME,
                                CollectionIdReads.successor(gate3), F_COL_SUPAT, F_COL_CRTAT,
                                CATALOG_COLLECTIONS.ASPECTS_ENABLED, CATALOG_COLLECTIONS.COLLECTION_ID,
                                CATALOG_COLLECTIONS.SUPERSEDED_BY_ID)
-                       .from(CATALOG_COLLECTIONS).where(CATALOG_COLLECTIONS.NAME.eq(name))
+                       .from(CATALOG_COLLECTIONS).where(match)
                        .orderBy(CollectionIdReads.liveFirst()).limit(1).fetchOne();
             return r != null ? collRowWithAspects(r.value1(), r.value2(), r.value3(), r.value4(), r.value5(),
                                         r.value6(), r.value7(), r.value8(), r.value9(), r.value10(),
@@ -10538,6 +10550,15 @@ public final class CatalogRepository {
         return deleteCollection(tenant, name, keepQuarantine, collectionId, true);
     }
 
+    /**
+     * The re-embed runner's delete of its source, by the {@code source_collection_id} its job row carries (RDR-229 P4.1 A5). The source is superseded
+     * by then, and from step 5 its label can be a new live collection's: the delete takes the row of that id, retired or not, and nothing the label's
+     * holder owns. Not refused for the job it belongs to ({@code refuseWhenBusy} false), as {@link #deleteCollection(String, String)} was.
+     */
+    public Map<String, Integer> deleteJobSourceById(String tenant, String name, long sourceCollectionId) {
+        return deleteCollection(tenant, name, false, sourceCollectionId, false);
+    }
+
     /** What a delete of {@code label} (or of the id the route boundary resolved to it) would do: see {@link CollectionDeletes}. */
     public CollectionDeletes.Verdict deleteVerdict(String tenant, String label, Long resolvedId) {
         return CollectionDeletes.verdict(tenantScope, tenant, label, resolvedId);
@@ -10678,7 +10699,7 @@ public final class CatalogRepository {
                 //     Without this the sibling was stranded: nothing expires rows whose origin is gone.
                 //     keepQuarantine: a caller that re-registers the same name at once (reindex) keeps them.
                 Map<String, Integer> fromSiblings = keepQuarantine || scope.matchesNothing()
-                    ? Map.of() : QuarantineOrigin.deleteRowsOf(ctx, tenant, name, gate3);
+                    ? Map.of() : QuarantineOrigin.deleteRowsOf(ctx, tenant, name, gate3, scope.id());
                 counts.put("quarantine_chunks", fromSiblings.values().stream().mapToInt(Integer::intValue).sum());
                 for (String sibling : fromSiblings.keySet()) {
                     if (!collectionHoldsContent(ctx, tenant, sibling)) {
