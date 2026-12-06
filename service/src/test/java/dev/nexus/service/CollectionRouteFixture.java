@@ -179,6 +179,7 @@ final class CollectionRouteFixture implements AutoCloseable {
             PgContainerHelper.applyProductSchema(su);
             // RDR-229 P4.1 A3b: the taxonomy writers arbitrate on the id keys alone, latched or not
             TaxonomyIdArbiterFixture.ensure(su);
+            AspectIdTwinIndexFixture.ensure(su);   // RDR-229 P4.1 A3b: the aspect writers arbitrate on the id key, built after boot, not by a changeset
         }
         try (Connection su = pg.createConnection("")) {
             su.setAutoCommit(true);
