@@ -184,7 +184,7 @@ third row of another release is a second engine that opted out.
 ## While the step-4 changesets apply
 
 The boot that applies vectors-094 drops the collection-name columns of the eleven step-4 tables one changeset at a time. A highlight insert that carries no collection
-(`HighlightNameFallback`) first probes `pg_attribute` for the name column and then writes; a `DROP COLUMN` that lands between the probe and the insert gives that one statement a
+(`HighlightNameFallback`, which arrives with the A3b branch; before it lands the highlight writers fail every time on a dropped column, which the step-4 holds forbid) first probes `pg_attribute` for the name column and then writes; a `DROP COLUMN` that lands between the probe and the insert gives that one statement a
 single 42703 (`column "collection" of relation "document_highlights" does not exist`). It is expected and harmless: the client's retry finds the column gone and writes the id alone, so
 it needs no action and no retry in the engine. Any other 42703 on a step-4 table during or after that boot is a writer that still names a dropped column: stop and report it.
 
