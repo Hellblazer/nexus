@@ -128,12 +128,18 @@ final class RestoreIdFill {
     }
 
     /** The exported tables' NAME_ID rows of the expand's list, by table, in list order. */
-    private static final Map<String, List<Pair>> PAIRS = Map.copyOf(readPairs());
+    private static final Map<String, List<Pair>> PAIRS = Map.copyOf(readPairs(true));
+
+    /**
+     * Every table's NAME_ID rows, the excluded tables' too ({@code canary_query_ring} is operational and never exported, yet its declared key names
+     * {@code collection} and becomes the id key at P4.1 step 4): what {@link #idTwin} reads, so {@link TenantExport#keyedFor} is shape-aware for it as well.
+     */
+    private static final Map<String, List<Pair>> ALL_PAIRS = Map.copyOf(readPairs(false));
 
     private RestoreIdFill() {
     }
 
-    private static Map<String, List<Pair>> readPairs() {
+    private static Map<String, List<Pair>> readPairs(boolean exportableOnly) {
         Map<String, Set<Pair>> byTable = new LinkedHashMap<>();
         try (InputStream in = RestoreIdFill.class.getResourceAsStream(LIST)) {
             if (in == null) throw new IllegalStateException("the expand's list " + LIST + " is not on the classpath");
@@ -143,7 +149,7 @@ final class RestoreIdFill {
                 String[] f = line.split("\t");
                 if (f.length != 5) throw new IllegalStateException("a row of " + LIST + " has " + f.length + " columns: " + line);
                 boolean history = "HISTORY".equals(f[4]);
-                if (!("NAME_ID".equals(f[4]) || history) || TenantExport.exportable(f[0]).isEmpty()) continue;
+                if (!("NAME_ID".equals(f[4]) || history) || (exportableOnly && TenantExport.exportable(f[0]).isEmpty())) continue;
                 byTable.computeIfAbsent(f[0], k -> new LinkedHashSet<>()).add(new Pair(f[1], f[2], history));
             }
         } catch (IOException e) {
@@ -164,7 +170,7 @@ final class RestoreIdFill {
 
     /** The id column that twins {@code nameColumn} of {@code table}, when the expand's list pairs them. */
     static java.util.Optional<String> idTwin(String table, String nameColumn) {
-        return PAIRS.getOrDefault(table, List.of()).stream().filter(p -> p.nameColumn().equals(nameColumn)).map(Pair::idColumn).findFirst();
+        return ALL_PAIRS.getOrDefault(table, List.of()).stream().filter(p -> p.nameColumn().equals(nameColumn)).map(Pair::idColumn).findFirst();
     }
 
     /**
