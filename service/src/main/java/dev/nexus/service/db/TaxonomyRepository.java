@@ -5,7 +5,6 @@ import org.jooq.Condition;
 import org.jooq.DSLContext;
 import org.jooq.Field;
 import org.jooq.JSONB;
-import org.jooq.ResultQuery;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -2098,20 +2097,13 @@ public final class TaxonomyRepository {
 
     /** Return projection count by source_collection. */
     public List<Map<String, Object>> getProjectionCountsByCollection(String tenant) {
-        return tenantScope.withTenant(tenant, ctx ->
-            projectionCountsQuery(ctx, tenant, ck())  // one reading: the grouping key and the label must agree
-               .fetch()
-               .map(r -> Map.of(
-                   "source_collection", r.get("source_collection", String.class),
-                   "count",             r.get("cnt", Integer.class))));
+        return tenantScope.withTenant(tenant, ctx -> projectionCountsQuery(ctx, tenant, ck()).fetch().map(r -> Map.of(  // ck(): one reading, key and label agree
+            "source_collection", r.get("source_collection", String.class),
+            "count",             r.get("cnt", Integer.class))));
     }
 
-    /**
-     * {@link #getProjectionCountsByCollection}'s statement under key {@code k}. Its own method so a plan test explains the product's statement, not
-     * a copy: with the id key (gate 3) it reads {@code (tenant_id, assigned_by, source_collection_id)}, the columns of
-     * {@code idx_ta_tenant_by_source_id} (IdUniqueIndexPass), the id twin of {@code idx_ta_tenant_by_source}.
-     */
-    public static ResultQuery<?> projectionCountsQuery(DSLContext ctx, String tenant, CollectionKey k) {
+    /** The statement above under key {@code k}, its own method so a plan test explains the product's statement; the id key reads idx_ta_tenant_by_source_id's columns. */
+    public static org.jooq.ResultQuery<?> projectionCountsQuery(DSLContext ctx, String tenant, CollectionKey k) {
         var sc = TOPIC_ASSIGNMENTS.SOURCE_COLLECTION;
         var scId = TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID;
         return ctx.select(k.label(tenant, sc, scId).as("source_collection"), count().as("cnt"))
