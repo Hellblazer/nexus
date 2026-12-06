@@ -196,3 +196,284 @@ def test_lesson_done_is_withheld_when_the_check_is_not_passed() -> None:
         "failed Check), or a refusal or stop"
     ) in text
     assert "lesson 1b stops" in text
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Step 2: the fixtures under rdr/fixtures/
+# ---------------------------------------------------------------------------------------------------------------------
+
+_FIX = _TUTORIAL / "rdr" / "fixtures"
+_TEMPLATE = Path(__file__).resolve().parent.parent / "conexus" / "resources" / "rdr" / "TEMPLATE.md"
+_PENDING = Path(__file__).resolve().parent.parent / "conexus" / "PENDING_RELEASE.md"
+
+_FIXTURE_FILES = [
+    "greet",
+    "vendor/split_lines",
+    "draft-001.md",
+    "lesson2-key-discoveries.md",
+    "critique-001-r1.md",
+    "critique-001-r2.md",
+    "fixture-002.md",
+    "critique-002-r1.md",
+]
+
+
+def _fx(name: str) -> str:
+    path = _FIX / name
+    assert path.is_file(), f"{path} does not exist"
+    return path.read_text(encoding="utf-8")
+
+
+def _frontmatter_of(text: str) -> list[str]:
+    """The lines from the first ``---`` through the closing ``---``, inclusive."""
+    lines = text.splitlines()
+    assert lines and lines[0] == "---", lines[:1]
+    end = lines.index("---", 1)
+    return lines[: end + 1]
+
+
+def _lesson_3_file() -> list[str]:
+    """The RDR file as it stands at lesson 3, as lines.
+
+    Assumptions (the lessons must write the same bytes; a lesson that does not breaks the critique's line numbers):
+
+    * lesson 1b leaves the frontmatter ``/conexus:rdr-create`` writes from the template, which has the template's
+      frontmatter lines (values filled, no line added or removed), then one blank line, then the shipped draft body;
+    * lesson 2 appends ``lesson2-key-discoveries.md`` verbatim after the last line of the Key Discoveries subsection,
+      which is where ``/conexus:rdr-research`` appends.
+    """
+    front = _frontmatter_of(_TEMPLATE.read_text(encoding="utf-8"))
+    body = _fx("draft-001.md").splitlines()
+    entries = _fx("lesson2-key-discoveries.md").splitlines()
+    kd = body.index("### Key Discoveries")
+    nxt = body.index("### Critical Assumptions")
+    last = max(i for i in range(kd, nxt) if body[i].strip())
+    body = body[: last + 1] + entries + body[last + 1 :]
+    return front + [""] + body
+
+
+def _section(text: str, heading: str, level: int = 2) -> str:
+    """The text under a heading, up to the next heading of the same or a higher level."""
+    lines = text.splitlines()
+    start = next(i for i, ln in enumerate(lines) if ln.startswith("#" * level + " " + heading))
+    out: list[str] = []
+    for ln in lines[start + 1 :]:
+        m = re.match(r"^(#+) ", ln)
+        if m and len(m.group(1)) <= level:
+            break
+        out.append(ln)
+    return "\n".join(out)
+
+
+_STEP_LIKE = re.compile(r"^(?:Phase|Step|Stage|Part)\b|^\d+[.:)]", re.I)
+
+
+def _step_like_count(text: str) -> int:
+    """Accept's count: in each plan section, the subheadings that start with Phase, Step, Stage or Part, or are numbered.
+
+    A plan section is a heading matching Implementation Plan, Approach, Steps or Phases; its subheadings run to the next
+    heading of the same or a higher level. Bounded this way, ``### Technical Design`` cannot be counted.
+    """
+    lines = text.splitlines()
+    total = 0
+    for i, ln in enumerate(lines):
+        m = re.match(r"^(#+) (.+)$", ln)
+        if not m or not re.search(r"implementation plan|approach|steps|phases", m.group(2), re.I):
+            continue
+        level = len(m.group(1))
+        for sub in lines[i + 1 :]:
+            sm = re.match(r"^(#+) (.+)$", sub)
+            if not sm:
+                continue
+            if len(sm.group(1)) <= level:
+                break
+            if _STEP_LIKE.match(sm.group(2).strip()):
+                total += 1
+    return total
+
+
+_LAYER_1 = [
+    ("Problem Statement", ["Enumerated gaps to close"]),
+    ("Context", ["Background", "Technical Environment"]),
+    ("Research Findings", ["Investigation", "Key Discoveries"]),
+    ("Proposed Solution", ["Approach", "Technical Design"]),
+    ("Alternatives Considered", []),
+    ("Trade-offs", ["Consequences", "Risks and Mitigations"]),
+    ("Implementation Plan", []),
+    ("Finalization Gate", []),
+]
+
+
+def _assert_layer_1(text: str) -> None:
+    """Every item of the gate skill's Layer 1 list is present and non-empty (checked from the file as it stands)."""
+    for heading, subs in _LAYER_1:
+        assert re.search(rf"^## {re.escape(heading)}$", text, re.M), heading
+        assert _section(text, heading).strip(), f"{heading} is empty"
+        for sub in subs:
+            assert _section(text, sub, 3).strip() or _section(text, sub, 4).strip(), f"{heading} / {sub} is empty"
+    alt = _section(text, "Alternatives Considered")
+    for part in ("**Pros**", "**Cons**", "**Reason for rejection**"):
+        assert part in alt, part
+    plan = _section(text, "Implementation Plan")
+    assert re.search(r"^### (?:Phase|Step|Stage) \d+", plan, re.M), "no numbered Phase/Step/Stage"
+    gate = _section(text, "Finalization Gate")
+    assert "[" not in gate.replace("[ ]", ""), "template placeholder left in the Finalization Gate"
+    assert re.search(r"^#{3,5} Gap \d+:", _section(text, "Problem Statement"), re.M)
+
+
+def test_the_fixture_files_exist() -> None:
+    missing = [n for n in _FIXTURE_FILES if not (_FIX / n).is_file()]
+    assert not missing, missing
+
+
+def test_greet_cuts_at_40_and_split_lines_does_not_touch_the_limit() -> None:
+    greet = _fx("greet")
+    assert re.search(r"\b40\b", greet) and not re.search(r"\b80\b", greet)
+    assert greet.startswith("#!")
+    split = _fx("vendor/split_lines")
+    assert not re.search(r"\b(40|80)\b", split), "the vendored helper must not name greet's limit"
+    assert "greet" not in split.lower()
+
+
+def test_the_draft_states_the_limit_two_ways() -> None:
+    body = _fx("draft-001.md")
+    assert re.search(r"cuts every greeting at 40 characters", _section(body, "Proposed Solution"))
+    plan = _section(body, "Implementation Plan")
+    assert re.search(r"cuts every greeting at 80 characters", plan)
+    # the limit appears in exactly those two sites, so the critique's Sites line is the whole set
+    assert len(re.findall(r"\b(?:40|80)\b", body)) == 2
+
+
+def test_the_draft_passes_layer_1_and_has_one_step_like_subheading() -> None:
+    body = _fx("draft-001.md")
+    _assert_layer_1(body)
+    assert _step_like_count(body) == 1
+    assert not body.startswith("---"), "the draft is body only: lesson 1b keeps the frontmatter rdr-create wrote"
+
+
+def test_the_lesson_2_entries_have_rdr_research_shape() -> None:
+    lines = _fx("lesson2-key-discoveries.md").splitlines()
+    assert len(lines) == 4
+    assert lines[0].startswith("- **✅ Verified** (spike) — ") and lines[2].startswith("- **❓ Assumed** (docs only) — ")
+    assert lines[1].startswith("  *Source: ") and lines[3].startswith("  *Source: ")
+    assert "split_lines" in lines[0] and "users keep" in lines[2].lower()
+
+
+def test_the_template_frontmatter_is_the_one_the_critique_lines_assume() -> None:
+    front = _frontmatter_of(_TEMPLATE.read_text(encoding="utf-8"))
+    assert len(front) == 12, "the template frontmatter changed length: the r1 Sites line numbers move with it"
+
+
+def _tally(name: str):
+    from nexus.commands.rdr import _critique_tally
+
+    return _critique_tally(_fx(name))
+
+
+def _outcome(name: str, round_no: int) -> str:
+    from nexus.tables.review_rounds import rule_for
+
+    tally = _tally(name)
+    assert rule_for("rdr-gate", round_no).blocks_on == "any-critical"
+    return "BLOCKED" if len(tally.criticals) > 0 else "PASSED"
+
+
+def test_critique_001_r1_has_a_critical_and_blocks() -> None:
+    tally = _tally("critique-001-r1.md")
+    assert len(tally.criticals) >= 1
+    assert tally.reported_critical == len(tally.criticals) and tally.reported_significant == len(tally.significants)
+    assert tally.reported_outcome == "blocked"
+    assert _outcome("critique-001-r1.md", 1) == "BLOCKED"
+
+
+def test_critique_001_r2_and_002_r1_have_no_critical_and_pass() -> None:
+    for name, rnd in (("critique-001-r2.md", 2), ("critique-002-r1.md", 1)):
+        tally = _tally(name)
+        assert tally.criticals == [], name
+        assert tally.reported_critical == 0 and tally.reported_outcome == "passed", name
+        assert tally.reported_significant == len(tally.significants), name
+        assert _outcome(name, rnd) == "PASSED", name
+
+
+def test_every_critique_is_labelled_a_fixture_before_its_findings() -> None:
+    for name in ("critique-001-r1.md", "critique-001-r2.md", "critique-002-r1.md"):
+        text = _fx(name)
+        first_heading = next(ln for ln in text.splitlines() if ln.startswith("#"))
+        assert "fixture" in first_heading.lower(), name
+        assert "no critic ran" in text.lower(), name
+        # the label sits before the Critical section: a heading between the section and its issues would end it
+        assert text.lower().index("fixture") < text.index("## Critical Issues"), name
+
+
+def test_r1_sites_line_names_both_sections_and_each_line_holds_the_quoted_text() -> None:
+    text = _fx("critique-001-r1.md")
+    sites = next(ln for ln in text.splitlines() if ln.startswith("- **Sites**:"))
+    found = re.findall(r"([A-Z][A-Za-z ]+?), line (\d+): \"([^\"]+)\"", sites)
+    assert [f[0] for f in found] == ["Technical Design", "Implementation Plan"], sites
+    file_lines = _lesson_3_file()
+    for section, number, quoted in found:
+        line = file_lines[int(number) - 1]
+        assert quoted in line, (section, number, line)
+        # and the line sits under the section the critique names
+        heading = ""
+        for ln in file_lines[: int(number) - 1]:
+            m = re.match(r"^#{2,4} (.+)$", ln)
+            if m:
+                heading = m.group(1)
+        assert heading.startswith(section) or (section == "Implementation Plan" and heading.startswith("Step 1")), (
+            section,
+            heading,
+        )
+    assert "40" in found[0][2] and "80" in found[1][2]
+
+
+def test_the_lesson_3_file_shifts_the_sites_by_exactly_the_two_entries() -> None:
+    """The line numbers fit only this construction: the lesson-2 entries sit before both sites."""
+    with_entries = _lesson_3_file()
+    base = _frontmatter_of(_TEMPLATE.read_text(encoding="utf-8")) + [""] + _fx("draft-001.md").splitlines()
+    n_entries = len(_fx("lesson2-key-discoveries.md").splitlines())
+    assert len(with_entries) == len(base) + n_entries
+    td = next(i for i, ln in enumerate(base) if "cuts every greeting at 40" in ln)
+    assert "cuts every greeting at 40" in with_entries[td + n_entries]
+
+
+def test_fixture_002_is_the_draft_with_the_contradiction_resolved() -> None:
+    text = _fx("fixture-002.md")
+    front = _frontmatter_of(text)
+    assert "reviewed-by: self" in front
+    assert "id: RDR-002" in front and "status: draft" in front
+    assert any(ln.startswith("title:") and "fixture" in ln.lower() for ln in front)
+    assert not any(ln.startswith("accepted_date: 20") for ln in front)
+    body = "\n".join(text.splitlines()[len(front) :])
+    assert re.search(r"cuts every greeting at 40 characters", _section(body, "Proposed Solution"))
+    assert re.search(r"cuts every greeting at 40 characters", _section(body, "Implementation Plan"))
+    assert not re.search(r"\b80\b", text)
+    _assert_layer_1(body)
+
+
+def test_fixture_002_plan_has_exactly_one_step_like_subheading() -> None:
+    # accept's threshold is two: one means the planning handoff is optional and lesson 6 declines it
+    assert _step_like_count(_fx("fixture-002.md")) == 1
+
+
+def test_the_step_like_count_reads_what_accept_counts() -> None:
+    plan = "## Implementation Plan\n### Prerequisites\n### Phase 1: a\n#### Step 1: b\n### 2. numbered\n## Test Plan\n### Step 9\n"
+    assert _step_like_count(plan) == 3
+    assert _step_like_count("## Proposed Solution\n### Technical Design\n## Implementation Plan\n### Step 1\n") == 1
+
+
+def test_the_fixtures_name_no_nexus_only_ids_people_hosts_or_branches() -> None:
+    bad = re.compile(
+        r"nexus-[a-z0-9]{4,}|\bbd\b|hal\.hildebrand|\bSam\b|\bHal\b|Hellblazer|\bchas\b|\bqwent\b|hellmini"
+        r"|docs/rdr-tutorial|\$\{CLAUDE_PLUGIN_ROOT\}|nexus_rdr|T2 nexus/",
+    )
+    for name in _FIXTURE_FILES:
+        m = bad.search(_fx(name))
+        assert m is None, (name, m and m.group(0))
+
+
+def test_every_fixture_file_is_in_the_pending_release_ledger() -> None:
+    ledger = _PENDING.read_text(encoding="utf-8")
+    for name in _FIXTURE_FILES:
+        needle = f"- `conexus/skills/tutorial/rdr/fixtures/{name}`"
+        assert needle in ledger, name

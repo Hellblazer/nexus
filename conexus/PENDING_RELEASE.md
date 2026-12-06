@@ -59,6 +59,14 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `conexus/registry.yaml`: `tutorial` under `standalone_skills` (RDR-262 Phase 1); one trigger for learning the RDR loop (RDR-263 Phase 1)
 - `conexus/README.md`: skill count 40 to 41 (RDR-262 Phase 1)
 - `conexus/skills/tutorial/rdr/TRACK.md`: the `rdr` track of the tutorial: lesson ids and file names, pick rule, progress-note line, sandbox bounds, paid steps (RDR-263 Phase 1)
+- `conexus/skills/tutorial/rdr/fixtures/greet`: the toy program of the `rdr` track, which cuts its greeting at 40 characters (RDR-263 Phase 1)
+- `conexus/skills/tutorial/rdr/fixtures/vendor/split_lines`: the vendored helper that lesson 2's spike runs (RDR-263 Phase 1)
+- `conexus/skills/tutorial/rdr/fixtures/draft-001.md`: the draft RDR body that lesson 1b writes, with the planted contradiction (RDR-263 Phase 1)
+- `conexus/skills/tutorial/rdr/fixtures/lesson2-key-discoveries.md`: the two Key Discoveries entries that lesson 2 appends (RDR-263 Phase 1)
+- `conexus/skills/tutorial/rdr/fixtures/critique-001-r1.md`: the labelled round-1 fixture critique, with one Critical (RDR-263 Phase 1)
+- `conexus/skills/tutorial/rdr/fixtures/critique-001-r2.md`: the labelled round-2 fixture critique, with no Critical (RDR-263 Phase 1)
+- `conexus/skills/tutorial/rdr/fixtures/fixture-002.md`: the fixture copy of the toy RDR for lessons 6 and 7, with `reviewed-by: self` (RDR-263 Phase 1)
+- `conexus/skills/tutorial/rdr/fixtures/critique-002-r1.md`: the labelled round-1 fixture critique of the fixture copy, with no Critical (RDR-263 Phase 1)
 
 ## Deferred to the next client release
 - `conexus/skills/mailbox/SKILL.md`: the template line says `session` is retired with `instance` (client stopped sending it in v8.6.0, the engine refuses it); deferred because the bead straddles `service/`: it ships with the engine half at the next paired release (RDR-253 Phase 2 step 7, nexus-hczdo.2.1)
