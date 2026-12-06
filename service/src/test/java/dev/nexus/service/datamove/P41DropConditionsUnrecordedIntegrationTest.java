@@ -41,4 +41,29 @@ class P41DropConditionsUnrecordedIntegrationTest {
                 .isEqualTo(List.of("cs-absent", "cs-failed", "cs-skipped"));
         }
     }
+
+    /**
+     * Fix round 2, confirm 54310 (minor): the arming changeset (vectors-093-1) is "recorded" by the same rule. A FAILED or SKIPPED row is a changeset that did not
+     * apply, so it must not satisfy the pass's arming condition, which read any row of that id.
+     */
+    @Test
+    void theArmingChangesetCountsAsRecordedOnlyWhenItsExectypeIsExecutedReranOrMarkRan() throws Exception {
+        try (var pg = PgContainerHelper.startEmptyDatabase(); Connection su = pg.createConnection("")) {
+            su.setAutoCommit(true);
+            DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
+            ctx.createTable(DSL.name("public", "databasechangelog")).column(DSL.name("id"), SQLDataType.VARCHAR).column(DSL.name("exectype"), SQLDataType.VARCHAR).execute();
+            var table = DSL.table(DSL.name("public", "databasechangelog"));
+            assertThat(P41DropConditions.armingChangesetRecorded(ctx)).as("no row: not recorded").isFalse();
+            for (String exectype : List.of("FAILED", "SKIPPED")) {
+                ctx.deleteFrom(table).execute();
+                ctx.insertInto(table, DSL.field(DSL.name("id")), DSL.field(DSL.name("exectype"))).values(MoveArming.CHANGESET_ID, exectype).execute();
+                assertThat(P41DropConditions.armingChangesetRecorded(ctx)).as("a %s row is not an applied changeset", exectype).isFalse();
+            }
+            for (String exectype : List.of("EXECUTED", "RERAN", "MARK_RAN")) {
+                ctx.deleteFrom(table).execute();
+                ctx.insertInto(table, DSL.field(DSL.name("id")), DSL.field(DSL.name("exectype"))).values(MoveArming.CHANGESET_ID, exectype).execute();
+                assertThat(P41DropConditions.armingChangesetRecorded(ctx)).as("a %s row is applied", exectype).isTrue();
+            }
+        }
+    }
 }
