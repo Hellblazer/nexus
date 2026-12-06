@@ -45,6 +45,7 @@ final class P41DropConditions {
     private static final Field<java.time.OffsetDateTime> MOVE_COMPLETED = DSL.field(DSL.name("completed_at"), java.time.OffsetDateTime.class);
     private static final org.jooq.Table<?> DCL = DSL.table(DSL.name("public", "databasechangelog"));
     private static final Field<String> DCL_ID = DSL.field(DSL.name("id"), String.class);
+    private static final Field<String> DCL_EXECTYPE = DSL.field(DSL.name("exectype"), String.class);
 
     private P41DropConditions() { /* static */ }
 
@@ -115,9 +116,13 @@ final class P41DropConditions {
         }
     }
 
-    /** The ids of {@code ids} that {@code databasechangelog} does not record, sorted. */
+    /**
+     * The ids of {@code ids} that {@code databasechangelog} does not record as applied, sorted. Applied is what {@code CompletionCheck.unapplied} counts:
+     * EXECUTED, RERAN or MARK_RAN (a precondition that skipped the changeset and recorded the skip, as Phase E's table-absent guard does). A row of any
+     * other exectype (FAILED, SKIPPED) is a changeset that did not apply.
+     */
     static List<String> unrecorded(DSLContext ctx, Set<String> ids) {
-        Set<String> recorded = ctx.selectDistinct(DCL_ID).from(DCL).where(DCL_ID.in(ids)).fetchSet(DCL_ID);
+        Set<String> recorded = ctx.selectDistinct(DCL_ID).from(DCL).where(DCL_ID.in(ids)).and(DCL_EXECTYPE.in("EXECUTED", "RERAN", "MARK_RAN")).fetchSet(DCL_ID);
         return ids.stream().filter(id -> !recorded.contains(id)).sorted().toList();
     }
 
