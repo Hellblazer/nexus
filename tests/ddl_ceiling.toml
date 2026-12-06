@@ -321,7 +321,13 @@ migration_wal_bytes_per_worker = 13999204
 # RDR-229 P4.3 (nexus-p2m1x.37), 3020 -> 3021: vectors-091-1 adds nexus.reembed_jobs.source_embedding_model (one ADD COLUMN); vectors-091-2
 # registers a data move, a row insert, not DDL. Measured: chas lab-l affected run on 7c3123382a (develop 42297b65a5 plus P4.3), ddl: migration=36252
 # over 12 workers = 3021 per worker. Moved with Sam's yes in session (2026-12-05, ask ddl-pin-3019-p43).
-migration_ddl_per_worker = 3021
+# RDR-229 P4.0 (nexus-p2m1x.34), 3021 -> 3153 (cause inferred, not traced per statement): vectors-087 (the complete-on-empty functions and their registering changeset) and the walk
+# they unblock: on a fresh store the stamp moves over empty tables complete in the first walk, so the P3.5b changesets after them
+# (vectors-078, vectors-084) apply in boot 1 instead of being skipped until a restart. Measured the way the 3020 entry was, a scoped
+# substrate run of tests/test_scenario_journeys.py::test_store_put_is_searchable_and_catalogued, 2026-12-06: develop 67bb61485b
+# ddl: migration=3021 (chas lab-s); P4.0 rebased onto it ddl: migration=3153 (hellmini lab-mac-s). Moved with Sam's yes in
+# session (2026-12-05, "yes, move it by P4.0's measured delta too"; T2 nexus/sam-ruling-ddl-pin-p43-p40-2026-12-05).
+migration_ddl_per_worker = 3153
 migration_ddl_per_worker_tolerance = 0.0
 # Sam's alarm lines (2026-11-28, RDR-258 Phase 3; T2 nexus/sam-ruling-rdr258-phase3-alarm-lines-2026-11-28): the baselines
 # above are where the migration stood (2961 DDL; 13999204 WAL bytes, both measured on CI 46123695176); a run fails only above
