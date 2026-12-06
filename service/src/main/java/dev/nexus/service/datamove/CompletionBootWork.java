@@ -229,6 +229,23 @@ public final class CompletionBootWork implements AutoCloseable {
     }
 
     /**
+     * Gate 1 holds now, or gate 3 has latched (RDR-229 P4.0 stage B, design section 6 B3 requirement 4). The latch is sticky and written only once gate 3
+     * held, which implies gates 1 and 2 did, so a pass whose work the gates wait on (the leaf index pass, the id unique-index pass, the reconciler's id
+     * builds) is never held back by a live gate that has fallen since: after P4.1's drops a gate can read false for a reason that is not the pass's to wait on.
+     * Before the latch this is the live gate, as the passes always read it.
+     */
+    public boolean gate1HoldsOrLatched() {
+        var r = latest;
+        return gate3Latched() || r != null && r.gate1();
+    }
+
+    /** As {@link #gate1HoldsOrLatched} for gate 2. */
+    public boolean gate2HoldsOrLatched() {
+        var r = latest;
+        return gate3Latched() || r != null && r.gate2();
+    }
+
+    /**
      * What a rename from gate 3 still waits for, read per call ({@link RenameReadiness}), from the latest sample:
      * {@link CompletionCheck.Result#readinessMissing(boolean)}, which does not depend on the latch (NONE implies the latch row exists, since the
      * drop move is registered only once it is latched). Total, cheap and fail closed (linda 2026-11-23): it answers from the last sample (no read

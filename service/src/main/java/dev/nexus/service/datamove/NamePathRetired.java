@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+package dev.nexus.service.datamove;
+
+/**
+ * RDR-229 P4.0 stage B (nexus-p2m1x.34): the build constant P4.1's drop pass ({@code P41DropPass}, nexus-p2m1x.35) checks before it registers
+ * the drop move (design section 6, B1 and B3): this engine no longer reads a name column or the registry's {@code superseded_by} on any boot or
+ * serving path, and its completion check, floor and index passes run over the post-drop schemas. An engine without it fails with 42703 on the first
+ * statement that names a dropped column, so the drop must never register on one.
+ *
+ * <p>Set by the commit that finishes stage B. It is {@code false} on any build where a read of a drop-list column remains, and
+ * {@code Rdr229NamePathRetiredPinTest} (stage B's pin) holds the value to the census: it fails while this is {@code true} and a name-column read
+ * remains. Read through {@link #present()}, so a caller compiled against an older value never holds an inlined copy (as {@code IdReaders}).
+ */
+public final class NamePathRetired {
+
+    private NamePathRetired() { }
+
+    /** True once this engine's readers and completion check work on the post-drop schemas (stage B, nexus-p2m1x.34). */
+    public static final boolean PRESENT = true;
+
+    /** {@link #PRESENT}, read through a method. */
+    public static boolean present() {
+        return PRESENT;
+    }
+}

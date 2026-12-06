@@ -247,10 +247,7 @@ final class Rdr229RenameEngine implements AutoCloseable {
         // P3.3b's pass, as Main starts it: it registers the two swap moves once gate 1 holds, and the worker completes them and their validations; gate 2 of
         // the boot read set (P3.3c) waits for them. Gate 3 itself stays simulated at its input.
         var watchedCheck = check;
-        leafPass = new dev.nexus.service.vectors.LeafIndexPass(admin, bootWork, () -> {
-            var latest = watchedCheck.latest();
-            return latest != null && latest.gate1();
-        }, ENGINE_VERSION);
+        leafPass = new dev.nexus.service.vectors.LeafIndexPass(admin, bootWork, watchedCheck::gate1HoldsOrLatched, ENGINE_VERSION);   // as Main wires it
         leafPass.start();
         startRegistrar();
         startIdUniquePass();
@@ -266,10 +263,7 @@ final class Rdr229RenameEngine implements AutoCloseable {
      */
     private void startIdUniquePass() {
         CompletionBootWork watched = check;
-        idPass = new dev.nexus.service.datamove.IdUniqueIndexPass(admin, bootWork, () -> {
-            var latest = watched.latest();
-            return latest != null && latest.gate2();
-        });
+        idPass = new dev.nexus.service.datamove.IdUniqueIndexPass(admin, bootWork, watched::gate2HoldsOrLatched);   // as Main wires it
         if (productionSchedules) {
             idPass.onBuilt(watched::onIdIndexPassBuilt);   // as Main wires it
             idPass.start();   // the schedule Main gives it

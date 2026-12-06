@@ -748,8 +748,8 @@ public final class Main {
         // nexus-p2m1x.22 (RDR-229 P3.4): the reconciler builds the id-predicate indexes only once gate 2 of that check holds (its
         // latest read; no check, no id build), so a chunk-family on_complete cannot end one.
         pciReconciler.idBuildGate(() -> {
-            var latest = completionCheck == null ? null : completionCheck.latest();
-            return latest != null && latest.gate2();
+            // RDR-229 P4.0 stage B: gate 2 holds now, or gate 3 has latched (the latch implies gates 1 and 2 held): P4.1's drops never close the id builds
+            return completionCheck != null && completionCheck.gate2HoldsOrLatched();
         });
         // linda, 2026-11-22: once gate 3 has LATCHED (the check's cached read of the latch row, never the live gate 3) and the id readers are present (IdReaders.PRESENT, a constant P3.5c flips) the name-predicate indexes retire: a name index is dropped where its collection's id index is VALID, and none is built.
         pciReconciler.retireNameIndexesWhen(() -> singletonLock != null && (gate3Latch.latched() || completionCheck != null && completionCheck.gate3Latched()));
@@ -940,10 +940,9 @@ public final class Main {
         }
         try {
             String version = dev.nexus.service.http.VersionHandler.resolveReleaseVersion();
-            var pass = new dev.nexus.service.vectors.LeafIndexPass(admin, bootWork, () -> {
-                var latest = completionCheck.latest();
-                return latest != null && latest.gate1();
-            }, version == null ? "dev" : version);
+            var pass = new dev.nexus.service.vectors.LeafIndexPass(admin, bootWork,
+                () -> completionCheck.gate1HoldsOrLatched(),   // gate 1 holds now, or gate 3 has latched (RDR-229 P4.0 stage B)
+                version == null ? "dev" : version);
             pass.start();
             return pass;
         } catch (VirtualMachineError e) {
@@ -989,10 +988,8 @@ public final class Main {
             return null;
         }
         try {
-            var pass = new dev.nexus.service.datamove.IdUniqueIndexPass(admin, bootWork, () -> {
-                var latest = completionCheck.latest();
-                return latest != null && latest.gate2();
-            });
+            var pass = new dev.nexus.service.datamove.IdUniqueIndexPass(admin, bootWork,
+                () -> completionCheck.gate2HoldsOrLatched());   // gate 2 holds now, or gate 3 has latched (RDR-229 P4.0 stage B)
             // gate 3 waits for these indexes: the check reads again as soon as the pass has built, not at its next 60 s poll (RDR-229 P4.0)
             pass.onBuilt(completionCheck::onIdIndexPassBuilt);
             pass.start();
