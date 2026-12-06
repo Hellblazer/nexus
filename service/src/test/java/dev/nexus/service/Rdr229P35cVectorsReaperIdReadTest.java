@@ -198,8 +198,13 @@ class Rdr229P35cVectorsReaperIdReadTest extends AtomicWriteTestBase {
         });
         unstamp(tenant, unstamped);
 
+        long skippedBefore = ReaperRepository.nullIdRowsSkipped();
         assertThat(reaper(LATCHED).collectionsWithChunks(tenant, Duration.ofSeconds(20)))
             .as("from gate 3 a NULL id is no collection, and the name is not the fallback").containsExactly(live);
+        assertThat(ReaperRepository.nullIdRowsSkipped()).as("from gate 3 the stamp is done: nothing is counted as skipped").isEqualTo(skippedBefore);
+        assertThat(reaper(Gate3.never()).collectionsWithChunks(tenant, Duration.ofSeconds(20)))
+            .as("before gate 3 the id path is the only one: the unstamped collection is not listed either").containsExactly(live);
+        assertThat(ReaperRepository.nullIdRowsSkipped() - skippedBefore).as("and its rows are counted as skipped").isGreaterThan(0);
     }
 
     @Test

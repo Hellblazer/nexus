@@ -192,9 +192,14 @@ final class ManifestReplace {
                 }
             }
             if (!keys.isEmpty()) {
+                // The order is the manifest triggers' (stamp_chunks_on_manifest_delete and _update lock the chunk rows ORDER BY tenant_id,
+                // collection, chash, the collection's name): the registry's label of the id, then the id (two ids that share a label), then
+                // chash. Id order alone could lock two collections' rows the other way round from a trigger of a concurrent statement,
+                // and the two would deadlock. The label is the stored name until a rename leaves one stale (a rename holds the guard).
                 ctx.selectOne().from(CHUNKS)
                     .where(DSL.row(CHUNKS.TENANT_ID, CHUNKS.COLLECTION_ID, CHUNKS.CHASH).in(keys))
-                    .orderBy(CHUNKS.TENANT_ID, CHUNKS.COLLECTION_ID, CHUNKS.CHASH)
+                    .orderBy(CHUNKS.TENANT_ID, CollectionSelector.labelOf(CHUNKS.TENANT_ID, CHUNKS.COLLECTION_ID), CHUNKS.COLLECTION_ID,
+                        CHUNKS.CHASH)
                     .forNoKeyUpdate()
                     .fetch();
             }

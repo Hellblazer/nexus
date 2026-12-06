@@ -190,7 +190,7 @@ public final class CollectionSelector {
      * #liveFirst}): a collection retired with data in it still has readers and writers by its label until P4.1.
      */
     static Condition live() {
-        return CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull();
+        return DSL.coalesce(CATALOG_COLLECTIONS.SUPERSEDED_BY, "").eq("").and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull());
     }
 
     /** {@link #collectionIs} for several labels: {@code idCol IN (SELECT collection_id ... WHERE name IN (...))}; none selects nothing. */

@@ -59,14 +59,18 @@ final class PciLeafCounting {
      * collection key, {@code LIMIT cap + 1} under a count.
      */
     static int count(DSLContext tx, int dim, String collection, String model, String tenant, int cap, Gate3 gate3) {
-        // P4.0 stage B: id-only; {@code gate3} is no longer read here (the name column this arm read is dropped by P4.1 step 2).
+        if (!gate3.holds()) {
+            Integer n = PgVectorRepository.probeSelectedRowsQuery(tx, dim, CollectionSelector.byName(java.util.List.of(collection)), model, tenant, cap)
+                .fetchOne(0, Integer.class);
+            return n == null ? 0 : n;
+        }
         DimTables.ChunkTable ch = DimTables.CHUNKS.get(dim);
         Integer n = tx.selectCount()
             .from(tx.selectOne()
                 .from(ch.table())
                 .where(ch.embeddingModel().eq(model))
                 .and(ch.tenantId().eq(tenant))
-                .and(IdOnly.collectionIs(tenant, ch.collectionId(), collection))
+                .and(CollectionSelector.collectionIs(gate3, tenant, ch.collection(), ch.collectionId(), collection))
                 .limit(cap + 1)
                 .asTable("probe"))
             .fetchOne(0, Integer.class);

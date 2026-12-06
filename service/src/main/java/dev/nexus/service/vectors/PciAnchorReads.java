@@ -151,7 +151,7 @@ final class PciAnchorReads {
         Long n = tx.select(DSL.count()).from(ch.table())
             .where(ch.embeddingModel().eq(model))
             .and(ch.tenantId().eq(tenant))
-            .and(IdOnly.collectionIs(tenant, ch.collectionId(), collection))
+            .and(ch.collection().eq(collection))
             .fetchOne(0, Long.class);
         return n == null ? 0 : n;
     }
@@ -167,7 +167,7 @@ final class PciAnchorReads {
         Long n = tx.select(DSL.count()).from(ch.table())
             .where(ch.embeddingModel().eq(model))
             .and(ch.tenantId().eq(tenant))
-            .and(IdOnly.collectionIs(tenant, ch.collectionId(), collection))
+            .and(ch.collection().eq(collection))
             .and(ch.lastWrittenAt().gt(OffsetDateTime.ofInstant(builtAt, ZoneOffset.UTC)))
             .fetchOne(0, Long.class);
         return n == null ? 0 : n;

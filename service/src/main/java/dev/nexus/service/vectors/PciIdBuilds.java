@@ -7,7 +7,6 @@ import dev.nexus.service.db.PgSession.PciSettings;
 import dev.nexus.service.vectors.PciCatalog.Leaf;
 import dev.nexus.service.vectors.PciReconcilePlanner.RegistryRow;
 import org.jooq.DSLContext;
-import org.jooq.Field;
 import org.jooq.exception.DataAccessException;
 import org.jooq.impl.DSL;
 import org.slf4j.Logger;
@@ -126,15 +125,7 @@ final class PciIdBuilds {
      * answers "held back" for that collection, so it costs an id build this pass and never the leaf's name reconcile.
      */
     static Set<String> nullIdCollections(DSLContext tx, Leaf leaf, Collection<RegistryRow> candidates) {
-        return nullIdCollections(tx, leaf, candidates, Gate3.never());
-    }
-
-    /**
-     * {@link #nullIdCollections(DSLContext, Leaf, Collection)} that skips the scan once {@code readGate} holds (RDR-229 P4.0 stage B): from gate 3
-     * every chunk row has its id (gate 3 waits for the stamp), and the name column the scan reads is the one P4.1 step 2 drops.
-     */
-    static Set<String> nullIdCollections(DSLContext tx, Leaf leaf, Collection<RegistryRow> candidates, Gate3 readGate) {
-        if (readGate.holds() || checksValidated(tx)) {
+        if (checksValidated(tx)) {
             return Set.of();
         }
         Set<String> out = new HashSet<>();
@@ -164,19 +155,12 @@ final class PciIdBuilds {
         }
     }
 
-    /** The chunk name column, by name: a column that exists only before P4.1 step 2, read here only while gate 3 has not latched. */
-    private static final Field<String> PRE_LATCH_NAME = DSL.field(DSL.name("nexus", "chunks", "collection"), String.class);
-
-    /**
-     * Whether a row of {@code collection} on (model, tenant) has a null {@code collection_id}; the tenant predicate is required. Reached
-     * only before gate 3 ({@link #nullIdCollections(DSLContext, Leaf, Collection, Gate3)}), when a row can still lack its id and so can only
-     * be found by its name.
-     */
+    /** Whether a row of {@code collection} on (model, tenant) has a null {@code collection_id}; the tenant predicate is required. */
     static boolean hasNullId(DSLContext tx, String model, String tenant, String collection) {
         return tx.fetchExists(tx.selectOne().from(CHUNKS)
             .where(CHUNKS.EMBEDDING_MODEL.eq(model))
             .and(CHUNKS.TENANT_ID.eq(tenant))
-            .and(PRE_LATCH_NAME.eq(collection))
+            .and(CHUNKS.COLLECTION.eq(collection))
             .and(CHUNKS.COLLECTION_ID.isNull())
             .limit(1));
     }
@@ -200,13 +184,11 @@ final class PciIdBuilds {
      */
     static List<RegistryRow> registry(DSLContext tx, String tenant, String model) {
         return tx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.LIFECYCLE_STATE,
-                CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, CATALOG_COLLECTIONS.COLLECTION_ID)
+                CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.COLLECTION_ID)
             .from(CATALOG_COLLECTIONS)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))
             .and(CATALOG_COLLECTIONS.EMBEDDING_MODEL.eq(model))
-            // P4.0 stage B: the successor is named by id (superseded_by is dropped); a row is superseded when it names one, so the
-            // planner's text field carries the id's digits (non-empty) or "" (not superseded).
-            .fetch(r -> new RegistryRow(r.value1(), r.value2(), r.value3() == null ? "" : String.valueOf(r.value3()), r.value4()));
+            .fetch(r -> new RegistryRow(r.value1(), r.value2(), r.value3(), r.value4()));
     }
 
     /**
@@ -264,7 +246,7 @@ final class PciIdBuilds {
         var inputs = new PciReconcilePlanner.IdPlanInputs(gate2, new PciReconcilePlanner.IdReads() {
             @Override
             public Set<String> nullIdCollections(Collection<RegistryRow> candidates) {
-                return PciIdBuilds.nullIdCollections(tx, leaf, candidates, readGate);
+                return PciIdBuilds.nullIdCollections(tx, leaf, candidates);
             }
 
             @Override
