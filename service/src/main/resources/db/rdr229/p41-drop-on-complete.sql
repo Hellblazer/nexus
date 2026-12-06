@@ -38,7 +38,7 @@ BEGIN
             USING ERRCODE = 'lock_not_available';
     END IF;
 
-    -- (b) the twins: the id key of every chunk leaf, the id twin of chunk_orphaned_at, the three child id keys VALID, the id NOT NULL guard of chunks
+    -- (b) the twins: the id key of every chunk leaf, the id twin of chunk_orphaned_at, the three child id keys VALID, the id NOT NULL guard of chunks, the id twin of topic_assignments' source index (a pass-built index)
     SELECT string_agg(pt.relid::pg_catalog.regclass::text, ', ' ORDER BY pt.relid::pg_catalog.regclass::text) INTO v_bad
       FROM pg_catalog.pg_partition_tree('nexus.chunks'::pg_catalog.regclass) pt
      WHERE pt.isleaf
@@ -74,6 +74,23 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint c
                     WHERE c.conname = 'chunks_collection_id_not_null' AND c.conrelid = 'nexus.chunks'::pg_catalog.regclass AND c.convalidated) THEN
         RAISE EXCEPTION 'rdr229 p41 drop refused: chunks_collection_id_not_null is missing or not validated' USING ERRCODE = 'lock_not_available';
+    END IF;
+    -- the id twin of topic_assignments' idx_ta_tenant_by_source, which goes with source_collection (RDR-229 P4.1 step 0, A1): IdUniqueIndexPass's spec
+    -- builds it by CREATE INDEX CONCURRENTLY after boot (a Liquibase changeset does not), so a fresh install has it only once the pass has run. Without
+    -- it GET /v1/taxonomy/projection_counts has only the foreign key's index, which leads with tenant_id: a scan of the tenant's rows. Judged as
+    -- IdUniqueIndexPass.valid judges the spec (this text repeats the spec: table, name, key columns in order, not unique, no predicate), and READY
+    -- as well as VALID, which a build in progress is not.
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+                    WHERE c.relname = 'idx_ta_tenant_by_source_id' AND c.relnamespace = 'nexus'::pg_catalog.regnamespace
+                      AND i.indrelid = 'nexus.topic_assignments'::pg_catalog.regclass AND NOT i.indisunique AND i.indisvalid AND i.indisready
+                      AND i.indpred IS NULL AND i.indnkeyatts = 3
+                      AND (SELECT pg_catalog.array_agg(a.attname::pg_catalog.text ORDER BY k.pos)
+                             FROM pg_catalog.unnest(i.indkey::pg_catalog.int2[]) WITH ORDINALITY AS k(attnum, pos)
+                             JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+                            WHERE k.pos <= 3)
+                          = ARRAY['tenant_id', 'assigned_by', 'source_collection_id']) THEN
+        RAISE EXCEPTION 'rdr229 p41 drop refused: idx_ta_tenant_by_source_id is missing, not valid or over other columns (IdUniqueIndexPass has not built it)'
+            USING ERRCODE = 'lock_not_available';
     END IF;
     -- the id NOT NULL CHECKs of vectors-088-1 and -2 (S1): item 8's PRIMARY KEY USING INDEX and item 9's SET NOT NULL skip their table scan only
     -- because a VALIDATED CHECK (collection_id IS NOT NULL) proves the column, so each must exist and be validated before the locks are taken
