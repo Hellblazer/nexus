@@ -54,6 +54,17 @@ class TenantExportRetiredPlaceholderTest {
         return problems;
     }
 
+    /**
+     * What the eleven tables' retired entries name: Phase E replaced the one placeholder with each table's own changeset id, so the entries are
+     * read and every table's must differ from the placeholder; the first stands for them in the detector (the pins test checks each by name).
+     */
+    private static String tableEntriesChangeset() {
+        var entries = TenantExport.RETIRED.stream().filter(r -> r.changeset().equals(TABLE_PLACEHOLDER) || r.changeset().startsWith("rdr229-p41-step4-")).toList();
+        assertThat(entries).as("non-vacuity: the thirteen step-4 entries are read").hasSize(13);
+        long placeholders = entries.stream().filter(r -> r.changeset().equals(TABLE_PLACEHOLDER)).count();
+        return placeholders == 0 ? entries.get(0).changeset() : TABLE_PLACEHOLDER;
+    }
+
     private static boolean classExists(String name) {
         try {
             Class.forName(name, false, TenantExportRetiredPlaceholderTest.class.getClassLoader());
@@ -89,15 +100,15 @@ class TenantExportRetiredPlaceholderTest {
         List<String> ids = changesetIdsOnTheTree();
         assertThat(ids.size()).as("non-vacuity: the changelog's changesets were read").isGreaterThan(500);
         assertThat(survivingPlaceholders(classExists("dev.nexus.service.datamove.P41DropMove"), ids, TenantExport.P41_DROP_CHANGESET,
-            TenantExport.P41_TABLE_CHANGESET, TenantExport.P41_REGISTRY_CHANGESET)).isEmpty();
+            tableEntriesChangeset(), TenantExport.P41_REGISTRY_CHANGESET)).isEmpty();
     }
 
     @Test
     void theDetectorFiresOnAPlaceholderThatSurvivesWhatItStandsFor() {
         List<String> none = List.of("vectors-068-1", "catalog-054-1");
-        assertThat(survivingPlaceholders(false, none, DROP_PLACEHOLDER, TenantExport.P41_TABLE_CHANGESET,
+        assertThat(survivingPlaceholders(false, none, DROP_PLACEHOLDER, tableEntriesChangeset(),
             TenantExport.P41_REGISTRY_CHANGESET)).as("nothing real yet: placeholders are right").isEmpty();
-        assertThat(survivingPlaceholders(true, none, DROP_PLACEHOLDER, TenantExport.P41_TABLE_CHANGESET,
+        assertThat(survivingPlaceholders(true, none, DROP_PLACEHOLDER, tableEntriesChangeset(),
             TenantExport.P41_REGISTRY_CHANGESET)).singleElement().asString().startsWith("P41DropMove exists");
         List<String> withE = List.of("vectors-068-1", "rdr229-p41-step4-document-aspects");
         assertThat(survivingPlaceholders(false, withE, DROP_PLACEHOLDER, TABLE_PLACEHOLDER, REGISTRY_PLACEHOLDER)).singleElement().asString()
