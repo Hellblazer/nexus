@@ -33,20 +33,35 @@ class PciRedRemedyTest {
 
     // -- the choice point ----------------------------------------------------------------------------------------
 
+    /**
+     * Sam chose option 1 of ask canary-remedy-pick: a read-only production read decides the remedy. The read (T2
+     * conexus/canary-1-87-pci-read-2026-12-06) found code__1-87's leaf at (16,64) with ring recall 0.954 at ef 600 and 0.966 at
+     * ef 1000, document-vector recall 1.0, and exact routing at 565 ms p50 against 14 to 19 ms. REBUILD at (32,200) ships.
+     */
     @Test
-    void theChoicePoint_isTodaysBehaviourByDefault() {
-        assertThat(PciRedRemedyPolicy.REMEDY).as("shipping a remedy is changing this constant, and nothing else").isEqualTo(Remedy.NONE);
-        assertThat(PciRedRemedyPolicy.current().remedy()).isEqualTo(Remedy.NONE);
+    void theChoicePoint_shipsRebuildAt32And200_byDefault() {
+        assertThat(PciRedRemedyPolicy.REMEDY).as("shipping a remedy is changing this constant, and nothing else").isEqualTo(Remedy.REBUILD);
+        assertThat(PciRedRemedyPolicy.current().remedy()).isEqualTo(Remedy.REBUILD);
+        assertThat(PciRedRemedyPolicy.current().rebuildAt()).isEqualTo(new PciCatalog.BuildParams(32, 200));
+        Decision d = PciRedRemedy.decide(PciRedRemedyPolicy.current(), BUILT);
+        assertThat(d.kind()).isEqualTo(Decision.Kind.REBUILD);
+        assertThat(d.params()).isEqualTo(new PciCatalog.BuildParams(32, 200));
+        assertThat(PciRedRemedy.decide(PciRedRemedyPolicy.current(), null).reason()).as("no anchor: nothing to rebuild").isEqualTo("no_anchor");
+    }
+
+    @Test
+    void noRemedy_isStillAChoiceATestCanPin() {
+        PciRedRemedyPolicy.overrideForTests(Choice.of(Remedy.NONE));
         assertThat(PciRedRemedy.decide(PciRedRemedyPolicy.current(), BUILT)).isEqualTo(Decision.NONE);
         assertThat(PciRedRemedy.decide(PciRedRemedyPolicy.current(), null)).as("no anchor: still nothing").isEqualTo(Decision.NONE);
     }
 
     @Test
     void aTestChoice_isInForceUntilReset() {
-        PciRedRemedyPolicy.overrideForTests(Choice.of(Remedy.REBUILD));
-        assertThat(PciRedRemedyPolicy.current().remedy()).isEqualTo(Remedy.REBUILD);
-        PciRedRemedyPolicy.resetForTests();
+        PciRedRemedyPolicy.overrideForTests(Choice.of(Remedy.NONE));
         assertThat(PciRedRemedyPolicy.current().remedy()).isEqualTo(Remedy.NONE);
+        PciRedRemedyPolicy.resetForTests();
+        assertThat(PciRedRemedyPolicy.current().remedy()).isEqualTo(Remedy.REBUILD);
     }
 
     @Test
@@ -210,7 +225,8 @@ class PciRedRemedyTest {
     void aHeldRedUnfixed_liftsOnceWhenARemedyIsConfigured_andNotUnderNone() {
         var red = new PciCatalog.RedUnfixed(AT, 4242L, 110_000, List.of(QID));
         var held = BUILT.withRedUnfixed(red);
-        assertThat(PciReindexPolicy.redUnfixedHolds(held, List.of(QID), 110_000)).as("default: today's hold").isTrue();
+        PciRedRemedyPolicy.overrideForTests(Choice.of(Remedy.NONE));   // the no-remedy hold is what this half pins
+        assertThat(PciReindexPolicy.redUnfixedHolds(held, List.of(QID), 110_000)).as("under NONE: today's hold").isTrue();
 
         PciRedRemedyPolicy.overrideForTests(Choice.of(Remedy.REBUILD));
         assertThat(PciReindexPolicy.redUnfixedHolds(held, List.of(QID), 110_000)).as("a remedy is due").isFalse();
