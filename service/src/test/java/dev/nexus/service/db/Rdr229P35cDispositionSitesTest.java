@@ -91,11 +91,13 @@ class Rdr229P35cDispositionSitesTest {
             if (!readsThroughTheGate(lines, Integer.parseInt(c[1]))) unswitched.add(site);
         }
         assertThat(retiredSeen).as("every retired site names an id-group census line of these files").isEqualTo(retiredSites);
-        // 4 id-group census lines at this tip: 1 reads through the gate, 3 retired (DepartedWriterSpans 3, the departed-span key by id). It was 29 (11 and 18)
+        // 1 id-group census line at this tip reads through the gate; none is retired (it was 4 on 0dc6a1ea4e: 1 and 3 retired). It was 29 (11 and 18)
         // before the stage B merge regenerated the census: the reads of QuarantineOrigin, DepartedWriterSpans and the rest of these files that went id-only
         // no longer read a name column, so they are no census rows, and their dispositions were pruned (cabe392636). The census is the oracle, so the
         // count fell with the reads, not with the scan; the floor is the lines that are left, and a sweep that finds none still fails.
-        assertThat(retiredSeen).as("the retired sites, counted").hasSize(3);
+        // the retired sites: 29 (11 and 18) of the id-group lines at the base, 3 on 0dc6a1ea4e (DepartedWriterSpans' string aliases of its derived tables), none on the
+        // stage B merge tree, where the A3b chunk branch renamed those aliases; the file keeps its mechanism and its header, and the equality above holds it to its rows
+        // (ruling stageb-shrink-floors, Sam 2026-12-06)
         assertThat(checked).as("non-vacuity: the id groups were examined").isGreaterThanOrEqualTo(1);
         assertThat(unswitched).as("census lines of an id group that do not read through the gate").isEmpty();
     }

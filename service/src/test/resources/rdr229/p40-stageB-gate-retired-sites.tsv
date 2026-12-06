@@ -3,6 +3,4 @@
 # the test skips exactly these lines, counts them, and fails on a row that names no id-group census line of its files. Linda's ruling 4 (2026-12-06):
 # no class leaves the test's file set; a retired site is listed here.
 file	line	table	name_column	op	reason
-DepartedWriterSpans	596	?	collection	expr	P4.0 stage B (nexus-p2m1x.34): the departed-span key is the collection id whatever the gate; a span with no id is counted unresolved and skipped (Rdr229P35cDepartedSpansNullIdTest), never matched by name
-DepartedWriterSpans	649	?	collection	expr	P4.0 stage B (nexus-p2m1x.34): the departed-span key is the collection id whatever the gate; a span with no id is counted unresolved and skipped (Rdr229P35cDepartedSpansNullIdTest), never matched by name
-DepartedWriterSpans	685	chunks	collection	join_on	P4.0 stage B (nexus-p2m1x.34): the departed-span key is the collection id whatever the gate; a span with no id is counted unresolved and skipped (Rdr229P35cDepartedSpansNullIdTest), never matched by name
+# (none left on the stage B merge tree: the three DepartedWriterSpans sites were the string aliases "collection" of its derived tables, which the A3b chunk branch renamed to a key alias; ruling stageb-shrink-floors, Sam 2026-12-06: was 3, final 0)

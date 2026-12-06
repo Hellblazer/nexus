@@ -77,8 +77,8 @@ class AspectTaskRefsParityTest {
         "CatalogRepository#rehomeCollection",
         "CatalogRepository#rehomeStatus"));
 
-    /** The non-vacuity floor: the statements the scan sees in the eight census methods that remain (measured 6; 9 before the aspects rename's name body was deleted). */
-    private static final int MIN_SITES = 6;
+    /** The non-vacuity floor: the statements the scan sees in the census methods that remain. 11 measured on the P4.0 stage B merge tree (was 10 at the base: the aspects and catalog rename name bodies are deleted, the id-keyed statements count as the name-keyed ones did). */
+    private static final int MIN_SITES = 10;
 
     // nexus-hbnml: the sites were keyed on ASPECT_EXTRACTION_QUEUE until that table was retired. The tasks that
     // replaced its rows travel with document_aspects everywhere (every site that rewrites, deletes or counts a

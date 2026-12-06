@@ -32,7 +32,7 @@ _OPS = {"where", "join_on", "join_using", "select", "group_by", "order_by", "hav
 _LABEL_KEYS = ("origin_collection",)   # the jsonb keys that carry a collection label (the script's LABEL_KEYS, with its writer proof)
 _HEADER = ["file", "line", "table", "name_column", "op", "via", "note"]
 # Floors a working scan clears by a wide margin (the run that wrote the file found 617 rows in 49 of 388 files, 22 tables).
-_MIN_ROWS, _MIN_FILES, _MIN_TABLES = 299, 30, 15   # 299 as measured after stage B and the dead rename bodies' deletion (Sam ruled 300 on 318; ask stageb-shrink-floors)
+_MIN_ROWS, _MIN_FILES, _MIN_TABLES = 296, 30, 15   # 296: 297 measured on the stage B merge tree (318 on 0dc6a1ea4e; Sam's 2026-12-06 rulings, ask stageb-shrink-floors)
 
 
 def _rows() -> list[list[str]]:
@@ -73,12 +73,14 @@ def test_the_census_is_not_vacuous():
     assert {r[3] for r in _rows() if r[0] == _JAVA + "vectors/TaxonomyCentroidRepository.java"} <= {"name"}
 
 
-def test_the_two_upserts_are_on_conflict_rows():
+def test_the_two_upserts_name_no_typed_name_column_in_their_conflict_target():
     on_conflict = {(r[0], r[2], r[3]) for r in _rows() if r[4] == "on_conflict"}
-    # RDR item 6, P3.5c: PgVectorRepository's chunk upsert takes the id key as its conflict target from gate 3; today it names the
-    # name key (ch.collection()). The centroid upsert named it too until P4.1 A3b, which made it id-only: no centroid on_conflict row.
-    assert (_JAVA + "vectors/PgVectorRepository.java", "chunks", "collection") in on_conflict
+    # RDR item 6, P3.5c: the chunk upsert and the centroid upsert took the id key as their conflict target from gate 3 and named the name key before
+    # it. P4.1 A3b (nexus-p2m1x.35) made both id-only for the typed handle: the centroid upsert names no name column at all, and the chunk upsert's
+    # pre-latch name key is a column built by string (PgVectorRepository CHUNK_NAME_KEY_COLUMN, an unresolved "?" row): no on_conflict row of either.
+    assert (_JAVA + "vectors/PgVectorRepository.java", "chunks", "collection") not in on_conflict
     assert (_JAVA + "vectors/TaxonomyCentroidRepository.java", "taxonomy_centroids", "collection") not in on_conflict
+    assert any(r[0] == _JAVA + "vectors/PgVectorRepository.java" and r[2] == "?" and r[3] == "collection" for r in _rows())
 
 
 def test_every_unresolved_occurrence_is_a_row_and_a_printed_line():
