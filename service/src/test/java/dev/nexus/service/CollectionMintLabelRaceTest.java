@@ -21,6 +21,7 @@ import org.testcontainers.containers.PostgreSQLContainer;
 
 import java.sql.Connection;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.TreeMap;
@@ -44,10 +45,12 @@ import static org.assertj.core.api.Assertions.assertThat;
  * it checks that the new row violates, and a row of a label violates the key AND the live-label index, so which name the
  * error carries is the thing under test; each test counts the outcomes it saw and asserts none was a raw violation.
  *
- * <p>Reach, as of this tree: no production path inserts a {@code catalog_collections} row under an explicit {@code collection_id}
- * (the mint draws {@code nextval}; the registry upserts, the imports and the SQL restore/quarantine functions leave the column to its
- * identity default; the tenant import drops it, {@code TenantImportPlan.SERVER_ASSIGNED}). The id-holder rounds therefore model a
- * superuser or operator insert, and the match on the id key is defence, not a shipped fault.
+ * <p>Reach, as of this tree: the registry rows a production path inserts take their {@code collection_id} from the column's own sequence: the mint draws
+ * {@code nextval}; the registry upserts, the imports and the SQL restore/quarantine functions leave the column to its identity default; the tenant import and
+ * restore do insert an explicit id, drawn from the same sequence ({@code RestoreIdFill.drawRegistryIds}). So a row holding the id a concurrent mint will draw
+ * needs a writer that supplies an id from outside the sequence (a superuser or operator insert); the id-holder rounds model that, and the match on the id key is
+ * defence, not a shipped fault. This class runs the store BEFORE step 5, where the name key shadows the live-label index; the live-label disjunct is driven on
+ * POST5 by {@link CollectionMintPostDropTest}.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class CollectionMintLabelRaceTest {
@@ -60,6 +63,8 @@ class CollectionMintLabelRaceTest {
 
     PostgreSQLContainer<?> pg;
     HikariDataSource svcDs;
+    /** The messages of the named conflicts the last rounds saw. */
+    final List<String> messages = new java.util.concurrent.CopyOnWriteArrayList<>();
     CatalogRepository repo;
 
     @BeforeAll
@@ -130,7 +135,8 @@ class CollectionMintLabelRaceTest {
             return "minted";
         } catch (ExecutionException e) {
             Throwable c = e.getCause();
-            if (c instanceof MintedLabel.LabelsTakenException) {
+            if (c instanceof MintedLabel.LabelsTakenException named) {
+                messages.add(named.getMessage());
                 return "named-conflict";
             }
             if (c instanceof DataAccessException dae) {
@@ -161,6 +167,7 @@ class CollectionMintLabelRaceTest {
      */
     private Map<String, Integer> blockedRounds(int rounds, boolean tupleIndex, boolean holdTheLabel, boolean holderIsLive) throws Exception {
         indexState(tupleIndex);
+        messages.clear();
         Map<String, Integer> counts = new TreeMap<>();
         ExecutorService pool = Executors.newSingleThreadExecutor();
         try {
@@ -212,43 +219,50 @@ class CollectionMintLabelRaceTest {
      * after the mint starts, both released by one barrier. The mint wins, loses before its insert (the label is then taken at the
      * draw: it moves on), or loses AT the insert, and in the last case must be the named conflict.
      */
-    private Map<String, Integer> freeRaceRounds(int rounds, boolean tupleIndex) throws Exception {
+    private Map<String, Integer> freeRaceRounds(int maxRounds, int lostAtInsertFloor, boolean tupleIndex) throws Exception {
         indexState(tupleIndex);
         Map<String, Integer> counts = new TreeMap<>();
         Random delay = new Random(229);
         ExecutorService pool = Executors.newFixedThreadPool(2);
+        int lostAtInsert = 0;
         try {
-            for (int i = 0; i < rounds; i++) {
+            for (int i = 0; i < maxRounds && lostAtInsert < lostAtInsertFloor; i++) {
                 clean();
                 long next = su(CollectionMintSupport::nextSequenceValue);
                 String label = "c" + next;
                 int round = i;
-                long pause = delay.nextInt(6000) * 1000L;
+                long pause = delay.nextInt(3000) * 1000L;
                 var gate = new CyclicBarrier(2);
-                Future<String> raw = pool.submit(() -> {
-                    gate.await(30, TimeUnit.SECONDS);
-                    LockSupport.parkNanos(pause);
-                    try {
-                        su(ctx -> {
-                            CollectionMintSupport.insertLiveRow(ctx, TENANT, label, "lr-other-" + round, MODEL, -next);
-                            return null;
-                        });
-                        return "raw-won";
-                    } catch (RuntimeException e) {
-                        return "raw-lost";
+                // the raw writer's connection is open before the barrier, so its skew is the pause and not a connection setup
+                try (Connection rawConn = pg.createConnection("")) {
+                    rawConn.setAutoCommit(true);
+                    Future<String> raw = pool.submit(() -> {
+                        gate.await(30, TimeUnit.SECONDS);
+                        LockSupport.parkNanos(pause);
+                        try {
+                            CollectionMintSupport.insertLiveRow(DSL.using(rawConn, SQLDialect.POSTGRES), TENANT, label, "lr-other-" + round, MODEL, -next);
+                            return "raw-won";
+                        } catch (RuntimeException e) {
+                            return "raw-lost";
+                        }
+                    });
+                    Future<?> mint = pool.submit(() -> {
+                        gate.await(30, TimeUnit.SECONDS);
+                        return repo.mintCollection(TENANT, attrs("lr-mint-" + round), true);
+                    });
+                    String rawOutcome = raw.get(60, TimeUnit.SECONDS);
+                    String mintOutcome = outcome(mint);
+                    if ("named-conflict".equals(mintOutcome)) {
+                        lostAtInsert++;
                     }
-                });
-                Future<?> mint = pool.submit(() -> {
-                    gate.await(30, TimeUnit.SECONDS);
-                    return repo.mintCollection(TENANT, attrs("lr-mint-" + round), true);
-                });
-                String rawOutcome = raw.get(60, TimeUnit.SECONDS);
-                counts.merge("mint:" + outcome(mint) + "/" + rawOutcome, 1, Integer::sum);
+                    counts.merge("mint:" + mintOutcome + "/" + rawOutcome, 1, Integer::sum);
+                }
             }
         } finally {
             pool.shutdownNow();
             clean();
         }
+        counts.put("lost-at-insert", lostAtInsert);
         return counts;
     }
 
@@ -284,6 +298,7 @@ class CollectionMintLabelRaceTest {
         var counts = blockedRounds(40, false, false, true);
         noRawViolation("blocked-id/no-tuple-index", counts);
         assertThat(counts).containsOnlyKeys("named-conflict");
+        assertThat(messages).as("an id loss says so, not that a label was taken").allSatisfy(m -> assertThat(m).contains("the id ").contains("lr-other-"));
     }
 
     @Test
@@ -291,15 +306,20 @@ class CollectionMintLabelRaceTest {
         var counts = blockedRounds(40, true, false, true);
         noRawViolation("blocked-id/tuple-index", counts);
         assertThat(counts).containsOnlyKeys("named-conflict");
+        assertThat(messages).as("an id loss says so, not that a label was taken").allSatisfy(m -> assertThat(m).contains("the id ").contains("lr-other-"));
     }
 
     @Test
     void twoFreeWritersOfOneLabelLeaveTheMintAWinnerOrANamedConflict_tupleIndexAbsent() throws Exception {
-        noRawViolation("free-race/no-tuple-index", freeRaceRounds(150, false));
+        var counts = freeRaceRounds(1500, 3, false);
+        noRawViolation("free-race/no-tuple-index", counts);
+        assertThat(counts.get("lost-at-insert")).as("the race landed at the insert at least 3 times: %s", counts).isGreaterThanOrEqualTo(3);
     }
 
     @Test
     void twoFreeWritersOfOneLabelLeaveTheMintAWinnerOrANamedConflict_tupleIndexPresent() throws Exception {
-        noRawViolation("free-race/tuple-index", freeRaceRounds(150, true));
+        var counts = freeRaceRounds(1500, 3, true);
+        noRawViolation("free-race/tuple-index", counts);
+        assertThat(counts.get("lost-at-insert")).as("the race landed at the insert at least 3 times: %s", counts).isGreaterThanOrEqualTo(3);
     }
 }
