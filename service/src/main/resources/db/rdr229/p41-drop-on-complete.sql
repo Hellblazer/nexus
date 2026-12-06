@@ -38,7 +38,7 @@ BEGIN
             USING ERRCODE = 'lock_not_available';
     END IF;
 
-    -- (b) the twins: the id key of every chunk leaf, the id twin of chunk_orphaned_at, the three child id keys VALID, the id NOT NULL guard of chunks, the id twin of topic_assignments' source index (a pass-built index)
+    -- (b) the twins: the id key of every chunk leaf, the id twin of chunk_orphaned_at, the three child id keys VALID, the id NOT NULL guard of chunks, the five id indexes IdUniqueIndexPass builds
     SELECT string_agg(pt.relid::pg_catalog.regclass::text, ', ' ORDER BY pt.relid::pg_catalog.regclass::text) INTO v_bad
       FROM pg_catalog.pg_partition_tree('nexus.chunks'::pg_catalog.regclass) pt
      WHERE pt.isleaf
@@ -75,21 +75,34 @@ BEGIN
                     WHERE c.conname = 'chunks_collection_id_not_null' AND c.conrelid = 'nexus.chunks'::pg_catalog.regclass AND c.convalidated) THEN
         RAISE EXCEPTION 'rdr229 p41 drop refused: chunks_collection_id_not_null is missing or not validated' USING ERRCODE = 'lock_not_available';
     END IF;
-    -- the id twin of topic_assignments' idx_ta_tenant_by_source, which goes with source_collection (RDR-229 P4.1 step 0, A1): IdUniqueIndexPass's spec
-    -- builds it by CREATE INDEX CONCURRENTLY after boot (a Liquibase changeset does not), so a fresh install has it only once the pass has run. Without
-    -- it GET /v1/taxonomy/projection_counts has only the foreign key's index, which leads with tenant_id: a scan of the tenant's rows. Judged as
-    -- IdUniqueIndexPass.valid judges the spec (this text repeats the spec: table, name, key columns in order, not unique, no predicate), and READY
-    -- as well as VALID, which a build in progress is not.
-    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
-                    WHERE c.relname = 'idx_ta_tenant_by_source_id' AND c.relnamespace = 'nexus'::pg_catalog.regnamespace
-                      AND i.indrelid = 'nexus.topic_assignments'::pg_catalog.regclass AND NOT i.indisunique AND i.indisvalid AND i.indisready
-                      AND i.indpred IS NULL AND i.indnkeyatts = 3
-                      AND (SELECT pg_catalog.array_agg(a.attname::pg_catalog.text ORDER BY k.pos)
-                             FROM pg_catalog.unnest(i.indkey::pg_catalog.int2[]) WITH ORDINALITY AS k(attnum, pos)
-                             JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
-                            WHERE k.pos <= 3)
-                          = ARRAY['tenant_id', 'assigned_by', 'source_collection_id']) THEN
-        RAISE EXCEPTION 'rdr229 p41 drop refused: idx_ta_tenant_by_source_id is missing, not valid or over other columns (IdUniqueIndexPass has not built it)'
+    -- the id indexes IdUniqueIndexPass builds (RDR-229 P4.1 step 0, A1), each the twin of a name index that goes with its column: idx_ta_tenant_by_source's,
+    -- catalog_documents' three (collection_live, sensitive_live and the full one) and idx_catalog_chunks_collection. The pass builds them by CREATE INDEX
+    -- CONCURRENTLY after boot (a Liquibase changeset does not), so a fresh install has them only once the pass has run; without one, a read that used the name
+    -- index (GET /v1/taxonomy/projection_counts, the live-document, sensitivity and per-collection reads, the hard delete of a collection's documents) scans
+    -- the tenant's rows. Each row repeats the pass's spec (IdUniqueIndexPass.SPECS: table, index, key columns in order, uniqueness, and the predicate as
+    -- pg_get_expr deparses it, in parentheses, or NULL for none) and the index is judged as IdUniqueIndexPass.valid judges it, and READY as well as VALID,
+    -- which a build in progress is not. P41DropMoveRecheckPinsSpecsTest reads these rows against the specs, so a changed spec fails it.
+    SELECT string_agg(s.idx, ', ' ORDER BY s.idx) INTO v_bad
+      FROM (VALUES ('topic_assignments', 'idx_ta_tenant_by_source_id', ARRAY['tenant_id', 'assigned_by', 'source_collection_id'], false, NULL::pg_catalog.text),
+                   ('catalog_documents', 'idx_catalog_documents_collection_id_live', ARRAY['tenant_id', 'physical_collection_id'], false, '(deleted_at IS NULL)'),
+                   ('catalog_documents', 'idx_catalog_documents_collection_id_sensitive_live', ARRAY['tenant_id', 'physical_collection_id'], false, '(sensitive AND (deleted_at IS NULL))'),
+                   ('catalog_documents', 'idx_catalog_documents_collection_id', ARRAY['tenant_id', 'physical_collection_id'], false, NULL),
+                   ('catalog_document_chunks', 'idx_catalog_chunks_collection_id', ARRAY['tenant_id', 'collection_id'], false, NULL))
+             AS s(tbl, idx, cols, uq, pred)
+     WHERE NOT EXISTS (SELECT 1
+                         FROM pg_catalog.pg_index i
+                         JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+                        WHERE c.relname = s.idx AND c.relnamespace = 'nexus'::pg_catalog.regnamespace
+                          AND i.indrelid = pg_catalog.format('nexus.%I', s.tbl)::pg_catalog.regclass
+                          AND i.indisunique = s.uq AND i.indisvalid AND i.indisready
+                          AND i.indnkeyatts = pg_catalog.cardinality(s.cols)
+                          AND pg_catalog.pg_get_expr(i.indpred, i.indrelid) IS NOT DISTINCT FROM s.pred
+                          AND (SELECT pg_catalog.array_agg(a.attname::pg_catalog.text ORDER BY k.pos)
+                                 FROM pg_catalog.unnest(i.indkey::pg_catalog.int2[]) WITH ORDINALITY AS k(attnum, pos)
+                                 JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+                                WHERE k.pos <= pg_catalog.cardinality(s.cols)) = s.cols);
+    IF v_bad IS NOT NULL THEN
+        RAISE EXCEPTION 'rdr229 p41 drop refused: id index(es) % are missing, not valid or ready, or not as IdUniqueIndexPass defines them (the pass has not built them)', v_bad
             USING ERRCODE = 'lock_not_available';
     END IF;
     -- the id NOT NULL CHECKs of vectors-088-1 and -2 (S1): item 8's PRIMARY KEY USING INDEX and item 9's SET NOT NULL skip their table scan only
