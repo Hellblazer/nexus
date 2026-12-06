@@ -82,11 +82,8 @@ final class P41DropConditions {
     // ── the moves, the latch and the changelog ───────────────────────────────────────────────────────────
 
     private static void gate3(DSLContext ctx, List<Refusal> out) {
-        var latch = DSL.table(DSL.name(SCHEMA, "rdr229_gate_latch"));
-        boolean latched = tableExists(ctx, "rdr229_gate_latch")
-            && ctx.fetchExists(latch, DSL.field(DSL.name("gate"), String.class).eq(CompletionCheck.GATE3));
-        if (!latched) {
-            out.add(new Refusal(Cause.GATE3_NOT_LATCHED, "nexus.rdr229_gate_latch has no " + CompletionCheck.GATE3 + " row: gate 3 has not held on this install"));
+        if (!Gate3Latch.rowPresent(ctx)) {
+            out.add(new Refusal(Cause.GATE3_NOT_LATCHED, "the gate 3 latch has no " + CompletionCheck.GATE3 + " row: gate 3 has not held on this install"));
         }
     }
 
@@ -144,7 +141,7 @@ final class P41DropConditions {
         }
         if (armRequired && changesetRecorded && !MoveArming.armed(ctx, P41DropMove.LABEL)) {
             out.add(new Refusal(Cause.ARM_ROW_ABSENT, MoveArming.ENV + " requires an arm row and nexus." + MoveArming.TABLE + " has none for " + P41DropMove.LABEL
-                + " (docs/runbooks/rdr-229-p41-arm.md)"));
+                + " (see the RDR-229 P4.1 arm runbook)"));
         }
     }
 

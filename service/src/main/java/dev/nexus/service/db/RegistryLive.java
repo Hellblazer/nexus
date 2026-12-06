@@ -107,7 +107,6 @@ public final class RegistryLive {
     private static final Table<?> PG_NAMESPACE = DSL.table(DSL.name("pg_catalog", "pg_namespace")).as("n");
     private static final Table<?> PG_ATTRIBUTE = DSL.table(DSL.name("pg_catalog", "pg_attribute")).as("a");
     private static final Table<?> PG_CONSTRAINT = DSL.table(DSL.name("pg_catalog", "pg_constraint")).as("k");
-    private static final Table<?> LATCH = DSL.table(DSL.name("nexus", "rdr229_gate_latch"));
 
     private RegistryLive() {
     }
@@ -294,16 +293,9 @@ public final class RegistryLive {
         return rule(registryPresent, columnPresent, checkValid, latchRowPresent) != Form.TWO_COLUMN;
     }
 
-    /** The gate 3 latch row exists. A table the session cannot read, or none, is no latch. */
+    /** The gate 3 latch row exists ({@link dev.nexus.service.datamove.Gate3Latch#rowPresent}). */
     private static boolean latchRowPresent(DSLContext ctx) {
-        boolean table = Boolean.TRUE.equals(ctx.select(DSL.field(DSL.function("to_regclass", Object.class, DSL.inline("nexus.rdr229_gate_latch")).isNotNull()))
-            .fetchOne(0, Boolean.class));
-        if (!table) {
-            return false;
-        }
-        boolean readable = Boolean.TRUE.equals(ctx.select(DSL.function("has_table_privilege", Boolean.class, DSL.inline("nexus.rdr229_gate_latch"), DSL.inline("SELECT")))
-            .fetchOne(0, Boolean.class));
-        return readable && ctx.fetchExists(DSL.selectOne().from(LATCH).where(DSL.field(DSL.name("gate"), String.class).eq(CompletionCheck.GATE3)));
+        return dev.nexus.service.datamove.Gate3Latch.rowPresent(ctx);
     }
 
     /** Forgets every database's answer. For tests that rebuild a database under the same URL; production never calls it (the answer is monotone). */
