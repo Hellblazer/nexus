@@ -379,14 +379,14 @@ class PciRedRemedyIntegrationTest extends PciIdIndexSupport {
 
     /**
      * The shipped default (nexus-enew7): no override, so {@link PciRedRemedyPolicy#REMEDY} is in force. An index that stays red after
-     * its REINDEX is rebuilt once at the policy's (32,200). This fixture's 8000 rows are too few for the planner to use an index of m 20
-     * or more (see {@link #STRONG}), so the re-measure reads {@code unmeasured index_not_used} and the rebuild is rolled back to the
-     * build's own (16,64): the index ends held as {@code red_unfixed} with the reason {@code rebuild_unused_rolled_back}, and a later
-     * pass does not rebuild it again. Three REINDEXes are counted, each one a REINDEX: the red-canary one, the rebuild, the rollback.
-     * Whether (32,200) cures is not asserted here; the (16,100) test below does that for a target the planner uses at this size.
+     * its REINDEX is rebuilt once at the policy's (32,200). This fixture's 8000 rows are too few for the planner to use an index of m
+     * 20 or more (see {@link #STRONG}), so the re-measure reads {@code unmeasured index_not_used} and the rebuild is rolled back to the
+     * build's own (16,64), which on this fixture reads green: cured, nothing held. Three REINDEXes are counted, each one a REINDEX: the
+     * red-canary one, the rebuild, the rollback. Whether (32,200) cures is not asserted here; the (16,100) test below does that for a
+     * target the planner uses at this size.
      */
     @Test
-    void theShippedDefault_rebuildsOnceAt32And200_rollsBackWhenThePlannerSkipsIt_andHoldsTheIndexWithTheReason() throws Exception {
+    void theShippedDefault_rebuildsOnceAt32And200_andRollsBackWhenThePlannerSkipsIt() throws Exception {
         var fx = new Fixture("default");
         assertThat(PciRedRemedyPolicy.current().remedy()).as("no override is set").isEqualTo(Remedy.REBUILD);
         assertThat(PciRedRemedyPolicy.current().rebuildAt()).isEqualTo(new PciCatalog.BuildParams(32, 200));
@@ -406,21 +406,48 @@ class PciRedRemedyIntegrationTest extends PciIdIndexSupport {
         assertThat(anchor.buildParams()).as("the anchor records no build: the rollback restored what it had").isNull();
         assertThat(anchor.origin()).isEqualTo(PciCatalog.ORIGIN_BUILT);
         assertThat(anchor.exactRoute()).as("REBUILD records no route").isNull();
-        assertThat(anchor.redUnfixed()).as("the index ends held").isNotNull();
-        assertThat(anchor.redUnfixed().reason()).isEqualTo("rebuild_unused_rolled_back m=32 ef_construction=200");
+        assertThat(anchor.redUnfixed()).as("(16,64) reads green here: nothing to hold").isNull();
+        assertThat(fx.latest().state()).as(PciCanary.line(fx.latest())).isEqualTo(State.GREEN);
+        assertThat(logged("pci_red_remedied remedy=rebuild_rolled_back")).isEqualTo(1);
 
         // maintenance.reindexes and last_reindex_at count every REINDEX the engine finished: the red-canary one, the rebuild, the rollback
         assertThat(fx.reconciler.reindexes()).isEqualTo(3);
         var status = fx.reconciler.maintenance();
         assertThat(status.reindexes()).isEqualTo(3);
         assertThat(status.lastReindexAt()).isEqualTo(fx.clock.instant());
+    }
+
+    /**
+     * The rollback of the default path where the earlier parameters are still red, as production's (16,64) is: the index ends held as
+     * {@code red_unfixed} with the reason, and a later pass does not rebuild it again ("once"). The seam makes the rollback's own
+     * rebuild land on the weak parameters the fixture's red comes from.
+     */
+    @Test
+    void aRollbackThatLeavesItRed_holdsTheIndexWithTheReason_andTheRemedyDoesNotRunAgain() throws Exception {
+        var fx = new Fixture("rollbackred");
+        int[] calls = {0};
+        fx.reconciler.remedyRebuilderForTests((pass, leaf, index, params) -> calls[0]++ == 0
+            ? pass.rebuildAt(leaf, index, params)
+            : pass.rebuildAt(leaf, index, new PciCatalog.BuildParams(WEAK_M, WEAK_EF_CONSTRUCTION)));
+        fx.buildIndex(WEAK_M, WEAK_EF_CONSTRUCTION);
+
+        fx.reindexOnRed();
+
+        assertThat(calls[0]).as("the rebuild and the rollback").isEqualTo(2);
+        assertThat(logged("event=pci_red_remedy_rollback index=" + fx.index)).isEqualTo(1);
+        assertThat(optionSet(fx.reloptions())).containsExactlyInAnyOrder("m=" + WEAK_M, "ef_construction=" + WEAK_EF_CONSTRUCTION);
+        var anchor = fx.anchor();
+        assertThat(anchor.redUnfixed()).as("the index ends held").isNotNull();
+        assertThat(anchor.redUnfixed().reason()).isEqualTo("rebuild_unused_rolled_back m=32 ef_construction=200");
+        assertThat(anchor.buildParams()).isNull();
+        assertThat(fx.reconciler.reindexes()).as("the red-canary REINDEX, the rebuild, the rollback").isEqualTo(3);
 
         // "once": a day on, the hold keeps the same index, the same red queries and the same size from being rebuilt again
         fx.clock.advance(Duration.ofHours(25));
         fx.reconciler.reconcileOnce();
         fx.clock.advance(Duration.ofHours(25));
         fx.reconciler.reconcileOnce();
-        assertThat(logged("pci_red_remedy remedy=rebuild")).as("no second rebuild").isEqualTo(1);
+        assertThat(calls[0]).as("no second rebuild").isEqualTo(2);
         assertThat(fx.reconciler.reindexes()).isEqualTo(3);
         assertThat(fx.anchor().redUnfixed().reason()).isEqualTo("rebuild_unused_rolled_back m=32 ef_construction=200");
     }

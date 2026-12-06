@@ -388,7 +388,7 @@ final class PciReindexPhase {
      * The planner does not use the index the remedy just built ({@code index_not_used} on the re-measure), so every search over
      * the collection would scan: put the index back at what it had, the anchor's earlier {@code build} or, when the anchor held
      * none, the build's own parameters ({@link PciRedRemedy#DEFAULTS}), with the same {@code ALTER INDEX} and
-     * {@code REINDEX CONCURRENTLY} the remedy used, and re-measure. The engine does not read reloptions, so "what it had" is what
+     * {@code REINDEX CONCURRENTLY} the remedy used, and re-measure (green: cured, nothing held). The engine does not read reloptions, so "what it had" is what
      * the anchor says; an index someone built at other parameters comes back at the defaults. The index ends held as
      * {@code red_unfixed} with the reason {@code rebuild_unused_rolled_back}, so the remedy is not tried at the same size again.
      * If the rollback itself fails the index stands unused, and the reason says so.
@@ -421,6 +421,13 @@ final class PciReindexPhase {
             state.anchorOwed(name, leaf, subject.dimension(), r.collection(), id);
         }
         PciCanary.Result restored = canary.remeasure(target, sample);
+        if (restored.state() == PciCanary.State.GREEN) {
+            // The earlier parameters read green on a fresh graph (an index someone built below the build's own numbers): cured, not held.
+            log.info("event=pci_red_remedied remedy=rebuild_rolled_back index={} leaf={} collection={} m={} ef_construction={} "
+                + "mean_recall={} min_recall={}", name, PciReconciler.leafId(leaf), r.collection(), back.m(), back.efConstruction(),
+                restored.meanRecall(), restored.minRecall());
+            return new Rebuilt(true, restored, null);
+        }
         return new Rebuilt(false, restored.state() == PciCanary.State.RED ? restored : null, reason);
     }
 }
