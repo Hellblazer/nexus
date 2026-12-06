@@ -149,10 +149,10 @@ class Rdr229P41Step4KeptQueueIntegrationTest {
     }
 
     /** The changeset's own {@code <sqlCheck>} text (read as the Pins test reads it), run on a connection of the migrating role. */
-    private static Integer preconditionValue(HikariDataSource ds) throws Exception {
+    private static int preconditionValue(HikariDataSource ds) throws Exception {
         String check = Rdr229P41Step4ChangelogPinsTest.read().get(ID).checkText();
         try (Connection admin = ds.getConnection()) {
-            return DSL.using(admin, SQLDialect.POSTGRES).fetchValue(check, Integer.class);
+            return ((Number) DSL.using(admin, SQLDialect.POSTGRES).fetchValue(check)).intValue();
         }
     }
 
