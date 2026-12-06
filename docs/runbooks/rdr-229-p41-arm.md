@@ -185,7 +185,7 @@ It is held out of every engine tag by its own line in `scripts/release-holds.txt
    live import onto a label that only a tombstone holds.
 5. **A5 fix round 1 has landed:** the re-embed cutover reads and writes by `source_collection_id`.
 6. **The A5 census addendum is triaged:** its aliased reads, its label helpers and the views that group by `cc.name`.
-7. **The registry-by-label SQL functions are rewritten** (A5; the list is T2 `nexus/rdr229-p41-step5-name-lookup-functions-2026-12-06`). Live functions that look the registry up by label with no live predicate pick an arbitrary row, or raise 21000, once a label is shared.
+7. **The registry-by-label SQL functions are rewritten** (phase F, plus the reaper family in A5 D2; the list is T2 `nexus/rdr229-p41-step5-name-lookup-functions-2026-12-06`). Live functions that look the registry up by label with no live predicate pick an arbitrary row, or raise 21000, once a label is shared.
 
 **What the rollback restores.** The `<rollback>` of `vectors-095` is a 55000 refusal, not the drop-move guard of the older changesets, and it depends on label reuse. If any
 `(tenant_id, name)` is borne by more than one registry row it raises (`rollback refused`) and changes nothing; from then the point-in-time restore of step 2 is the only way back. Otherwise it
