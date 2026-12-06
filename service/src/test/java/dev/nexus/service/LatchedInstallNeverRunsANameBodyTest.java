@@ -184,7 +184,7 @@ class LatchedInstallNeverRunsANameBodyTest {
         });
     }
 
-    // ---- (a) runRename: the name body never runs with the row present --------------------------------------------------
+    // ---- (a) runRename: only the one-row body exists (the 4-argument form that took a name body is deleted), and it runs only past the latch --------------------------------------------------
 
     private record State(String name, boolean row, Missing readiness) { }
 
@@ -196,19 +196,16 @@ class LatchedInstallNeverRunsANameBodyTest {
         new State("no row, drop move missing (refused: gate3_latch)", false, Missing.NAME_KEY_DROP_MOVE));
 
     @Test
-    void runRename_neverInvokesTheNameBody_inAnyState() {
+    void runRename_runsOnlyTheOneRowBody_andOnlyPastTheLatchAndTheReadiness() {
         int refusedOrRan = 0;
         for (State s : STATES) {
             latchRow(s.row());
             var guard = new RenameGuard(() -> s.readiness(), OneRowRename.failClosed());
-            AtomicInteger names = new AtomicInteger(), ones = new AtomicInteger();
+            AtomicInteger ones = new AtomicInteger();
             Object result = null;
             Throwable thrown = null;
             try {
                 result = guard.runRename(scope, fx.tenant, ctx -> {
-                    names.incrementAndGet();
-                    return "name";
-                }, ctx -> {
                     ones.incrementAndGet();
                     return "one";
                 });
@@ -216,7 +213,6 @@ class LatchedInstallNeverRunsANameBodyTest {
                 thrown = e;
             }
 
-            assertThat(names.get()).as("%s: the name body never ran (the name path is retired)", s.name()).isZero();
             if (s.row() && s.readiness() == Missing.NONE) {
                 assertThat(result).as(s.name()).isEqualTo("one");
                 assertThat(ones.get()).isEqualTo(1);
@@ -224,8 +220,7 @@ class LatchedInstallNeverRunsANameBodyTest {
                 assertThat(refusalIn(thrown)).as("%s: refused: %s", s.name(), thrown).isNotNull();
                 assertThat(refusalIn(thrown).missing()).isEqualTo(s.row() ? s.readiness()
                     : s.readiness() == Missing.NONE ? Missing.LATCH_ROW_MISSING : Missing.GATE3_LATCH);
-                assertThat(names.get()).as("%s: neither body ran", s.name()).isZero();
-                assertThat(ones.get()).isZero();
+                assertThat(ones.get()).as("%s: the one-row body did not run", s.name()).isZero();
             }
             if (s.row()) {
                 refusedOrRan++;
