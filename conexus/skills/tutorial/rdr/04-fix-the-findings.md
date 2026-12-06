@@ -4,7 +4,7 @@
 
 You fix the finding of lesson 3 with `/conexus:rdr-fix 001`, steps 1 to 4, and then commit. You stop before the rest of step 5, because step 5 dispatches the three-run fix check, and that is lesson 5's paid opt-in. This lesson dispatches no agent on either path. `<sandbox>` is the last `sandbox_dir:` line of the note. Where `<sandbox>` names a T2 project or a repository name (as in `<sandbox>_rdr`), it is the final component of that path.
 
-1. Run `nx rdr preamble rdr-fix -- 001`. Show the Critical it prints, with its `Sites:` line. On the paid path, work from the Critical the critic raised, which may not be this one: do the same steps for its own sites. The steps below are for the planted one.
+1. Run `nx rdr preamble rdr-fix -- 001`. Show the Critical it prints, with its `Sites:` line. The steps below fix the planted contradiction. If the gate raised more than one Critical, fix only the one whose `Sites:` line names lines 72 and 115, report each other Critical to the learner with its `Sites:` line, and leave it for a later round: this lesson edits no other site, and a real re-gate in lesson 5 may still block on it. On the paid path, if no Critical names those two lines, the critic missed the planted one: work from the first Critical it raised and do the same steps for its own sites.
 2. Read the sources with tools, and show the output:
 
    ```text
