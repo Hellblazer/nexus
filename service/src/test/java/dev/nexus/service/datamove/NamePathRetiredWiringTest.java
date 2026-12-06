@@ -13,8 +13,8 @@ import org.junit.jupiter.api.Test;
 
 /**
  * RDR-229 P4.1 (nexus-p2m1x.35, review 7f85e7be7f S1): what the engine tells {@link P41DropPass} about itself must be true. The build constants
- * {@link NamePathRetired#PRESENT} and {@link NamePathRetired#B3_PRESENT} reach the pass and the worker as one {@link NamePathRetired#builds()} ({@code Main}
- * passes it to both: {@code MainDataMoveWorkerBuildsTest} proves the worker's half by behaviour), and each constant is true only while the tests that
+ * {@link NamePathRetired#PRESENT} and {@link NamePathRetired#B3_PRESENT} reach the pass and the worker as one {@link NamePathRetired#builds()} ({@code Main.startDataMoves}
+ * reads it once and starts both from it; {@code MainDataMoveWorkerBuildsTest} flips that source and checks both act on it, by behaviour; this test does not read Main's text), and each constant is true only while the tests that
  * prove it exist in the tree and can run:
  * <ul>
  *   <li>{@code PRESENT}: {@code Rdr229NamePathRetiredPinTest} (the pin on the census) and {@code Rdr229ByIdRoutingRunsNoNameKeptFunctionIntegrationTest}
@@ -43,12 +43,12 @@ class NamePathRetiredWiringTest {
         "assumeTrue(", "assumeFalse(", "Assumptions.", "@Tag(\"integration\")", "@Tag(\"measurement\")");
 
     /**
-     * Owner: the RDR-229 P4.1 lane (nexus-p2m1x.35). The incident it answers: review 7f85e7be7f S1, a constant that said "stage B is present" with no test proving
-     * it, and review 0d32958a77 S4, a proof class that this check passed while it could not run. It stays an enforcing check, not a report: it guards a build
-     * constant the irreversible drop reads, and it only ever fails while that constant is true. A proof class counts when it is in the tree, nothing in it turns it
-     * off or excludes it from the default run ({@link #NEVER_RUNS}), and it holds at least one test and one assertion.
+     * REPORT MODE (CLAUDE.md rule (h): it reads test source text, so it is an accounting check). Owner: linda (the RDR-229 P4.1 combine lane). The incident it
+     * answers: critique [54381] in fix round 2, the worker wiring gap (the pass was handed its Builds and the worker was not, and a constant that says "stage B
+     * is present" had proofs nothing checked could run); the behaviour itself is {@code MainDataMoveWorkerBuildsTest}'s. It prints what it finds and fails nothing;
+     * only Sam can make it enforce. A proof class counts when it is in the tree, nothing in it turns it off or excludes it from the default run
+     * ({@link #NEVER_RUNS}), and it holds at least one test and one assertion. The report is proven by {@link #theReportSeesWhatCannotRunOrProvesNothing}.
      */
-    /** Why {@code src} does not count as a proof: empty when it does. */
     static List<String> whyItDoesNotCount(String src) {
         List<String> why = new java.util.ArrayList<>();
         for (String off : NEVER_RUNS) {
@@ -59,16 +59,37 @@ class NamePathRetiredWiringTest {
         return why;
     }
 
-    private static void requireProofs(String constant, List<String> classes) throws IOException {
+    /** One line per proof class that is missing or does not count, for the constant. */
+    static List<String> findings(String constant, List<String> classes, java.util.function.Function<String, String> sourceOf) {
+        List<String> found = new java.util.ArrayList<>();
         for (String c : classes) {
-            String src = source(c);
-            assertThat(src).as(constant + " is true, so " + c + " must be in the tree").isNotNull();
-            assertThat(whyItDoesNotCount(src)).as(c + " proves " + constant + " and must run and assert").isEmpty();
+            String src = sourceOf.apply(c);
+            if (src == null) {
+                found.add(constant + ": proof class " + c + " is not in the tree");
+            } else {
+                for (String why : whyItDoesNotCount(src)) found.add(constant + ": " + c + " " + why);
+            }
+        }
+        return found;
+    }
+
+    private static String sourceOrNull(String className) {
+        try {
+            return source(className);
+        } catch (IOException e) {
+            throw new java.io.UncheckedIOException(e);
         }
     }
 
+    private static void report(String constant, boolean on, List<String> classes) {
+        List<String> found = on ? findings(constant, classes, NamePathRetiredWiringTest::sourceOrNull) : List.of();
+        System.out.println("NamePathRetiredWiringTest (report mode): " + constant + "=" + on + " proof classes examined=" + (on ? classes.size() : 0)
+            + " findings=" + found.size());
+        found.forEach(f -> System.out.println("NamePathRetiredWiringTest finding: " + f));
+    }
+
     @Test
-    void theProofCheckRefusesWhatCannotRunOrProveNothing() {
+    void theReportSeesWhatCannotRunOrProvesNothing() {
         String good = "class X { @Test void t() { assertThat(1).isEqualTo(1); } }";
         assertThat(whyItDoesNotCount(good)).as("non-vacuity: a class that runs and asserts counts").isEmpty();
         assertThat(whyItDoesNotCount(good.replace("@Test", "@EnabledIfSystemProperty(named=\"x\", matches=\"y\") @Test"))).isNotEmpty();
@@ -77,6 +98,12 @@ class NamePathRetiredWiringTest {
         assertThat(whyItDoesNotCount(good.replace("@Test", "@Disabled @Test"))).isNotEmpty();
         assertThat(whyItDoesNotCount(good.replace("@Test", ""))).as("no test").contains("holds no test");
         assertThat(whyItDoesNotCount(good.replace("assertThat(1).isEqualTo(1)", ""))).as("no assertion").contains("asserts nothing");
+        assertThat(findings("C", List.of("Gone", "Fine", "Off"), c -> switch (c) {
+            case "Fine" -> good;
+            case "Off" -> good.replace("@Test", "@Disabled @Test");
+            default -> null;
+        })).containsExactly("C: proof class Gone is not in the tree", "C: Off contains @Disabled");
+        assertThat(findings("C", List.of("Fine"), c -> good)).as("a counting class reports nothing").isEmpty();
     }
 
     @Test
@@ -87,26 +114,10 @@ class NamePathRetiredWiringTest {
     }
 
     @Test
-    void presentIsTrueOnlyWhileItsProofsAreInTheTreeAndEnabled() throws IOException {
-        if (NamePathRetired.PRESENT) {
-            requireProofs("NamePathRetired.PRESENT", PRESENT_PROOFS);
-        }
+    void presentAndB3ReportTheirProofs() {
+        report("NamePathRetired.PRESENT", NamePathRetired.PRESENT, PRESENT_PROOFS);
+        report("NamePathRetired.B3_PRESENT", NamePathRetired.B3_PRESENT, B3_PROOFS);
         assertThat(NamePathRetired.present()).isEqualTo(NamePathRetired.PRESENT);
-    }
-
-    @Test
-    void b3IsTrueOnlyWhileItsProofsAreInTheTreeAndEnabled() throws IOException {
-        if (NamePathRetired.B3_PRESENT) {
-            requireProofs("NamePathRetired.B3_PRESENT", B3_PROOFS);
-        }
         assertThat(NamePathRetired.b3Present()).isEqualTo(NamePathRetired.B3_PRESENT);
-    }
-
-    @Test
-    void theProofsTheB3ConstantNamesAreOnTheTree() throws IOException {
-        // non-vacuity: the lists above are read from the tree, so a renamed class fails here and not by passing on an absent name
-        for (String c : B3_PROOFS) {
-            assertThat(source(c)).as(c + " exists").isNotNull();
-        }
     }
 }
