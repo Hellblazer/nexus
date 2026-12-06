@@ -310,6 +310,7 @@ class Rdr229P41Step4ChangesetsIntegrationTest {
     @Test
     @Order(9)
     void aWriterThatNamesOnlyTheIdInsertsAndTheIdKeyedUpsertLeavesOneRow() throws Exception {
+        requireApplied();
         for (Writer w : writers()) {
             w.write(ctx, 1);                       // an INSERT after the changeset: a W-B trigger naming the dropped column would 42703 it
             long once = w.rows(ctx, 1);
@@ -324,6 +325,7 @@ class Rdr229P41Step4ChangesetsIntegrationTest {
     @Test
     @Order(10)
     void reembedJobsLockStillRefusesASecondActiveJobOnTheSameSourceById() throws Exception {
+        requireApplied();
         UUID second = UUID.nameUUIDFromBytes("p41e-second-job".getBytes());
         assertThatThrownBy(() -> ctx.insertInto(REEMBED_JOBS).set(REEMBED_JOBS.TENANT_ID, TENANT).set(REEMBED_JOBS.JOB_ID, second)
             .set(REEMBED_JOBS.STATE, "planned").set(REEMBED_JOBS.STARTED_AT, OffsetDateTime.now()).set(REEMBED_JOBS.UPDATED_AT, OffsetDateTime.now())
@@ -334,6 +336,7 @@ class Rdr229P41Step4ChangesetsIntegrationTest {
     @Test
     @Order(11)
     void aCentroidsLeafMadeAfterThePrimaryKeyGetsNoSecondIdUnique() throws Exception {
+        requireApplied();
         var indexes = DSL.table(DSL.name("pg_catalog", "pg_indexes"));
         Field<String> name = DSL.field(DSL.name("indexname"), String.class);
         Field<String> table = DSL.field(DSL.name("tablename"), String.class);
@@ -355,11 +358,13 @@ class Rdr229P41Step4ChangesetsIntegrationTest {
     @Test
     @Order(13)
     void theExportKeysOfTheThreeKeyedTablesAreTheLivePrimaryKeysOnceTheNameIsGone() throws Exception {
+        requireApplied();
         for (String table : List.of("taxonomy_meta", "taxonomy_centroids", "canary_query_ring")) {
             var declared = dev.nexus.service.db.TenantExport.entry(table).orElseThrow();
             assertThat(declared.primaryKey()).as("non-vacuity: %s declares a key naming the collection by name", table)
                 .extracting(dev.nexus.service.db.TenantExport.Column::name).contains("collection");
             List<String> live = PgCatalogProbes.columnNames(ctx, "nexus", table);
+            assertThat(live).as("non-vacuity: %s no longer has the name column the declared key names", table).doesNotContain("collection");
             List<String> keyed = dev.nexus.service.db.TenantExport.keyedFor(declared, live).primaryKey().stream()
                 .map(dev.nexus.service.db.TenantExport.Column::name).toList();
             String def = primaryKeyDefinition(table);
@@ -384,6 +389,16 @@ class Rdr229P41Step4ChangesetsIntegrationTest {
         var row = ctx.select(DSL.field(DSL.name("exectype"), String.class)).from(DSL.table(DSL.name("public", "databasechangelog")))
             .where(DSL.field(DSL.name("id"), String.class).eq(QUEUE_CHANGESET)).fetchOne();
         assertThat(row.value1()).as("an absent table is a recorded no-op, not a CONTINUE skip").isIn("EXECUTED", "MARK_RAN");
+    }
+
+    /** The tests after the application run on the shaped store: refuse to run on one the changesets did not shape (they would pass on the old shape). */
+    void requireApplied() {
+        assertThat(allRecorded()).as("the eleven changesets applied (test order: the application test runs first)").hasSize(11);
+        for (Tbl t : TABLES) {
+            for (String column : t.nameColumns()) {
+                assertThat(PgCatalogProbes.columnExists(ctx, "nexus", t.table(), column)).as("%s.%s is gone", t.table(), column).isFalse();
+            }
+        }
     }
 
     // -- machinery -----------------------------------------------------------------------------------------------------
