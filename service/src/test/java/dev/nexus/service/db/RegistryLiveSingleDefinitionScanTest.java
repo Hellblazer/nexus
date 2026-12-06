@@ -115,6 +115,7 @@ class RegistryLiveSingleDefinitionScanTest {
         "dev/nexus/service/vectors/PciIdBuilds.java", "the build's registry form",
         "dev/nexus/service/db/CollectionIdReads.java", "the successor CASE picks the id-only expression the readers use",
         "dev/nexus/service/db/RegistryRowRead.java", "the registry row's derived text",
+        "dev/nexus/service/db/CollectionSuccessor.java", "the successor walk drops its superseded_by select when the database is id-only",
         "dev/nexus/service/db/CollectionTombstones.java", "lockRowsOfOneRowRename: the id arm of which rows a rename locks, a read",
         "dev/nexus/service/datamove/CompletionCheck.java", "the completion check's census decides through the rule, a read"));
 
