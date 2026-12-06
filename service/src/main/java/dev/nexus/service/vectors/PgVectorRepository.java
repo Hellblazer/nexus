@@ -1631,8 +1631,8 @@ public final class PgVectorRepository {
         EmbedResult embedResult = embedQuery(tenant, collectionNames.get(0), queryText, dim);
         Vector queryVec = Vector.of(embedResult.embeddings().get(0));
         WherePlan wherePlan = planWhere(where).withManifest(manifest).withExcludeSensitive(excludeSensitive);
-        // RDR-229 P3.5c: gate 3 is read here, once for the call. From gate 3 every name resolves to its registry id and the
-        // statement is the <name>_by_id twin over all the ids; before it, the name function over the names, as always.
+        // RDR-229 P4.0 stage B: every name resolves to its registry id whatever the gate (the boot floor serves no search before gate 3
+        // latches), and the statement is the <name>_by_id twin over all the ids; the router then asks for the id-predicate index.
         CollectionSelector sel = IdOnly.selector(tenantScope, tenant, collectionNames);
 
         org.jooq.Table<?> fn = chashAllow == null

@@ -1844,6 +1844,26 @@ public final class PgContainerHelper {
     }
 
     /**
+     * {@link #createBuilderHnswIndexConcurrently} on the id predicate (RDR-229 P4.0 stage B): {@code PciBuilderSession}'s
+     * {@code BUILD_BY_ID_TEMPLATE}, {@code WHERE collection_id = '<id>'}, through
+     * {@code db.changelog-test-hnsw-index-builder-by-id-concurrently.xml}. The index stage B's id-only search plans.
+     */
+    public static void createBuilderHnswIdIndexConcurrently(Connection su, String schema, String table, String index,
+                                                            String column, long collectionId, int m, int efConstruction)
+            throws Exception {
+        requireTestIdentifier(schema);
+        requireTestIdentifier(table);
+        requireTestIdentifier(index);
+        requireEmbeddingColumn(column);
+        if (m <= 0 || efConstruction <= 0 || collectionId <= 0) {
+            throw new IllegalArgumentException("m, ef_construction and the id must be positive: " + m + ", " + efConstruction + ", " + collectionId);
+        }
+        runSuperuserTestChangelog(su, "db/changelog-test/db.changelog-test-hnsw-index-builder-by-id-concurrently.xml",
+            CONCURRENT_INDEX_BOOKKEEPING, Map.of("schema", schema, "table", table, "index", index, "column", column,
+                "collection_id", Long.toString(collectionId), "m", Integer.toString(m), "ef_construction", Integer.toString(efConstruction)));
+    }
+
+    /**
      * Release the Liquibase lock {@link #createLeafHnswIndexConcurrently} or {@link #createBuilderHnswIndexConcurrently}
      * may have left held when its backend was terminated mid-statement: {@code locked = false} on its lock row, as the
      * superuser that owns the table.

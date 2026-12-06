@@ -81,6 +81,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * leaf-walk mean ranged from 0.50 to 0.95 (a mean-based gap failed once in 20) while its worst query stayed at or
  * below 0.79.
  *
+ * <p><b>The id predicate (RDR-229 P4.0 stage B, nexus-p2m1x.34).</b> The search selects a collection by its registry id whatever the
+ * gate, and asks the router's set for the collection's id-predicate index ({@code PgVectorRepository.runPlainSearchStatement}). So the
+ * fixture builds the index the builder builds on a latched store ({@code BUILD_BY_ID_TEMPLATE}, {@code WHERE collection_id = '<id>'}),
+ * reads the sweep by the id, and a set that claims an index claims it by the id too. The plan pin (order 4) is the check that the
+ * production statement's predicate is one the planner proves against that partial index.
+ *
  * <p><b>Order matters.</b> The crowd-out is measured before the target's index exists, and the index tests build it.
  * Tests are ordered for that reason ({@code @Order}), and the first one asserts the leaf holds no
  * {@code pci_} index so the order cannot silently flip.
@@ -123,6 +129,8 @@ class PciPlanAndRecallIntegrationTest {
     String leaf;
     String targetIndex;
     String smallIndex;
+    long targetId;
+    long smallId;
     /** Leaf-walk recall per k, recorded by the crowd-out test for the with-index test to compare against. */
     final double[] leafWalkMean = new double[KS.length];
     final double[] leafWalkMin = new double[KS.length];
@@ -159,9 +167,11 @@ class PciPlanAndRecallIntegrationTest {
         embedder = new QueryEmbedder();
         sweep = PciIndexSweep.create(svcDs, new PciSettings(true, 20_000, 600, 16));
         PgSession.overrideSearchExactMaxRowsForTests(ROUTER_T);
-        targetIndex = PciCatalog.indexName(MODEL, TENANT, TARGET);
-        smallIndex = PciCatalog.indexName(MODEL, TENANT, SMALL);
         seed();
+        targetId = collectionId(TARGET);
+        smallId = collectionId(SMALL);
+        targetIndex = PciCatalog.indexNameById(MODEL, TENANT, targetId);
+        smallIndex = PciCatalog.indexNameById(MODEL, TENANT, smallId);
     }
 
     @AfterAll
@@ -352,7 +362,33 @@ class PciPlanAndRecallIntegrationTest {
 
     /** A repository whose router set claims a valid index for every collection: serving ef, whatever exists. */
     private PgVectorRepository claimingRepo(PciPlanCheck check) {
-        return new PgVectorRepository(scope, embedder, embedder, (m, t, c) -> true, check);
+        return new PgVectorRepository(scope, embedder, embedder, CLAIMS_EVERY, check);
+    }
+
+    /** Claims a valid index for every collection, by name and by id: stage B's id-only search asks by the id. */
+    static final PciIndexSet CLAIMS_EVERY = new PciIndexSet() {
+        @Override
+        public boolean hasValidIndex(String model, String tenant, String collection) {
+            return true;
+        }
+
+        @Override
+        public boolean hasValidIdIndex(String model, String tenant, long collectionId) {
+            return true;
+        }
+    };
+
+    /** The registry id of a collection of {@link #TENANT}. */
+    private long collectionId(String collection) {
+        try (Connection su = pg.createConnection("")) {
+            var cc = dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
+            Long id = DSL.using(su, SQLDialect.POSTGRES).select(cc.COLLECTION_ID).from(cc)
+                .where(cc.TENANT_ID.eq(TENANT)).and(cc.NAME.eq(collection)).fetchOne(cc.COLLECTION_ID);
+            assertThat(id).as("the registry id of " + collection).isNotNull();
+            return id;
+        } catch (java.sql.SQLException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private static PciPlanCheck neverSample() {
@@ -384,22 +420,33 @@ class PciPlanAndRecallIntegrationTest {
             PciBuilderSession.BUILD_EF_CONSTRUCTION);
     }
 
-    private void buildIndex(String collection) throws Exception {
-        buildIndexNamed(PciCatalog.indexName(MODEL, TENANT, collection), collection);
+    /**
+     * {@link #buildIndexLikeTheBuilder} on the id predicate: the builder's {@code BUILD_BY_ID_TEMPLATE}, the index a latched store's
+     * reconciler builds and stage B's id-only search asks for.
+     */
+    static void buildIdIndexLikeTheBuilder(Connection su, String name, long collectionId) throws Exception {
+        PgContainerHelper.createBuilderHnswIdIndexConcurrently(su, "nexus", PciCatalogIntegrationTest.leafName(MODEL, TENANT),
+            name, PciCatalogIntegrationTest.column(MODEL), collectionId, PciBuilderSession.BUILD_M,
+            PciBuilderSession.BUILD_EF_CONSTRUCTION);
     }
 
-    private void buildIndexNamed(String name, String collection) throws Exception {
+    private void buildIndex(String collection) throws Exception {
+        long id = collectionId(collection);
+        buildIndexNamed(PciCatalog.indexNameById(MODEL, TENANT, id), id);
+    }
+
+    private void buildIndexNamed(String name, long collectionId) throws Exception {
         try (Connection su = pg.createConnection("")) {
-            buildIndexLikeTheBuilder(su, name, collection);
+            buildIdIndexLikeTheBuilder(su, name, collectionId);
         }
     }
 
     private void ensureTargetIndex() throws Exception {
-        if (!sweep.refresh() || !sweep.hasValidIndex(MODEL, TENANT, TARGET)) {
+        if (!sweep.refresh() || !sweep.hasValidIdIndex(MODEL, TENANT, targetId)) {
             buildIndex(TARGET);
             assertThat(sweep.refresh()).isTrue();
         }
-        assertThat(sweep.hasValidIndex(MODEL, TENANT, TARGET)).as("the router's set sees the built index").isTrue();
+        assertThat(sweep.hasValidIdIndex(MODEL, TENANT, targetId)).as("the router's set sees the built index").isTrue();
     }
 
     private Boolean indexIsValid(String name) {
@@ -458,7 +505,7 @@ class PciPlanAndRecallIntegrationTest {
     @Order(1)
     void theLeafWalkAtServingSettingsLosesRecall_whenSiblingsCrowdTheTargetOut() throws Exception {
         assertThat(sweep.refresh()).isTrue();
-        assertThat(sweep.hasValidIndex(MODEL, TENANT, TARGET))
+        assertThat(sweep.hasValidIdIndex(MODEL, TENANT, targetId))
             .as("no per-collection index yet: the crowd-out is measured on the leaf walk alone").isFalse();
         assertThat(indexIsValid(targetIndex)).as("the target's index does not exist yet").isNull();
         assertThat(leafHnswIndex()).as("the leaf's own HNSW index is what the walk uses").isNotNull();
@@ -527,7 +574,9 @@ class PciPlanAndRecallIntegrationTest {
         assertThat(plans.plans).as("the arm explained its own statement once").hasSize(1);
         String plan = plans.plans.get(0);
         System.out.println("PCI-PLAN valid-index plan:\n" + plan);
-        assertThat(plan).as("the planner scans the collection's own index").contains(targetIndex);
+        assertThat(plan).as("the planner scans the collection's own index: the id-predicate one (WHERE collection_id = '<id>'), which it "
+            + "proves only when the statement's id is a constant or a custom-plan parameter").contains(targetIndex);
+        assertThat(targetIndex).as("non-vacuity: the fixture's index is the id-predicate family").isEqualTo(PciCatalog.indexNameById(MODEL, TENANT, targetId));
         assertThat(plan).as("the SQL function is inlined: no Function Scan stands between the arm and the index")
             .doesNotContain("Function Scan");
         assertThat(checkMessages()).anySatisfy(m -> assertThat(m)
@@ -588,7 +637,7 @@ class PciPlanAndRecallIntegrationTest {
                     .where(DSL.falseCondition()).execute();
                 CompletableFuture<Void> build = CompletableFuture.runAsync(() -> {
                     try (Connection c = pg.createConnection("?ApplicationName=" + appName)) {
-                        buildIndexLikeTheBuilder(c, targetIndex, TARGET);
+                        buildIdIndexLikeTheBuilder(c, targetIndex, targetId);
                     } catch (Exception e) {
                         throw new IllegalStateException(e);
                     }
@@ -606,7 +655,7 @@ class PciPlanAndRecallIntegrationTest {
                     // In flight: the catalog lists the index, and it is not valid.
                     assertThat(indexIsValid(targetIndex)).as("being built").isFalse();
                     assertThat(sweep.refresh()).isTrue();
-                    assertThat(sweep.hasValidIndex(MODEL, TENANT, TARGET)).as("never routed to while building").isFalse();
+                    assertThat(sweep.hasValidIdIndex(MODEL, TENANT, targetId)).as("never routed to while building").isFalse();
                     degradedArmsReturnRows("being built", hnswIndex);
 
                     Boolean terminated = asSuperuser
@@ -631,7 +680,7 @@ class PciPlanAndRecallIntegrationTest {
 
             assertThat(indexIsValid(targetIndex)).as("the terminated build left an invalid index").isFalse();
             assertThat(sweep.refresh()).isTrue();
-            assertThat(sweep.hasValidIndex(MODEL, TENANT, TARGET)).isFalse();
+            assertThat(sweep.hasValidIdIndex(MODEL, TENANT, targetId)).isFalse();
             degradedArmsReturnRows("invalid", hnswIndex);
         } catch (Throwable t) {
             failure = t;
@@ -933,10 +982,10 @@ class PciPlanAndRecallIntegrationTest {
     void aPciIndexUnderAnotherHashIsMatchedByTheNameTheSetHolds() throws Exception {
         String odd = "pci_" + "0".repeat(24);
         assertThat(odd).isNotEqualTo(smallIndex);
-        buildIndexNamed(odd, SMALL);
+        buildIndexNamed(odd, smallId);
         try {
             assertThat(sweep.refresh()).isTrue();
-            assertThat(sweep.validIndex(MODEL, TENANT, SMALL)).get()
+            assertThat(sweep.validIdIndex(MODEL, TENANT, smallId)).get()
                 .extracting(PciIndexSet.ValidIndex::name).isEqualTo(odd);
             int mark = checkMessages().size();
 
@@ -963,8 +1012,12 @@ class PciPlanAndRecallIntegrationTest {
 
     // -- 14+. the recall canary (RDR-230 P1.3, nexus-4lnn1.1.4) -------------------------------------------------
 
+    /** The gate the canary's id targets are read through: latched, as the reconciler's is when it makes an id target. */
+    static final dev.nexus.service.datamove.Gate3 LATCHED = () -> true;
+
+    /** An id target, as the reconciler makes one once gate 3 has latched: the fixture's indexes are the id-predicate ones. */
     private PciCanary.Target canaryTarget(String collection, String index) {
-        return new PciCanary.Target("nexus." + leaf, TENANT, MODEL, collection, index);
+        return new PciCanary.Target("nexus." + leaf, TENANT, MODEL, collection, index, collectionId(collection));
     }
 
     /** The serving repository over the real sweep, with a real EXPLAIN source for the canary's forced plan check. */
@@ -978,7 +1031,7 @@ class PciPlanAndRecallIntegrationTest {
     }
 
     private PciCanary canary(PgVectorRepository repo, List<float[]> ring) {
-        return new PciCanary((t, c) -> ringOf(ring), repo.canaryStatements());
+        return new PciCanary((t, c) -> ringOf(ring), repo.canaryStatements(LATCHED));
     }
 
     private ListAppender<ILoggingEvent> captureCanaryLogs() {
@@ -1076,7 +1129,7 @@ class PciPlanAndRecallIntegrationTest {
     @Order(17)
     void canary_isUnmeasuredIndexNotUsed_whenThePlannerDoesNotUseTheIndex_andWarnsWithTheTopNode() throws Exception {
         assertThat(indexIsValid(smallIndex)).as("no index for the small collection: the planner has none to use").isNull();
-        PgVectorRepository claiming = new PgVectorRepository(scope, embedder, embedder, (m, t, c) -> true,
+        PgVectorRepository claiming = new PgVectorRepository(scope, embedder, embedder, CLAIMS_EVERY,
             new PciPlanCheck(Integer.MAX_VALUE, (ctx, q) -> ctx.explain(q).plan()));
         var logs = captureCanaryLogs();
         PciCanary.Result r;
@@ -1112,7 +1165,7 @@ class PciPlanAndRecallIntegrationTest {
         try {
             gate.acquire();
             PciCanary shortWait = new PciCanary((t, c) -> ringOf(queries.subList(0, 5)),
-                repo.canaryStatements(Duration.ofMillis(200)));
+                repo.canaryStatements(Duration.ofMillis(200), LATCHED));
 
             PciCanary.Result blocked = shortWait.run(canaryTarget(TARGET, targetIndex), "daily");
 
@@ -1200,7 +1253,7 @@ class PciPlanAndRecallIntegrationTest {
         ensureTargetIndex();
         PciCanary.Target target = canaryTarget(TARGET, targetIndex);
 
-        PciCanary.Statements statements = canaryRepo().canaryStatements();
+        PciCanary.Statements statements = canaryRepo().canaryStatements(LATCHED);
         PciCanary.Leg serving = statements.hnsw(target, queries.get(0), 120, false);
         PciCanary.Leg wide = statements.hnsw(target, queries.get(0), PciCanaryEfDiagnosis.WIDE_PAGE, true);
 
@@ -1213,7 +1266,7 @@ class PciPlanAndRecallIntegrationTest {
 
         PciCanary.Leg unindexed = new PgVectorRepository(scope, embedder, embedder, (m, t, c) -> false,
             new PciPlanCheck(Integer.MAX_VALUE, (ctx, q) -> ctx.explain(q).plan()))
-            .canaryStatements().hnsw(target, queries.get(0), 120, false);
+            .canaryStatements(LATCHED).hnsw(target, queries.get(0), 120, false);
         assertThat(unindexed.walkedWide()).as("no valid index in the router's set: the single-collection rule").isTrue();
         assertThat(unindexed.efSearch()).as("a page of 120 at the widest ef: not the serving ef").isEqualTo(PgSession.EF_SEARCH_WIDEST);
     }

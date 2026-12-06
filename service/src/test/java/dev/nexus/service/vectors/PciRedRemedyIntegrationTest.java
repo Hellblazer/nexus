@@ -37,6 +37,7 @@ import java.util.Set;
 import java.util.random.RandomGenerator;
 import java.util.stream.Collectors;
 
+import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
 import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -105,6 +106,9 @@ class PciRedRemedyIntegrationTest extends PciIdIndexSupport {
     // -- the fixture ---------------------------------------------------------------------------------------------
 
     /** The real clock, moved forward by the test (see PciReindexIntegrationTest: row stamps are the database's). */
+    /** The gate the canary's id statements read: latched, as the serving engine's is once stage B serves. */
+    static final dev.nexus.service.datamove.Gate3 LATCHED = () -> true;
+
     static final class MovingClock extends Clock {
         private volatile Instant now = Instant.now();
 
@@ -139,6 +143,8 @@ class PciRedRemedyIntegrationTest extends PciIdIndexSupport {
     final class Fixture {
         final String tenant;
         final String collection;
+        /** The collection's registry id: the fixture is a latched store (RDR-229 P4.0 stage B), whose index is the id-predicate one. */
+        final long collectionId;
         final String index;
         final String leaf;
         final List<float[]> docs;
@@ -155,7 +161,6 @@ class PciRedRemedyIntegrationTest extends PciIdIndexSupport {
         Fixture(String tag) throws Exception {
             this.tenant = newTenant(tag);
             this.collection = name(tag);
-            this.index = PciCatalog.indexName(M384, tenant, collection);
             this.leaf = PciCatalogIntegrationTest.leafName(M384, tenant);
             this.data = new PciRedFixtureData(DIM, 99);
             this.docs = data.documents(ROWS, 1, 0.5, 0.05);
@@ -164,15 +169,22 @@ class PciRedRemedyIntegrationTest extends PciIdIndexSupport {
                 embedder.byText.put("q" + i, ring.get(i));
             }
             insertDocuments();
+            this.collectionId = asSuperuser(su -> su.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
+                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.NAME.eq(collection))
+                .fetchOne(CATALOG_COLLECTIONS.COLLECTION_ID));
+            this.index = PciCatalog.indexNameById(M384, tenant, collectionId);
             this.sweep = PciIndexSweep.create(svcDs, ON);
             this.repo = new PgVectorRepository(new TenantScope(svcDs), embedder, embedder, sweep,
                 new PciPlanCheck(Integer.MAX_VALUE, (ctx, q) -> ctx.explain(q).plan()));
+            // stage B's search reads by the id; the canary measures the same index through the id twin, on a latched gate
             this.canary = new PciCanary((t, c) -> ring.stream()
-                .map(v -> new PciQueryRingReader.RingEntry(M384, v, OffsetDateTime.now())).toList(), repo.canaryStatements());
+                .map(v -> new PciQueryRingReader.RingEntry(M384, v, OffsetDateTime.now())).toList(), repo.canaryStatements(LATCHED));
             this.reconciler = new PciReconciler(catalog::read,
                 new PciBuilderSession(pg.getJdbcUrl(), ADMIN_ROLE, ADMIN_PASS, NONCE, ON), sweep, ON, clock,
                 PciReconciler.SET_LOCAL_TENANT, PciReconciler.COUNT_TIMEOUT, Duration.ofSeconds(60),
                 RandomGenerator.getDefault(), leafTenants -> 0, new PciCanarySchedule(canary, clock, System::nanoTime));
+            this.reconciler.retireNameIndexesWhen(() -> true);   // gate 3 latched: the canary family is the id indexes
+            this.reconciler.idReadersPresent(() -> true);
             this.canary.diagnoseRedWith(PciCanaryEfDiagnosis.anchors(reconciler.ledger));
         }
 
@@ -211,7 +223,7 @@ class PciRedRemedyIntegrationTest extends PciIdIndexSupport {
         /** The index an operator (or an older engine) would have built, at {@code m} and {@code efConstruction}, under the engine's name. */
         void buildIndex(int m, int efConstruction) throws Exception {
             try (Connection su = pg.createConnection("")) {
-                PgContainerHelper.createBuilderHnswIndexConcurrently(su, "nexus", leaf, index, "embedding_384", collection, m,
+                PgContainerHelper.createBuilderHnswIdIndexConcurrently(su, "nexus", leaf, index, "embedding_384", collectionId, m,
                     efConstruction);
             }
             assertThat(sweep.refresh()).isTrue();
@@ -223,7 +235,7 @@ class PciRedRemedyIntegrationTest extends PciIdIndexSupport {
         }
 
         PciCanary.Target target() {
-            return new PciCanary.Target("nexus." + leaf, tenant, M384, collection, index);
+            return new PciCanary.Target("nexus." + leaf, tenant, M384, collection, index, collectionId);
         }
 
         PciCanary.Result measure() {
@@ -231,7 +243,7 @@ class PciRedRemedyIntegrationTest extends PciIdIndexSupport {
         }
 
         PciCatalog.Anchor anchor() {
-            return catalog.read().anchor(M384, tenant, collection).orElseThrow();
+            return catalog.read().anchorById(M384, tenant, collectionId).orElseThrow();
         }
 
         String reloptions() throws Exception {
@@ -285,7 +297,7 @@ class PciRedRemedyIntegrationTest extends PciIdIndexSupport {
         }
 
         PciCatalog.Index pciIndex() {
-            return new PciCatalog.Index(index, true, collection);
+            return new PciCatalog.Index(index, true, null, null, null, null, collectionId);
         }
 
         PciBuilderSession.Pass openPass() {
