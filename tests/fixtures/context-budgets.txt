@@ -94,6 +94,12 @@ conexus/skills/tutorial/lessons/06-guardrails.md 4145
 conexus/skills/tutorial/lessons/07-review-discipline.md 4808
 conexus/skills/tutorial/lessons/08-team-lessons.md 4075
 conexus/skills/tutorial/rdr/TRACK.md 6636
+conexus/skills/tutorial/rdr/fixtures/critique-001-r1.md 1874
+conexus/skills/tutorial/rdr/fixtures/critique-001-r2.md 1083
+conexus/skills/tutorial/rdr/fixtures/critique-002-r1.md 592
+conexus/skills/tutorial/rdr/fixtures/draft-001.md 4428
+conexus/skills/tutorial/rdr/fixtures/fixture-002.md 4731
+conexus/skills/tutorial/rdr/fixtures/lesson2-key-discoveries.md 385
 conexus/skills/upgrade/SKILL.md 12005
 conexus/skills/why-was-this-written/SKILL.md 4166
 conexus/skills/writing-nx-skills/SKILL.md 6032
