@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from tests._rdr_close_pipeline import SKIP, check_block, check_blocks, run_close_check, run_close_pipeline
+from tests._rdr_close_pipeline import SKIP, check_block, check_blocks, run_close_check, run_close_pipeline, shells
 
 pytestmark = pytest.mark.lint
 
@@ -83,7 +83,9 @@ def one(request, tmp_path: Path) -> Path:
 def test_the_skill_ships_exactly_one_check_and_no_hardcoded_directory_or_style() -> None:
     assert len(check_blocks()) == 1
     block = check_block()
-    assert '"$RDR_DIR"' in block and "docs/rdr" not in block
+    assert '"$RDR_DIR"' in block
+    assert block.splitlines()[0].lstrip().startswith("RDR_DIR="), "the block carries its own RDR_DIR on its first line"
+    assert "[Rr]" not in block, "a bracket glob is a shell error under zsh's default nomatch when it matches nothing"
     skill = (Path(__file__).resolve().parent.parent / "conexus" / "skills" / "rdr-close" / "SKILL.md").read_text(encoding="utf-8")
     assert "docs/rdr/rdr-NNN" not in skill, "a reindex or diff path still names one directory and one file-name style"
 
@@ -229,3 +231,22 @@ def test_an_empty_path_argument_is_refused_by_the_index_command_before_it_runs()
     result = CliRunner().invoke(index, ["rdr", ""])
     assert result.exit_code == 2, result.output
     assert "does not exist" in result.output
+
+
+def test_the_check_is_self_contained_and_shell_independent(tmp_path: Path) -> None:
+    """The model runs the block as its own shell call, so it carries its own ``RDR_DIR`` and uses no glob a shell can
+    refuse. A decoy in the environment must not be read."""
+    import os
+    import platform
+    import subprocess
+
+    path = _make(tmp_path, "rdr-001-a-decision.md", "design/rdrs")
+    _edit(path, "Old body line.", "New body line.")
+    (tmp_path / "decoy").mkdir()
+    env = {**os.environ, "RDR_DIR": "decoy"}
+    for shell in shells():
+        out = subprocess.run([shell, "-c", check_block("001", "design/rdrs")], cwd=tmp_path, env=env, capture_output=True, text=True).stdout
+        assert out.startswith("FILE: design/rdrs/rdr-001-a-decision.md\n"), (shell, out)
+    if platform.system() == "Darwin":
+        assert "zsh" in shells(), "macOS ships zsh and the model's Bash tool runs it: the shell matrix must include it"
+    assert "sh" in shells()

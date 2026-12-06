@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -31,20 +32,37 @@ def check_blocks() -> list[str]:
     return [b for b in blocks if "git diff HEAD" in b]
 
 
-def check_block(number: str = "001") -> str:
+def check_block(number: str = "001", rdr_dir: str = "docs/rdr") -> str:
+    """The skill's block with ``NNN`` and the ``RDR_DIR=`` value typed in, as the model types them: the block is
+    self-contained, so its first assignment line must exist and nothing is passed through the environment."""
     blocks = check_blocks()
     assert len(blocks) == 1, f"expected exactly one body-change block in the skill, found {len(blocks)}"
-    return re.sub(r"\bNNN\b", number, blocks[0])
+    block, n = re.subn(r"(?m)^(\s*)RDR_DIR=\S+", rf"\1RDR_DIR={rdr_dir}", blocks[0], count=1)
+    assert n == 1, "the block must start by assigning RDR_DIR, as the model types the Path Detection value there"
+    return re.sub(r"\bNNN\b", number, block)
 
 
 SKIP = "FRONTMATTER ONLY: skip the reindex\n"
 
 
+def shells() -> list[str]:
+    """The shells the block must behave the same under: ``sh`` always, ``zsh`` where it is installed (the model's Bash tool
+    can run zsh, where an unmatched glob is an error)."""
+    return ["sh", *(["zsh"] if shutil.which("zsh") else [])]
+
+
 def run_close_check(repo: Path, number: str = "001", rdr_dir: str = "docs/rdr") -> str:
-    """The block's full output for *repo*: a ``FILE: <path>`` line, then one verdict line (or a ``STOP`` line)."""
-    env = {**os.environ, "RDR_DIR": rdr_dir}
-    done = subprocess.run(["sh", "-c", check_block(number)], cwd=repo, env=env, capture_output=True, text=True)
-    return done.stdout
+    """The block's full output for *repo*: a ``FILE: <path>`` line, then one verdict line (or a ``STOP`` line).
+
+    The block runs under every shell in :func:`shells` with ``RDR_DIR`` removed from the environment, and the outputs must
+    be identical, so a block that leans on an inherited variable or on a shell's glob behaviour fails here."""
+    env = {k: v for k, v in os.environ.items() if k != "RDR_DIR"}
+    outs = {}
+    for shell in shells():
+        done = subprocess.run([shell, "-c", check_block(number, rdr_dir)], cwd=repo, env=env, capture_output=True, text=True)
+        outs[shell] = done.stdout
+    assert len(set(outs.values())) == 1, f"the block's output differs between shells: {outs}"
+    return outs["sh"]
 
 
 def run_close_pipeline(repo: Path, number: str = "001", rdr_dir: str = "docs/rdr") -> str:
