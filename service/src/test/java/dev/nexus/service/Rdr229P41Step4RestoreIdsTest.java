@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+package dev.nexus.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import dev.nexus.service.datamove.Rdr229PostDropSchemaFixture.Shape;
+import dev.nexus.service.db.CollectionIds;
+import org.jooq.DSLContext;
+import org.jooq.Field;
+import org.jooq.impl.DSL;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * RDR-229 P4.1 Phase E restore-ids (nexus-p2m1x.35): a tenant EXPORT from the store step 4 leaves ("post5": the tables the ten step-4 changesets
+ * touch have no collection-name column) and its RESTORE onto a second tenant of the same store. The seed writes ids only, as a post-step-4 engine
+ * does; the file carries no name column for these tables, every row's collection id is the source tenant's and is mapped to the id the restore
+ * drew for the same registry row, and the entries the export and the import read name ids where the names are gone ({@code TenantExport#forStore}).
+ */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+class Rdr229P41Step4RestoreIdsTest {
+
+    private static final String BGE = "bge-base-en-v15-768";
+    /** The tables of the five foreign-key gaps and the taxonomy tables of the goneColumns gap that an export carries. */
+    private static final List<String> TABLES = List.of("document_aspects", "document_highlights", "topics", "taxonomy_meta", "taxonomy_centroids");
+
+    private ImportTestEnv post5;
+
+    @BeforeAll
+    void start() throws Exception {
+        post5 = ImportTestEnv.startPostDrop(Shape.POST5);
+    }
+
+    @AfterAll
+    void stop() {
+        if (post5 != null) post5.close();
+    }
+
+    @Test
+    void theTablesStep4LeavesExportWithoutNamesAndRestoreWithTheIdsOfTheNewRegistryRow() throws Exception {
+        String src = "t-p41-ids-src";
+        String token = post5.newTenant(src);
+        String coll = TenantExportBatteryTest.Seed.collection(src, 768);
+        post5.su(ctx -> seed(ctx, src, coll));
+        for (String table : TABLES) {
+            assertThat(post5.count(table, src)).as("non-vacuity: %s seeded", table).isPositive();
+        }
+
+        ImportTestEnv.BackupFile file = post5.export(token);
+        for (String table : TABLES) {
+            assertThat(file.tableNames()).as("the header lists " + table).contains(table);
+            assertThat(file.rows(table)).as("every %s row is in the file", table).isEqualTo(post5.count(table, src));
+            assertThat(columns(file, table)).as("%s carries no collection-name column, which the store no longer has", table).doesNotContain("collection");
+            assertThat(columns(file, table)).as("%s carries the id", table).contains("collection_id");
+        }
+
+        String dst = "t-p41-ids-dst";
+        JsonNode end = post5.restore(post5.newTenant(dst), file);
+        assertThat(end.path("status").asText()).as(end.toString()).isEqualTo("committed");
+        // the registry row of the restore carries an id of its own (drawn by the engine), the rows hold that one and not the source's
+        long srcId = post5.su(ctx -> CollectionIds.require(ctx, src, coll));
+        long dstId = post5.su(ctx -> CollectionIds.require(ctx, dst, coll));
+        assertThat(dstId).as("a restore mints the registry row's id, so it is not the source's").isNotEqualTo(srcId);
+        for (String table : TABLES) {
+            assertThat(post5.count(table, dst)).as("%s restored in full", table).isEqualTo(post5.count(table, src));
+            long onNewId = post5.su(ctx -> (long) ctx.fetchCount(DSL.table(DSL.name("nexus", table)),
+                DSL.field(DSL.name("tenant_id"), String.class).eq(dst).and(DSL.field(DSL.name("collection_id"), Long.class).eq(dstId))));
+            assertThat(onNewId).as("every restored %s row is filed under the restored registry row's id", table).isEqualTo(post5.count(table, dst));
+        }
+    }
+
+    private static void seed(DSLContext ctx, String t, String coll) {
+        PgContainerHelper.insertCollection(ctx, t, coll, BGE);
+        long collId = CollectionIds.require(ctx, t, coll);
+        for (int i = 1; i <= 2; i++) {
+            insert(ctx, "catalog_documents", List.of(col("tenant_id"), col("tumbler"), col("title"), col("physical_collection_id")), t, "1.1." + i, "doc " + i, collId);
+        }
+        for (int i = 1; i <= 2; i++) {
+            insert(ctx, "document_aspects", List.of(col("tenant_id"), col("collection_id"), col("source_path"), col("extracted_at"), col("model_version"),
+                col("extractor_name"), col("source_uri"), col("doc_id")), t, collId, "p" + i, DSL.currentOffsetDateTime(), "m", "e", "u" + i, "1.1." + i);
+            insert(ctx, "document_highlights", List.of(col("tenant_id"), col("doc_id"), col("source_uri"), col("collection_id"), col("ingested_at")),
+                t, "1.1." + i, "u" + i, collId, DSL.currentOffsetDateTime());
+        }
+        for (int i = 1; i <= 3; i++) {
+            insert(ctx, "topics", List.of(col("tenant_id"), col("label"), col("collection_id"), col("created_at")), t, "topic " + i, collId, DSL.currentOffsetDateTime());
+        }
+        insert(ctx, "taxonomy_meta", List.of(col("tenant_id"), col("collection_id")), t, collId);
+        long topic = ctx.select(DSL.max(DSL.field(DSL.name("id"), Long.class))).from(DSL.table(DSL.name("nexus", "topics")))
+            .where(DSL.field(DSL.name("tenant_id"), String.class).eq(t)).fetchOne().value1();
+        insert(ctx, "taxonomy_centroids", List.of(col("tenant_id"), col("collection_id"), col("topic_id"), col("label"), col("embedding_model"), VectorSeeds.centroidEmbedding(768)),
+            t, collId, topic, "centroid", BGE, DSL.val(TenantExportBatteryTest.Seed.vector(768, 3), VectorSeeds.centroidEmbedding(768)));
+    }
+
+    private static List<String> columns(ImportTestEnv.BackupFile file, String table) {
+        List<String> names = new ArrayList<>();
+        file.table(table).withArray("columns").forEach(c -> names.add(c.isTextual() ? c.asText() : c.path("name").asText()));
+        return names;
+    }
+
+    private static Field<Object> col(String name) {
+        return DSL.field(DSL.name(name));
+    }
+
+    /** One INSERT into {@code nexus.<table>}: a value that is a field goes in as it is, any other is bound by its Java type. */
+    private static void insert(DSLContext ctx, String table, List<Field<?>> columns, Object... values) {
+        ctx.insertInto(DSL.table(DSL.name("nexus", table)), columns)
+            .values(java.util.Arrays.stream(values).<Field<?>>map(v -> v instanceof Field<?> f ? f : DSL.val(v)).toList()).execute();
+    }
+}

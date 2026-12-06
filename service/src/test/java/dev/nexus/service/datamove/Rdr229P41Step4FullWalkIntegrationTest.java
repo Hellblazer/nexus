@@ -357,7 +357,7 @@ class Rdr229P41Step4FullWalkIntegrationTest {
 
     @Test
     @Order(5)
-    void theExportRegistryParityChecksAgreeOnTheShapedStoreExceptTheDeclaredNameColumnsAndForeignKeys() {
+    void theExportRegistryParityChecksAgreeOnTheShapedStore() {
         assertThat(TenantExportParityBridge.liveTables(r)).as("non-vacuity: RLS tables read").isGreaterThan(40);
         Set<String> tables = new TreeSet<>();
         Rdr229P41Step4ChangesetsIntegrationTest.TABLES.forEach(t -> tables.add(t.table()));
@@ -366,21 +366,11 @@ class Rdr229P41Step4FullWalkIntegrationTest {
         assertThat(found.get("primaryKey")).as("the export keys: keyedFor reads the id where the name is gone").isEmpty();
         assertThat(found.get("reassignedId")).isEmpty();
         assertThat(found.get("softReference")).isEmpty();
-        // What this step does NOT settle, pinned so the next phase sees it: five entries still DECLARE the name foreign key and seven the name columns
-        // (fk("tenant_id,collection", "catalog_collections", "tenant_id,name"), the pk text and importComputed lists), which the restore reads to remap a collection by
-        // name. They name columns this step drops; the entries change with the restore's own move to ids, not with the changesets (P4.1 phases G and H).
-        Set<String> gone = new TreeSet<>(found.get("goneColumns"));
-        report("parity goneColumns after step 4", gone, Set.of("canary_query_ring.collection", "chash_remap.source_collection", "document_aspects.collection",
-            "document_highlights.collection", "taxonomy_centroids.collection", "taxonomy_meta.collection", "topics.collection"));
-        Set<String> fks = new TreeSet<>();
-        found.get("foreignKey").forEach(line -> fks.add(line.substring(0, line.indexOf(':'))));
-        report("parity foreignKey after step 4", fks, Set.of("canary_query_ring", "document_aspects", "document_highlights", "taxonomy_meta", "topics"));
-        for (String line : found.get("foreignKey")) {
-            String live = line.substring(line.indexOf("live "), line.indexOf(", entry "));
-            String entry = line.substring(line.indexOf(", entry "));
-            assertThat(live).as("the live side has only the id foreign key").doesNotContain("(tenant_id,name");
-            assertThat(entry).as("the entry's extra is the name foreign key").contains("(tenant_id,name");
-        }
+        // The registry entries read through TenantExport#forStore, as the export reads the key through keyedFor: where a name column is gone and its id twin is live,
+        // the entry names the id (no name foreign key, no name column in a key or a list). So the five name foreign keys and the seven name columns the entries
+        // declared (nexus-p2m1x.35, E final's pin) are no longer a gap.
+        assertThat(found.get("goneColumns")).as("no entry names a column the store no longer has").isEmpty();
+        assertThat(found.get("foreignKey")).as("the entries' foreign keys are the live ones: the id foreign key, no name foreign key").isEmpty();
     }
 
     // -- the canary ring after step 4 -------------------------------------------------------------------------------
