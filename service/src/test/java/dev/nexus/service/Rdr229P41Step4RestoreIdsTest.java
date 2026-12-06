@@ -28,7 +28,8 @@ import java.util.Set;
  * RDR-229 P4.1 Phase E restore-ids (nexus-p2m1x.35): a tenant EXPORT from the store step 4 leaves ("post5": the tables the ten step-4 changesets
  * touch have no collection-name column) and its RESTORE onto a second tenant of the same store. The seed writes ids only, as a post-step-4 engine
  * does; the file carries no name column for these tables, every row's collection id is the source tenant's and is mapped to the id the restore
- * drew for the same registry row, and the entries the export and the import read name ids where the names are gone ({@code TenantExport#forStore}).
+ * drew for the same registry row. The entries still DECLARE the name foreign key and name columns (the pin of the full walk's order 5); the restore passes
+ * with them as declared because the import reads an entry's references only for the columns the target has and at the parent table, never by name.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class Rdr229P41Step4RestoreIdsTest {
@@ -62,6 +63,10 @@ class Rdr229P41Step4RestoreIdsTest {
             assertThat(post5.count(table, src)).as("non-vacuity: %s seeded", table).isPositive();
         }
 
+        for (String table : List.of("document_aspects", "document_highlights", "topics", "taxonomy_meta")) {
+            assertThat(dev.nexus.service.db.TenantExport.entry(table).orElseThrow().references()).as("non-vacuity: %s's entry still declares the name foreign key", table)
+                .anySatisfy(r -> assertThat(r.columns()).contains("collection"));
+        }
         ImportTestEnv.BackupFile file = post5.export(token);
         for (String table : TABLES) {
             assertThat(file.tableNames()).as("the header lists " + table).contains(table);
