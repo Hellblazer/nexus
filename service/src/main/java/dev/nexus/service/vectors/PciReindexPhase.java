@@ -273,8 +273,10 @@ final class PciReindexPhase {
         Long id = subject.index().collectionId();
         String measured = canaryCollection(r, id, idLabel);
         if (measured == null) {
+            // Counted as the remedy's attempt, so rollbackOwed waits its day instead of firing (and taking a REINDEX slot) every pass.
+            state.redAttempted(name, clock.instant());
             log.info("event=pci_red_remedy_rollback_retry_deferred index={} reason=no_label detail=\"the pass read no registry "
-                + "label for the id, so the rollback could not be re-measured; the next pass retries it\"", name);
+                + "label for the id, so the rollback could not be re-measured; it is tried again a day on\"", name);
             return false;
         }
         PciCatalog.BuildParams tried = PciRedRemedyPolicy.current().rebuildAt();
