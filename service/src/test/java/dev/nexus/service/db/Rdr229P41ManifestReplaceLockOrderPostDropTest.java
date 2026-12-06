@@ -32,7 +32,7 @@ import org.junit.jupiter.api.TestInstance;
  * <ul>
  *   <li>two concurrent replaces (both pre-lock the same set, so they agree whatever the order is: the case the review asked for);</li>
  *   <li>a replace against a plain DELETE of the other document's manifest rows (its trigger takes the chunk rows itself, in id order: the case where the
- *       two orders meet).</li>
+ *       two orders meet), interleaved on purpose, with the server's deadlock counter read as well as the callers' outcomes.</li>
  * </ul>
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -142,16 +142,85 @@ class Rdr229P41ManifestReplaceLockOrderPostDropTest {
         assertThat(failures).as("no replace of " + PAIRS + " concurrent pairs failed, 40P01 least of all").isEmpty();
     }
 
+    /** The server's own count of deadlocks it has resolved in this database: a retry that hides a 40P01 from the caller does not hide it from here. */
+    private long deadlocks() {
+        var stat = org.jooq.impl.DSL.table(org.jooq.impl.DSL.name("pg_catalog", "pg_stat_database"));
+        var datname = org.jooq.impl.DSL.field(org.jooq.impl.DSL.name("datname"), String.class);
+        var count = org.jooq.impl.DSL.field(org.jooq.impl.DSL.name("deadlocks"), Long.class);
+        return world.su(ctx -> ctx.select(count).from(stat).where(datname.eq(org.jooq.impl.DSL.function("current_database", String.class)))
+            .fetchOne(count));
+    }
+
+    /** True once some backend is parked on a heavyweight lock: here the replace's pre-lock, waiting for the chunk the other side holds. */
+    private boolean someBackendWaitsOnALock() {
+        var activity = org.jooq.impl.DSL.table(org.jooq.impl.DSL.name("pg_catalog", "pg_stat_activity"));
+        var waitType = org.jooq.impl.DSL.field(org.jooq.impl.DSL.name("wait_event_type"), String.class);
+        return world.su(ctx -> ctx.fetchExists(activity, waitType.eq("Lock")));
+    }
+
+    /**
+     * The one interleaving that deadlocks a label-ordered pre-lock, made on purpose rather than by timing. Side T holds chunk A (the first row of the id
+     * order, which is where a manifest trigger starts) and has not yet deleted; side R, the replace, pre-locks both chunks and parks on A. Only then does T
+     * delete its document's manifest rows, whose trigger needs chunk B. If R's pre-lock ran in label order (B, A) it holds B and waits on A while T waits on
+     * B: PostgreSQL resolves the cycle and one side gets 40P01. In id order (A, B) R holds nothing while it waits on A, T finishes, and R goes on.
+     * The server's deadlock counter is read as well, so a retry that turns the 40P01 into a success does not hide it.
+     */
     @Test
     void aReplaceAgainstATriggerOnlyDeleteOfTheSameChunksNeverDeadlocks() throws Exception {
         List<String> failures = new ArrayList<>();
-        for (int i = 0; i < PAIRS; i++) {
+        long before = deadlocks();
+        for (int i = 0; i < 3; i++) {
             String d1 = manifested();
             String d2 = manifested();
-            failures.addAll(together(() -> replaceWithNothing(d1), () -> world.scope.withTenant(TENANT, ctx ->
-                ctx.deleteFrom(CATALOG_DOCUMENT_CHUNKS).where(CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(TENANT))
-                    .and(CATALOG_DOCUMENT_CHUNKS.DOC_ID.eq(d2)).execute())));
+            java.util.concurrent.CountDownLatch holdsA = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+            ExecutorService pool = Executors.newFixedThreadPool(2);
+            try {
+                Future<String> trigger = pool.submit(() -> attempt(() -> world.scope.withTenant(TENANT, ctx -> {
+                    ctx.selectOne().from(dev.nexus.service.jooq.nexus.Tables.CHUNKS)
+                        .where(org.jooq.impl.DSL.row(dev.nexus.service.jooq.nexus.Tables.CHUNKS.TENANT_ID, dev.nexus.service.jooq.nexus.Tables.CHUNKS.COLLECTION_ID,
+                            dev.nexus.service.jooq.nexus.Tables.CHUNKS.CHASH).eq(TENANT, collectionA, chashA))
+                        .forNoKeyUpdate().fetch();
+                    holdsA.countDown();
+                    try {
+                        assertThat(go.await(30, java.util.concurrent.TimeUnit.SECONDS)).as("the replace parked").isTrue();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(e);
+                    }
+                    return ctx.deleteFrom(CATALOG_DOCUMENT_CHUNKS).where(CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(TENANT))
+                        .and(CATALOG_DOCUMENT_CHUNKS.DOC_ID.eq(d2)).execute();
+                })));
+                assertThat(holdsA.await(30, java.util.concurrent.TimeUnit.SECONDS)).as("side T holds chunk A").isTrue();
+                Future<String> replace = pool.submit(() -> attempt(() -> replaceWithNothing(d1)));
+                long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(20);
+                while (!someBackendWaitsOnALock() && System.nanoTime() < deadline) {
+                    Thread.sleep(20);
+                }
+                assertThat(someBackendWaitsOnALock()).as("non-vacuity: the replace is parked on the chunk the trigger side holds").isTrue();
+                go.countDown();
+                for (Future<String> f : List.of(trigger, replace)) {
+                    String r = f.get();
+                    if (r != null) failures.add(r);
+                }
+            } finally {
+                go.countDown();
+                pool.shutdownNow();
+            }
         }
-        assertThat(failures).as("neither side of " + PAIRS + " pairs failed: " + SQLSTATE_DEADLOCK + " is a lock-order mismatch").isEmpty();
+        Thread.sleep(1500);   // the server folds its deadlock count into the statistics a moment after the transaction ends
+        assertThat(failures).as("neither side failed: " + SQLSTATE_DEADLOCK + " is a lock-order mismatch").isEmpty();
+        assertThat(deadlocks() - before).as("the server resolved no deadlock in this test").isZero();
+    }
+
+    private static String attempt(Work w) {
+        try {
+            w.run();
+            return null;
+        } catch (DataAccessException e) {
+            return e.sqlState() == null ? e.toString() : e.sqlState();
+        } catch (Exception e) {
+            return e.toString();
+        }
     }
 }
