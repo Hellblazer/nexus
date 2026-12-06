@@ -663,8 +663,9 @@ class TestCensusTests:
 
 class TestNamingScans:
     """A test that walks every tracked file and holds an allowed set of engine files (the no-trigger scans) is read
-    by no import, path literal or route in a diff that adds a Java file, so it never ran before the push
-    (nexus-kp0xx: develop red on 78a8b679c5, BoardReadTokenScopeTest named the manifest-check routes)."""
+    by no import, path literal or route in a diff that adds a file naming what it forbids, so it never ran before the
+    push (nexus-kp0xx: develop red on 78a8b679c5, BoardReadTokenScopeTest named the manifest-check routes). The scans
+    read every tracked non-``.md`` file outside their own SKIP_DIRS, so any such changed path selects them."""
 
     SCAN = "tests/test_widget_no_trigger.py"
     ALLOWED = (
@@ -672,15 +673,19 @@ class TestNamingScans:
         "service/src/main/java/dev/nexus/service/NexusService.java",
         "service/src/test/java/dev/nexus/service/WidgetCheckTest.java",
     )
+    LS_FILES = "subprocess.run(['git', '-C', str(root), 'ls-files', '-z'], capture_output=True).stdout"
+    SKIP = '{"docs", "web", "vendor", ".git"}'
+
+    @staticmethod
+    def _scan_text(allowed: str, walk: str, skip: str = "") -> str:
+        return f"import os\nimport subprocess\nfrom pathlib import Path\n{skip}\nNAMING_ALLOWED = {allowed}\ndef _files(root):\n    return {walk}\n"
+
+    def _allowed(self) -> str:
+        return "{\n    " + ",\n    ".join(f'"{a}"' for a in self.ALLOWED) + ",\n}"
 
     @pytest.fixture()
     def scan_tree(self, tree: pathlib.Path) -> pathlib.Path:
-        allowed = ",\n    ".join(f'"{a}"' for a in self.ALLOWED)
-        _write(tree, self.SCAN,
-               "import subprocess\n"
-               f"NAMING_ALLOWED = {{\n    {allowed},\n}}\n"
-               "def _files(root):\n"
-               "    return subprocess.run(['git', '-C', str(root), 'ls-files', '-z'], capture_output=True).stdout\n")
+        _write(tree, self.SCAN, self._scan_text(self._allowed(), self.LS_FILES, f"SKIP_DIRS = {self.SKIP}"))
         # a walk of the tree with no allowed set of engine files: a shell lint, which a Java diff cannot turn red
         _write(tree, "tests/test_shell_lint.py",
                "import subprocess\n"
@@ -694,33 +699,92 @@ class TestNamingScans:
                "def _git(*a):\n    return ['git', 'ls-files', *a]\n")
         # an allowed set of engine files with no walk of the tree: it reads one file, so a new file cannot reach it
         _write(tree, "tests/test_pinned_files.py", f"PINNED = {self.ALLOWED!r}\n")
+        # one engine path short of an allowed set, beside a walk
+        _write(tree, "tests/test_two_paths.py", self._scan_text(repr(self.ALLOWED[:2]), self.LS_FILES))
         return tree
 
     @pytest.mark.parametrize("path", [
         "service/src/test/java/dev/nexus/service/BoardReadTokenScopeTest.java",
         "service/src/main/java/dev/nexus/service/http/NewHandler.java",
         "service/src/main/resources/db/changelog/changes/x-001.xml",
+        "service/pom.xml",
+        "src/nexus/commands/newverb.py",
+        "tests/test_brand_new.py",
+        "deploy/x.yaml",
+        "scripts/x.sh",
+        ".github/workflows/x.yml",
     ])
-    def test_a_change_under_the_engine_sources_selects_the_scan(self, scan_tree: pathlib.Path, path: str) -> None:
-        _write(scan_tree, path, "class X {}\n")
+    def test_a_changed_file_the_scan_reads_selects_it(self, scan_tree: pathlib.Path, path: str) -> None:
+        _write(scan_tree, path, "X = 1\n")
         got = _sel(scan_tree, [path]).files
         assert self.SCAN in got
         assert any("walks every tracked file" in w and path in w for w in got[self.SCAN])
 
     def test_only_a_walk_with_an_allowed_set_of_engine_files_counts(self, scan_tree: pathlib.Path) -> None:
-        path = "service/src/test/java/dev/nexus/service/BoardReadTokenScopeTest.java"
-        got = _sel(scan_tree, [path]).files
+        got = _sel(scan_tree, [self.JAVA]).files
         for other in ("tests/test_shell_lint.py", "tests/test_fixture_repo.py", "tests/test_pinned_files.py"):
             assert other not in got, other
 
+    def test_two_engine_paths_beside_a_walk_are_not_an_allowed_set(self, scan_tree: pathlib.Path) -> None:
+        """ALLOWED_SET_MIN is 3: the boundary below it."""
+        assert sat.ALLOWED_SET_MIN == 3
+        assert "tests/test_two_paths.py" not in _sel(scan_tree, [self.JAVA]).files
+
     @pytest.mark.parametrize("path", [
-        "src/nexus/d.py", "docs/architecture.md", "service/pom.xml", "tests/test_none.py", "scripts/x.py",
+        "docs/architecture.md", "README.md", "src/nexus/NOTES.md",
+        "docs/x.py", "web/page.html", "vendor/lib.py",
     ])
-    def test_a_change_outside_the_engine_sources_does_not(self, scan_tree: pathlib.Path, path: str) -> None:
+    def test_a_change_the_scan_skips_does_not_select_it(self, scan_tree: pathlib.Path, path: str) -> None:
+        """Prose (``.md``) and the scan's own SKIP_DIRS, read from the scan itself, not copied here."""
         _write(scan_tree, path, "X = 1\n")
         assert self.SCAN not in _sel(scan_tree, [path]).files
 
-    def test_the_rule_survives_the_cap(self, scan_tree: pathlib.Path) -> None:
+    def test_a_scan_with_no_readable_skip_set_is_selected_for_every_non_prose_change(self, scan_tree: pathlib.Path) -> None:
+        _write(scan_tree, "tests/test_bare_scan.py", self._scan_text(self._allowed(), self.LS_FILES))
+        got = _sel(scan_tree, ["web/page.html"]).files
+        assert "tests/test_bare_scan.py" in got
+        assert self.SCAN not in got
+
+    JAVA = "service/src/test/java/dev/nexus/service/BoardReadTokenScopeTest.java"
+
+    @pytest.mark.parametrize("walk", [
+        "subprocess.run(['git', '-C', str(root), 'ls-files'], capture_output=True)",
+        "subprocess.run('git ls-files -z', shell=True, capture_output=True)",
+        "subprocess.run(['git', 'grep', '-l', 'x'], capture_output=True)",
+        "subprocess.run('git grep -l x', shell=True, capture_output=True)",
+        "list(os.walk(root))",
+        "list(root.rglob('*'))",
+        "list(root.glob('**/*'))",
+        "list(Path(root).walk())",
+    ])
+    def test_every_way_to_walk_the_tree_counts(self, scan_tree: pathlib.Path, walk: str) -> None:
+        _write(scan_tree, "tests/test_variant_scan.py", self._scan_text(self._allowed(), walk))
+        assert "tests/test_variant_scan.py" in _sel(scan_tree, [self.JAVA]).files
+
+    def test_a_bare_walk_counts_only_when_it_comes_from_os(self, scan_tree: pathlib.Path) -> None:
+        _write(scan_tree, "tests/test_from_os.py", "from os import walk\n" + self._scan_text(self._allowed(), "list(walk(root))"))
+        _write(scan_tree, "tests/test_own_walk.py", "def walk(root):\n    return []\n" + self._scan_text(self._allowed(), "walk(root)"))
+        got = _sel(scan_tree, [self.JAVA]).files
+        assert "tests/test_from_os.py" in got
+        assert "tests/test_own_walk.py" not in got
+
+    @pytest.mark.parametrize("allowed", [
+        '{"service/src/main/java/dev/nexus/service/" + "A.java", "service/src/main/java/dev/nexus/service/" + "B.java", "service/src/test/java/C.java"}',
+        '("service/src/main/java/" "A.java", "service/src/main/java/" "B.java", "service/src/main/java/" "C.java")',
+        'frozenset({"service/src/main/java/A.java", "service/src/main/java/B.java", "service/src/main/java/C.java"})',
+        '[f"service/src/main/java/{PKG}/A.java", f"service/src/main/java/{PKG}/B.java", f"service/src/main/java/{PKG}/C.java"]',
+        '[PREFIX + "A.java", PREFIX + "B.java", "service/src/main/java/C.java"]',
+    ])
+    def test_an_allowed_set_built_by_concatenation_or_an_f_string_counts(self, scan_tree: pathlib.Path, allowed: str) -> None:
+        _write(scan_tree, "tests/test_built_scan.py", "PKG = 'x'\nPREFIX = 'service/src/main/java/'\n" + self._scan_text(allowed, self.LS_FILES))
+        assert "tests/test_built_scan.py" in _sel(scan_tree, [self.JAVA]).files
+
+    def test_a_set_of_non_engine_paths_built_the_same_way_does_not(self, scan_tree: pathlib.Path) -> None:
+        other = '[f"scripts/{n}.py" for n in "abc"] + ["src/a.java", "src/b.java", "src/c.java", PREFIX + "x.txt"]'
+        _write(scan_tree, "tests/test_other_scan.py", "PREFIX = 'other/'\n" + self._scan_text(other, self.LS_FILES))
+        assert "tests/test_other_scan.py" not in _sel(scan_tree, [self.JAVA]).files
+
+    def test_the_rule_survives_the_cap_and_stays_out_of_its_size(self, scan_tree: pathlib.Path) -> None:
         path = "service/src/test/java/dev/nexus/service/BoardReadTokenScopeTest.java"
         _write(scan_tree, path, "class X {}\n")
         got = _sel(scan_tree, [path], cap_pct=1.0)
@@ -734,19 +798,28 @@ class TestNamingScans:
         assert got.everything is None
         assert "tests/test_direct.py" not in got.files and "tests/test_none.py" not in got.files
 
-    def test_the_real_tree_selects_every_no_trigger_scan_for_the_incident_file(self) -> None:
-        """78a8b679c5: a new engine test class named the manifest-check routes; the scan failed in CI shard 3/6."""
-        path = "service/src/test/java/dev/nexus/service/BoardReadTokenScopeTest.java"
-        got = sat.select(REPO_ROOT, [path], base="HEAD", use_meta=False, use_docs=False).files
+    @pytest.mark.parametrize("path", [
+        "service/src/main/java/dev/nexus/service/http/NewHandler.java",  # names no scan, no route, no census
+        "src/nexus/commands/newverb.py",
+        "deploy/x.yaml",
+    ])
+    def test_the_real_tree_selects_every_no_trigger_scan_for_a_file_none_of_them_names(self, path: str) -> None:
+        """78a8b679c5: a new engine test class named the manifest-check routes; the scan failed in CI shard 3/6.
+        A path no scan names, and a cap that forces the direct tier, so only the rule itself can select them."""
         # found by glob, never spelled: a scan's file name carries the very token it forbids, so a test that wrote the
         # names out would fail the scans it is testing
         scans = {f.relative_to(REPO_ROOT).as_posix() for f in (REPO_ROOT / "tests").glob("test_*_no_trigger.py")}
         assert len(scans) >= 3, sorted(scans)
-        assert scans <= set(got), sorted(scans - set(got))
+        got = sat.select(REPO_ROOT, [path], base="HEAD", use_meta=False, use_docs=False, cap_pct=1.0)
+        assert got.capped
+        assert scans <= set(got.files), sorted(scans - set(got.files))
         idx = sat.build_index(REPO_ROOT)
-        found = sorted(f for f, facts in idx.files.items() if facts.get("walks_engine_sources"))
-        assert set(found) >= scans, found  # a floor, not a list: a new scan is found by its shape
-        assert len(found) <= 10, found  # a runaway fingerprint would select the suite for every Java diff
+        found = {f for f, facts in idx.files.items() if facts.get("walks_engine_sources")}
+        assert scans <= found, sorted(scans - found)  # a floor: a new scan is found by its shape
+
+    def test_the_real_tree_does_not_select_them_for_prose(self) -> None:
+        got = sat.select(REPO_ROOT, ["docs/architecture.md"], base="HEAD", use_meta=False, use_docs=False).files
+        assert not {f for f in got if f.endswith("_no_trigger.py")}, sorted(got)
 
 
 class TestIndexCache:
